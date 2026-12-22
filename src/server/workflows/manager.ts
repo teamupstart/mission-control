@@ -3884,7 +3884,7 @@ export class WorkflowManager {
         message: "The selected Persona no longer has an infrastructure failure to retry",
       };
     }
-    if (WorkflowContextSnapshotSchema.safeParse(submission.context).data?.evidence.localInspectorPolicy === "automatic-v1") {
+    if (WorkflowContextSnapshotSchema.safeParse(submission.context).data?.evidence.localInspectorPolicy !== undefined) {
       const binding = this.store.getBinding(run.bindingId);
       const permitted = binding && !localInspectorDenial(
         liveInspectorGrants(true, getInspectorConfig()), getWorkflowPolicy(), binding.sessionCwd, binding.sessionRepoRoot);
@@ -12011,7 +12011,7 @@ export class WorkflowManager {
       // Only a new capture may opt in. Recapture and evidence recovery keep the original policy, including absence.
       const inspectorPolicy = priorCapture.data?.evidence.localInspectorEnabled !== undefined
         ? priorCapture.data.evidence.localInspectorPolicy
-        : localInspectorEnabled && featureEnabled(INSPECTOR_RECOVERY_FLAG_ID) ? "automatic-v1" : undefined;
+        : localInspectorEnabled && featureEnabled(INSPECTOR_RECOVERY_FLAG_ID) ? "reviewer-v1" : undefined;
       // Preserve the submitted setting on a permission denial so the stage can block.
       const canCaptureForInspector = localInspectorEnabled
         && !checkBlockedReason(getWorkflowPolicy(), binding.sessionCwd, binding.sessionRepoRoot);

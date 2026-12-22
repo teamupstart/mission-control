@@ -69,13 +69,13 @@ export interface Assignment extends Source {
   edges?: { id: string }[];
 }
 
-export function contentItem(unit: ContentUnit, entry: Entry) {
+export function contentItem(unit: ContentUnit, entry: Entry, reviewer = false) {
   if (!entry.path || entry.gap) throw new ReviewGap(entry.gap ?? "policy", entry.id);
   const ranges = unit.ranges.filter(r => r.entryId === entry.id);
   const byte = unit.worktreeAnchors?.[entry.id] ?? ranges.find(r => r.side === "new")?.start ?? 0;
   const anchor: Anchor = { path: entry.path, byte: entry.status === "D" ? "absence" : entry.newBytes ? byte : "empty" };
   return {
-    id: digest([unit.root, unit.n, entry.id, ranges]), anchor, ...requiredSearches(entry.path, entry, ranges),
+    id: digest([unit.root, unit.n, entry.id, ranges]), anchor, ...(reviewer ? { searches: [] as string[] } : requiredSearches(entry.path, entry, ranges)),
     group: entry.group, checks: entry.checks, modes: [entry.oldMode, entry.newMode],
     ranges: ranges.map(r => {
       if (r.edit === undefined) throw new ReviewGap("assignment", entry.id);
@@ -98,11 +98,11 @@ function guidanceReads(items: Assignment[]) {
   return guidanceReadsForPaths(items.filter(item => !item.sources).map(item => item.anchor.path));
 }
 
-export function renderAssignment(promptBytes: number, frame: string, role: Role, items: Assignment[], unitId = sizingDigest) {
+export function renderAssignment(promptBytes: number, reviewer: boolean, frame: string, role: Role, items: Assignment[], unitId = sizingDigest) {
   const prompt = frame + "\n<assignment>\n" + inspectorPromptJson({ unitId, role, items }) + "\n</assignment>";
   const sizing = { promptChars: prompt.length, transportBytes: Buffer.byteLength(JSON.stringify({ prompt })),
     tokenBound: Buffer.byteLength(prompt) };
-  const calls = items.reduce((n, item) => n + item.searches.length + 1, guidanceReads(items));
+  const calls = reviewer ? 1 : items.reduce((n, item) => n + item.searches.length + 1, guidanceReads(items));
   const transportLimit = Math.max(256 * 1024, Math.min(PERSONA_WORKLOAD_PROMPT_CHARS, promptBytes * 2));
   const gap = calls > REPOSITORY_DEFAULT_BUDGETS.attemptCalls ? "query_budget"
     : sizing.tokenBound > promptBytes || sizing.promptChars > PERSONA_WORKLOAD_PROMPT_CHARS ||

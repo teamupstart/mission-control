@@ -153,7 +153,7 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
       mode: match[1]!,
     };
   };
-  const scanBlob = async (id: string, signal: AbortSignal): Promise<{ text: string; kind?: undefined } | { kind: "binary" | "oversized" }> => {
+  const scanBlob = async (id: string, signal: AbortSignal): Promise<{ text: string; redacted: boolean; kind?: undefined } | { kind: "binary" | "oversized" }> => {
     let data: Buffer;
     try {
       data = await blob(id, signal);
@@ -170,7 +170,8 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
     } catch {
       return { kind: "binary" };
     }
-    return { text: scrubSecrets(text) };
+    const clean = scrubSecrets(text);
+    return { text: clean, redacted: clean !== text };
   };
   const metadata = async (
     revision: string,
@@ -247,8 +248,8 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
         };
         continue;
       }
-      const left = a ? await scanBlob(a.id, signal) : { text: "" };
-      const right = b ? await scanBlob(b.id, signal) : { text: "" };
+      const left = a ? await scanBlob(a.id, signal) : { text: "", redacted: false };
+      const right = b ? await scanBlob(b.id, signal) : { text: "", redacted: false };
       if (left.kind || right.kind) {
         yield {
           path,
@@ -542,6 +543,10 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
         const entry = await treeEntry(rev.tree, r.path, signal);
         if (!entry || entry.symlink || entry.submodule)
           throw new Refusal("unavailable");
+        // Blame emits individual attributed lines, so a partial request can
+        // omit the delimiter that makes a credential recognizable.
+        const source = await scanBlob(entry.id, signal);
+        if (source.kind || source.redacted) throw new Refusal("denied_path");
         // A non-complete ancestry requires a shallow view supplied by the artifact owner.
         // Never let Git walk an omitted parent or fetch a missing object.
         if (view.frontier.length) {

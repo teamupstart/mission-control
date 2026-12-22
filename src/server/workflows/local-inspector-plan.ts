@@ -17,6 +17,7 @@ interface PlanInput extends Subject {
   round: number;
   open: readonly LocalInspectorFinding[];
   context?: 0 | 3;
+  reviewerEvidence?: string;
 }
 
 // Serial dispatch fixes the tool and reply limits. Only the trusted context
@@ -27,6 +28,7 @@ type Options = PlanInput & (
 );
 
 function framing(input: Options) {
+  const reviewer = input.reviewerEvidence !== undefined;
   const capacity = input.serial ? serialCapacity(input.capacity, input.model)
     : { ...(input.capacity ?? { window: 128_000, tools: 32_000, reasoning: 16_000, reply: 8_000 }),
         queryBytes: INSPECTOR_UNIT_QUERY_BYTES };
@@ -44,15 +46,15 @@ function framing(input: Options) {
   }
   const prior = { goal: input.goal, round: input.round, open: input.open.map(f => ({ ...f })) };
   const render = (diff: string, changedPaths: string[]) => input.serial
-    ? buildInspectorUnitPrompt({ ...prior, diff, changedPaths })
+    ? buildInspectorUnitPrompt({ ...prior, diff, changedPaths, reviewerEvidence: input.reviewerEvidence })
     : buildLocalReviewPrompt({ ...prior, diff, changedPaths }).prompt;
   const frame = render("", []);
   const budget = Math.min(available - Buffer.byteLength(frame), PERSONA_WORKLOAD_PROMPT_CHARS - frame.length);
   if (budget <= 0) throw new InventoryGap("capacity");
   // Bind the resolved budget once. Dispatch and synthesis reuse this exact
   // renderer, even if the caller's capacity object later changes.
-  const assignmentFor = renderAssignment.bind(null, available);
-  const pathLimit = input.serial ? 8 : REVIEW_PROMPT_CAPS.changedPathRows;
+  const assignmentFor = renderAssignment.bind(null, available, reviewer);
+  const pathLimit = reviewer ? 16 : input.serial ? 8 : REVIEW_PROMPT_CAPS.changedPathRows;
   const rangeLimit = input.serial ? 64 : 4096;
   function unit(store: Inventory, n: number, diff: string, entries: Entry[], ranges: Core[], limit: number,
     worktreeAnchors?: Record<string, number>, single = false) {
@@ -60,8 +62,8 @@ function framing(input: Options) {
     if (patchBytes > limit || (input.serial && (entries.length > pathLimit || ranges.length > rangeLimit))) return;
     const prompt = render(diff, entries.map(e => e.path!));
     const base = { n, ranges, worktreeAnchors };
-    const items = input.serial ? entries.map(entry => contentItem({ ...base, root: sizingDigest }, entry)) : undefined;
-    if (items) {
+    const items = input.serial ? entries.map(entry => contentItem({ ...base, root: sizingDigest }, entry, reviewer)) : undefined;
+    if (items && !reviewer) {
       // Each source owes a disposition for every hit, even when it can share
       // the search itself with another source. A full list is already saturated.
       // A split never narrows the reader's search to the current unit.
@@ -168,12 +170,12 @@ async function* pack(store: Inventory, frame: Frame, patch: string | undefined, 
   }
   for (const entry of store.entries()) {
     signal.throwIfAborted();
-    const data = await bodies(store, entry, signal);
+    const data = entry.ranges.length ? await bodies(store, entry, signal) : undefined;
     const offset = await translation(entry.id);
     const path = entry.path!;
     for (const span of entry.ranges.length ? entry.ranges : [null]) {
       let start = span?.start ?? 0, line = span?.line ?? 0;
-      const end = span?.end ?? 0, bytes = span ? data[span.side] : Buffer.alloc(0);
+      const end = span?.end ?? 0, bytes = span ? data![span.side] : Buffer.alloc(0);
       do {
         signal.throwIfAborted();
         const extra = paths.has(entry.id) ? 0 : Buffer.byteLength(path) + 3;
@@ -333,14 +335,14 @@ export async function planLocalInspector(input: Options) {
       input.publicationTree, input.lease.descriptor.policyVersion, input.model, frame.capacity, frame.cap,
       context, frame.prior.goal, frame.prior.round, frame.frame, frame.prior.open]));
     const source = await enumerate({ ...input, signal }, index);
-    const { gaps, patch } = await indexEdits(source, index, context, signal, frame.serial, input.lease.descriptor.worktree);
+    const { gaps, patch } = await indexEdits(source, index, context, signal, frame.serial, input.lease.descriptor.worktree, input.reviewerEvidence !== undefined);
     const view = input.lease.descriptor;
     const raw = frame.serial && view.worktreeTree !== input.publicationTree
       ? new Map(view.worktree.map(file => [file.path, file.blob])) : undefined;
     const projections: Projections = new Map();
     for (const entry of index.entries()) {
       hash.update(sha256(JSON.stringify(entry)));
-      if (!raw || gaps || !entry.path || !entry.newDigest) continue;
+      if (!raw || gaps || entry.withheld === "body" || !entry.path || !entry.newDigest) continue;
       const blob = raw.get(entry.path);
       if (!blob) throw new InventoryGap("incompatible", entry.id);
       if (blob !== entry.newId) projections.set(entry.id, { blob, expected: entry.newDigest });
@@ -393,11 +395,11 @@ export async function planLocalInspector(input: Options) {
             const projection = projections.get(entry.id);
             if (projection) anchors[entry.id] = worktreeOffsets(await index.read("blob", projection.blob, input.signal),
               projection.expected, entry.id)(ranges.find(r => r.entryId === entry.id && r.side === "new")?.start ?? 0);
-            const data = await bodies(index, entry, input.signal);
+            const data = entry.ranges.length ? await bodies(index, entry, input.signal) : undefined;
             diff += "File " + JSON.stringify(entry.path) + " " + entry.status + " " + entry.oldMode + " -> " + entry.newMode + "\n";
             for (const r of ranges.filter(r => r.entryId === entry.id))
               diff += r.side + " line " + r.line + " bytes [" + r.start + "," + r.end + ")\n" +
-                data[r.side].toString("utf8", r.start, r.end) + "\n";
+                data![r.side].toString("utf8", r.start, r.end) + "\n";
           }
           const child = frame.unit(index, unit.n, diff, subset, ranges, frame.cap, anchors);
           if (!child || child.sizing.tokenBound >= unit.sizing.tokenBound) throw new InventoryGap("unsplittable");

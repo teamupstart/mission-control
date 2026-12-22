@@ -73,6 +73,18 @@ function shortCaller(scenario: string) {
 }
 
 function submission(large: boolean, scenario: string) {
+  if (scenario === "auto-reviewer-hammock") {
+    const fixture = 'const secret = "fixture-only-placeholder";\n';
+    const source = repository({ "sync.ts": fixture + "export function resolve(id) {}\n",
+      "caller.ts": "resolve(1);\n" });
+    writeFileSync(join(source.repo, "sync.ts"), fixture + "export function resolve(id, version) {}\n");
+    writeFileSync(join(source.repo, "credentials-private.ts"), "never-send-the-path-or-this-body");
+    writeFileSync(join(source.repo, "font.woff2"), Buffer.from([0, 2, 3]));
+    const git = (...args: string[]) => execFileSync("git", ["-C", source.repo, ...args], { encoding: "utf8" }).trim();
+    git("add", ".");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "review");
+    return { ...source, head: git("rev-parse", "HEAD"), tree: git("write-tree") };
+  }
   const empty = scenario.startsWith("empty-");
   if (scenario.startsWith("auto-correction-")) return repository({ "consumer.ts": "callerAlias();\notherAlias();\n" });
   if (scenario === "additional-search" || scenario === "read-exhaustion") return repository({ "consumer.ts": "registerAlias();\n" });
@@ -368,7 +380,33 @@ async function respond(launch: ProviderLaunch, scenario: string, resolve?: Local
       assert.equal(result.status, "cancelled");
     }
   }
-  for (const { id, anchor: { path, byte }, searches, searchEdits, edges, ranges } of assignment.items) {
+  if (scenario.startsWith("auto-reviewer-")) {
+    assert.match(request.prompt, /reviewer judgment/i);
+    const result = await reader.query("search", { caseSensitive: true, query: scenario.endsWith("hammock") ? "resolve" : scenario.includes("-large") ? "removedHelper" : "submitted" });
+    assert.ok(result.items.length);
+    for (const item of assignment.items) {
+      assert.deepEqual(item.searches, []);
+      verdict.items.push({ id: item.id, evidence: result.items[0]!.evidenceHandleId!, assessment: "Reviewed", confirmed: [] });
+    }
+    if (scenario.endsWith("hammock")) {
+      assert.match(request.prompt, /resolve\(id, version\)/);
+      assert.match(request.prompt, /Compatibility check.*safe test output/);
+      assert.doesNotMatch(request.prompt, /fixture-only-placeholder|credentials-private|never-send/);
+      assert.match(request.prompt, /binary/);
+      assert.match(request.prompt, /policy/);
+      assert.ok(result.items.some(i => i.path === "caller.ts"));
+      verdict.findings.push(issue("sync.ts", "Caller still passes only id"));
+    }
+    if (scenario.includes("-large") && assignment.role === "content" && request.prompt.includes("LAST_DEFECT")) {
+      verdict.summary = "Check surviving call sites";
+    }
+    if (scenario.endsWith("gap") && !["group", "integration"].includes(assignment.role)) verdict.gaps.push({ item: assignment.items[0]!.id,
+      missing: "compatibility test", check: "Show the old signature still works" });
+    if (scenario.endsWith("budget")) {
+      for (let i = 1; i < request.budgets.attemptCalls; i++) await reader.query("glob", {}, AbortSignal.abort());
+      assert.equal((await reader.query("search", { caseSensitive: true, query: "optional" })).code, "budget_exhausted");
+    }
+  } else for (const { id, anchor: { path, byte }, searches, searchEdits, edges, ranges } of assignment.items) {
     if (scenario === "unit-without-query") {
       verdict.items.push({ id, evidence: randomUUID(), assessment: "Checked", confirmed: [] });
       continue;
@@ -669,7 +707,12 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
   const automatic = id.startsWith("auto-");
   const loginRefusal = id === "auth" || id === "auto-auth";
   if (automatic) applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-recovery", enabled: true });
-  await capture(store, submissionId, id === "base" ? { ...source, base: source.head } : source, true, automatic);
+  await capture(store, submissionId, id === "base" ? { ...source, base: source.head } : source, true,
+    id.startsWith("auto-reviewer-") ? "reviewer-v1" : automatic, id === "auto-reviewer-hammock" ? [{
+      id: "test-output", ordinal: 0, displayName: "check", caption: "Compatibility check", repositoryScope: "repo-01",
+      mimeType: "text/plain", content: "safe test output", bytes: 16, sha256: createHash("sha256").update("safe test output").digest("hex"),
+      availability: "retained", prunedAt: null, createdAt: 1,
+    }] : undefined);
   if (id === "allowance-exhausted") {
     // A different gate spent this shared Command allowance. This node has no prior review.
     const earlier = store.insertAttempt({ id: "spent-claim", submissionId, nodeId: "earlier-inspector",
@@ -769,6 +812,45 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
     }
   } finally { await engine.stop(); exerciseInFlight = null; }
 }
+
+test("reviewer checks Hammock edits despite unchanged fixture and opaque neighbors, and catches a stale caller", async () => {
+  const { attempt, launches } = await exercise("auto-reviewer-hammock");
+  assert.equal(attempt.state, "completed", attempt.error ?? "");
+  assert.equal(launches.length, 1);
+  const outcome = WorkflowCheckOutcomeSchema.parse(attempt.output);
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.output, /Caller still passes only id/);
+});
+
+test("reviewer integrates split changes, retains late findings and returns early gaps to the session", async () => {
+  const { attempt, launches } = await exercise("auto-reviewer-large-gap", true);
+  assert.equal(attempt.state, "completed", attempt.error ?? "");
+  assert.equal(assignmentFor(launches.at(-1)!).role, "integration");
+  assert.ok(launches.some(l => l.prompt.includes("Check surviving call sites")));
+  const outcome = WorkflowCheckOutcomeSchema.parse(attempt.output);
+  assert.equal(outcome.status, "failed");
+  assert.equal(outcome.localInspector?.findingCount, 1);
+  assert.match(outcome.output, /Show the old signature still works/);
+  assert.ok(outcome.artifacts.some(a => a.kind === "findings"));
+});
+
+test("reviewer can finish after optional MCP exhaustion with an audited lookup", async () => {
+  const { attempt, launches } = await exercise("auto-reviewer-budget");
+  assert.equal(attempt.state, "completed", attempt.error ?? "");
+  assert.equal(launches.length, 1);
+  assert.equal(WorkflowCheckOutcomeSchema.parse(attempt.output).localInspector?.status, "passed");
+});
+
+test("reviewer sends a material evidence gap back through the fail edge", async () => {
+  const { attempt, match, store, runId } = await exercise("auto-reviewer-gap");
+  assert.notEqual(match.kind, "passed");
+  assert.equal(store.getRun(runId)?.status, "waiting_for_session");
+  assert.equal(attempt.state, "completed", attempt.error ?? "");
+  const outcome = WorkflowCheckOutcomeSchema.parse(attempt.output);
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.output, /Show the old signature still works/);
+  assert.match(JSON.stringify(attempt.verdict), /Provide the evidence Local Inspector needs/);
+});
 
 test("automatic recovery restarts the same attempt after daemon death during planning before ledger creation", { timeout: 60_000 }, async t => {
   const id = "auto-planning-restart", runId = "run-" + id, submissionId = "submission-" + id;
@@ -2383,6 +2465,23 @@ function deletionEvidence() {
   return { args, reply, audit, deleted, verify };
 }
 
+test("reviewer accepts 129543 bytes followed by 20 optional refusals, with ownership and citation checks", () => {
+  const { args, reply, deleted } = deletionEvidence();
+  const read = { ...deleted, bytes: 129543 };
+  const refusals = Array.from({ length: 20 }, () => ({ ...deleted, operation: "search" as const,
+    operationId: randomUUID(), status: "failed" as const, code: "budget_exhausted" as const,
+    readLayer: undefined, absentWorktreePath: undefined, bytes: 0, items: 0 }));
+  const input = { ...args, reviewer: true, queryBytes: 131072, prior: [], raw: JSON.stringify(reply), audits: [read, ...refusals] };
+  assert.throws(() => verifyInspectorUnit({ ...input, reviewer: false }), { code: "search" });
+  verifyInspectorUnit(input);
+  assert.throws(() => verifyInspectorUnit({ ...input, snapshot: "foreign" }), { code: "audit" });
+  assert.throws(() => verifyInspectorUnit({ ...input, queryBytes: 129542 }), { code: "query_budget" });
+  reply.items[0]!.evidence = refusals[0]!.operationId;
+  assert.throws(() => verifyInspectorUnit({ ...input, raw: JSON.stringify(reply) }), { code: "invalid_verdict" });
+  reply.gaps.push({ item: args.unit, missing: "caller", check: "Show caller compatibility" });
+  verifyInspectorUnit({ ...input, audits: refusals, raw: JSON.stringify(reply) });
+});
+
 test("serial query recovery rejects lost audits, workload cancellation and unrelated operational failures", () => {
   const { args, reply, audit, deleted } = deletionEvidence();
   const verify = (first: RepositoryQueryAuditMetadata) =>
@@ -2412,7 +2511,7 @@ test("serial query budget includes both brief candidates and guidance once per d
   const { items } = deletionEvidence().args;
   const item = items[0]!;
   function gap(count: number, path: string) {
-    return renderAssignment(64000, "", "content", [{ ...item, searches: Array(count).fill("x") },
+    return renderAssignment(64000, false, "", "content", [{ ...item, searches: Array(count).fill("x") },
       { ...item, id: "2".repeat(64), anchor: { path, byte: 0 } }]).gap;
   }
   assert.equal(gap(122, "b.ts"), null);

@@ -4402,10 +4402,18 @@ it asks you to sign in; see [provider sign-in](repository-review-workloads.md#pr
 ### Automatic Local Inspector recovery
 
 Turn on **Automatic Local Inspector recovery** under **Settings > Feature flags** in
-addition to the permissions above. New submissions pin the `automatic-v1` policy.
-Earlier submissions keep their policy across restart. If the change fits in one
-request, the review can finish in one call when the first response provides enough
-verified evidence. Gaps can require follow-up calls even for small changes.
+addition to the permissions above. New submissions pin the `reviewer-v1` policy.
+Earlier submissions keep their captured policy across restarts, including `automatic-v1`.
+
+Inspector sees the frozen changes, upstream check results and bounded excerpts of
+submitted evidence. It uses read-only MCP to investigate the submission, including
+unchanged callers and tests. It chooses which searches matter. An optional lookup
+can run out of space without invalidating a completed review. A missing material
+check goes to the implementing session through the normal return-for-changes edge.
+For example, Inspector can ask for a compatibility test for an old function signature.
+An unresolved question keeps the merge on hold.
+
+An ordinary review can finish in one call.
 Larger changes use serial calls and a final cross-file review. The Command timeout
 applies to each workload. The first response spends one execution for the
 entire operation. Extra calls can increase elapsed time and provider cost.
@@ -4414,8 +4422,9 @@ entire operation. Extra calls can increase elapsed time and provider cost.
 attempt, elapsed time, input estimates and known spend. A wait releases both
 scheduler slots. The daemon rechecks the frozen evidence and continues on the
 same attempt after interruption. Ordinary gaps need no operator decision.
-Only verified blocking findings request a repair. Incomplete coverage blocks
-even with **Skip** selected. Turning off either preview, Inspector or Local review,
+Blocking findings request a repair. A missing Git comparison gets one retry,
+then a request to restore the inputs. Neither a request for evidence nor a
+skipped review qualifies for the GitHub review replacement. Turning off either preview, Inspector or Local review,
 or withdrawing Commands permission, keeps the merge on hold. Restore access
 before retrying. If no repository snapshot was captured or the automatic
 allowance expired, submit fresh evidence. See [recovery limits](repository-review-workloads.md#automatic-recovery-limits).

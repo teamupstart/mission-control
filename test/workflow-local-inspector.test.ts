@@ -8,6 +8,7 @@ import { InspectorVerdictSchema, type LocalInspectorFinding } from "../src/share
 import { emptyWorkflowCommandView, type WorkflowCommandArtifactDescriptor } from "../src/shared/workflow.ts";
 import { personaRepositoryProviderRefusal, localInspectorCapabilityDiagnostic } from "../src/server/inspector/config.ts";
 import { planLocalReview } from "../src/server/inspector/verdict.ts";
+import { reviewerEvidence } from "../src/server/workflows/local-inspector.ts";
 import { runCheck, type RunCheckInput } from "../src/server/workflows/checks.ts";
 import { seedGitHistory } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -506,6 +507,62 @@ test("Local Inspector fits a deletion-heavy diff by removing only unchanged cont
   const blocked = await check("gpt-6-luna");
   assert.match(blocked.kind === "action_required" ? blocked.reason : "", /400000.*bytes/);
   assert.equal(reviews, 1);
+});
+
+test("reviewer retries a missing comparison once and requests restoration without passing or dispatching", async () => {
+  const input = preflight();
+  let comparisons = 0;
+  const result = await runCheck({ ...input, reserveRun: () => ({ granted: true, spent: 0, release() {} }),
+    localInspector: { ...input.localInspector!, automatic: true, reviewerEvidence: "", captured: true,
+      compare: async () => {
+        comparisons++;
+        return { ...await input.localInspector!.compare(), mergeBase: null, error: "private diagnostic" };
+      } } });
+  assert.equal(comparisons, 2);
+  assert.equal(result.kind, "outcome");
+  assert.equal(result.outcome.status, "failed");
+  assert.equal(result.outcome.localInspector?.status, "blocked");
+  assert.match(result.outcome.output, /Restore missing comparison inputs/);
+  assert.doesNotMatch(result.outcome.output, /private diagnostic/);
+});
+
+test("reviewer dispatches only after comparison recovery and sends hard size limits to the session", async () => {
+  const input = preflight();
+  const local = input.localInspector!;
+  let comparisons = 0, calls = 0;
+  const result = await runCheck({ ...input, reserveRun: () => ({ granted: true, spent: 0, release() {} }),
+    localInspector: { ...local, automatic: true, reviewerEvidence: "", captured: true, hasArtifact: () => true,
+      compare: async () => ({ ...await local.compare(), error: ++comparisons === 1 ? "missing" : null }),
+      serial: async review => {
+        calls++;
+        assert.equal(review.comparison.head, input.headSha);
+        assert.equal(review.comparison.error, null);
+        return { kind: "incomplete", reason: "unsplittable", gapIds: ["0011223344556677"] };
+      } } });
+  assert.equal(comparisons, 2);
+  assert.equal(calls, 1);
+  assert.equal(result.kind, "outcome");
+  assert.equal(result.outcome.status, "failed");
+  assert.match(result.outcome.output, /generated files.*Gap 001122334455/);
+});
+
+test("reviewer evidence separates skipped checks and inherited submissions, scrubs before clipping and bounds output", () => {
+  const commit = "a".repeat(40);
+  const content = "const secret = '" + "unsafe".repeat(100) + "'\ncompatibility test passed";
+  const evidence = { reviewCommit: commit, artifacts: Array.from({ length: 100 }, (_, i) => ({
+    id: String(i), ordinal: i, displayName: "log", caption: "Compatibility " + i, repositoryScope: "repo-01" as const,
+    mimeType: "text/plain" as const, bytes: content.length, sha256: "b".repeat(64), content,
+    inheritedFrom: { round: 3, submissionId: "older", repositoryFingerprint: "old" },
+    availability: "retained" as const, prunedAt: null, createdAt: 1,
+  })) };
+  const packet = reviewerEvidence(evidence, [{ nodeId: "check", attemptId: "test", attempt: 1, slot: "typecheck",
+    status: "budget_spent", command: ["echo", "disabled"], exitCode: null, outputTail: "", omittedBytes: 0,
+    headSha: commit, note: "Skipped" }], 5);
+  assert.match(packet, /budget_spent.*echo disabled/);
+  assert.match(packet, /"round":3.*compatibility test passed/);
+  assert.match(packet, /further evidence omitted/);
+  assert.ok(Buffer.byteLength(packet) < 12100);
+  assert.doesNotMatch(packet, /unsafe/);
 });
 
 test("automatic Local Inspector distinguishes internal quota, query_budget, unsplittable, and token_exhausted reasons", async () => {

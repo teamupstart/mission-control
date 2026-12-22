@@ -518,7 +518,7 @@ test("Local Inspector capture preserves absent recovery policy on recapture and 
   assert.ok(baseline.store.listEvents(baseline.run.id).some(event => event.kind === "capture_resumed"));
   assert.equal(baseline.evidence().localInspectorPolicy, undefined);
   const fresh = await submit("fresh-local-review");
-  assert.equal(fresh.evidence().localInspectorPolicy, "automatic-v1");
+  assert.equal(fresh.evidence().localInspectorPolicy, "reviewer-v1");
   const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
   await WorkflowRepositoryArtifactService.forRoot(fresh.store).settled();
 });

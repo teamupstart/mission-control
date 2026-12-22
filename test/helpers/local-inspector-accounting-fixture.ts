@@ -108,9 +108,10 @@ export function repository(baseFiles: Record<string, string> = {}) {
 }
 
 /** Capture the submitted checkout as the submission's active repository artifact. */
-export async function capture(store: Store, submissionId: string, source: Source, localInspectorEnabled = true, automatic = false) {
-  const evidence = { ...context.evidence, headSha: source.head, reviewCommit: source.head,
-    localInspectorEnabled, ...(automatic && { localInspectorPolicy: "automatic-v1" }), contentTreeOid: source.tree };
+export async function capture(store: Store, submissionId: string, source: Source, localInspectorEnabled = true, automatic: boolean | "reviewer-v1" = false,
+  submitted?: WorkflowContextSnapshot["evidence"]["artifacts"]) {
+  const evidence = { ...context.evidence, ...(submitted && { artifacts: submitted }), headSha: source.head, reviewCommit: source.head,
+    localInspectorEnabled, ...(automatic && { localInspectorPolicy: automatic === true ? "automatic-v1" : automatic }), contentTreeOid: source.tree };
   const artifacts = WorkflowRepositoryArtifactService.forRoot(store);
   store.setSubmissionState(submissionId, "capturing");
   const candidate = await artifacts.prepare({ checkout: source.repo, sourceBase: source.base }, new AbortController().signal);

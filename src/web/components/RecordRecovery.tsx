@@ -129,8 +129,10 @@ export function RecordRecovery({ issue }: { issue: WorktreeCleanupIssue }) {
             {review ? <p>Publish this copy as the immutable archive for this submission. Other archives stay unchanged.</p> : <>
               <label>Recovered folder <input type="file" {...{ webkitdirectory: "" }} disabled={busy}
                 onChange={e => { setFiles(Array.from(e.currentTarget.files ?? [])); setConfirmed(false); }} /></label>
-              <label><input type="checkbox" checked={confirmed} disabled={busy || !files.length}
-                onChange={e => setConfirmed(e.currentTarget.checked)} /> I verified these files came from this submission.</label>
+              <Tooltip label="Confirm the source of the selected files before reviewing the copy">
+                <label><input type="checkbox" checked={confirmed} disabled={busy || !files.length}
+                  onChange={e => setConfirmed(e.currentTarget.checked)} /> I verified these files came from this submission.</label>
+              </Tooltip>
             </>}
           </>}
         </> : <>

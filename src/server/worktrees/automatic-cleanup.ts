@@ -473,6 +473,17 @@ export class WorktreeSweep {
     return this.projection?.cases.find(issue => issue.id === id && issue.recovery.recoveryAction);
   }
 
+  /** Include dismissed and paged cases that still offer copy import in Settings. */
+  recoverableArchivePaths() {
+    const paths = new Map<string, string>();
+    for (const { recovery, path } of this.projection?.cases ?? []) {
+      if (recovery.recoveryAction === "recover" && recovery.submission?.files.length) {
+        paths.set(recovery.submission.archiveId, path);
+      }
+    }
+    return paths;
+  }
+
   casePage(offset: number) {
     const cases = this.projection?.cases ?? [];
     return { issues: cases.slice(offset, offset + WORKTREE_CLEANUP_ISSUE_LIMIT),

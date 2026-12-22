@@ -674,6 +674,8 @@ export const CleanupTargetResult = CleanupSelection.extend({
   loss: ForceLoss.optional(),
   record: z.string().optional(),
   archiveIds: z.array(z.string()).optional(),
+  // History adds this from current cases. The saved receipt keeps the original obligations.
+  recoverableArchiveIds: z.array(z.string()).optional(),
   caseId: CleanupDigest, path: z.string().max(4096), repository: z.string().max(4096).nullable(),
   kind: z.enum(WORKTREE_CLEANUP_TARGET_KINDS),
   presence: CheckoutPresence,

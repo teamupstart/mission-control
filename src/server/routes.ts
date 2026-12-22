@@ -2601,7 +2601,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
     const offset = Number(c.req.query("offset") ?? 0);
     if (!Number.isSafeInteger(offset) || offset < 0) return c.json({ error: "Invalid offset" }, 400);
-    return c.json(cleanupHistory(offset));
+    const history = cleanupHistory(offset);
+    const recoverable = worktreeSweep?.recoverableArchivePaths();
+    for (const receipt of history.items) {
+      for (const target of receipt.targets) {
+        if (target.archiveIds && target.outcome !== "recovered") {
+          target.recoverableArchiveIds = target.archiveIds.filter(id => recoverable?.get(id) === target.path);
+        }
+      }
+    }
+    return c.json(history);
   });
 
   app.get("/api/worktrees/inbox-cleanup/cases", (c) => {

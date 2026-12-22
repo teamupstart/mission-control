@@ -1485,6 +1485,7 @@ test("record repair preserves the missing submission through restart and publish
   const history = dashboard.getByRole("region", { name: "Cleanup history" });
   await expect(history).toContainText("Record repaired. No files deleted.");
   await expect(history).toContainText(archive);
+  await expect(history).toContainText("Review archive recovery in Cleanup cases");
   await dashboard.setViewportSize({ width: 390, height: 844 });
   const recovery = dashboard.getByRole("region", { name: "Cleanup cases" }).getByRole("button", { name: "Review archive recovery" });
   await recovery.click();
@@ -1493,7 +1494,13 @@ test("record repair preserves the missing submission through restart and publish
   await recovery.click();
   const select = async () => {
     await dialog.getByLabel("Recovered folder").setInputFiles(folder);
-    await dialog.getByRole("checkbox").check();
+    const confirmation = dialog.getByRole("checkbox");
+    await confirmation.hover();
+    await expect(dashboard.locator(".tooltip", { hasText: "Confirm the source of the selected files" })).toBeVisible();
+    if (process.env.MC_E2E_EVIDENCE === "1") {
+      await dashboard.screenshot({ path: `${EVIDENCE}recovery-confirmation.png`, animations: "disabled" });
+    }
+    await confirmation.check();
     await dialog.getByRole("button", { name: "Review copy" }).click();
   };
   await select();
@@ -1505,6 +1512,7 @@ test("record repair preserves the missing submission through restart and publish
   await shoot(dashboard, "archive-recovery-narrow");
   await dialog.getByRole("button", { name: "Publish recovered copy" }).click();
   await expect(history).toContainText("Original submission published and verified.");
+  await expect(history).not.toContainText("Review archive recovery in Cleanup cases");
   expect(job()).toEqual({ status: "published", attempts: 231, source_unavailable: null });
   expect(readFileSync(join(repo, report), "utf8")).toBe(validReportHtml());
   await dashboard.setViewportSize({ width: 1440, height: 960 });

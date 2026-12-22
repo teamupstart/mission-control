@@ -26,7 +26,7 @@ function Batch({ receipt }: { receipt: CleanupReceipt }) {
     {receipt.targets.map(t => <div key={t.id}>
       <code>{t.path || "Path unknown"}</code>
       {t.record && <div>{t.record}</div>}
-      {t.archiveIds?.map(id => <div key={id}>Archive {id}{t.outcome !== "recovered" && " · Review archive recovery in Cleanup cases"}</div>)}
+      {t.archiveIds?.map(id => <div key={id}>Archive {id}{t.recoverableArchiveIds?.includes(id) && " · Review archive recovery in Cleanup cases"}</div>)}
       {t.stagingPath && <div>Recovery location <code>{t.stagingPath}</code></div>}
       <div>{outcomes[t.outcome]} · {presence[t.presence]}{t.freedBytes !== null && " · " + formatBytes(t.freedBytes) + " freed"}</div>
       {t.outcome !== "pending" && t.outcome !== "running" && <span>{cleanupReasons[t.reason]}</span>}
@@ -48,7 +48,7 @@ function useHistory(revision: number | undefined, offset: number) {
 export function CleanupHistoryPanel() {
   const state = useContext(CleanupContext);
   const [offset, setOffset] = useState(0);
-  const revision = state?.capability && state.revision !== undefined ? state.receiptRevision ?? 0 : undefined;
+  const revision = state?.capability ? state.revision : undefined;
   const page = useHistory(revision, offset);
   if (revision === undefined) return null;
   return <section className="wt-group" aria-label="Cleanup history">
@@ -73,7 +73,7 @@ export function CleanupResults({ state, selected, available, busy, setBusy }: {
   state: WorktreeCleanupAttentionState; selected: string[]; available: string[]; busy: boolean;
   setBusy: (checking: boolean) => void;
 }) {
-  const page = useHistory(state.receiptRevision ?? 0, 0);
+  const page = useHistory(state.revision ?? state.receiptRevision ?? 0, 0);
   const [result, setResult] = useState<CleanupReceipt | string | null>(null);
   const [checking, setChecking] = useState(false);
   const click = useClickToDismiss();

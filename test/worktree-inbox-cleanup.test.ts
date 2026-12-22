@@ -22,6 +22,7 @@ import {
   unknownRepoCleanupIssueId,
   WORKTREE_CLEANUP_ISSUE_LIMIT,
   CleanupCasePageSchema,
+  CleanupHistory,
   CleanupReceipt,
   CleanupReview,
   type InboxWorktreeCleanupResult,
@@ -2956,6 +2957,12 @@ test("record repair holds the submitted source through a late capture failure an
     targets: [{ id: issue.id, generation: issue.recovery!.generation }] }, "local");
   assert.equal(store.get(job.operationKey)?.status, "submitted");
   assert.equal((await service.execute({ action, requestId, token }, "local")).targets[0]?.outcome, "repaired");
+  const history = CleanupHistory.parse(await (await h.app.request("/api/worktrees/inbox-cleanup/history",
+    { headers: LOOPBACK_HEADERS })).json());
+  const repair = history.items.find(item => item.requestId === requestId)!.targets[0]!;
+  assert.ok(repair.archiveIds?.includes(peer.archiveId), "history preserves the sibling obligation");
+  assert.deepEqual(repair.recoverableArchiveIds, [job.archiveId]);
+  assert.equal(cleanupReceipt(requestId)!.targets[0]!.recoverableArchiveIds, undefined);
   assert.equal(getTask(task.id)?.worktreePath, null);
   assert.deepEqual(store.get(peer.operationKey), peer);
   store.markFailed(job.operationKey, "capture finished after repair");

@@ -431,11 +431,13 @@ export function VoiceSettingsPanel({
           </span>
         </div>
         <div className="kb-row-controls">
-          <label className="skill-switch">
-            <input type="checkbox" checked={config?.conversationRouting ?? false} disabled={!config}
-              aria-label="Conversation routing" aria-describedby="conversation-routing-cost"
-              onChange={event => void update({ conversationRouting: event.target.checked })} />
-          </label>
+          <Tooltip label="Take one announced question at a time from another session">
+            <label className="skill-switch">
+              <input type="checkbox" checked={config?.conversationRouting ?? false} disabled={!config}
+                aria-label="Conversation routing" aria-describedby="conversation-routing-cost"
+                onChange={event => void update({ conversationRouting: event.target.checked })} />
+            </label>
+          </Tooltip>
         </div>
       </div>}
       <div className="kb-row" data-anchor="voice/input-device">

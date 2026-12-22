@@ -81,6 +81,8 @@ for (const [mode, layout] of [["push-to-talk", "console"], ["always-on", "board"
         /Automatic starts with the first available key \(OpenAI Decisions\).*If that API fails.*same words to the other configured API.*OpenAI Decisions and Jev can both charge.*Codex.*API charges or subscription usage/,
       );
       await capture("voice-routing", page.locator('[data-anchor="voice/conversation-routing"]'), layout + "-cost");
+      await toggle.hover();
+      await expect(page.locator(".tooltip").filter({ hasText: "Take one announced question at a time" })).toBeVisible();
       await peer.goto(daemon.baseURL + "/#/fleet");
       const status = peer.locator(".vi-conversation");
       await put("voice/conversation", { generation: (await state()).conversation!.generation, action: "start", sessionId: finch.id });

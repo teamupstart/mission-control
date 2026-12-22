@@ -112,6 +112,47 @@ function fixture(t: test.TestContext, mode: "always-on" | "push-to-talk" = "push
 }
 
 for (const mode of ["push-to-talk", "always-on"] as const) {
+  for (const reason of ["expiry", "withdrawal", "opt-out"] as const) {
+    test(mode + " discards a possible guest answer decoded after " + reason, async t => {
+      t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+      const f = fixture(t, mode);
+      f.config.conversationRouting = true;
+      const review = f.file();
+      f.play(/Steve has/);
+      await drain();
+      t.mock.timers.tick(44_999);
+      const delayed = f.input(reason === "withdrawal" ? "SQLite" : "Use Postgres");
+      if (reason === "expiry") t.mock.timers.tick(1);
+      else {
+        if (reason === "withdrawal") review.status = "answered";
+        else f.config.conversationRouting = false;
+        f.call.revalidate();
+      }
+      f.call.accept(delayed, null);
+      await drain();
+      assert.deepEqual(f.rows, []);
+      assert.deepEqual(f.answers, []);
+      assert.equal(f.calls.length, 0);
+      assert.equal(f.call.current?.name, "Finch");
+      f.play(/Nothing sent/);
+      await f.say("Use Postgres");
+      assert.deepEqual(f.rows, [["Finch", "Use Postgres"]]);
+    });
+  }
+
+  test(mode + " keeps an unrelated instruction with Finch during guest withdrawal", async t => {
+    const f = fixture(t, mode);
+    f.config.conversationRouting = true;
+    const review = f.file();
+    f.play(/Steve has/);
+    const delayed = f.input("Keep checking the build");
+    review.status = "answered";
+    f.call.revalidate();
+    f.call.accept(delayed, null);
+    assert.deepEqual(f.rows, [["Finch", "Keep checking the build"]]);
+    assert.equal(f.calls.length, 0);
+  });
+
   test(mode + " default, mentions, unannounced targets, early yes, one SQLite commit and return", async t => {
     const f = fixture(t, mode);
     f.file();
@@ -306,6 +347,26 @@ for (const action of ["cancel", "guest loss", "opt-out", "primary loss", "switch
     }
   });
 }
+
+test("a withdrawn guest's delayed answer cannot be reassigned to another heard guest", async t => {
+  const f = fixture(t);
+  f.config.conversationRouting = true;
+  const review = f.file();
+  f.play(/Steve has/);
+  f.file("Luna");
+  f.play(/Luna has/);
+  const delayed = f.input("Use Postgres");
+  review.status = "answered";
+  // The release can arrive before the registry notification.
+  f.call.accept(delayed, null);
+  await drain();
+  f.play(/Nothing sent/);
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(f.rows, []);
+  await f.say("Use Postgres");
+  f.play(/^Finch or Luna\?$/);
+  assert.deepEqual(f.calls.map(c => c.count), [1]);
+});
 
 test("a third heard alert leaves only the two most recent guests alongside Finch", async t => {
   const f = fixture(t);

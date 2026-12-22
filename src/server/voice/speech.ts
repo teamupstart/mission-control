@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { monitorEventLoopDelay, performance, type IntervalHistogram } from "node:perf_hooks";
+import { monitorEventLoopDelay, type IntervalHistogram } from "node:perf_hooks";
 import { conversationLine } from "./conversation-answer.ts";
 import { VOICE_SPEECH_STOP_UNCONFIRMED, type VoiceCapability } from "@shared/voice.ts";
 import {
@@ -359,7 +359,7 @@ export class VoiceSpeechManager {
   private loopDelay?: IntervalHistogram;
   private loopDelayEnabled = false;
   private stallBeatTimer?: ReturnType<typeof setInterval>;
-  private lastLoopBeatAt?: number;
+  private lastLoopBeatNs?: bigint;
   private peakBeatGapMs = 0;
 
   constructor(private readonly deps: SpeechDeps) {
@@ -1359,14 +1359,17 @@ export class VoiceSpeechManager {
     }
     this.loopDelay.reset();
     this.peakBeatGapMs = 0;
-    this.lastLoopBeatAt = performance.now();
+    // Measure real event-loop stall time with process.hrtime.bigint() (same OS monotonic clock as
+    // monitorEventLoopDelay) so logical performance.now() mocks cannot synthesize fake stalls.
+    this.lastLoopBeatNs = process.hrtime.bigint();
     if (!this.stallBeatTimer) {
       this.stallBeatTimer = setInterval(() => {
-        const now = performance.now();
-        if (this.lastLoopBeatAt !== undefined) {
-          this.peakBeatGapMs = Math.max(this.peakBeatGapMs, Math.max(0, now - this.lastLoopBeatAt - STALL_PROBE_INTERVAL_MS));
+        const nowNs = process.hrtime.bigint();
+        if (this.lastLoopBeatNs !== undefined) {
+          const gapMs = Number(nowNs - this.lastLoopBeatNs) / 1e6 - STALL_PROBE_INTERVAL_MS;
+          this.peakBeatGapMs = Math.max(this.peakBeatGapMs, Math.max(0, gapMs));
         }
-        this.lastLoopBeatAt = now;
+        this.lastLoopBeatNs = nowNs;
       }, STALL_PROBE_INTERVAL_MS);
       this.stallBeatTimer.unref();
     }
@@ -1381,14 +1384,14 @@ export class VoiceSpeechManager {
       clearInterval(this.stallBeatTimer);
       this.stallBeatTimer = undefined;
     }
-    this.lastLoopBeatAt = undefined;
+    this.lastLoopBeatNs = undefined;
     this.peakBeatGapMs = 0;
   }
 
   private observedStallMs(expectedAt?: number) {
-    const inFlightStall = this.lastLoopBeatAt === undefined
+    const inFlightStall = this.lastLoopBeatNs === undefined
       ? 0
-      : Math.max(0, performance.now() - this.lastLoopBeatAt - STALL_PROBE_INTERVAL_MS);
+      : Math.max(0, Number(process.hrtime.bigint() - this.lastLoopBeatNs) / 1e6 - STALL_PROBE_INTERVAL_MS);
     const loopStall = this.deps.eventLoopStallMs
       ? this.deps.eventLoopStallMs()
       : Math.max(

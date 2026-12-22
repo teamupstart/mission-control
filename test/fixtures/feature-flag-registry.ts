@@ -3,6 +3,7 @@ export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as c
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const WORKFLOW_INBOX_CARDS_FLAG_ID = "workflow-inbox-cards" as const;
+export const WORKFLOW_STAGE_LEDGER_FLAG_ID = "workflow-inbox-stage-ledger" as const;
 export const WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID = "workflow-infrastructure-auto-retry" as const;
 export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as const;
 export const INSPECTOR_RECOVERY_FLAG_ID = "local-inspector-recovery" as const;

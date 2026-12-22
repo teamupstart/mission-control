@@ -633,6 +633,7 @@ for (const width of [1152, 390]) {
     const start = card(page).getByRole("button", { name: "Start next round", exact: true });
     const open = card(page).getByRole("button", { name: "Open run", exact: true });
     await expect(start).toHaveText("Start next round");
+    await expect(start).toHaveAccessibleDescription("Submit the current checkout for the next review round");
     await expect(start).toHaveAttribute("aria-keyshortcuts", "Meta+Enter Control+Enter");
     const footer = card(page).locator("footer");
     await expect(card(page).locator(".btn-primary")).toHaveCount(1);

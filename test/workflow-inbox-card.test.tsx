@@ -97,7 +97,7 @@ test("The selected ledger labels each artifact state and references only availab
     assert.ok(ledger);
     const html = renderToStaticMarkup(<WorkflowRunContent item={item} subject={{ name: "Review session", colorId: null }}
       moves={[]} ledger={ledger} onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
-    assert.match(html, /<summary>Failure evidence<\/summary>/);
+    assert.match(html, /<summary[^>]*>Failure evidence<\/summary>/);
     assert.deepEqual(html.match(/<p>stdout · [^<]+<\/p>/g), [`<p>stdout · ${label}</p>`], state);
     assert.equal(html.includes(" in run history"), state === "available", state);
   }
@@ -119,6 +119,6 @@ test("The selected ledger default starts the next round and carries the shown st
   const ledger = workflowStageLedger(detail, { redact: String, readArtifact: () => ({ state: "unavailable" }) })!;
   const html = renderToStaticMarkup(<WorkflowRunContent item={item} subject={{ name: "Review session", colorId: null }}
     moves={moves} ledger={ledger} onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
-  assert.match(html, /<footer[^>]*>.*Open run.*aria-keyshortcuts="Meta\+Enter Control\+Enter">Start next round<\/button><\/footer>/s);
+  assert.match(html, /<footer[^>]*>.*Open run.*aria-keyshortcuts="Meta\+Enter Control\+Enter"[^>]*>Start next round<\/button>.*<\/footer>/s);
   assert.equal(html.match(/btn-primary/g)?.length, 1);
 });

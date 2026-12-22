@@ -101,7 +101,9 @@ function LedgerMember({ member }: { member: WorkflowLedgerMember }) {
       ].filter(Boolean).join(" · ")}</p>
       <p>{failure.nextStep}</p>
       <details>
-        <summary>Failure evidence</summary>
+        <Tooltip label="Show redacted diagnostics and retained output">
+          <summary>Failure evidence</summary>
+        </Tooltip>
         {failure.evidence.excerpt ? <pre>{failure.evidence.excerpt}</pre>
           : <p>Excerpt {EVIDENCE_LABELS[failure.evidence.state].toLowerCase()}.</p>}
         {failure.evidence.truncated && <p>Excerpt truncated.</p>}
@@ -200,17 +202,29 @@ export function WorkflowRunContent({
       <InboxHead subject={subject}
         facts={[run.workflowName, ...(repo ? [repo] : []), `Round ${run.round} · ${budget} allowed`]}
         actions={<>
-          {ledger && (rules || cancellation) && <button type="button" className="btn btn-ghost"
-            aria-expanded={expanded === "more"} onClick={() => toggle("more")}>More</button>}
+          {ledger && (rules || cancellation) && (
+            <Tooltip label="Show workflow reminder and recovery actions">
+              <button type="button" className="btn btn-ghost" aria-expanded={expanded === "more"}
+                onClick={() => toggle("more")}>More</button>
+            </Tooltip>
+          )}
           <Tooltip label="Hide this stop without changing the run">
             <button type="button" className="btn btn-ghost" disabled={busy} onClick={onDismiss}>Dismiss</button>
           </Tooltip>
         </>} />
       {ledger && expanded === "more" && <div className="inbox-actions" role="group" aria-label="More workflow actions">
-        {rules && <button type="button" className="btn btn-ghost" disabled={busy}
-          onClick={() => toggle("later")}>Remind me later</button>}
-        {cancellation && <button type="button" className="btn btn-ghost" disabled={busy}
-          onClick={() => void execute(cancellation)}>{cancellation.label}</button>}
+        {rules && (
+          <Tooltip label="Choose when this stop returns to the Inbox">
+            <button type="button" className="btn btn-ghost" disabled={busy}
+              onClick={() => toggle("later")}>Remind me later</button>
+          </Tooltip>
+        )}
+        {cancellation && (
+          <Tooltip label={cancellation.explanation ?? "End this workflow run"}>
+            <button type="button" className="btn btn-ghost" disabled={busy}
+              onClick={() => void execute(cancellation)}>{cancellation.label}</button>
+          </Tooltip>
+        )}
         {cancellation && /open (?:a )?PR/.test(cancellation.label) &&
           <p className="dim">Ends workflow review and hands publication to the session.</p>}
       </div>}
@@ -265,9 +279,13 @@ export function WorkflowRunContent({
         <Tooltip label="View the full workflow history on the Runs page">
           <button type="button" className="btn" onClick={() => onOpenRun(run.id)}>Open run</button>
         </Tooltip>
-        {next && <button className="btn btn-primary" type="button" data-dialog-default
-          data-dialog-default-outside-entry aria-keyshortcuts="Meta+Enter Control+Enter"
-          disabled={busy || accepted} onClick={() => void execute(next)}>Start next round</button>}
+        {next && (
+          <Tooltip label="Submit the current checkout for the next review round">
+            <button className="btn btn-primary" type="button" data-dialog-default
+              data-dialog-default-outside-entry aria-keyshortcuts="Meta+Enter Control+Enter"
+              disabled={busy || accepted} onClick={() => void execute(next)}>Start next round</button>
+          </Tooltip>
+        )}
         {!ledger && rules && (
           <Tooltip label="Choose when this stop returns to the Inbox">
             <button type="button" className="btn btn-ghost" disabled={busy} aria-expanded={expanded === "later"}

@@ -17,6 +17,56 @@ const binding = join(process.env.HOME, "native.json");
 const write = (frame) => console.log(JSON.stringify({ jsonrpc: "2.0", ...frame }));
 const notify = (notification, scope = sessionId) => write({ method: "droid.session_notification", params: { sessionId: scope, notification } });
 const invoke = (id, name = "Execute") => notify({ type: "tool_call", toolUse: { type: "tool_use", id, name, input: { command: "do not record this command" } } });
+// A minimal stdio MCP client, enough to model Droid connecting a passed server asynchronously.
+let mcp = null;
+function startMcp(server) {
+  assert.equal(server.name, "mission-control");
+  const env = { ...process.env, ...server.env };
+  writeFileSync("registration.json", JSON.stringify({ keys: Object.keys(server.env).sort(), childKey: env.FACTORY_API_KEY ?? null }));
+  const child = spawn(server.command, server.args, { env, stdio: ["pipe", "pipe", "pipe"] });
+  child.stderr.on("data", (chunk) => appendFileSync("mcp-stderr.log", chunk));
+  child.on("exit", (code) => appendFileSync("mcp-stderr.log", "exit " + code + "\n"));
+  const waiting = new Map();
+  let next = 1;
+  const state = { child, tools: null, polls: 0 };
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    const frame = JSON.parse(line);
+    waiting.get(frame.id)?.(frame);
+  });
+  const rpc = (method, params) => new Promise((resolve) => {
+    const id = next++;
+    waiting.set(id, resolve);
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+  });
+  state.call = async (name, args) => (await rpc("tools/call", { name, arguments: args })).result;
+  void (async () => {
+    await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-droid", version: "1" } });
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    state.tools = (await rpc("tools/list", {})).result.tools.map((tool) => tool.name);
+  })();
+  return state;
+}
+const stopMcp = () => { mcp?.child.kill(); mcp = null; };
+process.on("exit", stopMcp);
+const expectedMissionTools = (server) => [...new Set(server.env.MISSION_MCP_ALLOWED_CALLS.split(",").map((call) => call.split(":")[0]))];
+const mcpServer = (list) => ({
+  name: "mission-control", status: "connected", source: "runtime", isManaged: false, serverType: "stdio", ...list,
+});
+function mcpServers() {
+  if (!mcp || mode === "mcp-never") return [];
+  if (mode === "mcp-failed" || existsSync("fail-mcp")) return [mcpServer({ status: "failed" })];
+  if (mode === "mcp-connecting-forever") return [mcpServer({ status: "connecting" })];
+  if (mode === "mcp-shadow") return [mcpServer({ source: "user" })];
+  mcp.polls++;
+  return [mcpServer(mcp.tools === null || mcp.polls < 3 ? { status: "connecting" } : {})];
+}
+function mcpTools() {
+  if (!mcp?.tools) return [];
+  let names = mcp.tools;
+  if (mode === "mcp-stale") names = [...names, "control_session"];
+  if (mode === "mcp-missing-tool") names = names.slice(1);
+  return names.map((name) => ({ serverName: "mission-control", name, isEnabled: !(mode === "mcp-disabled-tool" && name === "report_status") }));
+}
 const tokenUsage = { inputTokens: 10, outputTokens: 8, cacheReadTokens: 4, cacheCreationTokens: 2, thinkingTokens: 1 };
 let sessionId;
 let turnId;
@@ -31,6 +81,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   assert.equal(factoryProtocolVersion, "1.406.0");
   if (type === "response") {
     appendFileSync("calls.jsonl", JSON.stringify({ method: "answer", id, result }) + "\n");
+    if (typeof id === "string" && id.startsWith("mission-permission-")) {
+      const outcome = result.selectedOption === "proceed_once" && mcp
+        ? await mcp.call(id.slice("mission-permission-".length), { activity: "fixture status" })
+        : { denied: true };
+      writeFileSync("mission-result.json", JSON.stringify(outcome));
+      notify({ type: "agent_turn_completed", turnId, reason: "completed" });
+      continue;
+    }
     if (id === "permission-activity") {
       writeFileSync("approval-answered", "");
       while (!existsSync("release-result")) await delay(10);
@@ -58,6 +116,16 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === "droid.initialize_session" || method === "droid.load_session") {
     assert.equal(params.autoRejectPermissionRequests, false);
     assert.equal(params.disableBuiltinSkills, true);
+    if (params.mcpServers) {
+      assert.equal(params.mcpServers.length, 1);
+      stopMcp();
+      if (mode.startsWith("mcp")) {
+        const server = params.mcpServers[0];
+        mcp = startMcp(server);
+        mcp.expected = expectedMissionTools(server);
+        if (mode === "mcp-missing-tool" || mode === "mcp-disabled-tool") assert.ok(mcp.expected.length > 1);
+      }
+    }
     sessionId = params.sessionId;
     assert.equal(basename(process.env.HOME), "factory-droid-" + sessionId);
     if (method === "droid.initialize_session") {
@@ -79,6 +147,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       const messages = history ? [history.slice(mode === "oversized-history" ? -(1024 * 1024) : -params.maxBytes)] : [];
       write({ id, result: { cwd: mode === "elsewhere" ? process.env.HOME : stored.cwd, settings: stored.settings, messages } });
     }
+  } else if (method === "droid.list_mcp_servers") {
+    write({ id, result: { servers: mcpServers(), summary: { total: 1, connected: 1, connecting: 0, failed: 0 } } });
+  } else if (method === "droid.list_mcp_tools") {
+    write({ id, result: { tools: mcpTools() } });
   } else if (method === "droid.get_context_stats") {
     const used = readUsed();
     const post = used === 1000;
@@ -106,6 +178,23 @@ for await (const line of createInterface({ input: process.stdin })) {
     const delta = (textDelta) => notify({
       type: "assistant_text_delta", messageId: "reply-" + turnId, blockIndex: 0, textDelta,
     });
+    if (params.text.startsWith("mission-")) {
+      const tool = params.text === "mission-other" ? "control_session" : "report_status";
+      write({
+        type: "request", factoryApiVersion: "1.0.0", id: "mission-permission-" + tool,
+        method: "droid.request_permission",
+        params: {
+          toolUses: [{
+            toolUse: { type: "tool_use", id: "mission-call", name: "mission-control___" + tool, input: { activity: "fixture status" } },
+            confirmationType: "mcp_tool",
+            details: { type: "mcp_tool", toolName: "mission-control___" + tool, impactLevel: "low", serverName: "mission-control", actualToolName: tool },
+          }],
+          options: [{ label: "Allow", value: "proceed_once" }, { label: "Never", value: "cancel" }],
+        },
+      });
+      write({ id, result: {} });
+      continue;
+    }
     if (params.text.startsWith("permission") || params.text === "interrupt" || params.text === "ask") {
       // Request before the acknowledgement exercises independent request ids and deferred display.
       const activity = params.text === "permission-activity";
@@ -173,6 +262,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     write({ id, result: {} });
   } else if (method === "droid.close_session") {
+    stopMcp();
     if (mode === "descendant") {
       const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 60_000)"], { stdio: "ignore" });
       child.unref();

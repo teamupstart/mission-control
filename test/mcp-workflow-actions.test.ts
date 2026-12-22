@@ -1346,9 +1346,10 @@ test("MCP retries readiness with new proof, overrides gaps, and recovers failed 
 
 test("get_workflow_run gives a read-only inspector redacted stage evidence without recovery authority", async t => {
   const f = await fixture(t);
+  // One override restores the full flag configuration after this test.
   overrideFeatureFlag(t, WORKFLOW_INBOX_CARDS_FLAG_ID, true);
-  overrideFeatureFlag(t, "workflow-inbox-stage-ledger", true);
-  overrideFeatureFlag(t, WORKFLOW_SESSION_RECOVERY_FLAG_ID, true);
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: "workflow-inbox-stage-ledger", enabled: true }).ok);
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_SESSION_RECOVERY_FLAG_ID, enabled: true }).ok);
   const owner = f.registry.registerSdkSession({ id: `sdk:stage-ledger-owner-${randomUUID()}`,
     agent: "claude", name: "Review owner", cwd: home, gitRoot: home, repoRoot: home, agentSessionId: `native-${randomUUID()}` });
   const { run, version } = f.seed(owner.id);

@@ -1,5 +1,6 @@
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
 import type { InspectorState } from "../useInspector.ts";
+import { Tooltip } from "./Tooltip.tsx";
 
 export function LocalReviewNotice({
   inspector,
@@ -24,9 +25,14 @@ export function LocalReviewNotice({
       {status === "warning" && authState === "unverified" &&
         " The first local review will check your Antigravity sign-in."}
       {onNavigate && (
-        <>{" "}<button type="button" className="settings-link" onClick={() => onNavigate("models", "models/inspector")}>
-          Open it in Models →
-        </button></>
+        <>
+          {" "}
+          <Tooltip label="Open Settings > Models and flash GitHub Inspector's row">
+            <button type="button" className="settings-link" onClick={() => onNavigate("models", "models/inspector")}>
+              Open it in Models →
+            </button>
+          </Tooltip>
+        </>
       )}
     </p>
   );

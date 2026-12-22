@@ -266,7 +266,9 @@ test.describe("missing prerequisites", () => {
     await expect(local).toContainText("read-only repository MCP tools");
     await expect(local).toContainText("GEMINI_API_KEY");
     await screenshot(local, "inspector-settings");
-    await local.getByRole("button", { name: "Open it in Models →" }).click();
+    const openModels = local.getByRole("button", { name: "Open it in Models →" });
+    await expect(openModels).toHaveAccessibleDescription("Open Settings > Models and flash GitHub Inspector's row");
+    await openModels.click();
     await expect(notice).toBeInViewport();
     await expect(notice).toContainText("GEMINI_API_KEY");
     await provider.selectOption("codex");

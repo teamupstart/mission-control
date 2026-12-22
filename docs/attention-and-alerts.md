@@ -580,7 +580,7 @@ later audit does not raise them again.
   **Send** in its message box; **Clean up selected** on a worktree cleanup card while no question
   is typed.
 - **Mouse behavior is unchanged for the newly bound buttons that act on a live session or form.**
-  **Submit answers**, the stuck-session primaries and its **Send**, **Submit fresh capture**,
+  **Mark N read**, **Submit answers**, the stuck-session primaries and its **Send**, **Submit fresh capture**,
   **Submit now** (voice) and **Clean up selected** carry `data-keeps-inbox-open`: the shortcut and a
   click behave alike, and neither closes the inbox when it leaves nothing in it (the all-clear pane
   shows instead). Reply and Report submits keep closing it, as they always did.

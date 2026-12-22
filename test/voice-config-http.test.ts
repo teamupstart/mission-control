@@ -56,6 +56,21 @@ beforeEach(() => {
   frames.length = 0;
 });
 
+test("routing needs a separate dashboard edit in the preview and opt-out survives reload", async () => {
+  const write = (patch: unknown) => json("/api/voice/config", "PUT", patch);
+  setFlag("voice-conversation", false);
+  assert.equal((await write({ conversationRouting: true })).status, 404);
+  setFlag("voice-conversation", true);
+  assert.equal(reloadVoiceConfig().conversationRouting, false);
+  assert.equal((await write({ conversationRouting: true, decisionProvider: "jev" })).status, 400);
+  assert.equal((await write({ conversationRouting: "true" })).status, 400);
+  assert.equal((await write({ conversationRouting: true })).status, 200);
+  assert.equal(reloadVoiceConfig().conversationRouting, true);
+  setFlag("voice-conversation", false);
+  assert.equal((await write({ conversationRouting: false })).status, 200);
+  assert.equal(reloadVoiceConfig().conversationRouting, false);
+});
+
 test("config snapshots advance across a cancel-window edit at the same provider revision", async () => {
   const snapshot = async () => {
     const result = await json("/api/voice/config", "GET", undefined, { "x-voice-provider-revision": "read" });

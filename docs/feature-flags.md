@@ -161,6 +161,9 @@ after readback starts. Protected decisions stay manual. Switching the preview
 off restores ordinary spoken delivery and announcement preferences. Turning off the preview
 or either prerequisite ends the call in every window. It leaves accepted work, drafts,
 the written transcript and inbox items in place. Turning it on again requires a new start.
+The preview never enables [Conversation routing](voice.md#conversation-routing).
+Choose it separately in **Settings > Voice > Listening** to hear other sessions’
+new questions. Turn it off there to return to a single speaker.
 See [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview).
 
 ## What's new cards

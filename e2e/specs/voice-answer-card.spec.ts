@@ -75,7 +75,7 @@ test("answer, correct, cancel and submit through a question card or its countdow
   await expect(footer).toContainText("B · Postgres");
   await expect(card.locator(".vh-foot")).toHaveCount(0);
   await expect(footer.getByRole("button", { name: "Cancel" })).toHaveAccessibleDescription("Cancel this pending voice answer");
-  await expect(footer.getByRole("button", { name: "Submit now" })).toHaveAccessibleDescription("Submit this voice answer before the countdown ends");
+  await expect(footer.getByRole("button", { name: "Submit now" })).toHaveAccessibleDescription("Submit this voice answer before the countdown ends (Cmd+Enter)");
   await expect(footer).toContainText(/submits in [1-4]s/);
   await expectStyle(footer, footStyle);
   await captureCard(row, "answer-countdown");
@@ -167,7 +167,17 @@ test("the held message and open question teach named dictation without punctuati
   await expect(dialog.getByRole("textbox")).toHaveValue("Postgres");
   const footer = dialog.getByRole("status").filter({ hasText: "Submit now" });
   await expect(footer.getByRole("button", { name: "Cancel" })).toBeVisible();
-  await footer.getByRole("button", { name: "Submit now" }).click();
+  // Submit now is the dialog's default while a voice answer is pending, so the keyboard presses it.
+  const submitNow = footer.getByRole("button", { name: "Submit now" });
+  await expect.soft(submitNow).toHaveAttribute("data-dialog-default", "keep-open");
+  await submitNow.focus();
+  // The countdown also submits the answer when it runs out, so the answer arriving proves nothing
+  // about the press. The press itself is the explicit send-now request, made while the countdown
+  // is still running (the footer still shows its seconds).
+  await expect(footer).toContainText(/submits in/);
+  const sentNow = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname.endsWith("/send-now"));
+  await page.keyboard.press("ControlOrMeta+Enter");
+  expect(new URL((await sentNow).url()).pathname).toContain("/send-now");
   await expect.poll(async () => (await (await page.request.get(daemon.baseURL + "/api/reviews/" + id)).json()).response).toBe("Postgres");
 });
 

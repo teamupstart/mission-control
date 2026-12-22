@@ -232,7 +232,7 @@ test("under Focused Inbox, Cmd+Enter presses Mark N read on a conversation card,
   // The second conversation, with one original selected: that original's Mark read takes the shortcut.
   await pane.getByRole("button", { name: "Show 2 originals" }).click();
   await pane.getByRole("button", { name: /^Select reply 2 of 2/ }).click();
-  await expect(pane.getByRole("button", { name: "Mark 2 read" })).not.toHaveAttribute("data-dialog-default", "true");
+  await expect(pane.getByRole("button", { name: "Mark 2 read" })).not.toHaveAttribute("data-dialog-default", /.*/);
   await expect(pane.locator("[data-dialog-default]")).toHaveCount(1);
   await page.keyboard.press("ControlOrMeta+Enter");
   await expect.poll(() => [stateOf(daemon, "charlie"), stateOf(daemon, "delta")]).toEqual(["filed", "handled"]);
@@ -443,6 +443,31 @@ test("a pending Mark N read press (a keep-open default) retires the last 'Moved 
   await expect.poll(() => [stateOf(daemon, "bravo"), stateOf(daemon, "charlie")], { timeout: 30_000 }).toEqual(["handled", "handled"]);
 
   // Nothing is left, and a keep-open press never closes the inbox: it stays on its all-clear line.
+  await expect(inbox).toBeVisible();
+  await expect(pane).toContainText("You are all clear.");
+});
+
+test("a keep-open Mark N read does not close the inbox through the marker an earlier submit left on the group", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await setFlag(daemon, "focused-inbox", true);
+  await seeded(page, daemon, ["alpha", "bravo", "charlie"], () => "conv:first");
+  const inbox = await openInbox(page, daemon);
+  const pane = inbox.getByRole("region", { name: "Selected item" });
+
+  // An original is marked read through its own card (a normal submit): the group stays selected and
+  // carries the submit marker, with two unread Replies left in it.
+  await pane.getByRole("button", { name: "Show 3 originals" }).click();
+  await pane.getByRole("button", { name: /^Select reply 1 of 3/ }).click();
+  await pane.getByRole("article", { name: /Reply: Reply alpha text\./ }).getByRole("button", { name: "Mark read" }).click();
+  await expect.poll(() => stateOf(daemon, "alpha")).toBe("handled");
+  const markRest = pane.getByRole("button", { name: "Mark 2 read" });
+  await expect(markRest).toBeVisible();
+  await expect(inbox).toBeVisible();
+
+  // The group's keep-open Mark N read clears the last of the inbox. It must not close it through the earlier marker.
+  await markRest.click();
+  await expect.poll(() => [stateOf(daemon, "bravo"), stateOf(daemon, "charlie")]).toEqual(["handled", "handled"]);
   await expect(inbox).toBeVisible();
   await expect(pane).toContainText("You are all clear.");
 });

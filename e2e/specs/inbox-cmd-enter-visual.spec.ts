@@ -139,7 +139,7 @@ for (const skin of ["orca-dark", "orca-light"] as const) {
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Tab");
     await expect(markAll).toBeFocused();
-    await expect(markAll).not.toHaveAttribute("data-dialog-default", "true");
+    await expect(markAll).not.toHaveAttribute("data-dialog-default", /.*/);
     await expect(page.locator(".tooltip", { hasText: "listed unread replies" }).first()).toBeVisible();
     await expect(page.locator(".tooltip", { hasText: "(Cmd+Enter)" })).toHaveCount(0);
     await capture(page, inbox, `${skin}-04-group-tooltip-original-selected`);

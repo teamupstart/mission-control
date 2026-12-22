@@ -270,8 +270,9 @@ export function InboxSplitView({
       const button = dialogSubmitButton(target);
       if (button) {
         // A "keep-open" press is not the entry's submit (it never closes the inbox), but it is a press:
-        // a pending or refused one retires the last "Moved on" line like any other.
-        if (!keepsInboxOpen(button)) submitted.current = selectedRef.current;
+        // a pending or refused one retires the last "Moved on" line like any other, and it clears the
+        // marker an earlier submit left on this entry, so it cannot close the inbox through it.
+        submitted.current = keepsInboxOpen(button) ? null : selectedRef.current;
         pressRef.current += 1;
         setPressSeq(pressRef.current);
       }

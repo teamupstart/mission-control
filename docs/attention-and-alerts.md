@@ -602,6 +602,13 @@ later audit does not raise them again.
   `inbox-worktree-cleanup.spec.ts` (**Clean up selected**). The stuck row's **Nudge**,
   **Continue**, **Resubmit** and **Push** share one component and are asserted as defaults in
   `test/stuck-card.test.ts`.
+- **Accepted corner cases, not to be raised again.** The in-flight guard on **Mark read** and **Send**
+  lives in the open card, so if you start **Mark read**, select a different entry before its response
+  arrives, and come back to the same unread item, the card is rebuilt and a second press in that
+  window can send a second request. And a conversation card's **Mark N read**, clicked while an
+  original's **Send** is still pending, passes that original to the batch read with the others. Both
+  need a request still in flight at the moment of the second action; the operator decided on
+  2026-12-22 to accept them rather than keep pending state in a shared store.
 - **A box that names a button.** In a reply or follow-up box the shortcut sends the words while the
   box holds some. In a stuck card's message box and a worktree cleanup question box the box owns the
   shortcut even while empty (it does nothing), so a stray press cannot reach the card's primary.

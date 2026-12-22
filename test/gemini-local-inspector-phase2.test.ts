@@ -16,6 +16,10 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-gemini-local-inspector-p2-");
 process.env.MISSION_HOME = home;
+process.env.MISSION_AGY_BIN = join(home, "missing-agy");
+delete process.env.GEMINI_API_KEY;
+delete process.env.GOOGLE_API_KEY;
+delete process.env.GOOGLE_GENAI_USE_VERTEXAI;
 
 const { closeDb, openDb } = await import("../src/server/db.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
@@ -56,8 +60,6 @@ const {
   repositoryProviderError,
   repositoryWorkerResult,
 } = await import("../src/server/workflows/persona-workload/providers.ts");
-const { runGeminiSdkRepositoryWorkload } = await import("../src/server/workflows/persona-workload/gemini-sdk-provider.ts");
-const { runGeminiAgyRepositoryWorkload } = await import("../src/server/workflows/persona-workload/gemini-agy-provider.ts");
 const { LocalPersonaWorkloadExecutor } = await import("../src/server/workflows/persona-workload/executor.ts");
 const {
   INSPECTOR_REPOSITORY_PROVIDERS,
@@ -510,10 +512,9 @@ test("reportInspectorSpend maps canonical 5-field GeminiWorkloadUsage and applie
   }
 });
 
-test("GEMINI_LOCAL_INSPECTOR_READY starts false and stubbed Gemini provider entrypoints fail closed with unsupported_transport", async () => {
-  assert.equal(GEMINI_LOCAL_INSPECTOR_READY, false);
-  assert.equal(isGeminiLocalInspectorActive({}), false);
-  assert.equal(isGeminiLocalInspectorActive({ MISSION_GEMINI_LOCAL_INSPECTOR_TEST: "1" }), true);
+test("Gemini dispatches both Local Inspector transports and enforces their prerequisites", async () => {
+  assert.equal(GEMINI_LOCAL_INSPECTOR_READY, true);
+  assert.equal(isGeminiLocalInspectorActive(), true);
 
   const launch = {
     request: baseInspectorRequest({ execution: { provider: "gemini", model: "gemini-2.5-pro", transport: "sdk" } }),
@@ -525,20 +526,9 @@ test("GEMINI_LOCAL_INSPECTOR_READY starts false and stubbed Gemini provider entr
   };
 
   await assert.rejects(() => REPOSITORY_PROVIDERS.gemini(launch), (error: unknown) =>
-    error instanceof RepositoryCapabilityError && error.reason === "unsupported_transport",
-  );
-  await assert.rejects(() => REPOSITORY_PROVIDERS.gemini({
-    ...launch,
-    request: baseInspectorRequest({ execution: { provider: "gemini", model: "gemini-2.5-pro", transport: "headless" } }),
-  }), (error: unknown) =>
-    error instanceof RepositoryCapabilityError && error.reason === "unsupported_transport",
-  );
-  // Phase 3 implemented the SDK provider: direct invocation without credentials fails closed with authentication.
-  await assert.rejects(() => runGeminiSdkRepositoryWorkload(launch), (error: unknown) =>
     error instanceof ProviderFailure && error.kind === "authentication",
   );
-  // Phase 4 implemented the headless provider: direct invocation with an unverified binary fails closed with unverified_build.
-  await assert.rejects(() => runGeminiAgyRepositoryWorkload({
+  await assert.rejects(() => REPOSITORY_PROVIDERS.gemini({
     ...launch,
     request: baseInspectorRequest({ execution: { provider: "gemini", model: "gemini-2.5-pro", transport: "headless" } }),
   }), (error: unknown) =>
@@ -934,7 +924,7 @@ test("runtime capability, auth, and quota diagnostics name actionable Gemini rem
   assert.ok(headlessQuota.includes(AGY_QUOTA_REMEDY));
 });
 
-test("runSerialInspector fails closed with actionable Gemini diagnostics when gated or flag-off instead of opaque capability error", async () => {
+test("runSerialInspector fails closed with actionable Gemini diagnostics when prerequisites are missing or flag-off instead of opaque capability error", async () => {
   const { runSerialInspector } = await import("../src/server/workflows/local-inspector-serial.ts");
   const { WorkflowStore } = await import("../src/server/workflows/store.ts");
   const { RepositoryReview } = await import("../src/server/workflows/repository-review.ts");
@@ -973,7 +963,8 @@ test("runSerialInspector fails closed with actionable Gemini diagnostics when ga
     threshold: "major" as const,
   };
 
-  // Gated Gemini run
+  // The fixture has no agy binary.
+  setLlmConfig({ geminiTransport: "headless" });
   const gated = await runSerialInspector({
     ...baseRuntime,
     resolve: async () => ({
@@ -1005,7 +996,7 @@ test("runSerialInspector fails closed with actionable Gemini diagnostics when ga
   }
 });
 
-test("ordinary Local Inspector (WorkflowEngine without automatic recovery) fails closed with actionable Gemini diagnostics when gated or flag-off", async (t) => {
+test("ordinary Local Inspector (WorkflowEngine without automatic recovery) fails closed with actionable Gemini diagnostics when prerequisites are missing or flag-off", async (t) => {
   const { WorkflowEngine } = await import("../src/server/workflows/engine.ts");
   const { seed, repository, capture, localExecutor } = await import("./helpers/local-inspector-accounting-fixture.ts");
 
@@ -1060,7 +1051,6 @@ test("ordinary Local Inspector (WorkflowEngine without automatic recovery) fails
     };
   };
 
-  // 1. Gated Gemini on headless transport (GEMINI_LOCAL_INSPECTOR_READY = false).
   const headless = await runOrdinaryCase("ord-gem-headless", () => {
     applyFeatureFlagIntent({ kind: "flag", id: "gemini-integration", enabled: true });
     setLlmConfig({ geminiTransport: "headless" });
@@ -1068,10 +1058,9 @@ test("ordinary Local Inspector (WorkflowEngine without automatic recovery) fails
   });
   assert.equal(headless.providerCalls, 0);
   assert.equal(headless.spent, 0);
-  assert.match(headless.error, /Gemini \(Antigravity CLI headless transport\).*Settings > Models/);
+  assert.match(headless.error, /Gemini.*requires the Antigravity CLI.*Settings > Models/);
   assert.doesNotMatch(headless.error, /Check the missing evidence and submit a fresh snapshot/);
 
-  // 2. Gated Gemini on SDK transport (GEMINI_LOCAL_INSPECTOR_READY = false).
   const sdk = await runOrdinaryCase("ord-gem-sdk", () => {
     applyFeatureFlagIntent({ kind: "flag", id: "gemini-integration", enabled: true });
     setLlmConfig({ geminiTransport: "sdk" });
@@ -1079,7 +1068,7 @@ test("ordinary Local Inspector (WorkflowEngine without automatic recovery) fails
   });
   assert.equal(sdk.providerCalls, 0);
   assert.equal(sdk.spent, 0);
-  assert.match(sdk.error, /Gemini \(Gen AI SDK transport\).*Settings > Models/);
+  assert.match(sdk.error, /Gemini SDK transport needs GEMINI_API_KEY.*Settings > Models/);
   assert.doesNotMatch(sdk.error, /Check the missing evidence and submit a fresh snapshot/);
 
   // 3. gemini-integration feature flag disabled while Inspector is configured on Gemini.

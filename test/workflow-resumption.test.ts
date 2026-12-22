@@ -2832,6 +2832,7 @@ test("an Inbox resubmit revalidates coverage after its repository probe", async 
   overrideFeatureFlag(t, "workflow-inbox-stage-ledger", true);
   const h = await personaFeedbackRun("inbox-probe", "v-inbox-probe", "manual");
   t.after(() => h.manager.stop());
+  reportIdle(h, "inbox-probe", h.agentSessionId, h.paneId);
   const expectations = () => {
     const run = h.manager.runs().find(({ id }) => id === h.runId);
     assert.ok(run?.attention);

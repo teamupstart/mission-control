@@ -11,7 +11,7 @@ import type {
   WorkStreamTaskHistoryPage,
 } from "@shared/work-stream.ts";
 import { newRequestId } from "./request-id.ts";
-import { CleanupCasePageSchema, CleanupHistory, CleanupReceipt, CleanupReview, type CleanupPreviewRequest } from "@shared/worktree-automatic-cleanup.ts";
+import { ForceChoices, CleanupCasePageSchema, CleanupHistory, CleanupReceipt, CleanupReview, type CleanupPreviewRequest } from "@shared/worktree-automatic-cleanup.ts";
 import {
   RepoSetupChoiceAnswerSchema,
   RepoSetupNeverListSchema,
@@ -531,34 +531,57 @@ export async function readCleanupHistory(offset: number) {
   return result.success ? result.data : null;
 }
 
-export async function readCleanupReceipt(requestId: string) {
+function matchingReceipt(data: unknown, requestId: string, action: CleanupReceipt["action"]) {
+  const receipt = CleanupReceipt.safeParse(data).data;
+  return receipt?.requestId === requestId && receipt.action === action ? receipt : null;
+}
+
+export async function readCleanupReceipt(requestId: string, action: CleanupReceipt["action"]) {
   const read = await fetchJsonWithSignal<unknown>(cleanupPath + "operations/" + requestId, AbortSignal.timeout(15_000));
-  const result = CleanupReceipt.safeParse(read);
-  return result.success && result.data.requestId === requestId ? result.data : null;
+  return matchingReceipt(read, requestId, action);
+}
+
+export async function readForceChoices() {
+  const response = await fetchJsonWithSignal<unknown>(cleanupPath + "force-choices", AbortSignal.timeout(15_000));
+  return ForceChoices.safeParse(response).data ?? [];
+}
+
+const postCleanup = (step: string, data: unknown) => actionFetch(cleanupPath + step, {
+  method: "POST", headers: { "content-type": "application/json" },
+  body: JSON.stringify(data), signal: AbortSignal.timeout(15_000),
+});
+
+export async function prepareCleanup(action: CleanupPreviewRequest["action"], targets: CleanupPreviewRequest["targets"]) {
+  const requestId = newRequestId();
+  const preview = await postCleanup("preview", { requestId, action, targets });
+  if (!preview.ok) throw new Error("Review unavailable");
+  const review = CleanupReview.parse(await preview.json());
+  if (review.action !== action || review.requestId !== requestId || review.targets.length !== targets.length ||
+      review.targets.some((t, i) => t.id !== targets[i]?.id || t.generation !== targets[i]?.generation ||
+        (action === "force" && t.outcome === "ready" && !t.loss))) {
+    throw new Error("Review does not match the selection");
+  }
+  return review;
+}
+
+export async function cancelForceReview({ requestId, token }: CleanupReview) {
+  try { await postCleanup("cancel", { requestId, action: "force", token }); }
+  catch { /* The daemon releases abandoned reviews on expiry. */ }
 }
 
 export async function checkOrdinaryCleanup(targets: CleanupPreviewRequest["targets"]) {
-  const requestId = newRequestId();
-  const action = "ordinary";
-  const post = (step: string, data: unknown) => actionFetch(cleanupPath + step, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify(data), signal: AbortSignal.timeout(15_000),
-  });
-  const preview = await post("preview", { requestId, action, targets });
-  if (!preview.ok) throw new Error("Review unavailable");
-  const review = CleanupReview.parse(await preview.json());
-  if (review.requestId !== requestId || review.targets.length !== targets.length ||
-      review.targets.some((t, i) => t.id !== targets[i]?.id || t.generation !== targets[i]?.generation)) {
-    throw new Error("Review does not match the selection");
-  }
+  return executeCleanup(await prepareCleanup("ordinary", targets));
+}
+
+export async function executeCleanup({ requestId, action, token }: CleanupReview) {
   try {
-    const response = await post("execute", { requestId, action, token: review.token });
+    const response = await postCleanup("execute", { requestId, action, token });
     if (response.ok) {
-      const receipt = CleanupReceipt.parse(await response.json());
-      if (receipt.requestId === requestId) return receipt;
+      const receipt = matchingReceipt(await response.json(), requestId, action);
+      if (receipt) return receipt;
     } else if (response.status < 500) return "rejected" as const;
   } catch { /* The daemon may have accepted this request. Never resubmit it. */ }
-  return readCleanupReceipt(requestId);
+  return readCleanupReceipt(requestId, action);
 }
 
 /** Direct snapshot-bound cleanup for flagged worktrees shown in the Attention Inbox. */

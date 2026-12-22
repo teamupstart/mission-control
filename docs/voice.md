@@ -274,6 +274,13 @@ On a pause, Voice sends the form conversation, eligible field values and current
 (including repository paths and the draft's model and effort) to a capable provider. Fixed choices can use the Voice
 decision provider. Free text uses a signed-in subscription runner. Automatic can try
 both decision APIs, a named API stays exclusive among APIs, and Off skips those APIs.
+When [Work streams](work-streams.md) is enabled, Dispatch also accepts spoken work stream
+selection. The form snapshot includes only the currently selected work stream label (`Default` or
+the chosen stream name) and never the catalogue of work stream names; Mission Control resolves the
+verbatim spoken span locally across all open and archived stream pages, handling explicit spoken
+Default locally before pagination, refusing exact archived-name matches before partial open-stream
+matching, showing an in-modal candidate roster when ambiguous, and leaving the draft unchanged with
+a warning when a name is archived, unknown, or cannot be loaded.
 A model tag identifies the last accepted response. If a provider fails, Voice tries the
 next eligible provider. If none can answer or the conversation reaches its limit,
 finish manually. Attachments, dependency details and advanced settings stay out of the

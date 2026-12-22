@@ -1096,7 +1096,8 @@ available:
   again when you come back to the board.
 - **You choose what a session draws.** **Settings → Display → Session display** is a
   checklist of every optional item a session states about itself. Under **Board card** sit
-  the card's own - jump shortcut, goal, live activity, workflow, model, context meter,
+  the card's own - jump shortcut, work stream (when [Work streams](work-streams.md) is enabled),
+  goal, live activity, workflow, model, context meter,
   reasoning effort, permission mode, cost, branch, worktree, last seen and the resident
   marker - and unchecking
   one applies to every card in every column immediately. A live preview card sits in the

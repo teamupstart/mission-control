@@ -365,6 +365,7 @@ const SCREENS: Record<MissionRoute["page"], readonly { route: MissionRoute; purp
     { route: { page: "residents", skillSources: true }, purpose: "Skill sources residents can use." },
   ],
   "voice-practice": [{ route: { page: "voice-practice" }, purpose: "Voice practice: the hands-on voice tour." }],
+  "work-streams": [{ route: { page: "work-streams" }, purpose: "Work streams: create, edit, complete, and reopen cross-repository work streams, with the `work-streams` flag on." }],
   // The desktop's floating voice card windows, not a page anyone navigates to.
   "voice-card": [],
 };

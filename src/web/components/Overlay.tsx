@@ -133,6 +133,10 @@ export const OVERLAY_IDS = {
   achievementSummary: "achievement-summary",
   // One-time What's new feature announcements, shown as a centered card deck behind any tour.
   whatsNew: "whats-new",
+  // Work streams management modals (Views 16, 17, 18): create/edit, delete, and mark complete.
+  workStreamForm: "work-stream-form",
+  workStreamDelete: "work-stream-delete",
+  workStreamComplete: "work-stream-complete",
 } as const;
 
 export type OverlayId = (typeof OVERLAY_IDS)[keyof typeof OVERLAY_IDS];

@@ -121,7 +121,8 @@ const OPTIONAL_ITEMS = [
     id: "search",
     kind: "optional",
     label: "Search",
-    description: "The fleet filter box. Hidden, nothing on the fleet is filtered.",
+    description:
+      "The top-bar fleet search box. Hiding it clears the text filter and leaves the 44px Work streams left rail and active filter indicator visible on Fleet.",
   },
   {
     id: "cost",

@@ -86,6 +86,10 @@ export type DispatchDraft = {
    * task, null explicitly opts out, and an id selects that published Workflow.
    */
   workflowId: string | null | undefined;
+  /** Optional work stream membership (`null` = Default). */
+  workStreamId: string | null;
+  /** UI hint: true while `workStreamId` was preselected from the active Fleet filter. */
+  workStreamSeeded?: boolean;
   planStorage?: "repository" | "local" | null;
   /**
    * Grill me first. Undefined follows the kind's default on Settings -> Tasks (the daemon pins
@@ -125,6 +129,7 @@ export const EMPTY_DISPATCH_DRAFT: DispatchDraft = {
   personaId: "",
   callSign: "",
   workflowId: undefined,
+  workStreamId: null,
   grillFirst: undefined,
   enabled: true,
   dependencies: [],
@@ -215,6 +220,7 @@ export function draftFromTask(t: Task): DispatchDraft {
     personaId: t.personaId ?? "",
     callSign: t.callSign ?? "",
     workflowId: t.workflowId,
+    workStreamId: t.workStreamId ?? null,
     planStorage: t.kind === "plan" ? t.planPolicy?.storage ?? "repository" : undefined,
     // A pin reads back as a choice; a kind without Grill me first has none, so switching the
     // editor to a kind with it shows that kind's Settings default until the box is touched.
@@ -257,6 +263,7 @@ export function draftsEqual(a: DispatchDraft, b: DispatchDraft): boolean {
     a.personaId === b.personaId &&
     a.callSign === b.callSign &&
     a.workflowId === b.workflowId &&
+    a.workStreamId === b.workStreamId &&
     a.planStorage === b.planStorage &&
     a.grillFirst === b.grillFirst &&
     a.enabled === b.enabled &&
@@ -362,6 +369,9 @@ export function taskUpdatePatch(task: Task, draft: DispatchDraft, intent: string
   const becomesPlan = draft.kind === "plan" && task.kind !== "plan";
   if (draft.workflowId !== undefined && (becomesPlan || draft.workflowId !== task.workflowId)) {
     patch.workflowId = draft.workflowId;
+  }
+  if (draft.workStreamId !== (task.workStreamId ?? null)) {
+    patch.workStreamId = draft.workStreamId;
   }
   if (
     draft.kind === "plan"

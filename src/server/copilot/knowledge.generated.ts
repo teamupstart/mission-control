@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44867 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44924 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -326,6 +326,7 @@ Link to a screen with its hash route, for example \`[Runs](#/runs)\`. Settings p
 - \`#/settings/display\`: Settings: one page per category; see the Settings section for every category id.
 - \`#/shipped\`: Ship log: the pull requests Mission Control's agents landed, across repositories.
 - \`#/voice/practice\`: Voice practice: the hands-on voice tour.
+- \`#/work-streams\`: Work streams: create, edit, complete, and reopen cross-repository work streams, with the \`work-streams\` flag on.
 
 ## The Line, the palette and tours
 
@@ -1890,6 +1891,7 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 - \`docs/voice-spike-findings.md\`: Voice spike findings
 - \`docs/voice.md\`: Voice addressing
 - \`docs/work-queues.md\`: Work queues and backlog autopilot
+- \`docs/work-streams.md\`: Work streams
 - \`docs/work-units.md\`: Work units
 - \`docs/workflow-system.md\`: Workflows, personas, actions, and ensembles
 - \`docs/workflows.md\`: Workflows, Personas, and session actions
@@ -1897,4 +1899,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "0d1f0df31300771c15061020b3aa510281edbcdf6177a7998e2a19a442641979";
+export const COPILOT_DIGEST_HASH = "9c6ceb09b7e8f91ce41b35f9d3c7e549a6e7fbba7c36191d327fc843a68e8814";

@@ -42,6 +42,7 @@ import { api } from "../lib/api.ts";
 import type { ColumnWidth } from "../lib/column-width.ts";
 import { Keycap } from "./Keycap.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { WorkStreamDiamond, WorkStreamRing } from "./work-streams/palette.tsx";
 import { InlineRenameEditor } from "./InlineRenameEditor.tsx";
 import { canChooseInitialEffort, EffortPicker, EffortReading } from "./EffortPicker.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
@@ -2695,6 +2696,7 @@ export function FoldedSessionRail({
   label,
   groups,
   asking,
+  workStream,
   onUnfold,
 }: {
   /** What the rail lists, set vertically: "All sessions", or the drilled-in column's name. */
@@ -2705,23 +2707,36 @@ export function FoldedSessionRail({
    * rail). Omitted, it is read from `groups`, which is the whole fleet on the Console.
    */
   asking?: number;
+  /** Active Work stream filter mark shown on the folded strip (Views 04 & 05). */
+  workStream?: { name: string; color: string } | "default" | null;
   onUnfold: () => void;
 }): React.JSX.Element {
   const { bindings } = useKeybindings();
   const pulses = useRisePulse(asking ?? groups.find((g) => g.tone === "attention")?.count ?? 0, true);
   const summary = foldedRailSummary(groups);
+  const streamSuffix =
+    workStream === "default" ? " (Default)" : workStream ? ` (${workStream.name})` : "";
   return (
-    <Tooltip label={`Unfold ${label} (${formatChord(bindings.sessionRail)}): ${summary}`}>
+    <Tooltip label={`Unfold ${label}${streamSuffix} (${formatChord(bindings.sessionRail)}): ${summary}`}>
       <button
         type="button"
         className="session-rail-strip"
-        aria-label={`Unfold ${label}: ${summary}`}
+        aria-label={`Unfold ${label}${streamSuffix}: ${summary}`}
         aria-keyshortcuts={ariaKeyshortcuts(bindings.sessionRail)}
         onClick={onUnfold}
       >
         <span className="session-rail-strip-glyph" aria-hidden="true">
           <Icon icon={PanelLeftOpen} size="sm" />
         </span>
+        {workStream === "default" ? (
+          <span className="session-rail-ws-mark" aria-hidden="true">
+            <WorkStreamRing size={8} />
+          </span>
+        ) : workStream ? (
+          <span className="session-rail-ws-mark" aria-hidden="true">
+            <WorkStreamDiamond color={workStream.color} size={8} />
+          </span>
+        ) : null}
         {groups.filter((g) => g.count > 0).map((g) => (
           <FoldedRailCount key={g.tone} group={g} pulses={g.tone === "attention" ? pulses : 0} />
         ))}

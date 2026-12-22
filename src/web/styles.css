@@ -46872,10 +46872,42 @@ body.foreman-sidecar-open .modal-backdrop {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: min(64vh, 640px);
+  max-height: min(56vh, 560px);
   overflow: auto;
   /* Its own scrollport, so it bleeds to the border and keeps the shell's inset itself. */
-  padding: 4px var(--modal-inset, 18px) 12px;
+  padding: 12px var(--modal-inset, 18px);
+}
+/* The tablist: a bleed band whose rule reaches the border, its tabs on the shell's inset. */
+.task-context-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-top: 8px;
+  padding: 0 var(--modal-inset, 18px);
+  border-bottom: 1px solid var(--border-soft);
+}
+.task-context-tab {
+  margin-bottom: -1px;
+  padding: 8px 12px 9px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+}
+.task-context-tab:hover {
+  color: var(--fg);
+}
+.task-context-tab.is-active {
+  color: var(--fg);
+  border-bottom-color: var(--working);
+}
+.task-context-tab:focus-visible {
+  outline: 1px solid var(--select);
+  outline-offset: -2px;
 }
 .task-context-body p {
   margin: 0;
@@ -46939,6 +46971,50 @@ body.foreman-sidecar-open .modal-backdrop {
 }
 .task-context-delivered-head {
   font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.task-context-delivered-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.task-context-delivered-tools {
+  display: inline-flex;
+  gap: 6px;
+}
+/* The shared find bar floats at its panel's top right by default. Here it is a row of its own
+   inside the section, so it stays within the dialog and above the text it searches. */
+.task-context-delivered .find-bar {
+  position: static;
+  width: auto;
+  max-width: none;
+}
+/* The files a repository-files shaper reads, under its row on the Shapers tab. */
+.task-context-files {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+.task-context-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.task-context-file {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.task-context-file code {
+  min-width: 0;
+  font: 12px/1.5 var(--mono);
   overflow-wrap: anywhere;
 }
 .task-context-skills {

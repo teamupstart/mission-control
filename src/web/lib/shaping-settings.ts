@@ -26,6 +26,7 @@ import {
   shaperSwitchedOn,
   shapingReferences,
   shapingViewHasRevisions,
+  shapingViewDefinition,
   shapingViewRevision,
   ShapingSkillSummarySchema,
   TaskShapingSchema,
@@ -528,14 +529,71 @@ export function shaperReach(shaper: Shaper): ShaperReachLine[] {
     case "http":
       return [{ label: "Calls", value: `POST ${transport.url}` }, ...headerLines(transport.headers), ...signInLines(shaper)];
     case "builtin": {
-      const { include, summary, facts } = transport.options;
-      const reads = [...include.map((entry) => entry.path), ...(summary ? [summary] : []), ...(facts ? [facts] : [])];
+      const reads = repositoryFilesReads(shaper) ?? [];
       return [
         { label: "Built in", value: transport.builtin },
         { label: "Reads", value: reads.length > 0 ? reads.join(", ") : "No files" },
       ];
     }
   }
+}
+
+/**
+ * The repository paths a `repository-files` shaper reads: its `include` paths, then its `summary`
+ * and `facts` files, in that order, as written in the definition. Null for any other shaper. The one
+ * reader of that list, shared by Settings' "Reads" line and the review dialog's file list.
+ */
+export function repositoryFilesReads(shaper: Shaper): string[] | null {
+  const transport = shaper.transport;
+  if (transport.type !== "builtin" || transport.builtin !== "repository-files") return null;
+  const { include, summary, facts } = transport.options;
+  return [...include.map((entry) => entry.path), ...(summary ? [summary] : []), ...(facts ? [facts] : [])];
+}
+
+/** What the config view and the folder scan hold now, the two places a shaper's definition lives. */
+export interface ShapingDefinitions {
+  config: Pick<ShapingConfigView, "shapers"> & { definitions?: unknown } | null;
+  discovered: readonly DiscoveredShaper[];
+}
+
+/**
+ * The definition that would run for `id` now: the registered owner when it is a known entry, else
+ * the shapers folder's entry when it is in state `ok`. The same precedence a launch resolves by, since
+ * a registered shaper shadows a folder one. Null when neither can run, or when `config` is unknown.
+ */
+function currentDefinition(
+  { config, discovered }: ShapingDefinitions,
+  id: string,
+): { shaper: Shaper; hash: string | null } | null {
+  if (!config) return null;
+  const owner = config.shapers.find((entry) => entry.id === id);
+  if (owner) {
+    // The first entry stored under an id owns it, and an unsupported owner cannot run at all.
+    return isUnsupportedShaper(owner) ? null : { shaper: owner, hash: shapingViewDefinition(config, id) };
+  }
+  const found = discovered.find((entry) => entry.id === id);
+  return found && found.state === "ok" && found.shaper ? { shaper: manifestDefinition(found.shaper), hash: found.sha256 } : null;
+}
+
+/**
+ * Whether the definition configured now is the one a launch ran, for one shaper of its record:
+ * `match` when both hashes are known and equal, `changed` when both are known and differ, `unknown`
+ * when either is missing - the daemon sent no `definitions` map, the record carries no hash, or the
+ * shaper is gone or cannot run. It never guesses: only `match` lets the dialog offer Open.
+ */
+export function definitionMatch(
+  definitions: ShapingDefinitions,
+  ran: Pick<ShapingShaperSummary, "id" | "sha256">,
+): "match" | "changed" | "unknown" {
+  const now = currentDefinition(definitions, ran.id)?.hash ?? null;
+  if (!ran.sha256 || !now) return "unknown";
+  return ran.sha256 === now ? "match" : "changed";
+}
+
+/** The files the shaper configured now reads, or null when it is gone, cannot run or reads none. */
+export function currentRepositoryFiles(definitions: ShapingDefinitions, id: string): string[] | null {
+  const current = currentDefinition(definitions, id);
+  return current ? repositoryFilesReads(current.shaper) : null;
 }
 
 /** The one-line form a row shows under its label. */

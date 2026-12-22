@@ -245,7 +245,7 @@ import {
 } from "./components/Overlay.tsx";
 import { FileWindow } from "./components/FileWindow.tsx";
 import { FilePicker } from "./components/FilePicker.tsx";
-import { useSessionFilesStore } from "./lib/sessionFiles.ts";
+import { useSessionFilesStore, type FileSelectOptions } from "./lib/sessionFiles.ts";
 import { workspaceFileTarget } from "./lib/workspaceLinks.ts";
 import { WorkflowRuns } from "./workflows/WorkflowRuns.tsx";
 import { EnsembleRuns } from "./workflows/EnsembleRuns.tsx";
@@ -3534,14 +3534,19 @@ export function App(): React.JSX.Element {
    * through `workspaceFileTarget` would apply that function's `:line[:column]` rule to
    * it - correct for a path a human typed in a sentence, wrong for a file genuinely
    * named `notes:12`, which would silently open `notes` instead.
+   *
+   * `options.readOnly` opens the file without letting this window edit it, until the same path
+   * is opened another way, except that a file already holding unsaved edits opens as it is, so no
+   * edit is hidden (`applyReadOnlyRequest`). Its one caller is the task context review's Open file.
    */
   const openSessionPath = useCallback((
     sessionId: string,
     path: string,
     line?: number | null,
+    options?: FileSelectOptions,
   ): void => {
     ensureFiles(sessionId);
-    selectFile(sessionId, path);
+    selectFile(sessionId, path, options);
     setSelectedId(sessionId);
     if (layout === "board") setBoardOpen(true);
     requestFilesTab(sessionId);

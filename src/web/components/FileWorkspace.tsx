@@ -12,6 +12,7 @@ import type { FileCommentReview, FileCommentThread, Session, SessionFileEntry } 
 import type { OpenTargetId } from "@shared/open-targets.ts";
 import {
   hasUnwrittenEdits,
+  isBufferEditable,
   isSavePending,
   type FileBuffer,
   type SessionFilesController,
@@ -359,6 +360,8 @@ function FileWorkspaceBody({
   const files = state?.files ?? NO_FILES;
   const selectedPath = state?.selectedPath ?? null;
   const buffer = selectedPath ? state?.buffers[selectedPath] : null;
+  /** Whether this window may edit the open file: the server allows it and it was not opened read only. */
+  const bufferEditable = buffer ? isBufferEditable(buffer) : false;
   const mode = state?.mode ?? "preview";
   const previewable = buffer?.document.kind === "html"
     || buffer?.document.kind === "markdown"
@@ -485,7 +488,7 @@ function FileWorkspaceBody({
         || isOverlayOpen?.() === true
       ) return;
       const editorAvailable = previewable
-        && buffer?.document.editable === true
+        && bufferEditable
         && !readOnlyWorkspace;
       if ((event.key === "p" && !previewable) || (event.key === "e" && !editorAvailable)) return;
       if (event.key === "m" && !commentable) return;
@@ -509,7 +512,7 @@ function FileWorkspaceBody({
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [
-    buffer?.document.editable,
+    bufferEditable,
     commentable,
     commentsActive,
     enterCommentMode,
@@ -2274,7 +2277,8 @@ function FileWorkspaceBody({
               onClick={() => choose(file.path)}
             >
               <span className="file-row-name">{file.path}</span>
-              {state?.buffers[file.path] && state.buffers[file.path]!.saveState !== "saved" && (
+              {/* The amber dot says "unsaved". A read-only file has nothing to save, so it draws none. */}
+              {state?.buffers[file.path] && state.buffers[file.path]!.saveState !== "saved" && state.buffers[file.path]!.saveState !== "readonly" && (
                 <span className={`file-row-mark is-${state.buffers[file.path]!.saveState}`} aria-hidden>●</span>
               )}
               <FileCommentBadge summary={commentSummaries.get(file.path)} />
@@ -2326,22 +2330,22 @@ function FileWorkspaceBody({
               <Tooltip label="Render this file rather than showing its source"><button className={mode === "preview" ? "on" : ""} aria-label="Preview" aria-keyshortcuts={extracted ? undefined : "p"} aria-pressed={mode === "preview"} onClick={() => controller.setMode(session.id, "preview")}>Preview{!extracted && showKeybindingHints && <kbd className="kb-hint">p</kbd>}</button></Tooltip>
               <Tooltip label={readOnlyWorkspace
                 ? "Pinned Pipeline evidence is read-only"
-                : buffer.document.editable
+                : isBufferEditable(buffer)
                 ? "Edit this file's source"
                 : "This file is not editable"}
               >
                 <button
                   className={mode === "editor" ? "on" : ""}
                   aria-label="Editor"
-                  aria-keyshortcuts={!extracted && buffer.document.editable && !readOnlyWorkspace
+                  aria-keyshortcuts={!extracted && isBufferEditable(buffer) && !readOnlyWorkspace
                     ? "e"
                     : undefined}
                   aria-pressed={mode === "editor"}
-                  disabled={!buffer.document.editable || readOnlyWorkspace}
+                  disabled={!isBufferEditable(buffer) || readOnlyWorkspace}
                   onClick={() => controller.setMode(session.id, "editor")}
                 >
                   Editor
-                  {!extracted && buffer.document.editable && !readOnlyWorkspace &&
+                  {!extracted && isBufferEditable(buffer) && !readOnlyWorkspace &&
                     showKeybindingHints && <kbd className="kb-hint">e</kbd>}
                 </button>
               </Tooltip>
@@ -2478,7 +2482,7 @@ function FileWorkspaceBody({
               path={buffer.document.path}
               value={buffer.text}
               readOnly={
-                readOnlyWorkspace || !buffer.document.editable || buffer.saveState === "conflict"
+                readOnlyWorkspace || !isBufferEditable(buffer) || buffer.saveState === "conflict"
               }
               comments={editorComments}
               find={editorFind}

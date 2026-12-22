@@ -61,7 +61,7 @@ import {
   seedTail,
 } from "../lib/transcript-history.ts";
 import { toolChip, toolLineTarget, transcriptRows } from "@shared/transcript-tools.ts";
-import { useWorkspacePaths, type SessionFilesController } from "../lib/sessionFiles.ts";
+import { useWorkspacePaths, type FileSelectOptions, type SessionFilesController } from "../lib/sessionFiles.ts";
 import { mergeConversation, type ConversationRow, type ReviewHistory, type ReviewRowDelivery } from "../lib/episodes.ts";
 import type { ReportItem } from "@shared/reports.ts";
 import type { ReportEntryControls } from "../lib/sessionReports.ts";
@@ -75,7 +75,6 @@ import {
   hitsInScope,
   hitsInWindow,
   buildMatcher,
-  splitForHighlight,
   stepIndex,
   toolLineText,
   toolSearchText,
@@ -87,6 +86,7 @@ import { ConversationActivity, useRailTab } from "./ConversationActivity.tsx";
 import { BackgroundAgentsTray, type LaunchSearch } from "./BackgroundAgentsTray.tsx";
 import { launchStep, pagingStalled } from "../lib/launch-lookup.ts";
 import { ConversationFindBar, ConversationFindRail } from "./ConversationFind.tsx";
+import { Highlighted } from "./Highlighted.tsx";
 import { ConversationTimestamp } from "./ConversationTimestamp.tsx";
 import { TerminalStatusLine, TerminalTitlebar } from "./ConversationTerminal.tsx";
 import { SessionToolbarIcon, SessionToolbarMenu } from "./SessionToolbarMenu.tsx";
@@ -353,6 +353,7 @@ export function TranscriptPanel({
   onOpenFile,
   onCommentInFiles,
   onViewInFiles,
+  onOpenFilePath,
   files,
   registerFind,
   resetNonce = 0,
@@ -448,6 +449,11 @@ export function TranscriptPanel({
   /** Open one presented artifact in Files, in Preview, with nothing armed. */
   onViewInFiles?: (path: string) => void;
   /**
+   * Open one exact checkout path in Files. Its one caller here is the task context review's Open
+   * file, which asks for a read-only open (`options.readOnly`).
+   */
+  onOpenFilePath?: (path: string, options?: FileSelectOptions) => void;
+  /**
    * The session files store, for the checkout listing that decides which bare paths in
    * the prose are real files. Only ever read through `useWorkspacePaths` below - this
    * panel does not browse files, it only needs to know which words name one.
@@ -493,6 +499,14 @@ export function TranscriptPanel({
     [],
   );
   const viewHandler = onViewInFiles ? viewInFiles : undefined;
+  // The same ref-held shape for the review's Open file, so a new closure per render never rebuilds the turn list.
+  const openFilePathRef = useRef(onOpenFilePath);
+  openFilePathRef.current = onOpenFilePath;
+  const openFilePath = useCallback(
+    (path: string, options?: FileSelectOptions) => openFilePathRef.current?.(path, options),
+    [],
+  );
+  const openFilePathHandler = onOpenFilePath ? openFilePath : undefined;
   // Hydrated from the history map rather than starting empty, so re-opening a session
   // you had scrolled back through shows that scroll-back immediately instead of blanking
   // to the stream's tail and making you find your place again.
@@ -1666,6 +1680,7 @@ export function TranscriptPanel({
                   onOpenFile={linkHandler}
                   onCommentInFiles={commentHandler}
                   onViewInFiles={viewHandler}
+                  onOpenFilePath={openFilePathHandler}
                   filePaths={filePaths}
                   find={findFor(hits, row.id, find?.query ?? "", currentKey)}
                   flashed={row.id === flashedTurnId}
@@ -1680,6 +1695,7 @@ export function TranscriptPanel({
                   onOpenFile={linkHandler}
                   onCommentInFiles={commentHandler}
                   onViewInFiles={viewHandler}
+                  onOpenFilePath={openFilePathHandler}
                   filePaths={filePaths}
                   find={findFor(hits, row.id, find?.query ?? "", currentKey)}
                   flashed={row.id === flashedTurnId}
@@ -2115,50 +2131,6 @@ function deliveredCard(
   };
 }
 
-/**
- * Text with its matches wrapped in `<mark>`.
- *
- * Rendered as React children rather than by injecting elements into the DOM. The
- * design exploration did the latter, which is correct for a static page and wrong
- * here: React owns these nodes, so a streamed turn arriving would destroy injected
- * marks, and mutating React-owned children can trip the reconciler outright.
- *
- * `data-find-key` is what the scroll-into-view effect queries, so the anchor a jump
- * lands on is the very span being highlighted rather than the turn around it.
- */
-function Highlighted({
-  text,
-  hits,
-  currentKey,
-}: {
-  text: string;
-  hits: FindHit[];
-  currentKey: string | null;
-}): React.JSX.Element {
-  const segments = splitForHighlight(
-    text,
-    hits.map((h) => ({ start: h.start, end: h.end })),
-  );
-  return (
-    <>
-      {segments.map((seg, i) => {
-        if (!seg.isMatch) return <span key={i}>{seg.text}</span>;
-        const hit = hits.find((h) => h.start === seg.start);
-        const isCurrent = hit != null && hit.key === currentKey;
-        return (
-          <mark
-            key={i}
-            className={`find-hit${isCurrent ? " is-current" : ""}`}
-            data-find-key={hit?.key}
-          >
-            {seg.text}
-          </mark>
-        );
-      })}
-    </>
-  );
-}
-
 export function PendingTurnView({
   turn,
   editable,
@@ -2314,6 +2286,7 @@ function Turn({
   onOpenFile,
   onCommentInFiles,
   onViewInFiles,
+  onOpenFilePath,
   filePaths,
   find,
   flashed,
@@ -2326,6 +2299,8 @@ function Turn({
   onOpenFile?: WorkspaceLinkHandler;
   onCommentInFiles?: (path: string) => void;
   onViewInFiles?: (path: string) => void;
+  /** The exact-path opener for the task context review's Open file, which asks for a read-only open. */
+  onOpenFilePath?: (path: string, options?: FileSelectOptions) => void;
   filePaths?: ReadonlySet<string> | null;
   find?: RowFind | null;
   /** The "Yours" rail just jumped here, so say so briefly. */
@@ -2355,7 +2330,7 @@ function Turn({
    * formatting.
    */
   const highlight = textHits.length > 0;
-  const { prose, card, rest } = shapedTurnParts(m.text, shaped, highlight);
+  const { prose, card, rest } = shapedTurnParts(m.text, shaped, highlight, onOpenFilePath);
   const artifacts = useMemo(
     () => retainDiscoveredArtifacts(
       sessionId,
@@ -2452,12 +2427,14 @@ function shapedTurnParts(
   text: string,
   shaped: ShapedTurn | null | undefined,
   highlight: boolean,
+  onOpenFilePath?: (path: string, options?: FileSelectOptions) => void,
 ): { prose: string; card: React.ReactNode; rest: string } {
   if (!shaped) return { prose: text, card: null, rest: "" };
-  if (!shaped.split) return { prose: text, card: <ShapingTurnCard shaped={shaped} />, rest: "" };
+  const card = <ShapingTurnCard shaped={shaped} onOpenFilePath={onOpenFilePath} />;
+  if (!shaped.split) return { prose: text, card, rest: "" };
   if (highlight) return { prose: text, card: null, rest: "" };
   // `after` is empty or opens with the blank line that separated it from the section.
-  return { prose: shaped.split.before, card: <ShapingTurnCard shaped={shaped} />, rest: shaped.split.after.slice(2) };
+  return { prose: shaped.split.before, card, rest: shaped.split.after.slice(2) };
 }
 
 /**
@@ -2560,6 +2537,7 @@ function TerminalTurn({
   onOpenFile,
   onCommentInFiles,
   onViewInFiles,
+  onOpenFilePath,
   filePaths,
   find,
   flashed,
@@ -2575,6 +2553,8 @@ function TerminalTurn({
   onOpenFile?: WorkspaceLinkHandler;
   onCommentInFiles?: (path: string) => void;
   onViewInFiles?: (path: string) => void;
+  /** The exact-path opener for the task context review's Open file, which asks for a read-only open. */
+  onOpenFilePath?: (path: string, options?: FileSelectOptions) => void;
   filePaths?: ReadonlySet<string> | null;
   find?: RowFind | null;
   /** The "Yours" rail just jumped here, so say so briefly. */
@@ -2586,7 +2566,7 @@ function TerminalTurn({
   const textHits = find ? find.hits.filter((h) => h.toolIndex === null) : [];
   const who = turnWho(m, agentLabel);
   const currentKey = find?.currentKey ?? null;
-  const { prose, card, rest } = shapedTurnParts(m.text, shaped, textHits.length > 0);
+  const { prose, card, rest } = shapedTurnParts(m.text, shaped, textHits.length > 0, onOpenFilePath);
   const artifacts = useMemo(
     () => retainDiscoveredArtifacts(
       sessionId,

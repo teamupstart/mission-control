@@ -15,7 +15,7 @@ import type {
 import type { ActionBarHandle } from "../ActionBar.tsx";
 import type { SessionLaunchersHandle } from "../LaunchMenu.tsx";
 import type { TranscriptFindHandle, TranscriptScrollDistance } from "../TranscriptPanel.tsx";
-import type { SessionFilesController } from "../../lib/sessionFiles.ts";
+import type { FileSelectOptions, SessionFilesController } from "../../lib/sessionFiles.ts";
 import type { WorkflowBindingSummary, WorkflowRunSummary, WorkflowSummary } from "@shared/workflow.ts";
 import type { EnsembleSummary } from "@shared/ensemble.ts";
 import {
@@ -146,8 +146,11 @@ export interface SessionViewProps {
   /**
    * Show one EXACT checkout-relative path in the Files workspace. For callers holding a
    * path rather than prose - `onOpenFile` would read a trailing `:12` as a line number.
+   * `options.readOnly` shows the file without letting the window edit it, until the same path is
+   * opened another way, except that a file already holding unsaved edits opens as it is, so no
+   * edit is hidden. Only the task context review asks for it.
    */
-  onOpenFilePath: (id: string, path: string) => void;
+  onOpenFilePath: (id: string, path: string, line?: number | null, options?: FileSelectOptions) => void;
   /** Open an exact path in Preview with Files comment mode armed. */
   onCommentInFiles?: (id: string, path: string) => void;
   /** One-shot request from a shortcut/picker to reveal a session's integrated Files tab. */

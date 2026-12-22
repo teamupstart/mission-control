@@ -703,7 +703,11 @@ export function ConsoleDetail({
             edits the rule, which is exactly when they are most likely to be reading it. */}
         <StandingInstructionsChip sessionId={session.id} />
         {/* Only while this session's launch was degraded: an amber mark that shows the card in the conversation. */}
-        <ShapingHeadMark session={session} reveal={revealTaskContext} />
+        <ShapingHeadMark
+          session={session}
+          reveal={revealTaskContext}
+          onOpenFilePath={(path, options) => view.onOpenFilePath(session.id, path, null, options)}
+        />
         {/* One chip per review: a multi-repo task's session
             names each repository, a single-repo one is unchanged. */}
         <WorkflowChips runs={workflowRuns} onOpen={view.onOpenWorkflowRun} />
@@ -1095,6 +1099,8 @@ export function ConsoleDetail({
               // path, and the prose handler would read a trailing `:12` in a filename as a
               // line number. The same call the diff viewer's "Open in Files" makes.
               onViewInFiles={(path) => view.onOpenFilePath(session.id, path)}
+              // The task context review's Open file: the same exact-path call, asked read only.
+              onOpenFilePath={(path, options) => view.onOpenFilePath(session.id, path, null, options)}
               files={view.files}
               registerFind={view.registerFind}
               resetNonce={view.resetNonces[session.id] ?? 0}

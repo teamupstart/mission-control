@@ -9,7 +9,9 @@ import {
 import type { Session, TranscriptMessage } from "@shared/types.ts";
 import { fetchTaskShaping, type TaskShapingView } from "../lib/api.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
-import { deliveredState, reviewIsOpen, sessionShaping, shapingLaunchKey, ShapingViewer } from "./ShapingChip.tsx";
+import {
+  deliveredState, isMultiRepository, reviewIsOpen, sessionShaping, shapingLaunchKey, ShapingViewer, type ShapingFileOpener,
+} from "./ShapingChip.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -27,6 +29,8 @@ export interface DeliveredShaping {
   taskId: string;
   record: TaskShaping;
   delivered: ReturnType<typeof deliveredState>;
+  /** The task spans several repositories, so the review's Open shows the primary one's copy. */
+  multiRepository?: boolean;
 }
 
 /**
@@ -39,6 +43,7 @@ export function useDeliveredShaping(session: Pick<Session, "id" | "task">): Deli
   const record = enabled ? sessionShaping(session) : null;
   const taskId = session.task?.id ?? null;
   const key = record && taskId ? `${taskId} ${record.sessionId} ${record.at}` : null;
+  const multiRepository = isMultiRepository(session);
   const [fetched, setFetched] = useState<{ key: string; view: TaskShapingView | null } | null>(null);
   useEffect(() => {
     if (!key || !taskId) return;
@@ -50,7 +55,10 @@ export function useDeliveredShaping(session: Pick<Session, "id" | "task">): Deli
   }, [key, taskId]);
   const view = fetched?.key === key ? fetched.view : "loading";
   // Memoised, so the panel's placement reruns only when the record or its fetched text changes.
-  return useMemo(() => (record && taskId ? { taskId, record, delivered: deliveredState(view, record) } : null), [record, taskId, view]);
+  return useMemo(
+    () => (record && taskId ? { taskId, record, delivered: deliveredState(view, record), multiRepository } : null),
+    [record, taskId, view, multiRepository],
+  );
 }
 
 /** Where the card goes: one visible turn, and for a handover the turn's text around the section. */
@@ -111,7 +119,14 @@ const DETAILS_TIP = "See each shaper's answer and the full record of the context
  * The card, with the state it needs: which launch its review was opened for, and the disclosure
  * a reveal opens. Everything it draws is `ShapingTurnCardView`, a pure function of those.
  */
-export function ShapingTurnCard({ shaped }: { shaped: ShapedTurn }): React.JSX.Element {
+export function ShapingTurnCard({
+  shaped,
+  onOpenFilePath,
+}: {
+  shaped: ShapedTurn;
+  /** Opens an exact path in the session's Files tab, for the review's Open file. */
+  onOpenFilePath?: ShapingFileOpener;
+}): React.JSX.Element {
   const [openedFor, setOpenedFor] = useState<string | null>(null);
   const disclosure = useRef<HTMLDetailsElement>(null);
   const seen = useRef(shaped.reveal);
@@ -125,6 +140,7 @@ export function ShapingTurnCard({ shaped }: { shaped: ShapedTurn }): React.JSX.E
       shaped={shaped}
       openedFor={openedFor}
       disclosure={disclosure}
+      onOpenFilePath={onOpenFilePath}
       onOpen={(launchKey) => setOpenedFor(launchKey)}
       onClose={() => setOpenedFor(null)}
     />
@@ -141,12 +157,14 @@ export function ShapingTurnCardView({
   shaped,
   openedFor,
   disclosure,
+  onOpenFilePath,
   onOpen,
   onClose,
 }: {
   shaped: ShapedTurn;
   openedFor: string | null;
   disclosure?: React.Ref<HTMLDetailsElement>;
+  onOpenFilePath?: ShapingFileOpener;
   onOpen: (launchKey: string) => void;
   onClose: () => void;
 }): React.JSX.Element {
@@ -160,7 +178,15 @@ export function ShapingTurnCardView({
       </button>
     </Tooltip>
   );
-  const viewer = viewing && <ShapingViewer taskId={taskId} record={record} onClose={onClose} />;
+  const viewer = viewing && (
+    <ShapingViewer
+      taskId={taskId}
+      record={record}
+      onClose={onClose}
+      onOpenFilePath={onOpenFilePath}
+      multiRepository={shaped.multiRepository}
+    />
+  );
   const degraded = record.state === "degraded" ? " is-degraded" : "";
   const skills = announcedSkills(record).map((skill) => skill.name);
   return (

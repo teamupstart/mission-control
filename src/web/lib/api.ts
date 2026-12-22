@@ -2133,11 +2133,13 @@ export async function fetchSubagentLaunch(
 
 export async function fetchSessionFiles(
   id: string,
-): Promise<{ ok: true; files: SessionFileEntry[] } | { ok: false; error: string }> {
+): Promise<{ ok: true; files: SessionFileEntry[] } | { ok: false; error: string; status?: number }> {
   try {
     const res = await actionFetch(`/api/sessions/${encodeURIComponent(id)}/files`);
     const data = (await res.json().catch(() => ({}))) as { files?: SessionFileEntry[]; error?: string };
-    if (!res.ok || !data.files) return { ok: false, error: data.error ?? `HTTP ${res.status}` };
+    // `status` is the daemon's answer, absent when it never answered: a caller that must tell "the
+    // checkout is gone" from "the daemon could not be reached" reads it with `sessionCheckoutIsGone`.
+    if (!res.ok || !data.files) return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
     return { ok: true, files: data.files };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };

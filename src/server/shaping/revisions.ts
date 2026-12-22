@@ -1,5 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { canonicalJson, shapingConfigView, type ShapingConfig, type ShapingConfigView, type ShapingReviser } from "@shared/shaping.ts";
+import { storedDefinitionSha256 } from "./definition-hash.ts";
 import { DAEMON_SHAPING_INSTANCE } from "./write-order.ts";
 
 /**
@@ -101,7 +102,12 @@ let lastCommit = 0;
  */
 export function captureShapingView(config: ShapingConfig, advanced: boolean): void {
   if (advanced) lastCommit += 1;
-  committedViews.set(config, published(shapingConfigView(config, shapingReviser)));
+  committedViews.set(config, published(viewOf(config)));
+}
+
+/** `config`'s view with this daemon's revisions and definition hashes. */
+function viewOf(config: ShapingConfig): ShapingConfigView {
+  return shapingConfigView(config, shapingReviser, undefined, storedDefinitionSha256);
 }
 
 /** A view as this daemon process publishes it: naming the process and the commit, for write ordering. */
@@ -114,7 +120,7 @@ function published(view: ShapingConfigView): ShapingConfigView {
  * were when `config` was committed when it was, otherwise as they are now.
  */
 export function daemonShapingView(config: ShapingConfig): ShapingConfigView {
-  return committedViews.get(config) ?? published(shapingConfigView(config, shapingReviser));
+  return committedViews.get(config) ?? published(viewOf(config));
 }
 
 /**

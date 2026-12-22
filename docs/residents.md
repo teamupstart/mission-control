@@ -1140,9 +1140,11 @@ a live run's pinned cap. Restart on new profile is the explicit way to adopt dif
 
 The next wake, consumed completion generation, pacing requests and cumulative counters are
 durable. A missed wake is rearmed once after SDK restoration. Each delivery is claimed before
-sending, with a unique sequence and transcript offset. Only its own marker after that offset
-confirms delivery after a crash. Missing or unreadable evidence becomes **wake delivery
-unconfirmed**, counts conservatively, and pauses for you; it is never silently resent.
+sending, with a unique sequence, the native conversation ID when known, and the transcript
+offset. After a crash, only a matching full wake turn after that offset in the same native
+conversation confirms delivery. The confirming turn is bound when the claim settles, so a
+later copy is not labeled as a resident wake. Missing, unreadable or mismatched evidence becomes
+**wake delivery unconfirmed**, counts conservatively, and pauses for you; it is never silently resent.
 
 Sent and released delivery rows are retained for seven days. Unresolved claims are reconciled
 before pruning, and uncertain deliveries stay until the run ends. Pruning never decreases the

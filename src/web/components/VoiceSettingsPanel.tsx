@@ -17,6 +17,7 @@ import {
   TRANSCRIPT_WORD_LIMIT,
   VOICE_CONFIG_DEFAULTS,
   VOICE_FLAG,
+  VOICE_CONVERSATION_FLAG,
   VOICE_CALL_POLL_RETRY,
   VOICE_INPUT_DEVICE_BUILT_IN,
   VOICE_INPUT_DEVICE_SYSTEM_DEFAULT,
@@ -50,6 +51,7 @@ import {
 import { Tooltip } from "./Tooltip.tsx";
 import type { CustomWordDraft } from "./VoiceCustomWords.tsx";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { VOICE_KEY_PROVIDER_LABEL } from "@shared/voice-decide.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "@shared/voice-custom-words.ts";
 
 export {
@@ -353,6 +355,13 @@ export function VoiceSettingsPanel({
   const optedIn = featureFlagsSettings?.config.overrides[VOICE_FLAG] === true &&
     !(pendingFlag?.kind === "flag" && pendingFlag.id === VOICE_FLAG);
   const keys = useVoiceDecisionKey(optedIn, state);
+  const conversation = useFeatureFlag(VOICE_CONVERSATION_FLAG);
+  const selected = config?.decisionProvider;
+  const provider = selected === "off" ? "Decision model is off. Recipient choices stay local." : selected ?
+    "Voice limits API requests to " + VOICE_KEY_PROVIDER_LABEL[selected] + "." :
+    "Automatic starts with the first available key" +
+      (keys.report?.provider ? " (" + VOICE_KEY_PROVIDER_LABEL[keys.report.provider] + ")" : "") +
+      ". If that API fails, Voice may send the same words to the other configured API. OpenAI Decisions and Jev can both charge.";
 
   // The open sections for Names & routing and Spoken replies live here beside the open tab, because
   // only the open tab's panel is mounted: kept inside each child they would reset on every visit,
@@ -410,6 +419,25 @@ export function VoiceSettingsPanel({
     <div className="settings-group" role="group" aria-labelledby="voice-microphone-heading">
       <p className="settings-group-label" id="voice-microphone-heading">Microphone</p>
       <ListeningModeRow mode={config?.listeningMode} update={update} />
+      {conversation && <div className="kb-row" data-anchor="voice/conversation-routing">
+        <div className="kb-row-text">
+          <span className="kb-row-label">Conversation routing</span>
+          <span className="kb-row-desc" id="conversation-routing-cost">
+            Take one question at a time from other sessions. With model routing allowed and a provider enabled,
+            Voice may share your words and anonymous alert order to check who you meant.
+            {" "}{provider}
+            {" "}If no API is available or requests fail, Voice can fall back to eligible signed-in Codex unless Decision model is off.
+            This can add a delay, API charges or subscription usage. Turn this off to keep calls with one session.
+          </span>
+        </div>
+        <div className="kb-row-controls">
+          <label className="skill-switch">
+            <input type="checkbox" checked={config?.conversationRouting ?? false} disabled={!config}
+              aria-label="Conversation routing" aria-describedby="conversation-routing-cost"
+              onChange={event => void update({ conversationRouting: event.target.checked })} />
+          </label>
+        </div>
+      </div>}
       <div className="kb-row" data-anchor="voice/input-device">
         <div className="kb-row-text">
           <span className="kb-row-label">Input device</span>

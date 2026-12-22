@@ -509,7 +509,7 @@ observeInjections((sessionId, text, origin) => {
 // Spoken inbox announcements, behind their preview: the review and report owners are handed this
 // announcer, which decides whether, in whose voice and in what words the speech manager hears it.
 const inboxAnnouncer = new InboxAnnouncer({
-  conversationQuestion: (...args) => voiceStateStore.conversation?.work.question(...args) ?? false,
+  conversationQuestion: (...args) => voiceStateStore.conversation?.question(...args) ?? false,
   registry, speakers: speakerStore, claims: announcementClaims, speech: () => voiceStateStore.speech,
   enabled: featureEnabled, config: getVoiceConfig, now: Date.now,
 });

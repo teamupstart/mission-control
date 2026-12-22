@@ -465,6 +465,9 @@ export class VoiceStateStore {
     this.conversation?.dispose();
     this.conversation = new VoiceConversationCoordinator({
       ...ports, state: () => this.state(), listener: () => this.conversationListener(),
+      config: this.deps.config,
+      busy: () => !!this.manager?.live || !!this.automaticCall?.open || this.dictationOpen() ||
+        this.releases.size > 0 || this.state().mode === "push-to-talk",
       unavailable: id => this.replyPlayUnavailable(id), hostNowUs: () => this.hostNowUs(),
       publish: () => this.publish(), speech: () => this.speech,
     });

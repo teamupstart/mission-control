@@ -297,3 +297,43 @@ export async function turnComplete(text: string, signal: AbortSignal, remainingM
       acceptVoiceAnswer(question, reply?.value, VOICE_CONFIDENCE_FLOOR).choice === "complete";
   } catch { return false; }
 }
+
+/** Index 0 is the current speaker. Guests follow in announcement order. */
+export type RecipientDecision = { index: number; automatic: boolean } | null;
+
+// Enable a specific provider/model pair here only after held-out dialogue qualification.
+// Until then confidence can put a name first in the prompt but never spend the turn.
+const qualifiedRecipients = new Set<string>();
+export const RECIPIENT_BUDGET_MS = 900;
+
+export async function decideRecipient(text: string, count: number, signal: AbortSignal,
+  providers: Pick<VoiceChoiceProviders, "resolveChoices"> = voiceChoiceProviders,
+  consent = () => {
+    const config = getVoiceConfig();
+    return config.conversationRouting && voiceModelRoutingAllowed() && config.decisionProvider !== "off";
+  }): Promise<RecipientDecision> {
+  if (signal.aborted || !consent() || text.length > 600) return null;
+  const question: VoiceQuestion = {
+    kind: "recipient", text,
+    options: Array.from({ length: count + 1 }, (_, index) => ({
+      id: "r" + index, label: "r" + index,
+      detail: !index ? "Current speaker" : index === count ? "Most recently announced question" : "Earlier announced question",
+    })),
+  };
+  const questions = [question];
+  const deadline = Date.now() + RECIPIENT_BUDGET_MS;
+  const reply = await providers.resolveChoices({
+    context: decisionInput(questions),
+    batch: { questions: routingQuestions(questions), read: answers => answers[0] ?? null },
+    schema: () => voiceRoutingSchema(questions),
+    systemPrompt: VOICE_ROUTING_SYSTEM_PROMPT + "\nq1: " + voiceQuestionInstructions(question),
+    parse: raw => parseVoiceRoutingReply(raw, questions)?.[0] ?? null,
+    allowed: runner => consent() && (!runner || VOICE_ROUTING_JOB_RUNGS[runner].enabled),
+  }, signal, deadline);
+  if (!reply || signal.aborted || Date.now() >= deadline || !consent()) return null;
+  const { choice } = acceptVoiceAnswer(question, reply.value, VOICE_CONFIDENCE_FLOOR);
+  const index = question.options.findIndex(option => option.id === choice);
+  if (index === -1) return null;
+  const { provider, model } = reply.source;
+  return { index, automatic: qualifiedRecipients.has(provider + ":" + model) };
+}

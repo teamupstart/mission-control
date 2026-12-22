@@ -42,7 +42,7 @@ interface ExchangePorts {
   terminal(event: ExchangeOutcome): void;
 }
 
-const fingerprint = (review: ReviewItem) => createHash("sha256").update(JSON.stringify(review)).digest("hex");
+export const fingerprint = (review: ReviewItem) => createHash("sha256").update(JSON.stringify(review)).digest("hex");
 const clean = (words: string) => words.trim().replace(/[.!?]+$/u, "").toLowerCase();
 const sentence = (words: string) => /[.!?]$/u.test(words) ? words : words + ".";
 const manual = "Please answer in your inbox.";
@@ -187,7 +187,7 @@ function ordinaryQuestion(text: string, options: readonly PlanDecisionOption[]) 
 
 /** Snoozable identifies request_input. Other input rows can perform writes on selection.
  * Workflow recovery grants also use request_input and carry the run marker in context. */
-function prompt(review: ReviewItem, target: Binding): string[] | undefined {
+function prompt(review: ReviewItem, target: Pick<Binding, "sessionId" | "name" | "member">): string[] | undefined {
   if (review.status !== "pending" || !isRequestInputQuestion(review) || review.sessionId !== target.sessionId ||
       review.goalAmendment || review.intentProposal || review.revision || review.standingApprovalEligible ||
       review.workflowDecisionVerified || recoveryKeysIn(review.body).length || (review.decisions?.length ?? 0) > 1) return;
@@ -212,8 +212,14 @@ function prompt(review: ReviewItem, target: Binding): string[] | undefined {
   return lines.every(conversationLine) ? lines : undefined;
 }
 
+/** Admission uses the very same whole-question policy as playback and confirmation. */
+export function ordinaryGuestQuestion(review: ReviewItem, sessionId: string, name: string) {
+  return !!prompt(review, { sessionId, name });
+}
+
 interface Pending extends Binding {
   reviewId: string;
+  guest: boolean;
   version: string;
 }
 
@@ -282,10 +288,10 @@ export class ConversationQuestions {
     if (review && fingerprint(review) === p.version && review.status === "pending") return review;
   }
 
-  offer(review: ReviewItem) {
+  offer(review: ReviewItem, guest = false) {
     const target = this.ports.target();
     if (!target || this.ports.owner.privateAnnouncements() || !prompt(review, target)) return false;
-    const pending = { ...target, reviewId: review.id, version: fingerprint(review) };
+    const pending = { ...target, guest, reviewId: review.id, version: fingerprint(review) };
     if (!this.live(pending)) return false;
     if (this.active?.pending.reviewId === review.id || this.pending.some(p => p.reviewId === review.id)) return true;
     if (this.pending.length >= 10) return false;
@@ -304,7 +310,8 @@ export class ConversationQuestions {
         through: this.retiredThrough, deadlineUs: this.ports.nowUs() + exchangeLifetimeMs * 1000 };
       this.active = e;
       e.timer = setTimeout(() => this.end(e, "expired", manual), exchangeLifetimeMs).unref();
-      this.play(e, questions[0]!, announcementKey.question(pending.reviewId));
+      // A guest's original announcement already owns the inbox claim.
+      this.play(e, questions[0]!, pending.guest ? undefined : announcementKey.question(pending.reviewId));
     }
   }
 
@@ -488,7 +495,7 @@ export class ConversationQuestions {
     clearTimeout(e.timer);
     const { sessionId, generation, reviewId } = e.pending;
     this.ports.changed();
-    if (line) this.ports.say(line, "conversation:" + randomUUID(), () => this.ports.target()?.generation === generation);
+    if (line && !e.pending.guest) this.ports.say(line, "conversation:" + randomUUID(), () => this.ports.target()?.generation === generation);
     this.ports.terminal({ sessionId, generation, reviewId, result });
     this.next();
   }

@@ -111,6 +111,7 @@ test("the config schema holds every contract A field with its default", () => {
     focusSpoken: true,
     heardLog: true,
     inputDevice: "built-in",
+    conversationRouting: false,
     decisionProvider: null,
     backend: "auto",
     customWords: [],

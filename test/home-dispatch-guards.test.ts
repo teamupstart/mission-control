@@ -306,7 +306,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The Remote Control phone inbox (Phase 5) adds POST /mcp/remote-inbox/list and /answer, which
   // answer 401 without the MCP token.
   // Workflow publication retires POST /mcp/pull-request-draft.
-  assert.equal(others.length, 647);
+  // Work streams Phase 3 adds POST /mcp/work-streams/list, which answers 401 without the MCP token.
+  assert.equal(others.length, 648);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -357,8 +358,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Hiding mode and detailMode by default updates hiddenDisplayItems and hiddenDisplayItemsSeed (4) in GET /api/ui/config.
   // GET /api/health advertises inbox-scout-reports-v1 for direct scout submissions to Inbox.
   // GET /api/inspector/status includes localReviewCapability for Local Inspector readiness.
+  // Work streams Phase 3 adds POST /mcp/work-streams/list (401 without the MCP token).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "37d0e405c7cd1ec534af090529d32bb4a9c1117242ebc69f245066a7bcd51113");
+    "f3a05f9d74a785e4c4f9c5c201310392f56e5174377305063accf970a3f26bee");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -1,5 +1,6 @@
 import { AGENT_IDENTITY } from "../../shared/agent.ts";
 import { AFTER_WORK_DEFAULT, AFTER_WORK_NONE, CATALOG_SCHEMAS, type CatalogByName, type CatalogName } from "../../shared/home-dispatch-catalog.ts";
+import { OpenTargetListSchema, type OpenTarget } from "../../shared/home-dispatch-open.ts";
 import { SESSION_ROW_STATES, SessionListSchema, type SessionRow } from "../../shared/home-dispatch-sessions.ts";
 import { TASK_PRIORITIES } from "../../shared/task.ts";
 import { AGENT_TYPES, TASK_KINDS } from "../../shared/types.ts";
@@ -45,6 +46,7 @@ const SHARED_FLAG_SOURCES: Readonly<Record<string, CompletionSource>> = {
   effort: "effort",
   persona: "persona",
   repo: "repo",
+  stream: "stream",
   state: "state",
   priority: "priority",
   "depends-on": "task",
@@ -111,6 +113,11 @@ class Lookups {
   async rows(): Promise<readonly SessionRow[]> {
     const parsed = SessionListSchema.safeParse(await this.get("/dispatch/sessions?all=1&tasks=1"));
     return parsed.success ? parsed.data.sessions : [];
+  }
+
+  async openTargets(): Promise<readonly OpenTarget[]> {
+    const parsed = OpenTargetListSchema.safeParse(await this.get("/dispatch/open-targets"));
+    return parsed.success ? parsed.data.targets : [];
   }
 }
 
@@ -184,6 +191,16 @@ async function candidatesOf(source: CompletionValues, typed: Typed, lookups: Loo
     case "task": {
       const rows = (await lookups.rows()).filter((row) => row.taskId !== undefined);
       return { list: rows.map((row) => ({ value: row.callSign ?? row.task ?? row.name, description: row.task })), files: false };
+    }
+    case "stream": {
+      const targets = (await lookups.openTargets()).filter((target) => target.kind === "stream");
+      return {
+        list: targets.map((target) => ({
+          value: /[\t\r\n]/.test(target.name) ? target.id : target.name,
+          description: target.detail ?? "work stream",
+        })),
+        files: false,
+      };
     }
   }
 }

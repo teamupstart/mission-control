@@ -20,6 +20,7 @@ import {
   taskKindBacklogRefusal,
 } from "./task.ts";
 import type { CheckoutRepository } from "./github-repository.mjs";
+import { WORK_STREAM_ID_PATTERN } from "./work-stream.ts";
 
 // A task source is this app's connection to an EXTERNAL work tracker. Inbound, it reads
 // that tracker on a schedule and RETURNS candidate tasks. Outbound, a kind may declare
@@ -969,6 +970,15 @@ export const TaskSourceDefaultsSchema = z.object({
    * already curated turns this on once, in the editor, and every later sweep honours it.
    */
   enabled: z.boolean().default(false),
+  /**
+   * Default work stream for tasks imported by this source (`ws_...`), or `null` for Default.
+   * Retained while the source is disabled or the preview flag is off.
+   */
+  workStreamId: z
+    .string()
+    .regex(WORK_STREAM_ID_PATTERN, "workStreamId must be a valid work stream id (ws_ and 26 Crockford base32 characters)")
+    .nullable()
+    .optional(),
 });
 export type TaskSourceDefaults = z.infer<typeof TaskSourceDefaultsSchema>;
 

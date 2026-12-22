@@ -268,13 +268,21 @@ export function shaperInputFor(input: { words: string; context?: string | null }
 /** The Form 3 message of a draft summary (7.6). The words and the context are never merged. */
 export function draftSummaryText(input: {
   repoRoot: string;
+  /** When Work streams is enabled: the named stream (with optional colour label) or `null` for Default. Omitted while off. */
+  workStream?: { label: string; color?: string | null } | null;
   kindLabel: string;
   afterWork: string;
   words: string;
   context: string | null;
 }): string {
+  const workStreamLine = input.workStream === undefined
+    ? null
+    : input.workStream === null
+      ? "Work stream: Default"
+      : `Work stream: ${input.workStream.label}${input.workStream.color ? ` (${input.workStream.color})` : ""}`;
   const lines = [
     `Repo: ${input.repoRoot}`,
+    ...(workStreamLine === null ? [] : [workStreamLine]),
     `Kind: ${input.kindLabel}`,
     `After work: ${input.afterWork}`,
     "",

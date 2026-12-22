@@ -185,9 +185,21 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
         return result;
       }
       if (result.kind === "incomplete" && local.automatic) {
+        const gapTag = `Gap ${result.gapIds[0]?.slice(0, 12)}.`;
+        if (result.reason === "capability" || result.reason === "capability_mismatch"
+          || result.reason === "missing_binary" || result.reason === "unverified_build"
+          || result.reason === "unsupported_transport") {
+          const detail = result.repair?.trim()
+            ? (/[.!?]$/.test(result.repair.trim()) ? result.repair.trim() : `${result.repair.trim()}.`)
+            : "Local Inspector cannot run with the configured provider. Check Settings > Models.";
+          return block(`${detail} Merge remains on hold. ${gapTag}`, 0, "snapshot");
+        }
+        const providerAuthRepair = result.reason === "authentication" && result.provider === "gemini" && result.repair
+          ? result.repair
+          : undefined;
         const repair = result.reason === "authorization" ? "Restore both previews, Inspector, Local review and Commands permission, then retry."
-          : result.reason === "token_exhausted" ? "Check provider quota and submit again."
-          : result.reason === "authentication" ? "Refresh the configured provider login and submit again."
+          : result.reason === "token_exhausted" ? (result.repair ?? "Check provider quota and submit again.")
+          : result.reason === "authentication" ? (providerAuthRepair ?? "Refresh the configured provider login and submit again.")
           : "Check the missing evidence and submit a fresh snapshot.";
         const reason = result.reason === "evidence_exhausted" ? "Two follow-up checks could not verify the disputed evidence"
           : result.reason === "unclarified" ? "Local Inspector could not identify a verifiable check for the missing evidence"
@@ -199,7 +211,7 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
           : result.reason === "unreconciled" ? "The previous call or its evidence could not be reconciled"
           : result.reason === "deadline" ? "The review deadline elapsed"
           : "Local Inspector could not verify the review (" + result.reason.replaceAll("_", " ") + ")";
-        return block(`${reason}. Merge remains on hold. ${repair} Gap ${result.gapIds[0]?.slice(0, 12)}.`,
+        return block(`${reason}. Merge remains on hold. ${repair} ${gapTag}`,
           0, result.reason === "authorization" ? "permission" : "snapshot");
       }
       if (result.kind === "incomplete")

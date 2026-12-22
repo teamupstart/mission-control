@@ -196,7 +196,13 @@ async function run(): Promise<void> {
     const home = mkdtempSync(join(tmpdir(), "voice-retest-"));
     process.env.MISSION_HOME = home;
     try {
-      await runCorpus(runner, casesPath, label);
+      const { closeDb } = await import("../../src/server/db.ts");
+      try {
+        await runCorpus(runner, casesPath, label);
+      } finally {
+        // The WAL worker can still open the database while rmSync is removing it.
+        closeDb();
+      }
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

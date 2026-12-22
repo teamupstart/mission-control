@@ -52,7 +52,7 @@ async function fixture(t: TestContext, mode = "normal") {
     const lines = await readFile(join(cwd, "calls.jsonl"), "utf8");
     return lines.trim().split("\n").map((line): { method: string; text?: string } => JSON.parse(line));
   }
-  return { config, key, owned, opts, sdk, launch, calls };
+  return { config, key, owned, opts, sdk, launch, calls, cwd };
 }
 
 test("binds one owned native Droid, acknowledges before completion, interrupts and takes another turn", async (t) => {
@@ -431,3 +431,120 @@ test("loss of Droid retires its request before exit and cannot accept a late app
   await assert.rejects(handle.answer(request.id, { kind: "option", number: 1, label: "Allow once" }));
   assert.ok(!(await calls()).some((c) => c.method === "answer"));
 });
+
+async function settledTurn(h: Awaited<ReturnType<Awaited<ReturnType<typeof fixture>>["launch"]>>, text: string) {
+  assert.equal(await h.handle.send({ text }), "started");
+  await h.next("state");
+  await h.next("turn_done");
+  await h.next("state");
+}
+
+test("compacts an idle session in place on the same native ID and resumes after restart", async (t) => {
+  const { launch, calls, config } = await fixture(t, "compact-ok");
+  const first = await launch({ prompt: "before" });
+  await first.next("state");
+  await first.next("turn_done");
+  await first.next("state");
+  const id = first.bound.agentSessionId;
+  const pid = first.bound.pid;
+  const transcript = first.bound.transcriptPath!;
+  const display = await readFile(transcript, "utf8");
+  assert.deepEqual(await first.handle.compact!("  keep the plan  "), { contextTokens: 1000, contextWindow: 100000 });
+  assert.deepEqual(await first.next("compacted"), { kind: "compacted" });
+  assert.equal(first.handle.recoveryProcessId, pid);
+  assert.equal(await readFile(transcript, "utf8"), display, "the display transcript is not rewritten");
+  await settledTurn(first, "after");
+  await first.handle.stop();
+
+  const second = await launch({ resume: id });
+  assert.equal(second.bound.agentSessionId, id);
+  assert.equal(second.bound.transcriptPath, transcript);
+  assert.equal((await second.next("state")).state, "idle");
+  assert.equal((await second.handle.compact!("")).contextTokens, 1000);
+  await second.next("compacted");
+  await settledTurn(second, "again");
+  const recorded = await calls();
+  assert.deepEqual(recorded.filter((c) => c.method === "compact-params").map((c) => (c as { params?: unknown }).params), [
+    { customInstructions: "keep the plan" }, {},
+  ]);
+  assert.deepEqual(recorded.flatMap((call) => call.text ?? []), ["before", "after", "again"]);
+  assert.equal(config.enabled(), true);
+});
+
+test("compaction is refused while a turn or request is pending and a turn is refused while it runs", async (t) => {
+  const { launch, calls, cwd } = await fixture(t, "compact-hold");
+  const busy = await launch({ prompt: "hold" });
+  assert.equal((await busy.next("state")).state, "working");
+  await assert.rejects(busy.handle.compact!("x"), /busy/);
+  await busy.handle.interrupt();
+  await busy.next("turn_done");
+  await busy.next("state");
+  const ask = await launch({});
+  await ask.next("state");
+  assert.equal(await ask.handle.send({ text: "ask" }), "started");
+  await ask.next("state");
+  await ask.next("request");
+  await assert.rejects(ask.handle.compact!("x"), /busy/);
+  await ask.handle.interrupt();
+
+  const idle = await launch({});
+  await idle.next("state");
+  await settledTurn(idle, "prime");
+  const running = idle.handle.compact!("x");
+  while (!(await calls()).some((c) => c.method === "compact-params")) await delay(10);
+  assert.equal(await idle.handle.sendIfIdle({ text: "overlap" }), null);
+  await assert.rejects(idle.handle.send({ text: "overlap" }), /busy/);
+  await assert.rejects(idle.handle.compact!("again"), /busy/);
+  await writeFile(join(cwd, "release-compact"), "");
+  assert.equal((await running).contextTokens, 1000);
+  assert.equal((await calls()).filter((c) => c.method === "compact-params").length, 1);
+  assert.ok(!(await calls()).some((c) => c.text === "overlap"));
+});
+
+for (const [mode, message] of [
+  ["compact-newid", /changed the native session ID/],
+  ["compact-flat", /did not lower the measured context/],
+  ["compact-estimated", /not confirmed/],
+  ["compact-malformed", /not confirmed/],
+  ["stats-malformed", /not confirmed/],
+] as const) {
+  test(`${mode} gives no compaction receipt`, async (t) => {
+    const { launch } = await fixture(t, mode);
+    const h = await launch({ prompt: "prime" });
+    await h.next("state");
+    await h.next("turn_done");
+    await h.next("state");
+    await assert.rejects(h.handle.compact!(""), message);
+  });
+}
+
+for (const mode of ["compact-post-estimated", "compact-post-malformed"]) {
+  test(`${mode} after native compaction gives no receipt or compacted event and stays resumable`, async (t) => {
+    const { launch } = await fixture(t, mode);
+    const h = await launch({ prompt: "prime" });
+    await h.next("state");
+    await h.next("turn_done");
+    await h.next("state");
+    await assert.rejects(h.handle.compact!(""), /not confirmed/);
+    // The very next event is the exit: no compacted event was published.
+    assert.equal((await h.next("exited")).resumable, true);
+    assert.equal((await launch({ resume: h.bound.agentSessionId })).bound.agentSessionId, h.bound.agentSessionId);
+  });
+}
+
+for (const mode of ["compact-hang", "compact-disconnect"]) {
+  test(`${mode} closes the session without a receipt and the native ID resumes`, async (t) => {
+    process.env.MISSION_RESIDENT_COMPACTION_STALL_MS = "200";
+    t.after(() => { delete process.env.MISSION_RESIDENT_COMPACTION_STALL_MS; });
+    const { launch } = await fixture(t, mode);
+    const h = await launch({ prompt: "prime" });
+    await h.next("state");
+    await h.next("turn_done");
+    await h.next("state");
+    await assert.rejects(h.handle.compact!(""), (error: Error & { retryable?: boolean }) => error.retryable === false);
+    const exited = await h.next("exited");
+    assert.equal(exited.resumable, true);
+    const again = await launch({ resume: h.bound.agentSessionId });
+    assert.equal(again.bound.agentSessionId, h.bound.agentSessionId);
+  });
+}

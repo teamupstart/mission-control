@@ -54,8 +54,6 @@ const { applyFeatureFlagIntent } = await import("../../src/server/feature-flags/
 const { PULL_REQUEST_WRITING_FLAG_ID } = await import("../../src/shared/feature-flag-registry.ts");
 
 setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
-// Keep PR-draft preflight off here; downstream action runtime tests focus on delivery/publication
-// and PR-draft preflight itself is covered in workflow-pull-request-writing.test.ts.
 applyFeatureFlagIntent({ kind: "flag", id: PULL_REQUEST_WRITING_FLAG_ID, enabled: false });
 
 export const FULL_COMMIT = /^[0-9a-f]{40}$/;
@@ -186,7 +184,6 @@ export interface HarnessOptions {
   readIntentSnapshot?: WorkflowManagerOptions["readIntentSnapshot"];
   useFrozenIntentDecisions?: boolean;
   readPublishedCheckout?: WorkflowManagerOptions["readPublishedCheckout"];
-  capturePullRequestCandidateCheckout?: WorkflowManagerOptions["capturePullRequestCandidateCheckout"];
   repositoryHeadOid?: string;
   publicationEvidence?: boolean;
   resolveCommit?: WorkflowManagerOptions["resolveCommit"];
@@ -197,13 +194,6 @@ export interface HarnessOptions {
   /** Exercise the published fresh-evidence preflight on every evaluator-bound submission. */
   evidenceReadinessPolicy?: "off" | "criterion_mapped_v1";
   reconcileContext?: WorkflowManagerOptions["reconcileContext"];
-  assessPullRequestDraft?: WorkflowManagerOptions["assessPullRequestDraft"];
-  /**
-   * Run Preflight through the configured job runner (`runJobStructured`) instead of an
-   * injected assessor, so the manager's own ledger observer records each call. The caller
-   * stubs the runner; nothing reaches a real provider.
-   */
-  preflightThroughJobRunner?: boolean;
   verdict?: () => "pass" | "fail";
   /**
    * Wire both actions off Session directly rather than in a chain, so they become ready in
@@ -331,10 +321,6 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
     readPublishedCheckout: options.readPublishedCheckout ?? (async () => ({
       treeOid: contentTree.oid, headOid: full(head.sha), publicationTreeOid: contentTree.oid, unpublishedPaths: [],
     })),
-    capturePullRequestCandidateCheckout: options.capturePullRequestCandidateCheckout ?? (async () => ({
-      headOid: captureHead.sha ?? head.sha,
-      treeOid: options.localReport ? full("tree-with-report") : contentTree.oid,
-    })),
     requireSkill: options.requireSkill
       ?? (() => ({ ok: true, command: "/mission-pull-request" })),
     inject: (async (
@@ -431,11 +417,6 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
     },
     boundaryChanged: async () => false,
     reconcileContext: options.reconcileContext,
-    // A fixture assessor's transient failure is retried at once rather than after the real wait.
-    preflightTransientRetryDelayMs: 0,
-    assessPullRequestDraft: options.preflightThroughJobRunner ? undefined : options.assessPullRequestDraft ?? (async () => ({
-      kind: "ok", value: { verdict: "pass", summary: "The draft follows the selected instructions." },
-    })),
     compactContext: async (raw) => options.evidenceReadinessPolicy === "criterion_mapped_v1"
       ? {
           ...fallbackWorkflowContext(raw, null),
@@ -465,7 +446,18 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
       }),
     },
   };
-  let manager = new WorkflowManager(registry, store, managerOptions);
+  function createManager(workflowStore: InstanceType<typeof WorkflowStore>) {
+    const instance = new WorkflowManager(registry, workflowStore, managerOptions);
+    // Synthetic repositories have no GitHub origin. Model the matching GitHub observation at the
+    // supplied head. Checkout-backed fixtures exercise the real read-back with fake gh.
+    if (!options.checkout) {
+      instance.pullRequestWriting.readback = async (_binding, _submission, _scope, _url, head) => head
+        ? { kind: "verified", headOid: head, state: "OPEN", observedAt: Date.now() }
+        : { kind: "unavailable", detail: "Missing head" };
+    }
+    return instance;
+  }
+  let manager = createManager(store);
 
   const upstream = personas.create({
     name: `upstream-${sessionId}`,
@@ -705,7 +697,7 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
     get app() { return app; },
     restartWorkflowManager: async () => {
       await manager.stop();
-      manager = new WorkflowManager(registry, new WorkflowStore(), managerOptions);
+      manager = createManager(new WorkflowStore());
       manager.start();
     },
     /**
@@ -722,7 +714,7 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
       registry.applyDiscovery([discovered(sessionId, root)]);
       const queues = new QueueManager(registry);
       const restartedPersonas = new PersonaManager(registry);
-      manager = new WorkflowManager(registry, restartedPersonas.store, managerOptions);
+      manager = createManager(restartedPersonas.store);
       manager.start();
       app = buildApp({
         registry, reviews: new ReviewManager(registry), tasks: new TaskManager(registry),

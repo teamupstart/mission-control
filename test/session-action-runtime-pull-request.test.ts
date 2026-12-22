@@ -217,7 +217,7 @@ test("a terminal pull request continuation reaches End without starting a new re
   }
 });
 
-test("changed pull request content warns and still reaches End", async () => {
+test("a local tree mismatch warns on continuation when GitHub confirms publication", async () => {
   const h = await harness("terminal-pr-content-changed", { pullRequest: true });
   try {
     const runId = await runToAction(h);
@@ -386,7 +386,7 @@ test("a pull request action waits for adoption, then warns and advances on a dif
   }
 });
 
-test("a pull request opened on another branch warns and still completes the action", async () => {
+test("an outdated branch in the ledger warns when the live PR matches the review", async () => {
   const h = await harness("pr-wrong", { pullRequest: true });
   try {
     const runId = await runToAction(h);
@@ -412,7 +412,7 @@ test("a pull request opened on another branch warns and still completes the acti
   }
 });
 
-test("a pull request closed after opening warns without blocking the run", async () => {
+test("a cached closure warns when the live PR read confirms an open PR", async () => {
   const h = await harness("pr-closed", { pullRequest: true });
   try {
     const runId = await runToAction(h);

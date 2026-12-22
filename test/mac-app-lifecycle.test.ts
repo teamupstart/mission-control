@@ -620,6 +620,14 @@ test("a real command with no caller deadline is not killed at the old two-second
   await assert.rejects(realMacAppOps().run("/bin/sh", ["-c", "sleep 5"], 200), /within the time limit/);
 });
 
+test("a real command killed for its budget says so, and any other failure does not", async () => {
+  // A wait may read only a probe killed for running past its budget as "still not settled";
+  // every other failure must reach the person as itself (see `poll`).
+  await assert.rejects(realMacAppOps().run("/bin/sh", ["-c", "sleep 5"], 200), (error: Error & {timedOut?: boolean; budget?: number}) => error.timedOut === true && error.budget === 200);
+  await assert.rejects(realMacAppOps().run("/nonexistent/fixture-command", []), (error: Error & {timedOut?: boolean}) => error.timedOut === false);
+  assert.deepEqual(await realMacAppOps().run("/bin/sh", ["-c", "exit 3"]), {code: 3, stdout: ""});
+});
+
 test("a real command reads output past the old 8MB cap, and refuses past its own with a named error", async () => {
   // `launchctl dumpstate` is 6.5MB on a developer Mac and grows with its job count; the old 8MB
   // cap would have made a larger host's dump fail as a "time limit" it never hit.
@@ -694,8 +702,28 @@ test("registers the replacement then waits for stale LaunchServices entries to d
   const f = fixture();
   await assert.rejects(prepareAppLaunch(bundle, f.ops, 1000), /LaunchServices.*old instance/);
   assert.ok(f.calls[0]?.includes("lsregister -f"));
+  // Outside the in-place update every row naming the bundle is waited out, its pid alive or not.
+  f.outputs.set("ps", "1 0 S /sbin/launchd\n");
+  await assert.rejects(prepareAppLaunch(bundle, f.ops, 1000), {message: "LaunchServices still lists an old instance. The app was not relaunched. Restart macOS if Finder and other apps also cannot open."});
   f.outputs.set("apps", "");
   await prepareAppLaunch(bundle, f.ops, 1000);
+});
+
+test("for the in-place update, registers the replacement and waits only for a registered instance that is still running", async () => {
+  const f = fixture();
+  await assert.rejects(prepareAppLaunch(bundle, f.ops, 1000, {ignoreExited: true}), /LaunchServices still lists an old instance that is still running \(pid 42\)/);
+  assert.ok(f.calls[0]?.includes("lsregister -f"));
+  // macOS keeps a quit app's Foreground row for as long as anything it started still runs, and
+  // `open` launches a fresh instance regardless: a row whose pid exited is stale.
+  f.outputs.set("ps", "1 0 S /sbin/launchd\n");
+  await prepareAppLaunch(bundle, f.ops, 1000, {ignoreExited: true});
+  // So is one whose pid now belongs to another program, and one whose process is a zombie.
+  f.outputs.set("ps", "1 0 S /sbin/launchd\n42 1 S /usr/bin/other\n");
+  await prepareAppLaunch(bundle, f.ops, 1000, {ignoreExited: true});
+  f.outputs.set("ps", `1 0 S /sbin/launchd\n42 1 Z ${binary}\n`);
+  await prepareAppLaunch(bundle, f.ops, 1000, {ignoreExited: true});
+  f.outputs.set("apps", "");
+  await prepareAppLaunch(bundle, f.ops, 1000, {ignoreExited: true});
 });
 
 test("preflight rejects a dormant nested shell launcher without exposing its environment", async (t) => {

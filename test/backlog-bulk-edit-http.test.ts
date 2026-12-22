@@ -1,6 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
+import { REPOSITORY_CLONE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import type { QueueManager } from "../src/server/queue.ts";
 import type { ReviewManager } from "../src/server/reviews.ts";
 import type { WorkflowManager } from "../src/server/workflows/manager.ts";
@@ -24,12 +25,17 @@ const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { closeDb, openDb } = await import("../src/server/db.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");
 
 after(() => {
   closeDb();
   rmSync(home, { recursive: true, force: true });
 });
+
+// These routes do not use cloning. Keep its startup sweep from looking up a clone
+// directory suggestion: the resulting repo-index cache write can outlive this fixture.
+assert.ok(applyFeatureFlagIntent({ kind: "flag", id: REPOSITORY_CLONE_FLAG_ID, enabled: false }).ok);
 
 const HEADERS = { host: "127.0.0.1:7317", "content-type": "application/json" };
 

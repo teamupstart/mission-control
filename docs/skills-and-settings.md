@@ -100,7 +100,7 @@ With personal PR writing instructions active, the policy call tells a signed sta
 session using the older cached wrapper to reload or restart and draft again from the selected
 instructions. The current standalone wrapper identifies its writing version on the live
 policy read. A workflow handoff supplies its repository slot for the live draft-status read
-and uses that repository's reviewed writing contract. Successful reads still return only
+and reads the current writing instructions at publication. Successful reads still return only
 `alwaysDraftPr`.
 When reporting an existing standalone PR, the skill reads the current writing instructions
 and checks GitHub's published content against them and the mandatory requirements. It reports
@@ -153,8 +153,8 @@ The selected outline takes precedence over suggested repository templates. Expli
 requirements, mandatory repository fields, title checks, CI and evidence still apply.
 Mission Control's own PR title must be a Conventional Commit subject. Include a breaking
 `!` when appropriate under the [release rules](release-verification.md#choosing-the-release-version).
-Each changed repository gets its own draft, and reviewed workflows
-[keep their pinned instructions](workflows.md#pull-request-actions). The **Always create
+[Workflow reviews](workflows.md#pull-request-actions) cover the work and evidence first.
+At publication the session writes and verifies one PR per changed repository. The **Always create
 draft PRs** switch is read live before creation.
 
 New drafts read the saved Markdown at runtime. If a session still has an older Pull Request
@@ -168,9 +168,9 @@ uses the digest from its scoped read on the `gh pr edit` command. Mission Contro
 hooks and SDK command gates stop cached or stale edits that reach them and explain how to
 refresh. An edit prepared under a previous revision needs the current scoped instructions
 before retrying, including after resetting the override or turning off the preview. Unversioned
-edits can still use the shipped format. A workflow edit uses its reviewed contract when the PR
+edits can still use the shipped format. A workflow edit uses its publication handoff when the PR
 URL matches a PR whose GitHub-observed source repository, branch, and head match the reviewed
-work in that checkout's `origin`. A handoff with a pinned draft supplies the signed `publish`
+work in that checkout's `origin`. The workflow handoff supplies the signed `publish`
 read instructions and asks for the PR URL when updating an existing PR. Mission Control verifies
 the source and intended base before recording the adoption. If the hook cannot determine the
 checkout for an edit, run it in a separate tool call from that checkout. Existing PRs keep their
@@ -754,10 +754,9 @@ the consequence is on screen before you go and look at the Board. Two deliberate
 The **attention flags** - a draft or escalated note, a review, a queued turn, a pull request,
 an Inspector verdict, a recurring mission, an ensemble - are not on the list and cannot be
 switched off, so no setting can make a session that needs you look like one that does not.
-And the **shipped defaults draw the card the previous release drew**: everything that was on
-a card is still on it, and the one genuinely new item, the **worktree**, starts off. Turn it
-on and the card prints the checkout's directory name with the full path on hover, which is a
-fact the console detail used to be the only place to read.
+See [Layout](ui.md#layout-console-or-board-in-settings) for which board-card and
+conversation-header items start off by default, how existing profiles migrate on upgrade,
+and what turning **Worktree** on shows.
 
 The same panel holds two **Task type** pickers, one under **Board card** and one under
 **Conversation header**. Every task is marked with its kind, `ship` included, and these choose

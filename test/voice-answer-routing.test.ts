@@ -1520,6 +1520,7 @@ test("a named checkbox answer captured before its question closes never queues a
 });
 
 test("with card fill on, unnamed speech answers only a focused question card", async t => {
+  mockCaptureClock(t);
   applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: true });
   t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: false }); });
   const q = question();

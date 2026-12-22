@@ -54,9 +54,9 @@ export const repoSetupChoiceHandler: HomeDispatchHandler = (deps): Handler => as
 
 /**
  * `POST /dispatch/repo-setup/pending` `{ sessionId }`: the one read after a registration answered
- * `repoSetupPending: true`. It waits a bounded time for the view that registration left running,
- * and answers the block only when that view finished and says `show`. A hidden view, a view that
- * has not finished, a result that is gone, a session whose registration was not eligible and a
+ * `repoSetupPending: true`. It waits for the view that registration left running to finish, up to
+ * `REPO_SETUP_PENDING_READ_WAIT_MS` (under the mod's 10 s request deadline), and answers the block
+ * only when that view finished and says `show`. A hidden view, a view still running at the cap, a result that is gone, a session whose registration was not eligible and a
  * session that is not registered all answer `{}`, so the mod cannot tell them apart. The
  * repository is the stored session's.
  */

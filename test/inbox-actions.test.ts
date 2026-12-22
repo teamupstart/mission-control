@@ -493,6 +493,10 @@ test("a report card offers Open report and Publish as scout only for a report wi
   assert.match(published, /data-inbox-action="open-archive"[^>]*>Open archive<\/button>/);
   assert.doesNotMatch(published, /data-inbox-action="publish-scout"/);
   assert.doesNotMatch(published, /data-spoken-action="open-archive"/, "navigation is never spoken");
+
+  const scout = draw({ document: null, publishedArchiveKey: "a~b" });
+  assert.match(scout, /data-inbox-action="open-archive"[^>]*>Open archive<\/button>/);
+  assert.doesNotMatch(scout, /data-inbox-action="(?:open-report|publish-scout)"|report-inline/);
 });
 
 test("a conversation entry offers Open report for a report with a document, and never Publish as scout", async () => {

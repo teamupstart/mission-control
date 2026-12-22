@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44571 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44867 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -192,6 +192,12 @@ of them have merged.
 
 A workflow is a versioned, durable process composed from persona, check, and session-action
 nodes, with recovery and a visible run history.
+
+#### [Work stream](docs/feature-flags.md#work-streams)
+
+A work stream is a named operator-managed group of tasks and their sessions across any number
+of repositories, with durable membership (\`tasks.work_stream_id\`), Default fallback (\`NULL\`),
+and archive/reopen lifecycle behind the \`work-streams\` preview flag.
 
 #### [Worktree](docs/worktrees-and-checks.md#isolated-worktrees)
 
@@ -1434,6 +1440,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`inbox-direct-answers\`|Direct decision answers|default-on|Always permit a direct multiline free-form answer on every request_input and plan decision, with stacked actions on free-text questions.|
 |\`inbox-file-previews\`|Inbox file previews|default-on|Open linked checkout files over the inbox so you can return to your unfinished answer.|
 |\`inbox-launch-failures\`|Did not start in the inbox|default-on|List each dispatch that did not start in the attention inbox, with its reason, how many attempts failed, and what Mission Control will do next.|
+|\`inbox-scout-reports\`|Scout reports in Inbox|preview|Let sessions send archived scouts to Reports. Read scout evidence and attached documents inline or expand them for more space.|
 |\`inbox-title-bar\`|Inbox in the title bar|default-on|Choose which kinds of row reach the inbox, remind yourself about a stuck session later, and dismiss stuck rules and reports for good.|
 |\`inspector-review-recovery\`|Inspector review recovery|default-on|Allow the operator to grant a bounded number of additional reviews to one exhausted pull request.|
 |\`leftover-checkouts\`|Leftover checkouts|default-on|Review and remove worktree folders, orphaned checkouts and dead Git registrations nothing cleans up.|
@@ -1445,7 +1452,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`pull-request-writing\`|Pull request writing instructions|default-on|Use personal pull request writing instructions and preserve the draft reviewed by a workflow.|
 |\`relayed-goal-amendments\`|Relayed Goal amendments|default-on|Confirm a change to an implementation session's Goal from the attention inbox.|
 |\`remote-control\`|Remote Control|preview|Turn Remote Control on for a running Claude Agent SDK session, so you can open and steer it from claude.ai/code and the Claude phone app. Each switch-on asks you to confirm. Claude terminal sessions get a Send /remote-control button.|
-|\`repo-setup\`|Agent setup prompts|preview|Turn on the backend for agent setup prompts: a check of whether each repository has an AGENTS.md and a memory index, and the stored Not now and Never choices. Nothing is shown yet; the prompts that use it are still being built.|
+|\`repo-setup\`|Agent setup prompts|preview|Turn on agent setup prompts: a check for each repository's AGENTS.md and memory index, offered in the new-task form and above the Claude Code prompt, with Start (which files the setup task), Not now and Never.|
 |\`repository-clone\`|Clone repositories from GitHub|default-on|Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry.|
 |\`resident-card-names\`|Resident names on cards|default-on|Offer a Display setting that shows a resident's profile name on its board card beside the call sign it answers to.|
 |\`resident-loop-settings\`|Resident loop settings|default-on|Expose resident active hours and wake cadence to session settings. Apply saved schedule edits to live residents.|
@@ -1471,6 +1478,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`voice-speaker-overlay\`|Speaker overlay|default-on|Show who is speaking in the top right of the dashboard. Turn on live captions in Voice settings to see the spoken words. Requires Spoken inbox announcements.|
 |\`voice-spoken-replies\`|Spoken inbox announcements|default-on|Hear direct answers and inbox announcements in each session or resident's own voice. Requires Voice addressing and Speak replies aloud.|
 |\`voice-surface-placement\`|Independent voice surface placement|opt-in preview|Choose separate screen positions for send countdowns, errors and small notices, and the recipient picker in Settings > Voice > On screen.|
+|\`work-streams\`|Work streams|preview|Group tasks and sessions across repositories into named streams, filter the fleet, and archive finished work. Switching this off keeps saved memberships and returns to an undivided fleet.|
 |\`workflow-decision-recording\`|Workflow decision recording|default-on|Record a decision directly on a live workflow run from the desktop app.|
 |\`workflow-history-retention\`|Workflow history retention|default-on|Expire finished history by age and automatically cancel stale blocked runs.|
 |\`workflow-inbox-cards\`|Workflow attention|preview|Count live workflow blocks, failures and overdue waits under Needs you on the Line.|
@@ -1812,6 +1820,7 @@ Source: docs/worktrees-and-checks.md#settings--worktrees
 - A session says exited but its task or workflow has not settled yet: \`docs/troubleshooting.md#a-session-says-exited-but-its-task-or-workflow-has-not-settled-yet\`
 - Resource protected by organization SAML enforcement: \`docs/troubleshooting.md#resource-protected-by-organization-saml-enforcement\`
 - A desktop binary update is unavailable or fails verification: \`docs/troubleshooting.md#a-desktop-binary-update-is-unavailable-or-fails-verification\`
+- Mission Control quits right after an update, or an update keeps rolling back: \`docs/troubleshooting.md#mission-control-quits-right-after-an-update-or-an-update-keeps-rolling-back\`
 - Mission Control is not open anymore, or an update relaunch fails: \`docs/troubleshooting.md#mission-control-is-not-open-anymore-or-an-update-relaunch-fails\`
 - A repository-enabled Persona is blocked: \`docs/troubleshooting.md#a-repository-enabled-persona-is-blocked\`
 - Background agent, check, or Git subprocesses run slowly on macOS: \`docs/troubleshooting.md#background-agent-check-or-git-subprocesses-run-slowly-on-macos\`
@@ -1888,4 +1897,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "f03d50111e57038f62bb4b07be9ead9512a1516e5255685d3850724a3e27b184";
+export const COPILOT_DIGEST_HASH = "0d1f0df31300771c15061020b3aa510281edbcdf6177a7998e2a19a442641979";

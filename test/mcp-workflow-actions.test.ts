@@ -69,7 +69,7 @@ async function fixture(
   const registry = new Registry();
   const releaseCredentials = maintainScoutSessionCredentials(registry);
   const caller = registry.registerSdkSession({ id: `sdk:workflow-caller-${randomUUID()}`,
-    agent: "claude", name: "Workflow controller", cwd: home, agentSessionId: `native-${randomUUID()}` });
+    agent: "claude", name: "Workflow controller", cwd: home, gitRoot: home, repoRoot: home, agentSessionId: `native-${randomUUID()}` });
   registry.setSessionControlEnabled(caller.id, true);
   const commandArtifacts = options.commandArtifacts
     ?? new WorkflowCommandArtifactService(undefined, join(home, `command-output-${randomUUID()}`));

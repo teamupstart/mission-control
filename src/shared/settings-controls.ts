@@ -104,7 +104,7 @@ export const INBOX_CATEGORY_COPY: Record<InboxCategory, {
   },
   parkedMenus: {
     label: "Parked on a menu",
-    description: "A session parked on a terminal or permission menu.",
+    description: "Optional questions and forms. Permission prompts and single-choice terminal menus always appear.",
     keywords: ["menu", "tui", "permission prompt", "dialog"],
   },
   ensembleGates: {
@@ -422,6 +422,9 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
       "worktree",
       "branch",
       "model",
+      "permission mode",
+      "auto mode",
+      "mode indicator",
       "cost",
       "context",
       "goal",
@@ -551,7 +554,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     id: "conversation-header",
     label: "Conversation header",
     description:
-      "Choose how the console marks a task's kind, and whether it states a session's working directory and branch above its conversation.",
+      "Choose how the console marks a task's kind, whether it shows the session permission mode, and whether it states a session's working directory and branch above its conversation.",
     category: "display",
     anchor: DISPLAY_ANCHORS.conversationHeader,
     keywords: [
@@ -559,6 +562,10 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
       "working directory",
       "cwd",
       "branch",
+      "permission mode",
+      "auto mode",
+      "mode",
+      "mode indicator",
       "console",
       "detail",
       "conversation",

@@ -103,7 +103,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
 import { achievementsShown } from "@shared/achievements.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
@@ -576,7 +576,7 @@ export function App(): React.JSX.Element {
   } = useEventStream();
   // Copilot, the system resident, runs out of sight: its sessions and tasks, live or ended, are
   // left out of fleet surfaces and fleet-derived Inbox rows. The Inbox uses `streamSessions`
-  // to join questions and find live reply targets, including Copilot.
+  // to join questions, required dialogs and live reply targets, including Copilot.
   // The mark is the task's own (`Task.systemResident`), so it outlives the run.
   const systemResidentTaskIds = useMemo(
     () => new Set(streamTasks.filter((task) => task.systemResident).map((task) => task.id)),
@@ -691,6 +691,15 @@ export function App(): React.JSX.Element {
     // unknown (null) until its first answer, so a report stamped during page load waits for it.
     away: away === null ? null : away.away || returningFromAway,
     onOpenReport: (reportId) => openReportFromNotification.current(reportId),
+    onOpenInput: sessionId => {
+      // Only open a live wait. An already open inbox also needs expired
+      // clicks so it can clear another session's approval controls.
+      const row = notificationReads.current.attention.items.find(item =>
+        (item.kind === "session_dialog" || item.kind === "session_blocked") && item.session.id === sessionId);
+      setInbox(current => !row && !current ? null : {
+        focusSessionId: sessionId, dialogTarget: { key: row?.id ?? null },
+      });
+    },
     muted: mutedReportAuthors,
   });
   const { bindings } = useKeybindings();
@@ -861,6 +870,10 @@ export function App(): React.JSX.Element {
   }, []);
   // The report whose attached document the reader is showing, if any.
   const [documentReport, setDocumentReport] = useState<AgentReport | null>(null);
+  const inboxScouts = resolveFeatureFlag(INBOX_SCOUT_REPORTS_FLAG_ID, featureFlags);
+  useEffect(() => {
+    if (!inboxScouts && documentReport && !documentReport.document) setDocumentReport(null);
+  }, [inboxScouts, documentReport]);
   // Publish as scout's state per report id. Held here, not in the card, so a refusal or a request
   // still in flight survives the card being collapsed or the inbox being closed, until the next
   // attempt starts.
@@ -948,6 +961,7 @@ export function App(): React.JSX.Element {
   // re-renders the card alone; a send that is accepted clears it here.
   const reportControls = useMemo<InboxReportControls>(() => ({
     ...reportEntryControls,
+    archivesRevision,
     // Read from the live sessions and resident runs, so a card changes what it offers the moment
     // its agent exits or a resident is relaunched.
     targetFor: (report) => replyTarget(report, streamSessions, residentRuns),
@@ -1020,7 +1034,7 @@ export function App(): React.JSX.Element {
       refreshPinned(report.id);
       return null;
     },
-  }), [reportEntryControls, streamSessions, residentRuns, publishStates, navigate, refreshPinned, mutedReportAuthors]);
+  }), [reportEntryControls, archivesRevision, streamSessions, residentRuns, publishStates, navigate, refreshPinned, mutedReportAuthors]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // Which half of the Console holds the keyboard: the rail selector, or the open
   // conversation reader. Tab hands it right, Shift+Tab (and Escape) hands it back. It
@@ -1498,7 +1512,9 @@ export function App(): React.JSX.Element {
   }, [route.page, practiceReturn]);
   const openInboxSettings = useCallback((view: InboxViewBookmark) => {
     if (!inbox) return;
-    const savedInbox = inbox;
+    // The notification click has already been handled. Only the bookmark
+    // should decide which tab and row to show on return.
+    const savedInbox = { ...inbox, dialogTarget: undefined };
     const savedRoute = route;
     const savedPinned = pinnedReport?.status === "ready" ? pinnedReport : null;
     navigate({ page: "settings", category: "inbox" }, (allowed) => {
@@ -4161,6 +4177,7 @@ export function App(): React.JSX.Element {
         // Under the preview the categories decide instead, and mutes hide nothing.
         ? inboxRules
           ? foldWhileDismissalsUnknown(reports, sessions, undefined, {
+            reviewSessions: streamSessions,
             categories: inboxCategories,
             inboxRules: true,
             ...(focusedInbox ? { focusedInbox: true } : {}),
@@ -4172,13 +4189,14 @@ export function App(): React.JSX.Element {
             sessions,
             mutedReportAuthors,
             {
+              reviewSessions: streamSessions,
               ...(focusedInbox ? { focusedInbox: true } : {}),
               ...(inboxLaunchFailures ? { launchFailureTasks: tasks } : {}),
               ...inboxReplies,
             },
           )
         : foldAttention(attentionInput),
-    [attentionInput, inboxRules, focusedInbox, reports, sessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors,
+    [attentionInput, inboxRules, focusedInbox, reports, sessions, streamSessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors,
       inboxLaunchFailures, tasks, inboxReplies],
   );
   const voiceNavigation = useVoiceNavigation(!activeTour && !overlays.anyOpen && !workflowDirty ? formClient : undefined,
@@ -7099,6 +7117,7 @@ export function App(): React.JSX.Element {
                   voiceFill={inboxClient && voiceInbox ? { client: inboxClient, instance: voiceInbox } : undefined}
                   fold={attention}
                   focusSessionId={inbox.focusSessionId}
+                  dialogTarget={inbox.dialogTarget}
                   {...(inbox.focusItemId ? { focusItemId: inbox.focusItemId } : {})}
                   {...(inbox.focusEntryKey ? { focusEntryKey: inbox.focusEntryKey } : {})}
                   sessionTargeted={inboxRules && inbox.sessionTargeted === true}
@@ -7142,7 +7161,7 @@ export function App(): React.JSX.Element {
               {/* Open report: an agent report's attached document, from its stored copy. Opened from
                   an inbox card or a conversation entry, so it sits over either. */}
               {documentReport && (
-                <ReportDocumentReader report={documentReport} onClose={() => setDocumentReport(null)} />
+                <ReportDocumentReader archivesRevision={archivesRevision} report={documentReport} onClose={() => setDocumentReport(null)} />
               )}
 
               {modalSession && (modalReviews.length > 0 || modalDialog) && (

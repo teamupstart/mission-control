@@ -291,7 +291,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // refuses a non-loopback request with 403, and adds the `worktree-cleanup-qa` job to GET /api/llm/status.
   // The Remote Control phone inbox (Phase 5) adds POST /mcp/remote-inbox/list and /answer, which
   // answer 401 without the MCP token.
-  assert.equal(others.length, 648);
+  // Workflow publication retires POST /mcp/pull-request-draft.
+  assert.equal(others.length, 647);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -339,8 +340,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/reports/guidance ships the updated default for requested updates and scouts.
   // Herdr Desktop adds `herdr-app` to the multiplexer enums (managed-episode resume, pipeline console and
   // install) and Setup install, `herdr-app-open` to Setup service, and one `flagsKey` character to GET /api/setup/checks.
+  // Hiding mode and detailMode by default updates hiddenDisplayItems and hiddenDisplayItemsSeed (4) in GET /api/ui/config.
+  // GET /api/health advertises inbox-scout-reports-v1 for direct scout submissions to Inbox.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "1e35e20c28bda72b292f0a9756d8fc59a709b1d63d7ffe4157497fa6cf794475");
+    "06229201e6d65e00dbb75d4a42291cab02226d2992a9a3b9ef9154f8a29bb056");
 });
 
 function sourceFiles(dir: string): string[] {

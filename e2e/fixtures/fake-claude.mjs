@@ -210,16 +210,6 @@ const SLOW_WORKFLOW_CONTEXT_MS = 5_000;
  * than tight, because the window has to survive a loaded CI runner opening a page in it, and
  * the spec waits on the outcome rather than on the clock.
  */
-/**
- * A pull request draft Preflight whose runner crashes before it answers, the way a headless call
- * behind an authenticating proxy does: exit 1 with the proxy URL, credentials included, on
- * stderr. It is not a provider refusal, so nothing upstream scrubs it; the capture error must.
- * The marker rides in the staged draft, and the crash stops once the spec writes the release
- * file into the record dir, so a Retry can recover the same capture.
- */
-const PREFLIGHT_PROXY_CRASH = "E2E_PREFLIGHT_PROXY_CRASH";
-const PREFLIGHT_PROXY_RELEASE = "preflight-proxy-release";
-
 const SLOW_FAIL_VERDICT = "E2E_SLOW_FAIL_VERDICT";
 const SLOW_FAIL_VERDICT_MS = 15_000;
 /**
@@ -307,6 +297,7 @@ const ASK_TURN = "ask me which linter to use";
  * on a launch with no Mission MCP; a permission ask reaches the driver on every launch.
  */
 const PERMISSION_TURN = "ask permission to run the suite";
+const PARALLEL_PERMISSIONS_TURN = "ask permission for tests and lint together";
 /**
  * The prompt that makes this CLI leave deterministic tool activity in its transcript:
  * one assistant turn carrying prose AND a tool call, then a tool-only turn, then the
@@ -957,39 +948,6 @@ function headlessAnswer(prompt) {
       })),
     });
   }
-  if (prompt.includes("Preflight the frozen pull request draft.")) {
-    if (prompt.includes("E2E_PREFLIGHT_NEEDS_CHANGES") && !prompt.includes("E2E_PREFLIGHT_FIXED")) {
-      return JSON.stringify({
-        verdict: "needs_changes",
-        summary: "Add the required Migration Note section to the staged PR description.",
-        findings: [{
-          title: "Missing Migration Note",
-          detail: "The staged pull request body omits the required Migration Note section.",
-          requiredAction: "Add a Migration Note section and restage the pull request draft.",
-          claimsOperatorRejection: false,
-        }],
-      });
-    }
-    return JSON.stringify({
-      verdict: "pass",
-      summary: "Staged pull request draft meets the pinned writing instructions.",
-    });
-  }
-  if (prompt.includes("Audit every finding and the summary of a pull request draft preflight")) {
-    const packet = untrustedJsonInput(prompt, "pull-request-attribution-audit");
-    const findings = Array.isArray(packet?.findings) ? packet.findings : [];
-    return JSON.stringify({
-      summaryClaimsOperatorRejection: false,
-      summarySupportedByDecisionIndex: null,
-      summaryIndependentRequirements: [],
-      findings: findings.map((finding, index) => ({
-        findingIndex: typeof finding?.findingIndex === "number" ? finding.findingIndex : index,
-        claimsOperatorRejection: false,
-        supportedByDecisionIndex: null,
-        rationale: "Deterministic e2e finding does not assert an operator rejection.",
-      })),
-    });
-  }
   // This marker proves a run-scoped directive reached the Persona prompt in the promised
   // position. The published Persona still carries E2E_FAIL_VERDICT, so only checking this
   // higher-priority prefix first can turn that same reviewer into a pass in a later round.
@@ -1265,11 +1223,6 @@ function runHeadlessSdk() {
     if (prompt.includes("E2E_PERSONA_PROVIDER_REFUSAL")) {
       emit({ ...PERSONA_PROVIDER_REFUSAL, session_id: SESSION_ID });
       process.exit(0);
-    }
-    if (prompt.includes("Preflight the frozen pull request draft.") && prompt.includes(PREFLIGHT_PROXY_CRASH)
-      && !(recordDir && existsSync(join(recordDir, PREFLIGHT_PROXY_RELEASE)))) {
-      process.stderr.write("proxy https://e2e-user:e2e-secret@proxy.invalid:8080 refused the connection\n");
-      process.exit(1);
     }
     if (prompt.includes("<<<UNTRUSTED_REPLY ordinal=")) {
       const blocks = [];
@@ -1722,7 +1675,18 @@ async function runScout(prompt) {
   const relative = `docs/reports/${slug}/report.html`;
   const target = join(process.cwd(), relative);
   mkdirSync(dirname(target), { recursive: true });
-  writeFileSync(target, scoutReportHtml(valid));
+  const sendToInbox = prompt.includes("E2E_REPORT_INBOX");
+  if (sendToInbox) {
+    writeFileSync(target, `<!doctype html><html lang="en"><head><meta charset="utf-8">
+      <title>Resume permission loss</title>
+      <style>body{background:#f6f8fb;color:#192b42;font:15px/1.5 system-ui;margin:22px}
+      h1{font-size:22px;margin:0}p{margin:6px 0 14px}a{color:#115893}</style></head>
+      <body><h1>Resume permission loss</h1><p>On resume, the session lost access to its repository.</p>
+      <a href="notes.md">Read the trace</a></body></html>`);
+    writeFileSync(join(dirname(target), "notes.md"), "# Grant trace\n\n[View records](evidence.csv)\n\n![blocked](https://example.invalid/probe.png)");
+  } else {
+    writeFileSync(target, scoutReportHtml(valid));
+  }
   // A companion beside the page, captured with the report directory rather than named.
   writeFileSync(join(dirname(target), "evidence.csv"), "when,what\n1,grant missing\n");
 
@@ -1743,6 +1707,7 @@ async function runScout(prompt) {
       },
       body: JSON.stringify({
         reportPath: relative,
+        ...(sendToInbox ? { sendToInbox, title: "Resume permissions" } : {}),
         ...(requested ? { title: requested === "SECOND" ? "Second finding" : "First finding" } : {}),
         summary: "Resume rebuilt the session without replaying the repository grant.",
         tags: ["resume", "permissions"],
@@ -1921,11 +1886,11 @@ function ask(prompt) {
 /** `PERMISSION_TURN`: a `Bash` call the CLI wants approved before it runs. */
 const PERMISSION_INPUT = { command: "npm test", description: "Run the test suite" };
 
-function askPermission(prompt) {
+function askPermission(prompt, input = PERMISSION_INPUT, suggestions = []) {
   const requestId = `ask-${++turn}`;
   asked.set(requestId, prompt);
   appendTurn("assistant", [
-    { type: "tool_use", id: requestId, name: "Bash", input: PERMISSION_INPUT },
+    { type: "tool_use", id: requestId, name: "Bash", input },
   ]);
   emit({
     type: "control_request",
@@ -1933,9 +1898,9 @@ function askPermission(prompt) {
     request: {
       subtype: "can_use_tool",
       tool_name: "Bash",
-      input: PERMISSION_INPUT,
-      title: "Claude wants to run npm test",
-      permission_suggestions: [],
+      input,
+      title: `Claude wants to run ${input.command}`,
+      permission_suggestions: suggestions,
     },
   });
 }
@@ -1966,7 +1931,8 @@ function answerAsked(requestId, response) {
         : "ok - 0 failures",
     },
   ]);
-  answer([prompt]);
+  // Parallel callbacks belong to one turn. Only the last answer releases it.
+  if (asked.size === 0) answer([prompt]);
 }
 
 /** How many `result` frames this fake has emitted, for UUIDs and cumulative query totals. */
@@ -3000,7 +2966,7 @@ rl.on("line", (line) => {
     if (subtype !== "success" || response?.behavior !== "allow") {
       const prompt = asked.get(requestId);
       asked.delete(requestId);
-      answer([prompt]);
+      if (asked.size === 0) answer([prompt]);
       return;
     }
     answerAsked(requestId, response);
@@ -3059,12 +3025,20 @@ rl.on("line", (line) => {
     if (prompt.startsWith("E2E_SPOKEN_REPLY:")) {
       const requestId = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt)?.[1];
       const payloadLine = prompt.slice("E2E_SPOKEN_REPLY:".length).split(/\r?\n/u, 1)[0]?.trim() ?? "{}";
-      const { writtenAnswer, takeaway } = JSON.parse(payloadLine);
+      const { writtenAnswer, takeaway, spokenAnswer, covers = false, kind = "work" } = JSON.parse(payloadLine);
       beginHeldTurn(withMissionMcp(async (request) => {
         if (!requestId) throw new Error("Missing mission-control request id on E2E_SPOKEN_REPLY prompt");
         const called = await request("tools/call", {
           name: "spoken_reply",
-          arguments: { requestId, kind: "work", final: true, writtenAnswer, takeaway, covers: false },
+          arguments: {
+            requestId,
+            kind,
+            final: true,
+            writtenAnswer,
+            ...(takeaway !== undefined && { takeaway }),
+            ...(spokenAnswer !== undefined && { spokenAnswer }),
+            covers,
+          },
         });
         const text = called.result?.content?.[0]?.text ?? "";
         if (called.result?.isError) throw new Error(text || "spoken_reply failed");
@@ -3204,6 +3178,14 @@ rl.on("line", (line) => {
       askPermission(prompt);
       return;
     }
+    if (prompt === PARALLEL_PERMISSIONS_TURN) {
+      askPermission(prompt);
+      askPermission(prompt, { command: "npm run lint", description: "Run the linter" }, [{
+        type: "addRules", behavior: "allow", destination: "session",
+        rules: [{ toolName: "Bash", ruleContent: "npm run lint" }],
+      }]);
+      return;
+    }
     if (prompt === MOCKUPS_THEN_ASK_TURN) {
       presentMockupsThenAsk();
       return;
@@ -3283,34 +3265,6 @@ rl.on("line", (line) => {
     // daemon's packet. Held open while the real tool waits on the operator's card.
     if (prompt.includes(CONFIGURE_COMMAND_MARKER)) {
       beginHeldTurn(runConfigureCommand(prompt));
-      return;
-    }
-
-    const stagePrDraftMatch = /E2E_STAGE_PR_DRAFT:([^\s]+)/.exec(prompt);
-    if (stagePrDraftMatch) {
-      const tag = stagePrDraftMatch[1];
-      beginHeldTurn(withMissionMcp(async (request) => {
-        const read = await request("tools/call", {
-          name: "get_pull_request_writing",
-          arguments: { version: 1, operation: "draft", repoSlot: "repo-01" },
-        });
-        const readText = read.result?.content?.map((part) => part.text).join("\n") ?? "";
-        const parsed = JSON.parse(readText);
-        const staged = await request("tools/call", {
-          name: "stage_pull_request_draft",
-          arguments: {
-            version: 1,
-            repoSlot: "repo-01",
-            digest: parsed.writing.digest,
-            candidate: {
-              title: `fix(e2e): PR draft (${tag})`,
-              body: `## Summary\n\nDraft marker: ${tag}\n`,
-            },
-          },
-        });
-        const stagedText = staged.result?.content?.map((part) => part.text).join("\n") ?? JSON.stringify(staged.error ?? staged);
-        return `Staged PR draft (${tag}): ${stagedText}`;
-      }));
       return;
     }
 
@@ -3421,7 +3375,8 @@ rl.on("line", (line) => {
       emit({ type: "result", subtype: "success", session_id: SESSION_ID, ...turnUsage() });
       return;
     }
-    if (prompt.includes(RELEASED_TURN)) {
+    if (prompt.includes(RELEASED_TURN) || (prompt.includes("Return a no-change result")
+      && existsSync(join(process.env.MC_E2E_RECORD_DIR ?? homedir(), "e2e-hold-no-change")))) {
       const turnState = { prompts: [prompt] };
       turnState.timer = setInterval(() => {
         if (!existsSync(RELEASE_TURN_SIGNAL)) return;

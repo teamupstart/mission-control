@@ -24,6 +24,7 @@ import type {
   SessionlessFailedTaskPage,
 } from "@shared/sessionless-failed-tasks.ts";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
+import { isWorkStreamId } from "@shared/work-stream.ts";
 import { LESSON_CHANGES, LESSON_STATES, OUTCOME_ORIGINS, OUTCOME_REASONS, RETRO_REPORT_RESULTS, TASK_OUTCOMES } from "@shared/outcome-ledger.ts";
 import { HELD_LINE_KINDS } from "@shared/voice-call-holds.ts";
 import { bindTaskLeaseDispatch } from "./worktrees/owners.ts";
@@ -586,7 +587,10 @@ let checkpointer: WalCheckpointer | undefined;
 //      Remote Control turn. No backfill: every older answer reads as answered from the dashboard.
 // 178: pending text staging refusals for the current workflow binding and intent episode.
 // 179: read-only worktree cleanup case observations, empty until preview activation.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 179;
+// 180: reports keep the original scout submission key even when archive access is cleared.
+// 181: Work streams (`work_streams` table, nullable `tasks.work_stream_id` with composite
+//      status index, and nullable `ensemble_runs.work_stream_id` launch context).
+export const CURRENT_DATABASE_SCHEMA_VERSION = 181;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -949,11 +953,30 @@ function createSchemaObjects(d: DatabaseSync): void {
       updated_at   INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS work_streams (
+      id            TEXT NOT NULL PRIMARY KEY,
+      name          TEXT NOT NULL,
+      name_key      TEXT NOT NULL UNIQUE,
+      color         TEXT NOT NULL CHECK(color IN ('#e0714a','#b9c33a','#19b3b8','#7b7ef0','#cc66e0','#ee6392')),
+      status        TEXT NOT NULL CHECK(status IN ('open','archived')),
+      first_task_at INTEGER,
+      created_at    INTEGER NOT NULL,
+      archived_at   INTEGER,
+      updated_at    INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_work_streams_status_id
+      ON work_streams(status, id);
+    CREATE INDEX IF NOT EXISTS idx_work_streams_archived_order
+      ON work_streams(archived_at DESC, id DESC)
+      WHERE status = 'archived';
+
     CREATE TABLE IF NOT EXISTS tasks (
       id            TEXT PRIMARY KEY,
       -- The work unit, wu_ and a ULID (@shared/work-unit.ts). Written once. NULL for a resident
       -- run, and for a task filed before the column until its next dispatch or assign.
       work_unit_id  TEXT,
+      -- The work stream, ws_ and a ULID (@shared/work-stream.ts), or NULL for Default. Mutable.
+      work_stream_id TEXT,
       title         TEXT NOT NULL,
       intent        TEXT NOT NULL,
       kind          TEXT NOT NULL,
@@ -3584,6 +3607,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       -- as the handoff runs. Nullable: most runs choose no handoff, and the linkage lives here
       -- rather than on workflow_bindings so Workflow retention never reaches an ensemble ref.
       workflow_handoff_json TEXT,
+      -- Optional launch work stream id persisted at creation so waves, retries and replacements inherit it.
+      work_stream_id        TEXT,
       -- A stable fingerprint of the raw create request. A retry that reuses a source key with any
       -- different field (a different repository, title, config, or workflow) is a conflict rather
       -- than a silent idempotent replay of the old run. Empty string on rows written before it.
@@ -5150,6 +5175,7 @@ function migrate(d: DatabaseSync): void {
 
   migrateHomeDispatch(d);
   migrateTaskWorkUnit(d);
+  migrateWorkStreams(d);
   migrateLaunchWorkUnits(d);
   migrateGeminiRecoveryNoteEvidence(d);
   // Added within version 41, before it shipped: a database this branch already opened lacks it.
@@ -7356,7 +7382,8 @@ function migrate(d: DatabaseSync): void {
       follow_up_task_id          TEXT,
       announced_as               TEXT,
       announced_at               INTEGER,
-      published_archive_key      TEXT
+      published_archive_key      TEXT,
+      scout_submission_key       TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_reports_session ON reports(session_id, seq);
     CREATE INDEX IF NOT EXISTS idx_reports_to_read ON reports(read_at, superseded_by);
@@ -7393,6 +7420,16 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "reports", "request_link_source", "TEXT");
     addColumn(d, "reports", "request_conversation_key", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_reports_request ON reports(request_id) WHERE request_id IS NOT NULL");
+    // Only direct submissions have an archive without an attached document. Preserve
+    // the earliest delivery if an older preview already created duplicate reports.
+    if (addColumn(d, "reports", "scout_submission_key", "TEXT")) {
+      d.exec(`UPDATE reports SET scout_submission_key = published_archive_key WHERE seq IN (
+        SELECT MIN(seq) FROM reports WHERE published_archive_key IS NOT NULL AND document_name IS NULL
+        GROUP BY published_archive_key
+      )`);
+    }
+    d.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_reports_scout_submission
+      ON reports(scout_submission_key) WHERE scout_submission_key IS NOT NULL`);
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch {}
@@ -8156,6 +8193,18 @@ function migrateHomeDispatch(d: DatabaseSync): void {
 function migrateTaskWorkUnit(d: DatabaseSync): void {
   addColumn(d, "tasks", "work_unit_id", "TEXT");
   d.exec("CREATE INDEX IF NOT EXISTS idx_tasks_work_unit ON tasks(work_unit_id)");
+}
+
+/**
+ * Schema 181: Work streams columns and status index (`work_streams` table and its indexes are
+ * declared once in `createSchemaObjects` inside the single schema transaction). The composite
+ * status index is created right after `addColumn` so existing databases upgrade safely. No
+ * backfill: existing tasks read as Default (`NULL`).
+ */
+function migrateWorkStreams(d: DatabaseSync): void {
+  addColumn(d, "tasks", "work_stream_id", "TEXT");
+  d.exec("CREATE INDEX IF NOT EXISTS idx_tasks_work_stream_status ON tasks(work_stream_id, status)");
+  addColumn(d, "ensemble_runs", "work_stream_id", "TEXT");
 }
 
 /**
@@ -9764,6 +9813,8 @@ interface TaskRow {
   id: string;
   /** Optional: a row read before `migrate` added the column has none. */
   work_unit_id?: string | null;
+  /** Optional: a row read before schema 181 has none. */
+  work_stream_id?: string | null;
   title: string;
   intent: string;
   kind: string;
@@ -10274,6 +10325,8 @@ function rowToTask(
     // Validated, not cast, like `kind` below: a hand-edited or malformed value reads as no work
     // unit rather than reaching a consumer that would send it to another service.
     workUnitId: isWorkUnitId(r.work_unit_id) ? r.work_unit_id : null,
+    // Mutable work stream membership (`ws_<ULID>`), or null for Default.
+    workStreamId: isWorkStreamId(r.work_stream_id) ? r.work_stream_id : null,
     title: r.title,
     intent: r.intent,
     // Validated, not cast. The column is unconstrained TEXT, so the value is whatever
@@ -10391,6 +10444,133 @@ function parseSourceParent(raw: string | null): TaskSourceRef | null {
   }
 }
 
+export interface TaskWriteTxEvent {
+  taskId: string;
+  taskTitle: string;
+  isNew: boolean;
+  oldWorkStreamId: string | null;
+  newWorkStreamId: string | null;
+  oldStatus: TaskStatus | null;
+  newStatus: TaskStatus | null;
+  deleted?: boolean;
+  now: number;
+}
+
+export interface TaskWriteTxObserver {
+  onWrite(d: DatabaseSync, event: TaskWriteTxEvent): void;
+  onCommit(): void;
+  onRollback(): void;
+}
+
+let taskWriteObserver: TaskWriteTxObserver | null = null;
+
+/**
+ * Register the daemon's transaction-scoped observer for task membership and status writes.
+ * Used by `WorkStreamManager` to reopen archived streams inside the same SQLite transaction
+ * and publish dirty stream summaries only after the outermost commit.
+ */
+export function setTaskWriteObserver(observer: TaskWriteTxObserver | null): () => void {
+  taskWriteObserver = observer;
+  return () => {
+    if (taskWriteObserver === observer) taskWriteObserver = null;
+  };
+}
+
+/**
+ * Notify the post-commit task observer outside the SQLite rollback handler so a projection
+ * or reconciliation error can never roll back or misreport an already-committed write.
+ */
+function notifyTaskWriteCommitted(): void {
+  try {
+    taskWriteObserver?.onCommit();
+  } catch (err) {
+    console.error("[db] post-commit task observer failed:", err);
+  }
+}
+
+/**
+ * Record the first time any task joined a named work stream (`first_task_at`, D18).
+ * Once stamped, it is immutable so deletion stays permanently refused after history exists.
+ */
+export function stampWorkStreamFirstTaskAt(
+  d: DatabaseSync,
+  workStreamId: string | null,
+  at: number,
+): void {
+  if (!workStreamId) return;
+  d.prepare(`UPDATE work_streams SET first_task_at = COALESCE(first_task_at, ?) WHERE id = ?`).run(
+    at,
+    workStreamId,
+  );
+}
+
+/**
+ * Single authoritative transactional mutation for changing a task's `work_stream_id` without
+ * rewriting full task resources (used for pruned terminal task moves and atomic completion
+ * move-to-default). Owns SQLite persistence, once-only `first_task_at` stamping, and the
+ * `taskWriteObserver` notification so dirty tracking, cache invalidation, auto-reopen, and
+ * commit/rollback semantics stay unified with `upsertTask`.
+ */
+export function mutateTaskWorkStreamInTx(
+  d: DatabaseSync,
+  input: {
+    taskId: string;
+    newWorkStreamId: string | null;
+    now: number;
+    expectedCurrentStreamId?: string | null;
+    expectedStatus?: TaskStatus;
+  },
+): {
+  oldWorkStreamId: string | null;
+  newWorkStreamId: string | null;
+  status: TaskStatus;
+  title: string;
+  sessionId: string | null;
+} | null {
+  const prev = d
+    .prepare(`SELECT work_stream_id, status, title, session_id FROM tasks WHERE id = ?`)
+    .get(input.taskId) as
+    | {
+        work_stream_id: string | null;
+        status: string;
+        title: string;
+        session_id: string | null;
+      }
+    | undefined;
+  if (!prev) return null;
+  const oldWorkStreamId = prev.work_stream_id ?? null;
+  const status = prev.status as TaskStatus;
+  if (input.expectedCurrentStreamId !== undefined && oldWorkStreamId !== input.expectedCurrentStreamId) {
+    return null;
+  }
+  if (input.expectedStatus !== undefined && status !== input.expectedStatus) {
+    return null;
+  }
+  d.prepare(`UPDATE tasks SET work_stream_id = ?, updated_at = ? WHERE id = ?`).run(
+    input.newWorkStreamId,
+    input.now,
+    input.taskId,
+  );
+  stampWorkStreamFirstTaskAt(d, input.newWorkStreamId, input.now);
+  taskWriteObserver?.onWrite(d, {
+    taskId: input.taskId,
+    taskTitle: prev.title,
+    isNew: false,
+    oldWorkStreamId,
+    newWorkStreamId: input.newWorkStreamId,
+    oldStatus: status,
+    newStatus: status,
+    now: input.now,
+  });
+  return {
+    oldWorkStreamId,
+    newWorkStreamId: input.newWorkStreamId,
+    status,
+    title: prev.title,
+    sessionId: prev.session_id,
+  };
+}
+
 export function upsertTask(
   t: Task,
   /**
@@ -10403,7 +10583,13 @@ export function upsertTask(
   const d = openDb();
   const ownsTransaction = !d.isTransaction;
   if (ownsTransaction) d.exec("BEGIN IMMEDIATE");
+  let displaced: string[];
   try {
+    const prev = d
+      .prepare(`SELECT work_stream_id, status FROM tasks WHERE id = ?`)
+      .get(t.id) as { work_stream_id: string | null; status: string } | undefined;
+    const oldWorkStreamId = prev && isWorkStreamId(prev.work_stream_id) ? prev.work_stream_id : null;
+    const newWorkStreamId = isWorkStreamId(t.workStreamId) ? t.workStreamId : null;
     // `session_id` is "currently executing on" (see `Task.sessionId`), and this is where
     // that is made EXCLUSIVE: writing the pointer onto one task takes it off every other
     // row in the same transaction, so a session names at most one task at a time and the
@@ -10414,7 +10600,7 @@ export function upsertTask(
     // write from hitting it. The ids are returned so the caller can unbind those rows in
     // memory too - a Registry that kept a stale pointer would draw a card for a task the
     // database says is no longer running there.
-    const displaced = t.sessionId
+    displaced = t.sessionId
       ? (d
           .prepare(`SELECT id FROM tasks WHERE session_id = ? AND id <> ?`)
           .all(t.sessionId, t.id) as unknown as Array<{ id: string }>).map((row) => row.id)
@@ -10427,7 +10613,7 @@ export function upsertTask(
     }
     d.prepare(
       `INSERT INTO tasks (
-         id, work_unit_id, title, intent, kind, agent, priority, labels, dependencies, plan_inputs, plan_policy, grill_first, enabled, backlog_rank,
+         id, work_unit_id, work_stream_id, title, intent, kind, agent, priority, labels, dependencies, plan_inputs, plan_policy, grill_first, enabled, backlog_rank,
          model, effort, advisor_model, persona_id, call_sign,
          workflow_id, source_id, external_id, source_url, source_parent, repo_root, workspace_kind,
          pipeline_provider, pipeline_slug, pipeline_commission_id, pipeline_workspace_path,
@@ -10437,11 +10623,13 @@ export function upsertTask(
          schedule_id, schedule_occurrence_id, scheduled_for,
          status, outcome, outcome_url, error, launch_failure, launch_report_for, claim_warnings, hibernation,
          created_at, updated_at, dispatched_at, completed_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          -- Written once. A stored id is never replaced, whatever this copy of the task carries:
          -- a writer holding a copy read before the id was given must not erase or change it.
          work_unit_id=COALESCE(tasks.work_unit_id, excluded.work_unit_id),
+         -- Mutable membership: explicit null clears to Default, unlike work_unit_id.
+         work_stream_id=excluded.work_stream_id,
          title=excluded.title, intent=excluded.intent, kind=excluded.kind, agent=excluded.agent,
          priority=excluded.priority, labels=excluded.labels, dependencies=excluded.dependencies,
          plan_inputs=excluded.plan_inputs, plan_policy=excluded.plan_policy,
@@ -10481,7 +10669,7 @@ export function upsertTask(
          updated_at=excluded.updated_at, dispatched_at=excluded.dispatched_at,
          completed_at=excluded.completed_at`,
     ).run(
-      t.id, t.workUnitId ?? null, t.title, t.intent, t.kind, t.agent, t.priority,
+      t.id, t.workUnitId ?? null, newWorkStreamId, t.title, t.intent, t.kind, t.agent, t.priority,
       // Stored as NULL rather than "[]" when empty, so the column reads the same for a
       // task filed before labels existed and one filed today with none - there is no
       // third state to tell apart, and `parseLabels` maps both back to [].
@@ -10518,6 +10706,8 @@ export function upsertTask(
       t.updatedAt, t.dispatchedAt, t.completedAt,
       t.pipelineCommissionId !== undefined ? 1 : 0,
     );
+    // Stamp `first_task_at` once in the same transaction when any task joins a named stream (D18).
+    stampWorkStreamFirstTaskAt(d, newWorkStreamId, t.updatedAt || Date.now());
     // The secondary repos are REPLACED, in this same transaction, because `Task` carries
     // the whole collection: a caller that dropped an entry expects the row to go, and a
     // stale row would keep pinning a worktree nothing is using. Delete-then-insert rather
@@ -10559,14 +10749,30 @@ export function upsertTask(
       d.prepare(`UPDATE tasks SET intent_edited_at = ? WHERE id = ? AND (intent_edited_at IS NULL OR intent_edited_at < ?)`)
         .run(t.intentEditedAt, t.id, t.intentEditedAt);
     }
-    if (ownsTransaction) d.exec("COMMIT");
-    taskTitleCache.delete(t.id);
-    notATask.delete(t.id);
-    return displaced;
+    taskWriteObserver?.onWrite(d, {
+      taskId: t.id,
+      taskTitle: t.title,
+      isNew: prev === undefined,
+      oldWorkStreamId,
+      newWorkStreamId,
+      oldStatus: prev ? (prev.status as TaskStatus) : null,
+      newStatus: t.status,
+      now: t.updatedAt || Date.now(),
+    });
+    if (ownsTransaction) {
+      d.exec("COMMIT");
+    }
   } catch (error) {
-    if (ownsTransaction && d.isTransaction) d.exec("ROLLBACK");
+    if (ownsTransaction) {
+      if (d.isTransaction) d.exec("ROLLBACK");
+      taskWriteObserver?.onRollback();
+    }
     throw error;
   }
+  taskTitleCache.delete(t.id);
+  notATask.delete(t.id);
+  if (ownsTransaction) notifyTaskWriteCommitted();
+  return displaced;
 }
 
 /**
@@ -12777,6 +12983,7 @@ export function deleteTask(
   const d = openDb();
   const ownsTransaction = !d.isTransaction;
   if (ownsTransaction) d.exec("BEGIN IMMEDIATE");
+  let deleted: boolean;
   try {
     // First, before its bindings go: a setup task's unmerged pull request URLs stay findable
     // (schema 171), so the setup task's previous-run check still sees them once it is deleted.
@@ -12810,15 +13017,37 @@ export function deleteTask(
     d.prepare(`DELETE FROM session_intent_changes WHERE task_id = ?`).run(id);
     // And so does its stop-asking grant (schema 131).
     d.prepare(`DELETE FROM intent_standing_approvals WHERE task_id = ?`).run(id);
-    const deleted = Number(d.prepare(`DELETE FROM tasks WHERE id = ?`).run(id).changes) > 0;
+    const prev = d
+      .prepare(`SELECT work_stream_id, status, title FROM tasks WHERE id = ?`)
+      .get(id) as { work_stream_id: string | null; status: string; title: string } | undefined;
+    deleted = Number(d.prepare(`DELETE FROM tasks WHERE id = ?`).run(id).changes) > 0;
+    if (deleted && prev) {
+      taskWriteObserver?.onWrite(d, {
+        taskId: id,
+        taskTitle: prev.title,
+        isNew: false,
+        oldWorkStreamId: isWorkStreamId(prev.work_stream_id) ? prev.work_stream_id : null,
+        newWorkStreamId: null,
+        oldStatus: prev.status as TaskStatus,
+        newStatus: null,
+        deleted: true,
+        now: Date.now(),
+      });
+    }
     opts?.beforeCommit?.(d);
-    if (ownsTransaction) d.exec("COMMIT");
-    taskTitleCache.delete(id);
-    return deleted;
+    if (ownsTransaction) {
+      d.exec("COMMIT");
+    }
   } catch (error) {
-    if (ownsTransaction && d.isTransaction) d.exec("ROLLBACK");
+    if (ownsTransaction) {
+      if (d.isTransaction) d.exec("ROLLBACK");
+      taskWriteObserver?.onRollback();
+    }
     throw error;
   }
+  taskTitleCache.delete(id);
+  if (ownsTransaction) notifyTaskWriteCommitted();
+  return deleted;
 }
 
 // ---- task shaping record ----
@@ -14109,14 +14338,16 @@ interface TaskRetentionSettlement {
  *    external-generation rule rather than having this settlement adopt someone else's clock.
  */
 export function settleTaskWithRetentionAdoption(input: TaskRetentionSettlement) {
-  const { applied, adopted, displaced } = inTransaction(() =>
+  const { applied, adopted, displaced, task } = inTransaction(() =>
     applyTaskSettlementInTransaction(openDb(), input));
-  return { committed: applied, adopted, displaced };
+  return applied
+    ? { committed: true as const, adopted, displaced, task }
+    : { committed: false as const, adopted, displaced };
 }
 
 /** Apply the handoff under the caller's write transaction. Publish only after its commit. */
 export function applyTaskSettlementInTransaction(d: DatabaseSync, input: TaskRetentionSettlement): {
-  applied: boolean; adopted: boolean; displaced: readonly string[];
+  applied: boolean; adopted: boolean; displaced: readonly string[]; task?: Task;
 } {
   if (!d.isTransaction || d !== openDb()) throw new Error("task settlement requires the active daemon transaction");
   const { settled, expectedStatus, expectedGeneration, now } = input;
@@ -14134,10 +14365,13 @@ export function applyTaskSettlementInTransaction(d: DatabaseSync, input: TaskRet
   if (input.fingerprintProjection && existing && existing.fingerprint !== input.fingerprintProjection.before) {
     return { applied: false, adopted: false, displaced: [] };
   }
+  // Preserve the transaction's authoritative `workStreamId` so an operator's concurrent stream
+  // move between the caller's snapshot and this settlement transaction is never reversed.
+  const settledToWrite: Task = { ...settled, workStreamId: current.workStreamId };
   // `upsertTask` joins this transaction rather than opening its own - see its
   // `ownsTransaction` guard - which is what makes the pair atomic.
-  const displaced = upsertTask(settled);
-  const after = taskResourceGeneration(settled);
+  const displaced = upsertTask(settledToWrite);
+  const after = taskResourceGeneration(settledToWrite);
   let adopted = false;
   if (existing && existing.generation === expectedGeneration) {
     adopted = true;
@@ -14148,7 +14382,7 @@ export function applyTaskSettlementInTransaction(d: DatabaseSync, input: TaskRet
       ).run(after, input.fingerprintProjection?.after ?? existing.fingerprint, now, settled.id, expectedGeneration);
     }
   }
-  return { applied: true, adopted, displaced };
+  return { applied: true, adopted, displaced, task: settledToWrite };
 }
 
 // ---- closing a concluded recurring mission's agent session ----
@@ -16931,10 +17165,10 @@ export function deletePipelineEventsForRepo(
 export function inTransaction<T>(fn: () => T): T {
   const d = openDb();
   d.exec("BEGIN IMMEDIATE");
+  let out: T;
   try {
-    const out = fn();
+    out = fn();
     d.exec("COMMIT");
-    return out;
   } catch (err) {
     // Guarded like `reorderQueueItems`': if the BEGIN itself never took there is no
     // transaction to roll back, and an unguarded ROLLBACK throws over the original
@@ -16942,8 +17176,11 @@ export function inTransaction<T>(fn: () => T): T {
     try {
       d.exec("ROLLBACK");
     } catch {}
+    taskWriteObserver?.onRollback();
     throw err;
   }
+  notifyTaskWriteCommitted();
+  return out;
 }
 
 // ---- Foreman session notes ----

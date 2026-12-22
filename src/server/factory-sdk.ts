@@ -6,6 +6,7 @@ import { withAgentTraceContext } from "./agent-trace-context.ts";
 import { withWorkUnit } from "./agent-work-unit.ts";
 import { FactoryDiagnostic, factoryResponseDiagnostic, factoryTurnFailure } from "./factory-droid/diagnostics.ts";
 import type { FactoryInbox } from "./factory-droid/inbox.ts";
+import { compactionStallMs, type CompactionResult } from "./harness/compaction.ts";
 import type { SdkLaunchOptions } from "./harness/types.ts";
 import { processLifetime } from "./platform/process-lifetime.ts";
 import { spawnSdkChild } from "./sdk/spawn-child.ts";
@@ -20,7 +21,7 @@ interface FactoryConnectionOptions extends Pick<SdkLaunchOptions, "childOwner" |
   signal?: AbortSignal;
 }
 
-type Request = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+type Request = (method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<unknown>;
 
 interface FactorySessionOptions extends FactoryConnectionOptions {
   /** Private home and transcript belong to this exact native session. */
@@ -32,6 +33,15 @@ interface FactorySessionOptions extends FactoryConnectionOptions {
   model?: string;
   /** A level supported by the selected model. On resume this is an assertion. */
   reasoningEffort?: string;
+  /** Registered for this session only. The first operation waits until Droid lists exactly these tools. */
+  missionMcp?: FactoryMissionMcp;
+}
+
+export interface FactoryMissionMcp {
+  server: { name: string; command: string; args: string[]; env: Record<string, string> };
+  /** The exact tool names the launch approved, which the verified bundle publishes. */
+  tools: readonly string[];
+  readyTimeoutMs?: number;
 }
 
 export interface FactorySession {
@@ -42,7 +52,18 @@ export interface FactorySession {
   id: string;
   cwd: string;
   sendText(text: string, options?: FactoryTextTurnOptions): Promise<FactoryTurnOutcome>;
+  /** Compact the idle conversation in place, proving the native ID and measured context. */
+  compact(customInstructions?: string): Promise<FactoryCompaction>;
 }
+
+/** Measured by `droid.get_context_stats` before and after `droid.compact_session`, never inferred. */
+export interface FactoryCompaction extends CompactionResult {
+  contextWindow: number;
+  before: number;
+  removedCount: number;
+}
+
+export class FactoryCompactionError extends Error {}
 
 interface FactoryTextTurnOptions {
   inbox?: FactoryInbox;
@@ -132,6 +153,29 @@ const textDeltaSchema = z.object({
   textDelta: z.string(),
 });
 const turnAcknowledgmentSchema = z.object({});
+const mcpServersSchema = z.object({
+  servers: z.array(z.object({
+    name: z.string(),
+    status: z.string(),
+    source: z.string(),
+    serverType: z.string(),
+    blockedByPolicy: z.boolean().optional(),
+  }).loose()).max(256),
+}).loose();
+const mcpToolsSchema = z.object({
+  tools: z.array(z.object({ serverName: z.string(), name: z.string(), isEnabled: z.boolean() }).loose()).max(4096),
+}).loose();
+const MISSION_READY_TIMEOUT_MS = 20_000;
+const MISSION_READY_POLL_MS = 100;
+// Factory connects servers passed at session setup asynchronously, so the setup reply proves nothing.
+const MISSION_SERVER_SOURCES = new Set(["runtime", "dynamic"]);
+const compactionSchema = z.object({ newSessionId: z.string().min(1), removedCount: z.int().nonnegative() });
+const contextStatsSchema = z.object({
+  used: z.int().nonnegative(),
+  remaining: z.int().nonnegative(),
+  limit: z.int().positive(),
+  accuracy: z.string().optional(),
+});
 
 export class FactorySelectionError extends Error {}
 
@@ -250,11 +294,11 @@ async function withFactoryTransport<T>(
     if (Buffer.byteLength(buffer) > MAX_FRAME_BYTES) fail(new FactoryDiagnostic("frame-limit"));
   });
 
-  const request: Request = async (method, params = {}) => {
+  const request: Request = async (method, params = {}, timeoutMs = REQUEST_TIMEOUT_MS) => {
     if (lifetime.signal.reason instanceof FactoryDiagnostic) throw lifetime.signal.reason;
     if (lifetime.signal.aborted || pending) throw new Error(failure);
     const id = randomUUID();
-    const timer = setTimeout(fail, REQUEST_TIMEOUT_MS);
+    const timer = setTimeout(fail, timeoutMs);
     try {
       return await new Promise<unknown>((resolve, reject) => {
         pending = { id, resolve, reject };
@@ -311,6 +355,38 @@ function validateFactoryModel(models: FactoryModel[], id: string, effort: string
   }
 }
 
+type MissionState = "ready" | "pending" | "refused" | "stale";
+
+async function missionToolState(request: Request, mission: FactoryMissionMcp): Promise<MissionState> {
+  const { name } = mission.server;
+  const listed = mcpServersSchema.parse(await request("droid.list_mcp_servers"));
+  const server = listed.servers.find((entry) => entry.name === name);
+  if (!server) return "pending";
+  if (server.status === "connecting") return "pending";
+  // A user, project or organization server of the same name is not the launch's registration.
+  if (server.status !== "connected" || server.serverType !== "stdio" || server.blockedByPolicy
+    || !MISSION_SERVER_SOURCES.has(server.source)) return "refused";
+  const published = mcpToolsSchema.parse(await request("droid.list_mcp_tools")).tools.filter((tool) => tool.serverName === name);
+  const expected = new Set(mission.tools);
+  if (published.some((tool) => !expected.has(tool.name))) return "stale";
+  const enabled = new Set(published.filter((tool) => tool.isEnabled).map((tool) => tool.name));
+  if (published.some((tool) => expected.has(tool.name) && !tool.isEnabled)) return "refused";
+  return mission.tools.every((tool) => enabled.has(tool)) ? "ready" : "pending";
+}
+
+/** Never imply launch success: a missing, refused, delayed or stale tool set stops the session before any turn. */
+async function awaitMissionTools(request: Request, mission: FactoryMissionMcp): Promise<void> {
+  const deadline = Date.now() + (mission.readyTimeoutMs ?? MISSION_READY_TIMEOUT_MS);
+  for (;;) {
+    const state = await missionToolState(request, mission);
+    if (state === "ready") return;
+    if (state === "refused") throw new FactoryDiagnostic("mission-tools-refused");
+    if (state === "stale") throw new FactoryDiagnostic("mission-tools-stale");
+    if (Date.now() >= deadline) throw new FactoryDiagnostic("mission-tools-delayed");
+    await new Promise((resolve) => setTimeout(resolve, MISSION_READY_POLL_MS));
+  }
+}
+
 /** Bind one local Droid process to a verified checkout for the lifetime of the callback. */
 export async function withFactorySession<T>(
   options: FactorySessionOptions,
@@ -327,7 +403,11 @@ export async function withFactorySession<T>(
     if (models && modelId !== undefined) validateFactoryModel(models, modelId, reasoningEffort);
     const managedId = options.managedId;
     const interactive = Boolean(managedId && options.operatorRequests);
-    const sessionOptions = { autoRejectPermissionRequests: !interactive, disableBuiltinSkills: true };
+    const mission = options.missionMcp;
+    const sessionOptions = {
+      autoRejectPermissionRequests: !interactive, disableBuiltinSkills: true,
+      ...(mission ? { mcpServers: [mission.server] } : {}),
+    };
     const load = (sessionId: string) => request("droid.load_session", { sessionId, ...sessionOptions, ...BINDING_HISTORY });
     let boundModelId: string | null = null;
     const verifyBinding = (result: unknown) => {
@@ -377,9 +457,12 @@ export async function withFactorySession<T>(
         if (modelId === undefined) validateFactoryModel(models, reported.data.modelId, reasoningEffort);
       }
       if (transport.signal.aborted) throw new Error(failure);
+      if (mission) await awaitMissionTools(request, mission);
+      const gate = { busy: false };
       return await operation({
         id, cwd, modelId: boundModelId, pid: transport.pid, signal: transport.signal,
-        sendText: factoryTextSender(transport, id, interactive),
+        sendText: factoryTextSender(transport, id, interactive, gate),
+        compact: (instructions) => compactSession(transport, id, gate, instructions),
         async interrupt() {
           const ack = await request("droid.interrupt_session");
           if (!turnAcknowledgmentSchema.safeParse(ack).success) {
@@ -399,15 +482,63 @@ export async function withFactorySession<T>(
   });
 }
 
-function factoryTextSender(transport: FactoryTransport, sessionId: string, interactive: boolean): FactorySession["sendText"] {
-  let busy = false;
+async function contextStats(request: Request) {
+  const stats = contextStatsSchema.parse(await request("droid.get_context_stats"));
+  // An estimate is not a measurement, and a window the native counts cannot fit in is not a window.
+  if (stats.accuracy !== "exact" || stats.used > stats.limit) throw new Error("Factory context stats are not an exact measurement.");
+  return stats;
+}
+
+/**
+ * One in-place native compaction. Success needs the same native ID back and an exact,
+ * strictly lower measured context. Any timeout or lost connection closes the transport,
+ * so no receipt can follow an outcome that was not confirmed.
+ */
+async function compactSession(
+  transport: FactoryTransport,
+  sessionId: string,
+  gate: { busy: boolean },
+  customInstructions: string | undefined,
+): Promise<FactoryCompaction> {
+  if (gate.busy) throw new FactoryCompactionError("A Factory turn or compaction is already running.");
+  if (transport.signal.aborted) throw new FactoryCompactionError("Factory Droid is closed.");
+  gate.busy = true;
+  try {
+    const before = await contextStats(transport.request);
+    const reply = compactionSchema.parse(await transport.request(
+      "droid.compact_session", customInstructions ? { customInstructions } : {}, compactionStallMs(),
+    ));
+    if (reply.newSessionId !== sessionId) {
+      // The child may now be bound to another conversation. Nothing may write through it.
+      transport.invalidate();
+      throw new FactoryCompactionError("Factory compaction changed the native session ID.");
+    }
+    const after = await contextStats(transport.request);
+    if (after.limit !== before.limit || after.used >= before.used) {
+      throw new FactoryCompactionError("Factory compaction did not lower the measured context.");
+    }
+    // A disconnect can arrive in the same read as the final stats.
+    if (transport.signal.aborted) throw new Error("closed");
+    return { before: before.used, contextTokens: after.used, contextWindow: after.limit, removedCount: reply.removedCount };
+  } catch (error) {
+    if (error instanceof FactoryCompactionError) throw error;
+    transport.invalidate();
+    throw new FactoryCompactionError("Factory compaction was not confirmed.");
+  } finally {
+    gate.busy = false;
+  }
+}
+
+function factoryTextSender(
+  transport: FactoryTransport, sessionId: string, interactive: boolean, gate: { busy: boolean },
+): FactorySession["sendText"] {
   return async (text, options = {}) => {
-    if (busy) throw new Error("A Factory turn is already running.");
+    if (gate.busy) throw new Error("A Factory turn is already running.");
     if (transport.signal.aborted || options.signal?.aborted) throw new Error("The Factory turn cannot start.");
 
     if (Boolean(options.inbox) !== interactive) throw new Error("Factory turn has no matching permission policy.");
     const { inbox } = options;
-    busy = true;
+    gate.busy = true;
     const turnId = randomUUID();
     let resolveOutcome!: (result: FactoryTurnOutcome) => void;
     let rejectOutcome!: (error: Error) => void;
@@ -483,7 +614,7 @@ function factoryTextSender(transport: FactoryTransport, sessionId: string, inter
       unsubscribe();
       transport.signal.removeEventListener("abort", abort);
       options.signal?.removeEventListener("abort", transport.invalidate);
-      busy = false;
+      gate.busy = false;
     }
   };
 }

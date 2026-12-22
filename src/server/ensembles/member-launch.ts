@@ -42,7 +42,7 @@ export class TaskManagerGateway implements EnsembleTaskGateway {
       effort: request.effort ?? undefined,
       workflowId: null,
       backlog: true,
-    }, { id: request.taskId }, undefined, undefined, { inherit: request.workUnitFrom });
+    }, { id: request.taskId }, undefined, undefined, { inherit: request.workUnitFrom }, false, request.workStreamSource);
   }
 
   async dispatch(request: MemberDispatchRequest): Promise<void> {

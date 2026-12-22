@@ -1060,6 +1060,9 @@ for (const scenario of [
     } else {
       assert.equal(manager.store.slot(slot.id), null);
       assert.equal(existsSync(slot.path), false);
+      // Destroying the quarantined slot provisions its replacement in the background, and at capacity 1
+      // that replacement and this acquire race for the one slot: settle it first, as the rebuild tests do.
+      await manager.settleReplacements();
       const next = acquired(await manager.acquire({ repositoryPath: repository.clone, baseSha: repository.sha,
         owner: { kind: "manual", key: "fresh" } }));
       assert.notEqual(next.path, slot.path);

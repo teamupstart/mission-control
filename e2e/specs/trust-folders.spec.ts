@@ -755,8 +755,7 @@ test.describe("the trusted folder rows", () => {
     await indexDirectory(daemon, tools);
     await daemonApi(daemon, "/api/foreman/config", { repoAllowlist: [tools] }, "PUT");
 
-    await dashboard.setViewportSize({ width: 1440, height: 900 });
-    await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
+    await openTrustAfterSeeding(dashboard, daemon.baseURL);
     const { addPane, list, table } = panes(dashboard);
 
     await expect(table.getByRole("img", { name: `Foreman sends live for every repository in ${tools}: granted` })).toBeVisible();

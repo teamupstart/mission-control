@@ -1,5 +1,5 @@
 import {
-  PULL_REQUEST_WRITING_VERSION, PullRequestRepoSlotSchema, PullRequestWritingReadSchema, PullRequestWritingReadResultSchema, StagePullRequestDraftSchema,
+  PULL_REQUEST_WRITING_VERSION, PullRequestRepoSlotSchema, PullRequestWritingReadSchema, PullRequestWritingReadResultSchema,
 } from "@shared/pull-request-writing.ts";
 import { LAUNCH_CONTEXT_PARTS } from "@shared/home-dispatch.ts";
 import { launchContextAnswerText } from "@shared/launch-context-view.ts";
@@ -2636,7 +2636,7 @@ server.registerTool("get_pull_request_policy", {
   }
 });
 server.registerTool("get_pull_request_writing", {
-  description: "Read version 1 pull request writing instructions. Use draft before writing, or publish for a reviewed workflow handoff. Before editing an existing PR for a workflow, include its pullRequestUrl on the publish read so the daemon can verify its repository, branch and head.",
+  description: "Read version 1 pull request writing instructions. Use draft for standalone writing or publish for a delivered workflow handoff and its evidence inventory. Before editing an existing PR for a workflow, include its pullRequestUrl on the publish read so the daemon can verify its repository, branch and head.",
   inputSchema: PullRequestWritingReadSchema.shape,
   annotations: { readOnlyHint: false },
 }, async (input) => {
@@ -2646,17 +2646,6 @@ server.registerTool("get_pull_request_writing", {
     return textResult(JSON.stringify(PullRequestWritingReadResultSchema.parse(await response.json())));
   } catch (error) {
     return textResult(`Could not read pull request writing. Refresh Mission Control's tools and skill if the version is unavailable. ${String(error)}`, true);
-  }
-});
-server.registerTool("stage_pull_request_draft", {
-  description: "Stage the exact title, body and optional planned comment for your workflow's repository review. Use the digest from get_pull_request_writing. Pass optional contestations to dispute unsupported PR draft preflight findings with specific rationale and evidence references. This does not publish the pull request.",
-  inputSchema: StagePullRequestDraftSchema.shape,
-}, async (input) => {
-  try {
-    const response = await http("/mcp/pull-request-draft", "POST", input, true);
-    return textResult(await response.text(), !response.ok);
-  } catch (error) {
-    return textResult(`Could not stage pull request draft: ${String(error)}`, true);
   }
 });
 server.registerTool("schedule_next_iteration", {
@@ -2951,6 +2940,9 @@ server.registerTool(
       `be a self-contained static page at ${SCOUT_REPORT_PATH_SHAPE} with no JavaScript and no ` +
       "external requests. Do not open a pull request for the report.",
     inputSchema: {
+      sendToInbox: z.boolean().optional().describe(
+        "Also send this scout to the operator's Inbox Reports (requires the Scout reports in Inbox preview). Defaults to archive only. Retrying the same directory reuses the report.",
+      ),
       files: z.array(z.object({
         repoSlot: z.string().describe("An issued repository slot, e.g. repo-01"),
         path: z.string().min(1).max(SCOUT_SUBMISSION_LIMITS.sourcePathChars)
@@ -2993,7 +2985,7 @@ server.registerTool(
         ),
     },
   },
-  async ({ title, reportPath, summary, tags, supporting, files }) => {
+  async ({ title, reportPath, summary, tags, supporting, files, sendToInbox }) => {
     try {
       const health = await http("/api/health", "GET");
       const healthBody: unknown = health.ok ? await health.json() : null;
@@ -3003,7 +2995,11 @@ server.registerTool(
       if (files !== undefined && !daemonHealthSupports(healthBody, DAEMON_PROTOCOL_CAPABILITIES.explicitScoutFiles)) {
         return textResult("The running Mission Control daemon does not support explicit report files. Update/restart the daemon before submitting; no report was sent.", true);
       }
+      if (sendToInbox && !daemonHealthSupports(healthBody, DAEMON_PROTOCOL_CAPABILITIES.inboxScoutReports)) {
+        return textResult("Update the Mission Control daemon before sending scouts to Inbox. No report was sent.", true);
+      }
       const res = await http("/mcp/scouts/submit", "POST", {
+        sendToInbox,
         files,
         title,
         reportPath,
@@ -3020,13 +3016,15 @@ server.registerTool(
       }
       const body = (await res.json()) as {
         replayed?: boolean;
+        reportId?: string;
         archive?: { key?: string; artifactCount?: number; captureStatus?: string };
       };
+      const inbox = body.reportId ? `Inbox report: ${body.reportId}. ` : "";
       const fileCount = body.archive?.artifactCount ?? 0;
       return textResult(
         body.replayed
-          ? `Already submitted; the existing immutable archive of ${fileCount} file(s) still stands. Edited source bytes were not republished. Report: #/scouts/${body.archive?.key ?? ""}. Continue the requested work.`
-          : `Submitted. This report and ${Math.max(0, fileCount - 1)} supporting file(s) were archived. Report: #/scouts/${body.archive?.key ?? ""}. This does not complete your task; continue the requested work.`,
+          ? `${inbox}Already submitted; the existing immutable archive of ${fileCount} file(s) still stands. Edited source bytes were not republished. Report: #/scouts/${body.archive?.key ?? ""}. Continue the requested work.`
+          : `${inbox}Submitted. This report and ${Math.max(0, fileCount - 1)} supporting file(s) were archived. Report: #/scouts/${body.archive?.key ?? ""}. This does not complete your task; continue the requested work.`,
       );
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);

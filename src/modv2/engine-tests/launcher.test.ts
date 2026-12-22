@@ -335,15 +335,16 @@ test("without the flag the daemon answers launcherMenu false and Claude gets no 
   expect(seen.tools).toEqual([]);
 });
 
-const DISPATCH = (args: string) => ({ command: "mission-dispatch", args, origin: { kind: "composer" }, presentation: { isFullscreen: false, columns: 100 } });
+const DISPATCH = (args: string) => ({ command: "mission-control-dispatch", args, origin: { kind: "composer" }, presentation: { isFullscreen: false, columns: 100 } });
 /** A session already under way: a resume, so the first menu never shows by itself. */
 const MID_SESSION = 3;
 
-test("/mission-dispatch opens the menu mid-session, where the first menu never shows", async ($, on) => {
+test("/mission-control-dispatch opens the menu mid-session, where the first menu never shows", async ($, on) => {
   const { clock, seen } = world(on, REGISTRATION, { text: "" }, MID_SESSION);
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
-  expect(seen.commands).toContain("mission-dispatch");
+  expect(seen.commands).toContain("mission-control-dispatch");
+  expect(seen.commands).not.toContain("mission-dispatch");
   const ui = await $.ui.mount(BAND);
   expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeUndefined();
 
@@ -362,7 +363,7 @@ test("/mission-dispatch opens the menu mid-session, where the first menu never s
   await ui.unmount();
 });
 
-test("/mission-dispatch with a kind and words opens at After work with that kind chosen, and the words are in the prompt", async ($, on) => {
+test("/mission-control-dispatch with a kind and words opens at After work with that kind chosen, and the words are in the prompt", async ($, on) => {
   const { clock, seen } = world(on, REGISTRATION, { text: "" }, MID_SESSION);
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
@@ -375,7 +376,7 @@ test("/mission-dispatch with a kind and words opens at After work with that kind
   await ui.unmount();
 });
 
-test("/mission-dispatch with a kind and words files them from the Prompt when nothing else is left to choose", async ($, on) => {
+test("/mission-control-dispatch with a kind and words files them from the Prompt when nothing else is left to choose", async ($, on) => {
   const { clock, seen } = world(on, REGISTRATION, { text: "" }, MID_SESSION);
   solo();
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
@@ -391,31 +392,13 @@ test("/mission-dispatch with a kind and words files them from the Prompt when no
   await ui.unmount();
 });
 
-test("/mission-dispatch with the flag off says so and draws nothing", async ($, on) => {
-  const { clock, seen } = world(on, { ...REGISTRATION, offerLauncher: false, launcherMenu: false }, { text: "" }, MID_SESSION);
-  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
-  await clock.settle();
-  const answer = await $.command.run(DISPATCH("ship tidy the logging"));
-  await clock.settle();
-  expect(answer.text).toMatch(/launcher is a preview that is turned off/);
-  expect(answer.text).toMatch(/Settings > Feature flags/);
-  const ui = await $.ui.mount(BAND);
-  expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeUndefined();
-  expect(await ui.find({ type: "Text", text: /Ship a change · / })).toBeUndefined();
-  expect(seen.fills).toEqual([]);
-  expect(seen.tools).toEqual([]);
-  expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
-  await ui.unmount();
-});
-
-test("/mission-control-dispatch opens the menu with only Headless mode on, where /mission-dispatch is refused", async ($, on) => {
+test("/mission-control-dispatch opens the menu with only Headless mode on, and /mission-dispatch is not registered", async ($, on) => {
   const { clock, seen } = world(on, { ...REGISTRATION, offerLauncher: false, launcherMenu: false }, { text: "" }, MID_SESSION);
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   expect(seen.commands).toContain("mission-control-dispatch");
-  const refused = await $.command.run(DISPATCH(""));
-  expect(refused.text).toMatch(/launcher is a preview that is turned off/);
-  const answer = await $.command.run({ ...DISPATCH(""), command: "mission-control-dispatch" });
+  expect(seen.commands).not.toContain("mission-dispatch");
+  const answer = await $.command.run(DISPATCH(""));
   await clock.settle();
   expect(answer.text).toBeUndefined();
   const ui = await $.ui.mount(BAND);
@@ -452,7 +435,7 @@ test("/mission-control-dispatch with modv2-launcher off carries the launcher thr
   solo();
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
-  await $.command.run({ ...DISPATCH("bugfix the retry test flakes on CI"), command: "mission-control-dispatch" });
+  await $.command.run(DISPATCH("bugfix the retry test flakes on CI"));
   await clock.settle();
   const ui = await $.ui.mount(BAND);
   expect(await ui.find({ type: "Text", text: /Fix a bug · / })).toBeDefined();
@@ -472,7 +455,7 @@ test("/mission-control-dispatch with Headless mode off is refused by the daemon 
   try {
     // A task kind and the inbox words alike: none reaches a handler before the live Headless check.
     for (const args of ["ship tidy the logging", "inbox", "pane"]) {
-      const answer = await $.command.run({ ...DISPATCH(args), command: "mission-control-dispatch" });
+      const answer = await $.command.run(DISPATCH(args));
       await clock.settle();
       expect(answer.exitCode).toBe(1);
       expect(answer.text).toBeDefined();
@@ -491,7 +474,7 @@ test("/mission-control-dispatch with Headless mode off is refused by the daemon 
   }
 });
 
-test("/mission-dispatch over an open launcher leaves it and says how to finish it", async ($, on) => {
+test("/mission-control-dispatch over an open launcher leaves it and says how to finish it", async ($, on) => {
   const { clock } = world(on);
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
@@ -585,7 +568,8 @@ test("turning the preview off closes the first menu", async ($, on) => {
   expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeDefined();
   registration.launcherMenu = false;
   registration.offerLauncher = false;
-  await $.command.run(DISPATCH(""));
+  // Any registration answers the flag: the pane words register before they open the pane.
+  await $.command.run(DISPATCH("pane"));
   await clock.settle();
   expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeUndefined();
   await ui.unmount();
@@ -1014,11 +998,11 @@ test("a later registration saying the launcher is off does not close the Task ty
   const { clock } = world(on, { ...REGISTRATION, offerLauncher: false, launcherMenu: false }, { text: "" }, MID_SESSION);
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
-  await $.command.run({ ...DISPATCH(""), command: "mission-control-dispatch" });
+  await $.command.run(DISPATCH(""));
   await clock.settle();
   const ui = await $.ui.mount(BAND);
   expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeDefined();
-  // Another registration answers launcherMenu: false again (as the poller's and /mission-dispatch's do).
+  // Another registration answers launcherMenu: false again (as the poller's and /mission-control-dispatch's do).
   await $.command.run(DISPATCH(""));
   await clock.settle();
   expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeDefined();

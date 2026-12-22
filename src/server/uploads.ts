@@ -146,3 +146,41 @@ export function sweepUploads(maxAgeMs: number = UPLOAD_TTL_MS, now: number = Dat
   }
   return removed;
 }
+
+const EXT_MEDIA_TYPE: Record<string, "image/png" | "image/jpeg" | "image/gif" | "image/webp"> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+};
+
+/** An upload image as a driver takes it: the path it reads and the type its stored extension earned. */
+export interface ResolvedUploadImage {
+  uploadId: string;
+  path: string;
+  mediaType: string | null;
+}
+
+export type ResolvedUploads =
+  | { ok: true; images: ResolvedUploadImage[] }
+  | { ok: false; error: string };
+
+/**
+ * Turn client-named upload ids into the files this daemon issued for them.
+ *
+ * How queued composer attachments reach a driver: the ids a composer message names become files and
+ * media types. A caller supplies ids and never paths, and an id
+ * resolves only to a regular file directly inside the uploads directory that is still inside its
+ * TTL (`resolveImageUpload`), so an unknown, expired, traversing or foreign id is refused as a
+ * whole rather than dropped: a message that names a screenshot must not be delivered without it.
+ */
+export function resolveUploadImages(uploadIds: readonly string[], now: number = Date.now()): ResolvedUploads {
+  const images: ResolvedUploadImage[] = [];
+  for (const uploadId of new Set(uploadIds)) {
+    const upload = resolveImageUpload(uploadId, now);
+    if (!upload) return { ok: false, error: "An attached image is unknown or has expired. Attach it again." };
+    const ext = upload.name.slice(upload.name.lastIndexOf(".") + 1);
+    images.push({ uploadId, path: upload.path, mediaType: EXT_MEDIA_TYPE[ext] ?? null });
+  }
+  return { ok: true, images };
+}

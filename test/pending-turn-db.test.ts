@@ -273,3 +273,25 @@ test("identical operator messages retain separate confirmed recipient bindings t
     ["operator-b", operatorTarget.sessionId, "typed", "final-operator-b", null],
   ]);
 });
+
+test("a queued message keeps its screenshots through listing, claiming and recall", () => {
+  const images = [{ uploadId: "shot-1a2b3c4d.png", name: "Screenshot.png" }];
+  const created = createPendingTurn({ id: "with-images", noteKey: "images", text: "see this", now: 10, images });
+  assert.deepEqual(created.images, images);
+  assert.deepEqual(listPendingTurns("images")[0]!.images, images);
+  const claimed = claimNextPendingTurn("images", 20)!;
+  assert.deepEqual(claimed.images, images);
+  releasePendingTurn(claimed.id, claimed.revision, "refused", 30);
+  const queued = listPendingTurns("images")[0]!;
+  assert.deepEqual(queued.images, images);
+  const recalled = recallPendingTurn("images", queued.id, queued.revision)!;
+  assert.deepEqual(recalled.images, images);
+  assert.equal(listPendingTurns("images").length, 0);
+});
+
+test("a message without screenshots carries no images field", () => {
+  const created = createPendingTurn({ id: "plain", noteKey: "plain-images", text: "words", now: 10 });
+  assert.equal("images" in created, false);
+  assert.equal("images" in listPendingTurns("plain-images")[0]!, false);
+  clearPendingTurns("plain-images");
+});

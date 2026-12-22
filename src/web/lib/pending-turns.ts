@@ -1,4 +1,4 @@
-import type { PendingTurn, SteerReceipt } from "@shared/types.ts";
+import type { PendingTurn, PendingTurnImage, SteerReceipt } from "@shared/types.ts";
 import { activePaneDialog, type DialogBearing } from "@shared/session.ts";
 
 interface PendingTurnRecallResponse {
@@ -43,10 +43,13 @@ export async function recallPendingTurnIntoDraft(o: {
   sessionId: string;
   turn: PendingTurn;
   restore: (text: string) => void;
+  /** Called with the screenshots the row carried, so the composer can draw its chips again. */
+  restoreImages?: (images: PendingTurnImage[]) => void;
 }): Promise<PendingTurnDraftRecallResult> {
   const result = await o.client.recallPendingTurn(o.sessionId, o.turn.id, o.turn.revision);
   if (result.ok && result.text !== undefined) {
     o.restore(result.text);
+    if (o.turn.images?.length) o.restoreImages?.(o.turn.images);
     return result;
   }
   if (result.status !== undefined && !result.ok) return result;
@@ -55,6 +58,7 @@ export async function recallPendingTurnIntoDraft(o: {
   // its body is equally ambiguous. In both cases the exact text from the selected row
   // is safer in the draft than silently disappearing with a committed server delete.
   o.restore(o.turn.spokenWords ?? o.turn.text);
+  if (o.turn.images?.length) o.restoreImages?.(o.turn.images);
   return {
     ok: true,
     text: o.turn.spokenWords ?? o.turn.text,

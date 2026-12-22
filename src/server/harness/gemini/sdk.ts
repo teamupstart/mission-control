@@ -1062,11 +1062,11 @@ class GeminiSdkSession implements SdkSessionHandle {
   private async blocks(turn: SdkTurn): Promise<AcpContentBlock[]> {
     const images = turn.images ?? [];
     if (images.length && !this.config.imagesAccepted) {
-      throw new Error("this agy does not accept images in a prompt");
+      throw new Error("this agy does not accept images in a prompt, so the screenshot was not sent. Edit the message to remove it.");
     }
     const encoded = await Promise.all(images.map((image) => imageBlock(image.path, image.mediaType)));
     // Text last, as the composer sends a pasted image followed by the sentence about it.
-    return [...encoded, { type: "text", text: turn.text }];
+    return turn.text.trim() ? [...encoded, { type: "text", text: turn.text }] : encoded;
   }
 
   /**

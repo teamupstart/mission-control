@@ -6968,6 +6968,9 @@ const GoalAmendmentEditSchema = z.object({
   replaces: z.string().min(1).max(INTENT_MAX),
   replacement: z.string().min(1).max(4000),
 }).strict();
+/** Most images one message can carry. */
+export const MAX_INJECT_IMAGES = 8;
+
 export const InjectPromptSchema = z.object({
   proposeGoalAmendment: GoalAmendmentEditSchema.optional(),
   /** A one-send choice. Omit to check the command in the delivered words, false to suppress it. */
@@ -6988,7 +6991,14 @@ export const InjectPromptSchema = z.object({
     kind: z.enum(["catch-up", "restack", "recover-merge", "move-onto-main", "reopen-against-main", "reopen-on-parent"]),
     tip: z.string().min(1).max(128).nullable(),
   }).optional(),
-  text: z.string().min(1).max(CONVERSATION_TEXT_MAX_LENGTH),
+  /** May be empty only when `images` carries the message; the route refuses a send with neither. */
+  text: z.string().max(CONVERSATION_TEXT_MAX_LENGTH),
+  /**
+   * Uploads (`POST /api/uploads` id, plus the name the chip shows) of images to deliver as native image content. Ids only, never
+   * paths: the daemon resolves each to a file it issued, and refuses a session whose harness does
+   * not take image blocks (`imageInputFor`). Other sessions get the path in `text` as before.
+   */
+  images: z.array(z.object({ uploadId: z.string().min(1).max(200), name: z.string().min(1).max(200) })).max(MAX_INJECT_IMAGES).optional(),
   /** Human conversation composers opt into the editable outbox by default. */
   buffer: z.boolean().optional().default(true),
   /**

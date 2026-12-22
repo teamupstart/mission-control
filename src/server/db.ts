@@ -119,6 +119,7 @@ import type {
   NoteDisposition,
   PaneDialogSummary,
   PendingTurn,
+  PendingTurnImage,
   PendingTurnState,
   PlanDecision,
   PlanDecisionAnswer,
@@ -4941,6 +4942,9 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
     addColumn(d, "operator_request_deliveries", "request_record_id", "TEXT");
     addColumn(d, "operator_request_deliveries", "request_fingerprints", "TEXT");
     addColumn(d, "pending_turns", "operator_fingerprint", "TEXT");
+    // Screenshots riding a queued message, as JSON `[{ uploadId, name }]`: the ids the daemon issued,
+    // never paths, so a recall can hand the chips back and delivery can resolve them again.
+    addColumn(d, "pending_turns", "images_json", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_operator_marker_waiting ON operator_request_deliveries(session_id) WHERE request_fingerprints IS NOT NULL AND request_record_id IS NULL");
     addColumn(d, "operator_request_deliveries", "native_turn_id", "TEXT");
     addColumn(d, "operator_request_deliveries", "cancelled_at", "INTEGER");
@@ -20270,6 +20274,24 @@ interface PendingTurnRow {
   delivery_mode: string;
   deadline_at: number | null;
   interrupt_attempted_at: number | null;
+  images_json?: string | null;
+}
+
+/** The images stored with a row, or none for a row that has no valid list. */
+function pendingTurnImages(json: string | null | undefined): PendingTurnImage[] {
+  if (!json) return [];
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((entry) => {
+      const image = entry as Partial<PendingTurnImage> | null;
+      return typeof image?.uploadId === "string" && typeof image.name === "string"
+        ? [{ uploadId: image.uploadId, name: image.name }]
+        : [];
+    });
+  } catch {
+    return [];
+  }
 }
 
 const PENDING_TURN_STATE_SET = new Set<PendingTurnState>(["queued", "sending", "uncertain"]);
@@ -20286,6 +20308,7 @@ function rowToPendingTurn(row: PendingTurnRow): PendingTurn {
     ...(row.spoken_words != null && { spokenWords: row.spoken_words }),
     ...(row.answer_command != null && { answerCommand: !!row.answer_command }),
     ...(row.answer_choice != null && { answerChoice: !!row.answer_choice }),
+    ...(row.images_json ? (() => { const images = pendingTurnImages(row.images_json); return images.length > 0 ? { images } : {}; })() : {}),
     text: row.text,
     state,
     revision: row.revision,
@@ -20348,6 +20371,7 @@ export function createPendingTurn(input: {
   spokenWords?: string;
   spokenSessionId?: string;
   conversationIdentity?: string;
+  images?: readonly PendingTurnImage[];
   id: string;
   noteKey: string;
   text: string;
@@ -20380,9 +20404,9 @@ export function createPendingTurn(input: {
       .get(input.noteKey) as unknown as { seq: number };
     d.prepare(
       `INSERT INTO pending_turns
-         (id, note_key, seq, text, state, revision, created_at, updated_at, claimed_at, last_error, delivery_mode, deadline_at, spoken_words, conversation_identity)
-       VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, NULL, NULL, 'after-turn', NULL, ?, ?)`,
-    ).run(input.id, input.noteKey, row.seq, input.text, input.now, input.now, input.spokenWords ?? null, input.conversationIdentity ?? null);
+         (id, note_key, seq, text, state, revision, created_at, updated_at, claimed_at, last_error, delivery_mode, deadline_at, spoken_words, conversation_identity, images_json)
+       VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, NULL, NULL, 'after-turn', NULL, ?, ?, ?)`,
+    ).run(input.id, input.noteKey, row.seq, input.text, input.now, input.now, input.spokenWords ?? null, input.conversationIdentity ?? null, input.images?.length ? JSON.stringify(input.images) : null);
     if (input.operatorTarget) {
       // The outbox owns the operation ID until a confirmed handoff. A recall drops its
       // recipient binding with the row. Legacy and internally generated rows keep NULL.
@@ -20410,6 +20434,7 @@ export function createPendingTurn(input: {
       ...(input.operatorTarget?.answerChoice !== undefined && { answerChoice: input.operatorTarget.answerChoice }),
       ...(input.operatorTarget?.answerCommand !== undefined && { answerCommand: input.operatorTarget.answerCommand }),
       ...(input.spokenWords != null && { spokenWords: input.spokenWords }),
+      ...(input.images?.length && { images: [...input.images] }),
       text: input.text,
       state: "queued",
       revision: 0,

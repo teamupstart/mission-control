@@ -1,13 +1,14 @@
 import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { transferForNote, transferHold } from "./session-transfers/store.ts";
 import { randomUUID } from "node:crypto";
-import type { MessageSendDisposition, PendingTurn, ServerEvent, Session, SdkSendDisposition, SteeredTurn, DeliveredTurnOrigin } from "@shared/types.ts";
+import type { MessageSendDisposition, PendingTurn, PendingTurnImage, ServerEvent, Session, SdkSendDisposition, SteeredTurn, DeliveredTurnOrigin } from "@shared/types.ts";
 import {
   AFTER_WORK_SKILLS_TURN_PREFIX, MESSAGE_INTERRUPT_WATCHDOG_MS, canSteerMessage, deliverySchedule, deliveryStage, idleOnlyTurn,
   assignSteerReceipts, supportsDeliveryAction, type MessageDeliveryAction,
 } from "@shared/message-delivery.ts";
 import { canMessage } from "@shared/pane.ts";
 import { activePaneDialog, settledIdle } from "@shared/session.ts";
+import { resolveUploadImages } from "./uploads.ts";
 import { injectPrompt, interruptPaneSession, type InjectResult } from "./actions.ts";
 import {
   followSpokenConversationKey, prepareSpokenTranscript, reserveSpokenHandoff,
@@ -564,8 +565,8 @@ export class PendingTurnManager {
   }
 
   /** Queue one message in the operator's words. */
-  submit(sessionId: string, text: string, operatorRequest = false, answerAloud?: boolean, answerCommand?: boolean): PendingTurnSubmitResult {
-    return this.queueMessage(sessionId, text, "", undefined, undefined, operatorRequest, answerAloud, answerCommand);
+  submit(sessionId: string, text: string, operatorRequest = false, answerAloud?: boolean, answerCommand?: boolean, images?: readonly PendingTurnImage[]): PendingTurnSubmitResult {
+    return this.queueMessage(sessionId, text, "", undefined, undefined, operatorRequest, answerAloud, answerCommand, undefined, undefined, images);
   }
 
   submitResidentHandoff(sessionId: string, text: string, joinQueue: () => void, runId: string): PendingTurnSubmitResult {
@@ -583,7 +584,7 @@ export class PendingTurnManager {
    * back out under a fresh capture id because a capture id enters the outbox once. Another
    * conversation's row, a typed row, or one this daemon no longer remembers is a typed send.
    */
-  submitRecalled(sessionId: string, text: string, recalledTurnId: string, answerAloud?: boolean, answerCommand?: boolean): PendingTurnSubmitResult {
+  submitRecalled(sessionId: string, text: string, recalledTurnId: string, answerAloud?: boolean, answerCommand?: boolean, images?: readonly PendingTurnImage[]): PendingTurnSubmitResult {
     let recalled = this.recalledSpoken.get(recalledTurnId);
     // Expiry is judged here too: pruning runs only when a later recall is stored.
     if (recalled && this.deps.now() - recalled.at > RECALLED_SPOKEN_TTL_MS) {
@@ -592,12 +593,12 @@ export class PendingTurnManager {
     }
     const session = this.registry.getSession(sessionId);
     if (!recalled || !session || recalled.noteKey !== noteKeyFor(session)) {
-      return this.submit(sessionId, text, true, answerAloud, answerCommand);
+      return this.submit(sessionId, text, true, answerAloud, answerCommand, images);
     }
     // Spent the moment the outbox row commits, before the registry refresh that follows it can
     // throw: a retried send of the same draft must not queue a second voice row.
     return this.queueMessage(sessionId, text, VOICE_TURN_PREFIX, this.deps.id(),
-      () => { this.recalledSpoken.delete(recalledTurnId); }, true, answerAloud, answerCommand);
+      () => { this.recalledSpoken.delete(recalledTurnId); }, true, answerAloud, answerCommand, undefined, undefined, images);
   }
 
   /**
@@ -654,7 +655,7 @@ export class PendingTurnManager {
 
   /** The one queueing path both kinds of message share; `idPrefix` is the authorship mark. */
   private queueMessage(sessionId: string, text: string, idPrefix: string, utteranceId?: string,
-    onQueued?: (turnId: string) => void, operatorRequest = false, answerAloud?: boolean, answerCommand?: boolean, handoff?: { runId: string; joinQueue: () => void }, scope?: "conversation"): PendingTurnSubmitResult {
+    onQueued?: (turnId: string) => void, operatorRequest = false, answerAloud?: boolean, answerCommand?: boolean, handoff?: { runId: string; joinQueue: () => void }, scope?: "conversation", images?: readonly PendingTurnImage[]): PendingTurnSubmitResult {
     if (!this.started) {
       return {
         ok: false,
@@ -676,7 +677,7 @@ export class PendingTurnManager {
       };
     }
     const trimmed = text.trim();
-    if (!trimmed) {
+    if (!trimmed && !images?.length) {
       return { ok: false, pasted: false, submitVerified: false, error: "message is empty" };
     }
     const conversationIdentity = scope === "conversation" ? this.registry.operatorReplyIdentity(sessionId) : null;
@@ -686,6 +687,7 @@ export class PendingTurnManager {
     const answerPolicy = scope ?? (operatorRequest ? operatorAnswerPolicy(text, utteranceId === undefined ? "typed" : "voice", answerAloud ?? answerCommand) : null);
     const pendingTurn = createPendingTurn({
       ...(conversationIdentity && { conversationIdentity }),
+      ...(images?.length && { images }),
       joinQueue: handoff?.joinQueue,
       ...(operatorRequest && { operatorTarget: { sessionId, residentTaskId: session.task?.id, answerChoice: answerAloud, answerCommand,
         answerPolicy, answerLevel: scope ? null : operatorAnswerLevel(text, answerPolicy) } }),
@@ -1876,6 +1878,13 @@ export class PendingTurnManager {
       const send = steer ? this.sdk.send.bind(this.sdk) : this.sdk.sendWhenIdle.bind(this.sdk);
       let callerIdentity: string | null = null;
       const input: SdkTurn = { text: turn.text };
+      if (turn.images?.length) {
+        // The ids were validated when the message was queued; they resolve again here because the
+        // file may have expired while the row waited. A refusal is positive non-delivery.
+        const resolved = resolveUploadImages(turn.images.map((image) => image.uploadId));
+        if (!resolved.ok) throw new Error(resolved.error);
+        input.images = resolved.images.map(({ path, mediaType }) => ({ path, mediaType }));
+      }
       const sdkCaps = sdkFor(session.agent);
       const trackGeminiRecoveryProvenance = author === "workflow"
         && isRecoveryNoteText(turn.text)

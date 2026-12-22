@@ -185,6 +185,12 @@ export type MessageSendDisposition = SdkSendDisposition | "pending";
 export const PENDING_TURN_STATES = ["queued", "sending", "uncertain"] as const;
 export type PendingTurnState = (typeof PENDING_TURN_STATES)[number];
 
+/** A screenshot riding a queued message: the daemon-issued upload id and the name its chip shows. */
+export interface PendingTurnImage {
+  uploadId: string;
+  name: string;
+}
+
 /**
  * A human message Mission Control still owns.
  *
@@ -194,6 +200,8 @@ export type PendingTurnState = (typeof PENDING_TURN_STATES)[number];
  * handoff may have crossed its runtime boundary but its outcome cannot be proven.
  */
 export interface PendingTurn {
+  /** Images delivered as native image content with this message (`ImageInputMode` "blocks"). */
+  images?: PendingTurnImage[];
   /** Explicit composer override, independent of commands in the editable text. */
   answerChoice?: boolean;
   answerCommand?: boolean;

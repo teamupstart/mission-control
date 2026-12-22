@@ -2983,6 +2983,26 @@ rl.on("line", (line) => {
         : Array.isArray(raw)
           ? raw.filter((b) => b?.type === "text").map((b) => b.text).join("\n")
           : "";
+    // What the driver was actually handed: the block types, the text, and each image's digest and media type.
+    // A spec reads this to tell a screenshot that arrived as pixels from one that arrived as
+    // a path in the text.
+    if (recordDir) {
+      const blocks = Array.isArray(raw) ? raw : [];
+      mkdirSync(recordDir, { recursive: true });
+      appendFileSync(
+        join(recordDir, "sdk-user-turns.jsonl"),
+        `${JSON.stringify({
+          text: prompt,
+          blockTypes: blocks.map((b) => b?.type),
+          imageSha256: blocks
+            .filter((b) => b?.type === "image" && b.source?.type === "base64")
+            .map((b) => createHash("sha256").update(Buffer.from(b.source.data, "base64")).digest("hex")),
+          imageMediaTypes: blocks
+            .filter((b) => b?.type === "image" && b.source?.type === "base64")
+            .map((b) => b.source.media_type),
+        })}\n`,
+      );
+    }
 
     if (openTurn && prompt.includes(DEFERRED_STEER)) {
       openTurn.prompts.push(prompt);

@@ -110,7 +110,7 @@ test("maintenance reclaims domain leases even when no native pool exists", async
 test("worktree config defaults on, is bounded, and merges repository patches", () => {
   assert.deepEqual(getWorktreesConfig(), {
     enabled: true, maxSlots: 16, repositories: {}, taskRetentionDays: 7, recoveryDiffRetentionDays: 14,
-    automaticCleanup: { mode: "on", holdDays: 3, pauseRetention: null },
+    automaticCleanup: { mode: "on", holdDays: 3, pauseRetention: false },
   });
   assert.throws(() => WorktreesConfigSchema.parse({ maxSlots: 0 }));
   assert.throws(() => WorktreesConfigSchema.parse({ maxSlots: 129 }));

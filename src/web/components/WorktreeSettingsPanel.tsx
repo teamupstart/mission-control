@@ -940,12 +940,14 @@ function RetentionSettings({ days, paused, save }: {
           </div>
           <div className="kb-row-controls">
             <span className="skill-switch">
-              <input id="task-retention-paused" type="checkbox" role="switch" aria-describedby="task-retention-paused-hint"
-                checked={paused} aria-checked={paused} disabled={saving}
-                onChange={(event) => {
-                  setSaving(true);
-                  void save({ automaticCleanup: { pauseRetention: event.target.checked } }).finally(() => setSaving(false));
-                }} />
+              <Tooltip label="Pause or resume automatic task worktree returns">
+                <input id="task-retention-paused" type="checkbox" role="switch" aria-describedby="task-retention-paused-hint"
+                  checked={paused} aria-checked={paused} disabled={saving}
+                  onChange={(event) => {
+                    setSaving(true);
+                    void save({ automaticCleanup: { pauseRetention: event.target.checked } }).finally(() => setSaving(false));
+                  }} />
+              </Tooltip>
             </span>
           </div>
         </div>

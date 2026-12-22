@@ -65,6 +65,7 @@ test("sweep modes save independently of the task worktree retention switch", asy
 
   await expect(mode).toHaveValue("on");
   await expect(pause).not.toBeChecked();
+  await expect(pause).toHaveAccessibleDescription(/Pause or resume automatic task worktree returns/);
   await expect(cleanup.getByRole("spinbutton", { name: "Keep removed leftovers (days)" })).toHaveValue("9");
   expect(await config()).toEqual({ mode: "on", holdDays: 9, pauseRetention: false });
   await shootAround(dashboard, retention, "legacy-on-retention-upgrade");

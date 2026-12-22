@@ -406,7 +406,10 @@ test("a slow shaper still launches and shows Context degraded, and a redispatch 
       .find((entry) => entry.id === task.id);
     if (current?.status === "running" && current.sessionId !== firstSession) return current.sessionId;
     if (current?.status === "backlog") {
-      await api(daemon, `/api/tasks/${task.id}/dispatch`, { overrideDisabled: true }).catch(() => undefined);
+      // Only the occupancy refusal is expected here; any other error is a real failure.
+      await api(daemon, `/api/tasks/${task.id}/dispatch`, { overrideDisabled: true }).catch((error: unknown) => {
+        if (!(error instanceof Error) || !/worktree|ps-listed|resources remain tracked/.test(error.message)) throw error;
+      });
     }
     return null;
   };

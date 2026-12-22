@@ -590,7 +590,10 @@ export function definitionMatch(
   return ran.sha256 === now ? "match" : "changed";
 }
 
-/** The files the shaper configured now reads, or null when it is gone, cannot run or reads none. */
+/**
+ * The files the shaper configured now reads: a list, empty for a repository-files shaper that names
+ * none, or null when the shaper is gone, cannot run, or is not a repository-files shaper.
+ */
 export function currentRepositoryFiles(definitions: ShapingDefinitions, id: string): string[] | null {
   const current = currentDefinition(definitions, id);
   return current ? repositoryFilesReads(current.shaper) : null;

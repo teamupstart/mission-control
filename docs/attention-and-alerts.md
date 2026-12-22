@@ -63,6 +63,9 @@ obligation:
    for a subset. The Inbox and desktop count one ask while any case is visible and zero when
    all are hidden. **Show in Inbox** in Settings > Worktrees reverses a dismissal. The Inbox
    category can still hide the whole group.
+   **Force remove selected…** appears separately from the ordinary check, including on its
+   first failure. On current shared storage it stays disabled. Review each path and its
+   blocker in Worktrees. A restart or a lost response never triggers a force retry.
 12. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
    See [Did not start](#did-not-start). These rows are counted by the top bar's
    **did not start**, never in **to answer**.

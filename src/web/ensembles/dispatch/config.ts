@@ -68,7 +68,7 @@ export function setConfigPath(config: unknown, key: string, value: unknown): unk
 
 /** The create/preview body for a draft, with attachments already folded into `intent`. */
 export function buildEnsembleCreateInput(
-  compose: { repoRoot: string; title: string },
+  compose: { repoRoot: string; title: string; workStreamId?: string | null },
   intent: string,
   draft: EnsembleDispatchDraft,
 ): EnsembleCreateInput {
@@ -82,6 +82,7 @@ export function buildEnsembleCreateInput(
     ...(draft.strategyVersion ? { strategyVersion: draft.strategyVersion } : {}),
     strategyConfig: draft.config,
     workflow: draft.workflow,
+    ...(compose.workStreamId !== undefined ? { workStreamId: compose.workStreamId } : {}),
   };
 }
 
@@ -98,5 +99,6 @@ export function ensemblePreviewFingerprint(input: EnsembleCreateInput): string {
     strategyVersion: input.strategyVersion ?? null,
     strategyConfig: input.strategyConfig,
     workflow: input.workflow ?? null,
+    workStreamId: input.workStreamId ?? null,
   });
 }

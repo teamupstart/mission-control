@@ -119,6 +119,7 @@ export interface BulkEditDraft {
   model?: string | null;
   effort?: ThinkingLevel | null;
   workflowId?: string | null;
+  workStreamId?: string | null;
   labelsAdd: string[];
   labelsRemove: string[];
   dependenciesAdd: TaskDependencyInput[];
@@ -132,7 +133,16 @@ export const EMPTY_BULK_DRAFT: BulkEditDraft = {
   dependenciesRemove: [],
 };
 
-const SCALARS = ["priority", "enabled", "kind", "agent", "model", "effort", "workflowId"] as const;
+const SCALARS = [
+  "priority",
+  "enabled",
+  "kind",
+  "agent",
+  "model",
+  "effort",
+  "workflowId",
+  "workStreamId",
+] as const;
 
 /** How many fields this draft would change, for the footer's "3 fields on 4 tasks". */
 export function changedFieldCount(draft: BulkEditDraft): number {

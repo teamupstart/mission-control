@@ -109,16 +109,18 @@ preserving saved independent placements in SQLite for when it is re-enabled. See
 ### Work streams
 
 **Work streams** (`work-streams`, setting key `featureFlags.work-streams`) is a `preview` flag
-controlled only by the operator. The current preview ships the Settings > Feature flags control
-and the daemon foundation: durable cross-repository membership, the `/api/work-streams` operator
-API, the bounded `workStreams` reconnect snapshot and live `work_stream_upsert` /
-`work_stream_remove` events, `TaskSummary.workStreamId`, safe archive/reopen lifecycle, and
-automatic membership inheritance for new work spawned from inside a stream. Dashboard fleet
-filtering, stream pickers, and stream management views are not yet shipped and arrive in a
-follow-up phase. Switching the flag off keeps stored `tasks.work_stream_id` assignments intact in
-SQLite, hides stream projections, refuses explicit stream selections, suppresses inheritance, and
-returns to an undivided fleet. On startup with the flag on and on every live off-to-on transition,
-the daemon reconciles archived streams in a SQLite transaction before serving reads or snapshots,
+controlled only by the operator. The preview ships the daemon foundation and the Phase 2 dashboard
+preview: durable cross-repository membership, the `/api/work-streams` operator API, the bounded
+`workStreams` reconnect snapshot and live `work_stream_upsert` / `work_stream_remove` events,
+the 44px left-column Fleet switcher rail with 228px hover flyout, filtered Board/Console/Backlog
+views with resident exemption and fleet-wide attention, Dispatch & Ensemble stream pickers with
+inline creation and voice selection, the Move picker, Bulk edit, and the `#/work-streams`
+management page (see [Work streams](work-streams.md)). Recurring missions, task sources, Mod v2,
+CLI, and Home draft integrations arrive in a follow-up phase. Switching the flag off keeps stored
+`tasks.work_stream_id` assignments intact in SQLite, hides stream projections and UI surfaces,
+refuses explicit stream selections, suppresses inheritance, and returns to an undivided fleet. On
+startup with the flag on and on every live off-to-on transition, the daemon reconciles archived
+streams in a SQLite transaction before serving reads or snapshots,
 reopening any archived stream that holds a non-terminal task (`backlog`, `dispatching`, `running`,
 or `hibernated`) while leaving empty and terminal-only archives unchanged.
 

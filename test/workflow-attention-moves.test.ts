@@ -16,14 +16,13 @@ function stopped(status: WorkflowRunDetail["run"]["status"], phase: string, need
   return withWorkflowRecovery(detail);
 }
 
-test("every blocked phase retains the offer's ids, labels, order and valid typed requests", () => {
+test("every blocked phase retains the offer's ids, order and valid typed requests", () => {
   for (const phase of WORKFLOW_RUN_PHASES) {
     if (!WORKFLOW_RUN_PHASE_STATUSES[phase].includes("blocked")) continue;
     const detail = stopped("blocked", phase, "hard");
     const legacy = recoveryChoicesFor(detail)?.choices ?? [];
     const moves = workflowAttentionMoves(detail, ready);
-    const pair = ({ id, label }: { id: string; label: string }) => [id, label];
-    assert.deepEqual(moves.slice(0, legacy.length).map(pair), legacy.map(pair), phase);
+    assert.deepEqual(moves.slice(0, legacy.length).map(move => move.id), legacy.map(choice => choice.id), phase);
     assert.equal(moves.at(-1)?.label, "Cancel and open PR");
     for (const move of moves) {
       if (move.request) WorkflowActionRequestSchema.parse(move.request);

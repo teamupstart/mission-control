@@ -161,7 +161,8 @@ test("a blocked run lists the dashboard's own fixes, with the grant's suggested 
 test("a fix only the dashboard can run is listed with the plain reason it cannot run here", async () => {
   const h = await homeIn("dashonly");
   const { taskId, runId } = stoppedRun("dashonly", h.repo, { maxRepairRounds: 3, block: false });
-  store.setRunState(runId, "blocked", "resumption_failed", null);
+  store.setRunState(runId, "blocked", "judge_repair_limit",
+    { nodeId: "reviewer", persona: "Judge", maxRounds: 1 });
   const offered = await fixesOfItem(h, taskId);
   const dashboard = offered.filter((f) => !f.runnable);
   assert.ok(dashboard.length > 0, JSON.stringify(offered));
@@ -304,7 +305,8 @@ test("a fix that was not offered, and a dashboard-only fix, are refused and chan
   assert.equal(budget(runId), 1);
 
   const dash = stoppedRun("refuse-dash", h.repo, { maxRepairRounds: 3, block: false });
-  store.setRunState(dash.runId, "blocked", "resumption_failed", null);
+  store.setRunState(dash.runId, "blocked", "judge_repair_limit",
+    { nodeId: "reviewer", persona: "Judge", maxRounds: 1 });
   const dashFix = (await fixesOfItem(h, dash.taskId)).find((f) => !f.runnable)!;
   const before = store.listEvents(dash.runId).length;
   const refused = await runFix(h, { taskId: dash.taskId, runId: dash.runId, fixId: dashFix.id, requestId: "anything" });

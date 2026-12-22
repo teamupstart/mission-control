@@ -3448,17 +3448,20 @@ a blocked run never opens its submission payloads for nothing.
    choices are; it carries no move to run. The same run, phase and round is announced once, and
    that record is stored (`workflow_recovery_notes`), so re-evaluating the run or restarting the
    daemon sends nothing more. A note that could not be queued is retried at the next evaluation.
-2. **The choices.** `get_workflow_run` then returns `recoveryChoices`. Each choice carries the
-   dashboard's own `label`, `explanation` and `confirmation`, built by the same functions the Runs
-   page draws from (`src/shared/workflow-recovery-moves.ts`: `runNextMove`,
-   `captureAlternativeMove`, `spentInspectorGateCondition`), so the two surfaces cannot offer
-   different words for the same run. A spent Inspector-only gate whose current head is open,
+2. **The choices.** `get_workflow_run` then returns `recoveryChoices`. It uses the same recovery
+   moves the Runs page draws from (`src/shared/workflow-recovery-moves.ts`: `runNextMove`,
+   `captureAlternativeMove`, `spentInspectorGateCondition`). The session's fresh resubmit
+   label and confirmation tell the operator that the action starts a repair round without
+   image uploads. A spent Inspector-only gate whose current head is open,
    exactly reviewed, live and has no open findings reads **Adopt clean Inspector head**; any
    dirty, stale, closed, mismatched, non-live or unavailable evidence reads the ordinary grant.
    A choice with `mode: "session"` carries the exact `request` for `trigger_workflow_action`, with
    a stable `requestId`, so repeating it after a lost response answers with the move that already
-   ran. A choice with `mode: "dashboard-only"` carries a `reason` and no request. A fresh capture
-   that needs an image evidence packet is the case today: the operator makes it in the dashboard.
+   ran. A fresh resubmit can run through MCP with its supplied `resubmitUnchanged` and
+   `expectedSubmissionId` parameters. The dashboard lets the operator attach optional images
+   before resubmitting. The MCP request can omit image uploads and still capture a new snapshot.
+   A choice with `mode: "dashboard-only"`, such as skipping a judge from the run page, carries a
+   `reason` and no request.
    When a session can take a move, `ask` includes every runnable choice plus **Leave blocked**.
    When every move needs the dashboard, `ask` is null. The session gives directions to the
    run and its named controls once, without filing a question. Pending automatic evidence

@@ -211,7 +211,8 @@ Two further actions answer a review of several decisions. `answer_decisions` car
 
 With `headless-mode` on, read `run.runId` and `run.fixes` from the inbox item. With
 `workflow-inbox-cards` off, only blocked runs offer fixes, with the original explanations and
-confirmations. Turn it on and the pane uses the dashboard's verdict and ordered moves. It
+confirmations. The pane can run a fresh resubmit from this offer without uploading images.
+Turn the preview on and the pane uses the dashboard's verdict and ordered moves. It
 shows the cause for hard blocks, owed waits, failures and stalls. Stalls come last and show
 the elapsed time from `run.attention.since`. Runs without a verdict offer nothing.
 
@@ -224,8 +225,9 @@ the elapsed time from `run.attention.since`. Runs without a verdict offer nothin
   when the daemon finds work and the session can receive it. **Cancel run** is the label when
   either fact is missing. The daemon checks again at execution. For a failed run the corresponding
   labels are **Tell it to open a PR** and **Detach workflow**.
-- A Settings link and any move requiring an `evidence-packet`, including fresh capture and
-  `run-again`, appear with a reason and no button or request id. Open the dashboard to use them.
+- With the preview on, Settings links and moves with an `evidence-packet` input appear with a
+  reason and no button or request id. Open the dashboard to use these moves, including fresh
+  capture and `run-again`.
 
 `POST /dispatch/workflow-fixes` runs one with `{ sessionId, taskId, runId, fixId, requestId }`
 taken from the inbox, plus `rounds` for a grant (the suggested count when left out) and

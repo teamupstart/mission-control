@@ -1,8 +1,8 @@
 /**
  * The recovery moves of a stopped workflow run, as pure functions of run detail.
  *
- * ONE source of truth for a move's label, explanation, confirmation text and the clean-head
- * verdict. The dashboard (`src/web/workflows/run-actions.ts`) and the session path
+ * ONE source of truth for the recovery moves and the clean-head verdict.
+ * The dashboard (`src/web/workflows/run-actions.ts`) and the session path
  * (`recoveryChoicesFor` below, read through `get_workflow_run`) both consume it, so the two
  * cannot offer different choices for the same run. Browser-safe: no `node:` imports.
  */
@@ -733,22 +733,6 @@ export function recoveryKeysIn(text: string): string[] {
   return [...text.matchAll(/^[ \t]*\[workflow-recovery:([^\]\s]+)\][ \t]*$/gm)].map((match) => match[1]!);
 }
 
-/**
- * Why a move cannot honestly be performed headlessly, or `null` when a session may run it.
- *
- * A move that opens a fresh capture wants an image-evidence packet the operator attaches in the
- * dashboard's composer. Running it from a session would submit the round with none, which is a
- * different move than the one the dashboard describes.
- */
-function dashboardOnlyReason(move: RunNextMove, action: RecoveryMoveRequest["action"] | undefined): string | null {
-  if (move.confirm?.captureEvidence) {
-    return "This move captures a new evidence snapshot with an image evidence packet, which only the"
-      + " dashboard's evidence composer can attach.";
-  }
-  if (!action) return "The dashboard performs this move; it has no session action.";
-  return null;
-}
-
 function requestFor(detail: WorkflowRunDetail, move: RunNextMove, action: RecoveryMoveRequest["action"]): RecoveryMoveRequest {
   // Deterministic, so a retry after a lost response is the same intent and the daemon answers it
   // with the move that already ran. A new stop (another phase or round) is a new intent, and so
@@ -775,19 +759,28 @@ function requestFor(detail: WorkflowRunDetail, move: RunNextMove, action: Recove
 }
 
 function choiceFor(detail: WorkflowRunDetail, move: RunNextMove, role: RecoveryChoice["role"]): RecoveryChoice {
-  const action = ACTION_BY_KIND[move.kind] ?? undefined;
-  const reason = dashboardOnlyReason(move, action);
+  const action = ACTION_BY_KIND[move.kind];
+  const confirmation = move.confirm;
+  const freshResubmit = action === "resubmit" && confirmation?.captureEvidence;
+  const nextRound = detail.summary.round + 1;
+  const label = freshResubmit ? `Start repair round ${nextRound} without image uploads` : move.label;
   const base = {
     id: move.id,
     role,
     kind: move.kind,
-    label: move.label,
+    label,
     explanation: move.tooltip,
-    confirmation: move.confirm,
+    confirmation: freshResubmit ? {
+      ...confirmation,
+      title: label,
+      confirmLabel: `Start round ${nextRound}`,
+      confirmHint: "Captures fresh evidence without new image uploads",
+    } : confirmation,
   };
-  return reason !== null || !action
-    ? { ...base, mode: "dashboard-only", reason: reason ?? "The dashboard performs this move." }
-    : { ...base, mode: "session", request: requestFor(detail, move, action) };
+  // The confirmation can offer optional image uploads alongside an executable resubmit.
+  return action
+    ? { ...base, mode: "session", request: requestFor(detail, move, action) }
+    : { ...base, mode: "dashboard-only", reason: "The dashboard performs this move; it has no session action." };
 }
 
 /** The judge-limit pause's one move, as the dashboard words it. The legacy question leaves this choice to the dashboard. */
@@ -807,8 +800,8 @@ function judgeSkipChoice(persona: string, role: RecoveryChoice["role"]): Recover
 /**
  * The choices a blocked or spent run offers its owning session, or `null` when it offers none.
  *
- * Built from exactly the moves the dashboard draws (`runNextMove` and `captureAlternativeMove`),
- * so the two surfaces differ only in whether a move can be run without the dashboard.
+ * Built from the moves the dashboard draws (`runNextMove` and `captureAlternativeMove`).
+ * The session's fresh resubmit wording describes running without the optional image uploads.
  */
 export function recoveryChoicesFor(detail: WorkflowRunDetail, inboxCards = false): RecoveryChoices | null {
   if (detail.run.status !== "blocked") return null;
@@ -841,8 +834,6 @@ export function recoveryChoicesFor(detail: WorkflowRunDetail, inboxCards = false
       runId: detail.run.id, phase, round, key, choices, ask: null,
       instructions: `Tell the operator once that round ${round} stopped (${blockedPhaseClause(phase)}). `
         + `Open Workflows > Runs (#/runs/${encodeURIComponent(detail.run.id)}) and review ${moves} there. `
-        + (dashboardOnly.some(choice => choice.confirmation?.captureEvidence)
-          ? "The dashboard lets the operator review and attach evidence before confirming a fresh snapshot. " : "")
         + "Do not file a question or run a recovery action.",
     };
   }

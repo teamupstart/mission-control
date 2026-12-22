@@ -1,7 +1,8 @@
 import type { HomeDispatchLauncherChoicesResponse, HomeDispatchLauncherReposResponse } from "@shared/home-dispatch.ts";
 import type { RunRequest } from "@shared/home-dispatch-run.ts";
-import { NO_MATCH_LINE, NO_REPOS_LINE } from "@shared/launcher-wording.ts";
+import { NO_MATCH_LINE, NO_REPOS_LINE, NO_STREAM_MATCH_LINE } from "@shared/launcher-wording.ts";
 import type { AgentType, TaskKind } from "@shared/types.ts";
+import { WORK_STREAM_DEFAULT_NAME } from "@shared/work-stream.ts";
 
 /**
  * The step launcher's rules as plain data: which steps a kind shows, what each opens on, what a key
@@ -13,7 +14,7 @@ import type { AgentType, TaskKind } from "@shared/types.ts";
  * opens on its default. Choices live in the flow, so going back keeps them.
  */
 
-export type StepId = "afterWork" | "model" | "repo" | "prompt";
+export type StepId = "afterWork" | "model" | "repo" | "workStream" | "prompt";
 
 export type Choices = HomeDispatchLauncherChoicesResponse;
 export type Repos = HomeDispatchLauncherReposResponse;
@@ -47,6 +48,16 @@ export interface RepoEntry {
   trusted: boolean;
 }
 
+export interface WorkStreamEntry {
+  /** Stream id, or null for Default (no work stream). */
+  id: string | null;
+  name: string;
+  color: string | null;
+  activeCount: number;
+  needsYouCount: number;
+  isDefault: boolean;
+}
+
 export interface StepFlow {
   kind: TaskKind;
   /** The step showing now; `loading` until the daemon has answered, and while it has not. */
@@ -66,7 +77,9 @@ export interface StepFlow {
   effort?: string | null;
   /** The repository root picked. Absent: the current repository, else the first nearby. */
   repo?: string;
-  /** What has been typed on the Repo step. */
+  /** The work stream id picked, or null for Default. Absent: Default. */
+  workStream?: string | null;
+  /** What has been typed on the Repo or Work stream step. */
   filter: string;
   /** The last refusal, or what is wrong with the choice, shown on the step it concerns. */
   error?: string;
@@ -119,6 +132,39 @@ export function repoEntries(facts: StepFacts | null, filter = ""): RepoEntry[] {
   return wanted === "" ? all : all.filter((repo) => repo.name.toLowerCase().includes(wanted));
 }
 
+/**
+ * The Work stream step's list: Default first (always kept visible so one Enter or Arrow-up reaches
+ * it), followed by open streams matching `filter`. Empty when Work streams is disabled or has no
+ * open streams (so the step is skipped).
+ */
+export function workStreamEntries(facts: StepFacts | null, filter = ""): WorkStreamEntry[] {
+  const streams = facts?.choices.workStreams;
+  if (!streams || streams.length === 0) return [];
+  const defaultEntry: WorkStreamEntry = {
+    id: null,
+    name: WORK_STREAM_DEFAULT_NAME,
+    color: null,
+    activeCount: 0,
+    needsYouCount: 0,
+    isDefault: true,
+  };
+  const wanted = filter.trim().toLowerCase();
+  const openEntries: WorkStreamEntry[] = streams
+    .filter((s) => wanted === "" || s.name.toLowerCase().includes(wanted) || s.id.toLowerCase().includes(wanted))
+    .map((s) => ({
+      id: s.id,
+      name: s.name,
+      color: s.color,
+      activeCount: s.active,
+      needsYouCount: s.needsYou,
+      isDefault: false,
+    }));
+  if (wanted !== "" && openEntries.length === 0 && !WORK_STREAM_DEFAULT_NAME.toLowerCase().includes(wanted)) {
+    return [];
+  }
+  return [defaultEntry, ...openEntries];
+}
+
 /* ------------------------------------------------------------------ what stands now */
 
 export function afterWorkSelected(flow: StepFlow): Choices["afterWork"][number] | null {
@@ -155,6 +201,22 @@ export function repoChosen(flow: StepFlow): RepoEntry | null {
   return all.find((repo) => repo.path === flow.repo) ?? all[0] ?? null;
 }
 
+/** The work stream standing now among those the filter shows: the one picked, else Default (or first). */
+export function workStreamSelected(flow: StepFlow): WorkStreamEntry | null {
+  const shown = workStreamEntries(flow.facts, flow.filter);
+  if (shown.length === 0) return null;
+  if (flow.workStream === undefined) return shown[0] ?? null;
+  return shown.find((entry) => entry.id === flow.workStream) ?? shown[0] ?? null;
+}
+
+/** The work stream filed against: the one picked or Default, whatever the filter now hides. */
+export function workStreamChosen(flow: StepFlow): WorkStreamEntry | null {
+  const all = workStreamEntries(flow.facts);
+  if (all.length === 0) return null;
+  if (flow.workStream === undefined || flow.workStream === null) return all[0] ?? null;
+  return all.find((entry) => entry.id === flow.workStream) ?? all[0] ?? null;
+}
+
 /** What is wrong with the repository about to be used, in the sentence the Repo step shows; null when it can be used. */
 function repoProblem(flow: StepFlow): string | null {
   const chosen = repoChosen(flow);
@@ -185,6 +247,7 @@ export function visibleSteps(flow: StepFlow): StepId[] {
   // A sole repository is skipped only when it can be used: a refused one stays visible, with its reason.
   const repos = repoEntries(facts);
   if (repos.length !== 1 || repos[0]?.refusal) steps.push("repo");
+  if ((facts.choices.workStreams?.length ?? 0) > 0) steps.push("workStream");
   steps.push("prompt");
   return steps;
 }
@@ -203,7 +266,7 @@ export function openFlow(kind: TaskKind, options: { from?: number; skipsLauncher
   return { ...flow, at: flow.facts ? (visibleSteps(flow)[0] ?? "prompt") : "loading" };
 }
 
-const ORDER: readonly StepId[] = ["afterWork", "model", "repo", "prompt"];
+const ORDER: readonly StepId[] = ["afterWork", "model", "repo", "workStream", "prompt"];
 
 /**
  * The step to show for a refusal that concerns `step`: that step if it is shown, else the Prompt. A
@@ -273,11 +336,11 @@ export function advance(flow: StepFlow, event: StepEvent): Advance {
       return { flow: withChoice(flow, { effort: entry.efforts[wrap(at, event.delta, entry.efforts.length)]! }) };
     }
     case "type": {
-      if (flow.at !== "repo") return { flow };
+      if (flow.at !== "repo" && flow.at !== "workStream") return { flow };
       return { flow: refilter(flow, flow.filter + event.text) };
     }
     case "backspace": {
-      if (flow.at !== "repo" || flow.filter === "") return { flow };
+      if ((flow.at !== "repo" && flow.at !== "workStream") || flow.filter === "") return { flow };
       return { flow: refilter(flow, flow.filter.slice(0, -1)) };
     }
     case "accept":
@@ -293,8 +356,22 @@ export function advance(flow: StepFlow, event: StepEvent): Advance {
   }
 }
 
-/** A filter change: the highlight goes to the first row it leaves, so Enter takes what is on top. */
+/** A filter change: the highlight goes to the first matching row so Enter takes what matched. */
 function refilter(flow: StepFlow, filter: string): StepFlow {
+  if (flow.at === "workStream") {
+    const shown = workStreamEntries(flow.facts, filter);
+    // When typing a filter, highlight the first matching named stream (keeping Default visible above it);
+    // when the filter is cleared, return to Default.
+    const first = filter.trim() !== ""
+      ? (shown.find((entry) => !entry.isDefault) ?? shown[0])
+      : shown[0];
+    const { error: _error, workStream: _ws, ...rest } = flow;
+    return {
+      ...rest,
+      filter,
+      ...(first !== undefined ? { workStream: first.id } : flow.workStream === undefined ? {} : { workStream: flow.workStream }),
+    };
+  }
   const first = repoEntries(flow.facts, filter)[0];
   const { error: _error, repo: _repo, ...rest } = flow;
   return { ...rest, filter, ...(first ? { repo: first.path } : flow.repo === undefined ? {} : { repo: flow.repo }) };
@@ -325,6 +402,13 @@ function moveRow(flow: StepFlow, event: { type: "move"; delta: 1 | -1 } | { type
       const next = shown[to(shown.length, at)];
       return next ? withChoice(flow, { repo: next.path }) : flow;
     }
+    case "workStream": {
+      const shown = workStreamEntries(flow.facts, flow.filter);
+      const standing = workStreamSelected(flow);
+      const at = shown.findIndex((entry) => entry.id === standing?.id);
+      const next = shown[to(shown.length, at)];
+      return next ? withChoice(flow, { workStream: next.id }) : flow;
+    }
     default:
       return flow;
   }
@@ -340,6 +424,10 @@ function leave(flow: StepFlow, toPrompt: boolean): StepFlow {
     if (picked === null) return withChoice(flow, { error: flow.filter === "" ? NO_REPOS_LINE : NO_MATCH_LINE });
     if (picked.refusal !== null) return withChoice(flow, { repo: picked.path, error: picked.refusal });
     flow = withChoice(flow, { repo: picked.path });
+  } else if (flow.at === "workStream") {
+    const picked = workStreamSelected(flow);
+    if (picked === null) return withChoice(flow, { error: NO_STREAM_MATCH_LINE });
+    flow = withChoice(flow, { workStream: picked.id });
   }
   const accepted: StepFlow = { ...withChoice(flow, {}), filter: "" };
   if (!toPrompt) return { ...accepted, at: neighbour(accepted, here, 1) ?? "prompt" };
@@ -361,6 +449,7 @@ export function runRequest(flow: StepFlow, words: string, when: "now" | "backlog
   const afterWork = afterWorkSelected(flow);
   const model = modelSelected(flow);
   const effort = effortSelected(flow);
+  const workStream = workStreamChosen(flow);
   return {
     prompt: words,
     repo: repo.path,
@@ -369,6 +458,7 @@ export function runRequest(flow: StepFlow, words: string, when: "now" | "backlog
     ...(model === null ? {} : { agent: model.agent }),
     ...(model === null || model.id === null ? {} : { model: model.id }),
     ...(effort === null ? {} : { effort }),
+    ...(workStream !== null && workStream.id !== null ? { workStream: workStream.id } : {}),
     ...(when === "backlog" ? { shelve: true } : {}),
     sessionId,
   };
@@ -384,6 +474,7 @@ export function concernedStep(refusal: { message: string; fix?: string }): StepI
   const said = refusal.message.toLowerCase();
   if (/after work|workflow/u.test(said)) return "afterWork";
   if (/model|effort|agent|harness|provider/u.test(said)) return "model";
+  if (/work stream|stream/u.test(said)) return "workStream";
   if (/repo|trust|folder|allowlist|checkout|worktree/u.test(said)) return "repo";
   return "prompt";
 }

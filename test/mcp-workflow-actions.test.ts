@@ -990,7 +990,7 @@ test("MCP self-control covers bindings, submissions, deliveries and session targ
   assert.equal(f.store.getBinding(review.run.bindingId)?.sessionId, f.caller.id);
 });
 
-test("every dashboard action denies unowned targets without delegation and retains its payload with delegation", async (t) => {
+test("dashboard actions check delegation and keep scoped exceptions operator-only", async (t) => {
   const f = await fixture(t);
   overrideFeatureFlag(t, WORKFLOW_INBOX_CARDS_FLAG_ID, true);
   const parameters = { requestId: "action-intent" };
@@ -1038,7 +1038,19 @@ test("every dashboard action denies unowned targets without delegation and retai
     assert.equal(workflowActionPath(WorkflowActionRequestSchema.parse({ action, ...target, parameters: body })), path);
     paths.add(path.replace("missing", ":id"));
   }
-  // Adding a dashboard runtime action must not silently leave the MCP behind.
+  const skipRequest = {
+    action: "skip-stage", runId: "missing",
+    parameters: { ...parameters, nodeId: "reviewer", failedAttemptId: "attempt", expectedRevision: 1,
+      expectedStopKey: "stop", expectedRound: 1, expectedDisabledNodeIds: [], grant: 0 },
+  };
+  f.registry.setSessionControlEnabled(f.caller.id, false);
+  await f.call("trigger_workflow_action", { request: skipRequest }, /Control other sessions/i);
+  f.registry.setSessionControlEnabled(f.caller.id, true);
+  await f.call("trigger_workflow_action", { request: skipRequest }, /Choose the scoped exception in the Inbox/);
+  assert.deepEqual(f.requests.at(-1)?.body, { request: skipRequest });
+  paths.add(workflowActionPath(WorkflowActionRequestSchema.parse(skipRequest)).replace("missing", ":id"));
+
+  // Adding a dashboard runtime action must also cover its MCP behavior.
   for (const [, path] of WORKFLOW_ACTION_ROUTES.filter(([, path]) => /^\/api\/workflow-(runs|deliveries)\//.test(path))) {
     assert.ok(paths.has(path), `MCP covers ${path}`);
   }
@@ -1466,7 +1478,9 @@ test("MCP cancel-and-publish checks the preview, ownership, stale offers and sig
 });
 
 test("valid-state scenarios successfully execute every advertised MCP workflow action", () => {
-  assert.deepEqual([...successfulActions].sort(), WorkflowActionRequestSchema.options.map((option) => option.shape.action.value).sort());
+  const sessionActions = WorkflowActionRequestSchema.options.map((option) => option.shape.action.value)
+    .filter((action) => action !== "skip-stage");
+  assert.deepEqual([...successfulActions].sort(), sessionActions.sort());
 });
 
 test("MCP retrieves complete normalized findings independently of a clipped raw stream",async(t)=>{

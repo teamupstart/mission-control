@@ -42,7 +42,7 @@ import type { CliIo, CommandSpec } from "./types.ts";
 // kept here. After creating, it waits for the session to be confirmed running.
 
 const USAGE =
-  "mctl run [<prompt> | -f <file> | -] [--shelve] [--depends-on <task>]... [--priority <priority>] [--label <label>]... [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>]... [--here] [--persona <name>] [--name <call sign>] [--session <id>] [--dry-run] [--watch] [--json] [--no-color] [--timeout <seconds>]";
+  "mctl run [<prompt> | -f <file> | -] [--shelve] [--depends-on <task>]... [--priority <priority>] [--label <label>]... [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>]... [--here] [--stream <name|id|default>] [--persona <name>] [--name <call sign>] [--session <id>] [--dry-run] [--watch] [--json] [--no-color] [--timeout <seconds>]";
 
 const SPECS: readonly FlagSpec[] = [
   { name: "file", short: "f", takesValue: true },
@@ -52,6 +52,7 @@ const SPECS: readonly FlagSpec[] = [
   { name: "model", takesValue: true },
   { name: "effort", takesValue: true },
   { name: "repo", takesValue: true, repeatable: true },
+  { name: "stream", takesValue: true },
   { name: "depends-on", takesValue: true, repeatable: true },
   { name: "priority", takesValue: true },
   { name: "label", takesValue: true, repeatable: true },
@@ -203,6 +204,7 @@ export function summaryLines(plan: RunPlan, task: RunTask | undefined, preview: 
   else heading = startedHeading(title, task?.callSign);
   const lines = [heading, `  kind        ${mark(plan.kind)}`, `  repository  ${where}`];
   if (plan.attached?.length) lines.push(`  also in     ${namesOf(plan.attached)}`);
+  if (plan.workStream) lines.push(`  work stream ${mark(plan.workStream)}`);
   lines.push(`  after work  ${mark(plan.afterWork)}`, `  provider    ${mark(plan.provider)}`, `  model       ${mark(plan.model)}`, `  effort      ${mark(plan.effort)}`);
   if (plan.persona) lines.push(`  persona     ${plan.persona.label}`);
   if (plan.priority) lines.push(`  priority    ${plan.priority.label}`);
@@ -411,6 +413,11 @@ async function runCommand(argv: readonly string[], io: CliIo, session: Submissio
     }
     const callSign = values.get("name")?.[0];
     if (callSign !== undefined) request.callSign = callSign;
+    const streamInput = values.get("stream")?.[0];
+    if (streamInput !== undefined) {
+      if (streamInput.trim() === "") return usageError(io, "run", "--stream needs a work stream name, id, or default", USAGE);
+      request.workStream = streamInput.trim();
+    }
 
     const dependsOn: string[] = [];
     for (const input of values.get("depends-on") ?? []) {

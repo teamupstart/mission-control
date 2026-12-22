@@ -2,7 +2,8 @@ import type { Handler } from "hono";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { kindAfterWork } from "@shared/after-work.ts";
 import { CONDUCTOR_UNAVAILABLE_DETAIL } from "@shared/conductor-integration.ts";
-import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { WORK_STREAM_DEFAULT_NAME } from "@shared/work-stream.ts";
 import { effortPickerLevels, harnessUnavailableWhy } from "@shared/harness-capabilities.ts";
 import {
   RunRequestSchema,
@@ -30,6 +31,7 @@ import {
 } from "@shared/task.ts";
 import { AGENT_TYPES, DEFAULT_TASK_KIND, type AgentType, type Task, type TaskKind } from "@shared/types.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
+import { resolveWorkStreamSelector } from "../work-streams/store.ts";
 import { resolveDispatchEffort, resolveDispatchModel, resolveTaskAgent } from "../harnesses.ts";
 import { conductorIntegrationEnabled } from "../pipelines/availability.ts";
 import { parseBody } from "../http-body.ts";
@@ -70,6 +72,14 @@ export interface RunFacts {
   taskName: (id: string) => string | null;
   /** The call signs of unfinished tasks, which a new task may not take. */
   callSignsInUse: () => readonly string[];
+  /** Whether the Work streams preview flag is enabled right now. */
+  workStreamsEnabled?: boolean;
+  /** Resolve an explicit work stream selector (id, name, or "default"/null) against durable open streams. */
+  resolveWorkStream?: (
+    selector: string | null,
+  ) =>
+    | { ok: true; id: string | null; name: string; color: string | null }
+    | { ok: false; code: "invalid" | "refused"; error: string };
 }
 
 export interface PlannedRun {
@@ -201,10 +211,36 @@ export function planRun(request: RunRequest, facts: RunFacts): ({ ok: true } & P
   const extras = planExtras(request, facts);
   if (!extras.ok) return extras;
 
+  let workStreamPlan: RunPlan["workStream"];
+  if (request.workStream !== undefined) {
+    if (!facts.workStreamsEnabled) {
+      return invalid("Work streams is disabled.");
+    }
+    if (!facts.resolveWorkStream) {
+      return invalid("Work stream resolver is unavailable.");
+    }
+    const resolved = facts.resolveWorkStream(request.workStream);
+    if (!resolved.ok) return { ok: false, refusal: { error: resolved.error, code: resolved.code } };
+    workStreamPlan = {
+      value: resolved.id,
+      label: resolved.name,
+      color: resolved.color,
+      default: false,
+    };
+  } else if (facts.workStreamsEnabled) {
+    workStreamPlan = {
+      value: null,
+      label: WORK_STREAM_DEFAULT_NAME,
+      color: null,
+      default: true,
+    };
+  }
+
   const plan: RunPlan = {
     ...extras.plan,
     kind: { value: kind, label: TASK_KIND_INFO[kind].label, default: request.kind === undefined },
     repo: { path: request.repo, name: repoNameOf(request.repo) ?? request.repo },
+    ...(workStreamPlan ? { workStream: workStreamPlan } : {}),
     afterWork,
     provider: { value: agent, label: agentLabel, default: request.agent === undefined },
     model: { value: model, label: catalogModelLabel(model, models) ?? "harness default", default: request.model === undefined },
@@ -216,6 +252,8 @@ export function planRun(request: RunRequest, facts: RunFacts): ({ ok: true } & P
 /** The facts as the daemon holds them right now. */
 export async function liveRunFacts(deps: HomeDispatchDeps): Promise<RunFacts> {
   const choices = await liveModelChoices(deps);
+  const workStreamsEnabled = featureEnabled(WORK_STREAMS_FLAG_ID);
+  if (workStreamsEnabled) deps.workStreams?.ensureReady();
   return {
     modelChoices: (agent) => choices[agent],
     conductorEnabled: conductorIntegrationEnabled(),
@@ -234,6 +272,12 @@ export async function liveRunFacts(deps: HomeDispatchDeps): Promise<RunFacts> {
     },
     callSignsInUse: () =>
       deps.registry.listTasks().flatMap((task) => (task.callSign && !isTerminalTask(task.status) ? [task.callSign] : [])),
+    workStreamsEnabled,
+    resolveWorkStream: (selector) => {
+      const resolved = resolveWorkStreamSelector(selector, { allowArchived: false });
+      if (!resolved.ok) return resolved;
+      return { ok: true, id: resolved.id, name: resolved.name, color: resolved.colorLabel };
+    },
   };
 }
 
@@ -300,6 +344,7 @@ export function dispatchFromPlan(request: RunRequest, planned: PlannedRun) {
     ...(request.attach?.length ? { extraRepoRoots: [...request.attach] } : {}),
     ...(request.personaId === undefined ? {} : { personaId: request.personaId }),
     ...(request.callSign === undefined ? {} : { callSign: request.callSign }),
+    ...(request.workStream === undefined || !planned.plan.workStream ? {} : { workStreamId: planned.plan.workStream.value }),
   });
 }
 

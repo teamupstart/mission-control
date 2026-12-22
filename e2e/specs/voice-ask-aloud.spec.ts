@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { VOICE_SPEECH_CONFIRM_LIMIT_MS } from "../../src/shared/voice-speech.ts";
 import { fixtureSupervisorEnv } from "../../test/helpers/voice-supervisor.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { captureCard, expectCardGeometry, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
@@ -157,7 +158,9 @@ test("a delayed player cannot start after Stop and confirms silence before recap
     expect((await speaker.poll()).capture).toBe(false);
     await page.goto(daemon.baseURL + "/#/settings/voice");
     const status = page.getByRole("status", { name: "Voice mode" });
-    await expect(status).toContainText("the listener did not confirm that speech had stopped", { timeout: 10_000 });
+    await expect(status).toContainText("the listener did not confirm that speech had stopped", {
+      timeout: VOICE_SPEECH_CONFIRM_LIMIT_MS + 5_000,
+    });
     await expect(status).not.toContainText("no listener is running");
     await captureCard(status, "stop-unconfirmed");
     await speaker.end("stopped");

@@ -27677,6 +27677,99 @@ button.wf-carried.is-link:focus-visible {
 .ts-editor {
   margin: 0;
 }
+.ts-detail-tabs { margin-bottom: 10px; }
+.ts-detail-tabs button:focus-visible,
+.ts-review-list:focus-visible,
+.ts-review-summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.ts-sync-setting { margin-block: 18px; }
+.ts-review-panel .settings-section-head { margin-bottom: 0; }
+.ts-review-meta { margin: 3px 0 0; }
+.ts-review-note,
+.ts-review-progress { margin: 12px 0 0; }
+.ts-review-note strong { color: var(--fg); font-weight: 620; }
+.ts-review-progress:empty { margin: 0; }
+.ts-review-failures {
+  max-height: 140px;
+  margin: 8px 0 0;
+  padding-inline-start: 18px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.ts-review-queue {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+.ts-review-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-height: 46px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-2);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.ts-review-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--fg);
+  font-weight: 560;
+}
+.ts-review-select-all input,
+.ts-review-row > input,
+.ts-review-row > .tt-anchor > input { margin: 0; accent-color: var(--working); }
+.ts-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+.ts-review-list { max-height: 410px; overflow: auto; }
+.ts-review-row {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: start;
+  gap: 9px;
+  padding-inline: 10px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.ts-review-row.is-selected { background: color-mix(in oklab, var(--working) 6%, var(--panel)); }
+.ts-review-row:last-child { border-bottom: 0; }
+.ts-review-row > :is(input, .tt-anchor) { margin-top: 15px; }
+.ts-review-content { min-width: 0; }
+.ts-review-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding-block: 6px;
+  list-style: none;
+}
+summary.ts-review-summary { cursor: pointer; }
+.ts-review-summary::-webkit-details-marker { display: none; }
+.ts-review-summary strong { overflow-wrap: anywhere; }
+.ts-review-chevron { flex: none; color: var(--muted); }
+details[open] > .ts-review-summary .ts-review-chevron { transform: rotate(90deg); }
+.ts-review-context { margin: 0 0 8px; }
+.ts-review-comparison.ts-sync-comparison { gap: 8px; margin-bottom: 10px; font-size: 12px; }
+.ts-review-comparison > div {
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
+  overflow-wrap: anywhere;
+}
+.ts-review-comparison p,
+.ts-review-comparison pre { margin: 4px 0 0; }
+.ts-review-error.settings-error { margin: 0 0 10px; font-size: 11.5px; overflow-wrap: anywhere; }
 /* Below this the two columns are two squeezes rather than a layout, so they stack - the
    list first, because it is what you choose from. */
 @media (max-width: 900px) {
@@ -52357,6 +52450,56 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   border-color: var(--muted);
 }
 
+.ws-combo-trigger.is-attention {
+  border-color: var(--attention);
+}
+
+.ws-combo-archived-ico {
+  color: var(--attention);
+  flex-shrink: 0;
+}
+
+.ws-warn-inline {
+  align-items: flex-start;
+  background: color-mix(in oklab, var(--attention) 12%, transparent);
+  border: 1px solid color-mix(in oklab, var(--attention) 38%, transparent);
+  border-radius: var(--radius-sm);
+  color: var(--attention);
+  display: flex;
+  font-size: 12px;
+  gap: 8px;
+  line-height: 1.45;
+  padding: 8px 10px;
+}
+
+.ws-pill-att {
+  align-items: center;
+  background: color-mix(in oklab, var(--attention) 12%, transparent);
+  border: 1px solid color-mix(in oklab, var(--attention) 35%, transparent);
+  border-radius: 999px;
+  color: var(--attention);
+  display: inline-flex;
+  font-size: 10.5px;
+  font-weight: 550;
+  gap: 4px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+
+.ws-pill-muted {
+  align-items: center;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  display: inline-flex;
+  font-size: 10.5px;
+  font-weight: 550;
+  gap: 4px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+
 .ws-combo-val {
   align-items: center;
   display: inline-flex;
@@ -53202,8 +53345,18 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   border: 1px solid var(--border);
   border-radius: 7px;
   display: flex;
+  gap: 8px;
   justify-content: space-between;
   padding: 8px 10px;
+}
+
+.ref-item-main {
+  align-items: center;
+  color: var(--muted);
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
 }
 
 .ref-item-name {
@@ -53215,7 +53368,55 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 .ref-item-meta {
   color: var(--dim);
   font-size: 11.5px;
-  text-transform: capitalize;
+}
+
+.pal-row-att {
+  color: var(--attention);
+  font-weight: 600;
+}
+
+.pal-row-check {
+  color: var(--working);
+  flex-shrink: 0;
+}
+
+.rm-chip-ws {
+  align-items: center;
+  color: var(--fg);
+  display: inline-flex;
+  gap: 5px;
+}
+
+.rm-chip-attention {
+  align-items: center;
+  background: color-mix(in oklab, var(--attention) 12%, transparent);
+  border-color: color-mix(in oklab, var(--attention) 35%, transparent);
+  color: var(--attention);
+  display: inline-flex;
+  gap: 5px;
+}
+
+.rm-ws-archived-banner {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.rm-ws-banner-actions {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.ts-card.is-hl {
+  border-color: var(--attention);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--attention) 35%, transparent);
+}
+
+.ts-ws-reassign-note {
+  margin-top: 8px;
 }
 
 .ws-complete-section {

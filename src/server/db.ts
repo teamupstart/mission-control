@@ -593,8 +593,9 @@ let checkpointer: WalCheckpointer | undefined;
 // 181: Work streams (`work_streams` table, nullable `tasks.work_stream_id` with composite
 //      status index, and nullable `ensemble_runs.work_stream_id` launch context).
 // 182: Ordinary worktree cleanup requests and their ordered per-target receipts.
-// 183: Screenshots on queued messages (`pending_turns.images_json`).
-export const CURRENT_DATABASE_SCHEMA_VERSION = 183;
+// 183: Run-scoped stage exception receipts and nullable execution failure classification.
+// 184: Screenshots on queued messages (`pending_turns.images_json`).
+export const CURRENT_DATABASE_SCHEMA_VERSION = 184;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -2022,6 +2023,16 @@ function createSchemaObjects(d: DatabaseSync): void {
       resumption_failure_json TEXT,
       ended_reason          TEXT
     );
+    CREATE TABLE IF NOT EXISTS workflow_stage_exceptions (
+      run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+      request_id TEXT NOT NULL,
+      submission_id TEXT NOT NULL,
+      receipt_json TEXT NOT NULL,
+      PRIMARY KEY (run_id, request_id)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_stage_exceptions_submission
+      ON workflow_stage_exceptions(submission_id);
+
     CREATE TABLE IF NOT EXISTS workflow_publish_handoffs (
       request_id TEXT PRIMARY KEY,
       run_id TEXT NOT NULL UNIQUE REFERENCES workflow_runs(id) ON DELETE CASCADE,
@@ -5538,6 +5549,7 @@ function migrate(d: DatabaseSync): void {
       ON workflow_bindings(note_key, repo_root) WHERE state = 'active';
   `);
 
+  addColumn(d, "workflow_node_attempts", "failure_kind", "TEXT");
   addColumn(d, "workflow_node_attempts", "runner_id", "TEXT");
   addColumn(d, "workflow_node_attempts", "model_id", "TEXT");
   // Phase 6 retention markers are nullable because pre-retention rows contain full

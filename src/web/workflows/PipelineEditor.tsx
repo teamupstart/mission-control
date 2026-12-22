@@ -1,3 +1,6 @@
+import { WORKFLOW_STAGE_LEDGER_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { canAuthorStageException } from "@shared/workflow-stage-exceptions.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { Plus, X } from "lucide-react";
 import { Icon } from "../components/Icon.tsx";
 import { useWorkflowCommandSlots } from "./useWorkflowCommandSlots.ts";
@@ -467,6 +470,8 @@ export function PipelineEditor({
   onConfirm: (request: WorkflowConfirmRequest) => void;
   onAnnounce: (message: string) => void;
 }): React.JSX.Element | null {
+  const stageLedger = useFeatureFlag(WORKFLOW_STAGE_LEDGER_FLAG_ID);
+  const workflowCards = useFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID);
   const pipeline = useMemo(() => projectStages(graph), [graph]);
   const visibleCommandSlots = useWorkflowCommandSlots();
   const activePersonas = useMemo(
@@ -1196,8 +1201,27 @@ export function PipelineEditor({
                             )}
                           </>
                         )}
-                        panel={routingOpen && member.kind === "persona" && (
-                          <>
+                        panel={<>
+                          {stageLedger && workflowCards && canAuthorStageException(member) && (
+                            <div className="wf-node-review-policy">
+                              <Tooltip label="Let an operator skip this member after an eligible execution error">
+                                <label>
+                                  <input type="checkbox" aria-label={`Optional after execution error for ${memberRef}`}
+                                    checked={member.optionalForRecovery === true} disabled={readOnly}
+                                    onChange={event => {
+                                      const checked = event.target.checked;
+                                      apply({ ...pipeline, stages: pipeline.stages.map((candidate, stageIndex) =>
+                                        stageIndex === index && candidate.kind === "evaluation"
+                                          ? { ...candidate, members: candidate.members.map((item, itemIndex) =>
+                                            itemIndex === memberIndex ? { ...item, optionalForRecovery: checked } : item) }
+                                          : candidate) }, checked ? `${label} is optional after an execution error` : `${label} is required`);
+                                    }} />
+                                  <span>Optional after execution error</span>
+                                </label>
+                              </Tooltip>
+                            </div>
+                          )}
+                          {routingOpen && member.kind === "persona" && <>
                             <NodeReviewPolicyEditor
                               name={memberRef}
                               enabled={member.recheckAfterRepair === true}
@@ -1222,8 +1246,8 @@ export function PipelineEditor({
                                   : `${label} follows its Persona default again`,
                               )}
                             />
-                          </>
-                        )}
+                          </>}
+                        </>}
                       />
                     );
                   })}

@@ -109,20 +109,18 @@ preserving saved independent placements in SQLite for when it is re-enabled. See
 ### Work streams
 
 **Work streams** (`work-streams`, setting key `featureFlags.work-streams`) is a `preview` flag
-controlled only by the operator. The preview ships the daemon foundation and the Phase 2 dashboard
-preview: durable cross-repository membership, the `/api/work-streams` operator API, the bounded
-`workStreams` reconnect snapshot and live `work_stream_upsert` / `work_stream_remove` events,
-the 44px left-column Fleet switcher rail with 228px hover flyout, filtered Board/Console/Backlog
-views with resident exemption and fleet-wide attention, Dispatch & Ensemble stream pickers with
-inline creation and voice selection, the Move picker, Bulk edit, and the `#/work-streams`
-management page (see [Work streams](work-streams.md)). Recurring missions, task sources, Mod v2,
-CLI, and Home draft integrations arrive in a follow-up phase. Switching the flag off keeps stored
-`tasks.work_stream_id` assignments intact in SQLite, hides stream projections and UI surfaces,
-refuses explicit stream selections, suppresses inheritance, and returns to an undivided fleet. On
-startup with the flag on and on every live off-to-on transition, the daemon reconciles archived
-streams in a SQLite transaction before serving reads or snapshots,
-reopening any archived stream that holds a non-terminal task (`backlog`, `dispatching`, `running`,
-or `hibernated`) while leaving empty and terminal-only archives unchanged.
+controlled only by the operator. When enabled, it activates cross-repository work streams across
+the daemon API, dashboard, MCP tools, recurring missions, task sources, command palette, headless
+launcher, and CLI (see [Work streams](work-streams.md) for product behavior and [CLI](cli.md) for
+`mctl` commands). Switching the flag off keeps stored `tasks.work_stream_id`,
+`schedules.work_stream_id`, and task source `defaults.workStreamId` assignments intact in SQLite
+across unrelated edits, hides stream projections, MCP fields, CLI stream output, and UI surfaces,
+refuses explicit stream selections, suppresses inheritance, closes active stream-filtered CLI
+watches cleanly, and returns to an undivided fleet. On startup with the flag on and on every live
+off-to-on transition, the daemon reconciles archived streams in a SQLite transaction before
+serving reads or snapshots, reopening any archived stream that holds a non-terminal task
+(`backlog`, `dispatching`, `running`, or `hibernated`) while leaving empty and terminal-only
+archives unchanged.
 
 **Clone repositories from GitHub** (`repository-clone`) is on by default, the second of its
 [three pull requests](#three-pull-requests-per-flag); the third retires the flag after a release
@@ -710,6 +708,7 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `workflow-decision-recording` | default-on | Direct decision recording in the desktop run's Intent tab and its write endpoint. Off, the control is hidden and the endpoint answers 403 | [Workflow decisions](workflows.md#operator-decision-cutoff) |
 | `workflow-mcp-authoring` | preview | The `workflow_library` MCP tool's daemon route, `POST /mcp/workflow-library`: describing operations, reading workflows, published versions, Personas, Session Actions and Commands, dry-run validation of a draft, and direct writes to workflow drafts, Personas that nothing uses and custom Session Actions, each leaving a `workflow_library_write` session event. It also shows the workflow builder's non-blocking warnings in both validation rails and the read-only Repair resumption row in Workflow settings. Only the operator can change it. Off, every call from a signed session returns `flag_disabled` (403), the tool stays listed, and the builder shows neither addition | [Workflow authoring through MCP](workflows.md#workflow-authoring-through-mcp), [builder warnings](library-and-line.md#warnings-and-repair-resumption-in-the-workflow-builder) |
 | `workflow-inbox-stage-ledger` | preview | Stage progress and bounded failure evidence in the selected workflow Inbox card and headless Inbox. Requires `workflow-inbox-cards` and uses `headless-mode` for headless reads. | [Workflow Inbox stage ledger](workflows.md#workflow-inbox-stage-ledger-preview) |
+| `task-source-sync-review` | preview | Adds the Sync review tab and bulk resolution for the selected Task source. With the flag off, individual review controls remain in the source editor and the batch route is unavailable. | [Keeping imported backlog tasks updated](dispatch-and-backlog.md#keeping-imported-backlog-tasks-updated) |
 | `workflow-session-recovery` | default-on | A hidden note to the session that owns a blocked or spent workflow run, the `recoveryChoices` on `get_workflow_run`, and the withdrawal of the session's open question once the dashboard acts first. Off, no note is sent and no new field appears | [Recovery from a session](workflows.md#recovery-from-a-session) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
 | `inspector-review-recovery` | default-on | One operator grant per exhausted GitHub pull request. Off, the grant route answers 404 | [Inspector review allowance](inspector-and-shipping.md#recover-an-exhausted-review-allowance) |

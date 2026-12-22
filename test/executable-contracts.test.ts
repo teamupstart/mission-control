@@ -115,14 +115,14 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
     { operation: "spawn", command: "launch.command", contract: "locator-result", reason: "resolved Git stream reader wrapped with macOS background QoS when available" },
   ],
   "src/server/platform/background-qos.ts": [
-    { operation: "spawnSync", command: "executable", contract: "fixed-os-utility", reason: "one-time macOS capability probe verifying /usr/sbin/taskpolicy -b is permitted before wrapping background subprocesses" },
+    { operation: "spawnSync", command: "executable", contract: "fixed-os-utility", reason: "per-tier macOS capability probe verifying the requested taskpolicy mode is permitted before launch" },
   ],
   "src/server/recovery/return.ts": [
     { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "fixed shell gate holds a managed checkout removal until its process group is durably recorded, then execs the locator-selected Git" },
   ],
   "src/server/sdk/spawn-child.ts": [
-    { operation: "spawn", command: "launch.command", contract: "resolved-path-parameter", reason: "untracked SDK launch of the harness-resolved executable wrapped with macOS background QoS when available" },
-    { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "fixed launch shell waits for durable child registration before executing the resolved SDK binary (wrapped with macOS background QoS when available)" },
+    { operation: "spawn", command: "launch.command", contract: "resolved-path-parameter", reason: "untracked SDK launch of the harness-resolved executable with macOS utility QoS when available" },
+    { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "fixed launch shell waits for durable child registration before executing the resolved SDK binary with macOS utility QoS when available" },
   ],
   "src/server/harness/pi/model-catalog.ts": [
     { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "Pi path resolved before catalog discovery" },

@@ -1,3 +1,5 @@
+import { stageExceptionOffer, stageExceptionReceipt, stageExceptionReplay, workflowCoverageNotice, type WorkflowStageException } from "@shared/workflow-stage-exceptions.ts";
+import type { SkipWorkflowStage } from "@shared/protocol.ts";
 import { workflowStageLedgerEnabled } from "./stage-ledger.ts";
 import { canMessage } from "@shared/pane.ts";
 import { checkoutPublishable } from "../git/working-tree.ts";
@@ -1010,6 +1012,9 @@ const EXTERNAL_SESSION_UNAVAILABLE = {
 const EXTERNAL_TRANSFER_HOLD = {
   ok: false, reason: "conflict", message: TRANSFER_HOLD_REASON,
 } as const;
+
+const STALE_STAGE_EXCEPTION = { ok: false, reason: "conflict",
+  message: "The workflow moved since this exception was offered. Refresh the run to see its current recovery moves." } as const;
 
 const EXTERNAL_ARTIFACT_MISMATCH = {
   ok: false,
@@ -3261,6 +3266,103 @@ export class WorkflowManager {
     return this.submit(binding.id, input, now);
   }
 
+  async skipStage(
+    runId: string, input: SkipWorkflowStage, surface: WorkflowStageException["surface"],
+    authorized: () => boolean,
+  ): Promise<WorkflowRuntimeMutation<{ runId: string; receipt: string }>> {
+    const stale = STALE_STAGE_EXCEPTION;
+    const replay = (operation: WorkflowStageException) => this.replayStageException(operation,
+      isDeepStrictEqual(stageExceptionReplay(operation), input));
+    if (!authorized()) return stale;
+    const recorded = this.store.stageExceptionForRequest(runId, input.requestId);
+    if (recorded) return replay(recorded);
+    if (!workflowStageLedgerEnabled()) return stale;
+    const offered = () => {
+      const result = this.run(runId);
+      if (result.kind !== "found") return null;
+      const detail = result.detail;
+      const offer = stageExceptionOffer(detail);
+      if (!offer || !isDeepStrictEqual(offer.parameters, input) || this.pendingLiveHandoff(detail.binding)) return null;
+      const session = detail.binding.sessionId && this.registry.getSession(detail.binding.sessionId);
+      if (!session || !this.ownsWorkflowCheckout(detail.binding, session)) return null;
+      const checkout = workflowCheckoutPath(detail.binding, session);
+      if (!checkout || checkout !== detail.binding.sessionCwd) return null;
+      if (detail.attempts.some(attempt => attempt.submissionId === offer.attempt.submissionId
+        && (attempt.state === "running" || this.options.unresolvedCheckLease?.(attempt.submissionId, attempt.nodeId)))) return null;
+      return { detail, offer, checkout };
+    };
+    const before = offered();
+    if (!before) return stale;
+    const evidence = this.store.submissionForRepositoryProbe(before.offer.attempt.submissionId)?.probeEvidence;
+    const probe = evidence && await this.probeRepository(before.detail.binding, evidence).catch(() => null);
+    if (!authorized()) return stale;
+    const concurrent = this.store.stageExceptionForRequest(runId, input.requestId);
+    if (concurrent) return replay(concurrent);
+    if (!workflowStageLedgerEnabled()) return stale;
+    if (!probe || this.repositoryUnchangedSince(probe, before.detail.binding, evidence) !== true) {
+      return { ok: false, reason: "conflict", message: "The checkout or staged evidence changed. Start a fresh review with the currently enabled stages." };
+    }
+    const operation = this.store.transact(() => {
+      const after = offered();
+      if (!after || after.checkout !== before.checkout
+        || after.detail.binding.updatedAt !== before.detail.binding.updatedAt
+        || after.detail.version?.id !== before.detail.version?.id
+        || !isDeepStrictEqual(after.detail.run.disabledNodeIds, before.detail.run.disabledNodeIds)
+        || !isDeepStrictEqual(after.offer.attempt, before.offer.attempt)) return null;
+      const { detail, offer, checkout } = after;
+      const latest = detail.submissions.find(submission => submission.id === offer.attempt.submissionId);
+      if (!latest || this.operatorAnswersFreshness(detail.run, detail.binding, latest)) return null;
+      const operation: WorkflowStageException = {
+        runId, requestId: input.requestId, submissionId: randomUUID(), failedSubmissionId: offer.attempt.submissionId,
+        versionId: detail.run.workflowVersionId, stopKey: detail.summary.attention!.stopKey, revision: input.expectedRevision,
+        nodeId: offer.node.id, name: verdictAuthor(offer.node), failedAttemptId: offer.attempt.id,
+        reason: offer.attempt.failureKind!, repoRoot: detail.binding.repoRoot || detail.binding.sessionRepoRoot!,
+        checkout, round: offer.round, failedRound: offer.round - 1, grant: input.grant, acceptedAt: Date.now(),
+        actor: "operator", surface, exclusions: offer.exclusions, excludedNodeIds: input.expectedDisabledNodeIds,
+      };
+      this.store.reserveStageException(operation, detail.run, manualWorkflowTriggerKey(detail.binding.id, input.requestId));
+      return operation;
+    });
+    if (!operation) return stale;
+    this.publishRunContained(runId);
+    const receipt = this.describeStageException(operation);
+    this.queueStageException(operation);
+    return { ok: true, value: { runId, receipt } };
+  }
+
+  /** Headless retries carry the offer id and target. The reservation holds the original parameters. */
+  replayHeadlessStageException(runId: string, requestId: string, nodeId: string, authorized: () => boolean) {
+    const operation = this.store.stageExceptionForRequest(runId, requestId);
+    if (!operation) return null;
+    return this.replayStageException(operation, authorized() && operation.nodeId === nodeId);
+  }
+
+  private replayStageException(operation: WorkflowStageException, matches: boolean) {
+    if (!matches) return STALE_STAGE_EXCEPTION;
+    this.queueStageException(operation);
+    return { ok: true, value: { runId: operation.runId, receipt: this.describeStageException(operation) }, idempotent: true } as const;
+  }
+
+  private describeStageException(operation: WorkflowStageException): string {
+    return stageExceptionReceipt(operation, this.store.getSubmission(operation.submissionId)?.status);
+  }
+
+  private queueStageException(operation: WorkflowStageException): void {
+    const run = this.store.getRun(operation.runId);
+    const binding = run && this.store.getBinding(run.bindingId);
+    const submission = this.store.getSubmission(operation.submissionId);
+    if (!run || !binding || !submission || this.captureLocks.has(binding.noteKey) || transferForNote(binding.noteKey)
+      || this.store.latestSubmissionIdentity(run.id)?.id !== submission.id) return;
+    const reserved = run.status === "capturing" && submission.status === "capturing"
+      ? { run, binding, submission }
+      : run.currentPhase === "capture_interrupted" ? this.resumeReservedCapture(binding, run, submission, Date.now()) : null;
+    if (!reserved) return;
+    this.trackBackgroundTask(this.captureAndActivate(reserved.binding, reserved.run, reserved.submission, undefined, true)
+      .then(() => undefined).catch(() => {
+        workflowLog("error", { event: "stage_exception_capture_failed", run: run.id });
+      }));
+  }
+
   async resubmit(
     runId: string,
     input: ResubmitWorkflow,
@@ -3884,7 +3986,7 @@ export class WorkflowManager {
         message: "The selected Persona no longer has an infrastructure failure to retry",
       };
     }
-    if (WorkflowContextSnapshotSchema.safeParse(submission.context).data?.evidence.localInspectorPolicy === "automatic-v1") {
+    if (WorkflowContextSnapshotSchema.safeParse(submission.context).data?.evidence.localInspectorPolicy !== undefined) {
       const binding = this.store.getBinding(run.bindingId);
       const permitted = binding && !localInspectorDenial(
         liveInspectorGrants(true, getInspectorConfig()), getWorkflowPolicy(), binding.sessionCwd, binding.sessionRepoRoot);
@@ -4892,6 +4994,7 @@ export class WorkflowManager {
       repoRoot: binding.repoRoot || null,
       workflowEvidence: versionSupportsWorkflowEvidence(version),
       stackInstruction,
+      coverageNotice: workflowCoverageNotice(this.store.runDetail(run.id)?.coverage ?? null),
     });
     const prepared = this.store.prepareDelivery({
       id: randomUUID(),
@@ -9021,6 +9124,20 @@ export class WorkflowManager {
     }));
   }
 
+  private ownsWorkflowCheckout(binding: WorkflowBinding, session: Session): boolean {
+    if (session.state === "exited" || binding.sessionId !== session.id || noteKeyFor(session) !== binding.noteKey
+      || (binding.sessionAgent !== null && binding.sessionAgent !== session.agent)) return false;
+    const conversation = binding.repoRoot ? this.store.activeBindingForNote(binding.noteKey) : binding;
+    if (!conversation || conversation.sessionId !== session.id
+      || conversation.sessionCwd !== session.cwd || conversation.sessionRepoRoot !== session.repoRoot
+      || (conversation.sessionAgent !== null && conversation.sessionAgent !== session.agent)) return false;
+    if (!binding.repoRoot) return true;
+    const task = this.registry.taskForSession(session.id, session.cwd);
+    return !!task && task.sessionId === session.id && binding.sessionRepoRoot === binding.repoRoot
+      && taskReposFor(task.id).some(repo => repo.repoRoot === binding.repoRoot
+        && repo.worktreePath !== null && repo.worktreePath === binding.sessionCwd);
+  }
+
   private automaticEvidencePreparation(binding: WorkflowBinding, submission: Pick<WorkflowSubmission,
     "id" | "runId" | "round" | "segment" | "mode" | "triggerSource" | "refinementReason" | "parentSubmissionId">): boolean {
     const run = this.store.getRunMetadata(submission.runId);
@@ -9030,19 +9147,7 @@ export class WorkflowManager {
         || binding.state !== "active" || submission.mode !== "full_workflow"
         || !session || session.state === "exited" || noteKeyFor(session) !== binding.noteKey
         || (binding.sessionAgent !== null && binding.sessionAgent !== session.agent)) return false;
-    // A secondary binding stores the reviewed worktree, not the conversation's cwd.
-    // Keep the conversation guard on its own binding, then verify the secondary against
-    // the current issued task checkout. A detached, released or reissued tree is not ours.
-    const conversation = binding.repoRoot ? this.store.activeBindingForNote(binding.noteKey) : binding;
-    if (!conversation || conversation.sessionId !== session.id
-        || conversation.sessionCwd !== session.cwd || conversation.sessionRepoRoot !== session.repoRoot
-        || (conversation.sessionAgent !== null && conversation.sessionAgent !== session.agent)) return false;
-    if (binding.repoRoot) {
-      const task = this.registry.taskForSession(session.id, session.cwd);
-      if (!task || task.sessionId !== session.id || binding.sessionRepoRoot !== binding.repoRoot
-          || !taskReposFor(task.id).some((repo) => repo.repoRoot === binding.repoRoot
-            && repo.worktreePath !== null && repo.worktreePath === binding.sessionCwd)) return false;
-    }
+    if (!this.ownsWorkflowCheckout(binding, session)) return false;
     // Action continuations and external artifacts own a different activation route. Never
     // turn a shipping capture into a new review from Session, or discard an expected HEAD.
     let current = submission;
@@ -9676,6 +9781,7 @@ export class WorkflowManager {
       bindingPullRequestRepoSlot: pullRequestPolicy
         ? this.pullRequestWriting.repositorySlotForBinding(session, binding) : null,
       stackInstruction,
+      coverageNotice: workflowCoverageNotice(this.store.runDetail(run.id)?.coverage ?? null),
     });
     // An instruction that cannot be sent WHOLE is not sent at all. `sessionActionPromptBytes`
     // is derived from the packet budget, so an action authored through this build cannot
@@ -11983,12 +12089,15 @@ export class WorkflowManager {
        */
       if (runRow.intentState === "unreadable") {
         const failedAt = Date.now();
-        this.store.setSubmissionState(submission.id, "failed", failedAt);
-        this.store.setRunState(run.id, "blocked", "capture_error", {
-          error: "This run's frozen review intent or canonical criteria could not be read, "
-            + "so there is no trustworthy basis to review against",
-          code: "run_intent_unreadable",
-        }, failedAt);
+        this.store.transact(() => {
+          this.store.setSubmissionState(submission.id, "failed", failedAt);
+          this.liftUnverifiedStageException(submission.id, failedAt);
+          this.store.setRunState(run.id, "blocked", "capture_error", {
+            error: "This run's frozen review intent or canonical criteria could not be read, "
+              + "so there is no trustworthy basis to review against",
+            code: "run_intent_unreadable",
+          }, failedAt);
+        });
         this.store.appendEvent(run.id, "run_intent_unreadable", {
           submissionId: submission.id,
         }, failedAt);
@@ -12011,7 +12120,7 @@ export class WorkflowManager {
       // Only a new capture may opt in. Recapture and evidence recovery keep the original policy, including absence.
       const inspectorPolicy = priorCapture.data?.evidence.localInspectorEnabled !== undefined
         ? priorCapture.data.evidence.localInspectorPolicy
-        : localInspectorEnabled && featureEnabled(INSPECTOR_RECOVERY_FLAG_ID) ? "automatic-v1" : undefined;
+        : localInspectorEnabled && featureEnabled(INSPECTOR_RECOVERY_FLAG_ID) ? "reviewer-v1" : undefined;
       // Preserve the submitted setting on a permission denial so the stage can block.
       const canCaptureForInspector = localInspectorEnabled
         && !checkBlockedReason(getWorkflowPolicy(), binding.sessionCwd, binding.sessionRepoRoot);
@@ -12190,11 +12299,13 @@ export class WorkflowManager {
         const message = publicationChanged
           ? "The publication changed after evidence was frozen. Start a fresh submission to review the updated checkout."
           : staleReason();
-        this.store.setSubmissionState(submission.id, "failed", Date.now());
-        this.store.setRunState(run.id, "blocked", "stale_capture", {
-          error: message,
-        }, Date.now());
-        this.store.appendEvent(run.id, "capture_stale", { submissionId: submission.id }, Date.now());
+        const now = Date.now();
+        this.store.transact(() => {
+          this.store.setSubmissionState(submission.id, "failed", now);
+          this.liftUnverifiedStageException(submission.id, now);
+          this.store.setRunState(run.id, "blocked", "stale_capture", { error: message }, now);
+          this.store.appendEvent(run.id, "capture_stale", { submissionId: submission.id }, now);
+        });
         this.publishRun(run.id);
         return {
           ok: false,
@@ -12234,6 +12345,31 @@ export class WorkflowManager {
         return { ...EXTERNAL_ARTIFACT_MISMATCH, current: mismatch };
       }
       const capturedEvidence = captured.context.evidence;
+      const reservedSubmission = this.store.getSubmission(submission.id) ?? submission;
+      const exception = this.store.stageExceptionForSubmission(submission.id);
+      if (exception) {
+        const previous = this.store.submissionForRepositoryProbe(exception.failedSubmissionId)?.probeEvidence;
+        const session = binding.sessionId && this.registry.getSession(binding.sessionId);
+        const generation = reservedSubmission.stagedImageGeneration ?? 0;
+        if (!previous || !session || !this.ownsWorkflowCheckout(binding, session) || binding.state !== "active"
+          || !version || version.id !== exception.versionId
+          || workflowCheckoutPath(binding, session) !== exception.checkout
+          || (binding.repoRoot || binding.sessionRepoRoot) !== exception.repoRoot
+          || !matchesCapturedHead(previous, capturedEvidence) || previous.contentTreeOid !== capturedEvidence.contentTreeOid
+          || previous.diffFingerprint !== capturedEvidence.diffFingerprint
+          || (previous.stagedImageGeneration ?? 0) !== generation
+          || this.store.workflowEvidenceGeneration(binding.noteKey, exception.checkout) !== generation) {
+          const now = Date.now();
+          const message = "The checkout or evidence changed before the exception could run. Start a fresh review.";
+          this.store.transact(() => {
+            this.store.setSubmissionState(submission.id, "failed", now);
+            this.liftUnverifiedStageException(submission.id, now);
+            this.store.setRunState(run.id, "blocked", "capture_error", { error: message }, now);
+          });
+          this.publishRun(run.id);
+          return { ok: false, reason: "conflict", message };
+        }
+      }
       if (probe?.proof && !this.pullRequestWriting.unchangedProofMatches(binding, probe, capturedEvidence)) {
         throw new Error("The checkout changed after the no-change proof. Submit a fresh review.");
       }
@@ -12289,7 +12425,6 @@ export class WorkflowManager {
       const frozenCoverage = this.store.listSubmissionCoverage(submission.id);
       const submissionImages = this.store.listSubmissionImages(submission.id);
       const submissionArtifacts = this.store.listSubmissionTextArtifacts(submission.id);
-      const reservedSubmission = this.store.getSubmission(submission.id) ?? submission;
       captured.raw.evidence = {
         ...captured.raw.evidence,
         images: submissionImages,
@@ -12929,8 +13064,12 @@ export class WorkflowManager {
           });
           this.scheduleEvidenceCaptureRepair(submission.id);
         } else {
-          this.store.setSubmissionState(submission.id, "failed", Date.now());
-          this.store.setRunState(run.id, "blocked", phase, detail, Date.now());
+          const now = Date.now();
+          this.store.transact(() => {
+            this.store.setSubmissionState(submission.id, "failed", now);
+            this.liftUnverifiedStageException(submission.id, now);
+            this.store.setRunState(run.id, "blocked", phase, detail, now);
+          });
         }
         this.store.appendEvent(run.id, phase, {
           submissionId: submission.id,
@@ -12979,6 +13118,16 @@ export class WorkflowManager {
         }];
       });
     });
+  }
+
+  private liftUnverifiedStageException(submissionId: string, now: number): void {
+    const exception = this.store.stageExceptionForSubmission(submissionId);
+    if (!exception || exception.liftedAt !== undefined) return;
+    const run = this.store.getRun(exception.runId);
+    if (!run) return;
+    this.store.setRunDisabledNodes(run.id, (run.disabledNodeIds ?? []).filter(id => id !== exception.nodeId), [{
+      kind: "node_enabled", payload: { nodeId: exception.nodeId, requestId: exception.requestId, reason: "scope_changed" },
+    }], now);
   }
 
   private captureIsActive(runId: string, submissionId: string): boolean {
@@ -13286,10 +13435,18 @@ export class WorkflowManager {
     return true;
   }
 
+  private resumeStageExceptions(): void {
+    for (const submissionId of this.store.pendingStageExceptions()) {
+      const operation = this.store.stageExceptionForSubmission(submissionId);
+      if (operation) this.queueStageException(operation);
+    }
+  }
+
   private startEngineAndMaintenance(): void {
     this.publishHandoffs.tick();
     this.attention.tick();
     this.engine.start();
+    this.resumeStageExceptions();
     this.recoverSessionActions();
     // A run blocked as `session_lost` before this daemon started - by the restart that brought
     // it here, or by a build that blocked on the first sample - is re-checked now that
@@ -13316,6 +13473,7 @@ export class WorkflowManager {
           this.engine.retryPausedInfrastructure();
           this.attention.tick();
           this.publishHandoffs.tick();
+          this.resumeStageExceptions();
         },
         this.options.resumptionIntervalMs ?? WORKFLOW_RESUMPTION_INTERVAL_MS,
       );

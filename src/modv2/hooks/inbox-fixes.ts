@@ -193,6 +193,7 @@ function standing(status: HomeDispatchFixResult["status"]): string {
 
 /** The notice after a fix ran, in words that name what changed. */
 export function fixDoneText(title: string, fix: HomeDispatchFix, result: HomeDispatchFixResult): string {
+  if (result.receipt) return plain(result.receipt);
   if (result.idempotent) return `"${plain(title)}": that fix had already run, so nothing more was applied. ${standing(result.status)}`;
   const what = result.rounds !== undefined ? `Added ${rounds(result.rounds)} to "${plain(title)}"` : `"${plain(title)}": ${plain(fix.label)} done`;
   return `${what}. ${standing(result.status)}`;

@@ -7,6 +7,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -278,6 +279,27 @@ export function seedRepo(workspace: string, name: string): string {
   git("push", "-qu", "origin", "main");
   execFileSync("git", ["-C", origin, "symbolic-ref", "HEAD", "refs/heads/main"], { stdio: "pipe" });
   return realpathSync(repo);
+}
+
+function geminiReviewDaemon(home: string): string {
+  // The worker has a deliberately private environment. Give just this daemon a
+  // sibling provider entry point so no test hook or endpoint override ships.
+  const root = join(home, "sdk-fixture");
+  const entry = join(root, "dist/server/index.mjs");
+  const worker = join(root, "dist/repository-mcp");
+  mkdirSync(dirname(entry), { recursive: true });
+  mkdirSync(worker, { recursive: true });
+  copyFileSync(join(REPO_ROOT, "dist/server/index.mjs"), entry);
+  for (const file of readdirSync(join(REPO_ROOT, "dist/server"))) {
+    if (file !== "index.mjs") symlinkSync(join(REPO_ROOT, "dist/server", file), join(dirname(entry), file));
+  }
+  for (const path of ["node_modules", "personas", "skills", "dist/native", "dist/mcp", "dist/copilot", "dist/satellites"]) {
+    symlinkSync(join(REPO_ROOT, path), join(root, path));
+  }
+  symlinkSync(join(REPO_ROOT, "dist/repository-mcp/server.mjs"), join(worker, "server.mjs"));
+  symlinkSync(join(REPO_ROOT, "dist/repository-mcp/provider.mjs"), join(worker, "real-provider.mjs"));
+  copyFileSync(fileURLToPath(new URL("./fake-gemini-review-sdk.mjs", import.meta.url)), join(worker, "provider.mjs"));
+  return entry;
 }
 
 /**
@@ -784,7 +806,9 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
         REPO_ROOT, `${process.pid}-${Date.now()}`, extraEnv.MC_E2E_WEZTERM_BOUNDARY === "1",
         extraEnv.MC_E2E_MIXED_EPISODE === "1",
       )
-    : extraEnv.MC_E2E_FEATURE_FLAGS_BUNDLE ?? join(REPO_ROOT, "dist/server/index.mjs");
+    : extraEnv.MC_E2E_GEMINI_REVIEW_SDK === "1"
+      ? geminiReviewDaemon(home)
+      : extraEnv.MC_E2E_FEATURE_FLAGS_BUNDLE ?? join(REPO_ROOT, "dist/server/index.mjs");
 
   // Herdr's host CLI must expose a real socket identity to the WezTerm adapter. The
   // fixture owns its lifetime; the fake CLI only connects and never starts a server.

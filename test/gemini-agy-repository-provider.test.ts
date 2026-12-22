@@ -64,7 +64,6 @@ const {
   GEMINI_LOCAL_INSPECTOR_READY,
   ProviderTelemetryError,
   RepositoryCapabilityError,
-  runGeminiRepositoryWorkload,
 } = await import("../src/server/workflows/persona-workload/providers.ts");
 const {
   RepositoryReview,
@@ -699,15 +698,6 @@ after(async () => {
   rmSync(bundleRoot, { recursive: true, force: true });
 });
 
-function withTestGate<T>(fn: () => Promise<T>): Promise<T> {
-  const prior = process.env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST;
-  process.env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST = "1";
-  return fn().finally(() => {
-    if (prior === undefined) delete process.env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST;
-    else process.env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST = prior;
-  });
-}
-
 function createGitFixture(t: TestContext) {
   const repo = tempDir("mission-gemini-agy-repo-");
   t.after(() => rmSync(repo, { recursive: true, force: true }));
@@ -809,8 +799,8 @@ function createHeadlessExecutor(
   });
 }
 
-test("Phase 4 rollout gate stays false, helpers parse JSON and quota reset hints, and persona_review stays blocked", async () => {
-  assert.equal(GEMINI_LOCAL_INSPECTOR_READY, false);
+test("Headless Local Inspector is active, helpers parse JSON and quota reset hints, and persona_review stays blocked", async () => {
+  assert.equal(GEMINI_LOCAL_INSPECTOR_READY, true);
 
   // Strict JSON extraction: raw JSON and unambiguous single outermost fenced block only.
   assert.deepEqual(extractAgyJsonReply('{"a": 1}'), { ok: true, value: { a: 1 } });
@@ -866,18 +856,6 @@ test("Phase 4 rollout gate stays false, helpers parse JSON and quota reset hints
   });
   assert.equal(personaParsed.success, false);
 
-  // When activation gate is off, runGeminiRepositoryWorkload refuses headless fail-closed.
-  await assert.rejects(
-    runGeminiRepositoryWorkload({
-      request: createHeadlessRequest(),
-      binary: scriptedAgyBin,
-      cwd: home,
-      env: {},
-      mcp: { command: process.execPath, args: [], env: {} },
-      signal: AbortSignal.timeout(5_000),
-    }),
-    (error: unknown) => error instanceof RepositoryCapabilityError && error.reason === "unsupported_transport",
-  );
 });
 
 test("headless credential posture, real HOME, private --gemini-dir, and stderr redaction", async () => {
@@ -1619,7 +1597,7 @@ test("mid-turn abort sends session/cancel, cleans up child process tree, and bun
   assert.equal(orphanAlive, false, "process-group teardown must terminate lingering descendants");
 
   // 2. End-to-end roundtrip through the bundled `dist/repository-mcp/provider.mjs` worker + LocalRepositoryWorkloadOwnership.
-  await withTestGate(async () => {
+  {
     setScenario({
       currentModelId: "gemini-4-hydrogen-low",
       availableModels: ["gemini-4-hydrogen-low"],
@@ -1658,10 +1636,7 @@ test("mid-turn abort sends session/cancel, cleans up child process tree, and bun
       providers: {
         gemini: (launch) =>
           ownership.runProvider(
-            {
-              ...launch,
-              env: { ...launch.env, MISSION_GEMINI_LOCAL_INSPECTOR_TEST: "1" },
-            },
+            launch,
             { command: process.execPath, env: {} },
             realProviderBundle,
           ),
@@ -1718,11 +1693,11 @@ test("mid-turn abort sends session/cancel, cleans up child process tree, and bun
       assert.equal(term.result.actualModel, "gemini-4-hydrogen");
       assert.equal(term.result.billing, "quota-only");
     }
-  });
+  }
 });
 
 test("large serial Local Inspector on Gemini headless satisfies all repository obligations and replays checkpoints on restart", async (t) => {
-  await withTestGate(async () => {
+  {
     setLlmConfig({ geminiTransport: "headless" });
     setInspectorConfig({ enabled: true, localReview: true, runner: "gemini", model: "gemini-4-hydrogen-low" });
     const priorAgyBin = process.env.MISSION_AGY_BIN;
@@ -1912,11 +1887,11 @@ test("large serial Local Inspector on Gemini headless satisfies all repository o
     assert.equal(replayResult.kind, "accepted");
     const spawnsAfterReplay = readRecords().filter((r) => r.event === "spawn").length;
     assert.equal(spawnsAfterReplay, spawnsBeforeReplay, "restart replay must reuse checkpointed unit receipts");
-  });
+  }
 });
 
 test("serial automatic recovery on Gemini headless: max_tokens split, invalid_verdict correct, 503 transportWake, and quota hold", async (t) => {
-  await withTestGate(async () => {
+  {
     setLlmConfig({ geminiTransport: "headless" });
     setInspectorConfig({ enabled: true, localReview: true, runner: "gemini", model: "gemini-4-hydrogen-low" });
     const priorAgyBin = process.env.MISSION_AGY_BIN;
@@ -2064,7 +2039,7 @@ test("serial automatic recovery on Gemini headless: max_tokens split, invalid_ve
       assert.match(quota.result.repair ?? "", /Quota resets around/i);
     }
     assert.equal(quota.spawns, 1, "quota refusal must hold immediately with zero retries");
-  });
+  }
 });
 
 test("private --gemini-dir created by executor has mode 0700 and is cleaned up on workload completion", async (t) => {
@@ -2178,7 +2153,7 @@ test("D6 permission handler never selects allow_always and refuses or cancels wh
 });
 
 test("paired scripted 429 RPC quota vs capacity, RPC prompt overflow split, max_turn_requests, and refusal termination", async (t) => {
-  await withTestGate(async () => {
+  {
     setLlmConfig({ geminiTransport: "headless" });
     setInspectorConfig({ enabled: true, localReview: true, runner: "gemini", model: "gemini-4-hydrogen-low" });
     const priorAgyBin = process.env.MISSION_AGY_BIN;
@@ -2401,11 +2376,11 @@ test("paired scripted 429 RPC quota vs capacity, RPC prompt overflow split, max_
         cache_creation_input_tokens: 10,
       });
     }
-  });
+  }
 });
 
 test("bundled provider.mjs failed-turn telemetry survives LocalRepositoryWorkloadOwnership and reaches RepositoryReview accounting", async (t) => {
-  await withTestGate(async () => {
+  {
     const repo = tempDir("mission-gemini-agy-bundled-fail-");
     t.after(() => rmSync(repo, { recursive: true, force: true }));
     const git = (...args: string[]) =>
@@ -2495,10 +2470,7 @@ test("bundled provider.mjs failed-turn telemetry survives LocalRepositoryWorkloa
               .run(launch.request.workloadId, `lease-${opts.id}`, `nonce-${opts.id}`);
             try {
               return await ownership.runProvider(
-                {
-                  ...launch,
-                  env: { ...launch.env, MISSION_GEMINI_LOCAL_INSPECTOR_TEST: "1" },
-                },
+                launch,
                 { command: process.execPath, env: {} },
                 realProviderBundle,
               );
@@ -2605,7 +2577,7 @@ test("bundled provider.mjs failed-turn telemetry survives LocalRepositoryWorkloa
     assert.equal(quotaFail.ledgerRow.cost_known, 0);
     assert.equal(quotaFail.ledgerRow.cost_basis, "unpriced");
     assert.equal(quotaFail.ledgerRow.cost_usd, 0);
-  });
+  }
 });
 
 test("multi-turn repair preserves per-turn long-context pricing tiers for metered Gemini Pro API runs", async (t) => {
@@ -2692,7 +2664,7 @@ test("multi-turn repair preserves per-turn long-context pricing tiers for metere
 });
 
 test("split 429 RPC error fields preserve explicit quota classification and reset hint with zero retries", async (t) => {
-  await withTestGate(async () => {
+  {
     setLlmConfig({ geminiTransport: "headless" });
     setInspectorConfig({ enabled: true, localReview: true, runner: "gemini", model: "gemini-4-hydrogen-low" });
     const priorAgyBin = process.env.MISSION_AGY_BIN;
@@ -2804,7 +2776,7 @@ test("split 429 RPC error fields preserve explicit quota classification and rese
       assert.match(result.repair ?? "", /Quota resets around/i);
     }
     assert.equal(readRecords().filter((r) => r.event === "spawn").length, 1, "split-field 429 quota error must not retry");
-  });
+  }
 });
 
 test("model fallback resolves configOptions active model and fails closed unpriced when active default is omitted", async (t) => {
@@ -2882,7 +2854,7 @@ test("model fallback resolves configOptions active model and fails closed unpric
 });
 
 test("structured providerAuthFailure category survives bundled provider.mjs worker boundary into daemon auth state", async (t) => {
-  await withTestGate(async () => {
+  {
     const fixture = createGitFixture(t);
     const cases: Array<{
       id: string;
@@ -2948,10 +2920,7 @@ test("structured providerAuthFailure category survives bundled provider.mjs work
         providers: {
           gemini: (launch) =>
             ownership.runProvider(
-              {
-                ...launch,
-                env: { ...launch.env, MISSION_GEMINI_LOCAL_INSPECTOR_TEST: "1" },
-              },
+              launch,
               { command: process.execPath, env: {} },
               realProviderBundle,
             ),
@@ -3004,7 +2973,7 @@ test("structured providerAuthFailure category survives bundled provider.mjs work
       assert.equal(term.result.providerAuthFailure, entry.expectedKind, entry.id);
       assert.equal(getGeminiAuthState("headless")?.kind, entry.expectedKind, entry.id);
     }
-  });
+  }
 });
 
 test("missing ACP usage metadata marks metered API runs unknown across single-turn and schema-repair responses", async (t) => {
@@ -3126,7 +3095,7 @@ test("missing ACP usage metadata marks metered API runs unknown across single-tu
 });
 
 test("RPC -32000 with explicit quota exhaustion classifies as quota hold with reset hint rather than signed-out", async (t) => {
-  await withTestGate(async () => {
+  {
     const fixture = createGitFixture(t);
     clearGeminiAuthState();
 
@@ -3257,7 +3226,7 @@ test("RPC -32000 with explicit quota exhaustion classifies as quota hold with re
       assert.match(serialResult.repair ?? "", /Quota resets around/i);
     }
     assert.equal(readRecords().filter((r) => r.event === "spawn").length, 1, "-32000 quota error must not retry");
-  });
+  }
 });
 
 test("metered repair turn streaming output before RPC error downgrades billing to unknown/unpriced and stdin EPIPE fails promptly", async (t) => {

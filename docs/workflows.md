@@ -4362,7 +4362,7 @@ to a custom or duplicated workflow before its **Pull Request** action, then publ
 new version. The Inspector must be on, and Workflow Commands must be enabled for the repository
 through Trust.
 
-Local Inspector uses the Inspector's provider and model. On both Codex and Claude it has read
+Local Inspector uses the Inspector's provider and model. On Codex, Claude and [Gemini](configuration.md#gemini-local-inspector) it has read
 access to the exact submitted checkout through the [read-only repository workload](repository-review-workloads.md),
 including staged, unstaged and nonignored untracked files within the repository policy. The review
 prompt directs the Inspector to read the repository brief and applicable standards from that

@@ -150,15 +150,6 @@ class ApiError extends Error {
   }
 }
 
-function withTestGate<T>(fn: () => Promise<T>): Promise<T> {
-  const prior = process.env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST;
-  process.env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST = "1";
-  return fn().finally(() => {
-    if (prior === undefined) delete process.env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST;
-    else process.env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST = prior;
-  });
-}
-
 function createGitFixture(t: TestContext) {
   const repo = tempDir("mission-gemini-sdk-repo-");
   t.after(() => rmSync(repo, { recursive: true, force: true }));
@@ -272,8 +263,8 @@ function createInspectorRequest(overrides: Partial<PersonaWorkloadRequest> = {})
   });
 }
 
-test("GEMINI_LOCAL_INSPECTOR_READY stays false in Phase 3 and schema/thinking helpers match Phase 1 spike", () => {
-  assert.equal(GEMINI_LOCAL_INSPECTOR_READY, false);
+test("Gemini SDK Local Inspector is active and schema/thinking helpers match Phase 1 spike", () => {
+  assert.equal(GEMINI_LOCAL_INSPECTOR_READY, true);
 
   for (const [label, schema] of [
     ["workload", providerJsonSchema(InspectorWorkloadProviderResultSchema)],
@@ -1382,7 +1373,7 @@ test("daemon-side SDK auth readiness transitions unverified -> latched missing (
 });
 
 test("large serial Local Inspector on Gemini SDK verifies byte-anchor, glob/verifyAbsence, base oldRanges, untruncated search, and recovery", async (t) => {
-  await withTestGate(async () => {
+  {
     const priorKey = process.env.GEMINI_API_KEY;
     process.env.GEMINI_API_KEY = "fixture-serial-gemini-key";
     t.after(() => {
@@ -1727,11 +1718,11 @@ test("large serial Local Inspector on Gemini SDK verifies byte-anchor, glob/veri
     const addedPriced = ledgerAfter.priced - ledgerBefore.priced;
     assert.ok(addedRows >= observed.unitsProcessed);
     assert.equal(addedPriced, addedRows, "every Gemini SDK serial unit must record api-equivalent spend");
-  });
+  }
 });
 
 test("serial Local Inspector automatic recovery on Gemini SDK: MAX_TOKENS split, invalid_verdict correct, 503 transportWake, and quota hold", async (t) => {
-  await withTestGate(async () => {
+  {
     const priorKey = process.env.GEMINI_API_KEY;
     process.env.GEMINI_API_KEY = "fixture-recovery-gemini-key";
     t.after(() => {
@@ -1985,7 +1976,7 @@ test("serial Local Inspector automatic recovery on Gemini SDK: MAX_TOKENS split,
       assert.match(quota.outcome.repair ?? "", /Gemini API quota is exhausted/);
     }
     assert.equal(quota.launches, 1);
-  });
+  }
 });
 
 test("deadline enforcement bounds expired deadlines and stalled SDK/MCP promises that ignore cancellation", async (t) => {
@@ -3694,7 +3685,6 @@ test("bundled dist/repository-mcp/provider.mjs completes an ordinary Gemini SDK 
           env: {
             ...launch.env,
             GOOGLE_GEMINI_BASE_URL: endpoint,
-            MISSION_GEMINI_LOCAL_INSPECTOR_TEST: "1",
           },
         },
         { command: process.execPath, env: {} },

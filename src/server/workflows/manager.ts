@@ -1,3 +1,4 @@
+import { workflowStageLedgerEnabled } from "./stage-ledger.ts";
 import { canMessage } from "@shared/pane.ts";
 import { checkoutPublishable } from "../git/working-tree.ts";
 import { PULL_REQUEST_SESSION_ACTION_ID } from "./builtin-session-actions.ts";
@@ -3397,6 +3398,12 @@ export class WorkflowManager {
     if (!latest) return { ok: false, reason: "not_found", message: "The run has no submission" };
     const staleReview = { ok: false, reason: "conflict", message: "The workflow moved since this review was offered. Refresh the run before starting another review." } as const;
     if (input.expectedSubmissionId && input.expectedSubmissionId !== latest.id) return staleReview;
+    if (input.expectedInboxStopKey !== undefined || input.expectedInboxRevision !== undefined) {
+      const current = this.store.runSummary(runId);
+      const summary = current && this.attention.present(current);
+      if (!workflowStageLedgerEnabled() || !summary?.attention || summary.attention.stopKey !== input.expectedInboxStopKey
+        || summary.updatedAt !== input.expectedInboxRevision) return staleReview;
+    }
     if (
       !(run.status === "waiting_for_session" && run.currentPhase === "pull_request_draft_preflight")
       && latest.round > run.maxRepairRounds

@@ -251,6 +251,39 @@ export function waitingOn(item: HomeDispatchInboxItem): PaneSpan {
 /** Lines of the question a Needs you card quotes, at most. The whole of it is one press away. */
 export const QUESTION_LINES = 2;
 
+function ledgerLines(ledger: NonNullable<NonNullable<HomeDispatchInboxItem["run"]>["stageLedger"]>, columns: number): PaneSpan[][] {
+  const { progress, stages, unplaced } = ledger;
+  const header = progress ? dotted([
+    `${progress.completed} of ${progress.total} stages complete`,
+    progress.current !== null ? `Stage ${progress.current + 1} of ${progress.total}` : null,
+  ]) : `Stage progress unavailable · ${plain(ledger.phase.replaceAll("_", " "))}`;
+  const lines: PaneSpan[][] = [[span(header, "meta")]];
+  const add = (value: string, role: PaneRole) => {
+    lines.push(...wrap(plain(value), columns).map(line => [span(line, role)]));
+  };
+  const addMember = (member: (typeof unplaced)[number]) => {
+    const failure = member.failure;
+    if (failure) {
+      add(dotted([member.name, member.status, member.attempt ? `Attempt ${member.attempt.number}` : null,
+        failure.exitCode !== null ? `Exit status ${failure.exitCode}` : failure.verdict === null ? "No verdict" : null]), "blocked");
+      add(failure.description, "plain");
+      if (failure.evidence.excerpt && failure.evidence.excerpt !== failure.description) {
+        add(failure.evidence.excerpt, "meta");
+      }
+      if (failure.evidence.truncated) add("Excerpt truncated.", "meta");
+      add(failure.nextStep, "plain");
+    } else {
+      add(dotted([member.name, member.status, member.carriedFrom, member.skipReason]), "meta");
+    }
+  };
+  for (const stage of stages) {
+    if (stage.members.length !== 1) add(`${stage.name} · ${stage.status}`, "meta");
+    for (const member of stage.members) addMember(member);
+  }
+  for (const member of unplaced) addMember(member);
+  return lines;
+}
+
 /** Something that waits on the person: how long it has waited, on what, and the question itself. */
 export function needsYouCard(item: HomeDispatchInboxItem, paneColumns: number, now: number, fixAware = false): InboxCard {
   const columns = cardColumns(paneColumns);
@@ -258,8 +291,9 @@ export function needsYouCard(item: HomeDispatchInboxItem, paneColumns: number, n
   const question = item.pending?.question ?? item.pending?.summary ?? null;
   const facts = [span(dotted([waited, elsewhere(item)]), "meta"), ...(waited || elsewhere(item) ? [span(" · ", "meta")] : []), waitingOn(item)];
   const stop = !item.pending && item.run?.attention;
+  const ledger = stop && item.run?.stageLedger;
   const description = stop
-    ? wrap(dotted([plain(stop.cause) + (stop.need === "stall" ? ` for ${durationLabel(now - stop.since)}` : ""), elsewhere(item)]), columns)
+    ? wrap(dotted([plain(ledger ? ledger.cause : stop.cause) + (stop.need === "stall" ? ` for ${durationLabel(now - stop.since)}` : ""), elsewhere(item)]), columns)
       .map(line => [span(line, "blocked")])
     : [facts];
   // A run blocked on its budget shows its rounds, so the fixes under the card read against them.
@@ -268,7 +302,7 @@ export function needsYouCard(item: HomeDispatchInboxItem, paneColumns: number, n
     key: `needs:${item.taskId}`,
     label: `${plain(item.title)}, needs you`,
     heading: heading(glyphFor("waiting"), item.title, columns),
-    lines: [...description, ...(rounds ? [rounds] : []), ...(item.history ? [historyLine(item.history, columns)] : []), ...(question ? [[span(clip(plain(question), columns * QUESTION_LINES), "plain")]] : [])],
+    lines: [...description, ...(ledger ? ledgerLines(ledger, columns) : []), ...(rounds ? [rounds] : []), ...(item.history ? [historyLine(item.history, columns)] : []), ...(question ? [[span(clip(plain(question), columns * QUESTION_LINES), "plain")]] : [])],
     attention: true,
     follow: { taskId: item.taskId, title: item.title },
   };

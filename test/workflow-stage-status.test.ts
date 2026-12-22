@@ -1,8 +1,10 @@
+import { projectInboxStageLedger, redactStageEvidence } from "../src/server/workflows/stage-ledger.ts";
+import { CommandArtifactReadError } from "../src/server/workflows/command-artifacts.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { walkWorkflowStages, workflowStageProgress } from "../src/shared/workflow-stage-status.ts";
+import { walkWorkflowStages, workflowStageLedger, workflowStageProgress } from "../src/shared/workflow-stage-status.ts";
 import { workflowLadderStages } from "../src/web/workflows/WorkflowLadderPeek.tsx";
-import { LADDER_NODE, attempt, ladderDetail } from "./helpers/workflow-ladder.ts";
+import { LADDER_NODE, attempt, ladderDetail, submission } from "./helpers/workflow-ladder.ts";
 
 const STAGE_THREE = new Set<string>([LADDER_NODE.risk, LADDER_NODE.evidence, LADDER_NODE.docs]);
 
@@ -114,6 +116,10 @@ test("A stage mixing a carried pass with a fresh pass is finished, not the stage
   const progress = workflowStageProgress(detail);
   assert.equal(progress?.stages[2]?.tone, "waiting");
   assert.equal(progress?.current, null);
+  const ledger = ledgerOf(stopped(detail));
+  assert.deepEqual(ledger.progress, { completed: 3, current: null, total: 3 });
+  assert.equal(ledger.stages[2]?.status, "Complete with skips");
+  assert.deepEqual(ledger.stages[2]?.members.map(({ tone }) => tone), progress?.stages[2]?.members.map(({ tone }) => tone));
 });
 
 test("A stage whose queued reviewers were cancelled is not the stage the run is on", () => {
@@ -122,7 +128,11 @@ test("A stage whose queued reviewers were cancelled is not the stage the run is 
     || attempt.nodeId === LADDER_NODE.docs
     ? { ...attempt, state: "cancelled" as const, verdict: null }
     : attempt);
-  assert.equal(workflowStageProgress(detail)?.current, null);
+  const progress = workflowStageProgress(detail);
+  assert.equal(progress?.current, null);
+  const ledger = ledgerOf(stopped(detail));
+  assert.deepEqual(ledger.progress, { completed: 2, current: null, total: 3 });
+  assert.deepEqual(ledger.stages[2]?.members.map(({ tone }) => tone), progress?.stages[2]?.members.map(({ tone }) => tone));
 });
 
 test("A run that can no longer move has no stage still to run", () => {
@@ -274,4 +284,313 @@ test("A cancelled member reports stopped, not a waiting one that will still run"
     : attempt);
   const members = workflowStageProgress(detail)?.stages[2]?.members;
   assert.equal(members?.find((member) => member.name === "Documentation Steward")?.tone, "stopped");
+});
+
+function stopped(detail = ladderDetail("changes")) {
+  detail.summary.attention = { need: "hard", stopKey: "stop", since: 10, cause: "Review stopped" };
+  return detail;
+}
+
+const ledgerOf = (detail: ReturnType<typeof ladderDetail>) =>
+  workflowStageLedger(detail, { redact: redactStageEvidence, readArtifact: () => ({ state: "unavailable" }) })!;
+
+test("Ledger distinguishes parallel timeout and non-zero results and ignores event pagination", () => {
+  const detail = stopped();
+  detail.run.status = "blocked";
+  detail.run.currentPhase = "command_action_required";
+  detail.run.gateState = { nodeId: LADDER_NODE.typecheck, attempts: 2, error: "Command needs action" };
+  detail.attempts = [
+    attempt(LADDER_NODE.typecheck, {
+      attempt: 2, state: "error", verdict: null, output: { commandTimeoutMs: 600_000 },
+      error: "The command reached its limit at /Users/operator/private/project.",
+    }),
+    attempt(LADDER_NODE.test, { verdict: null, output: {
+      status: "failed", slot: "test", command: ["npm", "test"], exitCode: 7,
+      output: `Earlier output fragment
+Expected 4, got 2. token=fixture-value
+${"error ".repeat(160)}`,
+      truncatedBytes: 8, note: "Assertions failed.",
+    } }),
+  ];
+  detail.events = [];
+  detail.nextEventAfter = 200;
+  const ledger = ledgerOf(detail);
+  assert.deepEqual(ledger.progress, { completed: 0, current: 0, total: 3 });
+  assert.equal(ledger.stages[0]?.status, "Blocked");
+  const tones = workflowStageProgress(detail)?.stages[0]?.members.map(({ tone }) => tone);
+  assert.deepEqual(tones, ["failed", "failed"]);
+  assert.deepEqual(ledger.stages[0]?.members.map(({ tone }) => tone), tones);
+  const failures = ledger.stages[0]?.members.map((member) => member.failure);
+  assert.equal(failures?.[0]?.reason, "timeout");
+  assert.equal(failures?.[0]?.attribution, "recorded");
+  assert.equal(failures?.[0]?.verdict, null);
+  assert.equal(failures?.[0]?.exitCode, null);
+  assert.equal(failures?.[1]?.reason, "command_failed");
+  assert.equal(failures?.[1]?.exitCode, 7);
+  assert.equal(failures?.[1]?.evidence.truncated, true);
+  assert.deepEqual(failures?.[1]?.evidence, { state: "unavailable", excerpt: null, truncated: true });
+  assert.doesNotMatch(JSON.stringify(ledger), /fixture-value|\/Users\/operator/);
+});
+
+for (const { phase, reason, status, error, nextStep } of [
+  {
+    phase: "command_action_required",
+    reason: "command_action_required",
+    status: "Action required",
+    error: "The configured executable could not be started.",
+    nextStep: "Resolve the recorded execution problem before retrying.",
+  },
+  {
+    phase: "check_cleanup_unresolved",
+    reason: "cleanup_unresolved",
+    status: "Cleanup unresolved",
+    error: "The check's worktree lease could not be released.",
+    nextStep: "Resolve the check’s worktree lease before retrying.",
+  },
+] as const) {
+  test(`Ledger identifies ${phase} from the recorded stop on the current attempt`, () => {
+    const detail = stopped();
+    const checked = attempt(LADDER_NODE.typecheck, { state: "error", verdict: null, error });
+    detail.run.status = "blocked";
+    detail.run.currentPhase = phase;
+    detail.run.gateState = { nodeId: checked.nodeId, attempts: checked.attempt, error, failedAttemptId: checked.id };
+    detail.attempts = [checked];
+
+    const stage = ledgerOf(detail).stages[0];
+    assert.equal(stage?.status, "Blocked");
+    const member = stage?.members.find(({ nodeId }) => nodeId === checked.nodeId);
+    assert.ok(member?.failure);
+    assert.equal(member.status, status);
+    assert.equal(member.tone, "failed");
+    assert.deepEqual(member.attempt, { id: checked.id, number: checked.attempt });
+    const { failure } = member;
+    assert.equal(failure.reason, reason);
+    assert.equal(failure.attribution, "recorded");
+    assert.equal(failure.timeoutMs, null);
+    assert.equal(failure.nextStep, nextStep);
+  });
+}
+
+function commandExcerpt(output: string, truncatedBytes: number) {
+  const detail = stopped();
+  detail.attempts = [attempt(LADDER_NODE.test, { verdict: null, output: {
+    status: "failed", slot: "test", command: ["npm", "test"], exitCode: 1,
+    output, truncatedBytes, note: "Assertions failed.",
+  } })];
+  const member = ledgerOf(detail).stages[0]?.members.find(({ nodeId }) => nodeId === LADDER_NODE.test);
+  assert.ok(member?.failure);
+  return member.failure.evidence;
+}
+
+for (const length of [599, 600, 601]) {
+  test(`Ledger redacts and bounds an otherwise complete ${length}-character excerpt`, () => {
+    const prefix = "token=[redacted] ";
+    const suffix = "x".repeat(length - prefix.length);
+    const result = commandExcerpt("token=fixture-credential-that-exceeds-the-marker " + suffix, 0);
+    const expected = (prefix + suffix).slice(0, 600);
+    assert.deepEqual(result, { state: "available", excerpt: expected, truncated: length > 600 });
+  });
+}
+
+test("Dropped command bytes mark historical output without redaction context unavailable", () => {
+  assert.deepEqual(commandExcerpt("One failed check.", 0), {
+    state: "available", excerpt: "One failed check.", truncated: false,
+  });
+  assert.deepEqual(commandExcerpt("One failed check.", 8), {
+    state: "unavailable", excerpt: null, truncated: true,
+  });
+  assert.deepEqual(commandExcerpt("", 0), { state: "empty", excerpt: null, truncated: false });
+  assert.deepEqual(commandExcerpt("", 8), { state: "unavailable", excerpt: null, truncated: true });
+});
+
+test("A credential at the leading cut of a command tail is omitted before redaction", () => {
+  const droppedPrefix = "token=";
+  const fixtureValue = "fixture-command-credential";
+  const output = `${droppedPrefix}${fixtureValue}\r\nAssertion failed at /Users/operator/build`;
+  const retained = output.slice(droppedPrefix.length);
+  assert.deepEqual(commandExcerpt(retained, droppedPrefix.length), {
+    state: "unavailable", excerpt: null, truncated: true,
+  });
+  assert.deepEqual(commandExcerpt(fixtureValue, droppedPrefix.length), {
+    state: "unavailable", excerpt: null, truncated: true,
+  });
+});
+
+test("Truncation inside a multiline block uses a retained prefix or withholds the excerpt", () => {
+  const diagnostic = "Assertion failed at /Users/operator/build";
+  for (const header of ["-----BEGIN PRIVATE KEY-----", "Environment:"]) {
+    const prefix = `${diagnostic}\n${header}\n`;
+    const tail = "fixture-sensitive-fragment-one\nfixture-sensitive-fragment-two";
+    const stream = prefix + tail;
+    assert.deepEqual(commandExcerpt(tail, prefix.length), {
+      state: "unavailable", excerpt: null, truncated: true,
+    }, header);
+
+    const detail = stopped();
+    const artifact = {
+      id: "check-stdout", kind: "stdout" as const, availability: "retained" as const,
+      captureState: "complete" as const, retainedBytes: stream.length, observedBytes: stream.length,
+      droppedBytes: 0, sha256: null, unavailableReason: null,
+    };
+    detail.attempts = [attempt(LADDER_NODE.test, { verdict: null, commandArtifacts: [artifact], output: {
+      status: "failed", slot: "test", command: ["npm", "test"], exitCode: 1,
+      output: tail, truncatedBytes: prefix.length, note: "Assertions failed.",
+    } })];
+    const ledger = projectInboxStageLedger({
+      readCommandOutput({ cursor }, audience) {
+        assert.equal(cursor, undefined, "read from the start of the artifact");
+        assert.equal(audience, "session");
+        return { artifact, text: stream, nextCursor: null };
+      },
+    }, detail, "session");
+    const member = ledger?.stages[0]?.members.find(({ nodeId }) => nodeId === LADDER_NODE.test);
+    assert.deepEqual(member?.failure?.evidence, {
+      state: "available", excerpt: "Assertion failed at [path]\n[redacted]", truncated: true,
+    }, header);
+  }
+});
+
+test("Ledger shows an adverse judge verdict independently of a sibling execution error", () => {
+  const detail = stopped();
+  const judged = detail.attempts.find(({ nodeId }) => nodeId === LADDER_NODE.evidence)!;
+  const peer = detail.attempts.find(({ nodeId }) => nodeId === LADDER_NODE.docs)!;
+  Object.assign(peer, { state: "error", verdict: null, error: "Provider lost its connection" });
+  const failures = ledgerOf(detail).stages.flatMap(({ members }) => members)
+    .filter(({ failure }) => failure);
+  assert.deepEqual(failures.map(({ nodeId, failure }) => [nodeId, failure?.reason, failure?.verdict]), [
+    [judged.nodeId, "judge_finding", "fail"], [peer.nodeId, "execution_error", null],
+  ]);
+  assert.equal(failures[0]?.failure?.nextStep, "Render the away state");
+});
+
+test("The ledger highlights the recorded stop ahead of another stage with a failing member", () => {
+  const detail = stopped();
+  const command = detail.attempts.find(({ nodeId }) => nodeId === LADDER_NODE.typecheck)!;
+  Object.assign(command, { state: "error", verdict: null, error: "Command could not start" });
+  detail.run.status = "blocked";
+  detail.run.currentPhase = "judge_repair_limit";
+  detail.run.gateState = { nodeId: LADDER_NODE.evidence, persona: "Test Evidence Auditor", maxRounds: 2 };
+
+  assert.equal(workflowStageProgress(detail)?.current, 0);
+  const ledger = ledgerOf(detail);
+  assert.equal(ledger.progress?.current, 2);
+  assert.equal(ledger.stages[2]?.members.find(({ nodeId }) => nodeId === LADDER_NODE.evidence)?.failure?.attribution, "recorded");
+});
+
+test("Ledger never attributes earlier failures to the latest submission and handles graphless history", () => {
+  const detail = stopped();
+  detail.submissions.push(submission({ id: "new", round: 3 }));
+  assert.equal(ledgerOf(detail).stages.flatMap(({ members }) => members).some((member) => member.failure), false);
+  detail.version = null;
+  detail.attempts.push(attempt(LADDER_NODE.test, { submissionId: "new", state: "error", error: "Execution refused", verdict: null }));
+  const ledger = ledgerOf(detail);
+  assert.equal(ledger.progress, null);
+  assert.equal(ledger.unplaced.length, 1);
+  assert.equal(ledger.unplaced[0]?.failure?.description, "Execution refused");
+  detail.run.status = "blocked";
+  detail.run.currentPhase = "command_action_required";
+  detail.run.gateState = { nodeId: LADDER_NODE.test, attempts: 1, error: "Prior failure", failedAttemptId: "old-attempt" };
+  assert.equal(ledgerOf(detail).unplaced[0]?.failure?.attribution, "current_attempt");
+});
+
+test("Ledger reports carried passes by their source round and keeps skip provenance", () => {
+  const detail = stopped(continuation(STAGE_THREE, (id) => id === LADDER_NODE.typecheck
+    ? { output: { status: "skipped", slot: "typecheck", command: null, exitCode: null, output: "", truncatedBytes: 0, note: "none configured" } }
+    : {}));
+  const members = ledgerOf(detail).stages.flatMap(({ members }) => members);
+  assert.match(members.find(({ nodeId }) => nodeId === LADDER_NODE.test)?.carriedFrom ?? "", /Round 3/);
+  assert.match(members.find(({ nodeId }) => nodeId === LADDER_NODE.typecheck)?.skipReason ?? "", /configures nothing/);
+});
+
+test("Only the artifact reader can expose a retained reference, scoped to the run, attempt and audience", () => {
+  const detail = stopped();
+  const base = { kind: "stdout" as const, retainedBytes: 100, observedBytes: 100, droppedBytes: 0,
+    sha256: null, captureState: "complete" as const, availability: "retained" as const, unavailableReason: null };
+  const checked = attempt(LADDER_NODE.typecheck, { state: "error", verdict: null, error: "Execution refused",
+    commandArtifacts: ["allowed", "empty", "corrupt", "stale", "restricted", "missing"].map(id => ({ id, ...base })) });
+  detail.attempts = [checked];
+  const ledger = projectInboxStageLedger({
+    readCommandOutput(input, audience) {
+      assert.equal(audience, "session");
+      assert.equal(input.runId, detail.run.id);
+      assert.equal(input.attemptId, checked.id);
+      if (input.artifactId === "corrupt") throw new CommandArtifactReadError("command_output_encoding", "", 409);
+      if (input.artifactId === "stale") throw new CommandArtifactReadError("command_output_pruned", "", 410);
+      if (input.artifactId === "restricted") throw new CommandArtifactReadError("command_output_operator_only", "", 409);
+      if (input.artifactId === "missing") return null;
+      const empty = input.artifactId === "empty";
+      return { artifact: { ...base, id: input.artifactId, retainedBytes: empty ? 0 : 100 },
+        text: empty ? "" : `Assertion at /Users/operator/build
+export API_KEY=secret-fixture
+extra partial`,
+        nextCursor: empty ? null : "continuation" };
+    },
+  }, detail, "session");
+  const failure = ledger?.stages[0]?.members[0]?.failure;
+  assert.deepEqual(failure?.artifacts.map(({ state, id }) => [state, id]), [
+    ["available", "allowed"], ["empty", null], ["corrupt", null], ["stale", null],
+    ["unavailable", null], ["unavailable", null],
+  ]);
+  assert.match(failure?.evidence.excerpt ?? "", /Assertion at \[path\]/);
+  assert.doesNotMatch(failure?.evidence.excerpt ?? "", /secret-fixture|extra partial/);
+  assert.equal(failure?.evidence.truncated, true);
+});
+
+for (const { name, captureState, droppedBytes, truncated } of [
+  { name: "a complete capture", captureState: "complete", droppedBytes: 0, truncated: false },
+  { name: "a partial capture with no dropped bytes", captureState: "partial", droppedBytes: 0, truncated: true },
+  { name: "dropped bytes in a complete capture", captureState: "complete", droppedBytes: 8, truncated: true },
+] as const) {
+  test(`Ledger reports the expected truncation for ${name} even when the retained artifact is empty`, () => {
+    const detail = stopped();
+    for (const text of ["Assertion at /Users/operator/build", ""]) {
+      const artifact = {
+        id: "check-output", kind: "stdout" as const, retainedBytes: text.length,
+        observedBytes: text.length + droppedBytes, droppedBytes, sha256: null,
+        captureState, availability: "retained" as const, unavailableReason: null,
+      };
+      const checked = attempt(LADDER_NODE.typecheck, {
+        state: "error", verdict: null, error: "Execution refused", commandArtifacts: [artifact],
+      });
+      detail.attempts = [checked];
+      const ledger = projectInboxStageLedger({
+        readCommandOutput: () => ({ artifact, text, nextCursor: null }),
+      }, detail, "operator");
+
+      const member = ledger?.stages[0]?.members.find(({ nodeId }) => nodeId === checked.nodeId);
+      assert.ok(member?.failure);
+      assert.deepEqual(member.failure.evidence, { state: "available", excerpt: text ? "Assertion at [path]" : "Execution refused", truncated });
+      assert.deepEqual(member.failure.artifacts, [{ kind: "stdout", state: text ? "available" : "empty", id: text ? artifact.id : null }]);
+    }
+  });
+}
+
+test("Complete stdout supplies the excerpt while partial stderr still marks the evidence truncated", () => {
+  const detail = stopped();
+  const stdout = "Assertion failed at /Users/operator/build";
+  const stderr = "Additional assertion context";
+  const capture = { availability: "retained" as const, droppedBytes: 0, sha256: null, unavailableReason: null };
+  const artifacts = [
+    { ...capture, id: "check-stdout", kind: "stdout" as const, retainedBytes: stdout.length, observedBytes: stdout.length, captureState: "complete" as const },
+    { ...capture, id: "check-stderr", kind: "stderr" as const, retainedBytes: stderr.length, observedBytes: stderr.length, captureState: "partial" as const },
+  ];
+  const checked = attempt(LADDER_NODE.typecheck, {
+    state: "error", verdict: null, error: "Execution refused", commandArtifacts: artifacts,
+  });
+  detail.attempts = [checked];
+  const ledger = projectInboxStageLedger({
+    readCommandOutput({ artifactId }) {
+      const artifact = artifacts.find(({ id }) => id === artifactId);
+      assert.ok(artifact);
+      return { artifact, text: artifact.kind === "stdout" ? stdout : stderr, nextCursor: null };
+    },
+  }, detail, "operator");
+
+  const member = ledger?.stages[0]?.members.find(({ nodeId }) => nodeId === checked.nodeId);
+  assert.ok(member?.failure);
+  assert.deepEqual(member.failure.evidence, { state: "available", excerpt: "Assertion failed at [path]", truncated: true });
+  assert.deepEqual(member.failure.artifacts, [
+    { kind: "stdout", state: "available", id: "check-stdout" },
+    { kind: "stderr", state: "available", id: "check-stderr" },
+  ]);
 });

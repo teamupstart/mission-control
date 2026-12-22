@@ -51684,3 +51684,62 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   font-size: 12px;
   white-space: nowrap;
 }
+
+.workflow-ledger {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.workflow-ledger ol,
+.workflow-ledger ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.workflow-ledger-stages > li {
+  border-top: 1px solid var(--border);
+  padding: 8px 0;
+}
+.workflow-ledger-stages > li[aria-current="step"] {
+  border-inline-start: 2px solid var(--attention);
+  padding-inline-start: 8px;
+}
+.workflow-ledger-state {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+.workflow-ledger > .workflow-ledger-state {
+  margin-block-end: 8px;
+}
+.workflow-ledger-state > :last-child {
+  text-align: end;
+}
+.workflow-ledger-stages ul > li + li {
+  margin-block-start: 6px;
+}
+.workflow-ledger p {
+  margin: 4px 0;
+}
+.workflow-ledger-failure {
+  margin-block-start: 5px;
+}
+.workflow-ledger-failure details {
+  margin-block-start: 6px;
+}
+.workflow-ledger-failure pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.workflow-ledger-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.workflow-ledger-footer .btn {
+  white-space: nowrap;
+}

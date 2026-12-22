@@ -1,9 +1,11 @@
+import { recoveryChoicesFor, workflowAttentionMoves } from "../src/shared/workflow-recovery-moves.ts";
+import { workflowStageLedger } from "../src/shared/workflow-stage-status.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { foldAttention } from "../src/shared/inbox/fold.ts";
 import { WorkflowRunContent } from "../src/web/components/WorkflowRunCard.tsx";
-import { ladderDetail } from "./helpers/workflow-ladder.ts";
+import { LADDER_NODE, attempt, ladderDetail } from "./helpers/workflow-ladder.ts";
 import { withWorkflowRecovery } from "./helpers/workflow-recovery.ts";
 import { mkSession } from "./helpers/session-fixture.ts";
 
@@ -40,3 +42,83 @@ for (const [need, status, phase, labels] of [
     }
   });
 }
+
+test("Stage ledger shows the failed judge and removes the legacy skip from dashboard and session choices", () => {
+  const detail = ladderDetail("changes");
+  detail.run.status = detail.summary.status = "blocked";
+  detail.run.currentPhase = detail.summary.phase = "judge_repair_limit";
+  detail.run.gateState = { nodeId: LADDER_NODE.evidence, persona: "Test Evidence Auditor", maxRounds: 2 };
+  detail.summary.recovery = { ...detail.summary.recovery!, primary: null, operations: ["cancel"] };
+  detail.summary.attention = { need: "hard", since: 1, cause: "Judge needs a repair decision", stopKey: "judge" };
+  const facts = { publishable: true, canMessage: true };
+  assert.ok(workflowAttentionMoves(detail, facts).some(move => move.request?.action === "set-nodes-disabled"));
+  assert.ok(recoveryChoicesFor(detail, true)?.choices.some(choice => /Skip/.test(choice.label)));
+  const moves = workflowAttentionMoves(detail, { ...facts, stageLedger: true });
+  assert.ok(moves.every(move => move.request?.action !== "set-nodes-disabled"));
+  assert.ok(!recoveryChoicesFor(detail, true, true)?.choices.some(choice => /Skip/.test(choice.label)));
+  const session = mkSession({ state: "idle" });
+  detail.summary.sessionId = session.id;
+  const [item] = foldAttention({ sessions: [session], ensembles: [], reviews: [], workflowRuns: [detail.summary] }).items;
+  assert.ok(item?.kind === "workflow_run");
+  const ledger = workflowStageLedger(detail, { redact: String, readArtifact: () => ({ state: "unavailable" }) })!;
+  const html = renderToStaticMarkup(<WorkflowRunContent item={item} subject={{ name: "Review session", colorId: null }}
+    moves={moves} ledger={ledger} onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
+  assert.match(html, /Stage progress.*Test Evidence Auditor.*Changes requested.*Failure evidence/s);
+  assert.match(html, /More/);
+  assert.doesNotMatch(html, /Skip judge|data-dialog-default/);
+});
+
+test("The selected ledger labels each artifact state and references only available output in run history", () => {
+  const detail = ladderDetail("changes");
+  detail.summary.attention = { need: "hard", since: 1, cause: "Check stopped", stopKey: "check" };
+  detail.attempts = [attempt(LADDER_NODE.typecheck, {
+    state: "error", verdict: null, error: "Check could not finish",
+    commandArtifacts: [{
+      id: "check-stdout", kind: "stdout", availability: "retained", captureState: "complete",
+      retainedBytes: 15, observedBytes: 15, droppedBytes: 0, sha256: null, unavailableReason: null,
+    }],
+  })];
+  const session = mkSession({ state: "idle" });
+  detail.summary.sessionId = session.id;
+  const [item] = foldAttention({ sessions: [session], ensembles: [], reviews: [], workflowRuns: [detail.summary] }).items;
+  assert.ok(item?.kind === "workflow_run");
+
+  for (const [state, label] of [
+    ["available", "Retained in run history"],
+    ["empty", "Empty"],
+    ["corrupt", "Unreadable"],
+    ["stale", "No longer current"],
+    ["unavailable", "Unavailable"],
+    ["loading", "Loading"],
+  ] as const) {
+    const ledger = workflowStageLedger(detail, {
+      redact: String, readArtifact: () => ({ state, excerpt: state === "available" ? "Check log line." : undefined }),
+    });
+    assert.ok(ledger);
+    const html = renderToStaticMarkup(<WorkflowRunContent item={item} subject={{ name: "Review session", colorId: null }}
+      moves={[]} ledger={ledger} onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
+    assert.match(html, /<summary>Failure evidence<\/summary>/);
+    assert.deepEqual(html.match(/<p>stdout · [^<]+<\/p>/g), [`<p>stdout · ${label}</p>`], state);
+    assert.equal(html.includes(" in run history"), state === "available", state);
+  }
+});
+
+test("The selected ledger default starts the next round and carries the shown stop revision", () => {
+  const detail = ladderDetail("changes");
+  detail.summary.attention = { need: "owed", since: 1, cause: "Waiting for resubmission", stopKey: "owed" };
+  const moves = workflowAttentionMoves(detail, { publishable: true, canMessage: true, stageLedger: true });
+  const next = moves.find(move => move.nextRound);
+  assert.equal(next?.label, "Start next round");
+  assert.equal(next?.input, null);
+  assert.equal(next?.request?.action, "resubmit");
+  assert.match(JSON.stringify(next?.request), /"expectedInboxStopKey":"owed"/);
+  const session = mkSession({ state: "idle" });
+  detail.summary.sessionId = session.id;
+  const [item] = foldAttention({ sessions: [session], ensembles: [], reviews: [], workflowRuns: [detail.summary] }).items;
+  assert.ok(item?.kind === "workflow_run");
+  const ledger = workflowStageLedger(detail, { redact: String, readArtifact: () => ({ state: "unavailable" }) })!;
+  const html = renderToStaticMarkup(<WorkflowRunContent item={item} subject={{ name: "Review session", colorId: null }}
+    moves={moves} ledger={ledger} onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
+  assert.match(html, /<footer[^>]*>.*Open run.*aria-keyshortcuts="Meta\+Enter Control\+Enter">Start next round<\/button><\/footer>/s);
+  assert.equal(html.match(/btn-primary/g)?.length, 1);
+});

@@ -1,3 +1,4 @@
+import { WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_STAGE_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { ArrowLeft, ArrowRight, X } from "lucide-react";
 import { Icon } from "../components/Icon.tsx";
 import { judgeRepairSkipped } from "@shared/workflow-stage-status.ts";
@@ -3998,6 +3999,8 @@ export function WorkflowRunView({
    * posture sentence IS `runParkedSentence`'s, so the banner is where that sentence now lives.
    */
   const posture = runPosture(detail);
+  const inboxCards = useFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID);
+  const stageLedger = useFeatureFlag(WORKFLOW_STAGE_LEDGER_FLAG_ID) && inboxCards;
   const judgeRepairBlock = workflowJudgeRepairBlock(detail.run);
   const movePending = Boolean((nextMove && isActionPending(nextMove.id)) || (alternativeMove && isActionPending(alternativeMove.id)));
   const refusedSentence = runRefusedSentence(detail);
@@ -4158,7 +4161,7 @@ export function WorkflowRunView({
         </div>
 
         <div className="wf-run-actions">
-          {judgeRepairBlock && onToggleNodesDisabled && (
+          {judgeRepairBlock && !stageLedger && onToggleNodesDisabled && (
             <Tooltip label="Leave this judge out for the rest of the run and continue the review">
               <button type="button" className="btn btn-primary"
                 disabled={isActionPending(`set-nodes-disabled:true:${judgeRepairBlock.nodeId}`)}

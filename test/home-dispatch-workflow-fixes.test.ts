@@ -612,6 +612,49 @@ test("preview grants use the shared range and record one replayable operator mov
   });
 });
 
+test("headless refuses a previously offered judge skip with the stage ledger preview on and accepts it with the preview off", async (t) => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  overrideFeatureFlag(t, "workflow-inbox-cards", true);
+  const ledgerPreview = overrideFeatureFlag(t, "workflow-inbox-stage-ledger", false);
+  const h = await homeIn("ledger-skip");
+  const { taskId, runId } = stoppedRun("ledger-skip", h.repo, { block: false });
+  const run = store.getRun(runId)!;
+  const version = store.getWorkflowVersionById(run.workflowVersionId)!;
+  const judge = version.graph.nodes.find(node => node.kind === "persona");
+  assert.ok(judge);
+  store.setRunState(runId, "blocked", "judge_repair_limit", {
+    nodeId: judge.id, persona: judge.persona.name, maxRounds: 1,
+  }, Date.now());
+
+  const manager = new WorkflowManager(registry, store, {
+    engine: { runnerFor: () => { throw new Error("The skip route test must not run a model"); } },
+  });
+  t.after(() => manager.stop());
+  const routes = buildApp({ registry, reviews: new ReviewManager(registry), tasks: new TaskManager(registry),
+    queues: new QueueManager(registry), workflows: manager });
+  const readFixes = async () => {
+    const row = HomeDispatchInboxItemSchema.parse((await inbox(h, routes)).items.find(item => item.taskId === taskId));
+    return row.run?.fixes ?? [];
+  };
+  const offered = (await readFixes()).find(fix => fix.id === "skip-judge");
+  assert.ok(offered?.runnable && offered.requestId);
+  const request = { taskId, runId, fixId: offered.id, requestId: offered.requestId };
+
+  ledgerPreview(true);
+  assert.ok((await readFixes()).every(fix => fix.id !== offered.id));
+  const refused = await runFix(h, request, routes);
+  assert.equal(refused.status, 409);
+  assert.equal((await refusal(refused)).code, "stale");
+  assert.deepEqual(store.getRun(runId)?.disabledNodeIds ?? [], []);
+  assert.deepEqual([...store.runEventsOfKind(runId, "node_disabled")], []);
+
+  ledgerPreview(false);
+  const accepted = await runFix(h, request, routes);
+  assert.equal(accepted.status, 200, await accepted.clone().text());
+  assert.deepEqual(store.getRun(runId)?.disabledNodeIds, [judge.id]);
+  assert.equal([...store.runEventsOfKind(runId, "node_disabled")].length, 1);
+});
+
 test("a taskless workflow row authorizes fixes against its binding repository", async t => {
   const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
   overrideFeatureFlag(t, "workflow-inbox-cards", true);

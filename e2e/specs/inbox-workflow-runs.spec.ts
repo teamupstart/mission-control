@@ -1,5 +1,10 @@
+import type { AttentionRequest, RecoveryChoices, WorkflowAttentionMove } from "../../src/shared/workflow-recovery-moves.ts";
+import type { Session } from "../../src/shared/types.ts";
+import { connect } from "../fixtures/session-control.ts";
+import type { HomeDispatchInbox } from "../../src/shared/home-dispatch.ts";
+import type { WorkflowRunDetail } from "../../src/shared/workflow.ts";
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import type { LlmRunnerId } from "../../src/shared/llm.ts";
@@ -8,7 +13,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
-import { api, seedRoundLimitedRun } from "../fixtures/round-limited-run.ts";
+import { api, seedOwedRun, seedRoundLimitedRun } from "../fixtures/round-limited-run.ts";
 
 test.use({ legacyInbox: false });
 test.beforeEach(() => test.setTimeout(180_000));
@@ -352,4 +357,414 @@ test.describe("overdue waits", () => {
     await card(page).getByRole("button", { name: "Open run" }).click();
     await expect(page).toHaveURL(daemon.baseURL + "/#/runs/" + runId);
   });
+});
+
+async function ledgerPreview(daemon: DaemonHandle, enabled = true) {
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "workflow-inbox-stage-ledger", enabled }, "PUT");
+}
+
+async function expectNoSessionSkip(
+  daemon: DaemonHandle,
+  sessionId: string,
+  runId: string,
+  previous?: Extract<AttentionRequest, { action: "set-nodes-disabled" }>,
+) {
+  const session = (await api<Session[]>(daemon, "/api/sessions")).find(candidate => candidate.id === sessionId)!;
+  const client = await connect(daemon, session);
+  try {
+    const result = await client.callTool({ name: "get_workflow_run", arguments: { runId } });
+    expect(result.isError).not.toBe(true);
+    const content = result.content as Array<{ type: string; text: string }>;
+    const detail = JSON.parse(content.find(part => part.type === "text")!.text) as WorkflowRunDetail & {
+      attentionMoves?: WorkflowAttentionMove[]; recoveryChoices?: RecoveryChoices;
+    };
+    expect(detail.attentionMoves?.length).toBeGreaterThan(0);
+    expect(detail.attentionMoves?.some(move => move.request?.action === "set-nodes-disabled")).toBe(false);
+    expect(detail.recoveryChoices?.choices.some(choice => /Skip/.test(choice.label)) ?? false).toBe(false);
+    if (previous) {
+      const refusal = await client.callTool({ name: "trigger_workflow_action", arguments: { request: previous } });
+      expect(refusal.isError).toBe(true);
+      expect(refusal.content).toEqual(expect.arrayContaining([expect.objectContaining({
+        type: "text", text: expect.stringContaining("Stage skips are unavailable in workflow Inbox recovery."),
+      })]));
+    }
+  } finally {
+    await client.close();
+  }
+}
+
+async function headlessRun(daemon: DaemonHandle, runId: string) {
+  const token = readFileSync(join(daemon.home, "token"), "utf8").trim();
+  const response = await fetch(`${daemon.baseURL}/dispatch/inbox?repo=${encodeURIComponent(daemon.repo)}`, {
+    headers: { "x-harness-token": token, "x-harness-surface": "cli" },
+  });
+  expect(response.ok).toBe(true);
+  const inbox = await response.json() as HomeDispatchInbox;
+  return inbox.items.find(item => item.run?.runId === runId)?.run;
+}
+
+test("stage ledger shows redacted command timeout evidence, waiting work and headless parity", async ({ dashboard: page, daemon }) => {
+  const { runId, sessionId } = await seedOwedRun(page, daemon, undefined, true);
+  await preview(daemon);
+  await ledgerPreview(daemon);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "headless-mode", enabled: true }, "PUT");
+  const error = "the check command did not finish within 600000ms and its process group was terminated. "
+    + "The build waited for its fixture server at /Users/operator/private/build. token=fixture-value.";
+  withDaemonDb(daemon, db => {
+    const { id } = db.prepare("SELECT id FROM workflow_submissions WHERE run_id = ?").get(runId)!;
+    db.prepare("UPDATE workflow_submissions SET status = 'failed' WHERE id = ?").run(id);
+    db.prepare("UPDATE workflow_node_attempts SET state = 'error', verdict_json = NULL, error = ?, output_json = ? WHERE submission_id = ? AND node_id = 'build'")
+      .run(error, JSON.stringify({ commandTimeoutMs: 600000 }), id);
+    db.prepare("UPDATE workflow_node_attempts SET state = 'queued', verdict_json = NULL WHERE submission_id = ? AND node_id = 'reviewer'").run(id);
+    db.prepare("UPDATE workflow_runs SET status = 'blocked', current_phase = 'command_action_required', gate_state_json = ?, updated_at = ? WHERE id = ?")
+      .run(JSON.stringify({ nodeId: "build", attempts: 1, error }), Date.now(), runId);
+  });
+  await publish(daemon, runId);
+  await mark(page, 1).click();
+  const progress = card(page).getByRole("region", { name: "Stage progress" });
+  await expect(progress).toContainText("0 of 2 stages complete");
+  await expect(progress).toContainText(/Command · build.*Timed out/s);
+  await expect(progress).toContainText(/Never satisfied.*Queued/s);
+  await expect(progress).toContainText("No verdict");
+  await progress.getByText("Failure evidence", { exact: true }).click();
+  await expect(progress).toContainText("Retained command output unavailable");
+  await expect(progress).not.toContainText(/fixture-value|\/Users\/operator/);
+  await expect(card(page).getByRole("button", { name: /Skip/i })).toHaveCount(0);
+  await expect(card(page).getByRole("button", { name: "Retry the failed call" })).toBeVisible();
+  await capture(page, "ledger-command-timeout");
+  const headless = await headlessRun(daemon, runId);
+  expect(headless?.stageLedger?.stages[0]?.members[0]?.failure).toMatchObject({
+    reason: "timeout", attribution: "recorded", exitCode: null, verdict: null,
+  });
+  expect(headless?.fixes?.map(fix => fix.label)).toContain("Retry the failed call");
+  expect(headless?.fixes?.some(fix => /Skip/.test(fix.label))).toBe(false);
+  await expectNoSessionSkip(daemon, sessionId, runId);
+  await ledgerPreview(daemon, false);
+  await expect(progress).toHaveCount(0);
+  expect((await headlessRun(daemon, runId))?.stageLedger).toBeUndefined();
+});
+
+test("stage ledger redacts a truncated multiline command using the retained prefix", async ({ dashboard: page, daemon }) => {
+  const diagnostic = "Build assertion failed at /Users/operator/private/build";
+  const fragments = ["fixture-sensitive-row-one", "fixture-sensitive-row-two"];
+  await api(daemon, "/api/workflows/config", {
+    liveEnabled: true, checksEnabled: true, repoAllowlist: [daemon.repo], kindWorkflowDefaults: { ship: null },
+    checkCommands: [{
+      repoRoot: daemon.repo, slot: "build",
+      command: ["sh", "-c", 'printf "%s\\n" "$1" "Environment:"; printf "%05000d\\n" 0; shift; printf "%s\\n" "$@"; exit 1',
+        "ledger-fixture", diagnostic, ...fragments],
+    }],
+  }, "PUT");
+  const { runId } = await seedOwedRun(page, daemon, undefined, true);
+  await preview(daemon);
+  await ledgerPreview(daemon);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "headless-mode", enabled: true }, "PUT");
+  const detail = await api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`);
+  const stored = detail.attempts.find(({ nodeId }) => nodeId === "build")?.output as
+    { status: string; output: string; truncatedBytes: number } | undefined;
+  expect(stored?.status).toBe("failed");
+  expect(stored?.truncatedBytes).toBeGreaterThan(0);
+  expect(stored?.output).not.toContain("Environment:");
+  for (const fragment of fragments) expect(stored?.output).toContain(fragment);
+
+  const progress = card(page).getByRole("region", { name: "Stage progress" });
+  const openEvidence = async () => {
+    await mark(page, 1).click();
+    await progress.getByText("Failure evidence", { exact: true }).click();
+    await expect(progress).toContainText("Excerpt truncated.");
+    for (const fragment of fragments) await expect(progress).not.toContainText(fragment);
+    const headless = await headlessRun(daemon, runId);
+    for (const fragment of fragments) expect(JSON.stringify(headless)).not.toContain(fragment);
+    return headless?.stageLedger?.stages[0]?.members[0]?.failure;
+  };
+  const excerpt = "Build assertion failed at [path]\n[redacted]";
+  const failure = await openEvidence();
+  await expect(progress).toContainText(excerpt);
+  expect(failure).toMatchObject({
+    reason: "command_failed", evidence: { state: "available", excerpt, truncated: true },
+  });
+  await capture(page, "ledger-multiline-command-redacted");
+
+  // A historical attempt can still have its output tail after the full stream was pruned.
+  withDaemonDb(daemon, db => {
+    db.prepare("UPDATE workflow_command_artifacts SET availability = 'pruned', pruned_at = ? WHERE run_id = ? AND availability = 'retained'")
+      .run(Date.now(), runId);
+  });
+  await page.reload();
+  const historical = await openEvidence();
+  await expect(progress).toContainText("Excerpt unavailable.");
+  await expect(progress).not.toContainText("Build assertion failed");
+  expect(historical).toMatchObject({
+    reason: "command_failed", evidence: { state: "unavailable", excerpt: null, truncated: true },
+  });
+});
+
+test("stage ledger keeps the adverse judge verdict and refuses a previously offered skip from dashboard and session recovery", async ({ dashboard: page, daemon }) => {
+  const { runId, sessionId } = await seedOwedRun(page, daemon);
+  await preview(daemon);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "headless-mode", enabled: true }, "PUT");
+  withDaemonDb(daemon, db => db.prepare("UPDATE workflow_runs SET status = 'blocked', current_phase = 'judge_repair_limit', gate_state_json = ?, updated_at = ? WHERE id = ?")
+    .run(JSON.stringify({ nodeId: "reviewer", persona: "Never satisfied", maxRounds: 1 }), Date.now(), runId));
+  await publish(daemon, runId);
+  await mark(page, 1).click();
+  const skip = card(page).getByRole("button", { name: "Skip judge and continue" });
+  await expect(skip).toBeVisible();
+  const legacyFix = (await headlessRun(daemon, runId))?.fixes?.find(fix => fix.id === "skip-judge");
+  expect(legacyFix?.runnable).toBe(true);
+  expect(legacyFix?.requestId).toEqual(expect.any(String));
+  const previous = { action: "set-nodes-disabled", runId, parameters: {
+    requestId: legacyFix!.requestId!, nodeIds: ["reviewer"], disabled: true,
+  } } satisfies AttentionRequest;
+  await ledgerPreview(daemon);
+  const progress = card(page).getByRole("region", { name: "Stage progress" });
+  await expect(progress).toContainText(/Never satisfied.*Changes requested/s);
+  await expect(card(page).getByRole("button", { name: /Skip|Start next round/ })).toHaveCount(0);
+  await page.keyboard.press("Meta+Enter");
+  await card(page).getByRole("button", { name: "More", exact: true }).click();
+  await expect(card(page).getByRole("button", { name: "Remind me later" })).toBeVisible();
+  await expect(card(page).getByRole("button", { name: /^Cancel/ })).toBeVisible();
+  const headless = await headlessRun(daemon, runId);
+  expect(headless?.stageLedger?.stages[0]?.members[0]?.failure?.reason).toBe("judge_finding");
+  expect(headless?.fixes?.some(fix => /Skip/.test(fix.label))).toBe(false);
+  const detailPath = `/api/workflow-runs/${runId}`;
+  const skipPath = `${detailPath}/set-nodes-disabled`;
+  const refused = await page.request.post(daemon.baseURL + skipPath, {
+    data: previous.parameters, headers: { "x-mission-operation-surface": "inbox" },
+  });
+  expect(refused.status()).toBe(409);
+  expect(await refused.json()).toMatchObject({ error: expect.stringContaining("Stage skips are unavailable") });
+  const unchanged = async () => {
+    const detail = await api<WorkflowRunDetail>(daemon, detailPath);
+    expect(detail.run.disabledNodeIds ?? []).toEqual([]);
+    expect(detail.submissions).toHaveLength(1);
+  };
+  await unchanged();
+  await expectNoSessionSkip(daemon, sessionId, runId, previous);
+  await unchanged();
+
+  await capture(page, "ledger-judge-finding");
+
+  await ledgerPreview(daemon, false);
+  await expect(skip).toBeVisible();
+  const accepted = page.waitForResponse(response => response.url().endsWith(skipPath));
+  await skip.click();
+  expect((await accepted).ok()).toBe(true);
+  expect((await api<WorkflowRunDetail>(daemon, detailPath)).run.disabledNodeIds).toEqual(["reviewer"]);
+});
+
+test("stage ledger hides recovery and failure evidence until current detail is available", async ({ dashboard: page, daemon }) => {
+  const { runId } = await seedOwedRun(page, daemon);
+  await preview(daemon);
+  await ledgerPreview(daemon);
+  const detailPath = `/api/workflow-runs/${runId}`;
+  const selected = card(page);
+  const progress = selected.getByRole("region", { name: "Stage progress" });
+  const start = selected.getByRole("button", { name: "Start next round", exact: true });
+  const evidence = selected.getByText("Failure evidence", { exact: true });
+  const loaded = page.waitForResponse(reply => reply.url().endsWith(`${detailPath}?inbox=stage-ledger`));
+  await mark(page, 1).click();
+  const current = await (await loaded).json() as WorkflowRunDetail;
+  const ledger = current.stageLedger;
+  expect(ledger).toBeTruthy();
+  await expect(progress).toContainText("Changes requested");
+  await expect(start).toBeEnabled();
+  await expect(evidence).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(selected).toBeHidden();
+
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  let response: { status: number; json: object } = { status: 200, json: current };
+  await page.route(url => url.pathname === detailPath && url.searchParams.get("inbox") === "stage-ledger", async route => {
+    await hold;
+    await route.fulfill(response);
+  });
+  const expectStatus = async (label: string) => {
+    await expect(selected.getByRole("status")).toHaveText(`Stage evidence · ${label}`);
+    await expect(progress).toHaveCount(0);
+    await expect(evidence).toHaveCount(0);
+    await expect(start).toHaveCount(0);
+    await expect(selected.getByRole("button", { name: /Preview fresh evidence|Continue|Tell it to push/ })).toHaveCount(0);
+  };
+  try {
+    await mark(page, 1).click();
+    await expectStatus("Loading");
+  } finally {
+    release();
+  }
+  await expect(progress).toContainText("Changes requested");
+  await expect(start).toBeEnabled();
+  await expect(evidence).toBeVisible();
+
+  const cases = [
+    { label: "Unavailable", status: 404, json: { error: "Workflow run unavailable" } },
+    { label: "Unreadable", status: 500, json: { code: "workflow_run_corrupt", error: "Unreadable workflow run" } },
+    { label: "Unavailable", status: 200, json: { ...current, stageLedger: undefined } },
+    { label: "No longer current", status: 200, json: { ...current, stageLedger: { ...ledger, revision: ledger!.revision - 1 } } },
+    { label: "No longer current", status: 200, json: { ...current, stageLedger: { ...ledger, stopKey: "previous-stop" } } },
+  ];
+  for (const { label, status, json } of cases) {
+    await page.keyboard.press("Escape");
+    await expect(selected).toBeHidden();
+    response = { status, json };
+    await mark(page, 1).click();
+    await expectStatus(label);
+  }
+});
+
+for (const width of [1152, 390]) {
+  test(`stage ledger at ${width}px starts exactly one next round with current coverage`, async ({ dashboard: page, daemon }) => {
+    const exclusions = width === 390 ? ["build"] : [];
+    const { runId } = await seedOwedRun(page, daemon, undefined, exclusions.length > 0);
+    await preview(daemon);
+    await ledgerPreview(daemon);
+    if (exclusions.length > 0) {
+      await api(daemon, `/api/workflow-runs/${runId}/set-nodes-disabled`, {
+        requestId: "existing-build-exclusion", nodeIds: exclusions, disabled: true,
+      });
+    }
+    await page.setViewportSize({ width, height: 880 });
+    await mark(page, 1).click();
+    if (width === 390 && !await card(page).isVisible()) {
+      await page.getByRole("option").filter({ hasText: "E2E workflow fixes" }).click();
+    }
+    const progress = card(page).getByRole("region", { name: "Stage progress" });
+    await expect(progress).toContainText("Changes requested");
+    const start = card(page).getByRole("button", { name: "Start next round", exact: true });
+    const open = card(page).getByRole("button", { name: "Open run", exact: true });
+    await expect(start).toHaveText("Start next round");
+    await expect(start).toHaveAttribute("aria-keyshortcuts", "Meta+Enter Control+Enter");
+    const footer = card(page).locator("footer");
+    await expect(card(page).locator(".btn-primary")).toHaveCount(1);
+    const [left, right, row] = await Promise.all([open.boundingBox(), start.boundingBox(), footer.boundingBox()]);
+    expect(left && right && row).toBeTruthy();
+    expect(Math.abs(left!.y - right!.y)).toBeLessThan(2);
+    expect(left!.x).toBeLessThan(right!.x);
+    expect(Math.abs(right!.x + right!.width - row!.x - row!.width)).toBeLessThan(2);
+    await start.focus();
+    await expect(start).toBeFocused();
+    if (exclusions.length > 0) {
+      await expect(card(page)).toContainText("Disabled for this run: Command · build.");
+    }
+    await capture(page, width === 390 ? "ledger-390-existing-exclusion" : "ledger-1152");
+
+    const path = `/api/workflow-runs/${runId}/resubmit`;
+    const posts: string[] = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && request.url().includes(runId)) posts.push(new URL(request.url()).pathname);
+    });
+    if (width === 1152) {
+      const alternative = card(page).getByRole("button", { name: "Preview fresh evidence", exact: true });
+      await alternative.click();
+      const composer = card(page).getByRole("region", { name: "Fresh capture" });
+      const criterion = composer.getByPlaceholder("What must be true for this work to be accepted?");
+      await criterion.fill("Keep the current checks enabled");
+      await criterion.press("Meta+Enter");
+      expect(posts).toEqual([]);
+
+      await composer.getByLabel("Choose workflow evidence images").setInputFiles({
+        name: "ledger-fixture.png", mimeType: "image/png",
+        buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"),
+      });
+      await composer.getByRole("button", { name: "Preview ledger-fixture.png" }).press("Enter");
+      const imagePreview = page.getByRole("dialog", { name: "Preview of ledger-fixture.png" });
+      await expect(imagePreview).toBeVisible();
+      await expectContentClearsBorder(imagePreview);
+      await page.keyboard.press("Meta+Enter");
+      await expect(imagePreview).toBeVisible();
+      expect(posts).toEqual([]);
+      await page.keyboard.press("Escape");
+      await alternative.click();
+
+      // Move the durable revision between selection and dispatch while the displayed stop
+      // is still current in the browser. The daemon must refuse before reserving a round.
+      await page.route(`**${path}`, async route => {
+        const body = route.request().postDataJSON() as { expectedInboxRevision: number };
+        withDaemonDb(daemon, db => db.prepare("UPDATE workflow_runs SET updated_at = max(updated_at, ?) + 1 WHERE id = ?")
+          .run(body.expectedInboxRevision, runId));
+        await route.continue();
+      }, { times: 1 });
+      const refused = page.waitForResponse(response => response.url().endsWith(path));
+      await start.click();
+      expect((await refused).status()).toBe(409);
+      await expect(card(page).getByRole("alert")).toContainText("workflow moved");
+      expect((await api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`)).submissions).toHaveLength(1);
+      posts.length = 0;
+      const refreshed = page.waitForResponse(response => response.url().endsWith(
+        `/api/workflow-runs/${runId}?inbox=stage-ledger`));
+      await publish(daemon, runId, "ledger-new-revision");
+      expect((await refreshed).ok()).toBe(true);
+      await expect(start).toBeEnabled();
+      await start.focus();
+    }
+    const accepted = page.waitForResponse(response => response.url().endsWith(path));
+    if (width === 390) await start.click();
+    else {
+      await page.keyboard.down("Meta");
+      await page.keyboard.down("Enter");
+      await page.keyboard.down("Enter");
+      await page.keyboard.up("Enter");
+      await page.keyboard.up("Meta");
+    }
+    expect((await accepted).ok()).toBe(true);
+    await expect(page.getByRole("status").filter({ hasText: "Round 2 submitted." })).toBeVisible();
+    const after = await api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`);
+    expect(after.submissions.map(submission => submission.round)).toEqual([1, 2]);
+    expect(after.run.disabledNodeIds ?? []).toEqual(exclusions);
+    expect(posts).toEqual([path]);
+  });
+}
+
+test("a workflow receipt follows its submission and clears when the next Inbox action settles", async ({ dashboard: page, daemon }) => {
+  const { runId, sessionId } = await seedOwedRun(page, daemon);
+  await publish(daemon, runId, "receipt-next-round-pass");
+  await preview(daemon);
+  await ledgerPreview(daemon);
+  const sessions = await api<Session[]>(daemon, "/api/sessions");
+  const cwd = sessions.find(session => session.id === sessionId)?.cwd;
+  expect(cwd).toBeTruthy();
+  const token = readFileSync(join(daemon.home, "token"), "utf8").trim();
+  for (const title of ["Review context", "Follow-up report"]) {
+    const response = await fetch(`${daemon.baseURL}/mcp/reports`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-harness-token": token },
+      body: JSON.stringify({ env: {}, cwd, title, body: `${title} is ready to read.` }),
+    });
+    expect(response.ok, await response.text()).toBe(true);
+  }
+  await page.setViewportSize({ width: 1152, height: 880 });
+  await mark(page, 1).click();
+  const inbox = page.getByRole("dialog", { name: "Attention inbox" });
+  const pane = inbox.getByRole("region", { name: "Selected item" });
+  const receipt = inbox.getByRole("status").filter({ hasText: "Round 2 submitted." });
+  const path = `/api/workflow-runs/${runId}/resubmit`;
+  const { promise: releaseResponse, resolve: release } = Promise.withResolvers<void>();
+  await page.route(`**${path}`, async route => {
+    const response = await route.fetch();
+    await releaseResponse;
+    await route.fulfill({ response });
+  }, { times: 1 });
+
+  // The original stop can leave through SSE while the submission's HTTP response is pending.
+  const accepted = page.waitForResponse(response => response.url().endsWith(path));
+  try {
+    await card(page).getByRole("button", { name: "Start next round", exact: true }).click();
+    await expect(card(page)).toBeHidden();
+    await expect(pane.getByRole("button", { name: "Mark read", exact: true })).toBeVisible();
+    await expect(pane).toBeFocused();
+    await expect(receipt).toHaveCount(0);
+    await expect(pane.getByText("Done. Moved on to the next item.")).toHaveCount(0);
+  } finally {
+    release();
+  }
+  expect((await accepted).ok()).toBe(true);
+  await expect(receipt).toHaveText("E2E workflow fixes · Round 2 submitted.");
+  await capture(page, "round-submission-receipt");
+
+  await pane.getByRole("button", { name: "Mark read", exact: true }).click();
+  await expect(pane.getByRole("status")).toHaveText("Done. Moved on to the next item.");
+  await expect(receipt).toHaveCount(0);
+  await capture(page, "report-completion-after-round-receipt");
+  await pane.getByRole("button", { name: "Mark read", exact: true }).click();
+  await expect(inbox).toBeHidden();
 });

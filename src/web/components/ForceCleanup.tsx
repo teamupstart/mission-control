@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   cleanupReasons, type CleanupReceipt, type CleanupReview, type WorktreeCleanupAttentionState,
@@ -54,15 +54,16 @@ export function ForceCleanup({ state, busy, setBusy, report }: {
   const [review, setReview] = useState<CleanupReview>();
   const [running, setRunning] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
-  const pending = useRef<CleanupReview | null>(null);
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      if (pending.current) void cancelForceReview(pending.current);
-    };
-  }, []);
+  const pending = useRef<CleanupReview | "preparing" | null>(null);
+  // The card can outlive inspection mode. A confirmed execution owns busy until it settles.
+  const abandonReview = useEffectEvent(() => {
+    const abandoned = pending.current;
+    if (!abandoned) return;
+    pending.current = null;
+    setBusy(false);
+    if (abandoned !== "preparing") void cancelForceReview(abandoned);
+  });
+  useEffect(() => () => abandonReview(), []);
   useEffect(() => {
     let stale = false;
     void readForceChoices().then(rows => {
@@ -82,20 +83,23 @@ export function ForceCleanup({ state, busy, setBusy, report }: {
 
   async function prepare() {
     if (busy || !targets.length) return;
+    pending.current = "preparing";
     setBusy(true);
     try {
       const next = await prepareCleanup("force", targets);
-      if (!mounted.current) return void cancelForceReview(next);
+      if (!pending.current) return void cancelForceReview(next);
       pending.current = next;
       setReview(next);
     } catch {
+      if (!pending.current) return;
+      pending.current = null;
       report("Couldn’t prepare force removal. Check the current cases again.");
       setBusy(false);
     }
   }
 
   function close() {
-    if (pending.current) void cancelForceReview(pending.current);
+    if (pending.current && pending.current !== "preparing") void cancelForceReview(pending.current);
     pending.current = null;
     setReview(undefined);
     setBusy(false);
@@ -104,7 +108,7 @@ export function ForceCleanup({ state, busy, setBusy, report }: {
 
   async function confirm() {
     const approved = pending.current;
-    if (!approved || approved.expiresAt <= Date.now()) return;
+    if (!approved || approved === "preparing" || approved.expiresAt <= Date.now()) return;
     pending.current = null;
     setRunning(true);
     try {
@@ -124,11 +128,13 @@ export function ForceCleanup({ state, busy, setBusy, report }: {
         <button className="btn btn-danger-ghost" type="button" ref={opener} disabled={busy || !targets.length}
           onClick={() => void prepare()}>Force remove selected…</button>
       </Tooltip>
-      {eligible.length > 0 ? <label>
-        <input type="checkbox" checked={targets.length === eligible.length} disabled={busy}
-          onChange={e => setSelection(e.target.checked ? eligible.map(r => r.issue.id) : [])} />
-        Select all eligible for force removal ({eligible.length})
-      </label> : <span className="dim">Force removal unavailable.{reasons.length === 1 &&
+      {eligible.length > 0 ? <Tooltip label="Select all eligible worktrees on this page for review">
+        <label>
+          <input type="checkbox" checked={targets.length === eligible.length} disabled={busy}
+            onChange={e => setSelection(e.target.checked ? eligible.map(r => r.issue.id) : [])} />
+          Select all eligible for force removal ({eligible.length})
+        </label>
+      </Tooltip> : <span className="dim">Force removal unavailable.{reasons.length === 1 &&
         " " + cleanupReasons[reasons[0] ?? "inspection"]}</span>}
     </div>
     {!eligible.length && reasons.length > 1 && reasons.map(reason => {
@@ -144,12 +150,15 @@ export function ForceCleanup({ state, busy, setBusy, report }: {
         </div>
       </details>;
     })}
-    {eligible.length > 0 && rows.map(({ issue, blocker }) => <label key={issue.id}>
-      <input type="checkbox" aria-label={"Force remove " + issue.path} disabled={busy || blocker !== null}
-        checked={targets.some(t => t.id === issue.id)}
-        onChange={e => setSelection(e.target.checked ? [...selection, issue.id] : selection.filter(id => id !== issue.id))} />
-      <code>{issue.path}</code>{blocker && " · " + cleanupReasons[blocker]}
-    </label>)}
+    {eligible.length > 0 && rows.map(({ issue, blocker }) => <Tooltip key={issue.id}
+      label={blocker === null ? "Include this worktree in the force removal review" : cleanupReasons[blocker ?? "inspection"]}>
+      <label>
+        <input type="checkbox" aria-label={"Force remove " + issue.path} disabled={busy || blocker !== null}
+          checked={targets.some(t => t.id === issue.id)}
+          onChange={e => setSelection(e.target.checked ? [...selection, issue.id] : selection.filter(id => id !== issue.id))} />
+        <code>{issue.path}</code>{blocker && " · " + cleanupReasons[blocker]}
+      </label>
+    </Tooltip>)}
     {review && <Confirmation review={review} cancel={close} confirm={() => void confirm()} running={running} />}
   </div>;
 }

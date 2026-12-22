@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Page } from "@playwright/test";
+import type { Page, Route } from "@playwright/test";
 import type { ServerEvent } from "../../src/shared/types.ts";
 import {
   CleanupHistory, CleanupReceipt, CleanupReview, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, WORKTREE_CLEANUP_ISSUE_LIMIT, type RecoveryIssue,
@@ -630,12 +630,10 @@ test("Settings navigates cleanup cases in both directions and disables navigatio
 });
 
 type CleanupWindow = Window & {
-  cleanupReplay: (frames: Array<[sequence: number, revision: number, visible: boolean] | "reconnect">) => void;
+  cleanupReplay: (frames: Array<[sequence: number, revision: number, visible: boolean] | "reconnect" | "legacy">) => void;
 };
 
-test("recovery ignores duplicate and older sequences and projection revisions, then resets on reconnect", async ({ dashboard, daemon }) => {
-  test.setTimeout(180_000);
-  await seedMissingCases(dashboard, daemon);
+async function installCleanupReplay(dashboard: Page) {
   await dashboard.addInitScript(() => {
     window.EventSource = class extends EventSource {
       constructor(url: string | URL, options?: EventSourceInit) {
@@ -649,6 +647,10 @@ test("recovery ignores duplicate and older sequences and projection revisions, t
           const send = (frame: ServerEvent) => this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(frame) }));
           (window as CleanupWindow).cleanupReplay = frames => {
             for (const frame of frames) {
+              if (frame === "legacy") {
+                send({ type: "worktree_cleanup_changed", state: { ...original, capability: undefined, revision: undefined } });
+                continue;
+              }
               if (frame === "reconnect") {
                 send({ ...snapshot, worktreeCleanupSequence: 3, worktreeCleanupAttention: { ...original, revision: 1 } });
                 continue;
@@ -662,7 +664,12 @@ test("recovery ignores duplicate and older sequences and projection revisions, t
       }
     };
   });
-  // The dashboard fixture is already on Fleet. Install the replay listener before its stream opens.
+}
+
+test("recovery ignores duplicate and older sequences and projection revisions, then resets on reconnect", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  await seedMissingCases(dashboard, daemon);
+  await installCleanupReplay(dashboard);
   await dashboard.reload();
   const mark = (count: number) => dashboard.getByRole("button", { name: new RegExp("^Inbox, " + count + " to answer") });
   await expect(mark(1)).toBeVisible();
@@ -1119,6 +1126,48 @@ async function seedForceCases(dashboard: Page, daemon: DaemonHandle) {
   return { base, rows };
 }
 
+test("abandoned force preparation releases the card and cancels a late review", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  const { base, rows } = await seedForceCases(dashboard, daemon);
+  const row = rows.find(r => r.path.endsWith("/draft"))!;
+  const selection = { id: row.id, generation: row.recovery.generation };
+  const preview = Promise.withResolvers<Route>();
+  const cancellations: unknown[] = [];
+  let executions = 0;
+  await installCleanupReplay(dashboard);
+  await dashboard.route(base + "force-choices", route => route.fulfill({ json: [{ ...selection, blocker: null }] }));
+  await dashboard.route(base + "preview", route => preview.resolve(route));
+  await dashboard.route(base + "cancel", route => {
+    cancellations.push(route.request().postDataJSON());
+    return route.fulfill({ json: { ok: true } });
+  });
+  await dashboard.route(base + "execute", route => {
+    executions++;
+    return route.abort();
+  });
+  await dashboard.reload();
+  await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+  const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  await card.getByRole("checkbox", { name: /Force remove .*draft$/ }).check();
+  await card.getByRole("button", { name: "Force remove selected…" }).click();
+  const route = await preview.promise;
+  const { requestId } = route.request().postDataJSON();
+  await expect(card.getByRole("textbox")).toBeDisabled();
+  await dashboard.evaluate(() => (window as CleanupWindow).cleanupReplay(["legacy"]));
+  const cleanup = card.getByRole("button", { name: /Clean up all flagged/ });
+  await expect(cleanup).toBeEnabled();
+  const token = "d".repeat(64);
+  await route.fulfill({ json: CleanupReview.parse({ requestId, action: "force", token, expiresAt: Date.now() + 120_000,
+    targets: [{ ...selection, caseId: row.recovery.caseId, path: row.path, kind: row.targetKind, repository: null,
+      presence: row.recovery.presence, outcome: "ready", reason: "verified", freedBytes: null, updatedAt: Date.now(),
+      loss: { branch: null, files: 1, ignored: 0, unpublished: null, unlock: false, heldCopy: false } }],
+  }) });
+  await expect.poll(() => cancellations).toEqual([{ requestId, action: "force", token }]);
+  await expect(cleanup).toBeEnabled();
+  await expect(dashboard.getByRole("dialog", { name: /^Permanently remove/ })).toHaveCount(0);
+  expect(executions).toBe(0);
+});
+
 test("force review excludes blocked choices and refuses missing loss, empty and expired approvals", async ({ dashboard, daemon }) => {
   test.setTimeout(180_000);
   const { base, rows } = await seedForceCases(dashboard, daemon);
@@ -1158,6 +1207,10 @@ test("force review excludes blocked choices and refuses missing loss, empty and 
   const action = card.getByRole("button", { name: "Force remove selected…" });
   const all = card.getByRole("checkbox", { name: "Select all eligible for force removal (2)" });
   const blocked = card.getByRole("checkbox", { name: /Force remove .*in-use$/ });
+  await expect(all).toHaveAccessibleDescription("Select all eligible worktrees on this page for review");
+  await expect(card.getByRole("checkbox", { name: /Force remove .*draft$/ }))
+    .toHaveAccessibleDescription("Include this worktree in the force removal review");
+  await expect(blocked).toHaveAccessibleDescription("Checkout may be in use. Check sessions and grants first.");
   await expect(blocked).toBeDisabled();
   await all.check();
   await expect(blocked).not.toBeChecked();

@@ -138,20 +138,22 @@ export class OrdinaryCleanup {
     using resources = new DisposableStack();
     const force: Prepared["force"] = new Map();
     if (request.action === "force") {
-      for (const target of targets) {
+      // Keep each target in its own function scope. On Node 24 the transpiled
+      // using declarations can otherwise rethrow a previous iteration's error.
+      targets.forEach(target => {
         const issue = page.get(target.id)!;
         try {
           const blocker = forceBlocker(issue, this.owners);
-          if (blocker) { target.reason = blocker; continue; }
+          if (blocker) { target.reason = blocker; return; }
           const pause = pauseCleanupRetries(target.generation, () => this.now() < now + 120_000 &&
             this.sweep.cleanupEpoch === epoch && this.enabled() && this.sweep.recoveryEnabled());
-          if (!pause) { target.reason = "occupied"; continue; }
+          if (!pause) { target.reason = "occupied"; return; }
           using pending = new DisposableStack();
           pending.use(pause);
           using reservation = reserveWorktreeCleanup([target.path]);
-          if (!reservation || this.operations.cleanupPending(target.path)) { target.reason = "occupied"; continue; }
+          if (!reservation || this.operations.cleanupPending(target.path)) { target.reason = "occupied"; return; }
           const pin = this.owners[target.kind]!.pin(issue);
-          if (typeof pin === "string") { target.reason = pin; continue; }
+          if (typeof pin === "string") { target.reason = pin; return; }
           pending.use(pin);
           target.loss = ForceLoss.parse(pin.loss);
           force.set(target.id, { pin, fingerprint: pin.fingerprint });
@@ -161,7 +163,7 @@ export class OrdinaryCleanup {
         } catch {
           target.reason = "inspection";
         }
-      }
+      });
     }
     const review = { requestId: request.requestId, action: request.action, targets,
       token: randomBytes(32).toString("hex"), expiresAt: now + 120_000 };

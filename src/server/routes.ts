@@ -129,6 +129,7 @@ import type { FollowUpTaskPort } from "./follow-ups.ts";
 import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
 import { isRecoveryRequestOfRun, resubmitMoveName } from "@shared/workflow-recovery-moves.ts";
+import { SkipWorkflowStageSchema } from "@shared/protocol.ts";
 import { postRecovery, workflowAuthorization } from "./workflows/recovery-move.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
 import { registerWorkflowLibraryMcpRoute } from "./workflows/library-mcp.ts";
@@ -4125,6 +4126,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       ? manager.recoverStaleInspectorGrant(id, data.requestId, data.recoverStaleGrant)
       : manager.recheckInspector(id, data.requestId),
     (manager, run) => ({ run: manager.presentRun(run) })));
+  postRecovery(app, "skip-stage", runRecovery(SkipWorkflowStageSchema,
+    (manager, id, data, c) => {
+      const fromHeadless = c.env?.workflowOrigin?.surface === "headless";
+      return manager.skipStage(id, data, fromHeadless ? "headless" : "inbox",
+        () => fromHeadless ? workflowAuthorization(c)?.() === true : !c.env?.workflowOrigin && isIntentOperator(c));
+    },
+    (_manager, value) => value));
   postRecovery(app, "set-nodes-disabled", runRecovery(SetWorkflowNodesDisabledSchema,
     (manager, id, data) => data.disabled && workflowStageLedgerEnabled() && isRecoveryRequestOfRun(data.requestId, id)
       ? { ok: false, reason: "conflict", message: "Stage skips are unavailable in workflow Inbox recovery." }

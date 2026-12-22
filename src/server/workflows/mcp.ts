@@ -83,7 +83,7 @@ async function withRecoveryChoices(response: Response, mayAct: boolean, registry
     const moves = cards && detail.summary.attention && workflowAttentionMoves(detail, {
       publishable: detail.summary.publishable ?? null, canMessage: !!owner && canMessage(owner),
       stageLedger: workflowStageLedgerEnabled(),
-    });
+    }).filter(move => move.request?.action !== "skip-stage");
     return new Response(JSON.stringify({ ...detail, ...(choices && { recoveryChoices: choices }),
       ...(moves && { attentionMoves: moves }) }), { status: response.status, headers });
   } catch {
@@ -253,6 +253,9 @@ export function registerWorkflowMcpRoutes(
     // (a push changed the Inspector verdict), it is refused rather than run on a stale reading.
     const cards = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
     const route = recoveryRoute(request.action);
+    if (request.action === "skip-stage") {
+      return c.json({ error: "Choose the scoped exception in the Inbox.", code: "operator_only" }, 403);
+    }
     if (workflowStageLedgerEnabled() && request.action === "set-nodes-disabled" && request.parameters.disabled) {
       return c.json({ code: "recovery_not_offered", error: "Stage skips are unavailable in workflow Inbox recovery." }, 409);
     }

@@ -3517,8 +3517,27 @@ passes name their source round, and a missing graph leaves the recorded phase an
 **Start next round** spends one repair round with the currently enabled stages. The card shows
 existing exclusions and keeps the evidence composer available for an explicit fresh packet.
 Command+Enter or Control+Enter invokes the same move when available, with the selected stop and
-revision rechecked by the daemon. The preview removes incident recovery skip offers, including
-the judge repair-limit shortcut. Administrative node controls remain in Runs.
+revision rechecked by the daemon.
+
+In Library, **Optional after execution error** marks a Command or Persona
+as optional for recovery. Publishing freezes that choice on the workflow version. When the
+current attempt records an eligible command timeout or judge provider error, the Inbox offers **Skip … and
+rerun** on that member. One click reserves the disclosed round, grants it if needed, and applies
+the exclusion to this run's repository for its remaining rounds. Required members, failing
+assertions and adverse judge verdicts still need repair. Administrative node controls in Runs
+can re-enable a member for future attempts.
+
+If the checkout or evidence changes after acceptance and before the rerun starts, the reserved
+rerun fails and Mission Control automatically re-enables the member. Start a fresh review with
+the updated evidence.
+
+Runs shows the accepted rerun, the members omitted from the result and the counts for the
+reviewed round. While a scoped exception leaves a member omitted, successful completion and
+activation of the Pull Request action require at least one earned or carried review result.
+A skipped member's routing result earns no proof. Without earned or carried review proof, the
+run stays blocked. Re-enable a member and start a new round to restore review coverage.
+Publication still follows the workflow's completion policy. Turning off the preview hides new
+offers while accepted reruns and their coverage remain recorded.
 
 With **Headless mode** also enabled, the Inbox includes the same ledger for the caller's
 repository. Artifact references use the session's retained-output access rules.

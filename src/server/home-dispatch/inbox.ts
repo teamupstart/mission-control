@@ -1,3 +1,4 @@
+import { workflowCoverageNotice } from "@shared/workflow-stage-exceptions.ts";
 import { projectInboxStageLedger, workflowStageLedgerEnabled } from "../workflows/stage-ledger.ts";
 import { realpathSync } from "node:fs";
 import { basename } from "node:path";
@@ -306,9 +307,12 @@ function historyOf(
 
 function runBlock(deps: Pick<HomeDispatchDeps, "workflows" | "registry">, run: WorkflowRunSummary, resolved: ResolvedCaller): NonNullable<HomeDispatchInboxItem["run"]> {
   const open = workflowRunIsOpen(run.status);
-  const found = open || run.attention ? deps.workflows?.run(run.id) : null;
+  const found = open || run.attention || run.status === "completed" ? deps.workflows?.run(run.id) : null;
   const detail = found?.kind === "found" ? found.detail : null;
   const fixes = fixesFor(deps, run, detail);
+  const sameRepository = sameRepo(resolved.caller.repoRoot, run.repoRoot || detail?.binding.sessionRepoRoot || null);
+  const visibleFixes = fixes?.fixes.filter(fix => sameRepository || !/^(skip|retry)-stage:/.test(fix.id));
+  const coverageNotice = workflowCoverageNotice(detail?.coverage ?? null, run.status === "completed");
   const wantsLedger = run.attention && workflowStageLedgerEnabled() && featureEnabled(HEADLESS_MODE_FLAG_ID)
     && (resolved.allRepos || sameRepo(resolved.caller.repoRoot, run.repoRoot || detail?.binding.sessionRepoRoot || null));
   const stale = detail && (detail.summary.attention?.stopKey !== run.attention?.stopKey || detail.summary.updatedAt !== run.updatedAt);
@@ -326,16 +330,17 @@ function runBlock(deps: Pick<HomeDispatchDeps, "workflows" | "registry">, run: W
     of: run.maxRepairRounds,
     checks: runChecksFor(run.id),
     blockedReason: runBlockedReason(run),
+    ...(coverageNotice && { coverageNotice }),
     ...(run.attention ? { attention: run.attention } : {}),
     // Daemon-counted, as the dashboard counts them, so the pane does no round arithmetic.
     ...(featureEnabled(HEADLESS_MODE_FLAG_ID)
-      ? { rounds: workflowRoundFigures(run, fixes?.fixes.some((fix) => fix.runnable) ?? false) }
+      ? { rounds: workflowRoundFigures(run, visibleFixes?.some((fix) => fix.runnable) ?? false) }
       : {}),
     reviewers: reviewerRowsFor(run.id),
     ...stagesOf(open ? detail : null),
     ...(ledger && { stageLedger: ledger }),
     ...(stageLedgerState && { stageLedgerState }),
-    ...fixes,
+    ...(fixes && visibleFixes?.length ? { runId: fixes.runId, fixes: visibleFixes } : {}),
   };
 }
 

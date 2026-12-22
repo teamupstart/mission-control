@@ -6,6 +6,9 @@
  * (`recoveryChoicesFor` below, read through `get_workflow_run`) both consume it, so the two
  * cannot offer different choices for the same run. Browser-safe: no `node:` imports.
  */
+import { stageExceptionOffer, stageExceptionReplay } from "./workflow-stage-exceptions.ts";
+import type { SkipWorkflowStage } from "./protocol.ts";
+import { verdictAuthor } from "./workflow.ts";
 import type { InboxMessageKind } from "./inbox.ts";
 import type { WorkflowDelivery, WorkflowRecoveryOperation, WorkflowRunDetail } from "./workflow.ts";
 import { workflowRunGaveUp } from "./workflow.ts";
@@ -1010,6 +1013,7 @@ export type AttentionRequest =
   | RecoveryMoveRequest
   | { action: "submit"; bindingId: string; parameters: { requestId: string } }
   | { action: "inbox-message"; sessionId: string; parameters: { kind: "continue" | "push"; runId: string } }
+  | { action: "skip-stage"; runId: string; parameters: SkipWorkflowStage }
   | { action: "cancel-and-publish"; runId: string; parameters: { requestId: string } }
   | { action: "set-nodes-disabled"; runId: string; parameters: { requestId: string; nodeIds: string[]; disabled: true } }
   | { action: "recover-evidence" | "retry-evidence-readiness" | "override-evidence-readiness";
@@ -1031,6 +1035,7 @@ export interface WorkflowAttentionMove {
   link: string | null;
   mode: "session" | "dashboard-only";
   nextRound?: number;
+  skipStage?: { nodeId: string; round: number };
   explanation?: string;
 }
 
@@ -1097,6 +1102,35 @@ export function workflowAttentionMoves(detail: WorkflowRunDetail, facts: Workflo
     }
     descriptor(runNextMove(detail));
     descriptor(captureAlternativeMove(detail));
+    if (phase === "capture_interrupted") {
+      const latest = orderedSubmissions(detail).at(-1);
+      const exception = detail.stageExceptions?.find(operation => operation.submissionId === latest?.id);
+      if (exception && latest?.status === "failed") {
+        add(`retry-stage:${exception.nodeId}`, `Retry reserved round ${exception.round}`, {
+          action: "skip-stage", runId, parameters: stageExceptionReplay(exception),
+        });
+      }
+    }
+    const skip = facts.stageLedger && stageExceptionOffer(detail);
+    if (skip) {
+      if (!skip.parameters.grant && !moves.some(move => move.nextRound !== undefined)) {
+        moves.push({
+          id: "start-next-round", label: "Start next round", input: null, mode: "session", link: null,
+          nextRound: skip.round,
+          explanation: "Captures current evidence and spends one repair round with the currently enabled stages.",
+          request: { action: "resubmit", runId, parameters: {
+            requestId: key(`next-${detail.summary.updatedAt}`), resubmitUnchanged: true,
+            expectedSubmissionId: skip.attempt.submissionId, expectedInboxStopKey: stopKey,
+            expectedInboxRevision: detail.summary.updatedAt,
+          } },
+        });
+      }
+      const id = `skip-stage:${skip.node.id}`;
+      add(id, `Skip ${verdictAuthor(skip.node)} and rerun`, { action: "skip-stage", runId, parameters: skip.parameters });
+      const offered = moves.at(-1)!;
+      offered.skipStage = { nodeId: skip.node.id, round: skip.round };
+      offered.explanation = skip.explanation + ` Reduced coverage. ${verdictAuthor(skip.node)} will be unverified.`;
+    }
     if (detail.evidenceRecovery) {
       const { submissionId, label } = detail.evidenceRecovery;
       add("recover-evidence", label, { action: "recover-evidence", runId, submissionId,

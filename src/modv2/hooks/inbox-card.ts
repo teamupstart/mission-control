@@ -312,7 +312,8 @@ export function needsYouCard(item: HomeDispatchInboxItem, paneColumns: number, n
     key: `needs:${item.taskId}`,
     label: `${plain(item.title)}, needs you`,
     heading: heading(glyphFor("waiting"), item.title, columns),
-    lines: [...description, ...stageEvidence, ...(rounds ? [rounds] : []), ...(item.history ? [historyLine(item.history, columns)] : []), ...(question ? [[span(clip(plain(question), columns * QUESTION_LINES), "plain")]] : [])],
+    lines: [...description, ...stageEvidence,
+      ...(item.run?.coverageNotice ? wrap(plain(item.run.coverageNotice), columns).map(line => [span(line, "meta")]) : []), ...(rounds ? [rounds] : []), ...(item.history ? [historyLine(item.history, columns)] : []), ...(question ? [[span(clip(plain(question), columns * QUESTION_LINES), "plain")]] : [])],
     attention: true,
     follow: { taskId: item.taskId, title: item.title },
   };

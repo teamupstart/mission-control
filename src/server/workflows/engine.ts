@@ -1,3 +1,5 @@
+import { disabledWorkflowMembers } from "@shared/workflow.ts";
+import { workflowCoverage, workflowCoverageNotice } from "@shared/workflow-stage-exceptions.ts";
 import { liveRun, LiveRunDraining } from "../live-run.ts";
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { isRepositoryReviewProvider, PERSONA_WORKLOAD_PROMPT_CHARS } from "@shared/repository-access.ts";
@@ -549,10 +551,6 @@ function judgeRepairSkipVerdict(name: string, limit: number): PersonaVerdict {
   return { verdict: "pass", summary, approvalDetails: { reason: summary, evidence: [] }, confidence: 1 };
 }
 
-/** The operator-disabled set, tolerant of rows written before the column existed. */
-function disabledNodes(run: WorkflowRun): readonly string[] {
-  return run.disabledNodeIds ?? [];
-}
 
 function judgePauseLimit(attempt: WorkflowNodeAttempt): number | null {
   const { output } = attempt;
@@ -830,7 +828,7 @@ export class WorkflowEngine {
         let verdict = parsed.data;
         const pausedJudgeLimit = judgePauseLimit(completed);
         if (isPersona(verdictNode) && pausedJudgeLimit !== null) {
-          if (!disabledNodes(run).includes(verdictNode.id)) {
+          if (!disabledWorkflowMembers(run).includes(verdictNode.id)) {
             this.store.blockForJudgeRepairLimit(run, verdictNode.id, verdictNode.persona.name,
               pausedJudgeLimit, this.now());
             this.onRunChanged(run.id);
@@ -874,6 +872,7 @@ export class WorkflowEngine {
         if (target.kind === "session_action") {
           const latest = this.store.latestAttemptForNode(submission.id, target.id);
           if (latest && latest.state !== "cancelled") continue;
+          if (target.action.completion.kind === "pull_request" && this.blockUnverifiedException(submission, version)) return;
           activatedActions.push(target.id);
           continue;
         }
@@ -1111,6 +1110,7 @@ export class WorkflowEngine {
         if (!receipt) continue;
         const edge = incoming.find((item) => item.id === receipt.edgeId)!;
         const endOutcome = edge.sourcePort === "fail" ? "fail" : "pass";
+        if (endOutcome === "pass" && this.blockUnverifiedException(submission, version)) return;
         const attempt = this.store.insertAttempt({
           id: randomUUID(),
           submissionId: submission.id,
@@ -1144,6 +1144,22 @@ export class WorkflowEngine {
     }
   }
 
+  private blockUnverifiedException(submission: WorkflowSubmission, version: WorkflowVersion): boolean {
+    const stageExceptions = this.store.stageExceptions(submission.runId);
+    if (!stageExceptions.some(operation => operation.round <= submission.round)) return false;
+    const coverage = workflowCoverage({ version, stageExceptions,
+      submissions: this.store.listSubmissions(submission.runId), attempts: this.store.listAttemptsForRun(submission.runId) });
+    if (!coverage?.omitted.length || coverage.counts.earned + coverage.counts.carried > 0) return false;
+    const error = "The round has no remaining review proof. Re-enable a member and start a new round.";
+    const now = this.now();
+    this.store.transact(() => {
+      this.store.setSubmissionState(submission.id, "failed", now);
+      this.store.setRunState(submission.runId, "blocked", "infrastructure_error", { error }, now);
+    });
+    this.onRunChanged(submission.runId);
+    return true;
+  }
+
   private settleEnd(submission: WorkflowSubmission, version: WorkflowVersion, endOutcome: "pass" | "fail", output: WorkflowJson): void {
     const { id, runId } = submission;
     if (this.settlingEnds.has(id)) return;
@@ -1164,6 +1180,14 @@ export class WorkflowEngine {
         this.store.transact(() => {
           this.store.setSubmissionState(id, status, now);
           this.store.setRunState(runId, status, passed ? "complete" : "failed_outcome", output, now);
+          const stageExceptions = this.store.stageExceptions(runId);
+          if (stageExceptions.length) {
+            const coverage = workflowCoverage({ version, stageExceptions,
+              submissions: this.store.listSubmissions(runId), attempts: this.store.listAttemptsForRun(runId) });
+            this.store.appendEvent(runId, "stage_exception_coverage", {
+              submissionId: id, coverage: jsonValue(coverage), notice: workflowCoverageNotice(coverage, passed),
+            }, now);
+          }
         });
       }
       this.onRunChanged(runId);
@@ -1339,7 +1363,7 @@ export class WorkflowEngine {
     // now, so the set is current; an attempt that already started keeps its real outcome,
     // which is exactly the "has not reached that phase yet" boundary.
     const skipDisabled = (currentRun: WorkflowRun): boolean => {
-      if (!isVerdictNode(node) || !disabledNodes(currentRun).includes(node.id)) return false;
+      if (!isVerdictNode(node) || !disabledWorkflowMembers(currentRun).includes(node.id)) return false;
       // An interrupted automatic review already started. A later toggle cannot
       // supply a pass in place of its missing aggregate.
       if (isCheck(node) && node.slot === "inspector" && this.store.hasInspectorReservation(initial.id)) return false;
@@ -1463,6 +1487,8 @@ export class WorkflowEngine {
     const reviewContext = { ...context.data, evidence: reviewEvidence };
     const citations = frozenPersonaCitations(reviewEvidence,
       new Set(images.map(image => image.id)));
+    const omissions = version.graph.nodes.filter(isVerdictNode).filter(member => disabledWorkflowMembers(run).includes(member.id))
+      .map(member => ({ id: member.id, name: verdictAuthor(member) }));
     const renderPrompt = (evidenceNotes: "full" | "brief") => buildPersonaPrompt(
       node.persona,
       reviewContext,
@@ -1471,6 +1497,7 @@ export class WorkflowEngine {
       claimed.reviewInput,
       citations,
       evidenceNotes,
+      omissions,
     );
     const maxPromptChars = readRepository ? PERSONA_WORKLOAD_PROMPT_CHARS : Infinity;
     const fullPrompt = renderPrompt("full");
@@ -1993,6 +2020,10 @@ export class WorkflowEngine {
       this.onRunChanged(run.id);
       return;
     }
+    const exception = priorPass === undefined && judgeRepairSkip === undefined
+      ? this.store.stageExceptions(run.id).findLast(operation =>
+        operation.nodeId === node.id && operation.liftedAt === undefined && operation.round <= submission.round)
+      : undefined;
     const receiptPayload = jsonValue({
       outcome: verdict.verdict,
       persona: author,
@@ -2004,7 +2035,7 @@ export class WorkflowEngine {
         ? { outcome: verdict.verdict, reusedPassAttemptId: priorPass.id }
         : judgeRepairSkip !== undefined
           ? { outcome: verdict.verdict, judgeRepairSkip }
-          : { outcome: verdict.verdict, disabled: true }),
+          : { outcome: verdict.verdict, disabled: true, ...(exception && { stageExceptionRequestId: exception.requestId }) }),
       receipts: edgesFrom(version.graph, node.id, verdict.verdict).map((edge) => ({
         edgeId: edge.id,
         payload: receiptPayload,
@@ -2331,7 +2362,8 @@ export class WorkflowEngine {
           ...(result.commandTimeoutMs && { commandTimeoutMs: result.commandTimeoutMs }),
           ...(result.workingSubpath !== undefined && { workingSubpath: result.workingSubpath }) })
         : undefined;
-      this.handleInfrastructureFailure(claimed, run.id, result.reason, false, output);
+      this.handleInfrastructureFailure(claimed, run.id, result.reason, false, output, null,
+        result.failureKind);
       return;
     }
 
@@ -2759,6 +2791,7 @@ export class WorkflowEngine {
     exhausted = false,
     output?: WorkflowNodeAttempt["output"],
     transport: PersonaTransportFailure | null = null,
+    failureKind?: WorkflowNodeAttempt["failureKind"],
   ): void {
     const currentRun = this.store.getRun(runId);
     const currentSubmission = this.store.getSubmission(attempt.submissionId);
@@ -2790,6 +2823,7 @@ export class WorkflowEngine {
       state: "error",
       error: reason,
       output,
+      failureKind,
     }, this.now());
     if (this.blockedByUnresolvedLease(attempt, runId, reason)) return;
     if (!exhausted && this.infraAttemptsSpent(attempt) < MAX_INFRA_ATTEMPTS) {
@@ -2830,10 +2864,16 @@ export class WorkflowEngine {
     const run = this.store.getRunMetadata(runId);
     const gate = run && workflowInspectorGate({ status: run.status, phase: run.currentPhase, gateState: run.gateState });
     this.store.transact(() => {
+      const failed = this.store.getAttempt(attempt.id);
+      if (classified && failed?.state === "error") {
+        this.store.finishAttempt(attempt.id, {
+          state: "error", error: failed.error, output: failed.output, failureKind: "judge_provider",
+        }, now);
+      }
       this.store.setSubmissionState(attempt.submissionId, "failed", now);
       this.store.setRunState(runId, "blocked", "infrastructure_error", withInspectorGate({
         nodeId: attempt.nodeId, attempts, error,
-        ...((classified || attempt.reviewInput?.autoInfrastructureRetry) && { failedAttemptId: attempt.id }),
+        ...((classified || failed?.failureKind || attempt.reviewInput?.autoInfrastructureRetry) && { failedAttemptId: attempt.id }),
         ...(classified && { transport: classified }),
         ...(coolOff !== undefined && { retryAt: now + coolOff }),
       }, gate), now);
@@ -3211,7 +3251,7 @@ export class WorkflowEngine {
   private restoreJudgePause(run: WorkflowRun, submission: WorkflowSubmission, version: WorkflowVersion): boolean {
     if (run.currentPhase === "judge_repair_limit") return true;
     if (run.status !== "running") return false;
-    const disabled = disabledNodes(run);
+    const disabled = disabledWorkflowMembers(run);
     const pending = version.graph.nodes.filter(isPersona).some((node) => {
       if (disabled.includes(node.id)) return false;
       const attempt = this.store.latestAttemptForNode(submission.id, node.id);

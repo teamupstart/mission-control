@@ -13,7 +13,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
-import { api, seedOwedRun, seedRoundLimitedRun } from "../fixtures/round-limited-run.ts";
+import { api, seedOwedRun, seedRoundLimitedRun, seedScopedCommandStop } from "../fixtures/round-limited-run.ts";
 
 test.use({ legacyInbox: false });
 test.beforeEach(() => test.setTimeout(180_000));
@@ -782,4 +782,89 @@ test("a workflow receipt follows its submission and clears when the next Inbox a
   await capture(page, "report-completion-after-round-receipt");
   await pane.getByRole("button", { name: "Mark read", exact: true }).click();
   await expect(inbox).toBeHidden();
+});
+
+test("one scoped exception grants the disclosed round, preserves the sibling and shows reduced coverage", async ({ dashboard: page, daemon }) => {
+  const { runId, bindingId } = await seedScopedCommandStop(page, daemon, true);
+  const path = `/api/workflow-runs/${runId}`;
+  const detail = () => api<WorkflowRunDetail>(daemon, path);
+  await mark(page, 1).click();
+  const ledger = card(page).getByRole("region", { name: "Stage progress" });
+  const skip = ledger.getByRole("button", { name: /^Skip .*build.* and rerun$/i });
+  await expect(skip).toBeVisible();
+  await expect(ledger).toContainText("Starts round 3 and grants one repair round");
+  await expect(ledger).toContainText("Reduced coverage");
+  await capture(page, "stage-exception-offer");
+
+  const forwarded = page.waitForResponse(response => response.url().endsWith(`${path}/skip-stage`));
+  await skip.click();
+  const reply = await forwarded;
+  expect(reply.ok(), await reply.text()).toBe(true);
+  const request = reply.request().postDataJSON();
+  await expect(page.getByRole("status").filter({ hasText: "Round 3 queued." })).toBeVisible();
+  await capture(page, "stage-exception-receipt");
+  expect(await api(daemon, `${path}/skip-stage`, request)).toMatchObject({ idempotent: true });
+  await expect.poll(async () => (await detail()).run.status).toBe("completed");
+
+  const finished = await detail();
+  expect(finished.submissions.map(submission => submission.round)).toEqual([2, 3]);
+  expect(finished.run.disabledNodeIds).toEqual(["build"]);
+  expect(finished.run.maxRepairRounds).toBe(2);
+  expect(finished.binding.id).toBe(bindingId);
+  expect(finished.binding.maxRepairRounds).toBe(1);
+  expect(finished.stageExceptions).toHaveLength(1);
+  expect(finished.coverage).toMatchObject({ counts: { earned: 1, skipped: 1 },
+    omitted: [{ nodeId: "build", failedRound: 2 }] });
+  expect(finished.attempts.find(attempt => attempt.id === request.failedAttemptId)?.failureKind).toBe("command_timeout");
+  expect(finished.attempts.find(attempt => attempt.submissionId === finished.submissions[1]?.id
+    && attempt.nodeId === "reviewer")?.runner).not.toBeNull();
+  await page.keyboard.press("Escape");
+  await page.goto(daemon.baseURL + "/#/runs/" + runId);
+  await expect(page.getByRole("region", { name: "Review coverage" })).toContainText("Completed with reduced coverage");
+  await capture(page, "stage-exception-reduced-coverage");
+});
+
+test("stage exception refuses a stale checkout without spending a round", async ({ dashboard: page, daemon }) => {
+  const { runId, sessionId } = await seedScopedCommandStop(page, daemon);
+  await mark(page, 1).click();
+  const skip = card(page).getByRole("button", { name: /^Skip .*build.* and rerun$/i });
+  await expect(skip).toBeVisible();
+  await changeCheckout(daemon, sessionId);
+  await skip.click();
+  await expect(card(page).getByRole("alert")).toContainText("checkout or staged evidence changed");
+  const detail = await api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`);
+  expect(detail.stageExceptions).toEqual([]);
+  expect(detail.run.disabledNodeIds).toEqual([]);
+  expect(detail.submissions).toHaveLength(1);
+});
+
+test("Library publishes optional recovery policy without changing the run's pinned version", async ({ dashboard: page, daemon }) => {
+  const { runId } = await seedOwedRun(page, daemon, undefined, true);
+  await preview(daemon);
+  await ledgerPreview(daemon);
+  const path = `/api/workflow-runs/${runId}`;
+  const before = await api<WorkflowRunDetail>(daemon, path);
+  await page.goto(`${daemon.baseURL}/#/library/workflows/${before.version!.workflowId}`);
+  const optional = page.getByRole("checkbox", { name: /Optional after execution error for .*build/i });
+  await expect(optional).toBeVisible();
+  const description = page.getByText("Deterministic gate · passes when no command is configured here", { exact: true });
+  const descriptionBox = await description.boundingBox();
+  const optionBox = await optional.boundingBox();
+  expect(optionBox!.y).toBeGreaterThanOrEqual(descriptionBox!.y + descriptionBox!.height);
+  await expect(optional).not.toBeChecked();
+  await optional.check();
+  await expect(optional).toBeChecked();
+  const publishButton = page.getByRole("button", { name: "Publish", exact: true });
+  await expect(publishButton).toBeEnabled();
+  const installed = page.waitForResponse(response =>
+    response.request().method() === "POST" && response.url().endsWith(`/api/workflows/${before.version!.workflowId}/publish`));
+  await publishButton.click();
+  const published = await installed;
+  expect(published.ok(), await published.text()).toBe(true);
+  const { version } = await published.json() as { version: NonNullable<WorkflowRunDetail["version"]> };
+  expect(version.graph.nodes.find(node => node.id === "build")).toMatchObject({ optionalForRecovery: true });
+  const pinned = await api<WorkflowRunDetail>(daemon, path);
+  expect(pinned.version?.id).toBe(before.version?.id);
+  expect(pinned.version?.graph.nodes.find(node => node.id === "build")).not.toHaveProperty("optionalForRecovery");
+  await capture(page, "stage-exception-authoring");
 });

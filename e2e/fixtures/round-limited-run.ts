@@ -1,3 +1,4 @@
+import { withDaemonDb } from "./daemon-db.ts";
 import { expect, type Page } from "@playwright/test";
 import type { LlmRunnerId } from "../../src/shared/llm.ts";
 import type { DaemonHandle } from "./daemon.ts";
@@ -46,7 +47,7 @@ export interface RoundLimitedRun {
 }
 
 /** A preview review waiting for the operator to resubmit after the first round. */
-export async function seedOwedRun(page: Page, daemon: DaemonHandle, reviewerRunner?: LlmRunnerId, includeCommand = false): Promise<RoundLimitedRun> {
+export async function seedOwedRun(page: Page, daemon: DaemonHandle, reviewerRunner?: LlmRunnerId, includeCommand = false, optionalCommand = false): Promise<RoundLimitedRun> {
   await dispatch(page, daemon);
   let sessionId = "";
   await expect
@@ -66,7 +67,7 @@ export async function seedOwedRun(page: Page, daemon: DaemonHandle, reviewerRunn
     draft: {
       nodes: [
         { id: "session-node", kind: "session", position: { x: 0, y: 0 } },
-        ...(includeCommand ? [{ id: "build", kind: "check", slot: "build", position: { x: 110, y: 0 } }] : []),
+        ...(includeCommand ? [{ id: "build", kind: "check", slot: "build", position: { x: 110, y: 0 }, ...(optionalCommand ? { optionalForRecovery: true } : {}) }] : []),
         { id: "reviewer", kind: "persona", personaId: reviewer.id, position: { x: 220, y: 0 } },
         { id: "end-node", kind: "end", outcome: "Approved", position: { x: 440, y: 0 } },
       ],
@@ -108,5 +109,31 @@ export async function seedRoundLimitedRun(page: Page, daemon: DaemonHandle, revi
   });
   expect(refused.status).toBe(409);
   await expect.poll(async () => statusOf(daemon, runId), { message: "the refusal should block the run" }).toBe("blocked");
+  return seeded;
+}
+
+/** Seed the same typed timeout the command executor persists, on a real captured checkout. */
+export async function seedScopedCommandStop(page: Page, daemon: DaemonHandle, requireGrant = false) {
+  for (const id of ["workflow-inbox-cards", "workflow-inbox-stage-ledger", "headless-mode"]) {
+    await api(daemon, "/api/feature-flags", { kind: "flag", id, enabled: true }, "PUT");
+  }
+  const seeded = await seedOwedRun(page, daemon, undefined, true, true);
+  const { runId } = seeded;
+  withDaemonDb(daemon, db => {
+    const submission = db.prepare("SELECT id FROM workflow_submissions WHERE run_id = ?").get(runId)!;
+    const attempt = db.prepare("SELECT id FROM workflow_node_attempts WHERE submission_id = ? AND node_id = 'build'").get(submission.id)!;
+    db.prepare("DELETE FROM workflow_node_attempts WHERE submission_id = ? AND node_id = 'reviewer'").run(submission.id);
+    db.prepare("UPDATE workflow_submissions SET status = 'failed', round = ? WHERE id = ?")
+      .run(requireGrant ? 2 : 1, submission.id);
+    db.prepare(`UPDATE workflow_node_attempts SET state = 'error', verdict_json = NULL, error = 'Command timed out',
+      failure_kind = 'command_timeout', output_json = ? WHERE id = ?`).run(JSON.stringify({ commandTimeoutMs: 600000 }), attempt.id);
+    db.prepare(`UPDATE workflow_runs SET status = 'blocked', current_phase = 'infrastructure_error',
+      gate_state_json = ? WHERE id = ?`).run(JSON.stringify({
+      nodeId: "build", failedAttemptId: attempt.id, attempts: 1, error: "Command timed out",
+    }), runId);
+  });
+  await api(daemon, `/api/workflow-runs/${runId}/set-persona-directive`, {
+    nodeId: "reviewer", requestId: "scoped-exception-reviewer", feedback: "E2E_DIRECTIVE_PASS_VERDICT",
+  });
   return seeded;
 }

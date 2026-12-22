@@ -90,6 +90,12 @@ Claude's deep, balanced, and cheap fallbacks use Opus 5.5, Sonnet 5, and Haiku 4
 `gemini-2.5-pro`, `gemini-2.5-flash`, and `gemini-2.5-flash-lite`. Saved
 model choices remain pinned to the exact id the operator selected.
 
+Claude Code 2.1.354 and later support `claude-opus-5-6` and `claude-sonnet-5-6` for tasks and
+residents. Both default to a 1 million token context window and support `low`, `medium`, `high`,
+`xhigh`, and `max` effort, with `medium` as the provider default. Mission Control uses the
+installed Claude Code's resolution of the `opus` and `sonnet` aliases when it discovers the
+catalog. [Claude Code model configuration](https://code.claude.com/docs/en/model-config)
+
 Whatever route a provider and a model arrive by - a saved config, an environment variable, an
 upgrade, a hand-edited blob - a job never spawns on a pair its provider cannot honour. A model id
 positively known to belong to the *other* provider is replaced with this provider's own cheap

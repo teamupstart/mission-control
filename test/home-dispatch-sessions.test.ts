@@ -810,6 +810,98 @@ test("a pending read answers nothing when the session re-registered from another
   }
 });
 
+test("the pending read's real wait fits the mod's request deadline, and the lifetime outlasts a read waiting on it", async () => {
+  const { REQUEST_DEADLINE_MS } = await import("../src/modv2/hooks/daemon.ts");
+  assert.ok(pendingView.REPO_SETUP_PENDING_READ_WAIT_MS > 3_000, "the wait is longer than the old 3 s, which dropped slow views");
+  assert.ok(
+    pendingView.REPO_SETUP_PENDING_READ_WAIT_MS + pendingView.REPO_SETUP_PENDING_STOP_WAIT_MS <= REQUEST_DEADLINE_MS - 1_000,
+    `the read answers at its cap, ${pendingView.REPO_SETUP_PENDING_READ_WAIT_MS} ms, plus the stop wait, with a second to spare inside the mod's ${REQUEST_DEADLINE_MS} ms deadline`,
+  );
+  assert.ok(
+    pendingView.REPO_SETUP_PENDING_LIFETIME_MS >= pendingView.REPO_SETUP_PENDING_READ_WAIT_MS + 30_000,
+    "a read that began 30 s after the deadline still has its whole wait before the entry leaves",
+  );
+});
+
+test("a view slower than the old 3 s read wait but under the cap still answers the block, and nothing is left running", async () => {
+  const dir = needsSetup("slower-than-3s");
+  const { repoSetupView } = await import("../src/server/repo-setup/state.ts");
+  const real = await repoSetupView(dir);
+  const open = deferred<unknown>();
+  const signals: AbortSignal[] = [];
+  setRepoSetup(true);
+  // The real timing stays: no override of the read wait or the lifetime.
+  sessions.setRepoSetupRegistrationViewForTesting({
+    view: (_root, options) => {
+      if (options.signal) signals.push(options.signal);
+      return open.promise as never;
+    },
+  });
+  const opener = setTimeout(() => open.resolve(real), 3_500);
+  try {
+    const first = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "slower", cwd: dir }))).json());
+    assert.equal(first.repoSetupPending, true);
+    const started = Date.now();
+    const read = await pendingRead({ sessionId: "slower" });
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed >= 2_500 && elapsed < pendingView.REPO_SETUP_PENDING_READ_WAIT_MS, `the read waited for the view, ${elapsed} ms`);
+    assert.equal(
+      repoSetupShared.HomeRepoSetupPendingAnswerSchema.parse(await read.json()).repoSetup?.repoName,
+      "slower-than-3s",
+      "a view slower than 3 s is not lost",
+    );
+    assert.equal(signals.some((signal) => signal.aborted), false, "the read does not stop a view that finished");
+    pendingView.dropPendingRepoSetupView("slower");
+    assert.ok(signals.length > 0 && signals.every((signal) => signal.aborted), "the entry's end stops everything the view started");
+  } finally {
+    clearTimeout(opener);
+    open.resolve(real);
+    sessions.setRepoSetupRegistrationViewForTesting(null);
+    pendingView.dropPendingRepoSetupView("slower");
+    setRepoSetup(false);
+  }
+});
+
+test("a view still running at the read's cap answers {}, and its git calls stop with the read", async () => {
+  const dir = needsSetup("past-the-cap");
+  const { repoSetupView } = await import("../src/server/repo-setup/state.ts");
+  const real = await repoSetupView(dir);
+  assert.equal(real.prompt.show, true);
+  const never = deferred<unknown>();
+  const signals: AbortSignal[] = [];
+  setRepoSetup(true);
+  // A short cap stands in for the real 8 s, which the constants test above pins.
+  pendingView.setRepoSetupPendingTimingForTesting({ readWaitMs: 400, lifetimeMs: 60_000 });
+  sessions.setRepoSetupRegistrationViewForTesting({
+    view: (_root, options) => {
+      if (options.signal) signals.push(options.signal);
+      return never.promise as never;
+    },
+  });
+  try {
+    const first = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "capped", cwd: dir }))).json());
+    assert.equal(first.repoSetupPending, true);
+    // A valid, showing view that arrives just after the 400 ms cap, which the read has already answered {} for.
+    const late = setTimeout(() => never.resolve(real), 600);
+    const started = Date.now();
+    const read = await pendingRead({ sessionId: "capped" });
+    clearTimeout(late);
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed >= 350 && elapsed < 2_000, `the read waited its 400 ms cap, then answered: ${elapsed} ms`);
+    assert.deepEqual(await read.json(), {});
+    assert.equal(pendingView.hasPendingRepoSetupView("capped"), false, "the read that reached its cap ended the entry");
+    assert.ok(signals.length > 0 && signals.every((signal) => signal.aborted), "no git call outlives the read that waited on it");
+    never.resolve(real);
+    assert.deepEqual(await (await pendingRead({ sessionId: "capped" })).json(), {}, "a result that arrives after the cap is not answered");
+  } finally {
+    never.resolve(null);
+    sessions.setRepoSetupRegistrationViewForTesting(null);
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+    pendingView.dropPendingRepoSetupView("capped");
+    setRepoSetup(false);
+  }
+});
+
 test("registration returns at the real 500 ms budget while the setup view is still running", async () => {
   const dir = needsSetup("real-budget");
   // Each tree listing takes 4 s, so a registration that waited for the view could not answer in 2 s.

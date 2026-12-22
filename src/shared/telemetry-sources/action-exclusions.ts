@@ -7,6 +7,7 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/mcp/questions/list", "Read-only outstanding-question query for the calling session."],
   ["POST", "/mcp/tasks/list", "Read-only saved-task query with filters and pagination; no task is launched, modified or reordered."],
   ["POST", "/mcp/tasks/get", "Read-only saved-task configuration query; no task is launched, modified or reordered."],
+  ["POST", "/mcp/work-streams/list", "Read-only open work-stream catalog query with pagination; mutates no work stream or task state."],
   ["POST", "/mcp/plan-publication", "Read-only plan-publication ownership query; no plan is published by this operation."],
   ["POST", "/mcp/plans/context", "Read-only managed-plan policy and repository query; not a publication or action outcome."],
   ["POST", "/mcp/plans/read", "Read-only exact revision or catalog query; not a publication or action outcome."],

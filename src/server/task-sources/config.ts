@@ -29,13 +29,7 @@ export class TaskSourceWorkStreamError extends Error {
 
 /** The configured sources, with schema defaults applied over whatever was stored. */
 export function getTaskSourcesConfig(): TaskSourcesConfig {
-  const parsed = TaskSourcesConfigSchema.parse(getAppConfig(CONFIG_ENTRY) ?? {});
-  return {
-    sources: parsed.sources.map((source) => ({
-      ...source,
-      defaults: { ...source.defaults, workStreamId: source.defaults.workStreamId ?? null },
-    })),
-  };
+  return TaskSourcesConfigSchema.parse(getAppConfig(CONFIG_ENTRY) ?? {});
 }
 
 /** One configured source by id, or undefined. What the per-source routes resolve. */
@@ -74,14 +68,18 @@ export function setTaskSourcesConfig(patch: TaskSourcesConfigPatch): TaskSources
       const rawNext = source.defaults.workStreamId;
       // Omitting `workStreamId` preserves the existing stored selection (old clients & flag-off edits).
       const nextStreamId = rawNext === undefined ? prevStreamId : rawNext;
+      const withStream = (streamId: string | null) => {
+        const { workStreamId: _drop, ...restDefaults } = source.defaults;
+        return {
+          ...source,
+          defaults: streamId === null ? restDefaults : { ...restDefaults, workStreamId: streamId },
+        };
+      };
       if (!enabled) {
         if (nextStreamId !== prevStreamId) {
           throw new TaskSourceWorkStreamError("Work streams is disabled.", 400);
         }
-        return {
-          ...source,
-          defaults: { ...source.defaults, workStreamId: prevStreamId },
-        };
+        return withStream(prevStreamId);
       }
       // Enabled: unchanged stored selections (including archived streams) survive unrelated edits;
       // clearing to Default (`null`) is always valid; new or changed named streams require an open target
@@ -92,10 +90,7 @@ export function setTaskSourcesConfig(patch: TaskSourcesConfigPatch): TaskSources
           throw new TaskSourceWorkStreamError(checked.error, checked.status);
         }
       }
-      return {
-        ...source,
-        defaults: { ...source.defaults, workStreamId: nextStreamId },
-      };
+      return withStream(nextStreamId);
     });
     const next: TaskSourcesConfig = { sources: reconciledSources };
     const kept = new Map(next.sources.map((source) => [source.id, source]));

@@ -12735,12 +12735,19 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (r.ok && patch.callSign && patch.callSign !== existing?.callSign && achievementOperatorRequest(c)) {
       noteAchievementSignal({ type: "achieved", key: "call-sign" });
     }
-    if (r.ok && r.task && mcpResponse) {
-      if (!featureEnabled(WORK_STREAMS_FLAG_ID)) {
-        const { workStreamId: _omitted, ...withoutWorkStream } = r.task;
-        return c.json({ ok: true, task: withoutWorkStream }, 200);
-      }
-      return c.json({ ok: true, task: { ...r.task, workStreamId: r.task.workStreamId ?? null } }, 200);
+    if (r.ok && mcpResponse) {
+      const projectMcpTask = (task: Task) => {
+        if (!featureEnabled(WORK_STREAMS_FLAG_ID)) {
+          const { workStreamId: _omitted, ...withoutWorkStream } = task;
+          return withoutWorkStream;
+        }
+        return { ...task, workStreamId: task.workStreamId ?? null };
+      };
+      return c.json({
+        ...r,
+        ...(r.task ? { task: projectMcpTask(r.task) } : {}),
+        ...(r.before ? { before: projectMcpTask(r.before) } : {}),
+      }, 200);
     }
     return c.json(r, r.ok ? 200 : r.error === "no such task" ? 404 : 409);
   }

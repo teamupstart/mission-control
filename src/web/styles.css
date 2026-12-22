@@ -52368,7 +52368,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 
 .ws-warn-inline {
   align-items: flex-start;
-  background: var(--attention-tint);
+  background: color-mix(in oklab, var(--attention) 12%, transparent);
   border: 1px solid color-mix(in oklab, var(--attention) 38%, transparent);
   border-radius: var(--radius-sm);
   color: var(--attention);
@@ -52381,7 +52381,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 
 .ws-pill-att {
   align-items: center;
-  background: var(--attention-tint);
+  background: color-mix(in oklab, var(--attention) 12%, transparent);
   border: 1px solid color-mix(in oklab, var(--attention) 35%, transparent);
   border-radius: 999px;
   color: var(--attention);
@@ -53296,7 +53296,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 
 .rm-chip-attention {
   align-items: center;
-  background: var(--attention-tint);
+  background: color-mix(in oklab, var(--attention) 12%, transparent);
   border-color: color-mix(in oklab, var(--attention) 35%, transparent);
   color: var(--attention);
   display: inline-flex;

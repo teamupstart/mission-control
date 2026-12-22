@@ -528,7 +528,7 @@ test("Schedules, Task Sources, Settings, and atomic Delete references protect sa
   // Reassign the task source to Default via mission_settings, and reassign the schedule to Core ops.
   const okSet = dispatchSetting({ operation: "set", key, value: null }, settingsCatalog(), () => null);
   assert.equal(okSet.ok, true);
-  assert.equal(getTaskSourcesConfig().sources[0]?.defaults.workStreamId, null);
+  assert.equal(getTaskSourcesConfig().sources[0]?.defaults.workStreamId ?? null, null);
 
   const updSch = await schedules.update(createdSch.schedule.id, {
     name: createdSch.schedule.name,

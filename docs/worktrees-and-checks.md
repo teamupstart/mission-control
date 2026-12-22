@@ -1121,6 +1121,14 @@ the slot and the matching task checkout reference in one database transaction.
 It preserves the task outcome, other positions, terminal resources and archive
 obligations. It deletes no files and reports no freed bytes.
 
+For a task with multiple repositories, the next successful scan after repair
+can start a fresh [retention window](#task-worktree-retention) for the remaining
+checkouts. They may occupy disk space longer, even if they were nearly due for
+cleanup. The default window is seven days. Mission Control tracks activity
+across all of a task's checkouts together. Once one disappears, the old record
+cannot prove the others stayed unchanged. Later scans leave the new deadline
+in place as long as the remaining checkouts stay unchanged.
+
 Missing or changed parents, a changed pool marker, a remaining Git registration,
 an unverified terminal, a competing owner or a different task attempt block the
 repair. Restore access or resolve the conflicting use before checking again.

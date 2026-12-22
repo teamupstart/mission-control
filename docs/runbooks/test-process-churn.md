@@ -55,6 +55,11 @@ Tracing adds its own overhead, so measure wall-clock time with an untraced run.
   `cachedGitTree` does the same for a whole world of repositories - bare origins, clones,
   linked worktrees - and re-roots the absolute paths git records in them. Use them for
   fixture setup; keep real git calls where what git does is the behavior under test.
+- **Keep synthetic workflow evidence consistent with publication checks.** When a fixture
+  supplies a dirty checkout in its captured context, supply the same HEAD through
+  `readRepositoryHead` and return `null` from `readUnchangedRepository` for unpublished edits.
+  Probing the runner's clean checkout can produce a no-change proof that contradicts the
+  fixture and stops capture before evidence readiness runs.
 - **Reset shared state per test, not per file.** The worktree manager observes every pool
   and slot in the database with several git reads each. A file that shares one database
   across tests and only clears it in `after` makes every test re-read every earlier test's

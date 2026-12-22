@@ -237,7 +237,7 @@ export const FEATURE_FLAGS = [
   {
     id: TASK_SOURCE_SYNC_REVIEW_FLAG_ID,
     label: "Task source sync review",
-    description: "Review linked backlog updates in a separate Task sources tab and resolve selected items together.",
+    description: "Resolve reviews in bulk.",
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["task sources", "backlog", "sync", "source updates", "bulk review", "conflicts"],

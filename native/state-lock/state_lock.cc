@@ -1440,6 +1440,49 @@ napi_value ProcessArguments(napi_env env, napi_callback_info info) {
 #endif
 }
 
+// The coalitions a process belongs to, from the kernel's own record: {resource, jetsam}, or null when
+// the kernel gives none (the process exited, or is not this user's). macOS puts every process an app
+// starts into that app's coalition and never takes one out - not when its parent exits, not at
+// `setsid()` - and LaunchServices reports the jetsam coalition id as the app's `coalition:` in
+// `lsappinfo list`. That listing is not a membership test: it names at most the first 80 members of a
+// live app, so a long-running app's newest processes are missing from it. This answers per pid, for
+// Apple's own binaries (`zsh`, `git`, `ssh`) as for anything else.
+//
+// PROC_PIDCOALITIONINFO is flavor 20 in XNU's proc_info.h, which the public SDK does not carry.
+napi_value ProcessCoalition(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value argv[1];
+  int32_t pid;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 1 ||
+      napi_get_value_int32(env, argv[0], &pid) != napi_ok || pid < 1) {
+    return ThrowTypeError(env, "processCoalition requires one positive process id");
+  }
+#if defined(__APPLE__)
+  struct CoalitionInfo {
+    uint64_t coalition_id[2];  // COALITION_TYPE_RESOURCE, COALITION_TYPE_JETSAM
+    uint64_t reserved[3];
+  } coalitions{};
+  static_assert(sizeof(CoalitionInfo) == 40);
+  constexpr int coalition_info = 20;
+  if (proc_pidinfo(pid, coalition_info, 0, &coalitions, sizeof(coalitions)) != static_cast<int>(sizeof(coalitions))) {
+    napi_value null_value;
+    napi_get_null(env, &null_value);
+    return null_value;
+  }
+  napi_value result, resource, jetsam;
+  if (napi_create_object(env, &result) != napi_ok ||
+      napi_create_int64(env, static_cast<int64_t>(coalitions.coalition_id[0]), &resource) != napi_ok ||
+      napi_create_int64(env, static_cast<int64_t>(coalitions.coalition_id[1]), &jetsam) != napi_ok ||
+      napi_set_named_property(env, result, "resource", resource) != napi_ok ||
+      napi_set_named_property(env, result, "jetsam", jetsam) != napi_ok) {
+    return ThrowSystemError(env, "ENOMEM", "could not allocate the coalition record");
+  }
+  return result;
+#else
+  return ThrowSystemError(env, "ENOTSUP", "processCoalition is only available on macOS");
+#endif
+}
+
 napi_value HostTimeUs(napi_env env, napi_callback_info) {
 #if defined(__APPLE__)
   // The Core Audio host clock (mach_absolute_time) excludes system sleep.
@@ -1509,6 +1552,7 @@ NAPI_MODULE_INIT() {
       {"replaceEmptyDirectoryAt", nullptr, ReplaceEmptyDirectoryAt, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"removePlanDirectory", nullptr, RemovePlanDirectory, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"processArguments", nullptr, ProcessArguments, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"processCoalition", nullptr, ProcessCoalition, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
   if (napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties) != napi_ok) {
     napi_throw_error(env, nullptr, "could not initialize native state lock addon");

@@ -340,6 +340,7 @@ test("inspection exposes dismissal and missing evidence without removal or infer
   assert.match(html, /Check selected \(1\)/);
   assert.match(html, /Local storage cannot safely remove folders or reset Git checkouts/);
   assert.match(html, /Checking or dismissing keeps files and records/);
+  assert.match(html, /disabled=""[^>]*>Force remove selected…/);
   assert.match(html, /Archive incomplete/);
   assert.match(html, /Git registration remains/);
   assert.match(html, /Couldn’t check files/);

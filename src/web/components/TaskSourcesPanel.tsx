@@ -1,6 +1,6 @@
 import { TaskSourceSync } from "./TaskSourceSync.tsx";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { AlertTriangle, X } from "lucide-react";
 import { Icon } from "./Icon.tsx";
 import {
   type AgentType,
@@ -42,6 +42,16 @@ import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { ConsoleState, type ConsoleTone } from "./settings-console.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { GithubKindMapping } from "./GithubKindMapping.tsx";
+import {
+  WorkStreamCombobox,
+  type WorkStreamsPickerContext,
+} from "./work-streams/WorkStreamCombobox.tsx";
+
+export interface TaskSourceReassignHighlight {
+  sourceId: string;
+  streamId: string;
+  streamName: string;
+}
 
 // The Task sources settings category: what pulls work INTO the backlog from systems that
 // already hold it.
@@ -851,6 +861,8 @@ export function SourceCard({
   onChange,
   onRemove,
   state,
+  workStreams,
+  reassignHighlight,
 }: {
   src: TaskSourceInstance;
   kindLabel: string;
@@ -862,10 +874,37 @@ export function SourceCard({
   onChange: (next: TaskSourceInstance) => void;
   onRemove: () => void;
   state: TaskSourcesState;
+  /** Shared Work streams catalogue when the preview flag is on (View 27). */
+  workStreams?: WorkStreamsPickerContext;
+  /** Reassignment prompt when opened from a Work stream Delete refusal (View 17 -> View 27). */
+  reassignHighlight?: TaskSourceReassignHighlight | null;
 }): React.JSX.Element {
   const { val, edit, commit, draft } = useDraftText();
   const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
   const mappingEditor = useFeatureFlag(GITHUB_KIND_MAPPING_EDITOR_FLAG_ID);
+  const workStreamsEnabled = workStreams?.enabled === true;
+  const savedWorkStreamId = src.defaults.workStreamId ?? null;
+  const savedWorkStream = useMemo(() => {
+    if (!workStreamsEnabled || !savedWorkStreamId) return null;
+    return (
+      workStreams.openStreams.find((s) => s.id === savedWorkStreamId) ??
+      workStreams.streamsById.get(savedWorkStreamId) ??
+      null
+    );
+  }, [workStreamsEnabled, workStreams, savedWorkStreamId]);
+  const retainedArchivedStream =
+    savedWorkStream !== null && savedWorkStream.archivedAt !== null ? savedWorkStream : null;
+  const ensureStreamDetail = workStreams?.ensureStreamDetail;
+  useEffect(() => {
+    if (!workStreamsEnabled || !savedWorkStreamId || savedWorkStream || !ensureStreamDetail) return;
+    void ensureStreamDetail(savedWorkStreamId);
+  }, [workStreamsEnabled, savedWorkStreamId, savedWorkStream, ensureStreamDetail]);
+  const isReassignHighlighted =
+    workStreamsEnabled &&
+    reassignHighlight !== null &&
+    reassignHighlight !== undefined &&
+    reassignHighlight.sourceId === src.id &&
+    savedWorkStreamId === reassignHighlight.streamId;
   const [busy, setBusy] = useState<string | null>(null);
   /**
    * Whether the discard confirm is up.
@@ -952,7 +991,10 @@ export function SourceCard({
         : { sweep: null, writeback: null };
 
   return (
-    <div className="ts-card ts-editor">
+    <div
+      className={`ts-card ts-editor${isReassignHighlighted ? " is-hl" : ""}`}
+      data-anchor={`task-sources/source:${src.id}`}
+    >
       <div className="ts-head">
         <label className="skill-switch">
           <Tooltip
@@ -978,6 +1020,8 @@ export function SourceCard({
           onChange={(e) => edit("label", e.target.value)}
           onBlur={() => commit("label", (v) => onChange({ ...src, label: v.trim().slice(0, 80) }))}
         />
+        {!src.enabled && <span className="ws-pill-muted">Disabled</span>}
+        {isReassignHighlighted && <span className="ws-pill-att">Needs reassignment</span>}
         <span className="skill-badge">{kindLabel}</span>
       </div>
 
@@ -1157,6 +1201,31 @@ export function SourceCard({
             </Tooltip>
           </label>
 
+          {workStreamsEnabled && workStreams && (
+            <div className="ts-field">
+              <span className="ts-field-label">Default work stream</span>
+              <WorkStreamCombobox
+                ariaLabel="Default work stream"
+                value={savedWorkStreamId}
+                openStreams={workStreams.openStreams}
+                streamsById={workStreams.streamsById}
+                totals={workStreams.totals}
+                hasMoreOpen={workStreams.hasMoreOpen}
+                loadingMoreOpen={workStreams.loadingMoreOpen}
+                openLoadError={workStreams.openLoadError}
+                attention={isReassignHighlighted}
+                focusOnMount={isReassignHighlighted}
+                onLoadMoreOpen={workStreams.onLoadMoreOpen}
+                onChange={(streamId) =>
+                  onChange({
+                    ...src,
+                    defaults: { ...src.defaults, workStreamId: streamId },
+                  })
+                }
+              />
+            </div>
+          )}
+
           <label className="ts-field ts-field-wide">
             <span className="ts-field-label">Labels on every swept task</span>
             <input
@@ -1172,6 +1241,25 @@ export function SourceCard({
             />
           </label>
         </div>
+        {isReassignHighlighted && reassignHighlight && (
+          <p className="settings-hint ts-ws-reassign-note" role="status">
+            {!src.enabled
+              ? "Retained while disabled so re-enabling keeps routing intact. "
+              : ""}
+            Change to Default or another open stream to allow deleting “
+            {reassignHighlight.streamName}”.
+          </p>
+        )}
+        {retainedArchivedStream && (
+          <div className="ws-warn-inline" role="status">
+            <Icon icon={AlertTriangle} size="sm" />
+            <span>
+              <strong>{retainedArchivedStream.name} is archived.</strong> Keeping it will
+              automatically reopen that stream the next time this source imports a task - or choose
+              an open stream or Default now.
+            </span>
+          </div>
+        )}
       </div>
 
       {kindFields.defaults}
@@ -1506,7 +1594,22 @@ function SourceDirectory({
   );
 }
 
-export function TaskSourcesPanel({ state }: { state: TaskSourcesState }): React.JSX.Element {
+export function TaskSourcesPanel({
+  state,
+  workStreams,
+  jumpAnchor = null,
+  jumpRequestId = null,
+  reassignHighlight = null,
+}: {
+  state: TaskSourcesState;
+  /** Shared Work streams catalogue when the preview flag is on (View 27). */
+  workStreams?: WorkStreamsPickerContext;
+  /** Optional anchor jump (e.g. `task-sources/source:<id>` from Work stream Delete refusal). */
+  jumpAnchor?: string | null;
+  jumpRequestId?: number | null;
+  /** Optional reassignment highlight context from Work stream Delete refusal. */
+  reassignHighlight?: TaskSourceReassignHighlight | null;
+}): React.JSX.Element {
   const { view, save, error } = state;
   const [repos, setRepos] = useState<string[]>([]);
   const [draftRepo, setDraftRepo] = useState("");
@@ -1618,6 +1721,17 @@ export function TaskSourcesPanel({ state }: { state: TaskSourcesState }): React.
     const first = sources[0];
     if (selectedId === null && first) setSelectedId(first.id);
   }, [selectedId, sources]);
+
+  // Honor deep-link jumps from Work stream Delete refusal (`task-sources/source:<id>`).
+  useEffect(() => {
+    if (!jumpAnchor || !jumpAnchor.startsWith("task-sources/source:")) return;
+    const targetId = jumpAnchor.slice("task-sources/source:".length);
+    if (!targetId) return;
+    if (sources.some((s) => s.id === targetId)) {
+      setDirectoryFilters({ health: "all", query: "", kind: "all" });
+      setSelectedId(targetId);
+    }
+  }, [jumpAnchor, jumpRequestId, sources]);
 
   const selected = selectedId ? sources.find((s) => s.id === selectedId) : undefined;
 
@@ -1749,6 +1863,8 @@ export function TaskSourcesPanel({ state }: { state: TaskSourcesState }): React.
                   onChange={replace}
                   onRemove={() => remove(selected.id)}
                   state={state}
+                  workStreams={workStreams}
+                  reassignHighlight={reassignHighlight}
                 />
               ) : (
                 <p className="settings-hint ts-empty">

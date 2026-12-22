@@ -302,7 +302,7 @@ test("the registry lists open once, implemented, and help advertises it with the
   assert.equal(h.text(), `usage: ${command.usage}\n\n${command.summary}\n`);
   const help = harness(FIXTURE);
   await runCli(["help"], help.io);
-  assert.match(help.text(), /^ {2}open +Open a session, task or resident profile in Mission Control$/m);
+  assert.match(help.text(), /^ {2}open +Open a session, task, resident profile or work stream in Mission Control$/m);
 });
 
 test("mctl ls points a needs-you row at mctl open, on a terminal's stderr only", async () => {

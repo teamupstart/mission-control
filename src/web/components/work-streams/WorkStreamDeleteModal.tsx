@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, Trash2, X } from "lucide-react";
+import { AlertTriangle, Clock, GitBranch, Layers, Trash2, X } from "lucide-react";
 import type {
   WorkStreamReferenceDescriptor,
   WorkStreamSummary,
@@ -14,6 +14,8 @@ export interface WorkStreamDeleteModalProps {
   stream: WorkStreamSummary;
   onDeleted: (streamId: string) => void;
   onMarkCompleteInstead: (stream: WorkStreamSummary) => void;
+  /** Open a referencing recurring mission or task source so the operator can reassign it. */
+  onOpenReference?: (ref: WorkStreamReferenceDescriptor, stream: WorkStreamSummary) => void;
   onClose: () => void;
 }
 
@@ -22,16 +24,36 @@ type DeleteState =
   | { kind: "has_history" }
   | { kind: "referenced"; references: WorkStreamReferenceDescriptor[] };
 
+function referenceStateLabel(ref: WorkStreamReferenceDescriptor): string {
+  if (ref.kind === "schedule") {
+    if (ref.state === "paused") return "paused mission";
+    if (ref.state === "archived") return "archived mission";
+    return "active mission";
+  }
+  if (ref.kind === "task_source") {
+    return ref.state === "disabled" ? "disabled source" : "active source";
+  }
+  return ref.state;
+}
+
+function referenceIcon(kind: WorkStreamReferenceDescriptor["kind"]) {
+  if (kind === "schedule") return Clock;
+  if (kind === "task_source") return GitBranch;
+  return Layers;
+}
+
 /**
  * View 17 Option A: state-aware modal for deleting a work stream.
  * - Never-used streams confirm permanent removal.
  * - Streams with task history refuse deletion and offer "Mark complete instead".
- * - Streams referenced by schedules, task sources, or ensembles list each reference card.
+ * - Streams referenced by schedules, task sources, or ensembles list each reference card
+ *   with direct Reassign links (never silently redirecting to Default).
  */
 export function WorkStreamDeleteModal({
   stream,
   onDeleted,
   onMarkCompleteInstead,
+  onOpenReference,
   onClose,
 }: WorkStreamDeleteModalProps) {
   const [state, setState] = useState<DeleteState>(() =>
@@ -97,8 +119,8 @@ export function WorkStreamDeleteModal({
       <div className="modal-body ws-delete-body">
         {state.kind === "confirm" && (
           <p className="ws-modal-lead">
-            This work stream has never held any tasks and will be permanently removed. Its name will
-            become available again immediately.
+            This stream has never held a task and is not used by any recurring mission or task
+            source. Deleting removes it permanently and frees its name.
           </p>
         )}
 
@@ -111,19 +133,44 @@ export function WorkStreamDeleteModal({
 
         {state.kind === "referenced" && (
           <>
-            <p className="ws-modal-lead">
-              This work stream is still referenced below. Update or remove these references before
-              deleting it.
-            </p>
+            <div className="ws-warn-inline" role="status">
+              <Icon icon={AlertTriangle} size="sm" />
+              <span>
+                Still selected by{" "}
+                <strong>
+                  {state.references.length}{" "}
+                  {state.references.length === 1 ? "source" : "sources"}
+                </strong>
+                . Reassign {state.references.length === 1 ? "it" : "them"} first - Mission Control
+                never silently moves them to Default.
+              </span>
+            </div>
             <div className="ref-list" role="list">
-              {state.references.map((ref) => (
-                <div key={`${ref.kind}:${ref.id}`} className="ref-item" role="listitem">
-                  <span className="ref-item-name">{ref.name}</span>
-                  <span className="ref-item-meta">
-                    {ref.kind.replace("_", " ")} · {ref.state}
-                  </span>
-                </div>
-              ))}
+              {state.references.map((ref) => {
+                const canReassign =
+                  Boolean(onOpenReference) &&
+                  (ref.kind === "schedule" || ref.kind === "task_source");
+                return (
+                  <div key={`${ref.kind}:${ref.id}`} className="ref-item" role="listitem">
+                    <span className="ref-item-main">
+                      <Icon icon={referenceIcon(ref.kind)} size="xs" />
+                      <strong className="ref-item-name">{ref.name}</strong>
+                      <span className="ref-item-meta">({referenceStateLabel(ref)})</span>
+                    </span>
+                    {canReassign && (
+                      <Tooltip label={`Open ${ref.name} to reassign its work stream`}>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => onOpenReference?.(ref, stream)}
+                        >
+                          Reassign →
+                        </button>
+                      </Tooltip>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </>
         )}

@@ -121,6 +121,9 @@ import { WorkStreamMovePicker } from "./components/work-streams/WorkStreamMovePi
 import { WorkStreamsPage } from "./components/work-streams/WorkStreamsPage.tsx";
 import { WorkStreamFormModal } from "./components/work-streams/WorkStreamFormModal.tsx";
 import { WorkStreamDeleteModal } from "./components/work-streams/WorkStreamDeleteModal.tsx";
+import type { WorkStreamsPickerContext } from "./components/work-streams/WorkStreamCombobox.tsx";
+import type { TaskSourceReassignHighlight } from "./components/TaskSourcesPanel.tsx";
+import type { ScheduleCatalogFilter } from "./lib/schedules.ts";
 import { WorkStreamCompleteModal } from "./components/work-streams/WorkStreamCompleteModal.tsx";
 import type { ActiveWorkStreamContext } from "./components/layouts/types.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
@@ -1313,6 +1316,11 @@ export function App(): React.JSX.Element {
     setPaletteOpen(true);
     reportCopilotFeatureUse("palette-opened");
   }, []);
+  useEffect(() => {
+    if (paletteOpen && workStreamsOn && workStreamsCatalogue.hasMoreOpen) {
+      void workStreamsCatalogue.loadAllOpen();
+    }
+  }, [paletteOpen, workStreamsOn, workStreamsCatalogue]);
   /** The one Line drawer state is also part of the temporary tour's restoration snapshot. */
   const [lineDrawer, setLineDrawer] = useState<LineDrawerStage | null>(null);
   const tourTargets = useMemo(createTourTargetRegistry, []);
@@ -1436,7 +1444,12 @@ export function App(): React.JSX.Element {
     // The occurrence's instant, so history can seed its cursor and open the exact run
     // without a page cap - see ScheduleHistory.
     scheduledFor: number | null;
+    initialFilter?: ScheduleCatalogFilter;
+    initialEdit?: boolean;
+    initialFocusWorkStream?: boolean;
   } | null>(null);
+  const [taskSourceReassignHighlight, setTaskSourceReassignHighlight] =
+    useState<TaskSourceReassignHighlight | null>(null);
   const [filesSessionId, setFilesSessionId] = useState<string | null>(null);
   const [filePickerSessionId, setFilePickerSessionId] = useState<string | null>(null);
   const [fileTabRequest, setFileTabRequest] = useState<{
@@ -2402,7 +2415,24 @@ export function App(): React.JSX.Element {
       featureFlags,
       achievements: achievementsOn,
       copilot: copilotOn,
-      ...(workStreamsOn ? { workStreams: workStreamsCatalogue.totals } : {}),
+      ...(workStreamsOn
+        ? {
+            workStreams: {
+              open: workStreamsCatalogue.totals.open,
+              archived: workStreamsCatalogue.totals.archived,
+              openStreams: workStreamsCatalogue.openStreams,
+              defaultCounts: workStreamsCatalogue.defaultCounts,
+              activeFilter:
+                route.page === "fleet"
+                  ? workStreamResolution.kind === "default"
+                    ? "default"
+                    : workStreamResolution.kind === "stream"
+                      ? workStreamResolution.stream.id
+                      : "all"
+                  : "all",
+            },
+          }
+        : {}),
     }),
     [
       achievementsOn,
@@ -2410,6 +2440,10 @@ export function App(): React.JSX.Element {
       featureFlags,
       workStreamsOn,
       workStreamsCatalogue.totals,
+      workStreamsCatalogue.openStreams,
+      workStreamsCatalogue.defaultCounts,
+      route.page,
+      workStreamResolution,
       paletteResidents,
       workflowSummaries,
       workflowRuns,
@@ -2420,6 +2454,21 @@ export function App(): React.JSX.Element {
       sessionNames,
       paletteBindings,
     ],
+  );
+
+  const workStreamsPickerContext = useMemo<WorkStreamsPickerContext>(
+    () => ({
+      enabled: workStreamsOn,
+      openStreams: workStreamsCatalogue.openStreams,
+      streamsById: workStreamsCatalogue.byId,
+      totals: workStreamsCatalogue.totals,
+      hasMoreOpen: workStreamsCatalogue.hasMoreOpen,
+      loadingMoreOpen: workStreamsCatalogue.loadingMoreOpen,
+      openLoadError: workStreamsCatalogue.openLoadError,
+      onLoadMoreOpen: () => void workStreamsCatalogue.loadMoreOpen(),
+      ensureStreamDetail: workStreamsCatalogue.ensureStreamDetail,
+    }),
+    [workStreamsOn, workStreamsCatalogue],
   );
 
   /**
@@ -3205,6 +3254,17 @@ export function App(): React.JSX.Element {
         case "new-work-stream":
           if (workStreamsOn) setWsFormModal({ mode: "create" });
           return;
+        case "filter-work-stream":
+          if (workStreamsOn) {
+            selectFleetWorkStreamFilter(
+              target.streamId === "all"
+                ? "all"
+                : target.streamId === null
+                  ? "default"
+                  : target.streamId,
+            );
+          }
+          return;
         default: {
           // Exhaustiveness: a new target kind fails to compile here rather than silently
           // doing nothing when its row is pressed.
@@ -3224,6 +3284,7 @@ export function App(): React.JSX.Element {
       openTourPicker,
       askCopilot,
       workStreamsOn,
+      selectFleetWorkStreamFilter,
     ],
   );
   /**
@@ -7144,6 +7205,8 @@ export function App(): React.JSX.Element {
               harnessesRevision={harnessesRevision}
               worktreesRevision={worktreesRevision}
               workflowSummaries={workflowSummaries}
+              workStreams={workStreamsPickerContext}
+              taskSourceReassignHighlight={taskSourceReassignHighlight}
               onOpenPalette={openPalette}
               tours={catalog}
               onBrowseTours={() => openTourPicker()}
@@ -7541,6 +7604,35 @@ export function App(): React.JSX.Element {
                     setWsDeleteModal(null);
                     setWsCompleteModal(stream);
                   }}
+                  onOpenReference={(ref, stream) => {
+                    setWsDeleteModal(null);
+                    if (ref.kind === "schedule") {
+                      setReportOpen(false);
+                      closeDispatch();
+                      setMissionsTarget({
+                        scheduleId: ref.id,
+                        occurrenceId: null,
+                        scheduledFor: null,
+                        ...(ref.state === "archived"
+                          ? { initialFilter: "archived" }
+                          : { initialEdit: true, initialFocusWorkStream: true }),
+                      });
+                      setMissionsOpen(true);
+                      return;
+                    }
+                    if (ref.kind === "task_source") {
+                      setTaskSourceReassignHighlight({
+                        sourceId: ref.id,
+                        streamId: stream.id,
+                        streamName: stream.name,
+                      });
+                      navigate({ page: "settings", category: "task-sources" });
+                      setSettingsJump((prev) => ({
+                        anchor: `task-sources/source:${ref.id}`,
+                        nonce: (prev?.nonce ?? 0) + 1,
+                      }));
+                    }
+                  }}
                   onClose={() => setWsDeleteModal(null)}
                 />
               )}
@@ -7772,11 +7864,19 @@ export function App(): React.JSX.Element {
                 <RecurringMissionsPanel
                   schedules={schedules}
                   workflowSummaries={workflowSummaries}
+                  workStreams={workStreamsPickerContext}
                   connected={connected}
                   hasSnapshot={hasSnapshot}
                   initialScheduleId={missionsTarget?.scheduleId ?? null}
                   initialOccurrenceId={missionsTarget?.occurrenceId ?? null}
                   initialScheduledFor={missionsTarget?.scheduledFor ?? null}
+                  initialFilter={missionsTarget?.initialFilter ?? "all"}
+                  initialEdit={missionsTarget?.initialEdit === true}
+                  initialFocusWorkStream={missionsTarget?.initialFocusWorkStream === true}
+                  onViewWorkStream={() => {
+                    closeMissions();
+                    navigate({ page: "work-streams", section: "completed" });
+                  }}
                   onClose={closeMissions}
                   onOpenTask={(taskId) => {
                     const task = tasks.find((candidate) => candidate.id === taskId);

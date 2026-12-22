@@ -7,12 +7,15 @@ import type { TaskKind, TaskStatus } from "@shared/types.ts";
 import {
   EMPTY_WORK_STREAM_TASK_COUNTS,
   WORK_STREAM_CURSOR_MAX_LENGTH,
+  WORK_STREAM_DEFAULT_NAME,
   WORK_STREAM_SNAPSHOT_ARCHIVED_LIMIT,
   WORK_STREAM_SNAPSHOT_OPEN_LIMIT,
   WORK_STREAM_TASKS_PAGE_LIMIT,
   encodeWorkStreamId,
   isWorkStreamColor,
   isWorkStreamId,
+  workStreamColorLabel,
+  workStreamNameKey,
   type WorkStreamColor,
   type WorkStreamRecord,
   type WorkStreamReferenceDescriptor,
@@ -172,6 +175,85 @@ export function listOpenWorkStreamIds(d: DatabaseSync = openDb()): string[] {
     .prepare(`SELECT id FROM work_streams WHERE status = 'open' ORDER BY id ASC`)
     .all() as Array<{ id: string }>;
   return rows.map((r) => r.id);
+}
+
+/** Every durable open work stream in canonical catalogue order (`id ASC`), without exposing pagination cursors. */
+export function listAllOpenWorkStreams(d: DatabaseSync = openDb()): WorkStreamRecord[] {
+  const rows = d
+    .prepare(`SELECT * FROM work_streams WHERE status = 'open' ORDER BY id ASC`)
+    .all() as unknown as WorkStreamRow[];
+  return rows.map(rowToWorkStream);
+}
+
+/** Map of every durable work stream id to its display name (open and archived). */
+export function listWorkStreamNameMap(d: DatabaseSync = openDb()): Map<string, string> {
+  const rows = d
+    .prepare(`SELECT id, name FROM work_streams`)
+    .all() as Array<{ id: string; name: string }>;
+  const names = new Map<string, string>();
+  for (const row of rows) names.set(row.id, row.name);
+  return names;
+}
+
+export type WorkStreamSelectorResolution =
+  | {
+      ok: true;
+      id: string | null;
+      name: string;
+      color: string | null;
+      colorLabel: string | null;
+      status: WorkStreamStatus | null;
+    }
+  | { ok: false; code: "invalid" | "refused"; error: string };
+
+/**
+ * Canonical work stream selector resolution shared across run planning, draft editing, and
+ * session filtering: recognizes `null` / `"default"` (case-insensitive), explicit `ws_...` ids,
+ * and normalized names. Callers preserve their archived-stream policy via `allowArchived`.
+ */
+export function resolveWorkStreamSelector(
+  selector: string | null,
+  options: { allowArchived?: boolean; db?: DatabaseSync } = {},
+): WorkStreamSelectorResolution {
+  const allowArchived = options.allowArchived === true;
+  const d = options.db ?? openDb();
+  if (selector === null) {
+    return { ok: true, id: null, name: WORK_STREAM_DEFAULT_NAME, color: null, colorLabel: null, status: null };
+  }
+  const trimmed = selector.trim();
+  if (!trimmed) {
+    return { ok: false, code: "invalid", error: "Work stream cannot be empty." };
+  }
+  if (trimmed.toLowerCase() === WORK_STREAM_DEFAULT_NAME.toLowerCase()) {
+    return { ok: true, id: null, name: WORK_STREAM_DEFAULT_NAME, color: null, colorLabel: null, status: null };
+  }
+  const row = isWorkStreamId(trimmed)
+    ? getWorkStreamRow(trimmed, d)
+    : getWorkStreamByNameKey(workStreamNameKey(trimmed), d);
+  if (!row) {
+    return {
+      ok: false,
+      code: "invalid",
+      error: allowArchived
+        ? `No work stream matches "${trimmed}".`
+        : `No open work stream matches "${trimmed}".`,
+    };
+  }
+  if (!allowArchived && row.status === "archived") {
+    return {
+      ok: false,
+      code: "refused",
+      error: `Cannot file task: work stream "${row.name}" is archived. Nothing was created (not redirected to Default).`,
+    };
+  }
+  return {
+    ok: true,
+    id: row.id,
+    name: row.name,
+    color: row.color,
+    colorLabel: workStreamColorLabel(row.color).toLowerCase(),
+    status: row.status,
+  };
 }
 
 export function listOpenWorkStreamsPage(
@@ -804,6 +886,61 @@ export function validateExplicitWorkStreamSelection(
     };
   }
   return { ok: true, workStreamId: row.id };
+}
+
+/**
+ * Resolve MCP `create_task`'s `workStream` option into a `TaskWorkStreamSource`.
+ *
+ * - Omitted (`undefined`): inherits from the genuinely bound calling task (if any), else Default.
+ *   While the `work-streams` preview flag is off, inheritance silently yields Default so older
+ *   clients keep working.
+ * - Explicit (`"inherit"`, `"default"`, or `"ws_..."`): gated on `work-streams` being enabled.
+ *   `"inherit"` uses the actual calling task's stream (or Default when the caller has no bound
+ *   task); `"default"` chooses `null`; an open stream id chooses that stream (validated by
+ *   `TaskManager.create`). Never accepts a caller-supplied parent task identity.
+ */
+export function mcpCreateWorkStreamSource(
+  requested: "inherit" | "default" | string | undefined,
+  callerBoundTaskId: string | null,
+  options: { isEnabled?: () => boolean } = {},
+):
+  | {
+      ok: true;
+      source: { explicit: string | null } | { inherit: readonly string[] } | undefined;
+    }
+  | { ok: false; status: 400; error: string } {
+  if (requested === undefined) {
+    return {
+      ok: true,
+      source: callerBoundTaskId ? { inherit: [callerBoundTaskId] } : undefined,
+    };
+  }
+  const enabled = options.isEnabled ? options.isEnabled() : featureEnabled(WORK_STREAMS_FLAG_ID);
+  if (!enabled) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Work streams is disabled.",
+    };
+  }
+  if (requested === "inherit") {
+    return {
+      ok: true,
+      source: callerBoundTaskId ? { inherit: [callerBoundTaskId] } : undefined,
+    };
+  }
+  if (requested === "default") {
+    return { ok: true, source: { explicit: null } };
+  }
+  return { ok: true, source: { explicit: requested } };
+}
+
+/** Thrown inside the delete reference check when a persisted owner config cannot be parsed safely. */
+export class WorkStreamReferenceCheckError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WorkStreamReferenceCheckError";
+  }
 }
 
 /**

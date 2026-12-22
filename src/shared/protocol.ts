@@ -63,6 +63,7 @@ import { TaskSourcesConfigSchema } from "./task-source.ts";
 import { WORK_UNIT_ID_PATTERN } from "./work-unit.ts";
 import {
   WORK_STREAM_COLORS,
+  WORK_STREAM_CURSOR_MAX_LENGTH,
   WORK_STREAM_ID_PATTERN,
   WORK_STREAM_NAME_MAX,
   validateWorkStreamName,
@@ -1069,6 +1070,20 @@ export const McpWorkUnitChoiceSchema = z.enum(["inherit", "new"]).describe(
     "shares its work unit with the tasks it creates, every other session's tasks get their own",
 );
 
+/** MCP `create_task`'s `workStream`: inherit from calling task, choose Default, or name an open stream id. */
+export const McpWorkStreamChoiceSchema = z.union([
+  z.literal("inherit"),
+  z.literal("default"),
+  z.string().trim().regex(
+    WORK_STREAM_ID_PATTERN,
+    "workStream must be \"inherit\", \"default\", or a work stream id (ws_ and 26 Crockford base32 characters)",
+  ),
+]).describe(
+  "Work stream for the new task. \"inherit\" (the default when omitted) uses the calling task's work stream; " +
+    "\"default\" places the task in Default; an open work stream id (ws_...) places the task in that stream",
+);
+export type McpWorkStreamChoice = z.infer<typeof McpWorkStreamChoiceSchema>;
+
 const McpCreateTaskBaseSchema = z.object({
   env: EnvSchema,
   sessionId: z.string().nullable().optional().default(null),
@@ -1082,6 +1097,9 @@ const McpCreateTaskBaseSchema = z.object({
   // shape so all three creation routes accept it. Omitted, the calling session's task kind
   // decides (see `mcpCreateWorkUnitSource`).
   workUnit: McpWorkUnitChoiceSchema.optional(),
+  // Which work stream the new task joins: inherit from the calling task, explicit Default, or an
+  // existing open stream id. On the base shape so all three creation routes accept it.
+  workStream: McpWorkStreamChoiceSchema.optional(),
 });
 
 const mcpTaskDependenciesAreBounded = ({
@@ -2336,11 +2354,21 @@ export const McpListTasksSchema = z.object({
   enabled: z.boolean().optional(),
   dependsOnTaskId: z.string().trim().min(1).optional().describe("Match a direct task dependency, including one already satisfied"),
   workUnitId: z.string().trim().regex(WORK_UNIT_ID_PATTERN, "workUnitId must be a work unit id (wu_ and 26 Crockford base32 characters)").optional().describe("Match the tasks of one work unit exactly"),
+  workStreamId: z.union([
+    z.literal("default"),
+    z.string().trim().regex(WORK_STREAM_ID_PATTERN, "workStreamId must be null, \"default\", or a work stream id (ws_ and 26 Crockford base32 characters)"),
+  ]).nullable().optional().describe("Filter by work stream: null or \"default\" matches tasks in Default; a work stream id (ws_...) matches that stream; omit for all streams"),
   limit: z.number().int().min(1).max(100).default(50),
   cursor: z.string().min(1).max(4096).optional().describe("nextCursor from the previous page; keep filters unchanged"),
   includeIntent: z.boolean().default(false).describe("Include full intent text; omitted by default to keep lists compact"),
 }).strict();
 export type McpListTasks = z.infer<typeof McpListTasksSchema>;
+
+/** Read-only paged open work stream discovery for MCP callers (Default + open streams). */
+export const McpListWorkStreamsSchema = z.object({
+  cursor: z.string().trim().min(1).max(WORK_STREAM_CURSOR_MAX_LENGTH).optional().describe("nextCursor from the previous page; omit for the first page (which includes Default)"),
+}).strict();
+export type McpListWorkStreams = z.infer<typeof McpListWorkStreamsSchema>;
 
 export const McpGetTaskSchema = z.object({
   taskId: z.string().trim().min(1).describe("Id of a task in any status"),
@@ -10249,6 +10277,15 @@ const ScheduleTemplateSchema = z
      * runs of a mission that names it, and refusing the save would block unrelated edits.
      */
     workflowId: z.string().min(1).nullable().default(null),
+    /**
+     * Optional work stream for future occurrences (`ws_...`), or `null` for Default.
+     * Kept optional so older callers and flag-off edits preserve an existing selection.
+     */
+    workStreamId: z
+      .string()
+      .regex(WORK_STREAM_ID_PATTERN, "workStreamId must be a valid work stream id (ws_ and 26 Crockford base32 characters)")
+      .nullable()
+      .optional(),
   })
   // The same split the kind rows keep, because it is the same fact about the two fields: a
   // model id is agent-namespaced, so an inheriting template cannot name one; an effort is

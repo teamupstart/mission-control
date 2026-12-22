@@ -12,7 +12,7 @@ export interface TypedSettingField<Config> {
   control: string;
   label?: string;
   replacement?: "composite";
-  choices?: readonly SettingsChoice[];
+  choices?: readonly SettingsChoice[] | (() => readonly SettingsChoice[]);
   available?: () => boolean;
   read?: (config: Config) => SettingsValue;
   /** Compare the stored field when the public read can fall back to an inherited value. */
@@ -89,13 +89,14 @@ export function bindTypedSettings<Config, Patch>(owner: {
       owner.changed?.(key);
       return project(saved);
     };
+    const resolveChoices = typeof choices === "function" ? choices : choices ? () => choices : undefined;
     const descriptor = {
       key, control, label: label ?? metadata!.label,
       keywords: metadata ? [metadata.label, ...metadata.keywords] : [],
       access: "read-write" as const,
       available: () => (!metadata || settingsCategoryAvailable(metadata.category, getFeatureFlagsConfig()))
         && (setting.available?.() ?? true),
-      ...(choices && { choices: () => choices, constraints: { choicesOnly: true as const } }),
+      ...(resolveChoices && { choices: resolveChoices, constraints: { choicesOnly: true as const } }),
     };
     if (setting.replacement === "composite") {
       const revision = owner.revision;
@@ -110,7 +111,7 @@ export function bindTypedSettings<Config, Patch>(owner: {
     return {
       ...descriptor, replacement: "scalar",
       schema: z.custom<SettingScalar>(value => (value === null || typeof value !== "object")
-        && (!choices || choices.some(choice => choice.value === value))),
+        && (!resolveChoices || resolveChoices().some(choice => choice.value === value))),
       read: () => readScalar(owner.read()),
       write: value => write(value, readScalar),
     };

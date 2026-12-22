@@ -4,6 +4,7 @@ import { EVENT_STREAM_HEARTBEAT_MS } from "@shared/daemon-protocol.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { sessionCallSign } from "@shared/display-name.ts";
 import {
+  INVALID_WORK_STREAM_CODE,
   NOT_IN_REPOSITORY_CODE,
   SessionListQuerySchema,
   compareSessionRows,
@@ -15,9 +16,11 @@ import {
   type SessionRowState,
   type SessionStreamEvent,
 } from "@shared/home-dispatch-sessions.ts";
+import { WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { isCopilotResident } from "@shared/residents.ts";
 import { sessionEndEligibility } from "@shared/session-end-actions.ts";
-import { featureEnabled } from "../feature-flags/index.ts";
+import { disabledFeatureResponse, featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts";
+import { listWorkStreamNameMap, resolveWorkStreamSelector } from "../work-streams/store.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
 import type { Session, Task } from "@shared/types.ts";
@@ -56,6 +59,8 @@ export interface SessionRowInputs {
   managedCompletion?: boolean;
   /** The catalog choices for the session's provider. */
   modelChoices?: readonly ModelChoice[];
+  /** Present when Work streams is enabled: resolves a stream id to its display name. */
+  workStreams?: { nameFor: (id: string) => string | null };
 }
 
 function kindOf(session: Session, residentName: string | null, copilot: boolean): SessionRowKind {
@@ -92,6 +97,15 @@ export function sessionRow(session: Session, inputs: SessionRowInputs): SessionR
   const contextPct = session.meta?.contextPct ?? null;
   const lastActivityAt = session.lastActivity ?? session.lastSeen;
   const startedAt = session.startedAt ?? session.firstSeen;
+  const streamFields = inputs.workStreams
+    ? (() => {
+        const wsId = kind === "task" ? (task?.workStreamId ?? null) : null;
+        return {
+          stream: wsId ? (inputs.workStreams.nameFor(wsId) ?? wsId) : null,
+          workStreamId: wsId,
+        };
+      })()
+    : {};
   return {
     sessionId: session.id,
     ...(task ? { taskId: task.id } : {}),
@@ -105,6 +119,7 @@ export function sessionRow(session: Session, inputs: SessionRowInputs): SessionR
     runtime: session.runtime,
     ...(model ? { model } : {}),
     ...(taskLabel ? { task: taskLabel } : {}),
+    ...streamFields,
     ...(repoRoot ? { repoRoot } : {}),
     ...(repoName ? { repoName } : {}),
     ...(session.gitBranch ? { branch: session.gitBranch } : {}),
@@ -122,11 +137,18 @@ export function sessionRow(session: Session, inputs: SessionRowInputs): SessionR
  * A task with no session as a row. Dependencies can name saved or waiting tasks, and end commands
  * can report settled tasks after their sessions leave the list. The task's id is the row's session id.
  */
-export function taskRow(task: Task): SessionRow {
+export function taskRow(
+  task: Task,
+  workStreams?: { nameFor: (id: string) => string | null },
+): SessionRow {
   const callSign = task.callSign;
   const repoName = repoNameOf(task.repoRoot);
   const { status } = task;
   const terminal = isTerminalTask(status);
+  const wsId = task.workStreamId ?? null;
+  const streamFields = workStreams
+    ? { stream: wsId ? (workStreams.nameFor(wsId) ?? wsId) : null, workStreamId: wsId }
+    : {};
   return {
     sessionId: task.id,
     taskId: task.id,
@@ -138,6 +160,7 @@ export function taskRow(task: Task): SessionRow {
     agent: task.agent,
     provider: AGENT_IDENTITY[task.agent].label,
     task: task.title,
+    ...streamFields,
     ...(task.repoRoot ? { repoRoot: task.repoRoot } : {}),
     ...(repoName ? { repoName } : {}),
     ...(task.branch ? { branch: task.branch } : {}),
@@ -159,6 +182,7 @@ export function filterRows(
   query: SessionListQuery,
   repoFilters: { names: readonly string[]; roots: readonly string[] } | null,
   hereRoot: string | null,
+  streamFilters: ReadonlySet<string | null> | null = null,
 ): SessionRow[] {
   // A request that names `kind` and also names an ended state asked for those rows, so the live-only
   // filter yields. A request with no `kind` keeps today's answer, where only `all` lifts it.
@@ -173,6 +197,12 @@ export function filterRows(
       const named = row.repoName !== undefined && repoFilters.names.includes(row.repoName.toLowerCase());
       const pathed = repoFilters.roots.some((root) => sameRoot(row.repoRoot, root));
       if (!named && !pathed) return false;
+    }
+    if (streamFilters !== null) {
+      // Fail closed when stream metadata is omitted (for example, while the preview flag is off):
+      // never interpret `undefined` as Default (`null`).
+      if (row.workStreamId === undefined) return false;
+      if (!streamFilters.has(row.workStreamId)) return false;
     }
     return true;
   });
@@ -198,6 +228,7 @@ function queryOf(c: Parameters<Handler>[0]): ReturnType<typeof SessionListQueryS
     ...(many("kind") ? { kind: many("kind") } : {}),
     ...(many("state") ? { state: many("state") } : {}),
     ...(many("provider") ? { provider: many("provider") } : {}),
+    ...(many("stream") ? { stream: many("stream") } : {}),
   });
 }
 
@@ -206,6 +237,7 @@ export interface ResolvedQuery {
   filters: SessionListQuery;
   repoFilters: { names: string[]; roots: string[] } | null;
   hereRoot: string | null;
+  streamFilters?: ReadonlySet<string | null> | null;
 }
 
 /** Reads and resolves the query shared by the list and its stream; a refusal is the response to send. */
@@ -244,11 +276,39 @@ async function resolveQuery(c: Parameters<Handler>[0], deps: HomeDispatchDeps): 
       repoFilters.roots.push((await resolveRepoRoot(value)) ?? value);
     }
   }
-  return { ok: true, query: { filters, repoFilters, hereRoot } };
+  let streamFilters: Set<string | null> | null = null;
+  if (filters.stream) {
+    const disabled = disabledFeatureResponse(c, WORK_STREAMS_FLAG_ID);
+    if (disabled) return { ok: false, res: disabled };
+    deps.workStreams?.ensureReady();
+    streamFilters = new Set();
+    for (const raw of filters.stream) {
+      const resolved = resolveWorkStreamSelector(raw, { allowArchived: true });
+      if (!resolved.ok) {
+        return {
+          ok: false,
+          res: c.json({ error: resolved.error, code: INVALID_WORK_STREAM_CODE }, 400),
+        };
+      }
+      streamFilters.add(resolved.id);
+    }
+  }
+  return { ok: true, query: { filters, repoFilters, hereRoot, streamFilters } };
+}
+
+function workStreamLookup(deps: HomeDispatchDeps): { nameFor: (id: string) => string | null } | undefined {
+  if (!featureEnabled(WORK_STREAMS_FLAG_ID)) return undefined;
+  deps.workStreams?.ensureReady();
+  const names = listWorkStreamNameMap();
+  return { nameFor: (id: string) => names.get(id) ?? null };
 }
 
 /** Every session the registry holds as a row, unfiltered and unordered. */
-function allRows(deps: HomeDispatchDeps, filters: SessionListQuery): SessionRow[] {
+function allRows(
+  deps: HomeDispatchDeps,
+  filters: SessionListQuery,
+  workStreams?: { nameFor: (id: string) => string | null },
+): SessionRow[] {
   const { registry } = deps;
   const runs = new Map(registry.listResidentRuns().map((run) => [run.taskId, run]));
   const residentName = (taskId: string): string | null => {
@@ -271,7 +331,7 @@ function allRows(deps: HomeDispatchDeps, filters: SessionListQuery): SessionRow[
   const choices = modelChoicesSnapshot(deps);
   return registry.sessionList().map((session) => {
     const taskEffort = session.task ? registry.getTask(session.task.id)?.effort ?? null : null;
-    return sessionRow(session, { residentName, residentIsCopilot, taskEffort, needsYou, managedCompletion, modelChoices: choices[session.agent] });
+    return sessionRow(session, { residentName, residentIsCopilot, taskEffort, needsYou, managedCompletion, modelChoices: choices[session.agent], workStreams });
   });
 }
 
@@ -281,10 +341,15 @@ function allRows(deps: HomeDispatchDeps, filters: SessionListQuery): SessionRow[
  * gets the work still to start (backlog, or dispatching), so a finished or hibernated task whose
  * session was evicted never reads as work that is waiting.
  */
-function sessionlessTaskRows(registry: HomeDispatchDeps["registry"], rows: readonly SessionRow[], filters: SessionListQuery): SessionRow[] {
+function sessionlessTaskRows(
+  registry: HomeDispatchDeps["registry"],
+  rows: readonly SessionRow[],
+  filters: SessionListQuery,
+  workStreams?: { nameFor: (id: string) => string | null },
+): SessionRow[] {
   const seen = new Set(rows.flatMap((row) => (row.taskId ? [row.taskId] : [])));
   const waiting = (status: Task["status"]): boolean => filters.tasks === true || status === "backlog" || status === "dispatching";
-  return registry.listTasks().filter((task) => !seen.has(task.id) && task.kind !== "resident" && waiting(task.status)).map(taskRow);
+  return registry.listTasks().filter((task) => !seen.has(task.id) && task.kind !== "resident" && waiting(task.status)).map((task) => taskRow(task, workStreams));
 }
 
 /** Whether the request lists tasks that have no session yet: it asked for `tasks`, or for a kind that includes `task`. */
@@ -292,21 +357,23 @@ function wantsSessionlessTasks(filters: SessionListQuery): boolean {
   return filters.tasks === true || filters.kind?.includes("task") === true;
 }
 
-/** `GET /dispatch/sessions?all=&tasks=&kind=&here=&repo=&state=&provider=`. */
+/** `GET /dispatch/sessions?all=&tasks=&kind=&here=&repo=&state=&provider=&stream=`. */
 export const sessionListHandler: HomeDispatchHandler = (deps: HomeDispatchDeps): Handler => async (c) => {
   const resolved = await resolveQuery(c, deps);
   if (!resolved.ok) return resolved.res;
-  const { filters, repoFilters, hereRoot } = resolved.query;
-  const rows = allRows(deps, filters);
-  if (wantsSessionlessTasks(filters)) rows.push(...sessionlessTaskRows(deps.registry, rows, filters));
-  const body: SessionList = { sessions: orderRows(filterRows(rows, filters, repoFilters, hereRoot)) };
+  const { filters, repoFilters, hereRoot, streamFilters } = resolved.query;
+  const workStreams = workStreamLookup(deps);
+  const rows = allRows(deps, filters, workStreams);
+  if (wantsSessionlessTasks(filters)) rows.push(...sessionlessTaskRows(deps.registry, rows, filters, workStreams));
+  const body: SessionList = { sessions: orderRows(filterRows(rows, filters, repoFilters, hereRoot, streamFilters ?? null)) };
   return c.json(body);
 };
 
 /** The rows a stream filters: the sessions, plus tasks with no session when the request lists them. */
 function streamRows(deps: HomeDispatchDeps, query: ResolvedQuery): SessionRow[] {
-  const rows = allRows(deps, query.filters);
-  if (wantsSessionlessTasks(query.filters)) rows.push(...sessionlessTaskRows(deps.registry, rows, query.filters));
+  const workStreams = workStreamLookup(deps);
+  const rows = allRows(deps, query.filters, workStreams);
+  if (wantsSessionlessTasks(query.filters)) rows.push(...sessionlessTaskRows(deps.registry, rows, query.filters, workStreams));
   return rows;
 }
 
@@ -321,6 +388,7 @@ export const SESSION_STREAM_COALESCE_MS = 100;
  */
 const ROW_EVENTS: ReadonlySet<string> = new Set([
   "session_upsert", "session_remove", "attention_dismissals_changed", "feature_flags", "task_upsert", "task_remove",
+  "work_stream_upsert", "work_stream_remove",
 ]);
 
 /**
@@ -343,7 +411,7 @@ export function diffSessionStream(
     held.add(row.sessionId);
     const shown = sent.has(row.sessionId);
     const request = shown ? { ...query.filters, all: true } : query.filters;
-    if (filterRows([row], request, query.repoFilters, query.hereRoot).length === 0) {
+    if (filterRows([row], request, query.repoFilters, query.hereRoot, query.streamFilters ?? null).length === 0) {
       if (shown) {
         sent.delete(row.sessionId);
         events.push({ type: "leave", sessionId: row.sessionId });
@@ -383,11 +451,13 @@ export const sessionStreamHandler: HomeDispatchHandler = (deps: HomeDispatchDeps
       registry.subscribe((event) => { if (ROW_EVENTS.has(event.type)) mark(); }),
       registry.onReportCountsInvalidated(mark),
       deps.modelCatalogs?.onModelChoicesChanged(mark),
+      onFeatureFlagsChanged(mark),
     ];
     const unsubscribe = (): void => { for (const stop of subscriptions) stop?.(); };
     stream.onAbort(() => { unsubscribe(); wake?.(); });
     try {
-      const first = orderRows(filterRows(streamRows(deps, query), query.filters, query.repoFilters, query.hereRoot));
+      if (query.streamFilters && !featureEnabled(WORK_STREAMS_FLAG_ID)) return;
+      const first = orderRows(filterRows(streamRows(deps, query), query.filters, query.repoFilters, query.hereRoot, query.streamFilters ?? null));
       for (const row of first) sent.set(row.sessionId, JSON.stringify(row));
       await stream.writeSSE({ data: JSON.stringify({ type: "snapshot", sessions: first } satisfies SessionStreamEvent) });
       let nextPingAt = performance.now() + EVENT_STREAM_HEARTBEAT_MS;
@@ -396,6 +466,10 @@ export const sessionStreamHandler: HomeDispatchHandler = (deps: HomeDispatchDeps
           // Let a burst of events settle so one set of frames covers it.
           await new Promise<void>((resolve) => unref(setTimeout(resolve, SESSION_STREAM_COALESCE_MS)));
           dirty = false;
+          // If Work streams was turned off while watching a stream-filtered view, close the stream
+          // immediately rather than emitting rows without stream metadata; the client's reconnect
+          // receives the standard 404 feature-disabled refusal.
+          if (query.streamFilters && !featureEnabled(WORK_STREAMS_FLAG_ID)) return;
           for (const event of diffSessionStream(streamRows(deps, query), query, sent)) {
             await stream.writeSSE({ data: JSON.stringify(event) });
             nextPingAt = performance.now() + EVENT_STREAM_HEARTBEAT_MS;

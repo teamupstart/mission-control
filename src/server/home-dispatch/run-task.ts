@@ -176,6 +176,7 @@ function previewOf(args: {
     ...(request.dependsOn?.length ? { dependsOn: request.dependsOn } : {}),
     ...(request.attach?.length ? { attach: request.attach } : {}),
     ...(request.personaId === undefined ? {} : { personaId: request.personaId }),
+    ...(plan.workStream ? { workStream: plan.workStream.value } : {}),
     ...(root !== null && !trusted ? { trustRepo: true } : {}),
   };
   if (blockers.length === 0) RunTaskConfirmSchema.parse(confirm);
@@ -259,6 +260,9 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   // can never resolve to another one that happens to spell the same.
   if (request.agent !== planned.plan.provider.value || (request.model !== null && request.model !== planned.plan.model.value)) {
     return fail(refuse(`the real call must name the previewed ids (agent ${planned.plan.provider.value}, model ${planned.plan.model.value ?? "harness default"}); "${request.agent}"${request.model ? ` and "${request.model}"` : ""} are not them. Preview again.`, 400, "invalid"));
+  }
+  if (planned.plan.workStream && request.workStream !== undefined && request.workStream !== planned.plan.workStream.value) {
+    return fail(refuse(`the real call must name the previewed work stream id (${planned.plan.workStream.value ?? "null"}); "${String(request.workStream)}" is not it. Preview again.`, 400, "invalid"));
   }
   if (!trusted) {
     if (guard) return fail(refuse(`${root} cannot be trusted: ${guard}`));

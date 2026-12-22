@@ -109,20 +109,18 @@ preserving saved independent placements in SQLite for when it is re-enabled. See
 ### Work streams
 
 **Work streams** (`work-streams`, setting key `featureFlags.work-streams`) is a `preview` flag
-controlled only by the operator. The preview ships the daemon foundation and the Phase 2 dashboard
-preview: durable cross-repository membership, the `/api/work-streams` operator API, the bounded
-`workStreams` reconnect snapshot and live `work_stream_upsert` / `work_stream_remove` events,
-the 44px left-column Fleet switcher rail with 228px hover flyout, filtered Board/Console/Backlog
-views with resident exemption and fleet-wide attention, Dispatch & Ensemble stream pickers with
-inline creation and voice selection, the Move picker, Bulk edit, and the `#/work-streams`
-management page (see [Work streams](work-streams.md)). Recurring missions, task sources, Mod v2,
-CLI, and Home draft integrations arrive in a follow-up phase. Switching the flag off keeps stored
-`tasks.work_stream_id` assignments intact in SQLite, hides stream projections and UI surfaces,
-refuses explicit stream selections, suppresses inheritance, and returns to an undivided fleet. On
-startup with the flag on and on every live off-to-on transition, the daemon reconciles archived
-streams in a SQLite transaction before serving reads or snapshots,
-reopening any archived stream that holds a non-terminal task (`backlog`, `dispatching`, `running`,
-or `hibernated`) while leaving empty and terminal-only archives unchanged.
+controlled only by the operator. When enabled, it activates cross-repository work streams across
+the daemon API, dashboard, MCP tools, recurring missions, task sources, command palette, headless
+launcher, and CLI (see [Work streams](work-streams.md) for product behavior and [CLI](cli.md) for
+`mctl` commands). Switching the flag off keeps stored `tasks.work_stream_id`,
+`schedules.work_stream_id`, and task source `defaults.workStreamId` assignments intact in SQLite
+across unrelated edits, hides stream projections, MCP fields, CLI stream output, and UI surfaces,
+refuses explicit stream selections, suppresses inheritance, closes active stream-filtered CLI
+watches cleanly, and returns to an undivided fleet. On startup with the flag on and on every live
+off-to-on transition, the daemon reconciles archived streams in a SQLite transaction before
+serving reads or snapshots, reopening any archived stream that holds a non-terminal task
+(`backlog`, `dispatching`, `running`, or `hibernated`) while leaving empty and terminal-only
+archives unchanged.
 
 **Clone repositories from GitHub** (`repository-clone`) is on by default, the second of its
 [three pull requests](#three-pull-requests-per-flag); the third retires the flag after a release

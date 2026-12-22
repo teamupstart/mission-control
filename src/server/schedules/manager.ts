@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
   SCHEDULE_BETWEEN_MAX,
   SCHEDULE_CATCHUP_CREATE_CAP,
@@ -24,9 +26,11 @@ import type {
 } from "@shared/schedules.ts";
 import type { TaskRepoRoot } from "../repos.ts";
 import { resolveTaskRepoRoot } from "../repos.ts";
-import type { CreateTaskInput, InternalCreateOptions } from "../tasks.ts";
+import type { CreateTaskInput, InternalCreateOptions, TaskCreationPolicy, TaskWorkStreamSource, TaskWorkUnitSource } from "../tasks.ts";
 import { TaskIdCollisionError } from "../tasks.ts";
 import { getTask as getDurableTask } from "../db.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
+import { getWorkStreamRow, validateExplicitWorkStreamSelection } from "../work-streams/store.ts";
 import type { Task } from "@shared/types.ts";
 import { recurrence as defaultRecurrence } from "./recurrence.ts";
 import type { RecurrenceEvaluator } from "./recurrence.ts";
@@ -89,7 +93,22 @@ const NOOP_NOTIFIER: ScheduleNotifier = { upsert() {}, remove() {} };
  * enforcement, and `TaskManager` satisfies it structurally.
  */
 export interface ScheduleTaskCreator {
-  create(input: CreateTaskInput, internal: InternalCreateOptions): Task;
+  create(
+    input: CreateTaskInput,
+    internal: InternalCreateOptions,
+    manualDispatch?: symbol,
+    creationPolicy?: TaskCreationPolicy,
+    workUnit?: TaskWorkUnitSource,
+    operatorRequest?: boolean,
+    workStream?: TaskWorkStreamSource,
+  ): Task;
+}
+
+class ScheduleWorkStreamValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ScheduleWorkStreamValidationError";
+  }
 }
 
 /** One structured operational line. Bounded fields only - never the task's intent. */
@@ -323,7 +342,11 @@ export class ScheduleManager implements ScheduleService {
   async previewDefinition(
     input: SchedulePreviewDefinitionInput,
   ): Promise<SchedulePreviewResult> {
-    const prepared = await this.prepareDefinition(input, this.now());
+    const existing = input.excludeScheduleId ? store.getSchedule(input.excludeScheduleId, this.now()) : null;
+    const existingWorkStreamId = existing && scheduleIsRunnable(existing)
+      ? (existing.template.workStreamId ?? null)
+      : undefined;
+    const prepared = await this.prepareDefinition(input, this.now(), existingWorkStreamId);
     if (!prepared.ok) return { ok: false, error: prepared.error };
     const def = prepared.definition;
     return this.preview({
@@ -420,13 +443,28 @@ export class ScheduleManager implements ScheduleService {
     const nextRunAt = enabled
       ? this.firstRunAfter(prepared.definition, committedAt)
       : null;
-    const schedule = store.createSchedule({
-      id: this.uuid(),
-      definition: prepared.definition,
-      enabled,
-      nextRunAt,
-      at: committedAt,
-    });
+    let schedule: MissionSchedule;
+    try {
+      schedule = store.createSchedule({
+        id: this.uuid(),
+        definition: prepared.definition,
+        enabled,
+        nextRunAt,
+        at: committedAt,
+        beforeCommit: (d) => {
+          const targetId = prepared.definition.template.workStreamId ?? null;
+          if (targetId !== null) {
+            const checked = validateExplicitWorkStreamSelection(targetId, { db: d });
+            if (!checked.ok) throw new ScheduleWorkStreamValidationError(checked.error);
+          }
+        },
+      });
+    } catch (error) {
+      if (error instanceof ScheduleWorkStreamValidationError) {
+        return refuse("workStreamId", error.message);
+      }
+      throw error;
+    }
     this.notifySchedule(schedule);
     this.log("created", { schedule: schedule.id, enabled, nextRunAt });
     return { ok: true, schedule };
@@ -453,7 +491,10 @@ export class ScheduleManager implements ScheduleService {
     if (current.archivedAt !== null)
       return refuse("name", "this schedule is archived");
 
-    const prepared = await this.prepareDefinition(input, at);
+    const existingWorkStreamId = scheduleIsRunnable(current)
+      ? (current.template.workStreamId ?? null)
+      : null;
+    const prepared = await this.prepareDefinition(input, at, existingWorkStreamId);
     if (!prepared.ok) return prepared;
 
     const committedAt = this.now();
@@ -465,12 +506,32 @@ export class ScheduleManager implements ScheduleService {
     const nextRunAt = fresh.enabled
       ? this.firstRunAfter(prepared.definition, committedAt)
       : null;
-    const schedule = store.updateSchedule(
-      id,
-      prepared.definition,
-      nextRunAt,
-      committedAt,
-    );
+    let schedule: MissionSchedule | null;
+    try {
+      schedule = store.updateSchedule(
+        id,
+        prepared.definition,
+        nextRunAt,
+        committedAt,
+        (d, currentTemplate) => {
+          const storedId = currentTemplate?.workStreamId ?? null;
+          const rawRequested = input.template.workStreamId;
+          const resolvedId = this.resolveScheduleWorkStreamInTx(rawRequested, storedId, d);
+          if (resolvedId !== prepared.definition.template.workStreamId) {
+            return {
+              ...prepared.definition,
+              template: { ...prepared.definition.template, workStreamId: resolvedId },
+            };
+          }
+          return undefined;
+        },
+      );
+    } catch (error) {
+      if (error instanceof ScheduleWorkStreamValidationError) {
+        return refuse("workStreamId", error.message);
+      }
+      throw error;
+    }
     if (!schedule) return refuse("name", `no schedule ${id}`);
     this.notifySchedule(schedule);
     this.log("updated", {
@@ -585,9 +646,34 @@ export class ScheduleManager implements ScheduleService {
    * values so that history written by a later build still loads, not so that this one can
    * write them.
    */
+  private resolveScheduleWorkStreamInTx(
+    requested: string | null | undefined,
+    existing: string | null | undefined,
+    db?: DatabaseSync,
+  ): string | null {
+    // Update: omitted preserves the stored selection (old clients and flag-off edits).
+    if (existing !== undefined) {
+      if (requested === undefined) return existing;
+      if (requested === existing) return existing;
+      if (!featureEnabled(WORK_STREAMS_FLAG_ID)) {
+        throw new ScheduleWorkStreamValidationError("Work streams is disabled.");
+      }
+      if (requested === null) return null;
+      const checked = validateExplicitWorkStreamSelection(requested, { db });
+      if (!checked.ok) throw new ScheduleWorkStreamValidationError(checked.error);
+      return checked.workStreamId;
+    }
+    // Create: omitted or null selects Default; explicit stream id requires open target + flag on.
+    if (requested === undefined || requested === null) return null;
+    const checked = validateExplicitWorkStreamSelection(requested, { db });
+    if (!checked.ok) throw new ScheduleWorkStreamValidationError(checked.error);
+    return checked.workStreamId;
+  }
+
   private async prepareDefinition(
     input: ScheduleDefinitionInput,
     at: number,
+    existingWorkStreamId?: string | null,
   ): Promise<
     | { ok: true; definition: ScheduleDefinition }
     | { ok: false; error: ScheduleValidationError }
@@ -619,6 +705,16 @@ export class ScheduleManager implements ScheduleService {
     const repo = await this.resolveRepoRoot(input.template.repoRoot);
     if (!repo.ok) return refuse("repoRoot", repo.error);
 
+    let workStreamId: string | null;
+    try {
+      workStreamId = this.resolveScheduleWorkStreamInTx(input.template.workStreamId, existingWorkStreamId);
+    } catch (error) {
+      if (error instanceof ScheduleWorkStreamValidationError) {
+        return refuse("workStreamId", error.message);
+      }
+      throw error;
+    }
+
     return {
       ok: true,
       definition: {
@@ -630,7 +726,7 @@ export class ScheduleManager implements ScheduleService {
         completionPolicy: input.completionPolicy,
         executionMode: "local-catchup",
         runnerId: null,
-        template: { ...input.template, title, intent, repoRoot: repo.repoRoot },
+        template: { ...input.template, title, intent, repoRoot: repo.repoRoot, workStreamId },
       },
     };
   }
@@ -1136,42 +1232,54 @@ export class ScheduleManager implements ScheduleService {
       );
     }
 
+    const savedStreamId = revision.template.workStreamId ?? null;
+    let workStreamSource: TaskWorkStreamSource | undefined;
+    if (featureEnabled(WORK_STREAMS_FLAG_ID) && savedStreamId !== null) {
+      // Fail closed if the saved stream row no longer exists rather than silently filing to Default.
+      if (!getWorkStreamRow(savedStreamId)) {
+        return this.fail(occurrence, "Selected work stream no longer exists.", at);
+      }
+      // Retained selection inherits the stream even if archived, auto-reopening it atomically in create().
+      workStreamSource = { inherit: [], fallbackStreamId: savedStreamId };
+    }
+
     try {
-      const task = this.tasks.create(
-        {
-          repoRoot: repo.repoRoot,
-          intent: revision.template.intent,
-          title: revision.template.title,
-          kind: revision.template.kind,
-          // Omitted rather than passed as null when the template inherits: `create` reads an
-          // ABSENT agent as "resolve from the kind", and `tasks.agent` is NOT NULL, so there
-          // is no null to hand it. A run therefore takes whatever the kind's row says at the
-          // moment it fires, not what it said when the mission was written.
-          ...(revision.template.agent !== null ? { agent: revision.template.agent } : {}),
-          priority: revision.template.priority,
-          labels: revision.template.labels,
-          ...(revision.template.model !== null
-            ? { model: revision.template.model }
-            : {}),
-          ...(revision.template.effort !== null
-            ? { effort: revision.template.effort }
-            : {}),
-          // Always passed, never omitted - the opposite of `agent` two fields up. `create`
-          // reads an absent `workflowId` as the dispatch default, so `null` only means "no
-          // Workflow" if it arrives. See `ScheduleTemplate.workflowId`.
-          workflowId: revision.template.workflowId,
-          // A schedule files work; it never launches it. See the class comment.
-          backlog: true,
+      const createInput: CreateTaskInput = {
+        repoRoot: repo.repoRoot,
+        intent: revision.template.intent,
+        title: revision.template.title,
+        kind: revision.template.kind,
+        // Omitted rather than passed as null when the template inherits: `create` reads an
+        // ABSENT agent as "resolve from the kind", and `tasks.agent` is NOT NULL, so there
+        // is no null to hand it. A run therefore takes whatever the kind's row says at the
+        // moment it fires, not what it said when the mission was written.
+        ...(revision.template.agent !== null ? { agent: revision.template.agent } : {}),
+        priority: revision.template.priority,
+        labels: revision.template.labels,
+        ...(revision.template.model !== null
+          ? { model: revision.template.model }
+          : {}),
+        ...(revision.template.effort !== null
+          ? { effort: revision.template.effort }
+          : {}),
+        // Always passed, never omitted - the opposite of `agent` two fields up. `create`
+        // reads an absent `workflowId` as the dispatch default, so `null` only means "no
+        // Workflow" if it arrives. See `ScheduleTemplate.workflowId`.
+        workflowId: revision.template.workflowId,
+        // A schedule files work; it never launches it. See the class comment.
+        backlog: true,
+      };
+      const internalOptions: InternalCreateOptions = {
+        id: taskId,
+        schedule: {
+          scheduleId: occurrence.scheduleId,
+          scheduleOccurrenceId: occurrence.id,
+          scheduledFor: occurrence.scheduledFor,
         },
-        {
-          id: taskId,
-          schedule: {
-            scheduleId: occurrence.scheduleId,
-            scheduleOccurrenceId: occurrence.id,
-            scheduledFor: occurrence.scheduledFor,
-          },
-        },
-      );
+      };
+      const task = workStreamSource
+        ? this.tasks.create(createInput, internalOptions, undefined, undefined, undefined, false, workStreamSource)
+        : this.tasks.create(createInput, internalOptions);
       return (
         store.finishOccurrence({
           id: occurrence.id,

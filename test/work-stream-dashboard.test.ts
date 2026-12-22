@@ -863,6 +863,19 @@ test("work stream API requests always configure a deadline AbortSignal and repor
     assert.equal(seenSignals.length, 2);
     assert.ok(seenSignals[0] instanceof AbortSignal);
     assert.ok(seenSignals[1] instanceof AbortSignal);
+
+    // Timeout while consuming a 200 mutation response body must preserve the check-before-retry warning.
+    globalThis.fetch = (async () =>
+      ({
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw new DOMException("Body aborted", "AbortError");
+        },
+      }) as unknown as Response) as typeof fetch;
+    const bodyTimeout = await api.createWorkStream({ name: "Payments", color: "#19b3b8" });
+    assert.equal(bodyTimeout.ok, false);
+    assert.match(bodyTimeout.error, /check current work streams before retrying/i);
   } finally {
     globalThis.fetch = originalFetch;
   }

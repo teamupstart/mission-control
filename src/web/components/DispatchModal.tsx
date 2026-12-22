@@ -3399,7 +3399,12 @@ function DispatchModal({
     | { kind: "warning"; message: string; preview?: string }
     | null
   >(null);
-  const voiceWorkStreamUndo = useRef<{ preview: string; workStreamId: string | null; seeded: boolean } | null>(null);
+  const voiceWorkStreamUndo = useRef<{
+    preview: string;
+    workStreamId: string | null;
+    seeded: boolean;
+    explicitDefault: boolean;
+  } | null>(null);
   const voiceStreamGenRef = useRef(0);
   useEffect(() => () => {
     voiceStreamGenRef.current += 1;
@@ -3538,6 +3543,7 @@ function DispatchModal({
             voiceWorkStreamUndo.current = null;
             patch.workStreamId = undo.workStreamId;
             patch.workStreamSeeded = undo.seeded;
+            patch.workStreamExplicitDefault = undo.explicitDefault;
           }
           setVoiceStreamNotice((current) =>
             current && preview !== undefined && current.preview === preview ? null : current,
@@ -3558,6 +3564,7 @@ function DispatchModal({
                     preview,
                     workStreamId: draft.workStreamId,
                     seeded: Boolean(draft.workStreamSeeded),
+                    explicitDefault: Boolean(draft.workStreamExplicitDefault),
                   };
                 }
                 setVoiceStreamNotice(null);
@@ -3598,6 +3605,7 @@ function DispatchModal({
                 preview,
                 workStreamId: draft.workStreamId,
                 seeded: Boolean(draft.workStreamSeeded),
+                explicitDefault: Boolean(draft.workStreamExplicitDefault),
               };
             }
             setVoiceStreamNotice(null);
@@ -3621,6 +3629,7 @@ function DispatchModal({
                       preview,
                       workStreamId: draft.workStreamId,
                       seeded: Boolean(draft.workStreamSeeded),
+                      explicitDefault: Boolean(draft.workStreamExplicitDefault),
                     })
               : null;
             setVoiceStreamResolving(true);

@@ -123,6 +123,8 @@ export function WorkStreamsPage({
   const [completedOpen, setCompletedOpen] = useState(initialSection === "completed");
   const [expandedArchived, setExpandedArchived] = useState<Set<string>>(() => new Set());
   const [historyByStream, setHistoryByStream] = useState<Record<string, ArchivedHistoryState>>({});
+  const historyByStreamRef = useRef(historyByStream);
+  historyByStreamRef.current = historyByStream;
   const [reopeningId, setReopeningId] = useState<string | null>(null);
   const [reopenError, setReopenError] = useState<string | null>(null);
   const completedRef = useRef<HTMLElement>(null);
@@ -146,35 +148,44 @@ export function WorkStreamsPage({
   }, [openStreams, getTouchedRepos, ensureStreamDetail]);
 
   // Invalidate cached completed task history whenever a stream leaves archived state or
-  // re-enters it with updated archive metadata / task counts.
+  // re-enters it with updated archive metadata / task counts, collapsing invalidated rows so
+  // an expanded row never goes blank.
   useEffect(() => {
     const byArchivedId = new Map(archivedStreams.map((s) => [s.id, s]));
-    setHistoryByStream((prev) => {
-      let changed = false;
-      const next: Record<string, ArchivedHistoryState> = {};
-      for (const [id, entry] of Object.entries(prev)) {
-        const current = byArchivedId.get(id);
-        if (!current) {
-          changed = true;
-          continue;
-        }
-        const sig = archivedHistorySignature(current);
-        if (
-          entry.loaded &&
-          (entry.archivedAt !== sig.archivedAt || entry.finishedSignature !== sig.finishedSignature)
-        ) {
-          changed = true;
-          continue;
-        }
-        next[id] = entry;
+    const invalidatedIds = new Set<string>();
+    for (const [id, entry] of Object.entries(historyByStreamRef.current)) {
+      const current = byArchivedId.get(id);
+      if (!current) {
+        invalidatedIds.add(id);
+        continue;
       }
-      return changed ? next : prev;
-    });
+      const sig = archivedHistorySignature(current);
+      if (
+        entry.loaded &&
+        (entry.archivedAt !== sig.archivedAt || entry.finishedSignature !== sig.finishedSignature)
+      ) {
+        invalidatedIds.add(id);
+      }
+    }
+    if (invalidatedIds.size > 0) {
+      setHistoryByStream((prev) => {
+        let changed = false;
+        const next: Record<string, ArchivedHistoryState> = {};
+        for (const [id, entry] of Object.entries(prev)) {
+          if (invalidatedIds.has(id)) {
+            changed = true;
+            continue;
+          }
+          next[id] = entry;
+        }
+        return changed ? next : prev;
+      });
+    }
     setExpandedArchived((prev) => {
       let changed = false;
       const next = new Set<string>();
       for (const id of prev) {
-        if (byArchivedId.has(id)) next.add(id);
+        if (byArchivedId.has(id) && !invalidatedIds.has(id)) next.add(id);
         else changed = true;
       }
       return changed ? next : prev;

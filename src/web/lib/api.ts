@@ -2691,13 +2691,26 @@ function workStreamRequestSignal(caller?: AbortSignal): AbortSignal {
   return caller ? AbortSignal.any([caller, deadline]) : deadline;
 }
 
+function isAbortOrTimeoutError(err: unknown): boolean {
+  return err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+}
+
 function workStreamRequestError(err: unknown, mutation: boolean): string {
-  if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
+  if (isAbortOrTimeoutError(err)) {
     return mutation
       ? "Request timed out. Check current work streams before retrying."
       : "Request timed out.";
   }
   return err instanceof Error ? err.message : String(err);
+}
+
+async function parseWorkStreamMutationJson<T>(res: Response, fallback: T): Promise<T> {
+  try {
+    return (await res.json()) as T;
+  } catch (err) {
+    if (isAbortOrTimeoutError(err)) throw err;
+    return fallback;
+  }
 }
 
 export const api = {
@@ -2770,13 +2783,13 @@ export const api = {
         body: JSON.stringify(body),
         signal: workStreamRequestSignal(),
       });
-      const data = (await res.json().catch(() => ({}))) as {
+      const data = await parseWorkStreamMutationJson<{
         ok?: boolean;
         stream?: WorkStreamSummary;
         reason?: string;
         error?: string;
         existingId?: string;
-      };
+      }>(res, {});
       if (!res.ok || !data.ok || !data.stream) {
         return {
           ok: false,
@@ -2802,13 +2815,13 @@ export const api = {
         body: JSON.stringify(body),
         signal: workStreamRequestSignal(),
       });
-      const data = (await res.json().catch(() => ({}))) as {
+      const data = await parseWorkStreamMutationJson<{
         ok?: boolean;
         stream?: WorkStreamSummary;
         reason?: string;
         error?: string;
         existingId?: string;
-      };
+      }>(res, {});
       if (!res.ok || !data.ok || !data.stream) {
         return {
           ok: false,
@@ -2838,7 +2851,7 @@ export const api = {
         body: JSON.stringify(body),
         signal: workStreamRequestSignal(),
       });
-      const data = (await res.json().catch(() => null)) as WorkStreamCompleteResult | null;
+      const data = await parseWorkStreamMutationJson<WorkStreamCompleteResult | null>(res, null);
       if (data && typeof data.ok === "boolean") return data;
       return { ok: false, reason: "blocked", error: `HTTP ${res.status}` };
     } catch (err) {
@@ -2857,12 +2870,12 @@ export const api = {
         body: JSON.stringify({}),
         signal: workStreamRequestSignal(),
       });
-      const data = (await res.json().catch(() => ({}))) as {
+      const data = await parseWorkStreamMutationJson<{
         ok?: boolean;
         stream?: WorkStreamSummary;
         reason?: string;
         error?: string;
-      };
+      }>(res, {});
       if (!res.ok || !data.ok || !data.stream) {
         return {
           ok: false,
@@ -2882,7 +2895,7 @@ export const api = {
         method: "DELETE",
         signal: workStreamRequestSignal(),
       });
-      const data = (await res.json().catch(() => null)) as WorkStreamDeleteResult | null;
+      const data = await parseWorkStreamMutationJson<WorkStreamDeleteResult | null>(res, null);
       if (data && typeof data.ok === "boolean") return data;
       return { ok: false, reason: "not_found", error: `HTTP ${res.status}` };
     } catch (err) {

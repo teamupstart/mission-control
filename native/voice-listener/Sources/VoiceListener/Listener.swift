@@ -1493,6 +1493,34 @@ struct HelloRetryPolicy {
         }
     }
 
+    /// Sends `hello()` using `helloPolicy`'s bounded exponential backoff on transient transport
+    /// failures. Non-retryable rejections (HTTP 401/404/409, TLS/decode errors) and cancellation
+    /// propagate immediately without retrying.
+    func helloWithRetry(
+        sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async throws {
+        var consecutiveFailures = 0
+        var backoff = helloPolicy.initialBackoff
+        while true {
+            try Task.checkCancellation()
+            do {
+                try await hello(timeout: helloPolicy.timeout)
+                return
+            } catch where Daemon.isCancellation(error) {
+                throw error
+            } catch where Daemon.isRetryableTransportError(error) {
+                consecutiveFailures += 1
+                if consecutiveFailures >= helloPolicy.maxConsecutiveFailures {
+                    throw error
+                }
+                if consecutiveFailures > 1 {
+                    backoff = min(helloPolicy.maxBackoff, backoff * 2)
+                }
+                try await sleep(backoff)
+            }
+        }
+    }
+
     private func runHelloWithinDeadline(timeout: TimeInterval, deadline: ContinuousClock.Instant) async throws {
         let remaining = ContinuousClock.now.duration(to: deadline)
         guard remaining > .zero else { throw URLError(.timedOut) }
@@ -1923,7 +1951,7 @@ struct HelloRetryPolicy {
                 exit(0)
             }
         }
-        try await hello()
+        try await helloWithRetry()
         let heartbeat = Task {
             await runHeartbeat { _ in
                 self.close(.shutdown)
@@ -1934,7 +1962,7 @@ struct HelloRetryPolicy {
         defer { heartbeat.cancel(); close(.shutdown) }
         let recognizer = try await Recognizer(directory: daemon.directory, permitsInboxRewrite: daemon.permitsInboxRewrite)
         self.recognizer = recognizer
-        try await hello()
+        try await helloWithRetry()
         var revision: String?
         var formStream: String?
         while true {

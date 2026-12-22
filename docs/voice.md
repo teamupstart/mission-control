@@ -455,7 +455,7 @@ An explicit denial is sent in the hello and exits with status 2. The first-time 
 prompt belongs to the desktop launcher in [phase 10](plans/voice-addressing-for-agents/phase-10-shell-and-tray.md).
 
 On startup and every ten seconds, the helper posts to `/voice/listener/hello` with a 15-second
-timeout regardless of whether a local push-to-talk hold is armed. Transient heartbeat errors
+timeout regardless of whether a local push-to-talk hold is armed. Transient startup and heartbeat errors
 (timeouts, connection drops, HTTP 408/429/5xx) retry with bounded exponential backoff instead of
 exiting on a single stall; while audio playback is active, a terminal heartbeat exit is deferred
 for up to 30 seconds before exiting. Non-retryable rejections (HTTP 401, 404, 409, or denied microphone access)

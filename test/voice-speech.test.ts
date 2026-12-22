@@ -191,6 +191,18 @@ test("widened speech deadlines preserve stall margin and cover the synthesis ret
       VOICE_SPEECH_END_MARGIN_MS + VOICE_SPEECH_START_LIMIT_MS,
     "part wait must outlast both max-length scaled synthesis attempts plus daemon stall and handoff slack",
   );
+  const playbackSwift = readFileSync(
+    new URL("../native/voice-listener/Sources/VoiceListener/Playback.swift", import.meta.url),
+    "utf8",
+  );
+  const match = /\bstatic let defaultPartWaitMs\s*=\s*([\d_]+)\b/.exec(playbackSwift);
+  assert.ok(match, "Playback.swift must declare static let defaultPartWaitMs");
+  const swiftDefaultPartWaitMs = Number(match[1]!.replaceAll("_", ""));
+  assert.equal(
+    swiftDefaultPartWaitMs,
+    VOICE_SPEECH_PART_WAIT_MS,
+    "Swift Playback.defaultPartWaitMs must stay aligned with TypeScript VOICE_SPEECH_PART_WAIT_MS",
+  );
 });
 
 test("event-loop stall extends playback start and end deadlines once so delayed callbacks finish cleanly", async t => {

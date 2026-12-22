@@ -2035,4 +2035,103 @@ final class ListenerTests: XCTestCase {
         XCTAssertEqual(attemptLock.withLock { rejectedAttempts }, 1, "HTTP 401 must not retry")
         XCTAssertEqual(diag.snapshot, ["Voice listener could not report a speech boundary."])
     }
+
+    @MainActor func testStartupHelloRetriesTransientFailuresAndRejectsNonRetryableErrors() async throws {
+        let stateLock = NSLock()
+        var attempts = 0
+        let (daemon, token) = try makeStubDaemon { _ in
+            let current = stateLock.withLock { attempts += 1; return attempts }
+            if current == 1 { throw URLError(.timedOut) }
+            if current == 2 { return (503, [:], Data()) }
+            return (200, [:], Data(#"{"accepted":true,"protocol":"4.5"}"#.utf8))
+        }
+        defer {
+            StubHTTPProtocol.lock.withLock { StubHTTPProtocol.handler = nil; StubHTTPProtocol.delaySeconds = nil }
+            try? FileManager.default.removeItem(at: token)
+        }
+        let policy = HelloRetryPolicy(
+            timeout: 15,
+            heartbeatInterval: .milliseconds(5),
+            maxConsecutiveFailures: 4,
+            initialBackoff: .milliseconds(10),
+            maxBackoff: .milliseconds(30),
+            playbackDeferCap: .seconds(5)
+        )
+        let listener = Listener(daemon: daemon, microphonePermission: { "granted" }, helloPolicy: policy)
+        var recordedSleeps: [Duration] = []
+        try await listener.helloWithRetry(sleep: { duration in
+            recordedSleeps.append(duration)
+        })
+        XCTAssertEqual(stateLock.withLock { attempts }, 3, "initial hello must recover after transient timeout and HTTP 503")
+        XCTAssertEqual(recordedSleeps, [.milliseconds(10), .milliseconds(20)], "startup retries must use exponential backoff")
+
+        // Persistent transient failures exhaust at maxConsecutiveFailures with capped backoff and throw.
+        var failAttempts = 0
+        StubHTTPProtocol.lock.withLock {
+            StubHTTPProtocol.handler = { _ in
+                stateLock.withLock { failAttempts += 1 }
+                return (503, [:], Data())
+            }
+        }
+        var exhaustedSleeps: [Duration] = []
+        do {
+            try await listener.helloWithRetry(sleep: { duration in
+                exhaustedSleeps.append(duration)
+            })
+            XCTFail("persistent transient startup hello failures must eventually throw")
+        } catch Daemon.ServiceError.http(503) {
+            // Expected terminal error after maxConsecutiveFailures attempts.
+        }
+        XCTAssertEqual(stateLock.withLock { failAttempts }, 4)
+        XCTAssertEqual(exhaustedSleeps, [.milliseconds(10), .milliseconds(20), .milliseconds(30)])
+
+        // Non-retryable rejections (HTTP 401 and 409) propagate immediately on the first attempt.
+        for status in [401, 409] {
+            var rejectedAttempts = 0
+            StubHTTPProtocol.lock.withLock {
+                StubHTTPProtocol.handler = { _ in
+                    stateLock.withLock { rejectedAttempts += 1 }
+                    return (status, [:], Data())
+                }
+            }
+            var rejectedSleeps: [Duration] = []
+            do {
+                try await listener.helloWithRetry(sleep: { duration in
+                    rejectedSleeps.append(duration)
+                })
+                XCTFail("HTTP \(status) must fail startup hello immediately")
+            } catch Daemon.ServiceError.http(let code) {
+                XCTAssertEqual(code, status)
+            }
+            XCTAssertEqual(stateLock.withLock { rejectedAttempts }, 1, "HTTP \(status) must not retry")
+            XCTAssertTrue(rejectedSleeps.isEmpty, "HTTP \(status) must not sleep before failing")
+        }
+
+        // Cancellation during backoff exits immediately without issuing further startup requests.
+        var cancelAttempts = 0
+        StubHTTPProtocol.lock.withLock {
+            StubHTTPProtocol.handler = { _ in
+                stateLock.withLock { cancelAttempts += 1 }
+                return (503, [:], Data())
+            }
+        }
+        let cancelTask = Task { @MainActor in
+            try await listener.helloWithRetry(sleep: { _ in
+                try await Task.sleep(for: .seconds(5))
+            })
+        }
+        let waitDeadline = ContinuousClock.now + .seconds(2)
+        while stateLock.withLock({ cancelAttempts }) == 0 && ContinuousClock.now < waitDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(stateLock.withLock { cancelAttempts }, 1)
+        cancelTask.cancel()
+        do {
+            try await cancelTask.value
+            XCTFail("cancelled startup hello must throw CancellationError")
+        } catch where Daemon.isCancellation(error) {
+            // Expected cancellation.
+        }
+        XCTAssertEqual(stateLock.withLock { cancelAttempts }, 1, "cancelled startup hello must not retry")
+    }
 }

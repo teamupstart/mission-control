@@ -144,7 +144,7 @@ passes that gate does it answer 404 `{ "feature": "repo-setup" }` while `repo-se
 | `POST /api/repos/setup` `{ repoRoot, choice }` | `later`, `never` or `reset`: 200 `{ view, outcome: "recorded", receipt }`. `start` files [the setup task](#the-setup-task): 200 `{ view, outcome: "filed" \| "existing", receipt, task }`, or a refusal in the shared shape. A browser write: a request that is not `application/json`, or carries a foreign `Origin`, is refused 403 before its body is read. |
 | `GET /api/repos/setup/never` | `{ repos: [{ repoRoot, repoName, neverAt }] }`, newest first. |
 | `POST /dispatch/repo-setup` `{ sessionId, choice }` | The Claude Code row's door, also behind `headless-mode`. The repository is the registered session's, never the body's. `later` and `never` answer 200 `{ choice, outcome: "recorded", receipt }`; `start` files the same setup task, stamped `home-session`, and answers `{ choice, outcome, receipt, task }` or the same refusals. `reset` is the dashboard's alone. |
-| `POST /dispatch/repo-setup/pending` `{ sessionId }` | The one read after a registration answered `repoSetupPending: true` (see below), also behind `headless-mode`. The repository is the registered session's, never the body's. It waits a bounded time (3 s) for the setup view the registration let finish, and answers 200 `{ repoSetup }` with the same block a registration carries only when that view finished and says `show`. Every other case answers 200 `{}`: the view says hide, it has not finished, its short-lived result is gone, the session's registration was not eligible, the session is not registered, or it registered again from another repository while the read waited. It answers 404 `{ "feature": "repo-setup" }` while `repo-setup` is off, whatever the session. |
+| `POST /dispatch/repo-setup/pending` `{ sessionId }` | The one read after a registration answered `repoSetupPending: true` (see below), also behind `headless-mode`. The repository is the registered session's, never the body's. It waits until the setup view the registration let finish is done, capped at 8 s so the answer stays inside the mod's 10 s request deadline, and answers 200 `{ repoSetup }` with the same block a registration carries only when that view finished and says `show`. Every other case answers 200 `{}`: the view says hide or failed, it has not finished within the 8 s cap, its short-lived result is gone, the session's registration was not eligible, the session is not registered, or it registered again from another repository while the read waited. A read that answers `{}` for want of a view ends the entry (any other read waiting on it answers `{}` too), which aborts the view's git calls; a child still running after the abort is sent SIGKILL through its own handle, and the read waits at most 0.5 s for the children to exit. That wait is bounded to keep the answer inside the deadline, so a child whose exit is not seen within it (one that cannot exit even after SIGKILL, such as a process in uninterruptible kernel sleep, or one slow to exit) can remain when the read answers. It answers 404 `{ "feature": "repo-setup" }` while `repo-setup` is off, whatever the session. |
 
 Every recorded choice emits `repo_setup_changed { repoRoot }`, content-free, naming the
 repository's main checkout. In the browser the event stream turns it into a per-repository
@@ -159,14 +159,13 @@ prompt, and only when the view says `show`. The view has 500 ms inline: the laun
 this answer, so a failed check omits the block and never fails the registration. A view still
 running at the deadline is not aborted. The answer carries `repoSetupPending: true` instead of
 the block, the view finishes in the daemon, and its result is kept in memory under the session's
-id for 30 s (`src/server/repo-setup/pending-view.ts`); only an eligible first registration stores
-one. The mod makes one read, `POST /dispatch/repo-setup/pending`, which waits up to 3 s and
-answers the block only when the view finished and says `show`. No count evicts or refuses an
-entry: the 30 s are the only bound, so every eligible session gets its read even in a burst of
-registrations. The operator accepted the cost: views are not limited or shared, so a very large burst
-of sessions starting inside 30 s runs one check each at once. When the 30 s end, or a new eligible registration under the same id replaces the
-entry, it leaves and every git call the view still has running is stopped, so none outlives its
-stored result. Finding the main checkout is covered
+id for 38 s (`src/server/repo-setup/pending-view.ts`: 30 s for the read to arrive plus its whole 8 s wait); only an eligible first registration stores
+one. The mod makes one read, `POST /dispatch/repo-setup/pending`; its wait, answers and cleanup are specified in the Routes table above. No count evicts or refuses an
+entry: the 38 s are the ordinary lifetime, and no count shortens it, so every eligible session gets its read even in a burst of
+registrations. The lifetime itself does not end an entry while a read waits on it: an expired entry stays until no read is waiting on it, counting a read that begins after it expired, and each read is bounded by its own 8 s cap, at which it ends the entry. The operator accepted the cost: views are not limited or shared, so a very large burst
+of sessions starting inside 38 s runs one check each at once. The entry leaves when the 38 s end (after any read still waiting), when a read answers `{}` for want of a view, or when a new eligible
+registration under the same id replaces it; every git call the view still has
+running is then aborted (the Routes table gives the bounded wait for children to exit). Finding the main checkout is covered
 too: the view and the check resolve it with
 `mainRepoRootAsync`, whose file reads are asynchronous and whose one git fallback (a config only
 Git can parse, such as one with an `include`) the entry's end stops, so nothing on this path

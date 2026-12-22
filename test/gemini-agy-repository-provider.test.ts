@@ -2738,9 +2738,11 @@ test("split 429 RPC error fields preserve explicit quota classification and rese
       repoAllowlist: [repo],
     }));
     const sub = store.getSubmission(submissionId)!;
+    const limits: number[] = [];
     const result = await runSerialInspector(
       {
         automatic: true,
+        onReviewStart: limitMs => { limits.push(limitMs); },
         context: 0,
         store,
         review,
@@ -2775,6 +2777,8 @@ test("split 429 RPC error fields preserve explicit quota classification and rese
       assert.match(result.repair ?? "", /Antigravity quota is exhausted/i);
       assert.match(result.repair ?? "", /Quota resets around/i);
     }
+    assert.equal(limits.length, 1, "the engine learns the review deadline once");
+    assert.ok(limits[0]! > 0);
     assert.equal(readRecords().filter((r) => r.event === "spawn").length, 1, "split-field 429 quota error must not retry");
   }
 });

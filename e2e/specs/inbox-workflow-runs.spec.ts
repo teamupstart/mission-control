@@ -4,7 +4,7 @@ import { connect } from "../fixtures/session-control.ts";
 import type { HomeDispatchInbox } from "../../src/shared/home-dispatch.ts";
 import type { WorkflowRunDetail } from "../../src/shared/workflow.ts";
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import type { LlmRunnerId } from "../../src/shared/llm.ts";
@@ -12,6 +12,7 @@ import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { tempDir } from "../../test/temp-root.mjs";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { api, seedOwedRun, seedRoundLimitedRun, seedScopedCommandStop } from "../fixtures/round-limited-run.ts";
 
@@ -356,6 +357,48 @@ test.describe("overdue waits", () => {
     await capture(page, "stall");
     await card(page).getByRole("button", { name: "Open run" }).click();
     await expect(page).toHaveURL(daemon.baseURL + "/#/runs/" + runId);
+  });
+
+  test("a command still running past the threshold stays out of the Inbox until its work is lost", async ({ dashboard: page, daemon }) => {
+    const scratch = tempDir("mc-e2e-live-command-");
+    const gate = join(scratch, "release");
+    try {
+      await preview(daemon);
+      const { runId } = await seedOwedRun(page, daemon, undefined, true);
+      await api(daemon, "/api/workflows/config", {
+        liveEnabled: true, checksEnabled: true, repoAllowlist: [daemon.repo], kindWorkflowDefaults: { ship: null },
+        checkCommands: [{ repoRoot: daemon.repo, slot: "build",
+          command: ["sh", "-c", `while [ ! -f '${gate}' ]; do sleep 0.2; done`] }],
+      }, "PUT");
+      await api(daemon, `/api/workflow-runs/${runId}/resubmit`, { requestId: "held-command", resubmitUnchanged: true });
+      const detail = () => api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`);
+      const build = async () => (await detail()).attempts.filter(({ nodeId }) => nodeId === "build").at(-1)?.state;
+      await expect.poll(build, { timeout: 40_000 }).toBe("running");
+      await page.goto(daemon.baseURL + "/#/runs/" + runId);
+      // Two 15-second sweeps, each far past the 3-second threshold.
+      const until = Date.now() + 35_000;
+      while (Date.now() < until) {
+        expect((await detail()).summary.attention ?? null).toBeNull();
+        await page.waitForTimeout(1_000);
+      }
+      expect(await build()).toBe("running");
+      await expect(mark(page, 0)).toBeVisible();
+      await capture(page, "live-command-quiet");
+
+      writeFileSync(gate, "");
+      await expect.poll(async () => (await detail()).run.status, { timeout: 40_000 }).toBe("waiting_for_session");
+      // A run still marked running with no step behind it is what the card is for.
+      withDaemonDb(daemon, db => db.prepare(`UPDATE workflow_runs SET status = 'running',
+        current_phase = 'persona_review', gate_state_json = NULL WHERE id = ?`).run(runId));
+      await publish(daemon, runId);
+      await expect.poll(async () => (await detail()).summary.attention?.need, { timeout: 45_000 }).toBe("stall");
+      await mark(page, 1).click();
+      await expect(card(page)).toContainText("waiting for review for");
+      await capture(page, "lost-work-stall");
+    } finally {
+      writeFileSync(gate, "");
+      rmSync(scratch, { recursive: true, force: true });
+    }
   });
 });
 

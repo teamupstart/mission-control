@@ -929,6 +929,7 @@ export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null 
   if (submission.mode === "inspector_only") return { ...walk, stages: null };
 
   const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
+  const excluded = new Set(detail.run.disabledNodeIds ?? []);
   const statuses = nodeStatusesForSubmission(detail, submission.id);
   const stages = pipeline.stages.map((stage, index): StageWalkStage => {
     const members = stageMembers(stage).map((member): StageWalkMember => {
@@ -936,7 +937,8 @@ export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null 
       const attempt = nodeId ? attempts.get(nodeId) : undefined;
       const carried = nodeId ? inherited.get(nodeId) ?? null : null;
       const prior = nodeId ? inheritedOutcomes.get(nodeId) : undefined;
-      const outcome = attempt ? checkOutcomeOf(attempt) : prior && member.kind === "check" ? checkOutcomeOf(prior.attempt) : null;
+      const outcome = attempt ? checkOutcomeOf(attempt)
+        : prior && member.kind === "check" && attemptOutput(prior.attempt)?.disabled !== true ? checkOutcomeOf(prior.attempt) : null;
       // Not gated on `waiting`: a blocked action is `state: "error"` and still has a progress.
       const actionState = member.kind === "session_action" && attempt
         ? sessionActionProgress(attempt)
@@ -953,7 +955,7 @@ export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null 
         actionState,
         raw,
         status,
-        progress: memberProgress(status, outcome, attempt, prior),
+        progress: memberProgress(status, outcome, attempt, nodeId !== null && excluded.has(nodeId)),
       };
     });
     const carriedPasses = members.flatMap((member) => (member.carried ? [member.carried] : []));
@@ -998,12 +1000,12 @@ function progressTone(status: PipelineStatus): PipelineStatusTone {
 }
 
 function memberProgress(status: PipelineStatus, outcome: WorkflowCheckOutcome | null,
-  attempt: WorkflowNodeAttempt | undefined, prior: InheritedPass | undefined): StageWalkMember["progress"] {
-  const disabled = attemptOutput(attempt ?? prior?.attempt)?.disabled === true;
+  attempt: WorkflowNodeAttempt | undefined, excluded: boolean): StageWalkMember["progress"] {
+  const disabled = attempt ? attemptOutput(attempt)?.disabled === true : excluded;
   const tone = disabled || status.skipKind === "carried_pass" ? "skipped"
     : attempt && (attempt.state === "error" || outcome?.status === "failed") ? "failed"
     : attempt?.state === "cancelled" ? "stopped"
-    : outcome?.status === "passed" && status.tone === "waiting" ? "passed" : progressTone(status);
+    : attempt && outcome?.status === "passed" && status.tone === "waiting" ? "passed" : progressTone(status);
   return { tone, disabled };
 }
 
@@ -1114,7 +1116,7 @@ function stageLedgerFailure(
     read: artifact.availability === "retained" ? readers.readArtifact(attempt.id, artifact.id)
       : { state: "unavailable" as const },
   }));
-  const retained = checked.find(({ read }) => read.state === "available");
+  const retained = checked.find(({ read }) => read.state === "available" && read.excerpt?.trim());
   const artifactTruncated = checked.some(({ read }) =>
     (read.state === "available" || read.state === "empty") && read.truncated === true);
   const commandOutputTruncated = (outcome?.truncatedBytes ?? 0) > 0;
@@ -1122,7 +1124,7 @@ function stageLedgerFailure(
   // a sensitive block's header. Use the access-checked artifact from its start in both cases.
   const commandText = outcome && !outcome.review && !outcome.localInspector && !commandOutputTruncated
     ? outcome.output : null;
-  const raw = requestedChange?.rationale ?? (commandText || retained?.read.excerpt) ?? commandText ?? attempt.error;
+  const raw = requestedChange?.rationale ?? (commandText || retained?.read.excerpt) ?? attempt.error ?? commandText;
   const excerpt = raw === null ? null : readers.redact(raw).trim();
   return {
     reason,
@@ -1163,7 +1165,7 @@ export function workflowStageLedger(detail: WorkflowRunDetail, readers: LedgerRe
     const workingDirectory = typeof output?.workingSubpath === "string" ? readers.redact(output.workingSubpath) || "." : null;
     const failure = attempt && !carried && !disabled ? stageLedgerFailure(attempt, outcome, lifecycle, readers) : null;
     const words = failure ? {
-      timeout: "Timed out", execution_error: "Execution error", command_failed: "Failed",
+      timeout: "Timed out", execution_error: attempt?.sessionAction ? status.label : "Execution error", command_failed: "Failed",
       judge_finding: "Changes requested", command_action_required: "Action required", cleanup_unresolved: "Cleanup unresolved",
     }[failure.reason] : disabled || status.degraded ? "Skipped" : carried ? "Carried pass"
       : attempt?.state === "cancelled" ? "Cancelled"
@@ -1198,10 +1200,12 @@ export function workflowStageLedger(detail: WorkflowRunDetail, readers: LedgerRe
     const node = graphNodes.get(attempt.nodeId);
     const slot = outcome?.slot ?? (node?.kind === "check" ? node.slot : null);
     const raw = verdictOf(attempt)?.verdict ?? attempt.state;
-    const status = outcome ? checkStatus(raw, outcome.status) : reviewerStatus(raw);
+    const status = attempt.sessionAction || node?.kind === "session_action"
+      ? sessionActionStatus(attempt.state, sessionActionProgress(attempt)?.wait ?? null)
+      : outcome || node?.kind === "check" ? checkStatus(raw, outcome?.status ?? null) : reviewerStatus(raw);
     return member(attempt.nodeId, attempt.persona?.name ?? attempt.sessionAction?.name
       ?? (slot ? checkLabel(slot) : "Recorded stage"), slot, {
-      status, attempt, outcome, carried: null, prior: undefined, progress: memberProgress(status, outcome, attempt, undefined),
+      status, attempt, outcome, carried: null, prior: undefined, progress: memberProgress(status, outcome, attempt, false),
     });
   });
   const recordedStop = stages.findIndex((stage) => stage.members.some(({ failure }) => failure?.attribution === "recorded"));

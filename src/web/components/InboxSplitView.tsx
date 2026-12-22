@@ -226,7 +226,7 @@ export function InboxSplitView({
     else if (emptyClose.hold) setPendingEmptyCloseIds(emptyClose.hold);
     setSelection(change.selection);
     if (change.selection.selected !== selected) {
-      if (submission && submission.key !== selected) setSubmission(null);
+      if (submission && submission.key !== selected && submission.receipt?.message !== null) setSubmission(null);
       setMovedOn(change.movedOn && !preservedDraft);
       if (!change.movedOn) setDetail(true);
     }

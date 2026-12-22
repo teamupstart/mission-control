@@ -264,7 +264,8 @@ test("A stopped Needs you card renders stage progress, failure evidence, and car
         failure: {
           reason: "command_failed", attribution: "current_attempt", description: "The command exited with status 1.",
           timeoutMs: null, nextStep: "Inspect the failed assertion.", exitCode: 1, verdict: null,
-          evidence: { state: "available", excerpt: "Assertion failed at [path]", truncated: true }, artifacts: [],
+          evidence: { state: "available", excerpt: "Assertion failed at [path]", truncated: true },
+          artifacts: [{ kind: "stdout", state: "stale", id: null }, { kind: "stderr", state: "empty", id: null }],
         },
       }] },
     ],
@@ -281,11 +282,16 @@ test("A stopped Needs you card renders stage progress, failure evidence, and car
     "The command exited with status 1.",
     "Assertion failed at [path]",
     "Excerpt truncated.",
+    "stdout · No longer current",
+    "stderr · Empty",
     "Inspect the failed assertion.",
     "rounds ●●○ R2/3",
   ]);
   assert.deepEqual(read(needsYouCard(row, 80, 10_000, true)), [
     "▲ Review checkout", "Review stopped", "rounds ●●○ R2/3",
+  ]);
+  assert.deepEqual(read(needsYouCard({ ...row, run: { ...stoppedRun, stageLedgerState: "corrupt" } }, 80, 10_000, true)), [
+    "▲ Review checkout", "Review stopped", "Stage evidence · Unreadable", "rounds ●●○ R2/3",
   ]);
 });
 

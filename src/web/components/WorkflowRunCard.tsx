@@ -1,5 +1,5 @@
 import { WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_STAGE_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import type { WorkflowLedgerEvidenceState, WorkflowLedgerMember, WorkflowStageLedger } from "@shared/workflow-stage-ledger.ts";
+import { WORKFLOW_LEDGER_EVIDENCE_LABELS, type WorkflowLedgerEvidenceState, type WorkflowLedgerMember, type WorkflowStageLedger } from "@shared/workflow-stage-ledger.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { useMemo, useRef, useState } from "react";
 import { workflowSnoozeId, type WorkflowRunRow } from "@shared/inbox/fold.ts";
@@ -71,15 +71,6 @@ export function WorkflowRunCard(props: Props): React.JSX.Element {
     loadError={!preview && state.state === "error" ? state.message : undefined} />;
 }
 
-const EVIDENCE_LABELS: Record<WorkflowLedgerEvidenceState, string> = {
-  available: "Retained",
-  unavailable: "Unavailable",
-  loading: "Loading",
-  empty: "Empty",
-  corrupt: "Unreadable",
-  stale: "No longer current",
-};
-
 function LedgerMember({ member }: { member: WorkflowLedgerMember }) {
   const { failure } = member;
   return <li>
@@ -105,10 +96,10 @@ function LedgerMember({ member }: { member: WorkflowLedgerMember }) {
           <summary>Failure evidence</summary>
         </Tooltip>
         {failure.evidence.excerpt ? <pre>{failure.evidence.excerpt}</pre>
-          : <p>Excerpt {EVIDENCE_LABELS[failure.evidence.state].toLowerCase()}.</p>}
+          : <p>Excerpt {WORKFLOW_LEDGER_EVIDENCE_LABELS[failure.evidence.state].toLowerCase()}.</p>}
         {failure.evidence.truncated && <p>Excerpt truncated.</p>}
         {failure.artifacts.map((artifact) => <p key={artifact.kind}>
-          {artifact.kind} · {EVIDENCE_LABELS[artifact.state]}{artifact.id && " in run history"}
+          {artifact.kind} · {WORKFLOW_LEDGER_EVIDENCE_LABELS[artifact.state]}{artifact.id && " in run history"}
         </p>)}
         {failure.artifacts.length === 0 && member.slot && <p>Retained command output unavailable.</p>}
       </details>
@@ -153,6 +144,9 @@ export function WorkflowRunContent({
   const cancellation = ledger && moves.find(move => move.id === "cancel-and-publish");
   const [error, setError] = useState<string | null>(null);
   const stall = attention.need === "stall";
+  const diagnosis = typeof ledger === "object" ? ledger : null;
+  const causeExplained = diagnosis && [...diagnosis.stages.flatMap(stage => stage.members), ...diagnosis.unplaced]
+    .some(member => member.failure?.attribution === "recorded");
   const now = useNow(stall, 10_000);
   const minutes = Math.max(0, Math.floor((now - attention.since) / 60_000));
   const elapsed = minutes === 0 ? "less than a minute" : minutes === 1 ? "1 minute" : `${minutes} minutes`;
@@ -228,11 +222,9 @@ export function WorkflowRunContent({
         {cancellation && /open (?:a )?PR/.test(cancellation.label) &&
           <p className="dim">Ends workflow review and hands publication to the session.</p>}
       </div>}
+      {!causeExplained && <p className="inbox-line inbox-stuck-reason">{diagnosis?.cause ?? attention.cause}{stall && ` for ${elapsed}`}</p>}
       {typeof ledger === "object" ? <StageLedger ledger={ledger} /> : ledger &&
-        <p className="inbox-line" role="status">Stage evidence · {EVIDENCE_LABELS[ledger]}</p>}
-      {(!ledger || typeof ledger === "object" && !ledger.stages.some(stage => stage.members.some(member => member.failure))
-        && !ledger.unplaced.some(member => member.failure)) &&
-        <p className="inbox-line inbox-stuck-reason">{typeof ledger === "object" ? ledger.cause : attention.cause}{stall && ` for ${elapsed}`}</p>}
+        <p className="inbox-line" role="status">Stage evidence · {WORKFLOW_LEDGER_EVIDENCE_LABELS[ledger]}</p>}
       <div className="inbox-actions">
         {moves.filter(move => move !== next && move !== cancellation).map(move => {
           if (move.link) return (

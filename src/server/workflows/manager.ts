@@ -3398,12 +3398,14 @@ export class WorkflowManager {
     if (!latest) return { ok: false, reason: "not_found", message: "The run has no submission" };
     const staleReview = { ok: false, reason: "conflict", message: "The workflow moved since this review was offered. Refresh the run before starting another review." } as const;
     if (input.expectedSubmissionId && input.expectedSubmissionId !== latest.id) return staleReview;
-    if (input.expectedInboxStopKey !== undefined || input.expectedInboxRevision !== undefined) {
+    const inboxExpectationMatches = () => {
+      if (input.expectedInboxStopKey === undefined && input.expectedInboxRevision === undefined) return true;
       const current = this.store.runSummary(runId);
       const summary = current && this.attention.present(current);
-      if (!workflowStageLedgerEnabled() || !summary?.attention || summary.attention.stopKey !== input.expectedInboxStopKey
-        || summary.updatedAt !== input.expectedInboxRevision) return staleReview;
-    }
+      return workflowStageLedgerEnabled() && !!summary?.attention && summary.attention.stopKey === input.expectedInboxStopKey
+        && summary.updatedAt === input.expectedInboxRevision;
+    };
+    if (!inboxExpectationMatches()) return staleReview;
     if (
       !(run.status === "waiting_for_session" && run.currentPhase === "pull_request_draft_preflight")
       && latest.round > run.maxRepairRounds
@@ -3452,7 +3454,7 @@ export class WorkflowManager {
       }
       if (current?.status !== run.status || current.currentPhase !== run.currentPhase
         || this.store.latestSubmissionIdentity(run.id)?.id !== latest.id
-        || this.store.getBinding(binding.id)?.state !== "active") return staleReview;
+        || this.store.getBinding(binding.id)?.state !== "active" || !inboxExpectationMatches()) return staleReview;
       const unchanged = probe && this.repositoryUnchangedSince(probe, binding, evidence);
       // The checkout probe cannot see a recorded decision. The capture's work fingerprint
       // includes it, so defer to capture when the applicable history has changed.

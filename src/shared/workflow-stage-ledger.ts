@@ -47,3 +47,12 @@ export type WorkflowStageLedger = z.infer<typeof WorkflowStageLedgerSchema>;
 export type WorkflowLedgerMember = z.infer<typeof MemberSchema>;
 export type WorkflowLedgerFailure = z.infer<typeof FailureSchema>;
 export type WorkflowLedgerEvidenceState = z.infer<typeof WorkflowLedgerEvidenceStateSchema>;
+
+export const WORKFLOW_LEDGER_EVIDENCE_LABELS: Record<WorkflowLedgerEvidenceState, string> = {
+  available: "Retained",
+  unavailable: "Unavailable",
+  loading: "Loading",
+  empty: "Empty",
+  corrupt: "Unreadable",
+  stale: "No longer current",
+};

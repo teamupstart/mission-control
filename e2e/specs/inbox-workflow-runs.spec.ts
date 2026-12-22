@@ -566,7 +566,10 @@ test("stage ledger hides recovery and failure evidence until current detail is a
   const current = await (await loaded).json() as WorkflowRunDetail;
   const ledger = current.stageLedger;
   expect(ledger).toBeTruthy();
+  const cause = current.summary.attention?.cause;
+  expect(cause).toBeTruthy();
   await expect(progress).toContainText("Changes requested");
+  await expect(selected).toContainText(cause!);
   await expect(start).toBeEnabled();
   await expect(evidence).toBeVisible();
   await page.keyboard.press("Escape");
@@ -581,6 +584,7 @@ test("stage ledger hides recovery and failure evidence until current detail is a
   });
   const expectStatus = async (label: string) => {
     await expect(selected.getByRole("status")).toHaveText(`Stage evidence · ${label}`);
+    await expect(selected).toContainText(cause!);
     await expect(progress).toHaveCount(0);
     await expect(evidence).toHaveCount(0);
     await expect(start).toHaveCount(0);
@@ -725,13 +729,16 @@ test("a workflow receipt follows its submission and clears when the next Inbox a
   const cwd = sessions.find(session => session.id === sessionId)?.cwd;
   expect(cwd).toBeTruthy();
   const token = readFileSync(join(daemon.home, "token"), "utf8").trim();
-  for (const title of ["Review context", "Follow-up report"]) {
+  const reports = new Map<string, string>();
+  for (const title of ["Review context", "Follow-up report", "Final report"]) {
     const response = await fetch(`${daemon.baseURL}/mcp/reports`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-harness-token": token },
       body: JSON.stringify({ env: {}, cwd, title, body: `${title} is ready to read.` }),
     });
-    expect(response.ok, await response.text()).toBe(true);
+    expect(response.ok, await response.clone().text()).toBe(true);
+    const { report } = await response.json() as { report: { id: string } };
+    reports.set(title, report.id);
   }
   await page.setViewportSize({ width: 1152, height: 880 });
   await mark(page, 1).click();
@@ -755,6 +762,11 @@ test("a workflow receipt follows its submission and clears when the next Inbox a
     await expect(pane).toBeFocused();
     await expect(receipt).toHaveCount(0);
     await expect(pane.getByText("Done. Moved on to the next item.")).toHaveCount(0);
+    // A second automatic advance must also leave the pending workflow receipt intact.
+    await expect(pane).toContainText("Review context is ready to read.");
+    await api(daemon, `/api/reports/${reports.get("Review context")!}/read`, {});
+    await expect(pane).toContainText("Follow-up report is ready to read.");
+    await expect(receipt).toHaveCount(0);
   } finally {
     release();
   }

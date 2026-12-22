@@ -92,6 +92,20 @@ test("A continuation recovers the outcome of a check the earlier segment skipped
   assert.equal(typecheck?.status.skipKind, "unconfigured_check");
 });
 
+test("A continuation waits for a re-enabled check whose prior pass was synthetic", () => {
+  const detail = stopped(continuation(STAGE_THREE, (id) => id === LADDER_NODE.typecheck ? {
+    output: { disabled: true, status: "passed", slot: "typecheck", exitCode: 0,
+      command: null, output: "", truncatedBytes: 0, note: "Disabled for this run." },
+  } : {}));
+  const member = () => ledgerOf(detail).stages[0]?.members.find(({ nodeId }) => nodeId === LADDER_NODE.typecheck);
+  detail.run.disabledNodeIds = [LADDER_NODE.typecheck];
+  assert.equal(member()?.tone, "skipped");
+  detail.run.disabledNodeIds = [];
+  assert.equal(member()?.tone, "waiting");
+  assert.equal(member()?.skipReason, null);
+  assert.equal(ledgerOf(detail).progress?.current, 0);
+});
+
 test("A child evidence segment shows a judge skipped at its repair limit in the parent", () => {
   const detail = continuation(STAGE_THREE, (nodeId) => nodeId === LADDER_NODE.intent
     ? { output: { outcome: "pass", judgeRepairSkip: 7 } }
@@ -493,6 +507,20 @@ test("Ledger never attributes earlier failures to the latest submission and hand
   assert.equal(ledgerOf(detail).unplaced[0]?.failure?.attribution, "current_attempt");
 });
 
+test("Graphless evidence uses the recorded session action's lifecycle labels", () => {
+  const detail = stopped(v19Detail());
+  const action = detail.version?.graph.nodes.find(node => node.kind === "session_action");
+  assert.ok(action && "action" in action);
+  detail.version = null;
+  const recorded = attempt(action.id, { sessionAction: action.action, verdict: null });
+  detail.attempts = [recorded];
+  assert.equal(ledgerOf(detail).unplaced[0]?.status, "Complete");
+  detail.attempts = [{ ...recorded, state: "error", error: "Could not reach the session" }];
+  const failed = ledgerOf(detail).unplaced[0];
+  assert.equal(failed?.status, "Could not run");
+  assert.equal(failed?.failure?.reason, "execution_error");
+});
+
 test("Ledger reports carried passes by their source round and keeps skip provenance", () => {
   const detail = stopped(continuation(STAGE_THREE, (id) => id === LADDER_NODE.typecheck
     ? { output: { status: "skipped", slot: "typecheck", command: null, exitCode: null, output: "", truncatedBytes: 0, note: "none configured" } }
@@ -593,4 +621,29 @@ test("Complete stdout supplies the excerpt while partial stderr still marks the 
     { kind: "stdout", state: "available", id: "check-stdout" },
     { kind: "stderr", state: "available", id: "check-stderr" },
   ]);
+});
+
+test("An artifact without a complete line preserves its reference and leaves other evidence readable", () => {
+  const detail = stopped();
+  const metadata = { availability: "retained" as const, captureState: "complete" as const,
+    retainedBytes: 5000, observedBytes: 5000, droppedBytes: 0, sha256: null, unavailableReason: null };
+  const stdout = { ...metadata, id: "stdout", kind: "stdout" as const };
+  const stderr = { ...metadata, id: "stderr", kind: "stderr" as const };
+  const checked = attempt(LADDER_NODE.typecheck, {
+    state: "error", verdict: null, error: "Execution refused", commandArtifacts: [stdout, stderr],
+  });
+  detail.attempts = [checked];
+  const failure = (withStderr: boolean) => projectInboxStageLedger({
+    readCommandOutput({ artifactId }) {
+      if (artifactId === stdout.id) return { artifact: stdout, text: "x".repeat(4096), nextCursor: "more" };
+      return withStderr ? { artifact: stderr, text: "Check failed here", nextCursor: null } : null;
+    },
+  }, detail, "operator")?.stages[0]?.members.find(({ nodeId }) => nodeId === checked.nodeId)?.failure;
+  assert.deepEqual(failure(true)?.evidence, { state: "available", excerpt: "Check failed here", truncated: true });
+  assert.deepEqual(failure(false)?.evidence, { state: "available", excerpt: "Execution refused", truncated: true });
+  assert.deepEqual(failure(true)?.artifacts[0], { kind: "stdout", id: stdout.id, state: "available" });
+});
+
+test("Stage evidence normalizes directional formatting before matching sensitive headers", () => {
+  assert.equal(redactStageEvidence("Build stopped\nsys\u202atem prompt:\nfixture-sensitive-row"), "Build stopped\n[redacted]");
 });

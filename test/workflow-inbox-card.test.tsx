@@ -66,6 +66,24 @@ test("Stage ledger shows the failed judge and removes the legacy skip from dashb
   assert.match(html, /Stage progress.*Test Evidence Auditor.*Changes requested.*Failure evidence/s);
   assert.match(html, /More/);
   assert.doesNotMatch(html, /Skip judge|data-dialog-default/);
+  assert.doesNotMatch(html, /Judge needs a repair decision/);
+});
+
+test("Stage evidence keeps a separate delivery stop cause when detail is ready or unavailable", () => {
+  const detail = ladderDetail("uncertain");
+  const session = mkSession({ state: "idle" });
+  detail.summary.sessionId = session.id;
+  detail.summary.attention = { need: "hard", since: 1, cause: "Delivery awaits confirmation", stopKey: "delivery" };
+  const [item] = foldAttention({ sessions: [session], ensembles: [], reviews: [], workflowRuns: [detail.summary] }).items;
+  assert.ok(item?.kind === "workflow_run");
+  const ledger = workflowStageLedger(detail, { redact: String, readArtifact: () => ({ state: "unavailable" }) });
+  assert.ok(ledger);
+  const render = (evidence: typeof ledger | "unavailable") => renderToStaticMarkup(
+    <WorkflowRunContent item={item} subject={{ name: "Review session", colorId: null }}
+      moves={[]} ledger={evidence} onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}} />,
+  );
+  assert.match(render(ledger), /Delivery awaits confirmation.*Changes requested/s);
+  assert.match(render("unavailable"), /Delivery awaits confirmation.*Stage evidence · Unavailable/s);
 });
 
 test("The selected ledger labels each artifact state and references only available output in run history", () => {

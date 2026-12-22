@@ -630,10 +630,16 @@ async function runSteps(
           moreLabel = `More streams… (${suffix})`;
           suffix += 1;
         }
+        let backLabel = CONFIRM_BACK.label;
+        let backSuffix = 2;
+        while (pageLabels.has(backLabel) || backLabel === moreLabel) {
+          backLabel = backSuffix === 2 ? "Back (previous step)" : `Back (previous step ${backSuffix})`;
+          backSuffix += 1;
+        }
         const options = [
           ...pageItems.map((item) => ({ label: item.label, description: item.description })),
           ...(hasMore ? [{ label: moreLabel, description: "Show more open work streams" }] : []),
-          ...(allowBack ? [CONFIRM_BACK] : []),
+          ...(allowBack ? [{ label: backLabel, description: CONFIRM_BACK.description }] : []),
         ];
         const chosen = await host.ask({
           header: "Work stream",
@@ -642,7 +648,7 @@ async function runSteps(
         });
         if (gone(session)) return ended();
         if (chosen.kind !== "pick") return end();
-        if (allowBack && chosen.label === CONFIRM_BACK.label) {
+        if (allowBack && chosen.label === backLabel) {
           wentBack = true;
           break;
         }

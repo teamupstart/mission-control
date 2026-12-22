@@ -1526,6 +1526,51 @@ test("Change something in Home draft confirmation edits and preserves work strea
   assert.deepEqual(askHeaders, ["Confirm", "Kind", "Work stream", "Confirm"]);
   assert.equal(createdPayloads.length, 1);
   assert.equal(createdPayloads[0]?.workStream, "ws_docs", "rebuilt draft carries the edited work stream");
+
+  // Regression: a stream literally named "Back" must remain selectable without triggering Back navigation.
+  const backCreated: Array<Record<string, unknown>> = [];
+  const backPicks = ["Change something", "Ship a change", "Back", "Start now"];
+  const backHost = {
+    ...host,
+    async ask(q: { header: string; question: string; options: Array<{ label: string }> }) {
+      const label = backPicks.shift()!;
+      if (q.header === "Work stream") {
+        assert.ok(q.options.some((o) => o.label === "Back"));
+        assert.ok(q.options.some((o) => o.label === "Back (previous step)"));
+      }
+      return { kind: "pick" as const, label };
+    },
+    async fetch(path: string, init?: { method?: string; body?: unknown }) {
+      if (path.includes("/dispatch/launcher/choices")) {
+        return {
+          status: 200,
+          text: JSON.stringify({
+            kind: "ship",
+            kindLabel: "Ship a change",
+            afterWorkApplies: false,
+            afterWork: [],
+            agents: [],
+            liveEnabled: true,
+            workStreams: [
+              { id: "ws_back", name: "Back", color: "#7b7ef0", colorName: "Indigo", active: 1, needsYou: 0 },
+            ],
+          }),
+        };
+      }
+      if (path === "/dispatch/drafts") {
+        const body = (init?.body ?? {}) as Record<string, unknown>;
+        backCreated.push(body);
+        return {
+          status: 200,
+          text: JSON.stringify({ ...initialDraft, draftId: "d-back", workStreamId: "ws_back", workStreamName: "Back" }),
+        };
+      }
+      return host.fetch(path, init);
+    },
+  };
+  const backRes = await confirmLoop(backHost as never, { sessionId: "s-back", cwd: repoA }, initialDraft, undefined, false);
+  assert.equal(backRes.outcome, "started", backRes.line);
+  assert.equal(backCreated[0]?.workStream, "ws_back");
 });
 
 test("Editing an unreadable schedule preserves readable workStreamId and fails closed on corrupt JSON", async () => {

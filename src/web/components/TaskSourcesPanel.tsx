@@ -1802,7 +1802,7 @@ export function TaskSourcesPanel({
     const pending = pendingSourceJumpRef.current;
     if (pending && sources.some((s) => s.id === pending.targetId)) return;
     const first = sources[0];
-    if (selectedId === null && first) setSelectedId(first.id);
+    if (first) setSelectedId((current) => current ?? first.id);
   }, [selectedId, sources]);
 
   const selected = selectedId ? sources.find((s) => s.id === selectedId) : undefined;

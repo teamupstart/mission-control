@@ -1188,6 +1188,10 @@ every class, records what it would do as the retention blocker, and never archiv
 resets or deletes. Any other nonempty value except `enforce` also selects report-only. `enforce`,
 or no value, is the normal behavior.
 
+With the automatic worktree cleanup flag on, **Pause task worktree retention** in the same section
+also selects report-only retention. It holds returns while the clocks keep running, in every sweep
+mode. Resuming retention restores the daemon's configured policy.
+
 See [task worktree retention](worktrees-and-checks.md#task-worktree-retention) for deadline
 recomputation, grace periods, and the destructive cleanup boundary.
 
@@ -1198,12 +1202,11 @@ While [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cl
 the same daemon-owned configuration:
 
 - `mode` is `on` (the default), `dry-run` or `off`.
-- `pauseRetention` is the operator's answer to whether Dry run and Off also pause task worktree
-  retention's returns. It starts `null`, unanswered, and `mode` cannot be `dry-run` or `off`
-  while it is: a write that would make it so is refused. `true` makes Dry run and Off select
-  report-only retention as well. `false` leaves retention on its own policy and its
-  `MISSION_WORKTREE_CLEANUP_PREVIEW` brake. `null` can be written back only while the mode is
-  `on`.
+- `pauseRetention` backs the separate switch under **Settings > Worktrees > Task worktree retention**.
+  `true` selects report-only retention in all sweep modes. `false` is the default and follows the
+  daemon's retention policy. A saved `null` is accepted and also follows the daemon policy.
+  Existing settings and older settings backups keep their effective retention state. A legacy Yes
+  starts with the switch off in On mode, and with the switch on in Dry run or Off.
 - `holdDays` is how long a removed checkout or leftover stays in the holding area before it is purged. It
   defaults to **3 days** and accepts whole days from **1 to 30**.
 

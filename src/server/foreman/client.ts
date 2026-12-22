@@ -229,6 +229,31 @@ export class WrapupAnswerError extends Error {
   }
 }
 
+class WrapupWriteError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+const WRAPUP_TRANSPORT_CODES = new Set([
+  "ECONNREFUSED", "ECONNRESET", "EPIPE", "ETIMEDOUT",
+  "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT", "UND_ERR_ABORTED",
+]);
+
+export function describeWrapupWriteFailure(error: unknown): string {
+  if (error instanceof WrapupWriteError && error.status >= 100 && error.status <= 599) {
+    return `HTTP ${error.status}`;
+  }
+  // Node fetch puts its transport error in `cause`. Neither error message is safe to log.
+  for (const detail of [error, error instanceof Error ? error.cause : undefined]) {
+    if (detail instanceof DOMException && detail.name === "AbortError") return "transport AbortError";
+    if (detail instanceof Error && "code" in detail && typeof detail.code === "string"
+      && WRAPUP_TRANSPORT_CODES.has(detail.code)) return `transport ${detail.code}`;
+  }
+  return "unknown failure";
+}
+
 // ---- headless spend delivery ----
 //
 // A DURABLE outbox for usage reports, and the reason it exists rather than a bare POST: the
@@ -1590,7 +1615,7 @@ export class ForemanClient implements ForemanActions {
       `/api/sessions/${enc(sessionId)}/queue/wrapup/${opts?.expectedIntent === undefined ? "asked" : "drain"}`,
       opts,
     );
-    if (!res.ok) throw new Error(`markWrapupAsked ${sessionId} -> ${res.status}`);
+    if (!res.ok) throw new WrapupWriteError(`markWrapupAsked ${sessionId} -> ${res.status}`, res.status);
   }
 
   /**
@@ -1607,23 +1632,20 @@ export class ForemanClient implements ForemanActions {
   /**
    * Say that a recorded direct handoff never reached the agent.
    *
-   * Returns whether the correction landed, and never throws for a refusal: the caller is
-   * already handling an injection failure, and a 409 here means the row moved on to a
-   * reason nobody should overwrite. A transport failure is reported the same way, because
-   * there is nothing useful this caller could do differently either way - the Ship it? card
-   * it raises next is the recovery, with or without the correction.
+   * The caller logs any failure without replaying the write. A 409 means the stored decision
+   * already moved on or no longer matches this handoff.
    */
   async markPromptedHandoffUndelivered(
     sessionId: string,
     logicalKey: string,
     generation: number,
-  ): Promise<boolean> {
+  ): Promise<void> {
     const res = await send(
       "POST",
       `/api/sessions/${enc(sessionId)}/queue/wrapup/prompted/undelivered`,
       { logicalKey, generation },
-    ).catch(() => null);
-    return Boolean(res?.ok);
+    );
+    if (!res.ok) throw new WrapupWriteError(`markPromptedHandoffUndelivered -> ${res.status}`, res.status);
   }
 
   /**

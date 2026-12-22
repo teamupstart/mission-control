@@ -10,13 +10,7 @@ import { TASK_STATUSES, type TaskStatus } from "./types.ts";
  * See `docs/worktrees-and-checks.md#automatic-worktree-cleanup`.
  */
 
-/**
- * `on` acts on whatever passes every proof, `dry-run` runs every proof and reports what it would
- * have done, `off` runs nothing. Whether Dry run and Off also pause task worktree retention's
- * returns is the operator's to decide, through `pauseRetention`. It starts unanswered (null), and
- * while it is unanswered Dry run and Off cannot be chosen: in On the question does not arise, so
- * nothing ever decides it for the operator.
- */
+/** Sweep modes act, report what would happen, or skip the sweep. */
 export const AUTOMATIC_CLEANUP_MODES = ["on", "dry-run", "off"] as const;
 export type AutomaticCleanupMode = (typeof AUTOMATIC_CLEANUP_MODES)[number];
 
@@ -31,14 +25,16 @@ export const AutomaticCleanupConfigSchema = z
   .object({
     mode: z.enum(AUTOMATIC_CLEANUP_MODES).default("on"),
     holdDays: HoldDaysSchema.default(CLEANUP_HOLD_DEFAULT_DAYS),
-    /**
-     * The operator's answer to whether Dry run and Off also pause task worktree retention's
-     * returns. Null until they answer; Dry run and Off need an answer first.
-     */
-    pauseRetention: z.boolean().nullable().default(null),
+    /** Holds retention returns in every sweep mode. A legacy null leaves returns enabled. */
+    pauseRetention: z.boolean().nullable().default(false),
   })
   .strict();
 export type AutomaticCleanupConfig = z.infer<typeof AutomaticCleanupConfigSchema>;
+
+export const StoredAutomaticCleanupConfigSchema = AutomaticCleanupConfigSchema.extend({
+  /** Distinguishes an explicit On-mode pause from a legacy Yes answer. */
+  pauseRetentionInOnMode: z.literal(true).optional(),
+});
 
 export const AutomaticCleanupPatchSchema = z
   .object({
@@ -49,17 +45,14 @@ export const AutomaticCleanupPatchSchema = z
   .strict()
   .refine((value) => Object.keys(value).length > 0, "automatic cleanup patch must change at least one field");
 
-/** Why a mode cannot be saved yet, or null. Dry run and Off wait for the retention answer. */
-export function automaticCleanupModeRefusal(config: Pick<AutomaticCleanupConfig, "mode" | "pauseRetention">): string | null {
-  return config.mode !== "on" && config.pauseRetention === null
-    ? "Choose whether Dry run and Off also pause task worktree retention before choosing Dry run or Off."
-    : null;
-}
-
-/** Tolerate damaged stored configuration: an unreadable mode falls back to the default. */
 export function normalizeAutomaticCleanup(value: unknown): AutomaticCleanupConfig {
-  const parsed = AutomaticCleanupConfigSchema.safeParse(value ?? {});
-  return parsed.success ? parsed.data : AutomaticCleanupConfigSchema.parse({});
+  const parsed = StoredAutomaticCleanupConfigSchema.safeParse(value ?? {});
+  if (!parsed.success) return AutomaticCleanupConfigSchema.parse({});
+  const { pauseRetentionInOnMode, ...config } = parsed.data;
+  if (config.mode === "on" && config.pauseRetention === true && !pauseRetentionInOnMode) {
+    config.pauseRetention = false;
+  }
+  return config;
 }
 
 /**

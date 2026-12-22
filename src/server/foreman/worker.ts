@@ -42,6 +42,7 @@ import { activePaneDialog, reportBucket, settledIdle } from "@shared/session.ts"
 import {
   ForemanClient,
   WrapupAnswerError,
+  describeWrapupWriteFailure,
   foremanClaudeTransportFallback,
   foremanCodexTransportFallback,
   foremanGeminiTransportFallback,
@@ -3272,12 +3273,17 @@ export async function processPromptedWrapup(
     // above is the recovery, and this must not throw over the top of an injection failure
     // the caller is already reporting.
     log(`${session.name}: could not send the prompted wrap-up (${String(err)}) - asking instead`);
-    await client.markWrapupAsked(current.session.id, { clearAnswer: true }).catch(() => {});
+    // A lost response can hide a committed ask. Replaying it could clear a newer answer.
+    await client.markWrapupAsked(current.session.id, { clearAnswer: true }).catch((error: unknown) => {
+      log(`direct handoff recovery ask failed (${describeWrapupWriteFailure(error)})`);
+    });
     await client.markPromptedHandoffUndelivered(
       current.session.id,
       current.candidate.logicalKey,
       current.candidate.generation,
-    );
+    ).catch((error: unknown) => {
+      log(`direct handoff correction failed (${describeWrapupWriteFailure(error)})`);
+    });
     return true;
   }
 

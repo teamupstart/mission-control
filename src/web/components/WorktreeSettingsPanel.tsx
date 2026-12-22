@@ -899,7 +899,11 @@ export function LeftoverCheckouts({
   );
 }
 
-function RetentionSettings({ days, save }: { days: number; save: WorktreesState["updateConfig"] }): React.JSX.Element {
+function RetentionSettings({ days, paused, save }: {
+  days: number;
+  paused?: boolean;
+  save: WorktreesState["updateConfig"];
+}): React.JSX.Element {
   const [draft, setDraft] = useSavedDaysDraft(days);
   const [saving, setSaving] = useState(false);
   const value = Number(draft);
@@ -907,15 +911,19 @@ function RetentionSettings({ days, save }: { days: number; save: WorktreesState[
   return (
     <section className="wt-group" data-anchor="worktrees/retention" aria-label="Task worktree retention">
       <h4>Task worktree retention</h4>
-      <p className="settings-hint">Done, failed and cancelled tasks retain their worktrees for this many days without a Git-visible change. Applies to all providers. Default: 7 days; allowed: {TASK_RETENTION_MIN_DAYS}–{TASK_RETENTION_MAX_DAYS} days. Retention cannot be disabled.</p>
-      <p className="settings-hint" id="retention-warning">At the deadline, which a short window brings close, automatic cleanup deletes staged changes, unstaged changes, untracked files, local commits and unpushed commits. Push and pull-request state are not checked.</p>
+      <p className="settings-hint">Done, failed and cancelled tasks retain their worktrees for this many days without a Git-visible change. Applies to all providers. Default: 7 days. Allowed: {TASK_RETENTION_MIN_DAYS}-{TASK_RETENTION_MAX_DAYS} days.</p>
+      <p className="settings-hint" id="retention-window-checks">
+        {paused === undefined
+          ? "When the window expires, retention can archive local edits and non-ignored untracked files, then reset the pooled checkout. The reset clears that work from the checkout and keeps unpushed commits on their branch."
+          : "After the deadline, Mission Control rechecks ownership, Git activity and process use before returning a worktree."}
+      </p>
       <div className="kb-row">
         <div className="kb-row-text">
           <label className="kb-row-label" htmlFor="task-retention-days">Retention window (days)</label>
           <span className="kb-row-desc">Saving never deletes a tree. Deadlines update on the next successful observation. Shortening brings cleanup closer, with at least six hours of grace after that observation. Lengthening recomputes unclaimed deadlines but keeps a later grace deadline unchanged.</span>
         </div>
         <div className="kb-row-controls">
-          <input id="task-retention-days" className="wt-number" type="number" min={TASK_RETENTION_MIN_DAYS} max={TASK_RETENTION_MAX_DAYS} step={1} value={draft} aria-describedby="retention-warning" onChange={(event) => setDraft(event.target.value)} disabled={saving} />
+          <input id="task-retention-days" className="wt-number" type="number" min={TASK_RETENTION_MIN_DAYS} max={TASK_RETENTION_MAX_DAYS} step={1} value={draft} aria-describedby="retention-window-checks" onChange={(event) => setDraft(event.target.value)} disabled={saving} />
           <Tooltip label="Save the retention window; deadlines update on the next successful observation without deleting worktrees immediately">
             <button className="btn btn-secondary" type="button" disabled={saving || !valid || value === days} onClick={() => {
               setSaving(true);
@@ -924,6 +932,26 @@ function RetentionSettings({ days, save }: { days: number; save: WorktreesState[
           </Tooltip>
         </div>
       </div>
+      {paused !== undefined && (
+        <div className="kb-row">
+          <div className="kb-row-text">
+            <label className="kb-row-label" htmlFor="task-retention-paused">Pause task worktree retention</label>
+            <span className="kb-row-desc" id="task-retention-paused-hint">Holds automatic returns of finished tasks&rsquo; checkouts and pool slots in every sweep mode. Retention clocks keep running, so eligible worktrees can be returned as soon as retention resumes.</span>
+          </div>
+          <div className="kb-row-controls">
+            <span className="skill-switch">
+              <Tooltip label="Pause or resume automatic task worktree returns">
+                <input id="task-retention-paused" type="checkbox" role="switch" aria-describedby="task-retention-paused-hint"
+                  checked={paused} aria-checked={paused} disabled={saving}
+                  onChange={(event) => {
+                    setSaving(true);
+                    void save({ automaticCleanup: { pauseRetention: event.target.checked } }).finally(() => setSaving(false));
+                  }} />
+              </Tooltip>
+            </span>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
@@ -1092,7 +1120,9 @@ export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): Rea
       {/* Each section syncs its own draft when its saved day count changes instead of remounting
           via a numeric key; matching day counts across sibling sections would collide React keys
           and leak duplicate DOM sections on every re-render. */}
-      {config && <RetentionSettings days={config.taskRetentionDays} save={state.updateConfig} />}
+      {config && <RetentionSettings days={config.taskRetentionDays}
+        paused={automaticCleanupEnabled ? config.automaticCleanup.pauseRetention === true : undefined}
+        save={state.updateConfig} />}
       {config && managedCompletion && <RecoveryDiffRetentionSettings days={config.recoveryDiffRetentionDays} save={state.updateConfig} />}
       {automaticCleanupEnabled && <CleanupCases />}
       {automaticCleanup

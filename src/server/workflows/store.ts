@@ -15198,7 +15198,7 @@ export class WorkflowStore {
     }
     return {
       inspectorProgress: submissions.some(({ evidence }) => evidence && typeof evidence === "object"
-        && !Array.isArray(evidence) && evidence.localInspectorPolicy === "automatic-v1")
+        && !Array.isArray(evidence) && (evidence.localInspectorPolicy === "automatic-v1" || evidence.localInspectorPolicy === "reviewer-v1"))
         ? inspectorProgress(this.db, id) : undefined,
       ...(repositoryReview ? { repositoryReview } : {}),
       summary,

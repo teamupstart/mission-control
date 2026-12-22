@@ -3986,7 +3986,7 @@ export class WorkflowManager {
         message: "The selected Persona no longer has an infrastructure failure to retry",
       };
     }
-    if (WorkflowContextSnapshotSchema.safeParse(submission.context).data?.evidence.localInspectorPolicy === "automatic-v1") {
+    if (WorkflowContextSnapshotSchema.safeParse(submission.context).data?.evidence.localInspectorPolicy !== undefined) {
       const binding = this.store.getBinding(run.bindingId);
       const permitted = binding && !localInspectorDenial(
         liveInspectorGrants(true, getInspectorConfig()), getWorkflowPolicy(), binding.sessionCwd, binding.sessionRepoRoot);
@@ -12120,7 +12120,7 @@ export class WorkflowManager {
       // Only a new capture may opt in. Recapture and evidence recovery keep the original policy, including absence.
       const inspectorPolicy = priorCapture.data?.evidence.localInspectorEnabled !== undefined
         ? priorCapture.data.evidence.localInspectorPolicy
-        : localInspectorEnabled && featureEnabled(INSPECTOR_RECOVERY_FLAG_ID) ? "automatic-v1" : undefined;
+        : localInspectorEnabled && featureEnabled(INSPECTOR_RECOVERY_FLAG_ID) ? "reviewer-v1" : undefined;
       // Preserve the submitted setting on a permission denial so the stage can block.
       const canCaptureForInspector = localInspectorEnabled
         && !checkBlockedReason(getWorkflowPolicy(), binding.sessionCwd, binding.sessionRepoRoot);
@@ -12345,17 +12345,20 @@ export class WorkflowManager {
         return { ...EXTERNAL_ARTIFACT_MISMATCH, current: mismatch };
       }
       const capturedEvidence = captured.context.evidence;
+      const reservedSubmission = this.store.getSubmission(submission.id) ?? submission;
       const exception = this.store.stageExceptionForSubmission(submission.id);
       if (exception) {
         const previous = this.store.submissionForRepositoryProbe(exception.failedSubmissionId)?.probeEvidence;
         const session = binding.sessionId && this.registry.getSession(binding.sessionId);
+        const generation = reservedSubmission.stagedImageGeneration ?? 0;
         if (!previous || !session || !this.ownsWorkflowCheckout(binding, session) || binding.state !== "active"
           || !version || version.id !== exception.versionId
           || workflowCheckoutPath(binding, session) !== exception.checkout
           || (binding.repoRoot || binding.sessionRepoRoot) !== exception.repoRoot
           || !matchesCapturedHead(previous, capturedEvidence) || previous.contentTreeOid !== capturedEvidence.contentTreeOid
           || previous.diffFingerprint !== capturedEvidence.diffFingerprint
-          || (previous.stagedImageGeneration ?? 0) !== (capturedEvidence.stagedImageGeneration ?? 0)) {
+          || (previous.stagedImageGeneration ?? 0) !== generation
+          || this.store.workflowEvidenceGeneration(binding.noteKey, exception.checkout) !== generation) {
           const now = Date.now();
           const message = "The checkout or evidence changed before the exception could run. Start a fresh review.";
           this.store.transact(() => {
@@ -12422,7 +12425,6 @@ export class WorkflowManager {
       const frozenCoverage = this.store.listSubmissionCoverage(submission.id);
       const submissionImages = this.store.listSubmissionImages(submission.id);
       const submissionArtifacts = this.store.listSubmissionTextArtifacts(submission.id);
-      const reservedSubmission = this.store.getSubmission(submission.id) ?? submission;
       captured.raw.evidence = {
         ...captured.raw.evidence,
         images: submissionImages,

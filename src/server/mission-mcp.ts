@@ -82,6 +82,7 @@ export const MISSION_MCP_TOOLS = [
   "dispatch_task",
   "run_task",
   "list_tasks",
+  "list_work_streams",
   "get_task",
   "get_launch_context",
   "update_task",
@@ -236,6 +237,7 @@ export const COPILOT_MISSION_MCP_TOOLS = [
   "copilot_read_doc",
   // Read.
   "list_tasks",
+  "list_work_streams",
   "get_task",
   "list_schedules",
   "preview_schedule",

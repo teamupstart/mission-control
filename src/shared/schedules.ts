@@ -298,6 +298,13 @@ export interface ScheduleTemplate {
    * `tasks.create` explicitly, and an absent key on a stored template reads as `null`.
    */
   workflowId: string | null;
+  /**
+   * Optional work stream id (`ws_...`) for future occurrences, or `null` for Default.
+   *
+   * Older revisions without this property read as `null` (Default). Prior occurrences are
+   * never retargeted when a schedule changes stream.
+   */
+  workStreamId?: string | null;
 }
 
 /** The editable half of a schedule: cadence, guardrails, and what to file. */
@@ -520,6 +527,7 @@ export const SCHEDULE_VALIDATION_FIELDS = [
   "repoRoot",
   "title",
   "intent",
+  "workStreamId",
 ] as const;
 export type ScheduleValidationField = (typeof SCHEDULE_VALIDATION_FIELDS)[number];
 

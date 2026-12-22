@@ -310,13 +310,15 @@ test("manager startup preserves prepared packets and makes every surviving send 
 type ScopedRoundOptions = {
   optional?: boolean; finding?: boolean; proof?: "judge" | "check"; publication?: boolean;
   target?: "judge" | "command"; proofFirst?: boolean; actionBeforePublication?: boolean;
-  parallelPublication?: boolean; priorExclusion?: boolean;
+  parallelProof?: boolean;
+  stagedEvidence?: boolean;
+  priorExclusion?: boolean;
   checkout?: ReturnType<typeof gitCheckout>;
   session?: { registry: InstanceType<typeof Registry>; binding: { sessionId: string | null } };
 };
 
 function scopedGraph({ optional = true, proof = "judge", publication = false, target: targetKind = "judge",
-  proofFirst = false, actionBeforePublication = false, parallelPublication = false,
+  proofFirst = false, actionBeforePublication = false, parallelProof = false,
   priorExclusion = false }: ScopedRoundOptions = {}): PublishedWorkflowGraph {
   const member = { id: "p", position: { x: 100, y: 0 }, optionalForRecovery: optional };
   const target: PublishedWorkflowGraph["nodes"][number] = targetKind === "judge"
@@ -355,13 +357,13 @@ function scopedGraph({ optional = true, proof = "judge", publication = false, ta
         { id: "lint-fail", source: "lint", sourcePort: "fail" as const, target: "session", targetPort: "return_for_changes" as const },
       ] : []),
       graph.edges[2]!,
-      parallelPublication
+      parallelProof
         ? { id: "parallel-proof", source: "session", sourcePort: "submitted", target: last.id, targetPort: "activate" }
         : { id: "first-pass", source: first.id, sourcePort: "pass", target: last.id, targetPort: "activate" },
       { id: "proof-fail", source: "proof", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
       publication
-        ? { id: "last-pass", source: parallelPublication ? first.id : last.id, sourcePort: "pass", target: actionBeforePublication ? "checkpoint" : "pr", targetPort: "activate" }
-        : { id: "last-pass", source: last.id, sourcePort: "pass", target: "end", targetPort: "terminal" },
+        ? { id: "last-pass", source: parallelProof ? first.id : last.id, sourcePort: "pass", target: actionBeforePublication ? "checkpoint" : "pr", targetPort: "activate" }
+        : { id: "last-pass", source: parallelProof ? first.id : last.id, sourcePort: "pass", target: "end", targetPort: "terminal" },
       ...(actionBeforePublication ? [{ id: "checkpoint-pr", source: "checkpoint", sourcePort: "complete" as const,
         target: "pr", targetPort: "activate" as const }] : []),
       ...(publication ? [{ id: "publish-end", source: "pr", sourcePort: "complete" as const,
@@ -378,6 +380,13 @@ function gitCheckout() {
   git("init", "-q");
   commit("Initial checkout");
   return { cwd, commit };
+}
+
+function stageScopedProof(manager: InstanceType<typeof WorkflowManager>, sessionId: string, clientItemId: string) {
+  return manager.stageAgentEvidence(sessionId, {
+    images: [], commandOutputs: [{ kind: "command", clientItemId, command: "verify", output: "passed",
+      exitCode: 0, caption: "Scoped proof", repositoryScope: "all" }],
+  });
 }
 
 async function seedScopedRound(t: TestContext, name: string, options: ScopedRoundOptions) {
@@ -416,6 +425,13 @@ async function seedScopedRound(t: TestContext, name: string, options: ScopedRoun
   }
   store.setSubmissionState(firstId, "failed", now);
   const capture = await readWorkflowContextRaw(registry, binding, [], [], store.getRun(runId)?.intent, published);
+  if (options.stagedEvidence) {
+    const manager = new WorkflowManager(registry, store);
+    t.after(() => manager.stop());
+    const staged = await stageScopedProof(manager, sessionId, "original-proof");
+    assert.ok(staged.generation > 0);
+    capture.context.evidence.stagedImageGeneration = staged.generation;
+  }
   store.createRepairSubmission({ id: failedId, runId, round: 2, triggerSource: "manual", triggerKey: failedId,
     context: workflowJson(capture.context), evidence: workflowJson(capture.context.evidence), now });
   if (!options.checkout) t.after(() => rmSync(checkout.cwd, { recursive: true, force: true }));
@@ -435,12 +451,12 @@ async function seedScopedStop(t: TestContext, name: string, options: ScopedRound
   return { ...fixture, failedAttemptId };
 }
 
-function scopedEngine(onReview: (prompt: string) => void = () => {}): NonNullable<WorkflowManagerOptions["engine"]> {
+function scopedEngine(onReview: (prompt: string) => void | Promise<void> = () => {}): NonNullable<WorkflowManagerOptions["engine"]> {
   const fake: LlmRunner = {
     id: "claude", label: "fake", runInThread: null, structuredOutput: null,
     sandbox: null, price: () => null, litter: null, killLiveRuns() {},
     async run(prompt) {
-      onReview(prompt);
+      await onReview(prompt);
       return JSON.stringify({ verdict: "pass", summary: "approved",
         approvalDetails: { reason: "verified", evidence: [] }, confidence: 1 });
     },
@@ -496,7 +512,7 @@ test("the manager restarts an accepted exception in its reserved round without a
   let reviewCalls = 0;
   const manager = new WorkflowManager(registry, restartStore, {
     compactContext: async raw => fallbackWorkflowContext(raw, null),
-    engine: scopedEngine(() => reviewCalls++),
+    engine: scopedEngine(() => { reviewCalls++; }),
   });
   // Recovery applies the already accepted operation even with the preview off.
   overrideFeatureFlag(t, "workflow-inbox-stage-ledger", false);
@@ -865,6 +881,56 @@ test("checkout changes after acceptance fail the reserved rerun and lift the sco
   }
 });
 
+for (const changeAfterAcceptance of [false, true]) {
+  test(`scoped capture ${changeAfterAcceptance ? "refuses a new staged generation after acceptance" : "accepts an unchanged nonzero staged generation"}`, async (t) => {
+    enableStageLedger(t);
+    const fixture = await seedScopedStop(t, `scoped-evidence-generation-${changeAfterAcceptance}`, { stagedEvidence: true });
+    const { store, registry, binding, failedId, runId } = fixture;
+    const evidence = store.submissionForRepositoryProbe(failedId)?.probeEvidence;
+    const generation = evidence?.stagedImageGeneration ?? 0;
+    assert.ok(generation > 0);
+    const releaseCapture = deferred();
+    const manager = new WorkflowManager(registry, store, {
+      readContextRaw: async (...args) => {
+        await releaseCapture.promise;
+        return readWorkflowContextRaw(...args);
+      },
+      compactContext: async raw => fallbackWorkflowContext(raw, null),
+      engine: scopedEngine(),
+    });
+    t.after(async () => {
+      releaseCapture.resolve();
+      await manager.stop();
+    });
+    manager.engine.start();
+    const result = manager.run(runId);
+    assert.equal(result.kind, "found");
+    const offer = stageExceptionOffer(result.detail);
+    assert.ok(offer);
+    const response = await manager.skipStage(runId, offer.parameters, "inbox", () => true);
+    assert.ok(response.ok);
+    const accepted = store.stageExceptionForRequest(runId, offer.parameters.requestId);
+    assert.ok(accepted);
+    assert.equal(store.getSubmission(accepted.submissionId)?.stagedImageGeneration, generation);
+    if (changeAfterAcceptance) {
+      const staged = await stageScopedProof(manager, binding.sessionId!, "new-proof");
+      assert.ok(staged.generation > generation);
+    }
+    releaseCapture.resolve();
+    await manager.settleBackgroundWork();
+    if (changeAfterAcceptance) {
+      assert.equal(store.getRun(runId)?.currentPhase, "capture_error");
+      assert.equal(store.getSubmission(accepted.submissionId)?.status, "failed");
+      assert.deepEqual(store.getRun(runId)?.disabledNodeIds, []);
+      assert.equal(typeof store.stageExceptionForRequest(runId, offer.parameters.requestId)?.liftedAt, "number");
+    } else {
+      await waitFor(() => store.getRun(runId)?.status === "completed", 8_000);
+      assert.equal(store.getSubmission(accepted.submissionId)?.status, "completed");
+      assert.deepEqual(store.getRun(runId)?.disabledNodeIds, ["p"]);
+    }
+  });
+}
+
 for (const phase of ["capture_error", "stale_capture"] as const) {
   test(`a reserved exception is lifted after terminal ${phase} before freshness can be verified`, async (t) => {
     const fixture = await seedScopedStop(t, `scoped-early-${phase}`);
@@ -929,7 +995,7 @@ test("an earned verdict unlocks publication and both downstream packets disclose
   const fixture = await seedScopedStop(t, "scoped-publication-packets", { publication: true });
   const { store, registry, runId, failedId } = fixture;
   const prompts: string[] = [];
-  const manager = new WorkflowManager(registry, store, { engine: scopedEngine(prompt => prompts.push(prompt)) });
+  const manager = new WorkflowManager(registry, store, { engine: scopedEngine(prompt => { prompts.push(prompt); }) });
   t.after(() => manager.stop());
   manager.engine.start();
   const { submissionId } = reserveScopedRerun(fixture);
@@ -959,27 +1025,39 @@ test("an earned verdict unlocks publication and both downstream packets disclose
   assert.match(packet.payload, /Reduced coverage · Reviewer was skipped by the operator after round 2\./);
 });
 
-test("publication waits for a pending reviewer after a scoped skip reaches its action", async (t) => {
-  const fixture = await seedScopedStop(t, "scoped-parallel-publication", { publication: true, parallelPublication: true });
-  const { store, runId, failedId } = fixture;
-  const engine = new WorkflowEngine(store, undefined, scopedEngine());
-  t.after(() => engine.stop());
-  engine.start();
-  const { submissionId } = reserveScopedRerun(fixture);
-  const prior = store.getSubmission(failedId)!;
-  store.updateSubmissionCapture(submissionId, { context: prior.context, evidence: prior.evidence });
-  engine.activateSubmission(submissionId);
-  await waitFor(() => store.latestAttemptForNode(submissionId, "pr")?.state === "waiting"
-    || store.getRun(runId)?.status === "blocked");
-  assert.equal(store.latestAttemptForNode(submissionId, "pr")?.state, "waiting");
-  assert.partialDeepStrictEqual(store.runDetail(runId)?.coverage, { counts: { earned: 1, skipped: 1 } });
-});
+for (const publication of [false, true]) {
+  test(`${publication ? "publication" : "completion"} waits for a pending reviewer after the scoped routing pass`, async (t) => {
+    const fixture = await seedScopedStop(t, `scoped-parallel-proof-${publication}`, { publication, parallelProof: true });
+    const { store, runId, failedId } = fixture;
+    const releaseReview = deferred();
+    const engine = new WorkflowEngine(store, undefined, scopedEngine(() => releaseReview.promise));
+    t.after(() => {
+      releaseReview.resolve();
+      return engine.stop();
+    });
+    engine.start();
+    const { submissionId } = reserveScopedRerun(fixture);
+    const prior = store.getSubmission(failedId)!;
+    store.updateSubmissionCapture(submissionId, { context: prior.context, evidence: prior.evidence });
+    engine.activateSubmission(submissionId);
+    const terminal = () => store.latestAttemptForNode(submissionId, publication ? "pr" : "end");
+    const expectedState = publication ? "waiting" : "completed";
+    await waitFor(() => store.latestAttemptForNode(submissionId, "proof")?.state === "running");
+    assert.ok(store.listReceipts(submissionId).some(receipt => receipt.edgeId === "last-pass"));
+    assert.equal(terminal(), null);
+    assert.equal(store.getRun(runId)?.status, "running");
+    releaseReview.resolve();
+    await waitFor(() => terminal()?.state === expectedState || store.getRun(runId)?.status === "blocked");
+    assert.equal(terminal()?.state, expectedState);
+    assert.partialDeepStrictEqual(store.runDetail(runId)?.coverage, { counts: { earned: 1, skipped: 1 } });
+  });
+}
 
 test("a completed reviewer remains genuine proof when disabled before the next prompt", async (t) => {
   const fixture = await seedScopedStop(t, "scoped-earned-then-disabled");
   const { store, runId, failedId } = fixture;
   const prompts: string[] = [];
-  const engine = new WorkflowEngine(store, undefined, scopedEngine(prompt => prompts.push(prompt)));
+  const engine = new WorkflowEngine(store, undefined, scopedEngine(prompt => { prompts.push(prompt); }));
   t.after(() => engine.stop());
   engine.start();
   const { submissionId } = reserveScopedRerun(fixture);
@@ -1007,7 +1085,7 @@ test("a carried verdict unlocks publication and the scoped omission survives con
   const { store, registry, cwd, runId, failedId } = fixture;
   let judgeCalls = 0;
   const manager = new WorkflowManager(registry, store, { engine: {
-    ...scopedEngine(() => judgeCalls++),
+    ...scopedEngine(() => { judgeCalls++; }),
     retryBaseMs: 1,
     workflowPolicy: () => ({ ...DEFAULT_WORKFLOW_POLICY, skipPassedJudges: true, repoAllowlist: [cwd] }),
     workflowCommand: slot => ({ ...emptyWorkflowCommandView(slot), overrides: [{ repoRoot: cwd, command: ["npm", "run", "build"] }] }),

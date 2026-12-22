@@ -6,6 +6,7 @@ import { TaskSourceInstanceSchema, GithubIssuesConfigSchema, JiraConfigSchema, s
 import type { TaskCandidate, TaskSourceInstance, TaskSourceRef } from "../src/shared/task-source.ts";
 import type { TaskManagerStartupDeps } from "../src/server/tasks.ts";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
+import { TASK_SOURCE_SYNC_REVIEW_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { localSourceContent, sourceContent } from "../src/shared/task-source-sync.ts";
 import { dependencyInputOf } from "../src/shared/task-dependency.ts";
 import { deferred } from "./helpers/deferred.ts";
@@ -298,6 +299,41 @@ test("review HTTP route validates the request, source ownership and stale revisi
   assert.equal((await request(src.id,{choice:"source",version:"stale"})).status,409);
   const res=await request(src.id,{choice:"source",version:review.version});
   assert.equal(res.status,200); assert.equal(getTask(task.id)!.intent,"Remote");
+});
+
+test("bulk sync endpoint rejects unknown sources, invalid batches and oversized bodies without resolving reviews", async (t) => {
+  const { src, registry, tasks, task } = await setup();
+  t.after(() => tasks.stop());
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const flag = { kind: "flag", id: TASK_SOURCE_SYNC_REVIEW_FLAG_ID } as const;
+  assert.ok(applyFeatureFlagIntent({ ...flag, enabled: true }).ok);
+  t.after(() => { applyFeatureFlagIntent({ ...flag, enabled: false }); });
+  const { buildApp } = await import("../src/server/routes.ts");
+  const app = buildApp({ registry, tasks, reviews: {} as never, queues: {} as never });
+
+  await tasks.update(task.id, { intent: "Local notes" });
+  assert.equal((await refresh(src, tasks, [{ ...candidate(), intent: "Remote update" }])).conflicted, 1);
+  const [review] = sourceSyncReviews([src]);
+  assert.ok(review?.remote);
+  const target = { taskId: task.id, version: review.version };
+  const valid = JSON.stringify({ choice: "source", reviews: [target] });
+  const before = getSourceSync(task.id);
+
+  for (const [sourceId, body, status, error] of [
+    ["missing", valid, 404, /no such task source/],
+    [src.id, JSON.stringify({ choice: "source", reviews: [target, target] }), 400, /Select each task at most once/],
+    [src.id, valid.padEnd(128 * 1024 + 1, " "), 413, /Too many sync reviews in one request/],
+  ] as const) {
+    const response = await app.request(`/api/task-sources/${sourceId}/sync/resolve`, {
+      method: "POST",
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      body,
+    });
+    assert.equal(response.status, status);
+    assert.match((await response.json()).error, error);
+    assert.equal(getTask(task.id)!.intent, "Local notes");
+    assert.deepEqual(getSourceSync(task.id), before);
+  }
 });
 
 test("recorded execution excludes a task even after reschedule clears dispatchedAt",async()=>{

@@ -5388,7 +5388,7 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
     diffTruncated: boolean;
     coderabbit?: CodeRabbitConfigSnapshot;
     localInspectorEnabled?: boolean;
-    localInspectorPolicy?: "automatic-v1";
+    localInspectorPolicy?: "automatic-v1" | "reviewer-v1";
     workingTreeDirty: boolean;
     workingTreeStatus: string[];
     workingTreeStatusTruncated: boolean;

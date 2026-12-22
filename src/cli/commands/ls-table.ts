@@ -15,16 +15,21 @@ function repoAtBranch(row: SessionRow): string {
   return row.branch ? `${row.repoName}@${row.branch}` : row.repoName;
 }
 
-const COLUMNS: readonly TableColumn[] = [
+const BASE_BEFORE_STREAM: readonly TableColumn[] = [
   { header: "NAME", flexible: true, minWidth: 8 },
   { header: "KIND" },
   { header: "STATE" },
   { header: "PROVIDER" },
   { header: "MODEL", flexible: true, minWidth: 6 },
   { header: "TASK", flexible: true, minWidth: 8 },
+];
+const STREAM_COLUMN: TableColumn = { header: "STREAM", flexible: true, minWidth: 8 };
+const BASE_AFTER_STREAM: readonly TableColumn[] = [
   { header: "REPO@BRANCH", flexible: true, minWidth: 10 },
   { header: "ACTIVE" },
 ];
+const COLUMNS: readonly TableColumn[] = [...BASE_BEFORE_STREAM, ...BASE_AFTER_STREAM];
+const COLUMNS_WITH_STREAM: readonly TableColumn[] = [...BASE_BEFORE_STREAM, STREAM_COLUMN, ...BASE_AFTER_STREAM];
 const WIDE_COLUMNS: readonly TableColumn[] = [
   { header: "RUNTIME", droppable: true },
   { header: "EFFORT", droppable: true },
@@ -36,7 +41,7 @@ const WIDE_COLUMNS: readonly TableColumn[] = [
 const MARKER_COLUMN: TableColumn = { header: "ASK", keep: true };
 const PATH_COLUMN: TableColumn = { header: "REPO PATH", flexible: true, minWidth: 12, droppable: true };
 
-export function tableRow(row: SessionRow, now: number, wide: boolean, color: boolean): TableRow {
+export function tableRow(row: SessionRow, now: number, wide: boolean, color: boolean, includeStream = false): TableRow {
   const style = (apply: (text: string) => string) => (color ? { style: apply } : {});
   const base: TableRow = [
     { text: row.name, ...(color && row.needsYou ? style(bold) : {}) },
@@ -45,6 +50,7 @@ export function tableRow(row: SessionRow, now: number, wide: boolean, color: boo
     row.provider,
     row.model ?? NONE,
     row.task ?? NONE,
+    ...(includeStream ? [row.stream ?? NONE] : []),
     repoAtBranch(row),
     row.lastActivityAt !== undefined ? relativeTime(row.lastActivityAt, now) : NONE,
   ];
@@ -72,8 +78,10 @@ export interface SessionTableOptions {
 
 /** The table as lines (header first) for `rows` in the order given, and the wide columns left out to fit. */
 export function sessionTable(rows: readonly SessionRow[], options: SessionTableOptions): { lines: string[]; dropped: string[] } {
-  const columns = options.wide ? [...COLUMNS, ...WIDE_COLUMNS, MARKER_COLUMN, PATH_COLUMN] : [...COLUMNS, MARKER_COLUMN];
-  return layoutTable(columns, rows.map((row) => tableRow(row, options.now, options.wide, options.color)), {
+  const includeStream = rows.some((row) => row.stream !== undefined);
+  const baseColumns = includeStream ? COLUMNS_WITH_STREAM : COLUMNS;
+  const columns = options.wide ? [...baseColumns, ...WIDE_COLUMNS, MARKER_COLUMN, PATH_COLUMN] : [...baseColumns, MARKER_COLUMN];
+  return layoutTable(columns, rows.map((row) => tableRow(row, options.now, options.wide, options.color, includeStream)), {
     maxWidth: options.maxWidth,
     headerStyle: options.color ? bold : undefined,
   });

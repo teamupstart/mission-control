@@ -23,7 +23,7 @@
 ## mctl ls
 
 ```
-mctl ls [-w|--watch] [-o wide] [--json] [--tasks] [--residents] [--copilot] [--all] [--here] [--repo <name|path>] [--state <state>] [--provider <provider>] [--no-color]
+mctl ls [-w|--watch] [-o wide] [--json] [--tasks] [--residents] [--copilot] [--all] [--here] [--repo <name|path>] [--stream <name|id|default>] [--state <state>] [--provider <provider>] [--no-color]
 ```
 
 List the live sessions Mission Control knows.
@@ -52,6 +52,7 @@ Every row has a kind, and a kind flag selects which kinds are listed. Flags sele
 | PROVIDER | The harness display name: Claude Code, Codex, Pi or Gemini (Antigravity). |
 | MODEL | The model the session reports, or the configured model before a report arrives. When the daemon knows its ID, it uses the latest catalog label. `-` means the model is unknown. |
 | TASK | The task title; a resident's or copilot's profile name. |
+| STREAM | Shown while Work streams is enabled: the task's work stream name, or `-` for Default and non-task rows. |
 | REPO@BRANCH | The repository's short name and the branch, or `-` when the session has no repository. |
 | ACTIVE | Time since the last activity, such as `2m ago`. |
 | ASK | `needs you` on a row that holds an open attention-inbox item, blank otherwise. |
@@ -74,6 +75,7 @@ Filters combine as AND. `--repo`, `--state` and `--provider` may be repeated, an
 | --- | --- |
 | `--here` | Only sessions in the repository that contains the working directory. Outside a repository it exits 2 and says so. |
 | `--repo <name\|path>` | Only that repository: its short name (any case) or a path inside it. A relative path is resolved against your working directory, not the daemon's. |
+| `--stream <name\|id\|default>` | Only sessions in that work stream (requires Work streams to be enabled). Repeatable; shown as `stream=<name>` in `--watch` headers. |
 | `--state <state>` | Only that state: `starting`, `idle`, `working`, `awaiting_input`, `awaiting_review`, `stopping`, `ended` or `recoverable`. |
 | `--provider <provider>` | Only that harness: `claude`, `codex`, `pi` or `gemini`, or its display name such as `Claude Code`. |
 | `--tasks` | List tasks. This is the default, so it matters only beside another kind flag. |
@@ -96,7 +98,7 @@ On a terminal, when a row needs you, a line on stderr says how many, names the f
 
 - **Rows.** The first frame is a snapshot of the list. After it, a session upsert adds or updates one row, and a removal event removes it. Model labels update when discovery changes the catalog. A session whose state becomes `ended` stays listed, marked `ended`, until the daemon drops it. A row that stops matching your filters leaves the table; a session outside them never joins. A session that is already ended when it first appears is not added unless `--state ended` or `--state recoverable` names it. The stream applies the same kind selection as the list, so `mctl ls --watch --copilot` adds and removes only copilot rows.
 - **Status line.** The first line reads `N sessions  filters: <filters or none>  <connection state>`. The connection state is `connected`, or `reconnecting (attempt N, retry in Ns)`.
-- **Dropped stream.** When the stream drops, or goes silent for three heartbeats, `mctl` retries after 1s, 2s, 4s and so on up to 30s. While it waits, a `STALE: not current` line sits above the table, with when it was last read, and the rows are dimmed on a terminal. A fresh snapshot on reconnect replaces the rows and clears the mark. A refusal (token, preview off) or a daemon that is not answering when the watch starts exits 1 instead of retrying.
+- **Dropped stream.** When the stream drops, or goes silent for three heartbeats, `mctl` retries after 1s, 2s, 4s and so on up to 30s. While it waits, a `STALE: not current` line sits above the table, with when it was last read, and the rows are dimmed on a terminal. A fresh snapshot on reconnect replaces the rows and clears the mark. A refusal (token, preview off) or a daemon that is not answering when the watch starts exits 1 instead of retrying. If the `work-streams` preview is disabled while an active `--stream` watch is running, the daemon closes the stream immediately without emitting rows from other streams, and the subsequent reconnect is refused with exit 1.
 - **Time and size.** Relative times keep advancing between events. A terminal resize lays the table out again, the status, stale and overflow lines are cut to the width so none wraps, and a table taller than the terminal is cut with a `+N more` line. `-o wide` and every filter apply.
 - **Ctrl-C.** Shows the cursor, leaves the alternate screen the table was drawn on, and exits 0.
 - **Scripts.** Without a terminal (stdin or stdout not a terminal), `--watch` needs `--json`, and writes one JSON object per change, one per line, with no escape sequences. Each object is a `SessionWatchEventSchema` in `src/shared/home-dispatch-sessions.ts`: `{"type":"snapshot","sessions":[...]}` first, then `{"type":"upsert","session":{...}}`, `{"type":"remove","sessionId":"..."}`, `{"type":"leave","sessionId":"..."}` (a row stopped matching the filters), `{"type":"reconnecting","attempt":1,"retryInMs":1000}` (rows written so far are stale until the next `snapshot`) and `{"type":"heartbeat"}` every 10 seconds (not a change; ignore it). Without `--json` and without a terminal, `--watch` is a usage error (exit 2). A reader that falls behind pauses the stream until stdout drains, and a reader that closes the pipe (`| head -n 1`) ends the watch quietly and drops the daemon subscription. The heartbeat is what lets an idle watch notice a closed pipe: the write to it fails.
@@ -152,7 +154,7 @@ When the worker's session is no longer live, turn one (which carries the task sk
 mctl open [<target>] [--print] [--json]
 ```
 
-Open a session, task or resident profile in Mission Control.
+Open a session, task, resident profile or work stream in Mission Control.
 
 `mctl open` is the hand-off for everything the CLI leaves to the dashboard, above all the attention inbox: no command answers, approves or withdraws an inbox item, so a row marked `needs you` in `mctl ls` points here. It resolves one item, builds the dashboard link to that item's own view, and shows it in the Mission Control desktop app when that is running, otherwise in the default browser.
 
@@ -171,6 +173,7 @@ With no target, a terminal gets the picker over every item, and anything else ex
 | Session | the fleet with that session selected: `#/fleet?session=<id>` |
 | Task | the task's editor over the fleet: `#/fleet?task=<id>` |
 | Resident profile | the profile's page: `#/residents/<id>` |
+| Work stream | the fleet filtered to that stream (when Work streams is enabled): `#/fleet?stream=<id\|default>` |
 
 The link is on the daemon's own origin, such as `http://127.0.0.1:7317/#/fleet?session=<id>`, and follows `MISSION_PORT`. The dashboard acts on a session or task link once the item has arrived, then rewrites the address to plain `#/fleet`, so a reload does not reopen it. A link to an item the daemon does not hold opens nothing, and so does any of these links while the headless-mode preview is off. The desktop app follows only links of these shapes on its own origin. The hand-off to the app is acknowledged: the link carries a one-time word, the app's window posts it to the daemon it is connected to (`POST /api/open-ack`), and `mctl` reads it back (`GET /dispatch/open-acks/:nonce`) for up to three seconds. An app that serves a different daemon than the one `mctl` reads (`MISSION_PORT`) drops the link and never acknowledges it, so `mctl` falls back to the browser instead of reporting the app. Acknowledgements live in daemon memory for a minute.
 
@@ -348,7 +351,7 @@ If the start fails, the profile still exists. The command exits 1 and says so: *
 ## mctl run
 
 ```
-mctl run [<prompt> | -f <file> | -] [--shelve] [--depends-on <task>]... [--priority <priority>] [--label <label>]... [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>]... [--here] [--persona <name>] [--name <call sign>] [--session <id>] [--dry-run] [--watch] [--json] [--no-color] [--timeout <seconds>]
+mctl run [<prompt> | -f <file> | -] [--shelve] [--depends-on <task>]... [--priority <priority>] [--label <label>]... [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>]... [--here] [--stream <name|id|default>] [--persona <name>] [--name <call sign>] [--session <id>] [--dry-run] [--watch] [--json] [--no-color] [--timeout <seconds>]
 ```
 
 Create and start a task.
@@ -381,6 +384,7 @@ When the daemon refuses a description written in the editor, nothing is lost: `m
 | `--effort <effort>` | A reasoning effort the provider offers. |
 | `--repo <name\|path>` | The repository: its short name, or a path inside it. Repeatable: the first is primary and the rest are attached, so each repository that changes gets its own pull request, as in the dashboard. |
 | `--here` | Make the repository holding the working directory primary. Every `--repo` is then attached. |
+| `--stream <name\|id\|default>` | Assign the task to an open work stream or `default` (requires Work streams to be enabled). Refuses archived or unknown streams without creating anything. |
 | `--shelve` | Save the task to the backlog instead of starting it. The summary says it was saved and the command does not wait. |
 | `--session <id>` | The Claude Code home session that is asking. The task is attributed to it, so its banner, notices and finished cards return to that session. An unregistered session, or a worker, is refused and nothing is created. A registered session is not checked for liveness. Without it the task's origin stays `mctl`. |
 | `--depends-on <task>` | A task this one waits on, by call sign, title, session name or id. Repeatable. Backlog tasks resolve too. See Dependencies below. |

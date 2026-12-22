@@ -20,6 +20,7 @@ export const STEP_TITLE = {
   model: "Model",
   effort: "Effort",
   repo: "Repo",
+  workStream: "Work stream",
   prompt: "Prompt",
 } as const;
 
@@ -30,6 +31,7 @@ export const CURRENT_MARK = "current";
 export const STEPS_LOADING = "Loading the choices…";
 export const NO_REPOS_LINE = "No git repository is here or beside it. Press Esc and start Claude Code in one.";
 export const NO_MATCH_LINE = "No repository matches that.";
+export const NO_STREAM_MATCH_LINE = "No work stream matches that.";
 export const PROMPT_EMPTY_LINE = "Type what the task should do, then press Enter.";
 
 /** One line of keys per step, so the hint names exactly what the step answers to. */
@@ -37,6 +39,7 @@ export const STEP_KEYS = {
   afterWork: "↑↓ choose · ⏎ next · ⇥ prompt · esc back",
   model: "↑↓ model · ←→ effort · ⏎ next · ⇥ prompt · esc back",
   repo: "type to filter · ↑↓ choose · ⏎ next · ⇥ prompt · esc back",
+  workStream: "↑↓ choose · type to filter · ⏎ next · ⌫ back · esc dismiss",
   prompt: `⏎ start now · ${LAUNCHER_BACKLOG_KEY.label} save to backlog · esc back`,
   loading: "esc back",
 } as const;

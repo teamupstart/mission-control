@@ -116,17 +116,20 @@ export function transportWake(error: ProviderFailure, prior: number, now: number
 
 export function inspectorProgress(db: DatabaseSync, runId: string): InspectorProgress | undefined {
   const row = db.prepare(`SELECT p.*,o.deadline,o.calls,o.retries,o.state,a.retry_at,a.error,a.finished_at,a.state AS attempt_state,
+      CASE WHEN a.state='completed' AND json_extract(a.output_json,'$.localInspector.status')='blocked'
+        THEN json_extract(a.output_json,'$.note') END AS evidence_request,
       (SELECT CASE WHEN count(cost_usd)=count(*) THEN sum(cost_usd) END FROM workflow_llm_calls WHERE node_attempt_id=a.id) AS cost
     FROM workflow_inspector_recovery p JOIN workflow_inspector_operations o USING(attempt_id)
     JOIN workflow_node_attempts a ON a.id=o.attempt_id JOIN workflow_submissions s ON s.id=a.submission_id
     WHERE s.run_id=? ORDER BY s.round DESC,s.segment DESC,p.started_at DESC LIMIT 1`).get(runId);
   if (!row) return;
-  const stop = row.attempt_state === "error" ? String(row.error).slice(0, 320) : null;
+  const stop = row.attempt_state === "error" ? String(row.error).slice(0, 320)
+    : row.evidence_request ? String(row.evidence_request).slice(0, 320) : null;
   return { reviewed: Number(row.reviewed), total: Number(row.total), bytes: Number(row.bytes),
     tokenBound: Number(row.token_bound), synthesis: Number(row.synthesis), calls: Number(row.calls),
     retries: Number(row.retries), gaps: Math.max(stop ? 1 : 0, Number(row.pending)),
     retryAt: row.retry_at === null ? null : Number(row.retry_at), deadline: Number(row.deadline),
     costUsd: row.cost === null ? null : Number(row.cost),
     elapsedMs: Math.max(0, Number(row.finished_at ?? Date.now()) - Number(row.started_at)),
-    complete: row.attempt_state === "completed" && row.state === "accepted", stop };
+    complete: !stop && row.attempt_state === "completed" && row.state === "accepted", stop };
 }

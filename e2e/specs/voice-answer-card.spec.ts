@@ -22,7 +22,9 @@ async function expectStyle(element: Locator, styles: Record<string, string>) {
 
 test("answer, correct, cancel and submit through a question card or its countdown companion", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  await setupCards(page, daemon, 4);
+  // A window long enough that a slow host cannot expire it between two assertions; the test submits or
+  // cancels explicitly and waits for the final expiry with a poll timeout that covers the window.
+  await setupCards(page, daemon, 15);
   const steve = await runningAgent(page, daemon, "Steve");
   const title = "SQLite or Postgres for the cache?";
   const file = async (cwd: string, question: string, choices = true) => {
@@ -76,7 +78,7 @@ test("answer, correct, cancel and submit through a question card or its countdow
   await expect(card.locator(".vh-foot")).toHaveCount(0);
   await expect(footer.getByRole("button", { name: "Cancel" })).toHaveAccessibleDescription("Cancel this pending voice answer");
   await expect(footer.getByRole("button", { name: "Submit now" })).toHaveAccessibleDescription("Submit this voice answer before the countdown ends (Cmd+Enter)");
-  await expect(footer).toContainText(/submits in [1-4]s/);
+  await expect(footer).toContainText(/submits in ≤?\d+s/);
   await expectStyle(footer, footStyle);
   await captureCard(row, "answer-countdown");
   await footer.getByRole("button", { name: "Cancel" }).hover();
@@ -125,7 +127,8 @@ test("answer, correct, cancel and submit through a question card or its countdow
   const companion = page.getByRole("status").filter({ hasText: "Voice answer" });
   await expect(companion.getByRole("button", { name: "Submit now" })).toBeVisible();
   await captureCard(companion, "answer-companion");
-  await expect.poll(async () => (await read(next)).selections).toEqual([{ decisionId: "q", selected: ["postgres"], other: null }]);
+  await expect.poll(async () => (await read(next)).selections, { timeout: 60_000 })
+    .toEqual([{ decisionId: "q", selected: ["postgres"], other: null }]);
 
   const nameless = await runningAgent(page, daemon, "");
   const free = await file(nameless.cwd, "Which benchmark first?");
@@ -344,7 +347,7 @@ for (const scenario of [
         release();
         await expect(footer).toContainText("Could not cancel");
       }
-      await expect(footer).toContainText(/submits in \d+s/);
+      await expect(footer).toContainText(/submits in ≤?\d+s/);
       await expect(page.getByRole("button", { name: "Submit now", includeHidden: true })).toHaveCount(1);
       await expect(footer.getByRole("button", { name: "Submit now" })).toBeDisabled();
       const retry = footer.getByRole("button", { name: "Retry cancel" });

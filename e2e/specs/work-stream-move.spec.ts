@@ -190,11 +190,21 @@ test("Move picker from Session detail overflow menu, Board card context menu, Ba
   await expect(rejectBulkDialog).toBeVisible();
   await rejectBulkDialog.getByRole("button", { name: "Work stream" }).click();
   await page.getByRole("option", { name: /Payments v2/ }).click();
-  // Remove backlogTwo from the backlog before Apply so the atomic bulk patch rejects.
+  // Wait for the live deletion to reach the open dialog before applying the stale selection.
   const delRes = await fetch(`${daemon.baseURL}/api/tasks/${backlogTwo.id}`, { method: "DELETE" });
   expect(delRes.ok).toBe(true);
+  const departedWarning = rejectBulkDialog.getByRole("alert").filter({
+    hasText: "1 selected task has left the backlog since this opened.",
+  });
+  await expect(departedWarning).toBeVisible();
+
   await rejectBulkDialog.getByRole("button", { name: /Apply/ }).click();
-  await expect(rejectBulkDialog.getByRole("alert")).toBeVisible();
+  // The refusal is a separate alert; the departed warning remains visible.
+  const deletedTaskError = rejectBulkDialog.getByRole("alert").filter({
+    hasText: "A selected task was deleted while this dialog was open, so nothing was changed. Close it and select again.",
+  });
+  await expect(deletedTaskError).toBeVisible();
+  await expect(departedWarning).toBeVisible();
   await expect(rejectBulkDialog).toBeVisible();
   const afterReject = (await (await fetch(`${daemon.baseURL}/api/tasks`)).json()) as Array<{
     id: string;

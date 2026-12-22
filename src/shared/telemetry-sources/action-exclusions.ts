@@ -2,9 +2,8 @@
 export const ACTION_EXCLUSIONS = [
   ["PUT", "/api/ui/name-prompt", "One-time onboarding acknowledgement. Keep the operator's personal name and dismissal choice out of action telemetry."],
   ["PUT", "/api/skills/pull-request-writing", "Operator settings change in the Pull Request writing preview. Instruction text stays private."],
-  ["POST", "/mcp/pull-request-writing", "Scoped writing lookup and optional workflow pin or adoption verification. Draft content stays private."],
+  ["POST", "/mcp/pull-request-writing", "Scoped writing lookup and optional workflow adoption verification. Writing stays private."],
   ["POST", "/mcp/workflow-library", "actions recorded per operation by WORKFLOW_LIBRARY_ACTIONS: one route carries every workflow_library read and write, so each write records its own workflow.*, persona.* or library.action_* action and reads record none."],
-  ["POST", "/mcp/pull-request-draft", "Workflow draft checkpoint in the Pull Request writing preview. Candidate content stays private."],
   ["POST", "/mcp/questions/list", "Read-only outstanding-question query for the calling session."],
   ["POST", "/mcp/tasks/list", "Read-only saved-task query with filters and pagination; no task is launched, modified or reordered."],
   ["POST", "/mcp/tasks/get", "Read-only saved-task configuration query; no task is launched, modified or reordered."],

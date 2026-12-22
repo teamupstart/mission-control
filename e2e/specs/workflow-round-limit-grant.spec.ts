@@ -9,7 +9,7 @@ import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
-import { writeGhPullRequests } from "../fixtures/fake-agents.ts";
+import { configureFixtureGitHubOrigin, writeGhPullRequests } from "../fixtures/fake-agents.ts";
 
 const EVIDENCE = artifactsDir("workflow-round-limit-grant");
 
@@ -484,6 +484,10 @@ async function seedCleanSpentInspectorGate(
       }),
       run.workflow_version_id,
     );
+    // Restore the source branch the original review would have captured before publication.
+    db.prepare(`UPDATE workflow_submissions
+      SET context_json = json_set(context_json, '$.session.branch', 'feat/spent-inspector-gate')
+      WHERE run_id = ? AND mode = 'full_workflow'`).run(runId);
     db.prepare(
       `UPDATE workflow_submissions
           SET mode = 'inspector_only', pr_head_sha = ?, status = 'completed',
@@ -517,7 +521,7 @@ async function seedCleanSpentInspectorGate(
       fixture.failedHead,
       JSON.stringify({
         prKey: fixture.prKey,
-        prUrl: `https://github.example/owner/repo/pull/${fixture.prNumber}`,
+        prUrl: `https://github.com/owner/repo/pull/${fixture.prNumber}`,
         targetHeadSha: fixture.failedHead,
         failedHeadSha: fixture.failedHead,
         enteredAt: now - 10_000,
@@ -542,7 +546,7 @@ async function seedCleanSpentInspectorGate(
                ?, 'OPEN', ?, 'feat/spent-inspector-gate', 'Spent Inspector gate', ?, ?)`,
     ).run(
       fixture.prKey,
-      `https://github.example/owner/repo/pull/${fixture.prNumber}`,
+      `https://github.com/owner/repo/pull/${fixture.prNumber}`,
       fixture.prNumber,
       daemon.repo,
       daemon.repo,
@@ -575,6 +579,13 @@ test("a clean current Inspector head is adopted through the audited grant evalua
   test.setTimeout(180_000);
   const runId = await seedRoundLimitedRun(dashboard, daemon);
   const fixture = await seedCleanSpentInspectorGate(daemon, runId);
+  const cwd = withDaemonDb(daemon, db => {
+    const binding = db.prepare(`SELECT b.session_cwd FROM workflow_bindings b
+      JOIN workflow_runs r ON r.binding_id = b.id WHERE r.id = ?`).get(runId) as { session_cwd: string };
+    db.prepare("UPDATE inspector_prs SET cwd = ? WHERE key = ?").run(binding.session_cwd, fixture.prKey);
+    return binding.session_cwd;
+  });
+  configureFixtureGitHubOrigin(daemon.repo, cwd, "owner/repo");
 
   await dashboard.setViewportSize({ width: 1280, height: 1_000 });
   await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
@@ -622,9 +633,9 @@ test("a clean current Inspector head is adopted through the audited grant evalua
   await expect(confirm).toContainText("browser does not pass the gate");
   await expect(confirm).toContainText("immutable Inspector-only submission");
   writeGhPullRequests(daemon.home, [{
-    cwd: daemon.repo, number: fixture.prNumber, url: `https://github.example/owner/repo/pull/${fixture.prNumber}`,
+    cwd, number: fixture.prNumber, url: `https://github.com/owner/repo/pull/${fixture.prNumber}`,
     state: "OPEN", createdAt: new Date().toISOString(), mergedAt: null,
-    headRefName: "feat/spent-inspector-gate", headRefOid: fixture.currentHead,
+    headRepository: "owner/repo", headRefName: "feat/spent-inspector-gate", headRefOid: fixture.currentHead,
   }]);
   const responsePromise = dashboard.waitForResponse((response) =>
     response.request().method() === "POST"

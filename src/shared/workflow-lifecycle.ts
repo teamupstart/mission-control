@@ -723,7 +723,6 @@ export interface WorkflowCaptureFailure {
 }
 
 export const WORKFLOW_CAPTURE_REPAIR_LIMIT = 3;
-export const WORKFLOW_PR_DRAFT_PREFLIGHT_REPAIR_LIMIT = 3;
 export const WORKFLOW_MAPPING_RECOVERY_DELAYS = [30_000, 120_000] as const;
 export const WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS = 15 * 60_000;
 export const PULL_REQUEST_DRAFT_MISSING_CODE = "pull_request_draft_missing" as const;
@@ -772,6 +771,9 @@ export function needsPreparationGate(action: ResumptionAction): action is Workfl
 
 export function workflowResumption(record: WorkflowRunLifecycleRecord):
   { action: "session" | "readiness" } | { action: "preparation"; recovery: WorkflowPreparationRecovery } | null {
+  // Keep the historical candidate index readable. Retired waits have manual
+  // recovery only and must never suppress attention or trigger a delivery.
+  if (record.phase === "pull_request_draft_capture" || record.phase === "pull_request_draft_preflight") return null;
   const rule = WORKFLOW_RESUMPTION_RULES.find(r => r.status === record.status && (!r.phase || r.phase === record.phase));
   if (!rule) return null;
   if (!needsPreparationGate(rule.action)) return { action: rule.action };
@@ -786,7 +788,7 @@ export function workflowPreparationRecovery(record: WorkflowRunLifecycleRecord):
 
 export function preparationRecoveryDue(recovery: WorkflowPreparationRecovery, now: number): boolean {
   return recovery.state === "pending"
-    && (recovery.kind === "capture" || recovery.kind === "pr_draft" || (recovery.retryAt !== null && recovery.retryAt <= now));
+    && (recovery.kind === "capture" || (recovery.retryAt !== null && recovery.retryAt <= now));
 }
 
 function readPreparationRecovery(gate: WorkflowJson | null, expectedKind: WorkflowPreparationRecovery["kind"]): WorkflowPreparationRecovery | null {

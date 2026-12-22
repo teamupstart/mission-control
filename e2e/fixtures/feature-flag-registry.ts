@@ -13,6 +13,7 @@ export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as 
 export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
 export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
 export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
+export const INBOX_SCOUT_REPORTS_FLAG_ID = "inbox-scout-reports" as const;
 export const FOCUSED_INBOX_FLAG_ID = "focused-inbox" as const;
 export const INBOX_DIRECT_ANSWERS_FLAG_ID = "inbox-direct-answers" as const;
 import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
@@ -48,6 +49,7 @@ export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
 export const REMOTE_CONTROL_FLAG_ID = "remote-control" as const;
 export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_MCP_AUTHORING_FLAG_ID = "workflow-mcp-authoring" as const;
+export const WORK_STREAMS_FLAG_ID = "work-streams" as const;
 
 export const FEATURE_FLAGS = [
   { id: "preview-navigation", label: "Preview navigation", description: "Try a new way to move between sessions while keeping your existing workspace, preferences and running tasks exactly where you left them.", stage: "preview", keywords: ["wayfinding"] },

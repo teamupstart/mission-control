@@ -33,9 +33,9 @@ export * from "@shared/board-card-settings.ts";
  * rather than silently hiding a fact.
  *
  * There is no per-item default here on purpose. An item that ships hidden says so by being
- * in `UI_CONFIG_DEFAULTS.hiddenDisplayItems` - `worktree` and `workflowDetails` are the two -
- * so this stays a single question asked of a single list, and checking the box removes the id
- * exactly as it does for every other item.
+ * in `UI_CONFIG_DEFAULTS.hiddenDisplayItems` - `worktree`, `workflowDetails`, `mode`, and
+ * `detailMode` - so this stays a single question asked of a single list, and checking the
+ * box removes the id exactly as it does for every other item.
  */
 export function isDisplayItemShown(
   hidden: readonly string[],

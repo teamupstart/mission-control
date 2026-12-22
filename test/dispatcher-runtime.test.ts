@@ -66,7 +66,6 @@ const { HARNESS_CAPABILITIES, resolveSessionRuntime } = await import(
 );
 
 type SdkSupervisor = import("../src/server/sdk/supervisor.ts").SdkSupervisor;
-type SessionRuntime = import("../src/shared/types.ts").SessionRuntime;
 
 after(() => {
   closeDb();
@@ -153,7 +152,7 @@ test("a runtime the harness does not offer still falls back, and says which one"
   // The capability's `runtimes` PROPERTY is swapped rather than its array mutated, so
   // `HARNESSES.pi.runtimes` - which holds the original array by reference from the spread
   // in the registry - is untouched, and the swap is undone before anything else reads it.
-  const capabilities = HARNESS_CAPABILITIES.pi as { runtimes: readonly SessionRuntime[] };
+  const capabilities = HARNESS_CAPABILITIES.pi;
   const declared = capabilities.runtimes;
   try {
     capabilities.runtimes = ["terminal"];
@@ -175,6 +174,36 @@ test("a runtime the harness does not offer still falls back, and says which one"
     unknown: null,
     unsupported: null,
   });
+});
+
+test("an SDK-only harness resolves missing or unusable choices to its supported runtime", () => {
+  const capabilities = HARNESS_CAPABILITIES.pi;
+  const declared = capabilities.runtimes;
+  capabilities.runtimes = ["sdk"];
+  try {
+    assert.deepEqual(resolveSessionRuntime("pi", undefined), {
+      runtime: "sdk",
+      unknown: null,
+      unsupported: null,
+    });
+    assert.deepEqual(resolveSessionRuntime("pi", "quantum"), {
+      runtime: "sdk",
+      unknown: "quantum",
+      unsupported: null,
+    });
+    assert.deepEqual(resolveSessionRuntime("pi", "terminal"), {
+      runtime: "sdk",
+      unknown: null,
+      unsupported: "terminal",
+    });
+    assert.deepEqual(resolveSessionRuntime("pi", "sdk"), {
+      runtime: "sdk",
+      unknown: null,
+      unsupported: null,
+    });
+  } finally {
+    capabilities.runtimes = declared;
+  }
 });
 
 test("a fresh config uses the Agent SDK for harnesses that declare an embedded driver", () => {
@@ -979,6 +1008,64 @@ for (const scheduled of [false, true]) {
     });
   }
 }
+
+test("default dispatch applies auto permission mode across Claude, Codex, and Gemini", async () => {
+  // No setHarnessesConfig or feature-flag overrides: shipped defaults govern runtime
+  // selection, Gemini availability, and autoModeOnDispatch.
+  const registry = new Registry();
+  for (const agent of ["claude", "codex", "gemini"] as const) {
+    registry.upsertTask(
+      mkTask({
+        id: `task-default-auto-${agent}`,
+        status: "dispatching",
+        repoRoot: seedRepo(`default-auto-${agent}-repo`),
+        agent,
+      }),
+    );
+  }
+  const supervisor = fakeSupervisor(registry);
+  const dispatcher = new Dispatcher(registry, async () => {}, {
+    supervisor,
+    missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    verifyMissionMcpTools: async () => ({ ok: true }),
+  });
+
+  await dispatcher.dispatch("task-default-auto-claude");
+  await dispatcher.dispatch("task-default-auto-codex");
+  await dispatcher.dispatch("task-default-auto-gemini");
+
+  const modesByAgent = new Map(supervisor.starts.map((start) => [start.agent, start.permissionMode]));
+  assert.equal(modesByAgent.get("claude"), "auto");
+  assert.equal(modesByAgent.get("codex"), "approveForMe");
+  assert.equal(modesByAgent.get("gemini"), "auto");
+
+  // Explicitly disabling autoModeOnDispatch clears permissionMode for all three harnesses.
+  setHarnessesConfig({ autoModeOnDispatch: false });
+  const disabledRegistry = new Registry();
+  const disabledSupervisor = fakeSupervisor(disabledRegistry);
+  const disabledDispatcher = new Dispatcher(disabledRegistry, async () => {}, {
+    supervisor: disabledSupervisor,
+    missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    verifyMissionMcpTools: async () => ({ ok: true }),
+  });
+  for (const agent of ["claude", "codex", "gemini"] as const) {
+    disabledRegistry.upsertTask(
+      mkTask({
+        id: `task-disabled-auto-${agent}`,
+        status: "dispatching",
+        repoRoot: seedRepo(`disabled-auto-${agent}-repo`),
+        agent,
+      }),
+    );
+    await disabledDispatcher.dispatch(`task-disabled-auto-${agent}`);
+    assert.equal(disabledRegistry.getTask(`task-disabled-auto-${agent}`)?.status, "running");
+  }
+  assert.equal(disabledSupervisor.starts.length, 3);
+  for (const start of disabledSupervisor.starts) {
+    assert.equal(start.permissionMode, null, `${start.agent} should receive null when autoModeOnDispatch is false`);
+  }
+});
+
 test("dispatching a shelved Gemini task with an effort-suffixed model normalizes to base model and effort while honoring explicit overrides", async (t) => {
   applyFeatureFlagIntent({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled: true });
   t.after(() => {

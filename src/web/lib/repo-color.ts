@@ -50,14 +50,9 @@
  * stylesheet mixes it with `color-mix(in oklab, …)` at the point of use. That keeps the palette
  * in one array in one file instead of split across a token block and a lookup.
  */
-export const REPO_PALETTE = [
-  "#e0714a", // coral
-  "#b9c33a", // lime
-  "#19b3b8", // cyan
-  "#7b7ef0", // indigo
-  "#cc66e0", // orchid
-  "#ee6392", // rose
-] as const;
+import { REPO_PALETTE } from "@shared/repo-palette.ts";
+
+export { REPO_PALETTE };
 
 /**
  * FNV-1a over the path's code units, which is all this needs to be.

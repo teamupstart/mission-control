@@ -1106,10 +1106,11 @@ available:
   a recurring mission, an ensemble - are always drawn, because no preference should be able
   to make a session that needs you look like one that does not; each of them already draws
   nothing when it has nothing to say. Nor are the things that *are* the card: the tone
-  spine, the name, the agent dot and the **held** tag. The defaults are **today's card, not
-  everything this build knows how to draw**, so upgrading puts no new fact on any card. Two
-  items start off: the **worktree**, which no card drew before, and **Workflow details**,
-  which is the one item that used to be unconditional (see the next point). The
+  spine, the name, the agent dot and the **held** tag. Three board-card items start off:
+  the **worktree** (which no card drew before), **Workflow details** (see the next point),
+  and **Permission mode** (migrated once on upgrade so existing profiles hide it too, while
+  re-enabling it sticks; since auto mode is the default across supported harnesses, the mode
+  badge stays hidden unless you opt in). The
   [**jump shortcut**](#jumping-straight-to-a-session) is the one exception and ships ON,
   because it is not a fact about the session but the keycap for a key that opens it - and a
   chord nobody can see is a chord nobody presses. That one item covers both fleet layouts:
@@ -1189,9 +1190,13 @@ available:
   first removes the panel entirely, the second trades the whole stage track for the single
   consequential rung.
 - **The same panel governs the conversation header.** Under **Conversation header** in that
-  checklist sit the console detail's two facts above the transcript - the session's
-  **working directory** and its **Git branch**. Both ship visible, so nothing moves until you
-  ask. Switch both off and the whole band stops rendering, giving its height back to the
+  checklist sit the console detail's **working directory** and **Git branch** cells above the
+  transcript (both visible by default) and **Session permission mode**, which controls the
+  permission mode badge and picker in the conversation header. Like the board card's
+  **Permission mode** item, **Session permission mode** starts off for new and upgraded
+  profiles alike (migrated once on upgrade; re-enabling it sticks) because auto mode is the
+  default across supported harnesses. Switch both working directory and Git branch off and the
+  whole band stops rendering, giving its height back to the
   conversation - **but only when nothing else is in it.** That band is also where a task's
   chip and its pull requests go, so an ordinary dispatched session collapses it while a
   scout task, a session re-assigned to a later task, a task carrying an outcome link, a

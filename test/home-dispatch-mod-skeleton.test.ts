@@ -288,10 +288,10 @@ test("build:mod builds the retired v1 bundle, unlisted, only when its tests ask 
     const built = (await import(pathToFileURL(join(out, "mission-control/hooks/register.js")).href)) as {
       renderPane: typeof renderPane;
       PANE_TABS: Record<string, unknown>;
-      runDispatchCommand: unknown;
+      runDispatchFlow: unknown;
     };
     assert.deepEqual(Object.keys(built.PANE_TABS).sort(), ["needs-you", "residents", "tasks", "workflows"]);
-    assert.equal(typeof built.runDispatchCommand, "function");
+    assert.equal(typeof built.runDispatchFlow, "function");
     const fake = createFakeModHost();
     for (const tab of ["workflows", "residents"] as const) {
       const built2 = built.renderPane(fake.host, { tab, placement: "dock", bodyColumns: 50 });

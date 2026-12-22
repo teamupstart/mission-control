@@ -5,8 +5,9 @@ import { z } from "zod";
 import { MISSION_MCP_ALLOWED_CALLS_ENV, parseMissionMcpAllowedCalls } from "@shared/mission-mcp-calls.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { MISSION_SESSION_ID_ENV, SCOUT_SESSION_LOCATOR_ENV } from "@shared/harness-runtime.mjs";
-import { FactorySelectionError, withFactorySession, type FactoryMissionMcp, type FactorySession } from "../factory-sdk.ts";
 import type { MissionMcpTool, verifyMissionMcpTools } from "../mission-mcp.ts";
+import { CompactionError, type CompactionResult } from "../harness/compaction.ts";
+import { FactoryCompactionError, FactorySelectionError, withFactorySession, type FactoryMissionMcp, type FactorySession } from "../factory-sdk.ts";
 import { FactoryStartupError, factoryConnection } from "./startup.ts";
 import { injectionFingerprint } from "../injections.ts";
 import { EventStream } from "../sdk/event-stream.ts";
@@ -113,6 +114,7 @@ class FactoryDriver implements LaunchedSdkSession {
   readonly clearContext = null;
   private active: ActiveTurn | null = null;
   private stopping = false;
+  private compacting = false;
   private readonly toolIds = new Set<string>();
 
   constructor(
@@ -150,12 +152,31 @@ class FactoryDriver implements LaunchedSdkSession {
 
   async sendIfIdle(turn: SdkTurn): Promise<"started" | null> {
     if (this.stopping || this.session.signal.aborted) throw new Error("Factory Droid is closed.");
-    return this.active ? null : this.send(turn);
+    return this.active || this.compacting ? null : this.send(turn);
+  }
+
+  /** Idle only: a turn, a pending request, or another compaction refuses it before the wire. */
+  async compact(focus: string): Promise<CompactionResult> {
+    if (this.stopping || this.session.signal.aborted) throw new CompactionError("Factory Droid is closed.", false);
+    if (this.active || this.compacting) throw new CompactionError("Factory Droid is busy.");
+    this.compacting = true;
+    try {
+      const { contextTokens, contextWindow } = await this.session.compact(focus.trim() || undefined);
+      this.events.emit({ kind: "compacted" });
+      return { contextTokens, contextWindow };
+    } catch (error) {
+      // Any failure after the request left closed the transport, so the session is not retryable.
+      const message = error instanceof FactoryCompactionError ? error.message : "Factory compaction was not confirmed.";
+      if (this.session.signal.aborted) this.release();
+      throw new CompactionError(message, !this.session.signal.aborted);
+    } finally {
+      this.compacting = false;
+    }
   }
 
   async send(turn: SdkTurn): Promise<"started"> {
     if (this.stopping || this.session.signal.aborted) throw new Error("Factory Droid is closed.");
-    if (this.active) throw new Error("Factory Droid is busy.");
+    if (this.active || this.compacting) throw new Error("Factory Droid is busy.");
     if (turn.images?.length || turn.clientMessageId !== undefined || !turn.text.trim()) {
       throw new Error("Factory Droid requires a plain text turn.");
     }

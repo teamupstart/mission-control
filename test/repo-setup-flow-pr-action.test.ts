@@ -87,6 +87,17 @@ test("the workflow manager delivers a setup task's Pull Request action, and the 
     h.registry.upsertTask({ ...filedTask, workflowId: null, status: "running", sessionId: h.sessionId, worktreePath: repo, branch, baseSha: base, updatedAt: Date.now() });
     h.repository.branch = branch;
     h.head.sha = head;
+    h.contentTree.oid = gitIn(repo, "rev-parse", "HEAD^{tree}").trim();
+    // The local bare remote stands in for the adopted PR's GitHub head.
+    h.manager.pullRequestWriting.readback = async (_binding, _submission, scope, url, observed, reviewedTree) => {
+      const published = gitIn(origin, "rev-parse", "refs/heads/" + branch).trim();
+      const tree = gitIn(origin, "rev-parse", published + "^{tree}").trim();
+      assert.equal(scope.repoSlot, "repo-01");
+      assert.equal(url, "https://github.com/owner/repo/pull/7");
+      assert.equal(observed, published);
+      assert.equal(tree, reviewedTree);
+      return { kind: "verified", state: "OPEN", observedAt: Date.now(), headOid: published, headTreeOid: tree };
+    };
 
     // The stage's own checks, real against this checkout; only GitHub is faked.
     const options = (h.manager as unknown as { options: Record<string, unknown> }).options;

@@ -63,6 +63,7 @@
     "dev:headless-mode": "node scripts/dev-headless-mode.mjs",
     "test:mod": "node scripts/test-mod-engine.mjs",
     "test:modv2": "node scripts/test-modv2-engine.mjs",
+    "test:modv2:paint": "node --import tsx scripts/test-modv2-paint.ts",
     "mctl": "tsx src/cli/main.ts",
     "smoke": "node scripts/smoke-bundles.mjs",
     "verify:keep-awake-native": "node scripts/probe-keep-awake-native.mjs",

@@ -7,7 +7,7 @@ import type { WorkflowRunDetail } from "../../src/shared/workflow.ts";
 import type { Session, SessionGoal, Task } from "../../src/shared/types.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
-import { writeGhPullRequests } from "../fixtures/fake-agents.ts";
+import { configureFixtureGitHubOrigin, writeGhPullRequests } from "../fixtures/fake-agents.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 // The publication comparison behind "already claimed" and Check again is bounded by a 500 ms wall-clock budget, and a
@@ -35,8 +35,6 @@ test("Check again completes an eligible duplicate and settles its merged task", 
   await api("/api/foreman/config", { enabled: true, mode: "dry-run", trackCiFailures: true, autoBacklog: false }, "PUT");
   await api("/api/workflows/config", { liveEnabled: true, repoAllowlist: [daemon.repo] }, "PUT");
   await api("/api/inspector/config", { enabled: true, mode: "live", repoAllowlist: [daemon.repo] }, "PUT");
-  // Keep pull-request-writing off so duplicate publication recovery runs without staging a PR draft.
-  await api("/api/feature-flags", { kind: "flag", id: "pull-request-writing", enabled: false }, "PUT");
   const persona = await api<{ id: string }>("/api/personas", {
     name: "Publication reviewer", guidanceMarkdown: "Review the queued change. E2E_PASS_VERDICT",
   });
@@ -115,7 +113,8 @@ test("Check again completes an eligible duplicate and settles its merged task", 
   const url = "https://github.com/acme/mission-e2e/pull/1809";
   const key = "acme/mission-e2e#1809";
   const createdAt = new Date().toISOString();
-  const pr = { cwd, number: 1809, url, headRefName: branch, headRefOid: head, createdAt };
+  configureFixtureGitHubOrigin(daemon.repo, cwd, "acme/mission-e2e");
+  const pr = { cwd, headRepository: "acme/mission-e2e", headTreeOid: git("rev-parse", "HEAD^{tree}"), number: 1809, url, headRefName: branch, headRefOid: head, createdAt };
   writeGhPullRequests(daemon.home, [{ ...pr, state: "OPEN", mergedAt: null }]);
   await hook("PostToolUse", { toolName: "Bash", prCreated: true, prUrl: url, prUrls: [url] });
   await hook("Stop");

@@ -28,8 +28,6 @@ test("After the winner requires fresh launch review, starts Live on confirmation
   };
   await put("/api/foreman/config", { enabled: true });
   await put("/api/workflows/config", { liveEnabled: true, repoAllowlist: [] });
-  // Keep pull-request-writing off so this ensemble winner review does not require a staged PR draft.
-  await put("/api/feature-flags", { kind: "flag", id: "pull-request-writing", enabled: false });
   // On by default: start from an operator's explicit off, then switch it on below.
   await put("/api/feature-flags", { kind: "flag", id: ENSEMBLE_LIVE_REVIEW_FLAG_ID, enabled: false });
   await page.setViewportSize({ width: 1440, height: 1000 });

@@ -60,10 +60,10 @@ test("blocked, ready and queued join the line, worded by the shared status forma
   );
 });
 
-test("the launcher offered adds no command hint; not offered adds /mission-dispatch when 72 columns hold it", () => {
-  assert.ok(!plain({ menuOffered: true, global: idle })[0]!.includes("/mission-dispatch"));
-  assert.deepEqual(plain({ menuOffered: false, global: idle }), ["◆ Mission Control  idle · ctrl+x tab 1 pane · /mission-dispatch"]);
-  assert.deepEqual(plain({ menuOffered: false, pane: "open", global: idle }), ["◆ Mission Control  idle · ctrl+x tab 1 close · /mission-dispatch"]);
+test("the launcher offered adds no command hint; not offered adds /mission-control-dispatch when 72 columns hold it", () => {
+  assert.ok(!plain({ menuOffered: true, global: idle })[0]!.includes("/mission-control-dispatch"));
+  assert.deepEqual(plain({ menuOffered: false, global: idle }), ["◆ Mission Control  idle · ctrl+x tab 1 pane · /mission-control-dispatch"]);
+  assert.deepEqual(plain({ menuOffered: false, pane: "open", global: idle }), ["◆ Mission Control  idle · ctrl+x tab 1 close · /mission-control-dispatch"]);
   // Beside the two always-present counts there is no room for it: it is the first part dropped.
   assert.deepEqual(plain({ menuOffered: false }), ["◆ Mission Control  3 running · 1 waiting · ctrl+x tab 1 pane"]);
 });
@@ -121,7 +121,7 @@ test("the command hint never outlives the pane key, and the counts always stay",
   for (const n of [0, 1, 99, 999, 5000]) {
     const g = counts({ running: n, waiting: n, blocked: n, ready: n });
     const line = plain({ global: g, menuOffered: false })[0]!;
-    assert.ok(!line.includes("/mission-dispatch") || line.includes("ctrl+x tab 1"), line);
+    assert.ok(!line.includes("/mission-control-dispatch") || line.includes("ctrl+x tab 1"), line);
     assert.ok(line.includes("running") || line.includes("idle"), line);
   }
 });
@@ -140,7 +140,7 @@ test("no line carries an escape code", () => {
 });
 
 test("the reason lines are written once, as exactly one line each", () => {
-  assert.equal(bannerReasonLine("daemon-down"), "◆ Mission Control isn't running. Open the app, then run /mission-dispatch.");
+  assert.equal(bannerReasonLine("daemon-down"), "◆ Mission Control isn't running. Open the app, then run /mission-control-dispatch.");
   assert.equal(bannerReasonLine("headless-off"), "◆ Headless mode is off. Turn it on in Settings › Feature flags.");
   for (const reason of BANNER_REASONS) {
     const line = bannerReasonLine(reason);

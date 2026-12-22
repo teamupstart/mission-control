@@ -5,6 +5,7 @@ import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import type { ArchiveDetail } from "../../src/shared/archives.ts";
 import type { ReportItem } from "../../src/shared/reports.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 
@@ -94,6 +95,208 @@ async function startSession(daemon: DaemonHandle, title: string): Promise<{ task
   }, { timeout: 60_000 }).toBe("idle");
   return { task, session };
 }
+
+test("the Inbox preview reads attached Markdown and sandboxed HTML from stored copies", async ({ dashboard: page, daemon }) => {
+  const { session } = await startSession(daemon, "Read attached reports");
+  const cwd = session.cwd!;
+  writeFileSync(join(cwd, "notes.md"), "# Release notes\n\n![remote](https://example.invalid/probe.png)");
+  await report(daemon, cwd, { title: "Release changes", body: "Notes attached.", file: "notes.md" });
+  unlinkSync(join(cwd, "notes.md"));
+  const inbox = await openInbox(page);
+  const card = await openCard(inbox, "Release changes");
+  await expect(card.getByRole("button", { name: "Open report" })).toBeVisible();
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "inbox-scout-reports", enabled: true }, "PUT");
+  await expect(card.getByRole("heading", { name: "Release notes" })).toBeVisible();
+  await expect(card.getByRole("img", { name: "remote" })).toHaveCount(0);
+  await card.getByRole("button", { name: "Expand report" }).click();
+  const reader = page.getByRole("dialog", { name: "Report document: Release changes" });
+  await expectContentClearsBorder(reader);
+  await expect(reader.getByRole("heading", { name: "Release notes" })).toBeVisible();
+  await reader.getByRole("button", { name: "Close" }).click();
+  writeFileSync(join(cwd, "result.html"), '<h1>Safe result</h1><script>document.querySelector("h1").remove()</script>');
+  await report(daemon, cwd, { title: "HTML findings", body: "Result attached.", file: "result.html" });
+  unlinkSync(join(cwd, "result.html"));
+  const html = await openCard(inbox, "HTML findings");
+  await expect(html.locator("iframe")).toHaveAttribute("sandbox", "allow-scripts");
+  await expect(html.frameLocator("iframe").getByRole("heading", { name: "Safe result" })).toBeVisible();
+});
+
+async function submitInboxScout(daemon: DaemonHandle) {
+  const enable = (enabled: boolean) => api(daemon, "/api/feature-flags", {
+    kind: "flag", id: "inbox-scout-reports", enabled,
+  }, "PUT");
+  await enable(true);
+  const { session } = await startSession(daemon, "Investigate session permissions");
+  await api(daemon, `/api/sessions/${session.id}/inject`, {
+    text: "E2E_REPORT_INBOX", origin: "human", buffer: false,
+  });
+  const history = () => api<{ reports: ReportItem[] }>(daemon, `/api/sessions/${session.id}/reports`);
+  await expect.poll(async () => (await history()).reports.length).toBe(1);
+  const [posted] = (await history()).reports;
+  expect(posted!.publishedArchiveKey).toBeTruthy();
+  expect(posted!.document).toBeNull();
+  return { enable, history, path: `/api/archives/${encodeURIComponent(posted!.publishedArchiveKey!)}` };
+}
+
+test("Inbox scout recovers from delayed metadata, a missing primary report and a failed artifact read", async ({ dashboard: page, daemon }) => {
+  const { path } = await submitInboxScout(daemon);
+  // Hold each fault until its alert is visible. A real rename emits archive_changed
+  // through the daemon so recovery must happen in the same open card.
+  await expect.poll(async () => (await fetch(daemon.baseURL + path)).status).toBe(200);
+  // Serve the same single-file metadata on each successful refresh. Recovery
+  // cannot depend on a changed artifact or on selecting a companion.
+  const detail = await api<ArchiveDetail>(daemon, path);
+  const single = { ...detail, artifacts: detail.artifacts.filter((file) => file.id === detail.primaryArtifactId) };
+  let metadata: "unavailable" | "missing" | "ready" = "unavailable";
+  await page.route(daemon.baseURL + path, (route) => {
+    if (metadata === "unavailable") return route.fulfill({ status: 404, json: { error: "Scout index pending" } });
+    return route.fulfill({ json: metadata === "missing" ? { ...single, primaryArtifactId: null } : single });
+  });
+  const card = await openCard(await openInbox(page), "Resume permissions");
+  const alert = card.getByRole("alert");
+  const report = card.frameLocator("iframe").getByRole("heading", { name: "Resume permission loss" });
+  await expect(alert).toHaveText("Scout index pending");
+  const refresh = (title: string) => api(daemon, path, { title }, "PATCH");
+  metadata = "ready";
+  await refresh("Index caught up");
+  await expect(report).toBeVisible();
+  await expect(alert).toHaveCount(0);
+  metadata = "missing";
+  await refresh("Missing primary");
+  await expect(alert).toHaveText("This scout has no readable report.");
+  await capture(page, "scout-missing-primary", page);
+  let unavailable = true;
+  await page.route(daemon.baseURL + path + "/artifacts/*", (route) => unavailable
+    ? route.fulfill({ status: 503, json: { error: "Scout bytes unavailable" } })
+    : route.continue());
+  metadata = "ready";
+  await refresh("Primary restored");
+  await expect(alert).toHaveText("Scout bytes unavailable");
+  await expect(card.getByRole("combobox", { name: "Report and evidence" })).toHaveCount(0);
+  unavailable = false;
+  await refresh("Bytes restored");
+  await expect(report).toBeVisible();
+  await expect(alert).toHaveCount(0);
+  await capture(page, "scout-recovered", page);
+});
+
+test("Inbox scout falls back to the primary report when a refresh removes the selected companion", async ({ dashboard: page, daemon }) => {
+  const { path } = await submitInboxScout(daemon);
+  const card = await openCard(await openInbox(page), "Resume permissions");
+  const files = card.getByRole("combobox", { name: "Report and evidence" });
+  await expect(files).toBeVisible();
+  const primary = await files.inputValue();
+  await files.selectOption({ label: "report/notes.md" });
+  await expect(card.getByRole("heading", { name: "Grant trace" })).toBeVisible();
+  const removed = await files.inputValue();
+  await page.route(daemon.baseURL + path, async (route) => {
+    const response = await route.fetch();
+    const detail: ArchiveDetail = await response.json();
+    return route.fulfill({ response, json: { ...detail, artifacts: detail.artifacts.filter((file) => file.id !== removed) } });
+  });
+  await api(daemon, path, { title: "Evidence refreshed" }, "PATCH");
+  await expect(files).toHaveValue(primary);
+  await expect(card.frameLocator("iframe").getByRole("heading", { name: "Resume permission loss" })).toBeVisible();
+  await expect(card.getByRole("alert")).toHaveCount(0);
+  await capture(page, "scout-primary-fallback", page);
+});
+
+test("Inbox scout ignores a valid companion message from an unrelated frame", async ({ dashboard: page, daemon }) => {
+  await submitInboxScout(daemon);
+  const card = await openCard(await openInbox(page), "Resume permissions");
+  const link = card.frameLocator("iframe").getByRole("link", { name: "Read the trace" });
+  await expect(link).toBeVisible();
+  const files = card.getByRole("combobox", { name: "Report and evidence" });
+  const primary = await files.inputValue();
+  // Wait for delivery from the foreign frame and a paint, so an early negative
+  // assertion cannot pass while the message is still queued.
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    const other = document.createElement("iframe");
+    other.hidden = true;
+    other.sandbox.add("allow-scripts");
+    const receive = (event: MessageEvent) => {
+      if (event.source !== other.contentWindow || event.data?.type !== "mission:file-preview-link") return;
+      window.removeEventListener("message", receive);
+      other.remove();
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    };
+    window.addEventListener("message", receive);
+    other.srcdoc = '<script>parent.postMessage({type:"mission:file-preview-link",href:"notes.md"}, "*")</script>';
+    document.body.append(other);
+  }));
+  expect(await files.inputValue()).toBe(primary);
+  await expect(link).toBeVisible();
+  await link.click();
+  await expect(card.getByRole("heading", { name: "Grant trace" })).toBeVisible();
+  expect(await files.inputValue()).not.toBe(primary);
+});
+
+test("a session sends a scout to Inbox Reports with inline and expanded evidence", async ({ dashboard: page, daemon }) => {
+  const { enable, history } = await submitInboxScout(daemon);
+  const inbox = await openInbox(page);
+  await inbox.getByRole("tab", { name: /To read/ }).click();
+  await expect(inbox.getByRole("group", { name: "Reports" })).toBeVisible();
+  const card = await openCard(inbox, "Resume permissions");
+  const frame = card.locator("iframe");
+  const heading = "Resume permission loss";
+  await expect(frame.contentFrame().getByRole("heading", { name: heading })).toBeVisible();
+  await expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+  await expect(frame).toHaveAttribute("srcdoc", /connect-src 'none'/);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const inline = await frame.boundingBox();
+  const reply = await card.getByRole("textbox", { name: /Reply to/ }).boundingBox();
+  expect(inline!.height).toBeGreaterThanOrEqual(150);
+  expect(inline!.y + inline!.height).toBeLessThan(reply!.y);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await capture(page, "scout-inline", page);
+  const expand = card.getByRole("button", { name: "Expand report" });
+  await expand.click();
+  const reader = page.getByRole("dialog", { name: "Report document: Resume permissions" });
+  await expectContentClearsBorder(reader);
+  const large = reader.locator("iframe");
+  await expect(large.contentFrame().getByRole("heading", { name: heading })).toBeVisible();
+  expect((await large.boundingBox())!.height).toBeGreaterThan(inline!.height);
+  expect((await large.boundingBox())!.width).toBeGreaterThan(inline!.width);
+  const picker = reader.getByRole("combobox", { name: "Report and evidence" });
+  await expect(picker).toHaveAccessibleDescription("Choose the report or a captured evidence file to preview");
+  await picker.focus();
+  await capture(page, "scout-expanded", page);
+  await large.contentFrame().getByRole("link", { name: "Read the trace" }).click();
+  await expect(reader.getByRole("heading", { name: "Grant trace" })).toBeVisible();
+  await expect(reader.getByRole("img", { name: "blocked" })).toHaveCount(0);
+  await expect(frame.contentFrame().getByRole("heading", { name: heading })).toBeVisible();
+  const records = reader.getByRole("button", { name: "View records" });
+  await expect(records).toHaveAccessibleDescription("Open this captured file in the report reader");
+  await records.click();
+  await expect(reader.getByText(/1,grant missing/)).toBeVisible();
+  await reader.getByRole("button", { name: "Close" }).click();
+  await expect(expand).toBeFocused();
+  await frame.contentFrame().getByRole("link", { name: "Read the trace" }).click();
+  await expect(card.getByRole("heading", { name: "Grant trace" })).toBeVisible();
+  await capture(page, "scout-companion", page);
+  await card.getByRole("combobox", { name: "Report and evidence" }).selectOption({ label: "report/report.html" });
+  await expect(frame).toBeVisible();
+  await expand.click();
+  await expect(reader).toBeVisible();
+  await enable(false);
+  await expect(reader).toBeHidden();
+  await expect(expand).toBeHidden();
+  await expect(frame).toBeHidden();
+  await expect(card).toContainText("Resume rebuilt the session");
+  const archive = card.getByRole("button", { name: "Open archive" });
+  await expect(archive).toBeVisible();
+  await expect(card.getByRole("button", { name: "Open report" })).toHaveCount(0);
+  await enable(true);
+  await expect(frame.contentFrame().getByRole("heading", { name: heading })).toBeVisible();
+  await enable(false);
+  await expect(frame).toBeHidden();
+  await capture(page, "scout-preview-off", page);
+  await archive.click();
+  await expect(inbox).toBeHidden();
+  await expect(page.getByRole("region", { name: "Scout report" }).frameLocator("iframe")
+    .getByRole("heading", { name: heading })).toBeVisible();
+  expect((await history()).reports[0]!.readAt).toBeNull();
+});
 
 const DOCUMENT_TITLE = "Flaky build diagnosis";
 const DOCUMENT = `<!doctype html><html><head><meta charset="utf-8"><title>${DOCUMENT_TITLE}</title>

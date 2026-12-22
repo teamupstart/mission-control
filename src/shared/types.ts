@@ -2734,6 +2734,12 @@ export interface Task {
    * changes it. Only `TaskManager` mints or copies it. See `docs/work-units.md`.
    */
   workUnitId: string | null;
+  /**
+   * The work stream this task belongs to, `ws_<ULID>` (`isWorkStreamId`, @shared/work-stream.ts),
+   * or null for the Default stream (D1, D16). Mutable at any status (D8). Absent on legacy rows
+   * or snapshots from older daemons, which reads as Default (`null`).
+   */
+  workStreamId?: string | null;
   /** Short label - source of the terminal home name slug and the card title. */
   title: string;
   /** The full task prompt delivered as the agent's first message. */
@@ -3216,6 +3222,11 @@ export interface TaskSummary {
    * Optional so an older snapshot parses.
    */
   workUnitId?: string | null;
+  /**
+   * The task's work stream id (`ws_<ULID>`), or null for Default (D1, View 03). Only populated
+   * while the `work-streams` preview flag is enabled; absent reads as Default (`null`).
+   */
+  workStreamId?: string | null;
   /**
    * `Task.shaping`, carried to the session card only while `currentShaping` shows it. Absent
    * otherwise, so every unshaped card's payload is what it was before shaping existed. Readers
@@ -4088,6 +4099,21 @@ export interface InspectionUpdated {
 }
 
 /**
+ * Read-only Local Inspector readiness projection shared between workflow preflight diagnostics
+ * and Settings status views. Hard prerequisites set `blocksExecution: true`; advisory
+ * per-transport auth failure latches keep `blocksExecution: false` so retries after sign-in or
+ * credential updates can re-verify automatically.
+ */
+export interface LocalReviewCapability {
+  status: "ready" | "warning" | "unavailable";
+  transport: GeminiTransport | null;
+  authState: "verified" | "unverified" | "missing" | "not_applicable";
+  blocksExecution: boolean;
+  message: string | null;
+  detail: string | null;
+}
+
+/**
  * What the Inspector is set up to do, as opposed to what it has been asked to do.
  *
  * Separate from `InspectorConfig` because that is the STORED record and this is the
@@ -4339,6 +4365,12 @@ export type ServerEvent =
        */
       inboxReplySummaries?: import("./inbox/automatic-summaries-types.ts").InboxReplySummarySnapshot;
       tasks: Task[];
+      /**
+       * Bounded Work streams projection at connect time, present only while `work-streams` is
+       * enabled and startup reconciliation has succeeded. See `WorkStreamSnapshot` in
+       * `src/shared/work-stream.ts` and `docs/event-stream.md#work-streams`.
+       */
+      workStreams?: import("./work-stream.ts").WorkStreamSnapshot;
       personas: PersonaView[];
       /**
        * The bounded SessionAction catalog, archived rows included so a draft or version can
@@ -4566,6 +4598,41 @@ export type ServerEvent =
   | { type: "inbox_reply_summaries_clear"; generation: number }
   | { type: "task_upsert"; task: Task; source?: "automatic_cleanup_summary" }
   | { type: "task_remove"; id: string }
+  /**
+   * A work stream changed, or Default / off-page counts moved, while `work-streams` is on.
+   * Carries the updated summary when the stream sits in the bounded reconnect window (50 open /
+   * 20 archived), or `affectedId` for an off-page stream change so cached pages invalidate.
+   * `autoReopen` is emitted once on a live automatic reopen transition and never replayed on
+   * snapshot. Deliberately absent from `LINE_INPUT_EVENTS` (the Line reads no stream state).
+   */
+  | {
+      type: "work_stream_upsert";
+      stream?: import("./work-stream.ts").WorkStreamSummary;
+      affectedId?: string | null;
+      defaultCounts: import("./work-stream.ts").WorkStreamDefaultCounts;
+      totals: { open: number; archived: number };
+      openCursor: string | null;
+      archivedCursor: string | null;
+      offPageNeedsYou: number;
+      invalidatePages?: boolean;
+      autoReopen?: import("./work-stream.ts").WorkStreamAutoReopenReason;
+    }
+  /**
+   * A work stream left the bounded window (deleted, evicted past the window cap, moved across
+   * status windows), or `reason: "flag_disabled"` cleared the projection when the flag turned
+   * off. Deliberately absent from `LINE_INPUT_EVENTS`.
+   */
+  | {
+      type: "work_stream_remove";
+      id: string;
+      reason?: "deleted" | "evicted" | "flag_disabled";
+      defaultCounts?: import("./work-stream.ts").WorkStreamDefaultCounts;
+      totals?: { open: number; archived: number };
+      openCursor?: string | null;
+      archivedCursor?: string | null;
+      offPageNeedsYou?: number;
+      invalidatePages?: boolean;
+    }
   | { type: "persona_upsert"; persona: PersonaView }
   | { type: "persona_remove"; id: PersonaId }
   /** Archive emits UPSERT, not remove: the entity stays addressable by every draft naming it. */

@@ -1,4 +1,5 @@
 import type { HomeDispatchForeman, HomeDispatchInbox, InboxState } from "@shared/home-dispatch.ts";
+import { backlogOf, needsYouOf } from "@shared/session-figures.ts";
 import { TASK_KINDS, type TaskKind } from "@shared/types.ts";
 
 /**
@@ -118,8 +119,8 @@ export const INITIAL_STATUS: MissionStatus = initialStatus("");
 export function countsFromInbox(counts: HomeDispatchInbox["counts"]): MissionCounts {
   return {
     running: counts.running,
-    needsYou: counts.waiting + counts.blocked,
-    backlog: counts.queued + counts.shelved,
+    needsYou: needsYouOf(counts),
+    backlog: backlogOf(counts),
   };
 }
 

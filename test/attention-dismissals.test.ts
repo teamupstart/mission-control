@@ -95,10 +95,13 @@ function mkRun(over: Partial<PipelineRun> = {}): PipelineRun {
 /** A Pipeline lifecycle row's problem: the provider held the Engineer. */
 const held = (reason: string) => mkCommission({ blocker: { reason } as PipelineCommission["blocker"] });
 
+// An optional menu. Permission prompts stay listed until the session clears them.
 const DIALOG = {
+  source: "driver",
+  kind: "question",
   options: [{ number: 1, label: "Yes" }, { number: 2, label: "No" }],
   highlighted: 0,
-  prompt: "Allow rm -rf build?",
+  prompt: "Run the tests next?",
 } as Session["paneDialog"];
 
 /** One of every row kind the fold can produce, each on its own subject. */

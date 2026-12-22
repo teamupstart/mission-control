@@ -1,21 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DISPATCH_COMMAND } from "../src/mod/constants.ts";
+import { LAUNCHER_COMMAND_NAME } from "../src/shared/home-dispatch-banner.ts";
 import { DAEMON_DOWN_NOTICE, TOKEN_REFUSED_NOTICE } from "../src/mod/core.ts";
 import { FLOW_OFF_NOTICE } from "../src/mod/flows/dispatch.ts";
 import {
+  CONTROL_DISPATCH_COMMAND,
   LAUNCHER_BUSY,
-  LAUNCHER_COMMAND,
   LAUNCHER_FLAG_OFF,
   parseLauncherCommand,
   registrationFailedLine,
 } from "../src/modv2/hooks/launcher-command.ts";
 
-test("the command keeps v1's name and arguments, and needs the terminal", () => {
-  assert.equal(LAUNCHER_COMMAND.name, DISPATCH_COMMAND);
-  assert.equal(LAUNCHER_COMMAND.name, "mission-dispatch");
-  assert.equal(LAUNCHER_COMMAND.argumentHint, "[kind] [what to do] | inbox | check | pane");
-  assert.equal(LAUNCHER_COMMAND.isTerminalOnly, true);
+test("the launcher command is /mission-control-dispatch, takes the kind, brief and pane arguments, and needs the terminal", () => {
+  assert.equal(CONTROL_DISPATCH_COMMAND.name, "mission-control-dispatch");
+  assert.equal(CONTROL_DISPATCH_COMMAND.name, LAUNCHER_COMMAND_NAME);
+  assert.equal(CONTROL_DISPATCH_COMMAND.argumentHint, "[kind] [what to do] | inbox | check | pane");
+  assert.equal(CONTROL_DISPATCH_COMMAND.isTerminalOnly, true);
 });
 
 test("no arguments opens the menu", () => {
@@ -60,7 +60,7 @@ test("the flag-off line says the preview is off, where to turn it on, and how to
   assert.doesNotMatch(`${LAUNCHER_FLAG_OFF} ${LAUNCHER_BUSY}`, /\/mission-dispatch/);
 });
 
-test("a registration that did not answer is told in v1's words", () => {
+test("a registration that did not answer is told in the old start dialog's words", () => {
   assert.equal(registrationFailedLine({ kind: "down" }), DAEMON_DOWN_NOTICE);
   assert.equal(registrationFailedLine({ kind: "off" }), FLOW_OFF_NOTICE);
   assert.equal(registrationFailedLine({ kind: "unauthorized" }), TOKEN_REFUSED_NOTICE);

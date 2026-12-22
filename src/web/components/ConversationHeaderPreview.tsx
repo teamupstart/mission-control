@@ -6,6 +6,7 @@ import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { detailTabs } from "../lib/detailTabs.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { shortenCwd } from "../lib/format.ts";
+import { ModePicker } from "./ModePicker.tsx";
 import { AgentDot, GoalLine } from "./session-bits.tsx";
 import { kindAccentStyle, TaskKindMark } from "./TaskKindMark.tsx";
 
@@ -29,11 +30,13 @@ export function ConversationHeaderPreview({
   kindStyle,
   showPath,
   showBranch,
+  showMode = false,
 }: {
   session: Session;
   kindStyle: TaskKindHeaderStyle;
   showPath: boolean;
   showBranch: boolean;
+  showMode?: boolean;
 }): React.JSX.Element {
   // The same rule as the console: a session with no task, or the style set to `off`, draws
   // no mark anywhere.
@@ -63,6 +66,12 @@ export function ConversationHeaderPreview({
           </div>
           <GoalLine session={session} />
         </div>
+        {showMode && (
+          <>
+            <span className="detail-head-spacer" />
+            <ModePicker session={session} />
+          </>
+        )}
       </header>
 
       {/* Dropped whole when both cells are off, as the console drops it: the preview's task

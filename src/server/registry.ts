@@ -5,7 +5,10 @@ import { isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/h
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import type { WorkStreamSnapshot } from "@shared/work-stream.ts";
+import type { WorkStreamManager } from "./work-streams/manager.ts";
+import { getSessionBoundTask } from "./work-streams/store.ts";
 import { EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE, type WorktreeCleanupAttentionState } from "@shared/worktree-automatic-cleanup.ts";
 import { whatsNewSnapshot } from "./whats-new.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
@@ -856,6 +859,10 @@ const LINE_INPUT_EVENTS = new Set<ServerEvent["type"]>([
   // strip reads no store these frames name, so membership would buy a refold per keystroke
   // in a draft comment - the drafts are persisted from the first keystroke - for a fold
   // whose output could not move.
+  //
+  // `work_stream_upsert` / `work_stream_remove` are DELIBERATELY absent: the Line reads no
+  // work stream state, and task/session execution changes already reach the Line through
+  // `task_upsert`, `task_remove`, `session_upsert`, and `session_remove`.
   //
   // What WOULD change the answer is a later phase teaching the Line that a session is
   // blocked on an unanswered review comment. That is attention, not a stage figure, and it
@@ -2112,6 +2119,7 @@ export class Registry extends EventEmitter {
     voiceReplyDeliveryFailures?: VoiceReplyDeliveryFailure[];
     inboxReplySummaries?: InboxReplySummarySnapshot;
     tasks: Task[];
+    workStreams?: WorkStreamSnapshot;
     personas: PersonaView[];
     sessionActions: SessionAction[];
     workflowCommands: WorkflowCommandView[];
@@ -2161,6 +2169,7 @@ export class Registry extends EventEmitter {
       voiceReplyDeliveryFailures: this.voiceReplyDeliveryFailuresNow(),
       ...(featureEnabled(FOCUSED_INBOX_FLAG_ID) ? { inboxReplySummaries: this.inboxReplySummarySnapshot() } : {}),
       tasks: this.taskListForReads(),
+      ...(this.workStreams ? (() => { const ws = this.workStreams.snapshot(); return ws ? { workStreams: ws } : {}; })() : {}),
       personas: [...this.personas.values()],
       sessionActions: [...this.sessionActions.values()],
       workflowCommands: [...this.workflowCommands.values()],
@@ -2216,6 +2225,55 @@ export class Registry extends EventEmitter {
       worktreeCleanupAttention: this.worktreeCleanupAttention(),
       latestSettingsRestore: this.latestSettingsRestore,
     };
+  }
+
+  private workStreams: WorkStreamManager | null = null;
+
+  /** Attach the daemon's WorkStreamManager for bounded snapshot reads and live session counts. */
+  setWorkStreams(manager: WorkStreamManager | null): void {
+    this.workStreams = manager;
+  }
+
+  /** Publish a `work_stream_upsert` or `work_stream_remove` frame on the SSE stream. */
+  emitWorkStreamEvent(event: ServerEvent): void {
+    this.emitEvent(event);
+  }
+
+  /** Re-project `Session.task` for every live session (e.g. when `work-streams` toggles live). */
+  resyncAllSessionTasks(): void {
+    for (const [id, observed] of this.sessions) {
+      if (observed.task?.boundToSession && !this.tasks.has(observed.task.id)) {
+        const durable = getSessionBoundTask(id);
+        if (durable && durable.taskId === observed.task.id) {
+          this.refreshSessionWorkStream(id, durable.taskId, durable.workStreamId);
+          continue;
+        }
+      }
+      this.resyncSessionTask(id);
+    }
+  }
+
+  /**
+   * Synchronize a live session's `Session.task.workStreamId` after a durable membership move,
+   * including when its bound terminal task was already pruned from `this.tasks`.
+   */
+  refreshSessionWorkStream(sessionId: string, taskId: string, workStreamId: string | null): void {
+    const observed = this.sessions.get(sessionId);
+    if (!observed) return;
+    if (this.tasks.has(taskId)) {
+      this.resyncSessionTask(sessionId);
+      return;
+    }
+    if (!observed.task?.boundToSession || observed.task.id !== taskId) return;
+    const enabled = featureEnabled(WORK_STREAMS_FLAG_ID);
+    const current = observed.task.workStreamId;
+    if (enabled ? current === workStreamId : current === undefined) return;
+    const nextTask: TaskSummary = { ...observed.task };
+    if (enabled) nextTask.workStreamId = workStreamId;
+    else delete nextTask.workStreamId;
+    const next: Session = { ...observed, task: nextTask };
+    this.sessions.set(sessionId, next);
+    this.emitSession(next);
   }
 
   /** Register the live reader of automatic worktree cleanup's attention state. */
@@ -3317,6 +3375,8 @@ export class Registry extends EventEmitter {
     // strip the way it could forget a call at its own end. The recompute is coalesced and
     // change-gated, so a burst costs one fold and a fold that moved nothing costs no frame.
     if (LINE_INPUT_EVENTS.has(e.type)) this.scheduleLineRecompute();
+    if (e.type === "session_upsert") this.workStreams?.observeSessionUpsert(e.session);
+    else if (e.type === "session_remove") this.workStreams?.observeSessionRemove(e.id);
   }
   private managedViewFor(s: Session): Session["managedEpisode"] {
     const taskId = dbTaskIdForSession(s.id);
@@ -10676,6 +10736,8 @@ export class Registry extends EventEmitter {
           // Present only when the session emits one, so every other card's payload is what it
           // was before work units existed.
           ...(workUnitId ? { workUnitId } : {}),
+          // Exposed while `work-streams` is on so cards and switchers read one source of truth.
+          ...(featureEnabled(WORK_STREAMS_FLAG_ID) ? { workStreamId: t.workStreamId ?? null } : {}),
           // The binding rides with the record, so the card's readers check one against the other.
           ...(shaping ? { shaping, ...(t.shapingDelivery ? { shapingDelivery: t.shapingDelivery } : {}) } : {}),
           // Present only while the task has one, so every other card's payload is unchanged. A

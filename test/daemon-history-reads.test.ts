@@ -193,7 +193,7 @@ test("sweep selects each recovery phase, skips malformed gates and clears an ina
       "resumeParkedRun", async () => {});
     await manager.sweepResumptions();
     assert.deepEqual(recover.mock.calls.map(call => call.arguments[0]).sort(),
-      ["blocked-evidence_reconciliation_error", "blocked-image_evidence_capture", "blocked-pull_request_draft_capture"]);
+      ["blocked-evidence_reconciliation_error", "blocked-image_evidence_capture"]);
     assert.deepEqual(readiness.mock.calls.map(call => call.arguments[0]).sort(), [
       "blocked-capture_interrupted", "blocked-preflight_refinement_exhausted", "capturing-capturing",
       "running-activating", "waiting_for_evidence_readiness-waiting",

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
+import { displayItemsShowing } from "../fixtures/display-items.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
@@ -310,7 +311,12 @@ test("Console rail selection, framed detail, pill tabs, composer, Files, and Dif
   daemon,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await setUiConfig(daemon, { skin: "orca-dark", layout: "console", lineDensity: "condensed" });
+  await setUiConfig(daemon, {
+    skin: "orca-dark",
+    layout: "console",
+    lineDensity: "condensed",
+    hiddenDisplayItems: displayItemsShowing("detailMode"),
+  });
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await expectDashboardReady(page);
 

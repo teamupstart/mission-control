@@ -465,14 +465,10 @@ operator answering a question could not tell they were steering **one competitor
 comparison** - which matters both for fairness (a nudge tilts the result) and for effort (is this
 question worth answering, or should the member be withdrawn?).
 
-**A pane dialog is listed but NOT answered in the inbox, deliberately.** A review is a durable row with
-an id and a resolve route; a pane dialog is a menu re-read off a terminal screen every poll,
-answered by keystrokes aimed at that exact pane, and a stale one is answered by a cursor that has
-since moved. They are two wire protocols, and unifying them behind one inbox button would mean
-deciding what a stale menu does to it. So the inbox says which member is parked and on what, and
-deep-links to the session card. The run's live member lane is also a valid answer surface: it
-renders the existing `PaneDialogPrompt` against that exact session and lets its existing
-screen-recheck refusal protect the click.
+**Answer a member's menu in the inbox** or in its live lane. Both use the same
+`PaneDialogPrompt`. The daemon checks the request id for a driver prompt or re-reads the
+terminal menu before sending a choice. A changed menu requires a new choice. Prompts marked
+for the operator in the inbox only keep their controls there.
 
 ## Deciding: the dossier
 

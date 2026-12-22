@@ -90,9 +90,29 @@ const goal = (over: Partial<SessionGoalSummary> = {}): SessionGoalSummary => ({
   ...over,
 });
 
-test("the permission mode chip leads the header cluster and has left the footer", () => {
-  const session = mkSession({ permissionMode: "acceptEdits", meta: meta({ contextPct: 73 }) });
+test("the permission mode chip is hidden by default in the console header", () => {
+  const session = mkSession({ permissionMode: "auto", meta: meta({ contextPct: 73 }) });
   const html = render(session);
+  const chip = renderToStaticMarkup(createElement(ModePicker, { session }));
+
+  assert.ok(!containsMarkup(head(html), chip), "the header should hide ModePicker by default");
+  assert.ok(!containsMarkup(foot(html), chip), "the footer should not carry ModePicker");
+});
+
+test("enabling detailMode shows the console header mode chip even while board card mode stays hidden", async () => {
+  const session = mkSession({ permissionMode: "auto", meta: meta({ contextPct: 73 }) });
+  const html = await renderHiding(["worktree", "workflowDetails", "mode"], session);
+  const chip = renderToStaticMarkup(createElement(ModePicker, { session }));
+
+  assert.ok(
+    containsMarkup(head(html), chip),
+    "the console header mode chip must depend only on detailMode, not board card mode",
+  );
+});
+
+test("when enabled in Display settings, the permission mode chip leads the header cluster and has left the footer", async () => {
+  const session = mkSession({ permissionMode: "acceptEdits", meta: meta({ contextPct: 73 }) });
+  const html = await renderHiding([], session);
   const chip = renderToStaticMarkup(createElement(ModePicker, { session }));
 
   assert.ok(containsMarkup(head(html), chip), "the header should carry the shared ModePicker");
@@ -110,12 +130,12 @@ test("the permission mode chip leads the header cluster and has left the footer"
   );
 });
 
-test("a session with no runtime meta still gets its mode chip", () => {
+test("when enabled, a session with no runtime meta still gets its mode chip", async () => {
   // `RuntimeMetaRow` returns null for a session with no model, thinking level or context,
   // so the chip is its sibling rather than its child - inside it, the posture would vanish
   // with the row for exactly the sessions that have told us least.
   const session = mkSession({ permissionMode: "plan", meta: null });
-  const html = render(session);
+  const html = await renderHiding([], session);
   assert.ok(!html.includes("card-runtime"), "this fixture should draw no runtime row at all");
   assert.ok(
     containsMarkup(head(html), renderToStaticMarkup(createElement(ModePicker, { session }))),
@@ -123,11 +143,11 @@ test("a session with no runtime meta still gets its mode chip", () => {
   );
 });
 
-test("a harness with no permission modes draws no chip, and the header tolerates it", () => {
+test("a harness with no permission modes draws no chip even when detailMode is enabled, and the header tolerates it", async () => {
   // `ModePicker` answers this for every layout so none of them carries an agent check.
   const session = mkSession({ agent: "pi", permissionMode: null });
   assert.equal(renderToStaticMarkup(createElement(ModePicker, { session })), "");
-  assert.ok(!render(session).includes('class="mode'), "no mode chip anywhere for pi");
+  assert.ok(!(await renderHiding([], session)).includes('class="mode'), "no mode chip anywhere for pi");
 });
 
 test("the objective reads under the title, not in a band above the transcript", () => {

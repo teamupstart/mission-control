@@ -608,6 +608,7 @@ async function fileRetroTask(
   const resolved = await (deps.resolveRepoRoot ?? resolveTaskRepoRoot)(from);
   if (!resolved.ok) return { kind: "refused", status: 409, error: resolved.error };
 
+  const sourceTaskId = session.task?.boundToSession ? session.task.id : null;
   const task = deps.tasks.create({
     repoRoot: resolved.repoRoot,
     // Bounded because a session's name is whatever its pane or process was called, and this
@@ -618,7 +619,7 @@ async function fileRetroTask(
     kind: "ship",
     agent: runner.agent,
     backlog: true,
-  });
+  }, undefined, undefined, undefined, undefined, false, sourceTaskId ? { inherit: [sourceTaskId] } : undefined);
   if (!options.startNow) return linked(session, deps, { kind: "dispatched", task });
   return startRetroTask(session, task, deps, true, options.overridePauseHold === true);
 }

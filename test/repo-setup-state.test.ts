@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
@@ -340,7 +340,7 @@ test("the registration view answers within its budget, or goes pending instead o
   assert.equal(await pendingView.readPendingRepoSetupView("late-view", repo), null, "a dropped entry is gone");
 });
 
-test("a view past its budget keeps running until its entry leaves, then its git calls stop", async () => {
+test("a view past its budget keeps running until its entry leaves, a read that reaches its cap ends the entry, and its git calls stop", async () => {
   const repo = checkout();
   // The check's first git call (the checkout probe) hangs for 30 s: a real child that records its
   // pid and keeps it (`exec sleep`), started through the same runner, with the same options and
@@ -364,12 +364,12 @@ test("a view past its budget keeps running until its entry leaves, then its git 
     assert.equal(signals.some((signal) => signal.aborted), false, "nothing was aborted at the deadline");
     const waited = Date.now();
     assert.equal(await pendingView.readPendingRepoSetupView("hang-view", repo), null, "a view still running at the read wait answers nothing");
-    assert.ok(Date.now() - waited < 2_000, "the read waited only its bound");
-    assert.equal(pendingView.hasPendingRepoSetupView("hang-view"), true, "an unfinished read leaves the entry for a retry");
-    assert.equal(alive(pid), true);
-
-    pendingView.dropPendingRepoSetupView("hang-view");
-    assert.equal(await until(() => (alive(pid) ? null : true), 5_000), true, `the git call (pid ${pid}) was stopped with the entry`);
+    const readMs = Date.now() - waited;
+    assert.ok(readMs >= 250 && readMs < 2_500, `the read waited its 300 ms cap, not less, and stopped the git call within the stop wait: ${readMs} ms`);
+    // The read that gave up ends the entry: the git call it waited on does not outlive it.
+    assert.equal(pendingView.hasPendingRepoSetupView("hang-view"), false, "a read that reached its cap ended the entry");
+    // Not "soon after": the read answers only once the child has closed, so it is gone at this line.
+    assert.equal(alive(pid), false, `the git call (pid ${pid}) had stopped by the time the read returned`);
     assert.ok(signals.length > 0 && signals.every((signal) => signal.aborted));
   } finally {
     pendingView.setRepoSetupPendingTimingForTesting(null);
@@ -400,17 +400,21 @@ test("the lifetime ends a pending view: the entry goes and its git calls stop", 
   }
 });
 
-test("a read in flight when its entry expires, is dropped or is replaced answers no view, even if the view then settles", async () => {
+test("a read in flight when its entry is dropped or replaced answers no view, even if the view then settles, and the lifetime waits for a read", async () => {
   const repo = checkout();
   pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 300, readWaitMs: 20_000 });
   const open = gate();
   try {
     // The runner ignores the abort signal, so the view still settles with a real view after its entry left.
     assert.deepEqual(await pendingView.repoSetupViewOrPending("read-expires", repo, 5, { now: NOW, run: gatedRun(open.promise) }), { pending: true });
+    // The lifetime (300 ms) ends while the read waits: it does not end the entry under the read,
+    // which waits to its own cap, then ends the entry.
+    pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 300, readWaitMs: 900 });
     const started = Date.now();
     const expiring = pendingView.readPendingRepoSetupView("read-expires", repo);
-    assert.equal(await expiring, null, "the lifetime ended during the read");
-    assert.ok(Date.now() - started < 5_000, `the read stopped waiting when the entry left, after ${Date.now() - started} ms`);
+    assert.equal(await expiring, null, "the view never finished, so the read answers nothing at its cap");
+    assert.ok(Date.now() - started >= 800, `the lifetime did not cut the read short: ${Date.now() - started} ms`);
+    assert.equal(pendingView.hasPendingRepoSetupView("read-expires"), false, "the read ended the entry at its cap");
     open.resolve();
     assert.equal(await pendingView.readPendingRepoSetupView("read-expires", repo), null);
 
@@ -435,6 +439,204 @@ test("a read in flight when its entry expires, is dropped or is replaced answers
     open.resolve();
     pendingView.setRepoSetupPendingTimingForTesting(null);
     for (const id of ["read-expires", "read-dropped", "read-replaced"]) pendingView.dropPendingRepoSetupView(id);
+  }
+});
+
+test("a read begun inside the lifetime is answered even when the view finishes after the lifetime would have ended", async () => {
+  const repo = checkout();
+  // Lifetime 300 ms, so the entry would have gone at 300 ms; the read starts at ~200 ms and the view finishes at ~600 ms.
+  pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 300, readWaitMs: 5_000 });
+  const open = gate();
+  try {
+    assert.deepEqual(await pendingView.repoSetupViewOrPending("late-read", repo, 5, { now: NOW, run: gatedRun(open.promise) }), { pending: true });
+    await new Promise((done) => setTimeout(done, 200));
+    assert.equal(pendingView.hasPendingRepoSetupView("late-read"), true, "the read starts inside the lifetime");
+    const read = pendingView.readPendingRepoSetupView("late-read", repo);
+    setTimeout(() => open.resolve(), 400);
+    const view = await read;
+    assert.equal(view?.prompt.show, true, "the result outlived the lifetime because a read was waiting on it");
+    assert.equal(pendingView.hasPendingRepoSetupView("late-read"), false, "the last read to leave ended the expired entry");
+  } finally {
+    open.resolve();
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+    pendingView.dropPendingRepoSetupView("late-read");
+  }
+});
+
+test("two reads waiting across the lifetime are both answered from the entry that outlived it, and the last to leave ends it", async () => {
+  const repo = checkout();
+  pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 300, readWaitMs: 10_000 });
+  const open = gate();
+  try {
+    assert.deepEqual(await pendingView.repoSetupViewOrPending("two-reads", repo, 5, { now: NOW, run: gatedRun(open.promise) }), { pending: true });
+    const first = pendingView.readPendingRepoSetupView("two-reads", repo);
+    const second = pendingView.readPendingRepoSetupView("two-reads", repo);
+    // The lifetime (300 ms) ends with both reads waiting: the entry stays.
+    await new Promise((done) => setTimeout(done, 450));
+    assert.equal(pendingView.hasPendingRepoSetupView("two-reads"), true, "the entry outlives its lifetime while reads wait");
+    open.resolve();
+    assert.equal((await first)?.prompt.show, true);
+    assert.equal((await second)?.prompt.show, true);
+    assert.equal(pendingView.hasPendingRepoSetupView("two-reads"), false, "the last read to leave ended the expired entry");
+  } finally {
+    open.resolve();
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+    pendingView.dropPendingRepoSetupView("two-reads");
+  }
+});
+
+test("when the first of two overlapping reads reaches its cap, the git child has exited by the time either read returns", async () => {
+  const repo = checkout();
+  const pidFile = join(home, `overlap-${++counter}.pid`);
+  const hanging: typeof run = (bin, args, opts) =>
+    args.includes("--is-inside-work-tree")
+      ? run("/bin/sh", ["-c", 'echo $$ > "$0"; exec sleep 30', pidFile], opts)
+      : run(bin, args, opts);
+  pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 60_000, readWaitMs: 300 });
+  try {
+    assert.deepEqual(await pendingView.repoSetupViewOrPending("overlap-view", repo, 1_000, { now: NOW, run: hanging }), { pending: true });
+    const pid = await recordedPid(pidFile);
+    assert.ok(pid !== null && alive(pid), "the git call is running");
+    // Each read records whether the child is alive at its own settlement, so a response that
+    // precedes cleanup fails whichever read it is and whatever order they are awaited in.
+    const settle = (read: Promise<unknown>) => read.then((answer) => ({ answer, childAlive: alive(pid) }));
+    const first = settle(pendingView.readPendingRepoSetupView("overlap-view", repo));
+    pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 60_000, readWaitMs: 10_000 });
+    const second = settle(pendingView.readPendingRepoSetupView("overlap-view", repo));
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    assert.deepEqual(firstResult, { answer: null, childAlive: false }, "the first read gave up at its cap with the git call gone");
+    assert.deepEqual(secondResult, { answer: null, childAlive: false }, "the second read, whose entry left, answered nothing with the git call gone");
+    assert.equal(pendingView.hasPendingRepoSetupView("overlap-view"), false, "the cap ended the entry");
+  } finally {
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+    pendingView.dropPendingRepoSetupView("overlap-view");
+  }
+});
+
+test("a git child that ignores the abort is killed, so it is gone when the read returns", async () => {
+  const repo = checkout();
+  const pidFile = join(home, `stubborn-${++counter}.pid`);
+  // The shell ignores SIGTERM, which the abort sends, and keeps running until it is sent SIGKILL.
+  const stubborn: typeof run = (bin, args, opts) =>
+    args.includes("--is-inside-work-tree")
+      ? run("/bin/sh", ["-c", 'trap "" TERM; echo $$ > "$0"; while :; do sleep 0.2; done', pidFile], opts)
+      : run(bin, args, opts);
+  pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 60_000, readWaitMs: 300 });
+  let pid: number | null = null;
+  try {
+    assert.deepEqual(await pendingView.repoSetupViewOrPending("stubborn-view", repo, 1_000, { now: NOW, run: stubborn }), { pending: true });
+    pid = await recordedPid(pidFile);
+    assert.ok(pid !== null && alive(pid), "the git call is running");
+    const started = Date.now();
+    const answer = await pendingView.readPendingRepoSetupView("stubborn-view", repo);
+    const elapsed = Date.now() - started;
+    assert.equal(answer, null);
+    assert.equal(alive(pid), false, "a child that ignored the abort was gone when the read returned");
+    assert.ok(
+      elapsed < 300 + pendingView.REPO_SETUP_PENDING_STOP_WAIT_MS + 1_000,
+      `cleanup stayed inside the stop wait: ${elapsed} ms`,
+    );
+  } finally {
+    if (pid !== null && alive(pid)) process.kill(pid, "SIGKILL");
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+    pendingView.dropPendingRepoSetupView("stubborn-view");
+  }
+});
+
+test("a view that fails while a git child still runs answers nothing, with the child gone when the read returns", async () => {
+  const repo = checkout();
+  const pidFile = join(home, `failing-${++counter}.pid`);
+  pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 60_000, readWaitMs: 5_000 });
+  let pid: number | null = null;
+  try {
+    assert.deepEqual(
+      await pendingView.repoSetupViewOrPending("failing-view", repo, 5, {
+        view: async (_root, options) => {
+          // A git call through the view's own runner that ignores the abort and keeps running, then the view fails.
+          void options.run?.("/bin/sh", ["-c", 'trap "" TERM; echo $$ > "$0"; while :; do sleep 0.2; done', pidFile], { signal: options.signal });
+          pid = await recordedPid(pidFile);
+          throw new Error("the view failed");
+        },
+      }),
+      { pending: true },
+    );
+    pid = await recordedPid(pidFile);
+    assert.ok(pid !== null && alive(pid), "the git child is running when the read starts");
+    assert.equal(await pendingView.readPendingRepoSetupView("failing-view", repo), null, "a failed view answers nothing");
+    assert.equal(alive(pid), false, "the child the failed view left running was gone when the read returned");
+  } finally {
+    if (pid !== null && alive(pid)) process.kill(pid, "SIGKILL");
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+    pendingView.dropPendingRepoSetupView("failing-view");
+  }
+});
+
+test("a valid view that finishes just after the read's cap is not answered, and one just before it is", async () => {
+  const repo = checkout();
+  pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 60_000, readWaitMs: 1_500 });
+  try {
+    for (const [id, finishAfterMs, answered] of [["before-cap", 100, true], ["after-cap", 1_700, false]] as const) {
+      // The runner ignores the abort signal, so the view still finishes with a real, showing view after the cap.
+      const open = gate();
+      assert.deepEqual(await pendingView.repoSetupViewOrPending(id, repo, 5, { now: NOW, run: gatedRun(open.promise) }), { pending: true });
+      const opener = setTimeout(() => open.resolve(), finishAfterMs);
+      try {
+        const view = await pendingView.readPendingRepoSetupView(id, repo);
+        assert.equal(view?.prompt.show === true, answered, `a view finishing ${finishAfterMs} ms in, against a 1500 ms cap`);
+        if (!answered) {
+          await new Promise((done) => setTimeout(done, 400));
+          assert.equal(await pendingView.readPendingRepoSetupView(id, repo), null, "the late result is gone with its entry");
+        }
+      } finally {
+        clearTimeout(opener);
+        open.resolve();
+        pendingView.dropPendingRepoSetupView(id);
+      }
+    }
+  } finally {
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+  }
+});
+
+test("a child that cannot exit is sent SIGKILL through its own handle only, and does not hold the read past its stop wait", async () => {
+  const repo = checkout();
+  // A bystander stands in for an unrelated process that reused a recorded pid: nothing signals by pid, so it is untouched.
+  const bystander = spawn("sleep", ["30"], { stdio: "ignore" });
+  const bystanderPid = bystander.pid;
+  assert.ok(bystanderPid !== undefined);
+  // A handle that never exits stands in for a git child in uninterruptible sleep, which SIGKILL cannot end.
+  const kills: Array<NodeJS.Signals | number | undefined> = [];
+  const unkillable = { exitCode: null, signalCode: null, kill: (signal?: NodeJS.Signals | number) => { kills.push(signal); return true; } } as unknown as ChildProcess;
+  const fakeCall: typeof run = (_bin, _args, opts) =>
+    new Promise((settle) => {
+      opts?.onSpawn?.(bystanderPid, unkillable);
+      opts?.signal?.addEventListener("abort", () => settle({ stdout: "", stderr: "", code: 1, childPid: bystanderPid, outcomeUnknown: true, overflowed: false }));
+    });
+  pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 60_000, readWaitMs: 300 });
+  try {
+    assert.deepEqual(
+      await pendingView.repoSetupViewOrPending("unkillable-view", repo, 5, {
+        run: fakeCall,
+        view: async (_root, options) => {
+          await options.run?.("git", ["status"], { signal: options.signal });
+          return state.repoSetupView(repo, { now: NOW });
+        },
+      }),
+      { pending: true },
+    );
+    const started = Date.now();
+    assert.equal(await pendingView.readPendingRepoSetupView("unkillable-view", repo), null);
+    const elapsed = Date.now() - started;
+    assert.ok(
+      elapsed >= 300 + pendingView.REPO_SETUP_PENDING_STOP_WAIT_MS - 50 && elapsed < 300 + pendingView.REPO_SETUP_PENDING_STOP_WAIT_MS + 1_000,
+      `the read waited out its stop wait for the child that would not exit, then answered: ${elapsed} ms`,
+    );
+    assert.deepEqual(kills, ["SIGKILL"], "the child that outlasted the abort was sent SIGKILL once, through its handle");
+    assert.equal(alive(bystanderPid), true, "no signal reached a process known only by its recorded pid");
+  } finally {
+    bystander.kill("SIGKILL");
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+    pendingView.dropPendingRepoSetupView("unkillable-view");
   }
 });
 

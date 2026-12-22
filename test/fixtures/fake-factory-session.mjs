@@ -70,6 +70,10 @@ function mcpTools() {
 const tokenUsage = { inputTokens: 10, outputTokens: 8, cacheReadTokens: 4, cacheCreationTokens: 2, thinkingTokens: 1 };
 let sessionId;
 let turnId;
+// Native context persists in the private home, as the real conversation does across restarts.
+const contextFile = join(process.env.HOME, "context.json");
+const readUsed = () => (existsSync(contextFile) ? JSON.parse(readFileSync(contextFile, "utf8")).used : 0);
+const writeUsed = (used) => writeFileSync(contextFile, JSON.stringify({ used }));
 
 for await (const line of createInterface({ input: process.stdin })) {
   const { method, params, id, type, result, factoryApiVersion, factoryProtocolVersion } = JSON.parse(line);
@@ -147,8 +151,30 @@ for await (const line of createInterface({ input: process.stdin })) {
     write({ id, result: { servers: mcpServers(), summary: { total: 1, connected: 1, connecting: 0, failed: 0 } } });
   } else if (method === "droid.list_mcp_tools") {
     write({ id, result: { tools: mcpTools() } });
+  } else if (method === "droid.get_context_stats") {
+    const used = readUsed();
+    const post = used === 1000;
+    write({ id, result: mode === "stats-malformed" || (post && mode === "compact-post-malformed") ? { used: "many" } : {
+      used, remaining: 100000 - used, limit: 100000, updatedAt: "2026-01-01T00:00:00Z",
+      accuracy: mode === "compact-estimated" || (post && mode === "compact-post-estimated") ? "estimated" : "exact",
+    } });
+  } else if (method === "droid.compact_session") {
+    appendFileSync("calls.jsonl", JSON.stringify({ method: "compact-params", params }) + "\n");
+    if (mode === "compact-hang") continue;
+    if (mode === "compact-disconnect") {
+      write({ type: "notification", method: "droid.disconnect", params: {} });
+      continue;
+    }
+    if (mode === "compact-hold") while (!existsSync("release-compact")) await delay(10);
+    if (mode === "compact-malformed") {
+      write({ id, result: { newSessionId: 5 } });
+      continue;
+    }
+    if (mode !== "compact-flat") writeUsed(1000);
+    write({ id, result: { newSessionId: mode === "compact-newid" ? "other" : sessionId, removedCount: 4 } });
   } else if (method === "droid.add_user_message") {
     turnId = params.messageId;
+    writeUsed(readUsed() + 5000);
     const delta = (textDelta) => notify({
       type: "assistant_text_delta", messageId: "reply-" + turnId, blockIndex: 0, textDelta,
     });

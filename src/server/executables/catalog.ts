@@ -213,8 +213,10 @@ export const FIXED_OS_EXECUTABLES = {
   // or "no way to open", and the link is printed instead.
   pgrep: "/usr/bin/pgrep",
   xdgOpen: "/usr/bin/xdg-open",
-  // macOS background QoS launcher (`taskpolicy -b` / `PRIO_DARWIN_BG`), keeping heavy background
-  // agent/check/git subprocesses on E-cores so CPU-bound voice inference retains P-core headroom.
+  // LaunchServices' own listing of running apps and the coalition each one started. The OS's tool at its
+  // fixed path, so nothing selects between candidates; a missing or failing one means "unknown", never "empty".
+  lsappinfo: "/usr/bin/lsappinfo",
+  // macOS utility clamp for SDK sessions and background priority for checks and Git readers.
   taskpolicy: MACOS_TASKPOLICY_PATH,
 } as const;
 

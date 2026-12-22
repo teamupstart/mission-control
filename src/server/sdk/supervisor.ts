@@ -22,7 +22,7 @@ import { randomUUID } from "node:crypto";
 import { darwinCheckIdentity } from "../../../scripts/darwin-process-identity.mjs";
 import { existsSync } from "node:fs";
 import { basename, resolve } from "node:path";
-import { MISSION_SESSION_ID_ENV, SCOUT_SESSION_LOCATOR_ENV } from "@shared/harness-runtime.mjs";
+import { MISSION_SESSION_ID_ENV, SCOUT_SESSION_LOCATOR_ENV, stateDir } from "@shared/harness-runtime.mjs";
 import { MISSION_MCP_ALLOWED_CALLS_ENV } from "@shared/mission-mcp-calls.ts";
 import { sessionScoutCredentialLocator } from "../scouts/submission-auth.ts";
 import { capabilitiesFor, carriesMissionMcp } from "@shared/harness-capabilities.ts";
@@ -63,6 +63,8 @@ import {
   capacityRetryPlan,
 } from "./capacity-retry.ts";
 import { listProcessesSnapshot } from "../discovery/processes.ts";
+import { reapSessionLeftovers, type LeftoverOptions } from "./session-leftovers.ts";
+import { processBirth } from "../util/process-birth.ts";
 import {
   confirmHumanEcho,
   confirmReservedInjection,
@@ -367,6 +369,13 @@ export class SdkSupervisor {
   /** Disposable state owned until the corresponding driver event stream ends. */
   private stateHomes = new Map<string, string>();
   /**
+   * Every checkout an embedded agent has run in since this daemon started, kept after its session
+   * ends: what its agent started can outlive the handle (`stopAll` sweeps for it).
+   */
+  private sessionRoots = new Set<string>();
+  /** The sweep `stopAll` started for what the agents left running, which shutdown awaits (`leftoversStopped`). */
+  private leftoverSweep: Promise<void> = Promise.resolve();
+  /**
    * The fixed part a start counted, held until a turn it sent ends: only then is the transcript's
    * last request known to carry it (`commitContextFixed`). Until then the row holds the smaller of
    * it and the earlier figure (`lowerSdkSessionContextFixed`).
@@ -475,6 +484,8 @@ export class SdkSupervisor {
       missionMcpDescriptor?: typeof missionMcpDescriptor;
       verifyMissionMcpTools?: typeof verifyMissionMcpTools;
       processSnapshot?: typeof listProcessesSnapshot;
+      /** Stops what the sessions' agents left running when the daemon goes down. Absent, `reapSessionLeftovers`. */
+      reapLeftovers?: (roots: readonly string[], options: LeftoverOptions) => ReturnType<typeof reapSessionLeftovers>;
       /**
        * The daemon's `PauseManager`: why a write must not reach a frozen child, and the thaw
        * every stop starts with. Absent, nothing is ever frozen, so neither has anything to do.
@@ -1106,6 +1117,9 @@ export class SdkSupervisor {
     const startFixed = handle.contextFixedTokens ?? input.contextFixedTokens;
     if (startFixed !== undefined) lowerSdkSessionContextFixed(registration.id, startFixed);
     this.handles.set(registration.id, handle);
+    this.sessionRoots.add(registration.cwd);
+    // A multi-repository task's agent works in these too.
+    for (const dir of durable.extraDirs ?? []) this.sessionRoots.add(dir);
     this.lifetimeOwners.set(registration.id, handle);
     if (input.stateHome) this.stateHomes.set(registration.id, input.stateHome);
     this.unfinishedTurns.set(
@@ -2107,6 +2121,23 @@ export class SdkSupervisor {
         console.error(`[sdk] could not mark ${id} suspended:`, err);
       }
     }
+    // After the rows say who ended these sessions: what the agents started is not tracked by any
+    // handle, and the daemon is the last thing that can say which processes were theirs. Started
+    // here and awaited by shutdown (`leftoversStopped`), so it runs beside the drains that follow
+    // instead of adding its time to them. An agent that did not drain above is still running, with
+    // everything it started beneath it, and nothing else will end that once the daemon is gone.
+    const stuckDrivers = ids.flatMap((id) => (this.handles.has(id) ? [this.driverProcessId(id)] : []))
+      .filter((pid): pid is number => pid !== null)
+      // The pid alone says nothing about which process holds it by the time the sweep looks.
+      .map((pid) => { try { return { pid, birth: processBirth(pid) }; } catch { return { pid, birth: null }; } });
+    this.leftoverSweep = Promise.resolve()
+      .then(() => (this.deps.reapLeftovers ?? reapSessionLeftovers)([...this.sessionRoots], { stateDirectory: stateDir(), stuckDrivers }))
+      .then(() => undefined, (error) => { console.error("[sdk] could not stop what session agents left running:", error); });
+  }
+
+  /** Settles once the sweep `stopAll` started has finished. Shutdown awaits it before it closes the database. */
+  get leftoversStopped(): Promise<void> {
+    return this.leftoverSweep;
   }
 
   /**

@@ -37,12 +37,6 @@ export async function activityListener(
     await result.body?.cancel();
   };
   await hello();
-  // Form activity does not renew the lease. Keep the same owner and capability
-  // through dashboard reloads, including while a form request is in flight.
-  if (keepAliveFor) {
-    const timer = setInterval(hello, VOICE_HELLO_INTERVAL_MS);
-    keepAliveFor.once("close", () => clearInterval(timer));
-  }
   const response = await fetch(daemon.baseURL + "/voice/listener/directive", { headers });
   const { revision, formCapture } = await response.json();
   const query = "?revision=" + encodeURIComponent(revision);
@@ -56,7 +50,21 @@ export async function activityListener(
     expect((await result.json()).accepted, phase).toBe(true);
   };
   await activity("start");
+  // Form activity does not renew the lease. Keep the same owner and capability
+  // across reloads, with at most one hello outstanding. Observe failures now
+  // and keep the rejected promise so disposal fails the test that owns it.
+  let inFlight: Promise<void> | undefined;
+  const timer = keepAliveFor && setInterval(() => {
+    if (inFlight) return;
+    inFlight = hello().then(() => { inFlight = undefined; });
+    void inFlight.catch(() => clearInterval(timer));
+  }, VOICE_HELLO_INTERVAL_MS);
+  keepAliveFor?.once("close", () => clearInterval(timer));
   return {
+    async [Symbol.asyncDispose]() {
+      clearInterval(timer);
+      await inFlight;
+    },
     activity,
     async check() {
       const response = await fetch(daemon.baseURL + "/voice/listener/directive", { headers });

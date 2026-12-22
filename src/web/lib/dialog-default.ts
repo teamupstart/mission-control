@@ -16,8 +16,19 @@ export const DIALOG_DEFAULT_SELECTOR = 'button[data-dialog-default], button[type
 /** The attribute a field uses to name, by id, the button its own Cmd+Enter presses. */
 export const FIELD_DEFAULT_ATTRIBUTE = "data-dialog-default-button";
 
-/** Marks a default whose click, by mouse or shortcut, is not a submit that may close the inbox. */
-export const KEEPS_INBOX_OPEN_ATTRIBUTE = "data-keeps-inbox-open";
+/**
+ * The value of `data-dialog-default` for a default whose click, by mouse or shortcut, is not a
+ * submit that may close the inbox when it leaves nothing in it. Plain `true` is the ordinary
+ * default. It is one value of the one attribute, so a default is one decision: a button that became
+ * a default after its click was already a plain action says "keep-open" and cannot forget a second marker.
+ */
+export const DIALOG_DEFAULT_KEEP_OPEN = "keep-open";
+
+/**
+ * The same choice for a button a field names (`FIELD_DEFAULT_ATTRIBUTE`), which is not a default
+ * itself and so has no `data-dialog-default` to carry it: the field says it.
+ */
+export const FIELD_KEEPS_INBOX_OPEN_ATTRIBUTE = "data-dialog-default-button-keeps-inbox-open";
 
 /** The button the focused field names for its Cmd+Enter, or null when it names none. */
 export function fieldDefaultButton(focused: Element | null): HTMLButtonElement | null {
@@ -33,10 +44,15 @@ export function fieldDefaultButton(focused: Element | null): HTMLButtonElement |
 export function dialogSubmitButton(target: Element | null): HTMLButtonElement | null {
   const button = target?.closest("button");
   if (!button) return null;
-  // A button that became a default after the inbox already treated its clicks as plain actions
-  // keeps that: it moves on like any submit, but never closes the inbox when it empties it.
-  if (button.hasAttribute(KEEPS_INBOX_OPEN_ATTRIBUTE)) return null;
-  if (button.matches(DIALOG_DEFAULT_SELECTOR)) return button;
-  if (button.id && document.querySelector(`[${FIELD_DEFAULT_ATTRIBUTE}="${CSS.escape(button.id)}"]`)) return button;
-  return null;
+  // A "keep-open" default (or a button whose field says so) is a plain action as far as the split
+  // inbox's submit tracking goes: the shortcut and a click still press it and the selection still
+  // moves on when its entry settles, but it is neither marked as the entry's submit nor counted as a
+  // press, so it never closes the inbox when it leaves nothing in it.
+  if (button.matches(DIALOG_DEFAULT_SELECTOR)) {
+    return button.getAttribute("data-dialog-default") === DIALOG_DEFAULT_KEEP_OPEN ? null : button;
+  }
+  if (!button.id) return null;
+  const field = document.querySelector(`[${FIELD_DEFAULT_ATTRIBUTE}="${CSS.escape(button.id)}"]`);
+  if (!field) return null;
+  return field.hasAttribute(FIELD_KEEPS_INBOX_OPEN_ATTRIBUTE) ? null : button;
 }

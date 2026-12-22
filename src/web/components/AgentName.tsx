@@ -1,6 +1,7 @@
 import { useContext } from "react";
 import { inboxAction, spokenHintExample, spokenHintText, type HintName, type InboxActionId } from "@shared/inbox.ts";
 import { voiceButtonActions } from "../lib/voice-inbox.ts";
+import type { DIALOG_DEFAULT_KEEP_OPEN } from "../lib/dialog-default.ts";
 import { quotedReferenceName } from "@shared/voice-names.ts";
 import { residentAccentStyle } from "../residents/marker.ts";
 import { VoiceHintsContext, type AgentNameView } from "../lib/agent-names.ts";
@@ -91,7 +92,6 @@ export function InboxActionButton({
   disabled = false,
   cardOpen = false,
   dialogDefault = false,
-  keepsInboxOpen = false,
   voiceEnabled = true,
   id,
   ariaLabel,
@@ -109,13 +109,13 @@ export function InboxActionButton({
   className?: string;
   disabled?: boolean;
   cardOpen?: boolean;
-  /** Let the enclosing dialog activate this button with Cmd+Enter or Ctrl+Enter. */
-  dialogDefault?: boolean;
   /**
-   * A button that answers Cmd+Enter but does not count as a submit that may close the inbox when it
-   * leaves nothing in it, so its mouse behavior is what it was before it became a dialog default.
+   * Let the enclosing dialog activate this button with Cmd+Enter or Ctrl+Enter. `"keep-open"` is the
+   * same default whose click, by mouse or shortcut, is not a submit that may close the inbox when it
+   * leaves nothing in it: the choice for a button that became a default after its click was already
+   * a plain action. One value, so a default is one decision (`lib/dialog-default.ts`).
    */
-  keepsInboxOpen?: boolean;
+  dialogDefault?: boolean | typeof DIALOG_DEFAULT_KEEP_OPEN;
   /**
    * Opt a secondary control inside a parent card (such as a paired Reply inside a Report card)
    * out of card-level voice action binding so voice commands always target the parent card.
@@ -144,8 +144,7 @@ export function InboxActionButton({
           aria-label={ariaLabel}
           aria-expanded={ariaExpanded}
           aria-controls={ariaControls}
-          data-dialog-default={dialogDefault || undefined}
-          data-keeps-inbox-open={keepsInboxOpen || undefined}
+          data-dialog-default={dialogDefault === true ? true : dialogDefault || undefined}
           data-inbox-action={spec.id}
           data-voice-action={voiceActive && !(onDictate ? dictateDisabled : disabled) ? spec.id : undefined}
           ref={button => {

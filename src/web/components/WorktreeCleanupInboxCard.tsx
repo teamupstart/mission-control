@@ -695,8 +695,7 @@ export function WorktreeCleanupInboxCard({
             // The card's default for Cmd+Enter, by the operator's decision, only while no question is
             // typed: a typed question owns the shortcut for Respond with question, and the question
             // box itself always does, so a chord typed in the box never reaches this button.
-            data-dialog-default={canAsk ? undefined : "true"}
-            data-keeps-inbox-open
+            data-dialog-default={canAsk ? undefined : "keep-open"}
             disabled={busy !== null || selectedCleanableIds.length === 0}
             onClick={() => void runCleanup(selectedCleanableIds, "selected")}
           >

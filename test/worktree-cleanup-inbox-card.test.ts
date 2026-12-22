@@ -188,7 +188,7 @@ test("Compact Triage Table renders 5 columns, pre-checks only Completed tasks, l
 
   assert.match(html, /<button[^>]*class="btn wt-inbox-ask-btn btn-ghost"[^>]*disabled=""[^>]*>Respond with question<\/button>/);
   // With no question typed, Cmd+Enter presses Clean up selected (the operator's decision); the ask button is not a default.
-  assert.match(html, /<button[^>]*class="btn btn-danger"[^>]*data-dialog-default="true"[^>]*>Clean up selected/);
+  assert.match(html, /<button[^>]*class="btn btn-danger"[^>]*data-dialog-default="keep-open"[^>]*>Clean up selected/);
   assert.doesNotMatch(html, /data-dialog-default="true"[^>]*>Clean up all flagged/, "Clean up all flagged is never bound");
   assert.doesNotMatch(html, /wt-inbox-ask-btn[^>]*data-dialog-default/);
 

@@ -146,7 +146,7 @@ export function WorkflowRunContent({
         <section className="workflow-inbox-evidence" aria-label="Fresh capture">
           <WorkflowEvidenceComposer controller={draft} scopes={scopes.options} disabled={busy} />
           <Tooltip label="Submit the current checkout and attached evidence for review (Cmd+Enter)">
-            <button type="button" className="btn btn-primary" data-dialog-default data-keeps-inbox-open disabled={busy || !packet.ready}
+            <button type="button" className="btn btn-primary" data-dialog-default="keep-open" disabled={busy || !packet.ready}
               onClick={() => void execute(capture)}>Submit fresh capture</button>
           </Tooltip>
         </section>

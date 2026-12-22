@@ -140,7 +140,7 @@ test("groups verified conversation Replies once, preserves originals and drafts 
 
     // Mark 3 read is the conversation card's Cmd+Enter default (the operator's decision, pressed in
     // `inbox-reply-cmd-enter.spec.ts`); this flow keeps the group intact, so it is not pressed here.
-    await expect(groupCard.getByRole("button", { name: "Mark 3 read" })).toHaveAttribute("data-dialog-default", "true");
+    await expect(groupCard.getByRole("button", { name: "Mark 3 read" })).toHaveAttribute("data-dialog-default", "keep-open");
     await expect(repliesGroup(inbox).getByRole("option")).toHaveCount(1);
 
     // 4. Expand originals with keyboard (never marks read), verify per-original Play leaves count intact,

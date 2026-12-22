@@ -897,10 +897,9 @@ export function ReplyGroupCard({
               disabled={batchBusy}
               // The card's default for Cmd+Enter until one original is selected: that original's own
               // card then leads with its Mark read, which must be the one the shortcut presses.
-              dialogDefault={selectedOriginalId === null}
               // Its mouse behavior is what it was before it became a default: clearing the last
-              // group leaves the inbox open on its all-clear line instead of closing it.
-              keepsInboxOpen
+              // group leaves the inbox open on its all-clear line instead of closing it ("keep-open").
+              dialogDefault={selectedOriginalId === null ? "keep-open" : false}
               tooltip={`Mark the ${replies.length} listed unread replies in this conversation read${selectedOriginalId === null ? " (Cmd+Enter)" : ""}. Replies arriving after this click stay unread`}
               onClick={() => { void runBatchMarkRead(replies); }}
             />

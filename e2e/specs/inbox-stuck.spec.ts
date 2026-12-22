@@ -225,7 +225,7 @@ test("Resubmit on a real parked run's Stalled card reopens that run through the 
   await card.getByRole("button", { name: "Preview fresh evidence", exact: true }).click({ timeout: 20_000 });
   // Submit fresh capture is the run card's dialog default, so the keyboard presses it.
   const submitCapture = card.getByRole("button", { name: "Submit fresh capture" });
-  await expect.soft(submitCapture).toHaveAttribute("data-dialog-default", "true");
+  await expect.soft(submitCapture).toHaveAttribute("data-dialog-default", "keep-open");
   await submitCapture.focus();
   await page.keyboard.press("ControlOrMeta+Enter");
   await expect.poll(async () => {

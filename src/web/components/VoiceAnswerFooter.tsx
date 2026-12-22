@@ -111,7 +111,7 @@ export function VoiceAnswerFooter({ answer, options, act, cancelStatus, canSubmi
         <button className="btn btn-ghost" onClick={() => void act("cancel")}>{cancelStatus ? "Retry cancel" : "Cancel"}</button>
       </Tooltip>
       <Tooltip label={submitHint}>
-        <button className="btn btn-approve" data-dialog-default data-keeps-inbox-open disabled={!canSubmit || !!cancelStatus || remaining === 0} onClick={() => void act("send-now")}>Submit now</button>
+        <button className="btn btn-approve" data-dialog-default="keep-open" disabled={!canSubmit || !!cancelStatus || remaining === 0} onClick={() => void act("send-now")}>Submit now</button>
       </Tooltip></div>
     <span className="av-hint">{cancelStatus
       ? (cancelStatus === "failed" ? "Could not cancel the voice answer." : "Cancellation requested.")

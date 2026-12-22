@@ -127,7 +127,7 @@ for (const skin of ["orca-dark", "orca-light"] as const) {
     await page.keyboard.press("Tab");
     await expect(markAll).toBeFocused();
     await expect(page.locator(".tooltip", { hasText: "(Cmd+Enter)" }).first()).toBeVisible();
-    await expect(markAll).toHaveAttribute("data-dialog-default", "true");
+    await expect(markAll).toHaveAttribute("data-dialog-default", "keep-open");
     await capture(page, inbox, `${skin}-03-group-tooltip-no-original`);
 
     // With one original selected, that original's Mark read is the default and the group's tooltip drops the hint.

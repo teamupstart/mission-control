@@ -222,7 +222,7 @@ test("under Focused Inbox, Cmd+Enter presses Mark N read on a conversation card,
 
   // The first conversation: its card's default is Mark 2 read, and the shortcut presses it.
   const markAll = pane.getByRole("button", { name: "Mark 2 read" });
-  await expect(markAll).toHaveAttribute("data-dialog-default", "true");
+  await expect(markAll).toHaveAttribute("data-dialog-default", "keep-open");
   await capture(page, inbox, "04-group-card");
   await page.keyboard.press("ControlOrMeta+Enter");
   await expect.poll(() => [stateOf(daemon, "alpha"), stateOf(daemon, "bravo")]).toEqual(["handled", "handled"]);
@@ -316,7 +316,7 @@ test("a Focused Inbox conversation that changed since it was drawn is refused: M
   const inbox = await openInbox(page, daemon);
   const pane = inbox.getByRole("region", { name: "Selected item" });
   const markAll = pane.getByRole("button", { name: "Mark 2 read" });
-  await expect(markAll).toHaveAttribute("data-dialog-default", "true");
+  await expect(markAll).toHaveAttribute("data-dialog-default", "keep-open");
 
   // One of the two Replies is edited behind the dashboard, so the snapshot it captured is stale.
   withDaemonDb(daemon, db => db.prepare("UPDATE voice_replies SET written_text = 'Reply bravo text, edited.' WHERE request_id = 'r-bravo'").run());

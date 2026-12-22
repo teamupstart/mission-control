@@ -196,8 +196,7 @@ export function StuckCard({
             name={subject}
             className="btn btn-primary"
             tooltip="Ask it for a one-line status and what, if anything, is blocking it (Cmd+Enter)"
-            dialogDefault
-            keepsInboxOpen
+            dialogDefault="keep-open"
             disabled={disabled}
             onClick={fixed("nudge")}
           />
@@ -217,8 +216,7 @@ export function StuckCard({
             name={subject}
             className="btn btn-primary"
             tooltip="Ask it to pick the open work up where it stopped (Cmd+Enter)"
-            dialogDefault
-            keepsInboxOpen
+            dialogDefault="keep-open"
             disabled={disabled}
             onClick={fixed("continue")}
           />
@@ -238,8 +236,7 @@ export function StuckCard({
             name={subject}
             className="btn btn-primary"
             tooltip="Open the run's next repair round from the session's current work (Cmd+Enter)"
-            dialogDefault
-            keepsInboxOpen
+            dialogDefault="keep-open"
             disabled={disabled}
             onClick={run("resubmit", () => api.resubmitWorkflowRun(facts.runId, facts.expectedSubmissionId))}
           />
@@ -250,8 +247,7 @@ export function StuckCard({
             name={subject}
             className="btn btn-primary"
             tooltip="Tell it to push: the review waits for a pushed head on this branch (Cmd+Enter)"
-            dialogDefault
-            keepsInboxOpen
+            dialogDefault="keep-open"
             disabled={disabled}
             onClick={fixed("push")}
           />
@@ -265,8 +261,7 @@ export function StuckCard({
             name={subject}
             className="btn btn-primary"
             tooltip="Ask it to take its next turn on the parked run (Cmd+Enter)"
-            dialogDefault
-            keepsInboxOpen
+            dialogDefault="keep-open"
             disabled={disabled}
             onClick={fixed("continue")}
           />
@@ -285,8 +280,7 @@ export function StuckCard({
             name={subject}
             className="btn btn-primary"
             tooltip={`Start ${facts.workflowName} v${facts.workflowVersion} now on this session's current objective. The workflow's reviewers judge whether the work meets it (Cmd+Enter)`}
-            dialogDefault
-            keepsInboxOpen
+            dialogDefault="keep-open"
             disabled={disabled}
             onClick={run("submit-unstarted", () => api.submitUnstartedWorkflow(session.id, unstartedExpected(facts)))}
           />
@@ -307,8 +301,7 @@ export function StuckCard({
             name={subject}
             className="btn btn-primary"
             tooltip={`Accept the objective quoted above as this session's intent, then start ${facts.workflowName} v${facts.workflowVersion} on it (Cmd+Enter)`}
-            dialogDefault
-            keepsInboxOpen
+            dialogDefault="keep-open"
             disabled={disabled}
             onClick={run("accept-and-start", () => api.acceptAndStartUnstartedWorkflow(session.id, unstartedExpected(facts)))}
           />
@@ -321,6 +314,7 @@ export function StuckCard({
             rows={2}
             value={draft}
             data-dialog-default-button={messageSendId}
+            data-dialog-default-button-keeps-inbox-open
             aria-label={facts?.kind === "escalated" ? `Reply to ${name}` : `Message ${name}`}
             placeholder={facts?.kind === "escalated" ? "Reply to what Foreman escalated" : `Message ${name}`}
             onChange={(event) => {
@@ -333,7 +327,6 @@ export function StuckCard({
             name={subject}
             label={facts?.kind === "escalated" ? "Reply" : undefined}
             id={messageSendId}
-            keepsInboxOpen
             tooltip="Send this to the agent as your message (Cmd+Enter in the box)"
             disabled={disabled || draft.trim() === ""}
             onDictate={sendMessage}

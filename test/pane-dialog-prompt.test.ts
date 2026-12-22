@@ -118,7 +118,7 @@ test("a form offers one Submit, because ticking a box answers nothing", () => {
   assert.ok(html.includes("pd-submit"));
   assert.ok(!html.includes("pd-current"), "a form has no default row to press");
   // Submit is the card's dialog default, so Cmd+Enter in the inbox presses it once the form is complete.
-  assert.match(html, /<button[^>]*class="pd-submit"[^>]*data-dialog-default="true"[^>]*>Submit answers<\/button>/);
+  assert.match(html, /<button[^>]*class="pd-submit"[^>]*data-dialog-default="keep-open"[^>]*>Submit answers<\/button>/);
 });
 
 test("a form's unboxed row stays a press, not a tick", () => {
@@ -283,7 +283,7 @@ test("the reply box reopens once the menu is gone", () => {
 test("both forms draw Submit answers as the dialog default: the pane's checkbox form, and a driver's multi-question form that stays disabled until every question is answered", () => {
   // The pane form (a multi-select the terminal shows): ticks start from the pane, so Submit is ready.
   const pane = render(form);
-  assert.match(pane, /<button[^>]*class="pd-submit"[^>]*data-dialog-default="true"[^>]*>Submit answers<\/button>/);
+  assert.match(pane, /<button[^>]*class="pd-submit"[^>]*data-dialog-default="keep-open"[^>]*>Submit answers<\/button>/);
   assert.doesNotMatch(pane, /class="pd-submit"[^>]*disabled/);
   // The driver form: two questions, nothing answered, so the default is drawn but disabled, which
   // swallows Cmd+Enter (the overlay never presses a disabled default) until each has an answer.
@@ -297,5 +297,5 @@ test("both forms draw Submit answers as the dialog default: the pane's checkbox 
       { question: "Which checks should run?", options: [{ number: 1, label: "unit" }, { number: 2, label: "tests" }] },
     ],
   });
-  assert.match(driver, /<button[^>]*class="pd-submit"[^>]*data-dialog-default="true"[^>]*disabled=""[^>]*>Submit answers<\/button>/);
+  assert.match(driver, /<button[^>]*class="pd-submit"[^>]*data-dialog-default="keep-open"[^>]*disabled=""[^>]*>Submit answers<\/button>/);
 });

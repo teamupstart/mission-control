@@ -452,7 +452,7 @@ test("live worktree cleanup inbox card triages, answers questions read-only, cle
   // operator's decision); "Clean up all flagged" never is. Pressed from the keyboard against the
   // real daemon it clears the alert and removes both worktrees on disk.
   await expect(inbox.getByLabel("Ask a question about these worktrees (optional)")).toHaveValue("");
-  await expect.soft(inbox.getByRole("button", { name: "Clean up selected (2)" })).toHaveAttribute("data-dialog-default", "true");
+  await expect.soft(inbox.getByRole("button", { name: "Clean up selected (2)" })).toHaveAttribute("data-dialog-default", "keep-open");
   await expect(inbox.getByRole("button", { name: /^Clean up all flagged/ })).not.toHaveAttribute("data-dialog-default", "true");
   const cleanUp = inbox.getByRole("button", { name: "Clean up selected (2)" });
   await cleanUp.focus();

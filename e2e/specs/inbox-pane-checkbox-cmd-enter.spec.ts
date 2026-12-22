@@ -88,7 +88,7 @@ for (const chord of ["Meta+Enter", "Control+Enter"]) {
     const form = pane.locator(".pane-dialog");
     await expect(form).toBeVisible({ timeout: 30_000 });
     const submit = form.getByRole("button", { name: "Submit answers" });
-    await expect.soft(submit).toHaveAttribute("data-dialog-default", "true");
+    await expect.soft(submit).toHaveAttribute("data-dialog-default", "keep-open");
     // Alpha starts ticked as the pane shows it; Gamma is ticked here, so the answer is not the default.
     await form.getByRole("checkbox", { name: /Gamma/ }).click();
     await expect(form.getByRole("checkbox", { name: /Gamma/ })).toBeChecked();

@@ -321,7 +321,7 @@ test("a parked menu is answered from the split pane, and its row leaves once the
   await form.getByRole("radio", { name: /tests/ }).click();
   // Submit answers is the card's dialog default, so the keyboard presses it.
   const submitAnswers = form.getByRole("button", { name: "Submit answers" });
-  await expect.soft(submitAnswers).toHaveAttribute("data-dialog-default", "true");
+  await expect.soft(submitAnswers).toHaveAttribute("data-dialog-default", "keep-open");
   await submitAnswers.focus();
   await page.keyboard.press("ControlOrMeta+Enter");
 
@@ -331,7 +331,7 @@ test("a parked menu is answered from the split pane, and its row leaves once the
   }, { timeout: 30_000 }).toBeNull();
   await expect(row).toHaveCount(0, { timeout: 30_000 });
   await expect(form).toHaveCount(0);
-  // Submit answers answers Cmd+Enter but keeps its mouse behavior (`data-keeps-inbox-open`): the
+  // Submit answers answers Cmd+Enter but keeps its mouse behavior (`data-dialog-default="keep-open"`): the
   // inbox stays open on its all-clear line rather than closing, by the shortcut as by a click.
   await expect(inbox).toBeVisible();
   await expect(pane).toContainText("You are all clear.");

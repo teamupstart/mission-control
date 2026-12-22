@@ -169,7 +169,7 @@ test("the held message and open question teach named dictation without punctuati
   await expect(footer.getByRole("button", { name: "Cancel" })).toBeVisible();
   // Submit now is the dialog's default while a voice answer is pending, so the keyboard presses it.
   const submitNow = footer.getByRole("button", { name: "Submit now" });
-  await expect.soft(submitNow).toHaveAttribute("data-dialog-default", "true");
+  await expect.soft(submitNow).toHaveAttribute("data-dialog-default", "keep-open");
   await submitNow.focus();
   // The countdown also submits the answer when it runs out, so the answer arriving proves nothing
   // about the press. The press itself is the explicit send-now request, made while the countdown

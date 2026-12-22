@@ -25,8 +25,10 @@ bound and which are kept unbound on purpose is listed in
 [Inbox keyboard defaults](attention-and-alerts.md#inbox-keyboard-defaults).
 A box names its button with `data-dialog-default-button` set to the button's id, only while
 pressing it is wanted; that button is not itself a `data-dialog-default`. A button that
-should answer the shortcut while a request is in flight is disabled for that time, so a second press
-is swallowed rather than repeated. [`src/web/lib/dialog-default.ts`](../src/web/lib/dialog-default.ts) holds
+should not answer the shortcut while a request is in flight (Mark read while a Send is pending, and
+the reverse) is disabled for that time, so a second press is swallowed rather than repeated. A
+default whose click must not close the inbox when it leaves nothing in it says `data-dialog-default="keep-open"`
+(one value of the one attribute, so a default is one decision). [`src/web/lib/dialog-default.ts`](../src/web/lib/dialog-default.ts) holds
 the rule for which buttons the shortcut can press, shared by the overlay and the split inbox.
 
 # What's new cards

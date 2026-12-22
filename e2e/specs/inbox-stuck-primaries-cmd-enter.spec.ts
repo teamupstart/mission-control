@@ -87,7 +87,7 @@ async function stuckSetup(page: Page, daemon: DaemonHandle) {
   /** Press the row's primary from the keyboard. Whether it is the row's default is recorded softly, so the press is always made. */
   const pressPrimary = async (button: string) => {
     const primary = row().getByRole("button", { name: button, exact: true });
-    await expect.soft(primary).toHaveAttribute("data-dialog-default", "true");
+    await expect.soft(primary).toHaveAttribute("data-dialog-default", "keep-open");
     await primary.focus();
     await page.keyboard.press("ControlOrMeta+Enter");
   };

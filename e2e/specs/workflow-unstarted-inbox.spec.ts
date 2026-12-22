@@ -373,7 +373,7 @@ test.describe("an artifact-only completion Foreman retired", () => {
 
     expect(await runsFor(daemon, live.id)).toEqual([]);
     // Submit now is the row's dialog default, so the keyboard presses it.
-    await expect.soft(submit).toHaveAttribute("data-dialog-default", "true");
+    await expect.soft(submit).toHaveAttribute("data-dialog-default", "keep-open");
     await submit.focus();
     await page.keyboard.press("ControlOrMeta+Enter");
     await expect.poll(async () => (await runsFor(daemon, live.id)).length,
@@ -434,7 +434,7 @@ test.describe("a follow-up still reconciling", () => {
     await shoot(row, page, "03-row-unresolved-intent");
 
     // Accept and start is the row's dialog default, so the keyboard presses it.
-    await expect.soft(accept).toHaveAttribute("data-dialog-default", "true");
+    await expect.soft(accept).toHaveAttribute("data-dialog-default", "keep-open");
     await accept.focus();
     await page.keyboard.press("ControlOrMeta+Enter");
     let runId = "";

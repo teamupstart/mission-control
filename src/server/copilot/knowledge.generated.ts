@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44867 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44886 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1846,6 +1846,7 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 - \`docs/ensembles.md\`: Multi-agent ensembles
 - \`docs/enterprise-packages.md\`: Enterprise package recommendations
 - \`docs/event-stream.md\`: Event stream
+- \`docs/factory-droid-setup.md\`: Factory Droid setup guide
 - \`docs/feature-flags.md\`: Feature flags
 - \`docs/foreman.md\`: Foreman
 - \`docs/glossary.md\`: Glossary
@@ -1897,4 +1898,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "0d1f0df31300771c15061020b3aa510281edbcdf6177a7998e2a19a442641979";
+export const COPILOT_DIGEST_HASH = "055d1b46520a723c19589450824f04ea692a5c715ea5afa5124362915d534ce8";

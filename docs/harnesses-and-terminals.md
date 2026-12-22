@@ -246,8 +246,11 @@ reads the current snapshot, not a replay of the deltas. Droid's final assistant 
 replaces the corresponding streamed blocks. The daemon appends one display record for
 the assistant side of each turn, also retaining accepted partial evidence on interrupt,
 connection loss or orderly daemon shutdown. If writing the settled reply fails, the
-driver retires and retries the same record on close. It reports the confirmed turn
-complete only if the retry succeeds; otherwise it reports the transcript write failure.
+driver retires and retries the same record on close. When the retry and transcript
+close both succeed, the driver emits `turn_done` and reports any native failure or
+interruption before exit. If the retry leaves partial bytes, close makes one final
+attempt to remove them. If the retry or the file descriptor close fails, the driver
+exits with a transcript error.
 A hard daemon kill can lose the in-memory snapshot. Resume does not import native
 history or replace old text-only records.
 

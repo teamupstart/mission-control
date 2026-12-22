@@ -78,6 +78,13 @@ export function openFactoryTranscript(home: string, key: string) {
     if (fstatSync(fd).size > rollbackOffset) ftruncateSync(fd, rollbackOffset);
     rollbackOffset = undefined;
   }
+  function rollbackAfterError() {
+    try {
+      rollbackAppend();
+    } catch {
+      // Keep the byte boundary and preserve the error that triggered cleanup.
+    }
+  }
   function append(record: TranscriptMessage) {
     const line = JSON.stringify(record) + "\n";
     rollbackAppend();
@@ -88,7 +95,7 @@ export function openFactoryTranscript(home: string, key: string) {
       writeFileSync(fd, line);
       rollbackOffset = undefined;
     } catch (error) {
-      try { rollbackAppend(); } catch { /* Keep the boundary for the next attempt. */ }
+      rollbackAfterError();
       throw error;
     }
   }
@@ -120,14 +127,22 @@ export function openFactoryTranscript(home: string, key: string) {
     finish,
     close() {
       if (closed) return;
+      let failure: { error: unknown } | undefined;
       try {
         finish();
         rollbackAppend(); // A failed prompt append may have left no pending turn.
-      } finally {
-        closed = true;
-        clearPending();
-        closeSync(fd);
+      } catch (error) {
+        failure = { error };
+        rollbackAfterError();
       }
+      closed = true;
+      clearPending();
+      try {
+        closeSync(fd);
+      } catch (error) {
+        failure ??= { error };
+      }
+      if (failure) throw failure.error;
     },
   };
 }

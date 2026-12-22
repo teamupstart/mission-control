@@ -19,7 +19,8 @@ import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import { setTerminalPreviewFlagReader } from "./terminal/previews.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { WorkStreamManager } from "./work-streams/index.ts";
 import { unstartedProjections } from "./workflow-unstarted.ts";
 import { COPILOT_PROFILE_ID, CopilotSupervisor } from "./copilot/supervisor.ts";
 import { reconcileCrashedCopilotSessions, reconcileReplacedCopilotSessions } from "./copilot/recovery.ts";
@@ -363,6 +364,8 @@ let inspectorAvailable = featureEnabled(BUG_FIX_INSPECTOR_FLAG_ID);
 let copilotAvailable = featureEnabled(COPILOT_FLAG_ID);
 let geminiAvailable = featureEnabled(GEMINI_INTEGRATION_FLAG_ID);
 let sessionScopedSkills = featureEnabled(SESSION_SCOPED_SKILLS_FLAG_ID);
+let workStreamsAvailable = featureEnabled(WORK_STREAMS_FLAG_ID);
+let workStreams: WorkStreamManager | null = null;
 // The Inbox's Reports category takes the old reports-in-inbox switch's value the first time the
 // `inbox-title-bar` flag is on, here or on the change below, so every window reads one answer.
 const seedInbox = () => {
@@ -399,6 +402,16 @@ const stopFeatureFlags = onFeatureFlagsChanged((config) => {
       reconcileSkills();
     } catch (err) {
       console.error("[skills] could not reconcile after a skills preview flag changed:", err);
+    }
+  }
+  const workStreamsNow = featureEnabled(WORK_STREAMS_FLAG_ID);
+  if (workStreamsNow !== workStreamsAvailable) {
+    workStreamsAvailable = workStreamsNow;
+    try {
+      workStreams?.handleFeatureFlagChanged();
+      registry.resyncAllSessionTasks();
+    } catch (err) {
+      console.error("[work-streams] could not reconcile after feature flag changed:", err);
     }
   }
 });
@@ -606,6 +619,14 @@ const tasks = new TaskManager(
   legacyWorktrees,
   pauses,
 );
+workStreams = new WorkStreamManager(registry);
+registry.setWorkStreams(workStreams);
+tasks.setWorkStreams(workStreams);
+try {
+  workStreams.reconcileOnStartup();
+} catch (err) {
+  console.error("[work-streams] startup reconciliation failed; reads will retry from durable state:", err);
+}
 // A merge completes the task even with a question open; this closes those questions with the
 // reason `merged` as a condition of that completion.
 tasks.useMergeQuestions({
@@ -1322,6 +1343,7 @@ const app = buildApp({
   registry,
   reviews,
   tasks,
+  workStreams,
   queues,
   away,
   personas,
@@ -1807,6 +1829,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   // No subsystem or request can reach SQLite now. Close it before dropping ownership so a
   // replacement daemon cannot acquire the state home while this process still has an open
   // connection. A crash skips these lines but still closes both descriptors in the kernel.
+  workStreams?.dispose();
   closeDb();
   stateOwnership.release();
   // After the last cleanup step, so the figure is the whole shutdown the shell waited for.

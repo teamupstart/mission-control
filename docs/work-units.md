@@ -5,6 +5,12 @@ gives it one id, `workUnitId`, stored on each of its tasks. A plan task and the 
 its session creates share one, so one query on that id can later find everything the work
 did.
 
+A work unit is not a [work stream](feature-flags.md#work-streams) (`tasks.work_stream_id`).
+Mission Control mints `workUnitId` once for lineage and telemetry, never lets a request body
+choose or change it, and never displays it as a fleet filter. A work stream is chosen and
+changed by the operator to group unrelated tasks across repositories and manage their archive
+lifecycle (see [Work streams](feature-flags.md#work-streams) for current preview availability).
+
 The plan behind this is [`docs/plans/work-unit-id/plan.md`](plans/work-unit-id/plan.md).
 
 ## What a work unit is

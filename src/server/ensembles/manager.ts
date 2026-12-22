@@ -33,6 +33,7 @@ import type { Registry } from "../registry.ts";
 import { AGENT_TYPES, type AgentType, type Session } from "@shared/types.ts";
 import { carriesMissionMcp, harnessUnavailableWhy, supportsEffort } from "@shared/harness-capabilities.ts";
 import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { validateExplicitWorkStreamSelection } from "../work-streams/store.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { agentBinPresent } from "../dispatcher.ts";
 import { resolveDispatchEffort } from "../harnesses.ts";
@@ -647,7 +648,8 @@ export class EnsembleManager {
     const handoff = this.resolveHandoff(compiled.value.request.workflow, input.repoRoot, compiled.value.plan);
     if (!handoff.ok) return handoff.outcome;
     const write = this.persistRun(compiled.value, null, null, "planning", now, undefined, handoff.value);
-    return this.published(write);
+    if (!write.ok) return write.outcome;
+    return this.published(write.value);
   }
 
   /**
@@ -689,11 +691,12 @@ export class EnsembleManager {
       validated.preflight.repoRoot,
       validated.handoff,
     );
-    const outcome = this.published(write);
+    if (!write.ok) return write.outcome;
+    const outcome = this.published(write.value);
     // The person launching the run is the one launch that goes through the operator's launch hold;
     // a response-loss retry resumes it like any other wake.
-    if (write.created) await this.engine.launch(write.run.id, { byOperator: true });
-    else void this.engine.launch(write.run.id);
+    if (write.value.created) await this.engine.launch(write.value.run.id, { byOperator: true });
+    else void this.engine.launch(write.value.run.id);
     return outcome;
   }
 
@@ -890,11 +893,34 @@ export class EnsembleManager {
       };
     }
     const config = request.strategyConfig ?? {};
+    const streamError = this.workStreamSelectionError(request.workStreamId);
+    if (streamError) {
+      return {
+        ok: false,
+        outcome: {
+          ok: false,
+          reason: "invalid_config",
+          issues: [{ path: "workStreamId", message: streamError }],
+        },
+      };
+    }
     const context = this.compileContext(descriptor, request.repoRoot, config, now);
     if (!context.ok) return { ok: false, outcome: { ok: false, reason: "invalid_config", issues: context.issues } };
     const compiled = descriptor.compile(config, context.value);
     if (!compiled.ok) return { ok: false, outcome: { ok: false, reason: "invalid_config", issues: compiled.issues } };
     return { ok: true, value: { descriptor, plan: compiled.plan, config: compiled.config, request } };
+  }
+
+  private workStreamSelectionError(
+    workStreamId: string | null | undefined,
+    d?: import("node:sqlite").DatabaseSync,
+  ): string | null {
+    if (workStreamId === undefined) return null;
+    const checked = validateExplicitWorkStreamSelection(workStreamId, d ? { db: d } : undefined);
+    if (checked.ok) return null;
+    return checked.reason === "archived" && checked.streamName
+      ? `Work stream "${checked.streamName}" is archived. Reopen it before launching an ensemble into it.`
+      : checked.error;
   }
 
   private persistRun(
@@ -905,7 +931,7 @@ export class EnsembleManager {
     now: number,
     repoRoot?: string,
     workflowHandoff: EnsembleWorkflowHandoff | null = null,
-  ) {
+  ): { ok: true; value: { run: EnsembleRun; created: boolean } } | { ok: false; outcome: EnsembleCreateOutcome } {
     const { descriptor, plan, config, request } = compiled;
     const members: EnsembleMemberInsert[] = plan.roles.map((role) => ({
       roleKey: role.key,
@@ -913,29 +939,56 @@ export class EnsembleManager {
       ordinal: role.ordinal,
       wave: role.wave,
     }));
-    return this.store.createRun(
-      {
-        sourceKind: request.sourceKind,
-        sourceKey: request.sourceKey,
-        sourceId: request.sourceId,
-        strategyId: descriptor.id,
-        strategyVersion: descriptor.compilesVersion,
-        strategyKey: ensembleStrategyKey(descriptor.id, descriptor.compilesVersion),
-        strategyLabel: descriptor.label,
-        title: request.title,
-        intent: request.intent,
-        repoRoot: repoRoot ?? request.repoRoot,
-        baseBranch,
-        baseSha,
-        plan,
-        strategyConfig: config,
-        status,
-        workflowHandoff,
-        requestFingerprint: createRequestFingerprint(request, config),
-        members,
-      },
-      now,
-    );
+    let refusalMessage: string | null = null;
+    const abortMarker = Symbol("work-stream-refusal");
+    try {
+      const value = this.store.createRun(
+        {
+          sourceKind: request.sourceKind,
+          sourceKey: request.sourceKey,
+          sourceId: request.sourceId,
+          strategyId: descriptor.id,
+          strategyVersion: descriptor.compilesVersion,
+          strategyKey: ensembleStrategyKey(descriptor.id, descriptor.compilesVersion),
+          strategyLabel: descriptor.label,
+          title: request.title,
+          intent: request.intent,
+          repoRoot: repoRoot ?? request.repoRoot,
+          baseBranch,
+          baseSha,
+          plan,
+          strategyConfig: config,
+          status,
+          workflowHandoff,
+          workStreamId: request.workStreamId ?? null,
+          requestFingerprint: createRequestFingerprint(request, config),
+          members,
+        },
+        now,
+        // Revalidate explicit stream selection atomically inside the insert transaction
+        // (after replay lookup, so committed replays still succeed idempotently).
+        (d) => {
+          const err = this.workStreamSelectionError(request.workStreamId, d);
+          if (err) {
+            refusalMessage = err;
+            throw abortMarker;
+          }
+        },
+      );
+      return { ok: true, value };
+    } catch (error) {
+      if (error === abortMarker && refusalMessage !== null) {
+        return {
+          ok: false,
+          outcome: {
+            ok: false,
+            reason: "invalid_config",
+            issues: [{ path: "workStreamId", message: refusalMessage }],
+          },
+        };
+      }
+      throw error;
+    }
   }
 
   private published(write: { run: EnsembleRun; created: boolean }): EnsembleCreateOutcome {
@@ -1490,6 +1543,9 @@ function createRequestFingerprint(
     workflow: request.workflow
       ? { workflowId: request.workflow.workflowId, workflowVersion: request.workflow.workflowVersion }
       : null,
+    // Omit when null/unset so pre-schema-179 Default runs keep byte-identical fingerprints on
+    // idempotent replay, while any named work stream selection alters the hash for conflict checks.
+    ...(request.workStreamId ? { workStreamId: request.workStreamId } : {}),
   };
   return createHash("sha256").update(canonicalEnsembleJson(material)).digest("hex");
 }

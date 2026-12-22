@@ -16,7 +16,7 @@
 | 2 to 4 | [Phase 4 · Shared Gather and setup review](phase-4-setup.md) | mission-control | 1b | 900 to 1400 |
 | 5 | [Phase 6 · Cached dispatch and delivery](phase-6-dispatch.md) | mission-control | 2, 4 and the manifests | 1150 to 1800 |
 
-A separate task updates the existing `upstart-shared-context` manifest and its install guide in shared-agentic-context-mcp after Phase 3. Phase 6 waits for it. Phase 4 can run beside Phases 5, 3 and 2 because it needs only the Phase 1b catalog pages. All plan paths live in mission-control. Other checkouts are read-only unless the phase names them as the change owner. Each task produces one reviewable change in its owner.
+A separate task updates the existing `upstart-shared-context` manifest and its install guide in shared-agentic-context-mcp. It follows Phase 3, which sets the tool inputs, and Phase 4, which adds the opt-in setting, because Mission Control rejects manifest keys it does not know. Phase 6 waits for it. Phase 4 can run beside Phases 5, 3 and 2 because it needs only the Phase 1b catalog pages. All plan paths live in mission-control. Other checkouts are read-only unless the phase names them as the change owner. Each task produces one reviewable change in its owner.
 
 ## Why this order
 

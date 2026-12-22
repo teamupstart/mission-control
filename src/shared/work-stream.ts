@@ -64,6 +64,20 @@ export type WorkStreamStatus = (typeof WORK_STREAM_STATUSES)[number];
 export const WORK_STREAM_COLORS = REPO_PALETTE;
 export type WorkStreamColor = RepoPaletteColor;
 
+/** Human-readable swatch names shared by dashboard pickers, modv2 launcher, and draft summaries. */
+export const WORK_STREAM_COLOR_NAMES: Readonly<Record<WorkStreamColor, string>> = {
+  "#e0714a": "Coral",
+  "#b9c33a": "Lime",
+  "#19b3b8": "Cyan",
+  "#7b7ef0": "Indigo",
+  "#cc66e0": "Orchid",
+  "#ee6392": "Rose",
+};
+
+export function workStreamColorLabel(color: string): string {
+  return WORK_STREAM_COLOR_NAMES[color as WorkStreamColor] ?? color;
+}
+
 export function isWorkStreamColor(value: unknown): value is WorkStreamColor {
   return typeof value === "string" && (WORK_STREAM_COLORS as readonly string[]).includes(value);
 }
@@ -391,7 +405,7 @@ export interface WorkStreamReferenceDescriptor {
 
 export type WorkStreamDeleteResult =
   | { ok: true; id: string }
-  | { ok: false; reason: "not_found" | "disabled"; error: string }
+  | { ok: false; reason: "not_found" | "disabled" | "unreadable_references"; error: string }
   | { ok: false; reason: "has_history"; error: string; firstTaskAt: number }
   | { ok: false; reason: "referenced"; error: string; references: WorkStreamReferenceDescriptor[] };
 

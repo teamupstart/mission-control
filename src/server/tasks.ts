@@ -3932,6 +3932,29 @@ export class TaskManager {
    * `creationPolicy` carries the pair already resolved for route preflight; other creators
    * resolve it here once, after any durable producer recovery.
    */
+  /**
+   * Narrow creation entry for automated producers (Recurring Missions and Task Sources)
+   * that supply only task input, optional internal occurrence metadata, and optional work
+   * stream targeting without positional dispatch/policy parameters.
+   */
+  createAutomatedTask(
+    input: CreateTaskInput,
+    options?: {
+      internal?: InternalCreateOptions;
+      workStream?: TaskWorkStreamSource;
+    },
+  ): Task {
+    return this.create(
+      input,
+      options?.internal,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      options?.workStream,
+    );
+  }
+
   create(
     input: CreateTaskInput,
     internal?: InternalCreateOptions,

@@ -1040,6 +1040,55 @@ test("stale comparison, missing synthetic proof, normalization mismatch, quota a
   }
 });
 
+test("reviewer withholds changed secrets and ambiguous armour while reviewing safe edits next to unchanged fixtures", async t => {
+  const f = fixture(t);
+  const fixtureLine = 'const secret = "unchanged-fixture";\n';
+  const base = baseCommit(f, { "test.ts": fixtureLine + "before();\n", "keys.ts": fixtureLine });
+  f.write("test.ts", "inserted();\n" + fixtureLine + "after();\n");
+  f.write("keys.ts", 'const secret = "different-fixture";\n');
+  f.write("armour", "-----BEGIN PRIVATE KEY-----\nwithheld-value\n");
+  f.write("binary", Buffer.from([0, 1]));
+  f.write(".env.private", "withheld-body");
+  const p = await plan(t, { ...await capture(t, f, base), serial: true, context: 0, capacity: undefined, reviewerEvidence: "" });
+  const entries = [...p.pages()].flat();
+  assert.equal(entries.filter(e => e.withheld === "body" && !e.ranges.length).length, 4);
+  assert.equal(entries.find(e => e.path === "test.ts")?.withheld, "context");
+  const units = await collect(p.units());
+  assert.ok(p.matchesPlan(units));
+  const prompt = units.map(u => u.prompt).join("");
+  assert.match(prompt, /inserted\(\)/);
+  assert.match(prompt, /after\(\)/);
+  assert.doesNotMatch(prompt, /unchanged-fixture|different-fixture|PRIVATE KEY|withheld-value|withheld-body|\.env/);
+});
+
+test("reviewer avoids indivisible 27 module and 34 declaration hits and the declaration quota", async t => {
+  const f = fixture(t);
+  const callers = 'import "./layout";\n'.repeat(27) + "use(EDGE_MARGIN);\n".repeat(33);
+  const base = baseCommit(f, { "callers.ts": callers });
+  f.write("callers.ts", callers);
+  f.write("layout.ts", "export const EDGE_MARGIN = 1;\n");
+  f.write("types.ts", Array.from({ length: 40 }, (_, i) => "export interface Shape" + i + " {}\n").join(""));
+  const p = await plan(t, { ...await capture(t, f, base), serial: true, context: 0, capacity: undefined, reviewerEvidence: "" });
+  assert.equal(p.unitCount, 1);
+  const [unit] = await collect(p.units());
+  assert.match(unit!.prompt, /EDGE_MARGIN/);
+  assert.match(unit!.prompt, /Shape39/);
+  for (const entry of [...p.pages()].flat()) assert.deepEqual(contentItem(unit!, entry, true).searches, []);
+});
+
+test("reviewer partitions a 3.36 MB patch and accounts for every byte through the last edit", async t => {
+  const f = fixture(t);
+  const base = baseCommit(f);
+  const text = "0123456789abcdef\n".repeat(198000) + "last-edit\n";
+  f.write("generated.txt", text);
+  const p = await plan(t, { ...await capture(t, f, base), serial: true, context: 0, capacity: undefined, reviewerEvidence: "" });
+  const units = await collect(p.units());
+  assert.ok(units.length > 1);
+  assert.ok(p.matchesPlan(units));
+  assert.equal(units.flatMap(u => u.ranges).reduce((sum, r) => sum + r.end - r.start, 0), text.length);
+  assert.match(units.at(-1)!.prompt, /last-edit/);
+});
+
 test("opaque obligations for denied, tag-like, colliding, binary, invalid, split secret and LFS paths", async t => {
   const f = fixture(t);
   const base = baseCommit(f, { "Case": "earlier" });

@@ -15,6 +15,10 @@ import {
   type HomeDispatchLauncherTrustResponse,
 } from "@shared/home-dispatch.ts";
 import { TASK_KIND_INFO, hasReviewableDiff } from "@shared/task.ts";
+import { WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { workStreamColorLabel } from "@shared/work-stream.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
+import { listAllOpenWorkStreams } from "../work-streams/store.ts";
 import { parseBody } from "../http-body.ts";
 import { resolveRepoRoot } from "../repos.ts";
 import { existingWriterBroadEntryRefusal } from "../trust/folder-validation.ts";
@@ -129,6 +133,26 @@ export async function launcherChoices(deps: HomeDispatchDeps, kind: HomeDispatch
       })),
     };
   });
+  let workStreams: HomeDispatchLauncherChoicesResponse["workStreams"];
+  if (featureEnabled(WORK_STREAMS_FLAG_ID)) {
+    workStreams = deps.workStreams
+      ? deps.workStreams.listAllOpenSummaries().map((stream) => ({
+          id: stream.id,
+          name: stream.name,
+          color: stream.color,
+          colorName: workStreamColorLabel(stream.color).toLowerCase(),
+          active: stream.counts.active,
+          needsYou: stream.needsYou,
+        }))
+      : listAllOpenWorkStreams().map((record) => ({
+          id: record.id,
+          name: record.name,
+          color: record.color,
+          colorName: workStreamColorLabel(record.color).toLowerCase(),
+          active: 0,
+          needsYou: 0,
+        }));
+  }
   return {
     kind,
     kindLabel: TASK_KIND_INFO[kind].label,
@@ -136,6 +160,7 @@ export async function launcherChoices(deps: HomeDispatchDeps, kind: HomeDispatch
     afterWork,
     agents,
     liveEnabled: getWorkflowPolicy().liveEnabled,
+    ...(workStreams !== undefined ? { workStreams } : {}),
   };
 }
 

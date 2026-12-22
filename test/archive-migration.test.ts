@@ -295,23 +295,24 @@ test("a second open of the migrated database migrates again without damage", () 
   assert.deepEqual(JSON.parse(stdout.trim()), { jobs: 3, kinds: ["scout"] });
 });
 
-test("schema 182 is backed up before adding the archive recovery columns", () => {
+for (const version of [182, 183]) test(`schema ${version} is backed up before adding the archive recovery columns`, () => {
   const directory = join(home, "backups", "database");
   const backups = () => readdirSync(directory).filter(name => name.startsWith("pre-migration-"));
   const previous = new Set(backups());
-  db.exec(`ALTER TABLE archive_capture_jobs DROP COLUMN source_unavailable;
+  openDb().exec(`ALTER TABLE archive_capture_jobs DROP COLUMN source_unavailable;
     ALTER TABLE archive_capture_jobs DROP COLUMN submitted_digests;
-    PRAGMA user_version = 182;`);
+    PRAGMA user_version = ${version};`);
   closeDb();
   const upgraded = openDb();
-  const added = backups().filter(name => !previous.has(name));
+  const retained = backups();
+  const added = retained.filter(name => !previous.has(name));
   assert.equal(added.length, 1);
   using before = new DatabaseSync(join(directory, added[0]!), { readOnly: true });
-  assert.equal(before.prepare("PRAGMA user_version").get()?.user_version, 182);
+  assert.equal(before.prepare("PRAGMA user_version").get()?.user_version, version);
   const columns = "SELECT COUNT(*) AS n FROM pragma_table_info('archive_capture_jobs') WHERE name IN ('source_unavailable', 'submitted_digests')";
   assert.equal(before.prepare(columns).get()?.n, 0);
   assert.equal(upgraded.prepare(columns).get()?.n, 2);
   closeDb();
   openDb();
-  assert.equal(backups().length, previous.size + 1);
+  assert.deepEqual(new Set(backups()), new Set(retained), "reopening the current schema creates no backup");
 });

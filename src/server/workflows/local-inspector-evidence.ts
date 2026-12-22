@@ -1,5 +1,5 @@
 import { INSPECTOR_UNIT_SATURATION, InspectorUnitSchema, type InspectorUnit, type LocalInspectorFinding } from "@shared/inspector-review.ts";
-import { INSPECTOR_UNIT_QUERY_BYTES, REPOSITORY_DEFAULT_BUDGETS, RepositoryOperationSchemas, type RepositoryQueryAuditMetadata as Audit } from "@shared/repository-access.ts";
+import { INSPECTOR_UNIT_QUERY_BYTES, REPOSITORY_DEFAULT_BUDGETS, RepositoryOperationSchemas, repositoryAuditPolicy, type RepositoryQueryAuditMetadata as Audit } from "@shared/repository-access.ts";
 import { approvedPath } from "@shared/repository-policy.ts";
 import { holdsSecretShape } from "@shared/secret-shapes.ts";
 import { scrubSecrets } from "../util/scrub-secrets.ts";
@@ -41,6 +41,7 @@ interface QueryJournal {
   snapshot: string;
   audits: Audit[];
   queryBytes?: number;
+  reviewer?: boolean;
 }
 
 // Receipt acceptance and recovery must agree on the usable evidence. Keep
@@ -48,7 +49,8 @@ interface QueryJournal {
 export function inspectorQueryEvidence(input: QueryJournal): Audit[] | ReviewGap {
   const { unit } = input;
   const queryBytes = input.queryBytes ?? INSPECTOR_UNIT_QUERY_BYTES;
-  if (input.audits.length > REPOSITORY_DEFAULT_BUDGETS.attemptCalls ||
+  const policy = repositoryAuditPolicy(REPOSITORY_DEFAULT_BUDGETS.attemptCalls, true);
+  if ((input.reviewer ? input.audits.some((a, i) => !policy.accepts(i, a)) : input.audits.length > REPOSITORY_DEFAULT_BUDGETS.attemptCalls) ||
       input.audits.reduce((sum, a) => sum + a.bytes, 0) > queryBytes)
     return new ReviewGap("query_budget", unit);
   // Only later, complete evidence for the same operation and normalized inputs
@@ -65,6 +67,12 @@ export function inspectorQueryEvidence(input: QueryJournal): Audit[] | ReviewGap
         ((audit.status === "cancelled" || audit.code === "cancelled") && audit.cancellationScope !== "call"))
       return new ReviewGap("audit", unit);
     const ok = audit.status === "ok" && !audit.code;
+    // A successful lookup can establish that no callers matched. Its operation
+    // ID remains citable even though there are no individual result handles.
+    if (input.reviewer) {
+      if (ok) audits.push(audit);
+      continue;
+    }
     const paged = Boolean(audit.truncated || audit.hasNextPage || audit.continued);
     if (audit.readLayer === "base" && (!ok || paged || !audit.items || audit.handles.length !== audit.items))
       return new ReviewGap("old_evidence", unit, { operation: audit.operationId });
@@ -138,7 +146,7 @@ export function verifyInspectorUnit(input: QueryJournal & {
   }
   const assigned = new Map(items.map(item => [item.id, item]));
   for (const gap of reply.gaps) if (!assigned.has(gap.item)) throw new ReviewGap("assignment", unit);
-  if (reply.gaps.length) throw new ReviewGap("requested", reply.gaps[0]!.item, reply.gaps);
+  if (reply.gaps.length && !input.reviewer) throw new ReviewGap("requested", reply.gaps[0]!.item, reply.gaps);
   const audits = inspectorQueryEvidence(input);
   if (audits instanceof ReviewGap) throw audits;
 
@@ -153,7 +161,13 @@ export function verifyInspectorUnit(input: QueryJournal & {
   }
   for (const { id, evidence, confirmed } of reply.items) {
     const item = assigned.get(id);
-    if (!item || !matchesAnchor(audits, item.anchor, evidence)) throw new ReviewGap("anchor", id);
+    if (!item) throw new ReviewGap("assignment", id);
+    const cited = input.reviewer
+      ? audits.some(a => a.operationId === evidence || a.handles.some(h => h.evidenceHandleId === evidence))
+      : matchesAnchor(audits, item.anchor, evidence);
+    // A refusal can explain an evidence request, never a pass or resolution.
+    const request = input.reviewer && reply.gaps.length && input.audits.some(a => a.operationId === evidence);
+    if (!cited && !request) throw new ReviewGap(input.reviewer ? "invalid_verdict" : "anchor", id);
     const inherited = new Set(item.edges?.map(edge => edge.id));
     if (confirmed.some(key => !inherited.delete(key)) || inherited.size) throw new ReviewGap("disagreement", id);
     for (const [i, query] of item.searches.entries()) {

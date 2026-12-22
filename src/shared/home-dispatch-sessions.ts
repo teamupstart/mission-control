@@ -54,6 +54,10 @@ export const SessionRowSchema = z.object({
   model: z.string().optional(),
   /** The task title for a task-backed session, the profile name for a resident; absent when ad hoc. */
   task: z.string().optional(),
+  /** Present when Work streams is enabled: the stream's name, or null for Default. */
+  stream: z.string().nullable().optional(),
+  /** Present when Work streams is enabled: the stream's id (`ws_...`), or null for Default. */
+  workStreamId: z.string().nullable().optional(),
   /** The repository's full path; absent when the session has no repository. */
   repoRoot: z.string().optional(),
   /** The repository's short name (its last path segment). */
@@ -107,6 +111,8 @@ export const SessionListQuerySchema = z.object({
   repo: z.array(z.string().min(1)).optional(),
   state: z.array(z.enum(SESSION_ROW_STATES)).optional(),
   provider: z.array(z.enum(AGENT_TYPES)).optional(),
+  /** Filter by work stream (`"default"`, an open/known id `ws_...`, or a stream name). */
+  stream: z.array(z.string().min(1)).optional(),
 });
 export type SessionListQuery = z.infer<typeof SessionListQuerySchema>;
 
@@ -141,6 +147,8 @@ export type SessionWatchEvent = z.infer<typeof SessionWatchEventSchema>;
 
 /** The code a 400 carries when `here` is not inside a repository, so `mctl` can tell it from other refusals. */
 export const NOT_IN_REPOSITORY_CODE = "not-in-repository";
+/** The code a 400 carries when `--stream` names an unknown or invalid work stream. */
+export const INVALID_WORK_STREAM_CODE = "invalid-work-stream";
 
 /**
  * Display order: rows that need you, then working rows, then the rest; each group by most recent

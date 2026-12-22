@@ -5,7 +5,7 @@ import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
-import { api, seedOwedRun, seedRoundLimitedRun } from "../fixtures/round-limited-run.ts";
+import { api, seedOwedRun, seedRoundLimitedRun, seedScopedCommandStop } from "../fixtures/round-limited-run.ts";
 import { stand } from "../fixtures/inbox-pane-stand.ts";
 
 /**
@@ -162,4 +162,22 @@ test("an owed review lists its moves and Cancel and open PR detaches and hands o
   expect(withDaemonDb(daemon, db => db.prepare("SELECT outcome FROM workflow_publish_handoffs WHERE run_id = ?").get(runId)))
     .toMatchObject({ outcome: "queued" });
   await shot(page, "06-detached");
+});
+
+test("one headless press runs the same scoped stage exception", async ({ dashboard: page, daemon }) => {
+  const { runId } = await seedScopedCommandStop(page, daemon);
+  const { ctl } = await stand(page, daemon);
+  ctl.setShown(true);
+  ctl.selectTab("needs-you");
+  const pane = page.getByLabel("Mission Control inbox");
+  const skip = pane.getByRole("button", { name: /^Skip .*build.* and rerun$/i });
+  await expect(skip).toBeVisible();
+  await skip.click();
+  await expect(pane.getByRole("button", { name: "Dismiss" })).toContainText("Round 2 queued.");
+  const read = () => api<import("../../src/shared/workflow.ts").WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`);
+  await expect.poll(async () => (await read()).run.status).toBe("completed");
+  const detail = await read();
+  expect(detail.stageExceptions).toEqual([expect.objectContaining({ nodeId: "build", surface: "headless", grant: 0 })]);
+  expect(detail.coverage?.counts).toMatchObject({ earned: 1, skipped: 1 });
+  await shot(page, "stage-exception-receipt");
 });

@@ -154,6 +154,9 @@ test("each Stuck control sends its request and lands its effect, and a failure s
     await page.keyboard.press("ControlOrMeta+Enter");
     await expect.poll(() => sent(`/sessions/${id}/send`).length).toBe(sendsBefore + 1);
     expect(sent(`/sessions/${id}/send`).at(-1)?.body).toEqual({ text: failedDraft, submit: true, answerAloud: false });
+    // Once is once: a late duplicate send would land within this settle window.
+    await page.waitForTimeout(1500);
+    expect(sent(`/sessions/${id}/send`).length).toBe(sendsBefore + 1);
   });
   await expect.poll(() => heard(daemon, id, failedDraft), { timeout: 30_000 }).toBe(true);
   await expect.poll(() => sessionState(daemon, id), { timeout: 30_000 }).toBe("idle");

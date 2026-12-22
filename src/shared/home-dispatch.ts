@@ -438,6 +438,7 @@ export const HomeDispatchFixResultSchema = z.object({
   runId: Text,
   /** True when this request had already run: nothing was applied a second time. */
   idempotent: z.boolean(),
+  receipt: Text.optional(),
   /** The rounds a grant added, as recorded by the first request. */
   rounds: Count.optional(),
   status: z.enum(WORKFLOW_RUN_STATUSES),
@@ -511,6 +512,7 @@ export const HomeDispatchInboxItemSchema = z.object({
     /** Index into `stages` of the stage the run is on; null when every stage has settled. */
     stageIndex: Count.nullable().optional(),
     stageLedger: WorkflowStageLedgerSchema.optional(),
+    coverageNotice: Text.optional(),
     stageLedgerState: WorkflowLedgerEvidenceStateSchema.optional(),
     checks: z.array(z.object({
       name: z.string(),
@@ -785,6 +787,8 @@ export const HomeDispatchDraftCreateSchema = z.object({
   kind: z.enum(TASK_KINDS),
   workflowId: z.string().optional(),
   repo: z.string().optional(),
+  /** Optional work stream (`"default"`, `null`, an open stream id, or an open stream name). */
+  workStream: z.string().min(1).nullable().optional(),
   words: z.string().optional(),
   context: z.string().optional(),
   /** The agent to run on; omitted follows the kind's configured agent. */
@@ -800,6 +804,7 @@ export const HomeDispatchDraftUpdateSchema = z.object({
   kind: z.enum(TASK_KINDS).optional(),
   workflowId: z.string().optional(),
   repo: z.string().optional(),
+  workStream: z.string().min(1).nullable().optional(),
   words: z.string().optional(),
   context: z.string().optional(),
   agent: z.enum(AGENT_TYPES).optional(),
@@ -829,6 +834,10 @@ export const HomeDispatchDraftSummarySchema = z.object({
   /** The agent and model the draft will run on, when the draft names them. */
   agent: z.enum(AGENT_TYPES).optional(),
   model: z.string().optional(),
+  /** Present when Work streams is enabled: the selected stream id (`null` for Default) and display name/colour. */
+  workStreamId: z.string().nullable().optional(),
+  workStreamName: z.string().optional(),
+  workStreamColor: z.string().nullable().optional(),
 });
 export type HomeDispatchDraftSummary = z.infer<typeof HomeDispatchDraftSummarySchema>;
 
@@ -1437,6 +1446,16 @@ export const HomeDispatchLauncherAfterWorkSchema = z.object({
   needsLive: z.boolean(),
 });
 
+export const HomeDispatchLauncherWorkStreamSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  color: z.string().min(1),
+  colorName: z.string().min(1),
+  active: z.number().int().nonnegative(),
+  needsYou: z.number().int().nonnegative(),
+});
+export type HomeDispatchLauncherWorkStream = z.infer<typeof HomeDispatchLauncherWorkStreamSchema>;
+
 export const HomeDispatchLauncherChoicesResponseSchema = z.object({
   kind: z.enum(TASK_KINDS),
   kindLabel: z.string(),
@@ -1448,6 +1467,8 @@ export const HomeDispatchLauncherChoicesResponseSchema = z.object({
   agents: z.array(HomeDispatchLauncherAgentSchema),
   /** Live delivery is on for the machine now. */
   liveEnabled: z.boolean(),
+  /** Present when Work streams is enabled: every open stream across pages (Default is prepended in the step). */
+  workStreams: z.array(HomeDispatchLauncherWorkStreamSchema).optional(),
 });
 export type HomeDispatchLauncherChoicesResponse = z.infer<typeof HomeDispatchLauncherChoicesResponseSchema>;
 

@@ -32,7 +32,7 @@ import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } 
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isRecoveryRetryAnswer } from "./workflows/grant-authority.ts";
 import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
@@ -131,6 +131,7 @@ import type { FollowUpTaskPort } from "./follow-ups.ts";
 import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
 import { isRecoveryRequestOfRun, resubmitMoveName } from "@shared/workflow-recovery-moves.ts";
+import { SkipWorkflowStageSchema } from "@shared/protocol.ts";
 import { postRecovery, workflowAuthorization } from "./workflows/recovery-move.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
 import { registerWorkflowLibraryMcpRoute } from "./workflows/library-mcp.ts";
@@ -295,6 +296,7 @@ import {
   McpDeleteTaskSchema,
   McpCancelTaskSchema,
   McpListTasksSchema,
+  McpListWorkStreamsSchema,
   McpGetTaskSchema,
   type UpdateTask,
   McpAdoptPipelineRunSchema,
@@ -516,7 +518,8 @@ import {
   type TaskWorkStreamSource,
   type TaskWorkUnitSource,
 } from "./tasks.ts";
-import { registerWorkStreamRoutes, type WorkStreamManager } from "./work-streams/index.ts";
+import { mcpCreateWorkStreamSource, registerWorkStreamRoutes, validateExplicitWorkStreamSelection, type WorkStreamManager } from "./work-streams/index.ts";
+import { WORK_STREAM_DEFAULT_NAME } from "@shared/work-stream.ts";
 import { mcpCreateWorkUnitSource } from "./work-unit.ts";
 import { serverTour, tourRecipeFor, VOICE_PRACTICE_RECIPES, type TourOperation, type TourTaskRecipe } from "./tours.ts";
 import {
@@ -670,7 +673,7 @@ import { renameDriverSession } from "./sdk/rename.ts";
 import { interruptSession, requestSessionStop } from "./sdk/control.ts";
 import { spawnManagedResume, worktreeSlotPath } from "./dispatcher.ts";
 import { ensureGhDefaultRepository } from "./github/repository.ts";
-import { getTaskSourcesConfig, setTaskSourcesConfig, taskSourceById } from "./task-sources/config.ts";
+import { getTaskSourcesConfig, setTaskSourcesConfig, taskSourceById, TaskSourceWorkStreamError } from "./task-sources/config.ts";
 import { sourceRepositories, taskSourceKinds } from "./task-sources/index.ts";
 import { pushTask } from "./task-sources/push.ts";
 import {
@@ -4211,6 +4214,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       ? manager.recoverStaleInspectorGrant(id, data.requestId, data.recoverStaleGrant)
       : manager.recheckInspector(id, data.requestId),
     (manager, run) => ({ run: manager.presentRun(run) })));
+  postRecovery(app, "skip-stage", runRecovery(SkipWorkflowStageSchema,
+    (manager, id, data, c) => {
+      const fromHeadless = c.env?.workflowOrigin?.surface === "headless";
+      return manager.skipStage(id, data, fromHeadless ? "headless" : "inbox",
+        () => fromHeadless ? workflowAuthorization(c)?.() === true : !c.env?.workflowOrigin && isIntentOperator(c));
+    },
+    (_manager, value) => value));
   postRecovery(app, "set-nodes-disabled", runRecovery(SetWorkflowNodesDisabledSchema,
     (manager, id, data) => data.disabled && workflowStageLedgerEnabled() && isRecoveryRequestOfRun(data.requestId, id)
       ? { ok: false, reason: "conflict", message: "Stage skips are unavailable in workflow Inbox recovery." }
@@ -6198,6 +6208,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         : null;
     const workUnit = mcpCreateWorkUnitSource(data.workUnit, callerTask);
     if (!workUnit.ok) return c.json({ error: workUnit.error }, 409);
+    const workStream = mcpCreateWorkStreamSource(data.workStream, callerBoundTaskId);
+    if (!workStream.ok) return c.json({ error: workStream.error }, workStream.status);
 
     try {
       const task = tasks.create({
@@ -6218,8 +6230,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         labels: data.labels,
         backlog: true,
         dependencies, planInputs,
-      }, undefined, undefined, creationPolicy, workUnit.source, false, callerBoundTaskId ? { inherit: [callerBoundTaskId] } : undefined);
-      return c.json(task);
+      }, undefined, undefined, creationPolicy, workUnit.source, false, workStream.source);
+      if (!featureEnabled(WORK_STREAMS_FLAG_ID)) {
+        const { workStreamId: _omitted, ...withoutWorkStream } = task;
+        return c.json(withoutWorkStream);
+      }
+      return c.json({ ...task, workStreamId: task.workStreamId ?? null });
     } catch (error) {
       if (error instanceof TaskDependencyError || error instanceof PlanStoreError) return c.json({ error: error.message }, 409);
       if (error instanceof TaskWorkStreamError) return c.json({ error: error.message }, error.status);
@@ -6268,6 +6284,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, McpListTasksSchema);
     if (!parsed.ok) return parsed.res;
     const query = parsed.data;
+    if (query.workStreamId !== undefined) {
+      const disabled = disabledFeatureResponse(c, WORK_STREAMS_FLAG_ID);
+      if (disabled) return disabled;
+    }
+    if (featureEnabled(WORK_STREAMS_FLAG_ID)) workStreams?.ensureReady();
     if (query.repository !== undefined) {
       const selected = await resolveTaskRepositorySelector(query.repository);
       if (!selected.ok) return c.json({ error: selected.error }, selected.status);
@@ -6289,8 +6310,54 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, McpGetTaskSchema);
     if (!parsed.ok) return parsed.res;
+    if (featureEnabled(WORK_STREAMS_FLAG_ID)) workStreams?.ensureReady();
     const task = tasks.getDurable(parsed.data.taskId);
     return task ? c.json(taskReadSnapshot(task)) : c.json({ error: "no such task" }, 404);
+  });
+
+  app.post("/mcp/work-streams/list", async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const disabled = disabledFeatureResponse(c, WORK_STREAMS_FLAG_ID);
+    if (disabled) return disabled;
+    if (!workStreams) return c.json({ error: "Work streams manager unavailable" }, 503);
+    const parsed = await parseBody(c, McpListWorkStreamsSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = workStreams.listPage("open", parsed.data.cursor);
+    if (!result.ok) return c.json({ error: result.error }, result.status);
+    const items = [
+      ...(!parsed.data.cursor
+        ? [{
+            id: null,
+            workStream: "default" as const,
+            name: WORK_STREAM_DEFAULT_NAME,
+            color: null,
+            isDefault: true,
+            counts: { ...result.page.defaultCounts },
+          }]
+        : []),
+      ...result.page.streams.map((stream) => ({
+        id: stream.id,
+        workStream: stream.id,
+        name: stream.name,
+        color: stream.color,
+        isDefault: false,
+        counts: {
+          backlog: stream.counts.backlog,
+          active: stream.counts.active,
+          hibernated: stream.counts.hibernated,
+          done: stream.counts.done,
+          failed: stream.counts.failed,
+          cancelled: stream.counts.cancelled,
+          openSessions: stream.openSessions,
+          needsYou: stream.needsYou,
+        },
+      })),
+    ];
+    return c.json({
+      workStreams: items,
+      totalOpen: result.page.totals.open,
+      nextCursor: result.page.nextCursor,
+    });
   });
 
   app.post("/mcp/tasks/:id/update", async (c) => {
@@ -6320,7 +6387,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     const validated = UpdateTaskSchema.safeParse(update);
     if (!validated.success) return c.json({ error: validated.error.message }, 400);
-    return updateTask(c, id, validated.data, true);
+    return updateTask(c, id, validated.data, true, true);
   });
 
   app.post("/mcp/tasks/cancel", async (c) => {
@@ -10032,7 +10099,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (revision !== appConfigRevision(APP_CONFIG_ENTRIES.taskSources)) {
       return staleSources();
     }
-    applyTaskSourceSettings({ sources });
+    try {
+      applyTaskSourceSettings({ sources });
+    } catch (error) {
+      if (error instanceof TaskSourceWorkStreamError) {
+        return c.json({ error: error.message }, error.status);
+      }
+      throw error;
+    }
     for (const s of sources) await ensureGhDefaultRepository(s.repoRoot);
     return c.json(await taskSourcesView());
   });
@@ -11478,6 +11552,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         ?? grillFirstDispatchBlock({ kind: data.kind, agent, grillFirst });
       if (planBlock) return { ok: false, status: 409, body: { error: planBlock } };
     }
+    if (data.workStreamId !== undefined) {
+      const checked = validateExplicitWorkStreamSelection(data.workStreamId, {
+        ensureReady: () => workStreams?.ensureReady(),
+      });
+      if (!checked.ok) {
+        return { ok: false, status: checked.status, body: { error: checked.error } };
+      }
+    }
     return { ok: true, repoRoot, extraRepoRoots, agent, creationPolicy };
   }
 
@@ -11569,6 +11651,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       : undefined;
     if (voiceClaim !== undefined && !voiceSubmission) {
       return c.json({ ...inactiveVoiceSubmission, confirmedRefusal: true }, 409);
+    }
+    if (parsed.data.workStreamId !== undefined && !operatorRequest) {
+      return c.json({ error: "Only the operator can assign a work stream during dispatch." }, 403);
     }
     const created = await createTaskFromDispatch(parsed.data, undefined, undefined, operatorRequest, voiceSubmission?.commit);
     // Call sign: one the operator chose on the form, never the one a dispatch allocates.
@@ -12647,7 +12732,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return updateTask(c, c.req.param("id"), parsed.data);
   });
 
-  async function updateTask(c: Context, id: string, patch: UpdateTask, backlogOnly = false) {
+  async function updateTask(c: Context, id: string, patch: UpdateTask, backlogOnly = false, mcpResponse = false) {
     if ("workStreamId" in patch && sessionControlCallerRefusal(c) !== null) {
       return c.json({ error: "Only the operator can move tasks between work streams." }, 403);
     }
@@ -12691,6 +12776,20 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // Call sign: the operator naming (or renaming) a task's agent themselves.
     if (r.ok && patch.callSign && patch.callSign !== existing?.callSign && achievementOperatorRequest(c)) {
       noteAchievementSignal({ type: "achieved", key: "call-sign" });
+    }
+    if (r.ok && mcpResponse) {
+      const projectMcpTask = (task: Task) => {
+        if (!featureEnabled(WORK_STREAMS_FLAG_ID)) {
+          const { workStreamId: _omitted, ...withoutWorkStream } = task;
+          return withoutWorkStream;
+        }
+        return { ...task, workStreamId: task.workStreamId ?? null };
+      };
+      return c.json({
+        ...r,
+        ...(r.task ? { task: projectMcpTask(r.task) } : {}),
+        ...(r.before ? { before: projectMcpTask(r.before) } : {}),
+      }, 200);
     }
     return c.json(r, r.ok ? 200 : r.error === "no such task" ? 404 : 409);
   }

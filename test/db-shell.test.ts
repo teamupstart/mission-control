@@ -55,7 +55,7 @@ test("the HTML database guide catalogs every application table exactly once", ()
     .map((match) => match[1]!)
     .sort();
 
-  assert.equal(schemaTables.length, 216);
+  assert.equal(schemaTables.length, 217);
   assert.ok(guide.includes(`<strong>${schemaTables.length}</strong><span>application tables cataloged from the core schema</span>`));
   assert.deepEqual(documentedTables, schemaTables);
 });

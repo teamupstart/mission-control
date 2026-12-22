@@ -3,7 +3,7 @@ import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { voiceHostTimeUs } from "../../src/server/voice/host-clock.ts";
-import { VoiceFormExchange, VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "../../src/shared/voice-form-targets.ts";
+import { dispatchForm, VoiceFormExchange, VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER, type FormExchange } from "../../src/shared/voice-form-targets.ts";
 import type { VoiceFormCheck } from "../../src/shared/voice.ts";
 import { tempDir } from "../../test/temp-root.mjs";
 import { artifactsDir } from "../fixtures/artifacts.ts";
@@ -56,7 +56,16 @@ function observeDispatch(page: Page) {
 }
 
 async function openDispatch(page: Page, utterance: () => Promise<void>) {
-  await utterance();
+  // The banner can render while the opening snapshot is still pending. An edit made
+  // then is folded into that snapshot instead of sending the separate edit POST.
+  const opened = page.waitForResponse(response => {
+    const request = response.request();
+    if (request.method() !== "POST" || !response.url().endsWith("/api/voice/forms")) return false;
+    const body: FormExchange = request.postDataJSON();
+    return body.kind === "snapshot" && body.snapshot.formId === dispatchForm.id;
+  });
+  const [snapshot] = await Promise.all([opened, utterance()]);
+  expect(snapshot.ok()).toBe(true);
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expectContentClearsBorder(dialog);
   await expect(dialog.getByRole("status", { name: "Voice form fill" })).toContainText("Voice fill active");

@@ -59,6 +59,8 @@ export interface Entry extends Pair {
   oldDigest: string | null;
   newDigest: string | null;
   gap: Failure | null;
+  /** A reviewer sees metadata or verified edits only. Never include this blob in a raw patch. */
+  withheld?: "body" | "context";
   group: string;
   checks: string[];
   /** Search seeds only. All removed ranges still require caller and registration checks. */

@@ -823,6 +823,20 @@ test("four layer pairs, source base outside history, deleted-path log and exact 
     assert.equal(range.newStartLine, range.newEndLineExclusive);
 });
 
+test("reviewer MCP cannot expose an interior key line through blame, search or a narrow read", async t => {
+  const marker = "private-fixture-material";
+  for (const end of ["-----END PRIVATE KEY-----", ""]) {
+    const f = await fixture(t, "before\n-----BEGIN PRIVATE KEY-----\n" + marker + "\n" + end + "\n");
+    const reader = f.make();
+    const blame = await reader.query("git_blame", { revision: "HEAD", path: "src/a.txt", startLine: 3, endLineExclusive: 4 });
+    assert.equal(blame.code, "denied_path");
+    assert.equal((await reader.query("search", { query: marker, caseSensitive: true })).items.length, 0);
+    const line = await reader.query("read", { path: "src/a.txt", start: 2, length: 1 });
+    assert.deepEqual(line.items.map(i => i.text), ["[redacted]"]);
+    assert.equal((await reader.query("read", { path: "src/a.txt", unit: "byte", start: 30, length: 8 })).code, "denied_path");
+  }
+});
+
 test("blame never follows a rename into a denied missing blob and clamps evidence at EOF", async (t) => {
   const f = await fixture(t);
   const parent = f.view.retainedRevisions[0]!;

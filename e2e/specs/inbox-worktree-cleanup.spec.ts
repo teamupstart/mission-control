@@ -353,15 +353,14 @@ test("live worktree cleanup inbox card triages, answers questions read-only, cle
   // Now submit via Cmd+Enter inside the textarea against the real daemon.
   await test.step("Cmd+Enter in the TYPED cleanup question box submits the question and removes nothing", async () => {
     await questionInput.press("ControlOrMeta+Enter");
-    // The typed question was submitted (the card leaves To answer below), and nothing was removed.
+    // The typed question was submitted: the card leaves To answer and the inbox advances to the
+    // sibling report, and nothing was removed.
+    await expect(table).toHaveCount(0);
+    await expect(inbox).toContainText("Nightly build summary");
     expect(cleanupPosts).toEqual([]);
     expect(existsSync(completedWt)).toBe(true);
     expect(existsSync(orphanWt)).toBe(true);
   });
-
-  // Card leaves To answer immediately and InboxSplitView advances to the sibling report.
-  await expect(table).toHaveCount(0);
-  await expect(inbox).toContainText("Nightly build summary");
 
   // Wait for the daemon's real read-only Git/FS inspector to reach the fake LLM, then release it.
   await expect

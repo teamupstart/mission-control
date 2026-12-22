@@ -86,6 +86,7 @@ export interface InspectorFeedbackInput {
 }
 
 export interface PrHandoffInput {
+  coverageNotice?: string | null;
   /** After detachment the session needs the action inline and standalone writing authority. */
   detachedWorkflow?: { action: string; ended: boolean };
   reviewedPullRequest?: ReviewedPullRequest;
@@ -154,6 +155,7 @@ export type SessionActionPacketOrigin =
   | { kind: "session"; sessionId: string };
 
 export interface SessionActionPacketInput {
+  coverageNotice?: string | null;
   origin: SessionActionPacketOrigin;
   /** The snapshot's name, for the envelope. Never re-read from the live library. */
   actionName: string;
@@ -790,6 +792,7 @@ export function renderSessionAction(input: SessionActionPacketInput): RenderedSe
           : []),
       ]
       : [`Session: ${sanitizeWorkflowFeedback(input.origin.sessionId)}`]),
+    ...(input.coverageNotice ? [sanitizeWorkflowFeedback(input.coverageNotice)] : []),
     "",
   ];
   const isWorkflow = input.origin.kind === "run";
@@ -896,6 +899,7 @@ export function renderPrHandoff(input: PrHandoffInput): RenderedWorkflowFeedback
     "",
     `Workflow: ${bounded(input.workflowName)} v${input.workflowVersion}`,
     `Run: ${input.runId}`,
+    ...(input.coverageNotice ? [bounded(input.coverageNotice)] : []),
     ...(input.repoRoot ? [`Repository: ${bounded(input.repoRoot)}`] : []),
   ].join("\n");
   if (detached) {

@@ -3518,8 +3518,27 @@ passes name their source round, and a missing graph leaves the recorded phase an
 **Start next round** spends one repair round with the currently enabled stages. The card shows
 existing exclusions and keeps the evidence composer available for an explicit fresh packet.
 Command+Enter or Control+Enter invokes the same move when available, with the selected stop and
-revision rechecked by the daemon. The preview removes incident recovery skip offers, including
-the judge repair-limit shortcut. Administrative node controls remain in Runs.
+revision rechecked by the daemon.
+
+In Library, **Optional after execution error** marks a Command or Persona
+as optional for recovery. Publishing freezes that choice on the workflow version. When the
+current attempt records an eligible command timeout or judge provider error, the Inbox offers **Skip … and
+rerun** on that member. One click reserves the disclosed round, grants it if needed, and applies
+the exclusion to this run's repository for its remaining rounds. Required members, failing
+assertions and adverse judge verdicts still need repair. Administrative node controls in Runs
+can re-enable a member for future attempts.
+
+If the checkout or evidence changes after acceptance and before the rerun starts, the reserved
+rerun fails and Mission Control automatically re-enables the member. Start a fresh review with
+the updated evidence.
+
+Runs shows the accepted rerun, the members omitted from the result and the counts for the
+reviewed round. While a scoped exception leaves a member omitted, successful completion and
+activation of the Pull Request action require at least one earned or carried review result.
+A skipped member's routing result earns no proof. Without earned or carried review proof, the
+run stays blocked. Re-enable a member and start a new round to restore review coverage.
+Publication still follows the workflow's completion policy. Turning off the preview hides new
+offers while accepted reruns and their coverage remain recorded.
 
 With **Headless mode** also enabled, the Inbox includes the same ledger for the caller's
 repository. Artifact references use the session's retained-output access rules.
@@ -4392,9 +4411,10 @@ still running. A restart after the provider returned still spends the execution.
 allowance runs out with blocking findings still open or a review result that could not be
 processed, the stage pauses for operator action even when its exhaustion policy is **Skip**.
 
-Submission capture records whether local review is enabled. Under the original policy, when the preview, Inspector or
-local review is off, the stage skips with a note. An enabled stage blocks for operator action
-if the repository lacks Commands permission, the submitted worktree is unavailable, the
+Submission capture records whether local review is enabled. With no automatic policy
+recorded, the stage skips with a note if the preview, Inspector or local review is off.
+Under that original policy, an enabled stage blocks for operator action if the repository
+lacks Commands permission, the submitted worktree or comparison is unavailable, the
 provider fails, the diff is oversized, or findings cannot be retained. When the provider refuses
 the login the review copied, the stage reads the login again and retries the review once before
 it asks you to sign in; see [provider sign-in](repository-review-workloads.md#provider-sign-in).
@@ -4402,10 +4422,20 @@ it asks you to sign in; see [provider sign-in](repository-review-workloads.md#pr
 ### Automatic Local Inspector recovery
 
 Turn on **Automatic Local Inspector recovery** under **Settings > Feature flags** in
-addition to the permissions above. New submissions pin the `automatic-v1` policy.
-Earlier submissions keep their policy across restart. If the change fits in one
-request, the review can finish in one call when the first response provides enough
-verified evidence. Gaps can require follow-up calls even for small changes.
+addition to the permissions above. New submissions pin the `reviewer-v1` policy.
+Earlier submissions keep their captured policy across restarts, including `automatic-v1`.
+With `automatic-v1`, the daemon requires specific caller checks and a missing Git
+comparison blocks for operator action. The following behavior applies to `reviewer-v1`.
+
+Inspector sees the frozen changes, upstream check results and bounded excerpts of
+submitted evidence. It uses read-only MCP to investigate the submission, including
+unchanged callers and tests. It chooses which searches matter. An optional lookup
+can run out of space without invalidating a completed review. A missing material
+check goes to the implementing session through the normal return-for-changes edge.
+For example, Inspector can ask for a compatibility test for an old function signature.
+An unresolved question keeps the merge on hold.
+
+An ordinary review can finish in one call.
 Larger changes use serial calls and a final cross-file review. The Command timeout
 applies to each workload. The first response spends one execution for the
 entire operation. Extra calls can increase elapsed time and provider cost.
@@ -4414,8 +4444,9 @@ entire operation. Extra calls can increase elapsed time and provider cost.
 attempt, elapsed time, input estimates and known spend. A wait releases both
 scheduler slots. The daemon rechecks the frozen evidence and continues on the
 same attempt after interruption. Ordinary gaps need no operator decision.
-Only verified blocking findings request a repair. Incomplete coverage blocks
-even with **Skip** selected. Turning off either preview, Inspector or Local review,
+Blocking findings request a repair. A missing Git comparison gets one retry,
+then a request to restore the inputs. Neither a request for evidence nor a
+skipped review qualifies for the GitHub review replacement. Turning off either preview, Inspector or Local review,
 or withdrawing Commands permission, keeps the merge on hold. Restore access
 before retrying. If no repository snapshot was captured or the automatic
 allowance expired, submit fresh evidence. See [recovery limits](repository-review-workloads.md#automatic-recovery-limits).

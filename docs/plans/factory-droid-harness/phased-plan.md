@@ -27,8 +27,8 @@ Root units A, B, C and D map to 1, 2, 3 and 4. E maps to 6. F and any proven G l
 | --- | --- |
 | 1 | Stable Setup IDs, optional Agent CLIs rows and local presence checks only. 6 owns the final launch copy and flag description. |
 | 2 | Retry-safe transcript and single terminal outcome. Keep the public transcript interface stable. 4 touches launch and approvals, never settlement. |
-| 3 | A local compatibility decision and safe diagnostics, separate from release authorization. 5 and 6 consume these without inheriting an automatic login. |
-| 4 | Task-derived grants, verified MCP identity, exactly scoped preapprovals and instructions, durable recovery. 6 can ask what a proposed launch supports. |
+| 3 | Local compatibility, active binary monitoring and fail-closed teardown, separate from release authorization. 5 and 6 consume these without inheriting an automatic login. |
+| 4 | Task-derived grants, pinned CLI origin and action proof, inbox and exact-scope recovery below public Dispatch. Defer on any lost grant. 6 can ask what a proposed launch supports. |
 | 5 | Independent tool-free verdict, background settings and runner only on positive proof. No widening of interactive trust. |
 | 6 | Operator eligibility, model lookup, supported task matrix, flag-off behavior, documentation and both live runs. Owns the single final feature announcement decision. |
 
@@ -38,4 +38,4 @@ The single default-off flag, warning before credential use, configured key for t
 
 ## Final verification
 
-Each owner runs its guide’s checks and CodeRabbit CLI on the actual diff. Separate confirmed flakes onto their own main-based PRs with an original failure, root cause and repeated repaired control. Keep CI and browser suites offline. Phase 6 verifies the assembled build on this Mac once per host path and publishes the supported versus unverified matrix. Phase 5 reports independently. Each PR carries its own focused results and sanitized proof. No evidence files enter Git.
+Each owner runs its guide’s checks and CodeRabbit CLI on the actual diff. Separate confirmed flakes onto their own main-based PRs with an original failure, root cause and repeated repaired control. Keep CI and browser suites offline. Phase 6 verifies public Dispatch, active drift handling and both Mac runs with send counts and observed cancellation. If either run fails or lacks proof, both paths stay closed. After both pass, release verified task kinds independently. Phase 5 reports independently. Each PR carries its own focused results and sanitized proof. No evidence files enter Git.

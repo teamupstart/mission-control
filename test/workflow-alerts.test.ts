@@ -5,6 +5,8 @@ import { deliverable, detectAlerts, type AlertScope } from "../src/shared/alerts
 import { emptyBuffer, foldAlerts, rollupLine } from "../src/shared/away-buffer.ts";
 import type { WorkflowRunRepeatOffender, WorkflowRunSummary } from "../src/shared/workflow.ts";
 import { workflowRunAttention } from "../src/shared/workflow-attention.ts";
+import { workflowInboxRows } from "../src/shared/inbox/fold.ts";
+import { mkSession } from "./helpers/session-fixture.ts";
 
 function run(patch: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary {
   return {
@@ -36,6 +38,58 @@ function run(patch: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary {
 function scope(workflowRun: WorkflowRunSummary): AlertScope {
   return { sessions: [], tasks: [], workflowRuns: [workflowRun] };
 }
+
+test("live workflow alerts and rows share the current stop, even between run and session events", () => {
+  const session = mkSession({ id: "session", state: "idle" });
+  const working = { ...session, state: "working" as const };
+  const idleScope = (summary: WorkflowRunSummary): AlertScope => ({
+    ...scope(summary), sessions: [session], liveWorkflowAttention: true,
+  });
+  const clear = idleScope(run({ attention: null }));
+  const waiting = run({
+    status: "waiting_for_session",
+    attention: { need: "owed", stopKey: "manual", since: 1, cause: "waiting for resubmission", deferWhileWorking: true },
+  });
+  const stopped = idleScope(waiting);
+  const resumed = { ...stopped, sessions: [working] };
+  const workflowKeys = (prev: AlertScope, next: AlertScope) =>
+    detectAlerts(prev, next).filter(a => a.workflowRunId === waiting.id).map(a => a.workflowStopKey);
+  assert.deepEqual(workflowKeys(clear, stopped), ["manual"]);
+  assert.deepEqual(detectAlerts(stopped, stopped), []);
+  assert.deepEqual(detectAlerts(clear, resumed), []);
+  assert.deepEqual(workflowKeys(resumed, stopped), ["manual"]);
+  assert.equal(workflowInboxRows(stopped, new Map([[session.id, session]])).workflowRows.length, 1);
+  assert.equal(workflowInboxRows(resumed, new Map([[working.id, working]])).workflowRows.length, 0);
+
+  const stall = idleScope(run({ attention: { need: "stall", stopKey: "stall", since: 1, cause: "stalled" } }));
+  assert.deepEqual(detectAlerts(clear, { ...stall, sessions: [working] }), []);
+  assert.deepEqual(detectAlerts(clear, { ...stall, sessions: [] }), []);
+
+  const hard = run({ status: "blocked", phase: "round_limit", attention: {
+    need: "hard", stopKey: "limit", since: 1, cause: "round limit",
+  } });
+  const explicit = { ...idleScope(hard), sessions: [working] };
+  const [alert] = detectAlerts(resumed, explicit);
+  assert.equal(alert?.workflowStopKey, "limit");
+  assert.equal(alert?.workflowNeed, "hard");
+  assert.equal(workflowInboxRows(explicit, new Map([[working.id, working]])).workflowRows.length, 1);
+});
+
+test("live workflow alerts wait for the verdict when legacy transitions report a block or missing PR", () => {
+  const active = {
+    ...scope(run({ attention: null })), liveWorkflowAttention: true,
+    sessions: [mkSession({ id: "session", state: "working" })],
+  };
+  for (const fields of [
+    { status: "blocked", phase: "evidence_reconciliation_error" },
+    { status: "waiting_for_pr", gate: "waiting_pr" },
+    { status: "blocked", phase: "delivery_uncertain", uncertainDeliveryCount: 1 },
+  ] satisfies Array<Partial<WorkflowRunSummary>>) {
+    const transitioned = { ...active, workflowRuns: [run({ ...fields, attention: null })] };
+    assert.deepEqual(detectAlerts(active, transitioned), []);
+    assert.equal(detectAlerts(scope(run()), scope(run(fields))).length, 1);
+  }
+});
 
 test("workflow attention transitions alert once with stable deep-link ids", () => {
   const previous = scope(run());
@@ -176,6 +230,28 @@ function offender(patch: Partial<WorkflowRunRepeatOffender> = {}): WorkflowRunRe
     ...patch,
   };
 }
+
+test("parked stalls and repeat offenders stay in Away history without raising a live workflow alert", () => {
+  const parked = run({ status: "waiting_for_session", attention: null });
+  const before: AlertScope = {
+    ...scope(parked), sessions: [mkSession({ id: "session", state: "idle" })],
+  };
+  const after: AlertScope = {
+    ...before,
+    stalls: [{
+      sessionId: "session", workflowRunId: parked.id, kind: "workflow-parked",
+      forMs: 22 * 60_000, reason: "repair round did not reopen",
+    }],
+    workflowRepeatOffenders: [offender()],
+  };
+  assert.deepEqual(detectAlerts({ ...before, liveWorkflowAttention: true }, { ...after, liveWorkflowAttention: true }), []);
+
+  const history = foldAlerts(emptyBuffer(0), detectAlerts(before, after), 1);
+  assert.deepEqual(history.events.map(event => event.key).sort(), [
+    "stuck:session:workflow-parked",
+    "workflow-repeat:run-1:code-risk",
+  ]);
+});
 
 test("a repeat offender alerts once per round it burns, not once per tick", () => {
   // Auto-resumption can spend a whole repair budget unattended, so a member rejecting the

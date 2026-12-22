@@ -1527,26 +1527,28 @@ function SourceDetail(props: ComponentProps<typeof SourceCard>) {
     <>
       {enabled && <div className="settings-tabs ts-detail-tabs" role="tablist" aria-label={nameOf(src, kindLabel)}>
         {SOURCE_DETAIL_TABS.map((tab) => (
-          <button key={tab} type="button" className={`settings-tab${active === tab ? " is-active" : ""}`}
-            role="tab" id={`${id}-${tab}`} aria-selected={active === tab} aria-controls={`${id}-${tab}-panel`}
-            tabIndex={active === tab ? 0 : -1}
-            ref={(button) => { buttons.current[tab] = button; }}
-            onClick={() => setActive(tab)}
-            onKeyDown={(event) => {
-              let next: SourceDetailTab;
-              switch (event.key) {
-                case "Home": next = "configuration"; break;
-                case "End": next = "review"; break;
-                case "ArrowLeft":
-                case "ArrowRight": next = tab === "configuration" ? "review" : "configuration"; break;
-                default: return;
-              }
-              event.preventDefault();
-              setActive(next);
-              buttons.current[next]?.focus();
-            }}>
-            {tab === "configuration" ? "Configuration" : <>Sync review {pendingCount > 0 && <span className="ts-count">{pendingCount}</span>}</>}
-          </button>
+          <Tooltip key={tab} label={tab === "configuration" ? "Configure this task source" : "Review updates for linked backlog items"}>
+            <button type="button" className={`settings-tab${active === tab ? " is-active" : ""}`}
+              role="tab" id={`${id}-${tab}`} aria-selected={active === tab} aria-controls={`${id}-${tab}-panel`}
+              tabIndex={active === tab ? 0 : -1}
+              ref={(button) => { buttons.current[tab] = button; }}
+              onClick={() => setActive(tab)}
+              onKeyDown={(event) => {
+                let next: SourceDetailTab;
+                switch (event.key) {
+                  case "Home": next = "configuration"; break;
+                  case "End": next = "review"; break;
+                  case "ArrowLeft":
+                  case "ArrowRight": next = tab === "configuration" ? "review" : "configuration"; break;
+                  default: return;
+                }
+                event.preventDefault();
+                setActive(next);
+                buttons.current[next]?.focus();
+              }}>
+              {tab === "configuration" ? "Configuration" : <>Sync review {pendingCount > 0 && <span className="ts-count">{pendingCount}</span>}</>}
+            </button>
+          </Tooltip>
         ))}
       </div>}
       <div id={`${id}-configuration-panel`} role={enabled ? "tabpanel" : undefined}

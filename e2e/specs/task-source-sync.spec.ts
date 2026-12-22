@@ -477,6 +477,7 @@ test("the Sync review tab resolves a selection and reports a stale review before
   await configuration.press("ArrowRight");
   await expect(reviewTab).toBeFocused();
   await expect(reviewTab).toHaveAccessibleName("Sync review 13");
+  await expect(reviewTab).toHaveAccessibleDescription("Review updates for linked backlog items");
 
   const panel = page.getByRole("tabpanel", { name: /^Sync review/ });
   const selectAll = panel.getByRole("checkbox", { name: "Select all", exact: true });
@@ -499,6 +500,10 @@ test("the Sync review tab resolves a selection and reports a stale review before
   await select(18).check();
   await expect(selectAll).toBeChecked({ indeterminate: true });
   await expect(panel.getByText(/2 of 12 selected/)).toBeVisible();
+  const useSourceTip = "Apply the source values to the selected backlog items";
+  await expect(useSource).toHaveAccessibleDescription(useSourceTip);
+  await useSource.hover();
+  await expect(page.locator(".tooltip").filter({ hasText: useSourceTip })).toBeVisible();
 
   const evidence = process.env.MC_E2E_EVIDENCE ? artifactsDir("task-source-sync") : null;
   if (evidence) {
@@ -744,6 +749,84 @@ test("Sync review keeps pending reviews visible but disables resolution when imp
   await expect(panel.getByText("Turn on Keep imported backlog tasks updated in Configuration to resolve reviews.", {
     exact: true,
   })).toBeVisible();
+
+  await configuration.click();
+  await enable(page, daemon);
+  await reviewTab.click();
+  await expect(select).toBeEnabled();
+  await expect(select).not.toBeChecked();
+  await expect(panel.getByText("0 of 1 selected", { exact: true })).toBeVisible();
+  await expect(useSource).toBeDisabled();
+  await expect(keepLocal).toBeDisabled();
+});
+
+test("Sync review waits for an applied queue refresh after a batch deadline during a settings save", async ({ page, daemon }) => {
+  const time = new Date("2026-01-01T12:00:00Z");
+  await page.clock.install({ time });
+  await page.clock.pauseAt(new Date(time.getTime() + 1_000));
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (ms) => {
+      if (ms !== 60_000) return timeout(ms);
+      const deadline = new AbortController();
+      window.addEventListener("fixture:sync-batch-deadline", () => {
+        deadline.abort(new DOMException("The sync request timed out.", "TimeoutError"));
+      }, { once: true });
+      return AbortSignal.any([timeout(ms), deadline.signal]);
+    };
+  });
+  const initial = pendingReviews(2);
+  const queue = { reviews: initial };
+  const { panel, selectAll, useSource, keepLocal } = await openScriptedSyncQueue(page, daemon, queue);
+  const saveStarted = Promise.withResolvers<void>();
+  const finishSave = Promise.withResolvers<void>();
+  await page.route("**/api/task-sources/config", async route => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    saveStarted.resolve();
+    await finishSave.promise;
+    await route.continue();
+  });
+  const batchStarted = Promise.withResolvers<void>();
+  const finishBatch = Promise.withResolvers<void>();
+  await page.route(batchPath, async route => {
+    // The daemon applied the first review before its reply stalled.
+    queue.reviews = initial.slice(1);
+    batchStarted.resolve();
+    await finishBatch.promise;
+    await route.abort().catch(() => {});
+  }, { times: 1 });
+
+  const status = panel.getByRole("status");
+  const first = panel.getByRole("checkbox", { name: "Select Imported task 1", exact: true });
+  try {
+    await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+    await page.getByRole("checkbox", { name: "Allow backlog autopilot to schedule swept tasks" }).check();
+    await saveStarted.promise;
+    await page.getByRole("tab", { name: /^Sync review/ }).click();
+    await first.check();
+    await keepLocal.click();
+    await batchStarted.promise;
+    await page.evaluate(() => window.dispatchEvent(new Event("fixture:sync-batch-deadline")));
+
+    await expect(status).toHaveText("Resolved 0 of 1 selected review. Waiting for the review queue to refresh.");
+    await expect(panel.getByRole("alert")).toContainText("Check the current queue before retrying. The sync request timed out.");
+    await expect(first).toBeVisible();
+    await expect(first).toBeDisabled();
+    await expect(selectAll).toBeDisabled();
+    await expect(useSource).toBeDisabled();
+    await expect(keepLocal).toBeDisabled();
+  } finally {
+    finishBatch.resolve();
+    finishSave.resolve();
+  }
+
+  await expect(status).toHaveText("Resolved 0 of 1 selected review.");
+  await expect(first).toHaveCount(0);
+  await expect(selectAll).toBeEnabled();
+  const remaining = panel.getByRole("checkbox", { name: "Select Imported task 2", exact: true });
+  await remaining.check();
+  await expect(useSource).toBeEnabled();
+  await expect(keepLocal).toBeEnabled();
 });
 
 test("Sync review refreshes after an unconfirmed batch and withholds remaining requests", async ({ page, daemon }) => {

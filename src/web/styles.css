@@ -27716,7 +27716,8 @@ button.wf-carried.is-link:focus-visible {
   font-weight: 560;
 }
 .ts-review-select-all input,
-.ts-review-row > input { margin: 0; accent-color: var(--working); }
+.ts-review-row > input,
+.ts-review-row > .tt-anchor > input { margin: 0; accent-color: var(--working); }
 .ts-review-actions {
   display: flex;
   flex-wrap: wrap;
@@ -27734,7 +27735,7 @@ button.wf-carried.is-link:focus-visible {
 }
 .ts-review-row.is-selected { background: color-mix(in oklab, var(--working) 6%, var(--panel)); }
 .ts-review-row:last-child { border-bottom: 0; }
-.ts-review-row > input { margin-top: 15px; }
+.ts-review-row > :is(input, .tt-anchor) { margin-top: 15px; }
 .ts-review-content { min-width: 0; }
 .ts-review-summary {
   display: flex;

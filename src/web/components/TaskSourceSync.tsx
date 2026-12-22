@@ -116,12 +116,16 @@ function ReviewRow({ review, checked, disabled, select }: {
   );
   return (
     <article className={`ts-review-row${checked ? " is-selected" : ""}`} aria-label={`Source update for ${review.externalId}`}>
-      <input type="checkbox" aria-label={`Select ${review.title}`} checked={checked} disabled={disabled}
-        onChange={(event) => select(event.target.checked)} />
+      <Tooltip label={disabled ? "This review is unavailable for selection" : "Select this review for bulk resolution"}>
+        <input type="checkbox" aria-label={`Select ${review.title}`} checked={checked} disabled={disabled}
+          onChange={(event) => select(event.target.checked)} />
+      </Tooltip>
       <div className="ts-review-content">
         {review.remote ? (
           <details>
-            <summary className="ts-review-summary">{caption}<Icon icon={ChevronRight} className="ts-review-chevron" /></summary>
+            <Tooltip label="Show or hide the local and source values">
+              <summary className="ts-review-summary">{caption}<Icon icon={ChevronRight} className="ts-review-chevron" /></summary>
+            </Tooltip>
             <p className="settings-hint ts-review-context">{reviewContext(review)}
               {review.checkedAt !== null && ` Checked ${new Date(review.checkedAt).toLocaleString()}.`}</p>
             <div className="ts-sync-comparison ts-review-comparison">
@@ -149,12 +153,15 @@ export function TaskSourceSync({ src, sourceName, reviews, operation, resolveRev
   const pending = reviews.filter(pendingSourceReview);
   const selectable = pending.filter(canSelect);
   const targets = selectable.filter(hasSelectedVersion);
+  if (targets.length !== selected.size) {
+    setSelected(new Map(targets.map(({ taskId, version }) => [taskId, version])));
+  }
   const allSelected = selectable.length > 0 && targets.length === selectable.length;
   const unchecked = uncheckedReviews(reviews);
   const errors = pending.filter((review) => review.error).length;
   const progress = operation?.status === "running" ? operation : undefined;
   const result = operation?.status === "finished" ? operation : undefined;
-  const busy = progress !== undefined;
+  const busy = progress !== undefined || result?.waitingForQueue === true;
 
   function selectOne(review: SourceSyncReview, checked: boolean) {
     setSelected((previous) => {
@@ -182,6 +189,7 @@ export function TaskSourceSync({ src, sourceName, reviews, operation, resolveRev
       <p className="settings-hint ts-review-progress" role="status">
         {progress && `Resolving reviews… ${progress.attempted} of ${progress.total} processed.`}
         {result && `Resolved ${result.resolved} of ${result.total} selected ${result.total === 1 ? "review" : "reviews"}.`}
+        {result?.waitingForQueue && " Waiting for the review queue to refresh."}
       </p>
       {!!result?.errors.length && <ul className="settings-error ts-review-failures" role="alert">
         {result.errors.map((error, index) => <li key={index}>{error}</li>)}
@@ -196,17 +204,23 @@ export function TaskSourceSync({ src, sourceName, reviews, operation, resolveRev
           </p>
           <div className="ts-review-queue">
             <div className="ts-review-toolbar">
-              <label className="ts-review-select-all">
-                <input type="checkbox" checked={allSelected} disabled={busy || selectable.length === 0}
-                  ref={(input) => { if (input) input.indeterminate = !allSelected && targets.length > 0; }}
-                  onChange={(event) => setSelected(event.target.checked
-                    ? new Map(selectable.map((review) => [review.taskId, review.version])) : new Map())} />
-                Select all
-              </label>
+              <Tooltip label="Select or clear all eligible reviews">
+                <label className="ts-review-select-all">
+                  <input type="checkbox" checked={allSelected} disabled={busy || selectable.length === 0}
+                    ref={(input) => { if (input) input.indeterminate = !allSelected && targets.length > 0; }}
+                    onChange={(event) => setSelected(event.target.checked
+                      ? new Map(selectable.map((review) => [review.taskId, review.version])) : new Map())} />
+                  Select all
+                </label>
+              </Tooltip>
               <span aria-live="polite">{targets.length} of {selectable.length} selected{errors > 0 && ` · ${errors} refresh ${errors === 1 ? "error" : "errors"}`}</span>
               <div className="ts-review-actions" role="group" aria-label="Resolve selected reviews">
-                <button type="button" className="btn" disabled={busy || targets.length === 0} onClick={() => void resolve("local")}>Keep local</button>
-                <button type="button" className="btn" disabled={busy || targets.length === 0} onClick={() => void resolve("source")}>Use source</button>
+                <Tooltip label="Keep local values and acknowledge the selected source revisions">
+                  <button type="button" className="btn" disabled={busy || targets.length === 0} onClick={() => void resolve("local")}>Keep local</button>
+                </Tooltip>
+                <Tooltip label="Apply the source values to the selected backlog items">
+                  <button type="button" className="btn" disabled={busy || targets.length === 0} onClick={() => void resolve("source")}>Use source</button>
+                </Tooltip>
               </div>
             </div>
             <div className="ts-review-list" role="region" aria-label="Pending sync reviews" tabIndex={0} aria-busy={busy}>

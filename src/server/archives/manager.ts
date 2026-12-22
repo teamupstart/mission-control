@@ -1052,14 +1052,18 @@ export class ArchiveManager {
         rename: this.renameDir,
         beforePublish: manifest => {
           if (job.submission?.files) this.captureStore.rememberDigests(job, artifactDigests(manifest));
-          return !this.captureStore.get(operationKey)?.sourceUnavailable;
+          const current = this.captureStore.get(operationKey);
+          return current?.submissionRevision === job.submissionRevision && !current.sourceUnavailable;
         },
       });
     } catch (error) {
       outcome = { ok: false, problems: [describeError(error)] };
     }
     if (!outcome.ok) {
-      this.captureStore.markFailed(operationKey, outcome.problems.join("; "));
+      // A correction accepted during staging owns its own attempt and failure state.
+      if (this.captureStore.get(operationKey)?.submissionRevision === job.submissionRevision) {
+        this.captureStore.markFailed(operationKey, outcome.problems.join("; "));
+      }
       return outcome;
     }
     if (this.captureStore.markPublished(operationKey, outcome.relativePath, outcome.captureStatus)?.status !== "published") {

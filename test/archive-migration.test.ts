@@ -300,6 +300,7 @@ for (const version of [182, 183]) test(`schema ${version} is backed up before ad
   const backups = () => readdirSync(directory).filter(name => name.startsWith("pre-migration-"));
   const previous = new Set(backups());
   openDb().exec(`ALTER TABLE archive_capture_jobs DROP COLUMN source_unavailable;
+    ALTER TABLE archive_capture_jobs DROP COLUMN submission_revision;
     ALTER TABLE archive_capture_jobs DROP COLUMN submitted_digests;
     PRAGMA user_version = ${version};`);
   closeDb();
@@ -309,9 +310,10 @@ for (const version of [182, 183]) test(`schema ${version} is backed up before ad
   assert.equal(added.length, 1);
   using before = new DatabaseSync(join(directory, added[0]!), { readOnly: true });
   assert.equal(before.prepare("PRAGMA user_version").get()?.user_version, version);
-  const columns = "SELECT COUNT(*) AS n FROM pragma_table_info('archive_capture_jobs') WHERE name IN ('source_unavailable', 'submitted_digests')";
+  const columns = "SELECT COUNT(*) AS n FROM pragma_table_info('archive_capture_jobs') WHERE name IN ('source_unavailable', 'submission_revision', 'submitted_digests')";
   assert.equal(before.prepare(columns).get()?.n, 0);
-  assert.equal(upgraded.prepare(columns).get()?.n, 2);
+  assert.equal(upgraded.prepare(columns).get()?.n, 3);
+  assert.equal(upgraded.prepare("SELECT COUNT(*) AS n FROM archive_capture_jobs WHERE submission_revision = 0").get()?.n, 3);
   closeDb();
   openDb();
   assert.deepEqual(new Set(backups()), new Set(retained), "reopening the current schema creates no backup");

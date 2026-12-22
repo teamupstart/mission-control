@@ -107,6 +107,8 @@ export interface ArchiveCaptureScopeFile {
 /** The identity and source locators one capture works from. All server-derived. */
 export interface ArchiveCaptureJob {
   sourceUnavailable?: string | null;
+  /** Changes on every accepted submission, even when only the file bytes changed. */
+  submissionRevision: number;
   submittedDigests?: string | null;
   operationKey: string;
   taskId: string | null;
@@ -219,6 +221,7 @@ export function scoutOperationKey(
 
 interface JobRowShape {
   source_unavailable: string | null;
+  submission_revision: number;
   submitted_digests: string | null;
   operation_key: string;
   task_id: string | null;
@@ -350,7 +353,8 @@ export class ArchiveCaptureStore {
         .prepare(
           `UPDATE archive_capture_jobs
               SET status = 'submitted', report_path = ?, summary = ?, tags_json = ?,
-                  supporting_json = ?, files_json = ?, submitted_digests = NULL, error = NULL, updated_at = ?
+                  supporting_json = ?, files_json = ?, submission_revision = submission_revision + 1,
+                  submitted_digests = NULL, error = NULL, updated_at = ?
             WHERE operation_key = ?`,
         )
         .run(
@@ -402,9 +406,9 @@ export class ArchiveCaptureStore {
 
   rememberDigests(job: ArchiveCaptureJob, digests: string) {
     this.db.prepare(`UPDATE archive_capture_jobs SET submitted_digests = ?
-      WHERE operation_key = ? AND submitted_digests IS NULL AND source_unavailable IS NULL
+      WHERE operation_key = ? AND submission_revision = ? AND submitted_digests IS NULL AND source_unavailable IS NULL
       AND status IN ('failed', 'submitted') AND report_path = ? AND files_json = ?`)
-      .run(digests, job.operationKey, job.submission!.reportPath, JSON.stringify(job.submission!.files));
+      .run(digests, job.operationKey, job.submissionRevision, job.submission!.reportPath, JSON.stringify(job.submission!.files));
   }
 
   /** Count one capture attempt, so a job that keeps failing is visible rather than silent. */
@@ -522,6 +526,7 @@ function rowToJob(row: JobRowShape): ArchiveCaptureJob {
   return {
     operationKey: row.operation_key,
     sourceUnavailable: row.source_unavailable,
+    submissionRevision: row.submission_revision,
     submittedDigests: row.submitted_digests,
     taskId: row.task_id,
     sessionId: row.session_id,

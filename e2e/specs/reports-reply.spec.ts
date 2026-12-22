@@ -115,9 +115,12 @@ test("Command+Enter sends a report reply, and a follow-up starts a new task once
   await expect(box).toBeVisible();
   await expect(card.getByRole("button", { name: "Start a follow-up task" })).toHaveCount(0);
   await expect(card.getByRole("button", { name: "Send reply" })).toBeDisabled();
-  await box.press("Meta+Enter");
-  await expect(box).toHaveValue("");
+  // While the box is empty it names no button for the shortcut, so Cmd+Enter there marks the report
+  // read like anywhere else in the card (`inbox-report-mark-read-default.spec.ts` presses it); it
+  // never sends an empty reply. With words, the box owns the shortcut for Send reply.
+  await expect(box).not.toHaveAttribute("data-dialog-default-button", /.+/);
   await box.fill("Good find.");
+  await expect(box).toHaveAttribute("data-dialog-default-button", /.+/);
   await box.press("Enter");
   await expect(box).toHaveValue("Good find.\n");
   await page.keyboard.insertText("Key the cache on the lockfile hash and open a PR.");

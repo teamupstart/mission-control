@@ -1295,7 +1295,7 @@ test("Voice Dispatch asynchronous off-page stream lookup handles page-load failu
 
   const ready = offered(page);
   await page.reload();
-  const listener = await activityListener(daemon, page);
+  await using listener = await activityListener(daemon, page);
   await ready;
   await expect(page.getByRole("button", { name: /Keep awake/ })).toContainText("live", { timeout: 20_000 });
 

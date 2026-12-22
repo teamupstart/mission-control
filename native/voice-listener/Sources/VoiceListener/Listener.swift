@@ -1392,7 +1392,29 @@ struct HelloRetryPolicy {
     /// Counts the open-to-settled changes reported, so the daemon can drop an older observation.
     private var dictationSeq = 0
     private var directivePoll: Task<Daemon.Response, Error>?
-    private var pendingHello: Task<Void, Error>?
+    @MainActor private final class HelloWaiter {
+        var settled = false
+        var continuation: CheckedContinuation<Void, Error>?
+
+        func resume() {
+            guard !settled else { return }
+            settled = true
+            let cont = continuation
+            continuation = nil
+            cont?.resume()
+        }
+
+        func cancel() {
+            guard !settled else { return }
+            settled = true
+            let cont = continuation
+            continuation = nil
+            cont?.resume(throwing: CancellationError())
+        }
+    }
+
+    private var helloInFlight = false
+    private var helloWaiters: [HelloWaiter] = []
     private var hasAttemptedInitialHello = false
     private var captureLimit = CaptureLimit.legacy
 
@@ -1476,21 +1498,49 @@ struct HelloRetryPolicy {
     })
     private var speech: SpeechHello? { daemon.speechInstance.map { _ in SpeechHello() } }
 
-    func hello(timeout: TimeInterval? = nil) async throws {
-        let previous = pendingHello
-        let send = Task {
-            _ = await previous?.result
-            try Task.checkCancellation()
-            let isFirst = !self.hasAttemptedInitialHello
-            self.hasAttemptedInitialHello = true
-            try await sendHello(first: isFirst, timeout: timeout)
+    private func acquireHelloTurn() async throws {
+        guard helloInFlight else {
+            helloInFlight = true
+            return
         }
-        pendingHello = send
+        let waiter = HelloWaiter()
+        helloWaiters.append(waiter)
         try await withTaskCancellationHandler {
-            try await send.value
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                if waiter.settled || Task.isCancelled {
+                    self.helloWaiters.removeAll { $0 === waiter }
+                    waiter.settled = true
+                    cont.resume(throwing: CancellationError())
+                } else {
+                    waiter.continuation = cont
+                }
+            }
         } onCancel: {
-            send.cancel()
+            Task { @MainActor [weak self] in
+                self?.helloWaiters.removeAll { $0 === waiter }
+                waiter.cancel()
+            }
         }
+    }
+
+    private func releaseHelloTurn() {
+        while !helloWaiters.isEmpty {
+            let next = helloWaiters.removeFirst()
+            if !next.settled {
+                next.resume()
+                return
+            }
+        }
+        helloInFlight = false
+    }
+
+    func hello(timeout: TimeInterval? = nil) async throws {
+        try await acquireHelloTurn()
+        defer { releaseHelloTurn() }
+        try Task.checkCancellation()
+        let isFirst = !hasAttemptedInitialHello
+        hasAttemptedInitialHello = true
+        try await sendHello(first: isFirst, timeout: timeout)
     }
 
     /// Sends `hello()` using `helloPolicy`'s bounded exponential backoff on transient transport

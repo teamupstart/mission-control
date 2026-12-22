@@ -241,7 +241,7 @@ test("unconfirmed-stop grace timer is invalidated on directory change, child exi
   assert.equal(children.length, 3);
 });
 
-test("postShellReportWithRetry verifies retry bounds, HTTP 408/429/503 recovery, timeouts, lifetime abort, and key-up edge contract", async () => {
+test("postShellReportWithRetry verifies retry bounds, HTTP 408/429/503 recovery, timeouts, lifetime abort, and key-up edge contract", async t => {
   assert.equal(SHELL_REPORT_TIMEOUT_MS, 7_000);
   assert.deepEqual(SHELL_REPORT_RETRY_DELAYS_MS, [0, 300]);
   assert.equal(KEY_UP_SHELL_REPORT_TIMEOUT_MS, 500);
@@ -340,6 +340,24 @@ test("postShellReportWithRetry verifies retry bounds, HTTP 408/429/503 recovery,
   assert.equal(backoffAttempts, 1);
   assert.deepEqual(abortedBackoff, { accepted: false, relevant: false });
 
+  // Keep the event loop referenced while awaiting AbortSignal.timeout() (whose timer is unref'd in Node).
+  const activeKeepAlives = new Set<ReturnType<typeof setInterval>>();
+  t.after(() => {
+    for (const handle of activeKeepAlives) clearInterval(handle);
+    activeKeepAlives.clear();
+  });
+  const waitForAbort = async (signal: AbortSignal) => {
+    if (signal.aborted) return;
+    const keepAlive = setInterval(() => {}, 60_000);
+    activeKeepAlives.add(keepAlive);
+    try {
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    } finally {
+      clearInterval(keepAlive);
+      activeKeepAlives.delete(keepAlive);
+    }
+  };
+
   // 6. Real per-attempt AbortSignal.timeout fires on a hung attempt and recovers on retry.
   let timedOutSignal = false;
   let timeoutAttempts = 0;
@@ -347,7 +365,7 @@ test("postShellReportWithRetry verifies retry bounds, HTTP 408/429/503 recovery,
     report: () => ++timeoutAttempts,
     post: async (_payload, signal) => {
       if (timeoutAttempts === 1) {
-        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+        await waitForAbort(signal);
         timedOutSignal = signal.aborted;
         return undefined;
       }
@@ -371,7 +389,7 @@ test("postShellReportWithRetry verifies retry bounds, HTTP 408/429/503 recovery,
     post: async (payload, signal) => {
       keyUpPayloads.push(payload);
       if (keyUpPayloads.length === 1) {
-        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+        await waitForAbort(signal);
         assert.equal(signal.aborted, true);
         return undefined;
       }

@@ -2134,4 +2134,101 @@ final class ListenerTests: XCTestCase {
         }
         XCTAssertEqual(stateLock.withLock { cancelAttempts }, 1, "cancelled startup hello must not retry")
     }
+
+    @MainActor func testDeferredHeartbeatCancelsQueuedHelloWaitAtCapWithoutCancellingConcurrentHello() async throws {
+        let player = HoldSpeechPlayer()
+        let stateLock = NSLock()
+        var startedHellos = 0
+        var unrelatedHelloStarted = false
+        var deferEnteredAt: ContinuousClock.Instant?
+        let (daemon, token) = try makeStubDaemon { request in
+            if request.url?.path.hasSuffix("/events") == true {
+                return (200, [:], Data(#"{"ok":true}"#.utf8))
+            }
+            let index = stateLock.withLock { startedHellos }
+            if index == 2 {
+                // Attempt 2 is the unrelated concurrent hello that stalls for 1.5 s and must complete uncancelled.
+                return (200, [:], Data(#"{"accepted":true,"protocol":"4.5"}"#.utf8))
+            }
+            stateLock.withLock {
+                if deferEnteredAt == nil { deferEnteredAt = ContinuousClock.now }
+            }
+            throw URLError(.timedOut)
+        }
+        StubHTTPProtocol.lock.withLock {
+            StubHTTPProtocol.onStart = nil
+            StubHTTPProtocol.delaySeconds = { request in
+                guard request.url?.path.hasSuffix("/hello") == true else { return 0 }
+                return stateLock.withLock {
+                    startedHellos += 1
+                    if startedHellos == 2 {
+                        unrelatedHelloStarted = true
+                        return 1.5
+                    }
+                    return 0
+                }
+            }
+        }
+        defer {
+            StubHTTPProtocol.lock.withLock {
+                StubHTTPProtocol.handler = nil
+                StubHTTPProtocol.delaySeconds = nil
+                StubHTTPProtocol.onStart = nil
+            }
+            try? FileManager.default.removeItem(at: token)
+        }
+        let policy = HelloRetryPolicy(
+            timeout: 15,
+            heartbeatInterval: .milliseconds(5),
+            maxConsecutiveFailures: 1,
+            initialBackoff: .milliseconds(40),
+            maxBackoff: .milliseconds(40),
+            playbackDeferCap: .milliseconds(250)
+        )
+        let listener = Listener(daemon: daemon, microphonePermission: { "granted" }, player: player, helloPolicy: policy)
+        try await listener.playback.apply(.system(id: "queued-cap-job", voiceId: "voice", text: "Active reply"))
+        XCTAssertTrue(listener.playing)
+
+        var unrelatedHelloTask: Task<Void, Error>?
+        var fatalCount = 0
+        var fatalAt: ContinuousClock.Instant?
+        await listener.runHeartbeat(sleep: { duration in
+            let failedOnce = stateLock.withLock { deferEnteredAt != nil }
+            if failedOnce && unrelatedHelloTask == nil {
+                // Start an unrelated concurrent hello (like inputStopped) before the deferred heartbeat queues behind it.
+                unrelatedHelloTask = Task { @MainActor in
+                    try await listener.hello(timeout: 15)
+                }
+                let startDeadline = ContinuousClock.now + .seconds(1)
+                while !stateLock.withLock({ unrelatedHelloStarted }) && ContinuousClock.now < startDeadline {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                XCTAssertTrue(stateLock.withLock { unrelatedHelloStarted })
+            }
+            try await Task.sleep(for: duration)
+        }, onFatalFailure: { _ in
+            fatalCount += 1
+            fatalAt = ContinuousClock.now
+        })
+
+        let deferStart = try XCTUnwrap(stateLock.withLock { deferEnteredAt })
+        let deferEnd = try XCTUnwrap(fatalAt)
+        let elapsed = deferStart.duration(to: deferEnd)
+        XCTAssertEqual(fatalCount, 1, "deferred heartbeat must exit when playbackDeferCap expires")
+        XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(220),
+            "deferral must persist until the 250 ms cap, elapsed=\(elapsed)")
+        XCTAssertLessThan(elapsed, .milliseconds(700),
+            "queued hello wait must cancel at playbackDeferCap rather than blocking 1.5 s on the unrelated hello, elapsed=\(elapsed)")
+
+        // The unrelated concurrent hello must not be cancelled and must finish cleanly.
+        try await XCTUnwrap(unrelatedHelloTask).value
+        XCTAssertEqual(stateLock.withLock { startedHellos }, 2, "cancelled queued heartbeat must not send a third hello")
+
+        player.ended?("stopped")
+        let finishDeadline = ContinuousClock.now + .seconds(2)
+        while listener.playback.busy && ContinuousClock.now < finishDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(listener.playback.busy)
+    }
 }

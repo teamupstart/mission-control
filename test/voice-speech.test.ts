@@ -513,6 +513,9 @@ test("production monitorEventLoopDelay guards against timers-before-poll race du
   );
 
   // Genuine hang without any event-loop stall must still expire at ~5,100 ms without granting grace.
+  // Hold a referenced timer so Node's event loop stays alive while awaiting the manager's unref'd timer.
+  const keepAlive = setInterval(() => {}, 60_000);
+  t.after(() => clearInterval(keepAlive));
   const hung = manager.open("audition", "Real hang?", null)!;
   await new Promise<void>(resolve => {
     if (hung.state === "ready") return resolve();
@@ -569,8 +572,11 @@ test("synchronous playback deadline check accepts completion arriving before mon
   // Block inside a poll-phase fs.stat callback from 3,100 ms to ~5,400 ms (past playBy = 5,100 ms
   // by ~300 ms), then invoke event("ended", "finished") synchronously BEFORE returning to libuv
   // so monitorEventLoopDelay has not yet sampled the 2,300 ms stall.
+  let stallScheduleTimer: ReturnType<typeof setTimeout> | undefined;
+  t.after(() => { if (stallScheduleTimer) clearTimeout(stallScheduleTimer); });
   await new Promise<void>((resolve, reject) => {
-    setTimeout(() => {
+    stallScheduleTimer = setTimeout(() => {
+      stallScheduleTimer = undefined;
       stat(".", () => {
         try {
           const unblockAt = performance.now() + 2_300;
@@ -586,7 +592,7 @@ test("synchronous playback deadline check accepts completion arriving before mon
           reject(err);
         }
       });
-    }, 3_100).unref();
+    }, 3_100);
   });
 
   assert.equal(job.state, "finished", "completion arriving before monitorEventLoopDelay refreshes must finish cleanly");
@@ -596,6 +602,9 @@ test("synchronous playback deadline check accepts completion arriving before mon
   );
 
   // Without an event-loop stall, a genuine hang must still expire cleanly at ~5,100 ms without grace.
+  // Hold a referenced timer so Node's event loop stays alive while awaiting the manager's unref'd timer.
+  const keepAlive = setInterval(() => {}, 60_000);
+  t.after(() => clearInterval(keepAlive));
   const hung = manager.open("audition", "Genuine hang after same-poll test?", null)!;
   await new Promise<void>(resolve => {
     if (hung.state === "ready") return resolve();

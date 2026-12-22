@@ -47,6 +47,7 @@ import {
   aggregateAllTaskCounts,
   aggregateTaskCountsForStream,
   archiveWorkStreamRow,
+  computeStreamMembershipFingerprint,
   countWorkStreamsByStatus,
   decodeStreamTasksCursor,
   decodeWorkStreamListCursor,
@@ -1010,7 +1011,14 @@ export class WorkStreamManager {
       openSessions: openSessions.length,
     });
 
-    const revision = computeCompletionRevision(record, detailedCounts, nonTerminalMembers, openSessions);
+    const membershipFingerprint = computeStreamMembershipFingerprint(id, d);
+    const revision = computeCompletionRevision(
+      record,
+      detailedCounts,
+      membershipFingerprint,
+      nonTerminalMembers,
+      openSessions,
+    );
 
     return {
       stream: summary,
@@ -1652,6 +1660,7 @@ export class WorkStreamManager {
 function computeCompletionRevision(
   record: WorkStreamRecord,
   counts: DetailedTaskCounts,
+  membershipFingerprint: string,
   nonTerminalMembers: ReturnType<typeof listStreamNonTerminalTaskMembers>,
   openSessions: WorkStreamOpenSession[],
 ): string {
@@ -1668,6 +1677,7 @@ function computeCompletionRevision(
       counts.failed,
       counts.cancelled,
     ],
+    membershipFingerprint,
     tasks: nonTerminalMembers.map((m) => [m.id, m.status, m.updatedAt, m.sessionId]),
     sessions: openSessions.map((s) => [s.sessionId, s.taskId, s.taskStatus, s.state]),
   });

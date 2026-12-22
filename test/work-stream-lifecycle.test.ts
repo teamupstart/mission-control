@@ -1057,6 +1057,36 @@ test("retention settlement preserves concurrent stream move, create refusal leav
       assert.equal(partialOut.failedCancellations?.length, 1);
     }
 
+    // 3b. Same-count terminal task swap invalidates completion revision without loading full history
+    const sSwap = ws.create({ name: "Terminal Swap Guard", color: REPO_PALETTE[4] });
+    assert.equal(sSwap.ok, true);
+    if (!sSwap.ok) return;
+    const doneInStream = seedTaskRow(sSwap.stream.id, "done", "Done originally in stream");
+    const doneInDefault = seedTaskRow(null, "done", "Done originally in default");
+    registry.upsertTask(doneInStream);
+    registry.upsertTask(doneInDefault);
+    const swapBefore = ws.getDetail(sSwap.stream.id)!;
+    assert.equal(swapBefore.stream.counts.done, 1);
+    // Swap one done task out and another done task in: counts remain identical (done=1).
+    await tasks.update(doneInStream.id, { workStreamId: null });
+    await tasks.update(doneInDefault.id, { workStreamId: sSwap.stream.id });
+    const swapAfter = ws.getDetail(sSwap.stream.id)!;
+    assert.equal(swapAfter.stream.counts.done, 1);
+    assert.notEqual(
+      swapAfter.completion.revision,
+      swapBefore.completion.revision,
+      "same-count terminal swap must change completion revision",
+    );
+    const staleSwapComplete = await ws.complete(
+      sSwap.stream.id,
+      { revision: swapBefore.completion.revision, closeSessions: false },
+      { cancelTask: async () => ({ ok: true }), closeSession: async () => ({ ok: true }) },
+    );
+    assert.equal(staleSwapComplete.ok, false);
+    if (!staleSwapComplete.ok) {
+      assert.equal(staleSwapComplete.reason, "stale");
+    }
+
     // 4. Pruned terminal bound session preserves workStreamId when work-streams toggles off -> on
     const prunedSessId = `sdk:pruned-${randomUUID()}`;
     const prunedTask: Task = {

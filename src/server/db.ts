@@ -14340,7 +14340,9 @@ interface TaskRetentionSettlement {
 export function settleTaskWithRetentionAdoption(input: TaskRetentionSettlement) {
   const { applied, adopted, displaced, task } = inTransaction(() =>
     applyTaskSettlementInTransaction(openDb(), input));
-  return { committed: applied, adopted, displaced, task };
+  return applied
+    ? { committed: true as const, adopted, displaced, task }
+    : { committed: false as const, adopted, displaced };
 }
 
 /** Apply the handoff under the caller's write transaction. Publish only after its commit. */

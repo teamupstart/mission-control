@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { taskKindCreator } from "@shared/task.ts";
@@ -467,6 +467,28 @@ export function listStreamNonTerminalTaskMembers(
     sessionId: r.session_id,
     updatedAt: r.updated_at,
   }));
+}
+
+/**
+ * Compute a bounded SHA-256 fingerprint over every current member `(id, status)` in `streamId`
+ * via a streaming cursor (`iterate()`), so completion revision checks catch same-count swaps of
+ * terminal tasks without loading full task history into memory.
+ */
+export function computeStreamMembershipFingerprint(
+  streamId: string,
+  d: DatabaseSync = openDb(),
+): string {
+  const hash = createHash("sha256");
+  const stmt = d.prepare(
+    `SELECT id, status FROM tasks WHERE work_stream_id = ? ORDER BY status ASC, id ASC`,
+  );
+  for (const row of stmt.iterate(streamId) as Iterable<{ id: string; status: string }>) {
+    hash.update(row.id);
+    hash.update("\0");
+    hash.update(row.status);
+    hash.update("\n");
+  }
+  return hash.digest("hex").slice(0, 32);
 }
 
 /**

@@ -874,4 +874,39 @@ test("Library publishes optional recovery policy without changing the run's pinn
   const graphOptional = page.getByRole("checkbox", { name: "Allow skipping this member after an execution error" });
   await expect(graphOptional).toBeChecked();
   await expect(graphOptional).toHaveAccessibleDescription("Let an operator skip this member after an eligible execution error");
+  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  await page.getByRole("textbox", { name: "Filter feature flags" }).fill("Workflow Inbox stage ledger");
+  await expect(page.getByText("Stage progress, redacted errors and scoped reruns. Needs Workflow attention.", { exact: true })).toBeVisible();
+});
+
+test("with the stage ledger, Cmd+Enter on Submit fresh capture does not submit the capture", async ({ dashboard: page, daemon }) => {
+  const { runId } = await seedOwedRun(page, daemon);
+  await preview(daemon);
+  await ledgerPreview(daemon);
+  await page.setViewportSize({ width: 1152, height: 880 });
+  await mark(page, 1).click();
+  const start = card(page).getByRole("button", { name: "Start next round", exact: true });
+  await expect(start).toBeEnabled();
+  await card(page).getByRole("button", { name: "Preview fresh evidence", exact: true }).click();
+  const composer = card(page).getByRole("region", { name: "Fresh capture" });
+  const submitCapture = composer.getByRole("button", { name: "Submit fresh capture" });
+  await expect(submitCapture).toBeEnabled();
+  // The ledger demotes the capture button: it is neither primary nor the card's Cmd+Enter default.
+  await expect.soft(submitCapture).not.toHaveClass(/btn-primary/);
+  await expect.soft(submitCapture).not.toHaveAttribute("data-dialog-default", /.*/);
+  await expect.soft(submitCapture).not.toHaveAccessibleDescription(/Cmd\+Enter/);
+
+  const path = `/api/workflow-runs/${runId}/resubmit`;
+  const bodies: Array<Record<string, unknown>> = [];
+  await page.route(`**${path}`, route => {
+    bodies.push(route.request().postDataJSON() as Record<string, unknown>);
+    return route.fulfill({ status: 409, json: { error: "held by the test" } });
+  });
+  const requested = page.waitForRequest(request => request.url().endsWith(path));
+  await submitCapture.focus();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  // The chord presses the card's own default, Start next round, which never carries the packet.
+  await requested;
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0]).not.toHaveProperty("evidence");
 });

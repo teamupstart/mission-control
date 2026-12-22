@@ -116,6 +116,17 @@ function recordedUserTurns(daemon: DaemonHandle): string[] {
   return turns;
 }
 
+/**
+ * The daemon's worktree occupancy check refusing on a loaded host: it found a process that was
+ * exiting as it listed them (`src/server/worktrees/occupancy.ts`, "cwd listing omitted N ps-listed
+ * PID"), so it would not release or acquire the worktree. That exact refusal is the only error the
+ * relaunch below retries; anything else, a 409 for another reason included, fails the test.
+ */
+function isOccupancyRefusal(error: unknown): boolean {
+  return error instanceof Error
+    && /native worktree (release refused|acquisition outcome is unknown)[^]*cwd listing omitted \d+ ps-listed PIDs?/.test(error.message);
+}
+
 function sessionRail(page: Page, title: string): Locator {
   return page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: title });
 }
@@ -394,7 +405,8 @@ test("a slow shaper still launches and shows Context degraded, and a redispatch 
       await api(daemon, `/api/tasks/${task.id}/requeue`, {});
       return "requeued";
     } catch (error) {
-      return error instanceof Error && error.message.includes("answered 409") ? "retry" : (() => { throw error; })();
+      if (!isOccupancyRefusal(error)) throw error;
+      return "retry";
     }
   }, { timeout: 60_000, intervals: [1_000] }).toBe("requeued");
   await api(daemon, "/api/shaping", { kind: "enable", id: "slow-guidance", enabled: false }, "PUT");
@@ -408,7 +420,7 @@ test("a slow shaper still launches and shows Context degraded, and a redispatch 
     if (current?.status === "backlog") {
       // Only the occupancy refusal is expected here; any other error is a real failure.
       await api(daemon, `/api/tasks/${task.id}/dispatch`, { overrideDisabled: true }).catch((error: unknown) => {
-        if (!(error instanceof Error) || !/worktree|ps-listed|resources remain tracked/.test(error.message)) throw error;
+        if (!isOccupancyRefusal(error)) throw error;
       });
     }
     return null;

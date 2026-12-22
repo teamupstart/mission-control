@@ -876,9 +876,11 @@ export function App(): React.JSX.Element {
     () => (repliesOn ? { voiceReplies, mutedReplySpeakers } : {}),
     [repliesOn, voiceReplies, mutedReplySpeakers],
   );
+  const workflowInbox = resolveFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID, featureFlags);
   const alertScope = useMemo(
     () => ({
       sessions, tasks, reviews, stalls: reportedStalls, workflowRuns, ensembleSummaries, pipelineCommissions, pipelineRuns,
+      liveWorkflowAttention: workflowInbox,
       // Reports too: a report's announce stamp raises its notification, whether or not reports
       // are listed in the inbox.
       names: residentNames, spokenNames, reports,
@@ -886,14 +888,13 @@ export function App(): React.JSX.Element {
       // still news (see `AlertScope.takenAt`).
       takenAt: Date.now(),
     }),
-    [sessions, tasks, reviews, reportedStalls, workflowRuns, ensembleSummaries, pipelineCommissions, pipelineRuns, residentNames, spokenNames, reports],
+    [sessions, tasks, reviews, reportedStalls, workflowRuns, workflowInbox, ensembleSummaries, pipelineCommissions, pipelineRuns, residentNames, spokenNames, reports],
   );
   // Who can be addressed by voice, for the fields that check a new name against it.
   const voiceRoster = voice?.roster ?? NO_SPOKEN_NAMES;
   // What a click on a report notification does. Assigned further down, once the inbox's fold
   // exists; the notifier reads it when the click lands, so the toast never holds a stale one.
   const openReportFromNotification = useRef<(reportId: string) => void>(() => undefined);
-  const workflowInbox = resolveFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID, featureFlags);
   const workflowAlerts = useUiConfig().inbox.workflowRuns.alerts;
   useNotifier(alertScope, alertSettings, hasSnapshot, {
     workflowAlerts: workflowInbox ? workflowAlerts : undefined,

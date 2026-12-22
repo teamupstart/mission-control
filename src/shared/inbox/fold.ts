@@ -5,6 +5,7 @@
 
 import { workflowItemId, workflowSnoozeId } from "./workflow-keys.ts";
 import type { WorkflowRunSummary } from "../workflow.ts";
+import { liveWorkflowAttention } from "../workflow-attention.ts";
 import { workflowAttentionMoves } from "../workflow-recovery-moves.ts";
 import { RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, type ResidentRunSummary } from "../residents.ts";
 import type { EnsembleSummary, TaskEnsembleLink } from "../ensemble.ts";
@@ -834,10 +835,11 @@ export function workflowInboxRows(
   const workflowRows: WorkflowRunRow[] = [];
   const claimedRuns = new Set<string>();
   for (const run of input.workflowRuns ?? []) {
-    const { attention, sessionId } = run;
+    const { sessionId } = run;
     const session = sessionId && reviewSessionById.get(sessionId);
-    // Only the live preview projector stamps a verdict.
-    if (!attention || !session || claimedRuns.has(run.id)) continue;
+    if (!session || claimedRuns.has(run.id)) continue;
+    const attention = liveWorkflowAttention(run, session);
+    if (!attention) continue;
     // A hidden or deferred stop must not resurface as a parked stall or session backstop.
     claimedRuns.add(run.id);
     claimedSessions.add(session.id);

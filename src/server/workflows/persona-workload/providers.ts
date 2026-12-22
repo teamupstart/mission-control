@@ -17,6 +17,7 @@ import { validateLlmImages } from "../../llm/images.ts";
 import {
   GEMINI_LOCAL_INSPECTOR_READY,
   isGeminiLocalInspectorActive,
+  ProviderTelemetryError,
   RepositoryCapabilityError,
   type RepositoryProvider,
   type RepositoryProviderLaunch,
@@ -28,6 +29,7 @@ import { runGeminiAgyRepositoryWorkload } from "./gemini-agy-provider.ts";
 export {
   GEMINI_LOCAL_INSPECTOR_READY,
   isGeminiLocalInspectorActive,
+  ProviderTelemetryError,
   RepositoryCapabilityError,
   type RepositoryProvider,
   type RepositoryProviderLaunch,
@@ -36,8 +38,9 @@ export {
 
 const failedResultShape = PersonaWorkloadResultSchema.options[1].shape;
 
-function sanitizedFailureTelemetry(failure: ProviderFailure): Partial<Pick<Extract<PersonaWorkloadResult, { status: "failed" }>, "usage" | "actualModel" | "billing">> {
-  const telemetry = failure.telemetry;
+function sanitizedFailureTelemetry(
+  telemetry: ProviderFailure["telemetry"],
+): Partial<Pick<Extract<PersonaWorkloadResult, { status: "failed" }>, "usage" | "actualModel" | "billing">> {
   if (!telemetry) return {};
   const usage = telemetry.usage !== undefined
     ? failedResultShape.usage.safeParse(telemetry.usage)
@@ -60,6 +63,9 @@ export function repositoryProviderError(error: unknown): Extract<PersonaWorkload
   if (error instanceof RepositoryCapabilityError) {
     return { status: "failed", code: "capability_mismatch", capabilityReason: error.reason };
   }
+  const telemetry = error instanceof ProviderFailure || error instanceof ProviderTelemetryError
+    ? error.telemetry
+    : undefined;
   const failure = error instanceof ProviderFailure ? error : new ProviderFailure(
     error instanceof Error ? error.message : "Repository provider worker failed");
   return {
@@ -68,7 +74,7 @@ export function repositoryProviderError(error: unknown): Extract<PersonaWorkload
     diagnostic: failure.message,
     ...(failure.resetAt && { resetAt: failure.resetAt }),
     ...(error instanceof ProviderFailure || failure.kind === "authentication" ? { providerFailure: failure.kind } : {}),
-    ...(error instanceof ProviderFailure ? sanitizedFailureTelemetry(error) : {}),
+    ...sanitizedFailureTelemetry(telemetry),
   };
 }
 

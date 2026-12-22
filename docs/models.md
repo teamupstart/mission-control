@@ -23,7 +23,7 @@ somewhere else answers a question nobody asked. Task kinds lead; the app-owned c
 
 Two separate choices, deliberately.
 
-**The provider** answers *how* a model is called, not which one. Two ship: the
+**The provider** answers *how* a model is called, not which one. The first two choices are the
 local `claude` CLI (the default) and `codex exec`. Claude's app-owned calls use one fresh Agent SDK
 query by default, with the one-shot `claude -p` transport retained as the
 [`MISSION_CLAUDE_TRANSPORT=print`](configuration.md) escape hatch. Codex's app-owned calls have the same
@@ -35,7 +35,7 @@ independent of which harness a card runs, which is the point - you can review a 
 Claude, or run the cheap jobs on the account that has quota left.
 
 A third provider, **Gemini**, is offered while the default-on `gemini-integration` [feature flag](feature-flags.md)
-is on. Its app-owned calls have two transports, chosen under **Gemini transport** on this page or with
+is on. Its one-shot calls have two transports, chosen under **Gemini transport** on this page or with
 [`MISSION_GEMINI_TRANSPORT`](configuration.md): `headless` (the default) runs the prompt through the
 Antigravity CLI (`agy`) on the operator's own Google sign-in, as a one-shot `agy acp --disable-telemetry`
 session in a private, throwaway agy directory, with no MCP server and every tool call agy asks about
@@ -46,11 +46,13 @@ evidence. `headless` needs agy 1.5.28 or newer and refuses an older one with the
 `headless` call agy refuses for its sign-in or account counts as an authentication failure, and agy's
 "Individual quota reached" reply counts as exhausted quota; neither is retried as a transient error.
 A job model id agy does not offer (such as a Gemini CLI id like `gemini-2.5-flash`) runs on agy's
-default model for the account. Mission Control never prompts for, stores, logs, or backs up Google credentials. Neither
-transport can bound a tool grant, so on Gemini the GitHub Inspector reviews the diff it is handed
-without repository tools, and a repository-reading Persona or the Local Inspector asks for Claude Code or
-Codex instead. Turning the flag off keeps every saved Gemini choice: each one is reported on its row and
-the next rung down runs until the flag comes back on.
+default model for the account. Mission Control never prompts for, stores, logs, or backs up Google credentials.
+
+The GitHub Inspector on Gemini reviews only the supplied diff. The [Local Inspector](inspector-and-shipping.md#local-inspector-preview)
+uses the same model setting with read-only repository tools on either transport. Settings shows
+sign-in and model fallback notices below the Inspector row. Disabling Gemini keeps the saved choice
+and blocks local review until you restore the flag or change providers. Repository-reading Personas
+still require Claude Code or Codex.
 
 **Factory Droid is not a background-job provider.** A tool-free boundary has not been established,
 so it is not offered in Settings > Models and no job launches it. An EC2-SSM host probe of Droid CLI

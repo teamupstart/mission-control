@@ -69,7 +69,7 @@
   "GET /api/inspector/findings": "400 {\"error\":\"pr must be a pull request key like owner/repo#123\"}",
   "GET /api/inspector/prs": "200 []",
   "GET /api/inspector/review-allowance": "400 {\"error\":\"pr must be a pull request key like owner/repo#123\"}",
-  "GET /api/inspector/status": "200 {\"model\":{\"id\":\"claude-sonnet-5\",\"source\":\"default\",\"unsupported\":null},\"runner\":{\"id\":\"claude\",\"source\":\"default\",\"unknown\":null}}",
+  "GET /api/inspector/status": "200 {\"localReviewCapability\":{\"authState\":\"not_applicable\",\"blocksExecution\":false,\"detail\":null,\"message\":null,\"status\":\"ready\",\"transport\":null},\"model\":{\"id\":\"claude-sonnet-5\",\"source\":\"default\",\"unsupported\":null},\"runner\":{\"id\":\"claude\",\"source\":\"default\",\"unknown\":null}}",
   "GET /api/instructions": "200 {\"default\":\"\",\"etag\":\"<digest>\",\"repositories\":{},\"residents\":\"\"}",
   "GET /api/instructions/resolved": "400 {\"error\":\"repoPath is required\"}",
   "GET /api/integrations/runtime": "200 {\"executable\":\"<path>\",\"kind\":\"node\"}",

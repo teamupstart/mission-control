@@ -780,6 +780,7 @@ import {
 import {
   getInspectorConfig,
   liveInspectorExecution,
+  resolveLocalInspectorCapability,
   setInspectorConfig,
 } from "./inspector/config.ts";
 import { grantInspectorReviews, inspectorReviewAllowance } from "./inspector/review-allowance.ts";
@@ -9763,8 +9764,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // browser, so a panel showing `config || default` would confidently print a model a
   // `MISSION_INSPECTOR_MODEL` in the daemon's environment is overriding.
   app.get("/api/inspector/status", async (c) => {
-    const { model, runner } = await liveInspectorExecution();
-    return c.json({ model, runner } satisfies InspectorStatus);
+    const execution = await liveInspectorExecution();
+    const localReviewCapability = await resolveLocalInspectorCapability({
+      execution,
+      offeredAgyModelIds: modelCatalogs?.cachedModelIds("gemini"),
+    });
+    return c.json({ model: execution.model, runner: execution.runner, localReviewCapability } satisfies InspectorStatus);
   });
 
   // --- LLM: which provider does the app's own offline work, and on which model ---

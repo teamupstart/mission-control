@@ -1,7 +1,7 @@
 import { useSettingsConfigRevision } from "./lib/settings-config-refresh.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { InspectorConfig, InspectorConfigPatch } from "@shared/protocol.ts";
-import type { InspectorInspection } from "@shared/types.ts";
+import type { InspectorInspection, InspectorStatus } from "@shared/types.ts";
 import type { ResolvedModel } from "@shared/model-choice.ts";
 import type { ResolvedLlmRunner } from "@shared/llm.ts";
 import {
@@ -42,6 +42,7 @@ export interface InspectorState {
    * would print a provider the Inspector is not using.
    */
   runner: ResolvedLlmRunner | null;
+  localReviewCapability?: InspectorStatus["localReviewCapability"];
   /**
    * Apply a patch, resolving to whether the daemon accepted it. Callers editing a field
    * ignore the boolean; Trust waits on it so it retires a staged repo only once its first
@@ -66,8 +67,7 @@ export interface InspectorState {
 export function useInspector(): InspectorState {
   const [config, setConfigState] = useState<InspectorConfig | null>(null);
   const [inspections, setInspections] = useState<InspectorInspection[]>([]);
-  const [model, setModel] = useState<ResolvedModel | null>(null);
-  const [runner, setRunner] = useState<ResolvedLlmRunner | null>(null);
+  const [resolved, setResolved] = useState<InspectorStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The config as last written, readable without making `update` depend on it (which
   // would rebuild the callback on every keystroke). This is what a revert restores.
@@ -109,10 +109,7 @@ export function useInspector(): InspectorState {
       // may have just changed - so it takes the same guard, or committing a model would
       // flash the old id back for a poll interval.
       if (writes.current !== at || writesInFlight.current > 0) return;
-      if (status) {
-        setModel(status.model);
-        setRunner(status.runner);
-      }
+      if (status) setResolved(status);
       if (c) setConfig(c);
     };
     void tick();
@@ -133,10 +130,7 @@ export function useInspector(): InspectorState {
     const at = (writes.current += 1);
     const [c, status] = await Promise.all([fetchInspectorConfig(), fetchInspectorStatus()]);
     if (writes.current !== at || writesInFlight.current > 0) return;
-    if (status) {
-      setModel(status.model);
-      setRunner(status.runner);
-    }
+    if (status) setResolved(status);
     if (c) setConfig(c);
   }, [setConfig]);
 
@@ -191,5 +185,10 @@ export function useInspector(): InspectorState {
     return true;
   }, []);
 
-  return { config, inspections, model, runner, update, refresh: reread, resolveFindings, error };
+  return {
+    config, inspections, update, refresh: reread, resolveFindings, error,
+    model: resolved?.model ?? null,
+    runner: resolved?.runner ?? null,
+    localReviewCapability: resolved?.localReviewCapability,
+  };
 }

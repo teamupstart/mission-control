@@ -8,7 +8,7 @@ import { once } from "node:events";
 
 const emit = value => process.stdout.write(JSON.stringify(value) + "\n");
 const tools = ["read", "search", "glob", "git_status", "git_diff", "git_show", "git_log", "git_blame"];
-async function review(mcp, prompt) {
+export async function review(mcp, prompt) {
   // The browser changes the live checkout after the capture event, then releases this fixture.
   let release = new URL("../repository-review-ready", import.meta.url);
   if (prompt.includes("E2E_LOCAL_CLEANUP_RESTART") || prompt.includes("E2E_LOCAL_INSPECTOR_RESTART")) {

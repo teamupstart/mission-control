@@ -354,8 +354,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // install) and Setup install, `herdr-app-open` to Setup service, and one `flagsKey` character to GET /api/setup/checks.
   // Hiding mode and detailMode by default updates hiddenDisplayItems and hiddenDisplayItemsSeed (4) in GET /api/ui/config.
   // GET /api/health advertises inbox-scout-reports-v1 for direct scout submissions to Inbox.
+  // GET /api/inspector/status includes localReviewCapability for Local Inspector readiness.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "06229201e6d65e00dbb75d4a42291cab02226d2992a9a3b9ef9154f8a29bb056");
+    "37d0e405c7cd1ec534af090529d32bb4a9c1117242ebc69f245066a7bcd51113");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -6,6 +6,7 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { InspectorVerdictSchema, type LocalInspectorFinding } from "../src/shared/inspector-review.ts";
 import { emptyWorkflowCommandView, type WorkflowCommandArtifactDescriptor } from "../src/shared/workflow.ts";
+import { personaRepositoryProviderRefusal, localInspectorCapabilityDiagnostic } from "../src/server/inspector/config.ts";
 import { planLocalReview } from "../src/server/inspector/verdict.ts";
 import { runCheck, type RunCheckInput } from "../src/server/workflows/checks.ts";
 import { seedGitHistory } from "./helpers/git-fixture.ts";
@@ -538,10 +539,15 @@ test("automatic Local Inspector distinguishes internal quota, query_budget, unsp
   }
 });
 
+test("the active Gemini Local Inspector leaves repository-reading Personas on Claude Code or Codex", () => {
+  assert.equal(personaRepositoryProviderRefusal(),
+    "Repository-reading Personas currently require Claude Code or Codex (Gemini is supported for Local Inspector reviews only). Choose Claude Code or Codex for this Persona in Settings > Models or on the Persona.");
+});
+
 test("automatic Local Inspector replaces opaque capability errors with actionable Gemini diagnostics", async () => {
   const input = preflight();
   const base = "1".repeat(40), head = "2".repeat(40), tree = "3".repeat(40);
-  const repair = "Local Inspector does not yet support Gemini (Antigravity CLI headless transport) in this build. Choose Claude Code or Codex for the Inspector in Settings > Models.";
+  const repair = localInspectorCapabilityDiagnostic("missing_binary", "gemini", "headless");
   const result = await runCheck({
     ...input,
     headSha: head,

@@ -114,7 +114,6 @@ function createBundledProviderWorkerRunner({ extraEnv = () => ({}), onSpawn } = 
         env: {
           ...launch.env,
           ...extraEnv(launch),
-          MISSION_GEMINI_LOCAL_INSPECTOR_TEST: "1",
         },
         stdio: ["pipe", "pipe", "pipe"],
       });
@@ -266,8 +265,6 @@ async function runGeminiSdkProbe() {
   assert.ok(gitBinary, "git must be installed");
   const useLocalhostFixture = process.argv.includes("--localhost-fixture");
   const model = flagValue("--model") ?? process.env.MISSION_GEMINI_PROBE_MODEL ?? "gemini-2.5-pro";
-  const priorGate = process.env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST;
-  process.env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST = "1";
 
   const fixture = await createProbeRepositoryFixture(gitBinary, "repository-provider-gemini-sdk-");
   let server;
@@ -448,8 +445,6 @@ async function runGeminiSdkProbe() {
       }),
     );
   } finally {
-    if (priorGate === undefined) delete process.env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST;
-    else process.env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST = priorGate;
     if (server) {
       server.closeAllConnections();
       await new Promise((r) => server.close(r));
@@ -467,8 +462,6 @@ async function runGeminiHeadlessProbe() {
     assert.ok(agyBinary, "agy must be installed for live --gemini-headless probe");
   }
   const model = flagValue("--model") ?? process.env.MISSION_GEMINI_PROBE_MODEL ?? "gemini-4-hydrogen-low";
-  const priorGate = process.env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST;
-  process.env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST = "1";
 
   const fixture = await createProbeRepositoryFixture(gitBinary, "repository-provider-gemini-headless-");
   try {
@@ -769,8 +762,6 @@ rl.on("close", () => {
       }),
     );
   } finally {
-    if (priorGate === undefined) delete process.env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST;
-    else process.env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST = priorGate;
     await rm(fixture.root, { recursive: true, force: true });
   }
 }

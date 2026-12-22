@@ -707,7 +707,7 @@ test("Continue and Tell it to push each queue one message and replay one headles
   overrideFeatureFlag(t, "workflow-inbox-cards", true);
   const h = await homeIn("preview-messages");
   const owner = registry.registerSdkSession({ id: `sdk:${randomUUID()}`, name: "Review", agent: "claude",
-    agentSessionId: randomUUID(), cwd: h.repo, repoRoot: h.repo, gitRoot: h.repo });
+    agentSessionId: randomUUID(), cwd: h.repo, repoRoot: h.repo, gitRoot: h.repo, initialState: "idle" });
   const runId = stoppedSessionRun("preview-messages", h.repo, owner.id, { block: false });
   store.setRunState(runId, "waiting_for_session", "persona_feedback", null);
   const manager = new WorkflowManager(registry, store);

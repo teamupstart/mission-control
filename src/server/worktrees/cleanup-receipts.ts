@@ -24,10 +24,10 @@ export function cleanupReceipt(id: string): CleanupReceipt | null {
   });
 }
 
-export function unresolvedCleanup(path: string): boolean {
+export function unresolvedCleanup(path: string, exceptRequest = ""): boolean {
   return !!openDb().prepare(`SELECT 1 FROM worktree_cleanup_targets JOIN worktree_cleanup_requests USING(request_id)
-    WHERE unresolved=1 AND json_extract(result, '$.path')=? AND json_extract(result, '$.outcome') IN ('running','uncertain')
-    LIMIT 1`).get(path);
+    WHERE unresolved=1 AND request_id <> ? AND json_extract(result, '$.path')=? AND json_extract(result, '$.outcome') IN ('running','uncertain')
+    LIMIT 1`).get(exceptRequest, path);
 }
 
 function prune(now: number) {

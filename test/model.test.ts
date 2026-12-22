@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import { residentModelSpendAvailable } from "../src/shared/resident-spend.ts";
-import { launchEffortLevels } from "../src/shared/harness-capabilities.ts";
+import { capabilitiesFor, launchEffortLevels } from "../src/shared/harness-capabilities.ts";
 import assert from "node:assert/strict";
 import {
   defaultWindowForModel,
@@ -15,7 +15,7 @@ import {
 
 test("Claude catalog leads with current Fable and Opus while preserving older choices", () => {
   assert.deepEqual(MODEL_CATALOG.claude.slice(0, 2).map(({ id }) => id), [
-    "claude-fable-5-1", "claude-opus-5-5",
+    "claude-fable-5-1", "claude-opus-5-6",
   ]);
   const opus5 = MODEL_CATALOG.claude.findIndex((choice) => choice.id === "claude-opus-5");
   const opus48 = MODEL_CATALOG.claude.findIndex((choice) => choice.id === "claude-opus-4-8");
@@ -27,13 +27,24 @@ test("Claude catalog leads with current Fable and Opus while preserving older ch
   assert.equal(MODEL_CATALOG.claude[opus48]?.hint, "previous-generation Opus");
 });
 
-test("Sonnet 5.5 is selectable with Claude effort levels, long context and reported spend", () => {
-  const id = "claude-sonnet-5-5";
-  assert.equal(MODEL_CATALOG.claude.find(choice => choice.id === id)?.label, "Sonnet 5.5");
-  assert.equal(modelLabel(id), "Sonnet 5.5");
-  assert.deepEqual(parseContextWindowSize(id), { size: 1_000_000, longContext: true });
-  assert.deepEqual(launchEffortLevels("claude", id), ["low", "medium", "high", "xhigh", "max"]);
-  assert.equal(residentModelSpendAvailable("claude", id), true);
+for (const [id, label] of [
+  ["claude-sonnet-5-5", "Sonnet 5.5"],
+  ["claude-opus-5-6", "Opus 5.6"],
+  ["claude-sonnet-5-6", "Sonnet 5.6"],
+] as const) {
+  test(`${label} is selectable with Claude effort levels, long context and reported spend`, () => {
+    assert.equal(MODEL_CATALOG.claude.find(choice => choice.id === id)?.label, label);
+    assert.equal(modelLabel(id), label);
+    assert.deepEqual(parseContextWindowSize(id), { size: 1_000_000, longContext: true });
+    assert.deepEqual(launchEffortLevels("claude", id), ["low", "medium", "high", "xhigh", "max"]);
+    assert.equal(residentModelSpendAvailable("claude", id), true);
+  });
+}
+
+test("Claude 5.6 advisor compatibility follows the model families", () => {
+  const advisor = capabilitiesFor("claude").advisor!;
+  assert.equal(advisor.weakerThan("opus", "claude-sonnet-5-6"), false);
+  assert.equal(advisor.weakerThan("sonnet", "claude-opus-5-6"), true);
 });
 
 test("Claude deep calls default to Opus 5.5 while cheaper tiers stay unchanged", () => {

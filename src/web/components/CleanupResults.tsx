@@ -5,6 +5,7 @@ import {
 import { checkOrdinaryCleanup, readCleanupHistory, readCleanupReceipt } from "../lib/api.ts";
 import { formatBytes } from "../lib/format.ts";
 import { CleanupContext, presence } from "./CleanupCases.tsx";
+import { ForceCleanup } from "./ForceCleanup.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { useClickToDismiss } from "./VoiceCardView.tsx";
 
@@ -20,7 +21,7 @@ function Batch({ receipt }: { receipt: CleanupReceipt }) {
     return count ? [count + " " + text] : [];
   }).join(", ");
   return <div className="wt-case-details">
-    <strong>{new Date(receipt.startedAt).toLocaleString()} · {summary}</strong>
+    <strong>{receipt.action === "force" && "Force removal · "}{new Date(receipt.startedAt).toLocaleString()} · {summary}</strong>
     {receipt.targets.map(t => <div key={t.id}>
       <code>{t.path || "Path unknown"}</code>
       {t.stagingPath && <div>Recovery location <code>{t.stagingPath}</code></div>}
@@ -76,23 +77,25 @@ export function CleanupResults({ state, selected, available, busy, setBusy }: {
   const dismiss = () => setResult(null);
   const visible = new Set(state.issues.map(i => i.id));
   const latest = page?.items.find(item => item.targets.some(t => visible.has(t.id)));
-  const pendingId = typeof result === "object" && result?.finishedAt === null ? result.requestId : null;
+  const pending = typeof result === "object" && result?.finishedAt === null ? result : null;
+  const pendingId = pending?.requestId;
+  const pendingAction = pending?.action;
 
   // The first history page may be unavailable or have moved past this attempt.
   // Refresh the receipt itself on notifications, with a fallback for missed events.
   useEffect(() => {
-    if (!pendingId) return;
+    if (!pendingId || !pendingAction) return;
     let stale = false;
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
-      const receipt = await readCleanupReceipt(pendingId);
+      const receipt = await readCleanupReceipt(pendingId, pendingAction);
       if (stale) return;
       setResult(receipt ?? unknownOutcome);
       if (receipt?.finishedAt === null) timer = setTimeout(refresh, 10_000);
     };
     void refresh();
     return () => { stale = true; clearTimeout(timer); };
-  }, [pendingId, state.receiptRevision]);
+  }, [pendingId, pendingAction, state.receiptRevision]);
 
   async function run(ids: string[]) {
     const targets = state.issues.flatMap(issue => ids.includes(issue.id) && issue.recovery
@@ -125,6 +128,7 @@ export function CleanupResults({ state, selected, available, busy, setBusy }: {
       </Tooltip>
       <span className="dim">Checks keep your files. Local storage cannot safely remove folders or reset Git checkouts. See Worktrees → Cleanup history.</span>
     </div>
+    <ForceCleanup state={state} busy={busy || !!pendingId} setBusy={setBusy} report={setResult} />
     {checking ? <p role="status">Checking worktrees…</p> : result ?
       <div className="wt-case" role="status" {...click(pendingId ? undefined : dismiss)}>
         {typeof result === "string" ? result : <Batch receipt={result} />}

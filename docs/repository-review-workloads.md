@@ -12,7 +12,7 @@ flowchart LR
   Harness[Workflow engine and repository review supervisor] --> Executor[LocalPersonaWorkloadExecutor]
   Executor --> Materializer[Injected artifact materializer]
   Materializer --> Lease[Verified sparse view lease]
-  Executor --> Provider[One Claude or Codex SDK session]
+  Executor --> Provider[Claude, Codex or Local Inspector Gemini worker]
   Provider <-->|stdio tools and repository bodies| MCP[Standalone repository MCP]
   MCP --> Reader[Shared policy and bounded reader]
   Reader --> Git[Private bare Git wrapper]
@@ -605,7 +605,7 @@ contract](https://developers.openai.com/api/docs/guides/structured-outputs) whil
 later result kinds. Null optional fields normalize to absence without changing stored Workflow
 schemas. The repository's provider-schema registry tests both rendering and parsing.
 
-The dedicated adapters use the installed Claude Agent SDK and Codex SDK. They start one session
+The Claude and Codex adapters use the installed Claude Agent SDK and Codex SDK. They start one session
 in an empty temporary home and working directory, use native image inputs and structured output,
 and close the provider/MCP before releasing the view. They do not widen `LlmRunner`.
 
@@ -680,6 +680,36 @@ It uses the real installed SDK/CLI paths against localhost model fixtures, spend
 tokens, and verifies native images, multiple calls, exact callable inventories, matching line,
 raw-byte and diff ranges, terminal results, cancellation and lease release. The source MCP and
 reader tests run without provider binaries. `npm run smoke` verifies both built MCP entrypoints.
+
+### Gemini Local Inspector workers
+
+Ordinary and serial `inspector_review` workloads support both [Gemini transports](configuration.md#gemini-local-inspector).
+Repository-reading Personas (`persona_review`) still require Claude Code or Codex. The worker
+gets the repository MCP descriptor through the launch contract and the MCP process gets no
+provider credentials. Both workers require audited repository evidence before accepting a pass.
+
+- `sdk` uses `@google/genai` and the MCP client. It checks the eight-tool inventory, runs
+  bounded tool turns and requests a final structured response without tools.
+- `headless` runs `agy acp` in an empty working directory with a private `--gemini-dir`.
+  It preserves the user's home for Google login, disables client filesystem and terminal
+  capabilities and stays in default permission mode. Mission Control approves only allowed
+  repository MCP requests. This is best-effort ACP permission denial. Unlike Claude's
+  disabled built-ins or Codex's read-only sandbox, it depends on agy asking permission.
+  The prompt carries the schema and a malformed verdict gets at most one repair turn.
+
+`GET /api/inspector/status` returns `localReviewCapability` from the workflow preflight helper.
+It checks local credentials or CLI availability and version, and reads cached model IDs without
+calling a model. An uncached catalog cannot confirm availability. An unoffered headless model
+falls back to the account default. Only `blocksExecution: true` stops preflight.
+`authState: "unverified"` means the next review checks authentication. A failed login can
+report `unavailable` with `blocksExecution: false`. After reauthentication a successful review
+clears the warning. The daemon remembers these results in memory, invalidates them on provider
+or transport changes and associates SDK results with the credential digest.
+
+Completed and failed multi-turn workloads record known usage across turns against the actual
+model when identified. Only confirmed `api` billing is eligible for Standard API pricing.
+`quota-only`, `unknown` and missing billing remain unpriced (`costUsd: null`). Exhausted quota
+blocks review without an automatic retry. Transient capacity failures can use bounded backoff.
 
 ## Provider sign-in
 

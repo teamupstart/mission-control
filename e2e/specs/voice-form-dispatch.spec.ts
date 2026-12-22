@@ -1295,17 +1295,19 @@ test("Voice Dispatch asynchronous off-page stream lookup handles page-load failu
 
   const ready = offered(page);
   await page.reload();
-  const listener = await activityListener(daemon);
+  await using listener = await activityListener(daemon, page);
   await ready;
   await expect(page.getByRole("button", { name: /Keep awake/ })).toContainText("live", { timeout: 20_000 });
 
   // Open Dispatch and keep page 2 requests controllable.
   let mode: "fail" | "delay" | "pass" = "fail";
   let releaseDelayed: (() => void) | null = null;
-  let delayedHit: (() => void) | null = null;
-  const waitForDelayedHit = () => new Promise<void>((resolve) => {
-    delayedHit = resolve;
-  });
+  const waitForDelayedHit = async () => {
+    await expect.poll(() => releaseDelayed, "Voice Dispatch must request the next open stream page").not.toBeNull();
+    const release = releaseDelayed!;
+    releaseDelayed = null;
+    return release;
+  };
 
   await page.route("**/api/work-streams?status=open*", async (route) => {
     if (mode === "fail") {
@@ -1317,7 +1319,6 @@ test("Voice Dispatch asynchronous off-page stream lookup handles page-load failu
       return;
     }
     if (mode === "delay") {
-      delayedHit?.();
       await new Promise<void>((resolve) => {
         releaseDelayed = resolve;
       });
@@ -1369,17 +1370,16 @@ test("Voice Dispatch asynchronous off-page stream lookup handles page-load failu
   await page.reload();
   await ready2;
   await expect(page.getByRole("button", { name: /Keep awake/ })).toContainText("live", { timeout: 20_000 });
-  const hitPromise = waitForDelayedHit();
   await listener.nextCapture();
   await listener.final("Dispatch put it in Offpage Billing");
   await expect(dialog).toBeVisible();
-  await hitPromise;
+  const releaseManual = await waitForDelayedHit();
   // Operator manually picks Stream 01 while the async page-2 lookup is still in flight.
   await wsCombo.click();
   await page.getByRole("option", { name: /Stream 01/ }).click();
   await expect(wsCombo).toContainText("Stream 01");
   // Now release the delayed page-2 response -> stale generation guard drops it, Stream 01 stays selected.
-  releaseDelayed?.();
+  releaseManual();
   await page.waitForTimeout(300);
   await expect(wsCombo).toContainText("Stream 01");
 
@@ -1407,14 +1407,13 @@ test("Voice Dispatch asynchronous off-page stream lookup handles page-load failu
   await ready5;
   await expect(page.getByRole("button", { name: /Keep awake/ })).toContainText("live", { timeout: 20_000 });
   mode = "delay";
-  const rollbackHitPromise = waitForDelayedHit();
   await listener.nextCapture();
   await listener.activity("words", "Dispatch put it in Offpage Billing");
   await listener.activity("pause");
   await expect(dialog).toBeVisible();
-  await rollbackHitPromise;
+  const releaseRollback = await waitForDelayedHit();
   await listener.final("Dispatch");
-  releaseDelayed?.();
+  releaseRollback();
   await page.waitForTimeout(300);
   await expect(wsCombo).toContainText("Default");
 
@@ -1429,11 +1428,10 @@ test("Voice Dispatch asynchronous off-page stream lookup handles page-load failu
     if (req.url().endsWith("/api/tasks") && req.method() === "POST") taskPostsWhileDelayed += 1;
   };
   page.on("request", onTaskRequest);
-  const submitHitPromise = waitForDelayedHit();
   await listener.nextCapture();
   await listener.final("Dispatch fix checkout in Offpage Billing and send it");
   await expect(dialog).toBeVisible();
-  await submitHitPromise;
+  const releaseSubmit = await waitForDelayedHit();
   // Give the form adapter a beat while page 2 is still blocked: submission must stay held.
   await page.waitForTimeout(400);
   expect(taskPostsWhileDelayed).toBe(0);
@@ -1441,7 +1439,7 @@ test("Voice Dispatch asynchronous off-page stream lookup handles page-load failu
   await expect(dialog.getByRole("button", { name: "Dispatch now" })).toBeDisabled();
 
   // Release page 2 -> Offpage Billing resolves and submission carries the exact offPageId.
-  releaseDelayed?.();
+  releaseSubmit();
   await expect(wsCombo).toContainText("Offpage Billing");
   await dialog.getByRole("combobox", { name: "After work", exact: true }).selectOption("__none");
   const dispatchNowBtn = dialog.getByRole("button", { name: "Dispatch now" });

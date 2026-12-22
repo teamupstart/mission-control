@@ -505,6 +505,11 @@ export class WorktreeSweep {
   }
 
   private capabilityEpoch = 0;
+  private readonly invalidations = new Set<() => void>();
+
+  onCleanupInvalidated(release: () => void) {
+    this.invalidations.add(release);
+  }
 
   get cleanupEpoch() { return this.capabilityEpoch; }
 
@@ -517,6 +522,7 @@ export class WorktreeSweep {
 
   async refreshCapability(): Promise<void> {
     this.capabilityEpoch++;
+    for (const release of this.invalidations) release();
     this.observation++;
     this.leadingRecovery = null;
     this.revalidating = null;

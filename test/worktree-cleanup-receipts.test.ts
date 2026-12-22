@@ -10,6 +10,8 @@ import {
   unresolvedCleanup,
 } from "../src/server/worktrees/cleanup-receipts.ts";
 import { CleanupHistory, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, type CleanupTargetResult } from "../src/shared/worktree-automatic-cleanup.ts";
+import { removeReviewed } from "../src/server/worktrees/force-removal.ts";
+import { tempDir } from "./temp-root.mjs";
 
 test("receipt tables trigger a recovery backup before upgrading schema 181", () => {
   openDb().exec("DROP TABLE worktree_cleanup_targets; DROP TABLE worktree_cleanup_requests; PRAGMA user_version=181");
@@ -95,4 +97,47 @@ test("receipt recovery protects only running and uncertain paths across restarts
   assert.deepEqual(retained.items.map(r => r.requestId), [pending, interrupted]);
   assert.equal(cleanupRequest(ids[0]!), undefined);
   assertProtection();
+});
+
+test("force receipts preserve owner observations and fence every incomplete removal across restart", async () => {
+  openDb();
+  const root = tempDir("force-outcomes-");
+  const now = Date.now();
+  const requestId = crypto.randomUUID();
+  const observations = [
+    { kind: "leftover", presence: "unregistered", reason: "filesRemain" },
+    { kind: "pool-slot", presence: "missing", reason: "slotRemains" },
+    { kind: "holding-entry", presence: "unknown", reason: "manifestRemains" },
+    { kind: "task-checkout", presence: "registered", reason: "recordsRemain" },
+  ] as const;
+  const targets = observations.map(({ kind }, i): CleanupTargetResult => ({
+    id: String(i).repeat(64), generation: "a".repeat(64), caseId: "b".repeat(64),
+    path: join(root, kind), repository: null, kind, presence: "registered",
+    outcome: "ready", reason: "verified", updatedAt: now, freedBytes: null,
+  }));
+  acceptCleanup({ requestId, action: "force", targets }, "selection", "consent", targets, now);
+  for (const [i, target] of targets.entries()) {
+    const { presence, reason } = observations[i]!;
+    const stagingPath = join(root, "stage", target.kind);
+    const journal = (row: CleanupTargetResult) => recordCleanupTarget(requestId, row);
+    const result = await removeReviewed(target, {
+      loss: { branch: null, files: 1, ignored: 0, unpublished: 0, unlock: false, heldCopy: false },
+      fingerprint: target.id, inspect: async () => target.id, stagingPath,
+      async remove() {
+        const running = cleanupReceipt(requestId)!.targets[i]!;
+        assert.equal(running.outcome, "running");
+        assert.equal(running.stagingPath, stagingPath);
+        return { presence, reason };
+      },
+      [Symbol.dispose]() {},
+    }, target.id, () => true, journal);
+    assert.deepEqual(result, { ...target, outcome: "uncertain", presence, reason, stagingPath });
+    journal(result);
+  }
+  const receipt = finishCleanup(requestId, now);
+  closeDb();
+  openDb();
+  recoverCleanupReceipts(now);
+  assert.deepEqual(cleanupReceipt(requestId), receipt);
+  for (const target of targets) assert.equal(unresolvedCleanup(target.path), true);
 });

@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44918 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44969 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1824,6 +1824,7 @@ Source: docs/worktrees-and-checks.md#settings--worktrees
 - Resource protected by organization SAML enforcement: \`docs/troubleshooting.md#resource-protected-by-organization-saml-enforcement\`
 - A desktop binary update is unavailable or fails verification: \`docs/troubleshooting.md#a-desktop-binary-update-is-unavailable-or-fails-verification\`
 - Mission Control quits right after an update, or an update keeps rolling back: \`docs/troubleshooting.md#mission-control-quits-right-after-an-update-or-an-update-keeps-rolling-back\`
+- The Dock offers "Stop running in background" for an app I quit: \`docs/troubleshooting.md#the-dock-offers-stop-running-in-background-for-an-app-i-quit\`
 - Mission Control is not open anymore, or an update relaunch fails: \`docs/troubleshooting.md#mission-control-is-not-open-anymore-or-an-update-relaunch-fails\`
 - A repository-enabled Persona is blocked: \`docs/troubleshooting.md#a-repository-enabled-persona-is-blocked\`
 - SDK sessions, checks or Git subprocesses run slowly on macOS: \`docs/troubleshooting.md#sdk-sessions-checks-or-git-subprocesses-run-slowly-on-macos\`
@@ -1901,4 +1902,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "139ba49240c1f9322c24adab0f48c34073c8e51338ddffd0666d3377536e6593";
+export const COPILOT_DIGEST_HASH = "2589efad5365f00b3020f135949bb4565933c7fa76f33983854661c1115bfcd6";

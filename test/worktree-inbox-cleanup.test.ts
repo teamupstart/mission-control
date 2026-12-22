@@ -45,6 +45,7 @@ import { Registry } from "../src/server/registry.ts";
 import { ReviewManager } from "../src/server/reviews.ts";
 import { buildApp } from "../src/server/routes.ts";
 import { TaskManager } from "../src/server/tasks.ts";
+import { taskResourceGeneration } from "../src/server/task-resource-generation.ts";
 import { REPORT_ONLY_ELIGIBLE } from "../src/server/task-worktree-retention.ts";
 import { CheckLeaseManager, CheckLeaseStore } from "../src/server/workflows/check-lease.ts";
 import { WorktreeSweep } from "../src/server/worktrees/automatic-cleanup.ts";
@@ -60,6 +61,7 @@ import { canonicalWorktreePath } from "../src/server/worktrees/path.ts";
 import { cleanupReceipt, unresolvedCleanup } from "../src/server/worktrees/cleanup-receipts.ts";
 import { OrdinaryCleanup } from "../src/server/worktrees/ordinary-cleanup.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
+import { deferred } from "./helpers/deferred.ts";
 import { reserveWorktreeUse } from "../src/server/worktrees/use-reservation.ts";
 import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkLinkedWorktree, mkOriginAndClone, seedGitRepo } from "./helpers/git-fixture.ts";
@@ -789,13 +791,14 @@ test("refuses active-task for every non-terminal task status on both task-checko
   }
 });
 
-test("refuses both live occupants and unknown-occupancy as code 'occupied' across all 6 classes", async (t) => {
+async function sixOwnerFixture(t: TestContext) {
   const h = createHarness(t);
   const { clone } = mkOriginAndClone("inbox-occupancy-");
   const taskWt = mkLinkedWorktree(clone, "feat/occ-task", join(h.dir, "occ-task"));
-  const task = makeTask({ repoRoot: clone, worktreePath: taskWt, status: "done" });
+  const task = makeTask({ repoRoot: clone, worktreePath: taskWt, branch: "feat/occ-task", status: "done" });
   h.registry.upsertTask(task);
   insertRetentionRow(task.id, "unpushed commits");
+  db.prepare("UPDATE task_worktree_retention SET generation=? WHERE task_id=?").run(taskResourceGeneration(task), task.id);
 
   // Quarantined pool slot
   const acquiredSlot = await h.manager.acquire({
@@ -803,8 +806,7 @@ test("refuses both live occupants and unknown-occupancy as code 'occupied' acros
     baseSha: gitIn(clone, "rev-parse", "HEAD"),
     owner: { kind: "manual", key: "inbox-occ-slot-owner" },
   });
-  assert.equal(acquiredSlot.outcome, "acquired");
-  if (acquiredSlot.outcome !== "acquired") return;
+  assert.ok(acquiredSlot.outcome === "acquired");
   db.prepare(`
     UPDATE worktree_slots
     SET state = 'quarantined', active_lease_id = NULL, active_owner_kind = NULL, active_owner_key = NULL,
@@ -840,12 +842,19 @@ test("refuses both live occupants and unknown-occupancy as code 'occupied' acros
   h.setIssues([
     makeIssue({ id: taskId, targetKind: "task-checkout", path: taskWt }),
     makeIssue({ id: slotId, targetKind: "pool-slot", sweepClass: "pool-lease", path: acquiredSlot.lease.path }),
-    makeIssue({ id: leftId, targetKind: "leftover", path: leftoverDir }),
-    makeIssue({ id: regId, targetKind: "registered-leftover", path: regDir }),
+    makeIssue({ id: leftId, targetKind: "leftover", path: leftoverDir, repoRoot: clone }),
+    makeIssue({ id: regId, targetKind: "registered-leftover", path: regDir, repoRoot: clone }),
     makeIssue({ id: unknownId, targetKind: "unknown-repository", path: unknownDir }),
     makeIssue({ id: holdId, targetKind: "holding-entry", path: "/state/worktrees/200-abcdef12" }),
   ]);
 
+  return { h, clone, taskWt, acquiredSlot, leftoverDir, regDir, unknownDir, holdingContent,
+    allIds, leftId, slotId, regId, unknownId };
+}
+
+test("refuses both live occupants and unknown-occupancy as code 'occupied' across all 6 classes", async (t) => {
+  const { h, clone, taskWt, acquiredSlot, leftoverDir, regDir, unknownDir, holdingContent,
+    allIds, leftId, slotId, regId, unknownId } = await sixOwnerFixture(t);
   // Case A: live occupants across all 6 classes
   h.setOccupancy(async (paths) => new Map(paths.map((p) => [p, {
     status: "known" as const,
@@ -1347,13 +1356,15 @@ test("ordinary cleanup binds the reviewed case, durably refuses purge and replay
   }
   const preview = await post("preview", request);
   assert.equal(preview.status, 200);
+  assert.equal((await post("preview", { ...request, action: "force" })).status, 409);
   const review = await preview.json() as { token: string; targets: { reason: string }[] };
   assert.equal(review.targets[0]?.reason, "holding");
   for (const invalid of [
-    { action: "force" }, { path: source }, { targets: [target, target] }, { targets: [{ ...target, id: "*" }] },
+    { action: "force", removeEmpty: true }, { path: source }, { targets: [target, target] }, { targets: [{ ...target, id: "*" }] },
     { targets: Array.from({ length: 129 }, (_, i) => ({ ...target, id: i.toString(16).padStart(64, "0") })) },
   ]) assert.equal((await post("preview", { ...request, ...invalid })).status, 400);
   const execute = { requestId: request.requestId, action: request.action, token: review.token };
+  assert.equal((await post("execute", { ...execute, action: "force" })).status, 409);
   assert.equal((await post("execute", { ...execute, requestId: crypto.randomUUID() })).status, 409);
   const [response, concurrent] = await Promise.all([post("execute", execute), post("execute", execute)]);
   assert.equal(response.status, 200);
@@ -1440,7 +1451,6 @@ test("ordinary review expires, cannot transfer across clients or restart, and sk
 test("ordinary cleanup checks only a selected Git position, preserving local work, siblings and retention", async t => {
   overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
   const h = createHarness(t);
-  const { taskResourceGeneration } = await import("../src/server/task-resource-generation.ts");
   const { clone } = mkOriginAndClone("ordinary-primary-");
   const secondary = mkOriginAndClone("ordinary-secondary-").clone;
   const path = mkLinkedWorktree(clone, "chosen", join(h.dir, "chosen"));
@@ -2048,4 +2058,656 @@ test("ordinary removal never displaces a substitute at the initial capture renam
   assert.equal(inode(other), replacement);
   assert.equal(readFileSync(join(other, "sentinel"), "utf8"), "unrelated");
   assert.deepEqual(await execute(review), receipt);
+});
+
+function cleanupPost(h: Harness, step: string, data: unknown) {
+  return h.app.request("/api/worktrees/inbox-cleanup/" + step, {
+    method: "POST", headers: LOOPBACK_HEADERS, body: JSON.stringify(data),
+  });
+}
+
+test("force review refuses all six shared owners at preview and execution without accepting a receipt", async t => {
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const { h, clone, taskWt, acquiredSlot, leftoverDir, regDir, unknownDir, holdingContent } = await sixOwnerFixture(t);
+  const { path, slotId } = acquiredSlot.lease;
+  const snapshot = () => ({
+    directories: [taskWt, path, leftoverDir, regDir, unknownDir, holdingContent].map(dir => statSync(dir, { bigint: true }).ino),
+    contents: [join(leftoverDir, "file.txt"), join(regDir, "dirty.txt"), join(unknownDir, "work.txt"),
+      join(holdingContent, "left.txt"), join(holdingContent, "../manifest.json")].map(file => readFileSync(file, "utf8")),
+    slot: h.manager.store.slot(slotId),
+    registrations: gitIn(clone, "worktree", "list", "--porcelain"),
+    refs: gitIn(clone, "show-ref"),
+  });
+  const before = snapshot();
+  const expected = {
+    "task-checkout": "position", "pool-slot": "lease", leftover: "custody",
+    "registered-leftover": "registration", "unknown-repository": "provenance", "holding-entry": "holding",
+  };
+  const { issues } = await h.sweep.revalidateAttention();
+  assert.deepEqual(issues.map(i => i.targetKind).sort(), Object.keys(expected).sort());
+  for (const issue of issues) {
+    const requestId = crypto.randomUUID();
+    const targets = [{ id: issue.id, generation: issue.recovery!.generation }];
+    const response = await cleanupPost(h, "preview", { requestId, action: "force", targets });
+    assert.equal(response.status, 200, issue.targetKind);
+    const review = await response.json() as CleanupReview;
+    assert.deepEqual(review.targets.map(row => [row.kind, row.outcome, row.reason]),
+      [[issue.targetKind, "blocked", expected[issue.targetKind]]]);
+    const execute = await cleanupPost(h, "execute", { action: "force", requestId, token: review.token });
+    assert.equal(execute.status, 409, issue.targetKind);
+    assert.equal(cleanupReceipt(requestId), null);
+    assert.deepEqual(snapshot(), before, issue.targetKind);
+  }
+});
+
+test("force review refuses unsupported shared storage at both routes, even for dirty leftovers", async t => {
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const h = createHarness(t);
+  h.registry.applyDiscovery([]);
+  const path = join(h.taskRoot, "protected");
+  mkdirSync(path);
+  writeFileSync(join(path, ".hidden"), "unpublished");
+  utimesSync(path, HOUR_AGO, HOUR_AGO);
+  h.setIssues([makeIssue({ id: leftoverCleanupIssueId("task/protected"), targetKind: "leftover", path,
+    repoRoot: null, risks: ["local-changes"] })]);
+  const issue = (await h.sweep.revalidateAttention()).issues.find(row => row.path === path)!;
+  const request = { requestId: crypto.randomUUID(), action: "force",
+    targets: [{ id: issue.id, generation: issue.recovery!.generation }] };
+  const response = await cleanupPost(h, "preview", request);
+  assert.equal(response.status, 200);
+  const review = await response.json() as CleanupReview;
+  assert.equal(review.targets[0]?.outcome, "blocked");
+  assert.equal((await cleanupPost(h, "execute", { action: "force", requestId: request.requestId, token: review.token })).status, 409);
+  assert.equal(cleanupReceipt(request.requestId), null);
+  assert.equal(readFileSync(join(path, ".hidden"), "utf8"), "unpublished");
+});
+
+test("force review limits pins across independent selections and recovers capacity on cancellation", async t => {
+  const { h, issue } = await emptyCase(t);
+  const state = h.sweep.attentionState();
+  const limit = WORKTREE_CLEANUP_ISSUE_LIMIT;
+  const key = (i: number) => i.toString(16).padStart(64, "0");
+  const rows = Array.from({ length: limit + 1 }, (_, i) => {
+    const path = join(h.taskRoot, "candidate-" + i);
+    mkdirSync(path);
+    return { ...issue, id: key(i), path, recovery: { ...issue.recovery!, presence: "unregistered" as const,
+      generation: key(1000 + i), physical: key(2000 + i), caseId: key(3000 + i) } };
+  });
+  // A newly visible checkout can need a review while earlier pages remain pinned.
+  let page = rows.slice(0, limit);
+  t.mock.method(h.sweep, "attentionState", () => ({ ...state, issues: page }));
+  t.mock.method(h.sweep, "revalidateAttention", async () => h.sweep.attentionState());
+  const pinned = new Set<string>();
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true, Date.now, {
+    leftover: {
+      supports: row => rows.some(r => r.path === row.path),
+      pin({ path }) {
+        pinned.add(path);
+        return {
+          fingerprint: path, inspect: async () => path, stagingPath: join(h.dir, "stage", basename(path)),
+          loss: { branch: null, files: 0, ignored: 0, unpublished: null, unlock: false, heldCopy: false },
+          [Symbol.dispose]() { pinned.delete(path); },
+          async remove() { assert.fail("capacity checks must never remove a checkout"); },
+        };
+      },
+    },
+  });
+  const prepare = async (selection: typeof rows) => {
+    const targets = selection.map(r => ({ id: r.id, generation: r.recovery.generation }));
+    const review = await service.prepare({ requestId: crypto.randomUUID(), action: "force", targets }, "local");
+    assert.deepEqual(review.targets.map(row => row.outcome), targets.map(() => "ready"));
+    return review;
+  };
+  const first = await prepare(page.slice(0, 1));
+  const second = await prepare(page.slice(1));
+  assert.equal(pinned.size, limit);
+  page = rows.slice(limit);
+  await assert.rejects(prepare(page), { status: 503, code: "unavailable", message: /Too many pinned worktrees/ });
+  assert.equal(pinned.size, limit);
+  assert.ok(!pinned.has(page[0]!.path));
+  service.cancel(first, "local");
+  assert.equal(pinned.size, limit - 1);
+  assert.ok(!pinned.has(rows[0]!.path));
+  const replacement = await prepare(page);
+  assert.equal(pinned.size, limit);
+  assert.ok(pinned.has(page[0]!.path));
+  service.cancel(second, "local");
+  service.cancel(replacement, "local");
+  assert.equal(pinned.size, 0);
+});
+
+test("force review releases resources after a thrown pin and invalid loss, then confirms only the eligible peer", async t => {
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const { cleanupRetryPaused, worktreeCleanupReserved } = await import("../src/server/worktrees/use-reservation.ts");
+  const h = createHarness(t);
+  const { clone } = mkOriginAndClone("force-preparation-");
+  const checkout = (name: string) => mkLinkedWorktree(clone, name, join(h.taskRoot, name));
+  const unavailable = checkout("pin-error");
+  const invalid = checkout("invalid-loss");
+  const peer = checkout("eligible");
+  const paths = [unavailable, invalid, peer];
+  for (const path of paths) writeFileSync(join(path, "draft"), basename(path));
+  h.setIssues(paths.map(path => makeIssue({ path, repoRoot: clone, targetKind: "registered-leftover",
+    id: registeredCleanupIssueId("task/" + basename(path)) })));
+  const { issues } = await h.sweep.revalidateAttention();
+  const targets = paths.map(path => {
+    const issue = issues.find(row => row.path === path)!;
+    return { id: issue.id, generation: issue.recovery!.generation };
+  });
+  const attempted: string[] = [];
+  const disposed: string[] = [];
+  const removals: string[] = [];
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true, Date.now, {
+    "registered-leftover": {
+      supports: row => paths.includes(row.path),
+      pin({ path }) {
+        attempted.push(path);
+        if (path === unavailable) throw new Error("cannot acquire checkout handle");
+        const inspect = () => readFileSync(join(path, "draft"), "utf8");
+        return {
+          fingerprint: inspect(), inspect: async () => inspect(), stagingPath: join(h.dir, "stage", basename(path)),
+          loss: { branch: basename(path), files: path === invalid ? -1 : 1, ignored: 0,
+            unpublished: 0, unlock: false, heldCopy: false },
+          [Symbol.dispose]() { disposed.push(path); },
+          async remove(live) {
+            removals.push(path);
+            if (path !== peer || !live()) return "changed";
+            gitIn(clone, "worktree", "remove", "--force", peer);
+            return "removed";
+          },
+        };
+      },
+    },
+  });
+  const requestId = crypto.randomUUID();
+  const review = await service.prepare({ requestId, action: "force", targets }, "local");
+  assert.deepEqual(attempted, paths);
+  assert.deepEqual(review.targets.map(row => [row.path, row.outcome, row.reason, row.loss?.files]), [
+    [unavailable, "blocked", "inspection", undefined], [invalid, "blocked", "inspection", undefined],
+    [peer, "ready", "verified", 1],
+  ]);
+  assert.deepEqual(disposed, [invalid]);
+  assert.deepEqual(targets.map(row => cleanupRetryPaused(row.generation)), [false, false, true]);
+  assert.equal(worktreeCleanupReserved(paths), false);
+  assert.deepEqual(removals, []);
+  assert.equal(readFileSync(join(peer, "draft"), "utf8"), "eligible");
+
+  const receipt = await service.execute({ requestId, action: "force", token: review.token }, "local");
+  assert.deepEqual(receipt.targets.map(row => [row.path, row.outcome, row.reason]), [
+    [unavailable, "blocked", "inspection"], [invalid, "blocked", "inspection"], [peer, "removed", "permanent"],
+  ]);
+  assert.deepEqual(cleanupReceipt(requestId), receipt);
+  assert.deepEqual(removals, [peer]);
+  assert.deepEqual(disposed, [invalid, peer]);
+  assert.ok(targets.every(row => !cleanupRetryPaused(row.generation)));
+  assert.equal(worktreeCleanupReserved(paths), false);
+  assert.equal(existsSync(peer), false);
+  for (const path of [unavailable, invalid]) assert.equal(readFileSync(join(path, "draft"), "utf8"), basename(path));
+});
+
+async function pendingForceCase(t: TestContext) {
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const h = createHarness(t);
+  const { clone } = mkOriginAndClone("force-pending-");
+  const path = mkLinkedWorktree(clone, "pending", join(h.taskRoot, "pending"));
+  writeFileSync(join(path, "draft"), "keep");
+  h.setIssues([makeIssue({ id: registeredCleanupIssueId("task/pending"), targetKind: "registered-leftover",
+    path, repoRoot: clone })]);
+  const issue = (await h.sweep.revalidateAttention()).issues.find(row => row.path === path)!;
+  const generation = issue.recovery!.generation;
+  return { h, path, issue, generation };
+}
+
+test("force admission skips a matching checkout when capability changes during asynchronous inspection", async t => {
+  const { h, path, issue, generation } = await pendingForceCase(t);
+  const inspecting = deferred();
+  const resume = deferred();
+  const fingerprint = () => readFileSync(join(path, "draft"), "utf8");
+  const identity = statSync(path, { bigint: true }).ino;
+  let removals = 0;
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true, Date.now, {
+    "registered-leftover": {
+      supports: row => row.path === path,
+      pin: () => ({
+        fingerprint: fingerprint(), stagingPath: join(h.dir, "stage"),
+        loss: { branch: "pending", files: 1, ignored: 0, unpublished: 0, unlock: false, heldCopy: false },
+        async inspect() {
+          inspecting.resolve();
+          await resume.promise;
+          return fingerprint();
+        },
+        async remove() { removals++; return "removed"; },
+        [Symbol.dispose]() {},
+      }),
+    },
+  });
+  const requestId = crypto.randomUUID();
+  const review = await service.prepare({ requestId, action: "force", targets: [{ id: issue.id, generation }] }, "local");
+  assert.equal(review.targets[0]?.outcome, "ready");
+  const execution = service.execute({ requestId, action: "force", token: review.token }, "local");
+  // A premature completion must fail the pending assertion instead of hanging the test.
+  await Promise.race([inspecting.promise, execution]);
+  try {
+    assert.equal(cleanupReceipt(requestId)?.targets[0]?.outcome, "pending");
+    await h.sweep.refreshCapability();
+  } finally {
+    resume.resolve();
+  }
+  const receipt = await execution;
+  assert.equal(removals, 0);
+  assert.deepEqual(receipt.targets.map(r => [r.path, r.outcome, r.reason]), [[path, "skipped", "changed"]]);
+  assert.deepEqual(cleanupReceipt(requestId), receipt);
+  assert.equal(statSync(path, { bigint: true }).ino, identity);
+  assert.equal(fingerprint(), "keep");
+});
+
+test("force cancellation authenticates the review and releases pins on cancel, timeout and invalidation", async t => {
+  const { cleanupRetryPaused } = await import("../src/server/worktrees/use-reservation.ts");
+  const { h, path, issue, generation } = await pendingForceCase(t);
+  const disposed: string[] = [];
+  let removals = 0;
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true, Date.now, {
+    "registered-leftover": {
+      supports: row => row.path === path,
+      pin() {
+        const id = crypto.randomUUID();
+        return {
+          fingerprint: id, inspect: async () => id, stagingPath: join(h.dir, id),
+          loss: { branch: "pending", files: 1, ignored: 0, unpublished: 0, unlock: false, heldCopy: false },
+          [Symbol.dispose]() { disposed.push(id); },
+          async remove() { removals++; return "uncertain"; },
+        };
+      },
+    },
+  });
+  // The route constructs its own coordinator with no enabled owners. Forward
+  // to the same implementation with a fixture owner, preserving all HTTP arguments.
+  t.mock.method(OrdinaryCleanup.prototype, "prepare", service.prepare.bind(service));
+  t.mock.method(OrdinaryCleanup.prototype, "cancel", service.cancel.bind(service));
+  t.mock.method(OrdinaryCleanup.prototype, "execute", service.execute.bind(service));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const release of ["cancel", "timeout", "invalidation"]) {
+    const requestId = crypto.randomUUID();
+    const before = disposed.length;
+    const response = await cleanupPost(h, "preview", { requestId, action: "force", targets: [{ id: issue.id, generation }] });
+    assert.equal(response.status, 200);
+    const { token, targets } = await response.json() as CleanupReview;
+    assert.equal(targets[0]?.outcome, "ready");
+    const approval = { requestId, action: "force", token };
+    assert.equal(cleanupRetryPaused(generation), true);
+    if (release === "cancel") {
+      for (const wrong of [{ token: "0".repeat(64) }, { action: "ordinary" }]) {
+        assert.equal((await cleanupPost(h, "cancel", { ...approval, ...wrong })).status, 409);
+        assert.equal(disposed.length, before);
+        assert.equal(cleanupRetryPaused(generation), true);
+      }
+      const cancelled = await cleanupPost(h, "cancel", approval);
+      assert.equal(cancelled.status, 200);
+      assert.deepEqual(await cancelled.json(), { ok: true });
+    } else if (release === "timeout") {
+      t.mock.timers.tick(120_000);
+    } else {
+      await h.sweep.refreshCapability();
+    }
+    assert.equal(disposed.length, before + 1, release);
+    assert.equal(cleanupRetryPaused(generation), false);
+    assert.equal((await cleanupPost(h, "execute", approval)).status, 409);
+    assert.equal(cleanupReceipt(requestId), null);
+  }
+  t.mock.timers.tick(120_000);
+  assert.equal(disposed.length, 3);
+  assert.equal(new Set(disposed).size, 3);
+  assert.equal(removals, 0);
+  assert.equal(readFileSync(join(path, "draft"), "utf8"), "keep");
+});
+
+// Feasibility probe only. A private temp root gives the positive control a
+// single writer. Inject a second writer synchronously at each syscall boundary.
+test("force custody prototype detects checkout, registration and staged child replacements", async () => {
+  ensureNativeStateLockAddon();
+  const { nativePlanFiles } = await import("../src/server/plans/native.ts");
+  const { fstatSync, chmodSync } = await import("node:fs");
+  const io = nativePlanFiles();
+  const root = realpathSync(tempDir("force-proof-"));
+  const main = join(root, "main");
+  seedGitRepo(main);
+  const path = mkLinkedWorktree(main, "reviewed", join(root, "a"));
+  const peer = mkLinkedWorktree(main, "peer", join(root, "peer"));
+  const admin = gitIn(path, "rev-parse", "--absolute-git-dir");
+  const gate = join(root, "gate");
+  const stage = join(gate, "stage");
+  mkdirSync(stage, { recursive: true, mode: 0o700 });
+  writeFileSync(join(path, ".gitignore"), ".ignored\n");
+  writeFileSync(join(path, ".ignored"), "private");
+  writeFileSync(join(path, "keep.txt"), "dirty");
+  const snapshot = () => [
+    gitIn(main, "show-ref"), gitIn(main, "remote", "-v"), gitIn(main, "status", "--porcelain"),
+    gitIn(peer, "status", "--porcelain"), readFileSync(join(peer, ".git"), "utf8"),
+  ];
+  const before = snapshot();
+  using stack = new DisposableStack();
+  function pin(dir: string) {
+    const fd = openSync(dir, "r");
+    stack.defer(() => closeSync(fd));
+    return fd;
+  }
+  const custody = pin(stage);
+  const entries = [path, admin].map(source => ({
+    source, name: basename(source), parent: pin(join(source, "..")), fd: pin(source),
+  }));
+  const ino = (fd: number) => fstatSync(fd, { bigint: true }).ino;
+  const held = (name: string) => io.openPlanDirectory(custody, Buffer.from(name));
+  for (const [i, entry] of entries.entries()) {
+    const { source, parent, name, fd } = entry;
+    assert.equal(statSync(source, { bigint: true }).ino, ino(fd));
+    renameSync(source, source + "-original");
+    mkdirSync(source);
+    writeFileSync(join(source, "sentinel"), "replacement");
+    io.renamePlanEntry(parent, name, "candidate", false, custody);
+    const moved = held("candidate");
+    try { assert.notEqual(ino(moved), ino(fd)); } finally { closeSync(moved); }
+    mkdirSync(source);
+    assert.throws(() => io.renamePlanEntry(custody, "candidate", name, false, parent));
+    assert.equal(readFileSync(join(stage, "candidate", "sentinel"), "utf8"), "replacement");
+    renameSync(source, join(root, "new-" + i));
+    io.renamePlanEntry(custody, "candidate", name, false, parent);
+    renameSync(source, join(root, "replacement-" + i));
+    renameSync(source + "-original", source);
+    assert.equal(statSync(source, { bigint: true }).ino, ino(fd));
+    assert.deepEqual(snapshot(), before);
+  }
+  const [checkout, registration] = entries;
+  assert.ok(checkout && registration);
+  // A parent replacement must never redirect a descriptor-relative lookup.
+  const parent = join(main, ".git", "worktrees");
+  renameSync(parent, parent + "-original");
+  mkdirSync(admin, { recursive: true });
+  writeFileSync(join(admin, "sentinel"), "different parent");
+  const pinned = io.openPlanDirectory(registration.parent, Buffer.from(registration.name));
+  try { assert.equal(ino(pinned), ino(registration.fd)); } finally { closeSync(pinned); }
+  assert.notEqual(statSync(admin, { bigint: true }).ino, ino(registration.fd));
+  renameSync(parent, join(root, "other-parent"));
+  renameSync(parent + "-original", parent);
+  const backlink = readFileSync(join(admin, "gitdir"), "utf8");
+  assert.equal(backlink.trim(), join(path, ".git"));
+  const link = join(admin, "gitdir");
+  const lock = join(admin, "locked");
+  const sameLinks = () => readFileSync(link, "utf8") === backlink &&
+    readFileSync(join(path, ".git"), "utf8").trim() === "gitdir: " + admin && !existsSync(lock);
+  assert.ok(sameLinks());
+  writeFileSync(link, join(peer, ".git") + "\n");
+  assert.equal(sameLinks(), false);
+  writeFileSync(link, backlink);
+  writeFileSync(lock, "foreign");
+  assert.equal(sameLinks(), false);
+  renameSync(lock, join(root, "saved-lock"));
+  assert.ok(sameLinks());
+  mkdirSync(join(stage, "tree"));
+  assert.throws(() => io.renamePlanEntry(checkout.parent, checkout.name, "tree", false, custody));
+  renameSync(join(stage, "tree"), join(root, "competitor"));
+  io.renamePlanEntry(checkout.parent, checkout.name, "tree", false, custody);
+  // Crash point between moves. Recovery must fence the unfinished pair
+  // and preserve a new occupant at the old name.
+  const { acceptCleanup, recordCleanupTarget, recoverCleanupReceipts } = await import("../src/server/worktrees/cleanup-receipts.ts");
+  const requestId = crypto.randomUUID();
+  const selection = { id: "1".repeat(64), generation: "2".repeat(64) };
+  const row = { ...selection, caseId: "3".repeat(64), path, repository: main, kind: "registered-leftover",
+    presence: "registered", outcome: "running", reason: "verified", stagingPath: stage, freedBytes: null, updatedAt: Date.now() } as const;
+  acceptCleanup({ requestId, action: "force", targets: [selection] }, "fixture", "fixture", [row], Date.now());
+  recordCleanupTarget(requestId, row);
+  mkdirSync(path);
+  writeFileSync(join(path, "sentinel"), "new occupant");
+  recoverCleanupReceipts();
+  assert.equal(cleanupReceipt(requestId)?.targets[0]?.outcome, "uncertain");
+  assert.equal(cleanupReceipt(requestId)?.targets[0]?.stagingPath, stage);
+  assert.equal(unresolvedCleanup(path), true);
+  assert.equal(readFileSync(join(admin, "gitdir"), "utf8"), backlink);
+  assert.equal(readFileSync(join(stage, "tree", ".ignored"), "utf8"), "private");
+  // Start a separate manual control. No recovery code moves a registration.
+  io.renamePlanEntry(registration.parent, registration.name, "admin", false, custody);
+  const tree = pin(join(stage, "tree"));
+  assert.equal(ino(tree), ino(checkout.fd));
+  assert.equal(ino(pin(join(stage, "admin"))), ino(registration.fd));
+  // Even with an inaccessible outer directory the previously opened fd
+  // can substitute the child after the final check. Stop before unlink.
+  const original = pin(join(stage, "tree", "keep.txt"));
+  assert.equal(ino(original), statSync(join(stage, "tree", "keep.txt"), { bigint: true }).ino);
+  chmodSync(gate, 0o600);
+  try {
+    io.renamePlanEntry(checkout.fd, "keep.txt", "saved", false);
+    io.renamePlanEntry(checkout.fd, ".ignored", "keep.txt", false);
+  } finally {
+    chmodSync(gate, 0o700);
+  }
+  assert.notEqual(ino(original), ino(pin(join(stage, "tree", "keep.txt"))));
+  assert.equal(readFileSync(join(stage, "tree", "keep.txt"), "utf8"), "private");
+  assert.equal(readFileSync(join(stage, "tree", "saved"), "utf8"), "dirty");
+  console.log("force custody", process.platform, statfsSync(root).type, "linked Git: staged names remain mutable");
+  // Single-writer positive control on the isolated pair only.
+  io.renamePlanEntry(tree, "keep.txt", ".ignored", false);
+  io.renamePlanEntry(tree, "saved", "keep.txt", false);
+  await io.removePlanDirectory(custody, "tree");
+  await io.removePlanDirectory(custody, "admin");
+  assert.deepEqual(readdirSync(stage), []);
+  assert.equal(existsSync(admin), false);
+  assert.equal(readFileSync(join(path, "sentinel"), "utf8"), "new occupant");
+  assert.ok(!gitIn(main, "worktree", "list", "--porcelain").includes("worktree " + path + "\n"));
+  assert.deepEqual(snapshot(), before);
+});
+
+test("force confirmation blocks late reservations, removes eligible peers and refuses fresh approval for unresolved paths", async t => {
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const { cleanupRetryPaused, worktreeCleanupReserved } = await import("../src/server/worktrees/use-reservation.ts");
+  const { recoverCleanupReceipts } = await import("../src/server/worktrees/cleanup-receipts.ts");
+  const h = createHarness(t);
+  const { clone } = mkOriginAndClone("force-control-");
+  const names = ["late-change", "uncertain", "inspection", "reserved", "dirty", "changed", "blocked", "partial", "interrupted", "peer"];
+  const paths = names.map(name => mkLinkedWorktree(clone, name, join(h.taskRoot, name)));
+  const [lateChange, uncertain, inspection, reserved, dirty, changed, blocked, partial, interrupted, peer] = paths;
+  assert.ok(lateChange && uncertain && inspection && reserved && dirty && changed && blocked && partial && interrupted && peer);
+  for (const path of paths) {
+    writeFileSync(join(path, ".gitignore"), "ignored\n");
+    writeFileSync(join(path, "ignored"), "secret");
+    writeFileSync(join(path, "draft"), "local");
+  }
+  h.setIssues(paths.map(path => makeIssue({ path, repoRoot: clone, targetKind: "registered-leftover",
+    id: registeredCleanupIssueId("task/" + basename(path)) })));
+  const state = await h.sweep.revalidateAttention();
+  const targets = paths.slice(0, -1).map(path => {
+    const issue = state.issues.find(row => row.path === path)!;
+    return { id: issue.id, generation: issue.recovery!.generation };
+  });
+  const snapshot = () => [gitIn(clone, "show-ref"), gitIn(clone, "remote", "-v"),
+    gitIn(clone, "status", "--porcelain"), gitIn(peer, "status", "--porcelain", "--ignored")];
+  const before = snapshot();
+  const attempts: string[] = [];
+  const pins: string[] = [];
+  let now = Date.now();
+  let ready = false;
+  let requestId = "";
+  // This provider exists only in a private, single-writer fixture. Its
+  // allowlist is closed over the exact linked checkouts created above.
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true, () => now, {
+    "registered-leftover": {
+      supports: issue => paths.includes(issue.path),
+      pin({ path }) {
+        pins.push(path);
+        if (path === blocked && !ready) return "occupied";
+        const inventory = () => readFileSync(join(path, "ignored"), "utf8");
+        return {
+          fingerprint: inventory(),
+          async inspect() {
+            if (path === inspection) throw new Error("cannot inspect checkout");
+            return inventory();
+          },
+          stagingPath: join(h.dir, "stage", basename(path)),
+          loss: { branch: basename(path), files: 3, ignored: 1, unpublished: null, unlock: false, heldCopy: false },
+          [Symbol.dispose]() {},
+          async remove(live) {
+            attempts.push(path);
+            assert.equal(worktreeCleanupReserved([path]), true);
+            if (!live()) return "changed";
+            const row = cleanupReceipt(requestId)!.targets.find(r => r.path === path)!;
+            assert.equal(row.outcome, "running");
+            if (path === lateChange) return "changed";
+            if (path === uncertain) return "uncertain";
+            if (path === interrupted) throw new Error("lost acknowledgement");
+            if (path === partial) {
+              renameSync(path, path + "-aside");
+              return "registration-remains";
+            }
+            assert.equal(path, dirty);
+            gitIn(clone, "worktree", "remove", "--force", dirty);
+            return "removed";
+          },
+        };
+      },
+    },
+  });
+  const prepare = async () => {
+    requestId = crypto.randomUUID();
+    const review = await service.prepare({ requestId, action: "force", targets }, "local");
+    assert.deepEqual(review.targets.map(row => row.outcome), paths.slice(0, -1).map(path => path === blocked ? "blocked" : "ready"));
+    assert.equal(review.targets[0]?.loss?.ignored, 1);
+    assert.equal(cleanupRetryPaused(targets[0]!.generation), true);
+    return { action: "force" as const, requestId, token: review.token };
+  };
+  const cancelled = await prepare();
+  assert.throws(() => service.cancel(cancelled, "other"), /expired or changed/);
+  service.cancel(cancelled, "local");
+  assert.equal(cleanupRetryPaused(targets[0]!.generation), false);
+  await assert.rejects(service.execute(cancelled, "local"), /expired or changed/);
+  const invalidated = await prepare();
+  await h.sweep.refreshCapability();
+  assert.equal(cleanupRetryPaused(targets[0]!.generation), false);
+  await assert.rejects(service.execute(invalidated, "local"), /expired or changed/);
+  const expired = await prepare();
+  now += 120_000;
+  assert.equal(cleanupRetryPaused(targets[0]!.generation), false);
+  await assert.rejects(service.execute(expired, "local"), /expired or changed/);
+  const exec = await prepare();
+  const competing = await service.prepare({ action: "force", requestId: crypto.randomUUID(), targets }, "other");
+  assert.ok(competing.targets.every(row => row.outcome === "blocked"));
+  await assert.rejects(service.execute({ ...exec, action: "ordinary" }, "local"), /expired or changed/);
+  await assert.rejects(service.execute(exec, "other"), /expired or changed/);
+  await assert.rejects(service.prepare({ ...exec, targets: targets.slice(1) }, "local"), /expired or changed/);
+  assert.deepEqual(attempts, []);
+  assert.equal(readFileSync(join(dirty, "ignored"), "utf8"), "secret");
+  writeFileSync(join(changed, "ignored"), "new content");
+  ready = true;
+  // Both checkouts were ready. A new user takes only the first one before confirmation.
+  const reservedInode = statSync(reserved, { bigint: true }).ino;
+  using use = reserveWorktreeUse([reserved]);
+  assert.ok(use);
+  const [receipt, duplicate] = await Promise.all([service.execute(exec, "local"), service.execute(exec, "local")]);
+  assert.deepEqual(receipt, duplicate);
+  assert.deepEqual(cleanupReceipt(requestId), receipt);
+  assert.deepEqual(receipt.targets.map(r => [r.path, r.outcome, r.reason]), [
+    [lateChange, "skipped", "changed"], [uncertain, "uncertain", "uncertain"], [inspection, "failed", "inspection"],
+    [reserved, "blocked", "occupied"], [dirty, "removed", "permanent"], [changed, "skipped", "changed"],
+    [blocked, "blocked", "occupied"], [partial, "uncertain", "partial"], [interrupted, "uncertain", "uncertain"],
+  ]);
+  assert.equal(cleanupRetryPaused(targets[0]!.generation), false);
+  assert.equal(statSync(reserved, { bigint: true }).ino, reservedInode);
+  assert.equal(existsSync(dirty), false);
+  for (const path of [lateChange, uncertain, inspection, reserved]) {
+    assert.equal(unresolvedCleanup(path), path === uncertain);
+    assert.equal(readFileSync(join(path, "ignored"), "utf8"), "secret");
+    assert.equal(readFileSync(join(path, "draft"), "utf8"), "local");
+  }
+  assert.equal(receipt.targets[1]?.stagingPath, join(h.dir, "stage", "uncertain"));
+  assert.equal(readFileSync(join(changed, "ignored"), "utf8"), "new content");
+  assert.equal(readFileSync(join(blocked, "draft"), "utf8"), "local");
+  assert.deepEqual(snapshot(), before);
+  assert.equal(receipt.targets.find(row => row.path === partial)?.presence, "missing-registered");
+  assert.equal(unresolvedCleanup(partial), true);
+  assert.equal(unresolvedCleanup(interrupted), true);
+  recoverCleanupReceipts(now);
+  const restarted = new OrdinaryCleanup(h.sweep, h.operations, () => true);
+  assert.deepEqual(await restarted.execute(exec, "local"), receipt);
+
+  // Keep the provider enrolled. A new request must stop before pinning either
+  // checkout, even though both directories and their registrations still exist.
+  const fresh = await h.sweep.revalidateAttention();
+  const choices = service.forceChoices();
+  pins.length = 0;
+  for (const path of [uncertain, interrupted]) {
+    const issue = fresh.issues.find(row => row.path === path)!;
+    const target = { id: issue.id, generation: issue.recovery!.generation };
+    assert.deepEqual(choices.find(row => row.id === target.id), { ...target, blocker: "uncertain" });
+    const nextId = crypto.randomUUID();
+    const review = await service.prepare({ requestId: nextId, action: "force", targets: [target] }, "local");
+    assert.deepEqual(review.targets.map(row => [row.path, row.outcome, row.reason]), [[path, "blocked", "uncertain"]]);
+    assert.equal(cleanupRetryPaused(target.generation), false);
+    await assert.rejects(service.execute({ requestId: nextId, action: "force", token: review.token }, "local"), { status: 409 });
+    assert.equal(cleanupReceipt(nextId), null);
+    assert.equal(unresolvedCleanup(path), true);
+    assert.equal(readFileSync(join(path, "draft"), "utf8"), "local");
+  }
+  assert.deepEqual(pins, []);
+  assert.deepEqual(attempts, [lateChange, uncertain, dirty, partial, interrupted]);
+});
+
+test("force policy refuses every shared owner and preserves hard stops even with an enrolled provider", async () => {
+  const { forceBlocker, forceOwners } = await import("../src/server/worktrees/force-removal.ts");
+  const { RecoveryIssueSchema, WORKTREE_CLEANUP_TARGET_KINDS } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  for (const kind of WORKTREE_CLEANUP_TARGET_KINDS) {
+    const issue = RecoveryIssueSchema.parse({
+      ...makeIssue({ id: "target", targetKind: kind, path: "/fixture/tree", repoRoot: "/fixture/main" }),
+      recovery: { caseId: "case", generation: "generation", occurrence: "a".repeat(64), sourceId: "source",
+        presence: kind === "leftover" ? "unregistered" : "registered", blocker: "local-work",
+        actionability: "inspect", physical: "physical", repository: "repository", resource: "resource",
+        previewKnown: true, holdingState: kind === "holding-entry" ? "moving" : undefined },
+    });
+    assert.ok(forceBlocker(issue, forceOwners), kind);
+    const enrolled = { [kind]: { supports: () => true, pin: () => { throw new Error("must not pin"); } } };
+    const unverified = kind === "holding-entry" ? "holding" : kind === "unknown-repository" ? "provenance" : "inspection";
+    for (const [change, reason] of [
+      [{ actionability: "locked" }, "locked"], [{ blocker: "archive" }, "archive"],
+      [{ presence: "missing-registered" }, "missing"], [{ blocker: "occupancy" }, "occupied"],
+      [{ physical: null }, unverified], [{ presence: "unknown" }, unverified],
+    ] as const) {
+      assert.equal(forceBlocker({ ...issue, recovery: { ...issue.recovery, ...change } }, enrolled), reason, kind);
+    }
+  }
+});
+
+test("force admission skips a pool version change after review without handing off the slot", async t => {
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const h = createHarness(t);
+  const { clone } = mkOriginAndClone("force-lease-");
+  const acquired = await h.manager.acquire({ repositoryPath: clone, baseSha: gitIn(clone, "rev-parse", "HEAD"),
+    owner: { kind: "task", key: "inbox-cleanup-orphan:0" } });
+  assert.equal(acquired.outcome, "acquired");
+  if (acquired.outcome !== "acquired") return;
+  const { lease } = acquired;
+  const issue = (await h.sweep.revalidateAttention()).issues.find(i => i.path === lease.path)!;
+  const before = h.manager.store.slot(lease.slotId)!;
+  const head = gitIn(lease.path, "rev-parse", "HEAD");
+  let contacted = false;
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true, Date.now, {
+    "pool-slot": {
+      supports: row => row.path === lease.path,
+      pin: () => ({
+        fingerprint: head, inspect: async () => head, stagingPath: join(h.dir, "stage"),
+        loss: { branch: null, files: null, ignored: null, unpublished: null, unlock: false, heldCopy: false },
+        [Symbol.dispose]() {},
+        async remove() { contacted = true; return "uncertain"; },
+      }),
+    },
+  });
+  const targets = [{ id: issue.id, generation: issue.recovery!.generation }];
+  const review = await service.prepare({ requestId: crypto.randomUUID(), action: "force", targets }, "local");
+  assert.equal(review.targets[0]?.outcome, "ready");
+  const { action, requestId, token } = review;
+  const exec = { action, requestId, token };
+  await assert.rejects(new OrdinaryCleanup(h.sweep, h.operations, () => true).execute(exec, "local"), /expired or changed/);
+  await h.operations.exclusive(async () => {
+    db.prepare("UPDATE worktree_slots SET version=version+1 WHERE id=?").run(lease.slotId);
+  });
+  const result = await service.execute(exec, "local");
+  assert.equal(result.targets[0]?.outcome, "skipped");
+  assert.equal(contacted, false);
+  assert.deepEqual(h.manager.store.slot(lease.slotId), { ...before, version: before.version + 1 });
+  assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), head);
 });

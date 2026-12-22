@@ -581,17 +581,28 @@ export function sweepDay(recent: readonly SweepRecord[], now: number): SweepDay 
 const CleanupDigest = z.string().regex(/^[0-9a-f]{64}$/);
 export const CleanupRequestId = z.string().uuid();
 const CleanupSelection = z.object({ id: CleanupDigest, generation: CleanupDigest }).strict();
-const CleanupAction = z.object({ requestId: CleanupRequestId, action: z.literal("ordinary") }).strict();
+const CleanupAction = z.object({ requestId: CleanupRequestId, action: z.enum(["ordinary", "force"]) }).strict();
 export const CleanupPreviewRequest = CleanupAction.extend({
   removeEmpty: z.literal(true).optional(),
   targets: z.array(CleanupSelection).min(1).max(WORKTREE_CLEANUP_ISSUE_LIMIT)
     .refine(rows => new Set(rows.map(r => r.id)).size === rows.length, "Duplicate checkout"),
-}).refine(r => !r.removeEmpty || r.targets.length === 1, "Remove one reviewed empty folder at a time");
+}).refine(r => !r.removeEmpty || (r.action === "ordinary" && r.targets.length === 1), "Remove one reviewed empty folder at a time");
 export const CleanupExecutionRequest = CleanupAction.extend({ token: CleanupDigest });
 export type CleanupPreviewRequest = z.infer<typeof CleanupPreviewRequest>;
 export type CleanupExecutionRequest = z.infer<typeof CleanupExecutionRequest>;
 
 export const cleanupReasons = {
+  custody: "This storage allows other writers to replace files during removal. Inspect the checkout in Worktrees.",
+  registration: "Git registration cannot be isolated. Check worktree links and locks in the main repository.",
+  provenance: "Managed ownership is unverified. Identify the repository before removing anything.",
+  lease: "Slot destruction cannot be isolated from reuse. Inspect the lease in Worktrees.",
+  position: "This provider cannot isolate the selected task checkout. Review attached repositories in Worktrees.",
+  partial: "Directory removed. Git registration remains. Reconcile it in Worktrees.",
+  filesRemain: "Some files remain. Inspect them in Worktrees before continuing.",
+  slotRemains: "The pool still reserves this slot. Review the lease in Worktrees.",
+  manifestRemains: "The holding manifest remains. Check the holding area before continuing.",
+  recordsRemain: "Cleanup records remain. Review them in Worktrees before continuing.",
+  permanent: "Permanently removed. No holding copy was created.",
   locked: "The task is active. Wait for it to finish.",
   archive: "Archive incomplete. Review the original submission in Archives.",
   holding: "The holding area still protects this copy. Inspect it in Worktrees.",
@@ -627,13 +638,29 @@ export function ordinaryCleanupBlocker(issue: WorktreeCleanupIssue): CleanupReas
   return issue.sweepClass === "pool-lease" || issue.targetKind === "pool-slot" ? "reset" : "deletion";
 }
 
+const CleanupReasonSchema = z.enum(Object.keys(cleanupReasons) as [CleanupReason, ...CleanupReason[]]);
+export const ForceChoices = z.array(CleanupSelection.extend({
+  blocker: CleanupReasonSchema.nullable(),
+})).max(WORKTREE_CLEANUP_ISSUE_LIMIT);
+
+export const ForceLoss = z.object({
+  branch: z.string().max(500).nullable(),
+  files: Bytes.nullable(),
+  ignored: Bytes.nullable(),
+  unpublished: Bytes.nullable(),
+  unlock: z.boolean(),
+  heldCopy: z.boolean(),
+}).strict();
+export type ForceLoss = z.infer<typeof ForceLoss>;
+
 export const CleanupTargetResult = CleanupSelection.extend({
+  loss: ForceLoss.optional(),
   caseId: CleanupDigest, path: z.string().max(4096), repository: z.string().max(4096).nullable(),
   kind: z.enum(WORKTREE_CLEANUP_TARGET_KINDS),
   presence: CheckoutPresence,
   stagingPath: z.string().optional(),
   outcome: z.enum(["pending", "running", "ready", "removed", "returned", "absent", "skipped", "blocked", "failed", "uncertain"]),
-  reason: z.enum(Object.keys(cleanupReasons) as [CleanupReason, ...CleanupReason[]]),
+  reason: CleanupReasonSchema,
   freedBytes: Bytes.nullable(),
   updatedAt: When,
 });

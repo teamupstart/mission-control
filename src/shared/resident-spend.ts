@@ -5,10 +5,12 @@ import type { ResidentAgent } from "./residents.ts";
 
 /**
  * Published Claude models whose harness reports dollars, independent of picker membership.
- * Verified 2026-11-02: https://platform.claude.com/docs/en/about-claude/pricing
+ * Entries predating Opus 5.6 and Sonnet 5.6 were verified on 2026-11-02 against
+ * https://platform.claude.com/docs/en/about-claude/pricing.
  * No token-rate estimate: the reported cost remains authoritative, including cache tiers.
  */
 export const CLAUDE_REPORTED_SPEND_MODELS = [
+  "claude-opus-5-6", "claude-sonnet-5-6",
   "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
   "claude-mythos-5-1", "claude-fable-5", "claude-mythos-5", "claude-opus-5",
   "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5",

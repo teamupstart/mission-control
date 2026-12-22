@@ -1048,6 +1048,56 @@ GET `operations/:id` uses the request ID to retrieve an accepted attempt after a
 response. GET `history?offset=0` returns up to ten batches. Both preview gates must
 be on. The Inbox category controls visibility only.
 
+**Force removal has a separate safety gate.** No shipped provider currently qualifies.
+Enabling both previews cannot override these limits. When several reasons block
+removal, expand a reason in Inbox to see the paths it affects.
+
+| Storage and layout | Test result | Force removal |
+| --- | --- | --- |
+| macOS arm64, filesystem type 26, linked Git | Exclusive moves can capture a replacement checkout or registration. An open directory handle can replace a child after staging and the last identity check. | Disabled |
+| Other macOS filesystems or layouts, Linux and other platforms | Exclusive access through deletion remains unverified. | Disabled |
+| Isolated single-writer fixture, linked Git | The selected checkout and registration were removed. Other worktrees and refs survived. | Test only |
+
+On 2026-12-22, the [Inbox cleanup tests](../test/worktree-inbox-cleanup.test.ts)
+verified both linked Git cases on macOS arm64, filesystem type 26.
+The `force custody prototype` test covers native replacement races and the single-writer
+control. The `force confirmation blocks late reservations` test checks removal through
+the isolated owner. Run both in disposable repositories from the project root.
+
+```sh
+node --test --import ./test/setup-state.mjs --import tsx --test-name-pattern='^force (custody prototype|confirmation blocks late reservations)' test/worktree-inbox-cleanup.test.ts
+```
+
+| Target | Required proof before enabling force |
+| --- | --- |
+| Task checkout | Isolate one position, verify departure and complete required archives. |
+| Pool slot | Fence the exact lease and version against reuse through destruction. |
+| Direct leftover | Prove managed root, ownership, absence of Git registration and exclusive access. |
+| Registered leftover | Protect both link directions and the private registration. Reject foreign locks. |
+| Unknown repository | Establish provenance and exclude main checkouts. |
+| Stuck holding entry | Verify the manifest and both locations while excluding restore and purge. |
+
+GET `force-choices` under the same route reports eligibility for each visible generation.
+For a qualifying owner, select individual paths or all eligible paths on this page separately
+from ordinary checks. **Force remove selected…** requests a new `force` preview. Review the
+paths, branch or detached head, counts, lock and holding risks. **Permanently remove N
+worktrees** authorizes loss of the entire eligible set, including hidden and ignored files,
+without a holding copy or Undo. Cancel or Escape releases the review via POST `cancel`.
+An ordinary token cannot confirm force. A review with no eligible paths cannot execute.
+
+The daemon sets an in-memory retry pause marker for each eligible worktree generation
+in a force review. The marker expires after two minutes or ends sooner on cancellation,
+invalidation or completion. It prevents a second force review of the same generation.
+Ordinary retry scheduling does not yet use this marker.
+
+POST `execute` rechecks each approved position. Changes skip that path. A blocked path
+cannot join the batch later. For incomplete removal, Cleanup history shows what the
+owner observed about the checkout and what remains, such as files, a pool slot or
+a holding manifest. If the directory is gone but Git still lists it, history identifies
+the stale registration. Incomplete outcomes stay uncertain and block another removal
+until reconciliation. Recover a lost response by request ID. A new attempt requires
+fresh review. Force never retries automatically.
+
 The daemon stores requests and per-position receipts separately from the sweep.
 Completed history retains the latest 100 batches for up to 30 days. A displaced request
 keeps a replay marker through that window. Unfinished or uncertain outcomes stay on

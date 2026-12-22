@@ -21,7 +21,6 @@ import {
   GEMINI_INTERACTIVE_PROMPT_REMEDY,
   GeminiInteractivePromptError,
   isAgyQuotaRefusal,
-  isGeminiUnsupportedAccountText,
   redactGeminiDetail,
 } from "../../harness/gemini/auth-diagnosis.ts";
 import { agyBilling, agyLoginBilling } from "../../harness/gemini/pricing.ts";
@@ -38,16 +37,13 @@ import {
   allowOncePermission,
   appendAgyTurnChunk,
   asAgyRecord,
+  classifyAgyRpcError,
   parseAgyQuotaResetAt,
   refusePermission,
   type AgyTurnText,
 } from "../../llm/gemini-agy-acp-helpers.ts";
 import { providerJsonSchema } from "../../llm/json-schema.ts";
 import {
-  isContextExhaustion,
-  isPromptOverflow,
-  isProviderCapacityMessage,
-  isUsageExhaustion,
   ProviderFailure,
   type ProviderFailureTelemetry,
 } from "../../llm/provider-failure.ts";
@@ -74,9 +70,6 @@ const MAX_SCHEMA_ERROR_ISSUES = 8;
 const MAX_UNEXPECTED_BUILTIN_LOGS = 8;
 
 const AGY_QUOTA_REFUSAL_TEXT = /\bindividual quota reached\b/i;
-const AGY_QUOTA_ERROR_TEXT = /\b(?:individual )?quota (?:reached|exceeded)\b/i;
-const AGY_AUTH_ERROR_TEXT =
-  /\b(?:authentication required|not (?:signed|logged) in|please (?:sign|log) ?in|unauthenticated|api key (?:not valid|is missing|missing)|api_key_invalid|invalid api key)\b/i;
 
 const STRIPPED_CHILD_ENV_KEYS = [
   "MISSION_AGY_GEMINI_DIR",
@@ -195,93 +188,11 @@ function buildAgyRepairPrompt(errorSummary: string): string {
   ].join("\n");
 }
 
-function rawRpcDetail(error: AppServerError): string {
-  const data = asAgyRecord(error.data);
-  const details = typeof data?.details === "string" ? data.details.trim() : "";
-  const message = error.message.trim();
-  if (details && message) {
-    if (details.toLowerCase().includes(message.toLowerCase())) return details;
-    if (message.toLowerCase().includes(details.toLowerCase())) return message;
-    return `${message}: ${details}`;
-  }
-  return details || message;
-}
-
 function withAuthFailureKind(
   telemetry: ProviderFailureTelemetry | undefined,
   authFailureKind: ProviderAuthFailureKind,
 ): ProviderFailureTelemetry {
   return { ...telemetry, authFailureKind };
-}
-
-function classifyAgyRpcFailure(
-  error: AppServerError,
-  during: string,
-  telemetry: ProviderFailureTelemetry | undefined,
-  now: number,
-): Error {
-  const raw = rawRpcDetail(error);
-  const detail = redactGeminiDetail(raw);
-  if (isPromptOverflow(raw)) {
-    const suffix = isContextExhaustion(detail) ? "" : " (context_length_exceeded)";
-    return new ProviderFailure(
-      `agy ${during}: ${detail}${suffix}`,
-      "context_length_exceeded",
-      "token_exhausted",
-      null,
-      telemetry,
-    );
-  }
-  if (isGeminiUnsupportedAccountText(raw)) {
-    return new ProviderFailure(
-      `agy ${during}: ${detail}`,
-      "unauthenticated",
-      "authentication",
-      null,
-      withAuthFailureKind(telemetry, "unsupported-account"),
-    );
-  }
-  if (AGY_AUTH_ERROR_TEXT.test(raw)) {
-    return new ProviderFailure(
-      `agy ${during}: ${detail}`,
-      "unauthenticated",
-      "authentication",
-      null,
-      withAuthFailureKind(telemetry, "signed-out"),
-    );
-  }
-  if (AGY_QUOTA_ERROR_TEXT.test(raw) || isUsageExhaustion(raw)) {
-    const resetAt = parseAgyQuotaResetAt(raw, now);
-    return new ProviderFailure(
-      `agy ${during}: ${detail}`,
-      "usage_limit_reached",
-      "token_exhausted",
-      resetAt,
-      telemetry,
-    );
-  }
-  if (
-    error.code === 429 ||
-    error.code === 503 ||
-    /\bresource_exhausted\b/i.test(raw) ||
-    isProviderCapacityMessage(raw)
-  ) {
-    const resetAt = parseAgyQuotaResetAt(raw, now);
-    return new ProviderFailure(`agy ${during}: ${detail}`, null, "retryable", resetAt, telemetry);
-  }
-  if (error.code === -32000) {
-    return new ProviderFailure(
-      `agy ${during}: ${detail}`,
-      "unauthenticated",
-      "authentication",
-      null,
-      withAuthFailureKind(telemetry, "signed-out"),
-    );
-  }
-  if (error.code === -32602 || error.code === -32601 || error.code === -32700) {
-    return new ProviderTelemetryError(`agy refused ${during}: ${detail || `error ${error.code}`}`, telemetry);
-  }
-  return new ProviderFailure(`agy ${during}: ${detail || `error ${error.code}`}`, null, "retryable", null, telemetry);
 }
 
 function runAgyExec(
@@ -454,6 +365,7 @@ export async function runGeminiAgyRepositoryWorkload(
   let sessionId = "";
   let inPrompt = false;
   let inRepairTurn = false;
+  let closing = false;
   let killedByUs = false;
   let actualModel: string | undefined;
   let billing: WorkloadBilling = "unknown";
@@ -559,7 +471,9 @@ export async function runGeminiAgyRepositoryWorkload(
       proc.stdout?.destroy(transportFailure.error);
     };
     proc.on("error", failTransport);
-    proc.stdin?.on("error", () => {});
+    proc.stdin?.on("error", (error: Error) => {
+      if (!closing) failTransport(error);
+    });
     // Drain stderr without letting arbitrary CLI output reach verdicts or diagnostics.
     let launching = true;
     let startupStderr = "";
@@ -715,7 +629,26 @@ export async function runGeminiAgyRepositoryWorkload(
           );
         }
         if (error instanceof AppServerError) {
-          throw classifyAgyRpcFailure(error, during, currentTelemetry(), now());
+          const classified = classifyAgyRpcError(error, during, now());
+          if (inPrompt && (currentTurn.messages.length > 0 || !classified.upfrontRejection)) {
+            // A failed prompt that already streamed output or failed mid-execution (rather than an
+            // upfront auth/quota/overflow/request-shape refusal) may have consumed metered tokens
+            // without returning usage metadata.
+            hasMissingUsage = true;
+          }
+          const telemetry = currentTelemetry();
+          if (classified.category === "refused") {
+            throw new ProviderTelemetryError(classified.message, telemetry);
+          }
+          throw new ProviderFailure(
+            classified.message,
+            classified.code,
+            classified.kind,
+            classified.resetAt,
+            classified.authFailureKind
+              ? withAuthFailureKind(telemetry, classified.authFailureKind)
+              : telemetry,
+          );
         }
         if (rpcClient.ended || proc.exitCode !== null || proc.signalCode !== null) {
           await exitedWithin(proc, EXIT_DRAIN_MS);
@@ -989,6 +922,7 @@ export async function runGeminiAgyRepositoryWorkload(
     }
     throw error;
   } finally {
+    closing = true;
     if (deadlineTimer) clearTimeout(deadlineTimer);
     launch.signal.removeEventListener("abort", onAbort);
     controller.signal.removeEventListener("abort", onSessionAbort);

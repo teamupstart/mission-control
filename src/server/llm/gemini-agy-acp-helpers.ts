@@ -1,7 +1,17 @@
 import { launchEffortLevels } from "@shared/harness-capabilities.ts";
 import { splitAgyModelId } from "@shared/model.ts";
+import type { ProviderAuthFailureKind } from "@shared/repository-access.ts";
 import type { ThinkingLevel } from "@shared/types.ts";
+import type { AppServerError } from "../harness/codex/app-server/client.ts";
 import type { AcpToolCall } from "../harness/gemini/acp-protocol.ts";
+import { isGeminiUnsupportedAccountText, redactGeminiDetail } from "../harness/gemini/auth-diagnosis.ts";
+import {
+  isContextExhaustion,
+  isPromptOverflow,
+  isProviderCapacityMessage,
+  isUsageExhaustion,
+  type ProviderFailureKind,
+} from "./provider-failure.ts";
 
 /** agy's own tool for calling a client-provided MCP tool. */
 export const AGY_MCP_TOOL = "call_mcp_tool";
@@ -180,4 +190,136 @@ export function parseAgyQuotaResetAt(text: string, now = Date.now()): number | n
     if (Number.isFinite(parsed) && parsed > now) return parsed;
   }
   return null;
+}
+
+const AGY_QUOTA_ERROR_TEXT = /\b(?:individual )?quota (?:reached|exceeded)\b/i;
+const AGY_AUTH_ERROR_TEXT =
+  /\b(?:authentication required|not (?:signed|logged) in|please (?:sign|log) ?in|unauthenticated|api key (?:not valid|is missing|missing)|api_key_invalid|invalid api key)\b/i;
+
+/** Combine `error.message` and `error.data.details` so split-field RPC errors retain full evidence. */
+export function rawAgyRpcDetail(error: Pick<AppServerError, "message" | "data">): string {
+  const data = asAgyRecord(error.data);
+  const details = typeof data?.details === "string" ? data.details.trim() : "";
+  const message = error.message.trim();
+  if (details && message) {
+    if (details.toLowerCase().includes(message.toLowerCase())) return details;
+    if (message.toLowerCase().includes(details.toLowerCase())) return message;
+    return `${message}: ${details}`;
+  }
+  return details || message;
+}
+
+/** Shared structured classification of an Antigravity CLI (`agy acp`) JSON-RPC error. */
+export type ClassifiedAgyRpcError =
+  | {
+      category: "provider";
+      message: string;
+      code: string | null;
+      kind: ProviderFailureKind;
+      resetAt: number | null;
+      authFailureKind?: ProviderAuthFailureKind;
+      /** True when the error is an upfront refusal (auth, quota, overflow) rather than mid-execution failure. */
+      upfrontRejection: boolean;
+    }
+  | {
+      category: "refused";
+      message: string;
+      upfrontRejection: true;
+    };
+
+/**
+ * Single source of truth for classifying `agy acp` JSON-RPC errors across both the offline
+ * one-shot runner (`gemini-agy.ts`) and the Local Inspector provider (`gemini-agy-provider.ts`).
+ */
+export function classifyAgyRpcError(
+  error: Pick<AppServerError, "code" | "message" | "data">,
+  during: string,
+  now = Date.now(),
+): ClassifiedAgyRpcError {
+  const raw = rawAgyRpcDetail(error);
+  const detail = redactGeminiDetail(raw);
+  if (isPromptOverflow(raw)) {
+    const suffix = isContextExhaustion(detail) ? "" : " (context_length_exceeded)";
+    return {
+      category: "provider",
+      message: `agy ${during}: ${detail}${suffix}`,
+      code: "context_length_exceeded",
+      kind: "token_exhausted",
+      resetAt: null,
+      upfrontRejection: true,
+    };
+  }
+  if (isGeminiUnsupportedAccountText(raw)) {
+    return {
+      category: "provider",
+      message: `agy ${during}: ${detail}`,
+      code: "unauthenticated",
+      kind: "authentication",
+      resetAt: null,
+      authFailureKind: "unsupported-account",
+      upfrontRejection: true,
+    };
+  }
+  if (AGY_AUTH_ERROR_TEXT.test(raw)) {
+    return {
+      category: "provider",
+      message: `agy ${during}: ${detail}`,
+      code: "unauthenticated",
+      kind: "authentication",
+      resetAt: null,
+      authFailureKind: "signed-out",
+      upfrontRejection: true,
+    };
+  }
+  if (AGY_QUOTA_ERROR_TEXT.test(raw) || isUsageExhaustion(raw)) {
+    return {
+      category: "provider",
+      message: `agy ${during}: ${detail}`,
+      code: "usage_limit_reached",
+      kind: "token_exhausted",
+      resetAt: parseAgyQuotaResetAt(raw, now),
+      upfrontRejection: true,
+    };
+  }
+  if (
+    error.code === 429 ||
+    error.code === 503 ||
+    /\bresource_exhausted\b/i.test(raw) ||
+    isProviderCapacityMessage(raw)
+  ) {
+    return {
+      category: "provider",
+      message: `agy ${during}: ${detail}`,
+      code: null,
+      kind: "retryable",
+      resetAt: parseAgyQuotaResetAt(raw, now),
+      upfrontRejection: false,
+    };
+  }
+  if (error.code === -32000) {
+    return {
+      category: "provider",
+      message: `agy ${during}: ${detail}`,
+      code: "unauthenticated",
+      kind: "authentication",
+      resetAt: null,
+      authFailureKind: "signed-out",
+      upfrontRejection: true,
+    };
+  }
+  if (error.code === -32602 || error.code === -32601 || error.code === -32700) {
+    return {
+      category: "refused",
+      message: `agy refused ${during}: ${detail || `error ${error.code}`}`,
+      upfrontRejection: true,
+    };
+  }
+  return {
+    category: "provider",
+    message: `agy ${during}: ${detail || `error ${error.code}`}`,
+    code: null,
+    kind: "retryable",
+    resetAt: null,
+    upfrontRejection: false,
+  };
 }

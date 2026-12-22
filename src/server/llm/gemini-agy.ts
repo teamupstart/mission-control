@@ -17,6 +17,7 @@ import {
   agyThoughtLevel,
   appendAgyTurnChunk,
   asAgyRecord,
+  classifyAgyRpcError,
   refusePermission,
   type AgyTurnText,
 } from "./gemini-agy-acp-helpers.ts";
@@ -25,14 +26,13 @@ import { requireAgyVersion } from "../agy/version.ts";
 import { AppServerClient, AppServerError, type AppServerTransport } from "../harness/codex/app-server/client.ts";
 import { readFrames } from "../harness/codex/sdk-deps.ts";
 import type { RequestId } from "../harness/codex/app-server/protocol.ts";
-import { isGeminiUnsupportedAccountText } from "../harness/gemini/auth-diagnosis.ts";
 import { setAwakeTimeout } from "../host-suspend.ts";
 import {
   agentSubprocessEnv,
   cleanupAgentSubprocessEnv,
   dropPaneIdentityEnv,
 } from "../agent-subprocess-env.ts";
-import { isProviderCapacityMessage, ProviderFailure } from "./provider-failure.ts";
+import { ProviderFailure } from "./provider-failure.ts";
 import { processLifetime } from "../platform/process-lifetime.ts";
 
 // Gemini's `headless` offline transport: ONE prompt through a one-shot `agy acp` session on the
@@ -157,18 +157,11 @@ export function agyPromptUsage(modelId: string, raw: unknown): LlmSpendModelUsag
  * is ours and stays an ordinary error, so it never reads as the provider being down.
  */
 export function agyRpcFailure(error: AppServerError, during: string): Error {
-  const detail = safeFailureText(error.message);
-  if (error.code === -32602 || error.code === -32601 || error.code === -32700) {
-    return new Error(`agy refused ${during}: ${detail || `error ${error.code}`}`);
+  const classified = classifyAgyRpcError(error, during);
+  if (classified.category === "refused") {
+    return new Error(classified.message);
   }
-  if (/\bauthentication required\b|\bnot (?:signed|logged) in\b|\bplease (?:sign|log) ?in\b/i.test(error.message)
-    || isGeminiUnsupportedAccountText(error.message)) {
-    return new ProviderFailure(`agy ${during}: ${detail}`, "unauthenticated", "authentication");
-  }
-  if (error.code === 429 || /\bresource_exhausted\b/i.test(error.message) || isProviderCapacityMessage(error.message)) {
-    return new ProviderFailure(`agy ${during}: ${detail}`, null, "retryable");
-  }
-  return new ProviderFailure(`agy ${during}: ${detail || `error ${error.code}`}`);
+  return new ProviderFailure(classified.message, classified.code, classified.kind, classified.resetAt);
 }
 
 type TurnText = AgyTurnText;

@@ -111,6 +111,8 @@ interface ScriptedAgyScenario {
   tier?: { id?: string; name?: string } | null;
   sessionNewError?: { code: number; message: string; data?: Record<string, unknown> };
   promptErrors?: Array<{ code: number; message: string; data?: Record<string, unknown> } | null>;
+  streamBeforePromptError?: boolean;
+  closeStdinAfterInitialize?: boolean;
   /** Per-turn mode: "ordinary" | "fenced_ordinary" | "invalid_prose" | "invalid_schema" | "quota_refusal" | "max_tokens" | "max_turn_requests" | "refusal" | "serial" | "hang_cancel" */
   turns?: string[];
   turnUsages?: Array<Record<string, number> | null>;
@@ -125,7 +127,7 @@ interface ScriptedAgyScenario {
 
 function writeScriptedAgyBinary(): void {
   const source = `#!${process.execPath}
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
@@ -403,6 +405,9 @@ if (cfg.interactivePrompt) {
     });
     const rpcErr = Array.isArray(cfg.promptErrors) ? cfg.promptErrors[idx] : null;
     if (rpcErr) {
+      if (cfg.streamBeforePromptError) {
+        chunk(sessionId, "Partial streamed repair output before error...", "step-err-" + idx);
+      }
       send({ id, error: rpcErr });
       return;
     }
@@ -556,12 +561,21 @@ if (cfg.interactivePrompt) {
     log({ event: "rpc", launchIndex, method: frame.method, params: frame.params });
     const ok = (result) => send({ id: frame.id, result });
     switch (frame.method) {
-      case "initialize":
-        return ok({
+      case "initialize": {
+        const initResult = {
           protocolVersion: 1,
           agentInfo: { name: "Scripted Antigravity ACP", version: "1.6.1" },
           agentCapabilities: { _meta: { antigravity: { tier: true, systemPrompt: { append: true } } } },
-        });
+        };
+        if (cfg.closeStdinAfterInitialize) {
+          rl.close();
+          process.stdin.pause();
+          closeSync(0);
+          setTimeout(() => process.exit(0), 30_000);
+        }
+        ok(initResult);
+        return;
+      }
       case "session/new": {
         if (cfg.sessionNewError) {
           return send({ id: frame.id, error: cfg.sessionNewError });
@@ -605,6 +619,7 @@ if (cfg.interactivePrompt) {
     }
   });
   rl.on("close", () => {
+    if (cfg.closeStdinAfterInitialize) return;
     void stopMcp().then(() => process.exit(0));
   });
 }
@@ -3227,4 +3242,69 @@ test("RPC -32000 with explicit quota exhaustion classifies as quota hold with re
     }
     assert.equal(readRecords().filter((r) => r.event === "spawn").length, 1, "-32000 quota error must not retry");
   });
+});
+
+test("metered repair turn streaming output before RPC error downgrades billing to unknown/unpriced and stdin EPIPE fails promptly", async (t) => {
+  const fixture = createGitFixture(t);
+
+  // 1. Turn 1 valid usage (api) -> Turn 2 streams billable output and then returns RPC -32603 ->
+  //    preserves Turn 1 tokens while downgrading billing to unknown/unpriced.
+  setScenario({
+    sessionId: "agy-session-stream-then-rpc-err",
+    currentModelId: "gemini-2.5-pro",
+    availableModels: ["gemini-2.5-pro"],
+    tier: null,
+    loginStatusOutput: "Signed in via Gemini API key (GEMINI_API_KEY).",
+    turns: ["invalid_prose"],
+    promptErrors: [null, { code: -32603, message: "Internal stream failure" }],
+    streamBeforePromptError: true,
+  });
+  const rpcErrReq = createHeadlessRequest({
+    workloadId: "wl-stream-then-rpc-err",
+    execution: { provider: "gemini", model: "gemini-2.5-pro", transport: "headless" },
+  });
+  const rpcErrEvents: PersonaWorkloadEvent[] = [];
+  for await (const event of createHeadlessExecutor(fixture).dispatch(rpcErrReq, AbortSignal.timeout(20_000))) {
+    rpcErrEvents.push(event);
+  }
+  const rpcErrTerm = rpcErrEvents.at(-1)!;
+  assert.equal(rpcErrTerm.type, "terminal");
+  if (rpcErrTerm.type !== "terminal") throw new Error("expected terminal");
+  assert.equal(rpcErrTerm.result.status, "failed");
+  assert.equal(rpcErrTerm.result.providerFailure, "retryable");
+  assert.equal(rpcErrTerm.result.billing, "unknown", "RPC error after streamed repair output must downgrade metered billing to unknown");
+  assert.equal(rpcErrTerm.result.usage?.input_tokens, 120);
+  assert.equal(rpcErrTerm.result.usage?.output_tokens, 40);
+  reportInspectorSpend(rpcErrReq.execution, rpcErrTerm.result, rpcErrReq.workloadId);
+  const rpcErrRow = openDb()
+    .prepare(`SELECT input, output, cost_known, cost_basis, cost_usd FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
+    .get(rpcErrReq.workloadId) as { input: number; output: number; cost_known: number; cost_basis: string; cost_usd: number } | undefined;
+  assert.ok(rpcErrRow, "Turn 1 observed tokens must still be recorded unpriced");
+  assert.equal(rpcErrRow.input, 120);
+  assert.equal(rpcErrRow.output, 40);
+  assert.equal(rpcErrRow.cost_known, 0);
+  assert.equal(rpcErrRow.cost_basis, "unpriced");
+  assert.equal(rpcErrRow.cost_usd, 0);
+
+  // 2. If agy closes stdin while keeping stdout open, stdin EPIPE must fail the transport promptly
+  //    rather than hanging until the 20s workload deadline.
+  setScenario({
+    closeStdinAfterInitialize: true,
+  });
+  const startedAt = Date.now();
+  const stdinReq = createHeadlessRequest({
+    workloadId: "wl-stdin-epipe",
+    deadline: Date.now() + 20_000,
+  });
+  const stdinEvents: PersonaWorkloadEvent[] = [];
+  for await (const event of createHeadlessExecutor(fixture).dispatch(stdinReq, AbortSignal.timeout(20_000))) {
+    stdinEvents.push(event);
+  }
+  const elapsedMs = Date.now() - startedAt;
+  const stdinTerm = stdinEvents.at(-1)!;
+  assert.equal(stdinTerm.type, "terminal");
+  if (stdinTerm.type !== "terminal") throw new Error("expected terminal");
+  assert.equal(stdinTerm.result.status, "failed");
+  assert.notEqual(stdinTerm.result.code, "deadline", "stdin EPIPE must abort promptly before deadline");
+  assert.ok(elapsedMs < 10_000, `expected prompt transport failure on closed stdin, took ${elapsedMs}ms`);
 });

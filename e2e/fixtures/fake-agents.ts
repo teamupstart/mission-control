@@ -821,7 +821,7 @@ if (argv[0] === "--version") {
   process.stdout.write(
     product.preflight === "gh-version"
       ? "gh version 2.98.0 (fake)\\n"
-      : "gh version 2.101.0 (fake)\\n",
+      : "gh version 2.101.0 (2026-09-15)\\nhttps://github.com/cli/cli/releases/tag/v2.101.0\\n",
   );
 } else if (command.startsWith("auth status")) {
   preflightRefusal("gh-auth");

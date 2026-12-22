@@ -7195,22 +7195,26 @@ export function App(): React.JSX.Element {
                 streams until resolved.
               </span>
               <div className="ws-unresolved-actions">
-                <button
-                  type="button"
-                  className="btn btn-xs"
-                  onClick={() =>
-                    void ensureStreamDetail(workStreamResolution.streamId, { force: true })
-                  }
-                >
-                  Retry
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-xs btn-ghost"
-                  onClick={() => selectFleetWorkStreamFilter("all")}
-                >
-                  Show All streams
-                </button>
+                <Tooltip label="Retry loading the requested work stream filter">
+                  <button
+                    type="button"
+                    className="btn btn-xs"
+                    onClick={() =>
+                      void ensureStreamDetail(workStreamResolution.streamId, { force: true })
+                    }
+                  >
+                    Retry
+                  </button>
+                </Tooltip>
+                <Tooltip label="Switch back to All streams">
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-ghost"
+                    onClick={() => selectFleetWorkStreamFilter("all")}
+                  >
+                    Show All streams
+                  </button>
+                </Tooltip>
               </div>
             </div>
           )}

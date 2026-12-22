@@ -52362,7 +52362,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 
 .ws-unresolved-bar {
   align-items: center;
-  background: var(--attention-soft);
+  background: color-mix(in srgb, var(--attention) 12%, var(--panel));
   border-bottom: 1px solid var(--border);
   color: var(--fg);
   display: flex;

@@ -4222,14 +4222,16 @@ function DispatchModal({
                         : "Loading active work stream filter… Wait or choose a destination stream explicitly."}
                     </span>
                     {workStreams.unresolvedFilter.error && (
-                      <button
-                        type="button"
-                        className="link-btn"
-                        disabled={busy}
-                        onClick={workStreams.unresolvedFilter.onRetry}
-                      >
-                        Retry
-                      </button>
+                      <Tooltip label="Retry loading the active work stream filter">
+                        <button
+                          type="button"
+                          className="link-btn"
+                          disabled={busy}
+                          onClick={workStreams.unresolvedFilter.onRetry}
+                        >
+                          Retry
+                        </button>
+                      </Tooltip>
                     )}
                   </div>
                 )}

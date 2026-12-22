@@ -671,15 +671,15 @@ If the error is `artifact_unavailable`, choose **Cancel run**, then submit the c
 again to capture a new artifact. Confirm the checkout contains the work you want reviewed.
 [Provider isolation and the executable gate](repository-review-workloads.md#provider-isolation-and-the-executable-gate)
 
-## Background agent, check, or Git subprocesses run slowly on macOS
+## SDK sessions, checks or Git subprocesses run slowly on macOS
 
-On macOS, Mission Control launches managed SDK agents, workflow check supervisors, and
-background Git readers through `/usr/sbin/taskpolicy -b` (`PRIO_DARWIN_BG`) so Apple Silicon
-schedules their CPU-heavy work on efficiency cores while local voice synthesis (`voice-speaker`),
-live transcription (`voice-listener`), the daemon, and Electron keep performance-core headroom.
+Mission Control launches managed SDK agent processes with `/usr/sbin/taskpolicy -c utility`.
+This lets the agent and its hooks yield CPU to interactive work while keeping the first tool
+call responsive under load. Workflow check supervisors and background Git readers use the
+lower background priority (`taskpolicy -b`) to leave CPU time for voice transcription and synthesis.
+The policies apply when a process starts. Relaunch existing sessions to pick up the change.
 
-If you need to verify whether background QoS is affecting a workflow check, SDK launch, or
-background Git operation, restart Mission Control with `MISSION_DISABLE_BACKGROUND_QOS=1`
-(see [Configuration](configuration.md)). On Linux and Windows, or whenever `/usr/sbin/taskpolicy`
-is absent or disallowed by a sandbox, Mission Control automatically launches those subprocesses
-unwrapped.
+To compare performance without either policy, restart Mission Control with
+`MISSION_DISABLE_BACKGROUND_QOS=1` (see [Configuration](configuration.md)).
+If macOS lacks or denies a particular mode, Mission Control launches those processes
+directly. Linux and Windows always skip both policies.

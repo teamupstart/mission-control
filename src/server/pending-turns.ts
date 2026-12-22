@@ -147,6 +147,18 @@ export interface PendingTurnSubmitResult {
   error?: string;
 }
 
+/** What a queued message carries besides its words and the authorship prefix. */
+interface QueueMessageOptions {
+  utteranceId?: string;
+  onQueued?: (turnId: string) => void;
+  operatorRequest?: boolean;
+  answerAloud?: boolean;
+  answerCommand?: boolean;
+  handoff?: { runId: string; joinQueue: () => void };
+  scope?: "conversation";
+  images?: readonly PendingTurnImage[];
+}
+
 interface PendingTurnDeps {
   conversationDelivery: () => Pick<VoiceConversationCoordinator, "guidance" | "hasGrant" | "canSteer" | "queueNotice" | "deliveryStatus" | "delivered" | "awaitRead"> | undefined;
   unseenReports: (session: Session) => string | null;
@@ -567,16 +579,16 @@ export class PendingTurnManager {
 
   /** Queue one message in the operator's words. */
   submit(sessionId: string, text: string, operatorRequest = false, answerAloud?: boolean, answerCommand?: boolean, images?: readonly PendingTurnImage[]): PendingTurnSubmitResult {
-    return this.queueMessage(sessionId, text, "", undefined, undefined, operatorRequest, answerAloud, answerCommand, undefined, undefined, images);
+    return this.queueMessage(sessionId, text, "", { operatorRequest, answerAloud, answerCommand, images });
   }
 
   submitResidentHandoff(sessionId: string, text: string, joinQueue: () => void, runId: string): PendingTurnSubmitResult {
-    return this.queueMessage(sessionId, text, "", undefined, undefined, false, undefined, undefined, { runId, joinQueue });
+    return this.queueMessage(sessionId, text, "", { handoff: { runId, joinQueue } });
   }
 
   submitSpoken(sessionId: string, words: string, utteranceId: string, onQueued?: (turnId: string) => void,
     scope?: "conversation"): PendingTurnSubmitResult {
-    return this.queueMessage(sessionId, words, VOICE_TURN_PREFIX, utteranceId, onQueued, true, undefined, undefined, undefined, scope);
+    return this.queueMessage(sessionId, words, VOICE_TURN_PREFIX, { utteranceId, onQueued, operatorRequest: true, scope });
   }
 
   /**
@@ -598,8 +610,14 @@ export class PendingTurnManager {
     }
     // Spent the moment the outbox row commits, before the registry refresh that follows it can
     // throw: a retried send of the same draft must not queue a second voice row.
-    return this.queueMessage(sessionId, text, VOICE_TURN_PREFIX, this.deps.id(),
-      () => { this.recalledSpoken.delete(recalledTurnId); }, true, answerAloud, answerCommand, undefined, undefined, images);
+    return this.queueMessage(sessionId, text, VOICE_TURN_PREFIX, {
+      utteranceId: this.deps.id(),
+      onQueued: () => { this.recalledSpoken.delete(recalledTurnId); },
+      operatorRequest: true,
+      answerAloud,
+      answerCommand,
+      images,
+    });
   }
 
   /**
@@ -622,8 +640,8 @@ export class PendingTurnManager {
     // recorded as skipped. A composer send keeps throwing there: its draft survives to retry.
     let queued: string | null = null;
     try {
-      return this.queueMessage(sessionId, text, INTENT_NOTICE_TURN_PREFIX, undefined, (id) => {
-        queued = id;
+      return this.queueMessage(sessionId, text, INTENT_NOTICE_TURN_PREFIX, {
+        onQueued: (id) => { queued = id; },
       });
     } catch (error) {
       if (queued === null) throw error;
@@ -643,8 +661,8 @@ export class PendingTurnManager {
     // unqueued the note, so it is accepted. Failures before insertion still throw and stay retryable.
     let queued: string | null = null;
     try {
-      return this.queueMessage(sessionId, text, WORKFLOW_RECOVERY_NOTE_TURN_PREFIX, undefined, (id) => {
-        queued = id;
+      return this.queueMessage(sessionId, text, WORKFLOW_RECOVERY_NOTE_TURN_PREFIX, {
+        onQueued: (id) => { queued = id; },
       });
     } catch (error) {
       if (queued === null) throw error;
@@ -655,8 +673,9 @@ export class PendingTurnManager {
   }
 
   /** The one queueing path both kinds of message share; `idPrefix` is the authorship mark. */
-  private queueMessage(sessionId: string, text: string, idPrefix: string, utteranceId?: string,
-    onQueued?: (turnId: string) => void, operatorRequest = false, answerAloud?: boolean, answerCommand?: boolean, handoff?: { runId: string; joinQueue: () => void }, scope?: "conversation", images?: readonly PendingTurnImage[]): PendingTurnSubmitResult {
+  private queueMessage(sessionId: string, text: string, idPrefix: string,
+    options: QueueMessageOptions = {}): PendingTurnSubmitResult {
+    const { utteranceId, onQueued, operatorRequest = false, answerAloud, answerCommand, handoff, scope, images } = options;
     if (!this.started) {
       return {
         ok: false,

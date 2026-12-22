@@ -322,7 +322,12 @@ export function ShapingViewer({
           </p>
         )}
         <OverlapNote record={record} />
-        <ShapingViewerTabs tabs={tabs} current={shown} onChoose={setTab} />
+        {/* The find bar lives on the Delivered text tab only, so leaving it ends find: an Escape on another
+            tab must close the dialog, not a bar that is no longer drawn. */}
+        <ShapingViewerTabs tabs={tabs} current={shown} onChoose={(next) => {
+          setFindOpen(false);
+          setTab(next);
+        }} />
         <ShapingViewerPanel tab={shown}>
           {shown === "delivered" ? (
             delivered.kind === "loading" ? (

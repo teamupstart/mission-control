@@ -217,6 +217,20 @@ test("the delivered text is shown exactly as sent, with find and Copy text", asy
   expect(await dashboard.evaluate(() => navigator.clipboard.readText())).toBe(sentSection);
   await dashboard.keyboard.press("Escape");
   await expect(viewer).toBeHidden();
+
+  // Find left open on the Delivered text tab does not swallow Escape on another tab.
+  await openDialog(detail, viewer);
+  await viewer.getByRole("button", { name: "Find", exact: true }).click();
+  await expect(viewer.getByRole("searchbox", { name: "Find in delivered text" })).toBeVisible();
+  await viewer.getByRole("tab", { name: "Shapers" }).click();
+  await dashboard.keyboard.press("Escape");
+  await expect(viewer).toBeHidden();
+  // And coming back to the Delivered text tab finds find closed.
+  await openDialog(detail, viewer);
+  await viewer.getByRole("button", { name: "Find", exact: true }).click();
+  await viewer.getByRole("tab", { name: "Shapers" }).click();
+  await viewer.getByRole("tab", { name: "Delivered text" }).click();
+  await expect(viewer.getByRole("searchbox", { name: "Find in delivered text" })).toHaveCount(0);
 });
 
 test("find scrolls to the first match of a new query, even when its place in the match count is the same", async ({ dashboard, daemon }) => {

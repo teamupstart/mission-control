@@ -1,4 +1,5 @@
-import { recoveryChoicesFor, recoveryQuestionMarker } from "../../src/shared/workflow-recovery-moves.ts";
+import { recoveryChoicesFor } from "../../src/shared/workflow-recovery-moves.ts";
+import { requestInputReview } from "../../src/shared/request-input.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, unlinkSync, realpathSync, writeFileSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -10,6 +11,7 @@ import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 
 /**
  * The refusal is EARNED rather than written behind the daemon: the seeded row names a real file
@@ -345,19 +347,26 @@ test(`capture refusal explains ${automatic ? "automatic same-round recovery" : "
     await shoot(header, "02-corrected-evidence-completes-same-round");
     return;
   }
-  expect(offer?.ask).toBeNull();
-  expect(offer?.instructions).toContain(`#/runs/${runId}`);
-  expect(offer?.instructions).toContain("Start repair round 2");
-  // An old client with the former one-option offer cannot leave a question in the Inbox.
+  const ask = offer?.ask;
+  if (!ask) throw new Error("A capture refusal with manual recovery must offer a session question");
+  const resubmit = "Start repair round 2 without image uploads";
+  expect(ask.options.map(option => option.label)).toEqual([resubmit, "Leave blocked"]);
   const filed = await dashboard.request.post(daemon.baseURL + "/mcp/reviews", {
     headers: { "x-harness-token": readFileSync(join(daemon.home, "token"), "utf8").trim() },
-    data: { env: {}, cwd: session!.cwd, sessionId, asyncCapable: true, snoozable: true, kind: "input",
-      title: "How should it continue?", body: recoveryQuestionMarker(offer!.key),
-      decisions: [{ id: "q", question: "How should it continue?", allowOther: true,
-        options: [{ id: "o0", label: "Leave blocked" }] }] },
+    data: { ...requestInputReview(ask), env: {}, cwd: session!.cwd, sessionId, asyncCapable: true, snoozable: true },
   });
-  expect(filed.status()).toBe(409);
-  expect(await filed.json()).toMatchObject({ code: "recovery_offer_stale" });
+  expect(filed.status(), await filed.text()).toBe(200);
+  const inbox = dashboard.getByRole("dialog", { name: "Attention inbox" });
+  const toAnswer = dashboard.locator("button.pulse-seg", { hasText: "to answer" });
+  await expect(async () => {
+    if (!(await inbox.isVisible())) await toAnswer.click({ timeout: 3000 });
+    await expect(inbox).toBeVisible({ timeout: 3000 });
+  }).toPass({ timeout: 30_000 });
+  await expectContentClearsBorder(inbox);
+  const question = inbox.getByRole("group", { name: ask.question, exact: true });
+  await expect(question.getByRole("radio", { name: resubmit })).toBeVisible();
+  await shoot(inbox, "03-session-recovery-question");
+  await dashboard.keyboard.press("Escape");
   await expect(why).toContainText("picked up by the next round and not by a resume");
   await expect(why).toContainText("resuming replays the same frozen reservation");
 

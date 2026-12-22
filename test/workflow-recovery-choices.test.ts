@@ -1,9 +1,7 @@
 /**
- * What is at stake: a stopped run's recovery choices must be the SAME choices on the dashboard
- * and in the owning session. The session path is built from `runNextMove` and
- * `captureAlternativeMove`, the functions the dashboard draws from, so this file pins that the
- * two cannot diverge, that the clean-head verdict has one owner, and that fresh capture can
- * run through MCP with optional image evidence.
+ * The session and dashboard derive stopped-run recovery moves from `runNextMove` and
+ * `captureAlternativeMove`. The session wording for fresh resubmit describes starting a
+ * repair round with no image uploads.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -93,7 +91,7 @@ test("the session's choices carry the dashboard's own labels, explanations and c
   assert.deepEqual(webAlternative(detail), captureAlternativeMove(detail));
 });
 
-test("every stopped state keeps the dashboard and session choices identical", () => {
+test("the dashboard and session offer the same recovery moves and explain their effects", () => {
   const details = [
     spentGate(),
     blockedDetail({ phase: "round_limit", round: 6 }),
@@ -104,8 +102,8 @@ test("every stopped state keeps the dashboard and session choices identical", ()
     const choices = recoveryChoicesFor(detail);
     const dashboard = [webNext(detail), webAlternative(detail)].filter((move) => move !== null);
     assert.deepEqual(
-      choices?.choices.map((choice) => [choice.label, choice.explanation, choice.confirmation]) ?? [],
-      dashboard.map((move) => [move.label, move.tooltip, move.confirm]),
+      choices?.choices.map((choice) => [choice.id, choice.explanation, choice.confirmation?.body]) ?? [],
+      dashboard.map((move) => [move.id, move.tooltip, move.confirm?.body]),
       detail.run.currentPhase,
     );
   }
@@ -138,7 +136,7 @@ test("fresh resubmit offers an MCP request even when the dashboard opens its evi
     { phase: "command_action_required", round: 6, maxRepairRounds: 6 },
     { phase: "image_evidence_capture", round: 1,
       gateState: { error: "Evidence image changed after it was staged", code: "image_changed" } },
-    { phase: "capture_error", round: 2,
+    { phase: "capture_error", round: 2, live: false,
       gateState: { code: "repository_capture_unavailable", error: "repository inputs during sealing" } },
   ];
   for (const stop of stops) {
@@ -146,7 +144,11 @@ test("fresh resubmit offers an MCP request even when the dashboard opens its evi
     const choices = recoveryChoicesFor(detail)!;
     const resubmit = choices.choices[0]!;
     assert.equal(resubmit.kind, "resubmit", stop.phase);
+    assert.equal(resubmit.label, `Start repair round ${stop.round + 1} without image uploads`);
     assert.equal(resubmit.confirmation?.captureEvidence, true, stop.phase);
+    assert.equal(resubmit.confirmation?.title, resubmit.label);
+    assert.equal(resubmit.confirmation?.confirmLabel, `Start round ${stop.round + 1}`);
+    if (stop.live === false) assert.equal(webNext(detail)?.label, "Preview fresh evidence");
     assert.equal(resubmit.mode, "session", stop.phase);
     assert.deepEqual(resubmit.request, {
       action: "resubmit", runId: detail.run.id,

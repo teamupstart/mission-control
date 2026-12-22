@@ -1,8 +1,8 @@
 /**
  * The recovery moves of a stopped workflow run, as pure functions of run detail.
  *
- * ONE source of truth for a move's label, explanation, confirmation text and the clean-head
- * verdict. The dashboard (`src/web/workflows/run-actions.ts`) and the session path
+ * ONE source of truth for the recovery moves and the clean-head verdict.
+ * The dashboard (`src/web/workflows/run-actions.ts`) and the session path
  * (`recoveryChoicesFor` below, read through `get_workflow_run`) both consume it, so the two
  * cannot offer different choices for the same run. Browser-safe: no `node:` imports.
  */
@@ -760,13 +760,22 @@ function requestFor(detail: WorkflowRunDetail, move: RunNextMove, action: Recove
 
 function choiceFor(detail: WorkflowRunDetail, move: RunNextMove, role: RecoveryChoice["role"]): RecoveryChoice {
   const action = ACTION_BY_KIND[move.kind];
+  const confirmation = move.confirm;
+  const freshResubmit = action === "resubmit" && confirmation?.captureEvidence;
+  const nextRound = detail.summary.round + 1;
+  const label = freshResubmit ? `Start repair round ${nextRound} without image uploads` : move.label;
   const base = {
     id: move.id,
     role,
     kind: move.kind,
-    label: move.label,
+    label,
     explanation: move.tooltip,
-    confirmation: move.confirm,
+    confirmation: freshResubmit ? {
+      ...confirmation,
+      title: label,
+      confirmLabel: `Start round ${nextRound}`,
+      confirmHint: "Captures fresh evidence without new image uploads",
+    } : confirmation,
   };
   // The confirmation can offer optional image uploads alongside an executable resubmit.
   return action
@@ -791,8 +800,8 @@ function judgeSkipChoice(persona: string, role: RecoveryChoice["role"]): Recover
 /**
  * The choices a blocked or spent run offers its owning session, or `null` when it offers none.
  *
- * Built from exactly the moves the dashboard draws (`runNextMove` and `captureAlternativeMove`),
- * so the two surfaces differ only in whether a move can be run without the dashboard.
+ * Built from the moves the dashboard draws (`runNextMove` and `captureAlternativeMove`).
+ * The session's fresh resubmit wording describes running without the optional image uploads.
  */
 export function recoveryChoicesFor(detail: WorkflowRunDetail, inboxCards = false): RecoveryChoices | null {
   if (detail.run.status !== "blocked") return null;

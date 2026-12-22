@@ -3176,7 +3176,7 @@ test("repeated repository changes stop after two attempts, reject new evidence a
   const offer = recoveryChoicesFor(found.detail);
   assert.match(offer?.ask?.context ?? "", /Attempt 2 changed input: checkout metadata \(index\)/);
   assert.deepEqual(offer?.ask?.options.map(o => o.label),
-    ["Retry repository capture", "Preview fresh evidence", "Leave blocked"]);
+    ["Retry repository capture", `Start repair round ${original.round + 1} without image uploads`, "Leave blocked"]);
   const retry = offer!.choices[0]!;
   assert.ok(retry.mode === "session" && retry.request.action === "resubmit");
   assert.equal(retry.request.parameters.captureSubmissionId, original.id);

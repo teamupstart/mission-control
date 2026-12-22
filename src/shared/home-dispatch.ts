@@ -438,6 +438,7 @@ export const HomeDispatchFixResultSchema = z.object({
   runId: Text,
   /** True when this request had already run: nothing was applied a second time. */
   idempotent: z.boolean(),
+  receipt: Text.optional(),
   /** The rounds a grant added, as recorded by the first request. */
   rounds: Count.optional(),
   status: z.enum(WORKFLOW_RUN_STATUSES),
@@ -511,6 +512,7 @@ export const HomeDispatchInboxItemSchema = z.object({
     /** Index into `stages` of the stage the run is on; null when every stage has settled. */
     stageIndex: Count.nullable().optional(),
     stageLedger: WorkflowStageLedgerSchema.optional(),
+    coverageNotice: Text.optional(),
     stageLedgerState: WorkflowLedgerEvidenceStateSchema.optional(),
     checks: z.array(z.object({
       name: z.string(),

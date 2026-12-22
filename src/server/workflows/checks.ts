@@ -66,6 +66,7 @@ export interface CheckRunReservation {
  */
 export interface CheckInfrastructureFailure {
   kind: "infrastructure";
+  failureKind?: "command_timeout";
   workingSubpath?: string;
   commandTimeoutMs?: number;
   reason: string;
@@ -530,7 +531,8 @@ export async function runCheck(
   if (result.kind === "infrastructure") {
     if (result.ranNothing) reservation?.release?.();
     return { kind: "infrastructure", reason: result.reason, artifacts: result.artifacts,
-      commandTimeoutMs: result.commandTimeoutMs, workingSubpath: resolved.workingSubpath };
+      commandTimeoutMs: result.commandTimeoutMs, workingSubpath: resolved.workingSubpath,
+      ...(result.commandTimeoutMs ? { failureKind: "command_timeout" } : {}) };
   }
   if (result.kind === "unavailable") {
     reservation?.release?.();

@@ -12,6 +12,7 @@ import { WORKFLOW_LIMITS } from "../src/shared/workflow.ts";
 import {
   renderEvidenceReadinessPacket,
   renderPrHandoff,
+  renderSessionAction,
   renderUnchangedEvidenceNudge,
   renderWorkflowFeedback,
 } from "../src/server/workflows/feedback.ts";
@@ -300,6 +301,25 @@ test("a handoff on the session's own checkout names no repository and keeps its 
   );
   assert.doesNotMatch(rendered.payload, /submit_workflow_evidence/);
   assert.match(rendered.payload, /do not ask the human to resubmit the workflow/);
+});
+
+test("both publication handoffs disclose reduced coverage and retain the PR policy", () => {
+  const coverageNotice = "Reduced coverage · Command · build was skipped by the operator after round 2.";
+  const workflow = { workflowName: "Release review", workflowVersion: 3, runId: "run-1", repoRoot: "/work/beta" };
+  const explicit = renderPrHandoff({
+    ...workflow, originalGoal: "Prepare the release", skillCommand: "/pull-request",
+    workflowEvidence: true, coverageNotice,
+  });
+  const action = renderSessionAction({
+    origin: { ...workflow, kind: "run" }, actionName: "Pull Request", promptMarkdown: "Prepare the release",
+    skillCommand: "/pull-request", workflowEvidence: true, coverageNotice, completionKind: "pull_request",
+  });
+  assert.ok(action.ok);
+  for (const packet of [explicit, action]) {
+    assert.ok(packet.payload.includes(coverageNotice));
+    assert.match(packet.payload, /get_pull_request_policy/);
+    assert.match(packet.payload, /Repository: \/work\/beta/);
+  }
 });
 
 test("an evidence preflight packet names the criteria, their ids, and what contests one", () => {

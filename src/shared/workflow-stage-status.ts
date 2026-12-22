@@ -15,7 +15,7 @@ import type {
   WorkflowRunDetail,
   WorkflowSubmission,
 } from "./workflow.ts";
-import { sessionActionContinuationReachesOnlyEnd, workflowRunIsOpen } from "./workflow.ts";
+import { disabledWorkflowMembers, sessionActionContinuationReachesOnlyEnd, wasWorkflowMemberDisabled, workflowRunIsOpen } from "./workflow.ts";
 import {
   PersonaVerdictSchema,
   SessionActionAttemptStateSchema,
@@ -103,7 +103,7 @@ export function byRound(a: WorkflowSubmission, b: WorkflowSubmission): number {
   return a.round - b.round || a.segment - b.segment || a.createdAt - b.createdAt;
 }
 
-export function orderedSubmissions(detail: WorkflowRunDetail): WorkflowSubmission[] {
+export function orderedSubmissions(detail: Pick<WorkflowRunDetail, "submissions">): WorkflowSubmission[] {
   return [...detail.submissions].sort(byRound);
 }
 
@@ -124,7 +124,7 @@ export function selectedSubmission(
 }
 
 export const attemptsFor = (
-  detail: WorkflowRunDetail,
+  detail: Pick<WorkflowRunDetail, "attempts">,
   submissionId: string,
 ): WorkflowNodeAttempt[] =>
   detail.attempts.filter((attempt) => attempt.submissionId === submissionId);
@@ -138,7 +138,7 @@ export const attemptsFor = (
  * off the first one puts a live chip beside stale metadata about a call that is over.
  */
 export function latestAttemptsFor(
-  detail: WorkflowRunDetail,
+  detail: Pick<WorkflowRunDetail, "attempts">,
   submissionId: string | null,
 ): Map<string, WorkflowNodeAttempt> {
   const newest = new Map<string, WorkflowNodeAttempt>();
@@ -164,7 +164,7 @@ export function priorAttemptPassed(
   kind: "persona" | "check" | "session_action",
   attempt: WorkflowNodeAttempt | undefined,
 ): boolean {
-  if (!attempt || attemptOutput(attempt)?.disabled === true) return false;
+  if (!attempt || wasWorkflowMemberDisabled(attempt)) return false;
   if (kind === "check") return checkOutcomeOf(attempt)?.status === "passed";
   if (kind === "session_action") return sessionActionProgress(attempt)?.complete === true;
   return !judgeRepairSkipped(attempt) && verdictOf(attempt)?.verdict === "pass";
@@ -187,8 +187,10 @@ export function priorAttemptPassed(
  * The `seen` guard is not defensive noise: this walks persisted ids, and a cycle in them would
  * otherwise hang the reader rather than degrade it.
  */
+type WorkflowStageHistory = Pick<WorkflowRunDetail, "version" | "submissions" | "attempts">;
+
 function inheritanceSources(
-  detail: WorkflowRunDetail,
+  detail: WorkflowStageHistory,
   submission: WorkflowSubmission,
 ): WorkflowSubmission[] {
   if (submission.mode === "inspector_only") {
@@ -214,6 +216,13 @@ function inheritanceSources(
   return chain;
 }
 
+export function inheritedAttemptHistory(detail: WorkflowStageHistory, submission: WorkflowSubmission) {
+  return inheritanceSources(detail, submission).map(source => ({
+    submission: source,
+    attempts: latestAttemptsFor(detail, source.id),
+  }));
+}
+
 /** One node's outcome, earned in an earlier submission and still standing in this one. */
 export interface InheritedPass {
   attempt: WorkflowNodeAttempt;
@@ -237,16 +246,13 @@ export interface InheritedPass {
  * for an older pass would resurrect a result the run has already superseded.
  */
 export function inheritedAttempts(
-  detail: WorkflowRunDetail,
+  detail: WorkflowStageHistory,
   submission: WorkflowSubmission | null,
 ): Map<string, InheritedPass> {
   const inherited = new Map<string, InheritedPass>();
   const graph = detail.version?.graph;
   if (!submission || !graph) return inherited;
-  const sources = inheritanceSources(detail, submission).map((source) => ({
-    submission: source,
-    attempts: latestAttemptsFor(detail, source.id),
-  }));
+  const sources = inheritedAttemptHistory(detail, submission);
   if (sources.length === 0) return inherited;
   const current = latestAttemptsFor(detail, submission.id);
   for (const node of graph.nodes) {
@@ -397,7 +403,7 @@ export function nodeStatusesForSubmission(
  * so a corrupt row cannot pull an unrelated node into the segment.
  */
 export function continuationSourceAttempt(
-  detail: WorkflowRunDetail,
+  detail: WorkflowStageHistory,
   submissionId: string | null,
 ): WorkflowNodeAttempt | null {
   const submission = detail.submissions.find((candidate) => candidate.id === submissionId);
@@ -409,7 +415,7 @@ export function continuationSourceAttempt(
 }
 
 export function submissionIsVerifiedShipping(
-  detail: WorkflowRunDetail,
+  detail: WorkflowStageHistory,
   submission: WorkflowSubmission,
 ): boolean {
   if (
@@ -459,7 +465,7 @@ export function roundLabelFor(
  * would be two dialects for one fact, and the link between them would look broken.
  */
 export function submissionRoundLabel(
-  detail: WorkflowRunDetail,
+  detail: WorkflowStageHistory,
   submission: WorkflowSubmission,
 ): string {
   const counts = segmentCounts(detail.submissions);
@@ -929,7 +935,7 @@ export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null 
   if (submission.mode === "inspector_only") return { ...walk, stages: null };
 
   const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
-  const excluded = new Set(detail.run.disabledNodeIds ?? []);
+  const excluded = new Set(disabledWorkflowMembers(detail.run));
   const statuses = nodeStatusesForSubmission(detail, submission.id);
   const stages = pipeline.stages.map((stage, index): StageWalkStage => {
     const members = stageMembers(stage).map((member): StageWalkMember => {
@@ -938,7 +944,7 @@ export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null 
       const carried = nodeId ? inherited.get(nodeId) ?? null : null;
       const prior = nodeId ? inheritedOutcomes.get(nodeId) : undefined;
       const outcome = attempt ? checkOutcomeOf(attempt)
-        : prior && member.kind === "check" && attemptOutput(prior.attempt)?.disabled !== true ? checkOutcomeOf(prior.attempt) : null;
+        : prior && member.kind === "check" && !wasWorkflowMemberDisabled(prior.attempt) ? checkOutcomeOf(prior.attempt) : null;
       // Not gated on `waiting`: a blocked action is `state: "error"` and still has a progress.
       const actionState = member.kind === "session_action" && attempt
         ? sessionActionProgress(attempt)
@@ -1001,7 +1007,7 @@ function progressTone(status: PipelineStatus): PipelineStatusTone {
 
 function memberProgress(status: PipelineStatus, outcome: WorkflowCheckOutcome | null,
   attempt: WorkflowNodeAttempt | undefined, excluded: boolean): StageWalkMember["progress"] {
-  const disabled = attempt ? attemptOutput(attempt)?.disabled === true : excluded;
+  const disabled = attempt ? wasWorkflowMemberDisabled(attempt) : excluded;
   const tone = disabled || status.skipKind === "carried_pass" ? "skipped"
     : attempt && (attempt.state === "error" || outcome?.status === "failed") ? "failed"
     : attempt?.state === "cancelled" ? "stopped"
@@ -1210,7 +1216,7 @@ export function workflowStageLedger(detail: WorkflowRunDetail, readers: LedgerRe
   });
   const recordedStop = stages.findIndex((stage) => stage.members.some(({ failure }) => failure?.attribution === "recorded"));
   const progress = walk?.stages ? stageProgressSummary(stages, workflowRunIsOpen(run.status)) : null;
-  const excluded = new Set(run.disabledNodeIds ?? []);
+  const excluded = new Set(disabledWorkflowMembers(run));
   return {
     stopKey: summary.attention.stopKey, revision: summary.updatedAt, phase: readers.redact(run.currentPhase),
     cause: readers.redact(summary.attention.cause).slice(0, LEDGER_EXCERPT_LENGTH),

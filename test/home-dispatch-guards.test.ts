@@ -18,6 +18,7 @@ const {
   "POST /api/voice/conversation/question/cancel": cancelQuestion,
   "GET /api/tours/voice-practice/preferences": practicePreferences,
   "POST /api/workflow-runs/:id/cancel-and-publish": cancelAndPublish,
+  "POST /api/workflow-runs/:id/skip-stage": skipStage,
   "GET /api/worktrees/inbox-cleanup/cases": cleanupCases,
   "GET /api/worktrees/inbox-cleanup/force-choices": cleanupForceChoices,
   "GET /api/worktrees/inbox-cleanup/history": cleanupHistory,
@@ -71,6 +72,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // Pin the recovery routes independently so the digest still checks every pre-existing route.
   assert.equal(cancelAndPublish, '409 {"code":"feature_disabled","error":"Workflow attention is disabled."}');
+  assert.equal(skipStage, '503 {"error":"Workflow manager unavailable"}');
   assert.equal(cleanupCases, '404 {"error":"Cleanup inspection is disabled"}');
   assert.equal(cleanupForceChoices, '404 {"error":"Cleanup recovery disabled"}');
   assert.equal(cleanupHistory, '404 {"error":"Cleanup recovery disabled"}');

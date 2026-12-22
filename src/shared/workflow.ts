@@ -2095,9 +2095,10 @@ export type WorkflowDraftNode =
       executionOverride?: WorkflowNodeExecutionOverride;
       /** Re-run this judge after every repair, even when machine policy reuses passes. */
       recheckAfterRepair?: boolean;
+      optionalForRecovery?: boolean;
     }
   | { id: string; kind: "all_pass"; position: Point }
-  | { id: string; kind: "check"; slot: WorkflowCheckSlot; position: Point }
+  | { id: string; kind: "check"; slot: WorkflowCheckSlot; position: Point; optionalForRecovery?: boolean }
   // A draft names the LIVE action; Publish resolves it to a snapshot. Same split as
   // `persona`, and for the same reason: a draft has to follow library edits, a version
   // must never see one.
@@ -2224,6 +2225,7 @@ export type PublishedWorkflowNode =
       executionOverride?: WorkflowNodeExecutionOverride;
       /** Re-run this judge after every repair, even when machine policy reuses passes. */
       recheckAfterRepair?: boolean;
+      optionalForRecovery?: boolean;
     }
   | { id: string; kind: "session_action"; action: SessionActionSnapshot; position: Point };
 
@@ -5100,12 +5102,25 @@ export interface WorkflowPersonaRejection {
   };
 }
 
+export const WORKFLOW_EXECUTION_FAILURE_KINDS = ["command_timeout", "judge_provider"] as const;
+export type WorkflowExecutionFailureKind = typeof WORKFLOW_EXECUTION_FAILURE_KINDS[number];
+
+export function disabledWorkflowMembers(run: { disabledNodeIds?: readonly string[] }): readonly string[] {
+  return run.disabledNodeIds ?? [];
+}
+
+export function wasWorkflowMemberDisabled(attempt: Pick<WorkflowNodeAttempt, "output"> | undefined): boolean {
+  const output = attempt?.output;
+  return !!output && typeof output === "object" && !Array.isArray(output) && output.disabled === true;
+}
+
 export interface WorkflowNodeAttempt {
   id: WorkflowNodeAttemptId;
   submissionId: WorkflowSubmissionId;
   nodeId: string;
   attempt: number;
   state: WorkflowNodeAttemptState;
+  failureKind?: WorkflowExecutionFailureKind | null;
   persona: PersonaSnapshot | null;
   /**
    * The action this attempt is executing, copied from the run's immutable version.
@@ -5699,6 +5714,9 @@ export interface InspectorProgress {
 }
 
 export interface WorkflowRunDetail {
+  stageExceptions?: import("./workflow-stage-exceptions.ts").WorkflowStageException[];
+  stageExceptionFreshnessKnown?: boolean;
+  coverage?: ReturnType<typeof import("./workflow-stage-exceptions.ts").workflowCoverage>;
   /** Requested by the selected Inbox card, never carried by a run summary. */
   stageLedger?: import("./workflow-stage-ledger.ts").WorkflowStageLedger;
   inspectorProgress?: InspectorProgress;

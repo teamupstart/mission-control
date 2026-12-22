@@ -357,7 +357,7 @@ export const FEATURE_FLAGS = [
   {
     id: WORKFLOW_STAGE_LEDGER_FLAG_ID,
     label: "Workflow Inbox stage ledger",
-    description: "Stage progress and redacted failure evidence. Requires Workflow attention.",
+    description: "Stage progress, redacted errors and scoped reruns. Needs Workflow attention.",
     stage: "preview",
     sessionSetting: "Only the operator can change workflow incident recovery.",
     keywords: ["workflow", "inbox", "stage", "failure", "evidence"],

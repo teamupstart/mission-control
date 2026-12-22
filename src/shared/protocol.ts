@@ -7578,7 +7578,7 @@ const WORKFLOW_DRAFT_NODE_FIELDS = {
   session: { id: WorkflowNodeIdSchema, kind: z.literal("session") },
   persona: { id: WorkflowNodeIdSchema, kind: z.literal("persona"), personaId: WorkflowIdSchema },
   all_pass: { id: WorkflowNodeIdSchema, kind: z.literal("all_pass") },
-  check: { id: WorkflowNodeIdSchema, kind: z.literal("check"), slot: z.enum(WORKFLOW_CHECK_SLOTS) },
+  check: { id: WorkflowNodeIdSchema, kind: z.literal("check"), slot: z.enum(WORKFLOW_CHECK_SLOTS), optionalForRecovery: z.boolean().optional() },
   session_action: { id: WorkflowNodeIdSchema, kind: z.literal("session_action"), sessionActionId: WorkflowIdSchema },
   end: { id: WorkflowNodeIdSchema, kind: z.literal("end"), outcome: WorkflowOutcomeSchema },
 } as const;
@@ -7591,6 +7591,7 @@ const WORKFLOW_PERSONA_NODE_TAIL = {
   // legacy graph the moment one was read back.
   executionOverride: WorkflowNodeExecutionOverrideSchema.optional(),
   recheckAfterRepair: z.boolean().optional(),
+  optionalForRecovery: z.boolean().optional(),
 } as const;
 
 export const WorkflowDraftNodeSchema = z.discriminatedUnion("kind", [
@@ -7623,6 +7624,7 @@ export const PublishedWorkflowNodeSchema = z.discriminatedUnion("kind", [
     // Beside the snapshot, never inside it. See `PublishedWorkflowNode`.
     executionOverride: WorkflowNodeExecutionOverrideSchema.optional(),
     recheckAfterRepair: z.boolean().optional(),
+    optionalForRecovery: z.boolean().optional(),
   }),
   z.object({ id: WorkflowNodeIdSchema, kind: z.literal("all_pass"), position: WorkflowPointSchema }),
   // Identical to the draft arm: a Check snapshots nothing, because its command is
@@ -7632,6 +7634,7 @@ export const PublishedWorkflowNodeSchema = z.discriminatedUnion("kind", [
     kind: z.literal("check"),
     slot: z.enum(WORKFLOW_CHECK_SLOTS),
     position: WorkflowPointSchema,
+    optionalForRecovery: z.boolean().optional(),
   }),
   // Unlike a Check, an action's published form DIFFERS from its draft: the exact text a run
   // types has to be frozen into the version, or an edit to the library would change what an
@@ -8789,6 +8792,16 @@ export const CancelWorkflowRunSchema = z.object({
 export const WorkflowRunActionSchema = z.object({
   requestId: z.string().min(1).max(200),
 });
+export const SkipWorkflowStageSchema = WorkflowRunActionSchema.extend({
+  nodeId: WorkflowIdSchema,
+  failedAttemptId: WorkflowIdSchema,
+  expectedRevision: z.number().int().nonnegative(),
+  expectedStopKey: z.string().min(1).max(500),
+  expectedRound: z.number().int().positive(),
+  expectedDisabledNodeIds: z.array(WorkflowIdSchema).max(WORKFLOW_LIMITS.graphNodes),
+  grant: z.union([z.literal(0), z.literal(1)]),
+}).strict();
+export type SkipWorkflowStage = z.infer<typeof SkipWorkflowStageSchema>;
 export const CancelAndPublishSchema = WorkflowRunActionSchema.extend({ publish: z.boolean().optional() }).strict();
 export type WorkflowRunAction = z.infer<typeof WorkflowRunActionSchema>;
 

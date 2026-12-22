@@ -71,7 +71,10 @@ export function WorkflowRunCard(props: Props): React.JSX.Element {
     loadError={!preview && state.state === "error" ? state.message : undefined} />;
 }
 
-function LedgerMember({ member }: { member: WorkflowLedgerMember }) {
+type LedgerActions = { moves: WorkflowAttentionMove[]; disabled: boolean; execute: (move: WorkflowAttentionMove) => void };
+
+function LedgerMember({ member, actions }: { member: WorkflowLedgerMember; actions: LedgerActions }) {
+  const skip = actions.moves.find(move => move.skipStage?.nodeId === member.nodeId);
   const { failure } = member;
   return <li>
     <div className="workflow-ledger-state">
@@ -104,10 +107,17 @@ function LedgerMember({ member }: { member: WorkflowLedgerMember }) {
         {failure.artifacts.length === 0 && member.slot && <p>Retained command output unavailable.</p>}
       </details>
     </div>}
+    {skip && <div className="workflow-ledger-failure">
+      <p>{skip.explanation}</p>
+      <Tooltip label="Queue the disclosed rerun and skip this member for the rest of the run">
+        <button type="button" className="btn" disabled={actions.disabled}
+          onClick={() => actions.execute(skip)}>{skip.label}</button>
+      </Tooltip>
+    </div>}
   </li>;
 }
 
-function StageLedger({ ledger }: { ledger: WorkflowStageLedger }) {
+function StageLedger({ ledger, actions }: { ledger: WorkflowStageLedger; actions: LedgerActions }) {
   const { progress, stages, unplaced } = ledger;
   return <section className="workflow-ledger" aria-label="Stage progress">
     <div className="workflow-ledger-state">
@@ -123,11 +133,11 @@ function StageLedger({ ledger }: { ledger: WorkflowStageLedger }) {
             <strong>{stage.name}</strong><span>{stage.status}</span>
           </div>}
           <ul>{stage.members.map((member, memberIndex) =>
-            <LedgerMember key={member.nodeId ?? memberIndex} member={member} />)}</ul>
+            <LedgerMember key={member.nodeId ?? memberIndex} member={member} actions={actions} />)}</ul>
         </li>;
       })}
     </ol>}
-    {unplaced.length > 0 && <ul>{unplaced.map((member) => <LedgerMember key={member.nodeId} member={member} />)}</ul>}
+    {unplaced.length > 0 && <ul>{unplaced.map((member) => <LedgerMember key={member.nodeId} member={member} actions={actions} />)}</ul>}
   </section>;
 }
 
@@ -164,11 +174,11 @@ export function WorkflowRunContent({
     const { request } = move;
     if (!request || requestInFlight.current || accepted) return;
     requestInFlight.current = true;
-    const finishSubmission = move.nextRound ? beginSubmission?.() : undefined;
+    const finishSubmission = (move.nextRound || request.action === "skip-stage") ? beginSubmission?.() : undefined;
     setBusy(true);
     setError(null);
     try {
-      await workflowRequest(movePath(request), {
+      const result = await workflowRequest<{ receipt?: string }>(movePath(request), {
         method: "POST",
         headers: { [OPERATION_SURFACE_HEADER]: "inbox" },
         body: JSON.stringify({
@@ -177,9 +187,9 @@ export function WorkflowRunContent({
           ...(move.input === "evidence-packet" ? { evidence: packet.locators } : {}),
         }),
       });
-      if (move.nextRound) {
+      if (move.nextRound || request.action === "skip-stage") {
         setAccepted(true);
-        finishSubmission?.(`${run.workflowName} · Round ${move.nextRound} submitted.`);
+        finishSubmission?.(result.receipt ?? `${run.workflowName} · Round ${move.nextRound} submitted.`);
       }
       if (move.input === "evidence-packet") draft.clear();
       setExpanded(null);
@@ -223,10 +233,10 @@ export function WorkflowRunContent({
           <p className="dim">Ends workflow review and hands publication to the session.</p>}
       </div>}
       {!causeExplained && <p className="inbox-line inbox-stuck-reason">{diagnosis?.cause ?? attention.cause}{stall && ` for ${elapsed}`}</p>}
-      {typeof ledger === "object" ? <StageLedger ledger={ledger} /> : ledger &&
+      {typeof ledger === "object" ? <StageLedger ledger={ledger} actions={{ moves, disabled: busy || accepted, execute: move => void execute(move) }} /> : ledger &&
         <p className="inbox-line" role="status">Stage evidence · {WORKFLOW_LEDGER_EVIDENCE_LABELS[ledger]}</p>}
       <div className="inbox-actions">
-        {moves.filter(move => move !== next && move !== cancellation).map(move => {
+        {moves.filter(move => move !== next && move !== cancellation && !move.skipStage).map(move => {
           if (move.link) return (
             <Tooltip key={move.id} label="Open Settings to resolve this workflow stop">
               <a className="btn" href={move.link} onClick={onLeave}>{move.label}</a>

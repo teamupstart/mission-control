@@ -242,6 +242,7 @@ export function isInboxCleanableTaskStatus(status: TaskStatus): boolean {
 
 /** Bounds the projection holds to, so a state blob and an SSE frame stay small. */
 export const WORKTREE_CLEANUP_ISSUE_LIMIT = 128;
+export const WORKTREE_CLEANUP_HISTORY_PAGE_SIZE = 10;
 export const WORKTREE_CLEANUP_FILE_PREVIEW_LIMIT = 10;
 export const WORKTREE_CLEANUP_COMMIT_PREVIEW_LIMIT = 5;
 export const WORKTREE_CLEANUP_QA_HISTORY_LIMIT = 5;
@@ -376,6 +377,7 @@ export type WorktreeCleanupPendingQuestion = z.infer<typeof WorktreeCleanupPendi
 
 export const WorktreeCleanupAttentionStateSchema = z.object({
   capability: z.literal("inspect").optional(),
+  receiptRevision: When.optional(),
   revision: When.optional(),
   totalCases: Count.optional(),
   visibleCases: Count.optional(),
@@ -573,3 +575,78 @@ export function sweepDay(recent: readonly SweepRecord[], now: number): SweepDay 
     purged: addTally(day.purged, record.purged),
   }), { sweeps: 0, reclaimed: { count: 0, bytes: 0 }, purged: { count: 0, bytes: 0 } });
 }
+
+// The recovery projection already expands tasks into individual repository positions.
+// Neither a legacy source id nor a client pathname is a selection.
+const CleanupDigest = z.string().regex(/^[0-9a-f]{64}$/);
+export const CleanupRequestId = z.string().uuid();
+const CleanupSelection = z.object({ id: CleanupDigest, generation: CleanupDigest }).strict();
+const CleanupAction = z.object({ requestId: CleanupRequestId, action: z.literal("ordinary") }).strict();
+export const CleanupPreviewRequest = CleanupAction.extend({
+  removeEmpty: z.literal(true).optional(),
+  targets: z.array(CleanupSelection).min(1).max(WORKTREE_CLEANUP_ISSUE_LIMIT)
+    .refine(rows => new Set(rows.map(r => r.id)).size === rows.length, "Duplicate checkout"),
+}).refine(r => !r.removeEmpty || r.targets.length === 1, "Remove one reviewed empty folder at a time");
+export const CleanupExecutionRequest = CleanupAction.extend({ token: CleanupDigest });
+export type CleanupPreviewRequest = z.infer<typeof CleanupPreviewRequest>;
+export type CleanupExecutionRequest = z.infer<typeof CleanupExecutionRequest>;
+
+export const cleanupReasons = {
+  locked: "The task is active. Wait for it to finish.",
+  archive: "Archive incomplete. Review the original submission in Archives.",
+  holding: "The holding area still protects this copy. Inspect it in Worktrees.",
+  missing: "Checkout missing. Review the outstanding records in Worktrees.",
+  inspection: "Ownership or contents unverified. Inspect the checkout in Worktrees.",
+  occupied: "Checkout may be in use. Check sessions and grants first.",
+  local: "Local work or unpublished commits need review. Preserve them first.",
+  deletion: "Deletion unavailable. Concurrent edits cannot be excluded during removal.",
+  capture: "Removal unavailable. This storage cannot guarantee that only the reviewed folder moves.",
+  reset: "Pool return unavailable. Concurrent edits cannot be excluded during reset.",
+  changed: "Checkout or owner changed. Review the current case.",
+  interrupted: "Check interrupted before any changes. Review the current case.",
+  uncertain: "Outcome unknown. Reconcile the checkout and registration before continuing.",
+  empty: "Empty unowned folder. Removal requires a separate review.",
+  verified: "Verified by the checkout owner.",
+};
+export type CleanupReason = keyof typeof cleanupReasons;
+
+/** No shipped remover or reset fences a writer holding an open file. There is
+ * deliberately no flag or request parameter that can override this refusal. */
+export function ordinaryCleanupBlocker(issue: WorktreeCleanupIssue): CleanupReason {
+  const info = issue.recovery;
+  if (!info) return "inspection";
+  if (info.actionability === "locked" || (issue.ownership.kind === "task" &&
+    !isInboxCleanableTaskStatus(issue.ownership.taskStatus))) return "locked";
+  if (info.blocker === "archive") return "archive";
+  if (issue.targetKind === "holding-entry") return "holding";
+  if (info.presence.startsWith("missing")) return "missing";
+  if (info.blocker === "occupancy") return "occupied";
+  if (issue.blockingFilesTotal || issue.unpushedCommitsTotal ||
+      issue.risks.some(r => r === "local-changes" || r === "unpushed-commits")) return "local";
+  if (!info.previewKnown || info.presence === "unknown" || issue.targetKind === "unknown-repository") return "inspection";
+  return issue.sweepClass === "pool-lease" || issue.targetKind === "pool-slot" ? "reset" : "deletion";
+}
+
+export const CleanupTargetResult = CleanupSelection.extend({
+  caseId: CleanupDigest, path: z.string().max(4096), repository: z.string().max(4096).nullable(),
+  kind: z.enum(WORKTREE_CLEANUP_TARGET_KINDS),
+  presence: CheckoutPresence,
+  stagingPath: z.string().optional(),
+  outcome: z.enum(["pending", "running", "ready", "removed", "returned", "absent", "skipped", "blocked", "failed", "uncertain"]),
+  reason: z.enum(Object.keys(cleanupReasons) as [CleanupReason, ...CleanupReason[]]),
+  freedBytes: Bytes.nullable(),
+  updatedAt: When,
+});
+export type CleanupTargetResult = z.infer<typeof CleanupTargetResult>;
+const CleanupResults = z.array(CleanupTargetResult).min(1).max(WORKTREE_CLEANUP_ISSUE_LIMIT);
+export const CleanupReceipt = CleanupAction.extend({
+  startedAt: When, finishedAt: When.nullable(),
+  targets: CleanupResults,
+});
+export type CleanupReceipt = z.infer<typeof CleanupReceipt>;
+export const CleanupReview = CleanupExecutionRequest.extend({ expiresAt: When, targets: CleanupResults });
+export type CleanupReview = z.infer<typeof CleanupReview>;
+export const CleanupHistory = z.object({
+  items: z.array(CleanupReceipt).max(WORKTREE_CLEANUP_HISTORY_PAGE_SIZE),
+  more: z.boolean(),
+});

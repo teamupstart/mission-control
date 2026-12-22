@@ -504,7 +504,19 @@ export class WorktreeSweep {
     this.publishCases(state, cases);
   }
 
+  private capabilityEpoch = 0;
+
+  get cleanupEpoch() { return this.capabilityEpoch; }
+
+  /** Invalidate receipt reads without changing case or dismissal identity. */
+  receiptsChanged(): void {
+    if (!this.recoveryEnabled() || !this.projection) return;
+    const { state, cases } = this.projection;
+    this.publishCases({ ...state, receiptRevision: (state.receiptRevision ?? 0) + 1 }, cases);
+  }
+
   async refreshCapability(): Promise<void> {
+    this.capabilityEpoch++;
     this.observation++;
     this.leadingRecovery = null;
     this.revalidating = null;
@@ -603,7 +615,10 @@ export class WorktreeSweep {
       }, 30_000);
     }
     const migration = stored ? undefined : { attention: legacy, stuck };
-    const published = this.publishCases({ ...state, revision: current.revision }, cases, migration);
+    const published = this.publishCases({
+      ...state, revision: current.revision,
+      ...(current.receiptRevision !== undefined && { receiptRevision: current.receiptRevision }),
+    }, cases, migration);
     if (this.pendingObservations === classified.observations) this.pendingObservations = undefined;
     if (this.pendingInventory === pending) this.pendingInventory = null;
     return published;

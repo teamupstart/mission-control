@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import { CLEANUP_CASE_CLEARED } from "@shared/protocol.ts";
 import {
-  cleanupCaseKey, WORKTREE_CLEANUP_ISSUE_LIMIT,
+  cleanupReasons, ordinaryCleanupBlocker, cleanupCaseKey, WORKTREE_CLEANUP_ISSUE_LIMIT,
   type CleanupCase, type WorktreeCleanupAttentionState, type WorktreeCleanupIssue,
 } from "@shared/worktree-automatic-cleanup.ts";
 import { api } from "../lib/api.ts";
@@ -10,7 +10,7 @@ import { Tooltip } from "./Tooltip.tsx";
 
 export const CleanupContext = createContext<WorktreeCleanupAttentionState | null>(null);
 
-const presence = {
+export const presence = {
   "missing": "Checkout missing · No Git registration",
   "missing-registered": "Checkout missing · Git registration remains",
   "registered": "Registered checkout",
@@ -23,6 +23,7 @@ export function CleanupDetails({ issue }: { issue: WorktreeCleanupIssue }) {
   if (!issue.recovery) return null;
   return <div className="wt-case-details">
     <strong>{presence[issue.recovery.presence]}</strong>
+    <span>{cleanupReasons[ordinaryCleanupBlocker(issue)]}</span>
     <span>{issue.repoRoot ?? "Repository unknown"}</span>
     <code>{issue.path || "Path unknown"}</code>
     {!issue.recovery.previewKnown && <span className="dim">Couldn’t check files or commits</span>}

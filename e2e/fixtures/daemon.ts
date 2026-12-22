@@ -346,6 +346,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   const codexOnDaemonPathOnly = extraEnv.MC_E2E_CODEX_ON_DAEMON_PATH_ONLY === "1";
   const gitFetchRefRace = extraEnv.MC_E2E_GIT_FETCH_REF_RACE === "1";
   const gitCheckHandBackTimeout = extraEnv.MC_E2E_GIT_CHECK_HAND_BACK_TIMEOUT === "1";
+  const gitReviewSnapshotHold = extraEnv.MC_E2E_GIT_REVIEW_SNAPSHOT_HOLD === "1";
   const conductorNodeVersion = extraEnv.MC_E2E_CONDUCTOR_NODE_VERSION;
   const loginShell = join(home, "fake-login-shell");
   const loginPiBin = join(home, "login-bin", "pi");
@@ -357,7 +358,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   const gitFetchRefRaceMarker = join(home, "git-fetch-ref-race");
   const gitFetchRefRaceCallsLog = join(home, "git-fetch-ref-race-calls.jsonl");
   // The fetch ref race is not here: it is injected through demo-repo's upload-pack below.
-  if (gitCheckHandBackTimeout) {
+  if (gitCheckHandBackTimeout || gitReviewSnapshotHold) {
     const fakeGit = join(home, "bin", "git");
     mkdirSync(dirname(fakeGit), { recursive: true });
     writeFileSync(
@@ -368,15 +369,30 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
         "const { spawnSync } = require('node:child_process');",
         `const realPath = ${JSON.stringify(process.env.PATH ?? "")};`,
         "const args = process.argv.slice(2);",
-        `const stalled = ${JSON.stringify(join(home, "git-check-hand-back-stalled"))};`,
-        "const reviews = process.env.MC_E2E_RECORD_DIR + '/coderabbit.jsonl';",
-        "if (args.slice(2).join(' ') === 'ls-remote --symref origin HEAD' && !existsSync(stalled)",
-        "    && existsSync(reviews) && readFileSync(reviews, 'utf8').includes('\"args\":[\"review\"')) {",
-        "  writeFileSync(stalled, '', { flag: 'wx' });",
-        // Leave the probe unanswered until the daemon's real 30-second deadline.
-        "  setInterval(() => {}, 1000);",
-        "  return;",
-        "}",
+        ...(gitCheckHandBackTimeout ? [
+          `const stalled = ${JSON.stringify(join(home, "git-check-hand-back-stalled"))};`,
+          "const reviews = process.env.MC_E2E_RECORD_DIR + '/coderabbit.jsonl';",
+          "if (args.slice(2).join(' ') === 'ls-remote --symref origin HEAD' && !existsSync(stalled)",
+          "    && existsSync(reviews) && readFileSync(reviews, 'utf8').includes('\"args\":[\"review\"')) {",
+          "  writeFileSync(stalled, '', { flag: 'wx' });",
+          // Leave the probe unanswered until the daemon's real 30-second deadline.
+          "  setInterval(() => {}, 1000);",
+          "  return;",
+          "}",
+        ] : []),
+        ...(gitReviewSnapshotHold ? [
+          `const hold = ${JSON.stringify(join(home, "git-review-snapshot-hold"))};`,
+          `const held = ${JSON.stringify(join(home, "git-review-snapshot-held"))};`,
+          // Review-snapshot creation checks HEAD's tree under its explicit Git identity.
+          // The pre-acceptance repository probe does not use this identity.
+          "if (process.env.GIT_AUTHOR_EMAIL === 'mission-control@localhost' && args[2] === 'rev-parse'",
+          "    && args[3] === '--verify' && args[4]?.endsWith('^{tree}') && existsSync(hold)) {",
+          "  writeFileSync(held, '');",
+          "  const parent = process.ppid;",
+          "  setInterval(() => { if (process.ppid !== parent || !existsSync(hold)) process.exit(1); }, 50);",
+          "  return;",
+          "}",
+        ] : []),
         "const result = spawnSync('git', args, { env: { ...process.env, PATH: realPath }, stdio: 'inherit' });",
         "if (result.error) throw result.error;",
         "process.exit(result.status ?? 1);",
@@ -568,7 +584,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     PATH:
       conductorNodeVersion === undefined
         ? [
-            ...(gitCheckHandBackTimeout ? [join(home, "bin")] : []),
+            ...(gitCheckHandBackTimeout || gitReviewSnapshotHold ? [join(home, "bin")] : []),
             ...(codexOnDaemonPathOnly ? [daemonPathBin] : []),
             process.env.PATH ?? "",
           ].filter(Boolean).join(delimiter)

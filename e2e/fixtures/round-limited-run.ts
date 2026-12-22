@@ -47,7 +47,7 @@ export interface RoundLimitedRun {
 }
 
 /** A preview review waiting for the operator to resubmit after the first round. */
-export async function seedOwedRun(page: Page, daemon: DaemonHandle, reviewerRunner?: LlmRunnerId, includeCommand = false, optionalCommand = false): Promise<RoundLimitedRun> {
+export async function seedOwedRun(page: Page, daemon: DaemonHandle, reviewerRunner?: LlmRunnerId, includeCommand = false, optionalCommand = false, extraCheck?: "lint"): Promise<RoundLimitedRun> {
   await dispatch(page, daemon);
   let sessionId = "";
   await expect
@@ -68,14 +68,19 @@ export async function seedOwedRun(page: Page, daemon: DaemonHandle, reviewerRunn
       nodes: [
         { id: "session-node", kind: "session", position: { x: 0, y: 0 } },
         ...(includeCommand ? [{ id: "build", kind: "check", slot: "build", position: { x: 110, y: 0 }, ...(optionalCommand ? { optionalForRecovery: true } : {}) }] : []),
+        ...(extraCheck ? [{ id: extraCheck, kind: "check", slot: extraCheck, position: { x: 165, y: 0 } }] : []),
         { id: "reviewer", kind: "persona", personaId: reviewer.id, position: { x: 220, y: 0 } },
         { id: "end-node", kind: "end", outcome: "Approved", position: { x: 440, y: 0 } },
       ],
       edges: [
         { id: "e-submit", source: "session-node", sourcePort: "submitted", target: includeCommand ? "build" : "reviewer", targetPort: "activate" },
         ...(includeCommand ? [
-          { id: "build-pass", source: "build", sourcePort: "pass", target: "reviewer", targetPort: "activate" },
+          { id: "build-pass", source: "build", sourcePort: "pass", target: extraCheck ?? "reviewer", targetPort: "activate" },
           { id: "build-fail", source: "build", sourcePort: "fail", target: "session-node", targetPort: "return_for_changes" },
+        ] : []),
+        ...(extraCheck ? [
+          { id: "extra-pass", source: extraCheck, sourcePort: "pass", target: "reviewer", targetPort: "activate" },
+          { id: "extra-fail", source: extraCheck, sourcePort: "fail", target: "session-node", targetPort: "return_for_changes" },
         ] : []),
         { id: "e-pass", source: "reviewer", sourcePort: "pass", target: "end-node", targetPort: "terminal" },
         { id: "e-fail", source: "reviewer", sourcePort: "fail", target: "session-node", targetPort: "return_for_changes" },
@@ -113,11 +118,13 @@ export async function seedRoundLimitedRun(page: Page, daemon: DaemonHandle, revi
 }
 
 /** Seed the same typed timeout the command executor persists, on a real captured checkout. */
-export async function seedScopedCommandStop(page: Page, daemon: DaemonHandle, requireGrant = false) {
+export async function seedScopedCommandStop(page: Page, daemon: DaemonHandle,
+  { requireGrant = false, previousExclusion = false } = {},
+) {
   for (const id of ["workflow-inbox-cards", "workflow-inbox-stage-ledger", "headless-mode"]) {
     await api(daemon, "/api/feature-flags", { kind: "flag", id, enabled: true }, "PUT");
   }
-  const seeded = await seedOwedRun(page, daemon, undefined, true, true);
+  const seeded = await seedOwedRun(page, daemon, undefined, true, true, previousExclusion ? "lint" : undefined);
   const { runId } = seeded;
   withDaemonDb(daemon, db => {
     const submission = db.prepare("SELECT id FROM workflow_submissions WHERE run_id = ?").get(runId)!;
@@ -134,6 +141,9 @@ export async function seedScopedCommandStop(page: Page, daemon: DaemonHandle, re
   });
   await api(daemon, `/api/workflow-runs/${runId}/set-persona-directive`, {
     nodeId: "reviewer", requestId: "scoped-exception-reviewer", feedback: "E2E_DIRECTIVE_PASS_VERDICT",
+  });
+  if (previousExclusion) await api(daemon, `/api/workflow-runs/${runId}/set-nodes-disabled`, {
+    nodeIds: ["lint"], disabled: true, requestId: "existing-lint-exclusion",
   });
   return seeded;
 }

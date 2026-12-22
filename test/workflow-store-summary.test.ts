@@ -254,3 +254,35 @@ test("attempt retries and evidence mapping project scheduled wake times without 
   }, 5);
   assert.equal(store.runSummary("run")?.wakeAt, 30005);
 });
+
+test("retention protects a reserved exception and preserves its receipt when compacting a finished run", () => {
+  clearWorkflowTables(db);
+  seedVersion();
+  const store = new WorkflowStore(db);
+  seedRun(store, "Scoped recovery");
+  store.setSubmissionState("sub", "failed", 3);
+  store.setRunState("run", "blocked", "infrastructure_error", null, 3);
+  const receipt: import("../src/shared/workflow-stage-exceptions.ts").WorkflowStageException = {
+    runId: "run", requestId: "scope", submissionId: "reserved", failedSubmissionId: "sub",
+    versionId: "v", stopKey: "stop", revision: 3, nodeId: "check", name: "Build",
+    failedAttemptId: "failed", reason: "command_timeout", repoRoot: "/repo", checkout: "/repo",
+    round: 2, failedRound: 1, grant: 0, acceptedAt: 4, actor: "operator", surface: "headless",
+    excludedNodeIds: [], exclusions: [],
+  };
+  store.reserveStageException(receipt, store.getRun("run")!, "manual:b:scoped");
+  const sweep = { mode: "age-only", rawEvidenceBefore: 12, completedRunsBefore: 12, maxCompletedRuns: 0, now: 13 } as const;
+  assert.deepEqual(store.runRetention(sweep).deletedRunIds, []);
+  assert.deepEqual(store.pendingStageExceptions(), ["reserved"]);
+  assert.equal(store.runSummary("run")?.round, 2);
+
+  const lifted = store.setRunDisabledNodes("run", [], [], 5);
+  assert.deepEqual(lifted?.disabledNodeIds ?? [], []);
+  assert.deepEqual(store.stageExceptionForRequest("run", "scope"), { ...receipt, liftedAt: 5 });
+  store.setSubmissionState("reserved", "cancelled", 6);
+  store.setRunState("run", "cancelled", "binding_archived", null, 6);
+  assert.deepEqual(store.pendingStageExceptions(), []);
+  assert.deepEqual(store.runRetention({ ...sweep, completedRunsBefore: 0 }).compactedRunIds, ["run"]);
+  assert.deepEqual(store.runDetail("run")?.stageExceptions, [{ ...receipt, liftedAt: 5 }]);
+  assert.deepEqual(store.runRetention(sweep).deletedRunIds, ["run"]);
+  assert.equal(store.stageExceptionForRequest("run", "scope"), null);
+});

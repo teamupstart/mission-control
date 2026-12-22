@@ -32,39 +32,60 @@ export function canAuthorStageException(node: PublishedWorkflowNode | { kind: "p
   return node.kind === "persona" || (node.kind === "check" && WORKFLOW_COMMAND_INTERPRETERS[node.slot] === "exit_code");
 }
 
-export function stageExceptionOffer(detail: WorkflowRunDetail): {
-  node: WorkflowVerdictNode; attempt: WorkflowNodeAttempt; parameters: SkipWorkflowStage;
-  round: number; explanation: string; exclusions: string[];
-} | null {
+interface StageExceptionOffer {
+  node: WorkflowVerdictNode;
+  attempt: WorkflowNodeAttempt;
+  parameters: SkipWorkflowStage;
+  round: number;
+  explanation: string;
+  exclusions: string[];
+}
+
+type StageExceptionDecision = { offer: StageExceptionOffer } | { unavailable: string };
+
+export function stageExceptionDecision(detail: WorkflowRunDetail): StageExceptionDecision {
+  const unavailable = (reason: string): StageExceptionDecision => ({ unavailable: reason });
   const { run, binding, version, summary } = detail;
   const latest = orderedSubmissions(detail).at(-1);
+  if (!["command_action_required", "infrastructure_error"].includes(run.currentPhase)) {
+    return unavailable("This stop does not record an eligible execution error.");
+  }
   if (!version || !latest || latest.status !== "failed" || latest.mode !== "full_workflow"
     || latest.segment !== 0 || latest.round !== summary.round || summary.attention?.need !== "hard"
-    || run.status !== "blocked" || binding.state !== "active" || !binding.sessionId
-    || !binding.sessionCwd || !binding.sessionRepoRoot || detail.externalSource
-    || !detail.stageExceptionFreshnessKnown || run.intentState === "unreadable"
-    || !["command_action_required", "infrastructure_error"].includes(run.currentPhase)) return null;
+    || run.status !== "blocked") return unavailable("The current full review attempt could not be verified.");
+  if (binding.state !== "active" || !binding.sessionId || !binding.sessionCwd
+    || !binding.sessionRepoRoot || detail.externalSource) return unavailable("This run has no active session checkout for a scoped rerun.");
 
   const gate = run.gateState;
   if (!gate || typeof gate !== "object" || Array.isArray(gate) || typeof gate.nodeId !== "string"
-    || typeof gate.failedAttemptId !== "string") return null;
+    || typeof gate.failedAttemptId !== "string") return unavailable("No failed member was recorded for this stop.");
   const attempts = latestAttemptsFor(detail, latest.id);
   const attempt = attempts.get(gate.nodeId);
-  if (!attempt || attempt.id !== gate.failedAttemptId || attempt.state !== "error" || attempt.verdict !== null) return null;
+  if (!attempt || attempt.id !== gate.failedAttemptId || attempt.state !== "error" || attempt.verdict !== null) return unavailable("The current failure has no matching execution error.");
   const node = version.graph.nodes.find(candidate => candidate.id === attempt.nodeId);
-  if (!node || !isVerdictNode(node) || !canAuthorStageException(node) || node.optionalForRecovery !== true
-    || attempt.failureKind !== (node.kind === "check" ? "command_timeout" : "judge_provider")) return null;
+  if (!node || !isVerdictNode(node)) return unavailable("The failed member could not be located in the pinned workflow.");
+  if (!canAuthorStageException(node) || node.optionalForRecovery !== true) {
+    return unavailable("The pinned workflow does not permit skipping this member.");
+  }
+  if (attempt.failureKind !== (node.kind === "check" ? "command_timeout" : "judge_provider")) {
+    return unavailable("The attempt does not record an eligible timeout or provider error.");
+  }
+  if (!detail.stageExceptionFreshnessKnown || run.intentState === "unreadable") {
+    return unavailable("The checkout evidence needed for a scoped rerun is unavailable.");
+  }
 
   // The ladder gives each executable member exactly one position on the success path.
   // A structural join has no executor or failure of its own and confers no group exception.
   const pipeline = projectStages(version.graph);
   const members = pipeline?.stages.flatMap(stageMembers).map(member => member.nodeId) ?? [];
-  if (!members.includes(node.id)) return null;
+  if (!members.includes(node.id)) return unavailable("The failed member has no position on the pinned success path.");
   const disabled = new Set(disabledWorkflowMembers(run));
-  if (disabled.has(node.id)) return null;
+  if (disabled.has(node.id)) return unavailable("This member is already excluded.");
   const reviewers = version.graph.nodes.filter(isVerdictNode)
     .filter(member => members.includes(member.id) && member.id !== node.id && !disabled.has(member.id));
-  if (!reviewers.some(member => member.kind === "persona" || member.optionalForRecovery !== true)) return null;
+  if (!reviewers.some(member => member.kind === "persona" || member.optionalForRecovery !== true)) {
+    return unavailable("Skipping this member would leave insufficient review coverage.");
+  }
   // A prior adverse result needs a later earned pass before this member may be omitted.
   let latestPass = -Infinity;
   let latestFinding = -Infinity;
@@ -74,23 +95,30 @@ export function stageExceptionOffer(detail: WorkflowRunDetail): {
     if (verdict === "fail") latestFinding = Math.max(latestFinding, previous.finishedAt ?? Infinity);
     else if (verdict === "pass") latestPass = Math.max(latestPass, previous.finishedAt ?? -Infinity);
   }
-  if (latestFinding !== -Infinity && latestFinding >= latestPass) return null;
+  if (latestFinding !== -Infinity && latestFinding >= latestPass) return unavailable("This member has an unresolved finding.");
   const grant = latest.round > run.maxRepairRounds ? 1 : 0;
-  if (latest.round > run.maxRepairRounds + grant || run.maxRepairRounds + grant > WORKFLOW_LIMITS.repairRoundsMax) return null;
+  if (latest.round > run.maxRepairRounds + grant || run.maxRepairRounds + grant > WORKFLOW_LIMITS.repairRoundsMax) {
+    return unavailable("The repair round limit leaves no budget for this rerun.");
+  }
   const round = latest.round + 1;
   const name = verdictAuthor(node);
   const repo = binding.sessionRepoRoot.split(/[\\/]/).filter(Boolean).at(-1) ?? "this repository";
   const exclusions = version.graph.nodes.filter(isVerdictNode).filter(member => disabled.has(member.id)).map(verdictAuthor);
-  return {
+  return { offer: {
     node, attempt, round, exclusions,
     parameters: {
       requestId: `recovery-${run.id}:stage-${attempt.id}-${summary.updatedAt}`,
       nodeId: node.id, failedAttemptId: attempt.id, expectedRevision: summary.updatedAt,
       expectedStopKey: summary.attention.stopKey, expectedRound: round, expectedDisabledNodeIds: [...disabled], grant,
     },
-    explanation: `Starts round ${round}${grant ? " and grants one repair round" : ""}. Skips only ${name} in ${repo} for the rest of this run.`
+    explanation: `Starts round ${round}${grant ? " and grants one repair round" : " with the current budget"}. Skips only ${name} in ${repo} for the rest of this run.`
       + (exclusions.length ? ` This run also excludes ${exclusions.join(", ")}.` : ""),
-  };
+  } };
+}
+
+export function stageExceptionOffer(detail: WorkflowRunDetail): StageExceptionOffer | null {
+  const decision = stageExceptionDecision(detail);
+  return "offer" in decision ? decision.offer : null;
 }
 
 function attemptOutput(attempt: WorkflowNodeAttempt | undefined) {
@@ -138,7 +166,9 @@ export function workflowCoverage(detail: Pick<WorkflowRunDetail, "version" | "su
     const verdict = verifiedMemberVerdict(node.kind, attempt);
     if (wasWorkflowMemberDisabled(attempt) || typeof data?.judgeRepairSkip === "number") {
       const exception = detail.stageExceptions?.find(item => item.requestId === data?.stageExceptionRequestId);
-      omitted.push({ name: verdictAuthor(node), nodeId: node.id, failedRound: exception?.failedRound });
+      omitted.push({
+        name: verdictAuthor(node), nodeId: node.id, ...(exception && { failedRound: exception.failedRound }),
+      });
       counts.skipped++;
     } else if (attempt?.state === "completed" && typeof data?.reusedPassAttemptId === "string") counts.carried++;
     else if (attempt?.state === "error" || verdict === "fail") counts.failed++;

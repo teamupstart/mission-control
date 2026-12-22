@@ -39,7 +39,7 @@ process.env.MISSION_PORT = String(port);
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 applyFeatureFlagIntent({ kind: "flag", id: PULL_REQUEST_WRITING_FLAG_ID, enabled: false });
-const { Registry } = await import("../src/server/registry.ts");
+const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
@@ -117,8 +117,9 @@ async function fixture(
   function seed(ownerSessionId?: string, sessionRepoRoot: string | null = "/repo") {
     const key = randomUUID();
     const version = store.getWorkflowVersionById(BUILTIN_WORKFLOWS[0]!.definition.currentVersionId!)!;
+    const owner = ownerSessionId ? registry.getSession(ownerSessionId) : undefined;
     const binding = store.insertBinding({ id: `binding-${key}`, workflowVersionId: version.id,
-      noteKey: ownerSessionId === caller.id ? caller.agentSessionId! : key,
+      noteKey: owner ? noteKeyFor(owner) : key,
       sessionId: ownerSessionId ?? key, sessionAgent: "claude", sessionName: "MCP test", sessionCwd: "/repo",
       sessionRepoRoot, repoRoot: `/repo/${key}`, triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 1, now: Date.now() });
     const { run, submission } = store.createInitialSubmission({ id: key, binding, intent: FIXTURE_RUN_INTENT,
@@ -1341,6 +1342,48 @@ test("MCP retries readiness with new proof, overrides gaps, and recovers failed 
   assert.equal(recovery.readiness?.status, "ready");
   assert.equal(recovery.status, "running");
   assert.equal(f.control.captures, captures, "mapping recovery reuses immutable evidence without live recapture");
+});
+
+test("get_workflow_run gives a read-only inspector redacted stage evidence without recovery authority", async t => {
+  const f = await fixture(t);
+  overrideFeatureFlag(t, WORKFLOW_INBOX_CARDS_FLAG_ID, true);
+  overrideFeatureFlag(t, "workflow-inbox-stage-ledger", true);
+  overrideFeatureFlag(t, WORKFLOW_SESSION_RECOVERY_FLAG_ID, true);
+  const owner = f.registry.registerSdkSession({ id: `sdk:stage-ledger-owner-${randomUUID()}`,
+    agent: "claude", name: "Review owner", cwd: home, gitRoot: home, repoRoot: home, agentSessionId: `native-${randomUUID()}` });
+  const { run, version } = f.seed(owner.id);
+  const submission = f.store.latestSubmission(run.id)!;
+  const reviewer = version.graph.nodes.find(node => node.kind === "persona");
+  assert.ok(reviewer);
+  const attemptId = randomUUID();
+  f.store.insertAttempt({ id: attemptId, submissionId: submission.id, nodeId: reviewer.id, attempt: 1,
+    state: "running", persona: reviewer.persona, inputFingerprint: "fixture", now: Date.now() });
+  f.store.finishAttempt(attemptId, { state: "error", failureKind: "judge_provider",
+    error: "Provider unavailable. token=fixture-secret from /private/fixture/reviewer.log" });
+  f.store.setSubmissionState(submission.id, "failed");
+  f.store.setRunState(run.id, "blocked", "infrastructure_error", { nodeId: reviewer.id, failedAttemptId: attemptId });
+  assert.ok(f.workflows.setPersonaDirective(run.id, {
+    nodeId: reviewer.id, requestId: "publish-inspection-fixture", feedback: "Keep reviewing the original change.",
+  }).ok);
+
+  const controlled = await f.call("get_workflow_run", { runId: run.id });
+  assert.ok(controlled.stageLedger);
+  const offered = controlled.attentionMoves?.find((move: { request: unknown }) => move.request);
+  assert.ok(offered);
+  f.registry.setSessionControlEnabled(f.caller.id, false);
+  f.registry.setSessionControlEnabled(f.caller.id, true, "read");
+  const viewed = await f.call("get_workflow_run", { runId: run.id });
+  assert.equal(viewed.run.id, run.id);
+  assert.deepEqual(viewed.stageLedger, controlled.stageLedger);
+  const text = JSON.stringify(viewed.stageLedger);
+  assert.match(text, /Provider unavailable/);
+  assert.match(text, /token=\[redacted\] from \[path\]/);
+  assert.doesNotMatch(text, /fixture-secret|private\/fixture/);
+  assert.equal("recoveryChoices" in viewed, false);
+  assert.equal("attentionMoves" in viewed, false);
+  await f.call("trigger_workflow_action", { request: offered.request }, /Control other sessions/i);
+  f.registry.setSessionControlEnabled(f.caller.id, false, "read");
+  await f.call("get_workflow_run", { runId: run.id }, /Control other sessions/i);
 });
 
 test("get_workflow_run returns recovery choices only with the preview flag on, for runs the caller may read", async (t) => {

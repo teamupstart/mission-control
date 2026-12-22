@@ -1,3 +1,4 @@
+import { SCOPED_STAGE_FIX_CONTRACT } from "../../src/shared/home-dispatch.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
@@ -33,8 +34,9 @@ export async function stand(
   page: Page,
   daemon: DaemonHandle,
   SESSION = DEFAULT_SESSION,
-  options: { followTasks?: boolean } = {},
+  options: { followTasks?: boolean; fixContract?: string | null } = {},
 ): Promise<{ ctl: InboxController; render: () => Promise<void>; holdPolls: () => void; transcriptReads: () => number }> {
+  const { fixContract = SCOPED_STAGE_FIX_CONTRACT } = options;
   // With `followTasks` the pane reads the daemon's real transcript route; otherwise a followed task answers 404.
   let reads = 0;
   // Scheduled inbox reads can be held, so a spec that changes the run elsewhere decides when the pane reads again.
@@ -62,7 +64,7 @@ export async function stand(
       sessionId: SESSION, harness: "claude", cwd: daemon.repo, clientVersion: "1.0.0", source: "resume", entrypoint: "cli",
       interactive: true, beforeFirstPrompt: false, launcherDisabled: false,
     } as never),
-    inbox: () => fetchInbox(host as never, { repoRoot: null, sessionId: SESSION }),
+    inbox: () => fetchInbox(host as never, { repoRoot: null, sessionId: SESSION, fixContract: fixContract ?? undefined }),
     residents: () => fetchResidents(host as never, { repoRoot: null, sessionId: SESSION }),
     transcript: options.followTasks
       ? (taskId, since) => {

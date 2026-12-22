@@ -1053,6 +1053,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("worktrees"),
   },
   {
+    id: "task-worktree-retention-pause",
+    label: "Pause task worktree retention",
+    description: "Hold automatic returns of finished tasks' checkouts and pool slots while retention clocks keep running.",
+    category: "worktrees",
+    anchor: "worktrees/retention",
+    keywords: ["retention", "pause", "worktree", "cleanup", "pool", "return"],
+    kind: "jump",
+    backup: backupDomains("worktrees"),
+    featureFlag: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
+  },
+  {
     id: "worktree-automatic-cleanup",
     label: "Automatic worktree cleanup",
     description: "Whether the background sweep acts, only reports (Dry run) or is off, how long removed leftovers stay restorable, and what the last sweep reclaimed and skipped.",

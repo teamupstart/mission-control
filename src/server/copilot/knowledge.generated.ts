@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 45000 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44997 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1828,7 +1828,7 @@ Source: docs/worktrees-and-checks.md#settings--worktrees
 - The Dock offers "Stop running in background" for an app I quit: \`docs/troubleshooting.md#the-dock-offers-stop-running-in-background-for-an-app-i-quit\`
 - Mission Control is not open anymore, or an update relaunch fails: \`docs/troubleshooting.md#mission-control-is-not-open-anymore-or-an-update-relaunch-fails\`
 - A repository-enabled Persona is blocked: \`docs/troubleshooting.md#a-repository-enabled-persona-is-blocked\`
-- Background agent, check, or Git subprocesses run slowly on macOS: \`docs/troubleshooting.md#background-agent-check-or-git-subprocesses-run-slowly-on-macos\`
+- SDK sessions, checks or Git subprocesses run slowly on macOS: \`docs/troubleshooting.md#sdk-sessions-checks-or-git-subprocesses-run-slowly-on-macos\`
 
 ## The docs
 
@@ -1903,4 +1903,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "87a794db3fb0cc8b78ed6a82d7493307daab99dbf96726c2fe16a1d03274056c";
+export const COPILOT_DIGEST_HASH = "36a7de60f332feef991a752a0c42e6eb053af6ef2016c414a7b48aeb76fca72d";

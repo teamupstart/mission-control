@@ -2,14 +2,9 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 
-// macOS background QoS launch wrapper (`taskpolicy -b` / `PRIO_DARWIN_BG`).
-//
-// On Apple Silicon, POSIX `nice +19` still schedules threads onto P-cores and allows background
-// agent/build/git children to contend with CPU-bound neural voice inference (`voice-speaker` and
-// `voice-listener`). Launching noisy background subprocesses through `/usr/sbin/taskpolicy -b`
-// sets `PRIO_DARWIN_BG` and `posix_spawnp(POSIX_SPAWN_SETEXEC)`s the target binary in place,
-// preserving the exact PID, kernel birth time, process group, extra file descriptors, and exit
-// status while steering CPU-heavy children and their descendants onto E-cores.
+// Background Git and workflow checks yield CPU to local voice inference with PRIO_DARWIN_BG.
+// Managed SDK sessions use a utility clamp because their first tool and hooks can stall under
+// that background policy. Both modes exec the target in place, preserving the recorded PID.
 //
 // Like `process-lifetime.ts` and `executable-environment.ts`, this module stays a pure leaf:
 // Node builtins only, so both the daemon and isolated bundles (such as `repository-mcp`) can
@@ -22,6 +17,11 @@ export const MACOS_TASKPOLICY_PATH = "/usr/sbin/taskpolicy" as const;
 export const BACKGROUND_QOS_DISABLE_ENV = "MISSION_DISABLE_BACKGROUND_QOS" as const;
 
 const DISABLE_TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
+const TASKPOLICY_ARGS = {
+  background: ["-b", "--"],
+  utility: ["-c", "utility", "--"],
+} as const;
+type QosTier = keyof typeof TASKPOLICY_ARGS;
 
 export interface BackgroundQosLaunch {
   readonly command: string;
@@ -30,6 +30,7 @@ export interface BackgroundQosLaunch {
 }
 
 export interface BackgroundQosOptions {
+  tier?: QosTier;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   searchPath?: string;
@@ -65,25 +66,24 @@ function defaultCanExecuteCommand(target: string, searchPath: string): boolean {
 }
 
 /**
- * Probe once per taskpolicy path whether `/usr/sbin/taskpolicy -b` is both present and permitted
- * by the current execution environment. Confined sandboxes (such as seatbelt) can deny
- * `setpriority(PRIO_DARWIN_BG)` with `EPERM`, in which case we fall back cleanly instead of
- * breaking every child launch.
+ * A sandbox can allow a QoS clamp but deny setpriority, or vice versa. Probe the exact
+ * launch arguments once per path and tier so either policy can fall back independently.
  */
-function probeTaskpolicy(executable: string): boolean {
-  const cached = probeCache.get(executable);
+function probeTaskpolicy(executable: string, tier: QosTier): boolean {
+  const key = `${tier}:${executable}`;
+  const cached = probeCache.get(key);
   if (cached !== undefined) return cached;
   if (!isExecutableFile(executable)) {
-    probeCache.set(executable, false);
+    probeCache.set(key, false);
     return false;
   }
-  const probe = spawnSync(executable, ["-b", "--", "/usr/bin/true"], {
+  const probe = spawnSync(executable, [...TASKPOLICY_ARGS[tier], "/usr/bin/true"], {
     stdio: "ignore",
     timeout: 2_000,
     windowsHide: true,
   });
   const ok = !probe.error && probe.status === 0;
-  probeCache.set(executable, ok);
+  probeCache.set(key, ok);
   return ok;
 }
 
@@ -108,11 +108,11 @@ export function isBackgroundQosAvailable(options: BackgroundQosOptions = {}): bo
   const env = options.env ?? process.env;
   if (isBackgroundQosDisabled(env)) return false;
   const taskpolicyPath = options.taskpolicyPath ?? MACOS_TASKPOLICY_PATH;
-  return options.taskpolicyAvailable ? options.taskpolicyAvailable() : probeTaskpolicy(taskpolicyPath);
+  return options.taskpolicyAvailable?.() ?? probeTaskpolicy(taskpolicyPath, options.tier ?? "background");
 }
 
 /**
- * Wrap a child command with `/usr/sbin/taskpolicy -b --` on macOS when available and not opted out.
+ * Apply the requested macOS policy, defaulting to background for checks and Git readers.
  *
  * Returns the original command and arguments unchanged on non-macOS platforms, when disabled via
  * `MISSION_DISABLE_BACKGROUND_QOS`, when `taskpolicy` is absent or disallowed, when already
@@ -139,7 +139,7 @@ export function applyBackgroundQos(
   }
   return {
     command: taskpolicyPath,
-    args: ["-b", "--", command, ...args],
+    args: [...TASKPOLICY_ARGS[options.tier ?? "background"], command, ...args],
     wrapped: true,
   };
 }

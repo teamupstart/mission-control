@@ -405,8 +405,8 @@ export function typedSettings(
       field("worktrees", "automaticCleanup.holdDays", "worktree-automatic-cleanup", {
         label: "Automatic worktree cleanup holding days", available: automaticCleanupEnabled,
       }),
-      field("worktrees", "automaticCleanup.pauseRetention", "worktree-automatic-cleanup", {
-        label: "Dry run and Off also pause task worktree retention", available: automaticCleanupEnabled,
+      field("worktrees", "automaticCleanup.pauseRetention", "task-worktree-retention-pause", {
+        available: automaticCleanupEnabled,
       }),
     ]) : [],
     {

@@ -844,22 +844,21 @@ test("a busy session queues speech behind earlier work and delivers the verified
   const finch = await runningAgent(page, daemon, "Finch");
   await page.goto(daemon.baseURL + "/#/fleet");
   await page.locator("button.rail-row").filter({ hasText: "Finch" }).first().click();
-  const { speaker, keys } = await setupListener(daemon, state, { holdPlayback: true });
+  const playback: { id: string; text: string | undefined }[] = [];
+  const { speaker, keys } = await setupListener(daemon, state, {
+    // A final can stop a work-start cue and start playing before the next test poll.
+    // Record both accepted starts, and let the fixture end each job itself.
+    onPlaybackStart: ({ id, audio }) => { playback.push({ id, text: heard(audio)?.text }); },
+  });
   const release = () => writeFileSync(join(daemon.recordDir, "e2e-release-held-turn"), "");
-  const playback: string[] = [];
-  const listen = async () => {
-    await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(playback.length + 1);
-    const line = heard(speaker.lastAudio)!.text;
-    playback.push(line);
-    await speaker.end();
-    return line;
-  };
   try {
     expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
     await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
     const session = await holdOrdinaryWork(request, api, finch.id);
     await page.getByRole("button", { name: "Start conversation", exact: true }).click();
-    expect(await listen()).toBe("Finch here. I’m working.");
+    await expect.poll(() => playback[0]?.text).toBe("Finch here. I’m working.");
+    await expect.poll(async () => (await state()).speech.job).toBeNull();
+    expect(speaker.acceptedStarts).toBe(1);
     const generation = (await state()).conversation!.generation;
     // A spoken follow-up cannot steer past an earlier queued composer message.
     const earlier = await request.post(api("sessions/" + finch.id + "/send"), {
@@ -871,7 +870,8 @@ test("a busy session queues speech behind earlier work and delivers the verified
     await expect.poll(() => speaker.capturing).toBe(true);
     const hold = await speaker.beginHold();
     expect(await hold.finish(words, await keys.set(false))).toBe(true);
-    expect(await listen()).toBe("Your message is queued.");
+    await expect.poll(() => playback[1]?.text).toBe("Your message is queued.");
+    expect(speaker.acceptedStarts).toBe(2);
     const queued = page.locator(".pending-turn").filter({ hasText: words });
     await expect(queued.getByRole("status")).toHaveText("queued");
     const busy = await session();
@@ -880,12 +880,16 @@ test("a busy session queues speech behind earlier work and delivers the verified
     await capture("voice-conversation", page.locator("body"), "busy-queued");
     release();
     await expect(queued).toHaveCount(0);
-    // The earlier turns may finish before their start cues.
-    while (await listen() !== "The build passed.") {
-      expect(playback.at(-1)).toMatch(/^(I’m on it|My (previous )?turn has ended)\.$/u);
-    }
+    const reply = "The build passed.";
+    await expect.poll(() => playback.some(start => start.text === reply)).toBe(true);
     await expect.poll(async () => (await session()).state).toBe("idle");
     await expect.poll(async () => (await state()).speech.job).toBeNull();
+    const lines = playback.map(start => start.text);
+    expect(playback).toHaveLength(speaker.acceptedStarts);
+    expect(new Set(playback.map(start => start.id)).size).toBe(playback.length);
+    expect(lines.at(-1)).toBe(reply);
+    // The earlier turns may finish before their start cues.
+    for (const line of lines.slice(2, -1)) expect(line).toMatch(/^(I’m on it|My (previous )?turn has ended)\.$/u);
     expect((await state()).conversation).toMatchObject({ status: "connected", generation });
     expect(withDaemonDb(daemon, db => db.prepare(`
       SELECT request_id, answer_policy, final_record_id FROM operator_request_deliveries WHERE channel = 'voice'
@@ -893,7 +897,7 @@ test("a busy session queues speech behind earlier work and delivers the verified
       request_id: busy.pendingTurns[1]!.id, answer_policy: "conversation", final_record_id: expect.any(String),
     }]);
     await expect(page.getByText(/The fixture finished all four checks/).first()).toBeVisible();
-    console.log("Queued follow-up playback", playback);
+    console.log("Queued follow-up playback", lines);
   } finally {
     release();
     keys.stop();

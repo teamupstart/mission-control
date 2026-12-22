@@ -145,6 +145,17 @@ export interface LlmSpendModelUsage {
    */
   apiEquivalent?: { costUsd: number; pricingVersion: string };
   /**
+   * Optional subset of the aggregated tokens that came from >200k-prompt turns, used by
+   * multi-turn Gemini workloads so standard-tier turns whose sum exceeds 200k are priced
+   * per request rather than at the long-context tier.
+   */
+  longContextTokens?: {
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+  };
+  /**
    * Set when the run used a quota-only or unclassified billing tier (such as consumer
    * Antigravity OAuth or an unknown Gemini tier) that must not be valued at metered API rates.
    * Normalized tokens are still recorded with `costUsd: null`, `basis: "unpriced"`, and

@@ -11,7 +11,7 @@ import type { CheckExecutionResult } from "../checks.ts";
 import { workflowLog } from "../log.ts";
 import type { WorkflowStore } from "../store.ts";
 import type { WorkflowRepositoryArtifactService } from "../repository-artifact/service.ts";
-import { RepositoryCapabilityError, type RepositoryProviderLaunch } from "./providers.ts";
+import { ProviderTelemetryError, RepositoryCapabilityError, type RepositoryProviderLaunch } from "./providers.ts";
 import { stderrErrorLine, type RepositoryNodeRuntime } from "./node-runtime.ts";
 import { FIXED_OS_EXECUTABLES } from "../../executables/catalog.ts";
 
@@ -147,17 +147,18 @@ export class LocalRepositoryWorkloadOwnership {
       return { verdict: result.result.kind === expected ? result.result.verdict : null, ...accounting };
     }
     if (result.code === "invalid_verdict") return { verdict: null, ...accounting };
+    const telemetry = result.usage || result.actualModel || result.billing
+      ? {
+          ...(result.usage ? { usage: result.usage } : {}),
+          ...(result.actualModel ? { actualModel: result.actualModel } : {}),
+          ...(result.billing ? { billing: result.billing } : {}),
+        }
+      : undefined;
     if (result.providerFailure) {
-      const telemetry = result.usage || result.actualModel || result.billing
-        ? {
-            ...(result.usage ? { usage: result.usage } : {}),
-            ...(result.actualModel ? { actualModel: result.actualModel } : {}),
-            ...(result.billing ? { billing: result.billing } : {}),
-          }
-        : undefined;
       throw new ProviderFailure(result.diagnostic ?? result.code, null, result.providerFailure, result.resetAt, telemetry);
     }
     if (result.capabilityReason) throw new RepositoryCapabilityError(result.capabilityReason);
+    if (telemetry) throw new ProviderTelemetryError(result.diagnostic ?? result.code, telemetry);
     throw new Error(result.diagnostic ?? result.code);
   }
 

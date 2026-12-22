@@ -33,6 +33,15 @@ interface FactorySessionOptions extends FactoryConnectionOptions {
   model?: string;
   /** A level supported by the selected model. On resume this is an assertion. */
   reasoningEffort?: string;
+  /** Registered for this session only. The first operation waits until Droid lists exactly these tools. */
+  missionMcp?: FactoryMissionMcp;
+}
+
+export interface FactoryMissionMcp {
+  server: { name: string; command: string; args: string[]; env: Record<string, string> };
+  /** The exact tool names the launch approved, which the verified bundle publishes. */
+  tools: readonly string[];
+  readyTimeoutMs?: number;
 }
 
 export interface FactorySession {
@@ -144,6 +153,22 @@ const textDeltaSchema = z.object({
   textDelta: z.string(),
 });
 const turnAcknowledgmentSchema = z.object({});
+const mcpServersSchema = z.object({
+  servers: z.array(z.object({
+    name: z.string(),
+    status: z.string(),
+    source: z.string(),
+    serverType: z.string(),
+    blockedByPolicy: z.boolean().optional(),
+  }).loose()).max(256),
+}).loose();
+const mcpToolsSchema = z.object({
+  tools: z.array(z.object({ serverName: z.string(), name: z.string(), isEnabled: z.boolean() }).loose()).max(4096),
+}).loose();
+const MISSION_READY_TIMEOUT_MS = 20_000;
+const MISSION_READY_POLL_MS = 100;
+// Factory connects servers passed at session setup asynchronously, so the setup reply proves nothing.
+const MISSION_SERVER_SOURCES = new Set(["runtime", "dynamic"]);
 const compactionSchema = z.object({ newSessionId: z.string().min(1), removedCount: z.int().nonnegative() });
 const contextStatsSchema = z.object({
   used: z.int().nonnegative(),
@@ -330,6 +355,38 @@ function validateFactoryModel(models: FactoryModel[], id: string, effort: string
   }
 }
 
+type MissionState = "ready" | "pending" | "refused" | "stale";
+
+async function missionToolState(request: Request, mission: FactoryMissionMcp): Promise<MissionState> {
+  const { name } = mission.server;
+  const listed = mcpServersSchema.parse(await request("droid.list_mcp_servers"));
+  const server = listed.servers.find((entry) => entry.name === name);
+  if (!server) return "pending";
+  if (server.status === "connecting") return "pending";
+  // A user, project or organization server of the same name is not the launch's registration.
+  if (server.status !== "connected" || server.serverType !== "stdio" || server.blockedByPolicy
+    || !MISSION_SERVER_SOURCES.has(server.source)) return "refused";
+  const published = mcpToolsSchema.parse(await request("droid.list_mcp_tools")).tools.filter((tool) => tool.serverName === name);
+  const expected = new Set(mission.tools);
+  if (published.some((tool) => !expected.has(tool.name))) return "stale";
+  const enabled = new Set(published.filter((tool) => tool.isEnabled).map((tool) => tool.name));
+  if (published.some((tool) => expected.has(tool.name) && !tool.isEnabled)) return "refused";
+  return mission.tools.every((tool) => enabled.has(tool)) ? "ready" : "pending";
+}
+
+/** Never imply launch success: a missing, refused, delayed or stale tool set stops the session before any turn. */
+async function awaitMissionTools(request: Request, mission: FactoryMissionMcp): Promise<void> {
+  const deadline = Date.now() + (mission.readyTimeoutMs ?? MISSION_READY_TIMEOUT_MS);
+  for (;;) {
+    const state = await missionToolState(request, mission);
+    if (state === "ready") return;
+    if (state === "refused") throw new FactoryDiagnostic("mission-tools-refused");
+    if (state === "stale") throw new FactoryDiagnostic("mission-tools-stale");
+    if (Date.now() >= deadline) throw new FactoryDiagnostic("mission-tools-delayed");
+    await new Promise((resolve) => setTimeout(resolve, MISSION_READY_POLL_MS));
+  }
+}
+
 /** Bind one local Droid process to a verified checkout for the lifetime of the callback. */
 export async function withFactorySession<T>(
   options: FactorySessionOptions,
@@ -346,7 +403,11 @@ export async function withFactorySession<T>(
     if (models && modelId !== undefined) validateFactoryModel(models, modelId, reasoningEffort);
     const managedId = options.managedId;
     const interactive = Boolean(managedId && options.operatorRequests);
-    const sessionOptions = { autoRejectPermissionRequests: !interactive, disableBuiltinSkills: true };
+    const mission = options.missionMcp;
+    const sessionOptions = {
+      autoRejectPermissionRequests: !interactive, disableBuiltinSkills: true,
+      ...(mission ? { mcpServers: [mission.server] } : {}),
+    };
     const load = (sessionId: string) => request("droid.load_session", { sessionId, ...sessionOptions, ...BINDING_HISTORY });
     let boundModelId: string | null = null;
     const verifyBinding = (result: unknown) => {
@@ -396,6 +457,7 @@ export async function withFactorySession<T>(
         if (modelId === undefined) validateFactoryModel(models, reported.data.modelId, reasoningEffort);
       }
       if (transport.signal.aborted) throw new Error(failure);
+      if (mission) await awaitMissionTools(request, mission);
       const gate = { busy: false };
       return await operation({
         id, cwd, modelId: boundModelId, pid: transport.pid, signal: transport.signal,

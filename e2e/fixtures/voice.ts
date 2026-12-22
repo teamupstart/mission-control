@@ -530,6 +530,8 @@ export async function enableVoice(daemon: VoiceDaemon): Promise<void> {
 export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceListenerHello["backend"]; delayStart?: boolean; holdPlayback?: boolean; ignoreStop?: boolean; audio?: boolean;
   holdRecordingTimings?: boolean; noRecognizer?: boolean;
   systemVoices?: NonNullable<VoiceListenerHello["speech"]>["systemVoices"];
+  /** Observe each accepted automatic start with that directive's audio, even if it is stopped before the next test poll. */
+  onPlaybackStart?: (start: { id: string; audio: Uint8Array | null }) => void;
   /** Advertise `audioParts` and play multi-part jobs as the macOS listener does: in order, one held job, `part-ended` between parts. */
   audioParts?: boolean } = {}) {
   const backend = options.backend ?? LISTENER_HELLO.backend;
@@ -713,6 +715,7 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
         activePermit = call?.overlap && { generation: call.generation, grant: call.overlap.grant,
           part: call.overlap.part, startedUs: voiceHostTimeUs() };
         if (await start()) {
+          options.onPlaybackStart?.({ id: speak.id, audio: speak.kind === "audio" ? lastAudio : null });
           if (options.holdRecordingTimings) recordingTimings = reportRecording;
           else await reportRecording?.();
           if (!options.holdPlayback) await end();

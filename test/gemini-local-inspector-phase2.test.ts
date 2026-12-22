@@ -527,8 +527,9 @@ test("GEMINI_LOCAL_INSPECTOR_READY starts false and stubbed Gemini provider entr
   await assert.rejects(() => REPOSITORY_PROVIDERS.gemini(launch), (error: unknown) =>
     error instanceof RepositoryCapabilityError && error.reason === "unsupported_transport",
   );
+  // Phase 3 implemented the SDK provider: direct invocation without credentials fails closed with authentication.
   await assert.rejects(() => runGeminiSdkRepositoryWorkload(launch), (error: unknown) =>
-    error instanceof RepositoryCapabilityError && error.reason === "unsupported_transport",
+    error instanceof ProviderFailure && error.kind === "authentication",
   );
   await assert.rejects(() => runGeminiAgyRepositoryWorkload({
     ...launch,

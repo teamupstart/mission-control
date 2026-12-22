@@ -420,5 +420,5 @@ test("Dismiss never claims a failure without confirmed removals changed nothing"
 test("the retention window input accepts a window under seven days", () => {
   const html = render({});
   assert.match(html, /id="task-retention-days"[^>]*min="1"[^>]*max="90"/);
-  assert.match(html, /allowed: (<!-- -->)?1(<!-- -->)?–(<!-- -->)?90(<!-- -->)? days/);
+  assert.match(html, /Allowed: (<!-- -->)?1(<!-- -->)?-(<!-- -->)?90(<!-- -->)? days/);
 });

@@ -105,6 +105,8 @@ export interface ArchiveCaptureScopeFile {
 
 /** The identity and source locators one capture works from. All server-derived. */
 export interface ArchiveCaptureJob {
+  sourceUnavailable?: string | null;
+  submittedDigests?: string | null;
   operationKey: string;
   taskId: string | null;
   sessionId: string | null;
@@ -215,6 +217,8 @@ export function scoutOperationKey(
 }
 
 interface JobRowShape {
+  source_unavailable: string | null;
+  submitted_digests: string | null;
   operation_key: string;
   task_id: string | null;
   session_id: string | null;
@@ -282,7 +286,7 @@ export class ArchiveCaptureStore {
       if (existing) {
         // Never after publication: a published bundle is immutable, and refreshing the
         // locators of a job whose archive already exists could only serve a second capture.
-        if (existing.status === "published" || existing.status === "deleted") return existing;
+        if (existing.sourceUnavailable || existing.status === "published" || existing.status === "deleted") return existing;
         const at = this.now();
         this.db
           .prepare(
@@ -340,12 +344,12 @@ export class ArchiveCaptureStore {
   recordSubmission(operationKey: string, submission: ScoutSubmissionInput): ArchiveCaptureJob | null {
     return this.inTransaction(() => {
       const job = this.get(operationKey);
-      if (!job || job.status === "published" || job.status === "deleted") return null;
+      if (!job || job.sourceUnavailable || job.status === "published" || job.status === "deleted") return null;
       this.db
         .prepare(
           `UPDATE archive_capture_jobs
               SET status = 'submitted', report_path = ?, summary = ?, tags_json = ?,
-                  supporting_json = ?, files_json = ?, error = NULL, updated_at = ?
+                  supporting_json = ?, files_json = ?, submitted_digests = NULL, error = NULL, updated_at = ?
             WHERE operation_key = ?`,
         )
         .run(
@@ -361,12 +365,49 @@ export class ArchiveCaptureStore {
     });
   }
 
+  /** Freeze the observed submission. Do not let a stale inspection suspend a corrected one. */
+  holdUnavailable(job: ArchiveCaptureJob): boolean {
+    return this.inTransaction(() => {
+      if (job.kind !== "scout" || !job.submission || job.status !== "failed" ||
+          JSON.stringify(this.get(job.operationKey)) !== JSON.stringify(job)) return false;
+      return !!this.db.prepare(`UPDATE archive_capture_jobs SET source_unavailable = 'missing-checkout'
+        WHERE operation_key = ? AND status = 'failed' AND kind = 'scout' AND source_unavailable IS NULL`)
+        .run(job.operationKey).changes;
+    });
+  }
+
+  /** Called inside the slot handoff, while its verified absence and task
+   * reference still agree. A submitted capture may still be in flight.
+   * Freeze its job before a late failure can lose the last source reference. */
+  holdRepairedSource(taskId: string, path: string): void {
+    if (!this.db.isTransaction) throw new Error("Missing slot settlement transaction");
+    for (const job of this.forTask(taskId)) {
+      if (job.kind !== "scout" || !job.submission || job.sourceUnavailable ||
+          (job.status !== "submitted" && job.status !== "failed") ||
+          !captureSourceRepos(job).some(repo => repo.root === path)) continue;
+      if (job.status === "submitted") this.markFailed(job.operationKey, "Source checkout verified missing during record repair");
+      if (!this.holdUnavailable(this.get(job.operationKey)!)) throw new Error("Could not preserve the missing submission");
+    }
+  }
+
+  heldForTask(taskId: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM archive_capture_jobs WHERE task_id = ?
+      AND status = 'failed' AND source_unavailable IS NOT NULL LIMIT 1`).get(taskId);
+  }
+
+  rememberDigests(job: ArchiveCaptureJob, digests: string) {
+    this.db.prepare(`UPDATE archive_capture_jobs SET submitted_digests = ?
+      WHERE operation_key = ? AND submitted_digests IS NULL AND source_unavailable IS NULL
+      AND status IN ('failed', 'submitted') AND report_path = ? AND files_json = ?`)
+      .run(digests, job.operationKey, job.submission!.reportPath, JSON.stringify(job.submission!.files));
+  }
+
   /** Count one capture attempt, so a job that keeps failing is visible rather than silent. */
   noteAttempt(operationKey: string): void {
     this.db
       .prepare(
         `UPDATE archive_capture_jobs SET attempts = attempts + 1, last_attempt_at = ?, updated_at = ?
-          WHERE operation_key = ? AND status != 'deleted'`,
+          WHERE operation_key = ? AND status != 'deleted' AND source_unavailable IS NULL`,
       )
       .run(this.now(), this.now(), operationKey);
   }
@@ -376,14 +417,19 @@ export class ArchiveCaptureStore {
     operationKey: string,
     relativePath: string,
     captureStatus: ArchiveCaptureStatus,
+    recovered?: ArchiveCaptureJob,
   ): ArchiveCaptureJob | null {
+    if (recovered && (captureStatus !== "complete" || recovered.operationKey !== operationKey ||
+        recovered.sourceUnavailable !== "missing-checkout" || JSON.stringify(this.get(operationKey)) !== JSON.stringify(recovered))) {
+      return null;
+    }
     this.db
       .prepare(
         `UPDATE archive_capture_jobs
-            SET status = 'published', relative_path = ?, capture_status = ?, error = NULL, updated_at = ?
-          WHERE operation_key = ? AND status != 'deleted'`,
+            SET status = 'published', source_unavailable = NULL, relative_path = ?, capture_status = ?, error = NULL, updated_at = ?
+          WHERE operation_key = ? AND status != 'deleted' AND (source_unavailable IS NULL OR ? = 1)`,
       )
-      .run(relativePath, captureStatus, this.now(), operationKey);
+      .run(relativePath, captureStatus, this.now(), operationKey, Number(!!recovered));
     return this.get(operationKey);
   }
 
@@ -392,7 +438,7 @@ export class ArchiveCaptureStore {
     this.db
       .prepare(
         `UPDATE archive_capture_jobs SET status = 'failed', error = ?, updated_at = ?
-          WHERE operation_key = ? AND status NOT IN ('published', 'deleted')`,
+          WHERE operation_key = ? AND status NOT IN ('published', 'deleted') AND source_unavailable IS NULL`,
       )
       .run(clip(error, ARCHIVE_TEXT_LIMITS.error), this.now(), operationKey);
   }
@@ -411,6 +457,16 @@ export class ArchiveCaptureStore {
       "SELECT * FROM archive_capture_jobs WHERE producer_id = ? AND archive_id = ?",
     ).get(identity.producerId, identity.archiveId) as unknown as JobRowShape | undefined;
     return row ? rowToJob(row) : null;
+  }
+
+  /** Receipt IDs omit the producer. Callers must also match the original operation.
+   * Later library deletion preserves the evidence of a completed publication. */
+  completedSubmissions(archiveId: string): ArchiveCaptureJob[] {
+    const rows = this.db.prepare(`SELECT * FROM archive_capture_jobs
+      WHERE archive_id = ? AND kind = 'scout' AND report_path IS NOT NULL
+        AND status IN ('published', 'deleted') AND capture_status = 'complete'
+        AND relative_path IS NOT NULL AND source_unavailable IS NULL`).all(archiveId) as unknown as JobRowShape[];
+    return rows.map(rowToJob);
   }
 
   get(operationKey: string): ArchiveCaptureJob | null {
@@ -460,6 +516,8 @@ function rowToJob(row: JobRowShape): ArchiveCaptureJob {
   const kind = readKind(row.kind);
   return {
     operationKey: row.operation_key,
+    sourceUnavailable: row.source_unavailable,
+    submittedDigests: row.submitted_digests,
     taskId: row.task_id,
     sessionId: row.session_id,
     episodeId: row.episode_id,

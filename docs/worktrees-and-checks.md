@@ -1113,6 +1113,29 @@ changes no files, leases, archive jobs or retry schedules. Use **Show in Inbox**
 **Cleanup cases** in Worktrees to bring a case back. Worktrees pages through all cases,
 including dismissed ones. Inbox shows up to 128 at once and advances as cases leave.
 
+**Repair a missing native slot.** Use **Check again** to refresh the case without
+running cleanup. When a terminal task's quarantined slot is missing and Git has no
+registration, open **Review record repair**. Check the repository, path, slot,
+lease and task position. Cancel leaves them unchanged. **Repair record** clears
+the slot and the matching task checkout reference in one database transaction.
+It preserves the task outcome, other positions, terminal resources and archive
+obligations. It deletes no files and reports no freed bytes.
+
+Missing or changed parents, a changed pool marker, a remaining Git registration,
+an unverified terminal, a competing owner or a different task attempt block the
+repair. Restore access or resolve the conflicting use before checking again.
+Do not recreate an empty worktree or prune unrelated registrations. After an
+interruption, inspect **Cleanup history** and the current task and slot. An
+uncertain repair blocks further checkout cleanup. You can still follow
+[archive recovery](archives.md#recovering-a-missing-submission) for each
+outstanding archive ID. Publishing the verified copy leaves the uncertain
+repair on record.
+
+The single-target actions `repair` and `recover` use the same preview, cancel,
+execute and operation lookup routes with independent, non-interchangeable
+consent. Turning off either preview gate cancels open reviews and removes these
+controls. Existing holds and history survive rollback and restart.
+
 The daemon keeps revisioned observations in `worktree_cleanup_projection` separately from
 the original sweep history. Case identity and generation identify observations only.
 The existing dismissal ledger compares the material occurrence and revision on each write,

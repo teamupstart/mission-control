@@ -11,6 +11,7 @@ import { useClickToDismiss } from "./VoiceCardView.tsx";
 
 const unknownOutcome = "Outcome unknown. Check Cleanup history in Worktrees.";
 const outcomes = {
+  repaired: "record repaired", recovered: "archive recovered",
   ready: "ready", blocked: "blocked", skipped: "skipped", uncertain: "uncertain", failed: "failed",
   returned: "returned to pool", removed: "removed", absent: "already absent", running: "running", pending: "pending",
 };
@@ -24,6 +25,8 @@ function Batch({ receipt }: { receipt: CleanupReceipt }) {
     <strong>{receipt.action === "force" && "Force removal · "}{new Date(receipt.startedAt).toLocaleString()} · {summary}</strong>
     {receipt.targets.map(t => <div key={t.id}>
       <code>{t.path || "Path unknown"}</code>
+      {t.record && <div>{t.record}</div>}
+      {t.archiveIds?.map(id => <div key={id}>Archive {id}{t.outcome !== "recovered" && " · Review archive recovery in Cleanup cases"}</div>)}
       {t.stagingPath && <div>Recovery location <code>{t.stagingPath}</code></div>}
       <div>{outcomes[t.outcome]} · {presence[t.presence]}{t.freedBytes !== null && " · " + formatBytes(t.freedBytes) + " freed"}</div>
       {t.outcome !== "pending" && t.outcome !== "running" && <span>{cleanupReasons[t.reason]}</span>}

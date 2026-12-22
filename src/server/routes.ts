@@ -2532,7 +2532,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const cleanupEnabled = () => featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID)
     && featureEnabled(WORKTREE_CLEANUP_RECOVERY_FLAG_ID);
   const ordinary = worktreeOperations && worktreeSweep
-    ? new OrdinaryCleanup(worktreeSweep, worktreeOperations, cleanupEnabled) : null;
+    ? new OrdinaryCleanup(worktreeSweep, worktreeOperations, cleanupEnabled, Date.now, undefined, archives) : null;
   const operatorContext = (c: Context) => JSON.stringify([c.req.header("host"), c.req.header("origin")]);
   app.get("/api/worktrees/inbox-cleanup/force-choices", c => {
     if (!ordinary || !cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
@@ -2557,7 +2557,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json(failure.body, failure.status);
     }
   });
-  app.post("/api/worktrees/inbox-cleanup/preview", async c => {
+  app.post("/api/worktrees/inbox-cleanup/recheck", async c => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    if (!worktreeSweep || !cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
+    await worktreeSweep.revalidateAttention();
+    return c.json({ ok: true });
+  });
+  app.post("/api/worktrees/inbox-cleanup/preview", bodyLimit({ maxSize: 13 * 1024 * 1024 }), async c => {
     if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
     if (!ordinary || !cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
     const parsed = await parseBody(c, CleanupPreviewRequest);

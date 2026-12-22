@@ -101,7 +101,7 @@ import { QueueManager } from "./queue.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
 import { createDaemonRetentionObserver, retentionNudgesEnabled, subscribeNativeLeaseReturns } from "./task-worktree-retention.ts";
-import { createDaemonWorktreeSweep, subscribeCleanupAttention, WORKTREE_HOLDING_DIR } from "./worktrees/automatic-cleanup-daemon.ts";
+import { missingCaptureSource, createDaemonWorktreeSweep, subscribeCleanupAttention, WORKTREE_HOLDING_DIR } from "./worktrees/automatic-cleanup-daemon.ts";
 import { recoverCleanupReceipts, unresolvedCleanup } from "./worktrees/cleanup-receipts.ts";
 import { createDaemonWorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
 import { createDaemonWorktreeCleanupQa } from "./worktrees/inbox-cleanup-qa.ts";
@@ -597,6 +597,7 @@ bindIntentNoticeOutbox(pendingTurns);
 // keys over, so only reports published under exactly those archives are re-checked.
 let onArchivesPruned: (keys: readonly string[]) => void = () => undefined;
 const archives = new ArchiveManager({
+  missingSource: job => missingCaptureSource(job, worktrees),
   onChanged: () => registry.emitArchiveChanged(),
   onPruned: (keys) => onArchivesPruned(keys),
   watch: true,
@@ -740,6 +741,8 @@ const worktreeOperations = new WorktreeOperationsService(worktrees, {
         ].flatMap((resource) => resource.path === null ? [] : [{ ...resource, path: resource.path }]),
       };
     },
+    withArchiveRecovery: tasks.withArchiveRecovery.bind(tasks),
+    repairMissingSlot: tasks.repairMissingSlot.bind(tasks),
     reclaim: (id) => tasks.reclaim(id),
   },
   checks: checkLeases,

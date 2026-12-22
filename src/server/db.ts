@@ -4023,6 +4023,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       summary         TEXT,
       tags_json       TEXT,
       supporting_json TEXT,
+      source_unavailable TEXT,
+      submitted_digests TEXT,
       -- Display and provenance the manifest needs, frozen at reservation time.
       title           TEXT,
       question        TEXT,
@@ -7016,6 +7018,8 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "archive_capture_jobs", "scope_json", "TEXT");
   // Null preserves legacy directory capture; [] is an explicit (invalid) selection, never discovery.
   addColumn(d, "archive_capture_jobs", "files_json", "TEXT");
+  addColumn(d, "archive_capture_jobs", "source_unavailable", "TEXT");
+  addColumn(d, "archive_capture_jobs", "submitted_digests", "TEXT");
 
   // Prompt context is additive in both places. The capture row is immutable recovery
   // coordination; the archive row is a disposable projection rebuilt from manifests.

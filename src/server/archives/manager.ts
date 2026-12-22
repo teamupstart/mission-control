@@ -1,3 +1,5 @@
+import { artifactDigests, matchesRecoveredBundle, matchingSubmission, stageSubmission, submissionDetails } from "./submission-recovery.ts";
+import type { CleanupPreviewRequest } from "@shared/worktree-automatic-cleanup.ts";
 import { verifyArchiveBundle } from "./bundle.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -232,6 +234,7 @@ export interface ArchiveManagerOptions {
   producer?: ArchiveProducerIdentity;
   /** The local capture-job ledger. Defaults to the daemon's database. */
   captureStore?: ArchiveCaptureStore;
+  missingSource?: (job: ArchiveCaptureJob) => Promise<boolean>;
   /**
    * How this manager learns what a task is. Absent in the read-only construction the
    * Phase 1 route tests use, which is why every capture entry point degrades to "nothing to
@@ -270,6 +273,7 @@ export class ArchiveManager {
   private readonly store: ArchiveStore;
   private readonly titleStore: ArchiveTitleStore;
   private readonly captureStore: ArchiveCaptureStore;
+  private readonly missingSource?: (job: ArchiveCaptureJob) => Promise<boolean>;
   private readonly tasks: ArchiveTaskGateway | null;
   private readonly reconciler: ArchiveReconciler;
   private readonly renameDir: (from: string, to: string) => Promise<void>;
@@ -307,6 +311,7 @@ export class ArchiveManager {
     this.titleStore = options.titleStore ?? new ArchiveTitleStore(this.libraryPath);
     this.captureStore = options.captureStore ?? new ArchiveCaptureStore();
     this.tasks = options.tasks ?? null;
+    this.missingSource = options.missingSource;
     this.renameDir = options.rename ?? ((from, to) => rename(from, to));
     this.afterSubmissionAttribution = options.afterSubmissionAttribution;
     this.handToTarget = options.openTarget ?? openFile;
@@ -746,9 +751,10 @@ export class ArchiveManager {
     if (!this.tasks) return;
     for (const job of this.captureStore.unfinished()) {
       if (!this.acceptingJobs) return;
+      if (job.sourceUnavailable) continue;
       if (job.submission === null && job.taskId && this.tasks.awaitsAgent(job.taskId)) continue;
       const outcome = await this.captureUnlessDeleted(job.operationKey);
-      if (outcome && !outcome.ok) {
+      if (outcome && !outcome.ok && !this.captureStore.get(job.operationKey)?.sourceUnavailable) {
         this.log("could not resume a capture job", {
           taskId: job.taskId,
           operationKey: job.operationKey,
@@ -980,12 +986,63 @@ export class ArchiveManager {
     return this.captureStore.get(operationKey)?.status === "deleted" ? null : outcome;
   }
 
+  /** A crash may have left the immutable bundle in place before the ledger
+   * advanced. Only offer review for an empty destination or the exact copy. */
+  async canRecoverSubmission(job: ArchiveCaptureJob, copy: NonNullable<CleanupPreviewRequest["copy"]>) {
+    try {
+      const destination = archiveDir(this.libraryPath, job.producerId, job.archiveId);
+      const present = await lstat(destination).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (!present) return matchingSubmission(job, copy);
+      const existing = await verifyArchiveBundle(await realpath(this.libraryPath), job);
+      return existing.kind === "verified" && matchingSubmission(job, copy, existing.bundle.manifest);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Same per-archive exclusion as ordinary capture and deletion. A replay is
+   * accepted only when the verified final manifest describes these exact bytes. */
+  async recoverSubmission(job: ArchiveCaptureJob, copy: NonNullable<CleanupPreviewRequest["copy"]>,
+    current: () => boolean): Promise<boolean> {
+    const { producerId, archiveId, operationKey } = job;
+    const valid = () => {
+      const live = this.captureStore.get(operationKey);
+      return !!live && submissionDetails(live)?.fingerprint === copy.fingerprint && current();
+    };
+    return this.withMutation(archiveKey(producerId, archiveId), async () => {
+      if (!valid()) return false;
+      const result = await stageSubmission(job, copy, async (staged, digests) => {
+        const matches = (manifest: ArchiveManifest) => matchesRecoveredBundle(job, digests, manifest);
+        const outcome = await captureArchive(staged, {
+          libraryRoot: this.libraryPath, producerLabel: this.producer.label, rename: this.renameDir,
+          beforePublish: manifest => matches(manifest) && valid(),
+        });
+        if (!outcome.ok) return false;
+        const final = await verifyArchiveBundle(await realpath(this.libraryPath), { producerId, archiveId });
+        if (final.kind !== "verified" || !matches(final.bundle.manifest) || !valid()) return false;
+        const published = this.captureStore.markPublished(operationKey, outcome.relativePath, "complete", job);
+        if (published?.status !== "published" || published.sourceUnavailable) return false;
+        this.notifyPublished(producerId, archiveId);
+        return true;
+      });
+      return result === true;
+    });
+  }
+
   private async captureOnce(operationKey: string): Promise<ArchiveCaptureOutcome> {
     const job = this.captureStore.get(operationKey);
     if (!job) return { ok: false, problems: ["that capture job is no longer on this machine"] };
     if (job.status === "deleted") return { ok: false, conflict: true, problems: [
       "this report was deleted; submit a replacement under a new slug",
     ] };
+    if (!job.sourceUnavailable && job.status === "failed" && job.submission && this.missingSource &&
+        await this.missingSource(job)) this.captureStore.holdUnavailable(job);
+    if (this.captureStore.get(operationKey)?.sourceUnavailable) {
+      return { ok: false, problems: ["Source unavailable. Review archive recovery in Worktrees."] };
+    }
     this.captureStore.noteAttempt(operationKey);
     let outcome: ArchiveCaptureOutcome;
     try {
@@ -993,6 +1050,10 @@ export class ArchiveManager {
         libraryRoot: this.libraryPath,
         producerLabel: this.producer.label,
         rename: this.renameDir,
+        beforePublish: manifest => {
+          if (job.submission?.files) this.captureStore.rememberDigests(job, artifactDigests(manifest));
+          return !this.captureStore.get(operationKey)?.sourceUnavailable;
+        },
       });
     } catch (error) {
       outcome = { ok: false, problems: [describeError(error)] };
@@ -1001,7 +1062,9 @@ export class ArchiveManager {
       this.captureStore.markFailed(operationKey, outcome.problems.join("; "));
       return outcome;
     }
-    this.captureStore.markPublished(operationKey, outcome.relativePath, outcome.captureStatus);
+    if (this.captureStore.markPublished(operationKey, outcome.relativePath, outcome.captureStatus)?.status !== "published") {
+      return { ok: false, problems: ["Capture ownership changed during publication"] };
+    }
     // Optimistic, and fire-and-forget on purpose: the bundle is already durable and verified,
     // so readiness does not wait on a row. A pass that fails here is retried by the recurring
     // cadence, which is the difference between "the index is behind" and "the evidence is gone".

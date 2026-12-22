@@ -70,6 +70,7 @@ import {
   type WorktreeRegistration,
 } from "./git.ts";
 import {
+  absentSlotIdentity,
   ensureWorktreePoolMarker,
   observeWorktreePoolMarker,
   readWorktreePoolMarker,
@@ -3267,6 +3268,37 @@ export class WorktreeManager {
    */
   removeSlot(input: RemoveSlotOptions): Promise<WorktreeRemoveResult> {
     return this.removeSlotWithPolicy(input);
+  }
+
+  /** Metadata only. Never enter removal policy, even if a directory returns. */
+  async repairAbsentTaskSlot(input: TerminalTaskRemoval & {
+    repository: string; path: string; marker: string; verifyMissing: () => Promise<boolean>;
+    commit: boolean;
+  }): Promise<boolean> {
+    return this.withSlot(input.slotId, async () => {
+      const slot = this.store.slot(input.slotId);
+      const pool = this.store.poolForSlot(input.slotId);
+      if (!slot || !pool || pool.mainCheckoutRoot !== input.repository || slot.path !== input.path ||
+          slot.version !== input.expectedVersion || slot.state !== "quarantined" ||
+          slot.quarantineCategory === ENV_COPY_OWNERSHIP_QUARANTINE || lastReference(slot) !== null ||
+          slot.activeOwnerKind !== "task" || slot.activeOwnerKey !== input.ownerKey ||
+          slot.activeLeaseId !== input.leaseId || !input.handoff.current()) return false;
+      const current = () => {
+        const identity = this.identity(pool.mainCheckoutRoot);
+        return !!identity && exactSlotPath(pool, identity, slot) &&
+          !this.pendingDomainLeases.has(input.leaseId) && input.handoff.current() &&
+          absentSlotIdentity(pool.poolPath, pool.id, slot.path) === input.marker;
+      };
+      if (!current() || await observeSlotOrphan(slot.path) !== "absent" ||
+          !await input.verifyMissing() || !current()) return false;
+      if (!input.commit) return true;
+      const result = this.store.settleAbsentTaskSlot(slot.id, slot.version, this.deps.now(),
+        input.leaseId, input.ownerKey, { ...input.handoff, current });
+      if (!result) return false;
+      result.publish?.();
+      this.publish();
+      return true;
+    });
   }
 
   async removeTerminalTaskSlot(input: TerminalTaskRemoval): Promise<WorktreeRemoveResult> {

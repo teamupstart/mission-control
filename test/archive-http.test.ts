@@ -35,6 +35,7 @@ const { provisionScoutSubmissionCredential } = await import(
 const { SCOUT_SUBMISSION_CREDENTIAL_HEADER } = await import(
   "../src/shared/harness-runtime.mjs"
 );
+import type { ArchiveCaptureScopeFile } from "../src/server/archives/capture-store.ts";
 import type { ArchiveSubject, ArchiveTaskGateway } from "../src/server/archives/task-gateway.ts";
 import type { ReviewManager } from "../src/server/reviews.ts";
 import type { TaskManager } from "../src/server/tasks.ts";
@@ -1213,4 +1214,181 @@ test("explicit HTTP submissions publish only selected ignored files and remain r
   assert.equal(report.status, 200);
   assert.equal(await report.text(), html);
   assert.equal(readFileSync(join(root, archive.relativePath, "report/evidence.csv"), "utf8"), "value\n42\n");
+});
+
+async function heldSubmission(mode: "explicit" | "legacy" = "explicit", scopeFiles?: ArchiveCaptureScopeFile[]) {
+  const { ArchiveCaptureStore } = await import("../src/server/archives/capture-store.ts");
+  const { submissionDetails } = await import("../src/server/archives/submission-recovery.ts");
+  const store = new ArchiveCaptureStore(db);
+  const repoSlot = "repo-01";
+  const job = store.reserve({ kind: "scout", taskId: crypto.randomUUID(), sessionId: null, episodeId: "initial",
+    producerId: crypto.randomUUID(), title: "Recovery", question: null, origin: { agent: null, model: null, source: null },
+    scope: { slot: repoSlot, directory: "docs/reports/notes", files: scopeFiles },
+    repos: [{ slot: repoSlot, label: "notes", primary: true, head: null, root: join(home, "absent") }] });
+  const reportPath = "docs/reports/notes/report.html";
+  const files = [reportPath, "proof.txt"].map(path => ({ repoSlot, path }));
+  store.recordSubmission(job.operationKey, { reportPath, summary: "Original", tags: [], supporting: [],
+    ...(mode === "explicit" && { files }) });
+  store.noteAttempt(job.operationKey);
+  store.markFailed(job.operationKey, "source lost");
+  assert.ok(store.holdUnavailable(store.get(job.operationKey)!));
+  const held = store.get(job.operationKey)!;
+  const report = Buffer.from(validReportHtml());
+  const copy = (data: string) => ({
+    fingerprint: submissionDetails(held)!.fingerprint, originalConfirmed: true as const,
+    files: [
+      { name: repoSlot + "/" + reportPath, data: report.toString("base64") },
+      { name: repoSlot + "/proof.txt", data },
+    ],
+  });
+  return { store, held, copy, report };
+}
+
+test("reviewed recovery enforces the aggregate 8 MiB decoded limit, nonempty files and canonical base64", async () => {
+  const { matchingSubmission, stageSubmission } = await import("../src/server/archives/submission-recovery.ts");
+  const { store, held, copy, report } = await heldSubmission();
+  const { manager } = harness();
+  // No frozen digest here. Each rejection must come from the input boundary itself.
+  assert.equal(held.submittedDigests, null);
+  const remaining = 8 * 1024 * 1024 - report.length;
+  for (const size of [remaining - 1, remaining]) {
+    const valid = copy(Buffer.alloc(size, "a").toString("base64"));
+    assert.equal(matchingSubmission(held, valid), true);
+    assert.equal(await stageSubmission(held, valid, async staged =>
+      readFileSync(join(staged.repos[0]!.root!, "proof.txt")).length), size);
+  }
+  // "YQ" decodes to the same byte as "YQ==" but omits the required padding.
+  for (const data of [Buffer.alloc(remaining + 1, "a").toString("base64"), "", "YQ"]) {
+    const invalid = copy(data);
+    assert.equal(matchingSubmission(held, invalid), false);
+    assert.equal(await manager.recoverSubmission(held, invalid, () => true), false);
+    assert.deepEqual(store.get(held.operationKey), held);
+  }
+});
+
+test("reviewed recovery keeps a legacy submission held without the original file list", async () => {
+  const { submissionDetails, matchingSubmission } = await import("../src/server/archives/submission-recovery.ts");
+  const { store, held, report } = await heldSubmission("legacy");
+  const { root, manager } = harness();
+  assert.equal(held.submission!.files, undefined);
+  assert.equal(held.sourceUnavailable, "missing-checkout");
+  const details = submissionDetails(held)!;
+  assert.deepEqual(details.files, []);
+  // Even the correct primary filename and valid HTML cannot prove companion completeness.
+  const candidate = { fingerprint: details.fingerprint, originalConfirmed: true as const,
+    files: [{ name: "repo-01/" + held.submission!.reportPath, data: report.toString("base64") }] };
+  assert.equal(matchingSubmission(held, candidate), false);
+  assert.equal(await manager.recoverSubmission(held, candidate, () => true), false);
+  assert.equal(existsSync(join(root, held.producerId, held.archiveId)), false);
+  assert.deepEqual(store.get(held.operationKey), held);
+  assert.ok(store.heldForTask(held.taskId!));
+});
+
+test("reviewed recovery enforces recorded scope digests without submitted digests", async () => {
+  const { createHash } = await import("node:crypto");
+  const { matchingSubmission } = await import("../src/server/archives/submission-recovery.ts");
+  const original = Buffer.from("support");
+  const altered = Buffer.from("changed");
+  assert.equal(altered.length, original.length);
+  const scopeFiles = [{ path: "proof.txt", bytes: original.length,
+    sha256: createHash("sha256").update(original).digest("hex") }];
+  const { store, held, copy } = await heldSubmission("explicit", scopeFiles);
+  assert.deepEqual(held.scope?.files, scopeFiles);
+  assert.equal(held.submittedDigests, null);
+  assert.equal(held.sourceUnavailable, "missing-checkout");
+  const { root, manager } = harness();
+  const substituted = copy(altered.toString("base64"));
+  assert.equal(matchingSubmission(held, substituted), false);
+  assert.equal(await manager.recoverSubmission(held, substituted, () => true), false);
+  assert.deepEqual(store.get(held.operationKey), held);
+  assert.equal(existsSync(join(root, held.producerId, held.archiveId)), false);
+
+  const matching = copy(original.toString("base64"));
+  assert.equal(matchingSubmission(held, matching), true);
+  assert.equal(await manager.recoverSubmission(held, matching, () => true), true);
+  assert.equal((await manager.reconcileNow()).failed, null);
+  assert.equal(store.get(held.operationKey)?.status, "published");
+  assert.equal(store.get(held.operationKey)?.sourceUnavailable, null);
+});
+
+test("reviewed recovery uses digests saved by ordinary capture before failed publication and preserves a separate partial", async () => {
+  const { ArchiveCaptureStore } = await import("../src/server/archives/capture-store.ts");
+  const { submissionDetails, matchingSubmission, stageSubmission } = await import("../src/server/archives/submission-recovery.ts");
+  const { verifyArchiveBundle } = await import("../src/server/archives/bundle.ts");
+  const { createHash } = await import("node:crypto");
+  const { formatArchiveDigest } = await import("../src/shared/archives.ts");
+  const checkout = realpathSync(mkdtempSync(join(home, "recover-copy-")));
+  const repoSlot = "repo-01";
+  const subject: ArchiveSubject = {
+    taskId: "recover-copy", sessionId: "recover-session", episodeId: "initial",
+    title: "Recovery", question: null, prompts: null, origin: { agent: null, model: null, source: null },
+    repos: [{ slot: repoSlot, label: "notes", primary: true, head: null, root: checkout }],
+  };
+  let failPublication = true;
+  const { root, manager, app } = harness({
+    tasks: {
+      subjectForSubmission: () => ({ ok: true, subject }),
+      subjectForTask: () => subject, subjectForExitingSession: () => null,
+      scoutPromptTrailFor: () => null, captureKind: () => "scout", awaitsAgent: () => true,
+    },
+    rename: async (from, to) => {
+      if (failPublication) throw new Error("fixture publication failure");
+      await renamePath(from, to);
+    },
+  });
+  const reportPath = "docs/reports/notes/report.html";
+  const files = [reportPath, "proof.txt"].map(path => ({ repoSlot, path }));
+  const bytes = [validReportHtml(), "support"];
+  mkdirSync(join(checkout, "docs/reports/notes"), { recursive: true });
+  files.forEach((file, i) => writeFileSync(join(checkout, file.path), bytes[i]!));
+  const response = await app.request(SUBMIT, { method: "POST", headers: submissionHeaders(subject.taskId!, checkout),
+    body: submitBody({ reportPath, files }) });
+  assert.equal(response.status, 409);
+  assert.match(await response.text(), /fixture publication failure/);
+  failPublication = false;
+  const store = new ArchiveCaptureStore(db);
+  const job = store.forTask(subject.taskId!)[0]!;
+  assert.equal(job.status, "failed");
+  const entries = files.map((file, i) => ({ name: repoSlot + "/" + file.path, data: Buffer.from(bytes[i]!).toString("base64") }));
+  assert.equal(job.submittedDigests, JSON.stringify(entries.map(({ name }, i) => [
+    name, Buffer.byteLength(bytes[i]!), formatArchiveDigest(createHash("sha256").update(bytes[i]!).digest("hex")),
+  ]).sort()));
+  await renamePath(checkout, checkout + "-saved");
+  assert.ok(store.holdUnavailable(job));
+  const held = store.get(job.operationKey)!;
+  const partial = writeScoutBundle(root, { producerId: job.producerId, captureStatus: "partial", reportHtml: null });
+  const before = readFileSync(join(partial.dir, "manifest.json"));
+  const copy = { fingerprint: submissionDetails(held)!.fingerprint, originalConfirmed: true as const, files: entries };
+  for (const other of [
+    { ...copy, fingerprint: "0".repeat(64) },
+    { ...copy, files: entries.slice(1) },
+    { ...copy, files: [entries[0]!, entries[0]!] },
+    { ...copy, files: [entries[0]!, { ...entries[1]!, name: "../proof.txt" }] },
+    { ...copy, files: [entries[0]!, { ...entries[1]!, data: Buffer.from("changed").toString("base64") }] },
+  ]) {
+    assert.equal(matchingSubmission(held, other), false);
+    assert.equal(await manager.recoverSubmission(held, other, () => true), false);
+  }
+  await stageSubmission(held, copy, async staged => {
+    const { captureArchive } = await import("../src/server/archives/capture.ts");
+    const path = join(staged.repos[0]!.root!, "proof.txt");
+    const outside = join(home, "outside-copy");
+    writeFileSync(outside, "support");
+    rmSync(path);
+    symlinkSync(outside, path);
+    const escaped = await captureArchive(staged, { libraryRoot: root, producerLabel: null });
+    assert.equal(escaped.ok, false);
+    assert.equal(readFileSync(outside, "utf8"), "support");
+  });
+  let checks = 0;
+  assert.equal(await manager.recoverSubmission(held, copy, () => ++checks === 1), false);
+  assert.deepEqual(store.get(job.operationKey), held);
+  assert.equal(existsSync(join(root, job.producerId, job.archiveId)), false);
+  assert.deepEqual(await Promise.all([1, 2].map(() => manager.recoverSubmission(held, copy, () => true))), [true, false]);
+  assert.equal((await manager.reconcileNow()).failed, null);
+  const verified = await verifyArchiveBundle(root, { producerId: job.producerId, archiveId: job.archiveId });
+  assert.equal(verified.kind, "verified");
+  if (verified.kind === "verified") assert.equal(verified.bundle.manifest.artifacts.length, 2);
+  assert.equal(store.get(job.operationKey)?.sourceUnavailable, null);
+  assert.deepEqual(readFileSync(join(partial.dir, "manifest.json")), before);
 });

@@ -222,6 +222,8 @@ test("the additive prompt projection columns exist after upgrade", () => {
       (column) => column.name,
     );
   assert.ok(columns("archive_capture_jobs").includes("prompts_json"));
+  assert.ok(columns("archive_capture_jobs").includes("source_unavailable"));
+  assert.ok(columns("archive_capture_jobs").includes("submitted_digests"));
   assert.ok(columns("archives").includes("prompts_json"));
 });
 

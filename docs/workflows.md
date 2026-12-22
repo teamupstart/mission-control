@@ -3457,8 +3457,11 @@ a blocked run never opens its submission payloads for nothing.
    dirty, stale, closed, mismatched, non-live or unavailable evidence reads the ordinary grant.
    A choice with `mode: "session"` carries the exact `request` for `trigger_workflow_action`, with
    a stable `requestId`, so repeating it after a lost response answers with the move that already
-   ran. A choice with `mode: "dashboard-only"` carries a `reason` and no request. A fresh capture
-   that needs an image evidence packet is the case today: the operator makes it in the dashboard.
+   ran. A fresh resubmit can run through MCP with its supplied `resubmitUnchanged` and
+   `expectedSubmissionId` parameters. The dashboard lets the operator attach optional images
+   before resubmitting. The MCP request can omit image uploads and still capture a new snapshot.
+   A choice with `mode: "dashboard-only"`, such as skipping a judge from the run page, carries a
+   `reason` and no request.
    When a session can take a move, `ask` includes every runnable choice plus **Leave blocked**.
    When every move needs the dashboard, `ask` is null. The session gives directions to the
    run and its named controls once, without filing a question. Pending automatic evidence

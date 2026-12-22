@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44867 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44950 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1425,6 +1425,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`background-service\`|Background service|opt-in preview|Offer to run the daemon and Foreman as login-started background services, so headless mode works with the app closed.|
 |\`backlog-delete-close-source\`|Close source item when deleting backlog tasks|preview|When deleting a backlog task imported from a task source such as GitHub Issues or Jira, offer an optional choice to close or resolve the upstream item with an optional reason.|
 |\`bug-fix-inspector\`|Bug Fix Inspector|preview|Offer an optional resident that investigates Mission Control bugs and prepares GitHub issues for approval.|
+|\`code-block-copy\`|Copy button on code blocks|preview|Add a Copy button to the top-right corner of every fenced code block in the conversation, plans and reports, so a command can be copied without selecting it by hand. Files preview is unchanged.|
 |\`copilot\`|Copilot|default-on|Mission Control's built-in guide: ask how to do something and get an answer that cites the docs.|
 |\`display-settings-hub\`|Display settings hub|default-on|Organize Settings > Display into a six-card overview hub with focused sub-panels and a sibling switcher.|
 |\`editable-intent\`|Editable intent|default-on|Read and edit the intent a session is judged against from its Intent tab, with a History of every change. A task's next conversation starts from its last intent, and changes nobody clicked are listed in Foreman settings.|
@@ -1897,4 +1898,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "0d1f0df31300771c15061020b3aa510281edbcdf6177a7998e2a19a442641979";
+export const COPILOT_DIGEST_HASH = "d09e51a0052180ad169a41a2dfb08ec8611605435f92349ad5c9fd218f1e6387";

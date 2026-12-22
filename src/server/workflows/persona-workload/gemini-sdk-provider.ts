@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { normalizeGeminiTokenUsage } from "@shared/gemini-pricing.ts";
+import {
+  GEMINI_LONG_CONTEXT_THRESHOLD_TOKENS,
+  normalizeGeminiTokenUsage,
+} from "@shared/gemini-pricing.ts";
 import {
   REPOSITORY_OPERATION_IDS,
   repositoryResultContract,
@@ -436,6 +439,9 @@ const GEMINI_API_HARD_QUOTA_PATTERN =
 const GEMINI_API_CONTEXT_OVERFLOW_PATTERN =
   /\b(?:exceeds? the maximum(?: number of)? tokens?|token count.*exceeds?|context length|too many tokens|request payload size exceeds)\b/i;
 
+const GEMINI_ADC_AUTH_ERROR_PATTERN =
+  /\b(?:GOOGLE_APPLICATION_CREDENTIALS|could not load the default credentials|unable to read the credential file|default credentials|invalid_grant|invalid_client|unauthorized_client|invalid credentials|unauthenticated|reauth related error|does not contain a (?:client_email|private_key|refresh_token|client_id|client_secret) field)\b/i;
+
 function classifyGeminiSdkError(
   error: unknown,
   aborted: boolean,
@@ -461,8 +467,9 @@ function classifyGeminiSdkError(
     ? Date.now() + retryDelayMs
     : null;
 
-  if (status === 401 || status === 403) {
-    return new ProviderFailure(`Gemini API ${status}: ${rawMessage}`, "unauthenticated", "authentication", null, telemetry);
+  if (status === 401 || status === 403 || (status === null && GEMINI_ADC_AUTH_ERROR_PATTERN.test(rawMessage))) {
+    const prefix = status !== null ? `Gemini API ${status}` : "Gemini authentication failed";
+    return new ProviderFailure(`${prefix}: ${rawMessage}`, "unauthenticated", "authentication", null, telemetry);
   }
   if (status === 400 && (isPromptOverflow(rawMessage) || GEMINI_API_CONTEXT_OVERFLOW_PATTERN.test(rawMessage))) {
     const suffix = isContextExhaustion(rawMessage) ? "" : " (context_length_exceeded)";
@@ -584,6 +591,13 @@ export async function runGeminiSdkRepositoryWorkload(
     cache_read_input_tokens: 0,
     cache_creation_input_tokens: 0,
   };
+  const longContextUsage = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_input_tokens: 0,
+    cache_creation_input_tokens: 0,
+  };
+  let billableTurnCount = 0;
   let hasRecordedUsage = false;
   let hasMissingUsage = false;
   let lastResponseId: string | undefined;
@@ -593,6 +607,23 @@ export async function runGeminiSdkRepositoryWorkload(
   const resolvedActualModel = (): string => observedTurnModel ?? model;
   const resolvedBilling = (): WorkloadBilling =>
     hasRecordedUsage && !hasMissingUsage && !hasMixedReturnedModels ? "api" : "unknown";
+
+  const snapshotUsage = (): Record<string, number> => {
+    const totalPromptTokens =
+      accumulatedUsage.input_tokens +
+      accumulatedUsage.cache_read_input_tokens +
+      accumulatedUsage.cache_creation_input_tokens;
+    if (billableTurnCount > 1 && totalPromptTokens > GEMINI_LONG_CONTEXT_THRESHOLD_TOKENS) {
+      return {
+        ...accumulatedUsage,
+        long_context_input_tokens: longContextUsage.input_tokens,
+        long_context_output_tokens: longContextUsage.output_tokens,
+        long_context_cache_read_input_tokens: longContextUsage.cache_read_input_tokens,
+        long_context_cache_creation_input_tokens: longContextUsage.cache_creation_input_tokens,
+      };
+    }
+    return { ...accumulatedUsage };
+  };
 
   const recordUsage = (response: GeminiSdkGenerateResponse): void => {
     if (response.responseId?.trim()) {
@@ -622,13 +653,21 @@ export async function runGeminiSdkRepositoryWorkload(
     accumulatedUsage.reasoning_output_tokens += split.reasoningOutput;
     accumulatedUsage.cache_read_input_tokens += split.cacheRead;
     accumulatedUsage.cache_creation_input_tokens += split.cacheWrite;
+    billableTurnCount++;
+    const turnPromptTokens = split.input + split.cacheRead + split.cacheWrite;
+    if (turnPromptTokens > GEMINI_LONG_CONTEXT_THRESHOLD_TOKENS) {
+      longContextUsage.input_tokens += split.input;
+      longContextUsage.output_tokens += split.output;
+      longContextUsage.cache_read_input_tokens += split.cacheRead;
+      longContextUsage.cache_creation_input_tokens += split.cacheWrite;
+    }
     hasRecordedUsage = true;
   };
 
   const currentTelemetry = (): ProviderFailureTelemetry | undefined => {
     if (!hasRecordedUsage && !hasMissingUsage) return undefined;
     return {
-      ...(hasRecordedUsage ? { usage: { ...accumulatedUsage } } : {}),
+      ...(hasRecordedUsage ? { usage: snapshotUsage() } : {}),
       actualModel: resolvedActualModel(),
       billing: resolvedBilling(),
     };
@@ -727,9 +766,15 @@ export async function runGeminiSdkRepositoryWorkload(
           controller.signal,
         );
       } catch (error) {
+        if (controller.signal.aborted) {
+          // Client-side cancellation prevents receiving usageMetadata for an already-dispatched
+          // request that may still incur provider charges.
+          hasMissingUsage = true;
+        }
         throw classifyGeminiSdkError(error, controller.signal.aborted, currentTelemetry());
       }
       if (controller.signal.aborted) {
+        recordUsage(response);
         throw classifyGeminiSdkError(controller.signal.reason, true, currentTelemetry());
       }
       recordUsage(response);
@@ -846,7 +891,7 @@ export async function runGeminiSdkRepositoryWorkload(
     const finalText = extractResponseText(finalResponse);
     return {
       verdict: parseProviderVerdict(launch.request, finalText),
-      usage: hasRecordedUsage ? { ...accumulatedUsage } : {},
+      usage: hasRecordedUsage ? snapshotUsage() : {},
       providerRunId: lastResponseId ?? randomUUID(),
       actualModel: resolvedActualModel(),
       billing: resolvedBilling(),

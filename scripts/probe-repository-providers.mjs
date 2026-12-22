@@ -18,7 +18,6 @@ import {
 import { LocalPersonaWorkloadExecutor } from "../src/server/workflows/persona-workload/executor.ts";
 import { repositoryProviderEnvironment } from "../src/server/workflows/persona-workload/credentials.ts";
 import {
-  REPOSITORY_PROVIDERS,
   REPOSITORY_TOOL_NAMES,
   runCodexRepositoryWorkload,
 } from "../src/server/workflows/persona-workload/providers.ts";
@@ -200,7 +199,7 @@ async function runGeminiSdkProbe() {
           cwd: launch.cwd,
           env: {
             ...launch.env,
-            GOOGLE_GEMINI_BASE_URL: endpoint,
+            ...(useLocalhostFixture ? { GOOGLE_GEMINI_BASE_URL: endpoint } : {}),
             MISSION_GEMINI_LOCAL_INSPECTOR_TEST: "1",
           },
           stdio: ["pipe", "pipe", "pipe"],
@@ -264,9 +263,7 @@ async function runGeminiSdkProbe() {
         useLocalhostFixture
           ? Promise.resolve({ GEMINI_API_KEY: "fixture-gemini-sdk-key" })
           : repositoryProviderEnvironment(provider, privateHome, review),
-      providers: useLocalhostFixture
-        ? { gemini: runBundledProviderWorker }
-        : REPOSITORY_PROVIDERS,
+      providers: { gemini: runBundledProviderWorker },
     });
 
     const runWorkload = async (workloadId, prompt, inspectorUnit, expectedActualModel) => {
@@ -347,7 +344,7 @@ async function runGeminiSdkProbe() {
         provider: "gemini",
         transport: "sdk",
         mode: useLocalhostFixture ? "localhost-fixture" : "live",
-        ...(useLocalhostFixture ? { workerBundle: "dist/repository-mcp/provider.mjs" } : {}),
+        workerBundle: "dist/repository-mcp/provider.mjs",
         model,
         ordinary,
         serial,

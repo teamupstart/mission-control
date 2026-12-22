@@ -6284,6 +6284,12 @@ export const SpendModelUsageSchema = z.object({
   cacheRead: z.number().int().min(0).max(1_000_000_000),
   cacheWrite: z.number().int().min(0).max(1_000_000_000),
   reportedCostUsd: z.number().min(0).max(100_000).nullable(),
+  longContextTokens: z.object({
+    input: z.number().int().min(0).max(1_000_000_000),
+    output: z.number().int().min(0).max(1_000_000_000),
+    cacheRead: z.number().int().min(0).max(1_000_000_000),
+    cacheWrite: z.number().int().min(0).max(1_000_000_000),
+  }).optional(),
   quotaOnly: z.literal(true).optional(),
 });
 

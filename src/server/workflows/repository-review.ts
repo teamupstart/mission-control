@@ -624,6 +624,11 @@ export function reportInspectorSpend(
       cacheRead: usage.cache_read_input_tokens ?? 0,
       cacheWrite: usage.cache_creation_input_tokens ?? 0,
     };
+    const hasLongContextSplit =
+      usage.long_context_input_tokens !== undefined ||
+      usage.long_context_output_tokens !== undefined ||
+      usage.long_context_cache_read_input_tokens !== undefined ||
+      usage.long_context_cache_creation_input_tokens !== undefined;
     const report: LlmSpendReport = {
       role: "inspector:review",
       runner: "gemini",
@@ -633,6 +638,16 @@ export function reportInspectorSpend(
         modelId: result.actualModel ?? execution.model,
         ...tokens,
         reportedCostUsd: null,
+        ...(hasLongContextSplit
+          ? {
+              longContextTokens: {
+                input: usage.long_context_input_tokens ?? 0,
+                output: usage.long_context_output_tokens ?? 0,
+                cacheRead: usage.long_context_cache_read_input_tokens ?? 0,
+                cacheWrite: usage.long_context_cache_creation_input_tokens ?? 0,
+              },
+            }
+          : {}),
         // D8 fail-closed billing: only confirmed metered API/Vertex runs ("api") are priced.
         ...(result.billing !== "api" ? { quotaOnly: true as const } : {}),
       }],

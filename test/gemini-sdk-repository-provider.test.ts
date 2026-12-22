@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { build } from "esbuild";
 import {
   InspectorUnitProviderResultSchema,
@@ -85,15 +85,15 @@ const DEFAULT_GIT_BINARY =
       ].find((candidate) => existsSync(candidate))
     : undefined) ?? "/usr/bin/git";
 
-// Build real `src/repository-mcp/server.ts` once into a temp dir so tests pass on a fresh checkout.
+// Build current `src/repository-mcp/server.ts` and `src/repository-mcp/provider.ts` into a temp dir
+// so tests always verify the checked-out source and pass on a fresh checkout.
 const bundleRoot = tempDir("mission-gemini-sdk-mcp-bundle-");
 const realMcpBundle = join(bundleRoot, "server.mjs");
-const distProviderBundle = resolve("dist/repository-mcp/provider.mjs");
-let realProviderBundle = distProviderBundle;
+const realProviderBundle = join(bundleRoot, "provider.mjs");
 
 before(async () => {
   ensureNativeStateLockAddon();
-  const buildTargets = [
+  await Promise.all([
     build({
       entryPoints: ["src/repository-mcp/server.ts"],
       bundle: true,
@@ -106,26 +106,20 @@ before(async () => {
       },
       outfile: realMcpBundle,
     }),
-  ];
-  if (!existsSync(distProviderBundle)) {
-    realProviderBundle = join(bundleRoot, "provider.mjs");
-    buildTargets.push(
-      build({
-        entryPoints: ["src/repository-mcp/provider.ts"],
-        bundle: true,
-        platform: "node",
-        format: "esm",
-        target: "node22",
-        mainFields: ["module", "main"],
-        alias: { "@shared": "./src/shared" },
-        banner: {
-          js: 'import { createRequire as __mcCreateRequire } from "node:module"; const require = __mcCreateRequire(import.meta.url);',
-        },
-        outfile: realProviderBundle,
-      }),
-    );
-  }
-  await Promise.all(buildTargets);
+    build({
+      entryPoints: ["src/repository-mcp/provider.ts"],
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      target: "node22",
+      mainFields: ["module", "main"],
+      alias: { "@shared": "./src/shared" },
+      banner: {
+        js: 'import { createRequire as __mcCreateRequire } from "node:module"; const require = __mcCreateRequire(import.meta.url);',
+      },
+      outfile: realProviderBundle,
+    }),
+  ]);
 });
 
 beforeEach(() => {
@@ -769,6 +763,7 @@ test("multi-turn failures after a billable turn preserve canonical 5-field usage
     turn2: (signal: AbortSignal) => Promise<GeminiSdkGenerateResponse>;
     expectedCode: string;
     expectedFailureKind?: string;
+    expectedBilling?: "api" | "unknown";
     expectContextExhaustion?: boolean;
     expectUsageExhaustion?: boolean;
     expectedResetDelayMs?: number;
@@ -879,6 +874,7 @@ test("multi-turn failures after a billable turn preserve canonical 5-field usage
         }),
       expectedCode: "cancelled",
       expectedFailureKind: undefined,
+      expectedBilling: "unknown",
       expectedUsage: expectedTurn1,
     },
   ];
@@ -930,9 +926,10 @@ test("multi-turn failures after a billable turn preserve canonical 5-field usage
     assert.equal(terminal.result.status, "failed", scenario.name);
     assert.equal(terminal.result.code, scenario.expectedCode, scenario.name);
     assert.equal(terminal.result.providerFailure, scenario.expectedFailureKind, scenario.name);
+    const expectedBilling = scenario.expectedBilling ?? "api";
     assert.deepEqual(terminal.result.usage, scenario.expectedUsage, scenario.name);
     assert.equal(terminal.result.actualModel, "gemini-2.5-pro", scenario.name);
-    assert.equal(terminal.result.billing, "api", scenario.name);
+    assert.equal(terminal.result.billing, expectedBilling, scenario.name);
     assert.equal(released, true, `${scenario.name}: lease must be released`);
 
     if (scenario.expectContextExhaustion) {
@@ -965,8 +962,8 @@ test("multi-turn failures after a billable turn preserve canonical 5-field usage
     assert.equal(spendRow.reasoning_output, scenario.expectedUsage.reasoning_output_tokens, scenario.name);
     assert.equal(spendRow.cache_read, scenario.expectedUsage.cache_read_input_tokens, scenario.name);
     assert.equal(spendRow.cache_write, 0, scenario.name);
-    assert.equal(spendRow.cost_known, 1, scenario.name);
-    assert.equal(spendRow.cost_basis, "api-equivalent", scenario.name);
+    assert.equal(spendRow.cost_known, expectedBilling === "api" ? 1 : 0, scenario.name);
+    assert.equal(spendRow.cost_basis, expectedBilling === "api" ? "api-equivalent" : "unpriced", scenario.name);
   }
 });
 
@@ -1668,6 +1665,9 @@ test("large serial Local Inspector on Gemini SDK verifies byte-anchor, glob/veri
       checksEnabled: true,
       repoAllowlist: [repo],
     }));
+    const ledgerBefore = openDb()
+      .prepare(`SELECT COUNT(*) AS count, COALESCE(SUM(cost_known), 0) AS priced FROM usage_ledger WHERE note_key = 'inspector:review' AND agent = 'gemini'`)
+      .get() as { count: number; priced: number };
     const result = await runSerialInspector(
       {
         automatic: true,
@@ -1711,11 +1711,13 @@ test("large serial Local Inspector on Gemini SDK verifies byte-anchor, glob/veri
     assert.ok(observed.searchCalls >= 1, "must exercise untruncated search obligation");
     assert.ok(observed.maxReplyBytes <= INSPECTOR_UNIT_REPLY_BYTES, "reply must fit INSPECTOR_UNIT_REPLY_BYTES");
 
-    const ledgerRows = openDb()
-      .prepare(`SELECT COUNT(*) AS count, SUM(cost_known) AS priced FROM usage_ledger WHERE note_key = 'inspector:review' AND agent = 'gemini'`)
+    const ledgerAfter = openDb()
+      .prepare(`SELECT COUNT(*) AS count, COALESCE(SUM(cost_known), 0) AS priced FROM usage_ledger WHERE note_key = 'inspector:review' AND agent = 'gemini'`)
       .get() as { count: number; priced: number };
-    assert.ok(ledgerRows.count >= observed.unitsProcessed);
-    assert.equal(ledgerRows.priced, ledgerRows.count, "every Gemini SDK serial unit must record api-equivalent spend");
+    const addedRows = ledgerAfter.count - ledgerBefore.count;
+    const addedPriced = ledgerAfter.priced - ledgerBefore.priced;
+    assert.ok(addedRows >= observed.unitsProcessed);
+    assert.equal(addedPriced, addedRows, "every Gemini SDK serial unit must record api-equivalent spend");
   });
 });
 
@@ -2061,7 +2063,9 @@ test("deadline enforcement bounds expired deadlines and stalled SDK/MCP promises
     (error: unknown) => {
       assert.ok(error instanceof ProviderTelemetryError);
       assert.equal(error.telemetry?.actualModel, "gemini-2.5-pro");
-      assert.equal(error.telemetry?.billing, "api");
+      // Turn 2's generateContent was already dispatched when the deadline aborted it client-side,
+      // so Turn 1's known tokens are preserved with billing marked "unknown".
+      assert.equal(error.telemetry?.billing, "unknown");
       assert.deepEqual(error.telemetry?.usage, {
         input_tokens: 400,
         output_tokens: 50,
@@ -2163,7 +2167,7 @@ test("deadline enforcement bounds expired deadlines and stalled SDK/MCP promises
   if (dlTerminal.type === "terminal") {
     assert.equal(dlTerminal.result.status, "failed");
     assert.equal(dlTerminal.result.code, "deadline");
-    assert.equal(dlTerminal.result.billing, "api");
+    assert.equal(dlTerminal.result.billing, "unknown");
     assert.equal(dlTerminal.result.actualModel, "gemini-2.5-pro");
     assert.deepEqual(dlTerminal.result.usage, {
       input_tokens: 500,
@@ -3738,4 +3742,277 @@ test("bundled dist/repository-mcp/provider.mjs completes an ordinary Gemini SDK 
   assert.equal(spendRow.cost_known, 1);
   assert.equal(spendRow.cost_basis, "api-equivalent");
   assert.ok(Number(spendRow.cost_usd) > 0);
+});
+
+test("default @google/genai Vertex client classifies missing and invalid ADC files as authentication failures and updates daemon readiness", async (t) => {
+  const fixture = createGitFixture(t);
+  const adcDir = tempDir("mission-gemini-adc-errors-");
+  const missingAdc = join(adcDir, "missing-adc.json");
+  const badJsonAdc = join(adcDir, "bad-json-adc.json");
+  const emptyObjAdc = join(adcDir, "empty-obj-adc.json");
+  writeFileSync(badJsonAdc, "{not-valid-json");
+  writeFileSync(emptyObjAdc, "{}");
+  const priorAdc = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  t.after(() => {
+    if (priorAdc === undefined) delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    else process.env.GOOGLE_APPLICATION_CREDENTIALS = priorAdc;
+    rmSync(adcDir, { recursive: true, force: true });
+  });
+
+  for (const scenario of [
+    { name: "missing ADC file", adcPath: missingAdc },
+    { name: "corrupt JSON ADC file", adcPath: badJsonAdc },
+    { name: "incomplete ADC JSON missing client_email", adcPath: emptyObjAdc },
+  ]) {
+    clearGeminiAuthState();
+    process.env.GOOGLE_APPLICATION_CREDENTIALS = scenario.adcPath;
+    const vertexEnv = {
+      GOOGLE_GENAI_USE_VERTEXAI: "true",
+      GOOGLE_CLOUD_PROJECT: "fixture-adc-project",
+      GOOGLE_CLOUD_LOCATION: "us-central1",
+      GOOGLE_APPLICATION_CREDENTIALS: scenario.adcPath,
+    };
+
+    // Direct default-client call classifies status-less ADC failure as ProviderFailure("authentication").
+    await assert.rejects(
+      runGeminiSdkRepositoryWorkload(
+        {
+          request: createInspectorRequest(),
+          binary: "",
+          cwd: home,
+          env: vertexEnv,
+          mcp: { command: process.execPath, args: [], env: {} },
+          signal: AbortSignal.timeout(10_000),
+        },
+        {
+          createMcpClient: () => ({
+            listTools: async () => ({ tools: REPOSITORY_OPERATION_IDS.map((name) => ({ name })) }),
+            callTool: async () => ({ content: [] }),
+            close: async () => {},
+          }),
+        },
+      ),
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderFailure, `${scenario.name}: expected ProviderFailure`);
+        assert.equal(error.kind, "authentication", scenario.name);
+        return true;
+      },
+    );
+
+    // End-to-end through LocalPersonaWorkloadExecutor: daemon classifies provider_authentication_required
+    // and latches advisory SDK auth failure (`authState: "missing", blocksExecution: false`).
+    const executor = createSdkTestExecutor({
+      fixture,
+      providerEnvironment: (provider, privateHome, review) =>
+        repositoryProviderEnvironment(provider, privateHome, review, {
+          env: vertexEnv,
+          readClaudeLogin: async () => null,
+          readCodexLogin: async () => "",
+        }),
+      deps: {
+        createMcpClient: () => ({
+          listTools: async () => ({ tools: REPOSITORY_OPERATION_IDS.map((name) => ({ name })) }),
+          callTool: async () => ({ content: [] }),
+          close: async () => {},
+        }),
+      },
+    });
+    const events: PersonaWorkloadEvent[] = [];
+    for await (const event of executor.dispatch(createInspectorRequest(), AbortSignal.timeout(15_000))) {
+      events.push(event);
+    }
+    const terminal = events.at(-1)!;
+    assert.equal(terminal.type, "terminal", scenario.name);
+    if (terminal.type !== "terminal") throw new Error("expected terminal");
+    assert.equal(terminal.result.status, "failed", scenario.name);
+    assert.equal(terminal.result.code, "provider_authentication_required", scenario.name);
+    assert.equal(terminal.result.providerFailure, "authentication", scenario.name);
+
+    const cap = await resolveLocalInspectorCapability({
+      execution: {
+        runner: { id: "gemini", source: "config", unknown: null },
+        model: { id: "gemini-2.5-pro", source: "config", unsupported: null },
+        effort: undefined,
+      },
+      transport: "sdk",
+      active: true,
+      env: vertexEnv,
+    });
+    assert.equal(cap.status, "unavailable", scenario.name);
+    assert.equal(cap.authState, "missing", scenario.name);
+    assert.equal(cap.blocksExecution, false, scenario.name);
+  }
+});
+
+test("multi-turn Gemini Pro reviews preserve per-request 200k pricing tiers across standard-only, mixed-tier, and failed runs", async (t) => {
+  const fixture = createGitFixture(t);
+  const verdictText = JSON.stringify({
+    result: {
+      kind: "inspector_verdict",
+      verdict: { summary: "Reviewed large multi-turn context.", findings: [], resolved: [] },
+    },
+  });
+
+  // 1. Three turns x 100k prompt tokens each = 300k total (>200k aggregated, but every turn <=200k).
+  // Must be priced at 1x standard tier ($1.25/M in, $0.125/M cached, $10/M out), NOT 2x/1.5x long tier.
+  const stdReq = createInspectorRequest({
+    workloadId: "wl-tier-3x100k",
+    execution: { provider: "gemini", model: "gemini-2.5-pro", transport: "sdk" },
+  });
+  let stdTurn = 0;
+  const stdExec = createSdkTestExecutor({
+    fixture,
+    deps: {
+      createClient: () => ({
+        models: {
+          generateContent: async (): Promise<GeminiSdkGenerateResponse> => {
+            stdTurn++;
+            const usageMetadata = {
+              promptTokenCount: 100_000,
+              cachedContentTokenCount: 20_000,
+              candidatesTokenCount: 800,
+              thoughtsTokenCount: 200,
+            };
+            if (stdTurn === 1) {
+              return { responseId: "tier-std-1", functionCalls: [{ id: "c1", name: "glob", args: {} }], usageMetadata };
+            }
+            if (stdTurn === 2) {
+              return { responseId: "tier-std-2", text: "Done.", usageMetadata };
+            }
+            return { responseId: "tier-std-3", text: verdictText, usageMetadata };
+          },
+        },
+      }),
+    },
+  });
+  const stdEvents: PersonaWorkloadEvent[] = [];
+  for await (const event of stdExec.dispatch(stdReq, AbortSignal.timeout(20_000))) {
+    stdEvents.push(event);
+  }
+  const stdTerminal = stdEvents.at(-1)!;
+  assert.equal(stdTerminal.type, "terminal");
+  if (stdTerminal.type !== "terminal") throw new Error("expected terminal");
+  assert.equal(stdTerminal.result.status, "completed");
+  assert.equal(stdTerminal.result.usage.input_tokens, 240_000);
+  assert.equal(stdTerminal.result.usage.cache_read_input_tokens, 60_000);
+  assert.equal(stdTerminal.result.usage.output_tokens, 3_000);
+  assert.equal(stdTerminal.result.usage.long_context_input_tokens, 0);
+  assert.equal(stdTerminal.result.usage.long_context_output_tokens, 0);
+
+  reportInspectorSpend(stdReq.execution, stdTerminal.result, stdReq.workloadId);
+  const stdRow = openDb()
+    .prepare(`SELECT input, output, cache_read, cost_known, cost_basis, cost_usd FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
+    .get("tier-std-3") as Record<string, unknown> | undefined;
+  assert.ok(stdRow);
+  assert.equal(stdRow.cost_known, 1);
+  assert.equal(stdRow.cost_basis, "api-equivalent");
+  const expectedStdCost = (240_000 * 1.25 + 60_000 * 0.125 + 3_000 * 10) / 1_000_000;
+  const naiveAggregatedCost = estimateGeminiCostUsd("gemini-2.5-pro", { input: 240_000, cacheRead: 60_000, output: 3_000 })!;
+  assert.ok(Math.abs(Number(stdRow.cost_usd) - expectedStdCost) < 1e-9, `expected ${expectedStdCost}, got ${stdRow.cost_usd}`);
+  assert.ok(Number(stdRow.cost_usd) < naiveAggregatedCost, "3x100k must not be overcharged at 2x long-context rate");
+
+  // 2. Mixed tiers: Turn 1 = 100k (standard 1x), Turn 2 = 250k (long 2x/1.5x), Stage 2 = 120k (standard 1x).
+  const mixReq = createInspectorRequest({
+    workloadId: "wl-tier-mixed",
+    execution: { provider: "gemini", model: "gemini-2.5-pro", transport: "sdk" },
+  });
+  let mixTurn = 0;
+  const mixExec = createSdkTestExecutor({
+    fixture,
+    deps: {
+      createClient: () => ({
+        models: {
+          generateContent: async (): Promise<GeminiSdkGenerateResponse> => {
+            mixTurn++;
+            if (mixTurn === 1) {
+              return {
+                responseId: "tier-mix-1",
+                functionCalls: [{ id: "c1", name: "glob", args: {} }],
+                usageMetadata: { promptTokenCount: 100_000, cachedContentTokenCount: 0, candidatesTokenCount: 1_000, thoughtsTokenCount: 0 },
+              };
+            }
+            if (mixTurn === 2) {
+              return {
+                responseId: "tier-mix-2",
+                text: "Done.",
+                usageMetadata: { promptTokenCount: 250_000, cachedContentTokenCount: 50_000, candidatesTokenCount: 2_000, thoughtsTokenCount: 0 },
+              };
+            }
+            return {
+              responseId: "tier-mix-3",
+              text: verdictText,
+              usageMetadata: { promptTokenCount: 120_000, cachedContentTokenCount: 20_000, candidatesTokenCount: 500, thoughtsTokenCount: 0 },
+            };
+          },
+        },
+      }),
+    },
+  });
+  const mixEvents: PersonaWorkloadEvent[] = [];
+  for await (const event of mixExec.dispatch(mixReq, AbortSignal.timeout(20_000))) {
+    mixEvents.push(event);
+  }
+  const mixTerminal = mixEvents.at(-1)!;
+  assert.equal(mixTerminal.type, "terminal");
+  if (mixTerminal.type !== "terminal") throw new Error("expected terminal");
+  assert.equal(mixTerminal.result.status, "completed");
+  assert.equal(mixTerminal.result.usage.long_context_input_tokens, 200_000);
+  assert.equal(mixTerminal.result.usage.long_context_cache_read_input_tokens, 50_000);
+  assert.equal(mixTerminal.result.usage.long_context_output_tokens, 2_000);
+
+  reportInspectorSpend(mixReq.execution, mixTerminal.result, mixReq.workloadId);
+  const mixRow = openDb()
+    .prepare(`SELECT cost_known, cost_basis, cost_usd FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
+    .get("tier-mix-3") as Record<string, unknown> | undefined;
+  assert.ok(mixRow);
+  const expectedMixCost =
+    // Standard turns (100k + 100k uncached input, 20k cached, 1.5k output) at 1x:
+    (200_000 * 1.25 + 20_000 * 0.125 + 1_500 * 10) / 1_000_000 +
+    // Long-context turn (200k uncached input, 50k cached, 2k output) at 2x input / 1.5x output:
+    (200_000 * 2.5 + 50_000 * 0.25 + 2_000 * 15) / 1_000_000;
+  assert.ok(Math.abs(Number(mixRow.cost_usd) - expectedMixCost) < 1e-9, `expected ${expectedMixCost}, got ${mixRow.cost_usd}`);
+
+  // 3. Failed multi-turn after 3 x 100k standard turns (Turn 4 HTTP 400): preserves standard-tier pricing on failure telemetry.
+  const failTierReq = createInspectorRequest({
+    workloadId: "wl-tier-fail-3x100k",
+    execution: { provider: "gemini", model: "gemini-2.5-pro", transport: "sdk" },
+  });
+  let failTurn = 0;
+  const failTierExec = createSdkTestExecutor({
+    fixture,
+    deps: {
+      createClient: () => ({
+        models: {
+          generateContent: async (): Promise<GeminiSdkGenerateResponse> => {
+            failTurn++;
+            const usageMetadata = { promptTokenCount: 100_000, cachedContentTokenCount: 0, candidatesTokenCount: 1_000, thoughtsTokenCount: 0 };
+            if (failTurn <= 2) {
+              return { responseId: `tf-${failTurn}`, functionCalls: [{ id: `c${failTurn}`, name: "glob", args: {} }], usageMetadata };
+            }
+            if (failTurn === 3) {
+              return { responseId: "tf-3", text: "Done.", usageMetadata };
+            }
+            throw new ApiError(400, "Invalid argument on Stage 2.");
+          },
+        },
+      }),
+    },
+  });
+  const failTierEvents: PersonaWorkloadEvent[] = [];
+  for await (const event of failTierExec.dispatch(failTierReq, AbortSignal.timeout(20_000))) {
+    failTierEvents.push(event);
+  }
+  const failTierTerminal = failTierEvents.at(-1)!;
+  assert.equal(failTierTerminal.type, "terminal");
+  if (failTierTerminal.type !== "terminal") throw new Error("expected terminal");
+  assert.equal(failTierTerminal.result.status, "failed");
+  assert.equal(failTierTerminal.result.billing, "api");
+  assert.equal(failTierTerminal.result.usage?.long_context_input_tokens, 0);
+  reportInspectorSpend(failTierReq.execution, failTierTerminal.result, failTierReq.workloadId);
+  const failTierRow = openDb()
+    .prepare(`SELECT cost_known, cost_basis, cost_usd FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
+    .get(failTierReq.workloadId) as Record<string, unknown> | undefined;
+  assert.ok(failTierRow);
+  const expectedFailStdCost = (300_000 * 1.25 + 3_000 * 10) / 1_000_000;
+  assert.ok(Math.abs(Number(failTierRow.cost_usd) - expectedFailStdCost) < 1e-9);
 });

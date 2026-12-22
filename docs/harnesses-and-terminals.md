@@ -164,6 +164,28 @@ is needed. Resume requires the same home, the original checkout and autonomy off
 Interrupt stops the active turn without closing the session. A lost connection
 ends the driver without reporting a completed turn.
 
+#### Scoped Mission tools
+
+A launch and every resume register Mission Control's existing MCP server with Droid through
+`mcpServers` on `droid.initialize_session` and `droid.load_session`. Nothing is written to the
+user's Droid configuration. The registration is bound to that Mission session (the same
+credential that the session and work episode own) and carries only the calls in
+`scopedMissionMcp` (`report_status`, `report_blocker`, `clear_blocker`) in
+`MISSION_MCP_ALLOWED_CALLS`. Factory declares no `missionTools` vocabulary, so Chat, Plan, Scout,
+Bugfix, Pipelines, Ensembles, Residents and Foreman stay unavailable. Document stays the only
+dispatchable kind, and no tool is pre-approved: each call reaches the operator-only Attention
+inbox as an MCP permission for that exact server and tool, and anything else is denied.
+
+Before the driver can send a turn it checks the built bundle with the existing handshake. It then
+polls `droid.list_mcp_servers` and `droid.list_mcp_tools` until the `mission-control` server is
+connected from the runtime source and lists exactly the approved tools, all enabled. A failed,
+disabled, shadowed, stale (extra tools), missing, or slow server stops the launch or resume with
+a fixed message and no turn. Child environment overlay blanks `FACTORY_API_KEY`, and the driver
+refuses a registration that contains the key. An agent can still read the same-owner key file
+(see the credential gate above), so this is not isolation and Dispatch stays gated on #2393.
+Factory's tool names and server source for a connected passed server are taken from the
+documentation and verified only against the offline fake.
+
 #### Live conversation and tool evidence
 
 After Droid acknowledges a prompt, the conversation can show partial assistant prose

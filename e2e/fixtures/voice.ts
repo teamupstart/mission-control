@@ -23,7 +23,7 @@ import {
 import type { VoiceModelManifest } from "../../src/shared/voice-models.ts";
 import { tempDir } from "../../test/temp-root.mjs";
 
-interface VoiceDaemon {
+export interface VoiceDaemon {
   home: string;
   baseURL: string;
 }

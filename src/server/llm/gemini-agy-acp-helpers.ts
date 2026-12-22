@@ -6,6 +6,7 @@ import type { AppServerError } from "../harness/codex/app-server/client.ts";
 import type { AcpToolCall } from "../harness/gemini/acp-protocol.ts";
 import { isGeminiUnsupportedAccountText, redactGeminiDetail } from "../harness/gemini/auth-diagnosis.ts";
 import {
+  classifyProviderFailure,
   isContextExhaustion,
   isPromptOverflow,
   isProviderCapacityMessage,
@@ -260,7 +261,7 @@ export function classifyAgyRpcError(
       upfrontRejection: true,
     };
   }
-  if (AGY_AUTH_ERROR_TEXT.test(raw)) {
+  if (AGY_AUTH_ERROR_TEXT.test(raw) || classifyProviderFailure(raw) === "authentication") {
     return {
       category: "provider",
       message: `agy ${during}: ${detail}`,

@@ -38,7 +38,9 @@ const {
 } = await import("../src/server/inspector/config.ts");
 const { getLlmConfig, setLlmConfig } = await import("../src/server/llm/config.ts");
 const { getGeminiAuthState } = await import("../src/server/llm/gemini-auth-state.ts");
-const { allowOncePermission, refusePermission } = await import("../src/server/llm/gemini-agy-acp-helpers.ts");
+const { allowOncePermission, classifyAgyRpcError, refusePermission } = await import("../src/server/llm/gemini-agy-acp-helpers.ts");
+const { agyRpcFailure } = await import("../src/server/llm/gemini-agy.ts");
+const { AppServerError } = await import("../src/server/harness/codex/app-server/client.ts");
 const { providerJsonSchema } = await import("../src/server/llm/json-schema.ts");
 const { isContextExhaustion, ProviderFailure } = await import("../src/server/llm/provider-failure.ts");
 const { setLlmSpendSink } = await import("../src/server/llm/spend.ts");
@@ -833,6 +835,20 @@ test("Phase 4 rollout gate stays false, helpers parse JSON and quota reset hints
   );
   assert.equal(parseAgyQuotaResetAt("No reset hint here", baseNow), null);
   assert.equal(parseAgyQuotaResetAt("Resets in 0s", baseNow), null);
+
+  // Generic -32603 RPC errors carrying HTTP 401 / token-expiry auth wording must stay authentication, not retryable.
+  for (const authMsg of ["401 Unauthorized", "OAuth token has expired", "failed to authenticate"]) {
+    const classified = classifyAgyRpcError({ code: -32603, message: authMsg, data: null }, "prompt", baseNow);
+    assert.equal(classified.category, "provider");
+    if (classified.category === "provider") {
+      assert.equal(classified.kind, "authentication", `expected authentication for ${authMsg}`);
+      assert.equal(classified.authFailureKind, "signed-out");
+      assert.equal(classified.upfrontRejection, true);
+    }
+    const runnerErr = agyRpcFailure(new AppServerError(-32603, authMsg, null), "prompt");
+    assert.ok(runnerErr instanceof ProviderFailure);
+    assert.equal(runnerErr.kind, "authentication", `agyRpcFailure must classify ${authMsg} as authentication`);
+  }
 
   // persona_review remains gated fail-closed for Gemini headless (D2).
   const personaParsed = PersonaWorkloadRequestSchema.safeParse({

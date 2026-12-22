@@ -115,7 +115,7 @@ export function isProviderCapacityMessage(message: string): boolean {
   return /\b(?:at capacity|overloaded(?:_error)?|model is overloaded|resource_exhausted|repeated 529|529 overloaded|experiencing high load|temporarily limiting requests)\b/i.test(message);
 }
 
-function classifyProviderFailure(message: string, code?: string | null): ProviderFailureKind {
+export function classifyProviderFailure(message: string, code?: string | null): ProviderFailureKind {
   if (
     code && /^(?:unauthenticated|api_key_invalid)$/i.test(code)
     || /\b(?:not logged in|failed to authenticate|401 unauthorized|invalid api key|invalid_api_key|api_key_invalid|api key not valid|unauthenticated|authentication_error|missing bearer or basic authentication)\b/i.test(message)

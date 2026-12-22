@@ -83,3 +83,18 @@ export function reserveWorktreeCleanup(paths: readonly string[]): Disposable | n
   cleaning.add(canonical);
   return { [Symbol.dispose]: () => { cleaning.delete(canonical); } };
 }
+
+/** A live marker prevents competing force reviews of the same worktree generation.
+ * Ordinary retry scheduling does not yet use it. The marker neither locks files
+ * nor prevents a new session from taking ownership. */
+const reviews = new Map<string, () => boolean>();
+
+export function pauseCleanupRetries(generation: string, live: () => boolean): Disposable | null {
+  if (cleanupRetryPaused(generation)) return null;
+  reviews.set(generation, live);
+  return { [Symbol.dispose]() { if (reviews.get(generation) === live) reviews.delete(generation); } };
+}
+
+export function cleanupRetryPaused(generation: string): boolean {
+  return reviews.get(generation)?.() ?? false;
+}

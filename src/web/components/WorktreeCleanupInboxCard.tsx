@@ -6,6 +6,7 @@ import {
 } from "@shared/worktree-automatic-cleanup.ts";
 import { askInboxWorktreeQuestion, cleanupInboxWorktrees } from "../lib/api.ts";
 import { formatBytes, relativeTime } from "../lib/format.ts";
+import { CleanupResults } from "./CleanupResults.tsx";
 import { CleanupDetails } from "./CleanupCases.tsx";
 import { InboxHead } from "./InboxHead.tsx";
 import { Markdown } from "./Markdown.tsx";
@@ -382,12 +383,14 @@ export function WorktreeCleanupInboxCard({
         </section>
       )}
 
+      {inspect && <CleanupResults state={state} selected={selectedCleanableIds} available={cleanableIds}
+        busy={busy !== null} setBusy={checking => setBusy(checking ? "cleaning" : null)} />}
       {inspect ? <div className="wt-inbox-toolbar">
         <Tooltip label="Hide the selected cases from Inbox and keep their files">
           <button className="btn" type="button" disabled={busy !== null || !selectedCleanableIds.length}
             onClick={() => onDismissCases?.(selectedCleanableIds)}>Dismiss selected ({selectedCleanableIds.length})</button>
         </Tooltip>
-        <span className="dim">Inspection only · Dismissing keeps files and records.</span>
+        <span className="dim">Checking or dismissing keeps files and records.</span>
         {(state.visibleCases ?? 0) > state.issues.length && <span>Showing {state.issues.length} of {state.visibleCases}. See all cases in Worktrees.</span>}
       </div> : <div className="wt-inbox-toolbar">
         <div className="wt-inbox-quick-select" role="group" aria-label="Quick select worktrees">
@@ -465,7 +468,7 @@ export function WorktreeCleanupInboxCard({
                     <Tooltip
                       label={
                         cleanable
-                          ? inspect ? `Select ${issue.label} for dismissal` : `Select ${issue.label} for permanent cleanup`
+                          ? inspect ? `Select ${issue.label} for inspection or dismissal` : `Select ${issue.label} for permanent cleanup`
                           : `${status.label} tasks cannot be cleaned up from the inbox`
                       }
                     >
@@ -475,7 +478,7 @@ export function WorktreeCleanupInboxCard({
                         disabled={!cleanable || busy !== null}
                         aria-label={
                           cleanable
-                            ? inspect ? `Select ${issue.label} for dismissal` : `Select ${issue.label} for cleanup`
+                            ? inspect ? `Select ${issue.label} for inspection or dismissal` : `Select ${issue.label} for cleanup`
                             : `Cannot select ${issue.label} (${status.label})`
                         }
                         onChange={(event) => toggleIssue(issue.id, event.target.checked)}
@@ -651,7 +654,7 @@ export function WorktreeCleanupInboxCard({
         )}
       </p>}
 
-      {busy === "cleaning" && (
+      {!inspect && busy === "cleaning" && (
         <p className="inbox-line wt-inbox-progress" role="status">
           Cleaning up {cleaningCount} {cleaningCount === 1 ? "worktree" : "worktrees"}…
         </p>
@@ -688,10 +691,14 @@ export function WorktreeCleanupInboxCard({
 
       <div className="wt-inbox-actions">
         {!inspect && <>
-        <Tooltip label="Immediately remove the checked worktrees permanently without a second confirmation">
+        <Tooltip label="Immediately remove the checked worktrees permanently without a second confirmation (Cmd+Enter while no question is typed)">
           <button
             type="button"
             className="btn btn-danger"
+            // The card's default for Cmd+Enter, by the operator's decision, only while no question is
+            // typed: a typed question owns the shortcut for Respond with question, and the question
+            // box itself always does, so a chord typed in the box never reaches this button.
+            data-dialog-default={canAsk ? undefined : "keep-open"}
             disabled={busy !== null || selectedCleanableIds.length === 0}
             onClick={() => void runCleanup(selectedCleanableIds, "selected")}
           >

@@ -308,8 +308,9 @@ function useWake(reviewId: string): { busy: boolean; err: string | null; wake: (
 
 function AnswerNowButton({ busy, onClick, plan = false }: { busy: boolean; onClick: () => void; plan?: boolean }): React.JSX.Element {
   return (
-    <Tooltip label={`Bring this ${plan ? "plan" : "question"} back now, ahead of its reminder`}>
-      <button type="button" className="btn" disabled={busy} onClick={onClick}>
+    <Tooltip label={`Bring this ${plan ? "plan" : "question"} back now, ahead of its reminder${plan ? "" : " (Cmd+Enter)"}`}>
+      {/* Bound for a snoozed question only: the operator's decision covered Answer now on a question, not on a plan. */}
+      <button type="button" className="btn" data-dialog-default={plan ? undefined : true} disabled={busy} onClick={onClick}>
         Answer now
       </button>
     </Tooltip>
@@ -374,7 +375,8 @@ export function SnoozedReminderInboxRow({
             action="show-now"
             name={name.name}
             className="btn"
-            tooltip="Bring this row back now, ahead of its reminder"
+            tooltip="Bring this row back now, ahead of its reminder (Cmd+Enter)"
+            dialogDefault
             disabled={busy}
             onClick={showNow}
           />

@@ -27,6 +27,12 @@ const PREVIEW_CWD = "/Users/you/.mission-control/worktrees/mission-control-3/par
 /** The fixture session's stable id, so the run below can name it without a cycle. */
 const PREVIEW_SESSION_ID = "board-card-preview";
 
+/** Sample named stream for the Board card preview when the `work-streams` flag is enabled (View 21). */
+export const PREVIEW_WORK_STREAM = {
+  name: "Payments v2",
+  color: "#e0714a",
+} as const;
+
 /**
  * The fixture, stamped against a clock.
  *

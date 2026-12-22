@@ -3379,9 +3379,10 @@ other blocked phase, including one added later, keeps holding the follow-through
 ### Workflow attention (preview)
 
 Turn on **Workflow attention** in **Settings > Feature flags** to count runs that need a
-person on the Line, in its Review drawer and in headless Needs you. A live block, a failed
-run or a wait that requires an answer or manual resubmission counts immediately. A run loses
-that count when its session exits, changes conversation or loses the active binding. The Line
+person on the Line, in its Review drawer and in headless Needs you. A live hard block, a failed
+run or a wait that requires an answer counts immediately. A manual resubmission counts once the
+session stops working. A run loses that count when its session exits, changes conversation or
+loses the active binding. The Line
 lists blocked runs without a verdict under **stalled**. A failed run leaves Review when its
 session goes away.
 
@@ -3389,8 +3390,8 @@ Other open runs count under **Needs you** once they have waited longer than 15 m
 default. Work by the session resets the clock. The daemon counts from the latest of the
 run update, session activity and scheduled wake, including Local Inspector retries, Inspector
 backoff and mapping retries. Pending automatic preparation repairs stay quiet. Interrupted
-capture, legacy readiness and automatic check cleanup get one stall interval to recover.
-A cleanup that explicitly requests help counts immediately.
+capture, legacy readiness and automatic check cleanup get one stall interval without progress
+to recover. A cleanup that explicitly requests help counts immediately.
 
 The daemon publishes `WorkflowRunSummary.attention` with the kind of need, a stable stop key,
 a start time and a cause, or null when nothing is owed. It checks runs on publication, session
@@ -3448,17 +3449,20 @@ a blocked run never opens its submission payloads for nothing.
    choices are; it carries no move to run. The same run, phase and round is announced once, and
    that record is stored (`workflow_recovery_notes`), so re-evaluating the run or restarting the
    daemon sends nothing more. A note that could not be queued is retried at the next evaluation.
-2. **The choices.** `get_workflow_run` then returns `recoveryChoices`. Each choice carries the
-   dashboard's own `label`, `explanation` and `confirmation`, built by the same functions the Runs
-   page draws from (`src/shared/workflow-recovery-moves.ts`: `runNextMove`,
-   `captureAlternativeMove`, `spentInspectorGateCondition`), so the two surfaces cannot offer
-   different words for the same run. A spent Inspector-only gate whose current head is open,
+2. **The choices.** `get_workflow_run` then returns `recoveryChoices`. It uses the same recovery
+   moves the Runs page draws from (`src/shared/workflow-recovery-moves.ts`: `runNextMove`,
+   `captureAlternativeMove`, `spentInspectorGateCondition`). The session's fresh resubmit
+   label and confirmation tell the operator that the action starts a repair round without
+   image uploads. A spent Inspector-only gate whose current head is open,
    exactly reviewed, live and has no open findings reads **Adopt clean Inspector head**; any
    dirty, stale, closed, mismatched, non-live or unavailable evidence reads the ordinary grant.
    A choice with `mode: "session"` carries the exact `request` for `trigger_workflow_action`, with
    a stable `requestId`, so repeating it after a lost response answers with the move that already
-   ran. A choice with `mode: "dashboard-only"` carries a `reason` and no request. A fresh capture
-   that needs an image evidence packet is the case today: the operator makes it in the dashboard.
+   ran. A fresh resubmit can run through MCP with its supplied `resubmitUnchanged` and
+   `expectedSubmissionId` parameters. The dashboard lets the operator attach optional images
+   before resubmitting. The MCP request can omit image uploads and still capture a new snapshot.
+   A choice with `mode: "dashboard-only"`, such as skipping a judge from the run page, carries a
+   `reason` and no request.
    When a session can take a move, `ask` includes every runnable choice plus **Leave blocked**.
    When every move needs the dashboard, `ask` is null. The session gives directions to the
    run and its named controls once, without filing a question. Pending automatic evidence
@@ -3500,14 +3504,34 @@ an offer. The dashboard, the inbox pane and confirmed chat grant as before, and 
 a session may run is unchanged. With `headless-mode` off, a session's grant behaves as it always
 did.
 
+### Workflow Inbox stage ledger preview
+
+Enable **Workflow Inbox stage ledger** (`workflow-inbox-stage-ledger`) with **Workflow attention**
+to see the selected stop's stage and member progress. The ledger reads the pinned graph and
+current submission. It distinguishes a judge's requested changes, an exited command, and an
+execution error. Expand **Failure evidence** for the bounded, redacted excerpt and retained
+output availability. If bytes were dropped from the beginning of command output, the ledger
+uses a readable retained stream from its start to preserve redaction context. When that stream
+is unavailable, the command tail is withheld. **Open run** opens the attempt history. Carried
+passes name their source round, and a missing graph leaves the recorded phase and known attempts visible.
+
+**Start next round** spends one repair round with the currently enabled stages. The card shows
+existing exclusions and keeps the evidence composer available for an explicit fresh packet.
+Command+Enter or Control+Enter invokes the same move when available, with the selected stop and
+revision rechecked by the daemon. The preview removes incident recovery skip offers, including
+the judge repair-limit shortcut. Administrative node controls remain in Runs.
+
+With **Headless mode** also enabled, the Inbox includes the same ledger for the caller's
+repository. Artifact references use the session's retained-output access rules.
+
 ### Recovery from a headless client
 
 With `headless-mode` and `workflow-inbox-cards` on, Needs you reads the same attention
 verdict and `workflowAttentionMoves` as the workflow card. Each run has its own stop, including
 owed waits, stalls and failures. A registered home session can run an offered fix through
 `POST /dispatch/workflow-fixes`. The daemon checks the repository and current offer, then
-invokes the corresponding dashboard route. This includes Skip judge, delivery and readiness
-moves, and Cancel and open PR. The pane lists Settings links and moves that need the dashboard's
+invokes the corresponding dashboard route. This includes delivery and readiness moves and Cancel and open PR. The legacy offer includes
+Skip judge while the stage ledger preview is off. The pane lists Settings links and moves that need the dashboard's
 evidence composer with an explanation. See [Running a workflow fix](headless-mode.md#running-a-workflow-fix)
 for the inputs and refusals.
 
@@ -4339,7 +4363,7 @@ to a custom or duplicated workflow before its **Pull Request** action, then publ
 new version. The Inspector must be on, and Workflow Commands must be enabled for the repository
 through Trust.
 
-Local Inspector uses the Inspector's provider and model. On both Codex and Claude it has read
+Local Inspector uses the Inspector's provider and model. On Codex, Claude and [Gemini](configuration.md#gemini-local-inspector) it has read
 access to the exact submitted checkout through the [read-only repository workload](repository-review-workloads.md),
 including staged, unstaged and nonignored untracked files within the repository policy. The review
 prompt directs the Inspector to read the repository brief and applicable standards from that

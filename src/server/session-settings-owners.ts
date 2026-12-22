@@ -136,7 +136,8 @@ const uiFields = [
   }),
   ...DISPLAY_ITEMS.map(item => membership("hiddenDisplayItems", item.id,
     item.group === "card" ? "board-card" : item.group === "conversation" ? "conversation-header" : "working-indicator",
-    `Hide ${item.label}`)),
+    `Hide ${item.label}`,
+    "flag" in item && item.flag ? () => featureEnabled(item.flag) : undefined)),
   ...RESIDENT_CARD_NAME_STYLES.map(id => membership("residentCardNameStyles", id, "board-card",
     `Resident name: ${RESIDENT_CARD_NAME_COPY[id].label}`, residentCardNamesEnabled)),
   ...TOPBAR_ITEMS.map(item => item.kind === "optional"

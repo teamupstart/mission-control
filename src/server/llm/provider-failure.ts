@@ -1,14 +1,15 @@
 import type { LlmRunnerId } from "@shared/llm.ts";
-import type { WorkloadBilling } from "@shared/repository-access.ts";
+import type { ProviderAuthFailureKind, WorkloadBilling } from "@shared/repository-access.ts";
 import { scrubSecrets } from "../util/scrub-secrets.ts";
 /** A failure emitted by a provider, rather than by the local runner or its timeout. */
 export type ProviderFailureKind = "retryable" | "token_exhausted" | "authentication" | "turn_limit";
 
-/** Usage and billing metadata accumulated before a multi-turn provider failure. */
+/** Usage, billing, and structured failure metadata preserved across the worker boundary. */
 export interface ProviderFailureTelemetry {
   usage?: Record<string, unknown>;
   actualModel?: string;
   billing?: WorkloadBilling;
+  authFailureKind?: ProviderAuthFailureKind;
 }
 
 /** Cross-provider review fallback supported for account exhaustion. */
@@ -114,7 +115,7 @@ export function isProviderCapacityMessage(message: string): boolean {
   return /\b(?:at capacity|overloaded(?:_error)?|model is overloaded|resource_exhausted|repeated 529|529 overloaded|experiencing high load|temporarily limiting requests)\b/i.test(message);
 }
 
-function classifyProviderFailure(message: string, code?: string | null): ProviderFailureKind {
+export function classifyProviderFailure(message: string, code?: string | null): ProviderFailureKind {
   if (
     code && /^(?:unauthenticated|api_key_invalid)$/i.test(code)
     || /\b(?:not logged in|failed to authenticate|401 unauthorized|invalid api key|invalid_api_key|api_key_invalid|api key not valid|unauthenticated|authentication_error|missing bearer or basic authentication)\b/i.test(message)

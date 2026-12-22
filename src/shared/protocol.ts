@@ -8710,6 +8710,8 @@ export const ResubmitWorkflowSchema = z.object({
   captureSubmissionId: WorkflowIdSchema.optional(),
   expectedSubmissionId: WorkflowIdSchema.optional(),
   resubmitUnchanged: z.boolean().optional().default(false),
+  expectedInboxStopKey: z.string().min(1).max(500).optional(),
+  expectedInboxRevision: z.number().int().nonnegative().optional(),
   evidence: WorkflowUploadEvidenceLocatorsSchema
     .optional()
     .default([]),
@@ -9195,6 +9197,7 @@ export const WorkflowCheckOutcomeSchema = z.object({
   command: z.array(z.string()).nullable(),
   commandSource: z.enum(WORKFLOW_COMMAND_SOURCES).nullable().optional(),
   misfitSignal: z.string().max(400).nullable().optional(),
+  workingSubpath: z.string().max(2_000).optional(),
   exitCode: z.number().int().nullable(),
   output: z.string().max(WORKFLOW_EXECUTION_LIMITS.checkOutput),
   truncatedBytes: z.number().int().min(0),

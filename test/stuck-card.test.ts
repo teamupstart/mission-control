@@ -99,6 +99,26 @@ test("a parked run draws Resubmit only when it can be resubmitted, and push only
     actions(draw(stall(parked({ status: "waiting_for_new_head" })))),
     ["open-session", "dismiss", "open-run", "message"],
   );
+  // Each primary a parked run offers is the row's one Cmd+Enter default: Continue, Resubmit and Push.
+  const primary = (html: string) => [...html.matchAll(/data-dialog-default="keep-open"[^>]*data-inbox-action="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(primary(auto), ["continue"]);
+  assert.deepEqual(primary(draw(stall(parked({ resubmittable: true })))), ["resubmit"]);
+  assert.deepEqual(primary(head), ["push"]);
+  assert.deepEqual(primary(external), [], "a row with no primary has no default");
+});
+
+test("a Stuck card's primary is its dialog default, and its message box names Send for Cmd+Enter", () => {
+  const unfinished = draw(stall({ kind: "unfinished-work", task, queueOpen: 0 }));
+  assert.match(unfinished, /<button[^>]*class="btn btn-primary"[^>]*data-dialog-default="keep-open"[^>]*data-inbox-action="continue"/);
+  assert.equal(unfinished.match(/data-dialog-default="keep-open"/g)?.length, 1, "one dialog default on the card");
+  const silent = draw(stall({ kind: "silent-working", activity: null, quietSince: 0 }, "working but silent for 12m"), mkSession({ id: "s1", state: "working" }));
+  assert.match(silent, /data-dialog-default="keep-open"[^>]*data-inbox-action="nudge"/);
+  assert.doesNotMatch(silent, /data-dialog-default="[a-z-]+"[^>]*data-inbox-action="(stop|dismiss|open-session)"/);
+  // The box owns the shortcut even while empty, so a stray press cannot reach the primary.
+  const owner = /<textarea[^>]*data-dialog-default-button="([^"]+)"/.exec(silent)?.[1];
+  assert.ok(owner, "the message box names its button");
+  const send = silent.slice(silent.indexOf(`id="${owner}"`));
+  assert.ok(send.includes(`id="${owner}"`) && /^[^>]*data-inbox-action="message"|^id="[^"]*"[^>]*data-inbox-action="message"/.test(send), "and it is the message Send button");
 });
 
 test("a silent session draws Nudge and Interrupt; an escalation draws its note and a reply box", () => {

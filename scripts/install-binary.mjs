@@ -82,7 +82,7 @@ export async function installBinary(options, ports = {}) {
   const runtime = ports.runtime ?? migrationRuntimePorts({port: PORT, mac});
   let releaseState = () => {};
   const releaseProbe = () => { releaseState(); releaseState = () => {}; };
-  const launchSource = async source => { releaseProbe(); await runtime.launchSource(source); };
+  const launchSource = async (source, options) => { releaseProbe(); await runtime.launchSource(source, options); };
   let sourceExited = false;
   // Ask the person to quit, then (the transaction stops the background service here) wait for the bundle: the
   // service's jobs run from inside it and launchd keeps them alive, so the wait cannot succeed while they run.
@@ -104,7 +104,7 @@ export async function installBinary(options, ports = {}) {
     // The transaction retains its receipt/journal ownership. Only the daemon
     // probe must yield before either the replacement or restored app can start.
     launchTarget: async plan => { releaseProbe(); return runtime.launchTarget(plan); },
-    launchSource: async source => { if (sourceExited) await launchSource(source); }, waitForDaemonExit: async (journal) => {
+    launchSource: async (source, options) => { if (sourceExited) await launchSource(source, options); }, waitForDaemonExit: async (journal) => {
     const serviceDaemon = await runtime.waitForDaemonExit(journal);
     // The service's own daemon, restarted from the new build, holds the state lock legitimately.
     if (!serviceDaemon) releaseState = (ports.acquireState ?? acquireInstallerState)(stateDirectory, bundle);

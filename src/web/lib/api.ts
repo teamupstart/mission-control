@@ -1,5 +1,17 @@
 import type { SkillsConfigPatch } from "@shared/skills-config.ts";
-import { CleanupCasePageSchema } from "@shared/worktree-automatic-cleanup.ts";
+import type {
+  WorkStreamBacklogCompletionChoice,
+  WorkStreamColor,
+  WorkStreamCompleteResult,
+  WorkStreamDeleteResult,
+  WorkStreamDetail,
+  WorkStreamPage,
+  WorkStreamStatus,
+  WorkStreamSummary,
+  WorkStreamTaskHistoryPage,
+} from "@shared/work-stream.ts";
+import { newRequestId } from "./request-id.ts";
+import { ForceChoices, CleanupCasePageSchema, CleanupHistory, CleanupReceipt, CleanupReview, type CleanupPreviewRequest } from "@shared/worktree-automatic-cleanup.ts";
 import {
   RepoSetupChoiceAnswerSchema,
   RepoSetupNeverListSchema,
@@ -510,6 +522,67 @@ export const fetchHeldCheckouts = (offset: number, limit: number) =>
 export const restoreHeldCheckout = (id: string) =>
   worktreeRequest<{ view: import("@shared/worktree-automatic-cleanup.ts").AutomaticCleanupView }>(
     "/api/worktrees/automatic-cleanup/held/" + encodeURIComponent(id) + "/restore", "POST", {});
+
+const cleanupPath = "/api/worktrees/inbox-cleanup/";
+
+export async function readCleanupHistory(offset: number) {
+  const response = await fetchJsonWithSignal<unknown>(cleanupPath + "history?offset=" + offset, AbortSignal.timeout(15_000));
+  const result = CleanupHistory.safeParse(response);
+  return result.success ? result.data : null;
+}
+
+function matchingReceipt(data: unknown, requestId: string, action: CleanupReceipt["action"]) {
+  const receipt = CleanupReceipt.safeParse(data).data;
+  return receipt?.requestId === requestId && receipt.action === action ? receipt : null;
+}
+
+export async function readCleanupReceipt(requestId: string, action: CleanupReceipt["action"]) {
+  const read = await fetchJsonWithSignal<unknown>(cleanupPath + "operations/" + requestId, AbortSignal.timeout(15_000));
+  return matchingReceipt(read, requestId, action);
+}
+
+export async function readForceChoices() {
+  const response = await fetchJsonWithSignal<unknown>(cleanupPath + "force-choices", AbortSignal.timeout(15_000));
+  return ForceChoices.safeParse(response).data ?? [];
+}
+
+const postCleanup = (step: string, data: unknown) => actionFetch(cleanupPath + step, {
+  method: "POST", headers: { "content-type": "application/json" },
+  body: JSON.stringify(data), signal: AbortSignal.timeout(15_000),
+});
+
+export async function prepareCleanup(action: CleanupPreviewRequest["action"], targets: CleanupPreviewRequest["targets"]) {
+  const requestId = newRequestId();
+  const preview = await postCleanup("preview", { requestId, action, targets });
+  if (!preview.ok) throw new Error("Review unavailable");
+  const review = CleanupReview.parse(await preview.json());
+  if (review.action !== action || review.requestId !== requestId || review.targets.length !== targets.length ||
+      review.targets.some((t, i) => t.id !== targets[i]?.id || t.generation !== targets[i]?.generation ||
+        (action === "force" && t.outcome === "ready" && !t.loss))) {
+    throw new Error("Review does not match the selection");
+  }
+  return review;
+}
+
+export async function cancelForceReview({ requestId, token }: CleanupReview) {
+  try { await postCleanup("cancel", { requestId, action: "force", token }); }
+  catch { /* The daemon releases abandoned reviews on expiry. */ }
+}
+
+export async function checkOrdinaryCleanup(targets: CleanupPreviewRequest["targets"]) {
+  return executeCleanup(await prepareCleanup("ordinary", targets));
+}
+
+export async function executeCleanup({ requestId, action, token }: CleanupReview) {
+  try {
+    const response = await postCleanup("execute", { requestId, action, token });
+    if (response.ok) {
+      const receipt = matchingReceipt(await response.json(), requestId, action);
+      if (receipt) return receipt;
+    } else if (response.status < 500) return "rejected" as const;
+  } catch { /* The daemon may have accepted this request. Never resubmit it. */ }
+  return readCleanupReceipt(requestId, action);
+}
 
 /** Direct snapshot-bound cleanup for flagged worktrees shown in the Attention Inbox. */
 export const cleanupInboxWorktrees = (itemIds: readonly string[]) =>
@@ -2577,6 +2650,8 @@ export interface DispatchInput {
   grillFirst?: boolean;
   /** Backlog-task or live-session prerequisites. */
   dependencies?: TaskDependencyInput[];
+  /** Optional work stream membership; omitted or null places the task in Default. */
+  workStreamId?: string | null;
   backlog?: boolean;
   /** Whether Foreman's backlog autopilot may schedule a shelved task. */
   enabled?: boolean;
@@ -2654,7 +2729,245 @@ export interface ArchiveArtifactBody {
   mediaType: string;
 }
 
+export type WorkStreamPageResult =
+  | { ok: true; page: WorkStreamPage }
+  | { ok: false; error: string; status?: number };
+
+export type WorkStreamDetailResult =
+  | { ok: true; detail: WorkStreamDetail }
+  | { ok: false; error: string; status?: number; notFound?: boolean };
+
+export type WorkStreamTaskHistoryResult =
+  | { ok: true; page: WorkStreamTaskHistoryPage }
+  | { ok: false; error: string; status?: number };
+
+export type WorkStreamMutationResult =
+  | { ok: true; stream: WorkStreamSummary }
+  | { ok: false; reason?: string; error: string; existingId?: string; status?: number };
+
+/** Deadline for Work streams API reads and mutations so pending requests never stall UI controls indefinitely. */
+const WORK_STREAM_REQUEST_TIMEOUT_MS = 15_000;
+
+function workStreamRequestSignal(caller?: AbortSignal): AbortSignal {
+  const deadline = AbortSignal.timeout(WORK_STREAM_REQUEST_TIMEOUT_MS);
+  return caller ? AbortSignal.any([caller, deadline]) : deadline;
+}
+
+function isAbortOrTimeoutError(err: unknown): boolean {
+  return err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+}
+
+function workStreamRequestError(err: unknown, mutation: boolean): string {
+  if (isAbortOrTimeoutError(err)) {
+    return mutation
+      ? "Request timed out. Check current work streams before retrying."
+      : "Request timed out.";
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
+async function parseWorkStreamMutationJson<T>(res: Response, fallback: T): Promise<T> {
+  try {
+    return (await res.json()) as T;
+  } catch (err) {
+    if (isAbortOrTimeoutError(err)) throw err;
+    return fallback;
+  }
+}
+
 export const api = {
+  listWorkStreams: async (
+    status: WorkStreamStatus,
+    cursor?: string | null,
+    signal?: AbortSignal,
+  ): Promise<WorkStreamPageResult> => {
+    try {
+      const qs = new URLSearchParams({ status });
+      if (cursor) qs.set("cursor", cursor);
+      const res = await actionFetch(`/api/work-streams?${qs}`, {
+        signal: workStreamRequestSignal(signal),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
+      }
+      return { ok: true, page: (await res.json()) as WorkStreamPage };
+    } catch (err) {
+      return { ok: false, error: workStreamRequestError(err, false) };
+    }
+  },
+  getWorkStreamDetail: async (
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<WorkStreamDetailResult> => {
+    try {
+      const res = await actionFetch(`/api/work-streams/${encodeURIComponent(id)}`, {
+        signal: workStreamRequestSignal(signal),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        return {
+          ok: false,
+          error: data.error ?? `HTTP ${res.status}`,
+          status: res.status,
+          notFound: res.status === 404,
+        };
+      }
+      return { ok: true, detail: (await res.json()) as WorkStreamDetail };
+    } catch (err) {
+      return { ok: false, error: workStreamRequestError(err, false) };
+    }
+  },
+  listWorkStreamTasks: async (
+    id: string,
+    cursor?: string | null,
+    signal?: AbortSignal,
+  ): Promise<WorkStreamTaskHistoryResult> => {
+    try {
+      const qs = cursor ? `?${new URLSearchParams({ cursor })}` : "";
+      const res = await actionFetch(`/api/work-streams/${encodeURIComponent(id)}/tasks${qs}`, {
+        signal: workStreamRequestSignal(signal),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
+      }
+      return { ok: true, page: (await res.json()) as WorkStreamTaskHistoryPage };
+    } catch (err) {
+      return { ok: false, error: workStreamRequestError(err, false) };
+    }
+  },
+  createWorkStream: async (body: { name: string; color: WorkStreamColor }): Promise<WorkStreamMutationResult> => {
+    try {
+      const res = await actionFetch("/api/work-streams", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: workStreamRequestSignal(),
+      });
+      const data = await parseWorkStreamMutationJson<{
+        ok?: boolean;
+        stream?: WorkStreamSummary;
+        reason?: string;
+        error?: string;
+        existingId?: string;
+      }>(res, {});
+      if (!res.ok || !data.ok || !data.stream) {
+        return {
+          ok: false,
+          reason: data.reason,
+          error: data.error ?? `HTTP ${res.status}`,
+          ...(data.existingId ? { existingId: data.existingId } : {}),
+          status: res.status,
+        };
+      }
+      return { ok: true, stream: data.stream };
+    } catch (err) {
+      return { ok: false, error: workStreamRequestError(err, true) };
+    }
+  },
+  updateWorkStream: async (
+    id: string,
+    body: { name?: string; color?: WorkStreamColor },
+  ): Promise<WorkStreamMutationResult> => {
+    try {
+      const res = await actionFetch(`/api/work-streams/${encodeURIComponent(id)}/update`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: workStreamRequestSignal(),
+      });
+      const data = await parseWorkStreamMutationJson<{
+        ok?: boolean;
+        stream?: WorkStreamSummary;
+        reason?: string;
+        error?: string;
+        existingId?: string;
+      }>(res, {});
+      if (!res.ok || !data.ok || !data.stream) {
+        return {
+          ok: false,
+          reason: data.reason,
+          error: data.error ?? `HTTP ${res.status}`,
+          ...(data.existingId ? { existingId: data.existingId } : {}),
+          status: res.status,
+        };
+      }
+      return { ok: true, stream: data.stream };
+    } catch (err) {
+      return { ok: false, error: workStreamRequestError(err, true) };
+    }
+  },
+  completeWorkStream: async (
+    id: string,
+    body: {
+      revision: string;
+      backlog?: WorkStreamBacklogCompletionChoice;
+      closeSessions?: boolean;
+    },
+  ): Promise<WorkStreamCompleteResult> => {
+    try {
+      const res = await actionFetch(`/api/work-streams/${encodeURIComponent(id)}/complete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: workStreamRequestSignal(),
+      });
+      const data = await parseWorkStreamMutationJson<WorkStreamCompleteResult | null>(res, null);
+      if (data && typeof data.ok === "boolean") return data;
+      return { ok: false, reason: "blocked", error: `HTTP ${res.status}` };
+    } catch (err) {
+      return {
+        ok: false,
+        reason: "blocked",
+        error: workStreamRequestError(err, true),
+      };
+    }
+  },
+  reopenWorkStream: async (id: string): Promise<WorkStreamMutationResult> => {
+    try {
+      const res = await actionFetch(`/api/work-streams/${encodeURIComponent(id)}/reopen`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+        signal: workStreamRequestSignal(),
+      });
+      const data = await parseWorkStreamMutationJson<{
+        ok?: boolean;
+        stream?: WorkStreamSummary;
+        reason?: string;
+        error?: string;
+      }>(res, {});
+      if (!res.ok || !data.ok || !data.stream) {
+        return {
+          ok: false,
+          reason: data.reason,
+          error: data.error ?? `HTTP ${res.status}`,
+          status: res.status,
+        };
+      }
+      return { ok: true, stream: data.stream };
+    } catch (err) {
+      return { ok: false, error: workStreamRequestError(err, true) };
+    }
+  },
+  deleteWorkStream: async (id: string): Promise<WorkStreamDeleteResult> => {
+    try {
+      const res = await actionFetch(`/api/work-streams/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        signal: workStreamRequestSignal(),
+      });
+      const data = await parseWorkStreamMutationJson<WorkStreamDeleteResult | null>(res, null);
+      if (data && typeof data.ok === "boolean") return data;
+      return { ok: false, reason: "not_found", error: `HTTP ${res.status}` };
+    } catch (err) {
+      return {
+        ok: false,
+        reason: "not_found",
+        error: workStreamRequestError(err, true),
+      };
+    }
+  },
   /** `controlRequestId` names the session's own ask when the click is its card's Accept. */
   setSessionControl: (id: string, enabled: boolean, requestId: string, controlRequestId?: string) =>
     request("PUT", `/api/sessions/${encodeURIComponent(id)}/session-control`,

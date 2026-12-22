@@ -4112,6 +4112,8 @@ export interface WorkflowCheckOutcome {
    * only an execution that proved nothing about the change.
    */
   misfitSignal?: string | null;
+  /** Repository-relative working directory recorded by the Command executor. */
+  workingSubpath?: string;
   exitCode: number | null;
   /** Bounded and tail-biased: a failure's last lines are the useful ones. */
   output: string;
@@ -5697,6 +5699,8 @@ export interface InspectorProgress {
 }
 
 export interface WorkflowRunDetail {
+  /** Requested by the selected Inbox card, never carried by a run summary. */
+  stageLedger?: import("./workflow-stage-ledger.ts").WorkflowStageLedger;
   inspectorProgress?: InspectorProgress;
   repositoryReview?: {
     queries: number;

@@ -115,7 +115,7 @@ test("Gemini is an offline provider in Settings > Models by default and hides li
   await expect(transport).toBeVisible();
   await expect(transport.getByRole("option").first()).toHaveText("Default - Antigravity CLI (headless)");
   await expect(page.getByText("Running as: Antigravity CLI (headless)")).toBeVisible();
-  await expect(page.getByText("The Antigravity CLI uses its own Google sign-in, with telemetry off and every tool call agy asks permission for refused.", { exact: false })).toBeVisible();
+  await expect(page.getByText("denies tool requests except for read-only repository tools during local review.", { exact: false })).toBeVisible();
   expect((await llmStatus(daemon)).runners.find((r) => r.id === "gemini")?.available).toBe(true);
 
   // 2. Toggle off from a second window under Advanced -> Models drops both live without a reload, then back on restores them live.

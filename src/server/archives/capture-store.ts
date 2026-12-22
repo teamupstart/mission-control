@@ -174,6 +174,11 @@ export interface ArchiveCaptureReservation {
   scope?: ArchiveCaptureScope | null;
 }
 
+/** Only the frozen slot supplies a scoped capture. Legacy jobs can read any manifest entry. */
+export function captureSourceRepos({ repos, scope }: Pick<ArchiveCaptureJob, "repos" | "scope">): ArchiveRepoSlot[] {
+  return scope ? repos.filter(repo => repo.slot === scope.slot) : repos;
+}
+
 /**
  * The operation key for one task work episode, and optionally for one unit of work inside it.
  *

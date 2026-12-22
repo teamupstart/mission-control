@@ -20,6 +20,20 @@ import {
 } from "./helpers/session-action-harness.ts";
 import { seedGoal } from "./helpers/goal-seed.ts";
 
+// These Foreman recovery cases start from an older completed action which retained
+// an unpolled adoption. A new PR action waits for remote verification before End.
+async function finishLegacyPublication(h: Harness, runId: string) {
+  const writing = h.manager.pullRequestWriting;
+  const reviewed = writing.reviewed;
+  writing.reviewed = () => ({ kind: "legacy" });
+  try {
+    await h.manager.sweepSessionActions(SETTLED());
+    await waitFor(() => h.store.getRun(runId)?.status === "completed", "publication did not complete");
+  } finally {
+    writing.reviewed = reviewed;
+  }
+}
+
 // ---- a completed publication whose Pull Request action kept a readback gap ---------------------
 //
 // The Pull Request action completes on adoption and records the adoption ledger's head as it
@@ -151,8 +165,7 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
       h.runActionTurn();
       // Adopted from the hook before GitHub was ever polled: no branch, head or state yet.
       if (!stale) row({});
-      await h.manager.sweepSessionActions(SETTLED());
-      await waitFor(() => h.store.getRun(runId)?.status === "completed", "publication did not complete");
+      await finishLegacyPublication(h, runId);
 
       // The completed action retained exactly the gap observed live.
       const action = h.store.listSubmissions(runId).flatMap(s => h.store.listAttempts(s.id)).find(a => a.sessionAction)!;
@@ -445,8 +458,7 @@ for (const [index, scenario] of STEERING_SCENARIOS.entries()) {
         observedHeadSha: null, observedState: null, observedAt: null, headRefName: null, title: null,
         adoptedAt: Date.now(), updatedAt: Date.now(),
       });
-      await h.manager.sweepSessionActions(SETTLED());
-      await waitFor(() => h.store.getRun(runId)?.status === "completed", "publication did not complete");
+      await finishLegacyPublication(h, runId);
       assert.equal(h.store.getRun(runId)?.intent?.intentSource?.promptRevision, 1, "the run froze the opening revision");
       const accepted = h.store.listSubmissions(runId).map(s => s.id);
       const reading = Date.now();
@@ -524,8 +536,7 @@ test(`${change} during the publication readback: the claim fails closed`, async 
       mergeBlock: null, observedHeadSha: null, observedState: null, observedAt: null, headRefName: null,
       title: null, adoptedAt: now, updatedAt: now,
     });
-    await h.manager.sweepSessionActions(SETTLED());
-    await waitFor(() => h.store.getRun(runId)?.status === "completed", "publication did not complete");
+    await finishLegacyPublication(h, runId);
     assert.ok(h.store.publicationHandoff(runId, h.registry.getSession(h.sessionId)!.workCycle!.generation + 1)
       ?? h.store.publicationHandoff(runId, h.registry.getSession(h.sessionId)!.workCycle!.generation), "the handoff is due");
     h.runActionTurn();

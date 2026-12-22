@@ -1,4 +1,5 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Page } from "@playwright/test";
 
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
@@ -32,11 +33,6 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 const NODE = { session: "session-node", action: "action-node", end: "end-node" };
 const PROMPT = "# Tidy the workspace\n\nRemove the stray scratch file and say so.\n";
 const SHORTCUT_EVIDENCE = artifactsDir("board-workflow-shortcut");
-
-// Keep pull-request-writing off so session-action execution specs do not block on PR-draft preflight.
-test.beforeEach(async ({ daemon }) => {
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "pull-request-writing", enabled: false }, "PUT");
-});
 
 /** Capture the two asserted Board states without rewriting evidence on an ordinary run. */
 async function captureBoardShortcut(page: Page, name: string): Promise<void> {
@@ -105,6 +101,11 @@ async function seedActionRun(
   completion: "session_turn" | "pull_request" = "session_turn",
 ): Promise<RunHandle> {
   const sessionId = await dispatch(page, daemon);
+  if (completion === "pull_request") {
+    // An unchanged checkout has no PR to publish or CI to follow.
+    const sessions = await api<Array<{ id: string; cwd: string }>>(daemon, "/api/sessions");
+    writeFileSync(join(sessions.find(s => s.id === sessionId)!.cwd, "scratch.txt"), "fixture change\n");
+  }
   const actionName = `Tidy ${deliveryMode}`;
   const action = await api<{ id: string }>(daemon, "/api/session-actions", {
     name: actionName,

@@ -304,13 +304,6 @@ test("compaction isolates stable intent and assigns stable daemon criterion ids"
       stagedImageGeneration: 1,
     },
     coverage: [focusedClaim],
-    evidenceMetadata: [{
-      clientItemId: command.clientItemId,
-      kind: "artifact" as const,
-      caption: command.caption,
-      repositoryScope: command.repositoryScope,
-      exitCode: 0,
-    }],
   };
   const execute = async (prompt: string) => {
     extractionPrompts.push(prompt);

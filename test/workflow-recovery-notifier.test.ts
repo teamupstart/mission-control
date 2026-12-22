@@ -227,12 +227,10 @@ test("the note is queued before the stop is recorded, so a crash in between repe
   assert.equal(h.store.recoveryNoteRecorded("run-1", "round_limit", 17), true);
 });
 
-for (const kind of ["capture", "mapping", "pr_draft"] as const) {
+for (const kind of ["capture", "mapping"] as const) {
   test(`pending ${kind} repair owns the session until it stalls or exhausts its budget`, () => {
     const phase = kind === "capture"
       ? "image_evidence_capture"
-      : kind === "pr_draft"
-        ? "pull_request_draft_capture"
         : "evidence_reconciliation_error";
     const pending = detail(phase, 3);
     const preparationRecovery = { kind, submissionId: "s1", attempts: 0, limit: 2, state: "pending",

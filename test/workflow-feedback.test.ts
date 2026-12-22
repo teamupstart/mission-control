@@ -296,7 +296,7 @@ test("a handoff on the session's own checkout names no repository and keeps its 
   assert.match(rendered.payload, /Only the human may promote/);
   assert.match(
     rendered.payload,
-    /Use the invoked pull-request skill to commit all reviewed work, push it, and open the pull request/,
+    /Use the invoked pull-request skill to commit all reviewed work, push it, and create or update the pull request/,
   );
   assert.doesNotMatch(rendered.payload, /submit_workflow_evidence/);
   assert.match(rendered.payload, /do not ask the human to resubmit the workflow/);

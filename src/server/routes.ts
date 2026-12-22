@@ -2,7 +2,7 @@ import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { SkillsConfigPatchSchema } from "@shared/skills-config.ts";
 import {
   PULL_REQUEST_WRITING_MAX_BYTES, PullRequestRepoSlotSchema,
-  PullRequestWritingReadSchema, StagePullRequestDraftSchema,
+  PullRequestWritingReadSchema,
 } from "@shared/pull-request-writing.ts";
 import { PullRequestWritingUpdateSchema } from "@shared/pull-request-writing-source.ts";
 import { pullRequestRefreshProblem, pullRequestWritingEnabled, resolvePullRequestWriting } from "./skills/pull-request-policy.ts";
@@ -131,7 +131,7 @@ import { resubmitMoveName } from "@shared/workflow-recovery-moves.ts";
 import { postRecovery, workflowAuthorization } from "./workflows/recovery-move.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
 import { registerWorkflowLibraryMcpRoute } from "./workflows/library-mcp.ts";
-import { PullRequestDraftError } from "./workflows/pull-request-writing.ts";
+import { PullRequestPublicationError } from "./workflows/pull-request-writing.ts";
 import { amendmentDeliveryCurrent, fileAmendment, proposeGoalAmendment } from "./goal/relayed-amendment.ts";
 import { sessionControlAuthorization, workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
 import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
@@ -5728,7 +5728,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
           handoff = checkout && edit.targetPullRequest
             ? await writing?.currentEditPublicationHandoff(session, checkout, edit.targetPullRequest) : null;
         } catch (error) {
-          if (!(error instanceof PullRequestDraftError)) throw error;
+          if (!(error instanceof PullRequestPublicationError)) throw error;
           return c.json({ decision: "block", reason: error.message });
         }
         const problem = pullRequestRefreshProblem(session, handoff ?? null, {
@@ -9424,23 +9424,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ repoSlot: parsed.data.repoSlot, workflow: false, writing: resolvePullRequestWriting() });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : "Pull request writing is unavailable." },
-        error instanceof PlanStoreError ? error.status : 409);
-    }
-  });
-  app.post("/mcp/pull-request-draft", bodyLimit({ maxSize: 200 * 1024 }), async (c) => {
-    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
-    const id = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
-    const session = id && registry.getSession(id);
-    if (!session) return c.json({ error: "A signed, registered Mission Control session is required." }, 403);
-    const parsed = await parseBody(c, StagePullRequestDraftSchema, { utf8: true });
-    if (!parsed.ok) return parsed.res;
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable." }, 503);
-    try {
-      await manager.pullRequestWriting.stage(session, parsed.data);
-      return c.json({ staged: true });
-    } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : "Pull request draft is unavailable." },
         error instanceof PlanStoreError ? error.status : 409);
     }
   });

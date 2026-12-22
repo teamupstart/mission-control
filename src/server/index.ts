@@ -801,9 +801,6 @@ connectCatalogEffects(workflows, personas, sessionActions);
 tasks.registerWorkflowEvidenceEligibility((task) =>
   Boolean(task.workflowId && workflows.supportsImageEvidence(task.workflowId))
 );
-tasks.registerWorkflowPullRequestDraftEligibility((task) =>
-  Boolean(task.workflowId && workflows.preparesPullRequest(task.workflowId))
-);
 tasks.registerWorkflowNames((workflowId) => workflows.workflowName(workflowId));
 // A task's dispatch Persona: creation, editing and launch all read the Library through this.
 tasks.registerPersonaLookup((id) => personas.store.getPersona(id));

@@ -61,6 +61,12 @@ export const PullRequestDraftScopeSchema = z.strictObject({
 });
 export type PullRequestDraftScope = z.infer<typeof PullRequestDraftScopeSchema>;
 
+export const PullRequestPublicationScopeSchema = PullRequestDraftScopeSchema.extend({
+  episode: z.string().min(1),
+});
+export type PullRequestPublicationScope = z.infer<typeof PullRequestPublicationScopeSchema>;
+
+/** Historical submission data only. */
 export const PullRequestDraftSchema = PullRequestDraftScopeSchema.extend({
   writing: PullRequestWritingSchema,
   candidate: PullRequestDraftCandidateSchema,
@@ -77,7 +83,11 @@ export const PullRequestWritingReadResultSchema = z.strictObject({
   repoSlot: PullRequestRepoSlotSchema,
   workflow: z.boolean(),
   writing: PullRequestWritingSchema,
-  candidate: PullRequestDraftCandidateSchema.optional(),
+  publicationRequirements: z.array(z.string()).optional(),
+  evidence: z.array(z.strictObject({
+    kind: z.enum(["image", "text"]), displayName: z.string(), caption: z.string(), sha256: z.string(),
+    inheritedFromRound: z.number().nullable(), availability: z.enum(["retained", "pruned"]),
+  })).optional(),
 });
 export const PullRequestDraftContestationSchema = z.strictObject({
   finding: markdownText(500),
@@ -85,12 +95,3 @@ export const PullRequestDraftContestationSchema = z.strictObject({
   evidenceRefs: z.array(markdownText(200)).max(20).optional(),
 });
 export type PullRequestDraftContestation = z.infer<typeof PullRequestDraftContestationSchema>;
-
-export const StagePullRequestDraftSchema = z.strictObject({
-  version: z.literal(PULL_REQUEST_WRITING_VERSION),
-  repoSlot: PullRequestRepoSlotSchema,
-  digest: z.hash("sha256"),
-  candidate: PullRequestDraftCandidateSchema,
-  contestations: z.array(PullRequestDraftContestationSchema).max(10).optional(),
-});
-export type StagePullRequestDraft = z.infer<typeof StagePullRequestDraftSchema>;

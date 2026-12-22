@@ -197,6 +197,7 @@ test("a task over two repositories asks each selector with that repository's own
   await expect(viewer.getByRole("note").filter({ hasText: "Kept 1 entry" })).toHaveText("Kept 1 entry that matches both repositories, left out 2.");
   await expect(viewer.getByRole("list", { name: "Left out because not every repository chose it" }).getByRole("listitem"))
     .toHaveText(["Go style (only demo-repo)", "Python style (only second-repo)"]);
+  await viewer.getByRole("tab", { name: "Shapers" }).click();
   await expect(viewer.getByRole("listitem", { name: "Acme guidance: Answered" })).toBeVisible();
   await expectContentClearsBorder(viewer);
   await shoot(dashboard, "context-viewer-two-repositories", viewer);

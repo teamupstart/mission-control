@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   announcedSkills,
   currentShaping,
@@ -6,6 +6,7 @@ import {
   shapingDegradedReason,
   formatShapingDuration,
   shapingEntriesLabel,
+  type ShapingReply,
   shapingOverlapLeftOut,
   shapingOverlapWords,
   type ShapingShaperSummary,
@@ -15,8 +16,20 @@ import {
 } from "@shared/shaping.ts";
 import type { Session } from "@shared/types.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
-import { fetchTaskShaping, type TaskShapingView } from "../lib/api.ts";
+import { api, fetchTaskShaping, type TaskShapingView } from "../lib/api.ts";
+import type { FileSelectOptions } from "../lib/sessionFiles.ts";
+import { currentRepositoryFiles, definitionMatch } from "../lib/shaping-settings.ts";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
+import {
+  DeliveredText,
+  offersOpen,
+  ShaperFiles,
+  ShapingViewerPanel,
+  ShapingViewerTabs,
+  useWorktreeStatus,
+  viewerTabs,
+  type ViewerTabId,
+} from "./ShapingViewerTabs.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -67,6 +80,17 @@ export function reviewIsOpen(openedFor: string | null, current: string | null): 
   return openedFor !== null && openedFor === current;
 }
 
+/**
+ * Opens one exact checkout-relative path in the session's Files tab. The review's Open file is its
+ * only caller, and it always asks for a read-only open.
+ */
+export type ShapingFileOpener = (path: string, options?: FileSelectOptions) => void;
+
+/** Whether the session's task spans several repositories, so Open shows the primary one's copy. */
+export function isMultiRepository(session: Pick<Session, "task">): boolean {
+  return (session.task?.repoPrs?.length ?? 0) > 1;
+}
+
 /** Where a shaper came from, in the words Settings uses for it. */
 const ORIGIN_WORDS: Record<ShapingShaperSummary["origin"], string> = {
   registered: "registered",
@@ -107,9 +131,12 @@ export function OverlapNote({ record }: { record: Pick<TaskShaping, "overlap" | 
 export function ShapingHeadMark({
   session,
   reveal,
+  onOpenFilePath,
 }: {
   session: Pick<Session, "id" | "task">;
   reveal: (openDialog: () => void, launchKey: string) => void;
+  /** The exact-path opener the dialog's Open file asks, bound to this session. Absent: no Open. */
+  onOpenFilePath?: ShapingFileOpener;
 }): React.JSX.Element | null {
   const enabled = useFeatureFlag("task-shaping");
   const [openedFor, setOpenedFor] = useState<string | null>(null);
@@ -141,7 +168,15 @@ export function ShapingHeadMark({
           ◬
         </button>
       </Tooltip>
-      {open && <ShapingViewer taskId={taskId} record={record} onClose={() => setOpenedFor(null)} />}
+      {open && (
+        <ShapingViewer
+          taskId={taskId}
+          record={record}
+          onClose={() => setOpenedFor(null)}
+          onOpenFilePath={onOpenFilePath}
+          multiRepository={isMultiRepository(session)}
+        />
+      )}
     </>
   );
 }
@@ -165,18 +200,49 @@ export function deliveredState(
 }
 
 /**
- * "Context this session received": every shaper's outcome, the section exactly as turn one
- * carried it, and the notes. The section is shown as delivered, never split back into entries:
- * the engine owns its format, and a shaper's body may contain any heading it likes.
+ * The config view and the folder scan, as the dialog reads them to tell whether a shaper's
+ * definition is still the one a launch ran: `loading` until the one read answers, null when it
+ * could not be read (a daemon with task shaping off, or unreachable).
+ */
+type ShapingSources = Pick<ShapingReply, "config" | "discovered"> | null | "loading";
+
+/** The config view and the folder scan as the daemon answers now, or null when they cannot be read. */
+async function readShapingSources(signal?: AbortSignal): Promise<ShapingSources> {
+  try {
+    const reply = await api.getShaping(signal);
+    return reply.ok && reply.config ? { config: reply.config, discovered: reply.discovered ?? [] } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * "Context this session received": a state line, then three tabs. Delivered text is the section
+ * exactly as turn one carried it, with find and Copy text. Shapers is every shaper's outcome, and
+ * for a repository-files shaper the files it reads. Skills is the routed skills, drawn only when
+ * there are some. The section is shown as delivered, never split back into entries: the engine
+ * owns its format, and a shaper's body may contain any heading it likes.
+ *
+ * A shaper's files get **Open** only while the definition configured now is the one this launch
+ * ran (`definitionMatch`), and it asks `onOpenFilePath` for a read-only open, so looking at a
+ * file the agent was given does not edit it. The one exception is Files' own: a file that already
+ * holds unsaved edits in that window opens as it is, editable, so no edit is hidden
+ * (`applyReadOnlyRequest` in `lib/sessionFiles.ts`).
  */
 export function ShapingViewer({
   taskId,
   record,
   onClose,
+  onOpenFilePath,
+  multiRepository = false,
 }: {
   taskId: string;
   record: TaskShaping;
   onClose: () => void;
+  /** Opens an exact path in the session's Files tab. Absent where the surface has no Files. */
+  onOpenFilePath?: ShapingFileOpener;
+  /** The task spans several repositories, and Files shows the primary repository's copy. */
+  multiRepository?: boolean;
 }): React.JSX.Element {
   const [view, setView] = useState<TaskShapingView | null | "loading">("loading");
   useEffect(() => {
@@ -187,13 +253,54 @@ export function ShapingViewer({
     });
     return () => abort.abort();
   }, [taskId, record.at, record.sessionId]);
+  // The config view and the folder scan, read when the dialog opens and again when Open is clicked.
+  // `GET /api/shaping` is a read, and rescanning the shapers folder is what it does today; the scan
+  // is what a folder shaper's definition is compared with.
+  const [sources, setSources] = useState<ShapingSources>("loading");
+  useEffect(() => {
+    const abort = new AbortController();
+    void readShapingSources(abort.signal).then((read) => {
+      if (!abort.signal.aborted) setSources(read);
+    });
+    return () => abort.abort();
+  }, []);
+  const [tab, setTab] = useState<ViewerTabId>("delivered");
+  const [findOpen, setFindOpen] = useState(false);
   // The route answers for the task's current session. A reply that describes another launch
   // than the one this chip was drawn from is not shown as this session's.
   const delivered = deliveredState(view, record);
+  const tabs = viewerTabs(record);
+  const shown = tabs.includes(tab) ? tab : "delivered";
+  // Whether the review is still on screen. An Open click's definition check can outlast it, and
+  // a review that was closed must not open a file, or switch the session to Files, afterwards.
+  const onScreen = useRef(true);
+  useEffect(() => {
+    onScreen.current = true;
+    return () => {
+      onScreen.current = false;
+    };
+  }, []);
+  // Set when the read made on an Open click failed: what was shown can no longer be confirmed.
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const files = useMemo(() => record.shapers.map((shaper) => {
+    if (sources === "loading" || sources === null) return { match: "unknown" as const, files: null };
+    const definitions = { config: sources.config, discovered: sources.discovered };
+    return {
+      match: unconfirmed ? "unknown" as const : definitionMatch(definitions, shaper),
+      files: currentRepositoryFiles(definitions, shaper.id),
+    };
+  }), [record.shapers, sources, unconfirmed]);
+  const worktree = useWorktreeStatus(record.sessionId, offersOpen(files, onOpenFilePath !== undefined));
   return (
     <Overlay
       id={OVERLAY_IDS.shapingContext}
       onClose={onClose}
+      // Escape peels find off first, as in every find bar here, and the dialog on the next press.
+      onEscape={() => {
+        if (!findOpen) return false;
+        setFindOpen(false);
+        return true;
+      }}
       className="modal task-context-modal"
       role="dialog"
       ariaLabel="Context this session received"
@@ -204,69 +311,104 @@ export function ShapingViewer({
           Recorded when turn one reached this session. Task shaping added it after the task&apos;s
           own instructions, and it cannot relax them.
         </p>
-        <div className="modal-bleed task-context-body">
-          <p className={`task-context-state${record.state === "degraded" ? " is-degraded" : ""}`}>
-            {record.state === "degraded" ? "Degraded" : "OK"}: {shapingEntriesLabel(record.entries)}, {record.bytes} bytes, in{" "}
-            {formatShapingDuration(record.durationMs)}.
+        <p className={`task-context-state${record.state === "degraded" ? " is-degraded" : ""}`}>
+          {record.state === "degraded" ? "Degraded" : "OK"}: {shapingEntriesLabel(record.entries)}, {record.bytes} bytes, in{" "}
+          {formatShapingDuration(record.durationMs)}.
+        </p>
+        {record.truncated && (
+          <p className="task-context-note" role="note">
+            Truncated: some context did not fit and was cut or left out
+            {record.limit ? ` (${record.limit.reason}, so the section had ${record.limit.bytes} bytes).` : "."}
           </p>
-          {record.truncated && (
-            <p className="task-context-note" role="note">
-              Truncated: some context did not fit and was cut or left out
-              {record.limit ? ` (${record.limit.reason}, so the section had ${record.limit.bytes} bytes).` : "."}
-            </p>
-          )}
-          <OverlapNote record={record} />
-          <ul className="task-context-shapers" aria-label="Shapers">
-            {record.shapers.map((shaper) => (
-              <li key={shaper.id} className={`task-context-shaper is-${shaper.outcome}`} aria-label={`${shaper.label}: ${SHAPER_OUTCOME_WORDS[shaper.outcome]}`}>
-                <span className="task-context-shaper-head">
-                  <strong>{shaper.label}</strong>
-                  <span className="task-context-outcome">{SHAPER_OUTCOME_WORDS[shaper.outcome]}</span>
-                </span>
-                <span className="task-context-shaper-facts">
-                  {shaper.stage} · {ORIGIN_WORDS[shaper.origin]} · {formatShapingDuration(shaper.durationMs)} · {shapingEntriesLabel(shaper.entries)}
-                  {shaper.version ? ` · version ${shaper.version}` : ""}
-                  {shaper.truncated ? " · truncated" : ""}
-                </span>
-                {shaper.sha256 && (
-                  // Which definition ran: the manifest's bytes for a folder shaper, the stored entry for a registered one.
-                  <span className="task-context-definition">
-                    Definition{" "}
-                    <Tooltip label={`sha256 ${shaper.sha256}`} focusable>
-                      <code>sha256 {shaper.sha256.slice(0, 12)}</code>
-                    </Tooltip>
+        )}
+        <OverlapNote record={record} />
+        {/* The find bar lives on the Delivered text tab only, so leaving it ends find: an Escape on another
+            tab must close the dialog, not a bar that is no longer drawn. */}
+        <ShapingViewerTabs tabs={tabs} current={shown} onChoose={(next) => {
+          setFindOpen(false);
+          setTab(next);
+        }} />
+        <ShapingViewerPanel tab={shown}>
+          {shown === "delivered" ? (
+            delivered.kind === "loading" ? (
+              <p className="task-context-empty">Loading what was delivered…</p>
+            ) : delivered.kind === "text" ? (
+              <DeliveredText
+                text={delivered.text}
+                findOpen={findOpen}
+                onFindOpen={() => setFindOpen(true)}
+                onFindClose={() => setFindOpen(false)}
+              />
+            ) : delivered.kind === "unavailable" ? (
+              <p className="task-context-empty" role="note">
+                The delivered text could not be loaded for this launch. The Shapers tab has its record.
+              </p>
+            ) : (
+              <p className="task-context-empty">No context was added to turn one.</p>
+            )
+          ) : shown === "shapers" ? (
+            <ul className="task-context-shapers" aria-label="Shapers">
+              {record.shapers.map((shaper, at) => (
+                <li key={shaper.id} className={`task-context-shaper is-${shaper.outcome}`} aria-label={`${shaper.label}: ${SHAPER_OUTCOME_WORDS[shaper.outcome]}`}>
+                  <span className="task-context-shaper-head">
+                    <strong>{shaper.label}</strong>
+                    <span className="task-context-outcome">{SHAPER_OUTCOME_WORDS[shaper.outcome]}</span>
                   </span>
-                )}
-                {shaper.reason && <span className="task-context-reason">{shaper.reason}</span>}
-                {shaper.redacted && (
-                  <span className="task-context-note" role="note">A credential value was removed from this shaper&apos;s reply.</span>
-                )}
-              </li>
-            ))}
-          </ul>
-          {record.skills && record.skills.length > 0 && (
+                  <span className="task-context-shaper-facts">
+                    {shaper.stage} · {ORIGIN_WORDS[shaper.origin]} · {formatShapingDuration(shaper.durationMs)} · {shapingEntriesLabel(shaper.entries)}
+                    {shaper.version ? ` · version ${shaper.version}` : ""}
+                    {shaper.truncated ? " · truncated" : ""}
+                  </span>
+                  {shaper.sha256 && (
+                    // Which definition ran: the manifest's bytes for a folder shaper, the stored entry for a registered one.
+                    <span className="task-context-definition">
+                      Definition{" "}
+                      <Tooltip label={`sha256 ${shaper.sha256}`} focusable>
+                        <code>sha256 {shaper.sha256.slice(0, 12)}</code>
+                      </Tooltip>
+                    </span>
+                  )}
+                  {shaper.reason && <span className="task-context-reason">{shaper.reason}</span>}
+                  {shaper.redacted && (
+                    <span className="task-context-note" role="note">A credential value was removed from this shaper&apos;s reply.</span>
+                  )}
+                  {files[at]!.files !== null && (
+                    <ShaperFiles
+                      label={shaper.label}
+                      files={files[at]!.files!}
+                      match={files[at]!.match}
+                      worktree={worktree}
+                      multiRepository={multiRepository}
+                      // The file opens in the Files tab behind this dialog, so the dialog steps aside.
+                      onOpen={onOpenFilePath ? (path, options) => {
+                        // The definition can change while the dialog stays open, so the match shown
+                        // is read again now. Only a match that still holds opens the file; any other
+                        // answer redraws the list as it is, and nothing opens. A read that fails leaves
+                        // the list in place with the match marked unconfirmed, and nothing opens.
+                        void readShapingSources().then((fresh) => {
+                          if (!onScreen.current) return;
+                          setUnconfirmed(fresh === null);
+                          if (fresh === null || fresh === "loading") return;
+                          setSources(fresh);
+                          if (definitionMatch(fresh, shaper) !== "match") return;
+                          onOpenFilePath(path, options);
+                          onClose();
+                        });
+                      } : undefined}
+                    />
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
             <RoutedSkills
-              skills={record.skills}
+              skills={record.skills ?? []}
               shapers={record.shapers}
               afterWork={view !== null && view !== "loading" && view.summary.at === record.at ? view.afterWork ?? null : null}
               loading={view === "loading"}
             />
           )}
-          {delivered.kind === "loading" ? (
-            <p className="task-context-empty">Loading what was delivered…</p>
-          ) : delivered.kind === "text" ? (
-            <section className="task-context-delivered" aria-label="Delivered in turn one">
-              <span className="task-context-delivered-head">Delivered in turn one</span>
-              <pre className="task-context-delivered-text" role="region" aria-label="Delivered text" tabIndex={0}>{delivered.text}</pre>
-            </section>
-          ) : delivered.kind === "unavailable" ? (
-            <p className="task-context-empty" role="note">
-              The delivered text could not be loaded for this launch. The outcomes above are its record.
-            </p>
-          ) : (
-            <p className="task-context-empty">No context was added to turn one.</p>
-          )}
-        </div>
+        </ShapingViewerPanel>
         <footer className="modal-foot">
           <Tooltip label="Close">
             <button data-dialog-default type="button" className="btn" onClick={onClose}>

@@ -36,6 +36,21 @@ export interface SessionFilesState {
   selectedPath: string | null;
   mode: "preview" | "editor";
   buffers: Record<string, FileBuffer>;
+  /**
+   * The paths opened read only on purpose (`select`'s `readOnly` option), and kept so until the
+   * operator opens the same path another way. A buffer for one of them is `readonly` whatever the
+   * server's `editable` says, on every load and re-check. Absent when none was asked for.
+   */
+  readOnlyPaths?: Readonly<Record<string, true>>;
+}
+
+/** What `select` can be asked besides the path. */
+export interface FileSelectOptions {
+  /**
+   * Show the file without letting this window edit it. Only an explicit request sets it, and the
+   * request ends with the next `select` of the same path that does not carry it.
+   */
+  readOnly?: boolean;
 }
 
 export interface SessionFilesController {
@@ -64,7 +79,7 @@ export interface SessionFilesController {
   /** Refresh `pathIndex` when a session conversation mounts, retaining the old set in flight. */
   warmPaths: (sessionId: string) => void;
   probe: (sessionId: string, path: string) => Promise<boolean>;
-  select: (sessionId: string, path: string) => void;
+  select: (sessionId: string, path: string, options?: FileSelectOptions) => void;
   setMode: (sessionId: string, mode: "preview" | "editor") => void;
   edit: (sessionId: string, path: string, text: string) => void;
   flush: (sessionId: string, path?: string) => void;
@@ -117,6 +132,61 @@ function hasLocalFileChanges(buffer: FileBuffer): boolean {
 }
 
 /**
+ * Whether a failed listing of a session's checkout says the checkout is gone: the daemon answered
+ * 404 "session checkout is unavailable" (the worktree was removed) or "no such session". Any other
+ * failure - a timeout, a 5xx, an unreachable daemon - says nothing about the checkout.
+ */
+export function sessionCheckoutIsGone(result: { ok: boolean; error?: string; status?: number }): boolean {
+  return !result.ok && result.status === 404
+    && (result.error === "session checkout is unavailable" || result.error === "no such session");
+}
+
+/** The buffer for `filePath`, by own key: a file named `constructor` has none until it is loaded. */
+function bufferAt(state: Pick<SessionFilesState, "buffers">, filePath: string): FileBuffer | undefined {
+  return Object.hasOwn(state.buffers, filePath) ? state.buffers[filePath] : undefined;
+}
+
+/**
+ * Whether `filePath` was opened read only. Own keys only, so a file named `constructor` or
+ * `toString` is never read as a request through `Object.prototype`.
+ */
+function isReadOnlyPath(state: Pick<SessionFilesState, "readOnlyPaths">, filePath: string): boolean {
+  return state.readOnlyPaths !== undefined && Object.hasOwn(state.readOnlyPaths, filePath);
+}
+
+/** Whether this window may edit the buffer: the server allows it and it was not opened read only. */
+export function isBufferEditable(buffer: FileBuffer): boolean {
+  return buffer.document.editable && buffer.saveState !== "readonly";
+}
+
+/**
+ * Record, or end, a read-only request for `filePath`, as `select` does. A request lands only on a
+ * buffer with no unsaved edits: one that holds edits is opened as it is, so no edit is hidden, and
+ * its path is not remembered as read only either. A request that does land makes a loaded buffer
+ * `readonly` at once; a normal open of the same path ends it, and the forced reload that follows
+ * restores the buffer's own state.
+ */
+export function applyReadOnlyRequest(
+  state: SessionFilesState,
+  filePath: string,
+  readOnly: boolean,
+): SessionFilesState {
+  const asked = state.readOnlyPaths ?? {};
+  const buffer = bufferAt(state, filePath);
+  if (!readOnly) {
+    if (!isReadOnlyPath(state, filePath)) return state;
+    const { [filePath]: _ended, ...rest } = asked;
+    return { ...state, readOnlyPaths: rest };
+  }
+  if (buffer && hasLocalFileChanges(buffer)) return state;
+  return {
+    ...state,
+    readOnlyPaths: { ...asked, [filePath]: true },
+    buffers: buffer ? { ...state.buffers, [filePath]: { ...buffer, saveState: "readonly" } } : state.buffers,
+  };
+}
+
+/**
  * The two ways the bytes on disk can be older than what the human is looking at - which
  * matters to any reader that goes to the FILE rather than to this buffer (every "Open in"
  * target does).
@@ -141,7 +211,7 @@ export function applyFileLoadFailure(
   filePath: string,
   error: string,
 ): SessionFilesState {
-  const buffer = state.buffers[filePath];
+  const buffer = bufferAt(state, filePath);
   let buffers = state.buffers;
   if (buffer && !hasLocalFileChanges(buffer)) {
     buffers = { ...state.buffers };
@@ -161,7 +231,7 @@ export function applyFileLoadSuccess(
   doc: SessionFileDocument,
   force: boolean,
 ): SessionFilesState {
-  const current = state.buffers[filePath];
+  const current = bufferAt(state, filePath);
   const selected = state.selectedPath === filePath;
   if (force && current && hasLocalFileChanges(current)) {
     return selected && state.openError ? { ...state, openError: null } : state;
@@ -182,7 +252,7 @@ export function applyFileLoadSuccess(
         document: doc,
         text: doc.text ?? "",
         savedText: doc.text ?? "",
-        saveState: doc.editable ? "saved" : "readonly",
+        saveState: doc.editable && !isReadOnlyPath(state, filePath) ? "saved" : "readonly",
         error: doc.error,
         conflict: null,
       },
@@ -209,7 +279,7 @@ export function applyFileRecheck(
   result: SessionFileRecheck,
 ): SessionFilesState {
   if (!result.ok || result.unchanged) return state;
-  const current = state.buffers[filePath];
+  const current = bufferAt(state, filePath);
   if (!current || hasLocalFileChanges(current) || current.document.revision !== known) return state;
   return applyFileLoadSuccess(state, filePath, result.file, true);
 }
@@ -387,7 +457,7 @@ export function useSessionFilesStore(connected: boolean): SessionFilesController
     const key = `${sessionId}\0${filePath}`;
     if (inFlight.current.has(key)) return;
     const buffer = sessionsRef.current[sessionId]?.buffers[filePath];
-    if (!buffer || !buffer.document.editable || buffer.saveState === "saved") return;
+    if (!buffer || !isBufferEditable(buffer) || buffer.saveState === "saved") return;
     if (buffer.saveState === "conflict" && !forceRevision) return;
     if (!connectedRef.current) {
       update(sessionId, (s) => ({
@@ -482,16 +552,16 @@ export function useSessionFilesStore(connected: boolean): SessionFilesController
     }, 750));
   }, [save]);
 
-  const select = useCallback((sessionId: string, filePath: string) => {
+  const select = useCallback((sessionId: string, filePath: string, options?: FileSelectOptions) => {
     const previous = sessionsRef.current[sessionId]?.selectedPath;
     if (previous !== filePath) featureAction("files", "select");
     if (previous && previous !== filePath) void save(sessionId, previous);
-    update(sessionId, (s) => ({
+    update(sessionId, (s) => applyReadOnlyRequest({
       ...s,
       selectedPath: filePath,
       openError: null,
       mode: pathDefaultsToPreview(filePath) ? "preview" : "editor",
-    }));
+    }, filePath, options?.readOnly === true));
     void loadFile(sessionId, filePath, true);
   }, [loadFile, save, update]);
 
@@ -520,7 +590,7 @@ export function useSessionFilesStore(connected: boolean): SessionFilesController
   const edit = useCallback((sessionId: string, filePath: string, text: string) => {
     update(sessionId, (s) => {
       const buffer = s.buffers[filePath];
-      if (!buffer || !buffer.document.editable || buffer.saveState === "conflict") return s;
+      if (!buffer || !isBufferEditable(buffer) || buffer.saveState === "conflict") return s;
       return {
         ...s,
         buffers: { ...s.buffers, [filePath]: { ...buffer, text, saveState: "modified", error: null } },

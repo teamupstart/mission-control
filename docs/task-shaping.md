@@ -390,6 +390,18 @@ before the body limit, so such a request is refused as forbidden whatever its si
   is refused once any of them has changed. A client reads only own, string-valued
   keys of `revisions` (`shapingViewRevision`), so an id such as `constructor` never resolves to
   an inherited property.
+  The view also carries `definitions`, one SHA-256 per known registered shaper id: the hash of its
+  stored entry's canonical JSON, the same value a launch records as that shaper's `sha256`
+  (`storedDefinitionSha256` in `src/server/shaping/definition-hash.ts`, held equal to the engine's
+  `shaperSha256` by a test). It is how the review dialog tells whether the definition configured now is the one a
+  launch ran. Only the owner of an id has one: an unsupported entry, a repeat behind the owner
+  and a shaper found in the shapers folder have none, because a folder shaper's manifest hash is
+  already `discovered[].sha256`. It is a hash of the entry as stored now, so for a shaper edited since a
+  launch it differs from the hash that launch recorded, and for a shaper no launch has used yet it
+  is a value no record holds. It adds no content: the same view already carries each known
+  shaper's definition in full, and a launch's record already carries this kind of hash for the
+  definition that ran. A daemon older than the field sends no map, and a client
+  reads it as nothing to compare (`shapingViewDefinition`, own string keys only).
   `discovered` is [the shaper folder](#the-shaper-folder) as this request read it: one
   `{ id, path, state, problem, sha256, shaper }` per folder, where `path` is the folder's real
   path, `state` is `ok`, `invalid`, `refused` or `shadowed`, `problem` says why it cannot run,
@@ -638,13 +650,59 @@ an OK launch that added nothing has no card and no mark, unless it compared seve
 and left an entry or a skill out: its card is then drawn open, with what was kept and left out under its
 line and a note that nothing was added, since there is no text to open. A comparison that left
 nothing out adds no card. The review dialog is "Context this session
-received": each shaper's stage, origin, outcome, reason, duration and version, the section exactly as
-turn one carried it, a note when the section was truncated, and a note for a shaper whose reply had a
-credential value removed, and, for a task with several repositories, what was kept and left out when
-they were compared. Under "Skills for this task" it lists each routed skill: its name, when it
-applies, its reason id, the router that chose it, whether it was verified in the skill catalog, its
-state and why, and for an after-work skill whether and when Mission Control prompted it. A degraded
-launch also shows a marker on its board card and its rail row.
+received". Above its tabs it states the launch's outcome, with a note when the section was
+truncated and, for a task with several repositories, what was kept and left out when they were
+compared. It has three tabs:
+
+- **Delivered text** is the section exactly as turn one carried it, shown as stored: no masking,
+  no warning and no separate copy for sharing. **Find** opens the app's find bar over the text,
+  highlighting each match without changing the text, and **Copy text** copies the stored string
+  exactly.
+- **Shapers** is each shaper's stage, origin, outcome, reason, duration and version, and a note for
+  a shaper whose reply had a credential value removed. For a repository-files shaper it also lists
+  the files that shaper reads (its `include` paths, then its `summary` and `facts`), each with
+  **Open**. The list comes from the shaper's definition, so it cannot say which file was actually
+  included: a skipped file is named in the shaper's reason, shown beside the list.
+- **Skills** is "Skills for this task", drawn only when a router routed some: each routed skill's
+  name, when it applies, its reason id, the router that chose it, whether it was verified in the
+  skill catalog, its state and why, and for an after-work skill whether and when Mission Control
+  prompted it.
+
+A degraded launch also shows a marker on its board card and its rail row.
+
+**Open file.** Open is offered only while the definition configured now is the one this launch ran
+(`definitionMatch` in `src/web/lib/shaping-settings.ts`). A registered shaper is compared through
+the config view's `definitions`, a folder shaper through the manifest hash in the folder scan
+(state `ok`, no registered shaper owning the id). When the two hashes differ the files are listed
+without Open, under "This shaper changed since this launch. It reads these files now." When either
+hash is unknown, because the daemon sends no map or the record carries no hash, nothing is listed
+for a shaper that reads files, and the dialog says "Mission Control cannot confirm this is the
+definition that ran." A shaper that is gone, or an entry this build cannot run, has no current
+definition to list, so the dialog draws no file list for it and no message: the shaper's row on the
+Shapers tab is all it shows. The dialog reads the config view and the folder scan with
+`GET /api/shaping`, which rescans the shapers folder as it always has, when it opens and again each
+time Open is clicked. That click-time read is what Open trusts: a definition edited while the dialog
+stays open is caught at the next click, which redraws the list as changed and opens nothing. The
+check is not atomic with the open. A manifest edited after the daemon has answered, while that
+answer is still on its way back to the dialog, is not seen, so the file can open once for a
+definition that has just changed. The check is not atomic with opening the file at all: the open
+that follows a match starts an asynchronous file load of its own, and the definition can change at
+any point from the daemon's answer until that load completes. The dialog makes no claim about how
+long that window lasts. The file opens read only (see below for the one exception). Closing the
+window would need the session files routes to verify the hash where the file is read, which this
+change does not do. If the read fails, nothing opens and the dialog says it cannot
+confirm the definition. A review closed while the check is pending opens nothing.
+
+Open uses the exact-path opener the session detail already has (`onOpenFilePath`), never the prose
+link handler, so a file named `notes:12.md` opens as written. It opens the file in the session's
+Files viewer **read only** and closes the dialog. The one exception is a file that already holds
+unsaved edits in that window: it opens as it is, editable, so no edit is hidden, and the read-only
+request is not recorded for it. [A file can be opened read only](ui.md) in the Files
+documentation has the full rule. Files resolves against the primary worktree only,
+so on a multi-repository task the dialog says Open shows the primary repository's copy. When the
+dialog opens it checks the worktree once, and only if some Open is offered. The daemon answering 404
+"session checkout is unavailable" or "no such session" disables every Open with "This session's
+worktree is gone."; any other failure leaves Open on and Files reports its own error.
 
 The conversation shows a collapsed card on the turn that carried the section, in the chat and
 terminal renderings. Its line says who answered and what came back, from the record alone

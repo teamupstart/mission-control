@@ -203,7 +203,10 @@ open, and a repeated `started` that only refreshes a run, emit nothing.
 
 `shaping_config` carries `{ config }`, Task shaping's config view: `caller`, `limits`, `shapers`,
 `overrides` and `order`, where each shaper this build understands appears in full and an entry it
-cannot run appears only as `{ id, label, unsupported }`. Its raw stored envelope never leaves the
+cannot run appears only as `{ id, label, unsupported }`. The config also carries `revisions` and
+`definitions`: one opaque revision per stored shaper id, and the SHA-256 of each known owner's stored
+entry, which the review dialog compares with the hash a launch recorded. An unsupported entry and a
+repeat of an id have no definition hash, and an older daemon sends no `definitions`. Its raw stored envelope never leaves the
 daemon. The event and the reconnect snapshot's `shaping` field are both behind the `task-shaping`
 flag. While it is off, the snapshot has no `shaping` field, no frame carries a config, and nothing
 reads the stored shapers; the only frame is `{ config: null }`. That clearing frame is sent when

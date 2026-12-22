@@ -347,6 +347,13 @@ so every line lands in `foreman.log` or `foreman.log.1` and none is lost to a ro
 A hold that later turns out to have stalled a workflow can therefore still be read after the
 next completion has replaced it.
 
+If a direct handoff send fails, Foreman makes one request to raise the **Ship it?** card,
+then one request to correct the recorded generation to `direct_handoff_undelivered`.
+For either failed write, `foreman.log` identifies the operation and records its HTTP status,
+an allowlisted transport error code, or an unknown failure. The diagnostic omits request
+and response content, headers, and addresses. Foreman does not replay the card request
+because its first write may have committed and the operator may already have answered.
+
 Two of those outcomes - `empty` and `retired` - can also *conclude a task*, and only ever a
 [recurring mission's](recurring-missions.md#when-a-run-finishes-but-its-task-does-not) whose
 own completion policy asked for it. Both mean the run is over with nothing to ship, which is

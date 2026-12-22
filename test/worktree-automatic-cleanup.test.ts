@@ -4,10 +4,11 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, re
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { Task } from "../src/shared/types.ts";
+import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import { foldAttention, inboxFigures } from "../src/shared/inbox/index.ts";
 import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, LEFTOVER_CHECKOUTS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import {
-  automaticCleanupModeRefusal, emptyClassTally, EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE, HELD_PAGE_SIZE, holdingCleanupIssueId,
+  emptyClassTally, EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE, HELD_PAGE_SIZE, holdingCleanupIssueId,
   InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, isInboxCleanableTaskStatus, leftoverCleanupIssueId,
   parseCleanupIssueId, readSweepState, registeredCleanupIssueId, RESTORED_BY_OPERATOR, recordSweep, slotCleanupIssueId, SWEEP_RECORD_LIMIT,
   SweepStateSchema, sweepDay, taskCleanupIssueId, unknownRepoCleanupIssueId, WorktreeCleanupIssueSchema,
@@ -19,7 +20,8 @@ import { inspectUnpushedCommits, inspectWorktreeStatus, parsePorcelainZ } from "
 import { subscribeCleanupAttention } from "../src/server/worktrees/automatic-cleanup-daemon.ts";
 import { Registry } from "../src/server/registry.ts";
 import type { WorktreeLeftoversView } from "../src/shared/worktrees.ts";
-import { openDb, type TaskWorktreeRetentionRow } from "../src/server/db.ts";
+import { deleteAppConfig, getAppConfig, openDb, setAppConfig, type TaskWorktreeRetentionRow } from "../src/server/db.ts";
+import { logicalConfigValue, mergeSettingPayload, settingPayloadForEntry } from "../src/server/settings-backups/config-registry.ts";
 import { CheckLeaseManager } from "../src/server/workflows/check-lease.ts";
 import {
   classifyOwnedCheckouts, planKey, planLeftovers, planRegisteredLeftovers, sanitizeReason, SWEEP_LEFTOVER_LIMIT, SWEEP_MODE_CHANGED, SweepTallies, WorktreeSweep, type CleanupIssueSink, type SweepFacts, type WorktreeSweepDeps,
@@ -1639,30 +1641,51 @@ test("a day's totals count every sweep, even past the run summaries the history 
 
 // ---- task worktree retention keeps its own policy --------------------------------------------
 
-test("task worktree retention pauses in Dry run and Off only when the operator chose it", (t) => {
+test("legacy retention preferences keep their effective state and explicit pauses survive settings restore", (t) => {
+  const entry = APP_CONFIG_ENTRIES.worktrees;
+  const previous = getAppConfig(entry);
+  t.after(() => previous ? setAppConfig(entry, previous) : deleteAppConfig(entry));
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, true);
+  const defaults = getWorktreesConfig();
+  const legacyOn = { ...defaults, automaticCleanup: { mode: "on", holdDays: 9, pauseRetention: true } } as const;
+  setAppConfig(entry, legacyOn);
+  const legacyBackup = settingPayloadForEntry(entry, logicalConfigValue(entry));
+  assert.deepEqual(getWorktreesConfig().automaticCleanup, { mode: "on", holdDays: 9, pauseRetention: false });
+  assert.equal(worktreeCleanupReportOnly(""), false);
+  setWorktreesConfig({ automaticCleanup: { mode: "off" } });
+  assert.equal(worktreeCleanupReportOnly(""), false, "switching modes does not resurrect the legacy answer");
+
+  for (const mode of ["dry-run", "off"] as const) {
+    setAppConfig(entry, { ...legacyOn, automaticCleanup: { ...legacyOn.automaticCleanup, mode } });
+    assert.equal(worktreeCleanupReportOnly(""), true, `legacy ${mode} remains paused`);
+    setWorktreesConfig({ automaticCleanup: { mode: "on" } });
+    assert.equal(worktreeCleanupReportOnly(""), true, "an active pause stays in force when switching modes");
+  }
+
+  setAppConfig(entry, legacyOn);
+  setWorktreesConfig({ automaticCleanup: { pauseRetention: true } });
+  assert.equal(worktreeCleanupReportOnly(""), true, "an explicit On-mode pause survives a stored read");
+  const modernBackup = settingPayloadForEntry(entry, logicalConfigValue(entry));
+  for (const [backup, paused] of [[legacyBackup, false], [modernBackup, true]] as const) {
+    const restored = entry.schema.parse(mergeSettingPayload(entry, logicalConfigValue(entry), backup));
+    setAppConfig(entry, restored);
+    assert.deepEqual(getWorktreesConfig().automaticCleanup, { mode: "on", holdDays: 9, pauseRetention: paused });
+    assert.equal(worktreeCleanupReportOnly(""), paused);
+  }
+});
+
+test("the retention pause works independently of every automatic sweep mode", (t) => {
   const before = getWorktreesConfig().automaticCleanup;
   t.after(() => setWorktreesConfig({ automaticCleanup: before }));
   overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, true);
-  // Unanswered, the default: Dry run and Off cannot be chosen, so nothing decides it.
-  setWorktreesConfig({ automaticCleanup: { mode: "on", pauseRetention: null } });
-  assert.equal(getWorktreesConfig().automaticCleanup.pauseRetention, null);
-  assert.equal(automaticCleanupModeRefusal({ mode: "dry-run", pauseRetention: null }),
-    "Choose whether Dry run and Off also pause task worktree retention before choosing Dry run or Off.");
-  assert.equal(automaticCleanupModeRefusal({ mode: "on", pauseRetention: null }), null, "On needs no answer");
-  assert.equal(worktreeCleanupReportOnly(""), false);
-  // Answered no: retention keeps its own policy in every mode.
-  setWorktreesConfig({ automaticCleanup: { pauseRetention: false } });
-  for (const mode of ["on", "dry-run", "off"] as const) {
-    setWorktreesConfig({ automaticCleanup: { mode } });
-    assert.equal(worktreeCleanupReportOnly(""), false, `answered no, ${mode}`);
+  for (const pauseRetention of [null, false, true]) {
+    setWorktreesConfig({ automaticCleanup: { pauseRetention } });
+    for (const mode of ["on", "dry-run", "off"] as const) {
+      setWorktreesConfig({ automaticCleanup: { mode } });
+      assert.equal(worktreeCleanupReportOnly(""), pauseRetention === true, `pause ${pauseRetention}, mode ${mode}`);
+    }
   }
-  // Chosen: Dry run and Off hold its returns; On never does.
-  setWorktreesConfig({ automaticCleanup: { pauseRetention: true } });
-  for (const [mode, paused] of [["on", false], ["dry-run", true], ["off", true]] as const) {
-    setWorktreesConfig({ automaticCleanup: { mode } });
-    assert.equal(worktreeCleanupReportOnly(""), paused, `chosen ${mode}`);
-  }
-  // Off the preview the choice has no effect at all.
+  assert.equal(worktreeCleanupReportOnly("enforce"), true, "the saved pause also holds returns with the default daemon policy");
   overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
   assert.equal(worktreeCleanupReportOnly(""), false);
   assert.equal(worktreeCleanupReportOnly("report-only"), true, "the daemon setting is still retention's brake");

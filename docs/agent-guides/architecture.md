@@ -123,8 +123,10 @@ then OS default directory. There is no recursive or unbounded scan. Successful a
 are generation-scoped. Misses may trigger one cooldown-bounded refresh; **Settings > Setup** forces
 a refresh and reports the selected path and source.
 
-There are two explicit exceptions:
+There are three explicit exceptions:
 
+- [GitHub CLI resolution](../harnesses-and-terminals.md#github-cli-resolution) uses a
+  tool-specific search order.
 - Operator-authored Workflow commands are dynamic by design. They run as direct argv inside the
   shared child environment, under the Workflow process supervisor. Their resolved record carries
   `id: null` so it cannot impersonate a built-in catalog entry.

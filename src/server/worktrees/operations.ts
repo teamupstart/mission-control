@@ -40,9 +40,7 @@ import {
 } from "./claim.ts";
 import { taskOwnerKey } from "./owners.ts";
 import { getWorktreesConfig, setWorktreesConfig } from "./config.ts";
-import { InvalidSettingValue } from "../settings-dispatcher.ts";
 import {
-  automaticCleanupModeRefusal,
   classifyInboxCleanupFailure,
   isInboxCleanableTaskStatus,
   type InboxWorktreeCleanupFailureCode,
@@ -485,11 +483,6 @@ export class WorktreeOperationsService {
   }
 
   private applyConfig(patch: WorktreesConfigPatch): WorktreesConfig {
-    if (patch.automaticCleanup) {
-      // The retention question is the operator's: Dry run and Off wait for its answer.
-      const refusal = automaticCleanupModeRefusal({ ...getWorktreesConfig().automaticCleanup, ...patch.automaticCleanup });
-      if (refusal) throw new InvalidSettingValue(refusal);
-    }
     const config = setWorktreesConfig(patch);
     this.tokens.clear();
     this.deps.notifyChanged();

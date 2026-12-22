@@ -1284,18 +1284,16 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       await call(claude, { ...set, key: "worktrees.automaticCleanup.mode", value: "sometimes" }, "invalid_value");
       await call(claude, { ...set, key: "worktrees.automaticCleanup.holdDays", value: 31 }, "invalid_value");
       setWorktreesConfig({ automaticCleanup: { mode: "on", pauseRetention: null } });
-      // Dry run and Off wait for the operator's answer on retention, through either door.
-      await call(claude, { ...set, key: "worktrees.automaticCleanup.mode", value: "dry-run" }, "invalid_value");
       const put = (body: unknown) => app.request("/api/worktrees/config", { method: "PUT", headers, body: JSON.stringify(body) });
-      assert.equal((await put({ automaticCleanup: { mode: "off" } })).status, 400);
-      assert.equal(getWorktreesConfig().automaticCleanup.mode, "on", "a refused mode is never saved");
-      await setPreference("worktrees.automaticCleanup.pauseRetention", false);
       await setPreference("worktrees.automaticCleanup.mode", "dry-run");
+      assert.equal((await put({ automaticCleanup: { mode: "off" } })).status, 200);
+      await assertPreference("worktrees.automaticCleanup.mode", "off");
+      await assertPreference("worktrees.automaticCleanup.pauseRetention", null);
       await setPreference("worktrees.automaticCleanup.holdDays", 5);
-      assert.deepEqual(getWorktreesConfig().automaticCleanup, { mode: "dry-run", holdDays: 5, pauseRetention: false },
-        "each leaf merges into the others");
       await setPreference("worktrees.automaticCleanup.pauseRetention", true);
-      assert.equal(getWorktreesConfig().automaticCleanup.pauseRetention, true);
+      await setPreference("worktrees.automaticCleanup.mode", "dry-run");
+      assert.deepEqual(getWorktreesConfig().automaticCleanup, { mode: "dry-run", holdDays: 5, pauseRetention: true },
+        "changing sweep mode preserves the independent retention switch");
       const summary = await call(claude, { ...get, key: "worktrees.automaticCleanup.summary" }) as { value: Record<string, unknown> };
       assert.equal(summary.value.mode, "dry-run");
       assert.equal(summary.value.holdDays, 5);

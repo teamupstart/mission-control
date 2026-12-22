@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44923 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44997 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1425,6 +1425,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`background-service\`|Background service|opt-in preview|Offer to run the daemon and Foreman as login-started background services, so headless mode works with the app closed.|
 |\`backlog-delete-close-source\`|Close source item when deleting backlog tasks|preview|When deleting a backlog task imported from a task source such as GitHub Issues or Jira, offer an optional choice to close or resolve the upstream item with an optional reason.|
 |\`bug-fix-inspector\`|Bug Fix Inspector|preview|Offer an optional resident that investigates Mission Control bugs and prepares GitHub issues for approval.|
+|\`code-block-copy\`|Copy button on code blocks|preview|Add a Copy button to the top-right corner of every fenced code block in the conversation, plans and reports, so a command can be copied without selecting it by hand. Files preview is unchanged.|
 |\`copilot\`|Copilot|default-on|Mission Control's built-in guide: ask how to do something and get an answer that cites the docs.|
 |\`display-settings-hub\`|Display settings hub|default-on|Organize Settings > Display into a six-card overview hub with focused sub-panels and a sibling switcher.|
 |\`editable-intent\`|Editable intent|default-on|Read and edit the intent a session is judged against from its Intent tab, with a History of every change. A task's next conversation starts from its last intent, and changes nobody clicked are listed in Foreman settings.|
@@ -1482,7 +1483,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`workflow-decision-recording\`|Workflow decision recording|default-on|Record a decision directly on a live workflow run from the desktop app.|
 |\`workflow-history-retention\`|Workflow history retention|default-on|Expire finished history by age and automatically cancel stale blocked runs.|
 |\`workflow-inbox-cards\`|Workflow attention|preview|Count live workflow blocks, failures and overdue waits under Needs you on the Line.|
-|\`workflow-inbox-stage-ledger\`|Workflow Inbox stage ledger|preview|Show stage progress and redacted failure evidence in Workflow attention. Requires Workflow attention.|
+|\`workflow-inbox-stage-ledger\`|Workflow Inbox stage ledger|preview|Stage progress and redacted failure evidence. Requires Workflow attention.|
 |\`workflow-infrastructure-auto-retry\`|Workflow infrastructure auto-retry|preview|Retry Persona timeouts and connection failures after a cool-off.|
 |\`workflow-mcp-authoring\`|Workflow authoring through MCP|preview|Let sessions read and write the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, dry-run validation, and direct edits to workflow drafts, Personas nothing uses and custom Session Actions, each audited on the session. The workflow builder also shows non-blocking warnings and a read-only Repair resumption setting.|
 |\`workflow-persona-model-fallback\`|Workflow Persona model fallback|default-on|Continue a Persona review on Codex when Claude reaches its account usage limit.|
@@ -1898,4 +1899,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "bbff2620d0bf7adc06b7b4a8db3e65331fc22cc9a1db09911cad054f0fcdef9c";
+export const COPILOT_DIGEST_HASH = "29ddcc2a114a4202c2a5ed46fdc16a7cb738049db00b9db1cc2176a5c22239b7";

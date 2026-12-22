@@ -57,6 +57,35 @@ test("one-time consent covers every displayed action and cannot select a persist
   assert.deepEqual(events[1], { kind: "request_resolved", requestId: request.id });
 });
 
+test("an MCP permission reaches the operator only for the launch's own server and approved tools", () => {
+  const mission = { serverName: "mission-control", tools: new Set(["report_status"]) };
+  const call = (serverName: string | undefined, actualToolName: string | undefined) => ({
+    toolUses: [{
+      toolUse: { type: "tool_use", name: "mission-control___report_status", id: "m1", input: { activity: "testing" } },
+      confirmationType: "mcp_tool",
+      details: { type: "mcp_tool", toolName: "mission-control___report_status", impactLevel: "low", serverName, actualToolName },
+    }],
+    options: permission.options,
+  });
+  const run = (inbox: FactoryInbox, params: unknown) => {
+    const seen: SessionRequest[] = [];
+    const responses: unknown[] = [];
+    inbox.accept((event) => { if (event.kind === "request") seen.push(event.request); });
+    inbox.receive("native", "droid.request_permission", params, (result) => responses.push(result));
+    return { seen, responses };
+  };
+  const allowed = run(new FactoryInbox(mission), call("mission-control", "report_status"));
+  assert.equal(allowed.seen[0]?.operatorInboxOnly, true);
+  assert.match(allowed.seen[0]!.prompt, /Call Mission Control tool report_status\n\{"activity":"testing"\}/);
+  for (const params of [call("mission-control", "control_session"), call("other", "report_status"), call(undefined, undefined)]) {
+    const denied = run(new FactoryInbox(mission), params);
+    assert.deepEqual([denied.seen.length, denied.responses], [0, [{ selectedOption: "cancel" }]]);
+  }
+  // A launch that registered no Mission server never asks about one.
+  const bare = run(new FactoryInbox(), call("mission-control", "report_status"));
+  assert.deepEqual([bare.seen.length, bare.responses], [0, [{ selectedOption: "cancel" }]]);
+});
+
 test("unsupported or ambiguous permission and AskUser payloads cancel without a dialog", () => {
   const { receive, events, responses } = fixture();
   for (const patch of [

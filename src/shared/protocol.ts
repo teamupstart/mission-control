@@ -4195,8 +4195,8 @@ const RecoveryDiffRetentionDaysSchema = z.number().int().min(RECOVERY_DIFF_RETEN
 export const WorktreesConfigSchema = z
   .object({
     taskRetentionDays: TaskRetentionDaysSchema.default(TASK_RETENTION_DEFAULT_DAYS),
-    /** Automatic worktree cleanup's mode and holding period. Read only while its preview is on. */
-    automaticCleanup: AutomaticCleanupConfigSchema.default({ mode: "on", holdDays: CLEANUP_HOLD_DEFAULT_DAYS, pauseRetention: null }),
+    /** Sweep mode, holding period and independent retention pause, gated together. */
+    automaticCleanup: AutomaticCleanupConfigSchema.default({ mode: "on", holdDays: CLEANUP_HOLD_DEFAULT_DAYS, pauseRetention: false }),
     recoveryDiffRetentionDays: RecoveryDiffRetentionDaysSchema.default(RECOVERY_DIFF_RETENTION_DEFAULT_DAYS),
     enabled: z.boolean().default(true),
     maxSlots: z

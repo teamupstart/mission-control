@@ -318,6 +318,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   const herdrEnabled = extraEnv.MC_E2E_HERDR === "1";
   const herdrDesktopEnabled = extraEnv.MC_E2E_HERDR_DESKTOP === "1";
   const piOnLoginShellOnly = extraEnv.MC_E2E_PI_LOGIN_SHELL_ONLY === "1";
+  const ghOnLoginShellWithOlderShim = extraEnv.MC_E2E_GH_LOGIN_SHELL_WITH_OLDER_SHIM === "1";
   const piOnVersionManagerShimOnly =
     extraEnv.MC_E2E_PI_VERSION_MANAGER_SHIM_ONLY === "1";
   const codexOnDaemonPathOnly = extraEnv.MC_E2E_CODEX_ON_DAEMON_PATH_ONLY === "1";
@@ -326,6 +327,8 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   const conductorNodeVersion = extraEnv.MC_E2E_CONDUCTOR_NODE_VERSION;
   const loginShell = join(home, "fake-login-shell");
   const loginPiBin = join(home, "login-bin", "pi");
+  const loginGhBin = join(home, "login-bin", "gh");
+  const shimGhBin = join(home, ".local", "share", "mise", "shims", "gh");
   const versionManagerPiBin = join(home, "tool-data", "mise-shims", "pi");
   const versionManagerRuntimeBin = join(home, "version-manager-runtime-bin");
   const daemonPathBin = join(home, "daemon-path-bin");
@@ -364,7 +367,19 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     mkdirSync(daemonPathBin, { recursive: true });
     writeFakeCodex(join(daemonPathBin, "codex"));
   }
-  if (piOnLoginShellOnly || conductorNodeVersion !== undefined) {
+  if (ghOnLoginShellWithOlderShim) {
+    mkdirSync(dirname(loginGhBin), { recursive: true });
+    copyFileSync(bins.gh, loginGhBin);
+    chmodSync(loginGhBin, 0o755);
+    mkdirSync(dirname(shimGhBin), { recursive: true });
+    writeFileSync(
+      shimGhBin,
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then\n  printf "gh version 2.98.0 (fake)\\n"\nelse\n  exec ' +
+        '"${0%/*}/../../../../bin/gh" "$@"\nfi\n',
+      { mode: 0o755 },
+    );
+  }
+  if (piOnLoginShellOnly || ghOnLoginShellWithOlderShim || conductorNodeVersion !== undefined) {
     if (piOnLoginShellOnly) {
       mkdirSync(dirname(loginPiBin), { recursive: true });
       copyFileSync(bins.pi, loginPiBin);
@@ -725,6 +740,20 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     isolatedEnv.MC_E2E_LOGIN_SHELL_PATH =
       `${dirname(loginPiBin)}${delimiter}${dirname(process.execPath)}${delimiter}/usr/bin${delimiter}/bin`;
     delete isolatedEnv.MC_E2E_PI_LOGIN_SHELL_ONLY;
+  } else if (ghOnLoginShellWithOlderShim) {
+    // Both candidates are local fakes. Keep them ahead of the host's real gh even when
+    // resolution picks the wrong version or preserves the inherited order.
+    isolatedEnv.MISSION_GH_BIN = "";
+    isolatedEnv.FLEET_GH_BIN = "";
+    isolatedEnv.HARNESS_GH_BIN = "";
+    isolatedEnv.MISSION_EXECUTABLE_PATHS = "";
+    isolatedEnv.FLEET_EXECUTABLE_PATHS = "";
+    isolatedEnv.HARNESS_EXECUTABLE_PATHS = "";
+    isolatedEnv.MISE_SHIMS_DIR = dirname(shimGhBin);
+    isolatedEnv.PATH = [dirname(shimGhBin), dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter);
+    isolatedEnv.SHELL = loginShell;
+    isolatedEnv.MC_E2E_LOGIN_SHELL_PATH =
+      [dirname(loginGhBin), isolatedEnv.PATH].join(delimiter);
   } else if (piOnVersionManagerShimOnly) {
     delete isolatedEnv.MISSION_PI_BIN;
     isolatedEnv.PATH = `${versionManagerRuntimeBin}${delimiter}/usr/bin${delimiter}/bin`;

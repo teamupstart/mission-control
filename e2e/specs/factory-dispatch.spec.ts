@@ -70,7 +70,13 @@ interface FactoryRecord {
   pid?: number;
   cwd?: string;
   home?: string;
-  params?: { sessionId: string; cwd?: string; modelId?: string; reasoningEffort?: string };
+  params?: {
+    sessionId: string;
+    cwd?: string;
+    modelId?: string;
+    reasoningEffort?: string;
+    mcpServers?: Array<{ name: string; env: Record<string, string> }>;
+  };
   sessionId?: string;
   turn?: string;
   requestId?: string;
@@ -397,6 +403,11 @@ test.describe("offline verified release boundary", () => {
     expect(launch.cwd).not.toBe(daemon.repo);
     expect(launch.params).toMatchObject({ sessionId: session.agentSessionId, modelId: "custom:fixture", reasoningEffort: "high" });
     expect(session.runtime).toBe("sdk");
+    // Only Mission's own server, bound to this session and held to the declared subset, with no Factory key.
+    expect(launch.params?.mcpServers).toHaveLength(1);
+    expect(launch.params?.mcpServers?.[0]).toMatchObject({ name: "mission-control", env: {
+      MISSION_SESSION_ID: session.id, MISSION_MCP_ALLOWED_CALLS: "report_status,report_blocker,clear_blocker", FACTORY_API_KEY: "",
+    } });
     const sessionRow = page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title });
     await sessionRow.click();
     const partial = page.getByText("Droid is checking the workspace.", { exact: true });
@@ -450,6 +461,10 @@ test.describe("offline verified release boundary", () => {
     const resumed = records(daemon.home).find((entry) => entry.method === "droid.load_session")!;
     expect(resumed.params?.sessionId).toBe(session.agentSessionId);
     expect(resumed.home).toBe(launch.home);
+    expect(resumed.params?.mcpServers).toHaveLength(1);
+    expect(resumed.params?.mcpServers?.[0]).toMatchObject({ name: "mission-control", env: {
+      MISSION_SESSION_ID: session.id, MISSION_MCP_ALLOWED_CALLS: "report_status,report_blocker,clear_blocker", FACTORY_API_KEY: "",
+    } });
 
     const sent = await post(daemon.baseURL, `/api/sessions/${session.id}/send`, { text: "request fixture approval again" });
     expect(sent.ok, await sent.text()).toBe(true);

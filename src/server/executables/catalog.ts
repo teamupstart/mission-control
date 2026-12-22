@@ -28,6 +28,8 @@ export interface ExecutableSpec {
   candidates: (context: ExecutableCandidateContext) => readonly string[];
   /** Whether the command name is eligible for PATH lookup after absolute candidates. */
   searchPath: boolean;
+  /** Prefer the login shell's command selection after explicit operator configuration. */
+  preferLoginShellPath?: boolean;
   /** Variables removed from children of this executable. */
   dropEnv: readonly string[];
 }
@@ -48,6 +50,7 @@ function spec(
     candidates?: ExecutableSpec["candidates"];
     dropEnv?: readonly string[];
     searchPath?: boolean;
+    preferLoginShellPath?: boolean;
   } = {},
 ): ExecutableSpec {
   return {
@@ -58,6 +61,7 @@ function spec(
     legacyEnv: options.legacyEnv ?? [],
     candidates: options.candidates ?? none,
     searchPath: options.searchPath ?? true,
+    preferLoginShellPath: options.preferLoginShellPath,
     dropEnv: options.dropEnv ?? [],
   };
 }
@@ -87,7 +91,8 @@ export const EXECUTABLE_SPECS = {
   droid: spec("droid", "Factory Droid", "droid", "DROID_BIN", {
     candidates: ({ home }) => [join(home, ".local/bin/droid")],
   }),
-  gh: spec("gh", "GitHub CLI", "gh", "GH_BIN"),
+  // A discovered shim can shadow the GitHub CLI that the operator actually uses.
+  gh: spec("gh", "GitHub CLI", "gh", "GH_BIN", { preferLoginShellPath: true }),
   git: spec("git", "Git", "git", "GIT_BIN"),
   node: spec("node", "Node.js", "node", "NODE_BIN"),
   npm: spec("npm", "npm", "npm", "NPM_BIN"),

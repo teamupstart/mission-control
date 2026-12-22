@@ -172,7 +172,7 @@ function StoredDocument({ report }: { report: ReportItem }): React.JSX.Element {
         />
       ) : (
         <article className="markdown report-document-markdown">
-          <Markdown textOnly={preview}>{loaded.text}</Markdown>
+          <Markdown copyButton textOnly={preview}>{loaded.text}</Markdown>
         </article>
       ))}
     </>

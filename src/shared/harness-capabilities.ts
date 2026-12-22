@@ -803,6 +803,12 @@ interface HarnessCapabilitiesBase {
   /** Outside the ordinary harness pickers: supports only a plain-text interactive launch. */
   interactiveDispatchOnly?: true;
   /**
+   * Mission MCP calls registered for this harness's own launch and resume, and only those. Distinct
+   * from `missionTools`: a harness that declares this carries no Mission tool vocabulary, so task
+   * kinds, ensembles, pipelines and residents that require `missionTools` stay unavailable on it.
+   */
+  scopedMissionMcp?: { calls: readonly string[] };
+  /**
    * The runtimes this harness can be driven over, in preference order.
    *
    * Pure data, and here rather than beside the driver, because the BROWSER asks it: the
@@ -1585,6 +1591,9 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     id: "factory",
     previewFlag: FACTORY_DROID_PREVIEW_FLAG_ID,
     interactiveDispatchOnly: true,
+    // Attributed reporting only: none of these reads another session or changes a task, and Document
+    // dispatch needs none of them. Droid asks the operator before each call (autonomy "off").
+    scopedMissionMcp: { calls: ["report_status", "report_blocker", "clear_blocker"] },
     sdkDriverStoppable: true,
     residentCompaction: null,
     builtinToolAllowlist: null,

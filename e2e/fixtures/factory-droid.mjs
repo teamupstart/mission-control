@@ -13,6 +13,11 @@ const workerFile = "proof/factory-worker.txt";
 const workerText = "mission-factory-worker-v1\n";
 let sessionId;
 let turn;
+let mission = null;
+let missionPolls = 0;
+// Droid connects a passed server asynchronously: report it connecting once before it is ready.
+const register = (servers) => { mission = servers?.[0] ?? null; missionPolls = 0; };
+const missionTools = () => [...new Set(mission.env.MISSION_MCP_ALLOWED_CALLS.split(",").map((call) => call.split(":")[0]))];
 let pending;
 record({ method: "start", pid: process.pid, home });
 const emit = (body) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...body }) + "\n");
@@ -69,8 +74,15 @@ for await (const line of createInterface({ input: process.stdin })) {
       { id: "custom:fixture", displayName: "Fixture custom model", supportedReasoningEfforts: ["low", "high"], disabledReasoningEfforts: ["low"] },
       { id: "custom:disabled", displayName: "Unavailable fixture model", disabled: true },
     ] });
+  } else if (method === "droid.list_mcp_servers") {
+    const status = ++missionPolls < 2 ? "connecting" : "connected";
+    reply({ servers: mission ? [{ name: mission.name, status, source: "runtime", isManaged: false, serverType: "stdio" }] : [],
+      summary: { total: 1, connected: 1, connecting: 0, failed: 0 } });
+  } else if (method === "droid.list_mcp_tools") {
+    reply({ tools: mission ? missionTools().map((name) => ({ serverName: mission.name, name, isEnabled: true })) : [] });
   } else if (method === "droid.initialize_session") {
     sessionId = params.sessionId;
+    register(params.mcpServers);
     record({ method, pid: process.pid, home, cwd: process.cwd(), params });
     if (existsSync(join(state, "factory-refuse"))) {
       reply({ sessionId, worktree: { path: state }, settings });
@@ -80,6 +92,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply({ sessionId, worktree: { path: process.cwd() }, settings });
   } else if (method === "droid.load_session") {
     sessionId = readFileSync(join(home, "fixture-session"), "utf8");
+    register(params.mcpServers);
     record({ method, sessionId, pid: process.pid, home, cwd: process.cwd(), params });
     reply({ sessionId, cwd: process.cwd(), settings });
   } else if (method === "droid.add_user_message") {

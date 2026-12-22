@@ -51,6 +51,9 @@ const { DISPLAY_GROUP_COPY, DISPLAY_ITEMS, isDisplayItemShown } = await import(
   "../src/web/lib/board-card.ts",
 );
 const { BoardCardPanel } = await import("../src/web/components/BoardCardPanel.tsx");
+const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
+const { FEATURE_FLAGS_DEFAULTS } = await import("../src/shared/feature-flags.ts");
+const { WORK_STREAMS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { updateUiConfig } = await import("../src/web/lib/uiConfig.ts");
 const { DISPLAY_ITEM_SEEDS, UI_CONFIG_DEFAULTS, seedHiddenDisplayItems } = await import(
   "../src/shared/protocol.ts",
@@ -81,10 +84,24 @@ function escaped(text: string): string {
 }
 
 /** The panel, with a chosen hidden list in force. Restores the shipped default after. */
-async function panelWith(hidden: readonly string[]): Promise<string> {
+async function panelWith(
+  hidden: readonly string[],
+  flags: Record<string, boolean> = {},
+): Promise<string> {
   await updateUiConfig({ hiddenDisplayItems: [...hidden] });
   try {
-    return renderToStaticMarkup(createElement(BoardCardPanel));
+    return renderToStaticMarkup(
+      createElement(
+        FeatureFlagsContext.Provider,
+        {
+          value: {
+            ...FEATURE_FLAGS_DEFAULTS,
+            overrides: { ...FEATURE_FLAGS_DEFAULTS.overrides, ...flags },
+          },
+        },
+        createElement(BoardCardPanel),
+      ),
+    );
   } finally {
     await updateUiConfig({
       hiddenDisplayItems: [...UI_CONFIG_DEFAULTS.hiddenDisplayItems],
@@ -254,7 +271,10 @@ test("switching Workflow OR Workflow details off clears the expansion instead of
 });
 
 test("every registry item is reachable from the panel", async () => {
-  const html = await panelWith([]);
+  const allFlags = Object.fromEntries(
+    CARD_ITEMS.flatMap((item) => ("flag" in item && item.flag ? [[item.flag, true]] : [])),
+  );
+  const html = await panelWith([], allFlags);
   for (const item of CARD_ITEMS) {
     assert.ok(html.includes(escaped(item.label)), `the panel prints no label for "${item.id}"`);
     assert.ok(
@@ -262,21 +282,30 @@ test("every registry item is reachable from the panel", async () => {
       `the panel prints no description for "${item.id}"`,
     );
   }
+  // With `work-streams` off, the Work stream checkbox and preview tag stay hidden.
+  const offHtml = await panelWith([]);
+  assert.ok(!offHtml.includes('aria-label="Work stream"'));
+  assert.ok(!offHtml.includes("Payments v2"));
 });
 
 test("the panel's preview populates every item, so no checkbox looks broken", async () => {
   // The constraint on the fixture, stated as the consequence rather than as field coverage:
   // an item the preview session cannot draw looks identical checked and unchecked, which
   // reads as a dead control rather than as an empty session.
-  const shownAll = await panelWith([]);
+  const allFlags = Object.fromEntries(
+    CARD_ITEMS.flatMap((item) => ("flag" in item && item.flag ? [[item.flag, true]] : [])),
+  );
+  const shownAll = await panelWith([], allFlags);
   for (const item of CARD_ITEMS) {
-    const hiddenOne = await panelWith([item.id]);
+    const hiddenOne = await panelWith([item.id], allFlags);
     assert.notEqual(
       hiddenOne,
       shownAll,
       `unchecking "${item.id}" changes nothing in the preview - the fixture does not populate it`,
     );
   }
+  assert.ok(shownAll.includes("Payments v2"));
+  assert.ok(!(await panelWith(["workStream"], { [WORK_STREAMS_FLAG_ID]: true })).includes("Payments v2"));
 });
 
 /**

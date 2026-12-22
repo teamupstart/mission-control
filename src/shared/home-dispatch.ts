@@ -1,3 +1,4 @@
+import { WorkflowLedgerEvidenceStateSchema, WorkflowStageLedgerSchema } from "./workflow-stage-ledger.ts";
 import { z } from "zod";
 import { HEADLESS_MODE_FLAG_ID } from "./feature-flag-registry.ts";
 import { PLAN_DECISION_LIMITS } from "./plan-decision-limits.ts";
@@ -509,6 +510,8 @@ export const HomeDispatchInboxItemSchema = z.object({
     stages: z.array(HomeDispatchStageSchema).optional(),
     /** Index into `stages` of the stage the run is on; null when every stage has settled. */
     stageIndex: Count.nullable().optional(),
+    stageLedger: WorkflowStageLedgerSchema.optional(),
+    stageLedgerState: WorkflowLedgerEvidenceStateSchema.optional(),
     checks: z.array(z.object({
       name: z.string(),
       state: z.enum(["passed", "running", "failed", "pending"]),

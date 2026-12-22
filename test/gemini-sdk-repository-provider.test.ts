@@ -369,13 +369,22 @@ test("Gemini SDK credential allowlist, least-privilege isolation, retry memory, 
     );
   }
 
-  // Headless transport stays isolated from SDK keys (owned by Phase 4).
+  // Headless transport stays isolated from SDK-only keys (`GOOGLE_API_KEY`, `GOOGLE_GENAI_USE_VERTEXAI`)
+  // and unrelated provider secrets while allowing OAuth-only (empty env) launches.
   assert.deepEqual(
     await repositoryProviderEnvironment(
       "gemini",
       "",
       { transport: "headless" },
-      { ...noLogin, env: { GEMINI_API_KEY: "should-not-forward-to-headless" } },
+      {
+        ...noLogin,
+        env: {
+          GOOGLE_API_KEY: "sdk-only-must-not-forward-to-headless",
+          GOOGLE_GENAI_USE_VERTEXAI: "true",
+          ANTHROPIC_API_KEY: "anth-must-not-forward",
+          MISSION_TOKEN: "daemon-secret-must-not-forward",
+        },
+      },
     ),
     {},
   );

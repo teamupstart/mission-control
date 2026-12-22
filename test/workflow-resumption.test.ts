@@ -2826,6 +2826,34 @@ test("a resubmission waits while the blocked check's worktree lease is still liv
   await h.manager.stop();
 });
 
+test("an Inbox resubmit revalidates coverage after its repository probe", async (t) => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  overrideFeatureFlag(t, "workflow-inbox-cards", true);
+  overrideFeatureFlag(t, "workflow-inbox-stage-ledger", true);
+  const h = await personaFeedbackRun("inbox-probe", "v-inbox-probe", "manual");
+  t.after(() => h.manager.stop());
+  const expectations = () => {
+    const run = h.manager.runs().find(({ id }) => id === h.runId);
+    assert.ok(run?.attention);
+    return { expectedInboxStopKey: run.attention.stopKey, expectedInboxRevision: run.updatedAt };
+  };
+  const before = expectations();
+  h.head.sha = "head-with-repair";
+  h.duringProbe.fn = () => {
+    h.duringProbe.fn = null;
+    assert.ok(h.manager.setNodesDisabled(h.runId, {
+      requestId: "disable-during-probe", nodeIds: ["persona"], disabled: true,
+    }, before.expectedInboxRevision + 1).ok);
+  };
+  const refusal = await h.manager.resubmit(h.runId, { requestId: "stale-inbox-resubmit", ...before });
+  assert.equal(!refusal.ok && refusal.reason, "conflict");
+  assert.equal(h.store.listSubmissions(h.runId).length, 1);
+
+  const accepted = await h.manager.resubmit(h.runId, { requestId: "fresh-inbox-resubmit", ...expectations() });
+  assert.ok(accepted.ok);
+  assert.equal(h.store.listSubmissions(h.runId).length, 2);
+});
+
 /**
  * The guard that had fired twice in the system's entire history.
  *

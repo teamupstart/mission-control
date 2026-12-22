@@ -1,3 +1,4 @@
+import { workflowStageLedgerEnabled } from "../workflows/stage-ledger.ts";
 import type { HomeDispatchFix } from "@shared/home-dispatch.ts";
 import { canMessage } from "@shared/pane.ts";
 import { HEADLESS_MODE_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -54,11 +55,12 @@ export function offeredMoves(deps: FixDeps, detail: WorkflowRunDetail, cards: bo
   const { attention, publishable } = detail.summary;
   if (!attention) return [];
   const owner = detail.binding.sessionId && deps.registry.getSession(detail.binding.sessionId);
-  return workflowAttentionMoves(detail, { publishable: publishable ?? null, canMessage: !!owner && canMessage(owner) })
-    .map(({ id, label, input, request, link }, index): Offer => {
+  return workflowAttentionMoves(detail, { publishable: publishable ?? null, canMessage: !!owner && canMessage(owner),
+    stageLedger: workflowStageLedgerEnabled() })
+    .map(({ id, label, input, request, link, explanation }, index): Offer => {
       const fix: HomeDispatchFix = {
         id, label, input, role: index === 0 ? "primary" : "alternative",
-        explanation: "", confirmation: null, runnable: false,
+        explanation: explanation ?? "", confirmation: null, runnable: false,
       };
       if (input === "evidence-packet" || !request) {
         fix.reason = input === "evidence-packet"
@@ -80,12 +82,14 @@ export function offeredMoves(deps: FixDeps, detail: WorkflowRunDetail, cards: bo
 export function fixesFor(
   deps: FixDeps,
   run: Pick<WorkflowRunSummary, "id" | "status" | "attention">,
+  sharedDetail?: WorkflowRunDetail | null,
 ): { runId: string; fixes: HomeDispatchFix[] } | null {
   if (!featureEnabled(HEADLESS_MODE_FLAG_ID)) return null;
   const cards = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
   if (cards ? !run.attention : run.status !== "blocked") return null;
-  const found = deps.workflows?.run(run.id);
-  if (found?.kind !== "found") return null;
-  const fixes = offeredMoves(deps, found.detail, cards).map(({ fix }) => fix);
+  const found = sharedDetail === undefined ? deps.workflows?.run(run.id) : null;
+  const detail = sharedDetail ?? (found?.kind === "found" ? found.detail : null);
+  if (!detail || (run.attention && run.attention.stopKey !== detail.summary.attention?.stopKey)) return null;
+  const fixes = offeredMoves(deps, detail, cards).map(({ fix }) => fix);
   return fixes.length ? { runId: run.id, fixes } : null;
 }

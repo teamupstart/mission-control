@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, readlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 
@@ -220,4 +221,63 @@ test("Gemini SDK transport skips locating agy and isolates API-key, GOOGLE_API_K
       assert.equal(mcpArgsText.includes(secret), false, `${scenario.label}: secret leaked to repository-mcp`);
     }
   }
+});
+
+test("Gemini headless transport resolves agy, preserves real HOME, isolates --gemini-dir, and keeps secrets out of repository-mcp", async () => {
+  const noLogin = {
+    readClaudeLogin: async () => assert.fail("Claude login must not be read"),
+    readCodexLogin: async () => assert.fail("Codex login must not be read"),
+  };
+  const lookedUp: string[] = [];
+  let captured: Launch | undefined;
+  const local = {
+    recordHome: () => {},
+    runProvider: async (launch: Launch) => {
+      captured = launch;
+      throw new Error("fixture stops before running worker");
+    },
+  };
+  const executor = await localRepositoryExecutor(repository() as never, local as never, {
+    binary: async id => {
+      lookedUp.push(id);
+      return id === "git" ? git : `/fixture/${id}`;
+    },
+    providerEnvironment: (provider, privateHome, review) =>
+      repositoryProviderEnvironment(provider, privateHome, review, {
+        ...noLogin,
+        env: {
+          GEMINI_API_KEY: "gem-headless-secret-4444",
+          GOOGLE_API_KEY: "sdk-only-secret-must-drop",
+          ANTHROPIC_API_KEY: "anth-secret-must-drop",
+          MISSION_TOKEN: "daemon-secret-must-drop",
+        },
+      }),
+  });
+  const id = `executor-gemini-headless-${Date.now()}`;
+  for await (const _ of executor.dispatch({
+    version: 1, workloadId: id, attemptId: id, submissionId: id, idempotencyKey: id,
+    accounting: { callId: id, runId: id, purpose: "inspector_review", attempt: 1 },
+    execution: { provider: "gemini", model: "gemini-4-hydrogen-low", transport: "headless" },
+    prompt: "", images: [],
+    artifact: { locator: "fixture", digest: "c".repeat(64) },
+    policy: { version: 1, operations: [...REPOSITORY_OPERATION_IDS] },
+    budgets: { ...REPOSITORY_DEFAULT_BUDGETS, attemptMs: 30_000 },
+    deadline: Date.now() + 30_000,
+    cancellationGeneration: 0,
+    requiredCapability: "repository_evidence_v1",
+  }, new AbortController().signal)) {
+    // consume
+  }
+  assert.deepEqual(lookedUp, ["git", "agy"]);
+  assert.ok(captured);
+  assert.equal(captured.binary, "/fixture/agy");
+  assert.equal(captured.env.HOME, process.env.HOME || homedir());
+  assert.match(captured.env.MISSION_AGY_GEMINI_DIR ?? "", /agy-gemini-dir$/);
+  assert.notEqual(captured.env.MISSION_AGY_GEMINI_DIR, captured.cwd);
+  assert.equal(captured.env.GEMINI_API_KEY, "gem-headless-secret-4444");
+  assert.equal(captured.env.GOOGLE_API_KEY, undefined);
+  assert.equal(captured.env.ANTHROPIC_API_KEY, undefined);
+  assert.equal(captured.env.MISSION_TOKEN, undefined);
+  assert.deepEqual(captured.mcp.env, {});
+  assert.equal(captured.mcp.args.join(" ").includes("gem-headless-secret-4444"), false);
 });

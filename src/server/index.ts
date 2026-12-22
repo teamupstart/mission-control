@@ -102,6 +102,7 @@ import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
 import { createDaemonRetentionObserver, retentionNudgesEnabled, subscribeNativeLeaseReturns } from "./task-worktree-retention.ts";
 import { createDaemonWorktreeSweep, subscribeCleanupAttention, WORKTREE_HOLDING_DIR } from "./worktrees/automatic-cleanup-daemon.ts";
+import { recoverCleanupReceipts, unresolvedCleanup } from "./worktrees/cleanup-receipts.ts";
 import { createDaemonWorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
 import { createDaemonWorktreeCleanupQa } from "./worktrees/inbox-cleanup-qa.ts";
 import { SdkSupervisor } from "./sdk/supervisor.ts";
@@ -509,7 +510,7 @@ observeInjections((sessionId, text, origin) => {
 // Spoken inbox announcements, behind their preview: the review and report owners are handed this
 // announcer, which decides whether, in whose voice and in what words the speech manager hears it.
 const inboxAnnouncer = new InboxAnnouncer({
-  conversationQuestion: (...args) => voiceStateStore.conversation?.work.question(...args) ?? false,
+  conversationQuestion: (...args) => voiceStateStore.conversation?.question(...args) ?? false,
   registry, speakers: speakerStore, claims: announcementClaims, speech: () => voiceStateStore.speech,
   enabled: featureEnabled, config: getVoiceConfig, now: Date.now,
 });
@@ -751,6 +752,9 @@ const worktreeOperations = new WorktreeOperationsService(worktrees, {
   // Settings > Worktrees > Leftover checkouts. Ownership is read from the same rows every other
   // removal is driven by; local files go through the archive library's checkout preservation.
   leftovers: new WorktreeLeftovers({
+    unresolvedCleanup,
+    unfinishedArchive: path => archives.hasUnfinishedCapture(path),
+    ordinaryUseBlocker: path => tasks.leftoverUseBlocker(path),
     roots: { task: WORKTREES_DIR, check: CHECK_WORKTREES_DIR },
     tasks: () => registry.listTasks(),
     // A returned lease is history: its tree was confirmed back. Every other state still names
@@ -1065,6 +1069,7 @@ let stopPoller = () => {};
 const worktreeSweep = createDaemonWorktreeSweep({
   registry, worktrees, operations: worktreeOperations, tasks,
 });
+recoverCleanupReceipts();
 const worktreeInboxCleanup = createDaemonWorktreeInboxCleanup({
   registry, tasks, operations: worktreeOperations, sweep: worktreeSweep,
 });

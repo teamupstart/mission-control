@@ -203,6 +203,10 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
     { operation: "spawn", command: "launch.command", contract: "resolved-path-parameter", reason: "locator-resolved Git streams bounded index and untracked path records under macOS background QoS when available" },
     { operation: "spawn", command: "launch.command", contract: "resolved-path-parameter", reason: "the same Git reads literal object ids through a private batch wrapper under macOS background QoS when available" },
   ],
+  "src/server/workflows/persona-workload/gemini-agy-provider.ts": [
+    { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "locator-resolved Antigravity CLI verifies its version floor and paid login billing status under the workload's confined environment" },
+    { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "locator-resolved Antigravity CLI runs one isolated `agy acp --disable-telemetry` Local Inspector workload with a private `--gemini-dir`" },
+  ],
   "src/server/workflows/persona-workload/git.ts": [
     { operation: "spawn", command: "launch.command", contract: "resolved-path-parameter", reason: "bounded streaming inventory in the same isolated Git view under macOS background QoS when available" },
     { operation: "execFile", command: "launch.command", contract: "resolved-path-parameter", reason: "injected locator-resolved Git reads closed argv against a verified sparse view through a private bare wrapper under macOS background QoS when available" },

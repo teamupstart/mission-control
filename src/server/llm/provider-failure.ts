@@ -1,14 +1,15 @@
 import type { LlmRunnerId } from "@shared/llm.ts";
-import type { WorkloadBilling } from "@shared/repository-access.ts";
+import type { ProviderAuthFailureKind, WorkloadBilling } from "@shared/repository-access.ts";
 import { scrubSecrets } from "../util/scrub-secrets.ts";
 /** A failure emitted by a provider, rather than by the local runner or its timeout. */
 export type ProviderFailureKind = "retryable" | "token_exhausted" | "authentication" | "turn_limit";
 
-/** Usage and billing metadata accumulated before a multi-turn provider failure. */
+/** Usage, billing, and structured failure metadata preserved across the worker boundary. */
 export interface ProviderFailureTelemetry {
   usage?: Record<string, unknown>;
   actualModel?: string;
   billing?: WorkloadBilling;
+  authFailureKind?: ProviderAuthFailureKind;
 }
 
 /** Cross-provider review fallback supported for account exhaustion. */

@@ -1,5 +1,5 @@
-import { TaskSourceSync } from "./TaskSourceSync.tsx";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { InlineTaskSourceSync, pendingSourceReview, TaskSourceSync, TaskSourceSyncSetting } from "./TaskSourceSync.tsx";
+import { useEffect, useId, useMemo, useRef, useState, type ComponentProps } from "react";
 import { X } from "lucide-react";
 import { Icon } from "./Icon.tsx";
 import {
@@ -9,7 +9,7 @@ import {
 } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { pickableAgentTypes } from "@shared/harness-capabilities.ts";
-import { GEMINI_INTEGRATION_FLAG_ID, GITHUB_KIND_MAPPING_EDITOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, GITHUB_KIND_MAPPING_EDITOR_FLAG_ID, TASK_SOURCE_SYNC_REVIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import type { CheckoutRepository } from "@shared/github-repository.mjs";
 import {
@@ -851,6 +851,7 @@ export function SourceCard({
   onChange,
   onRemove,
   state,
+  syncReviewsInTab = false,
 }: {
   src: TaskSourceInstance;
   kindLabel: string;
@@ -862,6 +863,7 @@ export function SourceCard({
   onChange: (next: TaskSourceInstance) => void;
   onRemove: () => void;
   state: TaskSourcesState;
+  syncReviewsInTab?: boolean;
 }): React.JSX.Element {
   const { val, edit, commit, draft } = useDraftText();
   const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
@@ -1050,7 +1052,9 @@ export function SourceCard({
           write-back block below, which takes its kind's own settings from the SAME branch
           rather than opening a second one. */}
       {kindFields.sweep}
-      <TaskSourceSync src={src} state={state} onChange={onChange} />
+      {syncReviewsInTab ? <TaskSourceSyncSetting src={src} onChange={onChange} tabbed /> : (
+        <InlineTaskSourceSync src={src} state={state} onChange={onChange} />
+      )}
 
       <div className="ts-defaults">
         <p className="settings-group-label">What a swept task looks like</p>
@@ -1506,6 +1510,58 @@ function SourceDirectory({
   );
 }
 
+const SOURCE_DETAIL_TABS = ["configuration", "review"] as const;
+type SourceDetailTab = (typeof SOURCE_DETAIL_TABS)[number];
+
+function SourceDetail(props: ComponentProps<typeof SourceCard>) {
+  const { src, kindLabel, state } = props;
+  const enabled = useFeatureFlag(TASK_SOURCE_SYNC_REVIEW_FLAG_ID);
+  const [active, setActive] = useState<SourceDetailTab>("configuration");
+  const id = useId();
+  const buttons = useRef<Partial<Record<SourceDetailTab, HTMLButtonElement | null>>>({});
+  const reviews = (state.view?.sync ?? []).filter((review) => review.sourceId === src.id);
+  const pendingCount = reviews.filter(pendingSourceReview).length;
+  if (!enabled && active === "review") setActive("configuration");
+
+  return (
+    <>
+      {enabled && <div className="settings-tabs ts-detail-tabs" role="tablist" aria-label={nameOf(src, kindLabel)}>
+        {SOURCE_DETAIL_TABS.map((tab) => (
+          <button key={tab} type="button" className={`settings-tab${active === tab ? " is-active" : ""}`}
+            role="tab" id={`${id}-${tab}`} aria-selected={active === tab} aria-controls={`${id}-${tab}-panel`}
+            tabIndex={active === tab ? 0 : -1}
+            ref={(button) => { buttons.current[tab] = button; }}
+            onClick={() => setActive(tab)}
+            onKeyDown={(event) => {
+              let next: SourceDetailTab;
+              switch (event.key) {
+                case "Home": next = "configuration"; break;
+                case "End": next = "review"; break;
+                case "ArrowLeft":
+                case "ArrowRight": next = tab === "configuration" ? "review" : "configuration"; break;
+                default: return;
+              }
+              event.preventDefault();
+              setActive(next);
+              buttons.current[next]?.focus();
+            }}>
+            {tab === "configuration" ? "Configuration" : <>Sync review {pendingCount > 0 && <span className="ts-count">{pendingCount}</span>}</>}
+          </button>
+        ))}
+      </div>}
+      <div id={`${id}-configuration-panel`} role={enabled ? "tabpanel" : undefined}
+        aria-labelledby={enabled ? `${id}-configuration` : undefined} hidden={enabled && active !== "configuration"}>
+        <SourceCard {...props} syncReviewsInTab={enabled} />
+      </div>
+      {enabled && <div id={`${id}-review-panel`} role="tabpanel" aria-labelledby={`${id}-review`}
+        hidden={active !== "review"} tabIndex={0}>
+        <TaskSourceSync src={src} sourceName={nameOf(src, kindLabel)} reviews={reviews}
+          operation={state.syncOperations.get(src.id)} resolveReviews={state.resolveSyncReviews} />
+      </div>}
+    </>
+  );
+}
+
 export function TaskSourcesPanel({ state }: { state: TaskSourcesState }): React.JSX.Element {
   const { view, save, error } = state;
   const [repos, setRepos] = useState<string[]>([]);
@@ -1739,7 +1795,8 @@ export function TaskSourcesPanel({ state }: { state: TaskSourcesState }): React.
 
             <div className="ts-detail-col" data-anchor="task-sources/editor">
               {selected ? (
-                <SourceCard
+                <SourceDetail
+                  key={selected.id}
                   src={selected}
                   kindLabel={kinds.find((k) => k.kind === selected.kind)?.label ?? selected.kind}
                   status={view.status.find((s) => s.sourceId === selected.id)}

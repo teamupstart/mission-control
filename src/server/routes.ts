@@ -160,7 +160,7 @@ import { SessionTransferCoordinator } from "./session-transfers/coordinator.ts";
 import { getSessionTransfer, latestTransferForSource, runtimeTransferPredecessors, sessionTransferPage, transferSummary, transferForNote, transferForSource, transferRetiredSource } from "./session-transfers/store.ts";
 import { InspectorPrsStateSchema, RecheckSessionTransferSchema, ResolveSessionTransferSchema, SessionTransferQuerySchema } from "@shared/protocol.ts";
 import { taskHasWorktrees } from "@shared/task-repos.ts";
-import { ResolveSourceSyncSchema } from "@shared/task-source-sync.ts";
+import { ResolveSourceSyncBatchSchema, ResolveSourceSyncSchema, type SourceSyncResolution } from "@shared/task-source-sync.ts";
 import { sourceSyncReviews, resolveSourceSync } from "./task-sources/sync.ts";
 import { isActiveTask, isTerminalTask } from "@shared/task-status.ts";
 import { primaryActionTelemetry } from "./telemetry/primary-actions.ts";
@@ -466,6 +466,7 @@ import { advertisedDaemonCapabilities, LIVE_RUN_DRAINING_CODE } from "@shared/da
 import {
   HEADLESS_MODE_FLAG_ID,
   LEFTOVER_CHECKOUTS_FLAG_ID,
+  TASK_SOURCE_SYNC_REVIEW_FLAG_ID,
   AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { orderInspectorFindings } from "@shared/inspector-findings.ts";
@@ -9932,6 +9933,24 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!result.ok) return c.json(result, 409);
     return c.json({ ok: true, view: await taskSourcesView() });
   });
+
+  app.post("/api/task-sources/:id/sync/resolve",
+    requireFeature(TASK_SOURCE_SYNC_REVIEW_FLAG_ID),
+    bodyLimit({ maxSize: 128 * 1024, onError: (c) => c.json({ error: "Too many sync reviews in one request." }, 413) }),
+    async (c) => {
+      const parsed = await parseBody(c, ResolveSourceSyncBatchSchema);
+      if (!parsed.ok) return parsed.res;
+      const inst = taskSourceById(c.req.param("id"));
+      if (!inst) return c.json({ error: "no such task source" }, 404);
+      const { choice, reviews } = parsed.data;
+      const results: SourceSyncResolution[] = [];
+      // Resolve in order so dependency and task guards see each preceding acceptance.
+      for (const { taskId, version } of reviews) {
+        const result = await resolveSourceSync(inst, taskId, version, choice, tasks);
+        results.push({ taskId, error: result.ok ? null : result.error ?? "This review could not be resolved." });
+      }
+      return c.json({ results });
+    });
 
   /**
    * Replace the configured set.

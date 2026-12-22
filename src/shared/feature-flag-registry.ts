@@ -20,6 +20,7 @@ export const SETUP_TOURS_FLAG_ID = "setup-tours" as const;
 
 export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
 export const GITHUB_KIND_MAPPING_EDITOR_FLAG_ID = "github-kind-mapping-editor" as const;
+export const TASK_SOURCE_SYNC_REVIEW_FLAG_ID = "task-source-sync-review" as const;
 
 /**
  * Opt-in: Enable all (and so Alpha updates) never turns it on. The id moved from the retired
@@ -233,6 +234,14 @@ export const REMOTE_CONTROL_FLAG_ID = "remote-control" as const;
 export const WORK_STREAMS_FLAG_ID = "work-streams" as const;
 
 export const FEATURE_FLAGS = [
+  {
+    id: TASK_SOURCE_SYNC_REVIEW_FLAG_ID,
+    label: "Task source sync review",
+    description: "Review linked backlog updates in a separate Task sources tab and resolve selected items together.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["task sources", "backlog", "sync", "source updates", "bulk review", "conflicts"],
+  },
   {
     id: GITHUB_KIND_MAPPING_EDITOR_FLAG_ID,
     label: "GitHub task kind mapping editor",

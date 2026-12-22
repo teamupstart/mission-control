@@ -253,6 +253,7 @@ import type {
   TaskSourceRef,
   TaskSourcesView,
 } from "@shared/task-source.ts";
+import type { SourceSyncResolution, SourceSyncResolutionTarget } from "@shared/task-source-sync.ts";
 import type {
   PipelineActionRequest,
   PipelineActionResult,
@@ -3887,6 +3888,10 @@ export const api = {
   resolveTaskSourceSync: (id: string, taskId: string, version: string, choice: "source" | "local") =>
     post<ActionResult & { view: TaskSourcesView }>(
       `/api/task-sources/${encodeURIComponent(id)}/sync/${encodeURIComponent(taskId)}/resolve`, { version, choice },
+    ),
+  resolveTaskSourceSyncBatch: (id: string, reviews: SourceSyncResolutionTarget[], choice: "source" | "local") =>
+    post<ActionResult & { results: SourceSyncResolution[] }>(
+      `/api/task-sources/${encodeURIComponent(id)}/sync/resolve`, { reviews, choice },
     ),
   /** "Is this actually going to work?" - the question an empty sweep cannot answer. */
   preflightTaskSource: (id: string) =>

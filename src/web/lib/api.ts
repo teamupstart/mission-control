@@ -253,6 +253,7 @@ import type {
   TaskSourceRef,
   TaskSourcesView,
 } from "@shared/task-source.ts";
+import type { SourceSyncResolution, SourceSyncResolutionTarget } from "@shared/task-source-sync.ts";
 import type {
   PipelineActionRequest,
   PipelineActionResult,
@@ -799,7 +800,9 @@ export const fetchRepoIndex = () => fetchJson<RepoIndexView>("/api/repo-index");
  * `/api/skills` is one: nothing else reads any half of it, and the halves are only ever
  * rendered together.
  */
-export const fetchTaskSources = () => fetchJson<TaskSourcesView>("/api/task-sources/config");
+export const fetchTaskSources = (signal?: AbortSignal) => fetchJson<TaskSourcesView>("/api/task-sources/config", { signal });
+// The daemon applies a batch's reviews sequentially.
+const SOURCE_SYNC_BATCH_REQUEST_MS = 60_000;
 /**
  * The Conductor panel in one read: consent, detection, and per-repository health.
  *
@@ -3910,6 +3913,11 @@ export const api = {
   resolveTaskSourceSync: (id: string, taskId: string, version: string, choice: "source" | "local") =>
     post<ActionResult & { view: TaskSourcesView }>(
       `/api/task-sources/${encodeURIComponent(id)}/sync/${encodeURIComponent(taskId)}/resolve`, { version, choice },
+    ),
+  resolveTaskSourceSyncBatch: (id: string, reviews: SourceSyncResolutionTarget[], choice: "source" | "local") =>
+    post<ActionResult & { results: SourceSyncResolution[] }>(
+      `/api/task-sources/${encodeURIComponent(id)}/sync/resolve`, { reviews, choice },
+      { signal: AbortSignal.timeout(SOURCE_SYNC_BATCH_REQUEST_MS) },
     ),
   /** "Is this actually going to work?" - the question an empty sweep cannot answer. */
   preflightTaskSource: (id: string) =>

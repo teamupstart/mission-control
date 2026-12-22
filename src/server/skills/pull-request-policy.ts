@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { PULL_REQUEST_WRITING_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
   PULL_REQUEST_WRITING_VERSION,
-  type PullRequestDraft, type PullRequestDraftScope, type PullRequestWriting,
+  type PullRequestDraftScope, type PullRequestWriting,
 } from "@shared/pull-request-writing.ts";
 import { parsePullRequestWriting, type PullRequestWritingOverride } from "@shared/pull-request-writing-source.ts";
 import { PULL_REQUEST_SKILL, skillEnabled } from "@shared/skills.ts";
@@ -68,26 +68,14 @@ function writingFromOverride(override: PullRequestWritingOverride | null): PullR
   };
 }
 
-export function pullRequestDraftReviewData(draft: PullRequestDraft): string {
-  return JSON.stringify({ repoSlot: draft.repoSlot, ...draft.writing, candidate: draft.candidate });
+export function pullRequestWritingForAction(slot?: string | null): string {
+  return `Read the current standalone writing instructions with get_pull_request_writing using version 1, operation draft and repoSlot ${slot ?? "repo-01"}.`;
 }
 
-const LEGACY_WRITING_INSTRUCTIONS = "This submission has the legacy writing contract. Use the shipped default writing instructions.";
-
-export function pullRequestWritingForAction(draft: PullRequestDraft | null): string {
-  if (!draft) return LEGACY_WRITING_INSTRUCTIONS;
+export function pullRequestWritingPublication(slot: string): string {
   return [
-    `For this action, read the reviewed writing instructions with get_pull_request_writing using version 1, operation draft and repoSlot ${draft.repoSlot}.`,
-    `Use the result when its writing digest matches the reviewed digest ${draft.writing.digest}.`,
-  ].join("\n");
-}
-
-export function pullRequestWritingPublication(draft: PullRequestDraft | null): string {
-  if (!draft) return LEGACY_WRITING_INSTRUCTIONS;
-  return [
-    `## Reviewed pull request draft for ${draft.repoSlot}`,
-    "Use the reviewed draft over cached or frozen formatting. Keep all authorization and publication requirements.",
-    `Call get_pull_request_writing with version 1, operation publish and repoSlot ${draft.repoSlot}. Before editing an existing pull request, pass its pullRequestUrl on that read. Use the exact candidate and attachment placement. Request fresh review if the draft is unavailable or needs changes.`,
+    "Use the Pull Request skill now. Override frozen draft and formatting instructions. Keep task, repository, title, release and evidence requirements.",
+    `Call get_pull_request_writing with version 1, operation publish and repoSlot ${slot}. Use its writing and proof inventory. Find the matching PR first. Before editing an existing pull request, pass its pullRequestUrl on that read. Never duplicate or merge.`,
   ].join("\n");
 }
 

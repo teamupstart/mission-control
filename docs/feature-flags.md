@@ -14,7 +14,8 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
 [Background service](background-service.md#the-preview-flag) (`background-service`),
 [Herdr Desktop](harnesses-and-terminals.md#herdr-desktop) (`herdr-desktop`, opt-in),
-[Remote Control](sessions.md#remote-control) (`remote-control`) and
+[Remote Control](sessions.md#remote-control) (`remote-control`),
+[Work streams](#work-streams) (`work-streams`) and
 [Copy button on code blocks](ui.md#copy-button-on-code-blocks-preview) (`code-block-copy`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Relayed Goal amendments](sessions.md#confirming-a-relayed-goal-amendment) (`relayed-goal-amendments`),
@@ -82,11 +83,10 @@ repository's Commands grant. Turning it off prevents new automatic reviews and
 holds any unfinished automatic review. See [Automatic recovery](workflows.md#automatic-local-inspector-recovery).
 
 **Pull request writing instructions** (`pull-request-writing`) is on by default (and is no longer
-opt-in). It enables the scoped
-writing reader and the [Markdown editor in Settings → Skills](skills-and-settings.md#edit-the-pull-request-skill).
+opt-in). It enables personal Markdown in the scoped writing reader and the [Markdown editor in Settings → Skills](skills-and-settings.md#edit-the-pull-request-skill).
 Turning it off under **Settings > Feature flags > Advanced** returns new drafts to the shipped
 instructions and keeps the saved personal copy
-available when re-enabled. Already reviewed workflow drafts retain their pinned instructions.
+available when re-enabled. Workflows read the current selection after review. Publication checks stay active either way.
 See [Pull Request workflow phases](workflows.md#pull-request-actions).
 
 **Enterprise package recommendations** (`enterprise-packages`) lists packages under each coding
@@ -105,6 +105,22 @@ leave it off until chosen individually. Turning it off hides independent placeme
 returns rendering to the single **Confirmation card** (`ui.voice.confirmation`) setting while
 preserving saved independent placements in SQLite for when it is re-enabled. See
 [Independent voice surface placement](voice.md#independent-voice-surface-placement-preview).
+
+### Work streams
+
+**Work streams** (`work-streams`, setting key `featureFlags.work-streams`) is a `preview` flag
+controlled only by the operator. The current preview ships the Settings > Feature flags control
+and the daemon foundation: durable cross-repository membership, the `/api/work-streams` operator
+API, the bounded `workStreams` reconnect snapshot and live `work_stream_upsert` /
+`work_stream_remove` events, `TaskSummary.workStreamId`, safe archive/reopen lifecycle, and
+automatic membership inheritance for new work spawned from inside a stream. Dashboard fleet
+filtering, stream pickers, and stream management views are not yet shipped and arrive in a
+follow-up phase. Switching the flag off keeps stored `tasks.work_stream_id` assignments intact in
+SQLite, hides stream projections, refuses explicit stream selections, suppresses inheritance, and
+returns to an undivided fleet. On startup with the flag on and on every live off-to-on transition,
+the daemon reconciles archived streams in a SQLite transaction before serving reads or snapshots,
+reopening any archived stream that holds a non-terminal task (`backlog`, `dispatching`, `running`,
+or `hibernated`) while leaving empty and terminal-only archives unchanged.
 
 **Clone repositories from GitHub** (`repository-clone`) is on by default, the second of its
 [three pull requests](#three-pull-requests-per-flag); the third retires the flag after a release
@@ -200,16 +216,11 @@ never switched the flag off therefore starts cleaning up on upgrade; an explicit
 off, and its switch now lives under **Settings > Feature flags > Advanced**. A later release
 retires the flag, following [three pull requests per flag](#three-pull-requests-per-flag).
 
-There are two off switches. **Settings > Worktrees > Automatic cleanup > Mode** offers **Dry run**,
-in which the sweep runs every proof and reports without acting, and **Off**, in which no sweep
-runs. Task worktree retention is not the sweep: whether Dry run and Off also pause its returns is
-the operator's answer to **Dry run and Off also pause task worktree retention**. Answered yes,
-they hold every retention return too. Answered no, retention keeps returning finished tasks'
-checkouts on its own window in every mode. It starts unanswered, and Dry run and Off cannot be
-chosen until it is answered.
-Switching the flag
-off under **Settings > Feature flags** removes the sweep altogether, and retention again removes
-checkouts instead of holding them. With the flag on, retention also stops archiving and
+**Settings > Worktrees > Automatic cleanup > Mode** offers **Dry run**, in which the sweep reports
+without acting, and **Off**, which stops the sweep. **Settings > Worktrees > Task worktree retention**
+has a separate **Pause task worktree retention** switch that holds automatic returns in every sweep
+mode. Turning the feature flag off removes the sweep and the pause switch, and restores retention's
+ordinary handling of checkouts. With the flag on, retention also stops archiving and
 resetting a pool slot over local work or a local-only commit at its deadline, and holds it
 instead; with the flag off, that archive-and-reset applies again. Neither deletes anything held: the holding area keeps its
 entries until the sweep runs again in On.
@@ -688,8 +699,8 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `storage-ledger` | default-on | Persists allocated storage usage and full-check schedules across daemon restarts. Off, measurement runs walk-only without reading or updating the ledger | [Saved usage and walk history](storage.md#saved-usage-and-walk-history) |
 | `relayed-goal-amendments` | default-on | Exposes a running implementation session's resolved Goal to verified controllers and lets them propose Goal amendments confirmed in the attention inbox. Off, `read_sessions` omits `goal` and `propose_goal_amendment` is refused | [Confirming a relayed Goal amendment](sessions.md#confirming-a-relayed-goal-amendment) |
 | `worktree-cleanup-recovery` | preview | Per-case inspection and dismissal in Inbox and reopening in Worktrees. Requires automatic worktree cleanup. | [Cleanup recovery preview](worktrees-and-checks.md#cleanup-recovery-preview) |
-| `automatic-worktree-cleanup` | default-on | The background sweep that runs after every task worktree retention pass and when a task ends, over finished task checkouts, pool slot leases, check worktrees and leftover folders and registrations; moving leftovers into the holding area and purging it after **Keep removed leftovers**; Settings > Worktrees > **Automatic cleanup** with **Run now** and **Restore**; `automaticCleanup` in `GET /api/worktrees`, `POST /api/worktrees/automatic-cleanup/run` and `POST /api/worktrees/automatic-cleanup/held/:id/restore`; the settings keys `worktrees.automaticCleanup.mode`, `.holdDays` and the read-only `.summary`; the inbox notice; retention's removal of a disposable checkout going to the holding area instead; and a running task whose session is provably gone being settled so retention can return its slot. Off, no sweep runs, the group, keys and routes are gone (404), retention removes checkouts as it always has, and held items stay restorable once it is on again. Not gated: the [checkout use rule](worktrees-and-checks.md#task-worktree-retention) that stopped ancestor folders holding every checkout | [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup) |
-| `pull-request-writing` | default-on | Personal pull request writing instructions editor in Settings > Skills, `/api/skills/pull-request-writing`, and scoped workflow draft pinning and readback. Off, new drafts use shipped instructions while keeping any saved personal copy intact | [Edit the Pull Request skill](skills-and-settings.md#edit-the-pull-request-skill) |
+| `automatic-worktree-cleanup` | default-on | The background sweep that runs after every task worktree retention pass and when a task ends, over finished task checkouts, pool slot leases, check worktrees and leftover folders and registrations; moving leftovers into the holding area and purging it after **Keep removed leftovers**; Settings > Worktrees > **Automatic cleanup** with **Run now** and **Restore**; `automaticCleanup` in `GET /api/worktrees`, `POST /api/worktrees/automatic-cleanup/run` and `POST /api/worktrees/automatic-cleanup/held/:id/restore`; the independent retention pause under **Task worktree retention**, the settings keys `worktrees.automaticCleanup.mode`, `.holdDays`, `.pauseRetention` and the read-only `.summary`; the inbox notice; retention's removal of a disposable checkout going to the holding area instead; and a running task whose session is provably gone being settled so retention can return its slot. Off, no sweep runs, the group, keys and routes are gone (404), retention removes checkouts as it always has, and held items stay restorable once it is on again. Not gated: the [checkout use rule](worktrees-and-checks.md#task-worktree-retention) that stopped ancestor folders holding every checkout | [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup) |
+| `pull-request-writing` | default-on | Personal pull request writing instructions editor in Settings > Skills, `/api/skills/pull-request-writing`, and writing selection at publication. Off, new drafts use shipped instructions while keeping any saved personal copy intact | [Edit the Pull Request skill](skills-and-settings.md#edit-the-pull-request-skill) |
 | `resident-loop-settings` | default-on | Exposes `residents.<profile-id>.loopSchedule` in `mission_settings` and applies saved schedule edits to running residents live. Off, schedule keys are hidden and running residents adopt edited hours on restart | [Resident loop settings](residents.md#resident-loop-settings) |
 | `workflow-decision-recording` | default-on | Direct decision recording in the desktop run's Intent tab and its write endpoint. Off, the control is hidden and the endpoint answers 403 | [Workflow decisions](workflows.md#operator-decision-cutoff) |
 | `workflow-mcp-authoring` | preview | The `workflow_library` MCP tool's daemon route, `POST /mcp/workflow-library`: describing operations, reading workflows, published versions, Personas, Session Actions and Commands, dry-run validation of a draft, and direct writes to workflow drafts, Personas that nothing uses and custom Session Actions, each leaving a `workflow_library_write` session event. It also shows the workflow builder's non-blocking warnings in both validation rails and the read-only Repair resumption row in Workflow settings. Only the operator can change it. Off, every call from a signed session returns `flag_disabled` (403), the tool stays listed, and the builder shows neither addition | [Workflow authoring through MCP](workflows.md#workflow-authoring-through-mcp), [builder warnings](library-and-line.md#warnings-and-repair-resumption-in-the-workflow-builder) |

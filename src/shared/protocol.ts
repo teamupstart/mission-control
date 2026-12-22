@@ -1,6 +1,6 @@
 import {
   PullRequestDraftContestationSchema,
-  PullRequestDraftSchema,
+  PullRequestDraftSchema, PullRequestPublicationScopeSchema,
   PullRequestReviewBaseSchema,
 } from "./pull-request-writing.ts";
 import { LocalInspectorReviewSchema } from "./inspector-review.ts";
@@ -61,6 +61,12 @@ import {
 } from "./pipeline.ts";
 import { TaskSourcesConfigSchema } from "./task-source.ts";
 import { WORK_UNIT_ID_PATTERN } from "./work-unit.ts";
+import {
+  WORK_STREAM_COLORS,
+  WORK_STREAM_ID_PATTERN,
+  WORK_STREAM_NAME_MAX,
+  validateWorkStreamName,
+} from "./work-stream.ts";
 import { dependencyKey as dependencyInputKey } from "./task-dependency.ts";
 import { CHEAP_ACTIONS, DIVERGENCE_KINDS, SKIP_REASONS } from "./foreman.ts";
 import { FOREMAN_MODEL_ROLES } from "./foreman-models.ts";
@@ -1709,6 +1715,15 @@ export const DispatchSchema = z
      * An explicit workflow overrides that default; explicit null opts this task out.
      */
     workflowId: z.string().min(1).max(500).nullable().optional(),
+    /**
+     * Work stream membership (`ws_<ULID>`), or `null` / omitted for Default. Rejected while
+     * `work-streams` is off or when naming an archived or unknown stream.
+     */
+    workStreamId: z
+      .string()
+      .regex(WORK_STREAM_ID_PATTERN, "workStreamId must be a valid work stream id (ws_ and 26 Crockford base32 characters)")
+      .nullable()
+      .optional(),
     planStorage: TaskPlanStorageSchema,
     /**
      * Grill me first. Omitted follows the kind's default (`SkillsConfig.grillFirstKinds`);
@@ -2179,6 +2194,15 @@ const UpdateTaskFieldsSchema = z
       "Call sign: a short spoken name (1 to 40 characters) this task's session is listed under in Settings > Voice, for the operator to address it by once voice routing is available. Not the title. Null takes it off. A task launched with none is given a distinctive one if a safe name is free, and launches without one when every safe name is taken. A resident's task takes none",
     ),
     workflowId: z.string().min(1).max(500).nullable().optional(),
+    /**
+     * Work stream membership (`ws_<ULID>`), or `null` to move to Default. Annotation field,
+     * editable in any status (D8); excluded from MCP schemas until Phase 3.
+     */
+    workStreamId: z
+      .string()
+      .regex(WORK_STREAM_ID_PATTERN, "workStreamId must be a valid work stream id (ws_ and 26 Crockford base32 characters)")
+      .nullable()
+      .optional(),
     planStorage: TaskPlanStorageSchema,
     /** Grill me first. Provisioning intent, like `workflowId`. */
     grillFirst: z.boolean().optional(),
@@ -2227,6 +2251,8 @@ export const McpTaskConfigurationSchema = UpdateTaskFieldsSchema.omit({
   // Grill me first is the human's choice at dispatch; a task an agent files takes the
   // Settings default, so MCP neither advertises nor sets it.
   grillFirst: true,
+  // Phase 1 keeps stream selection operator-only; Phase 3 adds explicit MCP `workStream`.
+  workStreamId: true,
 }).strict();
 
 /** A separate route prevents older daemons from silently dropping task overrides. */
@@ -2247,6 +2273,8 @@ export const McpUpdateTaskSchema = UpdateTaskFieldsSchema.omit({
   repoRoot: true,
   extraRepoRoots: true,
   personaId: true,
+  // Phase 1 keeps stream moves operator-only; agents inherit automatically.
+  workStreamId: true,
 }).extend({
   repository: z.string().trim().min(1).optional(),
   additionalRepositories: z.array(z.string().trim().min(1)).max(MAX_TASK_EXTRA_REPOS).optional(),
@@ -2370,6 +2398,11 @@ export const BulkUpdateTasksSchema = z
         model: ModelIdSchema.nullable().optional(),
         effort: EffortLevelSchema.nullable().optional(),
         workflowId: z.string().min(1).max(500).nullable().optional(),
+        workStreamId: z
+          .string()
+          .regex(WORK_STREAM_ID_PATTERN, "workStreamId must be a valid work stream id (ws_ and 26 Crockford base32 characters)")
+          .nullable()
+          .optional(),
       })
       .refine(
         (o) => o.agent === undefined || o.effort == null || supportsEffort(o.agent, o.effort),
@@ -2410,7 +2443,51 @@ export type BulkDeleteTasks = z.infer<typeof BulkDeleteTasksSchema>;
  * change them in any status. A writer that awaits between reading a task and writing it back
  * carries these from the task as it reads then, or it undoes an edit that landed meanwhile.
  */
-export const TASK_ANNOTATION_FIELDS = ["priority", "labels", "callSign"] as const satisfies readonly (keyof UpdateTask & keyof Task)[];
+export const TASK_ANNOTATION_FIELDS = ["priority", "labels", "callSign", "workStreamId"] as const satisfies readonly (keyof UpdateTask & keyof Task)[];
+
+// ---- Work streams (operator API schemas) ----
+
+export const WorkStreamIdSchema = z
+  .string()
+  .regex(WORK_STREAM_ID_PATTERN, "workStreamId must be a valid work stream id (ws_ and 26 Crockford base32 characters)");
+
+export const WorkStreamColorSchema = z.enum(WORK_STREAM_COLORS);
+
+export const WorkStreamNameSchema = z
+  .string()
+  .max(WORK_STREAM_NAME_MAX * 4)
+  .transform((value, ctx) => {
+    const checked = validateWorkStreamName(value);
+    if (!checked.ok) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: checked.error });
+      return z.NEVER;
+    }
+    return checked.name;
+  });
+
+export const CreateWorkStreamSchema = z.object({
+  name: WorkStreamNameSchema,
+  color: WorkStreamColorSchema,
+});
+export type CreateWorkStream = z.infer<typeof CreateWorkStreamSchema>;
+
+export const UpdateWorkStreamSchema = z
+  .object({
+    name: WorkStreamNameSchema.optional(),
+    color: WorkStreamColorSchema.optional(),
+  })
+  .refine((o) => o.name !== undefined || o.color !== undefined, {
+    message: "empty work stream update",
+  });
+export type UpdateWorkStream = z.infer<typeof UpdateWorkStreamSchema>;
+
+export const CompleteWorkStreamSchema = z.object({
+  revision: z.string().min(1).max(256),
+  backlog: z.enum(["move-to-default", "cancel"]).optional(),
+  closeSessions: z.boolean().optional().default(false),
+  sessionIds: z.array(z.string().min(1).max(256)).max(200).optional(),
+});
+export type CompleteWorkStream = z.infer<typeof CompleteWorkStreamSchema>;
 
 /** True when this patch only re-describes a task, so no status guard applies. */
 export function isAnnotationOnlyUpdate(patch: UpdateTask): boolean {
@@ -4118,8 +4195,8 @@ const RecoveryDiffRetentionDaysSchema = z.number().int().min(RECOVERY_DIFF_RETEN
 export const WorktreesConfigSchema = z
   .object({
     taskRetentionDays: TaskRetentionDaysSchema.default(TASK_RETENTION_DEFAULT_DAYS),
-    /** Automatic worktree cleanup's mode and holding period. Read only while its preview is on. */
-    automaticCleanup: AutomaticCleanupConfigSchema.default({ mode: "on", holdDays: CLEANUP_HOLD_DEFAULT_DAYS, pauseRetention: null }),
+    /** Sweep mode, holding period and independent retention pause, gated together. */
+    automaticCleanup: AutomaticCleanupConfigSchema.default({ mode: "on", holdDays: CLEANUP_HOLD_DEFAULT_DAYS, pauseRetention: false }),
     recoveryDiffRetentionDays: RecoveryDiffRetentionDaysSchema.default(RECOVERY_DIFF_RETENTION_DEFAULT_DAYS),
     enabled: z.boolean().default(true),
     maxSlots: z
@@ -6284,6 +6361,12 @@ export const SpendModelUsageSchema = z.object({
   cacheRead: z.number().int().min(0).max(1_000_000_000),
   cacheWrite: z.number().int().min(0).max(1_000_000_000),
   reportedCostUsd: z.number().min(0).max(100_000).nullable(),
+  longContextTokens: z.object({
+    input: z.number().int().min(0).max(1_000_000_000),
+    output: z.number().int().min(0).max(1_000_000_000),
+    cacheRead: z.number().int().min(0).max(1_000_000_000),
+    cacheWrite: z.number().int().min(0).max(1_000_000_000),
+  }).optional(),
   quotaOnly: z.literal(true).optional(),
 });
 
@@ -8206,6 +8289,7 @@ export const CodeRabbitConfigSnapshotSchema = z.object({
   state: z.enum(["enabled", "disabled", "missing", "invalid", "unreadable"]), diagnostic: z.string().max(1000),
 });
 const WorkflowContextSnapshotFields = z.object({
+  pullRequestScope: PullRequestPublicationScopeSchema.nullable().optional(),
   pullRequestDraft: PullRequestDraftSchema.nullable().optional(),
   pullRequestDraftContestations: z.array(PullRequestDraftContestationSchema).max(10).optional(),
   pullRequestBase: PullRequestReviewBaseSchema.optional(),
@@ -10041,6 +10125,8 @@ export const EnsembleCreateInputSchema = z.object({
   strategyConfig: z.unknown().default({}),
   /** Optional post-selection Workflow handoff; the daemon resolves it to an immutable version. */
   workflow: EnsembleWorkflowPlacementSchema.nullable().default(null),
+  /** Optional open work stream id chosen at Ensemble Dispatch; null/absent means Default. */
+  workStreamId: WorkStreamIdSchema.nullable().optional(),
 });
 export type EnsembleCreateBody = z.infer<typeof EnsembleCreateInputSchema>;
 

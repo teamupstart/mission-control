@@ -25,7 +25,7 @@ function notify(
   body: string,
   tag: string,
   silent: boolean,
-  deepLink?: { workflowRunId?: string | null; ensembleId?: string | null; reportId?: string },
+  deepLink?: { workflowRunId?: string | null; ensembleId?: string | null; reportId?: string; openInput?: () => void },
   onOpenReport?: (reportId: string) => void,
 ): boolean {
   // Some platforms (e.g. Android Chrome) throw from `new Notification` even when
@@ -44,6 +44,8 @@ function notify(
       } else if (deepLink?.reportId) {
         // A report toast opens the inbox at its report.
         onOpenReport?.(deepLink.reportId);
+      } else {
+        deepLink?.openInput?.();
       }
       n.close();
     };
@@ -69,6 +71,7 @@ export interface NotifierDelivery {
   away: boolean | null;
   /** What a click on a report notification does, read when the click lands. */
   onOpenReport: (reportId: string) => void;
+  onOpenInput?: (sessionId: string) => void;
   /**
    * Author keys whose reports are muted: their report alerts are not raised. Read at delivery, so
    * a notification raised before the mute stays where it is, and still opens its report.
@@ -83,15 +86,17 @@ const DELIVER_AS_BEFORE: NotifierDelivery = { notify: null, away: false, onOpenR
  * is a fallback only for unavailable audio, never for Sound off or an intentionally throttled
  * chime.
  */
-function raiseBatch(alerts: Alert[], settings: AlertSettings, openReport: (reportId: string) => void): void {
+function raiseBatch(alerts: Alert[], settings: AlertSettings, openReport: (reportId: string) => void, openInput?: (sessionId: string) => void): void {
   if (alerts.length === 0) return;
   const severity = batchSeverity(alerts);
   const fallbackSound = settings.sound && playChime(severity) === "unavailable";
   if (settings.notifications && canNotify()) {
     for (const [index, a] of alerts.entries()) {
       const audible = fallbackSound && index === 0;
+      const inputSession = a.kind === "needs-input" ? a.sessionId : null;
       const delivered = notify(a.title, a.body, a.id, !audible, {
         workflowRunId: a.workflowRunId, ensembleId: a.ensembleId, reportId: a.reportId,
+        openInput: inputSession ? () => openInput?.(inputSession) : undefined,
       }, openReport);
       if (delivered && audible) recordFallbackSound(severity);
     }
@@ -250,6 +255,7 @@ export function useNotifier(
     const prev = prevRef.current ?? scope;
     prevRef.current = scope;
 
-    raiseBatch(detectAlerts(withKnownStalls(prev, scope), scope).filter(deliver), settings, openReport);
+    raiseBatch(detectAlerts(withKnownStalls(prev, scope), scope).filter(deliver), settings, openReport,
+      sessionId => deliveryRef.current.onOpenInput?.(sessionId));
   }, [scope, settings, ready]);
 }

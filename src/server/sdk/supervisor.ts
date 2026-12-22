@@ -4,6 +4,7 @@ import { managedRestoreState, managedDeparture } from "../managed-episodes.ts";
 import { factoryDispatchEnabled } from "../harness/factory.ts";
 import { dispatchHarnessUnavailable } from "../harness/dispatch-availability.ts";
 import { ResumeDeferred } from "../harness/restore-deferred.ts";
+import { FactoryDiagnostic, FactoryMissionToolsError } from "../factory-droid/diagnostics.ts";
 import { OPERATOR_INPUT_TOOLS } from "../ask-channel-prompt.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
@@ -181,6 +182,11 @@ function missionMcpForSession(
 /** The Mission MCP calls a launch is held to: Copilot's for a system resident, on either boundary. */
 function systemResidentMissionCalls(boundary: SystemResidentBoundary | undefined): readonly string[] | undefined {
   return boundary ? COPILOT_MISSION_MCP_TOOLS : undefined;
+}
+
+/** A system resident's calls, else the harness's own scoped subset; undefined keeps every tool. */
+function launchMissionCalls(agent: AgentType, boundary: SystemResidentBoundary | undefined): readonly string[] | undefined {
+  return systemResidentMissionCalls(boundary) ?? capabilitiesFor(agent).scopedMissionMcp?.calls;
 }
 
 /**
@@ -839,7 +845,7 @@ export class SdkSupervisor {
         effort: input.effort,
         advisorModel: input.advisorModel,
         permissionMode: input.permissionMode,
-        mcp: missionMcpForSession(input.mcp, id, systemResidentMissionCalls(boundary)),
+        mcp: missionMcpForSession(input.mcp, id, launchMissionCalls(input.agent, boundary)),
         ...(preapproved.length ? { preapprovedMissionTools: preapproved } : {}),
         ...(requiresInstalledMissionTools(input.agent, input.taskId) ? { missionToolsRequired: true } : {}),
         ...(capabilitiesFor(input.agent).missionTools?.mechanism === "installed-extension"
@@ -2378,7 +2384,8 @@ export class SdkSupervisor {
     // a session that launched perfectly well. A managed Pipeline cannot be on such a harness
     // in the first place (`supportsManagedPipelineHost`), so the branch below is unreachable
     // for one rather than weakened by this.
-    const harnessMcp = row.agent ? carriesMissionMcp(row.agent) : false;
+    const scopedMcp = capabilitiesFor(agent).scopedMissionMcp !== undefined;
+    const harnessMcp = row.agent ? carriesMissionMcp(row.agent) || scopedMcp : false;
     try {
       if (harnessMcp) {
         mcp = await (this.deps.missionMcpDescriptor ?? missionMcpDescriptor)(
@@ -2396,6 +2403,11 @@ export class SdkSupervisor {
         `[sdk] could not resolve Mission MCP while resuming ${row.id}:`,
         err instanceof Error ? err.message : String(err),
       );
+    }
+    // A conversation that launched with Mission tools must not silently resume without them.
+    if (scopedMcp && !mcp) {
+      cleanupDisposableAgentStateHome(stateHome);
+      throw new ResumeDeferred("its Mission Control tools could not be registered for the resume - rebuild with: npm run build");
     }
     if (task?.kind === "pipeline") {
       callerCredential = newPipelineCallerCredential();
@@ -2552,7 +2564,7 @@ export class SdkSupervisor {
           // did, even if somebody has since edited the task's pin.
           advisorModel: row.advisorModel,
           permissionMode: row.permissionMode,
-          mcp: missionMcpForSession(mcp, row.id, systemResidentMissionCalls(boundary)),
+          mcp: missionMcpForSession(mcp, row.id, launchMissionCalls(row.agent, boundary)),
           // Decided again from the task, like the resume of a terminal launch (`resumeContext`).
           ...(preapproved.length ? { preapprovedMissionTools: preapproved } : {}),
           ...(requiresInstalledMissionTools(row.agent, row.taskId) ? { missionToolsRequired: true } : {}),
@@ -2597,7 +2609,10 @@ export class SdkSupervisor {
         });
       } catch (error) {
         restoreFixed();
-        throw error;
+        // A slow or unreachable tool server says nothing about the saved conversation: retry the restore.
+        const transient = (error instanceof FactoryDiagnostic && error.code === "mission-tools-delayed")
+          || (error instanceof FactoryMissionToolsError && error.retryable);
+        throw scopedMcp && transient ? new ResumeDeferred(error.message) : error;
       }
       launched = handle;
       // A signal can arrive while a provider handshake is in flight. The handle is now ours,

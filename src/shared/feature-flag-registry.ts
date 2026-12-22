@@ -223,6 +223,14 @@ export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
  */
 export const REMOTE_CONTROL_FLAG_ID = "remote-control" as const;
 
+/**
+ * The one owner of the Work streams preview's id. While on, the daemon serves `/api/work-streams`,
+ * projects bounded work-stream summaries on SSE, reconciles non-terminal archived streams, and
+ * inherits membership automatically. Switching it off preserves stored memberships and returns to
+ * an undivided fleet. See `docs/feature-flags.md` and `docs/plans/work-streams/plan.md`.
+ */
+export const WORK_STREAMS_FLAG_ID = "work-streams" as const;
+
 export const FEATURE_FLAGS = [
   {
     id: GITHUB_KIND_MAPPING_EDITOR_FLAG_ID,
@@ -801,6 +809,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can turn on starting bound workflows from the unstarted-workflow notice.",
     keywords: ["foreman", "workflow", "stuck", "inbox", "submit", "unstarted", "bind chip", "foreman complete"],
+  },
+  {
+    id: WORK_STREAMS_FLAG_ID,
+    label: "Work streams",
+    description: "Group tasks and sessions across repositories into named streams, filter the fleet, and archive finished work. Switching this off keeps saved memberships and returns to an undivided fleet.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable or disable Work streams.",
+    keywords: ["work stream", "work streams", "stream", "group", "filter", "cross-repo", "archive", "default"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

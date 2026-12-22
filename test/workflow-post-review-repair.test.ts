@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 import {
@@ -1625,7 +1625,6 @@ test("PR #2369 regression: pre-handback CI fixes keep Inspector findings on insp
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { updateInspectorPr, upsertInspectorComment } = await import("../src/server/db.ts");
   const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
-  const { resolvePullRequestWriting } = await import("../src/server/skills/pull-request-policy.ts");
   setInspectorConfig({ enabled: true });
   assert.ok(applyFeatureFlagIntent({ kind: "flag", id: "pull-request-writing", enabled: true }));
   t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "pull-request-writing", enabled: false }); });
@@ -1779,15 +1778,6 @@ process.exit(1);
     const session = h.registry.getSession(h.sessionId)!;
     const bound = h.manager.createBinding({ workflowVersionId: h.versionId, sessionId: session.id });
     assert.ok(bound.ok);
-    const episode = h.registry.workEpisodeForSession(session.id)?.episodeId ?? session.id;
-    const canonicalCheckout = realpathSync(checkout);
-    const writing = resolvePullRequestWriting();
-    h.store.writeStagedPullRequestDraft(bound.value.id, {
-      episode, repoSlot: "repo-01", repoRoot: canonicalCheckout, checkout: canonicalCheckout, writing,
-    });
-    await h.manager.pullRequestWriting.stage(session, {
-      version: 1, repoSlot: "repo-01", candidate, digest: writing.digest,
-    });
 
     // Round 1 (representing round 22): Personas pass on a96 with a96Tree.
     const runId = await runToAction(h);
@@ -3018,7 +3008,6 @@ process.exit(1);
 
 test("publication readback retries a moved head and records it only when attribution proof succeeds", async (t) => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const { resolvePullRequestWriting } = await import("../src/server/skills/pull-request-policy.ts");
   const { updateInspectorPr } = await import("../src/server/db.ts");
   const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
   setInspectorConfig({ enabled: true });
@@ -3112,22 +3101,6 @@ process.exit(1);
     const session = h.registry.getSession(h.sessionId)!;
     const bound = h.manager.createBinding({ workflowVersionId: h.versionId, sessionId: session.id });
     assert.ok(bound.ok);
-    const episode = h.registry.workEpisodeForSession(session.id)?.episodeId ?? session.id;
-    const canonicalCheckout = realpathSync(checkout);
-    const writing = resolvePullRequestWriting();
-    h.store.writeStagedPullRequestDraft(bound.value.id, {
-      episode,
-      repoSlot: "repo-01",
-      repoRoot: canonicalCheckout,
-      checkout: canonicalCheckout,
-      writing,
-    });
-    await h.manager.pullRequestWriting.stage(session, {
-      version: 1,
-      repoSlot: "repo-01",
-      candidate,
-      digest: writing.digest,
-    });
 
     const runId = await runToAction(h);
     await waitFor(() => h.store.listDeliveries(runId).some((d) => d.state === "delivered"), "no PR action");
@@ -5620,11 +5593,14 @@ process.exit(1);
   await h.manager.sweepSessionActions(SETTLED());
   assert.equal(h.manager.retry(runId, { requestId: "adopt-base-a", nodeAttemptId: attemptId }, SETTLED()).ok, true);
   await waitFor(() => getInspectorPr(key) !== null, "repaired PR was not adopted");
-  await waitFor(() => h.store.getRun(runId)?.gateState != null, "PR action did not enter Inspector gate");
+  await waitFor(() => h.store.listEvents(runId).some(e => e.kind === "inspector_gate_entered"), "PR action did not enter Inspector gate");
 
   // Step 2: Before the final gate's first verification, main advances to BASE_B and Inspector
   // reviews repairedHead against BASE_B. The final gate must hold because publication verified BASE_A.
   currentRemoteBaseSha = BASE_B;
+  const advanced = JSON.parse(readFileSync(prFile, "utf8"));
+  advanced.data.repository.pullRequest.baseRefOid = BASE_B;
+  writeFileSync(prFile, JSON.stringify(advanced));
   const tFinal = deliveryTime + 60_000;
   await observeCleanInspectorReview(h, number, repairedHead, tFinal);
   updateInspectorPr(key, { baseRefName: "main", reviewedBaseSha: BASE_B, observedAt: tFinal }, tFinal);
@@ -6284,6 +6260,14 @@ process.exit(1);
   h.head.sha = repairedHead;
   h.contentTree.oid = repairedTree;
 
+  // The publication read and the Inspector observation must see the same repaired head.
+  const updated = JSON.parse(readFileSync(prFile, "utf8"));
+  const pull = updated.data.repository.pullRequest;
+  pull.headRefOid = repairedHead;
+  pull.baseRefOid = BASE_B;
+  pull.commits.nodes[0].commit.oid = repairedHead;
+  pull.commits.nodes[0].commit.tree.oid = repairedTree;
+  writeFileSync(prFile, JSON.stringify(updated));
   const tRepaired = deliveryTime + 50_000;
   await observeCleanInspectorReview(h, number, repairedHead, tRepaired);
   updateInspectorPr(key, { baseRefName: "main", reviewedBaseSha: BASE_B }, tRepaired);
@@ -6452,7 +6436,6 @@ test("moved-head publication holds when base commit changes between publication 
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { getInspectorPr, updateInspectorPr } = await import("../src/server/db.ts");
   const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
-  const { resolvePullRequestWriting } = await import("../src/server/skills/pull-request-policy.ts");
   setInspectorConfig({ enabled: true });
 
   const BASE_A = "aa".repeat(20);
@@ -6550,15 +6533,6 @@ process.exit(1);
       const session = h.registry.getSession(h.sessionId)!;
       const bound = h.manager.createBinding({ workflowVersionId: h.versionId, sessionId: session.id });
       assert.ok(bound.ok);
-      const episode = h.registry.workEpisodeForSession(session.id)?.episodeId ?? session.id;
-      const canonicalCheckout = realpathSync(checkout);
-      const writing = resolvePullRequestWriting();
-      h.store.writeStagedPullRequestDraft(bound.value.id, {
-        episode, repoSlot: "repo-01", repoRoot: canonicalCheckout, checkout: canonicalCheckout, writing,
-      });
-      await h.manager.pullRequestWriting.stage(session, {
-        version: 1, repoSlot: "repo-01", candidate, digest: writing.digest,
-      });
     }
 
     const runId = await runToAction(h);

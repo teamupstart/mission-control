@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -103,6 +104,15 @@ export function codexCatalogControlPath(home: string): string {
 /** Switch the next and later Codex catalog probes without changing daemon environment. */
 export function writeCodexCatalogMode(home: string, mode: FakeCodexCatalogMode): void {
   writeFileSync(codexCatalogControlPath(home), `${mode}\n`);
+}
+
+/** Present a GitHub identity to the daemon while keeping all Git transport local. */
+export function configureFixtureGitHubOrigin(repo: string, cwd: string, repository: string): void {
+  const git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args]);
+  const origin = join(repo, "..", "..", "origins", "demo-repo.git");
+  git("config", "core.sshCommand", `sh -c 'exec git upload-pack "$0"' '${origin.replaceAll("'", "'\\''")}'`);
+  git("config", "ssh.variant", "simple");
+  git("remote", "set-url", "origin", `ssh://git@github.com/${repository}.git`);
 }
 
 /**
@@ -811,7 +821,7 @@ if (argv[0] === "--version") {
   process.stdout.write(
     product.preflight === "gh-version"
       ? "gh version 2.98.0 (fake)\\n"
-      : "gh version 2.101.0 (fake)\\n",
+      : "gh version 2.101.0 (2026-09-15)\\nhttps://github.com/cli/cli/releases/tag/v2.101.0\\n",
   );
 } else if (command.startsWith("auth status")) {
   preflightRefusal("gh-auth");
@@ -1016,7 +1026,10 @@ if (argv[0] === "--version") {
     } }] } } : {}),
     isDraft: false, title: "CodeRabbit fixture PR", body: "", createdAt: pr.createdAt,
     ...(pr.mergeGate ? { mergeable: pr.mergeGate.mergeable ?? "MERGEABLE", reviewDecision: null,
-      commits: { nodes: [{ commit: { statusCheckRollup: { state: pr.mergeGate.checks } } }] } } : {}),
+      commits: { nodes: [{ commit: {
+        ...(pr.headTreeOid ? { oid: pr.headRefOid, tree: { oid: pr.headTreeOid } } : {}),
+        statusCheckRollup: { state: pr.mergeGate.checks },
+      } }] } } : {}),
     reviewThreads: pr.reviewThreads ?? { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
     comments: pr.issueComments ?? { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
     reviews: { nodes: [], pageInfo: { hasPreviousPage: false, startCursor: null } },

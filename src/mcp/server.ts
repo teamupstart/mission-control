@@ -1,5 +1,5 @@
 import {
-  PULL_REQUEST_WRITING_VERSION, PullRequestRepoSlotSchema, PullRequestWritingReadSchema, PullRequestWritingReadResultSchema, StagePullRequestDraftSchema,
+  PULL_REQUEST_WRITING_VERSION, PullRequestRepoSlotSchema, PullRequestWritingReadSchema, PullRequestWritingReadResultSchema,
 } from "@shared/pull-request-writing.ts";
 import { LAUNCH_CONTEXT_PARTS } from "@shared/home-dispatch.ts";
 import { launchContextAnswerText } from "@shared/launch-context-view.ts";
@@ -2636,7 +2636,7 @@ server.registerTool("get_pull_request_policy", {
   }
 });
 server.registerTool("get_pull_request_writing", {
-  description: "Read version 1 pull request writing instructions. Use draft before writing, or publish for a reviewed workflow handoff. Before editing an existing PR for a workflow, include its pullRequestUrl on the publish read so the daemon can verify its repository, branch and head.",
+  description: "Read version 1 pull request writing instructions. Use draft for standalone writing or publish for a delivered workflow handoff and its evidence inventory. Before editing an existing PR for a workflow, include its pullRequestUrl on the publish read so the daemon can verify its repository, branch and head.",
   inputSchema: PullRequestWritingReadSchema.shape,
   annotations: { readOnlyHint: false },
 }, async (input) => {
@@ -2646,17 +2646,6 @@ server.registerTool("get_pull_request_writing", {
     return textResult(JSON.stringify(PullRequestWritingReadResultSchema.parse(await response.json())));
   } catch (error) {
     return textResult(`Could not read pull request writing. Refresh Mission Control's tools and skill if the version is unavailable. ${String(error)}`, true);
-  }
-});
-server.registerTool("stage_pull_request_draft", {
-  description: "Stage the exact title, body and optional planned comment for your workflow's repository review. Use the digest from get_pull_request_writing. Pass optional contestations to dispute unsupported PR draft preflight findings with specific rationale and evidence references. This does not publish the pull request.",
-  inputSchema: StagePullRequestDraftSchema.shape,
-}, async (input) => {
-  try {
-    const response = await http("/mcp/pull-request-draft", "POST", input, true);
-    return textResult(await response.text(), !response.ok);
-  } catch (error) {
-    return textResult(`Could not stage pull request draft: ${String(error)}`, true);
   }
 });
 server.registerTool("schedule_next_iteration", {

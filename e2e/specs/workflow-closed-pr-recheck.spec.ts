@@ -9,7 +9,7 @@ import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
-import { writeGhPullRequests } from "../fixtures/fake-agents.ts";
+import { configureFixtureGitHubOrigin, writeGhPullRequests } from "../fixtures/fake-agents.ts";
 
 const EVIDENCE = artifactsDir("workflow-closed-pr-recheck");
 
@@ -42,7 +42,7 @@ test.use({ daemonEnv: { MISSION_INSPECTOR_POLL_MS: "3600000", MISSION_PR_POLL_MS
 
 const PR_NUMBER = 1494;
 const PR_KEY = `owner/repo#${PR_NUMBER}`;
-const PR_URL = `https://github.example/owner/repo/pull/${PR_NUMBER}`;
+const PR_URL = `https://github.com/owner/repo/pull/${PR_NUMBER}`;
 const FAILED_HEAD = "f".repeat(40);
 const FINDING = "Repair the edge before the gate can pass";
 
@@ -247,13 +247,13 @@ function strandAsClosed(daemon: DaemonHandle, runId: string): void {
 }
 
 /** Script what GitHub answers when the daemon reads this pull request. */
-function scriptGitHub(daemon: DaemonHandle, state: "OPEN" | "CLOSED" | "MERGED", head = FAILED_HEAD): void {
+function scriptGitHub(daemon: DaemonHandle, state: "OPEN" | "CLOSED" | "MERGED", head = FAILED_HEAD, cwd = daemon.repo): void {
   writeGhPullRequests(daemon.home, [{
-    cwd: daemon.repo,
+    cwd,
     url: PR_URL,
     number: PR_NUMBER,
     state,
-    headRefName: "feat/closed-pr",
+    headRefName: "feat/closed-pr", headRepository: "owner/repo",
     headRefOid: head,
     createdAt: new Date(Date.now() - 60_000).toISOString(),
     mergedAt: state === "MERGED" ? new Date().toISOString() : null,
@@ -606,6 +606,7 @@ function seedPublishedTreeMismatch(daemon: DaemonHandle, runId: string, head: st
     const parent = db.prepare("SELECT id, context_json FROM workflow_submissions WHERE run_id = ? ORDER BY round DESC LIMIT 1")
       .get(runId) as { id: string; context_json: string };
     const context = JSON.parse(parent.context_json);
+    context.session.branch = "feat/closed-pr";
     Object.assign(context.evidence, { headSha: FAILED_HEAD, contentTreeOid: "a".repeat(40), workingTreeDirty: false, workingTreeStatus: [] });
     delete context.evidence.publication;
     db.prepare("UPDATE workflow_submissions SET context_json = ? WHERE id = ?").run(JSON.stringify(context), parent.id);
@@ -626,6 +627,18 @@ function seedPublishedTreeMismatch(daemon: DaemonHandle, runId: string, head: st
     db.prepare("UPDATE inspector_comments SET github_url = ?, posted_at = ? WHERE pr_key = ?")
       .run(`${PR_URL}#discussion_r1576`, Date.now(), PR_KEY);
   });
+}
+
+// Both Inspector and publication verification query GitHub from the issued checkout.
+function scriptPublishedHead(daemon: DaemonHandle, runId: string, head: string) {
+  const cwd = withDaemonDb(daemon, db => {
+    const binding = db.prepare(`SELECT b.session_cwd FROM workflow_bindings b
+      JOIN workflow_runs r ON r.binding_id = b.id WHERE r.id = ?`).get(runId) as { session_cwd: string };
+    db.prepare("UPDATE inspector_prs SET cwd = ? WHERE key = ?").run(binding.session_cwd, PR_KEY);
+    return binding.session_cwd;
+  });
+  configureFixtureGitHubOrigin(daemon.repo, cwd, "owner/repo");
+  scriptGitHub(daemon, "OPEN", head, cwd);
 }
 
 // Issue #1574: the immutable gate state is seeded because publication and reviews are fake;
@@ -649,6 +662,7 @@ test("a published tree changed after review offers fresh review without another 
     const reviewedTree = parent.evidence.publication?.treeOid ?? parent.evidence.contentTreeOid;
     expect(reviewedTree).not.toBe(tree);
     const child = structuredClone(parent);
+    child.session.branch = "feat/closed-pr";
     Object.assign(child.evidence, { headSha: head, contentTreeOid: tree, workingTreeDirty: false });
     child.evidence.publication = { version: 1, treeOid: tree, unpublishedPaths: [],
       artifactProblems: [], pathsTruncated: false, localArtifacts: [] };
@@ -691,6 +705,7 @@ test("a published tree changed after review offers fresh review without another 
   const sessionId = withDaemonDb(daemon, (db) => (db.prepare(`SELECT b.session_id
     FROM workflow_bindings b JOIN workflow_runs r ON r.binding_id = b.id WHERE r.id = ?`)
     .get(runId) as { session_id: string }).session_id);
+  scriptPublishedHead(daemon, runId, head);
   // Drive the session update that raced the old synthetic fixture on loaded CI runners.
   await api(daemon, `/api/sessions/${encodeURIComponent(sessionId)}/rename`, { name: "Published tree needs review" });
   await expect.poll(() => withDaemonDb(daemon, (db) => (db.prepare(
@@ -731,7 +746,7 @@ test("current-head findings remain visible as a repair packet across the publish
   const head = execFileSync("git", ["-C", daemon.repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const tree = execFileSync("git", ["-C", daemon.repo, "rev-parse", "HEAD^{tree}"], { encoding: "utf8" }).trim();
   seedPublishedTreeMismatch(daemon, runId, head, tree);
-  scriptGitHub(daemon, "OPEN", head);
+  scriptPublishedHead(daemon, runId, head);
   await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
   const checkAgain = dashboard.locator("header.wf-run-head").getByRole("button", { name: "Check again" });
   await expect(checkAgain).toBeVisible();

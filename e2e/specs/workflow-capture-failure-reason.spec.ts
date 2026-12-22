@@ -317,13 +317,8 @@ test(`capture refusal explains ${automatic ? "automatic same-round recovery" : "
           },
         }), runId));
       await dashboard.reload();
-      await expect(header).toContainText(
-        state === "pending"
-          ? "Automatic pull request draft repair 1 of 3 asks the session to stage the required pull request draft"
-          : state === "stalled"
-            ? "no draft was staged within 15 minutes"
-            : "Automatic pull request draft repair stopped after 3 attempts",
-      );
+      await expect(header).toContainText("Your move");
+      await expect(header).not.toContainText("Automatic pull request draft repair");
     }
     withDaemonDb(daemon, (db) => db.prepare("UPDATE workflow_runs SET current_phase = 'image_evidence_capture', gate_state_json = ? WHERE id = ?").run(originalGate, runId));
     await dashboard.reload();

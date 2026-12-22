@@ -46,9 +46,6 @@ const {
   CompactionSchema,
   CriterionReconciliationSchema,
   CriterionFulfillmentSchema,
-  PullRequestDraftAssessmentSchema,
-  PullRequestDraftModelAssessmentSchema,
-  PullRequestDraftAttributionAuditSchema,
 } = await import(
   "../src/server/workflows/context.ts"
 );
@@ -95,9 +92,6 @@ const SCHEMAS = [
   { identifier: "CompactionSchema", schema: CompactionSchema },
   { identifier: "CriterionFulfillmentSchema", schema: CriterionFulfillmentSchema },
   { identifier: "CriterionReconciliationSchema", schema: CriterionReconciliationSchema },
-  { identifier: "PullRequestDraftAssessmentSchema", schema: PullRequestDraftAssessmentSchema },
-  { identifier: "PullRequestDraftModelAssessmentSchema", schema: PullRequestDraftModelAssessmentSchema },
-  { identifier: "PullRequestDraftAttributionAuditSchema", schema: PullRequestDraftAttributionAuditSchema },
   { identifier: "ConsensusResultSchema", schema: ConsensusResultSchema },
   { identifier: "BestOfNComparisonResultSchema", schema: BestOfNComparisonResultSchema },
   { identifier: "PanelBallotSchema", schema: PanelBallotSchema },

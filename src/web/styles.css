@@ -50589,19 +50589,6 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 .background-service-actions { display: flex; gap: 8px; margin: 8px 0; }
 .background-service-consent li { margin-bottom: 8px; }
 
-/* Settings > Worktrees > Automatic cleanup: the retention question, asked before Dry run or Off. */
-.wt-sweep-ask {
-  background: var(--bg-2);
-  border: 1px solid color-mix(in oklab, var(--wt-attention) 34%, var(--border));
-  border-radius: 10px;
-  margin: 4px 0 12px;
-  padding: 11px 13px;
-}
-
-.wt-sweep-ask p { color: var(--muted); font-size: 12px; margin: 0; }
-.wt-sweep-ask p strong { color: var(--fg); }
-.wt-sweep-ask-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-
 /* Backlog delete confirmation + optional upstream source closure / recovery modal.
    Horizontal inset stays owned by `.modal` / `.modal-head` / `.modal-body` / `.modal-foot`. */
 .backlog-delete-modal {

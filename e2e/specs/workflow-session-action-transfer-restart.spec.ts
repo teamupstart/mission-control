@@ -37,11 +37,6 @@ import { test, expect } from "../fixtures/test.ts";
 
 test.use({ daemonEnv: { MC_E2E_TERMINAL_BOUNDARY: "1", MC_E2E_RESUME_TOOLS: "1", MISSION_POLL_MS: "100" } });
 
-// Keep pull-request-writing off so the transfer-restart PR action spec does not block on PR-draft preflight.
-test.beforeEach(async ({ daemon }) => {
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "pull-request-writing", enabled: false }, "PUT");
-});
-
 const EVIDENCE = artifactsDir("workflow-session-action-transfer-restart");
 /** Two full observer sweeps (15 s each) and change, while discovery keeps missing the session. */
 const FLAPPING_MS = 40_000;

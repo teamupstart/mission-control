@@ -1,4 +1,6 @@
 import { repositoryCredentialKeys, type ReviewCredentialRequest } from "./credentials.ts";
+import { geminiSdkCredentialDigest, recordGeminiAuthFailure, recordGeminiAuthVerified } from "../../llm/gemini-auth-state.ts";
+import { geminiGenAiAuth } from "../../llm/gemini-sdk.ts";
 import { ProviderFailure } from "../../llm/provider-failure.ts";
 import { LiveRunDraining } from "../../live-run.ts";
 import { FIXED_OS_EXECUTABLES } from "../../executables/catalog.ts";
@@ -184,6 +186,7 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
     let actualModel: string | undefined;
     let billing: WorkloadBilling | undefined;
     let providerLaunched = false;
+    let sdkCredentialDigest: string | undefined;
     let result: PersonaWorkloadResult = {
       status: "failed",
       code: "artifact_unavailable",
@@ -210,11 +213,21 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
       await mkdir(privateHome, { mode: 0o700 });
       result = { status: "failed", code: "provider_unavailable" };
       const auth = await this.options.providerEnvironment(
-        request.execution.provider, privateHome, { credentials: job.sinks?.credentials, deadline: request.deadline },
+        request.execution.provider,
+        privateHome,
+        {
+          credentials: job.sinks?.credentials,
+          deadline: request.deadline,
+          transport: request.execution.transport,
+        },
       );
       const allowed = new Set(repositoryCredentialKeys(request.execution.provider));
       if (Object.keys(auth).some((k) => !allowed.has(k)))
         throw Error("Unexpected provider credential family");
+      if (request.execution.provider === "gemini" && request.execution.transport === "sdk") {
+        const sdkAuth = geminiGenAiAuth(auth);
+        if (sdkAuth) sdkCredentialDigest = geminiSdkCredentialDigest(sdkAuth, auth);
+      }
       job.controller.signal.throwIfAborted();
       result = { status: "failed", code: "artifact_unavailable" };
       lease = await this.options.materializer.materialize(
@@ -409,6 +422,18 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
           ...(finalActualModel ? { actualModel: finalActualModel } : {}),
           ...(finalBilling ? { billing: finalBilling } : {}),
         };
+      }
+      if (
+        request.execution.provider === "gemini" &&
+        request.execution.transport === "sdk" &&
+        providerLaunched &&
+        sdkCredentialDigest
+      ) {
+        if (result.status === "completed") {
+          recordGeminiAuthVerified("sdk", sdkCredentialDigest);
+        } else if (result.status === "failed" && result.providerFailure === "authentication") {
+          recordGeminiAuthFailure("sdk", "authentication", result.diagnostic ?? result.code, sdkCredentialDigest);
+        }
       }
       emit({ type: "terminal", capability: request.requiredCapability, result });
       job.terminal = true;

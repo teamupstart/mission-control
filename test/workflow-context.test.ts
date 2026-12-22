@@ -976,13 +976,6 @@ test("intent fingerprints include only goals and genuine decision content", () =
       repositoryScope: "all" as const,
       links: [],
     }],
-    evidenceMetadata: [{
-      clientItemId: "changed-evidence",
-      kind: "artifact" as const,
-      caption: "Different evidence",
-      repositoryScope: "all",
-      exitCode: 0,
-    }],
   };
   assert.equal(workflowIntentFingerprint(sameIntent), workflowIntentFingerprint(raw));
   assert.notEqual(

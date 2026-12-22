@@ -50,6 +50,7 @@ export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
 export const REMOTE_CONTROL_FLAG_ID = "remote-control" as const;
 export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_MCP_AUTHORING_FLAG_ID = "workflow-mcp-authoring" as const;
+export const WORK_STREAMS_FLAG_ID = "work-streams" as const;
 
 // Replaces only the registry module in reader tests.
 export const FEATURE_FLAGS = [

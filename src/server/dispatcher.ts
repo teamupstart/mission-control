@@ -375,7 +375,6 @@ export class Dispatcher {
       repoSetupRecheck?: typeof repoSetupLaunchRecheck;
       /** Server-owned immutable graph check; kept injectable so this launch layer stays DB-free. */
       workflowEvidenceEnabled?: (task: Pick<Task, "kind" | "workflowId">) => boolean;
-      workflowPullRequestDraftEnabled?: (task: Pick<Task, "kind" | "workflowId">) => boolean | undefined;
       /**
        * Fired once, when a task first acquires the session it will run on.
        *
@@ -688,7 +687,6 @@ export class Dispatcher {
         return;
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
-      const workflowPullRequestDraft = this.deps.workflowPullRequestDraftEnabled?.(task);
       // Read once per launch: the requirement, the prompt's guidance and the SDK pre-approval agree
       // even if the preview is toggled while this launch provisions.
       const editableIntent = featureEnabled(EDITABLE_INTENT_FLAG_ID);
@@ -994,7 +992,6 @@ export class Dispatcher {
           grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
           repoSetupFirstStep: repoSetup?.firstStepBlock ?? null,
           workflowEvidence,
-          workflowPullRequestDraft,
           planDiscovery,
           editableIntent,
           // A stacked launch was just pinned to its prerequisite's open pull request, so the
@@ -2538,9 +2535,13 @@ export class Dispatcher {
     // nothing could honour.
     // `missionTools`, not the machine-wide `mcp` registration: Gemini on agy has no such
     // registration and still takes Mission's server per session (`carriesMissionMcp`).
-    const mcp = carriesMissionMcp(task.agent)
+    const scopedMcp = capabilitiesFor(task.agent).scopedMissionMcp !== undefined;
+    const mcp = carriesMissionMcp(task.agent) || scopedMcp
       ? await (this.deps.missionMcpDescriptor ?? missionMcpDescriptor)(wt.path, stateHome)
       : null;
+    if (scopedMcp && !mcp) {
+      throw new Error("Mission Control's MCP server is not built, so this session cannot register its tools - run: npm run build");
+    }
     // Installed-extension harnesses already passed missionToolsAvailability before
     // provisioning. Pi's inspectMissionMcpTools handshake requires every MISSION_MCP_TOOLS
     // entry, including plan/scout tools, so this covers every kind without an MCP descriptor.

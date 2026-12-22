@@ -28,6 +28,30 @@ const object = z.object({}).loose();
 const BUILTIN_NAMES = new Set(["Execute", "Read", "LS", "Glob", "Grep", "Edit", "Create", "ApplyPatch", "WebSearch", "FetchUrl", "Task", "TaskOutput", "TodoWrite"]);
 const CREDENTIAL_LINE = /(?:\b(?:api[-_ ]?key|(?:access|refresh|auth)[-_ ]?token|password|secret|authorization)\s*["']?\s*[:=]|\bBearer\s|\b[a-z][\w+.-]{0,20}:\/\/[^\s/]+@)/i;
 
+// A quoted key ending in "token" (including a bare "token") followed by : or =.
+const TOKEN_FIELD = /["'][\w-]*token["']\s*[:=]/i;
+// Case-sensitive so prose like "basic usage" is untouched.
+const BASIC_PAYLOAD = /\bBasic\s+([A-Za-z0-9+/_-]{3,}={0,2})(?![\w+/=-])/g;
+
+// A Basic credential is base64("user:password") (RFC 7617: UTF-8, empty user allowed), so decode
+// the payload instead of guessing from its length or capitals: "YTpi" is a credential, while
+// "HTTPS" and "XMLHttpRequest" decode to bytes that are not text with a colon.
+const UTF8 = new TextDecoder("utf-8", { fatal: true });
+function isBasicCredential(payload: string): boolean {
+  let decoded: string;
+  try { decoded = UTF8.decode(Buffer.from(payload, "base64")); } catch { return false; }
+  return decoded.includes(":") && !/[\p{Cc}\p{Cs}\u{FFFD}]/u.test(decoded);
+}
+
+function holdsBasicCredential(line: string): boolean {
+  for (const match of line.matchAll(BASIC_PAYLOAD)) if (isBasicCredential(match[1]!)) return true;
+  return false;
+}
+
+function holdsCredentialLine(line: string): boolean {
+  return CREDENTIAL_LINE.test(line) || TOKEN_FIELD.test(line) || holdsBasicCredential(line);
+}
+
 function visible(value: Record<string, unknown>): boolean {
   return !value.hidden && !value.private && !value.hiddenFromUserViews && !value.modelOnly &&
     (value.visibility === undefined || value.visibility === "both" || value.visibility === "user_only");
@@ -51,7 +75,7 @@ export function factoryProse(text: string, key: string, partial = false): string
   return clean.split("\n").map((line) => {
     // Also mask an echoed prefix if Droid disconnects or we hit the display limit mid-key.
     const possibleKey = key && (line.includes(key) || (key.length > 8 && line.includes(key.slice(0, 8))));
-    return possibleKey || holdsSecretShape(line) || CREDENTIAL_LINE.test(line) ? "[Factory output redacted]" : line;
+    return possibleKey || holdsSecretShape(line) || holdsCredentialLine(line) ? "[Factory output redacted]" : line;
   }).join("\n");
 }
 

@@ -8,7 +8,7 @@ import type { WorkflowRunSummary } from "../workflow.ts";
 import { workflowAttentionMoves } from "../workflow-recovery-moves.ts";
 import { RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, type ResidentRunSummary } from "../residents.ts";
 import type { EnsembleSummary, TaskEnsembleLink } from "../ensemble.ts";
-import type { ReviewItem, Session, SessionContextNotice, SessionControlRequestView, Task } from "../types.ts";
+import type { PaneDialog, ReviewItem, Session, SessionContextNotice, SessionControlRequestView, Task } from "../types.ts";
 import {
   pipelineCommissionAttention,
   pipelineCommissionAttentionEntries,
@@ -149,6 +149,7 @@ export type AttentionItem =
       session: Session;
       /** The run clause when the session is an ensemble member, null for an ordinary one. */
       context: string | null;
+      policy: ReturnType<typeof dialogPolicy>;
       /** The question the menu answers, when the parse found one above the rows. */
       prompt: string | null;
     }
@@ -457,7 +458,7 @@ export interface AttentionInput {
   workflowRuns?: readonly WorkflowRunSummary[];
   residentRuns?: readonly ResidentRunSummary[];
   sessions: readonly Session[];
-  /** Live session lookup for reviews when the caller keeps system residents out of fleet rows. */
+  /** Live session lookup for reviews and required dialogs when the caller keeps system residents out of fleet rows. */
   reviewSessions?: readonly Session[];
   /** Reviews from the daemon. Only pending reviews with a live, non-settling session are listed. */
   reviews: readonly ReviewItem[];
@@ -597,11 +598,12 @@ export function attentionDismissalKeys(item: AttentionItem): AttentionDismissalK
     case "ensemble_decision":
       return [{ itemId: item.id, occurrence: "" }];
     case "session_dialog": {
+      const dialog = activePaneDialog(item.session);
+      if (item.policy !== "optional") return [];
       // Each option's number with its label, as `dialogIdentity` reads a menu: the same labels
       // renumbered pick different rows, so that is a different menu. Not `dialogIdentity`
       // itself, which also counts a driver dialog's request id - a new id for the same
       // question asked again would bring back a menu the operator dismissed.
-      const dialog = activePaneDialog(item.session);
       return [{
         itemId: item.id,
         occurrence: occurrenceOf(
@@ -1003,30 +1005,10 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     items.push(item);
   }
 
-  // (3) Any session parked on a TUI/driver menu. A deep link, not an answer surface: a pane
-  // dialog and a review are two wire protocols, and only the review's is session-agnostic
-  // today. NOT deduplicated against section 2 - a session can hold both, and answering one
-  // does not clear the other.
-  //
-  // This used to be `s.task?.ensemble && activePaneDialog(s)`, on the reasoning that an
-  // ordinary session parked on a menu "is already amber on the fleet and is not duplicated
-  // here" (phase-4 dossier 5.1(c)). That reasoning assumed the two pulse segments were meant
-  // to describe different sets. They are meant to describe different UNITS of the same set,
-  // and under the narrow filter a lone session sitting on a permission prompt - the most
-  // definitively blocked thing the board can show - produced `1 need you` beside an inbox
-  // that opened empty.
-  const dialogs = input.sessions
-    .filter((s) => activePaneDialog(s))
-    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1));
-  for (const session of dialogs) {
-    represented.add(session.id);
-    items.push({
-      kind: "session_dialog",
-      id: `dialog:${session.id}`,
-      session,
-      context: contextFor(session),
-      prompt: activePaneDialog(session)?.prompt ?? null,
-    });
+  // (3) A review and a live menu can coexist. Each needs its own answer.
+  for (const item of dialogItems(reviewSessions, contextFor, sessionById)) {
+    represented.add(item.session.id);
+    items.push(item);
   }
 
   // (4) and (5) Pipelines whose lifecycle or engine stopped for a person.
@@ -1159,7 +1141,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   for (const session of blocked) {
     items.push({
       kind: "session_blocked",
-      id: `blocked:${session.id}`,
+      id: blockedSessionItemId(session.id),
       session,
       context: contextFor(session),
       activity: (session.task && residentPauses.get(session.task.id)) || session.activity,
@@ -1315,6 +1297,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   const categories = input.categories;
   const listed = categories && Object.values(categories).includes(false)
     ? items.filter((item) => {
+        if (item.kind === "session_dialog" && item.policy !== "optional") return true;
         const category = INBOX_CATEGORY_OF_KIND[item.kind];
         return category === null || inboxCategoryOn(categories, category);
       })
@@ -1343,6 +1326,55 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   return { items: visible, total, toRead, snoozedStuck, ...extra };
 }
 
+/**
+ * An approval must stay reachable until answered or withdrawn. A terminal exposes no
+ * reliable kind, so keep every single-choice menu with actual options. Never infer an
+ * approval (or a safe answer) from an agent's wording.
+ */
+function dialogPolicy(dialog: PaneDialog): "permission" | "required" | "optional" {
+  switch (dialog.kind) {
+    case "permission":
+    case "approval":
+    case "trust":
+      return "permission";
+    case "plan":
+      return "required";
+    case "question":
+      return dialog.operatorInboxOnly ? "required" : "optional";
+    case undefined:
+      return dialog.operatorInboxOnly || (!dialog.multiSelect && dialog.options.length > 0) ? "required" : "optional";
+  }
+}
+
+/** Without a fleet lookup only required dialogs can be shown, even during dismissal recovery. */
+function dialogItems(
+  sessions: readonly Session[],
+  contextFor: (session: Session) => string | null,
+  fleet?: ReadonlyMap<string, Session>,
+) {
+  return sessions.flatMap(session => {
+    const dialog = activePaneDialog(session);
+    if (!dialog) return [];
+    const policy = dialogPolicy(dialog);
+    if (policy === "optional" && !fleet?.has(session.id)) return [];
+    return [{
+      kind: "session_dialog" as const,
+      id: `dialog:${session.id}`,
+      policy,
+      session,
+      context: contextFor(session),
+      prompt: dialog.prompt ?? null,
+    }];
+  }).sort((a, b) =>
+    Number(b.policy === "permission") - Number(a.policy === "permission") ||
+    (a.session.name < b.session.name ? -1 : a.session.name > b.session.name ? 1 : a.id < b.id ? -1 : 1));
+}
+
+/** A hook can announce a wait before the session supplies its answerable menu. */
+export function blockedSessionItemId(sessionId: string): string {
+  return `blocked:${sessionId}`;
+}
+
 function controlRequestItems(sessions: readonly Session[]) {
   return sessions.flatMap((session) => {
     const ask = session.sessionControlRequest;
@@ -1361,7 +1393,7 @@ const NOTHING_DISMISSED: ReadonlyMap<string, string> = new Map();
 /**
  * The fold while the operator's dismissals are unknown: still loading, or unreadable for as long
  * as the read keeps failing. Every row that can be dismissed is held back, because drawing one
- * over "nothing dismissed" would bring back rows the operator hid. Session control requests and reports have their
+ * over "nothing dismissed" would bring back rows the operator hid. Required dialogs, session control requests and reports have their
  * own resolution actions and stay available while dismissals load.
  *
  * `rules` is the `inbox-title-bar` flag's: its `categories` leave out a category that is off,
@@ -1376,6 +1408,7 @@ export function foldWhileDismissalsUnknown(
   controlRequestSessions: readonly Session[] = [],
   mutedAuthors?: ReadonlySet<string>,
   rules?: {
+    reviewSessions?: readonly Session[];
     categories?: InboxCategories; inboxRules?: boolean; launchFailureTasks?: readonly Task[];
     voiceReplies?: readonly VoiceReplyItem[]; mutedReplySpeakers?: ReadonlySet<string>;
     focusedInbox?: boolean; pairedReplyIds?: ReadonlySet<string>; replyExpiresBefore?: number;
@@ -1396,6 +1429,8 @@ export function foldWhileDismissalsUnknown(
     ...(rules?.replyExpiresBefore !== undefined ? { replyExpiresBefore: rules.replyExpiresBefore } : {}),
   });
   const requests = inboxCategoryOn(rules?.categories, "sessionControl") ? controlRequestItems(controlRequestSessions) : [];
-  const held = { ...reportFold, items: [...requests, ...reportFold.items], total: requests.length };
+  const dialogs = dialogItems(rules?.reviewSessions ?? controlRequestSessions, session =>
+    session.task?.ensemble ? ensembleRunContext(session.task.ensemble, null) : null);
+  const held = { ...reportFold, items: [...requests, ...dialogs, ...reportFold.items], total: requests.length + dialogs.length };
   return rules?.inboxRules ? { ...held, snoozedStuck: [] } : held;
 }

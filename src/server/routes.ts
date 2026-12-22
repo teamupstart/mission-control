@@ -2,7 +2,7 @@ import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { SkillsConfigPatchSchema } from "@shared/skills-config.ts";
 import {
   PULL_REQUEST_WRITING_MAX_BYTES, PullRequestRepoSlotSchema,
-  PullRequestWritingReadSchema, StagePullRequestDraftSchema,
+  PullRequestWritingReadSchema,
 } from "@shared/pull-request-writing.ts";
 import { PullRequestWritingUpdateSchema } from "@shared/pull-request-writing-source.ts";
 import { pullRequestRefreshProblem, pullRequestWritingEnabled, resolvePullRequestWriting } from "./skills/pull-request-policy.ts";
@@ -131,7 +131,7 @@ import { resubmitMoveName } from "@shared/workflow-recovery-moves.ts";
 import { postRecovery, workflowAuthorization } from "./workflows/recovery-move.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
 import { registerWorkflowLibraryMcpRoute } from "./workflows/library-mcp.ts";
-import { PullRequestDraftError } from "./workflows/pull-request-writing.ts";
+import { PullRequestPublicationError } from "./workflows/pull-request-writing.ts";
 import { amendmentDeliveryCurrent, fileAmendment, proposeGoalAmendment } from "./goal/relayed-amendment.ts";
 import { sessionControlAuthorization, workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
 import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
@@ -507,9 +507,12 @@ import {
   TaskHarnessUnavailableError,
   TaskPersonaError,
   TaskStatusConflictError,
+  TaskWorkStreamError,
   type TaskManager,
+  type TaskWorkStreamSource,
   type TaskWorkUnitSource,
 } from "./tasks.ts";
+import { registerWorkStreamRoutes, type WorkStreamManager } from "./work-streams/index.ts";
 import { mcpCreateWorkUnitSource } from "./work-unit.ts";
 import { serverTour, tourRecipeFor, VOICE_PRACTICE_RECIPES, type TourOperation, type TourTaskRecipe } from "./tours.ts";
 import {
@@ -1705,6 +1708,8 @@ export interface RouteDeps {
    * routes an ambiguous sentence without reaching a provider or spawning a model.
    */
   voiceDecider?: VoiceDecider;
+  /** Work streams manager (Phase 1); mounts `/api/work-streams/*` behind `work-streams`. */
+  workStreams?: WorkStreamManager;
 }
 
 /**
@@ -1767,6 +1772,7 @@ export const ROUTE_DEP_NAMES = [
   "systemDefaultTerminal",
   "voiceDecider",
   "repoSetupFiler",
+  "workStreams",
 ] as const satisfies readonly (keyof RouteDeps)[];
 
 export type RouteDepName = (typeof ROUTE_DEP_NAMES)[number];
@@ -2119,6 +2125,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     focusTerminals,
     systemDefaultTerminal,
     voiceDecider,
+    workStreams,
   } = resolveRouteDeps(deps);
   const app = new Hono();
   const composerActivity = new ComposerActivityTracker();
@@ -2704,7 +2711,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         backlog: true,
       });
       if (!input.success) return { ok: false, status: 400, error: input.error.issues[0]?.message ?? "invalid follow-up" };
-      const created = await createTaskFromDispatch(input.data, undefined, (task) => record(task.id));
+      const created = await createTaskFromDispatch(
+        input.data,
+        undefined,
+        (task) => record(task.id),
+        false,
+        undefined,
+        request.originalTaskId ? { inherit: [request.originalTaskId] } : undefined,
+      );
       if (!created.ok) return { ok: false, status: created.status, error: String(created.body.error ?? "could not create the follow-up task") };
       return { ok: true, taskId: created.task.id };
     },
@@ -5728,7 +5742,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
           handoff = checkout && edit.targetPullRequest
             ? await writing?.currentEditPublicationHandoff(session, checkout, edit.targetPullRequest) : null;
         } catch (error) {
-          if (!(error instanceof PullRequestDraftError)) throw error;
+          if (!(error instanceof PullRequestPublicationError)) throw error;
           return c.json({ decision: "block", reason: error.message });
         }
         const problem = pullRequestRefreshProblem(session, handoff ?? null, {
@@ -6084,6 +6098,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // an error unless it asked to inherit.
     const caller = registry.findSessionByEnv(env, sessionId, cwd);
     const callerTask = caller ? registry.taskForSession(caller.id, caller.cwd) ?? null : null;
+    const callerBoundTaskId =
+      caller && callerTask && callerTask.sessionId === caller.id && callerTask.kind !== "resident"
+        ? callerTask.id
+        : null;
     const workUnit = mcpCreateWorkUnitSource(data.workUnit, callerTask);
     if (!workUnit.ok) return c.json({ error: workUnit.error }, 409);
 
@@ -6106,10 +6124,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         labels: data.labels,
         backlog: true,
         dependencies, planInputs,
-      }, undefined, undefined, creationPolicy, workUnit.source);
+      }, undefined, undefined, creationPolicy, workUnit.source, false, callerBoundTaskId ? { inherit: [callerBoundTaskId] } : undefined);
       return c.json(task);
     } catch (error) {
       if (error instanceof TaskDependencyError || error instanceof PlanStoreError) return c.json({ error: error.message }, 409);
+      if (error instanceof TaskWorkStreamError) return c.json({ error: error.message }, error.status);
       if (
         error instanceof TaskEffortUnsupportedError ||
         error instanceof TaskHarnessUnavailableError ||
@@ -9427,23 +9446,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         error instanceof PlanStoreError ? error.status : 409);
     }
   });
-  app.post("/mcp/pull-request-draft", bodyLimit({ maxSize: 200 * 1024 }), async (c) => {
-    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
-    const id = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
-    const session = id && registry.getSession(id);
-    if (!session) return c.json({ error: "A signed, registered Mission Control session is required." }, 403);
-    const parsed = await parseBody(c, StagePullRequestDraftSchema, { utf8: true });
-    if (!parsed.ok) return parsed.res;
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable." }, 503);
-    try {
-      await manager.pullRequestWriting.stage(session, parsed.data);
-      return c.json({ staged: true });
-    } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : "Pull request draft is unavailable." },
-        error instanceof PlanStoreError ? error.status : 409);
-    }
-  });
 
   /**
    * Reconcile, then persist - both inside `applySkillsConfig`, so this route cannot
@@ -11377,6 +11379,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     alongside?: (task: Task) => void,
     operatorRequest = false,
     authorizeWrite?: () => boolean,
+    workStream?: TaskWorkStreamSource,
   ): Promise<{ ok: true; task: Task } | DispatchRefusal> {
     if (alongside && !data.backlog) {
       throw new Error("createTaskFromDispatch: a write alongside the task row needs a backlog task, so nothing launches before it commits");
@@ -11396,6 +11399,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         creationPolicy,
         workUnit,
         operatorRequest,
+        workStream,
       );
       return {
         ok: true,
@@ -11407,6 +11411,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }
       if (error instanceof TaskDependencyError || error instanceof PlanStoreError) {
         return { ok: false, status: 409, body: { error: error.message } };
+      }
+      if (error instanceof TaskWorkStreamError) {
+        return { ok: false, status: error.status, body: { error: error.message } };
       }
       // The pair only `TaskManager.create` can judge: an effort chosen with no agent named,
       // against the harness the kind turned out to resolve to. A refusal, not a 500.
@@ -11422,11 +11429,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
   }
 
+  if (workStreams) {
+    registerWorkStreamRoutes(app, workStreams, tasks);
+  }
+
   app.post("/api/tasks", async (c) => {
     const voiceClaim = c.req.header(VOICE_FORM_CLAIM_HEADER);
     const parsed = await parseBody(c, DispatchSchema);
     if (!parsed.ok) return voiceClaim === undefined ? parsed.res : c.json({ error: parsed.error, confirmedRefusal: true }, 400);
     const operatorRequest = sessionControlCallerRefusal(c) === null;
+    if (parsed.data.workStreamId !== undefined && !operatorRequest) {
+      return c.json({ error: "Only the operator can assign tasks to a work stream." }, 403);
+    }
     if (voiceClaim !== undefined && (!operatorRequest || !trustedLoopbackJsonRequest(c))) {
       return c.json({ error: "forbidden", confirmedRefusal: true }, 403);
     }
@@ -11765,8 +11779,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       labels: task.labels,
     });
     if (!input.success) return c.json({ error: input.error.issues[0]?.message ?? "this task cannot be filed again" }, 400);
-    // The same piece of work tried again, so the same work unit.
-    const created = await createTaskFromDispatch(input.data, { inherit: [task.id] }, undefined, sessionControlCallerRefusal(c) === null);
+    // The same piece of work tried again, so the same work unit and work stream.
+    const created = await createTaskFromDispatch(
+      input.data,
+      { inherit: [task.id] },
+      undefined,
+      sessionControlCallerRefusal(c) === null,
+      undefined,
+      { inherit: [task.id] },
+    );
     if (!created.ok) return c.json(created.body, created.status);
     // A report session filed again is still a report session.
     const filed = task.launchReportFor
@@ -12470,6 +12491,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.post("/api/tasks/bulk-update", async (c) => {
     const parsed = await parseBody(c, BulkUpdateTasksSchema);
     if (!parsed.ok) return parsed.res;
+    if (
+      "workStreamId" in parsed.data.set &&
+      parsed.data.set.workStreamId !== undefined &&
+      sessionControlCallerRefusal(c) !== null
+    ) {
+      return c.json({ error: "Only the operator can move tasks between work streams." }, 403);
+    }
     const workflowId = parsed.data.set.workflowId;
     if (workflowId) {
       const manager = workflowManager();
@@ -12504,6 +12532,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   async function updateTask(c: Context, id: string, patch: UpdateTask, backlogOnly = false) {
+    if ("workStreamId" in patch && sessionControlCallerRefusal(c) !== null) {
+      return c.json({ error: "Only the operator can move tasks between work streams." }, 403);
+    }
     const existing = tasks.get(id);
     // Resolved only when the repo actually MOVES. A caller restating the root it was
     // handed is not asking for anything, and re-checking it makes a task uneditable the

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { conversationText } from "../src/server/harness/claude/scaffolding.ts";
 import { BUILTIN_SESSION_ACTION_SOURCES } from "../src/server/workflows/builtin-session-actions.generated.ts";
-import { renderPrHandoff, renderSessionAction } from "../src/server/workflows/feedback.ts";
+import { hasObsoletePublicationInstructions, renderPrHandoff, renderSessionAction } from "../src/server/workflows/feedback.ts";
 import { WORKFLOW_LIMITS } from "../src/shared/workflow.ts";
 
 const legacyPrompt = "# Pull Request\n\nOpening it is the whole job; this run's final gate reviews it afterwards.\n";
@@ -14,10 +14,8 @@ const packet = {
   skillCommand: "/pull-request",
   workflowEvidence: true,
 };
-const reviewedPullRequest = { kind: "reviewed", draft: {
+const reviewedPullRequest = { kind: "reviewed", scope: { episode: "episode",
   repoSlot: "repo-01", repoRoot: "/repo", checkout: "/worktree",
-  writing: { version: 1, source: "shipped", markdown: "Describe the change.", digest: "a".repeat(64) },
-  candidate: { title: "fix: describe the change", body: "## Summary" },
 } } as const;
 
 test("CI policy extends a frozen PR stopping instruction without rewriting it", () => {
@@ -105,7 +103,7 @@ test("a maximum authored prompt still fits with authorization and CI instruction
   assert.ok(Buffer.byteLength(result.payload) <= WORKFLOW_LIMITS.sessionActionPacketBytes);
 });
 
-test("both workflow handoffs use the reviewed draft slot for both reads and the binding slot for legacy policy", () => {
+test("both workflow handoffs use the reviewed checkout slot for both reads and the binding slot for legacy policy", () => {
   for (const review of [reviewedPullRequest, { kind: "legacy" }] as const) {
     const shared = { bindingPullRequestRepoSlot: "repo-02", reviewedPullRequest: review };
     const action = renderSessionAction({ ...packet, ...shared, completionKind: "pull_request" });
@@ -119,9 +117,8 @@ test("both workflow handoffs use the reviewed draft slot for both reads and the 
         assert.equal(payload.match(/get_pull_request_writing/g)?.length, 1);
         assert.match(payload, /operation publish and repoSlot repo-01.*Before editing an existing pull request, pass its pullRequestUrl on that read/);
       } else {
+        assert.match(payload, /operation publish and repoSlot repo-02/);
         assert.match(payload, /Pass repoSlot repo-02 to get_pull_request_policy before creation/);
-        assert.doesNotMatch(payload, /get_pull_request_writing|pullRequestUrl/);
-        assert.match(payload, /Use the shipped default writing instructions/);
       }
     }
   }
@@ -151,7 +148,7 @@ test("no-change workflow packets leave out publication, base and CI guidance", (
     skillCommand: packet.skillCommand, workflowEvidence: true });
   for (const payload of [action.payload, inspector.payload]) {
     assert.match(payload, /Return a no-change result and leave GitHub untouched/);
-    assert.doesNotMatch(payload, /get_pull_request_policy|get_pull_request_writing|publication verification|repair mismatches|CI follow-through|Create the pull request on staging|Prepare the reviewed work for|push it, and open/);
+    assert.doesNotMatch(payload, /get_pull_request_policy|get_pull_request_writing|publication verification|repair mismatches|CI follow-through|Create the pull request on staging|Prepare the reviewed work for|push it, and (?:open|create or update)/);
   }
 });
 
@@ -165,12 +162,10 @@ test("custom actions receive reviewed writing guidance without publication instr
     assert.ok(action.ok);
     assert.ok(action.payload.startsWith("/pull-request\n"));
     assert.ok(action.payload.endsWith(promptMarkdown));
-    assert.doesNotMatch(action.payload, /operation publish|get_pull_request_policy|pullRequestUrl|read back|leave GitHub untouched|CI follow-through|Open it on staging|repo-02/i);
-    if (review.kind === "reviewed") {
-      assert.match(action.payload, /get_pull_request_writing using version 1, operation draft and repoSlot repo-01/);
-      assert.ok(action.payload.includes(review.draft.writing.digest));
+    assert.doesNotMatch(action.payload, /operation publish|get_pull_request_policy|pullRequestUrl|read back|leave GitHub untouched|CI follow-through|Open it on staging/i);
+    if (review.kind !== "unchanged") {
+      assert.match(action.payload, /get_pull_request_writing using version 1, operation draft and repoSlot repo-02/);
     }
-    if (review.kind === "legacy") assert.match(action.payload, /Use the shipped default writing instructions/);
     if (review.kind === "unchanged") assert.doesNotMatch(action.payload, /get_pull_request_writing/);
   }
 });
@@ -184,6 +179,7 @@ test("publication verification reaches frozen PR actions on creation and update"
   assert.match(result.payload, /published title and body/);
   assert.match(result.payload, /required deviation notes/);
   assert.match(result.payload, /Verify required notes posted in a comment by reading back that comment/);
+  assert.match(result.payload, /call `report_blocker` for missing proof/);
   assert.match(result.payload, /If read-back is unavailable, report the blocker instead of claiming verification/);
   assert.match(result.payload, /Return the verified PR URL/);
   assert.match(result.payload, /A local draft or a successful create\/edit command alone is not publication proof/);
@@ -191,4 +187,18 @@ test("publication verification reaches frozen PR actions on creation and update"
   const ordinary = renderSessionAction(packet);
   assert.equal(ordinary.ok, true);
   if (ordinary.ok) assert.doesNotMatch(ordinary.payload, /After creating or updating the PR, read back/);
+});
+
+test("cached draft policies are retired without blocking a frozen action or goal that quotes them", () => {
+  const old = "## Reviewed pull request draft for repo-01";
+  const frozen = renderSessionAction({ ...packet, promptMarkdown: old, completionKind: "pull_request", reviewedPullRequest });
+  assert.ok(frozen.ok);
+  assert.match(frozen.payload, /Override frozen draft and formatting instructions/);
+  assert.equal(hasObsoletePublicationInstructions(frozen.payload, old), false);
+  assert.equal(hasObsoletePublicationInstructions("Publish\nOriginal user goal:\n" + old), false);
+  const appendix = "## Prepare the pull request draft for review\nFor each issued repository with changes, stage it.";
+  const repair = "Inspector repair\nOriginal user goal:\n" + appendix + "\n\nWorkflow: Review v1\nRun: example\nFindings";
+  assert.equal(hasObsoletePublicationInstructions(repair), false);
+  assert.equal(hasObsoletePublicationInstructions(repair + "\n\n" + appendix), true);
+  assert.equal(hasObsoletePublicationInstructions(old + "\n" + legacyPrompt, legacyPrompt), true);
 });

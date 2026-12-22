@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { refreshLoginShellPath } from "./path-env.ts";
@@ -170,6 +170,12 @@ export function stubRun(partial: Pick<RunResult, "stdout" | "stderr" | "code">):
 }
 
 interface RunOptions {
+  /**
+   * Aborting sends the child SIGTERM and settles the call when that is delivered, which can be
+   * before the child has exited. A caller that needs the child gone takes its handle from
+   * `onSpawn`, as the pending repo-setup read does (`src/server/repo-setup/pending-view.ts`), so a
+   * change to how `run` aborts must keep that caller in view.
+   */
   signal?: AbortSignal;
   killSignal?: NodeJS.Signals;
   timeoutMs?: number;
@@ -197,9 +203,10 @@ interface RunOptions {
   /**
    * Called with the child's PID as soon as it exists, while it is still running. Lets a
    * caller account for its own children - the worktree occupancy scan must not mistake
-   * this daemon's `git -C <slot>` for somebody working in that slot.
+   * this daemon's `git -C <slot>` for somebody working in that slot. The child's own handle
+   * comes with it, for a caller that must end or await exactly that process rather than a pid.
    */
-  onSpawn?: (pid: number) => void;
+  onSpawn?: (pid: number, child: ChildProcess) => void;
   /** After executable lookup, immediately before starting the child. May refuse by throwing. */
   beforeSpawn?: () => void;
 }
@@ -229,7 +236,7 @@ export async function run(bin: string, args: string[], opts: RunOptions = {}): P
 /** The returned operation starts the child synchronously on invocation and resolves when
  * it exits. All asynchronous lookup happens here, before the caller's final checks. */
 export async function prepareRun(bin: string, args: string[], opts: RunOptions = {}): Promise<
-  ((onSpawn?: (pid: number) => void) => Promise<RunResult>) | null
+  ((onSpawn?: (pid: number, child: ChildProcess) => void) => Promise<RunResult>) | null
 > {
   const executable = await executableLocator.resolveCommand(bin, { env: opts.env, cwd: opts.cwd });
   if (!executable) return null;
@@ -315,7 +322,7 @@ export async function prepareRun(bin: string, args: string[], opts: RunOptions =
         },
       );
       childPid = child.pid ?? null;
-      if (childPid !== null) onSpawn?.(childPid);
+      if (childPid !== null) onSpawn?.(childPid, child);
     } catch (err) {
       // `execFile` reports a non-existent binary through the CALLBACK, but an argv the
       // kernel will not take is thrown SYNCHRONOUSLY out of `spawn` - and a throw inside

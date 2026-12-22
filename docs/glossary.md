@@ -143,6 +143,12 @@ of them have merged.
 A workflow is a versioned, durable process composed from persona, check, and session-action
 nodes, with recovery and a visible run history.
 
+## [Work stream](feature-flags.md#work-streams)
+
+A work stream is a named operator-managed group of tasks and their sessions across any number
+of repositories, with durable membership (`tasks.work_stream_id`), Default fallback (`NULL`),
+and archive/reopen lifecycle behind the `work-streams` preview flag.
+
 ## [Worktree](worktrees-and-checks.md#isolated-worktrees)
 
 A worktree is the isolated Git checkout assigned to a task, check, or manual session. Mission

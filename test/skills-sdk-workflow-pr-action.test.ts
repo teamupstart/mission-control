@@ -53,7 +53,7 @@ process.env.FLEET_SKILLS_DIR = join(process.cwd(), "skills");
 
 const { closeDb, getSkillsAcks, openDb, setSkillsAck } = await import("../src/server/db.ts");
 const { PULL_REQUEST_SKILL, RETRO_SKILL, missionSkillDirName } = await import("../src/shared/skills.ts");
-const { PULL_REQUEST_WRITING_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } = await import(
+const { SESSION_SCOPED_SKILLS_FLAG_ID } = await import(
   "../src/shared/feature-flag-registry.ts"
 );
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
@@ -89,8 +89,6 @@ after(() => {
 openDb();
 setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [repoDir] });
 applyFeatureFlagIntent({ kind: "flag", id: SESSION_SCOPED_SKILLS_FLAG_ID, enabled: true });
-// Keep PR-draft preflight off so delivery exercises requiredSkillCommand directly.
-applyFeatureFlagIntent({ kind: "flag", id: PULL_REQUEST_WRITING_FLAG_ID, enabled: false });
 
 type FakeHandle = LaunchedSdkSession & {
   push: (e: SdkEvent) => void;
@@ -223,10 +221,6 @@ function createWorkflowHarness(
     readPostReviewRepairEvidence: async () => null,
     resolveGitHubOrigin: async () => "owner/repo",
     publicationCheckoutRevision: () => "b".repeat(40),
-    assessPullRequestDraft: async () => ({
-      kind: "ok",
-      value: { verdict: "pass", summary: "OK" },
-    }),
     readRepositoryHead: async () => ({
       repositoryId: repoDir,
       root: repoDir,
@@ -240,10 +234,6 @@ function createWorkflowHarness(
       headOid: "a".repeat(40),
       publicationTreeOid: "b".repeat(40),
       unpublishedPaths: [],
-    }),
-    capturePullRequestCandidateCheckout: async () => ({
-      headOid: "a".repeat(40),
-      treeOid: "b".repeat(40),
     }),
     resolveCommit: async () => "a".repeat(40),
     resolveCommitTree: async () => "b".repeat(40),
@@ -421,6 +411,8 @@ test("issue #2361: real startup reconcileSkills and live applySkillsConfig deliv
     "restored SDK session did not reach idle",
   );
   const sdkSession = registry.getSession(sdkId)!;
+  // The scripted driver does not report repository discovery on restore.
+  sdkSession.gitRoot = sdkSession.repoRoot = repoDir;
   assert.equal(sdkSession.runtime, "sdk");
   assert.equal(sdkSession.hooksSeen, true);
   assert.ok(sdkSession.startedAt !== null, "restored SDK session records startedAt");

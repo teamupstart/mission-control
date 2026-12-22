@@ -349,7 +349,8 @@ Mission Control *talks* to it at all. That is a session's **runtime**, and there
 
 - **Terminal** - what every session you start yourself always is, and the default for Pi.
   It remains an explicit choice for dispatched Claude, Codex and Pi sessions. Delivery is a
-  bracketed paste and an Enter; a permission prompt is a menu read off the screen. cmux is
+  bracketed paste and an Enter. Mission Control reads
+  [permission menus](#answer-a-sessions-menu-from-the-dashboard) from the screen. cmux is
   the one backend where the paste carries its own Enter - its typing method writes a leading
   ESC in a terminal write of its own, so hand-written paste markers arrive as an Escape
   keypress followed by the literal text `[200~`, and its real paste verb appends a carriage
@@ -360,9 +361,9 @@ Mission Control *talks* to it at all. That is a session's **runtime**, and there
   `@anthropic-ai/claude-agent-sdk`, Codex through `codex app-server` (JSON-RPC over stdio),
   Pi through `@earendil-works/pi-coding-agent`'s own session runtime, and, behind the
   default-on `gemini-integration` flag, Gemini through Google's Antigravity CLI as
-  `agy acp --disable-telemetry` (the Agent Client Protocol over stdio). There is no pane. On Claude, Codex and Gemini a permission prompt
-  or an approval arrives as data, including what is being asked and the exact rows to offer,
-  which the session detail renders directly.
+  `agy acp --disable-telemetry` (the Agent Client Protocol over stdio). There is no pane.
+  Claude, Codex and Gemini send the question and exact choices for each
+  [permission prompt or approval](#answer-a-sessions-menu-from-the-dashboard) as structured data.
 
   The Claude Agent SDK runs the operator's own Claude Code (`MISSION_CLAUDE_BIN`, or `claude`
   on `PATH`), not the copy bundled inside the SDK package. Its MCP servers therefore reach that
@@ -521,11 +522,12 @@ pane string under its title (it wears an `◈ Agent SDK` chip instead), and:
 
 - the task's prompt is the conversation's first turn - there is no paste to verify, no
   settle window, and no retry that can make an agent read its task twice;
-- permission prompts and plan approvals render as one-click rows on the session detail. A single
-  `AskUserQuestion` keeps those one-click choice rows and adds a separate custom-answer
-  field; multi-question or multi-select asks show every question together and submit once.
-  Each question accepts either its choice rows or non-empty custom text, and parallel asks
-  wait their turn on the same session detail instead of replacing one another. A task's Claude
+- [permission prompts and plan approvals](#answer-a-sessions-menu-from-the-dashboard)
+  offer one-click choices in the inbox. A single `AskUserQuestion` keeps those one-click
+  choice rows and adds a separate custom-answer
+  field. Multi-question or multi-select asks show every question together and submit once.
+  Each question accepts either its choice rows or non-empty custom text. Parallel asks
+  for the same session appear one at a time. A task's Claude
   session only shows that form when it launched without the Mission MCP server, because
   otherwise it asks through `request_input` like a terminal session does
   ([the ask channel](#the-ask-channel));
@@ -593,11 +595,11 @@ Codex speaks a different protocol, and two of its answers are its own rather tha
 runtime's.
 
 - **Approvals, not permission prompts.** Codex asks when a command needs to escape its
-  sandbox - network access, a write outside the workspace. That arrives as the same
-  three-row ask (**Yes** / **Yes, and don't ask again** / **No**) on the session detail, carrying the
-  command and the directory it would run in, and answering it releases the turn. If Codex
-  also asks a question (`request_user_input`), it renders as a form exactly as Claude's
-  does.
+  sandbox - network access, a write outside the workspace. The inbox
+  [approval menu](#answer-a-sessions-menu-from-the-dashboard) shows the command and its
+  working directory. Choose **Yes**, **Yes, and don't ask again** or **No** to release the
+  turn. If Codex also asks a question (`request_user_input`), it renders as a form exactly
+  as Claude's does.
 - **The permission profile is partly fixed for the life of a thread.** Approvals and the
   reviewer are per-turn settings, so switching between **Ask for approval** and **Approve
   for me** takes effect on the session's next turn. The *sandbox* is not: Codex cannot move
@@ -710,9 +712,10 @@ stay on disk. Mission Control omits their historical messages and model metadata
 - **A spent quota is said, not retried.** agy reports a spent quota as reply text ("Individual
   quota reached") with no token usage. The card shows it, no usage row is written, and the
   supervisor does not retry the turn as it does a capacity failure.
-- **Permission prompts arrive in the Attention Inbox** as **Yes** and **No** (agy's
-  `allow_once` and `reject_once`). agy asks for every MCP tool call outside auto mode; Mission
-  Control answers its own operator-input tools (`request_input`, `request_plan_decisions`)
+- **[Permission prompts](#answer-a-sessions-menu-from-the-dashboard) arrive in the Attention Inbox**
+  as **Yes** and **No** (agy's `allow_once` and `reject_once`). agy asks for every MCP tool
+  call outside auto mode. Mission Control answers its own operator-input tools
+  (`request_input`, `request_plan_decisions`)
   itself, so the question, not an approval card, reaches the inbox.
 - **Modes.** Default, Accept edits, Plan and Auto map to agy's `default`, `accept-edits`,
   `plan` and `auto` modes at launch and live from the card. When Antigravity advertises the
@@ -1706,11 +1709,15 @@ drilled-in pane - because it lives in the shared conversation panel.
 
 ### Answer a session's menu from the dashboard
 
-When a session stops on an option menu - a **permission prompt**, an `AskUserQuestion`
-clarification, a **plan decision**, the folder-trust check - the session detail renders that menu's
-rows as **buttons**, with the question above them and each row's description beneath it.
-Click one and the daemon answers it in the terminal. Not just plan mode, and not only the
-ones Foreman declined: **every** menu a session is parked on is offered.
+You can approve or deny permission prompts directly in the **Attention Inbox**.
+Session detail also shows the controls unless the request is **operator-only**.
+For those requests, the controls appear only in the inbox and the conversation has no
+approval buttons.
+
+When a session pauses for a permission prompt, an `AskUserQuestion` clarification, a plan
+decision or a folder-trust check, each single-choice option appears as a **button** below
+the question, with its description underneath. Click a button to send your choice to the
+session.
 
 A **multi-select** `AskUserQuestion` renders as **checkboxes with a Submit button** instead,
 because it is a form rather than a menu: in the terminal, Enter on one of its rows only
@@ -4173,7 +4180,11 @@ Every newly dispatched session, including residents, receives guidance to use
 `request_input` for questions, clarifications and decisions that need your answer. The
 guidance points agents to `request_plan_decisions` for selectable plan decisions and plan
 approval. Both tools send requests to the attention inbox. The guidance asks agents to
-include context, tradeoffs and a recommendation when offering options.
+include context, tradeoffs and a recommendation when offering options. It also tells
+sessions to fix straightforward bugs and clear defects directly, while escalating review or
+judge findings that would materially change feature behavior, significantly increase scope,
+complexity, or effort, or only guard against deep corner cases unlikely to surface in
+practice through `request_input` with options, tradeoffs, and a recommendation.
 
 Every MCP-client launch is also granted `report_retro_outcome`, the retro's reporting step,
 because any session can be given a retro. It is not an input tool, so the Codex filter check

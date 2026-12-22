@@ -195,7 +195,8 @@ test("the retest records a watchdog expiry during discovery and releases its lab
   const corpus = join(import.meta.dirname, "../scripts/voice-spike/routing-tuning.json");
   const args = ["--yes", "--runner", "codex", "--cases", corpus, "--label", label, "--limit", "1"];
   const run = spawnSync(process.execPath, [...retestArgs.slice(0, 2), "--import", preload, retestArgs[2]!, ...args], {
-    cwd: home, encoding: "utf8", timeout: 10_000, env: { ...retestEnv, MISSION_CODEX_TRANSPORT: "exec", VOICE_JOB_RECORD: records },
+    cwd: home, encoding: "utf8", timeout: 10_000,
+    env: { ...retestEnv, MISSION_CODEX_TRANSPORT: "exec", VOICE_JOB_RECORD: records, TMPDIR: records },
   });
   assert.equal(run.status, 0, run.stderr);
   const row = JSON.parse(readFileSync(record(`.tmp/voice-spike/retest-${label}.jsonl`), "utf8"));
@@ -204,6 +205,7 @@ test("the retest records a watchdog expiry during discovery and releases its lab
   assert.equal(row.choice, null);
   assert.equal(existsSync(join(records, "codex-argv")), false);
   assert.deepEqual(readdirSync(record(`.tmp/voice-spike/retest-${label}.lock.d`)), []);
+  assert.deepEqual(readdirSync(records).filter(name => name.startsWith("voice-retest-")), [], "the throwaway state home was removed");
 });
 
 test("retest and summary labels must be single file names", () => {

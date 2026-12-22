@@ -104,7 +104,7 @@ export const INBOX_CATEGORY_COPY: Record<InboxCategory, {
   },
   parkedMenus: {
     label: "Parked on a menu",
-    description: "A session parked on a terminal or permission menu.",
+    description: "Optional questions and forms. Permission prompts and single-choice terminal menus always appear.",
     keywords: ["menu", "tui", "permission prompt", "dialog"],
   },
   ensembleGates: {
@@ -1051,6 +1051,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["pool", "capacity", "setup", "argv", "repository", "disable", "recovery", "diff", "restore"],
     kind: "jump",
     backup: backupDomains("worktrees"),
+  },
+  {
+    id: "task-worktree-retention-pause",
+    label: "Pause task worktree retention",
+    description: "Hold automatic returns of finished tasks' checkouts and pool slots while retention clocks keep running.",
+    category: "worktrees",
+    anchor: "worktrees/retention",
+    keywords: ["retention", "pause", "worktree", "cleanup", "pool", "return"],
+    kind: "jump",
+    backup: backupDomains("worktrees"),
+    featureFlag: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
   },
   {
     id: "worktree-automatic-cleanup",

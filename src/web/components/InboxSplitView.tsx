@@ -2,7 +2,7 @@ import { resolveFormTarget, type DeliberateSelection } from "@shared/voice-form-
 import { inboxPin, voiceReviewEligible } from "@shared/voice-form-inbox.ts";
 import { InboxFormContext, type InboxFill } from "../lib/voice-inbox.ts";
 import { VoiceAnswersContext } from "../lib/voice-open-cards.ts";
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { ReportItem } from "@shared/reports.ts";
 import { plainLinkText } from "@shared/inbox-links.ts";
@@ -11,7 +11,8 @@ import { dialogSubmitButton } from "../lib/dialog-default.ts";
 import { hasPreservedReplyDraft, usePreservedReplyDrafts } from "../lib/reportDrafts.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import {
-  INBOX_SPLIT_KIND_LABELS,
+  inboxEntryLabel,
+  type InboxOpen,
   INBOX_SPLIT_TAB_LABELS,
   INBOX_SPLIT_TABS,
   entriesForTab,
@@ -58,6 +59,7 @@ import { Tooltip } from "./Tooltip.tsx";
 export function InboxSplitView({
   entries,
   initialKey,
+  dialogTarget,
   openReportId,
   onToggleReport,
   renderEntry,
@@ -76,6 +78,7 @@ export function InboxSplitView({
   voiceFill?: InboxFill;
   /** The entry the open asked for, from `initialSplitKey` over the entries as they are now. */
   initialKey: string | null;
+  dialogTarget?: InboxOpen["dialogTarget"];
   /** The fold cannot be read yet (`AttentionInbox`'s `held`); an open made while held is decided
    * again from `initialKey` once it can be, unless the operator picked a row or tab by then. */
   held?: boolean;
@@ -180,7 +183,12 @@ export function InboxSplitView({
       );
     }
   }
-  const change = reopened ? null : nextSplitSelection(selection, visible, entries, drawn.current, openReportId, openRootId);
+  // A notification can outlive its row between the click and this render. Never
+  // substitute the first approval while waiting for an explicit row or tab choice.
+  const missedDialog = (dialogTarget || initialView?.missedDialog) && selected === null && !operatorChose.current;
+  const change = reopened ? null : nextSplitSelection(
+    selection, visible, entries, drawn.current, openReportId, openRootId, !missedDialog,
+  );
   if (change) {
     const vanishedSingleReplyId = selected?.startsWith("voice-reply:")
       ? selected.slice("voice-reply:".length)
@@ -301,6 +309,24 @@ export function InboxSplitView({
     setMovedOn(false);
     setDetail(true);
   };
+  // A notification can be clicked with another tab already open in the inbox.
+  const selectDialog = useEffectEvent((key: string | null) => {
+    setTab("all");
+    if (key !== null && entries.some(entry => entry.key === key)) {
+      select(key);
+      return;
+    }
+    // This click supersedes any earlier choice, including a manual selection.
+    // Keep the missing state until the operator chooses a row or tab again.
+    operatorChose.current = false;
+    submitted.current = null;
+    setSelected(null);
+    setMovedOn(false);
+    setDetail(false);
+  });
+  useLayoutEffect(() => {
+    if (dialogTarget) selectDialog(dialogTarget.key);
+  }, [dialogTarget]);
   useLayoutEffect(() => {
     if (!voiceFill || !active) return;
     if (!valid) return voiceFill.client.close();
@@ -396,6 +422,7 @@ export function InboxSplitView({
     captureViewRef.current = () => ({
       tab,
       selected,
+      ...(missedDialog ? { missedDialog: true } : {}),
       detail,
       listScrollTop: list.current?.scrollTop ?? 0,
       paneScrollTop: pane.current?.scrollTop ?? 0,
@@ -516,7 +543,7 @@ export function InboxSplitView({
                   ? `${current.item.replies.length} unread replies`
                   : (
                       <>
-                        {INBOX_SPLIT_KIND_LABELS[current.type === "item" ? current.item.kind : current.type]}
+                        {inboxEntryLabel(current)}
                         {current.type === "item" && current.position && ` ${current.position}`}
                       </>
                     )}
@@ -546,7 +573,7 @@ export function InboxSplitView({
               </InboxFormContext.Provider>
             </div>
           ) : (
-            <p className="inbox-empty">{emptyText}</p>
+            <p className="inbox-empty">{missedDialog ? "This request is no longer in the inbox." : emptyText}</p>
           )}
           {upNext.length > 0 && (
             <div className="inbox-split-upnext">
@@ -554,7 +581,7 @@ export function InboxSplitView({
               {upNext.map((entry) => (
                 <Tooltip key={entry.key} label="Open this item in the pane">
                   <button type="button" className="inbox-split-upnext-row" onClick={() => select(entry.key)}>
-                    <span className="inbox-split-kind">{INBOX_SPLIT_KIND_LABELS[entry.type === "item" ? entry.item.kind : entry.type]}</span>
+                    <span className="inbox-split-kind">{inboxEntryLabel(entry)}</span>
                     <span className="inbox-split-upnext-title">{plainLinkText(entry.title)}</span>
                   </button>
                 </Tooltip>
@@ -640,7 +667,7 @@ function SplitRow({
             ? ` · ${entry.item.replies.length} unread replies`
             : (
                 <>
-                  {" · "}{INBOX_SPLIT_KIND_LABELS[entry.type === "item" ? entry.item.kind : entry.type]}
+                  {" · "}{inboxEntryLabel(entry)}
                   {entry.type === "item" && entry.position && ` · ${entry.position}`}
                 </>
               )}

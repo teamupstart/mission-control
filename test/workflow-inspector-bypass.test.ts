@@ -218,10 +218,9 @@ test("repeat findings survive a failed readback and cannot reuse any reviewed he
   });
   assert.ok(waiting);
   const manager = new WorkflowManager(new Registry(), store);
-  const writing = { version: 1 as const, source: "shipped" as const, digest: "0".repeat(64), markdown: "Review the change." };
   t.mock.method(manager.pullRequestWriting, "reviewed", () => ({
-    kind: "reviewed", draft: {
-      repoSlot: "repo-01", repoRoot: "/repo", checkout: "/repo", writing, candidate: { title: "Reviewed PR", body: "Evidence" },
+    kind: "reviewed", scope: {
+      repoSlot: "repo-01", repoRoot: "/repo", checkout: "/repo", episode: "episode",
     },
   }));
   t.mock.method(manager.pullRequestWriting, "readback", async () => ({

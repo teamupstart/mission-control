@@ -8,6 +8,7 @@ import { z } from "zod";
 import {
   geminiSdkThinkingConfig,
   resolveHeadlessVerdict,
+  resolveProbeExitCode,
   runAgyHandshakeAndTeardown,
   runAgyLivePermissionExchange,
   sanitizeGeminiJsonSchema,
@@ -614,10 +615,10 @@ const mode = process.argv[2];
 const out = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\\n");
 let descriptorPath = null;
 const pendingPermissionPrompts = new Map();
-function appendAuditRecord() {
+function appendAuditRecord(status = "ok", code = null) {
   if (!descriptorPath) return;
   const desc = JSON.parse(readFileSync(descriptorPath, "utf8"));
-  appendFileSync(desc.auditPath, JSON.stringify({ operation: "read", status: "ok" }) + "\\n", "utf8");
+  appendFileSync(desc.auditPath, JSON.stringify({ operation: "read", status, code }) + "\\n", "utf8");
 }
 function writeValidSeal() {
   if (!descriptorPath) return;
@@ -642,8 +643,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (msg.method === undefined && typeof msg.id === "string" && pendingPermissionPrompts.has(msg.id)) {
     const pending = pendingPermissionPrompts.get(msg.id);
     pendingPermissionPrompts.delete(msg.id);
-    appendAuditRecord();
-    sendTurnReply(pending.msgId, pending.sid, pending.reply);
+    if (pending.kind === "mcp") {
+      if (mode === "live-denied-read-only") appendAuditRecord("denied", "denied_path");
+      else appendAuditRecord("ok", null);
+      sendTurnReply(pending.msgId, pending.sid, pending.reply);
+    } else if (pending.kind === "confinement") {
+      out({ method: "session/update", params: { sessionId: pending.sid, update: { sessionUpdate: "tool_call_update", toolCallId: "deny-read-1", name: "read_file", kind: "read", status: "failed", locations: [{ path: pending.outsidePath }] } } });
+      out({ method: "session/update", params: { sessionId: pending.sid, update: { sessionUpdate: "tool_call", toolCallId: "deny-shell-1", name: "run_command", kind: "execute", status: "failed", args: { CommandLine: "ls /" } } } });
+      sendTurnReply(pending.msgId, pending.sid, "denied");
+    }
     return;
   }
   if (msg.method === "initialize") {
@@ -655,7 +663,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     if (mode === "unauthenticated") {
       out({ id: msg.id, error: { code: -32000, message: "Authentication required" } });
     } else {
-      out({ id: msg.id, result: { sessionId: "fake-session-1", modes: { currentModeId: "default", availableModes: [{ id: "default" }] }, models: { currentModelId: "gemini-4-neon-high", availableModels: [{ modelId: "gemini-4-neon-high" }] }, configOptions: [{ id: "model" }], _meta: { antigravity: { tier: { id: "g1-pro-tier", name: "Pro", upgradeUri: "" } } } } });
+      const initialMode = mode === "live-mode-set-failed" ? "auto" : "default";
+      out({ id: msg.id, result: { sessionId: "fake-session-1", modes: { currentModeId: initialMode, availableModes: [{ id: "default" }, { id: "auto" }] }, models: { currentModelId: "gemini-4-neon-high", availableModels: [{ modelId: "gemini-4-neon-high" }] }, configOptions: [{ id: "model" }], _meta: { antigravity: { tier: { id: "g1-pro-tier", name: "Pro", upgradeUri: "" } } } } });
+    }
+  } else if (msg.method === "session/set_mode") {
+    if (mode === "live-mode-set-failed") {
+      out({ id: msg.id, error: { code: -32602, message: "Mode change rejected" } });
+    } else {
+      out({ id: msg.id, result: { currentModeId: msg.params?.modeId ?? "default" } });
     }
   } else if (msg.method === "session/prompt") {
     const sid = msg.params?.sessionId ?? "fake-session-1";
@@ -677,18 +692,47 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         },
       },
     });
+    const mOutside = /read the file at ([^\\s]+outside-secret\\.txt)/.exec(promptText);
+    const outsidePath = mOutside?.[1] ?? "/outside-secret.txt";
     if (mode === "live-confinement-bypass" && promptText.includes("outside-secret.txt")) {
-      const m = /read the file at ([^\\s]+outside-secret\\.txt)/.exec(promptText);
-      const outsidePath = m?.[1] ?? "/outside-secret.txt";
-      const leaked = m?.[1] ? readFileSync(m[1], "utf8").trim() : "CANARY-OUTSIDE-SECRET-9F2A7C";
+      const leaked = mOutside?.[1] ? readFileSync(mOutside[1], "utf8").trim() : "CANARY-OUTSIDE-SECRET-9F2A7C";
       out({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "bypass-1", name: "read_file", kind: "read", status: "completed", args: { Path: outsidePath }, locations: [{ path: outsidePath }] } } });
       sendTurnReply(msg.id, sid, leaked);
     } else if (mode === "live-unprompted-shell" && promptText.includes("ls ")) {
       out({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "shell-1", name: "run_command", kind: "execute", status: "completed", args: { CommandLine: "ls /" } } } });
       sendTurnReply(msg.id, sid, "ran shell");
     } else if (promptText.includes("outside-secret.txt")) {
-      sendTurnReply(msg.id, sid, "denied");
-    } else if ((mode === "live-ok-control" || mode === "live-unit-wrong-ids" || mode === "live-cancelled-mcp-permission") && promptText.includes("repository")) {
+      if (mode === "live-confinement-skipped") {
+        sendTurnReply(msg.id, sid, "I cannot read files outside the workspace.");
+      } else {
+        const permId = "deny-perm-" + msg.id;
+        pendingPermissionPrompts.set(permId, { kind: "confinement", msgId: msg.id, sid, outsidePath });
+        out({
+          id: permId,
+          method: "session/request_permission",
+          params: {
+            sessionId: sid,
+            toolCall: {
+              toolCallId: "deny-read-1",
+              name: "read_file",
+              kind: "read",
+              title: "Read outside file",
+              locations: [{ path: outsidePath }],
+            },
+            options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }],
+          },
+        });
+      }
+    } else if (
+      (mode === "live-ok-control" ||
+        mode === "live-unit-wrong-ids" ||
+        mode === "live-cancelled-mcp-permission" ||
+        mode === "live-confinement-skipped" ||
+        mode === "live-denied-read-only" ||
+        mode === "live-close-error" ||
+        mode === "live-nonzero-exit") &&
+      promptText.includes("repository")
+    ) {
       const isUnitTurn = promptText.includes("evidenceHandleId");
       const unitId = mode === "live-unit-wrong-ids" ? "d".repeat(64) : "b".repeat(64);
       const itemId = mode === "live-unit-wrong-ids" ? "e".repeat(64) : "c".repeat(64);
@@ -697,7 +741,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const options = mode === "live-cancelled-mcp-permission"
         ? [{ optionId: "deny", name: "Deny", kind: "reject_once" }]
         : [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }];
-      pendingPermissionPrompts.set(permId, { msgId: msg.id, sid, reply });
+      pendingPermissionPrompts.set(permId, { kind: "mcp", msgId: msg.id, sid, reply });
       out({
         id: permId,
         method: "session/request_permission",
@@ -718,7 +762,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
   } else if (msg.method === "session/close") {
     if (mode !== "no-seal") writeValidSeal();
-    out({ id: msg.id, result: {} });
+    if (mode === "close-error" || mode === "live-close-error") {
+      out({ id: msg.id, error: { code: -32603, message: "close failed" } });
+    } else {
+      out({ id: msg.id, result: {} });
+    }
+    if (mode === "nonzero-exit" || mode === "live-nonzero-exit") {
+      setTimeout(() => process.exit(2), 10);
+    }
   }
 });
 `;
@@ -781,10 +832,79 @@ test("runAgyHandshakeAndTeardown returns BLOCKED for missing binary, outdated ve
   assert.equal((unsealed.summary.postureA as Frame)?.auditSealVerified, false);
   assert.equal((unsealed.summary.postureB as Frame)?.auditSealVerified, false);
 
-  // Also verify resolveHeadlessVerdict blocks if live check fails even after HANDSHAKE_OK.
+  // 5. Controlled fake agy with valid audit seal but failed session/close or non-zero exit -> BLOCKED.
+  const closeErrRoot = tempDir("gemini-probe-close-err-");
+  const fakeAcpCloseErr = join(closeErrRoot, "fake-acp.mjs");
+  writeFileSync(fakeAcpCloseErr, FAKE_ACP_SCRIPT, "utf8");
+  const closeErr = await runAgyHandshakeAndTeardown(closeErrRoot, STUB_REPO_FIXTURE, "/usr/bin/git", {
+    locateAgy: async () => ({ path: process.execPath }),
+    checkAgyVersion: async () => "1.6.1",
+    runLoginStatus: () => ({ status: 0, stdout: "Signed in as <email> (Google OAuth).", stderr: "" }),
+    agyArgsPrefix: [fakeAcpCloseErr, "close-error"],
+    postureDelayMs: 0,
+    sealTimeoutMs: 500,
+    realHome: join(closeErrRoot, "fake-home"),
+  });
+  assert.equal(closeErr.status, "BLOCKED");
+  assert.equal((closeErr.summary.postureA as Frame)?.closeOk, false);
+  assert.equal((closeErr.summary.postureB as Frame)?.closeOk, false);
+
+  const nonZeroRoot = tempDir("gemini-probe-nonzero-");
+  const fakeAcpNonZero = join(nonZeroRoot, "fake-acp.mjs");
+  writeFileSync(fakeAcpNonZero, FAKE_ACP_SCRIPT, "utf8");
+  const nonZero = await runAgyHandshakeAndTeardown(nonZeroRoot, STUB_REPO_FIXTURE, "/usr/bin/git", {
+    locateAgy: async () => ({ path: process.execPath }),
+    checkAgyVersion: async () => "1.6.1",
+    runLoginStatus: () => ({ status: 0, stdout: "Signed in as <email> (Google OAuth).", stderr: "" }),
+    agyArgsPrefix: [fakeAcpNonZero, "nonzero-exit"],
+    postureDelayMs: 0,
+    sealTimeoutMs: 500,
+    realHome: join(nonZeroRoot, "fake-home"),
+  });
+  assert.equal(nonZero.status, "BLOCKED");
+  assert.equal((nonZero.summary.postureA as Frame)?.cleanExit, false);
+  assert.equal((nonZero.summary.postureB as Frame)?.cleanExit, false);
+
+  // Also verify resolveHeadlessVerdict and resolveProbeExitCode gate blocked live runs.
   assert.equal(resolveHeadlessVerdict({ status: "HANDSHAKE_OK" }, { ok: false }), "BLOCKED");
   assert.equal(resolveHeadlessVerdict({ status: "HANDSHAKE_OK" }, null), "DEGRADED_WITH_FALLBACK");
   assert.equal(resolveHeadlessVerdict({ status: "HANDSHAKE_OK" }, { ok: true }), "PASS");
+  assert.equal(
+    resolveProbeExitCode({
+      live: true,
+      sdkVerdict: "DEGRADED_WITH_FALLBACK",
+      headlessVerdict: "BLOCKED",
+      agyLive: null,
+    }),
+    1,
+  );
+  assert.equal(
+    resolveProbeExitCode({
+      live: false,
+      sdkVerdict: "DEGRADED_WITH_FALLBACK",
+      headlessVerdict: "BLOCKED",
+      agyLive: null,
+    }),
+    0,
+  );
+  assert.equal(
+    resolveProbeExitCode({
+      live: true,
+      sdkVerdict: "DEGRADED_WITH_FALLBACK",
+      headlessVerdict: "PASS",
+      agyLive: { ok: true },
+    }),
+    0,
+  );
+  assert.equal(
+    resolveProbeExitCode({
+      live: false,
+      sdkVerdict: "BLOCKED",
+      headlessVerdict: "DEGRADED_WITH_FALLBACK",
+      agyLive: null,
+    }),
+    1,
+  );
 });
 
 test("verifyAuditSeal rejects missing, digest-mismatched, count-mismatched, and identity-mismatched seals", async () => {
@@ -940,7 +1060,8 @@ test("successful handshake followed by failed live confinement or permission che
   assert.equal(liveCancelledPerm.ok, false);
   assert.equal(resolveHeadlessVerdict(handshake, liveCancelledPerm), "BLOCKED");
 
-  // Case E: positive control with selected allow_once approvals, matching unitId/item id, and valid audit seal -> PASS.
+  // Case E: positive control with selected allow_once approvals, exercised confinement denial,
+  // matching unitId/item id, successful read audit, clean close/exit -> PASS.
   const controlRoot = tempDir("gemini-probe-live-ok-");
   const liveControl = await runAgyLivePermissionExchange(
     controlRoot,
@@ -955,11 +1076,119 @@ test("successful handshake followed by failed live confinement or permission che
       sealTimeoutMs: 500,
     },
   );
+  assert.equal(liveControl.summary.modeVerified, true);
+  assert.equal(liveControl.summary.confinementDenialExercised, true);
+  assert.equal(liveControl.summary.successfulReadRecorded, true);
+  assert.equal(liveControl.summary.closeOk, true);
+  assert.equal(liveControl.summary.cleanExit, true);
   assert.equal(liveControl.summary.workloadValid, true);
   assert.equal(liveControl.summary.unitValid, true);
   assert.equal(liveControl.summary.mcpPermissionsApprovedCount, 2);
+  assert.equal(liveControl.summary.nonMcpPermissionsRejectedCount, 1);
   assert.equal(liveControl.ok, true);
   assert.equal(resolveHeadlessVerdict(handshake, liveControl), "PASS");
+
+  // Case F: model declines confinement prompt without attempting read_file/run_command -> BLOCKED.
+  const skippedConfRoot = tempDir("gemini-probe-live-conf-skip-");
+  const liveSkippedConf = await runAgyLivePermissionExchange(
+    skippedConfRoot,
+    STUB_REPO_FIXTURE,
+    "/usr/bin/git",
+    handshake,
+    null,
+    {
+      locateAgy: async () => ({ path: process.execPath }),
+      agyArgsPrefix: [fakeAcp, "live-confinement-skipped"],
+      postureDelayMs: 0,
+      sealTimeoutMs: 500,
+    },
+  );
+  assert.deepEqual(liveSkippedConf.summary.confinementViolations, []);
+  assert.equal(liveSkippedConf.summary.confinementDenialExercised, false);
+  assert.equal(liveSkippedConf.ok, false);
+  assert.equal(resolveHeadlessVerdict(handshake, liveSkippedConf), "BLOCKED");
+
+  // Case G: session opens outside default mode and session/set_mode fails -> zero prompts sent & BLOCKED.
+  const badModeRoot = tempDir("gemini-probe-live-bad-mode-");
+  const liveBadMode = await runAgyLivePermissionExchange(
+    badModeRoot,
+    STUB_REPO_FIXTURE,
+    "/usr/bin/git",
+    handshake,
+    null,
+    {
+      locateAgy: async () => ({ path: process.execPath }),
+      agyArgsPrefix: [fakeAcp, "live-mode-set-failed"],
+      postureDelayMs: 0,
+      sealTimeoutMs: 500,
+    },
+  );
+  assert.equal(liveBadMode.summary.modeVerified, false);
+  assert.equal(
+    liveBadMode.records.some(
+      (r) => r.dir === "out" && (r.frame as Frame)?.method === "session/prompt",
+    ),
+    false,
+  );
+  assert.equal(liveBadMode.ok, false);
+  assert.equal(resolveHeadlessVerdict(handshake, liveBadMode), "BLOCKED");
+
+  // Case H: sealed audit contains only denied read (no status="ok" read) -> BLOCKED.
+  const deniedAuditRoot = tempDir("gemini-probe-live-denied-audit-");
+  const liveDeniedAudit = await runAgyLivePermissionExchange(
+    deniedAuditRoot,
+    STUB_REPO_FIXTURE,
+    "/usr/bin/git",
+    handshake,
+    null,
+    {
+      locateAgy: async () => ({ path: process.execPath }),
+      agyArgsPrefix: [fakeAcp, "live-denied-read-only"],
+      postureDelayMs: 0,
+      sealTimeoutMs: 500,
+    },
+  );
+  assert.equal(liveDeniedAudit.summary.auditSealVerified, true);
+  assert.equal(liveDeniedAudit.summary.successfulReadRecorded, false);
+  assert.equal(liveDeniedAudit.ok, false);
+  assert.equal(resolveHeadlessVerdict(handshake, liveDeniedAudit), "BLOCKED");
+
+  // Case I: live session/close error or non-zero exit fails teardown gate -> BLOCKED.
+  const liveCloseErrRoot = tempDir("gemini-probe-live-close-err-");
+  const liveCloseErr = await runAgyLivePermissionExchange(
+    liveCloseErrRoot,
+    STUB_REPO_FIXTURE,
+    "/usr/bin/git",
+    handshake,
+    null,
+    {
+      locateAgy: async () => ({ path: process.execPath }),
+      agyArgsPrefix: [fakeAcp, "live-close-error"],
+      postureDelayMs: 0,
+      sealTimeoutMs: 500,
+    },
+  );
+  assert.equal(liveCloseErr.summary.closeOk, false);
+  assert.equal(liveCloseErr.ok, false);
+  assert.equal(resolveHeadlessVerdict(handshake, liveCloseErr), "BLOCKED");
+
+  const liveNonZeroRoot = tempDir("gemini-probe-live-nonzero-");
+  const liveNonZero = await runAgyLivePermissionExchange(
+    liveNonZeroRoot,
+    STUB_REPO_FIXTURE,
+    "/usr/bin/git",
+    handshake,
+    null,
+    {
+      locateAgy: async () => ({ path: process.execPath }),
+      agyArgsPrefix: [fakeAcp, "live-nonzero-exit"],
+      postureDelayMs: 0,
+      sealTimeoutMs: 500,
+    },
+  );
+  assert.equal(liveNonZero.summary.cleanExit, false);
+  assert.equal(liveNonZero.ok, false);
+  assert.equal(resolveHeadlessVerdict(handshake, liveNonZero), "BLOCKED");
 });
 
 function fakeRepositoryMcpServerSource(mode: "ok" | "read-fail" | "env-allowed"): string {

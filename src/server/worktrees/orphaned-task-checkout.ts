@@ -49,22 +49,10 @@ const GIT_OUTPUT_LIMIT = 64 * 1024 * 1024;
 const FILE_READ_LIMIT = 1024 * 1024 * 1024;
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
-/** Read on every call so a changed daemon environment applies to the next decision. */
+/** Read live before returns. Report-only holds returns while retention keeps observing. */
 export function worktreeCleanupReportOnly(value = envVar("WORKTREE_CLEANUP_PREVIEW")): boolean {
-  return Boolean(value && value !== "enforce") || automaticCleanupPausesRetention();
-}
-
-/**
- * Automatic worktree cleanup's pause, which applies only as the operator answered it: with its
- * preview on and **Dry run and Off also pause task worktree retention** answered yes, Dry run and
- * Off hold every automatic return the way the report-only setting does, while retention keeps
- * observing, so its clocks keep running. Answered no, retention is unchanged. Unanswered, Dry run
- * and Off cannot be chosen at all (`automaticCleanupModeRefusal`), so this never decides it.
- */
-export function automaticCleanupPausesRetention(): boolean {
-  if (!featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID)) return false;
-  const { mode, pauseRetention } = getWorktreesConfig().automaticCleanup;
-  return pauseRetention === true && mode !== "on";
+  return Boolean(value && value !== "enforce") || (featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID)
+    && getWorktreesConfig().automaticCleanup.pauseRetention === true);
 }
 
 /**

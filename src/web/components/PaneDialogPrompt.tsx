@@ -204,7 +204,7 @@ export function PaneDialogPrompt({
       <header className="pd-head">
         <span className="pd-badge">Waiting on you</span>
         <span className="pd-hint dim">
-          {dialog.operatorInboxOnly ? "answer here in the inbox" : form ? "pick any number, then submit" : "answer here or in the terminal"}
+          {inInbox && !form ? "answer here in the inbox" : form ? "pick any number, then submit" : "answer here or in the terminal"}
         </span>
         {foremanAvailable && (
           <ForemanRecommendationButton
@@ -216,7 +216,7 @@ export function PaneDialogPrompt({
       </header>
 
       {dialog.prompt && (
-        <p className="pd-prompt" style={dialog.operatorInboxOnly ? { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } : undefined}>
+        <p className="pd-prompt" style={inInbox ? { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } : undefined}>
           {dialog.prompt}
         </p>
       )}

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import type { WorkflowAlerts } from "@shared/protocol.ts";
 import type { Alert, AlertScope, NotifySwitches } from "@shared/alerts.ts";
 import {
   batchSeverity,
@@ -8,6 +9,8 @@ import {
   reportStillOwed,
   shouldDeliver,
   summarizeAlerts,
+  workflowAlertDelivered,
+  workflowAttentionStops,
   withKnownStalls,
 } from "@shared/alerts.ts";
 import type { AlertSettings } from "./lib/alertSettings.ts";
@@ -23,9 +26,9 @@ function notify(
   body: string,
   tag: string,
   silent: boolean,
-  deepLink?: { workflowRunId?: string | null; ensembleId?: string | null; reportId?: string },
+  deepLink?: { workflowRunId?: string | null; ensembleId?: string | null; reportId?: string; openInput?: () => void },
   onOpenReport?: (reportId: string) => void,
-): boolean {
+): Notification | null {
   // Some platforms (e.g. Android Chrome) throw from `new Notification` even when
   // permission is granted (they require the service-worker path); never let that
   // escape the effect.
@@ -42,17 +45,20 @@ function notify(
       } else if (deepLink?.reportId) {
         // A report toast opens the inbox at its report.
         onOpenReport?.(deepLink.reportId);
+      } else {
+        deepLink?.openInput?.();
       }
       n.close();
     };
-    return true;
+    return n;
   } catch {
     // No desktop delivery to record in the sound rate gate.
-    return false;
+    return null;
   }
 }
 
 export interface NotifierDelivery {
+  workflowAlerts?: WorkflowAlerts;
   /**
    * The "What notifies you" switches, or null for delivery exactly as `deliverable` decides (see
    * `shouldDeliver`).
@@ -66,6 +72,7 @@ export interface NotifierDelivery {
   away: boolean | null;
   /** What a click on a report notification does, read when the click lands. */
   onOpenReport: (reportId: string) => void;
+  onOpenInput?: (sessionId: string) => void;
   /**
    * Author keys whose reports are muted: their report alerts are not raised. Read at delivery, so
    * a notification raised before the mute stays where it is, and still opens its report.
@@ -80,17 +87,25 @@ const DELIVER_AS_BEFORE: NotifierDelivery = { notify: null, away: false, onOpenR
  * is a fallback only for unavailable audio, never for Sound off or an intentionally throttled
  * chime.
  */
-function raiseBatch(alerts: Alert[], settings: AlertSettings, openReport: (reportId: string) => void): void {
+function raiseBatch(
+  alerts: Alert[], settings: AlertSettings, openReport: (reportId: string) => void,
+  openInput?: (sessionId: string) => void, onNotification?: (alert: Alert, notification: Notification) => void,
+): void {
   if (alerts.length === 0) return;
   const severity = batchSeverity(alerts);
   const fallbackSound = settings.sound && playChime(severity) === "unavailable";
   if (settings.notifications && canNotify()) {
     for (const [index, a] of alerts.entries()) {
       const audible = fallbackSound && index === 0;
-      const delivered = notify(a.title, a.body, a.id, !audible, {
+      const inputSession = a.kind === "needs-input" ? a.sessionId : null;
+      const notification = notify(a.title, a.body, a.id, !audible, {
         workflowRunId: a.workflowRunId, ensembleId: a.ensembleId, reportId: a.reportId,
+        openInput: inputSession ? () => openInput?.(inputSession) : undefined,
       }, openReport);
-      if (delivered && audible) recordFallbackSound(severity);
+      if (notification) {
+        onNotification?.(a, notification);
+        if (audible) recordFallbackSound(severity);
+      }
     }
   }
 }
@@ -130,10 +145,19 @@ export function useNotifier(
 ): void {
   const prevRef = useRef<AlertScope | null>(null);
   const wasReadyRef = useRef(false);
+  const workflowNotices = useRef(new Map<string, { stopKey: string; notification: Notification }>());
   // Read through a ref rather than listed as an effect dependency: flipping a switch or Away mode
   // changes what the NEXT alert does, and must not re-run detection on a scope that did not move.
   const deliveryRef = useRef(delivery);
   deliveryRef.current = delivery;
+
+  useEffect(() => {
+    const notices = workflowNotices.current;
+    return () => {
+      for (const { notification } of notices.values()) notification.close();
+      notices.clear();
+    };
+  }, []);
 
   // Sound defaults on, but a fresh page load starts a suspended AudioContext that
   // only a user gesture can resume. Unlock on the first interaction anywhere, so
@@ -203,12 +227,13 @@ export function useNotifier(
     // A report alert raised while this window is away, or does not know yet, is held (see
     // above); everything else is decided now, exactly as before.
     const deliver = (a: Alert) => {
-      const { notify: switches, away, muted } = deliveryRef.current;
+      const { notify: switches, away, muted, workflowAlerts } = deliveryRef.current;
       if (heldForAway(a, switches, away)) {
         heldRef.current.push(a);
         return false;
       }
-      return shouldDeliver(a, switches, away ?? false, muted);
+      return workflowAlertDelivered(a, workflowAlerts ?? "off", workflowAlerts !== undefined)
+        && shouldDeliver(a, switches, away ?? false, muted);
     };
     const openReport = (reportId: string) => deliveryRef.current.onOpenReport(reportId);
     const justConnected = ready && !wasReadyRef.current;
@@ -219,6 +244,23 @@ export function useNotifier(
     // so the reconnect catch-up has something to diff against.
     if (!ready) return;
 
+    const notices = workflowNotices.current;
+    const stops = scope.liveWorkflowAttention && notices.size > 0 ? workflowAttentionStops(scope) : null;
+    for (const [runId, { stopKey, notification }] of notices) {
+      if (stops?.get(runId)?.attention.stopKey === stopKey) continue;
+      notices.delete(runId);
+      notification.close();
+    }
+    const rememberWorkflowNotice = (alert: Alert, notification: Notification) => {
+      const { workflowRunId, workflowStopKey } = alert;
+      if (!workflowRunId || !workflowStopKey) return;
+      notices.get(workflowRunId)?.notification.close();
+      notices.set(workflowRunId, { stopKey: workflowStopKey, notification });
+      notification.onclose = () => {
+        if (notices.get(workflowRunId)?.notification === notification) notices.delete(workflowRunId);
+      };
+    };
+
     if (justConnected) {
       const prev = prevRef.current;
       prevRef.current = scope;
@@ -227,11 +269,10 @@ export function useNotifier(
       // Reconnect: summarize the attention-level events that happened during the
       // gap (coalesced so a long disconnect doesn't storm) instead of dropping them.
       const delivered = detectAlerts(withKnownStalls(prev, scope), scope).filter(deliver);
-      // A report keeps its own notification - "<name>'s back: <title>", opening its report -
-      // rather than becoming a line in the catch-up: the wording and the click are the point of
-      // it. One per report, and reports alone; every other missed alert is summarised as before.
-      const reports = delivered.filter((a) => a.kind === "report");
-      const missed = delivered.filter((a) => a.kind !== "report");
+      // Reports need a deep link and each workflow notice needs to stay independently
+      // closable when its stop clears. Other missed alerts share the catch-up.
+      const individual = (alert: Alert) => alert.kind === "report" || alert.workflowStopKey !== undefined;
+      const missed = delivered.filter(a => !individual(a));
       if (missed.length > 0) {
         const fallbackSound = settings.sound && playChime("attention") === "unavailable";
         if (settings.notifications && canNotify()) {
@@ -239,13 +280,14 @@ export function useNotifier(
           if (raised && fallbackSound) recordFallbackSound("attention");
         }
       }
-      raiseBatch(reports, settings, openReport);
+      raiseBatch(delivered.filter(individual), settings, openReport, undefined, rememberWorkflowNotice);
       return;
     }
 
     const prev = prevRef.current ?? scope;
     prevRef.current = scope;
 
-    raiseBatch(detectAlerts(withKnownStalls(prev, scope), scope).filter(deliver), settings, openReport);
+    raiseBatch(detectAlerts(withKnownStalls(prev, scope), scope).filter(deliver), settings, openReport,
+      sessionId => deliveryRef.current.onOpenInput?.(sessionId), rememberWorkflowNotice);
   }, [scope, settings, ready]);
 }

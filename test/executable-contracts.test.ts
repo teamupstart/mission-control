@@ -115,14 +115,14 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
     { operation: "spawn", command: "launch.command", contract: "locator-result", reason: "resolved Git stream reader wrapped with macOS background QoS when available" },
   ],
   "src/server/platform/background-qos.ts": [
-    { operation: "spawnSync", command: "executable", contract: "fixed-os-utility", reason: "one-time macOS capability probe verifying /usr/sbin/taskpolicy -b is permitted before wrapping background subprocesses" },
+    { operation: "spawnSync", command: "executable", contract: "fixed-os-utility", reason: "per-tier macOS capability probe verifying the requested taskpolicy mode is permitted before launch" },
   ],
   "src/server/recovery/return.ts": [
     { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "fixed shell gate holds a managed checkout removal until its process group is durably recorded, then execs the locator-selected Git" },
   ],
   "src/server/sdk/spawn-child.ts": [
-    { operation: "spawn", command: "launch.command", contract: "resolved-path-parameter", reason: "untracked SDK launch of the harness-resolved executable wrapped with macOS background QoS when available" },
-    { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "fixed launch shell waits for durable child registration before executing the resolved SDK binary (wrapped with macOS background QoS when available)" },
+    { operation: "spawn", command: "launch.command", contract: "resolved-path-parameter", reason: "untracked SDK launch of the harness-resolved executable with macOS utility QoS when available" },
+    { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "fixed launch shell waits for durable child registration before executing the resolved SDK binary with macOS utility QoS when available" },
   ],
   "src/server/harness/pi/model-catalog.ts": [
     { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "Pi path resolved before catalog discovery" },
@@ -160,6 +160,9 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   ],
   "src/server/shaping/transports/group-stdio.ts": [
     { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "a stdio MCP shaper's server, resolved through the locator by the mcp transport and spawned without a shell in its own process group, stopped with its group when the run ends" },
+  ],
+  "src/server/terminal/herdr-desktop-client.ts": [
+    { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "Herdr Desktop path resolved by the catalog-backed bin spec; spawned bare, detached and unreferenced so the window it raises or opens never belongs to the daemon" },
   ],
   "src/server/terminal/herdr-client.ts": [
     { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "Herdr path resolved by the catalog-backed status probe before server startup" },
@@ -199,6 +202,10 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
     { operation: "execFile", command: "launch.command", contract: "resolved-path-parameter", reason: "locator-resolved Git reads checkout metadata with closed arguments under macOS background QoS when available" },
     { operation: "spawn", command: "launch.command", contract: "resolved-path-parameter", reason: "locator-resolved Git streams bounded index and untracked path records under macOS background QoS when available" },
     { operation: "spawn", command: "launch.command", contract: "resolved-path-parameter", reason: "the same Git reads literal object ids through a private batch wrapper under macOS background QoS when available" },
+  ],
+  "src/server/workflows/persona-workload/gemini-agy-provider.ts": [
+    { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "locator-resolved Antigravity CLI verifies its version floor and paid login billing status under the workload's confined environment" },
+    { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "locator-resolved Antigravity CLI runs one isolated `agy acp --disable-telemetry` Local Inspector workload with a private `--gemini-dir`" },
   ],
   "src/server/workflows/persona-workload/git.ts": [
     { operation: "spawn", command: "launch.command", contract: "resolved-path-parameter", reason: "bounded streaming inventory in the same isolated Git view under macOS background QoS when available" },

@@ -75,7 +75,7 @@ export function currentStalls(
       const id = facts?.runId ?? stall.workflowRunId;
       if (id) {
         const run = byRun.get(id);
-        if (!run || run.sessionId !== stall.sessionId || !workflowRunParkedOnSession(run.status)) continue;
+        if (!run || run.attention || run.sessionId !== stall.sessionId || !workflowRunParkedOnSession(run.status)) continue;
         if (facts && (run.round !== facts.round || run.status !== facts.status)) continue;
       }
     }

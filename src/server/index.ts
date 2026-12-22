@@ -18,7 +18,9 @@ import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { setTerminalPreviewFlagReader } from "./terminal/previews.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { WorkStreamManager } from "./work-streams/index.ts";
 import { unstartedProjections } from "./workflow-unstarted.ts";
 import { COPILOT_PROFILE_ID, CopilotSupervisor } from "./copilot/supervisor.ts";
 import { reconcileCrashedCopilotSessions, reconcileReplacedCopilotSessions } from "./copilot/recovery.ts";
@@ -99,8 +101,10 @@ import { QueueManager } from "./queue.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
 import { createDaemonRetentionObserver, retentionNudgesEnabled, subscribeNativeLeaseReturns } from "./task-worktree-retention.ts";
-import { createDaemonWorktreeSweep, subscribeCleanupAttention } from "./worktrees/automatic-cleanup-daemon.ts";
+import { createDaemonWorktreeSweep, subscribeCleanupAttention, WORKTREE_HOLDING_DIR } from "./worktrees/automatic-cleanup-daemon.ts";
+import { recoverCleanupReceipts, unresolvedCleanup } from "./worktrees/cleanup-receipts.ts";
 import { createDaemonWorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
+import { createDaemonWorktreeCleanupQa } from "./worktrees/inbox-cleanup-qa.ts";
 import { SdkSupervisor } from "./sdk/supervisor.ts";
 import { startDiscoveryAfterSdkRestore } from "./sdk/startup.ts";
 import { PendingTurnManager } from "./pending-turns.ts";
@@ -111,6 +115,7 @@ import { startAgentsShadow } from "./discovery/agents-shadow.ts";
 import { CheckLeaseManager, CheckLeaseStore } from "./workflows/check-lease.ts";
 import { CheckRuntime } from "./workflows/check-runtime.ts";
 import { WorkflowCommandArtifactService } from "./workflows/command-artifacts.ts";
+import { subscribeRepoSetupTaskEvents } from "./repo-setup/task-events.ts";
 import { startPrPoller } from "./pr.ts";
 import { reobserveInspectorPr, startInspector } from "./inspector/worker.ts";
 import { refreshRuntimeMeta, startRuntimeMetaPoller } from "./runtime-meta.ts";
@@ -187,6 +192,7 @@ import { codexProviderModelIds, configureDaemonModelCatalogs, ensureProviderMode
 import type { LlmRunnerId } from "@shared/llm.ts";
 import { ReportManager } from "./reports.ts";
 import { ReplyManager } from "./voice-replies.ts";
+import { InboxSummaryScheduler } from "./inbox-summary-scheduler.ts";
 import { FileCommentManager } from "./file-comments.ts";
 import { adoptQueuedOnFirstSweep, createFileCommentWalkthrough } from "./file-comment-walkthrough-port.ts";
 import {
@@ -285,6 +291,7 @@ sweepUploads();
 // The reconciler leaves a preview harness's skills directory alone until it is told the flag.
 setPreviewHarnessGate(() => featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
 configureFactoryPreview(featureEnabled);
+setTerminalPreviewFlagReader(featureEnabled);
 // Terminal sessions outlive a restart, and none is known until discovery's first pass: until
 // then the global skill cleanup removes no folder's links (see `setSessionBundleSessions` below).
 setSessionBundleSessions(null);
@@ -358,6 +365,8 @@ let inspectorAvailable = featureEnabled(BUG_FIX_INSPECTOR_FLAG_ID);
 let copilotAvailable = featureEnabled(COPILOT_FLAG_ID);
 let geminiAvailable = featureEnabled(GEMINI_INTEGRATION_FLAG_ID);
 let sessionScopedSkills = featureEnabled(SESSION_SCOPED_SKILLS_FLAG_ID);
+let workStreamsAvailable = featureEnabled(WORK_STREAMS_FLAG_ID);
+let workStreams: WorkStreamManager | null = null;
 // The Inbox's Reports category takes the old reports-in-inbox switch's value the first time the
 // `inbox-title-bar` flag is on, here or on the change below, so every window reads one answer.
 const seedInbox = () => {
@@ -394,6 +403,16 @@ const stopFeatureFlags = onFeatureFlagsChanged((config) => {
       reconcileSkills();
     } catch (err) {
       console.error("[skills] could not reconcile after a skills preview flag changed:", err);
+    }
+  }
+  const workStreamsNow = featureEnabled(WORK_STREAMS_FLAG_ID);
+  if (workStreamsNow !== workStreamsAvailable) {
+    workStreamsAvailable = workStreamsNow;
+    try {
+      workStreams?.handleFeatureFlagChanged();
+      registry.resyncAllSessionTasks();
+    } catch (err) {
+      console.error("[work-streams] could not reconcile after feature flag changed:", err);
     }
   }
 });
@@ -491,7 +510,7 @@ observeInjections((sessionId, text, origin) => {
 // Spoken inbox announcements, behind their preview: the review and report owners are handed this
 // announcer, which decides whether, in whose voice and in what words the speech manager hears it.
 const inboxAnnouncer = new InboxAnnouncer({
-  conversationQuestion: (...args) => voiceStateStore.conversation?.work.question(...args) ?? false,
+  conversationQuestion: (...args) => voiceStateStore.conversation?.question(...args) ?? false,
   registry, speakers: speakerStore, claims: announcementClaims, speech: () => voiceStateStore.speech,
   enabled: featureEnabled, config: getVoiceConfig, now: Date.now,
 });
@@ -505,6 +524,7 @@ const replies = new ReplyManager(registry, {
   speechParts: () => voiceStateStore.speechParts(),
   callHolds: () => voiceStateStore.callHolds,
 });
+const inboxSummaries = new InboxSummaryScheduler(registry, replies);
 // Voice intake connects its coordinator when the routes are built below.
 const conversation = () => voiceStateStore.conversation;
 const directAnswerScan = setInterval(() => {
@@ -600,6 +620,14 @@ const tasks = new TaskManager(
   legacyWorktrees,
   pauses,
 );
+workStreams = new WorkStreamManager(registry);
+registry.setWorkStreams(workStreams);
+tasks.setWorkStreams(workStreams);
+try {
+  workStreams.reconcileOnStartup();
+} catch (err) {
+  console.error("[work-streams] startup reconciliation failed; reads will retry from durable state:", err);
+}
 // A merge completes the task even with a question open; this closes those questions with the
 // reason `merged` as a condition of that completion.
 tasks.useMergeQuestions({
@@ -724,6 +752,9 @@ const worktreeOperations = new WorktreeOperationsService(worktrees, {
   // Settings > Worktrees > Leftover checkouts. Ownership is read from the same rows every other
   // removal is driven by; local files go through the archive library's checkout preservation.
   leftovers: new WorktreeLeftovers({
+    unresolvedCleanup,
+    unfinishedArchive: path => archives.hasUnfinishedCapture(path),
+    ordinaryUseBlocker: path => tasks.leftoverUseBlocker(path),
     roots: { task: WORKTREES_DIR, check: CHECK_WORKTREES_DIR },
     tasks: () => registry.listTasks(),
     // A returned lease is history: its tree was confirmed back. Every other state still names
@@ -749,6 +780,7 @@ const workflows = new WorkflowManager(registry, personas.store, {
   // The hidden recovery note rides the composer's outbox; the question it prompts is withdrawn
   // through the review manager once the run moves on (`workflow-session-recovery`).
   recoveryNoteOutbox: () => pendingTurns,
+  publishOutbox: () => pendingTurns,
   recoveryReviews: () => reviews,
   trackCiFailures: () => getForemanConfig().trackCiFailures,
   afterWorkSkills,
@@ -793,9 +825,6 @@ connectCatalogEffects(workflows, personas, sessionActions);
 // evidence, while its launch withheld the very tool that registers it.
 tasks.registerWorkflowEvidenceEligibility((task) =>
   Boolean(task.workflowId && workflows.supportsImageEvidence(task.workflowId))
-);
-tasks.registerWorkflowPullRequestDraftEligibility((task) =>
-  Boolean(task.workflowId && workflows.preparesPullRequest(task.workflowId))
 );
 tasks.registerWorkflowNames((workflowId) => workflows.workflowName(workflowId));
 // A task's dispatch Persona: creation, editing and launch all read the Library through this.
@@ -1038,17 +1067,25 @@ let stopPoller = () => {};
 // ensemble recovery register before retention, so their reconciliation starts first.
 // Automatic worktree cleanup rides retention's schedule and task-end nudges: no timer of its own.
 const worktreeSweep = createDaemonWorktreeSweep({
-  registry, worktrees, operations: worktreeOperations, tasks, notice: (notice) => { reports.postNotice(notice); },
+  registry, worktrees, operations: worktreeOperations, tasks,
 });
+recoverCleanupReceipts();
 const worktreeInboxCleanup = createDaemonWorktreeInboxCleanup({
   registry, tasks, operations: worktreeOperations, sweep: worktreeSweep,
 });
 // A question the previous daemon was answering is never answered: bring its card back. Then the
 // registry's snapshot reads the sweep's attention state live, and task and worktree changes
-// re-validate it between sweeps.
+// re-validate it between sweeps. Mark any retired static cleanup notices read so they do not
+// duplicate the live Attention Inbox card.
 worktreeSweep.clearStalePendingOnBoot();
+reports.markLegacyWorktreeCleanupNoticesRead();
 registry.setWorktreeCleanupAttentionReader(() => worktreeSweep.attentionState());
 const stopCleanupAttention = subscribeCleanupAttention(registry, worktreeSweep);
+const worktreeCleanupQa = createDaemonWorktreeCleanupQa({
+  worktreeSweep,
+  registry,
+  holdingRoot: WORKTREE_HOLDING_DIR,
+});
 // Retention's removal of a finished task's checkout goes to the sweep's holding area while the
 // preview is on.
 tasks.useCheckoutHolding(worktreeSweep.checkoutHolding());
@@ -1121,6 +1158,8 @@ const stopSkillsReloader = startSkillsReloader(registry);
 // eviction path. Folders whose owner is gone, from a crash or an earlier daemon, are swept once
 // the first discovery pass has said which sessions exist.
 setSessionBundleLiveness((id) => registry.getSession(id) !== undefined);
+// Every status change of an agent setup task re-reads its repository's setup view.
+const stopRepoSetupTaskEvents = subscribeRepoSetupTaskEvents(registry);
 // The global skill cleanup keeps a folder's links while a session Mission Control started reads
 // them with no folder of its own; once such a session leaves, the cleanup is tried again. The
 // session list is handed over only after discovery's first pass (below), so a startup pass can't
@@ -1309,6 +1348,7 @@ const app = buildApp({
   registry,
   reviews,
   tasks,
+  workStreams,
   queues,
   away,
   personas,
@@ -1330,6 +1370,7 @@ const app = buildApp({
   worktreeOperations,
   worktreeSweep,
   worktreeInboxCleanup,
+  worktreeCleanupQa,
   modelCatalogs,
   productIssues,
   fileComments,
@@ -1435,6 +1476,11 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
   () => void shutdown("duration"));
   // First, so a stall anywhere in the startup work below is already observed.
   startDaemonLoopWatchdog();
+  // Reading checkout previews can take minutes. Start only after binding, with
+  // the registry ready to publish the completed inspection to early clients.
+  if (worktreeSweep.recoveryEnabled()) {
+    void worktreeSweep.revalidateAttention().catch(error => console.error("[worktrees] startup inspection failed", error));
+  }
   if (process.platform === "darwin") stopDesktopVoice = watchDesktopVoice();
   // Restoration remains serial, but is no longer on the listener's critical path. Terminal
   // discovery and every first-observation reconciliation still wait for every prepared SDK
@@ -1722,6 +1768,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   pendingTurns.stop();
   fileCommentWalkthrough.stop();
   reports.stop();
+  inboxSummaries.stop();
   replies.stop();
   // Before the drivers drain: a stopped SDK child cannot answer the interrupt its driver's
   // stop opens with. Pane agents stay frozen - they outlive us, and quitting is not resuming.
@@ -1730,6 +1777,8 @@ async function shutdown(reason?: "duration"): Promise<void> {
   // relaunch a resident after `stopAll` has closed every session.
   await residentRecovery.stop();
   await sdkSessions.stopAll();
+  // Runs beside the drains below; awaited before the HTTP server and the database close.
+  const stoppingSessionLeftovers = sdkSessions.leftoversStopped;
   // `workflows.stop()` cancels any live check process group and then waits for its attempt to
   // release its provider-authoritative worktree before native maintenance stops.
   await stoppingWorkflows;
@@ -1752,6 +1801,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   await worktrees.stop();
   stopSkillsReloader();
   stopSessionBundleRelease();
+  stopRepoSetupTaskEvents();
   stopTaskSources();
   // Awaited, unlike its siblings: an in-flight tick may be mid-`gh` on a row it has
   // not settled yet, and exiting there would deliver that row again on the next boot.
@@ -1779,6 +1829,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   await stopModelCatalogs;
   await stoppingHandoffs;
   await stoppingLoopWatchdog;
+  await stoppingSessionLeftovers;
   // Ends the open-ended requests (event and transcript streams, review long-polls), then bounds
   // the rest. An unbounded close held every desktop quit until the shell gave up on this process.
   // See `http-shutdown.ts`.
@@ -1786,6 +1837,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   // No subsystem or request can reach SQLite now. Close it before dropping ownership so a
   // replacement daemon cannot acquire the state home while this process still has an open
   // connection. A crash skips these lines but still closes both descriptors in the kernel.
+  workStreams?.dispose();
   closeDb();
   stateOwnership.release();
   // After the last cleanup step, so the figure is the whole shutdown the shell waited for.

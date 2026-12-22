@@ -1,12 +1,26 @@
 import { DECISION_CONTEXT_RULE } from "@shared/decision-asks.ts";
 import { EXTERNAL_LINK_RULE } from "@shared/inbox-link-guidance.ts";
 import { SESSION_AWAITING_LIMITS } from "@shared/types.ts";
+import { REMOTE_APPROVAL_RELAY_LEAD, REMOTE_INBOX_TOOLS, remoteApprovalSteps } from "@shared/remote-inbox.ts";
 import { PLAN_DECISIONS_TOOL } from "./plans/tools.ts";
 
 // Keep this module independent of state and configuration so harness drivers can import it
 // before the daemon selects its state home.
 export const ASK_USER_QUESTION_TOOL = "AskUserQuestion";
 export const OPERATOR_INPUT_TOOLS = ["request_input", PLAN_DECISIONS_TOOL] as const;
+
+export const REVIEW_ESCALATION_THRESHOLD =
+  "materially change how the feature works, significantly increase scope, complexity, or effort, or only guard against a deep corner case unlikely to surface in practice";
+
+/** Shared escalation clause reused by both session launch prompts and repair packets. */
+export function reviewEscalationClause(askTool = "request_input"): string {
+  return `before implementing a judge or reviewer finding that would ${REVIEW_ESCALATION_THRESHOLD}, ask the operator through \`${askTool}\``;
+}
+
+/** Compact escalation reminder for harness-agnostic workflow and Inspector repair packets. */
+export function reviewEscalationReinforcement(askTool = "request_input"): string {
+  return `Before ${reviewEscalationClause(askTool).slice("before ".length)} with options, tradeoffs, and your recommendation.`;
+}
 
 function askChannelToolName(serverName: string, tool: string): string {
   return `mcp__${serverName}__${tool}`;
@@ -32,6 +46,10 @@ If \`${ask}\` returns a receipt, the answer will arrive later as a message. Cont
 
 Use \`${blocker}\` when you are waiting on someone other than the operator, or on something that will not wake you when it is done. If another person owns the answer, ask where they will see it and include the link in the blocker. Then end your turn.
 
+## Escalating material review or judge feedback
+
+Fix straightforward bugs, regressions, and clear defects from workflow or review feedback directly. However, ${reviewEscalationClause(ask)}. Summarize the judge's concern, offer discrete options (implement as requested, take a simpler compromise, or skip/defer), state the tradeoffs, and mark your recommendation.
+
 ## Linking external resources in Inbox submissions
 
 ${EXTERNAL_LINK_RULE} This applies across \`${ask}\`, \`${plan}\`, \`${report}\`, and written replies paired with \`${reply}\`.
@@ -50,6 +68,19 @@ Give a one-line \`what\`, the \`wakeSource\` that will resume you (\`command\`, 
 ## Waiting for local commands
 
 For a long-running local command, prefer a completion notification or a wait that returns when the command exits. If you need to poll, do independent work first. Schedule the first check near the expected finish, using a longer wait or interruptible sleep if the harness supports it. If the command is still running, back off between checks within the tool's limits. Check sooner if the command needs input or an error needs attention.`;
+}
+
+/**
+ * The system-prompt section a Claude SDK session launched with the Remote Control preview on
+ * carries (step 7 of Phase 5, docs/plans/remote-control-sdk-sessions). Worded for a turn that
+ * arrives through Remote Control, because the prompt is fixed when the query starts and Remote
+ * Control is turned on later, on the running session.
+ */
+export function remoteControlGuidance(serverName: string): string {
+  const [list, answer] = REMOTE_INBOX_TOOLS.map((tool) => askChannelToolName(serverName, tool));
+  return `## Remote Control
+
+A turn the operator types through Remote Control (the Claude app or claude.ai/code) is the operator's own instruction. When they ask, work through Mission Control inbox cards with \`${list}\`: show one card at a time, and record the answer they give in their next message with \`${answer}\`. Never answer a card they did not decide. If a tool call is declined with "${REMOTE_APPROVAL_RELAY_LEAD}", the card is shown to them: ${remoteApprovalSteps(`\`${answer}\``)}`;
 }
 
 export function askChannelRedirect(serverName: string): string {

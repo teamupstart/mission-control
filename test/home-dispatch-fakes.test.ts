@@ -6,9 +6,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { HOME_DISPATCH_ROUTES, HomeSessionRegistrationAnswerSchema } from "../src/shared/home-dispatch.ts";
+import { HomeRepoSetupPendingAnswerSchema } from "../src/shared/repo-setup.ts";
 import {
   CANNED_REGISTRATION,
   CANNED_REGISTRATION_WITH_REPO_SETUP,
+  CANNED_REGISTRATION_WITH_REPO_SETUP_PENDING,
+  CANNED_REPO_SETUP_PENDING_ANSWER,
+  CANNED_REPO_SETUP_PENDING_EMPTY_ANSWER,
   CANNED_ROUTES,
   FAKE_SESSION_ID,
   FAKE_TOKEN,
@@ -46,6 +50,7 @@ const BODIES: Partial<Record<FakeRouteKey, unknown>> = {
   "POST /dispatch/tasks/:taskId/adopt-intent": { expectedObjectiveVersion: 2 },
   "POST /dispatch/workflow-fixes": { sessionId: FAKE_SESSION_ID, taskId: "task-1", runId: "run-1", fixId: "grant-rounds", requestId: "recovery-run-1:round_limit:2-grant-rounds" },
   "POST /dispatch/repo-setup": { sessionId: FAKE_SESSION_ID, choice: "later" },
+  "POST /dispatch/repo-setup/pending": { sessionId: FAKE_SESSION_ID },
 };
 
 test("the fake daemon has a canned reply and a response schema for every /dispatch route", () => {
@@ -151,4 +156,17 @@ test("the canned registration answers parse with and without the agent setup blo
     reasons: ["no-agents-md", "no-memory-index"],
     line: "repo is not set up for agents: no AGENTS.md · no memory index",
   });
+});
+
+test("the canned pending registration and its read answers parse, and a pending answer carries no block", () => {
+  const pending = HomeSessionRegistrationAnswerSchema.parse(CANNED_REGISTRATION_WITH_REPO_SETUP_PENDING);
+  assert.equal(pending.repoSetupPending, true);
+  assert.equal(pending.repoSetup, undefined);
+  assert.equal(HomeSessionRegistrationAnswerSchema.parse(CANNED_REGISTRATION).repoSetupPending, undefined);
+  assert.equal(HomeSessionRegistrationAnswerSchema.safeParse({ ...CANNED_REGISTRATION, repoSetupPending: false }).success, false);
+  assert.deepEqual(
+    HomeRepoSetupPendingAnswerSchema.parse(CANNED_REPO_SETUP_PENDING_ANSWER).repoSetup,
+    HomeSessionRegistrationAnswerSchema.parse(CANNED_REGISTRATION_WITH_REPO_SETUP).repoSetup,
+  );
+  assert.deepEqual(HomeRepoSetupPendingAnswerSchema.parse(CANNED_REPO_SETUP_PENDING_EMPTY_ANSWER), {});
 });

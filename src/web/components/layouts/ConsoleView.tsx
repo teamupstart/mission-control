@@ -1,8 +1,18 @@
+import { ChevronLeft, X } from "lucide-react";
 import { useTourTargetRef } from "../../tour/target-context.tsx";
+import { Icon } from "../Icon.tsx";
+import {
+  WorkStreamDiamond,
+  WorkStreamRing,
+  workStreamAccentStyle,
+} from "../work-streams/palette.tsx";
+import { taskMatchesWorkStreamFilter } from "../../lib/work-streams-catalogue.ts";
+import { WORK_STREAM_DEFAULT_FILTER } from "../../lib/work-streams-catalogue.ts";
 import type { Session } from "@shared/types.ts";
 import { pipelineRunKeyOf } from "@shared/pipeline.ts";
 import { provisioningTasks } from "@shared/session.ts";
 import { FailedLaunchList, fleetFailureGroups } from "../LaunchFailures.tsx";
+import { latestLaunchFailure } from "@shared/launch-failure.ts";
 import {
   clusterFallbackLabel,
   BLOCKED_LABEL,
@@ -15,7 +25,7 @@ import {
   type FleetToneGroup,
   stalledInOrder,
 } from "../../lib/fleet-order.ts";
-import { NO_STALLED_SESSIONS } from "../../lib/stalled.ts";
+import { NO_STALLED_SESSIONS, stalledCardProps } from "../../lib/stalled.ts";
 import { BlockedRailHead } from "../BlockedGroup.tsx";
 import { heldSessionIds, newestSessionRun } from "../../lib/held.ts";
 import { NO_AWAITING_SESSIONS } from "../../lib/awaiting.ts";
@@ -93,13 +103,23 @@ export function ConsoleView(props: SessionViewProps & {
     // App's one set, on App's one clock, so this draws the order the arrow keys walk.
     props.awaitingIds ?? NO_AWAITING_SESSIONS,
     props.stalledById ?? NO_STALLED_SESSIONS,
+    props.workflowInboxLinks,
   );
   // The rows drawn under Idle's Stalled rule, which alone carry the stalled mark.
   const stalledHere = stalledInOrder(order.groups);
-  const pending = provisioningTasks(props.tasks);
+  const pending = provisioningTasks(props.tasks).filter((t) =>
+    taskMatchesWorkStreamFilter(t, props.workStreams?.filter ?? "all", t.kind === "resident"),
+  );
   // Every open failure: the rail has no Backlog column and its rows carry no notices, so a
   // returned or kept failure has nowhere else to be found here.
-  const failed = fleetFailureGroups(props.tasks);
+  const failed = fleetFailureGroups(props.tasks).filter((group) => {
+    const latest = latestLaunchFailure(group);
+    return taskMatchesWorkStreamFilter(
+      latest,
+      props.workStreams?.filter ?? "all",
+      latest.kind === "resident",
+    );
+  });
   const starters = pending.length + failed.length;
   // Keep Working mounted for the first dispatch onto an otherwise quiet fleet because its
   // task-backed placeholders live inside that group.
@@ -170,7 +190,8 @@ export function ConsoleView(props: SessionViewProps & {
       pipelineCommissionRun={commissionRun}
       onOpenPipelineCommission={props.onOpenPipelineCommission}
       resident={props.residentBySession?.get(s.id) ?? null}
-      stall={stalledHere.has(s.id) ? props.stalledById?.get(s.id) ?? null : null}
+      workStreamMoveEnabled={Boolean(props.workStreams)}
+      {...stalledCardProps(props, stalledHere, s.id)}
     />
   };
 
@@ -301,6 +322,20 @@ export function ConsoleView(props: SessionViewProps & {
   );
   };
 
+  const ws = props.workStreams;
+  const wsFiltered = Boolean(ws && ws.filter !== "all");
+  const wsName =
+    ws?.filter === WORK_STREAM_DEFAULT_FILTER
+      ? "Default"
+      : (ws?.stream?.name ?? "Work stream");
+  const wsColor = ws?.stream?.color ?? null;
+  const foldedWsMark =
+    ws?.filter === WORK_STREAM_DEFAULT_FILTER
+      ? ("default" as const)
+      : ws?.stream
+        ? { name: ws.stream.name, color: ws.stream.color }
+        : null;
+
   return (
     <div className="console" data-zone={zone} data-rail={railFolded ? "folded" : undefined}>
       <nav
@@ -312,6 +347,7 @@ export function ConsoleView(props: SessionViewProps & {
           <>
             <FoldedSessionRail
               label="All sessions"
+              workStream={foldedWsMark}
               groups={sections.map((section) => section.kind === "blocked"
                 ? { tone: "blocked", label: BLOCKED_LABEL, count: section.sessions.length }
                 : { tone: section.group.tone, label: section.group.label, count: groupTotal(section.group) })}
@@ -327,15 +363,69 @@ export function ConsoleView(props: SessionViewProps & {
                 the Board drill-in the way back - is never scrolled out of reach. */}
             <header className="board-col-head console-rail-head">
               {props.onBackToBoard && (
-                <Tooltip label="Back to the board (Esc)">
-                  <button className="board-back" aria-label="Back to the board" onClick={props.onBackToBoard}>
-                    ‹
+                <Tooltip
+                  label={
+                    wsFiltered
+                      ? `Back to the board (${wsName}) (Esc)`
+                      : "Back to the board (Esc)"
+                  }
+                >
+                  <button
+                    type="button"
+                    className={`board-back${wsFiltered ? " has-stream" : ""}`}
+                    aria-label={
+                      wsFiltered
+                        ? `Back to the board (${wsName})`
+                        : "Back to the board"
+                    }
+                    style={wsColor ? workStreamAccentStyle(wsColor) : undefined}
+                    onClick={props.onBackToBoard}
+                  >
+                    <Icon icon={ChevronLeft} size="sm" />
+                    {wsFiltered && (
+                      <>
+                        {wsColor ? (
+                          <span className="ws-dot" aria-hidden="true" />
+                        ) : (
+                          <WorkStreamRing size={7} />
+                        )}
+                        <span className="board-back-stream">{wsName}</span>
+                      </>
+                    )}
                   </button>
                 </Tooltip>
               )}
               <h2>All sessions</h2>
               <SessionRailFoldButton onFold={() => setRailFolded(true)} />
             </header>
+            {wsFiltered && ws && (
+              <div
+                className="fc-bar"
+                role="region"
+                aria-label="Filtered work stream"
+                style={wsColor ? workStreamAccentStyle(wsColor) : undefined}
+              >
+                <span className="fc-bar-mark">
+                  {wsColor ? (
+                    <WorkStreamDiamond color={wsColor} size={7} />
+                  ) : (
+                    <WorkStreamRing size={7} />
+                  )}
+                </span>
+                <span className="fc-bar-name">{wsName}</span>
+                <span className="fc-bar-count">{props.sessions.length}</span>
+                <Tooltip label="Clear stream filter">
+                  <button
+                    type="button"
+                    className="fc-bar-clear"
+                    aria-label="Clear stream filter"
+                    onClick={ws.onClearFilter}
+                  >
+                    <Icon icon={X} size="xs" />
+                  </button>
+                </Tooltip>
+              </div>
+            )}
             {/* Under the head and outside the scroller, for the head's own reason: the way to
                 the queue is never scrolled out of reach. */}
             {props.lineDock && <LineStageDock {...props.lineDock} />}
@@ -365,7 +455,7 @@ export function ConsoleView(props: SessionViewProps & {
             key={active.id}
             view={props}
             session={active}
-            stall={stalledHere.has(active.id) ? props.stalledById?.get(active.id) ?? null : null}
+            {...stalledCardProps(props, stalledHere, active.id)}
             // A folded rail has no head, so the Board drill-in's way back moves to the detail
             // head. Undefined in the Console layout, which has no board to go back to.
             onBack={railFolded ? props.onBackToBoard : undefined}

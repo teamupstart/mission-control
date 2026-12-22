@@ -61,7 +61,7 @@ test("the chip row is the same element, class, and content with or without a tou
 test("the promoted verb keeps its element, class, label, and tooltip wiring", () => {
   assert.equal(header(true), header(false));
   const html = header(true);
-  assert.match(html, /<button class="btn"[^>]*>Duplicate to edit<\/button>/);
+  assert.match(html, /<button class="btn btn-primary"[^>]*>Duplicate to edit<\/button>/);
   // No id, no data attribute, no tour-only wrapper: the button is reached by its own
   // accessible name, which is what keeps that name honest.
   assert.doesNotMatch(html, /data-testid/);
@@ -87,5 +87,5 @@ test("a disabled promoted verb still renders disabled when a tour is watching it
     primary: { label: "Save Command", hint: "No unsaved changes", disabled: true, onClick: () => {} },
     primaryRef: createRef<HTMLButtonElement>(),
   }));
-  assert.match(disabled, /<button class="btn" disabled=""[^>]*>Save Command<\/button>/);
+  assert.match(disabled, /<button class="btn btn-primary" disabled=""[^>]*>Save Command<\/button>/);
 });

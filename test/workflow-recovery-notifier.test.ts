@@ -1,3 +1,4 @@
+import { recoveryReceipt } from "../src/server/workflows/recovery-receipt.ts";
 /**
  * What is at stake: a session that owns a stopped run is told once per stop, never twice, and
  * only while the flag is on; and the question it raised is taken back when the run moves
@@ -189,10 +190,10 @@ test("the store finds a recorded request id beyond any page of events", () => {
   const insert = db.prepare("INSERT INTO workflow_events (run_id, ts, event_kind, payload_json) VALUES (?, ?, ?, ?)");
   insert.run("run-long", 1, "repair_rounds_granted", JSON.stringify({ requestId: "recovery-old@x", rounds: 2 }));
   for (let i = 0; i < 250; i += 1) insert.run("run-long", 2 + i, "note", "{}");
-  assert.equal(store.runRecordedRequest("run-long", "recovery-old@x"), true);
-  assert.equal(store.runRecordedRequest("run-long", "recovery-other"), false);
-  assert.equal(store.runRecordedRequest("another-run", "recovery-old@x"), false);
-  assert.equal(store.runRecordedRequest("run-long", "recovery-old"), false, "a prefix of a recorded id is not that id");
+  assert.equal(!!recoveryReceipt(store, "run-long", "recovery-old@x"), true);
+  assert.equal(!!recoveryReceipt(store, "run-long", "recovery-other"), false);
+  assert.equal(!!recoveryReceipt(store, "another-run", "recovery-old@x"), false);
+  assert.equal(!!recoveryReceipt(store, "run-long", "recovery-old"), false, "a prefix of a recorded id is not that id");
 });
 
 test("a question another session filed for the run is withdrawn from that session's inbox", () => {
@@ -226,12 +227,10 @@ test("the note is queued before the stop is recorded, so a crash in between repe
   assert.equal(h.store.recoveryNoteRecorded("run-1", "round_limit", 17), true);
 });
 
-for (const kind of ["capture", "mapping", "pr_draft"] as const) {
+for (const kind of ["capture", "mapping"] as const) {
   test(`pending ${kind} repair owns the session until it stalls or exhausts its budget`, () => {
     const phase = kind === "capture"
       ? "image_evidence_capture"
-      : kind === "pr_draft"
-        ? "pull_request_draft_capture"
         : "evidence_reconciliation_error";
     const pending = detail(phase, 3);
     const preparationRecovery = { kind, submissionId: "s1", attempts: 0, limit: 2, state: "pending",
@@ -251,3 +250,27 @@ for (const kind of ["capture", "mapping", "pr_draft"] as const) {
     assert.equal(h.sent.length, 1);
   });
 }
+
+test("Inbox takeover replaces marked message asks across runs, rejects late asks and keeps calls", async () => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { isRecoveryNoteText } = await import("../src/shared/workflow-recovery-moves.ts");
+  const { notifier, questions, withdrawn, sent, world } = harness({ state: detail("round_limit", 50) });
+  const key = recoveryChoicesFor(world.current)!.key;
+  const body = recoveryQuestionMarker(key);
+  questions.push({ id: "old", body, waitMode: "message" }, { id: "call", body, waitMode: "call" },
+    { id: "unrelated", body: "Which build?", waitMode: "message" });
+  applyFeatureFlagIntent({ kind: "flag", id: "workflow-inbox-cards", enabled: true });
+  try {
+    notifier.withdrawReplaced();
+    assert.deepEqual(withdrawn, ["old"]);
+    assert.equal(staleRecoveryMarker(body, null), key);
+    assert.equal(recoveryChoicesFor(world.current, true)!.ask, null);
+    questions.push({ id: "other", body: recoveryQuestionMarker("other:phase:2"), sessionId: "other", waitMode: "message" });
+    notifier.consider("run-1");
+    assert.deepEqual(withdrawn, ["old", "other"]);
+    assert.match(sent[0]!.text, /Your operator has been asked in the Mission Control Inbox. Do not file a recovery question; carry on or wait./);
+    assert.ok(isRecoveryNoteText(sent[0]!.text));
+  } finally {
+    applyFeatureFlagIntent({ kind: "flag", id: "workflow-inbox-cards", enabled: false });
+  }
+});

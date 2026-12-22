@@ -16,13 +16,14 @@ export const FORM_PROMPT = [
 ].join("\n");
 
 const DISPATCH_SELECTION_PROMPT = [
-  "The Dispatch model and effort fields take verbatim spans from the new speech for local lookup.",
-  "Return null for a direct request to clear or reset the named override, such as 'clear the model override' or 'reset effort to default'.",
+  "The Dispatch model, effort, and work_stream fields take verbatim spans from the new speech for local lookup.",
+  "Return null for a direct request to clear or reset the named override, such as 'clear the model override', 'reset effort to default', or 'reset work stream to default'.",
   "When the speaker directs which model to run, return the spoken model name including any version, provider or harness qualifier as one span.",
   "For reasoning effort, return just the spoken level (for example, high, extra high, or default). Use the word default only when spoken.",
-  "Use the latest requested selection when the speaker corrects themselves. Leave the other field alone unless they request both.",
-  "Keep launch selections and their corrections out of the task description. A model discussed as part of the task is task text.",
-  "Do not resolve a model or level yourself. If an explicit request cannot be isolated from the speech, mark its field unsure.",
+  "When the work_stream field is present and the speaker names a work stream to assign the task to, return the spoken work stream name span (or default when explicitly asking for Default). Keep work stream selection out of the task description.",
+  "Use the latest requested selection when the speaker corrects themselves. Leave the other fields alone unless requested.",
+  "Keep launch selections and their corrections out of the task description. A model or stream discussed as part of the task is task text.",
+  "Do not resolve a model, level, or work stream yourself. If an explicit request cannot be isolated from the speech, mark its field unsure.",
 ].join("\n");
 
 export type FormProviderIdentity = ChoiceProviderIdentity;

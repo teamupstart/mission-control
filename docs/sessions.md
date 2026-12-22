@@ -349,7 +349,8 @@ Mission Control *talks* to it at all. That is a session's **runtime**, and there
 
 - **Terminal** - what every session you start yourself always is, and the default for Pi.
   It remains an explicit choice for dispatched Claude, Codex and Pi sessions. Delivery is a
-  bracketed paste and an Enter; a permission prompt is a menu read off the screen. cmux is
+  bracketed paste and an Enter. Mission Control reads
+  [permission menus](#answer-a-sessions-menu-from-the-dashboard) from the screen. cmux is
   the one backend where the paste carries its own Enter - its typing method writes a leading
   ESC in a terminal write of its own, so hand-written paste markers arrive as an Escape
   keypress followed by the literal text `[200~`, and its real paste verb appends a carriage
@@ -360,9 +361,9 @@ Mission Control *talks* to it at all. That is a session's **runtime**, and there
   `@anthropic-ai/claude-agent-sdk`, Codex through `codex app-server` (JSON-RPC over stdio),
   Pi through `@earendil-works/pi-coding-agent`'s own session runtime, and, behind the
   default-on `gemini-integration` flag, Gemini through Google's Antigravity CLI as
-  `agy acp --disable-telemetry` (the Agent Client Protocol over stdio). There is no pane. On Claude, Codex and Gemini a permission prompt
-  or an approval arrives as data, including what is being asked and the exact rows to offer,
-  which the session detail renders directly.
+  `agy acp --disable-telemetry` (the Agent Client Protocol over stdio). There is no pane.
+  Claude, Codex and Gemini send the question and exact choices for each
+  [permission prompt or approval](#answer-a-sessions-menu-from-the-dashboard) as structured data.
 
   The Claude Agent SDK runs the operator's own Claude Code (`MISSION_CLAUDE_BIN`, or `claude`
   on `PATH`), not the copy bundled inside the SDK package. Its MCP servers therefore reach that
@@ -521,11 +522,12 @@ pane string under its title (it wears an `◈ Agent SDK` chip instead), and:
 
 - the task's prompt is the conversation's first turn - there is no paste to verify, no
   settle window, and no retry that can make an agent read its task twice;
-- permission prompts and plan approvals render as one-click rows on the session detail. A single
-  `AskUserQuestion` keeps those one-click choice rows and adds a separate custom-answer
-  field; multi-question or multi-select asks show every question together and submit once.
-  Each question accepts either its choice rows or non-empty custom text, and parallel asks
-  wait their turn on the same session detail instead of replacing one another. A task's Claude
+- [permission prompts and plan approvals](#answer-a-sessions-menu-from-the-dashboard)
+  offer one-click choices in the inbox. A single `AskUserQuestion` keeps those one-click
+  choice rows and adds a separate custom-answer
+  field. Multi-question or multi-select asks show every question together and submit once.
+  Each question accepts either its choice rows or non-empty custom text. Parallel asks
+  for the same session appear one at a time. A task's Claude
   session only shows that form when it launched without the Mission MCP server, because
   otherwise it asks through `request_input` like a terminal session does
   ([the ask channel](#the-ask-channel));
@@ -593,11 +595,11 @@ Codex speaks a different protocol, and two of its answers are its own rather tha
 runtime's.
 
 - **Approvals, not permission prompts.** Codex asks when a command needs to escape its
-  sandbox - network access, a write outside the workspace. That arrives as the same
-  three-row ask (**Yes** / **Yes, and don't ask again** / **No**) on the session detail, carrying the
-  command and the directory it would run in, and answering it releases the turn. If Codex
-  also asks a question (`request_user_input`), it renders as a form exactly as Claude's
-  does.
+  sandbox - network access, a write outside the workspace. The inbox
+  [approval menu](#answer-a-sessions-menu-from-the-dashboard) shows the command and its
+  working directory. Choose **Yes**, **Yes, and don't ask again** or **No** to release the
+  turn. If Codex also asks a question (`request_user_input`), it renders as a form exactly
+  as Claude's does.
 - **The permission profile is partly fixed for the life of a thread.** Approvals and the
   reviewer are per-turn settings, so switching between **Ask for approval** and **Approve
   for me** takes effect on the session's next turn. The *sandbox* is not: Codex cannot move
@@ -710,9 +712,10 @@ stay on disk. Mission Control omits their historical messages and model metadata
 - **A spent quota is said, not retried.** agy reports a spent quota as reply text ("Individual
   quota reached") with no token usage. The card shows it, no usage row is written, and the
   supervisor does not retry the turn as it does a capacity failure.
-- **Permission prompts arrive in the Attention Inbox** as **Yes** and **No** (agy's
-  `allow_once` and `reject_once`). agy asks for every MCP tool call outside auto mode; Mission
-  Control answers its own operator-input tools (`request_input`, `request_plan_decisions`)
+- **[Permission prompts](#answer-a-sessions-menu-from-the-dashboard) arrive in the Attention Inbox**
+  as **Yes** and **No** (agy's `allow_once` and `reject_once`). agy asks for every MCP tool
+  call outside auto mode. Mission Control answers its own operator-input tools
+  (`request_input`, `request_plan_decisions`)
   itself, so the question, not an approval card, reaches the inbox.
 - **Modes.** Default, Accept edits, Plan and Auto map to agy's `default`, `accept-edits`,
   `plan` and `auto` modes at launch and live from the card. When Antigravity advertises the
@@ -1706,11 +1709,15 @@ drilled-in pane - because it lives in the shared conversation panel.
 
 ### Answer a session's menu from the dashboard
 
-When a session stops on an option menu - a **permission prompt**, an `AskUserQuestion`
-clarification, a **plan decision**, the folder-trust check - the session detail renders that menu's
-rows as **buttons**, with the question above them and each row's description beneath it.
-Click one and the daemon answers it in the terminal. Not just plan mode, and not only the
-ones Foreman declined: **every** menu a session is parked on is offered.
+You can approve or deny permission prompts directly in the **Attention Inbox**.
+Session detail also shows the controls unless the request is **operator-only**.
+For those requests, the controls appear only in the inbox and the conversation has no
+approval buttons.
+
+When a session pauses for a permission prompt, an `AskUserQuestion` clarification, a plan
+decision or a folder-trust check, each single-choice option appears as a **button** below
+the question, with its description underneath. Click a button to send your choice to the
+session.
 
 A **multi-select** `AskUserQuestion` renders as **checkboxes with a Submit button** instead,
 because it is a form rather than a menu: in the terminal, Enter on one of its rows only
@@ -1854,6 +1861,11 @@ tell - identical words sent by you, Foreman or a second controlling session whil
 still on its way, so either turn could have arrived first - the message is left unlabelled
 rather than credited to the wrong sender, and it then reads like an ordinary turn. See
 [Let a session steer other sessions](#let-a-session-steer-other-sessions) for the exact cases.
+
+A message you typed on the phone or on claude.ai/code into a [Remote Control](#remote-control)
+session is still your voice: it stays under "you", drawn in the Remote Control cyan with a
+**via Remote Control (Android)** tag naming the device, and `you@claude.ai` on the terminal
+rendering's shell host.
 
 What the CLI writes into the conversation on its own behalf is not one of those voices and
 never reaches the dashboard: the note it leaves in place of a pasted image, the payload it
@@ -2995,10 +3007,87 @@ terminal is at its prompt; while a turn runs it is disabled with "Available when
 at its prompt". The result, "Sent: check the terminal for the link.", is a toast that stays until
 you click it or Dismiss it. Mission Control does not track Remote Control in a terminal session.
 
+**Messages from the phone.** A message you type on the phone or on claude.ai/code into a session
+with Remote Control on is your own steering. The conversation shows it as yours ("you"), in the
+Remote Control cyan, tagged **via Remote Control (Android)** with the device Claude Code names
+(Android, iOS or Web). In the terminal view its host is `you@claude.ai`. The card works while
+its turn runs and goes idle when the turn ends. Goal takes it as your instruction, and Foreman
+reconciles it like a message you sent from the dashboard. What the CLI does with a phone
+message sent while a turn is already running has not been checked on a real phone yet (step 5
+below). Mission Control handles both shapes it could take: a turn of its own that starts after
+the running one, or a queued message taken into the running turn, which is kept and tagged.
+With the `remote-control` preview off the same turn reads as your plain message, untagged.
+
+Mission Control tells a phone message from its own by the ids on what it sends: every message
+the dashboard, the outbox or the daemon writes to the session carries one. A turn the CLI starts
+for any other command is the phone's. Its text comes from the CLI's prompt hook while it runs and
+from the transcript row Claude Code writes for it, which records it as typed by a person on
+another device, once it ends. The row's words are the ones Goal keeps. If your own
+`~/.claude/settings.json` prompt hook also reports the message, it is captured into Goal once.
+
 The link is yours alone: it is never logged or written to reports, telemetry or evidence. Only
 the dashboard's session list and event stream carry it; an agent, a script or any other reader
 gets the state without it. See
 [security](security.md#remote-control).
+
+#### Working through the inbox from the phone
+
+With Remote Control on, you can ask the session from the phone to go through your Mission
+Control inbox ("anything waiting for me?"). The agent lists cards with `remote_inbox_list`,
+shows them one at a time and records the answer you give in your next message with
+`remote_inbox_answer`. A task session sees and answers only the cards it filed. A resident sees
+the whole inbox. Every kind of card can be answered: questions, plan decisions, reviews, intent
+cards and goal changes. A goal change can be kept from the phone, but confirming the new Goal
+stays a click in the desktop app, as it is for every other surface.
+
+The answer is recorded as yours, as if you had clicked it on the dashboard: the asking agent,
+workflows, managed-plan approval and Foreman all read it as the operator's. The answered card
+shows **Answered via Remote Control (Android)**, naming the device once the turn ends, followed
+by the phone message that answered it.
+
+Mission Control accepts a phone answer only when all of these hold, and otherwise the tool
+returns one sentence saying why:
+
+- the `remote-control` preview is on and Remote Control is on for the session;
+- the call is made inside a turn you typed through Remote Control, and Mission Control has
+  that turn's text;
+- the card is still waiting, and the session may answer it;
+- the card was first shown in an earlier Remote Control turn of this session, either by a list
+  call or by being relayed as a tool approval card.
+
+The last rule means the answer comes from a message you sent after the card was shown to you.
+In the turn that shows a card, the agent cannot answer it, so text it reads while working (a
+file, a web page) cannot make it approve its own call.
+
+**Questions while Remote Control is on.** A question the session files with `request_input`,
+`request_plan_decisions` or `request_review` while Remote Control is on does not hold the turn.
+The tool answers at once that the question is filed, not answered, so the phone turn can end and
+show it to you, and your answer arrives later as a message. A question answered from inside the
+asking session's own phone turn is delivered by that tool call, so no second message follows.
+Tools that act on your answer within the same call, such as proposing an intent change, still
+wait for it. A call that was already waiting when Remote Control came on keeps waiting; answer
+it on the dashboard or from the phone, and the waiting call receives the answer.
+
+**Approvals.** In a turn you typed on the phone, a tool call that would otherwise stop and ask
+for permission (in Manual, Accept edits or Plan mode) is declined at once instead of holding the
+phone turn. Mission Control files an **Allow Bash?** card (named for the tool) showing your phone
+message and the exact call, and the agent tells you what it wants to run and why. If you agree,
+the agent answers the card with **Allow once** in your next message's turn and makes the same
+call again, which runs. The
+allow covers that one session, tool and input (in any key order), once, within 10 minutes; a
+second identical call is declined again. If you say no, the agent answers the card with **Deny**.
+**Deny**, or no answer, stores nothing. Repeating the same call before the card is answered
+points at the same card rather than filing another. You can also
+answer the card on the dashboard; the agent is then told whether to make the call again. Only
+your answer allows the call: an approval by Foreman or by another session stores nothing. An
+unanswered card leaves the session waiting on your answer, like any question it filed. A
+daemon restart drops unused allows and disconnects pending approval cards from their tool calls.
+Request the call again to get a fresh approval. Turns started from the dashboard keep holding their
+approvals in the conversation as before, and the `AskUserQuestion` tool is never relayed.
+
+The two tools are pre-approved, and the agent is given a short "Remote Control" section of
+instructions, on Claude Agent SDK sessions launched while the preview is on. A session launched
+before the preview was turned on gets them at its next launch; Copilot never does.
 
 #### Checking Remote Control by hand
 
@@ -3008,12 +3097,30 @@ and reattaches, then disables, writing the link only to its own log. Then check 
 
 - **Step 1.** Turn Remote Control on for a real task session; the link opens the session on the
   phone.
+- **Step 2.** From the phone, send "reply with pong". The conversation shows it tagged
+  **via Remote Control (Android)**, the card works and then idles, and Goal and Foreman show it as
+  your instruction.
+- **Step 3.** Have the session file a `request_input` card from a dashboard turn, then ask from
+  the phone "anything waiting for me?" and answer it. The card shows **Answered via Remote
+  Control (Android)** with your message, and the agent continues with your answer.
+- **Step 4.** In Manual mode, ask from the phone for a shell command (for example "run `ls`").
+  It is declined, an **Allow Bash?** card appears, and the agent asks you on the phone. Say yes;
+  the command runs once. Ask for it again and it is declined again.
+- **Step 5.** Send a phone message while a dashboard turn runs; record what happens.
+- **Step 6.** Send a dashboard message; record whether it shows on the phone.
 - **Step 7.** Restart the daemon; the same phone session keeps working.
+- **Step 8.** Launch a Claude Code resident whose profile has
+  [Remote Control on while running](residents.md#remote-control), then **Restart on new
+  profile**. Record whether the new run kept the same link or moved to a new one. Run the script
+  with `--resident-relaunch` first: it resumes the conversation into a new agent session and
+  reattaches the first remote session there.
 - **Step 9.** Turn it off; record what the phone shows. Complete the task; the phone session ends.
 - **Step 10.** On a terminal session, **Send /remote-control** at the prompt; it is refused while
   a turn runs.
 
-Steps 2 to 6 and 8 arrive with phone-turn visibility, the phone inbox and residents.
+The script logs each phone message as the daemon parses it (`remote turn ...` lines), and walks
+steps 2, 5 and 6 at the SDK level before you check them in the app, and step 8 with
+`--resident-relaunch`.
 
 ### Let a session steer other sessions
 
@@ -4073,7 +4180,11 @@ Every newly dispatched session, including residents, receives guidance to use
 `request_input` for questions, clarifications and decisions that need your answer. The
 guidance points agents to `request_plan_decisions` for selectable plan decisions and plan
 approval. Both tools send requests to the attention inbox. The guidance asks agents to
-include context, tradeoffs and a recommendation when offering options.
+include context, tradeoffs and a recommendation when offering options. It also tells
+sessions to fix straightforward bugs and clear defects directly, while escalating review or
+judge findings that would materially change feature behavior, significantly increase scope,
+complexity, or effort, or only guard against deep corner cases unlikely to surface in
+practice through `request_input` with options, tradeoffs, and a recommendation.
 
 Every MCP-client launch is also granted `report_retro_outcome`, the retro's reporting step,
 because any session can be given a retro. It is not an input tool, so the Codex filter check
@@ -4154,8 +4265,8 @@ leaves whatever **Install integrations** registered machine-wide alone.
 
 ### Agent reports
 
-An agent tells you it has finished something you need to read with the Mission Control MCP tool
-`post_report`. It takes a one-line `title`, a Markdown `body` (up to 4,000 characters), and optionally a checkout-relative
+An agent posts to your Inbox with the Mission Control MCP tool `post_report`. It takes a one-line
+`title`, a Markdown `body` (up to 4,000 characters), and optionally a checkout-relative
 `.html` or `.md` `file`, an http(s) `url`, `replaces` (the id of one of its own earlier unread
 reports), and `requestId` (the originating request id from a `[mission-control:...]` request marker
 when answering a specific operator request). A standalone report needs no `requestId` and creates
@@ -4163,13 +4274,13 @@ no Reply; under [Focused Inbox](attention-and-alerts.md#focused-inbox-preview), 
 `requestId` (or, when omitted, the only open request for this session within 24 hours) lets the Inbox pair a matching unread Reply
 beside the report without copying Reply text into permanent report storage or altering report
 history on `GET /api/sessions/:id/reports`. The tool returns at once with a receipt naming the report's id (`r-42`) and telling the
-agent not to wait for a reply. Its description tells the agent when to report: by default, when
-asked to, or when it has finished something you must read to act. You can change that sentence,
-and reset it, in Settings > **Reports**
+agent not to wait for a reply. By default, the description tells agents to report when you ask
+for a report or an update, and to deliver a requested scout as the report. You can edit and reset
+this guidance in Settings > **Reports**
 ([When reports get chatty](attention-and-alerts.md#when-reports-get-chatty)). The session's MCP
 child reads it once as it starts (`GET /mcp/reports/guidance`, with a short timeout and the
 default on any failure), so a change reaches sessions started afterwards and a running session
-keeps what it started with. Progress stays on `report_status`, and anything urgent or needing
+keeps what it started with. Unsolicited progress goes to `report_status`, and anything urgent or needing
 your decision is a `request_input` question; that half of the description never changes. When the
 [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) preview is on,
 `GET /mcp/reports/guidance` also supplies a separate `style` paragraph matching
@@ -4252,6 +4363,8 @@ with the session selected to open it, or use the tab in either Board or Console 
 Selecting a report opens its source HTML in the Files preview. **Open archive** reads the
 immutable published copy in the archive reader with a source-session filter. Report publication is
 available from every task kind and from taskless sessions; it does not complete the task.
+With the **Scout reports in Inbox** preview, a session can also
+[send the same archive to Reports](archives.md#send-a-scout-to-inbox) in the submission call.
 See [Archives](archives.md) for titles, immutable retries, and retained provenance.
 
 ### Pi provider failures

@@ -224,6 +224,8 @@ export function herdrMultiplexer(
 
     select: async (target) => unsupported() ?? client.focusAgent(target.paneId),
 
+    raise: null,
+
     sessions: {
       alive: null,
       async serverStopped() {

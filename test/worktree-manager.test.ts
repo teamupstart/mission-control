@@ -1,3 +1,4 @@
+import { tempDir } from "./temp-root.mjs";
 import type { StorageUnitSink } from "../src/server/storage-unit-sink.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -110,7 +111,7 @@ test("maintenance reclaims domain leases even when no native pool exists", async
 test("worktree config defaults on, is bounded, and merges repository patches", () => {
   assert.deepEqual(getWorktreesConfig(), {
     enabled: true, maxSlots: 16, repositories: {}, taskRetentionDays: 7, recoveryDiffRetentionDays: 14,
-    automaticCleanup: { mode: "on", holdDays: 3, pauseRetention: null },
+    automaticCleanup: { mode: "on", holdDays: 3, pauseRetention: false },
   });
   assert.throws(() => WorktreesConfigSchema.parse({ maxSlots: 0 }));
   assert.throws(() => WorktreesConfigSchema.parse({ maxSlots: 129 }));
@@ -430,6 +431,25 @@ test("native Git operations fail closed when a subprocess outcome is unknown", a
 
   const merged = await new NativeWorktreeGit(async () => unknown()).mergedInto(clone, sha);
   assertUnknown(merged, /git merge-base --is-ancestor/);
+});
+
+test("native Return rechecks the advertised default and can settle on the third fetch", async () => {
+  const { origin, clone } = mkOriginAndClone("mission-return-moving-default-");
+  let fetches = 0;
+  const git = new NativeWorktreeGit(async (bin, args, opts) => {
+    const result = await run(bin, args, opts);
+    if (args.includes("fetch") && ++fetches <= 2) {
+      gitIn(origin, "commit", "--allow-empty", "-qm", `merge ${fetches}`);
+    }
+    // Between observations the server changes which branch it publishes as HEAD.
+    if (args.includes("rev-parse") && fetches === 1) gitIn(origin, "branch", "-m", "trunk");
+    return result;
+  });
+  const identity = worktreeRepositoryIdentity(clone);
+  assert.ok(identity);
+  const result = await git.fetchDefaultSha(identity);
+  assert.equal(fetches, 3);
+  assert.deepEqual(result, { ok: true, value: gitIn(origin, "rev-parse", "HEAD") });
 });
 
 test("concurrent acquires receive different exact slots and respect capacity", async (t) => {
@@ -1357,4 +1377,43 @@ test("lifecycle guard runs after native fetch and refuses newly created work bef
   assert.equal(result.outcome, "refused");
   assert.ok(existsSync(local));
   assert.equal(m.lookupLease({ leaseId: held.leaseId, path: held.path, owner: held.owner }).state, "active");
+});
+
+test("ordinary reset cannot exclude late writes even with a pinned checkout and explicit Git paths", async () => {
+  const { openSync, closeSync, writeSync, readFileSync, statfsSync } = await import("node:fs");
+  const { seedGitRepo, mkLinkedWorktree } = await import("./helpers/git-fixture.ts");
+  const { ensureNativeStateLockAddon } = await import("./helpers/native-state-lock.ts");
+  const addon = ensureNativeStateLockAddon();
+  const { nativePlanFiles } = await import("../src/server/plans/native.ts");
+  const root = realpathSync(tempDir("reset-proof-"));
+  const main = join(root, "main");
+  seedGitRepo(main);
+  const path = mkLinkedWorktree(main, "lease", join(root, "slot"));
+  const admin = gitIn(path, "rev-parse", "--absolute-git-dir").trim();
+  const head = gitIn(path, "rev-parse", "HEAD").trim();
+  const file = gitIn(path, "ls-files").trim().split("\n")[0]!;
+  const writer = openSync(join(path, file), "r+");
+  const held = openSync(path, "r");
+  try {
+    // Pass the held directory to a disposable child. Even an explicit private
+    // index and fchdir do not fence writes between checkout and clean.
+    const child = (args: string[]) => execFileSync(process.execPath, ["-e", `
+      require(process.argv[1]).enterCheckoutDirectory(3);
+      require("node:child_process").execFileSync("git", JSON.parse(process.argv[2]));
+    `, addon, JSON.stringify(args)], {
+      env: { ...process.env, GIT_DIR: admin, GIT_WORK_TREE: ".", GIT_INDEX_FILE: join(admin, "index") },
+      stdio: ["ignore", "pipe", "pipe", held],
+    });
+    assert.equal(gitIn(path, "status", "--porcelain").trim(), "");
+    child(["checkout", "--detach", head]);
+    writeSync(writer, "late edit");
+    assert.match(readFileSync(join(path, file), "utf8"), /^late edit/);
+    assert.ok(nativePlanFiles().readPlanDirectory(held).includes(file));
+    assert.equal(gitIn(path, "rev-parse", "HEAD").trim(), head);
+    assert.equal(gitIn(main, "status", "--porcelain").trim(), "");
+    console.log("reset / native lease / linked Git", process.platform, statfsSync(root).type, "writer survived detach");
+  } finally {
+    closeSync(writer);
+    closeSync(held);
+  }
 });

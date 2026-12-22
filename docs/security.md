@@ -68,6 +68,50 @@ requests. Audio stays with the listener.
   including when there is no key, **Decision model** is **Off**, or the key provider fails.
   Turn **Voice addressing** off in **Feature flags > Advanced** to stop both paths and Voice.
 
+[Conversation routing](voice.md#conversation-routing) needs a separate, machine-local
+opt-in in **Settings > Voice > Listening**. Sessions and settings restores cannot
+grant it. After a heard guest alert, a plausible switch can share the current words
+and anonymous choices in alert order. The request excludes review content, roster
+metadata, prior dialogue and audio. A name spoken in the utterance is part of that
+text. Provider errors can fall back to eligible signed-in Codex within the same
+deadline. Decision model Off disables this lookup including fallback. The Always-on
+pause check has separate consent and usage. Turning conversation routing off cancels
+the lookup, discards held words and returns to the original session if available.
+A submitted answer follows the existing review history policy.
+
+### Automatic Inbox summaries
+
+When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is enabled,
+`ui.inbox.automaticSummaries` defaults on with an explicit operator-only opt-out in **Settings >
+Inbox** and at first exposure in the Inbox. It is separate from spoken routing consent and
+private announcement wording:
+
+- **Strict original-provider pinning.** At Reply verification, each harness capability verifies
+  that the session is a daemon-managed embedded (`sdk`) Claude, Codex, or Gemini session launched
+  directly from the daemon environment (with no conflicting saved agent-environment overrides for
+  that provider's auth, config directory, or endpoint), checks the turn's generation metadata, and
+  hashes the provider and account/endpoint scope into an opaque digest (`provider_provenance`);
+  raw credentials, API keys, and endpoint URLs are never persisted or sent to the browser. Before
+  running `inbox-summary`, the daemon rechecks that every eligible Reply shares the exact same
+  verified provider and live daemon digest, that no conflicting saved agent-environment override
+  was added, and that the provider's active transport proves an isolated, tool-free, non-persistent
+  call (Claude SDK/print with `persistSession: false` / `--no-session-persistence`, Codex `exec`
+  with `--ephemeral` and `history.persistence="none"`, or Gemini Gen AI SDK). Terminal sessions
+  (whose shell environment the daemon cannot inspect), Pi sessions (which use Pi's own auth store),
+  Factory Droid sessions, mixed/proxied routes, and non-isolated transports stay on the local
+  preview without cross-provider fallback.
+- **Activation boundary and bounded input.** A durable activation epoch prevents pre-activation,
+  legacy, or pre-opt-out Replies from being sent retroactively on enable, restart, restore, or
+  unmute. Only sanitized written Reply bodies and temporary source ordinals (2 to 12 complete
+  Replies, up to 24 KiB combined) are sent; transcripts, Reports, attachments, questions, forms,
+  audio, request markers, validated `<spoken>` blocks, and locally detected secrets stay out.
+- **Extractive validation and ephemeral storage.** Before caching or publishing, the daemon checks
+  every returned paragraph verbatim against the live snapshot and requires all distinct updates
+  and corrections intact. Summaries live only in bounded daemon memory (at most 100 groups, 4 KiB
+  each), never in SQLite, backups, persistent browser storage, or diagnostics. Diagnostics record
+  only counts, safe reason codes, runner ids, and latency. Opting out aborts in-flight jobs and
+  clears derived text immediately, though text already sent to a provider cannot be recalled.
+
 ### Saved voice decision keys
 
 The daemon stores keys saved in Voice settings in `<state home>/voice/decision-key.json`.
@@ -500,6 +544,46 @@ running Claude session to anyone signed in to the operator's claude.ai account, 
   reader, and the session-control read, gets the session with the link removed. Opening it
   needs the operator's own claude.ai sign-in, and the dashboard's **Open** opens only a
   `https://claude.ai/` address.
+- **Phone messages.** A message typed on the phone counts as the operator's steering for Goal
+  and Foreman, because Claude Code records it on the conversation's own row as typed by a person
+  on another device signed in to the operator's account (`origin.kind: "human"` with a
+  `clientPlatform`). Mission Control's own messages carry ids the driver remembers, so they are
+  never read as the phone's. This reads the transcript the way every other operator turn is read:
+  a process that can write the session's transcript file can already write rows that read as the
+  operator, and Remote Control does not widen that.
+- **Phone inbox answers.** `POST /mcp/remote-inbox/list` and `/mcp/remote-inbox/answer` serve
+  the session's own MCP child: they need the machine token and find the calling session from the
+  environment the MCP child reports, as the MCP review channel does. An answer is recorded as `human`
+  only when every condition holds: the flag and the session's Remote Control are on; the call
+  falls inside a Remote Control turn the driver is tracking now (Phase 4's proof: a turn the CLI
+  started for a command Mission Control did not send), and that turn's text is known; the card
+  is pending and in scope (a task session's own cards, or any card for a resident); and the card
+  was first shown in an earlier Remote Control turn of this session, either by a list call or by
+  being relayed as a tool approval card. The daemon keeps the first turn that showed each card
+  and refuses an answer in that same turn, so the answer comes from a later message the operator
+  typed after the card was relayed to them. Without it, an agent steered by text it read could file a declined call
+  and approve its own card in one turn. What remains is the operator's own later message: an
+  agent can still misreport a card or misread an answer, which `reviews.via` keeps auditable
+  (it records the answering prompt). Each refusal is one
+  sentence the agent relays. The answer goes through the review manager, never through
+  `POST /api/reviews/:id/resolve`, whose caller rules are unchanged, and `control_session`
+  answers stay `session:<id>`. Because the phone answer is the operator's, it counts as
+  verified for workflow decisions (on an eligible question answered with text), and an intent
+  card records it with the surface `remote`. It does not confirm a Goal amendment: that keeps
+  its desktop-click rule, so the phone can keep the current Goal but a confirm is refused with
+  "Confirm the amendment in the desktop app." `reviews.via` records the turn (command id, prompt text and device) beside the
+  answer.
+- **Relayed approvals.** In a Remote Control turn, a tool call that would hold for permission is
+  denied at once and filed as an approval card (the same call repeated while its card is open
+  points at that card). An approving answer recorded as `human`, from the phone or the
+  dashboard, stores a one-time allow; a Foreman or `session:<id>` approval stores nothing. The allow is
+  keyed by session, tool name and the input as canonical JSON
+  (keys sorted at every depth). A later call that matches it exactly is allowed once and the
+  allow is removed; it lapses after 10 minutes. A deny or no answer stores nothing, a different
+  input or tool does not match. The allows and the pending cards' call bindings live only in
+  memory. After a restart, an old card can record an answer, but the call must request a fresh
+  approval. Dashboard-started turns keep the held approval, and Copilot and
+  sessions launched with the preview off get no gate at all.
 
 ## Inbox card answers
 
@@ -546,6 +630,37 @@ caller is the signed session that asked, never a profile or Persona id in the re
 Like every review, the answer arrives on the dashboard's loopback route. That is the same
 single-user local trust boundary described above: it keeps Mission Control's own agents and
 delegated sessions from approving a change, not arbitrary shell code running as the operator.
+
+## Workflow library authoring approvals
+
+A session that edits the workflow library through the `workflow_library` MCP tool (preview
+flag **Workflow authoring through MCP**) writes a draft, a new Persona or a custom Session
+Action directly. Four writes reach live consumers, so the tool only asks for them:
+
+- publishing a workflow version (`request_publish`), optionally moving the caller's own binding
+  to it;
+- changing a built-in workflow's repair round limits (`request_round_limit`);
+- editing, archiving or changing the repository access of a Persona that a resident or open task
+  uses;
+- editing or resetting Grill, the one editable built-in Session Action.
+
+Each raises an Inbox card that the daemon words itself from the stored request. Session-written
+text appears only as a clipped, single-line name or inside a fenced, bounded quote, so a session
+cannot frame the question. The daemon applies the write only when the answer's actor is `human`,
+inside the transaction that records the answer, and only to the state the card showed: a changed
+draft, snapshot fingerprint, version number, Persona or Grill revision, or round limit settles the
+card `stale` and writes nothing. Foreman, a standing approval, `mctl`, a home session and a
+session acting through **Control other sessions** are refused before the answer settles, and the
+refusal is audited. A home session cannot answer a card at all; it is answered in the dashboard.
+Any actor that may dismiss a review may dismiss a card, because a dismissal writes nothing.
+
+The caller is the signed session that asked. A card outlives that session: it is exempt from
+orphaning, so the operator can still approve it after the session ends, and the write still
+applies. A rebind it asked for is then skipped, because the session it would move is gone. Every
+request and outcome leaves a `workflow_library_write` event under the requesting session's id.
+
+The answer arrives on the same loopback route as every review answer, inside the same
+single-user local trust boundary described above.
 
 ## Agent reports
 

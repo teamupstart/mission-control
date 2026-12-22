@@ -228,9 +228,11 @@ enum SpeechContent: Equatable {
     private let fetch: (String, Int?) async throws -> Data
     private let report: (String, PlaybackEvent) async throws -> Void
     private let reportPart: (String, PartEnded) async throws -> Void
+    /// Matches `VOICE_SPEECH_PART_WAIT_MS` (6 s handoff margin plus two 21 s stall-buffered synthesis attempts).
+    nonisolated static let defaultPartWaitMs = 48_000
     /// How long, after one part ends, to wait for the directive naming the next before the job
-    /// ends as failed. Matches the daemon's start limit plus its per-part synthesis limit.
-    private let partWaitMs: Int
+    /// ends as failed. Covers the daemon's full per-part synthesis retry window plus start margin.
+    let partWaitMs: Int
     private var held: String?
     /// The held job's part playing now, or the last one that ended while the next is awaited.
     private var part: Int?
@@ -283,7 +285,7 @@ enum SpeechContent: Equatable {
 
     init(player: SpeechPlayer, fetchPart: @escaping (String, Int?) async throws -> Data,
          report: @escaping (String, PlaybackEvent) async throws -> Void,
-         reportPart: @escaping (String, PartEnded) async throws -> Void, partWaitMs: Int = 7000) {
+         reportPart: @escaping (String, PartEnded) async throws -> Void, partWaitMs: Int = Playback.defaultPartWaitMs) {
         self.player = player
         self.fetch = fetchPart
         self.report = report
@@ -340,6 +342,8 @@ enum SpeechContent: Equatable {
             // repeated directive for the part playing now, or a stale one, changes nothing.
             guard awaitingPart, let previous = self.part, part == previous + 1, completion == nil else { return }
             awaitingPart = false
+            reporting?.cancel()
+            reporting = nil
             partWait?.cancel()
             partWait = nil
             start(id, part: part, last: last, grant: grant, prepare: prepare)
@@ -374,10 +378,22 @@ enum SpeechContent: Equatable {
                     if let physical = self.physical { self.began?(id, physical) }
                     let event = PlaybackEvent(started: self.physical)
                     self.reporting = Task {
-                        do { try await self.report(id, event) }
-                        catch {
-                            // A late start can receive the stop before the long poll does.
-                            if self.held == id && self.playing { self.requestPlayerStop() }
+                        var backoff = 100
+                        var awaitingPartAttempts = 0
+                        while !Task.isCancelled && self.held == id && self.part == part && (self.playing || (self.awaitingPart && awaitingPartAttempts < 3)) {
+                            if self.awaitingPart { awaitingPartAttempts += 1 }
+                            do {
+                                try await self.report(id, event)
+                                return
+                            } catch where Daemon.isRetryableTransportError(error) {
+                                guard !Task.isCancelled && self.held == id && self.part == part && (self.playing || (self.awaitingPart && awaitingPartAttempts < 3)) else { return }
+                                try? await Task.sleep(for: .milliseconds(backoff))
+                                backoff = min(2000, backoff * 2)
+                            } catch {
+                                // A late start can receive the stop before the long poll does.
+                                if !Daemon.isCancellation(error) && self.held == id && self.part == part && self.playing { self.requestPlayerStop() }
+                                return
+                            }
                         }
                     }
                 }, ended: { self.ended(id, part: part, last: last, $0) })
@@ -406,11 +422,27 @@ enum SpeechContent: Equatable {
         partWait = Task { [partWaitMs, reportPart] in
             _ = await started?.result
             guard !Task.isCancelled else { return }
-            do { try await reportPart(id, receipt) }
-            catch {
-                // A refused report (the daemon is stopping the job) leaves the stop directive to end it.
+            let deadline = ContinuousClock.now + .milliseconds(partWaitMs)
+            var backoff = 100
+            while !Task.isCancelled && self.held == id && self.awaitingPart && ContinuousClock.now < deadline {
+                do {
+                    try await reportPart(id, receipt)
+                    break
+                } catch where Daemon.isRetryableTransportError(error) {
+                    let remaining = ContinuousClock.now.duration(to: deadline)
+                    guard remaining > .zero else { break }
+                    let wait = min(Duration.milliseconds(backoff), remaining)
+                    try? await Task.sleep(for: wait)
+                    backoff = min(2000, backoff * 2)
+                } catch {
+                    // A refused report (the daemon is stopping the job) leaves the stop directive to end it.
+                    break
+                }
             }
-            try? await Task.sleep(for: .milliseconds(partWaitMs))
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            if remaining > .zero {
+                try? await Task.sleep(for: remaining)
+            }
             guard !Task.isCancelled, self.held == id, self.awaitingPart else { return }
             self.awaitingPart = false
             self.partWait = nil
@@ -426,16 +458,12 @@ enum SpeechContent: Equatable {
             do {
                 try await report(id, event)
                 return
+            } catch where Daemon.isRetryableTransportError(error) {
+                // Even if only the reply was lost, retry the same end with capture closed.
+                try await Task.sleep(for: .milliseconds(backoff))
+                backoff = min(2000, backoff * 2)
             } catch {
-                switch error {
-                case Daemon.ServiceError.http(500...599), Daemon.ServiceError.http(408), Daemon.ServiceError.http(429),
-                     URLError.timedOut, URLError.cannotConnectToHost,
-                     URLError.networkConnectionLost, URLError.notConnectedToInternet:
-                    // Even if only the reply was lost, retry the same end with capture closed.
-                    try await Task.sleep(for: .milliseconds(backoff))
-                    backoff = min(2000, backoff * 2)
-                default: throw error
-                }
+                throw error
             }
         }
     }

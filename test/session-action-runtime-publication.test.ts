@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { mkTask } from "./helpers/session-fixture.ts";
 import {
   home,
   Registry,
@@ -284,7 +285,6 @@ for (const { parentProof, childProof, changed, number, disableInspector = false,
 for (const changed of [false, true]) {
   test(`a plan's previously merged PR ${changed ? "does not cover new work" : "satisfies a later Pull Request action"}`, async () => {
     const { adoptInspectorPr } = await import("../src/server/db.ts");
-    const { mkTask } = await import("./helpers/session-fixture.ts");
     const h = await harness(`old-merge-${changed}`, { pullRequest: true, realLedger: true });
     try {
       h.repository.root = `/repo/old-merge-${changed}`;
@@ -374,7 +374,6 @@ for (const repeatPacket of [false, true]) test(`workflow delivery owns only its 
 for (const restart of [false, true]) for (const humanFollowUp of [false, true]) {
   test(`cancelled workflow settles only its own post-merge turn: restart=${restart}, human follow-up=${humanFollowUp}`, async () => {
     const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
-    const { mkTask } = await import("./helpers/session-fixture.ts");
     const { setShippingConfig } = await import("../src/server/shipping/config.ts");
     setShippingConfig({ closeSessionAfterMerge: false });
     const h = await harness(`settle-receipt-${restart}-${humanFollowUp}`, { pullRequest: true });
@@ -718,16 +717,63 @@ test("cancelling a session action during continuation capture reports the confli
   } finally { await h.stop(); }
 });
 
+for (const timing of ["before settlement", "during readback", "during capture"] as const) {
+  test(`a required evidence blocker ${timing} holds the same PR action until verification`, async t => {
+    const options: HarnessOptions = { pullRequest: true };
+    const h = await harness(`publication-blocker-${timing.replaceAll(" ", "-")}`, options);
+    t.after(() => h.stop());
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "delivered"), "action not sent");
+    const report = () => {
+      assert.ok(h.registry.reportBlocker(h.sessionId, { kind: "dependency", reason: "Required attachment upload failed",
+        waitingOn: "GitHub", resumeWhen: "Rendered proof verified", referenceUrl: null, details: null }).ok);
+    };
+    h.runActionTurn();
+    h.adoptPr();
+    if (timing === "before settlement") report();
+    if (timing === "during readback") {
+      const read = h.manager.pullRequestWriting.readback;
+      t.mock.method(h.manager.pullRequestWriting, "readback", async (...args: Parameters<typeof read>) => {
+        report();
+        return read(...args);
+      }, { times: 1 });
+    }
+    if (timing === "during capture") options.beforeReadContext = report;
+    await h.manager.sweepSessionActions(SETTLED());
+    assert.equal(h.store.getRun(runId)?.status, "waiting_for_action");
+    assert.ok(!h.store.listEvents(runId).some(e => e.kind === "session_action_completed"));
+    delete options.beforeReadContext;
+    assert.ok(h.registry.clearBlocker(h.sessionId, "operator"));
+    await h.manager.sweepSessionActions(SETTLED());
+    await waitFor(() => h.store.getRun(runId)?.status === "completed", "verified PR did not resume");
+    assert.equal(h.injected.length, 1);
+    assert.equal(h.store.listSubmissions(runId).length, 2);
+  });
+}
+
 for (const proof of ["verified", "missing-base", "missing-tree"] as const) test(`an unchanged PR action releases sibling feedback with ${proof} proof`, async () => {
-  const h = await harness(`no-change-queue-${proof}`, { pullRequest: true, unchangedRepository: true,
-    omitContentTree: proof === "missing-tree",
-    unchangedRepositoryProblem: proof === "missing-base" ? "The default base could not be resolved." : undefined });
+  const options: HarnessOptions = { pullRequest: true, unchangedRepository: true,
+    unchangedRepositoryProblem: proof === "missing-base" ? "The default base could not be resolved." : undefined };
+  const h = await harness(`no-change-queue-${proof}`, options);
   try {
+    h.registry.upsertTask(mkTask({ id: h.sessionId, sessionId: h.sessionId, status: "running",
+      repoRoot: "/repo", worktreePath: "/repo", branch: "feature", provider: "git",
+      extraRepos: [{ repoRoot: "/sibling", worktreePath: "/sibling", branch: "feature", provider: "git",
+        worktreeLeaseId: null, baseSha: h.full("base"), prUrl: null, prState: null, mergedAt: null }] }));
+    h.registry.bindTaskToWorkEpisode(h.sessionId, h.sessionId);
+    // The sibling's own review starts only after the primary is waiting for publication.
+    h.registry.recordWorktreeHeads(new Map([["/repo", h.full(h.head.sha)], ["/sibling", h.full("base")]]));
+    h.captureHead.sha = h.full(h.head.sha);
     h.repository.branch = null;
     const runId = await runToAction(h);
     await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "delivered"), "action not sent");
     const attempt = waitingAttempt(h, runId)!;
     const parent = h.store.latestSubmission(runId)!;
+    if (proof === "missing-tree") {
+      // Simulate a historical capture that omitted accepted-tree proof.
+      const { openDb } = await import("../src/server/db.ts");
+      openDb().prepare("UPDATE workflow_submissions SET context_json = json_remove(context_json, '$.evidence.contentTreeOid') WHERE id = ?").run(parent.id);
+    }
     const binding = h.store.getBinding(h.store.getRun(runId)!.bindingId)!;
     const sibling = h.store.insertBinding({ ...binding, id: `no-change-sibling-${proof}`, sessionId: h.sessionId, repoRoot: "/sibling",
       sessionCwd: "/sibling", sessionRepoRoot: "/sibling", now: Date.now() });
@@ -820,12 +866,14 @@ test("known changed detached work completes after adoption arrives on a later sw
 });
 
 for (const changed of [false, true]) test(`missing accepted-tree proof allows late adoption with known changed work=${changed}`, async () => {
-  const h = await harness(`missing-accepted-tree-adoption-${changed}`, { pullRequest: true, omitContentTree: true, unchangedRepository: !changed });
+  const options: HarnessOptions = { pullRequest: true, omitContentTree: true };
+  const h = await harness(`missing-accepted-tree-adoption-${changed}`, options);
   try {
     h.repository.branch = null;
     h.head.sha = "detached-ahead";
     const runId = await runToAction(h);
     await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "delivered"), "action not sent");
+    options.unchangedRepository = !changed;
     h.runActionTurn();
     const now = SETTLED();
     await h.manager.sweepSessionActions(now);
@@ -841,12 +889,14 @@ for (const changed of [false, true]) test(`missing accepted-tree proof allows la
 });
 
 test("clean checkout returned to base completes when adoption arrives on a later sweep", async () => {
-  const h = await harness("returned-to-base-adoption", { pullRequest: true, unchangedRepository: true });
+  const options: HarnessOptions = { pullRequest: true };
+  const h = await harness("returned-to-base-adoption", options);
   try {
     const runId = await runToAction(h);
     await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "delivered"), "action not sent");
     // Publication can finish before its adoption hook arrives, with the checkout back on main.
     h.repository.branch = "main";
+    options.unchangedRepository = true;
     h.head.sha = "base-head";
     h.contentTree.oid = h.full("base-tree");
     h.runActionTurn();
@@ -899,6 +949,7 @@ test("a short active turn between sweeps resets proof retry without replacing pi
 for (const publication of ["none", "adopted", "candidate"]) test(`Inspector completion policy handles no-change continuation with PR=${publication}`, async () => {
   const h = await harness(`no-change-inspector-${publication}`, { pullRequest: true, unchangedRepository: true, inspector: true });
   try {
+    h.captureHead.sha = h.full(h.head.sha);
     const runId = await runToAction(h);
     await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "delivered"), "action not sent");
     h.runActionTurn();
@@ -912,8 +963,15 @@ for (const publication of ["none", "adopted", "candidate"]) test(`Inspector comp
     }
     await h.manager.sweepSessionActions(SETTLED());
     await h.settle();
-    assert.equal(h.store.getRun(runId)?.status, publication === "none" ? "completed" : "waiting_for_pr");
-    assert.equal(h.store.listEvents(runId).some(e => e.kind === "inspector_gate_entered"), publication !== "none");
+    if (publication === "adopted") {
+      assert.equal(h.store.getRun(runId)?.status, "blocked");
+      assert.equal(h.store.listSubmissions(runId).length, 1);
+      assert.equal(h.store.listEvents(runId).some(e => e.kind === "inspector_gate_entered"), false);
+      return;
+    }
+    // A session URL alone cannot turn a verified unchanged checkout into a publication.
+    assert.equal(h.store.getRun(runId)?.status, "completed");
+    assert.equal(h.store.listEvents(runId).some(e => e.kind === "inspector_gate_entered"), false);
     assert.equal(h.store.listSubmissions(runId).length, 2);
   } finally { await h.stop(); }
 });

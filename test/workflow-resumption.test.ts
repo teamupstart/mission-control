@@ -17,7 +17,7 @@
  * Every assertion here is the INVERSE of the stall this replaced: where a `manual` version
  * still waits (and must), that is asserted too.
  */
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -31,9 +31,13 @@ import type {
   WorkflowBindingDefaults,
   WorkflowCompletionPolicy,
   WorkflowContextSnapshot,
+  WorkflowRunDetail,
   WorkflowResumptionPolicy,
   WorkflowUploadEvidenceLocator,
 } from "../src/shared/workflow.ts";
+import { runNextMove } from "../src/shared/workflow-recovery-moves.ts";
+import { decodeWorkflowRunLifecycle, withInspectorGate } from "../src/shared/workflow-lifecycle.ts";
+import type { ResubmitWorkflow } from "../src/shared/protocol.ts";
 import {
   manualWorkflowTriggerKey,
   workflowRunResumesItself,
@@ -222,7 +226,7 @@ interface Harness {
   head: { sha: string };
   probe: Probe;
   probedArtifacts: Array<readonly { path: string }[] | undefined>;
-  duringProbe: { fn: (() => void) | null };
+  duringProbe: { fn: (() => void | Promise<void>) | null };
   /**
    * The transcript anchor a CAPTURE would read. Deliberately not on `Probe`: the observer's
    * pre-filter is repository-only, and this exists so a test can move the transcript without
@@ -265,7 +269,7 @@ function harness(
   const probe: Probe = { headSha: "head-1", workingTreeStatus: [], diffFingerprint: "content-1" };
   const probedArtifacts: Harness["probedArtifacts"] = [];
   /** Run once inside the next repository read. See `readEvidenceProbe` below. */
-  const duringProbe: { fn: (() => void) | null } = { fn: null };
+  const duringProbe: Harness["duringProbe"] = { fn: null };
   const transcript = { anchor: 0 };
   const checkLease: Harness["checkLease"] = { live: false, attention: null };
   const manager = new WorkflowManager(registry, store, {
@@ -292,7 +296,8 @@ function harness(
       // Fired INSIDE the read, which is the only place a test can stand in the window the
       // reminder's rechecks exist to cover: two git commands take long enough for a session
       // to pick up its turn, and every gate after this await is asked because of it.
-      duringProbe.fn?.();
+      const pending = duringProbe.fn?.();
+      if (pending) await pending;
       return {
         ...probe,
         headSha: head.sha,
@@ -571,6 +576,43 @@ test("replaying a superseded failed capture leaves the latest low-space submissi
   assert.equal(run.currentPhase, "capture_error");
   assert.deepEqual(run.gateState, gate);
   assert.deepEqual(h.store.listEvents(h.runId).filter(e => e.kind === "capture_resumed"), []);
+});
+
+function postResubmit(h: Harness, runId: string, input: ResubmitWorkflow): Promise<Response> {
+  return Promise.resolve(h.app.request(`/api/workflow-runs/${runId}/resubmit`, {
+    method: "POST",
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
+    body: JSON.stringify(input),
+  }));
+}
+
+test("explicit capture retry rejects a fresh review's expected submission ID", async t => {
+  const name = "capture-retry-fresh-intent";
+  const h = await personaFeedbackRun(name, `v-${name}`, "manual");
+  t.after(() => h.manager.stop());
+  const { submission } = h.store.createRepairSubmission({
+    id: `${name}-2`, runId: h.runId, round: 2, triggerSource: "manual",
+    triggerKey: manualWorkflowTriggerKey(h.bindingId, "capture-2"),
+    context: {}, evidence: {}, allowUnchanged: true, now: Date.now(),
+  });
+  h.store.setSubmissionState(submission.id, "failed");
+  const blocked = h.store.setRunState(h.runId, "blocked", "capture_error", { code: "ENOSPC", error: "Disk full" });
+  const submissions = h.store.listSubmissions(h.runId);
+  assert.equal(submissions.length, 2);
+  assert.equal(h.store.runSummary(h.runId)?.recovery?.resubmit?.captureSubmissionId, submission.id);
+
+  const retry = { requestId: "retry-capture-2", captureSubmissionId: submission.id };
+  const conflicting = await postResubmit(h, h.runId, { ...retry, expectedSubmissionId: submission.id });
+  assert.equal(conflicting.status, 409);
+  assert.equal((await conflicting.json()).code, "workflow_conflict");
+  assert.deepEqual(h.store.getRun(h.runId), blocked);
+  assert.deepEqual(h.store.listSubmissions(h.runId), submissions);
+  assert.ok(!h.store.listEvents(h.runId).some(event => event.kind === "capture_resumed"));
+
+  const valid = await postResubmit(h, h.runId, retry);
+  assert.equal(valid.status, 200, await valid.clone().text());
+  assert.equal((await valid.json()).submission.id, submission.id);
+  assert.equal(h.store.listSubmissions(h.runId).length, 2);
 });
 
 test("explicit capture retry rejects the latest cancelled submission on an active binding", async t => {
@@ -1418,34 +1460,34 @@ test("auto-resumed rounds surface the member that keeps rejecting the same work"
 // Phase 2: `pr_handoff`.
 // ---------------------------------------------------------------------------
 
-test("auto: a parked pr_handoff round resumes itself", async () => {
+async function parkedPrHandoff(t: TestContext, sessionId: string) {
+  const versionId = `v-${sessionId}`;
+  const agentSessionId = `agent-${sessionId}`;
   seedVersion(
-    "v-auto-prhandoff",
+    versionId,
     PASS_THROUGH_GRAPH,
     { kind: "inspector", onFindings: "restart_workflow", missingPrAction: "offer_prepare_pr" },
     { triggerMode: "manual", deliveryMode: "live", maxRepairRounds: 5 },
     "auto",
   );
-  const h = harness("auto-prhandoff");
-  const paneId = "%13";
+  const h = harness(sessionId);
+  t.after(() => h.manager.stop());
+  const paneId = `%${sessionId.length}`;
   h.registry.applyHook({
     agent: "claude",
     event: "PreToolUse",
-    sessionId: "agent-auto-prhandoff",
+    sessionId: agentSessionId,
     cwd: "/repo",
     transcriptPath: null,
     env: { tmuxPane: paneId },
     prCreated: false,
   });
   h.manager.start();
-  const bound = h.manager.createBinding({
-    workflowVersionId: "v-auto-prhandoff",
-    sessionId: "auto-prhandoff",
-  });
-  assert.equal(bound.ok, true);
-  const submitted = await h.manager.submit(bound.ok ? bound.value.id : "", { requestId: "pr-1" });
-  assert.equal(submitted.ok, true);
-  const runId = submitted.ok ? submitted.value.run.id : "";
+  const bound = h.manager.createBinding({ workflowVersionId: versionId, sessionId });
+  assert.ok(bound.ok);
+  const submitted = await h.manager.submit(bound.value.id, { requestId: "pr-1" });
+  assert.ok(submitted.ok);
+  const runId = submitted.value.run.id;
   await waitFor(
     () => h.store.getRun(runId)?.status === "waiting_for_pr",
     "the passed submission never reached waiting_for_pr",
@@ -1464,15 +1506,57 @@ test("auto: a parked pr_handoff round resumes itself", async () => {
   );
   assert.match(h.injected[0]!, /^\/mission-pull-request/);
   assert.doesNotMatch(h.injected[0]!, /signal completion/);
+  return { ...h, runId, paneId, agentSessionId };
+}
 
+test("auto: a parked pr_handoff round resumes itself", async t => {
+  const sessionId = "auto-prhandoff";
+  const h = await parkedPrHandoff(t, sessionId);
   h.head.sha = "head-2";
-  reportIdle(h, "auto-prhandoff", "agent-auto-prhandoff", paneId);
+  reportIdle(h, sessionId, h.agentSessionId, h.paneId);
   await h.manager.sweepResumptions(SETTLED());
-  const submissions = h.store.listSubmissions(runId);
+  const submissions = h.store.listSubmissions(h.runId);
   assert.equal(submissions.length, 2);
   assert.equal(submissions[1]!.round, 2);
   assert.equal(submissions[1]!.triggerSource, "session");
-  await h.manager.stop();
+});
+
+test("an unchanged PR handoff probe leaves the competing explicit review in control", async t => {
+  const sessionId = "unchanged-handoff-race";
+  const h = await parkedPrHandoff(t, sessionId);
+  const parent = h.store.latestSubmission(h.runId)!;
+  assert.ok(parent.repositoryFingerprint);
+  const parked = h.store.getRun(h.runId)!;
+  const { gate } = decodeWorkflowRunLifecycle({ status: parked.status, phase: parked.currentPhase, gateState: parked.gateState });
+  assert.ok(gate);
+  // Pin a PR on the parked gate to make the unchanged branch eligible to hand it to Inspector.
+  h.store.setRunState(h.runId, "waiting_for_session", "pr_handoff", withInspectorGate({}, {
+    ...gate, prKey: "owner/repo#973", prUrl: "https://github.com/owner/repo/pull/973",
+  }));
+  reportIdle(h, sessionId, h.agentSessionId, h.paneId);
+  const gateUpdates = t.mock.method(h.store, "updateInspectorGate");
+  const requests: Array<ReturnType<typeof h.manager.resubmit>> = [];
+  let reservedDuringProbe = false;
+  h.duringProbe.fn = () => {
+    h.duringProbe.fn = null;
+    requests.push(h.manager.resubmit(h.runId, {
+      requestId: "operator-round-2", resubmitUnchanged: true, expectedSubmissionId: parent.id,
+    }));
+    reservedDuringProbe = h.store.getRun(h.runId)?.status === "capturing";
+  };
+
+  await h.manager.sweepResumptions(SETTLED());
+  assert.ok(reservedDuringProbe, "the explicit review must reserve capture before the observer's probe returns");
+  assert.equal(requests.length, 1);
+  const accepted = await requests[0]!;
+  assert.ok(accepted.ok, JSON.stringify(accepted));
+  await waitFor(() => h.store.getRun(h.runId)?.status === "waiting_for_pr", "the new review did not reach its own PR gate");
+  const submissions = h.store.listSubmissions(h.runId);
+  assert.deepEqual(submissions.map(s => [s.round, s.triggerSource]), [[1, "manual"], [2, "manual"]]);
+  assert.equal(submissions[1]?.id, accepted.value.submission.id);
+  assert.equal(submissions[1]?.repositoryFingerprint, parent.repositoryFingerprint);
+  assert.ok(!gateUpdates.mock.calls.some(({ arguments: [input] }) => input.expectedState.prKey === "owner/repo#973"));
+  assert.ok(!withheldReasons(h, h.runId).includes("repository_unchanged"));
 });
 
 // ---------------------------------------------------------------------------
@@ -2563,6 +2647,114 @@ test("a manual round refuses work that has not moved, and spends nothing", async
   await h.manager.stop();
 });
 
+for (const sameRequestId of [true, false]) {
+  const outcome = sameRequestId ? "replays the winning request" : "rejects the stale request";
+  test(`a freshness-dependent resubmission ${outcome} after its probe`, async t => {
+    const name = sameRequestId ? "probe-replay" : "probe-conflict";
+    const h = await personaFeedbackRun(name, `v-${name}`, "manual");
+    t.after(() => h.manager.stop());
+    const parent = h.store.latestSubmission(h.runId)!;
+    const waitingRequestId = sameRequestId ? "operator-round-2" : "delayed-round-2";
+    const requests: Array<Promise<Response>> = [];
+    h.duringProbe.fn = async () => {
+      h.duringProbe.fn = null;
+      const winningRequest = postResubmit(h, h.runId, {
+        requestId: "operator-round-2", resubmitUnchanged: true, expectedSubmissionId: parent.id,
+      }).then(async response => {
+        assert.equal(response.status, 200, await response.clone().text());
+        // Let the winner reach the original parked phase. Only its submission identity has moved.
+        await waitFor(() => h.store.getRun(h.runId)?.currentPhase === "persona_feedback", "round 2 did not park");
+        return response;
+      });
+      requests.push(winningRequest);
+      await winningRequest;
+    };
+
+    const delayed = await postResubmit(h, h.runId, { requestId: waitingRequestId });
+    assert.equal(requests.length, 1);
+    const winner = await (await requests[0]!).json() as { submission: { id: string; round: number }; idempotent: boolean };
+    assert.equal(winner.idempotent, false);
+    assert.equal(winner.submission.round, 2);
+    if (sameRequestId) {
+      assert.equal(delayed.status, 200, await delayed.clone().text());
+      const replay = await delayed.json() as typeof winner;
+      assert.equal(replay.idempotent, true);
+      assert.equal(replay.submission.id, winner.submission.id);
+    } else {
+      assert.equal(delayed.status, 409, await delayed.clone().text());
+      assert.equal((await delayed.json()).code, "workflow_conflict");
+    }
+    assert.equal(h.store.getRun(h.runId)?.currentPhase, "persona_feedback");
+    assert.deepEqual(h.store.listSubmissions(h.runId).map(s => s.id), [parent.id, winner.submission.id]);
+    assert.equal(h.store.listAttempts(winner.submission.id).filter(a => a.nodeId === "persona").length, 1);
+    assert.ok(!h.store.listEvents(h.runId).some(event => event.kind === "resubmit_refused_unchanged_repository"));
+  });
+}
+
+for (const changedHead of [false, true]) {
+  test(`an explicit review starts once with ${changedHead ? "a changed" : "the same"} head`, async (t) => {
+    const name = changedHead ? "explicit-new-head" : "explicit-same-head";
+    const h = await personaFeedbackRun(name, `v-${name}`, "auto");
+    t.after(() => h.manager.stop());
+    const path = `/api/workflow-runs/${h.runId}`;
+    const response = await h.app.request(path, { headers: { host: "127.0.0.1:7317" } });
+    assert.equal(response.status, 200, await response.clone().text());
+    const detail = await response.json() as WorkflowRunDetail;
+    const move = runNextMove(detail);
+    assert.equal(move?.kind, "resubmit");
+    const send = (requestId: string) => h.app.request(`${path}/resubmit`, {
+      method: "POST",
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
+      body: JSON.stringify({ requestId, ...move.body }),
+    });
+    if (changedHead) h.head.sha = "head-2";
+    const [first, replay] = await Promise.all([send("explicit-review"), send("explicit-review")]);
+    assert.equal(first.status, 200, await first.clone().text());
+    assert.equal(replay.status, 200, await replay.clone().text());
+    const accepted = await first.json() as { submission: { id: string; round: number }; idempotent: boolean };
+    const repeated = await replay.json() as typeof accepted;
+    assert.equal(accepted.submission.round, 2);
+    assert.equal(repeated.submission.id, accepted.submission.id);
+    assert.equal(Number(accepted.idempotent) + Number(repeated.idempotent), 1);
+    const [original, next] = h.store.listSubmissions(h.runId);
+    assert.ok(original?.repositoryFingerprint && next?.repositoryFingerprint);
+    assert.equal(original.repositoryFingerprint === next.repositoryFingerprint, !changedHead);
+    await waitFor(() => h.store.getRun(h.runId)?.status === "waiting_for_session", "round 2 did not park");
+
+    const delayedReplay = await send("explicit-review");
+    assert.equal(delayedReplay.status, 200);
+    const delayed = await delayedReplay.json() as typeof accepted;
+    assert.equal(delayed.idempotent, true);
+    assert.equal(delayed.submission.id, accepted.submission.id);
+
+    // Another window can deliver the same observed action with a different request ID.
+    const stale = await send("another-window");
+    assert.equal(stale.status, 409);
+    assert.equal(h.store.listSubmissions(h.runId).length, 2);
+    assert.equal(h.store.listAttempts(accepted.submission.id).filter(a => a.nodeId === "persona").length, 1);
+  });
+}
+
+test("an observer and an explicit review racing for a changed head start only one round", async (t) => {
+  const name = "explicit-review-race";
+  const h = await personaFeedbackRun(name, `v-${name}`, "auto");
+  t.after(() => h.manager.stop());
+  const parent = h.store.latestSubmission(h.runId)!;
+  h.head.sha = "head-2";
+  reportIdle(h, name, h.agentSessionId, h.paneId);
+  const requests: Array<ReturnType<typeof h.manager.resubmit>> = [];
+  h.duringProbe.fn = () => {
+    h.duringProbe.fn = null;
+    requests.push(h.manager.resubmit(h.runId, {
+      requestId: "operator-round-2", resubmitUnchanged: true, expectedSubmissionId: parent.id,
+    }));
+  };
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(requests.length, 1);
+  assert.equal((await requests[0]!).ok, true);
+  assert.deepEqual(h.store.listSubmissions(h.runId).map(s => [s.round, s.triggerSource]), [[1, "manual"], [2, "manual"]]);
+});
+
 /**
  * A run blocked because a check's worktree could not be handed back never asked for a repair:
  * the check passed and its result was withheld. Resubmitting the same repository is the whole
@@ -2632,6 +2824,35 @@ test("a resubmission waits while the blocked check's worktree lease is still liv
   // The accepted resubmission starts a round in the background. Stop the manager so that work has
   // settled before the file closes the database, as every sibling test here does.
   await h.manager.stop();
+});
+
+test("an Inbox resubmit revalidates coverage after its repository probe", async (t) => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  overrideFeatureFlag(t, "workflow-inbox-cards", true);
+  overrideFeatureFlag(t, "workflow-inbox-stage-ledger", true);
+  const h = await personaFeedbackRun("inbox-probe", "v-inbox-probe", "manual");
+  t.after(() => h.manager.stop());
+  reportIdle(h, "inbox-probe", h.agentSessionId, h.paneId);
+  const expectations = () => {
+    const run = h.manager.runs().find(({ id }) => id === h.runId);
+    assert.ok(run?.attention);
+    return { expectedInboxStopKey: run.attention.stopKey, expectedInboxRevision: run.updatedAt };
+  };
+  const before = expectations();
+  h.head.sha = "head-with-repair";
+  h.duringProbe.fn = () => {
+    h.duringProbe.fn = null;
+    assert.ok(h.manager.setNodesDisabled(h.runId, {
+      requestId: "disable-during-probe", nodeIds: ["persona"], disabled: true,
+    }, before.expectedInboxRevision + 1).ok);
+  };
+  const refusal = await h.manager.resubmit(h.runId, { requestId: "stale-inbox-resubmit", ...before });
+  assert.equal(!refusal.ok && refusal.reason, "conflict");
+  assert.equal(h.store.listSubmissions(h.runId).length, 1);
+
+  const accepted = await h.manager.resubmit(h.runId, { requestId: "fresh-inbox-resubmit", ...expectations() });
+  assert.ok(accepted.ok);
+  assert.equal(h.store.listSubmissions(h.runId).length, 2);
 });
 
 /**

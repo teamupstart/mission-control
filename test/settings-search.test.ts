@@ -10,6 +10,7 @@ import { StorageSettingsPanelView } from "../src/web/components/StorageSettingsP
 import { STORAGE_TABS } from "../src/web/lib/storage-view.ts";
 import { VoiceSettingsPanel } from "../src/web/components/VoiceSettingsPanel.tsx";
 import { DisplaySettingsPanel } from "../src/web/components/DisplaySettingsPanel.tsx";
+import { WorktreeSettingsPanel } from "../src/web/components/WorktreeSettingsPanel.tsx";
 import { DISPLAY_SETTINGS_SECTIONS } from "../src/web/components/DisplaySettingsPanel.tsx";
 import { NAMES_AND_ROUTING_SECTIONS, SPOKEN_REPLIES_SECTIONS, VOICE_SETTINGS_TABS } from "../src/web/lib/voice-settings-tabs.ts";
 import type { VoiceConfigState } from "../src/web/useVoiceConfig.ts";
@@ -32,6 +33,7 @@ import {
 import { ALL_SETTINGS_CONTROLS } from "../src/shared/settings-controls.ts";
 import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 import { SHAPING_CONFIG_DEFAULTS } from "../src/shared/shaping.ts";
+import { WorktreesConfigSchema } from "../src/shared/protocol.ts";
 import { daemonShapingView } from "../src/server/shaping/revisions.ts";
 import type { ShapingSettings } from "../src/web/useShapingSettings.ts";
 
@@ -196,6 +198,22 @@ function renderedAnchors(): Set<string> {
     }));
     for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
   }
+  // The retention section is available once the daemon supplies the worktree inventory.
+  const worktrees = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: FLAGS_ON },
+    createElement(WorktreeSettingsPanel, { state: {
+      inventory: {
+        config: WorktreesConfigSchema.parse({}), observedAt: 1, revision: "fixture", repositories: [], operations: [],
+        legacy: {
+          capability: { kind: "missing", version: null, diagnostic: null },
+          totals: { ownedExact: 0, identityUnverifiable: 0, foreign: 0, unreadable: 0 }, items: [],
+        },
+      },
+      loading: false, error: null, preview: null, previewError: null, previewChanged: false, busy: false, operations: [],
+      refresh: async () => {}, updateConfig: async () => ({ ok: true as const }), requestPreview: async () => {},
+      executePreview: async () => false, discardPreview: () => {}, dismissOperation: async () => {},
+    } }),
+  ));
+  for (const m of worktrees.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
   // A jump to Names & routing or Spoken replies alone shows only its first section. Visit each
   // nested section too, with previews on so the panel renders its flag-gated controls.
   for (const destination of [...VOICE_SETTINGS_TABS, ...NAMES_AND_ROUTING_SECTIONS, ...SPOKEN_REPLIES_SECTIONS]) {
@@ -609,4 +627,16 @@ test("Guided tours is a Setup jump only while the gallery is available", () => {
   assert.equal(tours({ enableAll: false, overrides: { "setup-tours": false } }), undefined);
   assert.equal(tours(FLAGS_ON)?.anchor, "setup/tours");
   assert.equal(tours(FLAGS_ON)?.kind, "jump");
+});
+
+test("workflow alerts stay searchable without the title-bar Inbox in either layout", () => {
+  for (const focused of [false, true]) {
+    const controls = settingsControls({ enableAll: false, overrides: {
+      "inbox-title-bar": false, "focused-inbox": focused, "workflow-inbox-cards": true,
+    } });
+    const ids = controls.map(control => control.id);
+    assert.ok(ids.includes("inbox-workflow-alerts"));
+    assert.ok(!ids.includes("inbox-workflow-stall"));
+    assert.ok(!ids.includes("inbox-workflowRuns"));
+  }
 });

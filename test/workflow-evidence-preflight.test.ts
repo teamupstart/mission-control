@@ -2459,8 +2459,7 @@ for (const publicationAction of [true, false]) {
         repositoryScope: "all", links: [{ clientItemId: "tests", role: "execution" }] }],
     });
     const result = await h.manager.submit(h.binding.id, { requestId: id });
-    assert.equal(result.ok, true);
-    if (!result.ok) return;
+    assert.equal(result.ok, true, result.ok ? undefined : result.message);
     const submission = h.store.getSubmission(result.value.submission.id)!;
     assert.equal(submission.readiness?.status, publicationAction ? "ready" : "gaps");
     const row = submission.readiness?.criteria[1];
@@ -2516,7 +2515,7 @@ for (const priorOverride of [false, true]) test(`existing eight-criterion run re
       proofClass: "focused_execution", repositoryScope: "all", links: [{ clientItemId: "tests", role: "execution" }] })),
   });
   const created = await h.manager.submit(h.binding.id, { requestId: "source" });
-  assert.equal(created.ok, true); if (!created.ok) return;
+  assert.equal(created.ok, true, created.ok ? undefined : created.message);
   const { run, submission } = created.value;
   legacyCriteria = h.store.getRun(run.id)!.criteria!;
   assert.equal(legacyCriteria.canonicalCriteria.length, 8);
@@ -2568,12 +2567,12 @@ for (const priorOverride of [false, true]) test(`existing eight-criterion run re
     source: { ...legacyCriteria, acceptanceCriteria: ["foreign intent"] }, classifications: [], submissionId: child.id, now: Date.now() }), /does not match/);
 });
 
-test("draft PR evidence reaches review before publication and survives a Persona repair round", async (t) => {
+test("implementation evidence reaches review before PR writing and survives a Persona repair round", async (t) => {
   const id = "draft-pr-before-publication";
   const head = { sha: "abc" };
   let compactions = 0;
   let reviews = 0;
-  const criterion = "Draft PR title and deviation notes meet the requested content requirements";
+  const criterion = "The implementation preserves saved work";
   const h = await harness(t, id, undefined, {
     head,
     humanDecisions: () => [{ decision: "Open a PR titled fix: preserve drafts, include deviation notes and return the PR URL",
@@ -2582,7 +2581,7 @@ test("draft PR evidence reaches review before publication and survives a Persona
       deferReconciliation: true,
       execute: async (prompt) => {
         compactions++;
-        assert.match(prompt, /Draft PR title and body content/);
+        assert.match(prompt, /Leave PR wording, required notes and evidence placement/);
         assert.match(prompt, /Preserve publication-only outcomes as canonical criteria/);
         assert.match(prompt, /Record publication details in constraints/);
         assert.doesNotMatch(prompt, /Do not make a published PR URL.*canonicalCriteria/);
@@ -2600,35 +2599,37 @@ test("draft PR evidence reaches review before publication and survives a Persona
     }),
     runner: { ...passingRunner, async run(prompt) {
       reviews++;
-      assert.match(prompt, /Review draft PR title and body content/);
-      assert.match(prompt, /Do not demand a published PR URL/);
-      if (reviews === 1) return JSON.stringify({ verdict: "fail", summary: "Draft omits a deviation",
-        requestedChanges: [{ basis: "substantive", title: "Describe the deviation in the draft",
-          rationale: "Content review still applies before publication.",
+      assert.match(prompt, /Do not require a PR candidate by default/);
+      assert.match(prompt, /Review proposed PR wording when explicitly required at this stage/);
+      assert.match(prompt, /Defer only criteria marked deferredToAction=pull_request by the daemon/);
+      assert.match(prompt, /Do not require its PR URL/);
+      if (reviews === 1) return JSON.stringify({ verdict: "fail", summary: "A save path is missing",
+        requestedChanges: [{ basis: "substantive", title: "Cover the save path",
+          rationale: "The implementation must preserve saved work.",
           evidence: [{ kind: "goal", quote: "include deviation notes" }] }], confidence: 1 });
-      return JSON.stringify({ verdict: "pass", summary: "Draft content is complete",
-        approvalDetails: { reason: "The draft now describes the deviation.", evidence: [] }, confidence: 1 });
+      return JSON.stringify({ verdict: "pass", summary: "Save paths covered",
+        approvalDetails: { reason: "The repair covers all save paths.", evidence: [] }, confidence: 1 });
     } },
   });
   const stage = (clientItemId: string, output: string) => h.manager.stageAgentEvidence(id, {
-    images: [], commandOutputs: [{ kind: "command", clientItemId, command: "check draft-pr.md",
-      exitCode: 0, output, caption: "Draft content validation, no published PR", repositoryScope: "all" }],
-    coverage: [{ clientCriterionId: "draft-content", criterion, proofClass: "focused_execution",
+    images: [], commandOutputs: [{ kind: "command", clientItemId, command: "check save-paths",
+      exitCode: 0, output, caption: "Local save tests", repositoryScope: "all" }],
+    coverage: [{ clientCriterionId: "save-test", criterion, proofClass: "focused_execution",
       repositoryScope: "all", links: [{ clientItemId, role: "execution" }] }],
   });
-  await stage("draft-check-1", "Title: fix: preserve drafts; deviation notes checked");
+  await stage("draft-check-1", "Saved work restored");
   const submitted = await h.manager.submit(h.binding.id, { requestId: "draft-first" });
   assert.equal(submitted.ok, true); if (!submitted.ok) return;
   const runId = submitted.value.run.id;
   await waitFor(() => h.store.listDeliveries(runId).some(d => d.kind === "persona_feedback" && d.state === "delivered"),
-    "draft content must reach Persona review without a PR URL");
+    "work must reach Persona review without a PR URL");
   const first = h.store.latestSubmission(runId)!;
   assert.equal(first.readiness?.status, "ready");
-  await stage("draft-check-2", "Title: fix: preserve drafts; deviation notes now describe the repaired behavior");
+  await stage("draft-check-2", "Saved work restored on both paths");
   head.sha = "repaired-head";
   h.registry.getSession(id)!.state = "idle";
   await h.manager.sweepResumptions(Date.now() + 60_000);
-  await waitFor(() => h.store.getRun(runId)?.status === "completed", "repaired draft did not reach review");
+  await waitFor(() => h.store.getRun(runId)?.status === "completed", "repaired work did not reach review");
   const next = h.store.latestSubmission(runId)!;
   assert.equal(next.round, 2);
   assert.equal(next.readiness?.status, "ready");
@@ -3173,7 +3174,8 @@ test("repeated repository changes stop after two attempts, reject new evidence a
   assert.ok(found.kind === "found");
   const offer = recoveryChoicesFor(found.detail);
   assert.match(offer?.ask?.context ?? "", /Attempt 2 changed input: checkout metadata \(index\)/);
-  assert.deepEqual(offer?.ask?.options.map(o => o.label), ["Retry repository capture", "Leave blocked"]);
+  assert.deepEqual(offer?.ask?.options.map(o => o.label),
+    ["Retry repository capture", `Start repair round ${original.round + 1} without image uploads`, "Leave blocked"]);
   const retry = offer!.choices[0]!;
   assert.ok(retry.mode === "session" && retry.request.action === "resubmit");
   assert.equal(retry.request.parameters.captureSubmissionId, original.id);
@@ -3240,11 +3242,14 @@ test("an agent image failure cannot automatically drop an unfrozen operator uplo
   assert.equal(run.currentPhase, "image_evidence_capture");
   const original = h.store.latestSubmission(run.id)!;
   assert.equal(h.store.evidencePreparationFailure(original.id)?.itemClientId, "agent-proof");
-  assert.equal(h.store.listReservedWorkflowEvidence(original.id).length, 2);
-  assert.equal(h.store.listSubmissionImages(original.id).length, 0);
   await h.manager.sweepResumptions(Date.now() + 60_000);
   assert.equal(h.injected.length, 0);
+  assert.equal(h.store.latestSubmission(run.id)?.id, original.id);
+  assert.equal(h.store.listReservedWorkflowEvidence(original.id).length, 2);
+  assert.equal(h.store.listSubmissionImages(original.id).length, 0);
   const found = h.manager.run(run.id);
   assert.ok(found.kind === "found");
-  assert.equal(recoveryChoicesFor(found.detail)?.ask, null);
+  const choice = recoveryChoicesFor(found.detail)?.choices[0];
+  assert.ok(choice?.mode === "session" && choice.request.action === "resubmit");
+  assert.equal(choice.request.parameters.expectedSubmissionId, original.id);
 });

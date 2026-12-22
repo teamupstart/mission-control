@@ -1,6 +1,6 @@
 import type { Session } from "@shared/types.ts";
 import type { SkillsDeliveryConfig } from "./config.ts";
-import { activePaneDialog } from "@shared/session.ts";
+import { skillReloadCommand } from "@shared/harness-capabilities.ts";
 import { harnessFor } from "../harness/index.ts";
 import { hasPane } from "../foreman/queue-machine.ts";
 import { settledIdle } from "@shared/session.ts";
@@ -103,11 +103,12 @@ export function reloadTargets(
  * whose passive idle source cannot be tied to that pane.
  */
 function reloadOwedBase(s: Session, acks: Map<string, number>, cfg: SkillsDeliveryConfig): boolean {
-  // 1. This harness has no skills to reload - no directory we symlink into, and no
-  //    command that would make a running session notice if there were. Typing one anyway
-  //    would put a stray line in someone's prompt and change nothing.
+  // 1. This harness/runtime has no skills reload command - either it watches its skills
+  //    directory itself (Codex, Claude SDK), loads skills only at launch (Gemini, Pi SDK),
+  //    or loads no skills at all. Typing one anyway would either fail or put a stray line
+  //    in someone's prompt.
   const skills = harnessFor(s.agent).skills;
-  if (!skills?.reloadCommand || !skills.reloadIdleSource) return false;
+  if (!skillReloadCommand(s.agent, s.runtime) || !skills?.reloadIdleSource) return false;
   if (s.state === "exited") return false;
 
   // 2. Nowhere to type, ever. `capturePaneText` answers null for a handleless session,
@@ -139,8 +140,7 @@ function reloadOwedBase(s: Session, acks: Map<string, number>, cfg: SkillsDelive
 function hasCurrentReloadIdleSource(s: Session): boolean {
   const harness = harnessFor(s.agent);
   // A runtime the reload command does not exist on is owed nothing (`SkillsSpec.reloadRuntimes`).
-  const runtimes = harness.skills?.reloadRuntimes;
-  if (runtimes && !runtimes.includes(s.runtime)) return false;
+  if (!skillReloadCommand(s.agent, s.runtime)) return false;
   if (harness.skills?.reloadIdleSource !== "transcript") return true;
   return harness.transcript?.locate(s) !== null;
 }
@@ -253,27 +253,11 @@ export async function reloadOne(
   // happened - and since `reloadOwed` refuses these sessions upstream, an ack branch
   // here is unreachable code that reads like a live one.
   const harness = harnessFor(session.agent);
-  const skills = harness.skills;
-  if (!skills?.reloadCommand) return false;
+  const reloadCommand = skillReloadCommand(session.agent, session.runtime);
+  if (!reloadCommand) return false;
 
   if (!hasCurrentReloadIdleSource(session)) return false;
-  // The gate above's driver arm, and it is a REPLACEMENT rather than a skip.
-  //
-  // The pane read exists to prove no dialog is up before an Enter is pressed. An embedded
-  // session has no pane, so `readPaneModeLine` answers null for every one of them - leaving
-  // this refusing them for ever, which is the panel claiming a skill is live in a session
-  // that will never hear about it (precisely the "toggle that silently no-ops" failure the
-  // rollback below exists to avoid).
-  //
-  // So the same QUESTION is asked of better evidence: a driver reports what it is blocked
-  // on as structured data, so "nothing is waiting on a human" is a field rather than an
-  // inference off a footer. The stakes are lower too - `send()` delivers a turn, it does not
-  // press Enter into whatever happens to be highlighted - so the worst case here is a slash
-  // command queued behind a pending request, not an unattended answer to a permission
-  // prompt. Runtime-scoped, not agent-scoped, so a later driver inherits it.
-  if (session.runtime === "sdk") {
-    if (activePaneDialog(session)) return false;
-  } else if (harness.tui?.modeLine) {
+  if (harness.tui?.modeLine) {
     const line = await deps.readModeLine(session);
     if (!line) return false;
   }
@@ -295,7 +279,7 @@ export async function reloadOne(
   // Claimed before the write, for the reason every other sender claims before its own: the
   // prompt hook can report the command back while this send is still unresolved.
   try {
-    reserveInjection(session.id, skills.reloadCommand, "harness");
+    reserveInjection(session.id, reloadCommand, "harness");
   } catch (error) {
     if (!(error instanceof AutomatedAttributionError)) throw error;
     // Refused before anything was typed: its attribution could not be stored. The ack goes
@@ -303,12 +287,12 @@ export async function reloadOne(
     deps.ack(noteKeyFor(session), prior);
     return false;
   }
-  const sent = await deps.inject(session, skills.reloadCommand);
+  const sent = await deps.inject(session, reloadCommand);
   if (sent.ok) {
     // Nobody asked for this one - the dashboard typed it because a skill changed on
     // disk. Say so, or the conversation log shows the human interrupting their agent
     // with a slash command they've never heard of.
-    confirmReservedInjection(session.id, skills.reloadCommand, "harness");
+    confirmReservedInjection(session.id, reloadCommand, "harness");
     return true;
   }
 
@@ -321,7 +305,7 @@ export async function reloadOne(
   // coming and the claim goes back. A `pasted: true` failure leaves the text in the pane, so
   // its echo may still arrive and the claim stands.
   if (!sent.pasted) {
-    releaseInjection(session.id, skills.reloadCommand);
+    releaseInjection(session.id, reloadCommand);
     deps.ack(noteKeyFor(session), prior);
   }
   return false;

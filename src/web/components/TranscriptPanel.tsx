@@ -1,4 +1,6 @@
+import { ArrowUp } from "lucide-react";
 import { withoutRequestLine, parseWrittenReply } from "@shared/voice-direct-answers.ts";
+import { Icon } from "./Icon.tsx";
 import { CONTEXT_NOTICE_LABELS } from "@shared/context-fit.ts";
 import { VoiceIndicator, useVoiceComposerHint } from "./VoiceIndicators.tsx";
 import { useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -25,6 +27,7 @@ import { withAttachments } from "@shared/attachments.ts";
 import { COMPOSER_UNAVAILABLE_TEXT, composerUnavailableSentence, messageBlockReason } from "@shared/pane.ts";
 import { pipelineDrivenSentence } from "@shared/pipeline.ts";
 import { liveActivity } from "@shared/session.ts";
+import { remoteTurnTag } from "@shared/remote-control.ts";
 import { pipelineRunHash } from "../workflows/useWorkflowRoute.ts";
 import { api, fetchSubagentLaunch, fetchTranscriptBefore } from "../lib/api.ts";
 import { composerAnswerCommand, inputCommandDraft, pastedCommandDraft, recalledCommandDraft, type CommandDraft } from "../lib/answer-command-draft.ts";
@@ -339,6 +342,53 @@ const FIND_INITIAL: FindState = { query: "", caseSensitive: false, scope: "all",
  * be dropped or pasted onto the reply box; they upload as they land and ride along
  * as paths. Closing the panel closes the stream, so the server stops tailing.
  */
+/** Shared composer Send / Queue / Uploading button so all three states render and test directly. */
+export function ComposerSendButton({
+  canSend,
+  dialogOpen,
+  sending,
+  uploading,
+  paused,
+  onSend,
+}: {
+  canSend: boolean;
+  dialogOpen: boolean;
+  sending: boolean;
+  uploading: boolean;
+  paused: boolean;
+  onSend: () => void;
+}): React.JSX.Element {
+  return (
+    <Tooltip
+      label={
+        !canSend
+          ? COMPOSER_UNAVAILABLE_TEXT["no-pane"]
+          : dialogOpen
+            ? "Answer the prompt above first"
+            : uploading
+              ? "Waiting for the attachments to finish uploading"
+              : paused
+                ? "Queue this reply - it is delivered when the session resumes (Enter)"
+                : "Send this reply to the agent's prompt (Enter)"
+      }
+    >
+      <button
+        className={`btn btn-send${paused ? " is-queue" : ""}${uploading ? " is-uploading" : ""}`}
+        disabled={!canSend || dialogOpen || sending || uploading}
+        onClick={onSend}
+      >
+        {/* A paused session holds what you send in its queue, so the button says what
+            pressing it will actually do. Normal Send keeps its visually-hidden label
+            beside the upward send arrow so role/text queries still read "Send". */}
+        <Icon icon={ArrowUp} size="sm" />
+        <span className="send-label">
+          {uploading ? "Uploading…" : paused ? "Queue" : "Send"}
+        </span>
+      </button>
+    </Tooltip>
+  );
+}
+
 export function TranscriptPanel({
   session,
   canSend,
@@ -1945,29 +1995,14 @@ export function TranscriptPanel({
               legend the full row width instead pushed it under the box and cost the
               transcript a line. Inside this column the legend wraps. */}
           {pauseControls.has("composer") && <ComposerPauseButton session={session} />}
-          <Tooltip
-            label={
-              !canSend
-                ? COMPOSER_UNAVAILABLE_TEXT["no-pane"]
-                : dialogOpen
-                  ? "Answer the prompt above first"
-                  : drop.uploading
-                    ? "Waiting for the attachments to finish uploading"
-                    : session.pause
-                      ? "Queue this reply - it is delivered when the session resumes (Enter)"
-                      : "Send this reply to the agent's prompt (Enter)"
-            }
-          >
-            <button
-              className={`btn btn-send${session.pause ? " is-queue" : ""}`}
-              disabled={!canSend || dialogOpen || sending || drop.uploading}
-              onClick={() => void send()}
-            >
-              {/* A paused session holds what you send in its queue, so the button says what
-                  pressing it will actually do. */}
-              {drop.uploading ? "Uploading…" : session.pause ? "Queue" : "Send"}
-            </button>
-          </Tooltip>
+          <ComposerSendButton
+            canSend={canSend}
+            dialogOpen={dialogOpen}
+            sending={sending}
+            uploading={drop.uploading}
+            paused={Boolean(session.pause)}
+            onSend={() => void send()}
+          />
           {/* One row, two columns, matching the conversation above it: the box and Send are
               the first and end where the log ends, and this legend is the second, the same
               width as the Observed activity rail it sits under. Fixed width rather than sized
@@ -2352,7 +2387,7 @@ function Turn({
     // moving between them is told nothing about which is which. The name is the byline
     // already drawn below, so it repeats one word rather than the message.
     <article
-      className={`turn turn-${m.origin ?? m.role}${flashed ? " is-flashed" : ""}${receivedBy ? " is-received" : ""}`}
+      className={`turn turn-${m.origin === "remote" ? "user turn-remote" : m.origin ?? m.role}${flashed ? " is-flashed" : ""}${receivedBy ? " is-received" : ""}`}
       aria-label={who}
       data-turn-id={m.id}
     >
@@ -2360,6 +2395,7 @@ function Turn({
           "you" would match the label above every message the human ever sent. */}
       <div className="turn-role">
         {m.origin === "session" && m.originSession ? <DelegatedByline source={m.originSession} /> : who}
+        {m.origin === "remote" && <span className="turn-remote-tag">{remoteTurnTag(m.clientPlatform)}</span>}
         {m.presentation?.kind === "spoken" && <small className="turn-spoken">Spoken</small>}
         {receivedBy && <span className="turn-received" role="status">✓ received by {receivedBy}</span>}
         <ConversationTimestamp at={m.ts} className="turn-time" />
@@ -2464,7 +2500,7 @@ function TurnProse({
   if (hits.length > 0) return <Highlighted text={text} hits={hits} currentKey={currentKey} />;
   if (richText) {
     return (
-      <Markdown breaks onLinkClick={onOpenFile} filePaths={filePaths}>
+      <Markdown breaks copyButton onLinkClick={onOpenFile} filePaths={filePaths}>
         {text}
       </Markdown>
     );
@@ -2582,13 +2618,15 @@ function TerminalTurn({
   if (m.role === "user") {
     const foreman = m.origin === "foreman";
     const delegated = m.origin === "session";
-    // A delegated turn's shell host is the sending session, on the `session` host.
+    const remote = m.origin === "remote";
+    // A delegated turn's shell host is the sending session, on the `session` host; a Remote
+    // Control turn is the operator on claude.ai (picked mock-up view 6).
     const host = delegated && m.originSession
       ? `${m.originSession.name.replace(/\s+/g, "-")}@session`
-      : `${who.replace(/\s+/g, "-")}@mission`;
+      : `${who.replace(/\s+/g, "-")}@${remote ? "claude.ai" : "mission"}`;
     return (
       <article
-        className={`pty-entry pty-user${foreman ? " pty-foreman" : ""}${delegated ? " pty-session" : ""}${flashed ? " is-flashed" : ""}`}
+        className={`pty-entry pty-user${foreman ? " pty-foreman" : ""}${delegated ? " pty-session" : ""}${remote ? " pty-remote" : ""}${flashed ? " is-flashed" : ""}`}
         aria-label={who}
         data-turn-id={m.id}
       >
@@ -2625,6 +2663,7 @@ function TerminalTurn({
               )}
             </span>
           )}
+          {remote && <span className="pty-remote-tag">{remoteTurnTag(m.clientPlatform)}</span>}
           {m.presentation?.kind === "spoken" && <small className="turn-spoken">Spoken</small>}
           {!foreman && <ConversationTimestamp at={m.ts} className="pty-time" />}
         </p>

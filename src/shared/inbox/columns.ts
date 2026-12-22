@@ -333,6 +333,7 @@ export function orderSessions(
   awaiting: ReadonlySet<string> = NO_AWAITING_SESSIONS,
   /** Idle stalls by session (`stalledSessions`), drawn under Idle's Stalled rule. */
   stalled: ReadonlyMap<string, Stall> = NO_STALLED_SESSIONS,
+  workflowInboxLinks?: ReadonlyMap<string, string>,
 ): FleetOrder {
   const display = (session: Session) => {
     const commissionId = session.task?.pipelineCommissionId;
@@ -358,7 +359,7 @@ export function orderSessions(
   const rest = blockedIds.size > 0 ? baseline.filter((s) => !blockedIds.has(s.id)) : baseline;
 
   const groups = groupByTone(rest, (session) => display(session).tone)
-    .map((group) => clusterGroup(group, held, byRepo, pinned, awaiting, stalled));
+    .map((group) => clusterGroup(group, held, byRepo, pinned, awaiting, stalled, workflowInboxLinks));
   const columns = fleetColumns(groups, blocked, blockedPlacement);
   return {
     sessions: columns.flatMap((c) => c.sessions),
@@ -383,6 +384,8 @@ export interface BoardOrderInputs {
   awaiting?: ReadonlySet<string>;
   /** Idle stalls by session (`stalledSessions`). */
   stalls?: ReadonlyMap<string, Stall>;
+  /** Parked runs with a visible Inbox destination, grouped under Stalled without stall actions. */
+  workflowInboxLinks?: ReadonlyMap<string, string>;
   pipelineCommissionById?: ReadonlyMap<string, PipelineCommission>;
   pipelineRunByKey?: ReadonlyMap<string, PipelineRun>;
   blockedPlacement?: BlockedPlacement;
@@ -402,6 +405,7 @@ export function orderBoard(sessions: readonly Session[], inputs: BoardOrderInput
     inputs.blockedPlacement,
     inputs.awaiting,
     inputs.stalls,
+    inputs.workflowInboxLinks,
   );
 }
 
@@ -555,14 +559,18 @@ function clusterGroup(
   pinned: ReadonlySet<string>,
   awaitingIn: ReadonlySet<string>,
   stalled: ReadonlyMap<string, Stall> = NO_STALLED_SESSIONS,
+  workflowInboxLinks?: ReadonlyMap<string, string>,
 ): FleetToneGroup {
+  // Links alone have no stall age. They follow the timed stalls in session id order.
+  const hasStalled = group.tone === "idle" && (stalled.size > 0 || !!workflowInboxLinks?.size);
+  const inStalled = (id: string) => stalled.has(id) || workflowInboxLinks?.has(id);
   // A stall outranks a declared wait in Idle, as it outranks the pin below: an idle stall is drawn
   // in the Stalled section and nowhere else (the inbox no longer lists it), so a stalled session
   // kept under the Awaiting rule would be the stall shown nowhere. The daemon reports no stall for
   // a session inside its own wait, so this is the moment a stall and a wait overlap - a poll
   // straddling a new declaration - and the card still draws its wait track.
-  const awaiting = group.tone === "idle" && stalled.size > 0 && awaitingIn.size > 0
-    ? new Set([...awaitingIn].filter((id) => !stalled.has(id)))
+  const awaiting = hasStalled && awaitingIn.size > 0
+    ? new Set([...awaitingIn].filter((id) => !inStalled(id)))
     : awaitingIn;
   // The free/held split happens BEFORE clustering, and each side is then clustered on its own.
   // Clustering the group as a whole and splitting after would not work: the buckets are keyed by
@@ -585,8 +593,8 @@ function clusterGroup(
   // the rest of the partitioning treats it as the unpinned stalled session it is drawn as. Every
   // stalled idle session reaches the Stalled span, a waiting one included (above), so dropping the
   // pin never leaves a card in neither place.
-  const pinnedHere = group.tone === "idle" && stalled.size > 0 && pinned.size > 0
-    ? new Set([...pinned].filter((id) => !stalled.has(id)))
+  const pinnedHere = hasStalled && pinned.size > 0
+    ? new Set([...pinned].filter((id) => !inStalled(id)))
     : pinned;
   const pinnedPart = pinnedHere.size > 0 ? group.sessions.filter((s) => pinnedHere.has(s.id)) : [];
   // Pinned residents inside a wait are their own partition, ahead of the other pinned ones, so
@@ -605,10 +613,10 @@ function clusterGroup(
   // Stalled wins over held, as blocked does: a parked run's session is stalled precisely because
   // the run did not move it, so "a workflow owns the next turn" would be the wrong thing to say.
   // A stalled pinned or waiting session was already taken out of those partitions above.
-  const stalledPart = group.tone === "idle" && stalled.size > 0
-    ? afterWait.filter((s) => stalled.has(s.id)).sort(byStalledLongest(stalled))
+  const stalledPart = hasStalled
+    ? afterWait.filter((s) => inStalled(s.id)).sort(byStalledLongest(stalled))
     : [];
-  const rest = stalledPart.length > 0 ? afterWait.filter((s) => !stalled.has(s.id)) : afterWait;
+  const rest = stalledPart.length > 0 ? afterWait.filter((s) => !inStalled(s.id)) : afterWait;
   const freePart = group.tone === "idle" ? rest.filter((s) => !held.has(s.id)) : rest;
   const heldPart = group.tone === "idle" && freePart.length < rest.length ? rest.filter((s) => held.has(s.id)) : [];
   // The free side is kept even when empty while anything follows it, so the partition indices

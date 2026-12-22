@@ -1,4 +1,6 @@
 import { useMemo, useState } from "react";
+import { Check, X } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { capabilitiesFor, pickableAgentTypes } from "@shared/harness-capabilities.ts";
 import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -34,6 +36,8 @@ import {
 import { ModelCatalogOptions, useHarnessModelCatalogs } from "../model-catalog.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import type { ActiveWorkStreamContext } from "./layouts/types.ts";
+import { WorkStreamCombobox } from "./work-streams/WorkStreamCombobox.tsx";
 
 /** The `<select>` value for "leave each task as it is". Never a real value of any field. */
 const LEAVE = "__leave";
@@ -63,6 +67,7 @@ export function BacklogBulkEditModal({
   allTasks,
   sessions,
   workflowSummaries,
+  workStreams,
   onClose,
 }: {
   /**
@@ -78,6 +83,7 @@ export function BacklogBulkEditModal({
   /** Live sessions, which can also be prerequisites. */
   sessions: Session[];
   workflowSummaries: WorkflowSummary[];
+  workStreams?: ActiveWorkStreamContext;
   onClose: () => void;
 }): React.JSX.Element {
   const [draft, setDraft] = useState<BulkEditDraft>(EMPTY_BULK_DRAFT);
@@ -216,7 +222,7 @@ export function BacklogBulkEditModal({
           <h2>Edit {plural(n, "backlog task")}</h2>
           <Tooltip label="Close without changing anything (Escape)">
             <button type="button" className="icon-btn" aria-label="Close" onClick={onClose} disabled={busy}>
-              ✕
+              <Icon icon={X} size="md" />
             </button>
           </Tooltip>
         </header>
@@ -239,6 +245,34 @@ export function BacklogBulkEditModal({
           )}
 
           <h3 className="bulk-edit-group">Triage</h3>
+          {workStreams && (
+            <BulkRow
+              label="Work stream"
+              changed={draft.workStreamId !== undefined}
+              hint={valueSummary(
+                tasks.map((task) =>
+                  task.workStreamId
+                    ? (workStreams.streamsById.get(task.workStreamId)?.name ?? "Unknown stream")
+                    : "Default",
+                ),
+              )}
+            >
+              <WorkStreamCombobox
+                mode="bulk"
+                ariaLabel="Work stream"
+                value={draft.workStreamId}
+                openStreams={workStreams.openStreams}
+                streamsById={workStreams.streamsById}
+                totals={workStreams.totals}
+                hasMoreOpen={workStreams.hasMoreOpen}
+                loadingMoreOpen={workStreams.loadingMoreOpen}
+                openLoadError={workStreams.openLoadError}
+                disabled={busy}
+                onLoadMoreOpen={workStreams.onLoadMoreOpen}
+                onChange={(next) => update({ workStreamId: next })}
+              />
+            </BulkRow>
+          )}
           <BulkRow
             label="Priority"
             changed={draft.priority !== undefined}
@@ -636,7 +670,7 @@ function BulkRow({
   return (
     <div className={`bulk-row${changed ? " is-changed" : ""}${wide ? " has-chips" : ""}`}>
       <span className="bulk-row-mark" aria-hidden>
-        {changed ? "✓" : ""}
+        {changed ? <Icon icon={Check} size="sm" /> : null}
       </span>
       <span className="bulk-row-name">{label}</span>
       <span className="bulk-row-control">{children}</span>

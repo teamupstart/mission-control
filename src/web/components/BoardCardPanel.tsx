@@ -1,5 +1,5 @@
 import { useContext, useMemo } from "react";
-import { RESIDENT_CARD_NAMES_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { RESIDENT_CARD_NAMES_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { DISPLAY_ANCHORS } from "@shared/session-settings-metadata.ts";
 import { VOICE_FLAG, voiceCardsShowSpokenNames } from "@shared/voice.ts";
 import { ResidentDrawerInertNote } from "./ResidentPlacementPanel.tsx";
@@ -25,11 +25,12 @@ import {
   PREVIEW_RESIDENT,
   PREVIEW_RESIDENT_WITH_CALL_SIGN,
   PREVIEW_WORKFLOW_RUN,
+  PREVIEW_WORK_STREAM,
   previewSession,
 } from "../lib/board-card-preview.ts";
 import { CARD_SHORTCUT_KEYS, cardShortcutChord } from "../lib/card-shortcuts.ts";
 import { useUiConfig } from "../lib/uiConfig.ts";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { useFeatureFlag, useFeatureFlagLookup } from "../useFeatureFlag.ts";
 import { ConversationHeaderPreview } from "./ConversationHeaderPreview.tsx";
 import { SessionTile } from "./layouts/SessionTile.tsx";
 import { SubagentTree } from "./layouts/SubagentTree.tsx";
@@ -207,7 +208,10 @@ function GroupCustomizer({
   showHeading: boolean;
   preview: React.ReactNode;
 }): React.JSX.Element | null {
-  const items = DISPLAY_ITEMS.filter((item) => item.group === group);
+  const flagOn = useFeatureFlagLookup();
+  const items = DISPLAY_ITEMS.filter(
+    (item) => item.group === group && (!("flag" in item) || !item.flag || flagOn(item.flag)),
+  );
   if (items.length === 0) return null;
   const copy = DISPLAY_GROUP_COPY[group];
   return (
@@ -289,6 +293,7 @@ function DisplayGroupsSection({
   // A second, ordinary session card while voice is on, so the Call sign choice moves a card
   // in this picture: the first card is a resident, and a resident takes no call sign.
   const callSignPreview = useFeatureFlag(VOICE_FLAG);
+  const workStreamsPreview = useFeatureFlag(WORK_STREAMS_FLAG_ID);
   const callSignSession = useMemo(() => ({
     ...session,
     id: `${session.id}-call-sign`,
@@ -322,6 +327,7 @@ function DisplayGroupsSection({
           // this panel that looks identical checked and unchecked.
           shortcutChord={cardShortcutChord(CARD_SHORTCUT_KEYS[0])}
           resident={previewResident}
+          workStream={workStreamsPreview ? PREVIEW_WORK_STREAM : null}
         />
         {/* The nested sub-cards hang beneath the card exactly as the board hangs them, so the
             Background sub-agents picker moves this picture both ways: the chip is the tile's
@@ -348,6 +354,7 @@ function DisplayGroupsSection({
         kindStyle={config.taskKindHeader}
         showPath={isDisplayItemShown(hidden, "detailPath")}
         showBranch={isDisplayItemShown(hidden, "detailBranch")}
+        showMode={isDisplayItemShown(hidden, "detailMode")}
       />
     ),
     working: (

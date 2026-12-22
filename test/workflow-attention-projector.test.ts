@@ -6,7 +6,7 @@ import type { WorkflowRunSummary } from "../src/shared/workflow.ts";
 import { mkSession } from "./helpers/session-fixture.ts";
 import { LADDER_SUMMARY, ladderDetail } from "./helpers/workflow-ladder.ts";
 
-function fixture() {
+function fixture(probe?: () => Promise<boolean | null>) {
   const detail = ladderDetail("spent-clean");
   const state = {
     enabled: true,
@@ -26,9 +26,10 @@ function fixture() {
     workflowRunSummaries: () => [state.run],
     upsertWorkflowRun: run => { state.run = run; state.events.push(run); },
   }, {
+    getBinding: () => probe ? { ...detail.binding, state: "active", noteKey: state.run.noteKey } : null,
     runSummary: () => state.run,
     getRunMetadata: () => detail.run,
-  }, () => { state.reads++; return detail; }, () => state.enabled, () => state.now);
+  }, () => { state.reads++; return detail; }, () => state.enabled, () => state.now, probe);
   return { state, detail, projector };
 }
 
@@ -75,6 +76,54 @@ test("the sweep crosses the strict threshold once, session work clears and resta
   projector.tick();
   assert.equal(state.events[5]?.attention?.since, state.session.lastActivity);
   assert.equal(state.reads, 0);
+});
+
+test("a manual repair stop withdraws and returns via session-only upserts", () => {
+  const { state, projector } = fixture();
+  const run: WorkflowRunSummary = { ...state.run, status: "waiting_for_session", resumptionPolicy: "manual" };
+  state.run = projector.stamp(run);
+  assert.equal(state.run.attention?.need, "owed");
+  const stop = state.run.attention;
+
+  state.session.state = "working";
+  projector.sessionChanged(state.session.id);
+  assert.equal(projector.present(run).attention, null);
+  projector.tick();
+  state.session.state = "idle";
+  projector.sessionChanged(state.session.id);
+
+  assert.deepEqual(state.events.map(summary => summary.attention), [null, stop]);
+  assert.ok(state.events.every(summary => summary.updatedAt === run.updatedAt));
+});
+
+test("starting defers workflow attention and the idle transition begins a new stall interval", t => {
+  thresholdOverride(t)(100);
+  const { state, projector } = fixture();
+  const running: WorkflowRunSummary = { ...state.run, status: "running" };
+  const manual: WorkflowRunSummary = {
+    ...running, id: "manual-repair", status: "waiting_for_session", resumptionPolicy: "manual",
+  };
+  state.now = 200;
+  state.session.state = "starting";
+  assert.equal(projector.stamp(running).attention, null);
+  assert.equal(projector.stamp(manual).attention, null);
+
+  state.now += 1000;
+  projector.tick();
+  assert.equal(state.events.length, 0);
+  const idleAt = state.now;
+  state.session.state = "idle";
+  projector.sessionChanged(state.session.id);
+  assert.equal(projector.present(manual).attention?.need, "owed");
+  assert.equal(projector.present(running).attention, null);
+
+  state.now = idleAt + 100;
+  projector.tick();
+  assert.deepEqual(state.events.map(run => run.attention?.need), ["owed"]);
+  state.now++;
+  projector.tick();
+  assert.deepEqual(state.events.map(run => run.attention?.need), ["owed", "stall"]);
+  assert.equal(projector.present(running).attention?.since, idleAt);
 });
 
 test("a hard stop carries the exact recovery offer and avoids repeat detail reads", () => {
@@ -168,7 +217,7 @@ test("forget drops the cached stop and excludes the removed run from later evalu
   assert.equal(state.events.length, 0);
 });
 
-test("pending mapping, capture and draft repair suppress blocks until stalled or exhausted", () => {
+test("only active preparation suppresses blocks, historical draft waits need attention", () => {
   for (const [phase, kind] of [["image_evidence_capture", "capture"], ["evidence_reconciliation_error", "mapping"],
     ["pull_request_draft_capture", "pr_draft"]] as const) {
     const { state, detail, projector } = fixture();
@@ -176,6 +225,10 @@ test("pending mapping, capture and draft repair suppress blocks until stalled or
     detail.run.currentPhase = phase;
     detail.run.gateState = { preparationRecovery: recovery };
     const run = { ...detail.summary, phase, bindingState: "active" as const };
+    if (kind === "pr_draft") {
+      assert.equal(projector.stamp(run).attention?.need, "hard");
+      continue;
+    }
     assert.equal(projector.stamp(run).attention, null);
     assert.equal(state.reads, 0);
     for (const end of ["stalled", "exhausted"]) {
@@ -237,4 +290,27 @@ test("readiness and check cleanup get a bounded hold unless cleanup explicitly r
       assert.equal(projector.stamp(run).attention?.need, "hard");
     }
   }
+});
+
+test("publication changes republish the same stop only after the per-run TTL", async () => {
+  let dirty = false;
+  let reads = 0;
+  const { state, detail, projector } = fixture(async () => { reads++; return dirty; });
+  state.run = projector.stamp({ ...detail.summary, bindingState: "active" });
+  const verdict = state.run.attention;
+  await projector.refreshPublication();
+  dirty = true;
+  state.now += 59_999;
+  await projector.refreshPublication();
+  assert.equal(reads, 1);
+  state.now++;
+  await projector.refreshPublication();
+  state.now += 60_000;
+  await projector.refreshPublication();
+  assert.deepEqual(state.events.map(run => run.publishable), [false, true]);
+  assert.deepEqual(state.events.map(run => run.attention), [verdict, verdict]);
+  assert.equal(projector.present(state.run).publishable, true);
+  state.enabled = false;
+  projector.flagsChanged();
+  assert.equal("publishable" in state.run, false);
 });

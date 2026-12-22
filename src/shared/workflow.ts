@@ -1,5 +1,5 @@
 import type { WorkflowAttention } from "./workflow-attention.ts";
-import type { PullRequestDraft, PullRequestDraftContestation, PullRequestReviewBase } from "./pull-request-writing.ts";
+import type { PullRequestPublicationScope, PullRequestDraft, PullRequestDraftContestation, PullRequestReviewBase } from "./pull-request-writing.ts";
 import type { LlmSpendModelUsage } from "./llm-spend.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalInspectorReview } from "./inspector-review.ts";
 import type { WorkflowFindingReason } from "./workflow-reasons.ts";
@@ -843,6 +843,8 @@ export interface WorkflowStagedEvidenceList {
 export interface WorkflowSessionEvidenceList extends WorkflowStagedEvidenceList {
   /** Resolved from the current active binding's pinned Persona graph, never task selection. */
   registrationEligible: boolean;
+  /** Daemon-observed refusal for this binding and resolved intent episode only. */
+  artifactAggregateBlocked?: boolean;
   /** Read-only Foreman assessment of the entire staged packet, bound to both intent revisions. */
   continuation?: {
     episodeKey: string;
@@ -1738,7 +1740,7 @@ export function sessionActionWaitsOnOperator(
 }
 
 type AttentionRun = Pick<WorkflowRunSummary,
-  "status" | "actionWait" | "resumptionPolicy" | "deliveryMode" | "attention">;
+  "status" | "actionWait" | "resumptionPolicy" | "deliveryMode" | "attention" | "infrastructureFailure">;
 
 /**
  * Immediate operator waits shared by the daemon and the legacy fallback.
@@ -1752,6 +1754,7 @@ export function workflowRunOwesAction(run: AttentionRun): boolean {
 
 /** An explicit null clears even a blocked run. Older daemons omit the verdict entirely. */
 export function workflowRunWaitsOnOperator(run: AttentionRun): boolean {
+  if (run.infrastructureFailure?.retryAt != null) return false;
   if (run.attention !== undefined) return run.attention !== null;
   return run.status === "blocked" || workflowRunOwesAction(run);
 }
@@ -1949,6 +1952,12 @@ export interface SessionActionAttemptState {
    * live. Missing on rows from older builds. See `SessionActionAttemptStateSchema`.
    */
   sessionMissingSince?: number | null;
+  /**
+   * An agent setup task's Pull Request action only: the push its packet asks for, recorded when it
+   * is prepared, which the send-time pre-push check validates. Missing on every other action and
+   * on rows from older builds. See `SessionActionAttemptStateSchema`.
+   */
+  setupPush?: { branch: string | null } | null;
 }
 
 /**
@@ -2532,13 +2541,28 @@ export type WorkflowBindingState = (typeof WORKFLOW_BINDING_STATES)[number];
  * action's downstream route, on fresh evidence, without spending a repair round - so sharing
  * the status would hand every action turn to the resumption observer to resubmit.
  */
-export const WORKFLOW_RUN_ENDED_REASONS = ["replaced"] as const;
+export const WORKFLOW_RUN_ENDED_REASONS = ["replaced", "operator_cancel_and_publish", "operator_cancel"] as const;
 /**
- * Why a run was ended by something other than its own result. Only `replaced` exists: a rebind
- * cancelled the run because another workflow took over the task. A run that ended before the
- * reason was recorded has none, and none is ever inferred for it.
+ * A rebind records `replaced`. Detaching on cancellation records `operator_cancel` or
+ * `operator_cancel_and_publish` when a PR packet was prepared. Delivery has its own outcome.
+ * Older runs without a recorded reason keep none.
  */
 export type WorkflowRunEndedReason = (typeof WORKFLOW_RUN_ENDED_REASONS)[number];
+
+export const WORKFLOW_PUBLISH_OUTCOMES = ["none", "pending", "queued", "abandoned"] as const;
+export const WORKFLOW_PUBLISH_REASONS = [
+  "opted_out", "cannot_message", "checkout_unavailable", "nothing_to_publish",
+  "pending", "queued", "conversation_changed", "session_removed", "outbox_unavailable",
+  "outbox_error", "retry_exhausted",
+] as const;
+
+export interface WorkflowPublishResult {
+  runId: string;
+  outcome: (typeof WORKFLOW_PUBLISH_OUTCOMES)[number];
+  reason: (typeof WORKFLOW_PUBLISH_REASONS)[number];
+  /** The outbox accepted the packet. GitHub publication is a separate step. */
+  published: boolean;
+}
 
 export const WORKFLOW_RUN_STATUSES = [
   "capturing",
@@ -4088,6 +4112,8 @@ export interface WorkflowCheckOutcome {
    * only an execution that proved nothing about the change.
    */
   misfitSignal?: string | null;
+  /** Repository-relative working directory recorded by the Command executor. */
+  workingSubpath?: string;
   exitCode: number | null;
   /** Bounded and tail-biased: a failure's last lines are the useful ones. */
   output: string;
@@ -4379,6 +4405,30 @@ export interface WorkflowVersion {
   evidenceReadinessPolicy: WorkflowEvidenceReadinessPolicy;
   bindingDefaults: WorkflowBindingDefaults;
   publishedAt: number;
+  /**
+   * Who published this version: the Library, or a session's request a person approved. Absent on
+   * a version published before attribution was recorded, and on a built-in's shipped versions.
+   */
+  publishedBy?: WorkflowPublishedBy;
+}
+
+/**
+ * Who published a workflow version (`workflow_versions.published_by_json`): the Library's
+ * Publish, or a session's `request_publish` that a person approved on its card.
+ */
+export type WorkflowPublishedBy =
+  | { source: "library" }
+  | { source: "session"; sessionId: string; sessionName: string; reviewId: string; approvedBy: "human" };
+
+/**
+ * A version's attribution as the Library's version history shows it, or null for a version
+ * published before attribution was recorded, which shows nothing.
+ */
+export function workflowPublishedByLabel(publishedBy: WorkflowPublishedBy | undefined): string | null {
+  if (!publishedBy) return null;
+  if (publishedBy.source === "library") return "Published from the Library";
+  const name = publishedBy.sessionName.replace(/\s+/g, " ").trim() || "a session";
+  return `Requested by ${name} · approved by you`;
 }
 
 export type WorkflowVersionMetadata = Omit<WorkflowVersion, "graph"> & { readPersonaIds?: string[] };
@@ -4801,6 +4851,8 @@ export interface WorkflowRunRecovery {
     refusal: string | null;
     unchanged: "repository" | "snapshot" | null;
     requestId: string | null;
+    /** The submission a fresh review action was offered for. */
+    expectedSubmissionId?: WorkflowSubmissionId;
     /** Explicit retry of this submission's reserved repository capture. */
     captureSubmissionId?: WorkflowSubmissionId;
     /** A fresh round with new evidence is also available beside this reserved capture. */
@@ -5011,6 +5063,7 @@ export function manualWorkflowTriggerRequestId(
 /** Daemon-owned structural facts frozen with a Persona attempt, without authored prose. */
 export interface WorkflowPersonaReviewInput {
   fallbackRunner?: "codex";
+  autoInfrastructureRetry?: true;
   version: 1;
   /** Ordered submission row IDs. Older review inputs resolve from their captured context. */
   citationManifest?: { images: string[]; artifacts: string[] };
@@ -5257,9 +5310,11 @@ export interface WorkflowCheckEvidence {
 export type WorkflowContextSnapshot = WorkflowSteeringContext & {
   /** Operator's publication destination at capture. Stacked parent state is resolved live. */
   pullRequestBase?: PullRequestReviewBase;
-  /** Null records a positively verified no-change review. Absence is the legacy format. */
+  /** Issued checkout identity. Null records a verified unchanged checkout. */
+  pullRequestScope?: PullRequestPublicationScope | null;
+  /** Historical PR text. Null recorded a verified unchanged checkout. */
   pullRequestDraft?: PullRequestDraft | null;
-  /** Author contestations of unsupported PR draft preflight findings, review-only. */
+  /** Historical contestations, retained for audit only. */
   pullRequestDraftContestations?: PullRequestDraftContestation[];
   primaryGoal: {
     rawPrompt: string;
@@ -5510,8 +5565,12 @@ export interface WorkflowRunSummary {
   bindingState?: WorkflowBindingState;
   /** Latest scheduled retry, in epoch milliseconds. */
   wakeAt?: number | null;
+  /** A classified Persona infrastructure pause and its pending automatic retry, if any. */
+  infrastructureFailure?: { cause: string; retryAt: number | null };
   /** Absent outside the preview. Null is a daemon verdict that no person is needed. */
   attention?: WorkflowAttention | null;
+  /** Cached checkout fact for the attention label. A mutation always probes again. */
+  publishable?: boolean | null;
   status: WorkflowRunStatus;
   phase: string;
   /** Computed alongside every summary, including pages and SSE updates. Never persisted. */
@@ -5640,6 +5699,8 @@ export interface InspectorProgress {
 }
 
 export interface WorkflowRunDetail {
+  /** Requested by the selected Inbox card, never carried by a run summary. */
+  stageLedger?: import("./workflow-stage-ledger.ts").WorkflowStageLedger;
   inspectorProgress?: InspectorProgress;
   repositoryReview?: {
     queries: number;

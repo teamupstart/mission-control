@@ -94,7 +94,6 @@ export const MISSION_MCP_TOOLS = [
   "publish_plan",
   "get_pull_request_policy",
   "get_pull_request_writing",
-  "stage_pull_request_draft",
   "request_input",
   "list_open_questions",
   "withdraw_question",
@@ -123,6 +122,9 @@ export const MISSION_MCP_TOOLS = [
   // `scripts/smoke-bundles.mjs` resolves any CONSTANT here through a hand-written name-to-module
   // map it would also have to be added to.
   "respond_to_file_comments",
+  // The phone inbox (Phase 5 of docs/plans/remote-control-sdk-sessions).
+  "remote_inbox_list",
+  "remote_inbox_answer",
   "adopt_pipeline_run",
   "report_pipeline_workspace",
   SUBMIT_ENSEMBLE_RESULT_TOOL,
@@ -249,9 +251,12 @@ export const COPILOT_MISSION_MCP_TOOLS = [
   "mission_settings:get",
   // Workflow authoring through MCP (`docs/plans/mcp-workflow-authoring/`): every read operation,
   // `describe` and the dry-run `validate` included, on any turn (Phase 1); and every direct write
-  // (Phase 3), which `COPILOT_WAKE_REFUSED_TOOLS` keeps to turns the operator starts.
+  // (Phase 3) and carded write (Phase 4), which `COPILOT_WAKE_REFUSED_TOOLS` keeps to turns the
+  // operator starts. A carded write only raises a card; a person's answer applies it.
   ...workflowLibraryCallTags("read"),
   ...workflowLibraryCallTags("direct"),
+  ...workflowLibraryCallTags("direct_or_carded"),
+  ...workflowLibraryCallTags("carded"),
   // Loop.
   "schedule_next_iteration",
   // Show (Phase 3): open a screen, point at an element, or start a tour. Never on a wake turn.
@@ -322,8 +327,10 @@ export const COPILOT_WAKE_REFUSED_TOOLS = [
   // Phase 5: a wake never changes Copilot's settings or restarts it, and never acts.
   "update_copilot_settings",
   ...COPILOT_ACT_TOOLS,
-  // Workflow authoring through MCP, Phase 3: a wake may read the library but never write to it.
+  // Workflow authoring through MCP: a wake may read the library but never write to it or ask to.
   ...workflowLibraryCallTags("direct"),
+  ...workflowLibraryCallTags("direct_or_carded"),
+  ...workflowLibraryCallTags("carded"),
 ] as const satisfies readonly (typeof COPILOT_MISSION_MCP_TOOLS)[number][];
 
 /** Whether a call made under `tag` is refused on a wake turn. */

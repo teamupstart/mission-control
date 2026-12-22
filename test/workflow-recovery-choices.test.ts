@@ -1,13 +1,11 @@
 /**
- * What is at stake: a stopped run's recovery choices must be the SAME choices on the dashboard
- * and in the owning session. The session path is built from `runNextMove` and
- * `captureAlternativeMove`, the functions the dashboard draws from, so this file pins that the
- * two cannot diverge, that the clean-head verdict has one owner, and that a move needing the
- * dashboard's image-evidence composer is shown to a session but never offered as runnable.
+ * The session and dashboard derive stopped-run recovery moves from `runNextMove` and
+ * `captureAlternativeMove`. The session wording for fresh resubmit describes starting a
+ * repair round with no image uploads.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { WorkflowRunDetail, WorkflowVersion } from "../src/shared/workflow.ts";
+import type { WorkflowNodeAttempt, WorkflowRunDetail, WorkflowVersion } from "../src/shared/workflow.ts";
 import { WorkflowActionRequestSchema, workflowActionPath, workflowRunTooLargeResult } from "../src/shared/workflow-mcp.ts";
 import {
   captureAlternativeMove,
@@ -93,7 +91,7 @@ test("the session's choices carry the dashboard's own labels, explanations and c
   assert.deepEqual(webAlternative(detail), captureAlternativeMove(detail));
 });
 
-test("every stopped state keeps the dashboard and session choices identical", () => {
+test("the dashboard and session offer the same recovery moves and explain their effects", () => {
   const details = [
     spentGate(),
     blockedDetail({ phase: "round_limit", round: 6 }),
@@ -104,8 +102,8 @@ test("every stopped state keeps the dashboard and session choices identical", ()
     const choices = recoveryChoicesFor(detail);
     const dashboard = [webNext(detail), webAlternative(detail)].filter((move) => move !== null);
     assert.deepEqual(
-      choices?.choices.map((choice) => [choice.label, choice.explanation, choice.confirmation]) ?? [],
-      dashboard.map((move) => [move.label, move.tooltip, move.confirm]),
+      choices?.choices.map((choice) => [choice.id, choice.explanation, choice.confirmation?.body]) ?? [],
+      dashboard.map((move) => [move.id, move.tooltip, move.confirm?.body]),
       detail.run.currentPhase,
     );
   }
@@ -133,23 +131,39 @@ test("a clean exact Inspector head is offered as adoption; any doubt keeps the o
   }
 });
 
-test("a move that needs the image evidence composer is listed as dashboard-only, never runnable", () => {
-  const detail = blockedDetail({
-    phase: "image_evidence_capture", round: 1, live: true,
-    gateState: { error: "Evidence image changed after it was staged", code: "image_changed" },
-  });
-  const choices = recoveryChoicesFor(detail)!;
-  const resubmit = choices.choices.find((choice) => choice.kind === "resubmit")!;
-  assert.equal(resubmit.mode, "dashboard-only");
-  assert.match((resubmit as { reason: string }).reason, /image evidence packet/);
-  assert.equal("request" in resubmit, false, "a dashboard-only move carries no request to run");
-  assert.equal(choices.ask, null);
-  assert.match(choices.instructions, /Start repair round 2/);
-  assert.match(choices.instructions, /#\/runs\/run-1/);
-  assert.equal(recoveryMarkerIsCurrent(detail, choices.key), false);
-  const note = recoveryNoteText(choices, detail.summary.workflowName);
-  assert.doesNotMatch(note, /request_input/);
-  assert.ok(isRecoveryNoteText(note));
+test("fresh resubmit offers an MCP request even when the dashboard opens its evidence composer", () => {
+  const stops = [
+    { phase: "command_action_required", round: 6, maxRepairRounds: 6 },
+    { phase: "image_evidence_capture", round: 1,
+      gateState: { error: "Evidence image changed after it was staged", code: "image_changed" } },
+    { phase: "capture_error", round: 2, live: false,
+      gateState: { code: "repository_capture_unavailable", error: "repository inputs during sealing" } },
+  ];
+  for (const stop of stops) {
+    const detail = blockedDetail(stop);
+    const choices = recoveryChoicesFor(detail)!;
+    const resubmit = choices.choices[0]!;
+    assert.equal(resubmit.kind, "resubmit", stop.phase);
+    assert.equal(resubmit.label, `Start repair round ${stop.round + 1} without image uploads`);
+    assert.equal(resubmit.confirmation?.captureEvidence, true, stop.phase);
+    assert.equal(resubmit.confirmation?.title, resubmit.label);
+    assert.equal(resubmit.confirmation?.confirmLabel, `Start round ${stop.round + 1}`);
+    if (stop.live === false) assert.equal(webNext(detail)?.label, "Preview fresh evidence");
+    assert.equal(resubmit.mode, "session", stop.phase);
+    assert.deepEqual(resubmit.request, {
+      action: "resubmit", runId: detail.run.id,
+      parameters: {
+        requestId: resubmit.request.parameters.requestId,
+        resubmitUnchanged: true,
+        expectedSubmissionId: "submission-1",
+      },
+    });
+    const parsed = WorkflowActionRequestSchema.parse(resubmit.request);
+    assert.equal(parsed.action, "resubmit");
+    assert.deepEqual(parsed.parameters.evidence, []);
+    assert.deepEqual(choices.ask?.options.map(option => option.label), [resubmit.label, "Leave blocked"]);
+    assert.equal(recoveryMarkerIsCurrent(detail, choices.key), true);
+  }
 });
 
 test("a runnable choice carries a request the action route accepts, with a stable idempotency key", () => {
@@ -171,6 +185,36 @@ test("a run that is not stopped, or offers no move, has no choices", () => {
   const running = blockedDetail({ phase: "round_limit", round: 6 });
   running.run.status = "running";
   assert.equal(recoveryChoicesFor(running), null);
+});
+
+test("a Persona cool-off suppresses session choices until Retry can target the current failure", () => {
+  const previous = { nodeId: "review", failedAttemptId: "timed-out-attempt", error: "Timed out", transport: "timeout" };
+  const detail = blockedDetail({ phase: "infrastructure_error", gateState: { ...previous, retryAt: 300_000 } });
+  detail.submissions[0]!.status = "failed";
+  const attempt = { id: previous.failedAttemptId, nodeId: previous.nodeId, submissionId: "submission-1", attempt: 1, state: "error" } as WorkflowNodeAttempt;
+  detail.attempts.push(attempt);
+  detail.summary.infrastructureFailure = { cause: "Reviewer timed out", retryAt: 300_000 };
+  const cooling = withWorkflowRecovery(detail);
+  assert.equal(cooling.summary.recovery?.primary, "retry");
+  assert.equal(recoveryChoicesFor(cooling), null);
+  assert.equal(recoveryChoicesFor(cooling, true), null);
+
+  const current = { ...attempt, id: "current-failure", attempt: 2 };
+  cooling.attempts.push(current);
+  cooling.run.gateState = { nodeId: current.nodeId, failedAttemptId: current.id, error: "Provider refused the call" };
+  cooling.summary.infrastructureFailure = { cause: "Reviewer could not finish. Provider refused the call", retryAt: null };
+  const manual = withWorkflowRecovery(cooling);
+  for (const inboxCards of [false, true]) {
+    const choices = recoveryChoicesFor(manual, inboxCards);
+    const choice = choices?.choices.find(option => option.kind === "retry");
+    assert.equal(choice?.mode, "session");
+    assert.equal(choice.label, "Retry the failed call");
+    const request = WorkflowActionRequestSchema.parse(choice.request);
+    assert.equal(request.action, "retry");
+    assert.equal(request.runId, detail.run.id);
+    assert.equal(request.parameters.nodeAttemptId, current.id);
+    assert.equal(choices?.ask === null, inboxCards);
+  }
 });
 
 test("choices stay small enough for the MCP result ceiling", () => {
@@ -292,7 +336,13 @@ test("a judge's repair-limit pause lists the dashboard's Skip judge move as dash
   const skip = choices.choices.find((c) => c.id === "skip-judge")!;
   assert.equal(skip.label, "Skip judge and continue");
   assert.equal(skip.mode, "dashboard-only");
-  assert.match(choices.ask?.context ?? choices.instructions, /Skip judge and continue/);
+  assert.equal("request" in skip, false);
+  assert.equal(choices.ask, null);
+  assert.match(choices.instructions, /Skip judge and continue/);
+  assert.match(choices.instructions, /#\/runs\/run-1/);
+  const note = recoveryNoteText(choices, paused.summary.workflowName);
+  assert.doesNotMatch(note, /request_input/);
+  assert.ok(isRecoveryNoteText(note));
 });
 
 test("a re-armed session packet refused again gets a new retry id", () => {
@@ -310,15 +360,4 @@ test("a re-armed session packet refused again gets a new retry id", () => {
   };
   assert.equal(retryId(refused(100)), retryId(refused(100)), "a lost response resends the same id");
   assert.notEqual(retryId(refused(100)), retryId(refused(200)), "the same attempt refused again is a new intent");
-});
-
-test("a round two repository capture failure gives dashboard guidance without a Leave blocked question", () => {
-  const detail = blockedDetail({ phase: "capture_error", round: 2,
-    gateState: { code: "repository_capture_unavailable", error: "repository inputs during sealing" } });
-  const offer = recoveryChoicesFor(detail)!;
-  assert.equal(offer.ask, null);
-  assert.equal(offer.choices[0]?.mode, "dashboard-only");
-  assert.match(offer.instructions, /Start repair round 3/);
-  assert.match(offer.instructions, /#\/runs\/run-1/);
-  assert.doesNotMatch(recoveryNoteText(offer, "Test"), /request_input/);
 });

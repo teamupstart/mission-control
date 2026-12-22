@@ -126,6 +126,7 @@ interface Recorded {
 interface Stub {
   port: number;
   calls: Recorded[];
+  requestTrail: string[];
   close: () => Promise<void>;
   /** Every recorded call to one route, by `METHOD /path` prefix match. */
   to: (method: string, path: string) => Recorded[];
@@ -140,13 +141,29 @@ interface Stub {
 async function startStub(
   route: (req: IncomingMessage, url: URL, body: string) =>
     { status: number; json: unknown } | ((req: IncomingMessage, res: ServerResponse) => void) | null,
+  traceRoutes?: ReadonlyMap<string, string>,
 ): Promise<Stub> {
   const calls: Recorded[] = [];
+  const requestTrail: string[] = [];
+  let tracedRequests = 0;
   const handler = (req: IncomingMessage, res: ServerResponse): void => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const operation = req.method === "POST" ? traceRoutes?.get(url.pathname) : undefined;
+    if (operation && tracedRequests < 12) {
+      const request = `${operation} #${++tracedRequests}`;
+      requestTrail.push(`${request} started`);
+      req.once("end", () => requestTrail.push(`${request} body completed`));
+      req.once("close", () => {
+        if (!req.complete) requestTrail.push(`${request} body aborted`);
+      });
+      res.once("finish", () => requestTrail.push(`${request} response finished (HTTP ${res.statusCode})`));
+      res.once("close", () => {
+        if (req.complete && !res.writableFinished) requestTrail.push(`${request} response aborted`);
+      });
+    }
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
-      const url = new URL(req.url ?? "/", "http://127.0.0.1");
       let parsed: unknown = null;
       try {
         parsed = raw ? JSON.parse(raw) : null;
@@ -174,6 +191,7 @@ async function startStub(
   return {
     port,
     calls,
+    requestTrail,
     to: (method, path) => calls.filter((c) => c.method === method && c.path === path),
     close: () =>
       new Promise<void>((resolve) => {
@@ -1307,9 +1325,13 @@ test("a session skipped for unresolved intent claims its bound workflow on the t
 
 // Local bundles have no Git patch. Exercise the real worker through verification and
 // the claim boundary; the daemon's exact approval/publication gates have their own tests.
-for (const triggerMode of ["foreman_complete", "manual"] as const) test(`a local plan with an empty diff reaches its ${triggerMode} workflow`, async () => {
+for (const { triggerMode, blocked } of [
+  { triggerMode: "foreman_complete", blocked: false },
+  { triggerMode: "manual", blocked: false },
+  { triggerMode: "foreman_complete", blocked: true },
+] as const) test(`a local plan with an empty diff reaches its ${triggerMode} workflow${blocked ? " after an aggregate refusal" : ""}`, async () => {
   const repo = tmp("pw-local-plan-");
-  const fake = mkFixedVerdictClaude({ complete: true, summary: "The approved local bundle is ready for validation", gaps: [] });
+  const fake = mkFixedVerdictClaude({ complete: true, summary: "The approved local bundle is ready for validation", gaps: [] }, true);
   const session = mkSession(repo, {
     task: mkTaskSummary({ kind: "plan", workflowId: "local-plan-validation",
       planPolicy: { version: 2, storage: "local", commitPlanHtml: false } }),
@@ -1331,9 +1353,13 @@ for (const triggerMode of ["foreman_complete", "manual"] as const) test(`a local
     if (p === "/api/sessions/s1/diff") return { status: 200, json: { ok: true, patch: "", truncated: false, headSha: "abc" } };
     if (p === "/api/sessions/s1/transcript/size") return { status: 200, json: { size: 100 } };
     if (p === "/api/sessions/s1/transcript") return { status: 200, json: {
-      messages: [{ role: "assistant", text: "Saved and approved the exact local plan revision; registered its complete Markdown evidence.", tools: [] }], truncated: false,
+      messages: [{ role: "assistant", text: blocked ? "Saved the approved local plan revision. The evidence tray is full."
+        : "Saved and approved the exact local plan revision; registered its complete Markdown evidence.", tools: [] }], truncated: false,
     } };
-    if (p === "/api/sessions/s1/workflow-evidence") return { status: 200, json: { ...registeredCommandEvidence(), registrationEligible: true } };
+    if (p === "/api/sessions/s1/workflow-evidence") return { status: 200, json: {
+      ...(blocked ? { images: [], artifacts: [], generation: 8, artifactAggregateBlocked: true } : registeredCommandEvidence()),
+      registrationEligible: true,
+    } };
     if (p === "/api/sessions/s1/standards") return { status: 200, json: { docs: [], truncated: false } };
     if (p === "/api/sessions/s1/workflow-completion") {
       if (triggerMode === "manual") return { status: 200, json: { claimed: false, reason: "manual_trigger" } };
@@ -1362,6 +1388,7 @@ for (const triggerMode of ["foreman_complete", "manual"] as const) test(`a local
   assert.deepEqual((claims[0]!.body as { expectedPlanPublication: unknown }).expectedPlanPublication, publication);
   assert.equal(claudeCalls(fake.log).length, 1, out);
   assert.match(readFileSync(fake.prompt, "utf8"), /the local plan publication handoff/);
+  if (blocked) assert.match(readFileSync(fake.prompt, "utf8"), /known external blocker/);
   assert.equal(queue.promptedConsumedGeneration, 1, out);
   const consumes = stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted");
   if (triggerMode === "manual") {
@@ -1513,12 +1540,16 @@ for (const [receiptStatus, attempts] of [[200, 1], [503, 2], [409, 1]] as const)
   assert.equal(claudeCalls(fake.log).length, 1, out);
 });
 
-test("a direct handoff whose instruction never lands stops claiming it did", async () => {
-  // Mark-before-inject cannot be undone: the latch is durable before anything types,
-  // because a retried direct injection is the double push. So when the injection fails,
-  // the stored reason is the only thing that can still tell the truth. It has to stop
-  // saying the agent was handed the work - a later reader that believes it skips a session
-  // that is in fact still sitting on the Ship it? card this same path raises.
+const HANDOFF_RECOVERY_ROUTES = new Map([
+  ["/api/sessions/s1/inject", "inject"],
+  ["/api/sessions/s1/queue/wrapup/asked", "recovery ask"],
+  ["/api/sessions/s1/queue/wrapup/prompted/undelivered", "handoff correction"],
+]);
+
+async function runFailedDirectHandoff(failures?: {
+  ask: "http" | "transport";
+  correction: "http" | "transport";
+}) {
   const repo = tmp("pw-repo-");
   const fake = mkFakeClaude({ fail: false });
   const session = mkSession(repo);
@@ -1584,6 +1615,8 @@ test("a direct handoff whose instruction never lands stops claiming it did", asy
     if (p === "/api/sessions/s1/queue/wrapup/prompted/undelivered") {
       const body = JSON.parse(raw) as { logicalKey: string; generation: number };
       undelivered.push(body);
+      if (failures?.correction === "transport") return (_req, res) => { res.destroy(); };
+      if (failures?.correction === "http") return { status: 409, json: { error: "private correction response" } };
       queue = {
         ...queue,
         promptedDecision: queue.promptedDecision
@@ -1593,20 +1626,32 @@ test("a direct handoff whose instruction never lands stops claiming it did", asy
       };
       return { status: 200, json: queue };
     }
-    if (p === "/api/sessions/s1/queue/wrapup/asked") return { status: 200, json: queue };
+    if (p === "/api/sessions/s1/queue/wrapup/asked") {
+      if (failures?.ask === "transport") return (_req, res) => { res.destroy(); };
+      if (failures?.ask === "http") return { status: 503, json: { error: "private ask response" } };
+      return { status: 200, json: queue };
+    }
     if (p === "/api/sessions/s1/queue/wrapup") return { status: 200, json: queue };
     return { status: 200, json: null };
-  });
+  }, HANDOFF_RECOVERY_ROUTES);
 
-  const out = await runWorker({
+  const workerOutput = await runWorker({
     port: stub.port,
     claudeBin: fake.bin,
     claudeLog: fake.log,
     ms: 20_000,
-    until: () => undelivered.length > 0,
+    until: (output) => failures
+      ? output.includes("direct handoff correction failed (")
+      : undelivered.length > 0,
   });
   await stub.close();
+  const out = `${workerOutput}\nRequest lifecycle\n${stub.requestTrail.join("\n") || "No matching requests started"}`;
+  return { stub, out, workerOutput, queue, injectAttempts, undelivered };
+}
 
+test("a direct handoff whose instruction never lands stops claiming it did", async () => {
+  // The stored decision has to stop claiming delivery while the operator has the Ship it? card.
+  const { stub, out, queue, injectAttempts, undelivered } = await runFailedDirectHandoff();
   const consume = stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted");
   assert.equal(consume.length, 1, out);
   assert.equal(
@@ -1625,6 +1670,52 @@ test("a direct handoff whose instruction never lands stops claiming it did", asy
   // The generation stays consumed. Correcting the reason must never re-arm the trigger,
   // or the next tick types the instruction the failure was ambiguous about.
   assert.equal(queue.promptedConsumedGeneration, 1, out);
+});
+
+test("a direct handoff reports failed recovery writes without replaying them", async () => {
+  const { stub, out, workerOutput, queue, injectAttempts, undelivered } =
+    await runFailedDirectHandoff({ ask: "transport", correction: "http" });
+  assert.match(workerOutput, /direct handoff recovery ask failed \(transport UND_ERR_SOCKET\)$/m, out);
+  assert.match(workerOutput, /direct handoff correction failed \(HTTP 409\)$/m, out);
+  assert.doesNotMatch(workerOutput, /private correction response|127\.0\.0\.1/, out);
+  assert.equal(injectAttempts, 1, out);
+  assert.deepEqual(undelivered, [{ logicalKey: queue.noteKey, generation: 1 }], out);
+  assert.deepEqual(stub.requestTrail.filter((event) => event.endsWith(" started")), [
+    "inject #1 started",
+    "recovery ask #2 started",
+    "handoff correction #3 started",
+  ], out);
+  assert.deepEqual([...stub.requestTrail].sort(), [
+    "inject #1 started",
+    "inject #1 body completed",
+    "inject #1 response finished (HTTP 500)",
+    "recovery ask #2 started",
+    "recovery ask #2 body completed",
+    "recovery ask #2 response aborted",
+    "handoff correction #3 started",
+    "handoff correction #3 body completed",
+    "handoff correction #3 response finished (HTTP 409)",
+  ].sort(), out);
+  assert.equal(queue.promptedConsumedGeneration, 1, out);
+  assert.equal(queue.promptedDecision?.outcome, "direct_handoff", out);
+});
+
+test("a direct handoff attempts the correction once after an HTTP refusal of the ask", async () => {
+  const { stub, out, workerOutput, queue, injectAttempts, undelivered } =
+    await runFailedDirectHandoff({ ask: "http", correction: "transport" });
+
+  assert.match(workerOutput, /direct handoff recovery ask failed \(HTTP 503\)$/m, out);
+  assert.match(workerOutput, /direct handoff correction failed \(transport UND_ERR_SOCKET\)$/m, out);
+  assert.doesNotMatch(workerOutput, /private ask response|127\.0\.0\.1/, out);
+  assert.equal(injectAttempts, 1, out);
+  assert.deepEqual(undelivered, [{ logicalKey: queue.noteKey, generation: 1 }], out);
+  assert.deepEqual(stub.requestTrail.filter((event) => event.endsWith(" started")), [
+    "inject #1 started",
+    "recovery ask #2 started",
+    "handoff correction #3 started",
+  ], out);
+  assert.equal(queue.promptedConsumedGeneration, 1, out);
+  assert.equal(queue.promptedDecision?.outcome, "direct_handoff", out);
 });
 
 test("an oversized staged draft merge reaches verification and one direct shipping handoff per human episode through the daemon diff endpoint", async (t) => {
@@ -2465,12 +2556,12 @@ function registeredCommandEvidence(
 
 async function runShipEvidenceScenario(input: {
   verdict: { complete: boolean; summary: string; gaps: FixedGap[]; resolved?: string[] };
-  evidence?: WorkflowStagedEvidenceList;
-  evidenceAfterVerification?: WorkflowStagedEvidenceList;
+  evidence?: WorkflowStagedEvidenceList & { artifactAggregateBlocked?: boolean };
+  evidenceAfterVerification?: WorkflowStagedEvidenceList & { artifactAggregateBlocked?: boolean };
   evidenceStatus?: number;
   evidenceReadsBeforeStop?: number;
   claimReason?: "no_binding" | "manual_trigger";
-  stopOn: "claim" | "consume" | "none";
+  stopOn: "claim" | "consume" | "none" | "refusal-hold";
   generation?: number;
   priorDecision?: NonNullable<SessionQueue["promptedDecision"]>;
   registrationEligible?: boolean | null;
@@ -2624,6 +2715,10 @@ async function runShipEvidenceScenario(input: {
       ? () => stub.to("POST", "/api/sessions/s1/workflow-completion").length > 0
       : input.stopOn === "consume"
         ? () => stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted").length > 0
+        : input.stopOn === "refusal-hold"
+        // Wait for the worker to process no_binding, not just for the claim request to arrive.
+        ? (output) => output.includes("the workflow owning the text refusal could not claim it")
+          || drainWrites(stub).length > 0
         : (output) => input.decisionReadFailure
           ? output.includes("could not read workflow input decisions")
             || output.includes("workflow input decisions changed or are unavailable")
@@ -2760,6 +2855,52 @@ for (const failure of ["initial unavailable", "changed after verification", "fin
   });
 }
 
+test("a recorded aggregate refusal lets otherwise complete work reach the workflow without crediting stale proof", async () => {
+  const stale = registeredCommandEvidence("intent:9:9", "other-episode");
+  const result = await runShipEvidenceScenario({
+    evidence: { ...stale, artifactAggregateBlocked: true },
+    verdict: { complete: true, summary: "Ready for workflow review", gaps: [] },
+    respectEvidencePolicy: true,
+    stopOn: "claim",
+  });
+  const prompt = readFileSync(result.prompt, "utf8");
+  assert.match(prompt, /artifact_aggregate refusal.*known external blocker/);
+  assert.doesNotMatch(prompt, /other-episode|Current-contract proof is required|Complete the workflow evidence registration/);
+  assert.equal(result.stub.to("POST", "/api/sessions/s1/workflow-completion").length, 1, result.out);
+  assert.equal(result.stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted").length, 0);
+});
+
+test("an aggregate refusal holds completion without direct handoff if the workflow claim returns no_binding", async () => {
+  const result = await runShipEvidenceScenario({
+    registrationEligible: true,
+    evidence: { generation: 1, images: [], artifacts: [], artifactAggregateBlocked: true },
+    verdict: { complete: true, summary: "Ready for workflow review", gaps: [] },
+    claimReason: "no_binding",
+    stopOn: "refusal-hold",
+  });
+  assert.equal(result.stub.to("POST", "/api/sessions/s1/workflow-completion").length, 1, result.out);
+  assert.match(result.out, /prompted wrap-up held - the workflow owning the text refusal could not claim it/);
+  assert.deepEqual(drainWrites(result.stub), [], "no generation consumption, wrap-up or direct instruction");
+});
+
+test("an aggregate refusal does not excuse unfinished work or survive a verification race", async () => {
+  const empty = { generation: 1, images: [], artifacts: [] };
+  const evidence = { ...empty, artifactAggregateBlocked: true };
+  const held = await runShipEvidenceScenario({
+    evidence, stopOn: "consume",
+    verdict: { complete: false, summary: "Incomplete", gaps: [{ ...UNVERIFIED_GAP, kind: "incomplete" }] },
+  });
+  assert.equal(held.stub.to("POST", "/api/sessions/s1/workflow-completion").length, 0, held.out);
+  assert.match(JSON.stringify(held.stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted")[0]?.body), /held/);
+  const changed = await runShipEvidenceScenario({
+    evidence, evidenceAfterVerification: empty, stopOn: "none",
+    verdict: { complete: true, summary: "Ready", gaps: [] },
+  });
+  assert.match(changed.out, /workflow evidence changed during verification/);
+  assert.equal(changed.stub.to("POST", "/api/sessions/s1/workflow-completion").length, 0);
+  assert.equal(changed.stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted").length, 0);
+});
+
 test("same-episode registered evidence is fenced into the prompt and a clean verdict claims", async () => {
   const result = await runShipEvidenceScenario({
     verdict: { complete: true, summary: "the implementation and verification are complete", gaps: [] },
@@ -2867,7 +3008,7 @@ test("the verification-evidence fallback claims only at its structural and verdi
   const cases: Array<{
     name: string;
     verdict: { complete: boolean; summary: string; gaps: FixedGap[] };
-    evidence?: WorkflowStagedEvidenceList;
+    evidence?: WorkflowStagedEvidenceList & { artifactAggregateBlocked?: boolean };
     claimReason?: "no_binding" | "manual_trigger";
     stopOn: "claim" | "consume";
     claimAttempts: number;
@@ -2880,6 +3021,15 @@ test("the verification-evidence fallback claims only at its structural and verdi
       name: "all blocking gaps are unverified",
       verdict: { complete: true, summary: "done except for visible verification output", gaps: [UNVERIFIED_GAP] },
       evidence: registeredCommandEvidence(),
+      stopOn: "claim",
+      claimAttempts: 1,
+      consumes: 0,
+      fallback: true,
+    },
+    {
+      name: "the daemon recorded a text capacity refusal and only verification proof is missing",
+      verdict: { complete: true, summary: "done except for visible verification output", gaps: [UNVERIFIED_GAP] },
+      evidence: { generation: 1, images: [], artifacts: [], artifactAggregateBlocked: true },
       stopOn: "claim",
       claimAttempts: 1,
       consumes: 0,

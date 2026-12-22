@@ -1,4 +1,6 @@
+import { ChevronDown } from "lucide-react";
 import { useRef, useState } from "react";
+import { Icon } from "../components/Icon.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { useLibraryPopover } from "./useLibraryPopover.ts";
 
@@ -145,7 +147,7 @@ export function LibraryPropertyChip({
           onClick={() => setOpen((value) => !value)}
         >
           {face}
-          <span className="lib-chip-caret" aria-hidden />
+          <Icon icon={ChevronDown} size="xs" className="lib-chip-caret" />
         </button>
       </Tooltip>
       {open && (

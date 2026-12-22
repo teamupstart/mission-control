@@ -1,0 +1,1525 @@
+{
+  "recordedAt": "2026-12-21",
+  "packageVersions": {
+    "@google/genai": "3.6.1",
+    "@modelcontextprotocol/sdk": "^1.31.0"
+  },
+  "sdkVerdict": "DEGRADED_WITH_FALLBACK",
+  "esbuildDryRun": {
+    "ok": true,
+    "importStrategy": "lazy-dynamic-import",
+    "staticImportOrderHazardNoted": true,
+    "buildMs": 2256,
+    "bundleBytes": 5636908,
+    "importLatencyMs": 1045,
+    "verifiedExports": {
+      "hasGoogleGenAI": true,
+      "hasThinkingLevel": true,
+      "hasMcpClient": true,
+      "hasStdioTransport": true,
+      "existingProviders": [
+        "claude",
+        "codex"
+      ],
+      "operationCount": 8
+    }
+  },
+  "mcpClientInventory": {
+    "toolNames": [
+      "read",
+      "search",
+      "glob",
+      "git_status",
+      "git_diff",
+      "git_show",
+      "git_log",
+      "git_blame"
+    ],
+    "readOk": true,
+    "deniedPathCode": "denied_path",
+    "auditSealVerified": true,
+    "auditLineCount": 2,
+    "synthesisReadSupportsBaseLayer": true,
+    "synthesisReadSanitizedKeywords": [
+      "additionalProperties",
+      "default",
+      "description",
+      "enum",
+      "maxLength",
+      "maximum",
+      "minLength",
+      "minimum",
+      "properties",
+      "required",
+      "type"
+    ]
+  },
+  "schemas": {
+    "inspectorWorkload": {
+      "rawKeywords": [
+        "$schema",
+        "additionalProperties",
+        "anyOf",
+        "const",
+        "default",
+        "enum",
+        "exclusiveMinimum",
+        "items",
+        "maxItems",
+        "maximum",
+        "minLength",
+        "properties",
+        "required",
+        "type"
+      ],
+      "sanitizedKeywords": [
+        "additionalProperties",
+        "anyOf",
+        "const",
+        "default",
+        "enum",
+        "items",
+        "maxItems",
+        "maximum",
+        "minLength",
+        "minimum",
+        "properties",
+        "required",
+        "type"
+      ],
+      "sanitized": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "inspector_verdict"
+              },
+              "verdict": {
+                "type": "object",
+                "properties": {
+                  "summary": {
+                    "type": "string"
+                  },
+                  "findings": {
+                    "maxItems": 50,
+                    "type": [
+                      "array",
+                      "null"
+                    ],
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "line": {
+                          "default": null,
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "maximum": 9007199254740991,
+                              "minimum": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "severity": {
+                          "type": "string",
+                          "enum": [
+                            "blocker",
+                            "major",
+                            "minor",
+                            "nit"
+                          ]
+                        },
+                        "title": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "body": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "line",
+                        "severity",
+                        "title",
+                        "body"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "resolved": {
+                    "default": [],
+                    "maxItems": 50,
+                    "type": [
+                      "array",
+                      "null"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "summary",
+                  "findings",
+                  "resolved"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "kind",
+              "verdict"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "inspectorUnit": {
+      "rawKeywords": [
+        "$schema",
+        "additionalProperties",
+        "anyOf",
+        "const",
+        "enum",
+        "exclusiveMinimum",
+        "format",
+        "items",
+        "maxItems",
+        "maxLength",
+        "maximum",
+        "minItems",
+        "minLength",
+        "minimum",
+        "pattern",
+        "properties",
+        "required",
+        "type"
+      ],
+      "sanitizedKeywords": [
+        "additionalProperties",
+        "anyOf",
+        "const",
+        "enum",
+        "format",
+        "items",
+        "maxItems",
+        "maxLength",
+        "maximum",
+        "minItems",
+        "minLength",
+        "minimum",
+        "pattern",
+        "properties",
+        "required",
+        "type"
+      ],
+      "sanitized": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "inspector_unit_v1"
+              },
+              "verdict": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "type": "number",
+                    "const": 1
+                  },
+                  "unitId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "summary": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 600
+                  },
+                  "items": {
+                    "minItems": 1,
+                    "maxItems": 16,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        },
+                        "evidence": {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        "assessment": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 600
+                        },
+                        "confirmed": {
+                          "maxItems": 50,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[a-f0-9]{64}$"
+                          }
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "evidence",
+                        "assessment",
+                        "confirmed"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "interactions": {
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "source": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        },
+                        "edit": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "consumer": {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        "disposition": {
+                          "type": "string",
+                          "enum": [
+                            "compatible",
+                            "defect",
+                            "uncertain"
+                          ]
+                        },
+                        "reason": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 600
+                        }
+                      },
+                      "required": [
+                        "source",
+                        "edit",
+                        "consumer",
+                        "disposition",
+                        "reason"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "findings": {
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4096
+                        },
+                        "line": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "maximum": 9007199254740991,
+                              "minimum": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "severity": {
+                          "type": "string",
+                          "enum": [
+                            "blocker",
+                            "major",
+                            "minor",
+                            "nit"
+                          ]
+                        },
+                        "title": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120
+                        },
+                        "body": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4000
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "line",
+                        "severity",
+                        "title",
+                        "body"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "resolved": {
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "fingerprint": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "evidence": {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        }
+                      },
+                      "required": [
+                        "fingerprint",
+                        "evidence"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "gaps": {
+                    "maxItems": 16,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "item": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        },
+                        "missing": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 600
+                        },
+                        "check": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 600
+                        }
+                      },
+                      "required": [
+                        "item",
+                        "missing",
+                        "check"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "saturated": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "version",
+                  "unitId",
+                  "summary",
+                  "items",
+                  "interactions",
+                  "findings",
+                  "resolved",
+                  "gaps",
+                  "saturated"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "kind",
+              "verdict"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "toolDeclarations": {
+      "rawKeywordsByTool": {
+        "read": [
+          "$schema",
+          "additionalProperties",
+          "default",
+          "description",
+          "enum",
+          "maxLength",
+          "maximum",
+          "minLength",
+          "minimum",
+          "properties",
+          "required",
+          "type"
+        ],
+        "search": [
+          "$schema",
+          "additionalProperties",
+          "default",
+          "maxLength",
+          "maximum",
+          "minLength",
+          "minimum",
+          "properties",
+          "required",
+          "type"
+        ],
+        "glob": [
+          "$schema",
+          "additionalProperties",
+          "default",
+          "maxLength",
+          "minLength",
+          "properties",
+          "type"
+        ],
+        "git_status": [
+          "$schema",
+          "additionalProperties",
+          "default",
+          "maxLength",
+          "minLength",
+          "properties",
+          "type"
+        ],
+        "git_diff": [
+          "$schema",
+          "additionalProperties",
+          "enum",
+          "items",
+          "maxItems",
+          "maxLength",
+          "minLength",
+          "properties",
+          "required",
+          "type"
+        ],
+        "git_show": [
+          "$schema",
+          "additionalProperties",
+          "anyOf",
+          "const",
+          "default",
+          "maxLength",
+          "pattern",
+          "properties",
+          "required",
+          "type"
+        ],
+        "git_log": [
+          "$schema",
+          "additionalProperties",
+          "anyOf",
+          "const",
+          "default",
+          "maxLength",
+          "minLength",
+          "pattern",
+          "properties",
+          "type"
+        ],
+        "git_blame": [
+          "$schema",
+          "additionalProperties",
+          "anyOf",
+          "const",
+          "exclusiveMinimum",
+          "maxLength",
+          "maximum",
+          "minLength",
+          "pattern",
+          "properties",
+          "required",
+          "type"
+        ]
+      },
+      "sanitizedKeywordsByTool": {
+        "read": [
+          "additionalProperties",
+          "default",
+          "description",
+          "enum",
+          "maxLength",
+          "maximum",
+          "minLength",
+          "minimum",
+          "properties",
+          "required",
+          "type"
+        ],
+        "search": [
+          "additionalProperties",
+          "default",
+          "maxLength",
+          "maximum",
+          "minLength",
+          "minimum",
+          "properties",
+          "required",
+          "type"
+        ],
+        "glob": [
+          "additionalProperties",
+          "default",
+          "maxLength",
+          "minLength",
+          "properties",
+          "type"
+        ],
+        "git_status": [
+          "additionalProperties",
+          "default",
+          "maxLength",
+          "minLength",
+          "properties",
+          "type"
+        ],
+        "git_diff": [
+          "additionalProperties",
+          "enum",
+          "items",
+          "maxItems",
+          "maxLength",
+          "minLength",
+          "properties",
+          "required",
+          "type"
+        ],
+        "git_show": [
+          "additionalProperties",
+          "anyOf",
+          "const",
+          "default",
+          "maxLength",
+          "pattern",
+          "properties",
+          "required",
+          "type"
+        ],
+        "git_log": [
+          "additionalProperties",
+          "anyOf",
+          "const",
+          "default",
+          "maxLength",
+          "minLength",
+          "pattern",
+          "properties",
+          "type"
+        ],
+        "git_blame": [
+          "additionalProperties",
+          "anyOf",
+          "const",
+          "maxLength",
+          "maximum",
+          "minLength",
+          "minimum",
+          "pattern",
+          "properties",
+          "required",
+          "type"
+        ]
+      },
+      "sanitized": [
+        {
+          "name": "read",
+          "description": "Read lines or base64-encoded bytes from a worktree or index path, starting at a zero-based offset.",
+          "parametersJsonSchema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "layer": {
+                "default": "worktree",
+                "type": "string",
+                "enum": [
+                  "worktree",
+                  "index"
+                ]
+              },
+              "unit": {
+                "default": "line",
+                "type": "string",
+                "enum": [
+                  "line",
+                  "byte"
+                ]
+              },
+              "start": {
+                "default": 0,
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "length": {
+                "default": 200,
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65536
+              },
+              "verifyAbsence": {
+                "description": "When true, report exact path absence in the captured worktree.",
+                "type": "boolean"
+              },
+              "cursor": {
+                "type": "string",
+                "maxLength": 4096
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "search",
+          "description": "Find literal text in worktree files matching a glob and return matching lines with optional surrounding context.",
+          "parametersJsonSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000
+              },
+              "caseSensitive": {
+                "type": "boolean"
+              },
+              "glob": {
+                "default": "**",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "context": {
+                "default": 0,
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 5
+              },
+              "cursor": {
+                "type": "string",
+                "maxLength": 4096
+              }
+            },
+            "required": [
+              "query",
+              "caseSensitive"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "glob",
+          "description": "List worktree paths matching a glob, including each entry's kind and binary flag.",
+          "parametersJsonSchema": {
+            "type": "object",
+            "properties": {
+              "glob": {
+                "default": "**",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "cursor": {
+                "type": "string",
+                "maxLength": 4096
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "git_status",
+          "description": "List captured status classifications such as staged, unstaged, or untracked for paths matching a glob.",
+          "parametersJsonSchema": {
+            "type": "object",
+            "properties": {
+              "glob": {
+                "default": "**",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "cursor": {
+                "type": "string",
+                "maxLength": 4096
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "git_diff",
+          "description": "Compare a captured pair of layers and return patch hunks or change metadata, optionally limited to specific paths.",
+          "parametersJsonSchema": {
+            "type": "object",
+            "properties": {
+              "pair": {
+                "type": "string",
+                "enum": [
+                  "base_head",
+                  "head_index",
+                  "index_worktree",
+                  "base_worktree"
+                ]
+              },
+              "paths": {
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                }
+              },
+              "cursor": {
+                "type": "string",
+                "maxLength": 4096
+              }
+            },
+            "required": [
+              "pair"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "git_show",
+          "description": "Show a retained commit's message, tree, and parents. Request a patch to include its changes against its first parent, or an empty tree for a root commit.",
+          "parametersJsonSchema": {
+            "type": "object",
+            "properties": {
+              "revision": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "HEAD"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                  }
+                ]
+              },
+              "patch": {
+                "default": false,
+                "type": "boolean"
+              },
+              "cursor": {
+                "type": "string",
+                "maxLength": 4096
+              }
+            },
+            "required": [
+              "revision"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "git_log",
+          "description": "List retained commits reachable from the selected revision, optionally filtered by path.",
+          "parametersJsonSchema": {
+            "type": "object",
+            "properties": {
+              "revision": {
+                "default": "HEAD",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "HEAD"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                  }
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "cursor": {
+                "type": "string",
+                "maxLength": 4096
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "git_blame",
+          "description": "Show which commit last changed each requested line of a file at a retained revision. Line numbers start at one and the end is exclusive.",
+          "parametersJsonSchema": {
+            "type": "object",
+            "properties": {
+              "revision": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "HEAD"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                  }
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "startLine": {
+                "type": "integer",
+                "maximum": 9007199254740991,
+                "minimum": 1
+              },
+              "endLineExclusive": {
+                "type": "integer",
+                "maximum": 9007199254740991,
+                "minimum": 1
+              },
+              "cursor": {
+                "type": "string",
+                "maxLength": 4096
+              }
+            },
+            "required": [
+              "revision",
+              "path",
+              "startLine",
+              "endLineExclusive"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "synthesisRead": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "layer": {
+            "default": "worktree",
+            "type": "string",
+            "enum": [
+              "worktree",
+              "index",
+              "base"
+            ]
+          },
+          "unit": {
+            "default": "line",
+            "type": "string",
+            "enum": [
+              "line",
+              "byte"
+            ]
+          },
+          "start": {
+            "default": 0,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "length": {
+            "default": 200,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65536
+          },
+          "verifyAbsence": {
+            "description": "When true, report exact path absence in the captured worktree.",
+            "type": "boolean"
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "wireCaptures": {
+    "toolsOnlyRequestPath": "/v1/models/gemini-2.5-pro:generateContent",
+    "toolsOnlyFunctionCount": 8,
+    "toolsRawPreservesParametersJsonSchema": true,
+    "workloadRawWirePreservesDollarSchema": true,
+    "workloadSanitizedWireOmitsDollarSchema": true,
+    "unitSanitizedWireOmitsDollarSchema": true,
+    "combinedWireCarriesBothToolsAndResponseJsonSchema": true,
+    "combinedWireBody": {
+      "contents": [
+        {
+          "parts": [
+            {
+              "text": "Combined tools and JSON schema"
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "tools": [
+        {
+          "functionDeclarations": [
+            {
+              "name": "read",
+              "description": "Read lines or base64-encoded bytes from a worktree or index path, starting at a zero-based offset.",
+              "parametersJsonSchema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "layer": {
+                    "default": "worktree",
+                    "type": "string",
+                    "enum": [
+                      "worktree",
+                      "index"
+                    ]
+                  },
+                  "unit": {
+                    "default": "line",
+                    "type": "string",
+                    "enum": [
+                      "line",
+                      "byte"
+                    ]
+                  },
+                  "start": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "length": {
+                    "default": 200,
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65536
+                  },
+                  "verifyAbsence": {
+                    "description": "When true, report exact path absence in the captured worktree.",
+                    "type": "boolean"
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "maxLength": 4096
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "additionalProperties": false
+              }
+            },
+            {
+              "name": "search",
+              "description": "Find literal text in worktree files matching a glob and return matching lines with optional surrounding context.",
+              "parametersJsonSchema": {
+                "type": "object",
+                "properties": {
+                  "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000
+                  },
+                  "caseSensitive": {
+                    "type": "boolean"
+                  },
+                  "glob": {
+                    "default": "**",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "context": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 5
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "maxLength": 4096
+                  }
+                },
+                "required": [
+                  "query",
+                  "caseSensitive"
+                ],
+                "additionalProperties": false
+              }
+            },
+            {
+              "name": "glob",
+              "description": "List worktree paths matching a glob, including each entry's kind and binary flag.",
+              "parametersJsonSchema": {
+                "type": "object",
+                "properties": {
+                  "glob": {
+                    "default": "**",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "maxLength": 4096
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            {
+              "name": "git_status",
+              "description": "List captured status classifications such as staged, unstaged, or untracked for paths matching a glob.",
+              "parametersJsonSchema": {
+                "type": "object",
+                "properties": {
+                  "glob": {
+                    "default": "**",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "maxLength": 4096
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            {
+              "name": "git_diff",
+              "description": "Compare a captured pair of layers and return patch hunks or change metadata, optionally limited to specific paths.",
+              "parametersJsonSchema": {
+                "type": "object",
+                "properties": {
+                  "pair": {
+                    "type": "string",
+                    "enum": [
+                      "base_head",
+                      "head_index",
+                      "index_worktree",
+                      "base_worktree"
+                    ]
+                  },
+                  "paths": {
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    }
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "maxLength": 4096
+                  }
+                },
+                "required": [
+                  "pair"
+                ],
+                "additionalProperties": false
+              }
+            },
+            {
+              "name": "git_show",
+              "description": "Show a retained commit's message, tree, and parents. Request a patch to include its changes against its first parent, or an empty tree for a root commit.",
+              "parametersJsonSchema": {
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "const": "HEAD"
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                      }
+                    ]
+                  },
+                  "patch": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "maxLength": 4096
+                  }
+                },
+                "required": [
+                  "revision"
+                ],
+                "additionalProperties": false
+              }
+            },
+            {
+              "name": "git_log",
+              "description": "List retained commits reachable from the selected revision, optionally filtered by path.",
+              "parametersJsonSchema": {
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "default": "HEAD",
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "const": "HEAD"
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                      }
+                    ]
+                  },
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "maxLength": 4096
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            {
+              "name": "git_blame",
+              "description": "Show which commit last changed each requested line of a file at a retained revision. Line numbers start at one and the end is exclusive.",
+              "parametersJsonSchema": {
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "const": "HEAD"
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                      }
+                    ]
+                  },
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "startLine": {
+                    "type": "integer",
+                    "maximum": 9007199254740991,
+                    "minimum": 1
+                  },
+                  "endLineExclusive": {
+                    "type": "integer",
+                    "maximum": 9007199254740991,
+                    "minimum": 1
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "maxLength": 4096
+                  }
+                },
+                "required": [
+                  "revision",
+                  "path",
+                  "startLine",
+                  "endLineExclusive"
+                ],
+                "additionalProperties": false
+              }
+            }
+          ]
+        }
+      ],
+      "generationConfig": {
+        "responseMimeType": "application/json",
+        "responseJsonSchema": {
+          "type": "object",
+          "properties": {
+            "result": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "inspector_verdict"
+                },
+                "verdict": {
+                  "type": "object",
+                  "properties": {
+                    "summary": {
+                      "type": "string"
+                    },
+                    "findings": {
+                      "maxItems": 50,
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "line": {
+                            "default": null,
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "maximum": 9007199254740991,
+                                "minimum": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "severity": {
+                            "type": "string",
+                            "enum": [
+                              "blocker",
+                              "major",
+                              "minor",
+                              "nit"
+                            ]
+                          },
+                          "title": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "body": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "path",
+                          "line",
+                          "severity",
+                          "title",
+                          "body"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "resolved": {
+                      "default": [],
+                      "maxItems": 50,
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "summary",
+                    "findings",
+                    "resolved"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "kind",
+                "verdict"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "thinkingConfigMatrix": [
+      {
+        "model": "gemini-2.5-pro",
+        "effort": "low",
+        "sentConfig": {
+          "thinkingBudget": 1024
+        },
+        "wireThinkingConfig": {
+          "thinkingBudget": 1024
+        },
+        "requestPath": "/v1/models/gemini-2.5-pro:generateContent"
+      },
+      {
+        "model": "gemini-2.5-pro",
+        "effort": "medium",
+        "sentConfig": {
+          "thinkingBudget": 8192
+        },
+        "wireThinkingConfig": {
+          "thinkingBudget": 8192
+        },
+        "requestPath": "/v1/models/gemini-2.5-pro:generateContent"
+      },
+      {
+        "model": "gemini-2.5-pro",
+        "effort": "high",
+        "sentConfig": {
+          "thinkingBudget": 24576
+        },
+        "wireThinkingConfig": {
+          "thinkingBudget": 24576
+        },
+        "requestPath": "/v1/models/gemini-2.5-pro:generateContent"
+      },
+      {
+        "model": "gemini-2.5-pro",
+        "effort": "xhigh",
+        "sentConfig": {
+          "thinkingBudget": 32768
+        },
+        "wireThinkingConfig": {
+          "thinkingBudget": 32768
+        },
+        "requestPath": "/v1/models/gemini-2.5-pro:generateContent"
+      },
+      {
+        "model": "gemini-2.5-flash",
+        "effort": "low",
+        "sentConfig": {
+          "thinkingBudget": 1024
+        },
+        "wireThinkingConfig": {
+          "thinkingBudget": 1024
+        },
+        "requestPath": "/v1/models/gemini-2.5-flash:generateContent"
+      },
+      {
+        "model": "gemini-3.1-pro-preview",
+        "effort": "low",
+        "sentConfig": {
+          "thinkingLevel": "LOW"
+        },
+        "wireThinkingConfig": {
+          "thinkingLevel": "LOW"
+        },
+        "requestPath": "/v1/models/gemini-3.1-pro-preview:generateContent"
+      },
+      {
+        "model": "gemini-3.1-pro-preview",
+        "effort": "medium",
+        "sentConfig": {
+          "thinkingLevel": "MEDIUM"
+        },
+        "wireThinkingConfig": {
+          "thinkingLevel": "MEDIUM"
+        },
+        "requestPath": "/v1/models/gemini-3.1-pro-preview:generateContent"
+      },
+      {
+        "model": "gemini-3.1-pro-preview",
+        "effort": "high",
+        "sentConfig": {
+          "thinkingLevel": "HIGH"
+        },
+        "wireThinkingConfig": {
+          "thinkingLevel": "HIGH"
+        },
+        "requestPath": "/v1/models/gemini-3.1-pro-preview:generateContent"
+      },
+      {
+        "model": "gemini-3.1-pro-preview",
+        "effort": "xhigh",
+        "sentConfig": {
+          "thinkingLevel": "XHIGH"
+        },
+        "wireThinkingConfig": {
+          "thinkingLevel": "XHIGH"
+        },
+        "requestPath": "/v1/models/gemini-3.1-pro-preview:generateContent"
+      },
+      {
+        "model": "gemini-3-flash-preview",
+        "effort": "medium",
+        "sentConfig": {
+          "thinkingLevel": "MEDIUM"
+        },
+        "wireThinkingConfig": {
+          "thinkingLevel": "MEDIUM"
+        },
+        "requestPath": "/v1/models/gemini-3-flash-preview:generateContent"
+      }
+    ]
+  },
+  "liveCombinedCheck": {
+    "status": "UNVERIFIED_LIVE",
+    "reason": "No GEMINI_API_KEY, GOOGLE_API_KEY, or Vertex AI configuration present in environment.",
+    "modelsTested": []
+  }
+}

@@ -1,4 +1,6 @@
 import { useId, useState } from "react";
+import { Clock } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import { agentKeepsWorking } from "@shared/async-input.ts";
 import type { ReviewItem, Session } from "@shared/types.ts";
 import {
@@ -30,18 +32,12 @@ import { useAgentName } from "../lib/agent-names.ts";
 import { InboxActionButton } from "./AgentName.tsx";
 import { InboxHead } from "./InboxHead.tsx";
 import { useSessionSubject } from "../lib/inbox-subject.ts";
-import type { SnoozedStuckRow } from "@shared/inbox/index.ts";
+import type { SnoozedReminder } from "@shared/inbox/fold.ts";
 import { STUCK_RULE_LABELS } from "../lib/stall-actions.ts";
 
 /** An alarm clock: the mark every "Remind me later" surface wears. */
 export function ClockGlyph(): React.JSX.Element {
-  return (
-    <svg className="clock-glyph" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <circle cx="8" cy="9" r="5.6" fill="none" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M8 6.2V9l2 1.4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      <path d="M3 3.2 4.8 1.8M13 3.2l-1.8-1.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-    </svg>
-  );
+  return <Icon icon={Clock} size="md" className="clock-glyph" />;
 }
 
 /**
@@ -65,7 +61,7 @@ export function RemindLaterButton({
     <Tooltip label={plan ? PLAN_FORM_SNOOZE_COPY.remindLater : QUESTION_ACTION_COPY[wait].remindLater}>
       <button
         type="button"
-        className="btn btn-later"
+        className="btn btn-ghost btn-later"
         aria-label="Remind me later"
         disabled={disabled}
         onClick={onClick}
@@ -218,7 +214,7 @@ export function SnoozeSheet({
           </button>
         </Tooltip>
         <Tooltip label={plan ? PLAN_FORM_SNOOZE_COPY.snooze : QUESTION_ACTION_COPY[wait].snooze}>
-          <button type="button" className="btn btn-snooze" data-dialog-default disabled={busy} onClick={() => void submit()}>
+          <button type="button" className="btn btn-primary btn-snooze" data-dialog-default disabled={busy} onClick={() => void submit()}>
             <ClockGlyph />
             {/* "at 3:30 PM" for today; "tomorrow 2:30 PM" or "Mon 12:30 AM" stand on their own. */}
             Remind me {/^\d/.test(back) ? `at ${back}` : back}
@@ -312,8 +308,9 @@ function useWake(reviewId: string): { busy: boolean; err: string | null; wake: (
 
 function AnswerNowButton({ busy, onClick, plan = false }: { busy: boolean; onClick: () => void; plan?: boolean }): React.JSX.Element {
   return (
-    <Tooltip label={`Bring this ${plan ? "plan" : "question"} back now, ahead of its reminder`}>
-      <button type="button" className="btn" disabled={busy} onClick={onClick}>
+    <Tooltip label={`Bring this ${plan ? "plan" : "question"} back now, ahead of its reminder${plan ? "" : " (Cmd+Enter)"}`}>
+      {/* Bound for a snoozed question only: the operator's decision covered Answer now on a question, not on a plan. */}
+      <button type="button" className="btn" data-dialog-default={plan ? undefined : true} disabled={busy} onClick={onClick}>
         Answer now
       </button>
     </Tooltip>
@@ -342,16 +339,15 @@ export function SnoozedInboxRow({ review, session }: { review: ReviewItem; sessi
 }
 
 /**
- * A Stuck row set aside with Remind me later, on the inbox's Snoozed tab, under the
- * `inbox-title-bar` flag: who, under which rule, when it comes back, and **Show now**. Show now
+ * A Stuck or workflow reminder on the Inbox's Snoozed tab. Show now
  * clears the snooze through the daemon's sweep path, so the row returns the way an expired one
  * does: the change event, then the refetch.
  */
-export function SnoozedStuckInboxRow({
+export function SnoozedReminderInboxRow({
   row,
   onShowNow,
 }: {
-  row: SnoozedStuckRow;
+  row: SnoozedReminder;
   /** Absent draws no Show now. Resolves to why the daemon refused, or null. */
   onShowNow?: (itemId: string) => Promise<string | null>;
 }): React.JSX.Element {
@@ -359,7 +355,7 @@ export function SnoozedStuckInboxRow({
   const [err, setErr] = useState<string | null>(null);
   const name = useAgentName(row.session);
   const subject = useSessionSubject(row.session);
-  const rule = STUCK_RULE_LABELS[row.stall.kind];
+  const rule = row.kind === "workflow_run" ? row.run.workflowName : STUCK_RULE_LABELS[row.stall.kind];
   const showNow = onShowNow && (() => {
     setBusy(true);
     setErr(null);
@@ -369,7 +365,7 @@ export function SnoozedStuckInboxRow({
     });
   });
   return (
-    <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${row.session.name || "(unnamed)"} is stuck`}>
+    <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${row.session.name || "(unnamed)"} ${row.kind === "workflow_run" ? rule : "is stuck"}`}>
       <InboxHead
         subject={subject}
         lead={<AgentDot agent={row.session.agent} />}
@@ -379,13 +375,14 @@ export function SnoozedStuckInboxRow({
             action="show-now"
             name={name.name}
             className="btn"
-            tooltip="Bring this stuck row back now, ahead of its reminder"
+            tooltip="Bring this row back now, ahead of its reminder (Cmd+Enter)"
+            dialogDefault
             disabled={busy}
             onClick={showNow}
           />
         )}
       />
-      <p className="inbox-line">{row.stall.reason}</p>
+      <p className="inbox-line">{row.kind === "workflow_run" ? row.attention.cause : row.stall.reason}</p>
       {err && <p className="inbox-line inbox-error" role="alert">{err}</p>}
     </section>
   );

@@ -11,14 +11,14 @@ import type { CheckExecutionResult } from "../checks.ts";
 import { workflowLog } from "../log.ts";
 import type { WorkflowStore } from "../store.ts";
 import type { WorkflowRepositoryArtifactService } from "../repository-artifact/service.ts";
-import { RepositoryCapabilityError, type RepositoryProviderLaunch } from "./providers.ts";
+import { ProviderTelemetryError, RepositoryCapabilityError, type RepositoryProviderLaunch } from "./providers.ts";
 import { stderrErrorLine, type RepositoryNodeRuntime } from "./node-runtime.ts";
 import { FIXED_OS_EXECUTABLES } from "../../executables/catalog.ts";
 
 const WORKER_STDERR_BYTES = 8 * 1024;
 const WORKER_REPLY_ISSUES = 5;
 /** Launch variables that carry no credential. Every other value is redacted from diagnostics. */
-const PUBLIC_LAUNCH_KEYS = new Set(["PATH", "HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "ELECTRON_RUN_AS_NODE"]);
+const PUBLIC_LAUNCH_KEYS = new Set(["PATH", "HOME", "MISSION_AGY_GEMINI_DIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "ELECTRON_RUN_AS_NODE"]);
 
 /**
  * The retained stderr tail with whole lines only. A tail that was cut can begin inside a
@@ -136,14 +136,30 @@ export class LocalRepositoryWorkloadOwnership {
     const unreadable = repositoryWorkerReplyIssue(replied.text);
     if (unreadable) fail(`Repository provider worker returned an unreadable result: ${unreadable}`);
     const result = PersonaWorkloadResultSchema.parse(JSON.parse(replied.text));
-    const accounting = { usage: result.usage ?? {}, providerRunId: result.providerRunId };
+    const accounting = {
+      usage: result.usage ?? {},
+      providerRunId: result.providerRunId,
+      ...(result.actualModel ? { actualModel: result.actualModel } : {}),
+      ...(result.billing ? { billing: result.billing } : {}),
+    };
     if (result.status === "completed") {
       const expected = repositoryResultContract(launch.request).kind;
       return { verdict: result.result.kind === expected ? result.result.verdict : null, ...accounting };
     }
     if (result.code === "invalid_verdict") return { verdict: null, ...accounting };
-    if (result.providerFailure) throw new ProviderFailure(result.diagnostic ?? result.code, null, result.providerFailure, result.resetAt);
+    const telemetry = result.usage || result.actualModel || result.billing || result.providerAuthFailure
+      ? {
+          ...(result.usage ? { usage: result.usage } : {}),
+          ...(result.actualModel ? { actualModel: result.actualModel } : {}),
+          ...(result.billing ? { billing: result.billing } : {}),
+          ...(result.providerAuthFailure ? { authFailureKind: result.providerAuthFailure } : {}),
+        }
+      : undefined;
+    if (result.providerFailure) {
+      throw new ProviderFailure(result.diagnostic ?? result.code, null, result.providerFailure, result.resetAt, telemetry);
+    }
     if (result.capabilityReason) throw new RepositoryCapabilityError(result.capabilityReason);
+    if (telemetry) throw new ProviderTelemetryError(result.diagnostic ?? result.code, telemetry);
     throw new Error(result.diagnostic ?? result.code);
   }
 

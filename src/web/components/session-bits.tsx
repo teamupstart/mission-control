@@ -1,4 +1,6 @@
+import { ArrowRight, Cpu, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { actionWaitSentence } from "../workflows/run-model.ts";
+import { Icon } from "./Icon.tsx";
 import { inspectorChipView, type InspectorChipView, type InspectorTone } from "@shared/inspector-chip.ts";
 import { prCheckSummary } from "@shared/pr-check-details.ts";
 import { ChecksFailedIcon, PrChecksStatus } from "./PrChecksStatus.tsx";
@@ -40,6 +42,7 @@ import { api } from "../lib/api.ts";
 import type { ColumnWidth } from "../lib/column-width.ts";
 import { Keycap } from "./Keycap.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { WorkStreamDiamond, WorkStreamRing } from "./work-streams/palette.tsx";
 import { InlineRenameEditor } from "./InlineRenameEditor.tsx";
 import { canChooseInitialEffort, EffortPicker, EffortReading } from "./EffortPicker.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
@@ -93,8 +96,8 @@ export function SessionWhere({ session }: { session: Session }): React.JSX.Eleme
   return (
     <Tooltip label={RUNTIME_TITLE}>
       <span className="name-source runtime-chip" aria-label={RUNTIME_TITLE}>
-        <span className="runtime-glyph" aria-hidden>
-          ◈
+        <span className="runtime-glyph" aria-hidden="true">
+          <Icon icon={Cpu} size="xs" />
         </span>
         {/* Its own element so the LABEL is what shrinks on a narrow card. Left as the
             chip's bare text it is an atomic box: the pill would be clipped mid-word with
@@ -111,7 +114,7 @@ export function RuntimeTileFlag({ session }: { session: Session }): React.JSX.El
   return (
     <Tooltip label={RUNTIME_TITLE}>
       <span className="tile-flag runtime-flag" aria-label={RUNTIME_TITLE}>
-        ◈ {RUNTIME_LABEL}
+        <Icon icon={Cpu} size="xs" /> {RUNTIME_LABEL}
       </span>
     </Tooltip>
   );
@@ -1801,8 +1804,8 @@ export function StateBadge({
           {/* Its own element so the console header's ladder can shed it: this button is the
               one thing that row is never allowed to hide, so what it gives up on a narrow
               pane is the chord hint and this arrow (`detailHeadLadder.ts`, rung 1). */}
-          <span className="badge-go" aria-hidden>
-            →
+          <span className="badge-go" aria-hidden="true">
+            <Icon icon={ArrowRight} size="xs" />
           </span>
         </button>
       </Tooltip>
@@ -2672,7 +2675,7 @@ export function SessionRailFoldButton({ onFold }: { onFold: () => void }): React
         aria-keyshortcuts={ariaKeyshortcuts(bindings.sessionRail)}
         onClick={onFold}
       >
-        «
+        <Icon icon={PanelLeftClose} size="sm" />
       </button>
     </Tooltip>
   );
@@ -2693,6 +2696,7 @@ export function FoldedSessionRail({
   label,
   groups,
   asking,
+  workStream,
   onUnfold,
 }: {
   /** What the rail lists, set vertically: "All sessions", or the drilled-in column's name. */
@@ -2703,21 +2707,36 @@ export function FoldedSessionRail({
    * rail). Omitted, it is read from `groups`, which is the whole fleet on the Console.
    */
   asking?: number;
+  /** Active Work stream filter mark shown on the folded strip (Views 04 & 05). */
+  workStream?: { name: string; color: string } | "default" | null;
   onUnfold: () => void;
 }): React.JSX.Element {
   const { bindings } = useKeybindings();
   const pulses = useRisePulse(asking ?? groups.find((g) => g.tone === "attention")?.count ?? 0, true);
   const summary = foldedRailSummary(groups);
+  const streamSuffix =
+    workStream === "default" ? " (Default)" : workStream ? ` (${workStream.name})` : "";
   return (
-    <Tooltip label={`Unfold ${label} (${formatChord(bindings.sessionRail)}): ${summary}`}>
+    <Tooltip label={`Unfold ${label}${streamSuffix} (${formatChord(bindings.sessionRail)}): ${summary}`}>
       <button
         type="button"
         className="session-rail-strip"
-        aria-label={`Unfold ${label}: ${summary}`}
+        aria-label={`Unfold ${label}${streamSuffix}: ${summary}`}
         aria-keyshortcuts={ariaKeyshortcuts(bindings.sessionRail)}
         onClick={onUnfold}
       >
-        <span className="session-rail-strip-glyph" aria-hidden>»</span>
+        <span className="session-rail-strip-glyph" aria-hidden="true">
+          <Icon icon={PanelLeftOpen} size="sm" />
+        </span>
+        {workStream === "default" ? (
+          <span className="session-rail-ws-mark" aria-hidden="true">
+            <WorkStreamRing size={8} />
+          </span>
+        ) : workStream ? (
+          <span className="session-rail-ws-mark" aria-hidden="true">
+            <WorkStreamDiamond color={workStream.color} size={8} />
+          </span>
+        ) : null}
         {groups.filter((g) => g.count > 0).map((g) => (
           <FoldedRailCount key={g.tone} group={g} pulses={g.tone === "attention" ? pulses : 0} />
         ))}

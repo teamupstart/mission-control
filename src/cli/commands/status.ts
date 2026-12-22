@@ -1,7 +1,8 @@
 import type { FlagSpec } from "../args.ts";
 import { readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
-import { HomeDispatchGlobalSchema, type HomeDispatchGlobal } from "../../shared/home-dispatch.ts";
+import { HomeDispatchGlobalSchema, HomeDispatchInboxSchema, HomeDispatchSessionFiguresSchema, type HomeDispatchGlobal } from "../../shared/home-dispatch.ts";
 import { statusLine, statusLines } from "../../shared/home-dispatch-status.ts";
+import { sessionFigures, type SessionFigures } from "../../shared/session-figures.ts";
 import { nearest } from "../present/suggest.ts";
 import type { CommandSpec } from "./types.ts";
 
@@ -14,19 +15,27 @@ export const STATUS_TIMEOUT_MS = 1500;
 const FLAG_SPECS: readonly FlagSpec[] = [{ name: "json", takesValue: false }, { name: "line", takesValue: false }];
 const FLAGS = new Set(FLAG_SPECS.map((f) => "--" + f.name));
 
-/** The global block from the daemon, or why there is none, in words a person can act on. */
-type GlobalReading = { global: HomeDispatchGlobal } | { problem: string };
+/**
+ * What one read of the daemon's inbox gives `status`: the global block (`ready`, `queued`, `slots`) and,
+ * from a daemon that sends them, the session figures the banner shows. `figures` is null from an older
+ * daemon, or one whose block or counts do not parse, and the output is then what it has always been.
+ */
+type StatusReading = { global: HomeDispatchGlobal; figures: SessionFigures | null } | { problem: string };
 
-async function readGlobal(io: Parameters<CommandSpec["run"]>[1]): Promise<GlobalReading> {
+async function readStatus(io: Parameters<CommandSpec["run"]>[1]): Promise<StatusReading> {
   const reading = await readDaemon(io, `/dispatch/inbox?repo=${encodeURIComponent("*")}`, STATUS_TIMEOUT_MS);
   if (!reading.ok) return { problem: reading.problem };
-  const parsed = HomeDispatchGlobalSchema.safeParse((reading.body as { global?: unknown } | null)?.global);
-  return parsed.success ? { global: parsed.data } : { problem: UNREADABLE_ANSWER_PROBLEM };
+  const body = (reading.body ?? {}) as { global?: unknown; sessions?: unknown; counts?: unknown };
+  const parsed = HomeDispatchGlobalSchema.safeParse(body.global);
+  if (!parsed.success) return { problem: UNREADABLE_ANSWER_PROBLEM };
+  const sessions = HomeDispatchSessionFiguresSchema.safeParse(body.sessions);
+  const counts = HomeDispatchInboxSchema.shape.counts.safeParse(body.counts);
+  return { global: parsed.data, figures: sessions.success && counts.success ? sessionFigures(sessions.data, counts.data) : null };
 }
 
 export const command: CommandSpec = {
   name: "status",
-  summary: "Counts by state and slots, across Mission Control",
+  summary: "Sessions, needs you and slots, across Mission Control",
   usage: "mctl status [--json | --line]",
   completion: { flags: FLAG_SPECS },
   owner: "P10",
@@ -39,17 +48,17 @@ export const command: CommandSpec = {
       io.stderr(`mctl status: ${what}\nusage: ${command.usage}\n`);
       return 2;
     }
-    const reading = await readGlobal(io);
+    const reading = await readStatus(io);
     const quiet = args.length > 0;
     if ("problem" in reading) {
       // `--line` and `--json` feed other programs: say nothing, fail fast.
       if (!quiet) io.stderr(`mctl status: ${reading.problem}\n`);
       return 1;
     }
-    const global = reading.global;
+    const { global, figures } = reading;
     if (args.includes("--json")) io.stdout(`${JSON.stringify(global)}\n`);
-    else if (args.includes("--line")) io.stdout(`${statusLine(global)}\n`);
-    else io.stdout(`${statusLines(global).join("\n")}\n`);
+    else if (args.includes("--line")) io.stdout(`${statusLine(global, figures)}\n`);
+    else io.stdout(`${statusLines(global, figures).join("\n")}\n`);
     return 0;
   },
 };

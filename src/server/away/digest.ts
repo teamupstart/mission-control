@@ -1,6 +1,7 @@
 import { envVar } from "../config.ts";
 import { runJob } from "../llm/jobs.ts";
 import { digestLines, eventLines, hasAnything, rollupLine, withoutAchievements } from "@shared/away-buffer.ts";
+import type { WorkflowRunRow } from "@shared/inbox/fold.ts";
 import type { AwayBuffer, AwayDigest } from "@shared/away-buffer.ts";
 import type { AwayAchievementLine } from "@shared/achievement-celebrations.ts";
 
@@ -109,23 +110,38 @@ async function narrate(buf: AwayBuffer, awayMs: number): Promise<string | null> 
 export async function buildDigest(
   rawBuf: AwayBuffer,
   now: number,
-  opts: { narrative?: boolean; achievements?: DigestAchievements | null } = {},
+  opts: { workflowCards?: readonly WorkflowRunRow[]; narrative?: boolean; achievements?: DigestAchievements | null } = {},
 ): Promise<AwayDigest> {
-  const buf = withoutAchievements(rawBuf);
+  const cards = opts.workflowCards ?? [];
+  const lines = cards.map(({ run, session, attention }) =>
+    `${run.workflowName} (${session.name}): ${attention.cause}`);
+  // Replace only the matching stop. Earlier waits and waits with no visible card
+  // remain part of the window's history even when the preview has since been disabled.
+  const covered = new Set(cards.flatMap(({ run, attention }) => [
+    `workflow-attention:${attention.stopKey}`,
+    run.status === "blocked" && run.phase === "inspector_disabled"
+      ? `workflow:${run.id}:inspector-enablement`
+      : `workflow:${run.id}:${run.status}`,
+  ]));
+  const buf = withoutAchievements({
+    ...rawBuf,
+    events: rawBuf.events.filter(event => !covered.has(event.key)),
+  });
+  const cardCount = lines.length ? `${lines.length} open workflow ${lines.length === 1 ? "card" : "cards"}` : "";
   const achievements = opts.achievements && opts.achievements.lines.length > 0 ? opts.achievements : null;
   // A buffer still open has banked no away time yet, so it is measured to now; a
   // closed one already knows exactly how long it covered (see closeBuffer), which is
   // the honest figure once two windows have been merged into it.
   const awayMs = buf.awayMs > 0 ? buf.awayMs : Math.max(0, now - buf.since);
-  const rollup = [rollupLine(buf), achievements?.rollup ?? ""].filter(Boolean).join(" · ");
+  const rollup = [cardCount, rollupLine(buf), achievements?.rollup ?? ""].filter(Boolean).join(" · ");
   const base: AwayDigest = {
     since: buf.since,
     until: now,
     awayMs,
     rollup,
-    lines: digestLines(buf),
+    lines: [...lines, ...digestLines(buf)],
     narrative: null,
-    empty: !hasAnything(buf) && achievements === null,
+    empty: !lines.length && !hasAnything(buf) && achievements === null,
     ...(achievements ? { achievements: achievements.lines, achievementBatchIds: achievements.batchIds } : {}),
   };
   // A quiet away window gets no digest at all rather than an empty one - returning

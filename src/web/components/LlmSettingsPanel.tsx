@@ -19,6 +19,7 @@ import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import type { ForemanConfigPatch, InspectorConfigPatch } from "@shared/protocol.ts";
 import type { ForemanState } from "../useForeman.ts";
+import { LocalReviewNotice } from "./LocalReviewNotice.tsx";
 import type { InspectorState } from "../useInspector.ts";
 import type { LlmProviderView } from "@shared/types.ts";
 import type { LlmState } from "../useLlm.ts";
@@ -156,6 +157,7 @@ export function LlmSettingsPanel({
               anchor: `models/job-${job}`,
               spec: LLM_JOB_SPECS[job],
               fixedModels: LLM_JOB_SPECS[job].fixedModels,
+              originalProviderOnly: LLM_JOB_SPECS[job].originalProviderOnly === true,
               providers: runners,
               runnerValue: config?.runners[job] ?? "",
               runnerResolved: status?.jobRunners[job],
@@ -216,7 +218,10 @@ export function LlmSettingsPanel({
           stored={config?.geminiTransport ?? ""}
           resolved={status?.geminiTransport}
           disabled={!config}
-          onCommit={(geminiTransport) => void update({ geminiTransport })}
+          onCommit={async (geminiTransport) => {
+            await update({ geminiTransport });
+            await inspector.refresh();
+          }}
         />
       )}
 
@@ -391,10 +396,8 @@ function InspectorModelGroup({
     <div className="foreman-models" data-anchor="models/inspector">
       <p className="settings-group-label">GitHub Inspector</p>
       <p className="settings-hint foreman-models-hint">
-        One call, and the only one on this page that can write somewhere other people read: it
-        reviews each push to a pull request we opened and answers the follow-ups in its own
-        threads. Whether it posts at all is Dry run versus Live, under{" "}
-        <strong>GitHub Inspector</strong>; this is only what it thinks with.
+        Local review and GitHub review use the same provider and model. Choose Dry run or Live
+        under <strong>GitHub Inspector</strong> to control whether reviews post to GitHub.
       </p>
       <SettingsMatrix
         caption="GitHub Inspector's review call, and what it runs on"
@@ -436,6 +439,7 @@ function InspectorModelGroup({
           }),
         ]}
       />
+      <LocalReviewNotice inspector={inspector} />
       {error && <p className="settings-error" role="alert">{error}</p>}
     </div>
   );
@@ -532,8 +536,8 @@ function GeminiTransportGroup({
     <div className="foreman-models" data-anchor="models/gemini-transport">
       <p className="settings-group-label">Gemini transport</p>
       <p className="settings-hint foreman-models-hint">
-        How any call above that runs on Gemini reaches it. The Antigravity CLI uses its own Google
-        sign-in, with telemetry off and every tool call agy asks permission for refused. The Gen AI
+        The Antigravity CLI uses its own Google sign-in with telemetry off. Mission Control
+        denies tool requests except for read-only repository tools during local review. The Gen AI
         SDK needs{" "}
         <code>GEMINI_API_KEY</code> (or Vertex AI settings) in Mission Control's environment, and
         in return validates structured replies and accepts image evidence.

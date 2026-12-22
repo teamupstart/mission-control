@@ -142,7 +142,7 @@ test("the back row says where it goes and teaches the key, without owning either
   assert.match(html, /aria-label="Back to Library"/);
   assert.match(html, /Library/);
   // The glyph is decoration; the word is the label.
-  assert.match(html, /<span aria-hidden="true">←<\/span>/);
+  assert.match(html, /<svg\b[^>]*class="[^"]*lucide-arrow-left[^"]*"[^>]*aria-hidden="true"/);
   // `esc` on the face, through the shared `.kb-hint` vocabulary rather than a new one.
   assert.match(html, /<kbd class="kb-hint">esc<\/kbd>/);
   // It navigates through its caller and nowhere else, so the back row and Escape leave by

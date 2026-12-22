@@ -65,7 +65,14 @@ export function setWorktreesConfig(patch: WorktreesConfigPatch): WorktreesConfig
     automaticCleanup: { ...current.automaticCleanup, ...patch.automaticCleanup },
     repositories,
   });
-  setAppConfig(CONFIG_ENTRY, resolved);
+  const { automaticCleanup } = resolved;
+  setAppConfig(CONFIG_ENTRY, {
+    ...resolved,
+    automaticCleanup: {
+      ...automaticCleanup,
+      ...(automaticCleanup.mode === "on" && automaticCleanup.pauseRetention === true && { pauseRetentionInOnMode: true }),
+    },
+  });
   return resolved;
 }
 

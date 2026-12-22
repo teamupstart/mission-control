@@ -2,7 +2,7 @@
 // operator receipt, agent process, login setting or integration config is touched.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync, renameSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, rmSync, symlinkSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { processIdentity, processIsAlive } from '../scripts/update-lock.mjs';
@@ -81,6 +81,61 @@ test('relocation stages beside the personal destination, retains the system app,
   let repeats = 0;
   await repairMigration(f.stateDirectory, async () => { repeats++; return []; }, {policy: f.policy});
   assert.equal(repeats, 0);
+});
+
+// The row macOS keeps for a quit app whose agent sessions left processes running: its pid is gone, and
+// `lsappinfo` marks it `(exited-with-subordinates)`.
+function staleAndRunningRows(bundle: string, pid: number, running: boolean) {
+  return [
+    '100) "Mission Control" ASN:0x0-0x51030fe: ', '    bundleID="com.mission-control.app"', `    bundle path="${bundle}"`,
+    `    pid = ${pid} token=[sess=100017 pid=${pid} uid:502,502,502 g:20,20 pV:866597] type="Foreground" flavor=3 Version="1.17.0" fileType="APPL" creator="????" Arch=ARM64${running ? '' : ' (exited-with-subordinates)'} `,
+    '    coalition: 8701 { 3230 3291 }', '',
+  ].join('\n');
+}
+function macWithRow(bundle: string, pid: number, running: boolean) {
+  let clock = 1_000_000;
+  const opens: string[] = [];
+  const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
+  return {
+    opens, uid: process.getuid?.() ?? 501, now: () => clock, sleep: async (ms: number) => { clock += ms; },
+    identity: () => null, kill: () => { throw new Error('a launch check must not signal'); }, readAck: () => null,
+    run: async (command: string) => {
+      if (command === '/usr/bin/open') { opens.push(command); return {code: 0, stdout: ''}; }
+      // `ps` reports the executable's real path, which on macOS is under /private when a temp directory is not.
+      if (command === '/bin/ps') return {code: 0, stdout: running ? `1 0 S /sbin/launchd\n${pid} 1 S ${realpathSync(bundle)}/Contents/MacOS/Mission Control\n` : '1 0 S /sbin/launchd\n'};
+      if (command === '/bin/launchctl') return {code: 0, stdout: 'PID Status Label\n'};
+      if (command === LSREGISTER) return {code: 0, stdout: ''};
+      assert.equal(command, '/usr/bin/lsappinfo');
+      return {code: 0, stdout: staleAndRunningRows(bundle, pid, running)};
+    },
+  };
+}
+
+test('a protocol-1 relocation steps past the stale row of an app that exited, instead of stalling at target-launching with no launch record', async (t) => {
+  const f = fixture(t);
+  // The row names the personal target, as an earlier attempt's app that exited leaves it.
+  const mac = macWithRow(f.plan.target, 61815, false);
+  const stages: string[] = [];
+  f.ports.prepareTargetLaunch = migrationRuntimePorts({port: 1, mac, home: f.home}).prepareTargetLaunch;
+  f.ports.checkpoint = (stage) => { stages.push(stage); };
+  const result = await runMigration(f.plan, f.ports, {policy: f.policy});
+  // `prepareTargetLaunch` runs after the launch is recorded as intended (`target-launching`), so a refusal
+  // there left a journal that recovery would not restore: it had no launch record to stop.
+  assert.equal(result.committed, true, result.error);
+  assert.ok(stages.includes('target-launching'));
+  assert.ok(f.events.includes('launch-target'), 'the relocation reached the launch of its target');
+  assert.equal(readMigrationJournal(f.stateDirectory, f.policy)?.stage, 'receipt-committed');
+});
+
+test('a protocol-1 relocation still refuses a launch while a registered instance runs from the target', async (t) => {
+  const f = fixture(t);
+  const mac = macWithRow(f.plan.target, 4242, true);
+  f.ports.prepareTargetLaunch = migrationRuntimePorts({port: 1, mac, home: f.home}).prepareTargetLaunch;
+  const result = await runMigration(f.plan, f.ports, {policy: f.policy});
+  assert.equal(result.committed, false);
+  assert.match(result.error ?? '', /LaunchServices still lists an old instance that is still running \(pid 4242\)/);
+  assert.ok(!f.events.includes('launch-target'), 'the target was launched while an instance still ran');
+  assert.ok(f.events.includes('launch-source'), 'the retained system app was relaunched after the refusal');
 });
 
 test('a restored personal installation names what stopped it in the outcome', async (t) => {
@@ -248,6 +303,16 @@ test('a launch not yet recorded cannot delete its bundle or relaunch the source 
   assert.equal(existsSync(f.plan.target), true);
   assert.equal(f.events.includes('launch-source'), false);
   assert.deepEqual(migrationReceipt(f.stateDirectory), f.receipt);
+});
+
+test('a relocation whose relaunch fails after its restore still reports the failed recovery', async (t) => {
+  const f = fixture(t);
+  f.ports.waitForReady = async () => { throw new Error('target exited'); };
+  f.ports.launchSource = async () => { throw new Error('LaunchServices could not open the migration app.'); };
+  const result = await runMigration(f.plan, f.ports, {policy: f.policy});
+  assert.equal(result.committed, false);
+  assert.match(result.error ?? '', /Recovery failed: LaunchServices could not open the migration app\./);
+  assert.match(readFileSync(join(f.stateDirectory, 'update-outcome.json'), 'utf8'), /Manual recovery is required; inspect both installations/);
 });
 
 test('the target-owned launch record recovers a real child after the helper dies before journal publication', async (t) => {

@@ -1,5 +1,7 @@
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
+import { Check, ListTodo } from "lucide-react";
 import type { BacklogBlocker } from "@shared/backlog.ts";
+import { Icon } from "../Icon.tsx";
 import type { AssignResetConfirm, BacklogPlan, Session, Task, TaskPriority } from "@shared/types.ts";
 import type { ReorderTask } from "@shared/protocol.ts";
 import type { WorkflowRunSummary, WorkflowSummary } from "@shared/workflow.ts";
@@ -43,6 +45,8 @@ import {
   ScheduleSwitch,
 } from "../session-bits.tsx";
 import { Tooltip } from "../Tooltip.tsx";
+import type { ActiveWorkStreamContext } from "./types.ts";
+import { WorkStreamTag } from "../work-streams/palette.tsx";
 import { LaunchFailureNotice } from "../LaunchFailures.tsx";
 import { HibernatedSection } from "../HibernatedTasks.tsx";
 import {
@@ -136,6 +140,7 @@ export function BacklogColumn({
   sessions = [],
   workflowSummaries = [],
   stackShipping,
+  workStreams,
 }: {
   tasks: Task[];
   /**
@@ -183,6 +188,7 @@ export function BacklogColumn({
   workflowSummaries?: WorkflowSummary[];
   /** The Shipping stacking default and depth cap, so a blocked stack card can say why. */
   stackShipping?: StackShipping;
+  workStreams?: ActiveWorkStreamContext;
 }): React.JSX.Element {
   const nextUp = nextUpTaskId(allTasks, plan);
   const index = backlogIndex(allTasks, plan);
@@ -484,7 +490,9 @@ export function BacklogColumn({
     >
       {/* The same two ways in as every other column head - see BoardView. */}
       <header className="board-col-head" onDoubleClick={toggleWide}>
-        <span className="board-swatch" aria-hidden />
+        <span className="board-lane-icon" aria-hidden="true">
+          <Icon icon={ListTodo} size="sm" />
+        </span>
         <h2>Backlog</h2>
         {/* Before the count, for the reason BoardView's head states. */}
         {width && onWidthChange && (
@@ -515,7 +523,11 @@ export function BacklogColumn({
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOverGap(null);
         }}
       >
-        <HibernatedSection tasks={shownHibernated} highlight={filtering.filter.query} />
+        <HibernatedSection
+          tasks={shownHibernated}
+          highlight={filtering.filter.query}
+          workStreams={workStreams}
+        />
         {shownHibernated.length > 0 && shown.length > 0 && <h3 className="bl-queued-head">Queued</h3>}
         {tasks.length === 0 ? (
           // The message IS the target when there is nothing to drop between, so the first
@@ -570,6 +582,14 @@ export function BacklogColumn({
                     : undefined
                 }
                 highlight={filtering.filter.query}
+                workStream={
+                  workStreams && workStreams.filter === "all" && t.workStreamId
+                    ? (() => {
+                        const s = workStreams.streamsById.get(t.workStreamId);
+                        return s ? { name: s.name, color: s.color } : null;
+                      })()
+                    : null
+                }
               />
               {i === shown.length - 1 && (
                 <div
@@ -631,6 +651,31 @@ export function BacklogColumn({
                   Edit {selectedTasks.length} {selectedTasks.length === 1 ? "task" : "tasks"}…
                 </button>
               </Tooltip>
+              {workStreams && (
+                <Tooltip label="Move selected backlog tasks to a work stream or Default">
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const uniqueStreams = new Set(
+                        selectedTasks.map((t) => t.workStreamId ?? null),
+                      );
+                      const currentStreamId =
+                        uniqueStreams.size === 1
+                          ? ([...uniqueStreams][0] ?? null)
+                          : "mixed";
+                      workStreams.onOpenMovePicker({
+                        taskIds: selectedTasks.map((t) => t.id),
+                        currentStreamId,
+                        anchor: { x: rect.left, y: rect.top - 8 },
+                      });
+                    }}
+                  >
+                    Move to stream…
+                  </button>
+                </Tooltip>
+              )}
               <Tooltip label="Delete the selected tasks from the backlog">
                 <button
                   type="button"
@@ -658,6 +703,7 @@ export function BacklogColumn({
           allTasks={allTasks}
           sessions={sessions}
           workflowSummaries={workflowSummaries}
+          workStreams={workStreams}
           onClose={() => setBulkIds(null)}
         />
       )}
@@ -776,6 +822,7 @@ function BacklogCard({
   stacking,
   stackShipping,
   highlight = "",
+  workStream = null,
 }: {
   task: Task;
   blockers: BacklogBlocker[];
@@ -816,6 +863,7 @@ function BacklogCard({
   cardRef: (el: HTMLElement | null) => void;
   /** The column's search text, marked in the title so a person can see why a card matched. */
   highlight?: string;
+  workStream?: { name: string; color: string } | null;
 }): React.JSX.Element {
   const [busy, setBusy] = useState(false);
   /** The move-control group, so focus can be put back on it after a move redraws it. */
@@ -1032,7 +1080,7 @@ function BacklogCard({
             onSelect(e.shiftKey ? "range" : "toggle");
           }}
         >
-          <span aria-hidden>✓</span>
+          <Icon icon={Check} size="xs" />
         </button>
       </Tooltip>
       {/* The real, focusable control behind the card-wide click: a card is not a button
@@ -1158,6 +1206,7 @@ function BacklogCard({
         ))}
       </span>
       <span className="bl-foot">
+        {workStream && <WorkStreamTag name={workStream.name} color={workStream.color} />}
         <span className={`bl-kind bl-kind-${task.kind}`}>{task.kind}</span>
         <span className="bl-agent">{task.agent}</span>
         {/* Counted, not listed: the card is the narrowest surface a task is drawn on, and

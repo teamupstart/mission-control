@@ -31,11 +31,20 @@ export const ConversationMutationSchema = z.object({
 }).strict();
 export type ConversationMutation = z.infer<typeof ConversationMutationSchema>;
 
+/** A visible proposal pins the exact exchange. A manual edit can precede its
+ * snapshot, so it withdraws that review only within the observed call. */
+export const ConversationCancellationSchema = z.discriminatedUnion("scope", [
+  z.strictObject({ scope: z.literal("exchange"), reviewId: z.string().min(1).max(256), exchangeId: z.uuid() }),
+  z.strictObject({ scope: z.literal("review"), reviewId: z.string().min(1).max(256), generation: z.uuid() }),
+]);
+export type ConversationCancellation = z.infer<typeof ConversationCancellationSchema>;
+
 export interface VoiceConversation {
   generation: string;
   mode: "push-to-talk" | "always-on";
   status: "idle" | "connected";
   target: { sessionId: string; name: string } | null;
+  question?: { id: string; reviewId: string; phase: "asking" | "listening" | "queued" | "confirming" };
   unavailable: string | null;
 }
 
@@ -348,6 +357,7 @@ export const VoiceConfigSchema = z.object({
   heardLog: z.boolean().default(true),
   /** `built-in`, `system-default`, or a device id from a listener's hello. */
   inputDevice: z.string().trim().min(1).max(VOICE_LIMITS.deviceIdChars).default(VOICE_INPUT_DEVICE_BUILT_IN),
+  conversationRouting: z.boolean().default(false),
   /** Null means automatic: the first key present, in the order contract E fixes. */
   decisionProvider: z.enum(VOICE_DECISION_PROVIDERS).nullable().default(null),
   backend: z.enum(VOICE_BACKEND_CHOICES).default("auto"),
@@ -391,6 +401,7 @@ export const VoiceConfigPatchSchema = z.object({
   focusSpoken: z.boolean(),
   heardLog: z.boolean(),
   inputDevice: z.string().trim().min(1).max(VOICE_LIMITS.deviceIdChars),
+  conversationRouting: z.boolean(),
   decisionProvider: z.enum(VOICE_DECISION_PROVIDERS).nullable(),
   backend: z.enum(VOICE_BACKEND_CHOICES),
   /** The whole list: a write replaces it. */
@@ -1107,7 +1118,8 @@ export function canonicalVoiceState(state: VoiceState): string {
     state.callHold ?? null,
     state.speakerMuteRevision,
     state.conversation && [state.conversation.generation, state.conversation.mode, state.conversation.status,
-      state.conversation.target?.sessionId, state.conversation.target?.name, state.conversation.unavailable],
+      state.conversation.target?.sessionId, state.conversation.target?.name, state.conversation.unavailable,
+      state.conversation.question?.id, state.conversation.question?.reviewId, state.conversation.question?.phase],
   ]);
 }
 

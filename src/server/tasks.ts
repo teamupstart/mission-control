@@ -35,7 +35,8 @@ import { localWorkflowProblem, localPlanRecoveryPending } from "./plans/publicat
 import type { ManagedPlanPolicy, TaskPlanInput } from "@shared/managed-plans.ts";
 import { transferForSource, transferForTask, unresolvedSessionTransfers } from "./session-transfers/store.ts";
 import {
-  canRefreshSourceTask, localSourceContent, sameSourceContent, sourceBlockerOf, sourceBlockers, type SourceBlocker, type SourceContent,
+  canRefreshSourceTask, localSourceContent, sameSourceContent, sourceBlockerOf, sourceBlockers,
+  type SourceBlocker, type SourceContent, type SourceKindDefaults,
 } from "@shared/task-source-sync.ts";
 import { saveSourceSync } from "./task-sources/sync-store.ts";
 import { isTaskSourceCloseInFlight } from "./task-sources/delete-close.ts";
@@ -90,7 +91,13 @@ import {
 } from "@shared/voice-practice.ts";
 import { bulkTaskPatch } from "@shared/task-bulk.ts";
 import { capabilitiesFor, plainInteractiveDispatch, supportsAdvisor, supportsEffort } from "@shared/harness-capabilities.ts";
-import { EDITABLE_INTENT_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import {
+  getWorkStreamRow,
+  movePrunedTaskMembership,
+  validateExplicitWorkStreamSelection,
+} from "./work-streams/store.ts";
+import type { WorkStreamManager } from "./work-streams/manager.ts";
 import { recordCompletionOutcome } from "./outcome-ledger/record.ts";
 import { RETRO_NO_CHANGE_OUTCOME } from "./retro-tool.ts";
 import { canMessage, canRename, innermostPane, paneToken } from "@shared/pane.ts";
@@ -227,6 +234,7 @@ import {
 import { isPlanTask } from "./plans/prompt.ts";
 import { planDispatchBlock, planSkillsForSession } from "./plans/skills.ts";
 import { grillAction, grillFirstDispatchBlock, grillFirstForSession } from "./grill-first.ts";
+import { repoSetupDispatchBlock, withRepoSetupTaskLock } from "./repo-setup/guards.ts";
 import { provisionScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import { discardTerminalReceipt, pruneTerminalReceipts, restoredTerminalInactive } from "./terminal/dispatch-observation.ts";
 import { cleanupAgentSubprocessEnv } from "./agent-subprocess-env.ts";
@@ -366,6 +374,8 @@ export interface CreateTaskInput {
    * the machine default; null explicitly means none.
    */
   workflowId?: string | null;
+  /** Explicit operator work stream membership (`ws_<ULID>`), or `null` for Default. */
+  workStreamId?: string | null;
   /**
    * Grill me first. Omitted follows the kind's default (`SkillsConfig.grillFirstKinds`),
    * resolved once in `prepareCreationPolicy`; ignored for a kind that does not offer it.
@@ -505,6 +515,26 @@ export type InternalCreateOptions =
 export type TaskWorkUnitSource =
   | { inherit: readonly string[] }
   | { supplied: string };
+
+/**
+ * How a new task gets its work stream membership at creation (`TaskManager.create`).
+ * Every creation path passes a trusted source or leaves it omitted for Default; no raw
+ * column write bypasses this resolver.
+ */
+export type TaskWorkStreamSource =
+  | { explicit: string | null }
+  | { inherit: readonly string[]; fallbackStreamId?: string | null };
+
+/** Explicit work stream assignment refused (flag off, missing, archived, or resident). */
+export class TaskWorkStreamError extends Error {
+  constructor(
+    message: string,
+    readonly status: 400 | 409 = 409,
+  ) {
+    super(message);
+    this.name = "TaskWorkStreamError";
+  }
+}
 
 /** A preallocated id already belongs to a DIFFERENT task. Corruption, never idempotency. */
 export class TaskIdCollisionError extends Error {}
@@ -1388,9 +1418,6 @@ export class TaskManager {
   private workflowEvidenceEnabledForTask: (
     task: Pick<Task, "kind" | "workflowId">,
   ) => boolean = () => false;
-  private workflowPullRequestDraftEnabledForTask?: (
-    task: Pick<Task, "kind" | "workflowId">,
-  ) => boolean;
   /** The resident launch composer, installed by the daemon once `ResidentManager` exists. */
   private residentLaunch?: NonNullable<TaskDispatcherDeps["residentLaunch"]>;
   /** The Library's Persona reader, installed by the daemon once `PersonaManager` exists. */
@@ -1461,7 +1488,6 @@ export class TaskManager {
     this.dispatcher = new Dispatcher(registry, undefined, {
       supervisor,
       workflowEvidenceEnabled: (task) => this.workflowEvidenceEnabledForTask(task),
-      workflowPullRequestDraftEnabled: (task) => this.workflowPullRequestDraftEnabledForTask?.(task),
       workflowName: (workflowId) => this.workflowNameFor(workflowId),
       worktrees: this.worktrees,
       legacy: this.legacyWorktrees,
@@ -2030,13 +2056,6 @@ export class TaskManager {
     resolve: (task: Pick<Task, "kind" | "workflowId">) => boolean,
   ): void {
     this.workflowEvidenceEnabledForTask = resolve;
-  }
-
-  /** Install the daemon's immutable workflow PR draft eligibility reader after both owners exist. */
-  registerWorkflowPullRequestDraftEligibility(
-    resolve: (task: Pick<Task, "kind" | "workflowId">) => boolean,
-  ): void {
-    this.workflowPullRequestDraftEnabledForTask = resolve;
   }
 
   /**
@@ -3883,6 +3902,12 @@ export class TaskManager {
     );
   }
 
+  private workStreams: WorkStreamManager | null = null;
+  /** Attach the daemon's WorkStreamManager for explicit validation and pruned-task moves. */
+  setWorkStreams(manager: WorkStreamManager | null): void {
+    this.workStreams = manager;
+  }
+
   /**
    * Create a task, and - when the operator left the title blank - name it with a model
    * before anything downstream reads that name.
@@ -3909,6 +3934,7 @@ export class TaskManager {
     creationPolicy?: TaskCreationPolicy,
     workUnit?: TaskWorkUnitSource,
     operatorRequest = false,
+    workStream?: TaskWorkStreamSource,
   ): Task {
     const creator = taskKindCreator(input.kind);
     const refusal = taskKindBacklogRefusal(input.kind);
@@ -4099,12 +4125,15 @@ export class TaskManager {
     // would put a number in the column that means nothing. `reschedule` is what gives one
     // to a task that arrives in the backlog later.
     const backlogRank = backlogged ? this.allocateBacklogRank("bottom") : null;
-    // Last, after every refusal above: inheriting can give an older parent its id, and a
-    // creation that is then refused should not have written to another task.
+    // Last, after every refusal above: resolve/validate stream membership BEFORE assigning an
+    // inherited work unit, since `creationWorkUnitId` can write `work_unit_id` onto an older
+    // parent task and a refused creation must not mutate another task.
+    const workStreamId = this.creationWorkStreamId(input.kind, workStream, input.workStreamId);
     const workUnitId = taskKindHasWorkUnit(input.kind) ? this.creationWorkUnitId(workUnit) : null;
     const task: Task = {
       id,
       workUnitId,
+      workStreamId,
       title: explicitTitle || deriveTitle(input.intent),
       intent: input.intent,
       kind: input.kind,
@@ -4217,6 +4246,67 @@ export class TaskManager {
   }
 
   /**
+   * The single work stream resolver for task creation (`Section 4`, Phase 1 Step 4).
+   * - Residents always belong to Default (`null`).
+   * - Explicit selection validates that the preview flag is on and the target stream is open.
+   * - Automatic inheritance suppresses stream assignment while the preview flag is off; while
+   *   on, it reads durable parent rows at write time and allows archived streams (reopened in
+   *   the same SQLite transaction on write).
+   */
+  private creationWorkStreamId(
+    kind: TaskKind,
+    source: TaskWorkStreamSource | undefined,
+    explicitFromInput: string | null | undefined,
+  ): string | null {
+    const explicit =
+      explicitFromInput !== undefined
+        ? explicitFromInput
+        : source && "explicit" in source
+          ? source.explicit
+          : undefined;
+    if (taskKindCreator(kind) === "resident-launch") {
+      if (explicit !== undefined && explicit !== null) {
+        throw new TaskWorkStreamError("Resident tasks stay in Default and cannot join a work stream.", 400);
+      }
+      return null;
+    }
+    if (explicit !== undefined) {
+      const checked = this.validateExplicitWorkStream(explicit);
+      if (!checked.ok) {
+        throw new TaskWorkStreamError(checked.error, checked.status);
+      }
+      return checked.workStreamId;
+    }
+    if (source && "inherit" in source) {
+      if (!featureEnabled(WORK_STREAMS_FLAG_ID)) return null;
+      this.workStreams?.ensureReady();
+      for (const taskId of source.inherit) {
+        const parent = getDurableTask(taskId) ?? this.registry.getTask(taskId);
+        if (!parent || taskKindCreator(parent.kind) === "resident-launch") continue;
+        if (parent.workStreamId && getWorkStreamRow(parent.workStreamId)) {
+          return parent.workStreamId;
+        }
+        return null;
+      }
+      if (source.fallbackStreamId && getWorkStreamRow(source.fallbackStreamId)) {
+        return source.fallbackStreamId;
+      }
+    }
+    return null;
+  }
+
+  private validateExplicitWorkStream(
+    workStreamId: string | null,
+  ): { ok: true; workStreamId: string | null } | { ok: false; status: 400 | 409; error: string } {
+    const validated = validateExplicitWorkStreamSelection(workStreamId, {
+      ensureReady: () => this.workStreams?.ensureReady(),
+    });
+    return validated.ok
+      ? { ok: true, workStreamId: validated.workStreamId }
+      : { ok: false, status: validated.status, error: validated.error };
+  }
+
+  /**
    * `task` with the work unit id it has once this returns. A task that predates the column, and
    * whose kind has a work unit, is given one here and the row is saved before this returns, so
    * whatever reads the task next - a launch, an assign, a child inheriting from it - sees it.
@@ -4273,6 +4363,8 @@ export class TaskManager {
       { id: reserved.retroTaskId },
       undefined,
       undefined,
+      { inherit: [input.sourceTask.id] },
+      false,
       { inherit: [input.sourceTask.id] },
     );
     // A completed source may remain clickable after the bounded board projection evicted this
@@ -4516,7 +4608,9 @@ export class TaskManager {
       // that is not redundancy: this is the answer the operator's click and the autopilot's
       // pass both read, and that one is the backstop for every door that does not come
       // through here. Null for every other kind, so nothing else changes.
-      const planBlock = planDispatchBlock(t) ?? grillFirstDispatchBlock(t);
+      // An agent setup task's skill gate asks the same question at the same door: a setup skill
+      // turned off since filing, or a harness its invocation no longer matches, leaves it here.
+      const planBlock = planDispatchBlock(t) ?? grillFirstDispatchBlock(t) ?? repoSetupDispatchBlock(t);
       if (planBlock) return { ok: false, error: planBlock, task: t };
       // The same backstop shape for a Persona archived or deleted while the task waited: the
       // click reads the refusal here, and the Dispatcher refuses it again for every other door.
@@ -5085,6 +5179,34 @@ export class TaskManager {
     patch: UpdateTask,
     options: { backlogOnly?: boolean; commitIf?: (current: Task) => boolean } = {},
   ): Promise<Ok & { task?: Task; before?: Task }> {
+    // Support durable annotation-only work stream move on a pruned terminal task without
+    // resurrecting resources or re-admitting the pruned task into Registry.tasks.
+    if (
+      !options.backlogOnly &&
+      !this.registry.getTask(id) &&
+      !patch.previewOnly &&
+      isAnnotationOnlyUpdate(patch) &&
+      Object.keys(patch).length === 1 &&
+      "workStreamId" in patch
+    ) {
+      const durable = getDurableTask(id);
+      if (!durable) return { ok: false, error: "no such task" };
+      if (options.commitIf && !options.commitIf(durable)) {
+        return { ok: false, error: COMMIT_PRECONDITION_FAILED };
+      }
+      const targetStreamId = patch.workStreamId ?? null;
+      const moved = this.workStreams
+        ? this.workStreams.movePrunedTask(id, targetStreamId)
+        : movePrunedTaskMembership({
+            taskId: id,
+            targetWorkStreamId: targetStreamId,
+            refreshSession: (sessionId, movedTaskId, streamId) => {
+              this.registry.refreshSessionWorkStream(sessionId, movedTaskId, streamId);
+            },
+          });
+      if (!moved.ok) return moved;
+      return { ok: true, task: getDurableTask(id) ?? { ...durable, workStreamId: targetStreamId, updatedAt: Date.now() } };
+    }
     // Preparation can await tool availability or the plan-storage lock after reading its base
     // row, and writing the prepared row would undo anything written meanwhile, a dispatch
     // included. A dashboard edit prepares once more from the newer row, which re-runs every
@@ -5100,6 +5222,10 @@ export class TaskManager {
       if (current === prepared.base) {
         // Checked in the same synchronous step as the write, so nothing can land in between.
         if (options.commitIf && !options.commitIf(current)) return { ok: false, error: COMMIT_PRECONDITION_FAILED };
+        if (!patch.previewOnly && "workStreamId" in patch && patch.workStreamId !== undefined) {
+          const checked = this.validateExplicitWorkStream(patch.workStreamId);
+          if (!checked.ok) return { ok: false, error: checked.error };
+        }
         if (!patch.previewOnly) this.registry.upsertTask(prepared.task);
         return { ok: true, task: prepared.task, ...(patch.previewOnly ? { before: prepared.base } : {}) };
       }
@@ -5204,6 +5330,13 @@ export class TaskManager {
     // Checked here because only the stored row knows its kind. Taking one off stays allowed.
     if (patch.callSign && !taskKindTakesCallSign(patch.kind ?? t.kind)) {
       return { ok: false, error: RESIDENT_CALL_SIGN_REFUSAL };
+    }
+    if ("workStreamId" in patch) {
+      if (taskKindCreator(patch.kind ?? t.kind) === "resident-launch") {
+        return { ok: false, error: "Resident tasks stay in Default and cannot be moved." };
+      }
+      const checked = this.validateExplicitWorkStream(patch.workStreamId ?? null);
+      if (!checked.ok) return { ok: false, error: checked.error };
     }
     const intent = patch.intent?.trim() ?? t.intent;
     const title = patch.title?.trim();
@@ -5433,6 +5566,7 @@ export class TaskManager {
       // Like model and effort, this is provisioning intent: it can change while shelved
       // and is frozen once the session that will carry the binding has launched.
       workflowId,
+      ...(patch.workStreamId === undefined ? {} : { workStreamId: patch.workStreamId }),
       updatedAt: Date.now(),
     };
     // When the saved prompt's text changed, and only then: the editable intent's carry-over
@@ -5528,6 +5662,10 @@ export class TaskManager {
         };
       }
     }
+    if ("workStreamId" in input.set && input.set.workStreamId !== undefined) {
+      const checked = this.validateExplicitWorkStream(input.set.workStreamId);
+      if (!checked.ok) return { ok: false, error: checked.error };
+    }
     const tasks = prepared.map(({ task }) => task);
     this.registry.upsertTasks(tasks);
     return { ok: true, tasks };
@@ -5599,7 +5737,7 @@ export class TaskManager {
     source: TaskSourceRef,
     expected: SourceContent,
     content: SourceContent,
-    persist: () => void,
+    persist: (kindDefaults: SourceKindDefaults | undefined) => void,
     stillCurrent: () => boolean,
     relates = false,
     /**
@@ -5608,21 +5746,59 @@ export class TaskManager {
      * leaves the stored parent as it is.
      */
     parent?: TaskSourceRef | null,
-  ): Promise<Ok & { refused?: boolean; cycle?: boolean }> {
+    /** A different kind requires the source defaults that describe its current provenance. */
+    kindDefaults?: SourceKindDefaults,
+  ): Promise<Ok & { refused?: boolean; cycle?: boolean; kindRefusal?: boolean }> {
     await this.titling.get(id);
     const task = this.registry.getTask(id);
     if (!task || !canRefreshSourceTask(task) || this.assigningTasks.has(id)
       || taskWorkEpisodeForTask(id) || historicalTaskWorkEpisodeBindingsForTask(id).length > 0) {
       return { ok: false, error: "the task has started, is being assigned, or is no longer in the backlog" };
     }
-    const local = localSourceContent(task, relates ? { sourceId: source.sourceId, tasks: this.sourceRelationTasks(task) } : null);
-    if (task.source?.sourceId !== source.sourceId || task.source.externalId !== source.externalId
+    const readLocal = () => localSourceContent(task,
+      relates ? { sourceId: source.sourceId, tasks: this.sourceRelationTasks(task) } : null,
+      expected.kind !== undefined);
+    const local = readLocal();
+    if (!sameSourceRef(task.source, source)
       || !sameSourceContent(local, expected) || !stillCurrent()) {
       return { ok: false, error: "the task or source changed; sweep again before applying this update" };
     }
     const sourceParent = parent === undefined ? task.sourceParent : parent;
     const changed = !sameSourceContent(local, content)
       || !sameSourceRef(sourceParent, task.sourceParent);
+    const { blockedBy: _blockedBy, kind, ...fields } = content;
+    let kindEdit = task;
+    if (kind !== undefined && kind !== task.kind) {
+      if (!kindDefaults) {
+        return { ok: false, kindRefusal: true, error: "the source did not supply kind provenance" };
+      }
+      const inheritsAgent = kindDefaults.agent === task.agent
+        && task.model === null && task.effort === null && task.advisorModel === null;
+      const inheritsWorkflow = kindDefaults.workflowId === task.workflowId;
+      const agent = inheritsAgent ? resolveTaskAgent(kind) : task.agent;
+      let workflowId = task.workflowId;
+      if (inheritsWorkflow) {
+        try {
+          workflowId = this.prepareCreationPolicy({ kind }).workflowId;
+        } catch (error) {
+          if (error instanceof PlanStoreError) return { ok: false, kindRefusal: true, error: error.message };
+          throw error;
+        }
+      }
+      const prepared = await this.prepareUpdate(id, { kind, agent, workflowId });
+      if (this.registry.getTask(id) !== task || this.assigningTasks.has(id)
+        || taskWorkEpisodeForTask(id) || historicalTaskWorkEpisodeBindingsForTask(id).length > 0
+        || !sameSourceContent(readLocal(), expected) || !stillCurrent()) {
+        return { ok: false, error: "the task or source changed; sweep again before applying this update" };
+      }
+      if (!prepared.ok) return { ...prepared, kindRefusal: true };
+      kindEdit = prepared.task;
+      kindDefaults = {
+        fallback: kindDefaults.fallback,
+        ...(inheritsAgent && { agent }),
+        ...(inheritsWorkflow && { workflowId }),
+      };
+    }
     let dependencies = task.dependencies;
     if (relates && content.blockedBy && !sameSourceContent({ ...local, blockedBy: content.blockedBy }, local)) {
       try {
@@ -5635,10 +5811,9 @@ export class TaskManager {
         throw error;
       }
     }
-    const { blockedBy: _blockedBy, ...fields } = content;
-    const next: Task = { ...task, ...fields, dependencies, sourceParent, updatedAt: Date.now() };
+    const next: Task = { ...kindEdit, ...fields, dependencies, sourceParent, updatedAt: Date.now() };
     const displaced = inTransaction(() => {
-      persist();
+      persist(kindDefaults);
       return changed ? dbUpsertTask(next) : [];
     });
     if (changed) this.registry.publishPersistedTask(next, displaced);
@@ -6361,7 +6536,6 @@ export class TaskManager {
       planSkills: planSkills?.ok ? planSkills.commands : null,
       grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
       workflowEvidence,
-      workflowPullRequestDraft: this.workflowPullRequestDraftEnabledForTask?.(ready),
     });
     // Task shaping on the handover, the second call site beside `Dispatcher.dispatch`: the same
     // input builder and section helper, awaited before the turn is typed. The repository is the
@@ -7762,6 +7936,12 @@ export class TaskManager {
    * whose resources are still tracked must not become a backlog row on top of them.
    */
   async requeue(id: string): Promise<Ok> {
+    // An agent setup task is requeued under its repository's setup lock, so a requeue lands
+    // before or after a Start's or a launch's decision, never between its check and its filing.
+    return withRepoSetupTaskLock(id, () => this.requeueUnlocked(id));
+  }
+
+  private async requeueUnlocked(id: string): Promise<Ok> {
     const t = this.registry.getTask(id);
     if (!t) return { ok: false, error: "no such task" };
     const refusal = taskRequeueRefusal(t);
@@ -7950,7 +8130,7 @@ export class TaskManager {
               const result = applyTaskSettlementInTransaction(db, { settled, expectedStatus: original.status,
                 expectedGeneration: generation, now, fingerprintProjection: projection });
               if (!result.applied) throw new Error("terminal task changed before prune intent");
-              return () => this.registry.publishPersistedTask(settled, result.displaced);
+              return () => this.registry.publishPersistedTask(result.task ?? settled, result.displaced);
             },
           },
         });
@@ -7970,16 +8150,25 @@ export class TaskManager {
     if (task.sessionId && this.supervisor?.handleFor(task.sessionId)) return "task session runtime is still present";
     if (task.hibernation || this.completing.has(task.id) || this.pipelineRecoveries.has(task.id) ||
         worktreeUseReservedIn(paths)) return "checkout is reserved for another operation";
+    return this.checkoutPathUseBlocker(paths, task);
+  }
+
+  leftoverUseBlocker(path: string): string | null {
+    if (!this.registry.sessionsObserved()) return "session discovery has not completed";
+    return this.checkoutPathUseBlocker([canonicalWorktreePath(path)]);
+  }
+
+  private checkoutPathUseBlocker(paths: string[], task?: Task): string | null {
     const { sessions, hiddenCwds } = this.registry.worktreeSessionInventory();
     return checkoutUseBlocker({
-      taskId: task.id,
+      taskId: task?.id ?? "",
       paths,
       sessions: sessions.map((session) => ({
-        id: session.id, ownsTask: this.sessionOwnsTaskResources(session, task), paths: this.sessionCheckoutPaths(session),
+        id: session.id, ownsTask: !!task && this.sessionOwnsTaskResources(session, task), paths: this.sessionCheckoutPaths(session),
       })),
-      episodeSessionId: taskWorkEpisodeForTask(task.id)?.sessionId ?? null,
+      episodeSessionId: task ? taskWorkEpisodeForTask(task.id)?.sessionId ?? null : null,
       hiddenCwds: [...hiddenCwds].map(canonicalWorktreePath),
-      otherTasks: this.registry.listTasks().filter((other) => other.id !== task.id).map((other) => this.taskReservedPaths(other)),
+      otherTasks: this.registry.listTasks().filter((other) => other.id !== task?.id).map((other) => this.taskReservedPaths(other)),
       sdkSessions: listSdkSessions().filter((row) =>
         row.status === null || row.status === "hibernated" || sdkSessionIsLive(row) ||
         this.supervisor?.handleFor(row.id) || sessions.some((session) => session.id === row.id))
@@ -9101,7 +9290,7 @@ export class TaskManager {
       // A refusal means the task moved under this job between the re-read above and the
       // transaction. Nothing was written at all - not half a task update, not a stranded
       // ledger row - and the next pass or the next event reconciles whatever it became.
-      if (result.committed) this.registry.publishPersistedTask(settled, result.displaced);
+      if (result.committed) this.registry.publishPersistedTask(result.task ?? settled, result.displaced);
       return;
     }
 

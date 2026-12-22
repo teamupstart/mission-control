@@ -162,10 +162,12 @@ export interface ShippedHarnessModelChoice extends ModelChoice {
 export const MODEL_CATALOG: Record<AgentType, readonly ShippedHarnessModelChoice[]> = {
   claude: [
     { id: "claude-fable-5-1", label: "Fable 5.1", hint: "most capable, hardest work", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+    { id: "claude-opus-5-6", label: "Opus 5.6", hint: "strong all-rounder", provider: null, contextWindow: LONG_CONTEXT_THRESHOLD, reasoning: true, inputModes: ["text", "image"] },
     { id: "claude-opus-5-5", label: "Opus 5.5", hint: "strong all-rounder", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "claude-fable-5", label: "Fable 5", hint: "previous-generation Fable", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "claude-opus-5", label: "Opus 5", hint: "previous-generation Opus", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "claude-opus-4-8", label: "Opus 4.8", hint: "previous-generation Opus", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+    { id: "claude-sonnet-5-6", label: "Sonnet 5.6", hint: "fast, balanced everyday work", provider: null, contextWindow: LONG_CONTEXT_THRESHOLD, reasoning: true, inputModes: ["text", "image"] },
     { id: "claude-sonnet-5-5", label: "Sonnet 5.5", hint: "near-Opus, cheaper", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "claude-sonnet-5", label: "Sonnet 5", hint: "previous-generation Sonnet", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "claude-haiku-4-5", label: "Haiku 4.5", hint: "fastest, simple tasks", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
@@ -447,7 +449,9 @@ export function defaultWindowForModel(id: string | null | undefined): number {
 
   // The boundary after 2.5 admits patch versions such as 2.5.1 but excludes 2.50.
   const geminiMajor = /^gemini-(\d+)\b/.exec(core)?.[1];
-  if (/^gemini-2\.5\b/.test(core) || Number(geminiMajor) >= 3) return 1_048_576;
+  if (/^gemini-2\.5\b/.test(core) || Number(geminiMajor) >= 3 || /^gemini-pro-orchestrator(?:-|$)/.test(core)) {
+    return 1_048_576;
+  }
   return DEFAULT_CONTEXT_WINDOW;
 }
 

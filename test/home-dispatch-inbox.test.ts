@@ -5,8 +5,9 @@ import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
+import type { WorkflowManager } from "../src/server/workflows/manager.ts";
 import type { InboxRunFacts } from "../src/shared/home-dispatch-inbox.ts";
-import type { WorkflowRunDetail, WorkflowRunStatus } from "../src/shared/workflow.ts";
+import type { WorkflowCommandArtifactDescriptor, WorkflowRunDetail, WorkflowRunStatus } from "../src/shared/workflow.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
@@ -29,7 +30,7 @@ const { reviewerRowsFor, reviewerFailureClass, runChecksFor } = await import("..
 const { setLauncherPrompt } = await import("../src/server/home-dispatch/config.ts");
 const { revisionHashFor } = await import("../src/server/home-dispatch/approval.ts");
 const { buildInbox, globalOf } = await import("../src/server/home-dispatch/inbox.ts");
-const { ladderDetail } = await import("./helpers/workflow-ladder.ts");
+const { LADDER_NODE, attempt, ladderDetail } = await import("./helpers/workflow-ladder.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 
@@ -37,18 +38,25 @@ const registry = new Registry();
 const reviews = new ReviewManager(registry);
 let fakeRuns: unknown[] = [];
 const fakeDetails = new Map<string, WorkflowRunDetail>();
+const readCommandOutput: WorkflowManager["readCommandOutput"] = () => null;
+const fakeWorkflows = {
+  runs: () => fakeRuns,
+  bindingSummaries: () => [],
+  runEndedReason: () => null,
+  run: (id: string) => (fakeDetails.has(id) ? { kind: "found", detail: fakeDetails.get(id) } : { kind: "missing" }),
+  localPlanPublication: () => null,
+  readCommandOutput,
+};
 const app = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
-  workflows: {
-    runs: () => fakeRuns,
-    bindingSummaries: () => [],
-    runEndedReason: () => null,
-    run: (id: string) => (fakeDetails.has(id) ? { kind: "found", detail: fakeDetails.get(id) } : { kind: "missing" }),
-    localPlanPublication: () => null,
-  } as never,
+  workflows: fakeWorkflows as never,
 });
 const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "content-type": "application/json" };
 const cliHeaders = { ...headers, "x-harness-surface": "cli" };
+
+// The daemon's own bridge (src/server/index.ts): a flag change recounts the sessions it affects.
+const stopFlagBridge = flags.onFeatureFlagsChanged((config) => registry.emitFeatureFlags(config));
+after(() => stopFlagBridge());
 
 beforeEach(() => {
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled: true }).ok, true);
@@ -122,7 +130,7 @@ const QUESTION = { id: "q", question: "Keep or delete?", options: [{ id: "keep",
 test("inboxStateFor maps task facts to the seven states and drops what has aged out", () => {
   const now = 10 * 24 * 3600 * 1000;
   const f = (over: Partial<Parameters<typeof shared.inboxStateFor>[0]>) =>
-    shared.inboxStateFor({ taskStatus: "running", enabled: true, hasPending: false, run: null, settledAt: now, now, ...over });
+    shared.inboxStateFor({ taskStatus: "running", enabled: true, hasPending: false, sessionNeedsYou: false, run: null, settledAt: now, now, ...over });
   const run = (status: WorkflowRunStatus, over: Partial<InboxRunFacts> = {}): InboxRunFacts => ({ status, actionWait: null, ...over });
   assert.equal(f({ hasPending: true }), "waiting");
   assert.equal(f({ taskStatus: "dispatching", hasPending: true }), "waiting");
@@ -138,6 +146,10 @@ test("inboxStateFor maps task facts to the seven states and drops what has aged 
   assert.equal(f({ run: run("waiting_for_pr") }), "running", "a run in any other open status is still running");
   assert.equal(f({ hasPending: true, run: run("blocked") }), "waiting", "a pending question comes first");
   assert.equal(f({ taskStatus: "backlog" }), "queued");
+  assert.equal(f({ taskStatus: "backlog", run: run("blocked", { attention: null }) }), "queued");
+  assert.equal(f({ taskStatus: "backlog", run: run("blocked", { attention: {
+    need: "hard", cause: "repair limit", since: 1, stopKey: "limit",
+  } }) }), "blocked");
   assert.equal(f({ taskStatus: "backlog", enabled: false }), "shelved");
   assert.equal(f({ taskStatus: "hibernated" }), "shelved", "a hibernated task is parked until the operator resumes it");
   assert.equal(f({ taskStatus: "hibernated", hasPending: true }), "waiting");
@@ -569,6 +581,63 @@ test("an open run carries its stages and the one it is on; a finished run carrie
   assert.equal((await run()).stages, undefined, "a run whose detail cannot be read has no stage list");
 });
 
+test("the headless Inbox limits stage failure evidence and retained references to the caller's repository", async (t) => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  overrideFeatureFlag(t, "workflow-inbox-cards", true);
+  overrideFeatureFlag(t, "workflow-inbox-stage-ledger", true);
+  const owner = await homeIn("ledger-owner");
+  const other = await homeIn("ledger-other");
+  const taskId = "t-ledger-owner";
+  const sessionId = liveSession("w-ledger-owner");
+  addTask({ id: taskId, status: "running", sessionId, repoRoot: owner.repo, createdAt: 1 }, { surface: "home-session", repo: owner.repo });
+
+  const excerpt = "Type mismatch in the retained check output.";
+  const error = "The repository check could not complete.";
+  const artifact: WorkflowCommandArtifactDescriptor = {
+    id: "retained-typecheck-output", kind: "stdout", retainedBytes: excerpt.length, observedBytes: excerpt.length,
+    droppedBytes: 0, sha256: null, captureState: "complete", availability: "retained", unavailableReason: null,
+  };
+  const detail = ladderDetail("changes");
+  const checked = attempt(LADDER_NODE.typecheck, { state: "error", verdict: null, error, commandArtifacts: [artifact] });
+  detail.run.status = detail.summary.status = "blocked";
+  detail.run.currentPhase = detail.summary.phase = "command_action_required";
+  detail.run.gateState = { nodeId: checked.nodeId, attempts: checked.attempt, failedAttemptId: checked.id, error };
+  detail.summary.attention = { need: "hard", cause: "Command needs operator action", since: 10, stopKey: "ledger-stop" };
+  detail.summary.sessionId = sessionId;
+  detail.summary.repoRoot = owner.repo;
+  detail.binding.sessionRepoRoot = owner.repo;
+  detail.attempts = [checked];
+  fakeRuns = [detail.summary];
+  fakeDetails.set(detail.run.id, detail);
+  const reader = t.mock.method(fakeWorkflows, "readCommandOutput", () => ({ artifact, text: excerpt, nextCursor: null }));
+
+  const read = async (repo: string) => {
+    const res = await get(`/dispatch/inbox?repo=${encodeURIComponent(repo)}`, cliHeaders);
+    assert.equal(res.status, 200, await res.clone().text());
+    const payload = await res.text();
+    const row = HomeDispatchInboxSchema.parse(JSON.parse(payload)).items.find((i) => i.taskId === taskId);
+    assert.ok(row?.run?.attention, "both callers see the blocked run in the global Inbox");
+    return { row, payload };
+  };
+  const sameRepo = await read(owner.repo);
+  assert.equal(sameRepo.row.inThisRepo, true);
+  assert.equal(sameRepo.row.run?.stageLedgerState, "available");
+  const member = sameRepo.row.run?.stageLedger?.stages[0]?.members.find(({ nodeId }) => nodeId === checked.nodeId);
+  assert.ok(member?.failure);
+  assert.equal(member.failure.description, error);
+  assert.equal(member.failure.evidence.excerpt, excerpt);
+  assert.deepEqual(member.failure.artifacts, [{ kind: "stdout", state: "available", id: artifact.id }]);
+
+  const outside = await read(other.repo);
+  assert.equal(outside.row.inThisRepo, false);
+  assert.equal(outside.row.run?.stageLedger, undefined);
+  assert.equal(outside.row.run?.stageLedgerState, undefined);
+  for (const evidence of [error, excerpt, artifact.id]) assert.equal(outside.payload.includes(evidence), false, evidence);
+  assert.deepEqual(reader.mock.calls.map(({ arguments: args }) => args), [
+    [{ runId: detail.run.id, attemptId: checked.id, artifactId: artifact.id, limit: 4096 }, "session"],
+  ]);
+});
+
 test("a blocked run is not hidden by a completed run of the same session in another repository", async () => {
   const h = await homeIn("two-runs");
   const sid = liveSession("w-two-runs");
@@ -876,4 +945,38 @@ test("the global block counts a task with several pending requests as one waitin
   const scoped = await inboxFor(h);
   assert.ok(scoped.items.filter((i) => i.state === "waiting").length >= 2, "the scoped inbox lists each request as its own item");
   assert.equal(globalNow().waiting, waitingBefore + 1, "the global block counts the task once");
+});
+
+test("Needs you counts each verdict once, including sibling repositories, pending questions and taskless runs", async (t) => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  overrideFeatureFlag(t, "workflow-inbox-cards", true);
+  const h = await homeIn("attention");
+  const sid = liveSession("w-attention");
+  addTask({ id: "t-attention", status: "failed", sessionId: sid, updatedAt: 1, repoRoot: h.repo }, null);
+  const stop = (id: string, status: string, need: string, since: number, session = sid) =>
+    runSummary(session, { id, status, repoRoot: join(h.repo, id), updatedAt: since,
+      attention: { need, since, cause: `cause of ${id}`, stopKey: id } });
+  fakeRuns = [
+    stop("stall", "running", "stall", 1),
+    stop("failure", "failed", "failed", 3),
+    stop("owed", "waiting_for_session", "owed", 2),
+    stop("manual", "blocked", "hard", 4, liveSession("w-manual")),
+    runSummary(sid, { status: "blocked", attention: null }),
+  ];
+  const listed = async () => {
+    const inbox = await inboxFor(h);
+    return inbox.needsYou.flatMap(id => {
+      const item = inbox.items.find(i => i.taskId === id)!;
+      if (!item.run?.attention) return [];
+      assert.equal(item.changedAt, item.run.attention.since);
+      assert.equal(item.state, "blocked");
+      return [item.run.blockedReason];
+    });
+  };
+  const expected = ["cause of owed", "cause of failure", "cause of manual", "cause of stall"];
+  assert.deepEqual(await listed(), expected);
+  reviews.create(sid, "input", "Q", "Q?", [QUESTION]);
+  assert.deepEqual(await listed(), expected, "a question cannot hide a workflow");
+  fakeRuns = [runSummary(sid, { status: "blocked", attention: null })];
+  assert.deepEqual(await listed(), []);
 });

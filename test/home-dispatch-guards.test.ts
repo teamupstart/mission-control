@@ -15,7 +15,17 @@ const {
   "POST /voice/listener/form-coverage": formCoverage,
   "POST /api/voice/forms": formExchange,
   "PUT /api/voice/conversation": conversation,
+  "POST /api/voice/conversation/question/cancel": cancelQuestion,
   "GET /api/tours/voice-practice/preferences": practicePreferences,
+  "POST /api/workflow-runs/:id/cancel-and-publish": cancelAndPublish,
+  "GET /api/worktrees/inbox-cleanup/cases": cleanupCases,
+  "GET /api/worktrees/inbox-cleanup/force-choices": cleanupForceChoices,
+  "GET /api/worktrees/inbox-cleanup/history": cleanupHistory,
+  "GET /api/worktrees/inbox-cleanup/operations/:id": cleanupReceipt,
+  "POST /api/worktrees/inbox-cleanup/cancel": cleanupCancel,
+  "POST /api/worktrees/inbox-cleanup/preview": cleanupPreview,
+  "POST /api/worktrees/inbox-cleanup/execute": cleanupExecute,
+  "POST /api/task-sources/:id/sync/resolve": bulkSyncResolve,
   ...oracle
 } = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
 
@@ -24,7 +34,7 @@ test("guard 2: the route oracle's Focus and terminal entries are the ones `main`
   // be a deliberate edit of this table, not a side effect of regenerating the oracle.
   const recorded: Record<string, string> = {
     "GET /api/terminal-targets": "200 fields{targets}",
-    "GET /api/terminals/config": "200 {\"externalSessions\":false,\"multiplexerTerminal\":{\"cmux\":null,\"herdr\":null,\"tmux\":null}}",
+    "GET /api/terminals/config": "200 {\"externalSessions\":false,\"multiplexerTerminal\":{\"cmux\":null,\"herdr\":null,\"herdr-app\":null,\"tmux\":null}}",
     "POST /api/sessions/:id/focus": "404 {\"error\":\"no such session\"}",
     "PUT /api/terminals/config": "400 {\"error\":\"[\\n  {\\n    \\\"code\\\": \\\"custom\\\",\\n    \\\"path\\\": [],\\n    \\\"message\\\": \\\"empty config update\\\"\\n  }\\n]\"}",
   };
@@ -55,9 +65,20 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `POST /dispatch/workflow-fixes` for running a fix a blocked workflow run offers in the inbox.
   // `GET /dispatch/workflow-runs` and `GET /dispatch/workflow-runs/:id` for the workflow band above the Claude Code prompt.
   // `GET /dispatch/retros` for the retro band above the Claude Code prompt.
-  // `POST /dispatch/repo-setup` for a choice pressed on the Claude Code agent setup row (`docs/repo-setup.md`).
-  assert.equal(dispatch.length, 45);
+  // `POST /dispatch/repo-setup` for a choice pressed on the Claude Code agent setup row (`docs/repo-setup.md`),
+  // and `POST /dispatch/repo-setup/pending` for the one read after a registration answered `repoSetupPending`.
+  assert.equal(dispatch.length, 46);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
+  // Pin the recovery routes independently so the digest still checks every pre-existing route.
+  assert.equal(cancelAndPublish, '409 {"code":"feature_disabled","error":"Workflow attention is disabled."}');
+  assert.equal(cleanupCases, '404 {"error":"Cleanup inspection is disabled"}');
+  assert.equal(cleanupForceChoices, '404 {"error":"Cleanup recovery disabled"}');
+  assert.equal(cleanupHistory, '404 {"error":"Cleanup recovery disabled"}');
+  assert.equal(cleanupReceipt, '404 {"error":"Cleanup recovery disabled"}');
+  assert.equal(cleanupCancel, '403 {"error":"forbidden"}');
+  assert.equal(cleanupPreview, '403 {"error":"forbidden"}');
+  assert.equal(cleanupExecute, '403 {"error":"forbidden"}');
+  assert.equal(bulkSyncResolve, '404 {"error":"This feature is disabled.","feature":"task-source-sync-review"}');
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
   assert.equal(pauseCheck, voiceDisabled, "POST /voice/listener/endpoint");
@@ -65,6 +86,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   assert.equal(formCoverage, voiceDisabled, "POST /voice/listener/form-coverage");
   assert.equal(formExchange, voiceDisabled, "POST /api/voice/forms");
   assert.equal(conversation, voiceDisabled, "PUT /api/voice/conversation");
+  assert.equal(cancelQuestion, voiceDisabled, "POST /api/voice/conversation/question/cancel");
   assert.equal(practicePreferences, '200 {"listeningMode":"always-on","playback":true}', "Voice-off practice exposes only the two saved choices");
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
@@ -279,7 +301,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // request that is not a trusted loopback JSON request with 403.
   // Remote Control adds POST /api/sessions/:id/remote-control and /remote-control/terminal, which
   // answer 404 with `remote-control` off (and 403 without the dashboard's own origin once it is on).
-  assert.equal(others.length, 645);
+  // Inbox worktree cleanup Q&A (Phase 3) adds POST /api/worktrees/inbox-cleanup/question, which
+  // refuses a non-loopback request with 403, and adds the `worktree-cleanup-qa` job to GET /api/llm/status.
+  // The Remote Control phone inbox (Phase 5) adds POST /mcp/remote-inbox/list and /answer, which
+  // answer 401 without the MCP token.
+  // Workflow publication retires POST /mcp/pull-request-draft.
+  assert.equal(others.length, 647);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -312,11 +339,26 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
   // `repository-clone` is on by default, so its clone, listing and cancel routes answer in the default
   // build instead of 404 (no route added or removed). The oracle runs against a signed-out fake `gh`.
+  // GET /api/instructions includes the saved resident instructions in the shared document.
   // Actionable worktree cleanup Phase 2 adds POST /api/worktrees/inbox-cleanup (403 without trusted loopback JSON).
   // Remote Control's two session routes answer 404 with `remote-control` off.
   // Workflow attention adds the 15-minute default for inbox.workflowRuns.stallMinutes to GET /api/ui/config.
+  // Inbox worktree cleanup Q&A (Phase 3) adds POST /api/worktrees/inbox-cleanup/question (403 off-loopback)
+  // and registers `worktree-cleanup-qa` in GET /api/llm/status under `automatic-worktree-cleanup`.
+  // Workflow cards add workflowRuns to GET /api/ui/config and workflow-run to POST /api/attention/snoozes.
+  // Actionable worktree cleanup Phase 4 adds `inbox.categories.worktreeCleanup` (default true) to GET /api/ui/config.
+  // The Remote Control phone inbox adds POST /mcp/remote-inbox/list and /answer (401 without the token).
+  // Focused Inbox Phase 5 adds `inbox.automaticSummaries: true` to GET /api/ui/config.
+  // GET /api/ui/config includes the off default for inbox.workflowRuns.alerts.
+  // GET /api/health advertises workflow-text-withdrawals-v1.
+  // GET /api/reports/guidance ships the updated default for requested updates and scouts.
+  // Herdr Desktop adds `herdr-app` to the multiplexer enums (managed-episode resume, pipeline console and
+  // install) and Setup install, `herdr-app-open` to Setup service, and one `flagsKey` character to GET /api/setup/checks.
+  // Hiding mode and detailMode by default updates hiddenDisplayItems and hiddenDisplayItemsSeed (4) in GET /api/ui/config.
+  // GET /api/health advertises inbox-scout-reports-v1 for direct scout submissions to Inbox.
+  // GET /api/inspector/status includes localReviewCapability for Local Inspector readiness.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "f8a6fbb74ed0a7148e1243b978dbf82c1d14233fab7f9f602d4677546c165d94");
+    "37d0e405c7cd1ec534af090529d32bb4a9c1117242ebc69f245066a7bcd51113");
 });
 
 function sourceFiles(dir: string): string[] {

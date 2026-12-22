@@ -10,8 +10,11 @@ export interface GeminiTokenPrice {
   longOutputMultiplier: number;
 }
 
+/** Standard Gemini Pro prompt-token threshold above which long-context per-request rates apply. */
+export const GEMINI_LONG_CONTEXT_THRESHOLD_TOKENS = 200_000;
+
 const LONG_CONTEXT_200K = {
-  longContextAfter: 200_000,
+  longContextAfter: GEMINI_LONG_CONTEXT_THRESHOLD_TOKENS,
   longInputMultiplier: 2,
   longOutputMultiplier: 1.5,
 } as const;
@@ -200,23 +203,74 @@ export function normalizeGeminiTokenUsage(raw: Record<string, unknown>): GeminiT
   };
 }
 
+/** Subset of aggregated multi-turn tokens billed at the >200k long-context per-request tier. */
+export interface GeminiLongContextTokens {
+  input: number;
+  cacheRead: number;
+  output: number;
+  cacheWrite?: number;
+}
+
 /** Value normalized Gemini token counts at Standard API rates, or null for unverified models. */
 export function estimateGeminiCostUsd(
   modelId: string | null | undefined,
-  tokens: Pick<GeminiTokenSplit, "input" | "cacheRead" | "output"> & { cacheWrite?: number },
+  tokens: Pick<GeminiTokenSplit, "input" | "cacheRead" | "output"> & {
+    cacheWrite?: number;
+    longContextTokens?: GeminiLongContextTokens;
+  },
 ): number | null {
   const price = geminiTokenPrice(modelId);
   if (!price) return null;
   if (tokens.cacheRead > 0 && price.cachedInputPerM === null) return null;
 
   const cacheWrite = tokens.cacheWrite ?? 0;
+  const perM = 1_000_000;
+
+  // Multi-turn providers preserve the exact subset of tokens from >200k-prompt turns so
+  // multiple <=200k turns whose sum exceeds 200k are never overcharged at the long-context rate.
+  if (tokens.longContextTokens) {
+    const longInput = tokens.longContextTokens.input;
+    const longCacheRead = tokens.longContextTokens.cacheRead;
+    const longCacheWrite = tokens.longContextTokens.cacheWrite ?? 0;
+    const longOutput = tokens.longContextTokens.output;
+    if (
+      !Number.isFinite(longInput) ||
+      !Number.isFinite(longCacheRead) ||
+      !Number.isFinite(longCacheWrite) ||
+      !Number.isFinite(longOutput) ||
+      longInput < 0 ||
+      longCacheRead < 0 ||
+      longCacheWrite < 0 ||
+      longOutput < 0 ||
+      longInput > tokens.input ||
+      longCacheRead > tokens.cacheRead ||
+      longCacheWrite > cacheWrite ||
+      longOutput > tokens.output
+    ) {
+      return null;
+    }
+    const stdInput = tokens.input - longInput;
+    const stdCacheRead = tokens.cacheRead - longCacheRead;
+    const stdCacheWrite = cacheWrite - longCacheWrite;
+    const stdOutput = tokens.output - longOutput;
+    const longInputMult = price.longContextAfter !== null ? price.longInputMultiplier : 1;
+    const longOutputMult = price.longContextAfter !== null ? price.longOutputMultiplier : 1;
+    return (
+      (stdInput + stdCacheWrite) * price.inputPerM +
+      stdCacheRead * (price.cachedInputPerM ?? 0) +
+      stdOutput * price.outputPerM +
+      (longInput + longCacheWrite) * price.inputPerM * longInputMult +
+      longCacheRead * (price.cachedInputPerM ?? 0) * longInputMult +
+      longOutput * price.outputPerM * longOutputMult
+    ) / perM;
+  }
+
   // Cache writes are billed at the standard prompt input rate for this price snapshot.
   const uncachedInput = tokens.input + cacheWrite;
   const fullInput = uncachedInput + tokens.cacheRead;
   const long = price.longContextAfter !== null && fullInput > price.longContextAfter;
   const inputMultiplier = long ? price.longInputMultiplier : 1;
   const outputMultiplier = long ? price.longOutputMultiplier : 1;
-  const perM = 1_000_000;
 
   return (
     uncachedInput * price.inputPerM * inputMultiplier +

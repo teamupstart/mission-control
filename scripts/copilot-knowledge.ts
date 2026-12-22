@@ -264,7 +264,7 @@ function renderKeyboard(): string {
     const key = action.defaultBinding ? `\`${formatChord(action.defaultBinding)}\`` : "unbound";
     const where = action.group === "global" ? "anywhere" : "with a card selected";
     const gate = action.featureFlag ? ` Needs the \`${action.featureFlag}\` flag.` : "";
-    return `| ${key} | ${cell(action.label)} | ${where} | ${cell(action.description)}${gate} |`;
+    return `|${key}|${cell(action.label)}|${where}|${cell(action.description)}${gate}|`;
   });
   return [
     "These are the shipped defaults. Anyone can rebind any of them in Settings > Keyboard (`#/settings/keyboard`), so when someone's key does not work, ask whether they rebound it. Keys do nothing while you are typing in a field.",
@@ -279,11 +279,11 @@ function renderFlags(): string {
   const rows = [...FEATURE_FLAGS]
     .sort(byLabel((flag) => flag.id))
     .map((flag) => {
-      const stage = flag.stage === "default-on" ? "on by default" : "optIn" in flag && flag.optIn ? "opt-in preview" : "preview";
-      return `| \`${flag.id}\` | ${cell(flag.label)} | ${stage} | ${cell(flag.description)} |`;
+      const stage = flag.stage === "preview" && "optIn" in flag && flag.optIn ? "opt-in preview" : flag.stage;
+      return `|\`${flag.id}\`|${cell(flag.label)}|${stage}|${cell(flag.description)}|`;
     });
   return [
-    "Turn any of these on or off in Settings > Feature flags (`#/settings/feature-flags`); a change applies at once in every window. A preview is off until switched on, or until **Enable all** is on. An opt-in preview stays off under Enable all: only its own switch turns it on.",
+    "Set flags in Settings > Feature flags (`#/settings/feature-flags`). Changes apply in all windows immediately. Previews default off. **Enable all** enables previews. Opt-in previews require their own switch.",
     "",
     "| Flag | Label | Stage | What it does |",
     "| --- | --- | --- | --- |",
@@ -365,6 +365,7 @@ const SCREENS: Record<MissionRoute["page"], readonly { route: MissionRoute; purp
     { route: { page: "residents", skillSources: true }, purpose: "Skill sources residents can use." },
   ],
   "voice-practice": [{ route: { page: "voice-practice" }, purpose: "Voice practice: the hands-on voice tour." }],
+  "work-streams": [{ route: { page: "work-streams" }, purpose: "Manage work streams (`work-streams`)." }],
   // The desktop's floating voice card windows, not a page anyone navigates to.
   "voice-card": [],
 };

@@ -5,7 +5,10 @@ import { isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/h
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import type { WorkStreamSnapshot } from "@shared/work-stream.ts";
+import type { WorkStreamManager } from "./work-streams/manager.ts";
+import { getSessionBoundTask } from "./work-streams/store.ts";
 import { EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE, type WorktreeCleanupAttentionState } from "@shared/worktree-automatic-cleanup.ts";
 import { whatsNewSnapshot } from "./whats-new.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
@@ -23,6 +26,13 @@ import { listAttentionDismissals } from "./attention-dismissals.ts";
 import { listAttentionSnoozes } from "./attention-snoozes.ts";
 import type { Stall } from "@shared/stall.ts";
 import { reportToRead, type ReportItem, type ReportMute } from "@shared/reports.ts";
+import {
+  INBOX_SUMMARY_MAX_CACHED_GROUPS,
+  INBOX_SUMMARY_MAX_RESULT_BYTES,
+  type InboxReplyGroupSummary,
+  type InboxReplySummarySnapshot,
+  type InboxSummaryFallbackReason,
+} from "@shared/inbox/automatic-summaries.ts";
 import {
   MAX_REPLY_DELIVERY_FAILURES,
   type ReplyMute,
@@ -186,6 +196,7 @@ import { launchedSessionMatcher, spawnHasLaunchIdentity, verifiesEmulatorLaunch 
 import type {
   RuntimeMetaRead,
   SdkEvent,
+  SdkRemoteTurn,
   SdkUsage,
   SessionActivityRead,
   WorkCycleSignal,
@@ -849,6 +860,10 @@ const LINE_INPUT_EVENTS = new Set<ServerEvent["type"]>([
   // in a draft comment - the drafts are persisted from the first keystroke - for a fold
   // whose output could not move.
   //
+  // `work_stream_upsert` / `work_stream_remove` are DELIBERATELY absent: the Line reads no
+  // work stream state, and task/session execution changes already reach the Line through
+  // `task_upsert`, `task_remove`, `session_upsert`, and `session_remove`.
+  //
   // What WOULD change the answer is a later phase teaching the Line that a session is
   // blocked on an unanswered review comment. That is attention, not a stage figure, and it
   // reaches the strip through `Session.pendingReviews` and `session_upsert` the way a
@@ -1262,9 +1277,9 @@ export function invalidatesReportCounts(event: ServerEvent): boolean {
     case "attention_dismissals_changed":
     case "settings_restored":
     case "worktree_cleanup_changed":
-      return featureEnabled(INBOX_TITLE_BAR_FLAG_ID);
+      return featureEnabled(INBOX_TITLE_BAR_FLAG_ID) || featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
     case "settings_config_changed":
-      return event.domain === "ui" && featureEnabled(INBOX_TITLE_BAR_FLAG_ID);
+      return event.domain === "ui" && (featureEnabled(INBOX_TITLE_BAR_FLAG_ID) || featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID));
     default:
       return false;
   }
@@ -1306,6 +1321,15 @@ export class Registry extends EventEmitter {
   private readonly steered = new Map<string, SteeredTurn[]>();
   /** The last few receipts per note key, for the conversation's "received" label. */
   private readonly steerReceipts = new Map<string, SteerReceipt[]>();
+  /** The Remote Control turn each driver-run session is running now (`currentRemoteTurn`). */
+  private readonly remoteTurns = new Map<string, SdkRemoteTurn>();
+  /**
+   * The last few `prompt_id`s each session's Remote Control turns carried, and the ones the
+   * operator's own prompt hook already captured into Goal: one phone prompt reaches both the
+   * driver and the settings hook, and is captured once (`captureRemoteTurnPrompt`).
+   */
+  private readonly remotePromptIds = new Map<string, string[]>();
+  private readonly hookCapturedPromptIds = new Map<string, string[]>();
   /**
    * Driverless startup views, kept apart from `sessions` so no live-session consumer can
    * mistake a persisted row for an adopted driver. Bounded by the one startup restore read.
@@ -1367,6 +1391,13 @@ export class Registry extends EventEmitter {
    * `ReplyManager`. Never carries written or spoken text.
    */
   private voiceReplyDeliveryFailures = new Map<string, VoiceReplyDeliveryFailure>();
+  /**
+   * Bounded in-memory validated automatic Inbox Reply summaries (`focused-inbox` Phase 5), owned
+   * by `InboxSummaryScheduler`. Strictly cosmetic: excluded from Line placement and Inbox counts.
+   */
+  private inboxReplySummaries = new Map<string, InboxReplyGroupSummary>();
+  private inboxReplySummaryReasons = new Map<string, InboxSummaryFallbackReason>();
+  private inboxReplySummaryGeneration = 0;
   private tasks = new Map<string, Task>();
   /** Reusable workflow Personas, including archived rows for durable history links. */
   private personas = new Map<string, PersonaView>();
@@ -1816,6 +1847,7 @@ export class Registry extends EventEmitter {
    * Reads what automatic worktree cleanup flagged for the operator, live from its sweep. The
    * sweep holds the one copy; the registry never keeps a second one.
    */
+  private worktreeCleanupSequence = 0;
   private worktreeCleanupAttentionReader: (() => WorktreeCleanupAttentionState) | null = null;
   /** Last Line fold emitted, for the same reason as the two above. */
   private lastLineSummary: LineSummary | null = null;
@@ -1940,7 +1972,8 @@ export class Registry extends EventEmitter {
       pipelineCommissions: this.listPipelineCommissions(),
       pipelineRuns: this.listPipelineRuns(),
     });
-    if (!featureEnabled(INBOX_TITLE_BAR_FLAG_ID)) return counts;
+    if (!featureEnabled(INBOX_TITLE_BAR_FLAG_ID) &&
+        !(featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) && this.workflowRunSummaries().some(run => run.attention))) return counts;
     const inbox = this.inboxFiguresNow();
     return inbox ? { ...counts, inbox } : counts;
   }
@@ -1990,6 +2023,7 @@ export class Registry extends EventEmitter {
       replyMutes: this.listReplyMutes(),
       focusedInbox: featureEnabled(FOCUSED_INBOX_FLAG_ID),
       ...(stalls ? { stalls } : {}),
+      worktreeCleanupAttention: this.worktreeCleanupAttention(),
       ui: getUiConfig(false),
       readDismissals: sources.readDismissals,
       readSnoozes: sources.readSnoozes,
@@ -2083,7 +2117,9 @@ export class Registry extends EventEmitter {
     voiceReplies?: VoiceReplyItem[];
     replyMutes?: ReplyMute[];
     voiceReplyDeliveryFailures?: VoiceReplyDeliveryFailure[];
+    inboxReplySummaries?: InboxReplySummarySnapshot;
     tasks: Task[];
+    workStreams?: WorkStreamSnapshot;
     personas: PersonaView[];
     sessionActions: SessionAction[];
     workflowCommands: WorkflowCommandView[];
@@ -2115,6 +2151,7 @@ export class Registry extends EventEmitter {
     keepAwake: KeepAwakeStatus;
     pause: PauseState;
     storageHealth: StorageHealth | null;
+    worktreeCleanupSequence: number;
     worktreeCleanupAttention: WorktreeCleanupAttentionState;
     latestSettingsRestore: SettingsRestoredEvent | null;
   } {
@@ -2130,7 +2167,9 @@ export class Registry extends EventEmitter {
       voiceReplies: this.voiceRepliesNow(),
       replyMutes: this.listReplyMutes(),
       voiceReplyDeliveryFailures: this.voiceReplyDeliveryFailuresNow(),
+      ...(featureEnabled(FOCUSED_INBOX_FLAG_ID) ? { inboxReplySummaries: this.inboxReplySummarySnapshot() } : {}),
       tasks: this.taskListForReads(),
+      ...(this.workStreams ? (() => { const ws = this.workStreams.snapshot(); return ws ? { workStreams: ws } : {}; })() : {}),
       personas: [...this.personas.values()],
       sessionActions: [...this.sessionActions.values()],
       workflowCommands: [...this.workflowCommands.values()],
@@ -2182,9 +2221,59 @@ export class Registry extends EventEmitter {
       // The held state, pushed by `PauseManager` on every change - two nullable singletons.
       pause: this.pauseState,
       storageHealth: this.storageHealth,
+      worktreeCleanupSequence: this.worktreeCleanupSequence,
       worktreeCleanupAttention: this.worktreeCleanupAttention(),
       latestSettingsRestore: this.latestSettingsRestore,
     };
+  }
+
+  private workStreams: WorkStreamManager | null = null;
+
+  /** Attach the daemon's WorkStreamManager for bounded snapshot reads and live session counts. */
+  setWorkStreams(manager: WorkStreamManager | null): void {
+    this.workStreams = manager;
+  }
+
+  /** Publish a `work_stream_upsert` or `work_stream_remove` frame on the SSE stream. */
+  emitWorkStreamEvent(event: ServerEvent): void {
+    this.emitEvent(event);
+  }
+
+  /** Re-project `Session.task` for every live session (e.g. when `work-streams` toggles live). */
+  resyncAllSessionTasks(): void {
+    for (const [id, observed] of this.sessions) {
+      if (observed.task?.boundToSession && !this.tasks.has(observed.task.id)) {
+        const durable = getSessionBoundTask(id);
+        if (durable && durable.taskId === observed.task.id) {
+          this.refreshSessionWorkStream(id, durable.taskId, durable.workStreamId);
+          continue;
+        }
+      }
+      this.resyncSessionTask(id);
+    }
+  }
+
+  /**
+   * Synchronize a live session's `Session.task.workStreamId` after a durable membership move,
+   * including when its bound terminal task was already pruned from `this.tasks`.
+   */
+  refreshSessionWorkStream(sessionId: string, taskId: string, workStreamId: string | null): void {
+    const observed = this.sessions.get(sessionId);
+    if (!observed) return;
+    if (this.tasks.has(taskId)) {
+      this.resyncSessionTask(sessionId);
+      return;
+    }
+    if (!observed.task?.boundToSession || observed.task.id !== taskId) return;
+    const enabled = featureEnabled(WORK_STREAMS_FLAG_ID);
+    const current = observed.task.workStreamId;
+    if (enabled ? current === workStreamId : current === undefined) return;
+    const nextTask: TaskSummary = { ...observed.task };
+    if (enabled) nextTask.workStreamId = workStreamId;
+    else delete nextTask.workStreamId;
+    const next: Session = { ...observed, task: nextTask };
+    this.sessions.set(sessionId, next);
+    this.emitSession(next);
   }
 
   /** Register the live reader of automatic worktree cleanup's attention state. */
@@ -2209,6 +2298,7 @@ export class Registry extends EventEmitter {
   emitWorktreeCleanupChanged(state: WorktreeCleanupAttentionState): void {
     this.emitEvent({
       type: "worktree_cleanup_changed",
+      sequence: ++this.worktreeCleanupSequence,
       state: featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID) ? state : EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE,
     });
   }
@@ -3285,6 +3375,8 @@ export class Registry extends EventEmitter {
     // strip the way it could forget a call at its own end. The recompute is coalesced and
     // change-gated, so a burst costs one fold and a fold that moved nothing costs no frame.
     if (LINE_INPUT_EVENTS.has(e.type)) this.scheduleLineRecompute();
+    if (e.type === "session_upsert") this.workStreams?.observeSessionUpsert(e.session);
+    else if (e.type === "session_remove") this.workStreams?.observeSessionRemove(e.id);
   }
   private managedViewFor(s: Session): Session["managedEpisode"] {
     const taskId = dbTaskIdForSession(s.id);
@@ -4654,6 +4746,9 @@ export class Registry extends EventEmitter {
         this.emitSession(next);
         return;
       }
+      case "remote_turn":
+        this.applyRemoteTurn(s, evt, now);
+        return;
       case "state":
         this.applyDriverState(
           s,
@@ -4754,6 +4849,8 @@ export class Registry extends EventEmitter {
         // The same exited-then-linger-then-`session_remove` sequence a vanished pane gets.
         // `reason` and `resumable` are the supervisor's to act on (a resumable exit is what
         // a restart relaunches from); the card only ever needed to know it is over.
+        // The running remote turn ends with the session; its prompt ids go with the row (`remove`).
+        this.remoteTurns.delete(id);
         this.beginEviction(s, "runtime_departed");
         return;
     }
@@ -9137,6 +9234,7 @@ export class Registry extends EventEmitter {
       if (key.startsWith(repoPrTargetKey(id, ""))) this.livePrs.delete(key);
     }
     this.announcedPrs.delete(id);
+    this.forgetRemoteTurns(id);
     this.hookSubagents.delete(id);
     this.discoveredIdentity.delete(id);
     this.checkedWarningHomes.delete(id);
@@ -9620,6 +9718,76 @@ export class Registry extends EventEmitter {
   /** The muted Reply speakers, as the snapshot carries them. */
   listReplyMutes(): ReplyMute[] {
     return [...this.replyMutes];
+  }
+
+  /** Publish a validated automatic Inbox Reply summary (`InboxSummaryScheduler` only). */
+  upsertInboxReplySummary(summary: InboxReplyGroupSummary): boolean {
+    if (summary.generation < this.inboxReplySummaryGeneration) return false;
+    const bytes = new TextEncoder().encode(JSON.stringify(summary)).byteLength;
+    if (bytes > INBOX_SUMMARY_MAX_RESULT_BYTES) return false;
+    if (summary.generation > this.inboxReplySummaryGeneration) {
+      this.inboxReplySummaryGeneration = summary.generation;
+    }
+    if (!this.inboxReplySummaries.has(summary.groupKey) && this.inboxReplySummaries.size >= INBOX_SUMMARY_MAX_CACHED_GROUPS) {
+      const oldest = this.inboxReplySummaries.keys().next().value;
+      if (oldest !== undefined) this.inboxReplySummaries.delete(oldest);
+    }
+    this.inboxReplySummaries.set(summary.groupKey, summary);
+    this.inboxReplySummaryReasons.delete(summary.groupKey);
+    this.emitEvent({ type: "inbox_reply_summary_upsert", summary });
+    return true;
+  }
+
+  /** Invalidate one group's derived AI summary and optionally record a safe local fallback reason. */
+  removeInboxReplySummary(groupKey: string, generation: number, reason?: InboxSummaryFallbackReason): boolean {
+    if (generation < this.inboxReplySummaryGeneration) return false;
+    if (generation > this.inboxReplySummaryGeneration) {
+      this.inboxReplySummaryGeneration = generation;
+    }
+    const hadSummary = this.inboxReplySummaries.delete(groupKey);
+    const prevReason = this.inboxReplySummaryReasons.get(groupKey);
+    if (reason) {
+      if (!this.inboxReplySummaryReasons.has(groupKey) && this.inboxReplySummaryReasons.size >= INBOX_SUMMARY_MAX_CACHED_GROUPS) {
+        const oldest = this.inboxReplySummaryReasons.keys().next().value;
+        if (oldest !== undefined) this.inboxReplySummaryReasons.delete(oldest);
+      }
+      this.inboxReplySummaryReasons.set(groupKey, reason);
+    } else {
+      this.inboxReplySummaryReasons.delete(groupKey);
+    }
+    if (!hadSummary && prevReason === reason) return false;
+    this.emitEvent(
+      reason
+        ? { type: "inbox_reply_summary_remove", groupKey, generation, reason }
+        : { type: "inbox_reply_summary_remove", groupKey, generation },
+    );
+    return true;
+  }
+
+  /** Clear all derived Inbox Reply summaries and advance the generation fence. */
+  clearInboxReplySummaries(generation: number): void {
+    const nextGen = Math.max(this.inboxReplySummaryGeneration, generation);
+    const hadAny = this.inboxReplySummaries.size > 0 || this.inboxReplySummaryReasons.size > 0 || nextGen !== this.inboxReplySummaryGeneration;
+    this.inboxReplySummaryGeneration = nextGen;
+    this.inboxReplySummaries.clear();
+    this.inboxReplySummaryReasons.clear();
+    if (hadAny) {
+      this.emitEvent({ type: "inbox_reply_summaries_clear", generation: nextGen });
+    }
+  }
+
+  /** Bounded snapshot of current derived Inbox Reply summaries and safe fallback reason codes. */
+  inboxReplySummarySnapshot(): InboxReplySummarySnapshot {
+    return {
+      generation: this.inboxReplySummaryGeneration,
+      summaries: [...this.inboxReplySummaries.values()],
+      reasons: Object.fromEntries(this.inboxReplySummaryReasons.entries()),
+    };
+  }
+
+  /** Notify in-process listeners (e.g. `InboxSummaryScheduler`) that a session was reset via `resetSession`. */
+  noteSessionReset(sessionId: string): void {
+    this.emit("session_reset", sessionId);
   }
 
   getReview(id: string): ReviewItem | undefined {
@@ -10568,6 +10736,8 @@ export class Registry extends EventEmitter {
           // Present only when the session emits one, so every other card's payload is what it
           // was before work units existed.
           ...(workUnitId ? { workUnitId } : {}),
+          // Exposed while `work-streams` is on so cards and switchers read one source of truth.
+          ...(featureEnabled(WORK_STREAMS_FLAG_ID) ? { workStreamId: t.workStreamId ?? null } : {}),
           // The binding rides with the record, so the card's readers check one against the other.
           ...(shaping ? { shaping, ...(t.shapingDelivery ? { shapingDelivery: t.shapingDelivery } : {}) } : {}),
           // Present only while the task has one, so every other card's payload is unchanged. A
@@ -12615,6 +12785,10 @@ export class Registry extends EventEmitter {
     if (reviewEcho || daemonEcho) return;
     const claim = this.claimHumanFollowUpEcho(s, spec, evt, prompt, now);
     if (claim.kind === "skip") return;
+    // A prompt the operator typed through Remote Control reaches this hook too. Its Remote Control
+    // turn captures it, with the words Claude Code recorded, so it is not captured twice.
+    if (claim.kind !== "capture" && this.isRemoteTurnPrompt(s, evt.promptId, prompt)) return;
+    if (evt.promptId) rememberPromptId(this.hookCapturedPromptIds, s.id, evt.promptId);
     if (claim.kind === "capture") {
       // Claim, capture and mark are one synchronous stretch. The acknowledging door resumes
       // on a later tick, so it sees either the untouched entry or the captured one, and a
@@ -12816,6 +12990,61 @@ export class Registry extends EventEmitter {
   }
 
   /**
+   * The Remote Control turn a driver-run session is running right now (plan section 4): from the
+   * driver's `started` emission until its `endedAt` one, null otherwise. `text` is the prompt
+   * hook's, null until the hook fires, and is never replaced by the transcript's while the turn
+   * runs.
+   */
+  currentRemoteTurn(sessionId: string): SdkRemoteTurn | null {
+    const turn = this.remoteTurns.get(sessionId);
+    return turn ? { ...turn } : null;
+  }
+
+  /**
+   * One `remote_turn` from a session's driver. The turn's working state and `turn_in_progress`
+   * travel on the driver's own `state` and `turn_done` events like any other turn's; this keeps the
+   * current remote turn, and on its ending captures the prompt as the operator's steering.
+   */
+  private applyRemoteTurn(s: Session, evt: Extract<SdkEvent, { kind: "remote_turn" }>, now: number): void {
+    const { kind: _kind, endedAt, ...turn } = evt;
+    if (turn.promptId) rememberPromptId(this.remotePromptIds, s.id, turn.promptId);
+    if (endedAt === undefined) {
+      this.remoteTurns.set(s.id, turn);
+      return;
+    }
+    // Only its own ending clears it: a later phone message may already have started a new turn
+    // while this one's transcript row was being read.
+    if (this.remoteTurns.get(s.id)?.commandUuid === turn.commandUuid) this.remoteTurns.delete(s.id);
+    // The phone inbox completes the answers this turn gave with the device its row named.
+    this.emit("remote_turn_ended", { sessionId: s.id, turn } satisfies RemoteTurnEnded);
+    if (!turn.text) return;
+    // The operator's own prompt hook may have captured these words first (an older bridge, or a
+    // hook that beat the driver's pairing); then they are in Goal already.
+    if (turn.promptId && this.hookCapturedPromptIds.get(s.id)?.includes(turn.promptId)) return;
+    // Accepted when it started, not when it ended: the agent reply it answers sits before the
+    // phone's row, which is written at submission. Endings arrive in start order (the driver's
+    // tracker), so an earlier phone message never lands after a later one.
+    this.captureAcceptedPrompt(s.id, turn.text, noteKeyFor(s), now, turn.startedAt);
+  }
+
+  /**
+   * Whether a prompt the operator's settings hook reported belongs to a Remote Control turn,
+   * which captures it itself. By `prompt_id` when the hook sent one; from a bridge too old to send
+   * it, by the running remote turn whose text it is (or whose text is not known yet).
+   */
+  private isRemoteTurnPrompt(s: Session, promptId: string | undefined, prompt: string): boolean {
+    if (promptId) return this.remotePromptIds.get(s.id)?.includes(promptId) ?? false;
+    const turn = this.remoteTurns.get(s.id);
+    return turn !== undefined && (turn.text === null || turn.text.trim() === prompt.trim());
+  }
+
+  private forgetRemoteTurns(id: string): void {
+    this.remoteTurns.delete(id);
+    this.remotePromptIds.delete(id);
+    this.hookCapturedPromptIds.delete(id);
+  }
+
+  /**
    * Put one accepted human instruction into the runtime-neutral Goal pipeline.
    *
    * Hook adapters decide which hook payload contains a human prompt and SDK callers decide
@@ -12829,6 +13058,11 @@ export class Registry extends EventEmitter {
     prompt: string,
     expectedNoteKey: string,
     now = Date.now(),
+    /**
+     * When the instruction was submitted, if earlier than its capture: a Remote Control turn is
+     * captured when it ends, but its reply context and order are those of its submission.
+     */
+    acceptedAt = now,
   ): SessionGoal | null {
     const s = this.sessions.get(id);
     if (!s || noteKeyFor(s) !== expectedNoteKey) return null;
@@ -12854,8 +13088,8 @@ export class Registry extends EventEmitter {
       : null;
     const patch: GoalPatch = {
       ...(releasesHandoff ? { handoffReleasedAt: now } : {}),
-      latestPromptAcceptedAt: now,
-      ...recentPromptHistory(prev, { revision, digest: promptDigest(raw), acceptedAt: now }),
+      latestPromptAcceptedAt: acceptedAt,
+      ...recentPromptHistory(prev, { revision, digest: promptDigest(raw), acceptedAt }),
       prompt: raw,
       focus: goalLine(raw),
       relationship: null,
@@ -12867,7 +13101,7 @@ export class Registry extends EventEmitter {
       ...(unclearHead ? { resolvedPromptRevision: unclearHead.revision - 1 } : {}),
       pendingPrompts: [
         ...(unclearHead ? [unclearHead] : prev?.pendingPrompts ?? []),
-        { revision, prompt: raw, acceptedAt: now },
+        { revision, prompt: raw, acceptedAt },
       ],
       ...(firstObjective
         ? {
@@ -15313,4 +15547,20 @@ function metaFromStatusLine(ingest: StatusLineIngest, now: number): SessionMeta 
 export function prNumberFromUrl(url: string): number | null {
   const m = /\/pull\/(\d+)/.exec(url);
   return m ? Number(m[1]) : null;
+}
+
+/** `remote_turn_ended`: a Remote Control turn's last `remote_turn`, after its transcript row was read. */
+export interface RemoteTurnEnded {
+  sessionId: string;
+  turn: SdkRemoteTurn;
+}
+
+/** How many `prompt_id`s per session `rememberPromptId` keeps: a phone prompt pairs within seconds. */
+const REMEMBERED_PROMPT_IDS = 32;
+
+/** Remember one `prompt_id` for a session, forgetting its oldest past `REMEMBERED_PROMPT_IDS`. */
+function rememberPromptId(map: Map<string, string[]>, sessionId: string, promptId: string): void {
+  const ids = (map.get(sessionId) ?? []).filter((id) => id !== promptId);
+  ids.push(promptId);
+  map.set(sessionId, ids.slice(-REMEMBERED_PROMPT_IDS));
 }

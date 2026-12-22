@@ -177,13 +177,7 @@ test("static harnesses never discover, while one successful Pi probe is cached f
 
   const first = await service.getCatalogs();
   assert.equal(calls, 1);
-  assert.deepEqual(first.claude.choices, MODEL_CATALOG.claude.map((choice) => ({
-    ...choice,
-    provider: null,
-    contextWindow: null,
-    reasoning: null,
-    inputModes: [],
-  })));
+  assert.deepEqual(first.claude.choices, MODEL_CATALOG.claude);
   assert.equal(first.claude.source, "shipped");
   assert.equal(first.codex.source, "shipped");
   assert.equal(first.pi.source, "live");

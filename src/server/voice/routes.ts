@@ -34,7 +34,7 @@ import { endedOnShutdown, openEndedRequests } from "../http-shutdown.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { createMiddleware } from "hono/factory";
 import {
-  VOICE_CONVERSATION_FLAG, ConversationMutationSchema, ConversationFinishSchema, ConversationPlaybackSchema, ConversationInterruptionSchema,
+  VOICE_CONVERSATION_FLAG, ConversationCancellationSchema, ConversationMutationSchema, ConversationFinishSchema, ConversationPlaybackSchema, ConversationInterruptionSchema,
   heardCaptureMode,
   VOICE_FLAG, VOICE_FORM_FILL_FLAG, VOICE_SURFACE_PLACEMENT_FLAG,
   VOICE_BACKENDS,
@@ -280,6 +280,13 @@ export function registerVoiceRoutes(
     const error = store.conversation.change(parsed.data);
     return error ? c.json({ error }, 409) : c.json({ ok: true });
   });
+  app.post("/api/voice/conversation/question/cancel", gate, requireFeature(VOICE_CONVERSATION_FLAG), limitBody, async c => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    const parsed = await parseBody(c, ConversationCancellationSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
+    const result = store.conversation?.cancelQuestion(parsed.data);
+    return result === "cancelled" ? c.json({ ok: true }) : c.json({ ok: false, inactive: result === "inactive" }, 409);
+  });
   app.get("/api/voice/config", gate, (c) => {
     c.header("Cache-Control", "no-store");
     if (c.req.method === "HEAD") {
@@ -371,6 +378,11 @@ export function registerVoiceRoutes(
     const parsed = await parseBody(c, VoiceConfigPatchSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
     if (!featureEnabled(VOICE_FLAG)) return c.json({ error: "This feature is disabled.", feature: VOICE_FLAG }, 404);
+    if (parsed.data.conversationRouting) {
+      const disabled = disabledFeatureResponse(c, VOICE_CONVERSATION_FLAG);
+      if (disabled) return disabled;
+      if (Object.keys(parsed.data).length !== 1) return c.json({ error: "Enable conversation routing separately." }, 400);
+    }
     const replies = parsed.data.spokenReplies;
     // Playing during a call and keeping lines for after it exclude each other: say so rather than drop the hold.
     const conflict = callRepliesConflict(getVoiceConfig().spokenReplies, replies);

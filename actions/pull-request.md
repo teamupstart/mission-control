@@ -20,7 +20,7 @@ its own repository, and leave the others to theirs.
 
 Write for a reviewer who has not been in this session and will not read the transcript.
 
-Use the repository draft and writing instructions selected by the workflow packet. Follow the
+Write the title and body now using the current instructions for this repository. Follow the
 Pull Request skill's publication contract, including durable proof, required notes, and GitHub
 read-back. Every evidence claim must describe work actually performed and verified.
 
@@ -31,7 +31,7 @@ read-back. Every evidence claim must describe work actually performed and verifi
 - Do not claim evidence that was not produced. "Should work" is not proof.
 - Do not merge, and do not ask for the pull request to be merged. Follow any runtime CI
   follow-through policy supplied with this packet before ending the turn. Without that policy,
-  opening the pull request is the stopping point; this run's final gate reviews it afterwards.
+  verifying publication is the stopping point, and this run's final gate reviews it afterwards.
 - Do not fold another repository's changes into this pull request, and do not skip a repository
   because this one is open. Each is reviewed, gated and merged on its own.
 - Do not add an agent as a commit co-author.

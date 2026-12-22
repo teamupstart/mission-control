@@ -60,14 +60,15 @@ function choice(value: unknown): HarnessModelCatalogChoice | null {
   const resolved = row.resolvedModel;
   const rawId = typeof resolved === "string" ? resolved.replace(/\[1m\]$/i, "") : isModelId ? alias : null;
   if (!rawId || !rawId.startsWith("claude-") || !ModelIdSchema.safeParse(rawId).success) return null;
+  const known = MODEL_CATALOG.claude.find(({ id }) => id === rawId);
   return {
     id: rawId,
     label: text(row.displayName, HARNESS_MODEL_CATALOG_LIMITS.labelChars) ?? modelLabel(rawId) ?? rawId,
     hint: text(row.description, HARNESS_MODEL_CATALOG_LIMITS.hintChars),
     provider: null,
-    contextWindow: null,
-    reasoning: null,
-    inputModes: [],
+    contextWindow: known?.contextWindow ?? null,
+    reasoning: known?.reasoning ?? null,
+    inputModes: known?.inputModes ?? [],
   };
 }
 

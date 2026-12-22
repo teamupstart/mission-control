@@ -37,6 +37,7 @@ import { openFile, type OpenFileOutcome } from "../open-targets/index.ts";
 import { archiveContentDigest, captureArchive, publishBundle, type ArchiveCaptureOutcome } from "./capture.ts";
 import {
   archiveOperationKey,
+  captureSourceRepos,
   scoutOperationKey,
   ArchiveCaptureStore,
   type ArchiveCaptureJob,
@@ -56,6 +57,7 @@ import { allScoutPromptContexts, clearScoutPromptContext } from "../scouts/promp
 import { SUBMIT_SCOUT_ARTIFACTS_TOOL } from "../scouts/submission-tool.ts";
 import type { ScoutSubmissionAuthority } from "../scouts/submission-auth.ts";
 import { removeTree } from "../util/remove-tree.ts";
+import { canonicalWorktreePath } from "../worktrees/path.ts";
 import type { ArchiveSubject, ArchiveTaskGateway } from "./task-gateway.ts";
 
 /**
@@ -363,8 +365,13 @@ export class ArchiveManager {
    * bundle rather than writing a second one.
    */
   async submit(
-    input: { authority: ScoutSubmissionAuthority; submission: ScoutSubmissionInput },
-  ): Promise<ArchiveCaptureResult | { ok: false; status: number; problems: string[] }> {
+    input: {
+      authority: ScoutSubmissionAuthority;
+      submission: ScoutSubmissionInput;
+      /** Delivered under the submission claim, only after a complete capture or verified replay. */
+      sendToInbox?: (sessionId: string, scout: { key: string; title: string; summary: string }) => Promise<string>;
+    },
+  ): Promise<(ArchiveCaptureResult & { reportId?: string }) | { ok: false; status: number; problems: string[] }> {
     if (!this.tasks) {
       return { ok: false, status: 503, problems: ["this build cannot accept scout submissions"] };
     }
@@ -387,7 +394,31 @@ export class ArchiveManager {
             "this report was already published as incomplete and cannot be rewritten; submit the corrected report under a new slug",
           ] };
         }
-        return this.result(outcome);
+        const result = this.result(outcome);
+        if (!input.sendToInbox || !result.ok || !result.archive) return result;
+
+        // Recheck the signed caller after filesystem work. A replay uses the frozen job's
+        // metadata, never a new summary supplied for an already immutable directory.
+        const live = this.tasks!.subjectForSubmission(input.authority);
+        const captured = recorded ?? job;
+        if (!live.ok || !captured.sessionId || live.subject.sessionId !== captured.sessionId ||
+            live.subject.episodeId !== subject.episodeId || result.archive.captureStatus !== "complete") {
+          return { ok: false as const, status: 409, problems: [
+            "The scout was archived, but Inbox delivery requires a complete report and its original live session.",
+          ] };
+        }
+        try {
+          const reportId = await input.sendToInbox(captured.sessionId, {
+            key: result.archive.key, title: captured.title,
+            summary: captured.submission?.summary ?? captured.title,
+          });
+          return { ...result, reportId };
+        } catch (error) {
+          this.log("Scout Inbox delivery failed", { error: String(error), key: result.archive.key });
+          return { ok: false as const, status: 503, problems: [
+            "The scout was archived. Retry the same directory to finish Inbox delivery.",
+          ] };
+        }
       });
     } finally { releaseClaim(); }
   }
@@ -730,6 +761,13 @@ export class ArchiveManager {
   /** The capture job for one task, for tests and diagnostics. Never a durable read path. */
   captureJobsForTask(taskId: string): ArchiveCaptureJob[] {
     return this.captureStore.forTask(taskId);
+  }
+
+  /** An unfinished capture still depends on the original checkout. */
+  hasUnfinishedCapture(path: string): boolean {
+    const checkout = canonicalWorktreePath(path);
+    return this.captureStore.unfinished().some(job =>
+      captureSourceRepos(job).some(repo => repo.root && canonicalWorktreePath(repo.root) === checkout));
   }
 
   /**

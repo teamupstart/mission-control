@@ -514,7 +514,7 @@ function normalizedLabel(text: string): string {
 }
 
 export async function matchAnswer(review: ReviewItem, words: string, allowText: boolean,
-  decider: VoiceDecider, target: SpokenName | null, signal: AbortSignal) {
+  decider: VoiceDecider | null, target: SpokenName | null, signal: AbortSignal) {
   const decisions = review.decisions ?? [];
   if (decisions.length > 1) return null;
   const decision = decisions[0];
@@ -541,13 +541,13 @@ export async function matchAnswer(review: ReviewItem, words: string, allowText: 
     const exact = options.filter(o => normalizedLabel(o.label) === normalized);
     option = exact.length === 1 ? exact[0] : index === undefined ? undefined : options[index];
     if (!option && index !== undefined) return null;
-    if (!option && options.length && decision.multiSelect) {
+    if (decider && !option && options.length && decision.multiSelect) {
       // A checkbox question can take several options, so the model reads each one.
       const filled = await modelCardFill([decision], words, decider, target, signal);
       if (filled === "failed") return "matcher-failed" as const;
       const selection = filled[0];
       if (selection) return { selections: [selection], text: selectionText(decision, selection), label: selectionText(decision, selection, true) };
-    } else if (!option && options.length) {
+    } else if (decider && !option && options.length) {
       const result = await decider.ask([{ kind: "option", text: words, prompt: decision.question,
         options: options.map(o => ({ ...o, detail: o.detail ?? "" })) }], { agents: target ? [target.agent] : [], signal }).catch(() => null);
       if (!result || result.failed) return "matcher-failed" as const;

@@ -143,12 +143,26 @@ boot's Setup and model-catalog probes running in the daemon, multiplying subproc
 work across four workers. `fixture-startup.spec.ts` measures one application navigation while
 checking that the ordinary dashboard preferences still apply.
 
+`live-duration.spec.ts` keeps the dashboard open across the daemon restart. Before clicking
+**Dispatch**, it waits for the new Pi session in the Fleet rail and checks that the fixture's
+stored flags have removed Inbox and Achievements from the title bar. The row proves the
+dashboard received data from the restarted daemon. The toolbar checks cover the controls
+whose disappearance can move Dispatch during the click after a reload.
+
 cmux `capabilities` and Herdr `status server --json` are native CLI health reads. Their fixture
 entry points answer through a small shell launcher; recorded terminal commands and Herdr's
 socket server still run through the existing Node runtime. Herdr's runtime and health reply
 share generated version/protocol metadata. Production probe deadlines remain unchanged.
 `test/e2e-native-terminal-probes.test.ts` drives the production adapters with JavaScript
 startup deliberately refused, covering ready, stopped, denied and incompatible states.
+
+Herdr Desktop is pinned to missing paths for every daemon. A spec opts into the fakes with
+`daemonEnv: { MC_E2E_HERDR_DESKTOP: "1" }`, and adds `MC_E2E_HERDR_DESKTOP_WINDOW: "closed"` to
+start with the window closed. `fake-herdr-desktop.cjs` is installed as `fake-herdr-app` (the CLI
+the daemon execs) and `fake-hc` (the core, started by the fixture on `$MISSION_HOME/hc.sock`). The
+core owns the window, spaces and terminals; the CLI forwards its argv to it. Every app call and
+core request is appended to `herdr-desktop.jsonl` in the record directory, and both refuse a
+socket outside `MISSION_HOME`. `specs/herdr-desktop-backend.spec.ts` drives it on macOS.
 
 An SDK invocation count must be attributed to the selected conversation's checkout. A model
 catalog refresh also starts an SDK subprocess in the temporary directory; it is not a session

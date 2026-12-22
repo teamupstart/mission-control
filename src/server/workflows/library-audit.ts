@@ -16,7 +16,23 @@ export interface LibraryWriteEntry extends WorkflowLibraryWriteRecord {
   sessionId: string;
 }
 
+/**
+ * The audit row could not be written. The write it records is rolled back with it, so a caller
+ * that sees this knows nothing changed; any other exception is a different failure and is not
+ * reported as one.
+ */
+export class LibraryAuditWriteError extends Error {
+  constructor(cause: unknown) {
+    super("The workflow library audit row could not be written.", { cause });
+    this.name = "LibraryAuditWriteError";
+  }
+}
+
 export function logLibraryWrite(entry: LibraryWriteEntry, now = Date.now()): void {
   const { sessionId, ...record } = entry;
-  logEvent(sessionId, now, WORKFLOW_LIBRARY_WRITE_EVENT, record satisfies WorkflowLibraryWriteRecord);
+  try {
+    logEvent(sessionId, now, WORKFLOW_LIBRARY_WRITE_EVENT, record satisfies WorkflowLibraryWriteRecord);
+  } catch (error) {
+    throw new LibraryAuditWriteError(error);
+  }
 }

@@ -201,6 +201,7 @@ test("every field on the form reaches the patch", () => {
     personaId: "persona-reviewer",
     callSign: "Atlas",
     workflowId: "workflow-review",
+    workStreamId: "ws_01JQ8A00000000000000000001",
     grillFirst: true,
     enabled: false,
     dependencies: [{ type: "task", taskId: "prerequisite" }],

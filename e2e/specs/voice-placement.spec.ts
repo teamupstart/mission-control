@@ -26,10 +26,30 @@ async function desktopWith(page: Page, daemon: DaemonHandle, capability: "floati
   await page.goto(daemon.baseURL + "/#/settings/voice");
   await page.reload();
   await openVoiceTab(page, "On screen");
-  expect((await page.request.post(daemon.baseURL + "/voice/shell-report", {
-    headers: { "x-harness-token": voiceToken(daemon) }, data: { capabilities: capability === "both"
-      ? { tray: { available: true }, "floating-windows": { available: true } } : { [capability]: { available: true } } },
-  })).ok()).toBe(true);
+  const report = async () => {
+    expect((await page.request.post(daemon.baseURL + "/voice/shell-report", {
+      headers: { "x-harness-token": voiceToken(daemon) }, data: { capabilities: capability === "both"
+        ? { tray: { available: true }, "floating-windows": { available: true } } : { [capability]: { available: true } } },
+    })).ok()).toBe(true);
+  };
+  await report();
+  return report;
+}
+
+function keepDesktopVoiceReporting(report: () => Promise<void>) {
+  let inFlight: Promise<void> | undefined;
+  const heartbeat = setInterval(() => {
+    if (inFlight) return;
+    inFlight = report().then(() => { inFlight = undefined; });
+    // Keep any rejection for disposal so a failed report cannot silently turn into a lapse.
+    void inFlight.catch(() => clearInterval(heartbeat));
+  }, 5000);
+  return {
+    async [Symbol.asyncDispose]() {
+      clearInterval(heartbeat);
+      await inFlight;
+    },
+  };
 }
 
 test.describe("floating Ask aloud", () => {
@@ -157,7 +177,10 @@ test("reloading the floating pill restores the pending confirmation and its Canc
 });
 
 test("a closed selected popover reopens for a tray request and for the next confirmation", async ({ daemon, dashboard: page }) => {
-  await desktopWith(page, daemon, "both");
+  const report = await desktopWith(page, daemon, "both");
+  // Electron renews its report every five seconds. Without that heartbeat the daemon can
+  // withdraw floating-window support while Chromium is loading the last reopened popover.
+  await using _shell = keepDesktopVoiceReporting(report);
   const opening = page.waitForEvent("popup");
   await page.getByRole("radio", { name: /Tray popover/ }).check();
   const first = await opening;
@@ -257,11 +280,13 @@ for (const placement of ["Toast", "Floating pill", "Tray popover"]) {
     const windowSeconds = 3;
     await setupCards(page, daemon, windowSeconds);
     let surface = page;
+    await using _shell = placement === "Toast" ? null : keepDesktopVoiceReporting(await desktopWith(page, daemon, "both"));
     if (placement !== "Toast") {
-      await desktopWith(page, daemon, "both");
       const opening = page.waitForEvent("popup");
       await page.getByRole("radio", { name: new RegExp(placement) }).check();
       surface = await opening;
+      // The popup event precedes main.tsx's ready signal. Boot the window before starting the three-second countdown.
+      await expect(surface.locator("html")).toHaveClass(/\bvoice-window\b/);
     }
     const id = crypto.randomUUID();
     expect(await (await say(daemon, "Steve, cancel this build check", { id })).json()).toEqual({ accepted: true });

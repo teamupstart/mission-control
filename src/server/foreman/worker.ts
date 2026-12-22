@@ -21,7 +21,7 @@ import {
   PROMPTED_DECISION_GAP_PATH_MAX,
   PROMPTED_DECISION_SUMMARY_MAX,
 } from "@shared/protocol.ts";
-import { taskCompletionContract } from "@shared/task-completion.ts";
+import { taskCompletionContract, workflowEvidenceRegistrationRequired } from "@shared/task-completion.ts";
 import { planPublicationStillCurrent, withPlanPublicationGuard } from "./plan-publication.ts";
 import { recordCompletionDecision } from "./decision-log.ts";
 import type {
@@ -42,6 +42,7 @@ import { activePaneDialog, reportBucket, settledIdle } from "@shared/session.ts"
 import {
   ForemanClient,
   WrapupAnswerError,
+  describeWrapupWriteFailure,
   foremanClaudeTransportFallback,
   foremanCodexTransportFallback,
   foremanGeminiTransportFallback,
@@ -1607,6 +1608,7 @@ interface ShipRecoveryCandidate {
   diff: SessionDiff;
   decision: Exclude<ShipShepherdDecision, { kind: "skip" }>;
   workflowEvidenceEligible: boolean;
+  artifactAggregateBlocked?: boolean;
 }
 
 /** Resolve the worker's advisory recovery snapshot through one shared set of reads. */
@@ -1658,6 +1660,7 @@ async function resolveShipRecoveryCandidate(
     humanOwnsSession: shipRecoveryHumanOwnsSession(session, sessions),
     workflowOwnsSession: activeWorkflowOwnsSession(workflowRuns),
     workflowEvidenceEligible: evidence.registrationEligible,
+    artifactAggregateBlocked: evidence.artifactAggregateBlocked,
     hasTaskOwnedOpenPr: followupPrs(session).length > 0,
     planStartsWorkflowOnCompletion: planStartsWorkflow,
     diffHasChanges: diff.filesChanged > 0 || diff.insertions > 0 || diff.deletions > 0,
@@ -1673,6 +1676,7 @@ async function resolveShipRecoveryCandidate(
   return decision.kind === "skip" ? null : {
     session, task, queue, diff, decision,
     workflowEvidenceEligible: evidence.registrationEligible,
+    artifactAggregateBlocked: evidence.artifactAggregateBlocked,
   };
 }
 
@@ -1743,6 +1747,7 @@ async function runShipShepherd(
               standardsTruncated: standards.truncated,
               completionContract: taskCompletionContract(task.kind, task.workflowId !== null, task.planPolicy?.storage)!,
               workflowEvidenceEligible: candidate.workflowEvidenceEligible,
+              artifactAggregateBlocked: candidate.artifactAggregateBlocked,
               idleMinutes: (Date.now() - (session.lastActivity ?? session.firstSeen)) / 60_000,
               priorRecoverySummary: queue?.promptedRecovery?.payloadSummary ?? null,
             }, ...roleModelOptions(cfg, "review")), "ship-recovery");
@@ -1873,6 +1878,7 @@ async function deliverShipRecovery(
     || !freshQueue
     || !freshEvidence
     || freshEvidence.registrationEligible !== candidate.workflowEvidenceEligible
+    || freshEvidence.artifactAggregateBlocked !== candidate.artifactAggregateBlocked
     || !isLeader
     || !freshCfg.enabled
     || !freshCfg.keepShipTasksMoving
@@ -2563,7 +2569,7 @@ function promptedEvidenceSnapshot(evidence: WorkflowSessionEvidenceList, episode
     .sort((a, b) => a.id.localeCompare(b.id))
     .map(({ updatedAt: _updatedAt, ...item }) => item);
   const excludedCount = items.length === 0 ? evidence.images.length + evidence.artifacts.length : 0;
-  return JSON.stringify([evidence.continuation, excludedCount, items]);
+  return JSON.stringify([evidence.continuation, evidence.artifactAggregateBlocked, excludedCount, items]);
 }
 
 /**
@@ -2619,6 +2625,7 @@ function promptedRegisteredEvidence(
   ].sort((a, b) => a.item.metadata.createdAt - b.item.metadata.createdAt || a.id.localeCompare(b.id));
   return {
     registrationEligible: staged.registrationEligible,
+    artifactAggregateBlocked: staged.artifactAggregateBlocked === true,
     excludedCount: staged.images.length + staged.artifacts.length - items.length,
     continuationStatus: staged.continuation?.episodeKey === episodeKey ? staged.continuation.status : undefined,
     items: items.map(({ item }) => item), totalCount: items.length, truncated: false,
@@ -3008,8 +3015,11 @@ export async function processPromptedWrapup(
     return false;
   }
 
+  const registrationRequired = registeredEvidence && workflowEvidenceRegistrationRequired(
+    registeredEvidence.registrationEligible, registeredEvidence.artifactAggregateBlocked,
+  );
   // A clean model answer cannot turn excluded registrations into completion proof.
-  if (registeredEvidence?.registrationEligible && registeredEvidence.excludedCount &&
+  if (registrationRequired && registeredEvidence.excludedCount &&
       registeredEvidence.totalCount === 0 && !result.verdict.gaps.some(gap => gap.severity === "blocking")) {
     result.verdict.complete = false;
     result.verdict.summary = "Earlier registrations require verified evidence for the current completion contract.";
@@ -3027,9 +3037,9 @@ export async function processPromptedWrapup(
     result.verdict.complete
     && registeredEvidence
     && registeredEvidence.registrationEligible
-    && registeredEvidence.totalCount > 0
-    // A revalidated prior packet can support an ordinary clean verdict. Only registration
-    // in this episode authorizes the separate fallback for still-unverified work.
+    && (registeredEvidence.totalCount > 0 || !registrationRequired)
+    // A revalidated prior packet can support an ordinary clean verdict. The fallback
+    // needs a registration or a daemon-recorded capacity refusal in this episode.
     && registeredEvidence.continuationStatus !== "revalidated"
     && blockingGaps.length > 0
     && blockingGaps.every((gap) => gap.kind === "unverified"),
@@ -3076,6 +3086,10 @@ export async function processPromptedWrapup(
       }));
       log(`${session.name}: workflow claimed prompted completion for run ${claim.result.runId}`);
       return true;
+    }
+    if (registeredEvidence?.artifactAggregateBlocked && claim.result.reason === "no_binding") {
+      log(`${session.name}: prompted wrap-up held - the workflow owning the text refusal could not claim it`);
+      return false;
     }
     if (registeredEvidence?.continuationStatus === "revalidated" && claim.result.reason === "no_binding") {
       log(`${session.name}: prompted wrap-up held - the workflow owning the revalidated evidence could not claim it`);
@@ -3259,12 +3273,17 @@ export async function processPromptedWrapup(
     // above is the recovery, and this must not throw over the top of an injection failure
     // the caller is already reporting.
     log(`${session.name}: could not send the prompted wrap-up (${String(err)}) - asking instead`);
-    await client.markWrapupAsked(current.session.id, { clearAnswer: true }).catch(() => {});
+    // A lost response can hide a committed ask. Replaying it could clear a newer answer.
+    await client.markWrapupAsked(current.session.id, { clearAnswer: true }).catch((error: unknown) => {
+      log(`direct handoff recovery ask failed (${describeWrapupWriteFailure(error)})`);
+    });
     await client.markPromptedHandoffUndelivered(
       current.session.id,
       current.candidate.logicalKey,
       current.candidate.generation,
-    );
+    ).catch((error: unknown) => {
+      log(`direct handoff correction failed (${describeWrapupWriteFailure(error)})`);
+    });
     return true;
   }
 

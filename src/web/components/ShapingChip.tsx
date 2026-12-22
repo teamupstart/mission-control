@@ -7,6 +7,8 @@ import {
   formatShapingDuration,
   shapingEntriesLabel,
   type ShapingReply,
+  shapingOverlapLeftOut,
+  shapingOverlapWords,
   type ShapingShaperSummary,
   type ShapingSkillSummary,
   type TaskShaping,
@@ -94,6 +96,27 @@ const ORIGIN_WORDS: Record<ShapingShaperSummary["origin"], string> = {
   registered: "registered",
   discovered: "found on disk",
 };
+
+/**
+ * What comparing the task's repositories came to, in words, with what was left out listed under
+ * it. Draws nothing for a task with one repository, whose record carries no comparison. The card,
+ * the viewer and the dry run all draw this one component, so they cannot word it differently.
+ */
+export function OverlapNote({ record }: { record: Pick<TaskShaping, "overlap" | "shapers"> }): React.JSX.Element | null {
+  const words = shapingOverlapWords(record);
+  if (!words) return null;
+  const left = shapingOverlapLeftOut(record.overlap);
+  return (
+    <>
+      <p className="task-context-note" role="note">{words}</p>
+      {left.length > 0 && (
+        <ul className="task-context-left-out" aria-label="Left out because not every repository chose it">
+          {left.map((phrase, at) => <li key={at}>{phrase}</li>)}
+        </ul>
+      )}
+    </>
+  );
+}
 
 /**
  * The session header's one mark for task shaping: an amber ◬, drawn only while this session's
@@ -298,6 +321,7 @@ export function ShapingViewer({
             {record.limit ? ` (${record.limit.reason}, so the section had ${record.limit.bytes} bytes).` : "."}
           </p>
         )}
+        <OverlapNote record={record} />
         <ShapingViewerTabs tabs={tabs} current={shown} onChoose={setTab} />
         <ShapingViewerPanel tab={shown}>
           {shown === "delivered" ? (

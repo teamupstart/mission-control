@@ -803,19 +803,23 @@ interface HarnessCapabilitiesBase {
   /** Outside the ordinary harness pickers: supports only a plain-text interactive launch. */
   interactiveDispatchOnly?: true;
   /**
+   * Mission MCP calls registered for this harness's own launch and resume, and only those. Distinct
+   * from `missionTools`: a harness that declares this carries no Mission tool vocabulary, so task
+   * kinds, ensembles, pipelines and residents that require `missionTools` stay unavailable on it.
+   */
+  scopedMissionMcp?: { calls: readonly string[] };
+  /**
    * The runtimes this harness can be driven over, in preference order.
    *
    * Pure data, and here rather than beside the driver, because the BROWSER asks it: the
-   * Harnesses panel draws a runtime control only for a harness that offers more than
-   * `terminal`, and it cannot import a spec that spawns a subprocess. `terminal` is on
-   * every entry - a harness we cannot type at is not a harness (`ControlSpec` is not
-   * nullable for the same reason).
+   * Harnesses panel uses this list to describe runtime availability. The first runtime
+   * is the fallback for missing or unusable stored choices.
    *
    * `"sdk"` here and `HARNESSES[a].sdk !== null` are ONE FACT IN TWO FILES, the treatment
    * `GOAL_UNSUPPORTED` gets: `harness-sdk.test.ts` fails until they agree, so a capability
    * cannot advertise a driver that does not exist and a driver cannot ship invisible.
    */
-  runtimes: readonly SessionRuntime[];
+  runtimes: readonly [SessionRuntime, ...SessionRuntime[]];
   /**
    * Can this harness's CLI reopen a conversation it already holds?
    *
@@ -893,6 +897,10 @@ export type HarnessCapabilities = HarnessCapabilitiesBase & ModelDiscoverySpec;
 export const CLAUDE_SKILLS: SkillsSpec & { reloadCommand: string } = {
   reloadCommand: "/reload-skills",
   reloadIdleSource: "hooks",
+  // Terminal sessions take `/reload-skills` via the pane reloader. Embedded SDK sessions watch
+  // their `--add-dir` / skills folders live (measured on Claude Code 2.1.341+) and never receive
+  // keystroke or turn-injected `/reload-skills` commands.
+  reloadRuntimes: ["terminal"],
   // The shipped spelling, unchanged: a skill is a slash command, and the bare command
   // submits. Claude also verifies its own submits (`pastePlaceholder` is non-null here),
   // so this line does not have to survive a single unverified Enter the way Codex's does.
@@ -1357,6 +1365,9 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     skills: {
       reloadCommand: "/reload",
       reloadIdleSource: "transcript",
+      // Embedded Pi's SDK `prompt()` runs only extension commands, not `/reload`, so only
+      // terminal Pi sessions receive the reload nudge (`sessionSkills.delivery.sdk.liveReload: false`).
+      reloadRuntimes: ["terminal"],
       // Verified against pi 0.81.0: a skill is a NAMESPACED slash command, `/skill:<name>`
       // (its own completion menu offers `skill:probe-echo` for a skill named
       // `probe-echo`), and the bare command submits - pi's completion menu opens on typed
@@ -1580,6 +1591,9 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     id: "factory",
     previewFlag: FACTORY_DROID_PREVIEW_FLAG_ID,
     interactiveDispatchOnly: true,
+    // Attributed reporting only: none of these reads another session or changes a task, and Document
+    // dispatch needs none of them. Droid asks the operator before each call (autonomy "off").
+    scopedMissionMcp: { calls: ["report_status", "report_blocker", "clear_blocker"] },
     sdkDriverStoppable: true,
     residentCompaction: null,
     builtinToolAllowlist: null,
@@ -1886,23 +1900,14 @@ export function interruptUnsupportedWhy(
  *
  * The ONE narrowing gate for the persisted choice, shared by the dispatcher and the
  * settings panel so the daemon and the card cannot disagree about which runtime is in
- * force. Falls back to `"terminal"` in both failure cases when the harness offers it, the path
- * this app shipped on, and otherwise to the harness's own first runtime: Gemini runs on
- * `agy acp` alone, so a saved `terminal` choice from the Gemini CLI era reads as `sdk`.
- *
- * The unsupported case is not hypothetical bookkeeping. A toggle stored while a harness had
- * a driver, read back by a build where that driver was removed, must dispatch into a
- * terminal and SAY it did - silently launching the other runtime is a session that behaves
- * nothing like the operator's last instruction. `unsupported` carries the stored choice so
- * every surface can say so.
+ * force. A missing, unknown, or unsupported choice falls back to the first runtime the
+ * harness supports. Retain unknown and unsupported choices so callers can explain the fallback.
  */
 export function resolveSessionRuntime(
   agent: AgentType,
   stored: string | null | undefined,
 ): ResolvedSessionRuntime {
-  const fallback: SessionRuntime = harnessOffersRuntime(agent, "terminal")
-    ? "terminal"
-    : HARNESS_CAPABILITIES[agent].runtimes[0] ?? "terminal";
+  const fallback = HARNESS_CAPABILITIES[agent].runtimes[0];
   const known = SESSION_RUNTIMES.find((r) => r === stored);
   if (!known) {
     return { runtime: fallback, unknown: stored ? stored : null, unsupported: null };
@@ -2044,6 +2049,40 @@ export function supportsSdkSkillInvocation(agent: AgentType, name: string): bool
  */
 export function skillsAgents(): AgentType[] {
   return AGENT_TYPES.filter((a) => !!HARNESS_CAPABILITIES[a].skills?.reloadCommand);
+}
+
+/**
+ * The reload command owed to a live session on `(agent, runtime)`, or null when this runtime
+ * watches its skills directory itself (Codex; Claude Code SDK) or loads skills only at launch
+ * (Gemini; Pi SDK).
+ *
+ * The single reader of `SkillsSpec.reloadCommand` and `SkillsSpec.reloadRuntimes`, shared by
+ * the reload loop (`src/server/skills/reload.ts`) and the required-skill gate
+ * (`src/server/skills/invoke.ts`) so the gate never waits on a reload the loop will not send.
+ */
+export function skillReloadCommand(agent: AgentType, runtime: SessionRuntime): string | null {
+  const skills = HARNESS_CAPABILITIES[agent].skills;
+  if (!skills?.reloadCommand) return null;
+  if (skills.reloadRuntimes && !skills.reloadRuntimes.includes(runtime)) return null;
+  return skills.reloadCommand;
+}
+
+/**
+ * Whether a live session on `(agent, runtime)` loads skills only at launch (neither watches
+ * its skill folder live nor accepts a reload command).
+ *
+ * Read from `sessionSkills.delivery[runtime].liveReload` when declared, falling back to
+ * `skills.loadsAtLaunchOnly`. The reload loop never targets these sessions, and if skills
+ * change after the session started, `requiredSkillCommand` asks for a session restart instead
+ * of waiting for a reload command that cannot run or sending an unloaded skill.
+ */
+export function skillLoadsAtLaunchOnly(agent: AgentType, runtime: SessionRuntime): boolean {
+  const caps = HARNESS_CAPABILITIES[agent];
+  if (!caps.skills) return false;
+  if (skillReloadCommand(agent, runtime) !== null) return false;
+  const delivery = caps.sessionSkills?.delivery[runtime];
+  if (delivery) return !delivery.liveReload;
+  return caps.skills.loadsAtLaunchOnly === true;
 }
 
 /**

@@ -1937,3 +1937,54 @@ for (const agent of ["claude", "codex", "pi"] as const) {
     assert.equal(ready(), false, "an update cannot follow the final proposal");
   });
 }
+
+test("codex: scan continuation carries generation and mixed-provider state across polls without leaking prior turns", async () => {
+  const { append, deliver, finals, scan, stage } = await nativeReplyFixture("codex");
+
+  // 1. Multi-poll continuation: context + start + user on poll 1, final on poll 2.
+  const id1 = "codex-multipoll-gen";
+  const prompt1 = deliver(id1, "explicit", "Check build");
+  append({ type: "turn_context", payload: { turn_id: "t1", model_provider: "openai", model: "gpt-5" } });
+  append({ type: "event_msg", payload: { type: "task_started", turn_id: "t1" } });
+  append({ type: "event_msg", payload: { type: "user_message", turn_id: "t1", message: prompt1 } });
+  scan();
+  assert.equal(finals.length, 0);
+  stage(id1, undefined, "Build passed.", "information");
+  append({ type: "event_msg", payload: { type: "agent_message", turn_id: "t1", message: "Build passed." } });
+  append({ type: "event_msg", payload: { type: "task_complete", turn_id: "t1", last_agent_message: "Build passed." } });
+  scan();
+  assert.equal(finals.length, 1);
+  assert.deepEqual(finals[0]!.final.generation, { provider: "openai", model: "gpt-5", endpoint: null });
+  assert.equal(finals[0]!.final.mixedProviders, undefined);
+
+  // 2. Provider change across poll boundary sets mixedProviders.
+  const id2 = "codex-multipoll-mixed";
+  const prompt2 = deliver(id2, "explicit", "Check deploy");
+  append({ type: "turn_context", payload: { turn_id: "t2", model_provider: "openai", model: "gpt-5" } });
+  append({ type: "event_msg", payload: { type: "task_started", turn_id: "t2" } });
+  append({ type: "event_msg", payload: { type: "user_message", turn_id: "t2", message: prompt2 } });
+  scan();
+  stage(id2, undefined, "Deploy passed.", "information");
+  append({ type: "turn_context", payload: { turn_id: "t2", model_provider: "openrouter", model: "gpt-5", base_url: "https://proxy.example/v1" } });
+  append({ type: "event_msg", payload: { type: "agent_message", turn_id: "t2", message: "Deploy passed." } });
+  append({ type: "event_msg", payload: { type: "task_complete", turn_id: "t2", last_agent_message: "Deploy passed." } });
+  scan();
+  assert.equal(finals.length, 2);
+  assert.equal(finals[1]!.final.mixedProviders, true);
+
+  // 3. Prior turn context (with endpoint) must not leak into a later turn that has no context.
+  const id3 = "codex-prior-turn-no-leak";
+  const prompt3 = deliver(id3, "explicit", "Check release");
+  append({ type: "turn_context", payload: { turn_id: "t-old", model_provider: "openai", model: "gpt-5", base_url: "https://old-proxy.example/v1" } });
+  append({ type: "event_msg", payload: { type: "task_started", turn_id: "t-old" } });
+  append({ type: "event_msg", payload: { type: "task_started", turn_id: "t-new" } });
+  append({ type: "event_msg", payload: { type: "user_message", turn_id: "t-new", message: prompt3 } });
+  scan();
+  stage(id3, undefined, "Release ready.", "information");
+  append({ type: "event_msg", payload: { type: "agent_message", turn_id: "t-new", message: "Release ready." } });
+  append({ type: "event_msg", payload: { type: "task_complete", turn_id: "t-new", last_agent_message: "Release ready." } });
+  scan();
+  assert.equal(finals.length, 3);
+  assert.equal(finals[2]!.final.generation, undefined);
+  assert.equal(finals[2]!.final.mixedProviders, undefined);
+});

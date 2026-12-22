@@ -66,15 +66,8 @@ const HELD_TURN_MS = Number(process.env.MC_E2E_CODEX_HELD_TURN_MS ?? 5_000);
 /** A longer hold, for a spec that queues two messages behind a busy turn. */
 const REVIEW_HELD_TURN = "hold the current turn open for queued review setup";
 const REVIEW_HELD_TURN_MS = 15_000;
-/**
- * Hold only the native resume handshake, so a restart spec can observe the daemon while
- * the driver is genuinely not yet adoptable. The default is zero and leaves every other
- * spec byte-for-byte on the existing timing path.
- */
-const RESUME_DELAY_MS = Math.max(
-  0,
-  Number(process.env.MC_E2E_CODEX_RESUME_DELAY_MS ?? 0) || 0,
-);
+/** A restart spec can hold thread/resume until it creates this file. Unset, resume is immediate. */
+const RESUME_RELEASE_FILE = process.env.MC_E2E_CODEX_RESUME_RELEASE_FILE;
 /**
  * The reasoning effort this Codex records in its rollout, or unset for the default fake.
  *
@@ -322,6 +315,7 @@ function codexWorkflowAnswer(prompt) {
       verdict: "fail",
       summary: "Deterministic Codex e2e objection",
       requestedChanges: [{
+        basis: "substantive",
         title: "E2E Codex requested change",
         rationale: "This Codex reviewer is scripted to object",
         evidence: [{ kind: "goal", quote: "deterministic e2e evidence" }],
@@ -377,6 +371,12 @@ if (process.argv[2] === "exec") {
     process.stdin.on("data", (chunk) => chunks.push(chunk));
     process.stdin.on("end", async () => {
       const prompt = Buffer.concat(chunks).toString("utf8");
+      if (prompt.includes("E2E_PERSONA_CONNECTION_LOST")) {
+        process.stdout.write(JSON.stringify({ type: "turn.failed", error: { message: "Connection reset: fixture provider" } }) + "\n");
+        process.exitCode = 1;
+        done();
+        return;
+      }
       if (prompt.includes("fallback fixture") && existsSync(join(homedir(), "form-fallback"))) {
         writeFileSync(join(homedir(), "form-codex-turn"), prompt);
         while (!existsSync(join(homedir(), "form-release"))) await new Promise(resolve => setTimeout(resolve, 25));
@@ -1186,8 +1186,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         });
         recordResumePhase("completed");
       };
-      if (RESUME_DELAY_MS > 0) setTimeout(finishResume, RESUME_DELAY_MS);
-      else finishResume();
+      if (!RESUME_RELEASE_FILE) {
+        finishResume();
+        return;
+      }
+      const poll = setInterval(() => {
+        if (!existsSync(RESUME_RELEASE_FILE)) return;
+        clearInterval(poll);
+        finishResume();
+      }, 25);
+      // If the daemon closes stdin during teardown, the gate must not keep the fake alive.
+      poll.unref();
       return;
     }
     case "turn/start": {

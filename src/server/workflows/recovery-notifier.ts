@@ -1,7 +1,8 @@
+import { workflowStageLedgerEnabled } from "./stage-ledger.ts";
 import { workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
 import type { ReviewItem } from "@shared/types.ts";
 import type { WorkflowBinding, WorkflowRunDetail } from "@shared/workflow.ts";
-import { WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
   recoveryChoicesFor,
   recoveryKeysIn,
@@ -51,9 +52,17 @@ export class WorkflowRecoveryNotifier {
     return (this.deps.enabled ?? (() => featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID)))();
   }
 
+  /** Sweep even without a run publication, including on startup with the preview already on. */
+  withdrawReplaced(): void {
+    if (!featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID)) return;
+    this.withdrawStale(null, this.deps.reviews()?.openAsks() ?? [], null);
+  }
+
   /** Evaluate one run. Never throws: the state change it reports has already committed. */
   consider(runId: string): void {
     try {
+      const cards = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
+      if (cards) this.withdrawReplaced();
       if (!this.enabled()) return;
       // Cheap reads first: publication runs on every state change of every run, and the full
       // detail is only worth building for a stopped run or one with a question still open.
@@ -66,7 +75,7 @@ export class WorkflowRecoveryNotifier {
       const sessionId = binding ? this.owningSession(binding) : null;
       // Every session's questions for this run, not only the owner's: a session with Control other
       // sessions files its question in its own inbox, and it must go when the dashboard answers.
-      const questions = this.openQuestionsFor(run.id);
+      const questions = cards ? [] : this.openQuestionsFor(run.id);
       if (!(run.status === "blocked" && sessionId) && questions.length === 0) return;
       // Nothing to withdraw, and no note this evaluation could send: there is no outbox, or this
       // stop's note is already queued. Return before building the run detail, which reads every
@@ -76,8 +85,8 @@ export class WorkflowRecoveryNotifier {
         || this.deps.store.recoveryNoteRecorded(run.id, run.currentPhase, this.deps.store.currentRound(run.id)))) return;
       const result = this.deps.run(runId);
       if (result.kind !== "found") return;
-      const choices = recoveryChoicesFor(result.detail);
-      this.withdrawStale(run.id, questions, choices?.ask ? choices.key : null);
+      const choices = recoveryChoicesFor(result.detail, cards, workflowStageLedgerEnabled());
+      if (!cards) this.withdrawStale(run.id, questions, choices?.ask ? choices.key : null);
       if (choices && sessionId) this.noteOnce(sessionId, result.detail, choices);
     } catch (error) {
       workflowLog("warn", {
@@ -126,18 +135,21 @@ export class WorkflowRecoveryNotifier {
   /**
    * Withdraw the session's open recovery questions for this run that name a stop it has left.
    *
+   * A null run id replaces every marked message with the preview card. Otherwise,
    * "First answer wins": the operator choosing in the dashboard changes the run, the run is
    * published, and the question that offered the old stop goes away. A question for the CURRENT
    * stop stays. A call-mode question cannot be withdrawn by contract, and is left to its call.
    */
-  private withdrawStale(runId: string, questions: readonly ReviewItem[], currentKey: string | null): void {
+  private withdrawStale(runId: string | null, questions: readonly ReviewItem[], currentKey: string | null): void {
     const reviews = this.deps.reviews();
     if (!reviews) return;
     for (const review of questions) {
-      const stale = recoveryKeysIn(review.body).some((key) => key.startsWith(`${runId}:`) && key !== currentKey);
+      const stale = recoveryKeysIn(review.body).some((key) => runId === null || (key.startsWith(`${runId}:`) && key !== currentKey));
       if (!stale || review.waitMode !== "message") continue;
       try {
-        reviews.withdrawQuestion(review.sessionId, review.id, "Already handled: the workflow run has moved on from the stop this question asked about.");
+        reviews.withdrawQuestion(review.sessionId, review.id, runId === null
+          ? "Replaced by the workflow card in the Inbox"
+          : "Already handled: the workflow run has moved on from the stop this question asked about.");
       } catch (error) {
         workflowLog("warn", { event: "recovery_question_not_withdrawn", run: runId, error: error instanceof Error ? error.message : String(error) });
       }
@@ -155,8 +167,10 @@ export function staleRecoveryMarker(
   text: string,
   manager: { run(runId: string): { kind: "found"; detail: WorkflowRunDetail } | { kind: "missing" | "corrupt" } } | null,
 ): string | null {
+  const keys = recoveryKeysIn(text);
+  if (featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID)) return keys[0] ?? null;
   if (!manager) return null;
-  for (const key of recoveryKeysIn(text)) {
+  for (const key of keys) {
     const found = manager.run(key.split(":")[0]!);
     // A run whose record is gone offers nothing, so a question about it is obsolete too.
     if (found.kind === "missing") return key;

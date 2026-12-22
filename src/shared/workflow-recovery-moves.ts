@@ -1,14 +1,15 @@
 /**
  * The recovery moves of a stopped workflow run, as pure functions of run detail.
  *
- * ONE source of truth for a move's label, explanation, confirmation text and the clean-head
- * verdict. The dashboard (`src/web/workflows/run-actions.ts`) and the session path
+ * ONE source of truth for the recovery moves and the clean-head verdict.
+ * The dashboard (`src/web/workflows/run-actions.ts`) and the session path
  * (`recoveryChoicesFor` below, read through `get_workflow_run`) both consume it, so the two
  * cannot offer different choices for the same run. Browser-safe: no `node:` imports.
  */
-import type { WorkflowRunDetail } from "./workflow.ts";
+import type { InboxMessageKind } from "./inbox.ts";
+import type { WorkflowDelivery, WorkflowRecoveryOperation, WorkflowRunDetail } from "./workflow.ts";
 import { workflowRunGaveUp } from "./workflow.ts";
-import { blockedPhaseClause, isRetryableRepositoryCaptureCode, workflowCaptureFailure, workflowPreparationRecovery, workflowJudgeRepairBlock, workflowResubmitRerunsWithheldChecks } from "./workflow-lifecycle.ts";
+import { workflowInspectorOnlyRepair, BLOCKED_PHASE_SETTINGS, workflowRunPhaseRecognized, WORKFLOW_PREFLIGHT_REFINEMENT_EXHAUSTED_PHASE, blockedPhaseClause, isRetryableRepositoryCaptureCode, workflowCaptureFailure, workflowInfrastructureFailure, workflowPreparationRecovery, workflowJudgeRepairBlock, workflowResubmitRerunsWithheldChecks } from "./workflow-lifecycle.ts";
 import { orderedSubmissions } from "./workflow-stage-status.ts";
 
 export type RunActionId = string;
@@ -326,6 +327,21 @@ function runAgainMove(detail: WorkflowRunDetail, preview: boolean): RunNextMove 
   };
 }
 
+const RESUBMIT_MOVES = {
+  unchanged: "resubmit-unchanged",
+  capture: "retry-repository-capture",
+  fresh: "resubmit",
+} as const;
+
+export function freshReviewParameters(expectedSubmissionId: string | undefined) {
+  return { resubmitUnchanged: true, ...(expectedSubmissionId ? { expectedSubmissionId } : {}) };
+}
+
+export function resubmitMoveName(input: { resubmitUnchanged?: boolean; captureSubmissionId?: string; expectedSubmissionId?: string }) {
+  return input.resubmitUnchanged && !input.expectedSubmissionId ? RESUBMIT_MOVES.unchanged
+    : input.captureSubmissionId ? RESUBMIT_MOVES.capture : RESUBMIT_MOVES.fresh;
+}
+
 export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
   const recovery = detail.summary.recovery;
   const primary = recovery?.primary;
@@ -400,6 +416,9 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
         confirm: null,
       };
     }
+    const infrastructure = workflowInfrastructureFailure({
+      status: detail.run.status, phase: detail.run.currentPhase, gateState: detail.run.gateState,
+    });
     return {
       id: "retry",
       kind: "retry",
@@ -408,7 +427,7 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
         ? "Resolve the reported Command problem before retrying this check on the same snapshot"
         : "The provider call failed rather than the review - try it again",
       path: runPath(detail, "retry"),
-      body: {},
+      body: infrastructure ? { nodeAttemptId: infrastructure.failedAttemptId } : {},
       confirm: null,
     };
   }
@@ -445,7 +464,7 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
     const repositoryOnly = availability.unchanged === "repository";
     if (repositoryOnly) {
       return {
-        id: "resubmit-unchanged",
+        id: RESUBMIT_MOVES.unchanged,
         kind: "resubmit-unchanged",
         label: preview ? "Preview unchanged" : "Review it anyway",
         tooltip: "Review the same commit and working tree the last round already reviewed",
@@ -465,7 +484,7 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
       };
     }
     return {
-      id: "resubmit-unchanged",
+      id: RESUBMIT_MOVES.unchanged,
       kind: "resubmit-unchanged",
       label: preview ? "Preview unchanged" : "Review this snapshot anyway",
       tooltip: "Run the review again against the evidence snapshot already taken",
@@ -491,7 +510,7 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
   }
   if (availability.captureSubmissionId || availability.requestId) {
     return {
-      id: "retry-repository-capture", kind: "resubmit", label: "Retry repository capture",
+      id: RESUBMIT_MOVES.capture, kind: "resubmit", label: "Retry repository capture",
       tooltip: "Capture the checkout again using this round’s reserved evidence",
       path: runPath(detail, "resubmit"),
       body: {
@@ -552,10 +571,8 @@ function freshRoundMove(detail: WorkflowRunDetail, resuming: boolean): RunNextMo
   const nextRound = detail.summary.round + 1;
   const needsFreshReview = detail.inspectorGate?.state.waitReason === "reviewed_tree_changed";
   return {
-    // One action-store intent per repair round. A fresh capture that is refused as unchanged
-    // must retain its request id for the exact replay, but once that replay runs the NEXT fresh
-    // capture cannot reuse the old id and be answered with the previous submission.
-    id: `resubmit:${nextRound}`,
+    // A new submission, including a refinement in the same round, gives the action a new key.
+    id: `resubmit:${detail.summary.recovery?.resubmit?.expectedSubmissionId ?? nextRound}`,
     kind: "resubmit",
     /*
      * It opens the NEXT round. It does not resume the one that stopped, and saying so was a
@@ -570,7 +587,7 @@ function freshRoundMove(detail: WorkflowRunDetail, resuming: boolean): RunNextMo
     label: needsFreshReview ? "Review pushed head" : preview ? "Preview fresh evidence" : `Start repair round ${nextRound}`,
     tooltip: "Re-read the session's current diff and run every reviewer again from the top",
     path: runPath(detail, "resubmit"),
-    body: {},
+    body: freshReviewParameters(detail.summary.recovery?.resubmit?.expectedSubmissionId),
     confirm: {
       title: needsFreshReview ? "Review pushed head" : preview ? "Preview fresh evidence" : `Start repair round ${nextRound}`,
       body: "This re-reads the bound session, takes a fresh immutable evidence submission,"
@@ -582,7 +599,7 @@ function freshRoundMove(detail: WorkflowRunDetail, resuming: boolean): RunNextMo
           ? " The pushed head needs fresh review even though the checkout has not changed since publication."
           : workflowResubmitRerunsWithheldChecks(detail.run)
             ? " The checks withheld for worktree cleanup run again even if the repository has not moved."
-            : " If the repository has not moved since the last round, it will say so instead of spending one."),
+            : " The review runs even if the repository has not moved since the last round."),
       confirmLabel: preview ? "Preview fresh evidence" : `Start round ${nextRound}`,
       confirmHint: "Captures the session again with this image evidence packet",
       captureEvidence: true,
@@ -602,6 +619,9 @@ function shortHead(head: string): string {
  * hook never takes it for the operator's Goal and it is recorded with `workflow` authorship.
  */
 export const WORKFLOW_RECOVERY_NOTE_TURN_PREFIX = "workflow-recovery-note:";
+
+/** A PR packet shares workflow authorship but belongs only to its original conversation. */
+export const WORKFLOW_PUBLISH_TURN_PREFIX = WORKFLOW_RECOVERY_NOTE_TURN_PREFIX + "publish:";
 
 /** The label of the option that leaves the run as it is. */
 export const RECOVERY_LEAVE_BLOCKED_LABEL = "Leave blocked";
@@ -639,7 +659,7 @@ export interface RecoveryChoices {
    */
   key: string;
   choices: RecoveryChoice[];
-  /** No question when the only moves require the dashboard. */
+  /** No question when the Inbox owns the stop or the only moves require the dashboard. */
   ask: {
     question: string;
     context: string;
@@ -669,6 +689,9 @@ const ACTION_BY_KIND: Record<RunNextMove["kind"], RecoveryMoveRequest["action"] 
  * read clean is a different offer once a push changes it, even though both are the same grant.
  */
 export function recoveryOfferTag(detail: WorkflowRunDetail): string {
+  const { status, currentPhase: phase, gateState } = detail.run;
+  const infrastructure = workflowInfrastructureFailure({ status, phase, gateState });
+  if (infrastructure) return infrastructure.failedAttemptId;
   const condition = spentInspectorGateCondition(detail);
   if (!condition) return "";
   return condition.kind === "clean_exact_head"
@@ -679,6 +702,11 @@ export function recoveryOfferTag(detail: WorkflowRunDetail): string {
 /** The identity of one stop: the same run, phase and round is the same stop. */
 export function recoveryKey(runId: string, phase: string, round: number): string {
   return `${runId}:${phase}:${round}`;
+}
+
+/** A fixed session message has no HTTP replay key, but still names a move at one stop. */
+export function recoveryRequestId(stopKey: string, moveId: string, request?: AttentionRequest): string {
+  return request && "requestId" in request.parameters ? request.parameters.requestId : `recovery-${stopKey}-${moveId}`;
 }
 
 /**
@@ -705,22 +733,6 @@ export function recoveryKeysIn(text: string): string[] {
   return [...text.matchAll(/^[ \t]*\[workflow-recovery:([^\]\s]+)\][ \t]*$/gm)].map((match) => match[1]!);
 }
 
-/**
- * Why a move cannot honestly be performed headlessly, or `null` when a session may run it.
- *
- * A move that opens a fresh capture wants an image-evidence packet the operator attaches in the
- * dashboard's composer. Running it from a session would submit the round with none, which is a
- * different move than the one the dashboard describes.
- */
-function dashboardOnlyReason(move: RunNextMove, action: RecoveryMoveRequest["action"] | undefined): string | null {
-  if (move.confirm?.captureEvidence) {
-    return "This move captures a new evidence snapshot with an image evidence packet, which only the"
-      + " dashboard's evidence composer can attach.";
-  }
-  if (!action) return "The dashboard performs this move; it has no session action.";
-  return null;
-}
-
 function requestFor(detail: WorkflowRunDetail, move: RunNextMove, action: RecoveryMoveRequest["action"]): RecoveryMoveRequest {
   // Deterministic, so a retry after a lost response is the same intent and the daemon answers it
   // with the move that already ran. A new stop (another phase or round) is a new intent, and so
@@ -733,7 +745,7 @@ function requestFor(detail: WorkflowRunDetail, move: RunNextMove, action: Recove
   const refusedAt = Math.max(0, ...detail.deliveries.filter((d) => d.state === "refused").map((d) => d.updatedAt));
   const failure = move.kind === "retry" ? `#${detail.attempts.length}${refusedAt > 0 ? `.${refusedAt}` : ""}` : "";
   // Read back by `isRecoveryRequestOfRun`: keep the `recovery-<runId>:` prefix.
-  const derived = `recovery-${recoveryKey(detail.run.id, detail.run.currentPhase, detail.summary.round)}-${move.id}${failure}`
+  const derived = recoveryRequestId(recoveryKey(detail.run.id, detail.run.currentPhase, detail.summary.round), move.id + failure)
     .slice(0, 150) + (tag ? `@${tag}` : "");
   const daemonKey = move.kind === "resubmit-unchanged"
     ? detail.summary.recovery?.resubmit?.requestId ?? null
@@ -747,22 +759,31 @@ function requestFor(detail: WorkflowRunDetail, move: RunNextMove, action: Recove
 }
 
 function choiceFor(detail: WorkflowRunDetail, move: RunNextMove, role: RecoveryChoice["role"]): RecoveryChoice {
-  const action = ACTION_BY_KIND[move.kind] ?? undefined;
-  const reason = dashboardOnlyReason(move, action);
+  const action = ACTION_BY_KIND[move.kind];
+  const confirmation = move.confirm;
+  const freshResubmit = action === "resubmit" && confirmation?.captureEvidence;
+  const nextRound = detail.summary.round + 1;
+  const label = freshResubmit ? `Start repair round ${nextRound} without image uploads` : move.label;
   const base = {
     id: move.id,
     role,
     kind: move.kind,
-    label: move.label,
+    label,
     explanation: move.tooltip,
-    confirmation: move.confirm,
+    confirmation: freshResubmit ? {
+      ...confirmation,
+      title: label,
+      confirmLabel: `Start round ${nextRound}`,
+      confirmHint: "Captures fresh evidence without new image uploads",
+    } : confirmation,
   };
-  return reason !== null || !action
-    ? { ...base, mode: "dashboard-only", reason: reason ?? "The dashboard performs this move." }
-    : { ...base, mode: "session", request: requestFor(detail, move, action) };
+  // The confirmation can offer optional image uploads alongside an executable resubmit.
+  return action
+    ? { ...base, mode: "session", request: requestFor(detail, move, action) }
+    : { ...base, mode: "dashboard-only", reason: "The dashboard performs this move; it has no session action." };
 }
 
-/** The judge-limit pause's one move, as the dashboard words it. Dashboard only: no typed action runs it. */
+/** The judge-limit pause's one move, as the dashboard words it. The legacy question leaves this choice to the dashboard. */
 function judgeSkipChoice(persona: string, role: RecoveryChoice["role"]): RecoveryChoice {
   return {
     id: "skip-judge",
@@ -779,11 +800,12 @@ function judgeSkipChoice(persona: string, role: RecoveryChoice["role"]): Recover
 /**
  * The choices a blocked or spent run offers its owning session, or `null` when it offers none.
  *
- * Built from exactly the moves the dashboard draws (`runNextMove` and `captureAlternativeMove`),
- * so the two surfaces differ only in whether a move can be run without the dashboard.
+ * Built from the moves the dashboard draws (`runNextMove` and `captureAlternativeMove`).
+ * The session's fresh resubmit wording describes running without the optional image uploads.
  */
-export function recoveryChoicesFor(detail: WorkflowRunDetail): RecoveryChoices | null {
+export function recoveryChoicesFor(detail: WorkflowRunDetail, inboxCards = false, stageLedger = false): RecoveryChoices | null {
   if (detail.run.status !== "blocked") return null;
+  if (detail.summary.infrastructureFailure?.retryAt != null) return null;
   // A second question can hold the very session whose repair the engine is awaiting.
   if (workflowPreparationRecovery({ status: detail.run.status, phase: detail.run.currentPhase,
     gateState: detail.run.gateState ?? null })?.state === "pending") return null;
@@ -791,9 +813,8 @@ export function recoveryChoicesFor(detail: WorkflowRunDetail): RecoveryChoices |
   const alternative = captureAlternativeMove(detail);
   const judge = workflowJudgeRepairBlock(detail.run);
   const choices = [
-    // The dashboard draws this first, beside whatever move the run has. No typed action exists for
-    // it, so a session shows it with its reason instead of running it.
-    ...(judge ? [judgeSkipChoice(judge.persona, primary ? "alternative" : "primary")] : []),
+    // The dashboard draws this first, beside whatever move the run has. Keep it out of the legacy session ask.
+    ...(judge && !stageLedger ? [judgeSkipChoice(judge.persona, primary ? "alternative" : "primary")] : []),
     ...(primary ? [choiceFor(detail, primary, "primary")] : []),
     ...(alternative ? [choiceFor(detail, alternative, "alternative")] : []),
   ];
@@ -802,6 +823,9 @@ export function recoveryChoicesFor(detail: WorkflowRunDetail): RecoveryChoices |
   const round = detail.summary.round;
   const tag = recoveryOfferTag(detail);
   const key = `${recoveryKey(detail.run.id, phase, round)}:${choices.map((choice) => choice.id.replaceAll(/\s/g, "_")).join("+")}${tag ? `@${tag}` : ""}`;
+  if (inboxCards) {
+    return { runId: detail.run.id, phase, round, key, choices, ask: null, instructions: INBOX_HANDOFF };
+  }
   const runnable = choices.filter((choice) => choice.mode === "session");
   const dashboardOnly = choices.filter((choice) => choice.mode === "dashboard-only");
   if (!runnable.length) {
@@ -810,8 +834,6 @@ export function recoveryChoicesFor(detail: WorkflowRunDetail): RecoveryChoices |
       runId: detail.run.id, phase, round, key, choices, ask: null,
       instructions: `Tell the operator once that round ${round} stopped (${blockedPhaseClause(phase)}). `
         + `Open Workflows > Runs (#/runs/${encodeURIComponent(detail.run.id)}) and review ${moves} there. `
-        + (dashboardOnly.some(choice => choice.confirmation?.captureEvidence)
-          ? "The dashboard lets the operator review and attach evidence before confirming a fresh snapshot. " : "")
         + "Do not file a question or run a recovery action.",
     };
   }
@@ -858,16 +880,19 @@ export function recoveryChoicesFor(detail: WorkflowRunDetail): RecoveryChoices |
  * The words of the hidden note, sent once per stop to the session that owns the run.
  *
  * It names the run and says where the choices are; it never carries a move to run. The agent
- * reads the run, asks the operator, and acts only on their answer.
+ * follows the current instructions, leaving the question to the Inbox when cards are enabled.
  */
 export function recoveryNoteText(choices: RecoveryChoices, workflowName: string): string {
   return `Mission Control note: your workflow run "${workflowName}" (run ${choices.runId}) stopped in round`
     + ` ${choices.round} and offers ${choices.choices.length === 1 ? "a recovery move" : "recovery moves"}.`
     + " Read it with get_workflow_run; follow the current `recoveryChoices.instructions`."
-    + (choices.ask === null ? " If still dashboard-only, give the operator directions without filing a question."
+    + (choices.instructions === INBOX_HANDOFF ? ` ${INBOX_HANDOFF}`
+      : choices.ask === null ? " If still dashboard-only, give the operator directions without filing a question."
       : " Only if `recoveryChoices.ask` is present, use it with request_input and run only the move they choose.")
     + " Do nothing else about this note.";
 }
+
+const INBOX_HANDOFF = "Your operator has been asked in the Mission Control Inbox. Do not file a recovery question; carry on or wait.";
 
 // `recoveryNoteText`'s fixed words, with the run's name, id and round left open.
 const RECOVERY_NOTE_SHAPE = new RegExp("^Mission Control note: your workflow run \"[\\s\\S]*\" \\(run [^\\s)]+\\)"
@@ -884,30 +909,23 @@ export function isRecoveryNoteText(text: string): boolean {
   return RECOVERY_NOTE_SHAPE.test(text.trim());
 }
 
-/**
- * Whether a recovery request was made under an offer that has since changed.
- *
- * Only a request this module derived (its id starts `recovery-`) is judged, and only while the run
- * still offers something: once it is no longer stopped, the existing state checks and the
- * request id's own idempotency answer it, so a replay after the move ran is still a replay. A
- * stopped run whose Inspector verdict moved on (a push turned a clean head into an ordinary
- * grant) makes the old request stale, so it can never raise the budget on a reading that no
- * longer holds.
- */
-export function recoveryOfferIsStale(detail: WorkflowRunDetail, requestId: string, recordedElsewhere = false): boolean {
+/** A durable receipt takes precedence over the bounded detail, including an explicit miss. */
+export function recoveryOfferIsStale(
+  detail: WorkflowRunDetail, requestId: string, { accepted, action, stageLedger }: { accepted?: boolean; action?: string; stageLedger?: boolean } = {},
+): boolean {
   if (!requestId.startsWith("recovery-")) return false;
-  // A request the run has already accepted is a retry after a lost response, not a new action:
-  // the route answers it with the result it recorded, even though the move changed the offer
-  // (a grant raises the budget, which changes the tag). Grants record the id on their event and a
-  // resubmission in its submission's trigger key.
-  if (recordedElsewhere || requestAccepted(detail, requestId)) return false;
+  if (accepted ?? requestAccepted(detail, requestId)) return false;
   // An unaccepted request must be exactly one of the runnable choices on offer now. The id names
   // the run, phase, round, move and verdict it was made under, so a request left over from an
   // earlier stop never matches a later one, even when both have an empty verdict tag.
   // That includes a run that is no longer stopped: it offers nothing, so nothing unaccepted is
   // current, and a grant made under the old stop cannot reach a budget write.
-  const offered = recoveryChoicesFor(detail)?.choices ?? [];
-  return !offered.some((choice) => choice.mode === "session" && choice.request.parameters.requestId === requestId);
+  if (detail.summary.attention && workflowAttentionMoves(detail, {
+    publishable: detail.summary.publishable ?? null, canMessage: true, stageLedger,
+  }).some(move => move.mode === "session" && move.request && (!action || move.request.action === action)
+    && "requestId" in move.request.parameters && move.request.parameters.requestId === requestId)) return false;
+  const offered = recoveryChoicesFor(detail, false, stageLedger)?.choices ?? [];
+  return !offered.some((choice) => choice.mode === "session" && (!action || choice.request.action === action) && choice.request.parameters.requestId === requestId);
 }
 
 /** Whether a question's marker still names exactly what the run offers now. */
@@ -923,4 +941,218 @@ function requestAccepted(detail: WorkflowRunDetail, requestId: string): boolean 
       && (payload as Record<string, unknown>).requestId === requestId;
   }) || detail.submissions.some((submission) =>
     submission.triggerKey === requestId || submission.triggerKey.endsWith(`:${requestId}`));
+}
+
+export type WorkflowDeliveryResolution =
+  | "mark_delivered"
+  | "discard_and_new_round";
+
+export interface DeliveryAction extends RunActionDescriptor {
+  kind: "resolve-delivery";
+  deliveryId: WorkflowDelivery["id"];
+  resolution: WorkflowDeliveryResolution;
+  confirm: RecoveryConfirm;
+}
+
+/**
+ * Recovery copy and guards for an uncertain delivery.
+ *
+ * `sessionBound` must be `detail.binding.sessionId !== null`. A rendered session is not proof
+ * that the delivery's own binding still points at a live conversation.
+ */
+export function deliveryResolutionActions(
+  delivery: WorkflowDelivery,
+  sessionBound: boolean,
+): DeliveryAction[] {
+  return [
+    {
+      id: `delivery:${delivery.id}:mark_delivered`,
+      kind: "resolve-delivery",
+      deliveryId: delivery.id,
+      resolution: "mark_delivered",
+      label: "Mark delivered",
+      tooltip: "Confirm the exact packet already reached the inspected pane",
+      disabled: false,
+      confirm: {
+        title: "Mark this packet delivered",
+        body: "Confirm you inspected the session's pane and this exact repair prompt is in it."
+          + " Marking it delivered ends the recovery.",
+        confirmLabel: "Mark delivered",
+        confirmHint: "Records the packet as delivered without sending it again",
+      },
+    },
+    {
+      id: `delivery:${delivery.id}:discard_and_new_round`,
+      kind: "resolve-delivery",
+      deliveryId: delivery.id,
+      resolution: "discard_and_new_round",
+      label: "Discard and send new round",
+      tooltip: sessionBound
+        ? "Discard this ambiguous packet and create a replacement repair round"
+        : "The bound session is gone, so no replacement round can be prepared",
+      disabled: !sessionBound,
+      confirm: {
+        title: "Discard and send a new repair round",
+        body: "The pane may already hold this packet. Discarding it prepares a fresh repair"
+          + " round, which the session could receive twice.",
+        confirmLabel: "Discard and send new round",
+        confirmHint: "Discards the ambiguous packet and prepares a new repair round",
+        danger: true,
+        requirePhrase: "DISCARD AND SEND A NEW REPAIR ROUND",
+      },
+    },
+  ];
+}
+
+export const READINESS_OVERRIDE_REASON = "Proceed to review with unresolved evidence readiness gaps.";
+
+export type AttentionRequest =
+  | RecoveryMoveRequest
+  | { action: "submit"; bindingId: string; parameters: { requestId: string } }
+  | { action: "inbox-message"; sessionId: string; parameters: { kind: "continue" | "push"; runId: string } }
+  | { action: "cancel-and-publish"; runId: string; parameters: { requestId: string } }
+  | { action: "set-nodes-disabled"; runId: string; parameters: { requestId: string; nodeIds: string[]; disabled: true } }
+  | { action: "recover-evidence" | "retry-evidence-readiness" | "override-evidence-readiness";
+      runId: string; submissionId: string; parameters: { requestId: string; reason?: string; acknowledgedRisk?: true } }
+  | { action: "resolve-delivery" | "retry-delivery"; deliveryId: string;
+      parameters: { requestId: string; resolution?: "mark_delivered" | "discard_and_new_round";
+        expectedSessionId?: string; expectedNoteKey?: string; confirmation?: string } };
+
+/** Stable event names omit the per-round and per-delivery suffixes of displayed move IDs. */
+export type RecoveryMoveName = WorkflowRecoveryOperation | ReturnType<typeof resubmitMoveName>
+  | Exclude<AttentionRequest["action"], "submit" | "inbox-message" | "resolve-delivery">
+  | WorkflowDeliveryResolution | InboxMessageKind;
+
+export interface WorkflowAttentionMove {
+  id: string;
+  label: string;
+  request: AttentionRequest | null;
+  input: "grant-count" | "evidence-packet" | null;
+  link: string | null;
+  mode: "session" | "dashboard-only";
+  nextRound?: number;
+  explanation?: string;
+}
+
+export interface WorkflowAttentionFacts {
+  publishable: boolean | null;
+  canMessage: boolean;
+  stageLedger?: boolean;
+}
+
+/** Ordered for this exact stop. Labels never opt out of the server's fresh publication check. */
+export function workflowAttentionMoves(detail: WorkflowRunDetail, facts: WorkflowAttentionFacts): WorkflowAttentionMove[] {
+  const { attention, recovery, phase, status } = detail.summary;
+  if (!attention) return [];
+  const { id: runId } = detail.run;
+  const { sessionId, noteKey } = detail.binding;
+  const moves: WorkflowAttentionMove[] = [];
+  const stopKey = attention.stopKey;
+  const key = (id: string) => recoveryRequestId(stopKey, id);
+  function add(id: string, label: string, request: AttentionRequest, input: WorkflowAttentionMove["input"] = null,
+    mode: WorkflowAttentionMove["mode"] = "session") {
+    if (!moves.some(move => move.id === id)) moves.push({ id, label, request, input, mode, link: null });
+  }
+  function descriptor(move: RunNextMove | null) {
+    if (!move) return;
+    const action = ACTION_BY_KIND[move.kind];
+    const request: AttentionRequest = action ? requestFor(detail, move, action)
+      : { action: "submit", bindingId: detail.binding.id, parameters: { requestId: key(move.id) } };
+    const nextRound = facts.stageLedger && request.action === "resubmit" && move.kind === "resubmit"
+      && move.confirm?.captureEvidence && move.id !== RESUBMIT_MOVES.capture;
+    if (nextRound) {
+      const revision = detail.summary.updatedAt;
+      const guarded = { ...request, parameters: { ...request.parameters,
+        requestId: recoveryRequestId(recoveryKey(runId, phase, detail.summary.round), `next-${revision}`),
+        expectedInboxStopKey: stopKey, expectedInboxRevision: revision,
+      } };
+      moves.push({
+        id: "start-next-round", label: "Start next round", request: guarded, input: null, mode: "session", link: null,
+        nextRound: detail.summary.round + 1,
+        explanation: "Captures current evidence and spends one repair round with the currently enabled stages.",
+      });
+      // Attaching a packet remains an explicit alternative to starting with current evidence.
+      request.parameters.expectedInboxStopKey = stopKey;
+      request.parameters.expectedInboxRevision = revision;
+    }
+    const input = move.confirm?.captureEvidence ? "evidence-packet" : move.kind === "grant-rounds" ? "grant-count" : null;
+    add(move.id, move.kind === "run-again" ? "Run again" : move.label, request, input,
+      input === "evidence-packet" ? "dashboard-only" : "session");
+    if (facts.stageLedger) {
+      const offered = moves.find((candidate) => candidate.id === move.id);
+      if (offered) offered.explanation = move.tooltip;
+    }
+  }
+  function message(kind: "continue" | "push") {
+    if (sessionId && facts.canMessage) add(kind, kind === "push" ? "Tell it to push" : "Continue",
+      { action: "inbox-message", sessionId, parameters: { kind, runId } }, null, "dashboard-only");
+  }
+
+  if (attention.need === "hard") {
+    const judge = workflowJudgeRepairBlock(detail.run);
+    if (judge && !facts.stageLedger) {
+      const choice = judgeSkipChoice(judge.persona, "primary");
+      add(choice.id, choice.label, { action: "set-nodes-disabled", runId,
+        parameters: { requestId: key(choice.id), nodeIds: [judge.nodeId], disabled: true } });
+    }
+    descriptor(runNextMove(detail));
+    descriptor(captureAlternativeMove(detail));
+    if (detail.evidenceRecovery) {
+      const { submissionId, label } = detail.evidenceRecovery;
+      add("recover-evidence", label, { action: "recover-evidence", runId, submissionId,
+        parameters: { requestId: key("recover-evidence") } });
+    }
+    if (phase === "delivery_uncertain" || phase === "delivery_refused") {
+      for (const delivery of detail.deliveries) {
+        const deliveryId = delivery.id;
+        const target = sessionId && { expectedSessionId: sessionId, expectedNoteKey: noteKey };
+        if (phase === "delivery_refused" && delivery.state === "refused" && target) {
+          add(`delivery:${deliveryId}:retry`, "Retry refused delivery", { action: "retry-delivery", deliveryId,
+            parameters: { ...target, requestId: key(`retry-${deliveryId}-${delivery.updatedAt}`) } });
+        }
+        if (phase !== "delivery_uncertain" || delivery.state !== "uncertain") continue;
+        const inspectorOnly = delivery.kind === "inspector_feedback"
+          && workflowInspectorOnlyRepair(detail.version?.completionPolicy, detail.inspectorGate?.state ?? null);
+        for (const action of deliveryResolutionActions(delivery, !!target)) {
+          const { id, label, resolution, confirm } = action;
+          if (action.disabled || (inspectorOnly && resolution === "discard_and_new_round")) continue;
+          add(id, label, { action: "resolve-delivery", deliveryId, parameters: {
+            requestId: key(id), resolution,
+            ...(resolution === "discard_and_new_round" && target ? { ...target, confirmation: confirm.requirePhrase } : {}),
+          } });
+        }
+      }
+    }
+    const settings = workflowRunPhaseRecognized(phase) && BLOCKED_PHASE_SETTINGS[phase];
+    if (settings && (phase !== "command_action_required" || !recovery?.primary)) {
+      moves.push({ ...settings, id: "settings", mode: "dashboard-only", request: null, input: null });
+    }
+  } else {
+    if (attention.need === "owed" || attention.need === "failed") descriptor(runNextMove(detail));
+    if (status === "waiting_for_session" || status === "waiting_for_action") message("continue");
+    if (status === "waiting_for_session" || status === "waiting_for_new_head") message("push");
+    if (status === "waiting_for_new_head") message("continue");
+    if (attention.need === "stall") descriptor(runNextMove(detail));
+  }
+  for (const gate of inspectorGateActions(detail)) {
+    if (gate.kind === "open-pr") continue;
+    add(gate.id, gate.label, { action: gate.kind, runId, parameters: { requestId: key(gate.id) } });
+  }
+  if (status === "waiting_for_pr") message("continue");
+  const latest = orderedSubmissions(detail).at(-1);
+  if (latest?.status === "waiting_for_evidence_readiness"
+      && (status === "waiting_for_evidence_readiness" || phase === WORKFLOW_PREFLIGHT_REFINEMENT_EXHAUSTED_PHASE)) {
+    const submissionId = latest.id;
+    if (status === "waiting_for_evidence_readiness") add("retry-evidence-readiness", "Retry readiness",
+      { action: "retry-evidence-readiness", runId, submissionId, parameters: { requestId: key("retry-readiness") } });
+    add("override-evidence-readiness", "Override readiness", { action: "override-evidence-readiness", runId, submissionId,
+      parameters: { requestId: key("override-readiness"), acknowledgedRisk: true,
+        reason: READINESS_OVERRIDE_REASON } });
+  }
+  const failed = attention.need === "failed";
+  const label = facts.canMessage && facts.publishable
+    ? failed ? "Tell it to open a PR" : "Cancel and open PR"
+    : failed ? "Detach workflow" : "Cancel run";
+  add("cancel-and-publish", label, { action: "cancel-and-publish", runId, parameters: { requestId: key("cancel-and-publish") } });
+  return moves;
 }

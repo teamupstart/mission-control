@@ -27,7 +27,9 @@ const home = tempDir("mission-dispatch-auto-");
 process.env.HARNESS_HOME = join(home, "state");
 
 const { dispatchPermissionMode, dispatchPermissionModeArgs } = await import("../src/server/dispatcher.ts");
-const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
+const { getHarnessesConfig, setHarnessesConfig } = await import("../src/server/harnesses.ts");
+const { AGENT_TYPES } = await import("../src/shared/types.ts");
+const { HARNESS_CAPABILITIES, autoModeAgents } = await import("../src/shared/harness-capabilities.ts");
 const { closeDb, openDb } = await import("../src/server/db.ts");
 
 after(() => {
@@ -73,7 +75,26 @@ test("setting OFF: claude is launched with no mode flag, in its default mode", (
   assert.deepEqual(dispatchPermissionModeArgs("claude"), []);
 });
 
-test("default config (nothing stored): claude launches in auto mode", () => {
+test("default config (nothing stored): auto mode is the default across all supported harnesses", () => {
   // No setHarnessesConfig call: the KV is empty, so the shipped default governs.
+  assert.equal(getHarnessesConfig().autoModeOnDispatch, true);
+
+  // Every harness that declares permission modes must declare an autonomous onDispatch
+  // posture and be included in autoModeAgents(), and resolve to that posture by default.
+  const modeCapable = AGENT_TYPES.filter((agent) => HARNESS_CAPABILITIES[agent].permissionModes !== null);
+  assert.deepEqual(autoModeAgents(), modeCapable);
+  assert.deepEqual(modeCapable, ["claude", "codex", "gemini"]);
+
+  assert.equal(dispatchPermissionMode("claude"), "auto");
   assert.deepEqual(dispatchPermissionModeArgs("claude"), ["--permission-mode", "auto"]);
+  assert.equal(dispatchPermissionMode("codex"), "approveForMe");
+  assert.deepEqual(dispatchPermissionModeArgs("codex"), []);
+  assert.equal(dispatchPermissionMode("gemini"), "auto");
+  assert.deepEqual(dispatchPermissionModeArgs("gemini"), []);
+
+  // Harnesses with no permissionModes stay null / empty.
+  for (const agent of AGENT_TYPES.filter((a) => HARNESS_CAPABILITIES[a].permissionModes === null)) {
+    assert.equal(dispatchPermissionMode(agent), null);
+    assert.deepEqual(dispatchPermissionModeArgs(agent), []);
+  }
 });

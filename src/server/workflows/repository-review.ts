@@ -18,13 +18,15 @@ import {
   PersonaWorkloadEventSchema, PersonaWorkloadRequestSchema, REPOSITORY_DEFAULT_BUDGETS, repositoryResultContract,
   REPOSITORY_EVIDENCE_CAPABILITY, REPOSITORY_OPERATION_IDS, INSPECTOR_UNIT_QUERY_BYTES, INSPECTOR_UNIT_CAPABILITY,
   type PersonaWorkloadEvent, type PersonaWorkloadRequest, type PersonaWorkloadResult,
+  type RepositoryCapabilityReason,
 } from "@shared/repository-access.ts";
 import type { WorkflowStore } from "./store.ts";
 import { WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
 import { LocalPersonaWorkloadExecutor } from "./persona-workload/executor.ts";
-import type { PersonaWorkloadExecutor, ReviewCredentials } from "./persona-workload/contracts.ts";
+import { RepositoryCapabilityError, type PersonaWorkloadExecutor, type ReviewCredentials } from "./persona-workload/contracts.ts";
 import { LocalRepositoryWorkloadOwnership } from "./persona-workload/local-ownership.ts";
 import { repositoryNodeRuntime, type RepositoryNodeRuntime } from "./persona-workload/node-runtime.ts";
+import { localInspectorGeminiAuthDiagnostic } from "../inspector/config.ts";
 import { workflowLog } from "./log.ts";
 import { getWorkflowPolicy } from "./config.ts";
 
@@ -41,21 +43,28 @@ function untilAbort<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-async function binary(id: "git" | "claude" | "codex") {
+async function binary(id: "git" | "claude" | "codex" | "agy") {
   const resolved = await locateExecutable(id);
-  if (!resolved) throw new Error(`Repository reviewer requires ${id}`);
+  if (!resolved) {
+    if (id === "agy") throw new RepositoryCapabilityError("missing_binary");
+    throw new Error(`Repository reviewer requires ${id}`);
+  }
   return resolved.path;
 }
 
 export class RepositoryWorkloadFailure extends Error {
-  constructor(readonly code: Extract<PersonaWorkloadResult, { status: "failed" }>["code"], message: string) {
+  constructor(
+    readonly code: Extract<PersonaWorkloadResult, { status: "failed" }>["code"],
+    message: string,
+    readonly capabilityReason?: RepositoryCapabilityReason,
+  ) {
     super(message);
   }
 }
 
 export interface LocalRepositoryExecutorDependencies {
   nodeRuntime: () => Promise<RepositoryNodeRuntime>;
-  binary: (id: "git" | "claude" | "codex") => Promise<string>;
+  binary: (id: "git" | "claude" | "codex" | "agy") => Promise<string>;
   providerEnvironment: typeof repositoryProviderEnvironment;
 }
 
@@ -79,8 +88,14 @@ export async function localRepositoryExecutor(
   const runProvider: import("./persona-workload/providers.ts").RepositoryProvider = launch => local.runProvider(launch, node, worker);
   return new LocalPersonaWorkloadExecutor({
     materializer: service, repositoryMcpBundle: repositoryMcpServerPath(),
-    nodeBinary: node.command, nodeEnvironment: node.env, gitBinary: git, providerBinary: deps.binary,
-    providers: { claude: runProvider, codex: runProvider },
+    nodeBinary: node.command, nodeEnvironment: node.env, gitBinary: git,
+    providerBinary: (provider, transport) =>
+      provider === "gemini"
+        ? transport === "sdk"
+          ? Promise.resolve("")
+          : deps.binary("agy")
+        : deps.binary(provider),
+    providers: { claude: runProvider, codex: runProvider, gemini: runProvider },
     ownWorkspace: (id, path) => local.recordHome(id, path),
     providerEnvironment: deps.providerEnvironment,
   });
@@ -353,7 +368,9 @@ export class RepositoryReview {
       }
       signal.throwIfAborted();
       if (!terminal || !this.current(id)) throw new Error("No current terminal repository verdict");
-      if (request.accounting.purpose === "inspector_review") reportInspectorSpend(request.execution, terminal.result);
+      if (request.accounting.purpose === "inspector_review") {
+        reportInspectorSpend(request.execution, terminal.result, request.workloadId);
+      }
       if (terminal.result.status === "failed") {
         errorCode = terminal.result.code;
         if (errorCode === "live_run_draining") throw new LiveRunDraining();
@@ -361,13 +378,19 @@ export class RepositoryReview {
         if (providerFailure === "authentication") {
           // A credential preflight's diagnostic is already its repair; a provider's refusal needs one.
           const provider = request.execution.provider;
-          const repair = credentialRefusalRepair(provider, credentials);
+          const repair = provider === "gemini"
+            ? localInspectorGeminiAuthDiagnostic(request.execution.transport, diagnostic ?? errorCode)
+            : credentialRefusalRepair(provider, credentials);
           const reason = !providerStarted && diagnostic ? diagnostic : [repair, diagnostic].filter(Boolean).join(" ");
           throw new ProviderFailure(reason, null, providerFailure);
         }
         if (providerFailure) throw new ProviderFailure(diagnostic ?? errorCode, null, providerFailure, terminal.result.resetAt);
         const detail = diagnostic ?? capabilityReason;
-        throw new RepositoryWorkloadFailure(errorCode, `Repository workload failed: ${errorCode}${detail ? ": " + detail : ""}`);
+        throw new RepositoryWorkloadFailure(
+          errorCode,
+          `Repository workload failed: ${errorCode}${detail ? ": " + detail : ""}`,
+          capabilityReason,
+        );
       }
       const result = terminal.result.result;
       if (result.kind !== repositoryResultContract(request).kind) {
@@ -584,12 +607,59 @@ function repositoryReviewFlag(purpose: string) {
   return purpose === "inspector_review" ? LOCAL_INSPECTOR_FLAG_ID : PERSONA_REPOSITORY_ACCESS_FLAG_ID;
 }
 
-function reportInspectorSpend(
+export function reportInspectorSpend(
   execution: PersonaWorkloadRequest["execution"],
   result: Extract<PersonaWorkloadEvent, { type: "terminal" }>["result"],
+  fallbackRunId?: string,
 ) {
   const { usage, providerRunId } = result;
-  if (!usage || !providerRunId) return;
+  if (!usage) return;
+  if (execution.provider === "gemini") {
+    const runId = providerRunId ?? fallbackRunId;
+    if (!runId) return;
+    const tokens = {
+      input: usage.input_tokens ?? 0,
+      output: usage.output_tokens ?? 0,
+      reasoningOutput: usage.reasoning_output_tokens ?? 0,
+      cacheRead: usage.cache_read_input_tokens ?? 0,
+      cacheWrite: usage.cache_creation_input_tokens ?? 0,
+    };
+    const hasLongContextSplit =
+      usage.long_context_input_tokens !== undefined ||
+      usage.long_context_output_tokens !== undefined ||
+      usage.long_context_cache_read_input_tokens !== undefined ||
+      usage.long_context_cache_creation_input_tokens !== undefined;
+    const actualModel = result.actualModel?.trim();
+    const report: LlmSpendReport = {
+      role: "inspector:review",
+      runner: "gemini",
+      runId,
+      ts: Date.now(),
+      models: [{
+        // Preserve unidentified executed models as "unknown" rather than attributing usage
+        // to an unavailable configured model that never ran.
+        modelId: actualModel || "unknown",
+        ...tokens,
+        reportedCostUsd: null,
+        ...(hasLongContextSplit
+          ? {
+              longContextTokens: {
+                input: usage.long_context_input_tokens ?? 0,
+                output: usage.long_context_output_tokens ?? 0,
+                cacheRead: usage.long_context_cache_read_input_tokens ?? 0,
+                cacheWrite: usage.long_context_cache_creation_input_tokens ?? 0,
+              },
+            }
+          : {}),
+        // D8 fail-closed billing: only confirmed metered API/Vertex runs ("api") with an
+        // identified executed model are priced.
+        ...(result.billing !== "api" || !actualModel ? { quotaOnly: true as const } : {}),
+      }],
+    };
+    if (spendReportIsRecordable(report)) reportLlmSpend(report);
+    return;
+  }
+  if (!providerRunId) return;
   const tokens = execution.provider === "codex" ? codexTokenSplit(usage) : {
     input: usage.input_tokens ?? 0, output: usage.output_tokens ?? 0, reasoningOutput: 0,
     cacheRead: usage.cache_read_input_tokens ?? 0, cacheWrite: usage.cache_creation_input_tokens ?? 0,

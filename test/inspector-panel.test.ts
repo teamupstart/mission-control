@@ -17,6 +17,7 @@ import {
 import { inspectorPrClosedAs } from "../src/web/lib/pr-standing.ts";
 
 import { InspectorConfigSchema } from "../src/shared/protocol.ts";
+import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 import type { InspectorState } from "../src/web/useInspector.ts";
 import type { InspectorComment, InspectorInspection } from "../src/shared/types.ts";
 
@@ -202,7 +203,7 @@ test("the trade the provider choice makes is still stated where the posture is",
   // that is a fact about this subsystem's posture rather than about a model picker.
   const html = render();
   assert.match(html, /Claude receives read-only tools scoped to the worktree/);
-  assert.match(html, /Codex reviews the supplied\s+diff without repository tools/);
+  assert.match(html, /Codex and Gemini review the supplied\s+diff without repository tools/);
 });
 
 test("retired rows are marked so a finished list cannot read as a backlog", () => {
@@ -405,4 +406,33 @@ test("a closed PR's leftover findings are named a record, and an open one's are 
   );
   assert.equal(closedRecordLine(row({ state: "open", round: 2, openFindings: 3 })), null);
   assert.equal(closedRecordLine({ ...merged, openFindings: 0 }), null);
+});
+
+test("local review notices distinguish blockers, retryable sign-in failures and model fallback", () => {
+  const notice = (localReviewCapability: InspectorState["localReviewCapability"], localReview = true) => {
+    const inspector = state({ config: InspectorConfigSchema.parse({ localReview }), localReviewCapability });
+    const html = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, {
+      value: { enableAll: false, overrides: { "local-inspector-opt-in": true } },
+    }, createElement(InspectorSettingsPanel, { state: inspector, onNavigate: () => {} })));
+    assert.match(html, /Claude, Codex and Gemini can use read-only repository MCP tools/);
+    return html.match(/<p role="status"[^>]*><strong>Local review [^]*?<\/p>/)?.[0] ?? "";
+  };
+  assert.equal(notice(undefined), "");
+  for (const transport of ["sdk", "headless"] as const) {
+    const blocked = {
+      transport, status: "unavailable", authState: "missing", blocksExecution: true,
+      message: "Missing prerequisite.", detail: "Try another provider.",
+    } as const;
+    assert.equal(notice(blocked, false), "");
+    assert.match(notice(blocked), /Local review blocked.*Missing prerequisite.*Try another provider.*Open it in Models/);
+    assert.match(notice({ ...blocked, blocksExecution: false }), /sign-in failed/);
+    const ready = { ...blocked, status: "ready", authState: "unverified", blocksExecution: false } as const;
+    assert.match(notice(ready), /sign-in unverified/);
+    assert.equal(notice({ ...ready, authState: "verified" }), "");
+    if (transport === "headless") {
+      const fallback = { ...ready, status: "warning", message: "Account default." } as const;
+      assert.match(notice(fallback), /model fallback.*Account default.*check your Antigravity sign-in/);
+      assert.doesNotMatch(notice({ ...fallback, authState: "verified" }), /check your Antigravity sign-in/);
+    }
+  }
 });

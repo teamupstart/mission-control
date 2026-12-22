@@ -62,7 +62,7 @@ test("only PR actions with CI tracking enabled receive the runtime policy", asyn
   }
 });
 
-test("a legacy Pull Request skill action with session-turn completion receives shipped writing guidance", async () => {
+test("a legacy Pull Request skill action with session-turn completion reads current standalone writing guidance", async () => {
   const h = await harness("pr-skill-turn-policy", {
     actions: [{ id: "act", prompt: "Inspect the pull request description.", skillId: "pull-request" }],
     pullRequest: false,
@@ -80,7 +80,7 @@ test("a legacy Pull Request skill action with session-turn completion receives s
     const delivery = h.store.listDeliveries(runId).find((item) => item.kind === "session_action")!;
     assert.deepEqual(h.injected, [delivery.payload]);
     assert.match(h.injected[0]!, /^\/mission-pull-request\n/);
-    assert.match(h.injected[0]!, /Use the shipped default writing instructions/);
+    assert.match(h.injected[0]!, /Read the current standalone writing instructions with get_pull_request_writing using version 1, operation draft and repoSlot repo-01/);
     assert.ok(h.injected[0]!.endsWith("Inspect the pull request description."));
     assert.doesNotMatch(h.injected[0]!, /Pull request creation policy|get_pull_request_policy|-F draft=true|Only the human may promote it/);
   } finally {

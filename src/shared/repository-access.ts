@@ -515,18 +515,64 @@ export const PERSONA_WORKLOAD_PROMPT_CHARS = 2_000_000;
 /**
  * The offline providers that can read a checkout through the repository MCP workload.
  *
- * Narrower than `LLM_RUNNER_IDS` on purpose: a repository review launches the provider's own
- * agent CLI inside a private home with the repository MCP attached, and only Claude Code and
- * Codex have that launch measured (`persona-workload/providers.ts`). Gemini answers tool-less
- * Persona and Inspector prompts but is refused here rather than launched with an unproven
- * tool posture.
+ * `WORKLOAD_PROVIDERS` lists every provider the workload request schema can address.
+ * Purpose-scoped allowlists keep repository-reading Personas (`persona_review`) restricted to
+ * Claude Code and Codex while allowing Local Inspector (`inspector_review`) to address Gemini
+ * as well.
  */
-export const REPOSITORY_REVIEW_PROVIDERS = ["claude", "codex"] as const;
+export const WORKLOAD_PROVIDERS = ["claude", "codex", "gemini"] as const;
+export type WorkloadProvider = (typeof WORKLOAD_PROVIDERS)[number];
+export const INSPECTOR_REPOSITORY_PROVIDERS = ["claude", "codex", "gemini"] as const;
+export type InspectorRepositoryProvider = (typeof INSPECTOR_REPOSITORY_PROVIDERS)[number];
+export const PERSONA_REPOSITORY_PROVIDERS = ["claude", "codex"] as const;
+export const REPOSITORY_REVIEW_PROVIDERS = PERSONA_REPOSITORY_PROVIDERS;
 export type RepositoryReviewProvider = (typeof REPOSITORY_REVIEW_PROVIDERS)[number];
+export type RepositoryReviewPurpose = "inspector_review" | "persona_review";
 
-export function isRepositoryReviewProvider(value: string): value is RepositoryReviewProvider {
-  return (REPOSITORY_REVIEW_PROVIDERS as readonly string[]).includes(value);
+/**
+ * Whether `value` is a supported repository-review provider for `purpose`.
+ *
+ * Defaults fail-closed to `"persona_review"` (`claude`, `codex` only) so callers that omit
+ * `purpose` never accidentally allow Gemini on repository-reading Personas.
+ */
+export function isRepositoryReviewProvider(
+  value: string,
+  purpose?: "persona_review",
+): value is RepositoryReviewProvider;
+export function isRepositoryReviewProvider(
+  value: string,
+  purpose: "inspector_review",
+): value is InspectorRepositoryProvider;
+export function isRepositoryReviewProvider(
+  value: string,
+  purpose: RepositoryReviewPurpose,
+): value is WorkloadProvider;
+export function isRepositoryReviewProvider(
+  value: string,
+  purpose: RepositoryReviewPurpose = "persona_review",
+): value is WorkloadProvider {
+  const allowed: readonly string[] = purpose === "inspector_review"
+    ? INSPECTOR_REPOSITORY_PROVIDERS
+    : PERSONA_REPOSITORY_PROVIDERS;
+  return allowed.includes(value);
 }
+
+/**
+ * Canonical 5-field snake_case token usage emitted by both Gemini repository-workload adapters
+ * on completed results and failure telemetry.
+ */
+export interface GeminiWorkloadUsage {
+  input_tokens: number;
+  output_tokens: number;
+  reasoning_output_tokens: number;
+  cache_read_input_tokens: number;
+  cache_creation_input_tokens: number;
+}
+
+export const WORKLOAD_BILLING_MODES = ["quota-only", "api", "unknown"] as const;
+export type WorkloadBilling = (typeof WORKLOAD_BILLING_MODES)[number];
+const workloadBilling = z.enum(WORKLOAD_BILLING_MODES);
+const workloadTransport = z.enum(["headless", "sdk"]);
 
 export const PersonaWorkloadRequestSchema = z.strictObject({
   version: z.literal(1),
@@ -542,9 +588,10 @@ export const PersonaWorkloadRequestSchema = z.strictObject({
     attempt: count.min(1),
   }),
   execution: z.strictObject({
-    provider: z.enum(REPOSITORY_REVIEW_PROVIDERS),
+    provider: z.enum(WORKLOAD_PROVIDERS),
     model: id,
     effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
+    transport: workloadTransport.optional(),
   }),
   prompt: z.string().max(PERSONA_WORKLOAD_PROMPT_CHARS + WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes),
   /** UTF-16 boundary between the frozen prompt and its byte-limited citation correction. */
@@ -575,6 +622,12 @@ export const PersonaWorkloadRequestSchema = z.strictObject({
 }).refine(r => !r.inspectorUnit || r.accounting.purpose === "inspector_review",
   "Unit reviews require Local Inspector").refine(request => (request.accounting.purpose === "persona_review") === Boolean(request.persona),
   "Persona workload identity must match the review purpose").refine(request =>
+    isRepositoryReviewProvider(request.execution.provider, request.accounting.purpose),
+  "Provider is not supported for this repository review purpose").refine(request =>
+    request.execution.provider === "gemini"
+      ? request.execution.transport !== undefined
+      : request.execution.transport === undefined,
+  "Execution transport is required for Gemini and forbidden for other providers").refine(request =>
     request.accounting.purpose === "inspector_review" || request.budgets.attemptMs <= REPOSITORY_DEFAULT_BUDGETS.attemptMs,
   "Persona repository attempt exceeds its time budget").refine(request => {
     const offset = request.citationCorrectionOffset;
@@ -635,12 +688,33 @@ export const PersonaWorkloadVerdictSchema = z
   );
 // Append only: Phase 4 adds inspector_verdict at this discriminator, without a transport bump.
 export const PERSONA_WORKLOAD_RESULT_KINDS = ["persona_verdict", "inspector_verdict", "inspector_unit_v1"] as const;
-const capabilityReason = z.enum(["unverified_build", "tool_inventory", "unsupported_effort"]);
+// Append only: never rename or reorder existing capability reasons.
+export const REPOSITORY_CAPABILITY_REASONS = [
+  "unverified_build",
+  "tool_inventory",
+  "unsupported_effort",
+  "unsupported_provider",
+  "unsupported_transport",
+  "missing_binary",
+  "unsupported_purpose",
+] as const;
+const capabilityReason = z.enum(REPOSITORY_CAPABILITY_REASONS);
 export type RepositoryCapabilityReason = z.infer<typeof capabilityReason>;
+// Append only: structured provider authentication failure categories preserved across the worker boundary.
+export const PROVIDER_AUTH_FAILURE_KINDS = [
+  "signed-out",
+  "interactive-prompt",
+  "unsupported-account",
+  "authentication",
+] as const;
+const providerAuthFailureKind = z.enum(PROVIDER_AUTH_FAILURE_KINDS);
+export type ProviderAuthFailureKind = z.infer<typeof providerAuthFailureKind>;
 export const PersonaWorkloadResultSchema = z.discriminatedUnion("status", [
   z.strictObject({
     status: z.literal("completed"),
     providerRunId: id.optional(),
+    actualModel: id.optional(),
+    billing: workloadBilling.optional(),
     result: z.discriminatedUnion("kind", [
       z.strictObject({
         kind: z.literal("persona_verdict"),
@@ -658,9 +732,12 @@ export const PersonaWorkloadResultSchema = z.discriminatedUnion("status", [
   z.strictObject({
     status: z.literal("failed"),
     providerRunId: id.optional(),
+    actualModel: id.optional(),
+    billing: workloadBilling.optional(),
     capabilityReason: capabilityReason.optional(),
     resetAt: z.number().int().positive().optional(),
     providerFailure: z.enum(["retryable", "token_exhausted", "authentication", "turn_limit"]).optional(),
+    providerAuthFailure: providerAuthFailureKind.optional(),
     diagnostic: z.string().max(300).optional(),
     usage: boundedRecord(
       z.string().max(100),

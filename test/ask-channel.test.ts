@@ -87,6 +87,34 @@ test("the launch prompt tells a session to declare every wait on background work
   assert.doesNotMatch(redirect, /waiting on someone or something other than the operator/);
 });
 
+test("shared operatorInputGuidance tells sessions to escalate material or deep-corner-case review findings via the mapped ask tool", async () => {
+  const { operatorInputGuidance, askChannelRedirect } = await import("../src/server/ask-channel-prompt.ts");
+  const cases = [
+    { name: "default tool name", text: operatorInputGuidance(), askTool: "request_input" },
+    { name: "Claude MCP redirect", text: askChannelRedirect("mission-control"), askTool: "mcp__mission-control__request_input" },
+    { name: "Claude CLI launch argv", text: String(flag(await askChannelArgs("claude"), "--append-system-prompt")), askTool: ASK_TOOL },
+  ];
+  for (const { name, text, askTool } of cases) {
+    assert.match(text, /## Escalating material review or judge feedback/, `${name}: has section heading`);
+    assert.match(
+      text,
+      /Fix straightforward bugs, regressions, and clear defects from workflow or review feedback directly\./,
+      `${name}: keeps straightforward defects direct`,
+    );
+    assert.ok(
+      text.includes(
+        `However, before implementing a judge or reviewer finding that would materially change how the feature works, significantly increase scope, complexity, or effort, or only guard against a deep corner case unlikely to surface in practice, ask the operator through \`${askTool}\`.`,
+      ),
+      `${name}: uses harness-mapped ask tool (${askTool})`,
+    );
+    assert.match(
+      text,
+      /Summarize the judge's concern, offer discrete options \(implement as requested, take a simpler compromise, or skip\/defer\), state the tradeoffs, and mark your recommendation\./,
+      `${name}: specifies structured escalation options and recommendation`,
+    );
+  }
+});
+
 test("a missing MCP bundle disarms the whole channel, not half of it, and says why", async () => {
   const prior = process.env.HARNESS_MCP_SERVER;
   process.env.HARNESS_MCP_SERVER = join(home, "does-not-exist.mjs");

@@ -5,13 +5,14 @@
 //
 // Everything real is the mod's own code: `createModCore` (poll, toasts, band, status entry,
 // banner, pane at session start), `createPaneController` and `renderPane` (the pane), and
-// `runDispatchCommand` (the flow). Everything else is a fake: one stateful daemon, the fake mod
+// `startFlow` (the flow). Everything else is a fake: one stateful daemon, the fake mod
 // host, and the clock. No model tokens, no engine, no real Claude Code.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { MOD_VERSION, POLL_INTERVAL_MS } from "../src/mod/constants.ts";
 import { createModCore, type ModSessionFacts } from "../src/mod/core.ts";
-import { launcherStarter, runDispatchCommand } from "../src/mod/flows/command.ts";
+import { launcherStarter } from "../src/mod/flows/command.ts";
+import { startFlow } from "./helpers/home-dispatch-flow.ts";
 import { createFlowGate } from "../src/mod/flows/gate.ts";
 import type { ModAskAnswer, ModAskQuestion } from "../src/mod/host.ts";
 import { createPaneController } from "../src/mod/pane/controller.ts";
@@ -109,7 +110,7 @@ function loop(options: { seed?: HomeDispatchInboxItem[]; answers?: (q: ModAskQue
     };
   }
   const answers = options.answers ?? ((q: ModAskQuestion): ModAskAnswer =>
-    q.header === "Confirm" ? { kind: "pick", label: "Start now" } : { kind: "pick", label: q.options[0]!.label });
+    q.header === "Task" ? { kind: "other", text: "add retries to the webhook client" } : q.header === "Confirm" ? { kind: "pick", label: "Start now" } : { kind: "pick", label: q.options[0]!.label });
   const fake = createFakeModHost({ daemon, answers, placed: options.placed });
   // The launcher, wired as the adapter wires it (spec 7.4): the daemon offers it on the registration answer.
   const gate = createFlowGate();
@@ -181,12 +182,10 @@ test("the launcher opens as Claude launches, and Dispatch through the descriptio
   for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
   // Before any prompt: the banner is up, the pane is open, and Start is the first dialog.
   assert.equal(w.fake.banners.length, 1);
-  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Mission Control", "Kind", "After work"]);
-  assert.deepEqual(w.fake.prompts, ["/mission-dispatch "]);
-  assert.deepEqual(w.filed, []);
+  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Mission Control", "Kind", "After work", "Task", "Confirm"]);
+  assert.deepEqual(w.fake.prompts, []);
 
-  // The description typed after the guided choices is the task, and the pane lists it after one poll.
-  await runDispatchCommand(w.fake.host, SESSION, "add retries to the webhook client");
+  // The description typed in the dialog is the task, and the pane lists it after one poll.
   assert.deepEqual(w.filed, ["start"]);
   assert.deepEqual(w.tasks.map((t) => t.taskId), ["mc-new1"]);
   await w.poll();
@@ -197,7 +196,7 @@ test("the launcher opens as Claude launches, and Dispatch through the descriptio
 test("dispatching from the conversation files a task that the pane's Tasks lists after one poll", async () => {
   const w = loop();
   await w.core.start();
-  const result = await runDispatchCommand(w.fake.host, SESSION, "ship add retries to the webhook client");
+  const result = await startFlow(w.fake.host, SESSION, "ship add retries to the webhook client");
   assert.notEqual(result.outcome, "cancelled");
   assert.deepEqual(w.filed, ["start"]);
   assert.deepEqual(w.tasks.map((t) => t.taskId), ["mc-new1"]);
@@ -298,7 +297,7 @@ test("dismissing a dialog or leaving the pane sends nothing", async () => {
   await w.core.start();
 
   // Esc on the first dispatch dialog counts as Cancel: nothing is filed and no task is made.
-  const result = await runDispatchCommand(w.fake.host, SESSION, "ship add retries");
+  const result = await startFlow(w.fake.host, SESSION, "ship add retries");
   assert.equal(result.outcome, "cancelled");
   assert.deepEqual(w.filed.filter((c) => c !== "cancel"), []);
   assert.deepEqual(w.tasks.map((t) => t.taskId), ["mc-q"]);

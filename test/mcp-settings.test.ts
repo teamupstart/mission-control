@@ -368,9 +368,9 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       const names = small.map(tool => tool.name);
       // Preserve the original stdio surface alongside the settings and spoken reply operations.
       const existing = names.filter(name => name !== "mission_settings" && name !== "spoken_reply").sort();
-      // Changes only when a tool is added to or removed from the stdio surface (last: workflow_library).
+      // Changes only when a tool is added to or removed from the stdio surface (last removed stage_pull_request_draft).
       assert.equal(createHash("sha256").update(existing.join("\n")).digest("hex"),
-        "10b303e6abfa32d20ae92a8f3166cffa4ffd1954604be2ab064952bda9897bae");
+        "70770c28767a8d6d01a225a8df8dfcc39c8e67c642ef039401355a4288d949dc");
       assert.equal(names.length, existing.length + 2);
       assert.deepEqual(await call(claude, { operation: "find", query: "synthetic preference" }), {
         ok: true, operation: "find", matches: [{ key: "fixture.synthetic", access: "read-write", label: "Synthetic preference" }],
@@ -530,7 +530,9 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     assert.equal(getVoiceConfig().cancelWindow.seconds, 1);
     await call(claude, { ...set, key: voiceKey, value: before.cancelWindow.seconds + 1 });
     assert.deepEqual(getVoiceConfig(), { ...before, cancelWindow: { ...before.cancelWindow, seconds: before.cancelWindow.seconds + 1 } });
-    for (const key of ["voice.decisionProvider", "voice.decisionKey", "voice.hotkey", "voice.listeningMode",
+    await call(claude, { ...set, key: "voice.conversationRouting", value: true }, "protected", "Manage this setting in Settings > Voice.");
+    assert.equal(getVoiceConfig().conversationRouting, false);
+    for (const key of ["voice.conversationRouting", "voice.decisionProvider", "voice.decisionKey", "voice.hotkey", "voice.listeningMode",
       "voice.muted", "voice.heard", "voice.showTranscript"]) {
       await call(claude, { ...get, key }, "protected", "Manage this setting in Settings > Voice.");
     }
@@ -1284,18 +1286,16 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       await call(claude, { ...set, key: "worktrees.automaticCleanup.mode", value: "sometimes" }, "invalid_value");
       await call(claude, { ...set, key: "worktrees.automaticCleanup.holdDays", value: 31 }, "invalid_value");
       setWorktreesConfig({ automaticCleanup: { mode: "on", pauseRetention: null } });
-      // Dry run and Off wait for the operator's answer on retention, through either door.
-      await call(claude, { ...set, key: "worktrees.automaticCleanup.mode", value: "dry-run" }, "invalid_value");
       const put = (body: unknown) => app.request("/api/worktrees/config", { method: "PUT", headers, body: JSON.stringify(body) });
-      assert.equal((await put({ automaticCleanup: { mode: "off" } })).status, 400);
-      assert.equal(getWorktreesConfig().automaticCleanup.mode, "on", "a refused mode is never saved");
-      await setPreference("worktrees.automaticCleanup.pauseRetention", false);
       await setPreference("worktrees.automaticCleanup.mode", "dry-run");
+      assert.equal((await put({ automaticCleanup: { mode: "off" } })).status, 200);
+      await assertPreference("worktrees.automaticCleanup.mode", "off");
+      await assertPreference("worktrees.automaticCleanup.pauseRetention", null);
       await setPreference("worktrees.automaticCleanup.holdDays", 5);
-      assert.deepEqual(getWorktreesConfig().automaticCleanup, { mode: "dry-run", holdDays: 5, pauseRetention: false },
-        "each leaf merges into the others");
       await setPreference("worktrees.automaticCleanup.pauseRetention", true);
-      assert.equal(getWorktreesConfig().automaticCleanup.pauseRetention, true);
+      await setPreference("worktrees.automaticCleanup.mode", "dry-run");
+      assert.deepEqual(getWorktreesConfig().automaticCleanup, { mode: "dry-run", holdDays: 5, pauseRetention: true },
+        "changing sweep mode preserves the independent retention switch");
       const summary = await call(claude, { ...get, key: "worktrees.automaticCleanup.summary" }) as { value: Record<string, unknown> };
       assert.equal(summary.value.mode, "dry-run");
       assert.equal(summary.value.holdDays, 5);
@@ -1316,7 +1316,6 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
         },
         worktrees: { store: { slots: () => [], pools: () => [] } } as never,
         tasks: { departedSessionBlocker: () => "none", settleDepartedTask: () => "none" },
-        notice: () => {},
         holdingRoot: join(home, "worktree-holding"),
         operations: {
           exclusive: (work) => work(),
@@ -1408,7 +1407,12 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   });
 
   await t.test("hidden-item booleans agree with both persisted visibility lists", async () => {
-    for (const [owner, id] of [["hiddenDisplayItems", "model"], ["hiddenTopbarItems", "sessions"]] as const) {
+    for (const [owner, id] of [
+      ["hiddenDisplayItems", "model"],
+      ["hiddenDisplayItems", "mode"],
+      ["hiddenDisplayItems", "detailMode"],
+      ["hiddenTopbarItems", "sessions"],
+    ] as const) {
       const key = `ui.${owner}.${id}`;
       for (const hidden of [true, false]) {
         assert.deepEqual(await call(claude, { ...set, key, value: hidden }), { ok: true, operation: "set", key, value: hidden });

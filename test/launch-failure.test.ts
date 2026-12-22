@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { seedGitRepo } from "./helpers/git-fixture.ts";
+import { gitIn, mkOriginAndClone, seedGitRepo } from "./helpers/git-fixture.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import type { Task } from "../src/shared/types.ts";
 import type { ReviewManager } from "../src/server/reviews.ts";
@@ -128,6 +128,48 @@ test("a backlog kind that fails while provisioning returns to the Backlog carryi
   assert.equal(entries[0].repoRoot, task.repoRoot);
   assert.equal(entries[0].error, task.error);
   assert.equal(Date.parse(entries[0].timestamp), task.launchFailure!.at);
+});
+
+test("a continually moving default returns a scout to Backlog after three observations with one prepare failure", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
+  const registry = new Registry();
+  const { origin, clone: repoRoot } = mkOriginAndClone("moving-default-");
+  const id = "moving-default";
+  registry.upsertTask(mkTask({ id, kind: "scout", status: "dispatching", repoRoot }));
+  let fetches = 0;
+  const execute: typeof run = async (bin, args, opts) => {
+    const result = await run(bin, args, opts);
+    if (args.includes("fetch")) {
+      fetches++;
+      assert.ok(fetches <= 3);
+      gitIn(origin, "commit", "--allow-empty", "-qm", `merge ${fetches}`);
+    }
+    return result;
+  };
+  await new Dispatcher(registry, undefined, {
+    resolveBases: (roots, pinned) => resolveTaskBases(roots, pinned, (root) => resolveDispatchBase(root, execute)),
+  }).dispatch(id);
+
+  const task = registry.getTask(id)!;
+  assert.equal(fetches, 3);
+  assert.equal(task.status, "backlog");
+  assert.equal(task.worktreePath, null);
+  assert.equal(task.sessionId, null);
+  assert.equal(lf.launchFailureOutcome(task), "returned");
+  const tip = gitIn(origin, "rev-parse", "HEAD");
+  const fetched = gitIn(origin, "rev-parse", "HEAD^");
+  assert.ok(task.error);
+  assert.ok(task.error.includes(`advertised main at ${tip} but this repository fetched ${fetched}`));
+  assert.match(task.error, /3 attempts.*can be retried/);
+  const lines = log.mock.calls.map(({ arguments: args }) => String(args[0]))
+    .filter((line) => line.startsWith("[dispatch] {"));
+  assert.equal(lines.length, 1);
+  const entry = JSON.parse(lines[0]!.slice("[dispatch] ".length));
+  assert.equal(entry.event, "dispatch_failed");
+  assert.equal(entry.phase, "prepare");
+  assert.equal(entry.error, task.error);
+  assert.equal(entry.git.command[3], "rev-parse");
+  assert.equal(entry.git.exitCode, 0);
 });
 
 for (const scenario of [

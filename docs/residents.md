@@ -251,13 +251,18 @@ A launch is a task of kind `resident`:
   not apply, because the profile already answers them.
 - Its opening turn is "Begin your standing task." An [on-call](#on-call-residents) resident's
   opening turn adds that its loop is off. The Persona's guidance (when the profile names
-  one), the profile instructions and the run instructions travel as **standing instructions**, appended after any
-  [repository standing instructions](skills-and-settings.md), on the harness's own channel:
+  one), the profile instructions and the run instructions travel as **standing instructions**.
+  Mission Control sends [repository standing instructions](skills-and-settings.md) first,
+  the preview's **Every Resident** text next (including in residents without a repository),
+  and then the resident's role. These sections use the harness's own channel:
   `systemPrompt.append` for Claude Code and developer instructions for Codex. They are recorded
   once at launch, shown under the session's **See standing instructions** control, and replayed on
-  resume, so compaction or a daemon restart never loses who the agent is. After a compaction the
-  next wake also restates them in the conversation; see
+  resume, so compaction or a daemon restart never loses who the agent is. After a compaction, the
+  next wake restates the shared resident instructions and the role in the conversation. On-call
+  residents restate them with the next operator message. See
   [Keeping the mission through compaction](#keeping-the-mission-through-compaction).
+  To pick up an edit to **Every Resident**, use **Restart resident** in **Resident controls**.
+  **Restart on new profile** also picks up the edit when a newer revision is available.
 - It has no backlog, dependencies, schedule, autopilot, after-work Workflow or task-kind contract.
   Single agent Dispatch, MCP `create_task`, recurring missions and task sources do not offer it.
 
@@ -677,6 +682,48 @@ control for one conversation, as it can for any session, and that grant ends at 
 
 The exact rule, and what cannot create a grant, is in [security](security.md#resident-launch-grants).
 
+### Remote Control
+
+**Remote Control on while running**, under **Authority**, is off by default. It is a preview
+behind the `remote-control` [feature flag](feature-flags.md). Turned on, every run of the profile
+turns on [Remote Control](sessions.md#remote-control) as it starts, so you can reach the resident
+from [claude.ai/code](https://claude.ai/code) and the Claude app on your phone. The remote session
+is named `<resident name> · <profile>`: the resident's reference name, when it has one, then the
+profile's name.
+
+- **Only you turn it on.** Saving a profile with it newly on opens a confirmation, even for a new
+  or duplicated profile: anyone signed in to your claude.ai account can open and steer each run,
+  and the dialog shows the permission mode runs start in and what a phone user can do in it. With
+  live runs it offers **Save only** or **Save and restart**. A live run keeps the revision it
+  launched with. The profile routes refuse to turn it on for any caller that is not the
+  dashboard's own page, such as an agent, a tool or `mctl`. An edit that keeps it on, or turns it
+  off, is an ordinary save. Sessions read it through `mission_settings` as
+  `residents.remoteControl.onWhileRunning` and can never change it.
+- **Claude Code residents only.** A Codex profile shows it unavailable: "Remote Control is
+  available for Claude Code residents only." A run that falls back to a harness without Remote
+  Control starts without it. Copilot never offers it.
+- **No confirmation per run.** Each run turns it on at launch with no question; the profile save
+  was the confirmation.
+- **The per-run switch.** Any running resident's session has the same **Remote Control** switch
+  as a task session, in its header. Turning it on for one run asks for the usual confirmation.
+  Turning it off for a run whose profile turns it on lasts until that run ends; the next run
+  follows the profile again.
+- **Across restarts.** A daemon restart, a wake or a reopen of the same run reattaches the same
+  remote session. **Restart on new profile** and a [model fallback](#model-fallback) move or
+  return start a new run in a new conversation. The new run turns Remote Control on when its
+  profile does, or when the run it replaces had it on, and first tries to reattach that run's
+  remote session so the phone keeps the same link. Once the new run is back on that remote
+  session, the replaced session lets go of it without closing it. From the moment the new run
+  starts launching until its enable answers, including after that enable times out and may still
+  answer late, completing the replaced session leaves the remote session open for the new run. If the CLI refuses to
+  reattach, the new run starts a new remote session and shows the "Remote Control moved to a new
+  link" notice, and the replaced session keeps its own until it ends.
+- **Phone messages.** A message from the phone runs a turn now and is handled exactly like a
+  message from the dashboard. On a looping resident it takes precedence over the scheduled wake,
+  which waits for the turn and then counts a fresh cadence from its end. A message is never an
+  iteration. An on-call resident answers it and stands by again, compacting first if the turn
+  ended above the threshold.
+
 ### Blocked sessions
 
 A resident with session control can work the [blockers](sessions.md#blocked-sessions) other
@@ -1046,8 +1093,8 @@ instead of its role. Two things keep it on its role:
   Claude Code uses the focus; Codex compacts without one.
 - **A restated wake.** The first wake after any compaction opens with **Your standing task,
   restated after compaction**: a line saying the summary is context rather than the mission,
-  then the run's resident section exactly as its launch composed it (Persona guidance, profile
-  instructions, run instructions and the durable-state note), then, for a resident with
+  then the run's resident section as its launch composed it (shared resident instructions,
+  Persona guidance, profile instructions, run instructions and the durable-state note), then, for a resident with
   [attached repositories](#attaching-more-than-one-repository), the repository manifest, then the
   loop prompt. That covers
   compactions the daemon did not start too: Claude Code's own auto-compact, Codex's native
@@ -1082,8 +1129,14 @@ Standard API-equivalent estimates, not subscription charges or Fast/Ultrafast bi
 GPT-6.1 Sol and Terra also have verified Standard API pricing, including cached input,
 cache writes and long-context rates ([Sol model reference](https://developers.openai.com/api/docs/models/gpt-6.1-sol),
 [Terra model reference](https://developers.openai.com/api/docs/models/gpt-6.1-terra)).
-Claude uses harness-reported costs, including for Fable 5.1, Opus 5.5, Sonnet 5.5 and Haiku 5.5;
-its spend-cap availability is independent of the smaller shipped model picker list.
+Claude uses harness-reported costs, including for Opus 5.6 and Sonnet 5.6. Its spend-cap
+availability includes published models outside the shipped picker list. The standard API rates
+below were verified on 2026-12-22 and are in USD per million tokens. [Claude Platform pricing](https://platform.claude.com/docs/en/about-claude/pricing)
+
+| Model | Input | Output | 5-minute cache write | 1-hour cache write | Cache hit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Opus 5.6 | $4 | $20 | $5 | $8 | $0.20 |
+| Sonnet 5.6 | $2 | $10 | $2.50 | $4 | $0.10 |
 
 Reaching a cap pauses and appears in the attention inbox. Resume is refused until the rolling
 window has room; the refusal names the earliest release time. Editing the profile cannot lift
@@ -1093,9 +1146,11 @@ a live run's pinned cap. Restart on new profile is the explicit way to adopt dif
 
 The next wake, consumed completion generation, pacing requests and cumulative counters are
 durable. A missed wake is rearmed once after SDK restoration. Each delivery is claimed before
-sending, with a unique sequence and transcript offset. Only its own marker after that offset
-confirms delivery after a crash. Missing or unreadable evidence becomes **wake delivery
-unconfirmed**, counts conservatively, and pauses for you; it is never silently resent.
+sending, with a unique sequence, the native conversation ID when known, and the transcript
+offset. After a crash, only a matching full wake turn after that offset in the same native
+conversation confirms delivery. The confirming turn is bound when the claim settles, so a
+later copy is not labeled as a resident wake. Missing, unreadable or mismatched evidence becomes
+**wake delivery unconfirmed**, counts conservatively, and pauses for you; it is never silently resent.
 
 Sent and released delivery rows are retained for seven days. Unresolved claims are reconciled
 before pruning, and uncertain deliveries stay until the run ends. Pruning never decreases the

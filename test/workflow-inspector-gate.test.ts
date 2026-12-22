@@ -118,7 +118,8 @@ const {
 const { Registry } = await import("../src/server/registry.ts");
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
-const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
+const { WorkflowManager: RuntimeWorkflowManager } = await import("../src/server/workflows/manager.ts");
+const { parsePrUrl } = await import("../src/server/inspector/github.ts");
 const { reobserveInspectorPr } = await import("../src/server/inspector/worker.ts");
 const { renderInspectorFeedback } = await import("../src/server/workflows/feedback.ts");
 const {
@@ -133,6 +134,21 @@ const { localReviewBaseBranch } = await import("../src/shared/workflow.ts");
 
 const db = openDb();
 let serial = 0;
+
+// The gate fixtures use /repo and synthetic heads. Simulate the provider confirming
+// an adopted PR on that head, including after a manager restart. Checkout-backed
+// tests in workflow-pull-request-writing exercise the Git and GitHub read-back.
+class WorkflowManager extends RuntimeWorkflowManager {
+  constructor(...args: ConstructorParameters<typeof RuntimeWorkflowManager>) {
+    super(...args);
+    this.pullRequestWriting.readback = async (_binding, _submission, _scope, url, head) => {
+      const identity = parsePrUrl(url);
+      const pr = identity && getInspectorPr(identity.key);
+      if (!head || !pr || pr.url !== url) return { kind: "unavailable", detail: "Missing fixture publication" };
+      return { kind: "verified", headOid: head, state: "OPEN", observedAt: Date.now() };
+    };
+  }
+}
 
 function context(
   headSha: string,
@@ -315,15 +331,16 @@ async function seed(over: SeedOptions = {}) {
     repoAllowlist: ["/repo"],
   });
   const registry = new Registry();
+  const checkout = over.scopedRepoRoot ?? "/repo";
   registry.applyDiscovery([{
     syntheticId: ids.session,
     agent,
     name: "work",
     nameSource: "process",
-    cwd: "/repo",
+    cwd: checkout,
     gitBranch: "feature",
-    gitRoot: "/repo",
-    repoRoot: "/repo",
+    gitRoot: checkout,
+    repoRoot: checkout,
     pid: 10 + serial,
     tty: `ttys${serial}`,
     terminals: [mkMuxHandle({ paneId: `%${serial}` })],
@@ -334,11 +351,22 @@ async function seed(over: SeedOptions = {}) {
       agent: "claude",
       event: "PostToolUse",
       sessionId: `agent-${suffix}`,
-      cwd: "/repo",
+      cwd: checkout,
       transcriptPath: null,
       env: { tmuxPane: `%${serial}` },
       prUrl: url,
       prCreated: true,
+    });
+  } else if (over.deliveryMode === "live") {
+    // Pin the episode that will receive the handoff, even when no PR exists yet.
+    registry.applyHook({
+      agent,
+      event: "Stop",
+      sessionId: ids.session,
+      cwd: checkout,
+      transcriptPath: null,
+      env: { tmuxPane: `%${serial}` },
+      prCreated: false,
     });
   }
   const now = Date.now() - 1_000;
@@ -415,6 +443,13 @@ async function seed(over: SeedOptions = {}) {
       .run("original-session", now - 5_000, key);
   }
   const captured = context(head, over.dirty ?? false, agent);
+  captured.session.cwd = checkout;
+  if (completionPolicy.kind === "inspector" && completionPolicy.missingPrAction !== "wait") {
+    captured.pullRequestScope = {
+      checkout, repoRoot: checkout, repoSlot: "repo-01",
+      episode: registry.workEpisodeForSession(ids.session)?.episodeId ?? ids.session,
+    };
+  }
   Object.assign(captured.evidence, over.evidence);
   store.updateSubmissionCapture(ids.submission, {
     context: workflowJson(captured),
@@ -855,7 +890,7 @@ test("the automatic missing-PR policy sends one shipping handoff after a passed 
     );
     assert.equal(automatic.injected.length, 1);
     assert.match(automatic.injected[0]!, /^\/pull-request\n/);
-    assert.match(automatic.injected[0]!, /commit all reviewed work, push it, and open the pull request/);
+    assert.match(automatic.injected[0]!, /commit all reviewed work, push it, and create or update the pull request/);
   } finally {
     await automatic.manager.stop();
     setWorkflowPolicy({ liveEnabled: false, repoAllowlist: ["/repo"] });
@@ -6180,6 +6215,47 @@ function localTeardown(seeded: Awaited<ReturnType<typeof seed>>) {
 
 function gateOf(seeded: Awaited<ReturnType<typeof seed>>): WorkflowInspectorGateState {
   return seeded.store.getRun(seeded.ids.run)!.gateState as unknown as WorkflowInspectorGateState;
+}
+
+for (const path of ["github", "local"] as const) {
+  test(`legacy Inspector holds ${path} completion when required evidence is blocked during readback`, async t => {
+    const seeded = path === "local" ? await seedLocal() : await seed();
+    const { manager, store, registry, ids, head, key } = seeded;
+    t.after(path === "local" ? localTeardown(seeded) : () => manager.stop());
+    if (path === "github") {
+      updateInspectorPr(key, {
+        headSha: head, cleanReviewHeadSha: head, lastAttemptSha: head,
+        reviewPosture: "live", round: 1, lastReviewedAt: Date.now(),
+      }, Date.now());
+    }
+    const read = manager.pullRequestWriting.readback;
+    let reads = 0;
+    t.mock.method(manager.pullRequestWriting, "readback", async (...args: Parameters<typeof read>) => {
+      const result = await read(...args);
+      if (++reads === 1) {
+        assert.ok(registry.reportBlocker(ids.session, {
+          kind: "dependency", reason: "Required attachment upload failed", waitingOn: "GitHub",
+          resumeWhen: "Rendered proof verified", referenceUrl: null, details: null,
+        }).ok);
+      }
+      return result;
+    });
+    signal(seeded, head);
+    await settleGate(seeded);
+    const cleanEvents = () => store.listEvents(ids.run).filter(event => event.kind === "inspector_gate_clean");
+    assert.ok(registry.getBlocker(ids.session));
+    assert.equal(store.getRun(ids.run)?.status, "waiting_for_inspector");
+    assert.equal(cleanEvents().length, 0);
+    assert.equal(await manager.mergeGate(key), "pending");
+
+    const heldReads = reads;
+    assert.ok(registry.clearBlocker(ids.session, "operator"));
+    await settleGate(seeded);
+    assert.ok(reads > heldReads, "clearing the blocker must trigger a fresh publication read");
+    assert.equal(store.getRun(ids.run)?.status, "completed");
+    assert.equal(cleanEvents().length, 1);
+    assert.equal(store.listSubmissions(ids.run).length, 1);
+  });
 }
 
 test("after snapshot cleanup a head whose tree matches the passed local review completes the gate with no GitHub review", async (t) => {

@@ -1,6 +1,6 @@
 import {
   PullRequestDraftContestationSchema,
-  PullRequestDraftSchema,
+  PullRequestDraftSchema, PullRequestPublicationScopeSchema,
   PullRequestReviewBaseSchema,
 } from "./pull-request-writing.ts";
 import { LocalInspectorReviewSchema } from "./inspector-review.ts";
@@ -41,7 +41,13 @@ import {
   taskKindCreator,
   taskKindPersonaRefusal,
 } from "./task.ts";
-import { LaunchResidentSchema, NewResidentProfileSettingsSchema, ResidentProfileRevisionRequestSchema } from "./residents.ts";
+import {
+  LaunchResidentSchema,
+  NewResidentProfileSettingsSchema,
+  RESIDENT_RESTART_REQUEST_ID_REFUSAL,
+  ResidentProfileRevisionRequestSchema,
+  isResidentRestartRequestId,
+} from "./residents.ts";
 import { ResidentProfileOverridesSchema } from "./resident-overrides.ts";
 import type { HarnessLaunchedTaskKind } from "./task.ts";
 import {
@@ -55,6 +61,12 @@ import {
 } from "./pipeline.ts";
 import { TaskSourcesConfigSchema } from "./task-source.ts";
 import { WORK_UNIT_ID_PATTERN } from "./work-unit.ts";
+import {
+  WORK_STREAM_COLORS,
+  WORK_STREAM_ID_PATTERN,
+  WORK_STREAM_NAME_MAX,
+  validateWorkStreamName,
+} from "./work-stream.ts";
 import { dependencyKey as dependencyInputKey } from "./task-dependency.ts";
 import { CHEAP_ACTIONS, DIVERGENCE_KINDS, SKIP_REASONS } from "./foreman.ts";
 import { FOREMAN_MODEL_ROLES } from "./foreman-models.ts";
@@ -64,8 +76,10 @@ import { CLAUDE_TRANSPORTS, CODEX_TRANSPORTS, GEMINI_TRANSPORTS, LLM_RUNNER_IDS 
 import { RASTER_IMAGE_MIME_TYPES } from "./images.ts";
 import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
 import type { StallKind } from "./stall.ts";
+import { isWorkflowItemId, isWorkflowSnoozeId } from "./inbox/workflow-keys.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { DEFAULT_INBOX_WRITTEN_DETAIL, INBOX_WRITTEN_DETAILS, type InboxWrittenDetail } from "./inbox/written-detail.ts";
+import { DEFAULT_INBOX_AUTOMATIC_SUMMARIES } from "./inbox/automatic-summaries-types.ts";
 import { MEANWHILE_MAX_CHARS, oneLine } from "./async-input.ts";
 import { VOICE_UI_DEFAULTS, VoiceRevisionSchema, VoiceUiConfigPatchSchema, VoiceUiConfigSchema } from "./voice.ts";
 import { COPILOT_CONSOLE_DEFAULTS, CopilotConsoleConfigPatchSchema, CopilotConsoleConfigSchema } from "./copilot-console.ts";
@@ -218,6 +232,7 @@ import type {
   WorkflowPersonaReviewInput,
   WorkflowEvidenceRepositoryScope,
   WorkflowJson,
+  WorkflowPublishedBy,
 } from "./workflow.ts";
 import {
   ENSEMBLE_ARTIFACT_KINDS,
@@ -368,6 +383,12 @@ export const HookIngestSchema = z.object({
     checkOnly: z.literal(true).optional(),
   }).optional().catch(undefined),
   prompt: z.string().optional(),
+  /**
+   * Claude Code's id for the prompt a `UserPromptSubmit` carries (`prompt_id`). The same prompt's
+   * Remote Control turn carries it too, so the registry captures a phone prompt into Goal once
+   * whichever reports it first. Absent from a bridge installed before it was sent.
+   */
+  promptId: z.string().max(200).optional(),
   message: z.string().optional(),
   source: z.string().optional(),
   reason: z.string().optional(),
@@ -520,6 +541,7 @@ const PromptOriginSchema = z.enum(["human", "foreman", "workflow"]).default("hum
  * daemon-written turn prefix.
  */
 export const InboxMessageSchema = z.object({
+  runId: z.string().min(1).max(500).optional(),
   kind: z.enum(INBOX_MESSAGE_KINDS as [InboxMessageKind, ...InboxMessageKind[]]),
 });
 export type InboxMessageInput = z.infer<typeof InboxMessageSchema>;
@@ -1200,6 +1222,21 @@ export const ResolveReviewSchema = z.object({
 export type ResolveReview = z.infer<typeof ResolveReviewSchema>;
 
 /**
+ * The phone inbox's two MCP routes (`/mcp/remote-inbox/list` and `/answer`, Phase 5 of
+ * docs/plans/remote-control-sdk-sessions). The caller is found from `env`, `sessionId` and `cwd` as
+ * every MCP route finds it; who is answering is never in the body: the daemon records the operator,
+ * via Remote Control, only under its acceptance rule (`src/server/remote-inbox.ts`).
+ */
+export const RemoteInboxListSchema = DetachReviewWaitSchema;
+export const RemoteInboxAnswerSchema = DetachReviewWaitSchema.extend({
+  id: z.string().trim().min(1).max(200),
+  action: z.enum(["approve", "reject", "answer", "dismiss"]),
+  response: z.string().max(20_000).nullable().optional(),
+  selections: z.array(PlanDecisionAnswerSchema).max(MAX_PLAN_DECISIONS_WITH_APPROVAL).nullable().optional(),
+});
+export type RemoteInboxAnswerInput = z.infer<typeof RemoteInboxAnswerSchema>;
+
+/**
  * "Remind me later" on a `request_input` question, from the dashboard.
  *
  * `delay` is an id, never a duration or a timestamp: the daemon owns the clock and adds the
@@ -1678,6 +1715,15 @@ export const DispatchSchema = z
      * An explicit workflow overrides that default; explicit null opts this task out.
      */
     workflowId: z.string().min(1).max(500).nullable().optional(),
+    /**
+     * Work stream membership (`ws_<ULID>`), or `null` / omitted for Default. Rejected while
+     * `work-streams` is off or when naming an archived or unknown stream.
+     */
+    workStreamId: z
+      .string()
+      .regex(WORK_STREAM_ID_PATTERN, "workStreamId must be a valid work stream id (ws_ and 26 Crockford base32 characters)")
+      .nullable()
+      .optional(),
     planStorage: TaskPlanStorageSchema,
     /**
      * Grill me first. Omitted follows the kind's default (`SkillsConfig.grillFirstKinds`);
@@ -1910,6 +1956,7 @@ export const ATTENTION_DISMISSAL_LIMITS = {
   keysPerRequest: 5_000,
   itemIdLength: 512,
   occurrenceLength: 64,
+  workflowStopLength: 2048,
 } as const;
 
 /**
@@ -1925,9 +1972,10 @@ export const ATTENTION_DISMISSAL_LIMITS = {
 export const AttentionDismissalKeySchema = z
   .object({
     itemId: z.string().min(1).max(ATTENTION_DISMISSAL_LIMITS.itemIdLength),
-    occurrence: z.string().max(ATTENTION_DISMISSAL_LIMITS.occurrenceLength),
+    occurrence: z.string().max(ATTENTION_DISMISSAL_LIMITS.workflowStopLength),
   })
-  .strict();
+  .strict()
+  .refine(key => isWorkflowItemId(key.itemId) || key.occurrence.length <= ATTENTION_DISMISSAL_LIMITS.occurrenceLength);
 export type AttentionDismissalKey = z.infer<typeof AttentionDismissalKeySchema>;
 
 /**
@@ -1951,8 +1999,11 @@ export interface AttentionDismissal extends AttentionDismissalKey {
  * dismissal, so it cannot be the operator's latest word on the row. No browser clock is
  * involved; every revision is the daemon's.
  */
-export const AttentionDismissalWriteSchema = AttentionDismissalKeySchema.extend({
+export const CLEANUP_CASE_CLEARED = "reopened";
+export const AttentionDismissalWriteSchema = AttentionDismissalKeySchema.safeExtend({
   basis: z.number().int().nonnegative(),
+  /** The rendered occurrence when explicitly reopening a cleanup case. */
+  reopen: z.string().length(64).optional(),
 }).strict();
 export type AttentionDismissalWrite = z.infer<typeof AttentionDismissalWriteSchema>;
 
@@ -1974,8 +2025,8 @@ export const DismissAttentionItemsSchema = z
   .strict();
 
 /**
- * The Stuck rules a "Remind me later" can name: every `StallKind`. A snooze hides only the rule
- * it names, so a session that stalls under another rule shows its Stuck row at once.
+ * Append-only rules for Remind me later. Stuck follows the stall kind. A workflow reminder
+ * follows one stop, including when a new stop has the same kind as its predecessor.
  */
 export const ATTENTION_SNOOZE_RULES = [
   "escalated",
@@ -1983,18 +2034,17 @@ export const ATTENTION_SNOOZE_RULES = [
   "unfinished-work",
   "workflow-parked",
   "workflow-unstarted",
-] as const satisfies readonly StallKind[];
-/** A stall rule a Stuck snooze can name. */
+  "workflow-run",
+] as const satisfies readonly (StallKind | "workflow-run")[];
+/** The rule a reminder hides. */
 export type AttentionSnoozeRule = (typeof ATTENTION_SNOOZE_RULES)[number];
 // Every rule a stall can fire under can be snoozed: a kind missing here fails to compile.
 const _everyStallKindSnoozable: Exclude<StallKind, AttentionSnoozeRule> extends never ? true : never = true;
 void _everyStallKindSnoozable;
 
 /**
- * A Stuck row the operator asked to be reminded about later (`attention_snoozes`), as
- * `GET /api/attention/snoozes` returns it. `itemId` is the row's own id, `stuck:<sessionId>`, so a
- * session holds at most one. It hides the row while the stall's rule is `rule` and the daemon's
- * clock is before `until`; the daemon's snooze sweep deletes it once `until` has passed.
+ * A reminder returned by GET /api/attention/snoozes. The item id is `stuck:<sessionId>` or
+ * `workflow-run:<runId>:<stopKey>`. The daemon's sweep deletes it once `until` has passed.
  */
 export interface AttentionSnooze {
   itemId: string;
@@ -2004,17 +2054,20 @@ export interface AttentionSnooze {
 }
 
 /**
- * Remind me later on a Stuck row (`POST /api/attention/snoozes`). The daemon computes `until` from
+ * Remind me later on an Inbox row (`POST /api/attention/snoozes`). The daemon computes `until` from
  * its own clock and the chosen preset, so no browser clock is ever stored. A newer snooze of the
  * same row replaces the older one.
  */
 export const SnoozeAttentionItemSchema = z
   .object({
-    itemId: z.string().regex(/^stuck:./).max(ATTENTION_DISMISSAL_LIMITS.itemIdLength),
+    itemId: z.string().max(ATTENTION_DISMISSAL_LIMITS.itemIdLength + ATTENTION_DISMISSAL_LIMITS.workflowStopLength),
     rule: z.enum(ATTENTION_SNOOZE_RULES),
     delay: z.enum(REVIEW_SNOOZE_DELAY_IDS),
   })
-  .strict();
+  .strict()
+  .refine(row => row.rule === "workflow-run"
+    ? isWorkflowSnoozeId(row.itemId)
+    : /^stuck:./.test(row.itemId) && row.itemId.length <= ATTENTION_DISMISSAL_LIMITS.itemIdLength);
 export type SnoozeAttentionItem = z.infer<typeof SnoozeAttentionItemSchema>;
 
 /**
@@ -2141,6 +2194,15 @@ const UpdateTaskFieldsSchema = z
       "Call sign: a short spoken name (1 to 40 characters) this task's session is listed under in Settings > Voice, for the operator to address it by once voice routing is available. Not the title. Null takes it off. A task launched with none is given a distinctive one if a safe name is free, and launches without one when every safe name is taken. A resident's task takes none",
     ),
     workflowId: z.string().min(1).max(500).nullable().optional(),
+    /**
+     * Work stream membership (`ws_<ULID>`), or `null` to move to Default. Annotation field,
+     * editable in any status (D8); excluded from MCP schemas until Phase 3.
+     */
+    workStreamId: z
+      .string()
+      .regex(WORK_STREAM_ID_PATTERN, "workStreamId must be a valid work stream id (ws_ and 26 Crockford base32 characters)")
+      .nullable()
+      .optional(),
     planStorage: TaskPlanStorageSchema,
     /** Grill me first. Provisioning intent, like `workflowId`. */
     grillFirst: z.boolean().optional(),
@@ -2189,6 +2251,8 @@ export const McpTaskConfigurationSchema = UpdateTaskFieldsSchema.omit({
   // Grill me first is the human's choice at dispatch; a task an agent files takes the
   // Settings default, so MCP neither advertises nor sets it.
   grillFirst: true,
+  // Phase 1 keeps stream selection operator-only; Phase 3 adds explicit MCP `workStream`.
+  workStreamId: true,
 }).strict();
 
 /** A separate route prevents older daemons from silently dropping task overrides. */
@@ -2209,6 +2273,8 @@ export const McpUpdateTaskSchema = UpdateTaskFieldsSchema.omit({
   repoRoot: true,
   extraRepoRoots: true,
   personaId: true,
+  // Phase 1 keeps stream moves operator-only; agents inherit automatically.
+  workStreamId: true,
 }).extend({
   repository: z.string().trim().min(1).optional(),
   additionalRepositories: z.array(z.string().trim().min(1)).max(MAX_TASK_EXTRA_REPOS).optional(),
@@ -2332,6 +2398,11 @@ export const BulkUpdateTasksSchema = z
         model: ModelIdSchema.nullable().optional(),
         effort: EffortLevelSchema.nullable().optional(),
         workflowId: z.string().min(1).max(500).nullable().optional(),
+        workStreamId: z
+          .string()
+          .regex(WORK_STREAM_ID_PATTERN, "workStreamId must be a valid work stream id (ws_ and 26 Crockford base32 characters)")
+          .nullable()
+          .optional(),
       })
       .refine(
         (o) => o.agent === undefined || o.effort == null || supportsEffort(o.agent, o.effort),
@@ -2372,7 +2443,51 @@ export type BulkDeleteTasks = z.infer<typeof BulkDeleteTasksSchema>;
  * change them in any status. A writer that awaits between reading a task and writing it back
  * carries these from the task as it reads then, or it undoes an edit that landed meanwhile.
  */
-export const TASK_ANNOTATION_FIELDS = ["priority", "labels", "callSign"] as const satisfies readonly (keyof UpdateTask & keyof Task)[];
+export const TASK_ANNOTATION_FIELDS = ["priority", "labels", "callSign", "workStreamId"] as const satisfies readonly (keyof UpdateTask & keyof Task)[];
+
+// ---- Work streams (operator API schemas) ----
+
+export const WorkStreamIdSchema = z
+  .string()
+  .regex(WORK_STREAM_ID_PATTERN, "workStreamId must be a valid work stream id (ws_ and 26 Crockford base32 characters)");
+
+export const WorkStreamColorSchema = z.enum(WORK_STREAM_COLORS);
+
+export const WorkStreamNameSchema = z
+  .string()
+  .max(WORK_STREAM_NAME_MAX * 4)
+  .transform((value, ctx) => {
+    const checked = validateWorkStreamName(value);
+    if (!checked.ok) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: checked.error });
+      return z.NEVER;
+    }
+    return checked.name;
+  });
+
+export const CreateWorkStreamSchema = z.object({
+  name: WorkStreamNameSchema,
+  color: WorkStreamColorSchema,
+});
+export type CreateWorkStream = z.infer<typeof CreateWorkStreamSchema>;
+
+export const UpdateWorkStreamSchema = z
+  .object({
+    name: WorkStreamNameSchema.optional(),
+    color: WorkStreamColorSchema.optional(),
+  })
+  .refine((o) => o.name !== undefined || o.color !== undefined, {
+    message: "empty work stream update",
+  });
+export type UpdateWorkStream = z.infer<typeof UpdateWorkStreamSchema>;
+
+export const CompleteWorkStreamSchema = z.object({
+  revision: z.string().min(1).max(256),
+  backlog: z.enum(["move-to-default", "cancel"]).optional(),
+  closeSessions: z.boolean().optional().default(false),
+  sessionIds: z.array(z.string().min(1).max(256)).max(200).optional(),
+});
+export type CompleteWorkStream = z.infer<typeof CompleteWorkStreamSchema>;
 
 /** True when this patch only re-describes a task, so no status guard applies. */
 export function isAnnotationOnlyUpdate(patch: UpdateTask): boolean {
@@ -3161,6 +3276,7 @@ const StandingInstructionsTextSchema = z.string().max(STANDING_INSTRUCTIONS_MAX_
 export const StandingInstructionsConfigSchema = z
   .object({
     default: StandingInstructionsTextSchema.default(""),
+    residents: StandingInstructionsTextSchema.default(""),
     repositories: z
       .record(StandingInstructionsRepositoryKeySchema, StandingInstructionsTextSchema)
       .prefault({}),
@@ -3180,6 +3296,7 @@ export const StandingInstructionsConfigSchema = z
 export const StandingInstructionsViewSchema = z
   .object({
     default: z.string(),
+    residents: z.string(),
     repositories: z.record(z.string(), z.string()),
     etag: z.string().min(1),
   })
@@ -3201,6 +3318,7 @@ export const StandingInstructionsUpdateSchema = z
   .object({
     expectedEtag: z.string().min(1),
     default: StandingInstructionsTextSchema.optional(),
+    residents: StandingInstructionsTextSchema.optional(),
     // Counted before any entry is parsed, so an oversized patch is one issue, not one per key.
     repositories: boundedRecord(
       StandingInstructionsRepositoryKeySchema,
@@ -3211,7 +3329,7 @@ export const StandingInstructionsUpdateSchema = z
   })
   .strict()
   .refine(
-    (value) => value.default !== undefined || value.repositories !== undefined,
+    (value) => value.default !== undefined || value.residents !== undefined || value.repositories !== undefined,
     "standing instructions update must change at least one field",
   );
 export type StandingInstructionsUpdate = z.infer<typeof StandingInstructionsUpdateSchema>;
@@ -4077,8 +4195,8 @@ const RecoveryDiffRetentionDaysSchema = z.number().int().min(RECOVERY_DIFF_RETEN
 export const WorktreesConfigSchema = z
   .object({
     taskRetentionDays: TaskRetentionDaysSchema.default(TASK_RETENTION_DEFAULT_DAYS),
-    /** Automatic worktree cleanup's mode and holding period. Read only while its preview is on. */
-    automaticCleanup: AutomaticCleanupConfigSchema.default({ mode: "on", holdDays: CLEANUP_HOLD_DEFAULT_DAYS, pauseRetention: null }),
+    /** Sweep mode, holding period and independent retention pause, gated together. */
+    automaticCleanup: AutomaticCleanupConfigSchema.default({ mode: "on", holdDays: CLEANUP_HOLD_DEFAULT_DAYS, pauseRetention: false }),
     recoveryDiffRetentionDays: RecoveryDiffRetentionDaysSchema.default(RECOVERY_DIFF_RETENTION_DEFAULT_DAYS),
     enabled: z.boolean().default(true),
     maxSlots: z
@@ -4393,12 +4511,14 @@ const EmulatorBackendSchema = z.enum(EMULATOR_IDS);
 const multiplexerTerminalShape = {
   tmux: StoredEmulatorBackendSchema.default(null),
   herdr: StoredEmulatorBackendSchema.default(null),
+  "herdr-app": StoredEmulatorBackendSchema.default(null),
   cmux: StoredEmulatorBackendSchema.default(null),
 } satisfies Record<MultiplexerId, z.ZodTypeAny>;
 
 const multiplexerTerminalPatchShape = {
   tmux: EmulatorBackendSchema.nullable().optional(),
   herdr: EmulatorBackendSchema.nullable().optional(),
+  "herdr-app": EmulatorBackendSchema.nullable().optional(),
   cmux: EmulatorBackendSchema.nullable().optional(),
 } satisfies Record<MultiplexerId, z.ZodTypeAny>;
 
@@ -4406,6 +4526,7 @@ const multiplexerTerminalPatchShape = {
 export const DEFAULT_MULTIPLEXER_TERMINALS = {
   tmux: null,
   herdr: null,
+  "herdr-app": null,
   cmux: null,
 } as const satisfies Record<MultiplexerId, EmulatorId | null>;
 
@@ -4837,6 +4958,12 @@ export const DISPLAY_ITEM_SEEDS: readonly DisplayItemSeed[] = [
   // among them the operator who asked for the marks on, whose own install must get them.
   // Unchecking either mark after this rung has run sticks like any other choice.
   { show: ["workingPinned", "workingProgressBar"] },
+  // Hide the permission/auto mode indicator by default on both board cards (`mode`) and the
+  // conversation header (`detailMode`). Auto mode is the default across supported harnesses,
+  // so showing the mode badge everywhere by default adds noise; operators who want to inspect
+  // or change a session's permission mode from the card or conversation header can re-enable
+  // either item in Settings > Display, and this rung will not run again once counted.
+  { hide: ["mode", "detailMode"] },
 ];
 
 /**
@@ -5015,8 +5142,9 @@ export const UI_CONFIG_DEFAULTS = {
    */
   inbox: {
     categories: Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, true])) as Record<InboxCategory, boolean>,
-    workflowRuns: { stallMinutes: 15 },
+    workflowRuns: { stallMinutes: 15, alerts: "off" as const },
     writtenDetail: DEFAULT_INBOX_WRITTEN_DETAIL as InboxWrittenDetail,
+    automaticSummaries: DEFAULT_INBOX_AUTOMATIC_SUMMARIES as boolean,
   },
   /**
    * Whether the Reports category has been given `alerts.reportsInInbox`'s value. Set once, by the
@@ -5149,6 +5277,8 @@ export const UI_CONFIG_DEFAULTS = {
  */
 export const UI_CONFIG_LIST_MAX = 1_000;
 
+export const WorkflowAlertsSchema = z.enum(["off", "hard", "all"]);
+export type WorkflowAlerts = z.infer<typeof WorkflowAlertsSchema>;
 export const WorkflowStallMinutesSchema = z.number().int().min(5).max(240);
 
 export const UiConfigSchema = z.object({
@@ -5269,11 +5399,16 @@ export const UiConfigSchema = z.object({
         >)
         .prefault({}),
       workflowRuns: z.object({
+        alerts: WorkflowAlertsSchema.catch(UI_CONFIG_DEFAULTS.inbox.workflowRuns.alerts),
         stallMinutes: WorkflowStallMinutesSchema.catch(UI_CONFIG_DEFAULTS.inbox.workflowRuns.stallMinutes),
       }).prefault(UI_CONFIG_DEFAULTS.inbox.workflowRuns),
       writtenDetail: InboxWrittenDetailSchema
         .default(UI_CONFIG_DEFAULTS.inbox.writtenDetail)
         .catch(UI_CONFIG_DEFAULTS.inbox.writtenDetail),
+      automaticSummaries: z
+        .boolean()
+        .default(UI_CONFIG_DEFAULTS.inbox.automaticSummaries)
+        .catch(UI_CONFIG_DEFAULTS.inbox.automaticSummaries),
     })
     .prefault({}),
   /** See `UI_CONFIG_DEFAULTS.inboxCategoriesSeeded`. A migration marker, never an operator choice. */
@@ -5542,8 +5677,8 @@ export const UiConfigPatchSchema = z.preprocess(
     voice: VoiceUiConfigPatchSchema.optional(),
     // Strict for the same reason: an unknown size or side is a 400, never a stored default.
     copilot: CopilotConsoleConfigPatchSchema.optional(),
-    // Partial inbox update: preserves untouched sibling categories and `writtenDetail`, while
-    // rejecting unknown `writtenDetail` values instead of silently defaulting them.
+    // Partial inbox update: preserves untouched sibling categories, `writtenDetail`, and
+    // `automaticSummaries`, while rejecting invalid values instead of silently defaulting them.
     inbox: z
       .object({
         categories: z
@@ -5555,12 +5690,20 @@ export const UiConfigPatchSchema = z.preprocess(
           )
           .strict()
           .optional(),
-        workflowRuns: z.object({ stallMinutes: WorkflowStallMinutesSchema }).strict().optional(),
+        workflowRuns: z.object({
+          stallMinutes: WorkflowStallMinutesSchema.optional(),
+          alerts: WorkflowAlertsSchema.optional(),
+        }).strict().refine(value => value.stallMinutes !== undefined || value.alerts !== undefined).optional(),
         writtenDetail: InboxWrittenDetailSchema.optional(),
+        automaticSummaries: z.boolean().optional(),
       })
       .strict()
       .refine(
-        (o) => (o.categories !== undefined && Object.keys(o.categories).length > 0) || o.writtenDetail !== undefined || o.workflowRuns !== undefined,
+        (o) =>
+          (o.categories !== undefined && Object.keys(o.categories).length > 0)
+          || o.writtenDetail !== undefined
+          || o.automaticSummaries !== undefined
+          || o.workflowRuns !== undefined,
         { message: "empty inbox config update" },
       )
       .optional(),
@@ -6218,6 +6361,13 @@ export const SpendModelUsageSchema = z.object({
   cacheRead: z.number().int().min(0).max(1_000_000_000),
   cacheWrite: z.number().int().min(0).max(1_000_000_000),
   reportedCostUsd: z.number().min(0).max(100_000).nullable(),
+  longContextTokens: z.object({
+    input: z.number().int().min(0).max(1_000_000_000),
+    output: z.number().int().min(0).max(1_000_000_000),
+    cacheRead: z.number().int().min(0).max(1_000_000_000),
+    cacheWrite: z.number().int().min(0).max(1_000_000_000),
+  }).optional(),
+  quotaOnly: z.literal(true).optional(),
 });
 
 const ClaudeCorrectionIdentitySchema = z.object({
@@ -7347,6 +7497,14 @@ export const SessionActionAttemptStateSchema = z.object({
    * written before the field existed keeps parsing.
    */
   sessionMissingSince: z.number().int().nullable().optional().default(null),
+  /**
+   * An agent setup task's Pull Request action only: the push its packet asks for, recorded when
+   * the packet is prepared. `branch` is the one branch the packet tells the agent to push (null
+   * when it names none and asks for a new branch). The packet's words are rendered from it and the
+   * send-time pre-push check validates it, so neither reads the other. Absent on every other
+   * action and on rows written before it existed.
+   */
+  setupPush: z.object({ branch: z.string().nullable() }).nullable().optional(),
 });
 
 /** The build's per-adapter answer, as the browser receives it. Never re-derived client-side. */
@@ -7507,6 +7665,18 @@ export const WorkflowJudgeRepairPolicySchema = z.object({
   maxRounds: WorkflowRepairRoundCountSchema,
   exhaustion: z.enum(WORKFLOW_JUDGE_EXHAUSTION_ACTIONS),
 }).strict();
+
+/** A stored version attribution (`WorkflowPublishedBy`), as backups and the store read it. */
+export const WorkflowPublishedBySchema = z.union([
+  z.strictObject({ source: z.literal("library") }),
+  z.strictObject({
+    source: z.literal("session"),
+    sessionId: z.string().min(1).max(200),
+    sessionName: z.string().max(400),
+    reviewId: z.string().min(1).max(200),
+    approvedBy: z.literal("human"),
+  }),
+]) satisfies z.ZodType<WorkflowPublishedBy>;
 
 export const WorkflowBindingDefaultsSchema = z.object({
   triggerMode: z.enum(WORKFLOW_TRIGGER_MODES),
@@ -7857,6 +8027,10 @@ export const WorkflowUploadEvidenceLocatorsSchema = z
     message: `Workflow evidence locators exceed ${WORKFLOW_IMAGE_LIMITS.locatorJsonBytes} UTF-8 bytes`,
   });
 
+export const WorkflowTextWithdrawalIdsSchema = z.array(
+  z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars),
+).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount);
+
 export const SubmitWorkflowEvidenceSchema = z.object({
   env: EnvSchema,
   sessionId: z.string().nullable().optional().default(null),
@@ -7877,6 +8051,7 @@ export const SubmitWorkflowEvidenceSchema = z.object({
       message: "Workflow evidence client item ids must be unique",
     }).optional().default([]),
   coverage: WorkflowEvidenceCoverageClaimsSchema.optional().default([]),
+  withdrawClientItemIds: WorkflowTextWithdrawalIdsSchema.optional().default([]),
   withdrawClientCriterionIds: z.array(z.string().min(1).max(WORKFLOW_EVIDENCE_COVERAGE_LIMITS.clientCriterionIdChars))
     .max(WORKFLOW_EVIDENCE_COVERAGE_LIMITS.maxClaims).optional().default([]),
 }).superRefine((value, ctx) => {
@@ -7885,6 +8060,7 @@ export const SubmitWorkflowEvidenceSchema = z.object({
     && value.artifacts.length === 0
     && value.commandOutputs.length === 0
     && value.coverage.length === 0
+    && value.withdrawClientItemIds.length === 0
     && value.withdrawClientCriterionIds.length === 0
   ) {
     ctx.addIssue({
@@ -7894,6 +8070,13 @@ export const SubmitWorkflowEvidenceSchema = z.object({
   }
   const ids = [...value.images, ...value.artifacts, ...value.commandOutputs]
     .map((item) => item.clientItemId);
+  if (value.withdrawClientItemIds.some(id => ids.includes(id))) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["withdrawClientItemIds"],
+      message: "A workflow evidence item cannot be registered and withdrawn in the same call",
+    });
+  }
   if (new Set(ids).size !== ids.length) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
@@ -7946,6 +8129,7 @@ export type SubmitWorkflowEvidence = z.infer<typeof SubmitWorkflowEvidenceSchema
 
 export const WorkflowPersonaReviewInputSchema: z.ZodType<WorkflowPersonaReviewInput, WorkflowPersonaReviewInput> = z.object({
   fallbackRunner: z.literal("codex").optional(),
+  autoInfrastructureRetry: z.literal(true).optional(),
   version: z.literal(1),
   citationManifest: z.object({
     images: z.array(WorkflowEvidenceImageSchema.shape.id).max(WORKFLOW_IMAGE_LIMITS.maxCount),
@@ -8105,6 +8289,7 @@ export const CodeRabbitConfigSnapshotSchema = z.object({
   state: z.enum(["enabled", "disabled", "missing", "invalid", "unreadable"]), diagnostic: z.string().max(1000),
 });
 const WorkflowContextSnapshotFields = z.object({
+  pullRequestScope: PullRequestPublicationScopeSchema.nullable().optional(),
   pullRequestDraft: PullRequestDraftSchema.nullable().optional(),
   pullRequestDraftContestations: z.array(PullRequestDraftContestationSchema).max(10).optional(),
   pullRequestBase: PullRequestReviewBaseSchema.optional(),
@@ -8523,7 +8708,10 @@ export const ManualWorkflowSubmitSchema = SubmitWorkflowSchema;
 export const ResubmitWorkflowSchema = z.object({
   requestId: z.string().min(1).max(200),
   captureSubmissionId: WorkflowIdSchema.optional(),
+  expectedSubmissionId: WorkflowIdSchema.optional(),
   resubmitUnchanged: z.boolean().optional().default(false),
+  expectedInboxStopKey: z.string().min(1).max(500).optional(),
+  expectedInboxRevision: z.number().int().nonnegative().optional(),
   evidence: WorkflowUploadEvidenceLocatorsSchema
     .optional()
     .default([]),
@@ -8573,6 +8761,7 @@ export const CancelWorkflowRunSchema = z.object({
 export const WorkflowRunActionSchema = z.object({
   requestId: z.string().min(1).max(200),
 });
+export const CancelAndPublishSchema = WorkflowRunActionSchema.extend({ publish: z.boolean().optional() }).strict();
 export type WorkflowRunAction = z.infer<typeof WorkflowRunActionSchema>;
 
 export const RecoverStaleInspectorGrantSchema = z.object({
@@ -9008,6 +9197,7 @@ export const WorkflowCheckOutcomeSchema = z.object({
   command: z.array(z.string()).nullable(),
   commandSource: z.enum(WORKFLOW_COMMAND_SOURCES).nullable().optional(),
   misfitSignal: z.string().max(400).nullable().optional(),
+  workingSubpath: z.string().max(2_000).optional(),
   exitCode: z.number().int().nullable(),
   output: z.string().max(WORKFLOW_EXECUTION_LIMITS.checkOutput),
   truncatedBytes: z.number().int().min(0),
@@ -9938,6 +10128,8 @@ export const EnsembleCreateInputSchema = z.object({
   strategyConfig: z.unknown().default({}),
   /** Optional post-selection Workflow handoff; the daemon resolves it to an immutable version. */
   workflow: EnsembleWorkflowPlacementSchema.nullable().default(null),
+  /** Optional open work stream id chosen at Ensemble Dispatch; null/absent means Default. */
+  workStreamId: WorkStreamIdSchema.nullable().optional(),
 });
 export type EnsembleCreateBody = z.infer<typeof EnsembleCreateInputSchema>;
 
@@ -10347,6 +10539,7 @@ const ScoutSupportingLocatorSchema = z.object({
  */
 // Patched Zod 4 rejects oversized arrays before parsing their elements (GHSA-mrhx-c7xc-m3w5).
 export const SubmitScoutArtifactsSchema = z.object({
+  sendToInbox: z.boolean().optional(),
   files: z.array(ScoutSupportingLocatorSchema).min(1).max(SCOUT_SUBMISSION_LIMITS.selectedFiles).optional(),
   title: z.string().trim().min(1).max(SCOUT_SUBMISSION_LIMITS.title).optional(),
   reportPath: z
@@ -10852,8 +11045,8 @@ export type ArchiveResidentProfile = z.infer<typeof ArchiveResidentProfileSchema
 
 /** `POST /api/residents/profiles/:id/launch`. Restart IDs belong only to the restart route. */
 export const LaunchResidentRequestSchema = LaunchResidentSchema.refine(
-  (input) => !input.requestId.startsWith("resident-restart:"),
-  { message: "This request ID is reserved for profile restarts.", path: ["requestId"] },
+  (input) => !isResidentRestartRequestId(input.requestId),
+  { message: RESIDENT_RESTART_REQUEST_ID_REFUSAL, path: ["requestId"] },
 ).refine(
   (input) => !input.requestId.startsWith("copilot:"),
   { message: "This request ID is reserved for Mission Control's own Copilot launches.", path: ["requestId"] },

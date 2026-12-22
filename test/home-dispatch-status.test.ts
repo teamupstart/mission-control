@@ -136,6 +136,73 @@ test("mctl status prints human, --json and --line forms from one daemon read", a
   assert.equal(line.out.join(""), "Mission Control  3 running · 1 waiting · 4/20 slots\n");
 });
 
+// The inbox's own counts and `sessions` block, as a daemon that sends the figures answers.
+const inboxCounts = { waiting: 1, blocked: 1, ready: 0, running: 4, queued: 2, shelved: 1, failed: 0 };
+const sessionsBlock = { total: 7, kinds: { ship: 2, scout: 1, plan: 0, bugfix: 1, document: 0, resident: 1, pipeline: 0, copilot: 1, chat: 0, other: 1 } };
+const globalBlock = { ...sample, ready: 2, queued: 2 };
+const withFigures = { global: globalBlock, counts: inboxCounts, sessions: sessionsBlock };
+
+test("mctl status shows the banner's session figures when the daemon sends them, and keeps ready, queued and slots", async () => {
+  const human = capture(answer(withFigures));
+  assert.equal(await runCli(["status"], human.io), 0);
+  assert.equal(human.out.join(""), [
+    "Mission Control",
+    "  sessions   7",
+    "  needs you  2",
+    "  ship       2",
+    "  scout      1",
+    "  plan       0",
+    "  bugfix     1",
+    "  residents  1",
+    "  copilot    1",
+    "  other      1",
+    "",
+    "  backlog    3",
+    "  ready      2",
+    "  queued     2",
+    "  slots      4/20",
+    "",
+  ].join("\n"));
+
+  const line = capture(answer(withFigures));
+  assert.equal(await runCli(["status", "--line"], line.io), 0);
+  assert.equal(
+    line.out.join(""),
+    "Mission Control  7 sessions · 2 needs you · ship 2 · scout 1 · plan 0 · bugfix 1 · residents 1 · copilot 1 · other 1 │ backlog 3 · 2 ready · 2 queued · 4/20 slots\n",
+  );
+});
+
+test("mctl status --json is still the global block, whatever else the daemon sends", async () => {
+  const json = capture(answer(withFigures));
+  assert.equal(await runCli(["status", "--json"], json.io), 0);
+  assert.deepEqual(JSON.parse(json.out.join("")), globalBlock);
+});
+
+test("mctl status prints exactly today's output against a daemon without the block, or with one it cannot read", async () => {
+  const today = { line: "Mission Control  3 running · 1 waiting · 4/20 slots\n", human: `${statusLines(sample).join("\n")}\n` };
+  for (const body of [
+    { global: sample },
+    { global: sample, counts: inboxCounts },
+    { global: sample, sessions: sessionsBlock },
+    { global: sample, counts: inboxCounts, sessions: { total: "7", kinds: {} } },
+    { global: sample, counts: { waiting: 1 }, sessions: sessionsBlock },
+  ]) {
+    const line = capture(answer(body));
+    assert.equal(await runCli(["status", "--line"], line.io), 0);
+    assert.equal(line.out.join(""), today.line, JSON.stringify(body));
+    const human = capture(answer(body));
+    assert.equal(await runCli(["status"], human.io), 0);
+    assert.equal(human.out.join(""), today.human, JSON.stringify(body));
+  }
+});
+
+test("a single session reads singular, and the sometimes kinds stay out while zero", async () => {
+  const quiet = { total: 1, kinds: { ...sessionsBlock.kinds, ship: 1, scout: 0, bugfix: 0, resident: 0, copilot: 0, other: 0 } };
+  const line = capture(answer({ ...withFigures, sessions: quiet }));
+  assert.equal(await runCli(["status", "--line"], line.io), 0);
+  assert.equal(line.out.join(""), "Mission Control  1 session · 2 needs you · ship 1 · scout 0 · plan 0 · bugfix 0 · residents 0 │ backlog 3 · 2 ready · 2 queued · 4/20 slots\n");
+});
+
 test("mctl status fails quietly for a program, and says why for a person", async () => {
   const down = async () => { throw new Error("ECONNREFUSED"); };
   for (const flag of ["--line", "--json"]) {

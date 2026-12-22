@@ -100,7 +100,7 @@ With personal PR writing instructions active, the policy call tells a signed sta
 session using the older cached wrapper to reload or restart and draft again from the selected
 instructions. The current standalone wrapper identifies its writing version on the live
 policy read. A workflow handoff supplies its repository slot for the live draft-status read
-and uses that repository's reviewed writing contract. Successful reads still return only
+and reads the current writing instructions at publication. Successful reads still return only
 `alwaysDraftPr`.
 When reporting an existing standalone PR, the skill reads the current writing instructions
 and checks GitHub's published content against them and the mandatory requirements. It reports
@@ -153,8 +153,8 @@ The selected outline takes precedence over suggested repository templates. Expli
 requirements, mandatory repository fields, title checks, CI and evidence still apply.
 Mission Control's own PR title must be a Conventional Commit subject. Include a breaking
 `!` when appropriate under the [release rules](release-verification.md#choosing-the-release-version).
-Each changed repository gets its own draft, and reviewed workflows
-[keep their pinned instructions](workflows.md#pull-request-actions). The **Always create
+[Workflow reviews](workflows.md#pull-request-actions) cover the work and evidence first.
+At publication the session writes and verifies one PR per changed repository. The **Always create
 draft PRs** switch is read live before creation.
 
 New drafts read the saved Markdown at runtime. If a session still has an older Pull Request
@@ -168,9 +168,9 @@ uses the digest from its scoped read on the `gh pr edit` command. Mission Contro
 hooks and SDK command gates stop cached or stale edits that reach them and explain how to
 refresh. An edit prepared under a previous revision needs the current scoped instructions
 before retrying, including after resetting the override or turning off the preview. Unversioned
-edits can still use the shipped format. A workflow edit uses its reviewed contract when the PR
+edits can still use the shipped format. A workflow edit uses its publication handoff when the PR
 URL matches a PR whose GitHub-observed source repository, branch, and head match the reviewed
-work in that checkout's `origin`. A handoff with a pinned draft supplies the signed `publish`
+work in that checkout's `origin`. The workflow handoff supplies the signed `publish`
 read instructions and asks for the PR URL when updating an existing PR. Mission Control verifies
 the source and intended base before recording the adoption. If the hook cannot determine the
 checkout for an edit, run it in a separate tool call from that checkout. Existing PRs keep their
@@ -375,7 +375,9 @@ stage of [task shaping](task-shaping.md) records a skill routed with that point 
 
 How a running session picks up changes depends on its harness and runtime.
 
-- Claude Code gets `/reload-skills` when Mission Control can safely send it. Codex watches
+- Claude Code terminal sessions get `/reload-skills` when Mission Control can safely send
+  it; embedded Claude Code (Agent SDK) sessions pick up skill-folder changes automatically
+  through Claude Code's live watcher and do not wait on `/reload-skills`. Codex watches
   its skill roots and needs no reload command.
 - A Mission Control Pi terminal session gets `/reload` when its transcript confirms it is
   idle. Embedded Pi and hand-started Pi sessions read changes at their next launch.
@@ -389,10 +391,11 @@ How a running session picks up changes depends on its harness and runtime.
   are model-invoked, so each row carries an **enforcement badge** saying which rung it
   sits on. "When relevant" means exactly that.
 - **The "N sessions will pick this up" count is about the reload nudge, not about
-  reach.** It counts the sessions the daemon will type at, which is the ones whose harness
-  declares a reload command and whose per-session readiness source is currently available.
-  It excludes Codex sessions that watch automatically and operator-started Pi sessions that
-  require a restart, while counting identity-bound dispatched Pi sessions.
+  reach.** It counts the sessions the daemon will type at, which is the terminal sessions
+  whose harness declares a reload command for that runtime and whose per-session readiness
+  source is currently available. It excludes Codex and embedded Claude Code sessions that
+  watch automatically, plus embedded and operator-started Pi sessions that require a
+  restart, while counting identity-bound dispatched Pi terminal sessions.
 
 <a id="session-scoped-skills-preview"></a>
 
@@ -476,13 +479,14 @@ Feature flags > Advanced**. An explicit off choice still takes precedence.
   `additionalDirectories`. Claude Code loads that folder's `.claude/skills` under the skills'
   own names, so `/<name>` and `/reload-skills` are unchanged. Measured against Claude Code
   2.1.341: a skill added to or removed from the folder is picked up live, and `/reload-skills`
-  re-reads it too.
+  re-reads it too. Terminal sessions still receive `/reload-skills` when idle; SDK sessions
+  rely on Claude Code's live watcher without `/reload-skills` being injected or required.
 - **How it reaches a Pi session.** Terminal launches and resumes add `--skill <folder>/pi`;
   Pi loads every skill beneath a folder named that way, as `/skill:<name>`, and `/reload`
   re-reads it. SDK launches, relaunches, clears and restores pass the same folder to Pi's
-  resource loader as `additionalSkillPaths`. The pinned SDK has a loader reload, but the
-  reload loop reaches an embedded session by sending `/reload` as a turn, which the SDK does not
-  run as a command, so an embedded Pi session reads its folder at its next launch.
+  resource loader as `additionalSkillPaths`. Because embedded Pi sessions do not take
+  `/reload` as a live reload command, an embedded Pi session reads its folder at its next
+  launch.
 - **How it reaches a Gemini session.** A launch with a folder starts agy from a private
   `--gemini-dir` (`agy-gemini-dir` in the launch's state home, `agy-home.ts`): links back to
   every entry of your `~/.gemini`, with `skills` a real folder holding a link to each entry of
@@ -519,8 +523,9 @@ Feature flags > Advanced**. An explicit off choice still takes precedence.
   instead.
 - **Toggles.** A Skills change updates every live session's folder after the links are
   reconciled. A folder that
-  moved bumps the skills generation like a link change does, so the reload loop owes those
-  sessions their harness's reload (`/reload-skills`, `/reload`) exactly as before.
+  moved bumps the skills generation like a link change does, so the reload loop owes terminal
+  sessions of reload-capable harnesses their reload (`/reload-skills`, `/reload`), while
+  Claude SDK and Codex sessions pick up folder changes live without a reload command.
 - **Lifetime.** A terminal session's folder belongs to its launch's private state home and lives
   as long as that home, which the launch wrapper removes only after the agent exits, across
   daemon restarts. A Gemini session's private `--gemini-dir` lives in its state home and goes
@@ -534,7 +539,10 @@ Feature flags > Advanced**. An explicit off choice still takes precedence.
   an instruction it cannot follow. A folder its launch did not carry is never left on disk, so
   discovery cannot tie a session to it. Before typing a skill invocation into a live session, the
   gate accepts a skill the session's folder holds **or** one a global link delivers to it, and
-  refuses only when neither does.
+  refuses only when neither does. If skills changed after the session started, terminal sessions
+  with a reload command wait for that reload, launch-only runtimes (embedded Pi and Gemini)
+  refuse with a restart-required message instead of sending an unloaded skill, and live-watching
+  runtimes (embedded Claude Code and Codex) proceed without waiting.
 
 #### Codex session skills
 
@@ -746,10 +754,9 @@ the consequence is on screen before you go and look at the Board. Two deliberate
 The **attention flags** - a draft or escalated note, a review, a queued turn, a pull request,
 an Inspector verdict, a recurring mission, an ensemble - are not on the list and cannot be
 switched off, so no setting can make a session that needs you look like one that does not.
-And the **shipped defaults draw the card the previous release drew**: everything that was on
-a card is still on it, and the one genuinely new item, the **worktree**, starts off. Turn it
-on and the card prints the checkout's directory name with the full path on hover, which is a
-fact the console detail used to be the only place to read.
+See [Layout](ui.md#layout-console-or-board-in-settings) for which board-card and
+conversation-header items start off by default, how existing profiles migrate on upgrade,
+and what turning **Worktree** on shows.
 
 The same panel holds two **Task type** pickers, one under **Board card** and one under
 **Conversation header**. Every task is marked with its kind, `ship` included, and these choose
@@ -809,6 +816,8 @@ the one you are editing, instead of a drill-in that hid the other three while yo
 the one that failed. Adding a source is an inline form above that list; it still resolves the
 repo before the source exists, and the source still starts switched off.
 
+### Standing instructions
+
 **Standing instructions** is where an operator writes text that every session Mission
 Control opens into a given checkout receives. It fills the intersection nothing else covered:
 `AGENTS.md` is per-repository but committed, so it reaches every teammate on every machine,
@@ -825,6 +834,16 @@ Resolution selects the longest matching canonical repo-rooted path, so a package
 takes the place of its monorepo entry while still keeping the default. Clearing a package
 entry keeps only the default; removing it can reveal the monorepo's addition again.
 Subdirectories are legitimate keys.
+
+With the **Resident standing instructions** preview enabled, the **Every Resident** editor
+sits between **Every repository** and **Repositories**. It accepts up to 8,000 characters
+of Markdown and applies to new resident sessions, including residents without repositories.
+Mission Control sends repository instructions first, then this shared text, then the resident's
+role. Task sessions never receive the resident text. Save an empty box to clear it.
+Running residents keep the instructions shown in **See standing instructions**. To apply a
+save to a running resident, use **Restart resident** in its **Resident controls**, or
+**Restart on new profile** if a newer profile revision is available. The replacement receives
+the saved text and the previous session remains available to complete.
 
 Each card carries a **reach** block, and it is not decoration. It states, per harness *and*
 runtime, which sessions get the text and by which mechanism - a system-prompt append on

@@ -1,14 +1,36 @@
 import { VoiceFormSubmission } from "./VoiceFormSubmission.tsx";
+import { VoiceWorkStreamAmbiguityCard } from "./VoiceCardView.tsx";
 import { dispatchForm, dispatchOperation, dispatchOperations, dispatchSubmissionDigest, dispatchVoiceAction,
   type DispatchOperation, type DispatchClaimBinding } from "@shared/voice-form-targets.ts";
 import { useVoiceFormAdapter, type VoiceFormClient } from "../lib/voice-forms.ts";
-import { dispatchVoiceEfforts, spokenDispatchEffort, spokenDispatchModel } from "../lib/voice-dispatch-selection.ts";
+import {
+  dispatchVoiceEfforts,
+  isSpokenWorkStreamDefault,
+  resolveAsyncVoiceWorkStream,
+  spokenDispatchEffort,
+  spokenDispatchModel,
+  spokenNonDefaultWorkStream,
+} from "../lib/voice-dispatch-selection.ts";
+import type { WorkStreamSummary } from "@shared/work-stream.ts";
+import { WorkStreamCombobox } from "./work-streams/WorkStreamCombobox.tsx";
 import { PinnedPlanChange, type PinnedPlanSelection } from "./PinnedPlanChange.tsx";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { managedPlanPreview, type TaskPlanDependencyRequirements } from "@shared/managed-plans.ts";
 import { dependencyInputKey, dependencyInputOf } from "@shared/task-bulk.ts";
 import { STACKING_SHIPPED_DEFAULT, type StackingMode } from "@shared/stacking.ts";
 import { useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import {
+  AlertTriangle,
+  ArrowRight,
+  ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  MessageSquare,
+  Workflow,
+  X,
+} from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import {
   TASK_KINDS,
   type Task,
@@ -204,6 +226,7 @@ import {
   type DispatchOpening,
   type SeeWorkTourDispatchPreview,
 } from "../lib/dispatch-mode.ts";
+import { RepoSetupNote } from "./RepoSetupNote.tsx";
 import { StandingInstructionsNote } from "./StandingInstructionsNote.tsx";
 import type { EnsembleStrategyId } from "@shared/ensemble.ts";
 import { supportsManagedPipelineHost, type PipelineLaunchRuntime } from "@shared/pipeline.ts";
@@ -382,11 +405,39 @@ function isEmptyDispatchDraft(d: DispatchDraft, seedRepo = readLastDispatchRepo(
     d.personaId === EMPTY_DISPATCH_DRAFT.personaId &&
     !d.callSign.trim() &&
     d.workflowId === EMPTY_DISPATCH_DRAFT.workflowId &&
+    (d.workStreamId === null || d.workStreamSeeded === true) &&
     d.planStorage === EMPTY_DISPATCH_DRAFT.planStorage &&
     d.grillFirst === EMPTY_DISPATCH_DRAFT.grillFirst &&
     d.enabled === EMPTY_DISPATCH_DRAFT.enabled &&
     d.dependencies.length === 0
   );
+}
+
+/** Work streams props handed to Dispatch when the `work-streams` feature flag is enabled. */
+export interface DispatchWorkStreamsProps {
+  activeFilterStreamId: string | null;
+  /** Present when the active `#/fleet?stream=` filter has not resolved yet or failed to load. */
+  unresolvedFilter?: {
+    streamId: string;
+    error: string | null;
+    onRetry: () => void;
+  } | null;
+  openStreams: readonly WorkStreamSummary[];
+  archivedStreams: readonly WorkStreamSummary[];
+  streamsById: ReadonlyMap<string, WorkStreamSummary>;
+  totals: { open: number; archived: number };
+  hasMoreOpen: boolean;
+  hasMoreArchived: boolean;
+  loadingMoreOpen: boolean;
+  openLoadError?: string | null;
+  onLoadMoreOpen: () => void;
+  loadAllOpen: () => Promise<
+    { ok: true; streams: WorkStreamSummary[] } | { ok: false; error: string }
+  >;
+  loadAllArchived: () => Promise<
+    { ok: true; streams: WorkStreamSummary[] } | { ok: false; error: string }
+  >;
+  ensureStreamDetail?: (id: string, opts?: { force?: boolean }) => Promise<unknown>;
 }
 
 function ensembleDraftsEqual(
@@ -575,11 +626,7 @@ function GrillFirstBar({
           disabled={value === undefined}
           onClick={() => onChange(!(value === true))}
         >
-          <svg viewBox="0 0 16 16" aria-hidden focusable="false">
-            <path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z" />
-            <path d="M6.6 5.6a1.4 1.4 0 1 1 1.9 1.3c-.4.2-.5.4-.5.8" />
-            <circle cx="8" cy="9.1" r=".3" />
-          </svg>
+          <Icon icon={MessageSquare} size="sm" />
           Grill me first
           {overridden && <span className="grill-chip-dot" aria-hidden />}
         </button>
@@ -730,6 +777,7 @@ function DispatchDraftOwner({
   onEnsembleLaunched,
   residentProfiles = [],
   onEditResidentProfile,
+  workStreams,
 }: {
   formClient?: VoiceFormClient;
   onVoiceOpen?: () => void;
@@ -805,6 +853,8 @@ function DispatchDraftOwner({
    * first, for `onOpenLaunchFix`'s reason: the destination is a page under this dialog.
    */
   onEditResidentProfile?: (profileId: string | null) => void;
+  /** Active Work streams context when the `work-streams` feature flag is on; omitted when off. */
+  workStreams?: DispatchWorkStreamsProps;
 }): React.JSX.Element | null {
   /**
    * An opening that means more than one thing is refused here, before it can seed anything.
@@ -822,6 +872,61 @@ function DispatchDraftOwner({
   const tourDemo = requested?.kind === "tour" ? requested.demo : null;
   const seedRepo = requested?.kind === "new" ? requested.followUp?.repoRoot : undefined;
   const [draft, setDraft] = useState<DispatchDraft>(() => freshDispatchDraft(seedRepo));
+  // Seed a fresh empty draft from the active Fleet work-stream filter when opening Dispatch
+  // (View 07 Option A), without ever overwriting a non-empty draft or an explicit override
+  // (including an explicit Reset to Default). Also seeds once a previously unresolved filter
+  // finishes resolving while the untouched draft is still open.
+  const wasOpenForCreate = useRef(false);
+  const wasUnresolvedFilter = useRef(false);
+  const isOpenForCreate =
+    requested !== null && (requested.kind === "new" || requested.kind === "ensemble");
+  const workStreamsEnabled = Boolean(workStreams);
+  const activeFilterStreamId = workStreams?.activeFilterStreamId ?? null;
+  const unresolvedFilterActive = Boolean(workStreams?.unresolvedFilter);
+  const ensureEditStreamDetail = workStreams?.ensureStreamDetail;
+  const editWorkStreamId = editTask?.workStreamId ?? null;
+  const editWorkStreamKnown = Boolean(
+    editWorkStreamId && workStreams?.streamsById.has(editWorkStreamId),
+  );
+  useEffect(() => {
+    if (!workStreamsEnabled || !editWorkStreamId || editWorkStreamKnown) return;
+    void ensureEditStreamDetail?.(editWorkStreamId);
+  }, [workStreamsEnabled, editWorkStreamId, editWorkStreamKnown, ensureEditStreamDetail]);
+  useEffect(() => {
+    const justOpened = isOpenForCreate && !wasOpenForCreate.current;
+    const justResolvedFilter =
+      isOpenForCreate && wasUnresolvedFilter.current && !unresolvedFilterActive;
+    wasOpenForCreate.current = isOpenForCreate;
+    wasUnresolvedFilter.current = unresolvedFilterActive;
+    if ((!justOpened && !justResolvedFilter) || !workStreamsEnabled) return;
+    setDraft((current) => {
+      if (current.workStreamExplicitDefault) return current;
+      if (!isEmptyDispatchDraft(current, seedRepo)) return current;
+      if (activeFilterStreamId) {
+        return {
+          ...current,
+          workStreamId: activeFilterStreamId,
+          workStreamSeeded: true,
+          workStreamExplicitDefault: false,
+        };
+      }
+      if (current.workStreamSeeded) {
+        return {
+          ...current,
+          workStreamId: null,
+          workStreamSeeded: false,
+          workStreamExplicitDefault: false,
+        };
+      }
+      return current;
+    });
+  }, [
+    isOpenForCreate,
+    seedRepo,
+    workStreamsEnabled,
+    activeFilterStreamId,
+    unresolvedFilterActive,
+  ]);
   // Lives with the draft, which outlives the modal: a guess left by a closed form is still a guess.
   const draftProvisionalWorkflow = useRef<ProvisionalWorkflow | null>(null);
   // The tour demonstrates the real form without borrowing or erasing the operator's draft.
@@ -1268,6 +1373,7 @@ function DispatchDraftOwner({
         pipelinesRevision={pipelinesRevision}
         stackingDefault={stackingDefault}
         personas={personas}
+        workStreams={workStreams}
       />
     );
   }
@@ -1332,6 +1438,7 @@ function DispatchDraftOwner({
       pipelinesRevision={pipelinesRevision}
       stackingDefault={stackingDefault}
       personas={personas}
+      workStreams={workStreams}
     />
   );
 }
@@ -1385,6 +1492,7 @@ function DispatchModal({
   pipelinesRevision = "count:0",
   stackingDefault = STACKING_SHIPPED_DEFAULT,
   personas = [],
+  workStreams,
 }: {
   /**
    * Which of the form's four jobs this is, carrying that job's inputs and no others.
@@ -1429,6 +1537,8 @@ function DispatchModal({
   stackingDefault?: StackingMode;
   /** Live Personas, for the Advanced fold's Persona choice. */
   personas?: PersonaView[];
+  /** Work streams context when the `work-streams` preview flag is enabled. */
+  workStreams?: DispatchWorkStreamsProps;
 }): React.JSX.Element {
   const { resolve: resolveModels, snapshot: modelCatalog } = useHarnessModelCatalogs();
   /**
@@ -1588,6 +1698,13 @@ function DispatchModal({
   const submitting = useRef(false);
   const voiceStop = useRef<HTMLButtonElement>(null);
   const [pinPreviewPending, setPinPreviewPending] = useState(false);
+  const [voiceStreamResolving, setVoiceStreamResolving] = useState(false);
+  const [workStreamCreating, setWorkStreamCreating] = useState(false);
+  const unresolvedFilterBlocked =
+    !editing &&
+    Boolean(workStreams?.unresolvedFilter) &&
+    draft.workStreamId === null &&
+    !draft.workStreamExplicitDefault;
   const busy = pending !== null || pinPreviewPending;
   /**
    * The refusal printed under the form, and the settings screen that would clear it.
@@ -1706,10 +1823,15 @@ function DispatchModal({
       title: draft.title,
       intent: draft.intent,
       attachments: draft.attachments,
+      ...(workStreams ? { workStreamId: draft.workStreamId } : {}),
     },
     ensemble: ensembleMode ? ensembleDraft : undefined,
     onEnsembleChange: onEnsembleDraftChange,
-    uploading: drop.uploading,
+    uploading:
+      drop.uploading ||
+      workStreamCreating ||
+      voiceStreamResolving ||
+      unresolvedFilterBlocked,
     onLaunched:
       onEnsembleLaunched === undefined
         ? undefined
@@ -2972,6 +3094,10 @@ function DispatchModal({
   // is the only "start again" an edit has.
   function clearDraft(): void {
     formClient?.close();
+    voiceStreamGenRef.current += 1;
+    voiceWorkStreamUndo.current = null;
+    setVoiceStreamResolving(false);
+    setVoiceStreamNotice(null);
     revokeAttachments(draft.attachments);
     onRevert();
     setPinSelection(null);
@@ -3074,6 +3200,9 @@ function DispatchModal({
       mode.kind === "ensemble" ||
       (!voiceWritePending && (draft.voiceWrite !== undefined || busy)) ||
       pinPreviewPending ||
+      voiceStreamResolving ||
+      workStreamCreating ||
+      unresolvedFilterBlocked ||
       draftGap !== null ||
       pinPreviewRequired ||
       drop.uploading ||
@@ -3112,6 +3241,7 @@ function DispatchModal({
       ...(submitted.kind === "plan" ? { planStorage: submitted.planStorage } : {}),
       grillFirst: isGrillFirstTaskKind(submitted.kind) ? submitted.grillFirst : undefined,
       dependencies: submitted.dependencies,
+      ...(workStreams ? { workStreamId: submitted.workStreamId } : {}),
       backlog,
       enabled: backlog ? submitted.enabled : true,
     };
@@ -3264,6 +3394,30 @@ function DispatchModal({
     guidedKeyRef.current(event);
   }, []);
 
+  const [voiceStreamNotice, setVoiceStreamNotice] = useState<
+    | { kind: "ambiguous"; spoken: string; candidates: WorkStreamSummary[]; preview?: string }
+    | { kind: "warning"; message: string; preview?: string }
+    | null
+  >(null);
+  const voiceWorkStreamUndo = useRef<{
+    preview: string;
+    workStreamId: string | null;
+    seeded: boolean;
+    explicitDefault: boolean;
+  } | null>(null);
+  const voiceStreamGenRef = useRef(0);
+  useEffect(() => () => {
+    voiceStreamGenRef.current += 1;
+  }, []);
+  const hasWorkStreams = Boolean(workStreams);
+  useEffect(() => {
+    if (hasWorkStreams) return;
+    voiceStreamGenRef.current += 1;
+    voiceWorkStreamUndo.current = null;
+    setVoiceStreamResolving(false);
+    setVoiceStreamNotice(null);
+  }, [hasWorkStreams]);
+
   const voiceDraftIdentity = useRef(draft);
   if (!draftsEqual(voiceDraftIdentity.current, draft)) voiceDraftIdentity.current = draft;
   const voiceFill = useVoiceFormAdapter(formClient, {
@@ -3274,7 +3428,7 @@ function DispatchModal({
     fields() {
       const fields = dispatchForm.fields;
       const roots = [...new Set(repos)].filter(root => !draft.extraRepoRoots.includes(root));
-      return [
+      const base = [
         { id: "repository", ...fields.repository, value: roots.includes(draft.repoRoot) ? draft.repoRoot : null,
           options: repoOptionLabels(roots).map(({ repo, name, hint }) => ({ id: repo, label: hint ? `${name} (${hint})` : name })) },
         { id: "intent", ...fields.intent, value: draft.intent },
@@ -3283,6 +3437,14 @@ function DispatchModal({
         { id: "labels", ...fields.labels, value: draft.labels },
         { id: "model", ...fields.model, value: `${draft.agent}: ${draft.model || "Default"}` },
         { id: "effort", ...fields.effort, value: draft.effort ? `Selected: ${draft.effort}` : "Inherited" },
+      ];
+      if (!workStreams) return base;
+      const activeStream = draft.workStreamId
+        ? (workStreams.streamsById.get(draft.workStreamId) ?? null)
+        : null;
+      return [
+        ...base,
+        { id: "work_stream", ...fields.work_stream, value: activeStream?.name ?? "Default" },
       ];
     },
     actions() {
@@ -3368,6 +3530,142 @@ function DispatchModal({
         }
       } else if (changes.model !== undefined || changes.effort !== undefined) {
         refused.push(...applySpokenCrew(patch, changes, speech, preview, uncertain ?? []));
+      }
+      if (workStreams) {
+        if (speech === null) {
+          // Rollback / rewind: cancel any in-flight async lookup, restore any preview-applied
+          // work stream, and clear any ambiguity or warning notice owned by this preview even
+          // when the preview created no undo entry.
+          voiceStreamGenRef.current += 1;
+          setVoiceStreamResolving(false);
+          const undo = voiceWorkStreamUndo.current;
+          if (undo && undo.preview === preview) {
+            voiceWorkStreamUndo.current = null;
+            patch.workStreamId = undo.workStreamId;
+            patch.workStreamSeeded = undo.seeded;
+            patch.workStreamExplicitDefault = undo.explicitDefault;
+          }
+          setVoiceStreamNotice((current) =>
+            current && preview !== undefined && current.preview === preview ? null : current,
+          );
+        } else if (changes.work_stream !== undefined) {
+          const resolveAndApply = (openList: readonly WorkStreamSummary[]): boolean => {
+            const res = spokenNonDefaultWorkStream(
+              changes.work_stream,
+              speech,
+              openList,
+              workStreams.archivedStreams,
+            );
+            if (!res) return false;
+            switch (res.kind) {
+              case "match":
+                if (preview && voiceWorkStreamUndo.current?.preview !== preview) {
+                  voiceWorkStreamUndo.current = {
+                    preview,
+                    workStreamId: draft.workStreamId,
+                    seeded: Boolean(draft.workStreamSeeded),
+                    explicitDefault: Boolean(draft.workStreamExplicitDefault),
+                  };
+                }
+                setVoiceStreamNotice(null);
+                patch.workStreamId = res.stream.id;
+                patch.workStreamSeeded = false;
+                patch.workStreamExplicitDefault = false;
+                return true;
+              case "ambiguous":
+                setVoiceStreamNotice({
+                  kind: "ambiguous",
+                  spoken: res.spoken,
+                  candidates: res.candidates,
+                  ...(preview ? { preview } : {}),
+                });
+                return false;
+              case "archived":
+                setVoiceStreamNotice({
+                  kind: "warning",
+                  message: `“${res.stream.name}” is archived - draft unchanged.`,
+                  ...(preview ? { preview } : {}),
+                });
+                return false;
+              case "unknown":
+                setVoiceStreamNotice({
+                  kind: "warning",
+                  message: `No open work stream matches “${res.spoken}” - draft unchanged.`,
+                  ...(preview ? { preview } : {}),
+                });
+                return false;
+            }
+          };
+
+          if (isSpokenWorkStreamDefault(changes.work_stream, speech)) {
+            voiceStreamGenRef.current += 1;
+            setVoiceStreamResolving(false);
+            if (preview && voiceWorkStreamUndo.current?.preview !== preview) {
+              voiceWorkStreamUndo.current = {
+                preview,
+                workStreamId: draft.workStreamId,
+                seeded: Boolean(draft.workStreamSeeded),
+                explicitDefault: Boolean(draft.workStreamExplicitDefault),
+              };
+            }
+            setVoiceStreamNotice(null);
+            patch.workStreamId = null;
+            patch.workStreamSeeded = false;
+            patch.workStreamExplicitDefault = true;
+          } else if (!workStreams.hasMoreOpen && !workStreams.hasMoreArchived) {
+            voiceStreamGenRef.current += 1;
+            setVoiceStreamResolving(false);
+            if (!resolveAndApply(workStreams.openStreams)) refused.push("work_stream");
+          } else {
+            // Walk remaining open and archived stream pages before finalizing voice selection so
+            // off-page open streams resolve accurately and off-page archived names are refused
+            // before partial open-stream matching. Hold automatic voice submission until resolved,
+            // and capture the pre-preview baseline so rewind restores cleanly after async apply.
+            const gen = ++voiceStreamGenRef.current;
+            const beforePreview = preview
+              ? (voiceWorkStreamUndo.current?.preview === preview
+                  ? voiceWorkStreamUndo.current
+                  : {
+                      preview,
+                      workStreamId: draft.workStreamId,
+                      seeded: Boolean(draft.workStreamSeeded),
+                      explicitDefault: Boolean(draft.workStreamExplicitDefault),
+                    })
+              : null;
+            setVoiceStreamResolving(true);
+            refused.push("work_stream");
+            void resolveAsyncVoiceWorkStream({
+              reference: changes.work_stream,
+              speech,
+              generation: gen,
+              currentGeneration: () => voiceStreamGenRef.current,
+              loadAllOpen: workStreams.loadAllOpen,
+              loadAllArchived: workStreams.hasMoreArchived ? workStreams.loadAllArchived : undefined,
+              archivedStreams: workStreams.archivedStreams,
+            }).then((outcome) => {
+              if (gen !== voiceStreamGenRef.current) return;
+              setVoiceStreamResolving(false);
+              if (outcome.status === "stale" || outcome.status === "noop") return;
+              if (outcome.status === "apply") {
+                if (beforePreview && voiceWorkStreamUndo.current?.preview !== preview) {
+                  voiceWorkStreamUndo.current = beforePreview;
+                }
+                setVoiceStreamNotice(null);
+                writeDraft({
+                  workStreamId: outcome.workStreamId,
+                  workStreamSeeded: false,
+                  workStreamExplicitDefault: outcome.workStreamId === null,
+                });
+                if (!preview) formClient?.edited("work_stream");
+              } else {
+                setVoiceStreamNotice({
+                  ...outcome.notice,
+                  ...(preview ? { preview } : {}),
+                });
+              }
+            });
+          }
+        }
       }
       if (Object.keys(patch).length) writeDraft(patch);
       return refused;
@@ -3717,7 +4015,7 @@ function DispatchModal({
           }
         >
           <button className="icon-btn" aria-label="Close" onClick={onClose} disabled={busy}>
-            ✕
+            <Icon icon={X} size="md" />
           </button>
         </Tooltip>
       </header>
@@ -3742,11 +4040,47 @@ function DispatchModal({
           {!draft.voiceWrite && !voiceFill.submission && voiceFill.status !== "manual" && <span>Submit manually or say “send it”.</span>}
           {voiceFill.model && <small>{voiceFill.model}</small>}
           {voiceFill.unsure.length > 0 && <span className="dispatch-voice-warning">Check {voiceFill.unsure.map(id =>
-            ({ repository: "Repo", labels: "Labels", intent: "Task", kind: "Kind", model: "Model", effort: "Effort" })[id]).join(", ")}.</span>}
+            ({ repository: "Repo", labels: "Labels", intent: "Task", kind: "Kind", model: "Model", effort: "Effort", work_stream: "Work stream" })[id]).join(", ")}.</span>}
         </div>
       )}
       {voiceFill?.submission && (
         <VoiceFormSubmission target="Dispatch" value={voiceFill.submission} stopRef={voiceStop} stop={() => formClient?.stop()} />
+      )}
+      {workStreams && voiceStreamNotice?.kind === "ambiguous" && (
+        <VoiceWorkStreamAmbiguityCard
+          spoken={voiceStreamNotice.spoken}
+          candidates={voiceStreamNotice.candidates}
+          onSelectStream={(candidate) => {
+            voiceStreamGenRef.current += 1;
+            voiceWorkStreamUndo.current = null;
+            setVoiceStreamResolving(false);
+            formClient?.edited("work_stream");
+            setVoiceStreamNotice(null);
+            update({
+              workStreamId: candidate.id,
+              workStreamSeeded: false,
+              workStreamExplicitDefault: false,
+            });
+          }}
+          onSelectDefault={() => {
+            voiceStreamGenRef.current += 1;
+            voiceWorkStreamUndo.current = null;
+            setVoiceStreamResolving(false);
+            formClient?.edited("work_stream");
+            setVoiceStreamNotice(null);
+            update({
+              workStreamId: null,
+              workStreamSeeded: false,
+              workStreamExplicitDefault: true,
+            });
+          }}
+          onCancel={() => setVoiceStreamNotice(null)}
+        />
+      )}
+      {workStreams && voiceStreamNotice?.kind === "warning" && (
+        <div className="alert-inline ws-voice-warn" role="status">
+          <span>{voiceStreamNotice.message}</span>
+        </div>
       )}
       {draft.voiceWrite?.status === "unknown" && (
         <p className="dispatch-error" role="alert">
@@ -3757,7 +4091,7 @@ function DispatchModal({
         {editing?.scheduleId && (
           <div className="rm-provenance-note">
             <span className="rm-provenance-text">
-              <span aria-hidden>◷</span> Scheduled by a recurring mission
+              <Icon icon={Clock} size="sm" /> Scheduled by a recurring mission
               {editing.scheduledFor != null
                 ? ` for ${formatScheduledFor(editing.scheduledFor)}`
                 : ""}
@@ -3851,8 +4185,96 @@ function DispatchModal({
           </div>
         )}
         {/* The brief leads: repo and task are the dispatch, everything below them is a
-            default you occasionally override. */}
-        {ensembleMode ? (
+            default you occasionally override. When `work-streams` is on, Repository and Work
+            stream sit in a paired two-column grid (View 07 Option A, shared by Single and
+            Ensemble; the 4-step Guided pass stays unchanged). */}
+        {workStreams ? (
+          <>
+            <div className="dm-grid">
+              {repoField}
+              <div
+                data-voice-unsure={uncertain("work_stream")}
+                className={`field ws-dispatch-field${guidedDim}`}
+              >
+                <span className="field-label">Work stream</span>
+                <WorkStreamCombobox
+                  mode="select"
+                  ariaLabel="Work stream"
+                  value={draft.workStreamId}
+                  openStreams={workStreams.openStreams}
+                  streamsById={workStreams.streamsById}
+                  totals={workStreams.totals}
+                  hasMoreOpen={workStreams.hasMoreOpen}
+                  loadingMoreOpen={workStreams.loadingMoreOpen}
+                  openLoadError={workStreams.openLoadError}
+                  disabled={busy}
+                  onLoadMoreOpen={workStreams.onLoadMoreOpen}
+                  onCreatingChange={setWorkStreamCreating}
+                  onChange={(nextId) => {
+                    voiceStreamGenRef.current += 1;
+                    voiceWorkStreamUndo.current = null;
+                    setVoiceStreamResolving(false);
+                    formClient?.edited("work_stream");
+                    setVoiceStreamNotice(null);
+                    update({
+                      workStreamId: nextId,
+                      workStreamSeeded: false,
+                      workStreamExplicitDefault: nextId === null,
+                    });
+                  }}
+                />
+                {unresolvedFilterBlocked && workStreams.unresolvedFilter && (
+                  <div className="alert-inline ws-unresolved-dispatch" role="alert">
+                    <span>
+                      {workStreams.unresolvedFilter.error
+                        ? "Active stream filter failed to load. Retry or choose a destination stream before dispatching."
+                        : "Loading active work stream filter… Wait or choose a destination stream explicitly."}
+                    </span>
+                    {workStreams.unresolvedFilter.error && (
+                      <Tooltip label="Retry loading the active work stream filter">
+                        <button
+                          type="button"
+                          className="link-btn"
+                          disabled={busy}
+                          onClick={workStreams.unresolvedFilter.onRetry}
+                        >
+                          Retry
+                        </button>
+                      </Tooltip>
+                    )}
+                  </div>
+                )}
+                {!editing && draft.workStreamSeeded && draft.workStreamId && (
+                  <span className="ws-seed-hint">
+                    <span>Preselected from fleet filter</span>
+                    <Tooltip label="Clear the preselected stream back to Default">
+                      <button
+                        type="button"
+                        className="link-btn"
+                        disabled={busy}
+                        onClick={() => {
+                          voiceStreamGenRef.current += 1;
+                          voiceWorkStreamUndo.current = null;
+                          setVoiceStreamResolving(false);
+                          formClient?.edited("work_stream");
+                          setVoiceStreamNotice(null);
+                          update({
+                            workStreamId: null,
+                            workStreamSeeded: false,
+                            workStreamExplicitDefault: true,
+                          });
+                        }}
+                      >
+                        Reset to Default
+                      </button>
+                    </Tooltip>
+                  </span>
+                )}
+              </div>
+            </div>
+            {ensembleMode && titleField}
+          </>
+        ) : ensembleMode ? (
           <div className="field-row dispatch-brief">
             {repoField}
             {titleField}
@@ -4108,7 +4530,9 @@ function DispatchModal({
                     {draft.kind === "plan" && ` · Plan storage: ${(draft.planStorage ?? planStorage) === "local" ? "Local plan store" : "Repository"}`}
                   </span>
                 )}
-                <span className="dispatch-more-chev" aria-hidden>{advancedOpen ? "▴" : "▾"}</span>
+                <span className="dispatch-more-chev" aria-hidden>
+                  <Icon icon={advancedOpen ? ChevronUp : ChevronDown} size="sm" />
+                </span>
               </button>
             </Tooltip>
             {advancedOpen && (
@@ -4177,7 +4601,9 @@ function DispatchModal({
             "afterWork",
           )}${guidedAnchor("afterWork")}`}
         >
-          <span className="dispatch-workflow-mark" aria-hidden>⌘</span>
+          <span className="dispatch-workflow-mark" aria-hidden>
+            <Icon icon={Workflow} size="md" />
+          </span>
           <label className="dispatch-workflow-control">
             <span className="field-label">After work</span>
             <Tooltip label={AFTER_WORK_FIELD_TIP}>
@@ -4236,7 +4662,7 @@ function DispatchModal({
             </Tooltip>
           </label>
           <span className="dispatch-workflow-state">
-            <span aria-hidden>→</span>
+            <Icon icon={ArrowRight} size="sm" />
             {selectedWorkflowId ? "Foreman complete" : "No handoff"}
           </span>
           {/* The one question that says something the others do not have to: the row it
@@ -4296,7 +4722,7 @@ function DispatchModal({
                 </span>
                 {!detailsOpen && <span className="dispatch-more-summary">{backlogSummary}</span>}
                 <span className="dispatch-more-chev" aria-hidden>
-                  {detailsOpen ? "▴" : "▾"}
+                  <Icon icon={detailsOpen ? ChevronUp : ChevronDown} size="sm" />
                 </span>
               </button>
             </Tooltip>
@@ -4449,7 +4875,7 @@ function DispatchModal({
                                   )
                                 }
                               >
-                                ✕
+                                <Icon icon={X} size="xs" />
                               </button>
                             </Tooltip>
                           </span>
@@ -4494,7 +4920,7 @@ function DispatchModal({
                   {stackEdge && !selectedDependenciesUnmet && <span className="field-hint">{stackEdgeLabel(stackEdge)}</span>}
                   {selectedDependenciesUnmet && (
                     <span className="dispatch-wait-note">
-                      <span aria-hidden>◷</span> Waits for {unmetDependencyCount}{" "}
+                      <Icon icon={Clock} size="sm" /> Waits for {unmetDependencyCount}{" "}
                       {unmetDependencyCount === 1 ? "dependency" : "dependencies"} - it{" "}
                       {editing ? "stays in" : "lands in"} the backlog {draft.dependencies.some((dependency) => dependency.type === "plan") ? "until its exact plan publications and code merges are ready." : draft.dependencies.some((dependency) => isStackable(dependency) && (dependency.mode ?? stackingDefault) === "stack") ? "and dispatches when their PRs merge, or sooner on a Stack dependency once its PR is open and every other dependency has merged." : "and dispatches when their PRs merge."}
                     </span>
@@ -4514,6 +4940,16 @@ function DispatchModal({
             personas={mode.personas}
             workflowSummaries={workflowSummaries}
             launch={ensembleLaunch}
+            workStream={
+              workStreams
+                ? draft.workStreamId
+                  ? (() => {
+                      const s = workStreams.streamsById.get(draft.workStreamId);
+                      return s ? { name: s.name, color: s.color } : "default";
+                    })()
+                  : "default"
+                : undefined
+            }
           />
         )}
 
@@ -4527,7 +4963,7 @@ function DispatchModal({
             has to find; it closes the form first, and the draft survives the close. */}
         {envWarnings.map((check) => (
           <p className="dispatch-wait-note dispatch-env-note" key={check.id}>
-            <span aria-hidden>⚠</span>
+            <Icon icon={AlertTriangle} size="sm" />
             <span>
               <strong>{check.label}:</strong> {check.warning}
               {check.detail && <span className="dispatch-env-detail">{check.detail}</span>}
@@ -4569,6 +5005,18 @@ function DispatchModal({
           personaId={draftPersonaId(draft)}
           kind={draft.kind}
           pipelineRuntime={draft.kind === "pipeline" ? pipelineLaunchRuntime : null}
+        />
+
+        {/* Agent setup for a repository that has not run it (`docs/repo-setup.md`): a note, never a
+            gate. Start files a SEPARATE task, so nothing here reads or writes this form's fields
+            or its Submit. Following a receipt's Open link closes the form, which keeps its draft,
+            unless a dispatch is mid-flight and would lose its outcome. */}
+        <RepoSetupNote
+          repoRoots={[draft.repoRoot.trim(), ...attachedRepoRoots(draft)].filter(Boolean)}
+          onNavigate={() => {
+            if (busy || ensembleLaunch.launching) return;
+            onClose();
+          }}
         />
 
         {/* The refusal, and - when the daemon named one - the screen that clears it. The door
@@ -4864,7 +5312,7 @@ export function PushToSourceBlock({
     return (
       <div className="rm-provenance-note source-provenance-note">
         <span className="rm-provenance-text">
-          <span aria-hidden>↗</span> Filed upstream as{" "}
+          <Icon icon={ArrowUpRight} size="sm" /> Filed upstream as{" "}
           {link.url ? (
             <Tooltip label={`Open ${link.externalId} in a new tab`}>
               <a
@@ -4916,7 +5364,7 @@ export function PushToSourceBlock({
       // something the operator can fix in about a minute - and an action that appears on some
       // tasks and not others, with no explanation, reads as a bug.
       <p className="source-provenance-hint">
-        <span aria-hidden>↗</span> To create a GitHub issue from this task, add a GitHub
+        <Icon icon={ArrowUpRight} size="sm" /> To create a GitHub issue from this task, add a GitHub
         Issues task source for this repo in Settings.
       </p>
     );
@@ -4940,7 +5388,7 @@ export function PushToSourceBlock({
             The source's name is quoted because it is an arbitrary string in the middle of a
             sentence - unquoted, "any labels mission-control bugs filters on" reads as prose
             that has lost a word. */}
-        <span aria-hidden>↗</span> Not filed in an external tracker. The issue carries this
+        <Icon icon={ArrowUpRight} size="sm" /> Not filed in an external tracker. The issue carries this
         task's saved title and text, plus any labels &ldquo;{name}&rdquo; filters on.
         {failure && (
           // The refusal wears `dispatch-error` as well as its own layout class, so the two
@@ -4953,7 +5401,7 @@ export function PushToSourceBlock({
                 : "dispatch-error source-provenance-error"
             }
           >
-            <span aria-hidden>{outcomeUnknown ? "⚠" : "✕"}</span> {failure}
+            <Icon icon={outcomeUnknown ? AlertTriangle : X} size="sm" /> {failure}
           </span>
         )}
       </span>

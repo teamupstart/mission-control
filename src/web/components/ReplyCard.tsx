@@ -2,14 +2,22 @@ import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "
 import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { HintName } from "@shared/inbox.ts";
 import {
+  AUTOMATIC_SUMMARIES_DISCLOSURE,
+  INBOX_SUMMARY_FALLBACK_LABELS,
+  type InboxReplyGroupSummary,
+  type InboxSummaryFallbackReason,
+} from "@shared/inbox/automatic-summaries.ts";
+import {
   buildReplyGroupLocalSummary,
+  replyBatchSnapshotToken,
   type ReplyGroupTimelineEntry,
 } from "@shared/inbox/reply-groups.ts";
+import type { InboxWrittenDetail } from "@shared/inbox/written-detail.ts";
 import type { ReplyTarget } from "@shared/reports.ts";
 import { spokenNameLabel } from "@shared/voice-names.ts";
 import { NO_SPOKEN_VERSION, REPLY_DELIVERY_REASON_LABELS, replyTitle, type VoiceReplyItem } from "@shared/voice-replies.ts";
 import { relativeTime } from "../lib/format.ts";
-import { useInboxWrittenDetail } from "../lib/inbox-categories.ts";
+import { useInboxAutomaticSummaries, useInboxWrittenDetail } from "../lib/inbox-categories.ts";
 import { inboxSubjectText, useAuthorSubject } from "../lib/inbox-subject.ts";
 import { canRetryRemainingReplies, replyBatchFailureText, type ReplyBatchOutcome } from "../lib/reply-batch.ts";
 import { rememberReplyDraftSource } from "../lib/reportDrafts.ts";
@@ -84,6 +92,15 @@ export interface InboxReplyControls {
   liveSessionIds?: ReadonlySet<string>;
   /** Current display name for a live session ID (used when confirming replacement-target handoff). */
   sessionNameFor?: (sessionId: string) => string | null;
+  /**
+   * Focused Inbox Phase 5: return a validated automatic AI summary for this conversation group
+   * iff it matches the current snapshot token and written detail revision, or null.
+   */
+  aiSummaryFor?: (groupKey: string, snapshotToken: string, detail: InboxWrittenDetail) => InboxReplyGroupSummary | null;
+  /** Focused Inbox Phase 5: safe content-free fallback reason code when showing Local preview. */
+  summaryReasonFor?: (groupKey: string) => InboxSummaryFallbackReason | null;
+  /** Open Settings > Inbox while preserving Inbox selection, scroll, and drafts. */
+  onOpenInboxSettings?: () => void;
 }
 
 export function ReplyTimestamp({ filedAt, now }: { filedAt: number; now?: number }): React.JSX.Element {
@@ -292,6 +309,18 @@ export function ReplyCard({
     setError(null);
     void work().then(refused => { if (refused) setError(refused); });
   };
+  // One Mark read at a time per Reply: a second press of Cmd+Enter (or a second click) while the
+  // first is on its way meets the disabled button instead of filing a duplicate request.
+  const [markingId, setMarkingId] = useState<string | null>(null);
+  const marking = markingId === reply.id;
+  const markRead = () => {
+    if (marking) return;
+    setError(null);
+    setMarkingId(reply.id);
+    void controls.onMarkRead(reply)
+      .then(refused => { if (refused) setError(refused); })
+      .finally(() => setMarkingId(current => (current === reply.id ? null : current)));
+  };
   const inGroup = memberOrdinal !== undefined && memberTotal !== undefined;
   const cardFacts: ReactNode[] = [
     <ReplyTimestamp key="time" filedAt={reply.filedAt} />,
@@ -300,7 +329,7 @@ export function ReplyCard({
   // The card's one row of controls: Mark read (the dialog's default for Cmd+Enter) leads, then the
   // answer's own button, then Play, Open conversation (when live under Focused Inbox), and Mute at
   // the far edge. `InboxAnswer` hands over its button.
-  const actionRow = (answer: ReactNode, drafting: boolean) => (
+  const actionRow = (answer: ReactNode, drafting: boolean, answering: boolean) => (
     <div className="agent-report-actions">
       <InboxActionButton
         action="mark-read"
@@ -309,7 +338,8 @@ export function ReplyCard({
         tooltip="Mark this reply read (Cmd+Enter). It leaves the inbox and the to read figure, and stays in its conversation"
         cardOpen
         dialogDefault
-        onClick={act(() => controls.onMarkRead(reply))}
+        disabled={marking || answering}
+        onClick={markRead}
       />
       {answer}
       <InboxActionButton
@@ -377,6 +407,7 @@ export function ReplyCard({
           onReply={sendReply}
           onFollowUp={text => controls.onFollowUp(reply, text)}
           sendBlockedReason={needsHandoffConfirm ? `Confirm handoff to ${currentTargetName} before sending` : null}
+          holdSends={marking}
           actionRow={actionRow}
         />
         {playReason && <p className="inbox-line dim voice-reply-play-reason">{playReason}</p>}
@@ -508,10 +539,18 @@ function OriginalReplyRow({
  * For two or more unread Replies in one verified conversation, renders an immediate deterministic
  * local summary (Latest, chronological Earlier sequence, source-linked caveats and references,
  * conflict notice when outcomes disagree), an explicit `Show N originals` disclosure, an explicit
- * snapshot-validated `Mark N read` action (never bound to Cmd+Enter or singular voice commands),
+ * snapshot-validated `Mark N read` action (the card's Cmd+Enter default until one original is
+ * selected, and never bound to singular voice commands),
  * and a polite live region announcing newly arrived replies without stealing focus or reading
  * private text.
  */
+/** Ephemeral in-memory dismissal for the first-exposure automatic summary disclosure (never persisted). */
+let summaryDisclosureDismissedInTab = false;
+
+export function resetSummaryDisclosureForTests(): void {
+  summaryDisclosureDismissedInTab = false;
+}
+
 export function ReplyGroupCard({
   groupKey,
   replies,
@@ -525,6 +564,10 @@ export function ReplyGroupCard({
   initialReplyId?: string | null;
 }): React.JSX.Element {
   const [writtenDetail] = useInboxWrittenDetail();
+  const [automaticSummaries, setAutomaticSummaries] = useInboxAutomaticSummaries();
+  const [disclosureDismissed, setDisclosureDismissed] = useState(summaryDisclosureDismissedInTab);
+  const [optOutBusy, setOptOutBusy] = useState(false);
+  const [optOutError, setOptOutError] = useState<string | null>(null);
   const originalsId = `reply-originals-${useId()}`;
   const latestReply = replies[replies.length - 1]!;
   const author = useReportAuthorIdentity(latestReply.author);
@@ -599,8 +642,21 @@ export function ReplyGroupCard({
   }
 
   const summary = buildReplyGroupLocalSummary(replies, writtenDetail);
+  const snapshotToken = replyBatchSnapshotToken(groupKey, replies);
+  const aiSummary = automaticSummaries
+    ? (controls.aiSummaryFor?.(groupKey, snapshotToken, writtenDetail) ?? null)
+    : null;
+  const localReason: InboxSummaryFallbackReason = !automaticSummaries
+    ? "disabled"
+    : (controls.summaryReasonFor?.(groupKey) ?? "unverified-provider");
   const sessionLive = Boolean(latestReply.sessionId) && Boolean(controls.liveSessionIds?.has(latestReply.sessionId));
   const allOriginals = [...summary.earlier, summary.latest];
+  const localOnlyIdSet = new Set(aiSummary?.localOnlyReplyIds ?? []);
+  const localOnlyEntries = aiSummary
+    ? allOriginals.filter((entry) => localOnlyIdSet.has(entry.reply.id))
+    : [];
+  const aiLatestSelections = aiSummary ? aiSummary.selections.filter((sel) => sel.role === "latest") : [];
+  const aiEarlierSelections = aiSummary ? aiSummary.selections.filter((sel) => sel.role === "earlier") : [];
 
   const runBatchMarkRead = async (captured: readonly VoiceReplyItem[]) => {
     if (!controls.onMarkGroupRead || batchBusy || captured.length === 0) return;
@@ -617,6 +673,16 @@ export function ReplyGroupCard({
 
   const canRetryRemaining = canRetryRemainingReplies(batchOutcome);
 
+  const handleTurnOffAutomatic = () => {
+    if (optOutBusy) return;
+    setOptOutBusy(true);
+    setOptOutError(null);
+    void setAutomaticSummaries(false).then((ok) => {
+      setOptOutBusy(false);
+      if (!ok) setOptOutError("Could not turn off automatic summaries. Reverted to the active value.");
+    });
+  };
+
   return (
     <article
       className="agent-report-card is-open voice-reply-card voice-reply-group-card"
@@ -631,44 +697,148 @@ export function ReplyGroupCard({
         facts={[
           <ReplyTimestamp key="time" filedAt={summary.latest.reply.filedAt} />,
           `${replies.length} unread replies`,
-          "Local preview",
+          aiSummary ? `AI summary · ${aiSummary.providerLabel}` : "Local preview",
         ]}
       />
       <div className="agent-report-body voice-reply-group-body">
-        <div className="voice-reply-summary-latest">
-          <div className="voice-reply-summary-kicker">
-            <span className="inbox-written-preview-label">Latest</span>
-            <ReplyTimestamp filedAt={summary.latest.reply.filedAt} />
-          </div>
-          <p className="inbox-written-preview-lead">{summary.latest.lead}</p>
-          {summary.latest.deliveryReasonLabel && (
-            <p className="inbox-written-preview-reason dim">{summary.latest.deliveryReasonLabel}</p>
-          )}
-        </div>
-
-        {summary.hasConflictingStatements && summary.conflictNote && (
-          <div className="inbox-written-preview-band voice-reply-summary-conflict" role="note">
-            <span className="inbox-written-preview-label">Conflicting updates</span>
-            <p className="inbox-line">{summary.conflictNote}</p>
+        {automaticSummaries && !disclosureDismissed && (
+          <div className="inbox-written-preview-band voice-reply-summary-disclosure" role="region" aria-label="About automatic summaries">
+            <span className="inbox-written-preview-label">Automatic summaries are on</span>
+            <p className="inbox-line">{AUTOMATIC_SUMMARIES_DISCLOSURE}</p>
+            <div className="voice-reply-summary-disclosure-actions">
+              <InboxActionButton
+                action="disable-automatic-summaries"
+                name={author}
+                label="Turn off automatic summaries"
+                className="btn btn-ghost"
+                disabled={optOutBusy}
+                tooltip="Stop automatic summaries immediately and keep only the local preview"
+                onClick={handleTurnOffAutomatic}
+              />
+              {controls.onOpenInboxSettings && (
+                <InboxActionButton
+                  action="open-inbox-settings"
+                  name={author}
+                  label="Inbox settings"
+                  className="btn btn-ghost"
+                  tooltip="Open Settings > Inbox to review automatic summaries and written detail"
+                  onClick={() => controls.onOpenInboxSettings!()}
+                />
+              )}
+              <InboxActionButton
+                action="dismiss-summary-notice"
+                name={author}
+                label="Got it"
+                className="btn btn-ghost"
+                tooltip="Hide this explanation for now; it stays available in Settings > Inbox"
+                onClick={() => {
+                  summaryDisclosureDismissedInTab = true;
+                  setDisclosureDismissed(true);
+                }}
+              />
+            </div>
+            {optOutError && <p className="inbox-line inbox-error" role="alert">{optOutError}</p>}
           </div>
         )}
 
-        {summary.earlier.length > 0 && (
-          <div className="inbox-written-preview-band voice-reply-summary-earlier" role="region" aria-label="Earlier updates">
-            <span className="inbox-written-preview-label">Earlier</span>
-            <ol className="voice-reply-summary-timeline">
-              {summary.earlier.map((entry) => (
-                <li key={entry.reply.id} className="voice-reply-summary-timeline-item">
-                  <span className="voice-reply-summary-source dim">
-                    #{entry.ordinal} · <ReplyTimestamp filedAt={entry.reply.filedAt} />
-                  </span>
-                  <span className="voice-reply-summary-text">
-                    {writtenDetail === "detailed" ? entry.lead : entry.headline}
-                  </span>
-                </li>
+        {aiSummary ? (
+          <>
+            <div className="voice-reply-summary-latest voice-reply-ai-summary" role="region" aria-label={`AI summary from ${aiSummary.providerLabel}`}>
+              <div className="voice-reply-summary-kicker">
+                <span className="inbox-written-preview-label">Latest</span>
+                <ReplyTimestamp filedAt={aiLatestSelections[0]?.filedAt ?? summary.latest.reply.filedAt} />
+                <span className="voice-reply-summary-source dim">AI summary · {aiSummary.providerLabel}</span>
+              </div>
+              {aiLatestSelections.map((sel) => (
+                <p key={`${sel.replyId}:${sel.paragraphOrdinal}`} className="inbox-written-preview-lead">
+                  <span className="voice-reply-summary-source dim">#{sel.replyOrdinal} · </span>
+                  {sel.text}
+                </p>
               ))}
-            </ol>
-          </div>
+              {summary.latest.deliveryReasonLabel && (
+                <p className="inbox-written-preview-reason dim">{summary.latest.deliveryReasonLabel}</p>
+              )}
+            </div>
+
+            {aiEarlierSelections.length > 0 && (
+              <div className="inbox-written-preview-band voice-reply-summary-earlier" role="region" aria-label="Earlier updates">
+                <span className="inbox-written-preview-label">Earlier</span>
+                <ol className="voice-reply-summary-timeline">
+                  {aiEarlierSelections.map((sel) => (
+                    <li key={`${sel.replyId}:${sel.paragraphOrdinal}`} className="voice-reply-summary-timeline-item">
+                      <span className="voice-reply-summary-source dim">
+                        #{sel.replyOrdinal} · <ReplyTimestamp filedAt={sel.filedAt} />
+                      </span>
+                      <span className="voice-reply-summary-text">{sel.text}</span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
+
+            {localOnlyEntries.length > 0 && (
+              <div className="inbox-written-preview-band voice-reply-summary-local-only" role="region" aria-label="Earlier local-only updates">
+                <span className="inbox-written-preview-label">Earlier (local only)</span>
+                <ol className="voice-reply-summary-timeline">
+                  {localOnlyEntries.map((entry) => (
+                    <li key={entry.reply.id} className="voice-reply-summary-timeline-item">
+                      <span className="voice-reply-summary-source dim">
+                        #{entry.ordinal} · <ReplyTimestamp filedAt={entry.reply.filedAt} />
+                      </span>
+                      <span className="voice-reply-summary-text">
+                        {writtenDetail === "detailed" ? entry.lead : entry.headline}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            <div className="voice-reply-summary-latest">
+              <div className="voice-reply-summary-kicker">
+                <span className="inbox-written-preview-label">Latest</span>
+                <ReplyTimestamp filedAt={summary.latest.reply.filedAt} />
+              </div>
+              <p className="inbox-written-preview-lead">{summary.latest.lead}</p>
+              {summary.latest.deliveryReasonLabel && (
+                <p className="inbox-written-preview-reason dim">{summary.latest.deliveryReasonLabel}</p>
+              )}
+            </div>
+
+            {summary.hasConflictingStatements && summary.conflictNote && (
+              <div className="inbox-written-preview-band voice-reply-summary-conflict" role="note">
+                <span className="inbox-written-preview-label">Conflicting updates</span>
+                <p className="inbox-line">{summary.conflictNote}</p>
+              </div>
+            )}
+
+            {summary.earlier.length > 0 && (
+              <div className="inbox-written-preview-band voice-reply-summary-earlier" role="region" aria-label="Earlier updates">
+                <span className="inbox-written-preview-label">Earlier</span>
+                <ol className="voice-reply-summary-timeline">
+                  {summary.earlier.map((entry) => (
+                    <li key={entry.reply.id} className="voice-reply-summary-timeline-item">
+                      <span className="voice-reply-summary-source dim">
+                        #{entry.ordinal} · <ReplyTimestamp filedAt={entry.reply.filedAt} />
+                      </span>
+                      <span className="voice-reply-summary-text">
+                        {writtenDetail === "detailed" ? entry.lead : entry.headline}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
+
+            <details className="voice-reply-local-why">
+              <Tooltip label="Show why the local preview is shown instead of an AI summary">
+                <summary className="dim">Why local preview?</summary>
+              </Tooltip>
+              <p className="inbox-line dim">{INBOX_SUMMARY_FALLBACK_LABELS[localReason]}</p>
+            </details>
+          </>
         )}
 
         {summary.caveats.length > 0 && (
@@ -725,7 +895,15 @@ export function ReplyGroupCard({
               label={`Mark ${replies.length} read`}
               className="btn btn-primary"
               disabled={batchBusy}
-              tooltip={`Mark the ${replies.length} listed unread replies in this conversation read. Replies arriving after this click stay unread`}
+              // The card's default for Cmd+Enter until one original is selected: that original's own
+              // card then leads with its Mark read, which must be the one the shortcut presses.
+              // Its mouse behavior is what it was before it became a default: clearing the last
+              // group leaves the inbox open on its all-clear line instead of closing it ("keep-open").
+              dialogDefault={selectedOriginalId === null ? "keep-open" : false}
+              // While one original owns Cmd+Enter this is not the default, but its click is still a
+              // press that keeps the inbox open.
+              dialogPress={selectedOriginalId === null ? undefined : "keep-open"}
+              tooltip={`Mark the ${replies.length} listed unread replies in this conversation read${selectedOriginalId === null ? " (Cmd+Enter)" : ""}. Replies arriving after this click stay unread`}
               onClick={() => { void runBatchMarkRead(replies); }}
             />
           )}

@@ -5,6 +5,7 @@ import {
 import type { TranscriptMessage } from "@shared/types.ts";
 import { residentWakeMarker } from "@shared/resident-turn.ts";
 import type { DelegatedConversation } from "../delegated-turns.ts";
+import type { SessionMessages } from "../harness/index.ts";
 import { openDb, sessionSpendSince } from "../db.ts";
 import { getResidentRun, inResidentTransaction } from "./store.ts";
 
@@ -238,6 +239,22 @@ export function claimResidentWake(id: string, trigger: "loop" | "run_now", offse
     return claimedIteration(id)!;
   });
 }
+/** Inspect a transcript already matched to the claim's native conversation. Recovery and presentation use the same evidence. */
+export function findResidentWakeTurn(row: ResidentIteration, expected: string, transcript: SessionMessages | null): TranscriptMessage | null {
+  if (!transcript || row.transcript_offset === null) return null;
+  let offset = row.transcript_offset;
+  try {
+    for (;;) {
+      const page = transcript.read.after(transcript.path, offset, 50);
+      const turn = page.messages.find(m => m.role === "user" && m.origin !== "remote" && m.id && m.text === expected
+        && m.ts >= row.claimed_at - 5_000 && m.ts <= row.claimed_at + RESIDENT_DAY_MS);
+      if (turn) return turn;
+      if (page.atEnd || page.end <= offset) return null;
+      offset = page.end;
+    }
+  } catch { return null; }
+}
+
 /** Syntax is never authorship: bind a confirmed delivery to one native turn in its conversation. */
 export function residentWakePresentation(message: TranscriptMessage, conversation?: DelegatedConversation | null): string | null {
   const marker = /^\[mission-resident:([A-Za-z0-9-]+):(\d+)\]\n/.exec(message.text ?? "");
@@ -249,32 +266,27 @@ export function residentWakePresentation(message: TranscriptMessage, conversatio
   const expected = residentWakeTextFor(row, run);
   if (message.text !== expected) return null;
   if (row.message_id === null) {
-    const transcript = conversation.transcript;
-    if (!transcript || row.transcript_offset === null) return null;
-    let offset = row.transcript_offset;
+    const turn = findResidentWakeTurn(row, expected, conversation.transcript);
+    if (!turn) return null;
     try {
-      for (;;) {
-        const page = transcript.read.after(transcript.path, offset, 50);
-        const turn = page.messages.find(m => m.role === "user" && m.text === expected && m.ts >= row.claimed_at - 5_000 && m.ts <= row.claimed_at + RESIDENT_DAY_MS);
-        if (turn) {
-          openDb().prepare("UPDATE resident_iterations SET message_id = ?, message_ts = ? WHERE run_id = ? AND seq = ? AND message_id IS NULL")
-            .run(turn.id, turn.ts, row.run_id, row.seq);
-          row.message_id = turn.id; row.message_ts = turn.ts;
-          break;
-        }
-        if (page.atEnd || page.end <= offset) return null;
-        offset = page.end;
-      }
+      openDb().prepare("UPDATE resident_iterations SET message_id = ?, message_ts = ? WHERE run_id = ? AND seq = ? AND message_id IS NULL")
+        .run(turn.id, turn.ts, row.run_id, row.seq);
     } catch { return null; }
+    row.message_id = turn.id;
+    row.message_ts = turn.ts;
   }
   // Everything after the marker line: the loop prompt, and any restated standing task before it.
   return row.message_id === message.id && row.message_ts === message.ts
     ? expected.slice(residentWakeMarker(row.run_id, row.seq).length + 1) : null;
 }
-export function settleResidentClaim(row: ResidentIteration, delivery: "sent" | "released" | "unconfirmed", at: number, retryAt = at + 1000): void {
+export function settleResidentClaim(row: ResidentIteration, delivery: "sent" | "released" | "unconfirmed", at: number,
+  { retryAt = at + 1000, recoveredTurn }: { retryAt?: number; recoveredTurn?: Pick<TranscriptMessage, "id" | "ts"> } = {}): void {
   inResidentTransaction(() => {
-    const changed = openDb().prepare(`UPDATE resident_iterations SET delivery = ?, sent_at = ?
-      WHERE run_id = ? AND seq = ? AND delivery = 'claimed'`).run(delivery, delivery === "sent" ? at : null, row.run_id, row.seq);
+    // On recovery pin the confirming turn in the same write, before any later reader could bind a copy.
+    const turn = delivery === "sent" ? recoveredTurn : undefined;
+    const changed = openDb().prepare(`UPDATE resident_iterations SET delivery = ?, sent_at = ?, message_id = ?, message_ts = ?
+      WHERE run_id = ? AND seq = ? AND delivery = 'claimed'`)
+      .run(delivery, delivery === "sent" ? at : null, turn?.id ?? null, turn?.ts ?? null, row.run_id, row.seq);
     if (!changed.changes) return;
     // Only a delivered restatement settles what it restated. A released one was never sent, and
     // an unconfirmed one may not have been, so the next wake restates again rather than risk none.

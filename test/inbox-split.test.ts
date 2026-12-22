@@ -24,6 +24,7 @@ import {
   successorKey,
   type SplitSelection,
 } from "../src/web/lib/inbox-split.ts";
+import { ladderDetail } from "./helpers/workflow-ladder.ts";
 import { mkReport, mkReportControls } from "./helpers/report-fixture.ts";
 import { mkEnsembleSummary, mkSession, mkTask } from "./helpers/session-fixture.ts";
 
@@ -83,6 +84,29 @@ test("each question and each report is its own entry, narrowed to itself, in lis
   const replaced = entries[5]!;
   assert.equal(replaced.type === "item" && replaced.unread, true);
   assert.equal(replaced.title, "Flake rate up");
+});
+
+test("Snoozed interleaves workflow and Stuck reminders by return time and retains their subjects", () => {
+  const session = mkSession({ id: "shared", state: "idle" });
+  const run = { ...ladderDetail("changes").summary, sessionId: session.id, id: "one",
+    attention: { need: "owed" as const, since: 2, cause: "Resubmit", stopKey: "one:stop" } };
+  const fold = foldAttention({
+    sessions: [session], reviews: [], ensembles: [], inboxRules: true, now: 5,
+    workflowRuns: [run],
+    stalls: [{ kind: "silent-working", reason: "Silent", sessionId: session.id, since: 1, forMs: 4 }],
+    snoozes: new Map([
+      ["stuck:shared", { rule: "silent-working", until: 20 }],
+      ["workflow-run:one:one:stop", { rule: "workflow-run", until: 10 }],
+    ]),
+  });
+  const entries = entriesForTab(inboxSplitEntries(fold, [], null), "snoozed");
+  assert.deepEqual(entries.map(entry => {
+    assert.equal(entry.type, "snoozedReminder");
+    return [entry.reminder.kind, entry.title, entry.at, entry.reminder.session.id];
+  }), [
+    ["workflow_run", run.workflowName, 2, session.id],
+    ["session_stuck", "Silent while working", 1, session.id],
+  ]);
 });
 
 test("tabs filter by what is owed, what is to read and what is snoozed, and count without the pinned report", () => {
@@ -320,6 +344,36 @@ test("a row that opens elsewhere is never an empty pane: it says what is waiting
     assert.match(pane, button, `${name}'s pane offers the button that goes there`);
     assert.doesNotMatch(pane, /You are all clear/, `${name}'s pane is not the empty state`);
   }
+});
+
+test("a vanished notification target leaves the pane empty even when another approval is first", () => {
+  const other = mkSession({ id: "other", state: "awaiting_input", paneDialog: {
+    kind: "approval", source: "driver", requestId: "second", prompt: "Run tests?",
+    highlighted: 0, options: [{ number: 1, label: "Yes" }, { number: 2, label: "No" }],
+  } });
+  const entries = inboxSplitEntries(foldAttention({ sessions: [other], reviews: [], ensembles: [] }), [], null);
+  assert.equal(initialSplitKey(entries, null, null), "dialog:other");
+  const selected = initialSplitKey(entries, "first", null, { dialogTarget: { key: "dialog:first" } });
+  assert.equal(selected, null);
+  const empty = { selected, seenOpenReportId: null };
+  assert.equal(nextSplitSelection(empty, entries, entries, [], null, null, false), null);
+  assert.equal(nextSplitSelection(empty, entries, entries, [], null)?.selection.selected, "dialog:other");
+});
+
+test("a selected wait gains its live permission choices instead of moving to another session", () => {
+  const waiting = mkSession({ id: "waiting", name: "First", state: "awaiting_input" });
+  const other = mkSession({ id: "other", name: "Next", state: "awaiting_input" });
+  const entries = (first: typeof waiting) =>
+    inboxSplitEntries(foldAttention({ sessions: [first, other], reviews: [], ensembles: [] }), [], null);
+  const before = entries(waiting).map(entry => entry.key);
+  assert.deepEqual(before, ["blocked:waiting", "blocked:other"]);
+  const after = entries({ ...waiting, paneDialog: {
+    kind: "approval", source: "driver", requestId: "new", prompt: "Run tests?",
+    highlighted: 0, options: [{ number: 1, label: "Yes" }, { number: 2, label: "No" }],
+  } });
+  const change = nextSplitSelection({ selected: before[0]!, seenOpenReportId: null }, after, after, before, null);
+  assert.equal(change?.selection.selected, "dialog:waiting");
+  assert.equal(change?.movedOn, false);
 });
 
 test("a parked menu is answered in the split pane with its numbered options", async () => {

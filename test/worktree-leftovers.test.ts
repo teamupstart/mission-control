@@ -58,6 +58,8 @@ function world(t: TestContext, over: Partial<LeftoverDeps> = {}) {
   let holding = false;
   let occupancy = idle;
   const deps: LeftoverDeps = {
+    unresolvedCleanup: () => false,
+    unfinishedArchive: () => false,
     roots: { task: tasksRoot, check: checksRoot },
     tasks: () => tasks,
     checkOwned: () => new Set(),
@@ -120,6 +122,35 @@ test("an owned directory is never a leftover, and a preview naming it is refused
   assert.deepEqual(preview.affected, []);
   assert.match(preview.blockers.join("\n"), /no longer an ownerless leftover/);
   assert.ok(existsSync(owned));
+});
+
+test("ordinary removal consults the injected archive owner on each inspection", async t => {
+  let pending: string | null = null;
+  const w = world(t, {
+    pools: () => [], ordinaryUseBlocker: () => null, unfinishedArchive: path => path === pending,
+  });
+  const path = join(w.tasksRoot, "capturing");
+  mkdirSync(path);
+  assert.equal(await w.leftovers.ordinaryBlocker(path), null);
+  pending = path;
+  assert.equal(await w.leftovers.ordinaryBlocker(path), "archive");
+  assert.deepEqual(readdirSync(path), []);
+});
+
+test("reconciliation protects direct and planned removal independently of session inspection", async t => {
+  const w = world(t, { unresolvedCleanup: path => basename(path) === "pending" });
+  const protectedPath = join(w.tasksRoot, "pending");
+  mkdirSync(protectedPath);
+  settle(protectedPath);
+  const request = { action: "removeLeftovers" as const, entries: ["task/pending"] };
+  const preview = await w.leftovers.preview(request, new Set());
+  assert.deepEqual(preview.blockers, []);
+  await assert.rejects(w.leftovers.execute(request, preview.affected, preview.plan, () => {}), /reconciliation/);
+  const result = await w.leftovers.removeDirectLeftover("task", "pending");
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.match(result.error, /reconciliation/);
+  assert.deepEqual(readdirSync(protectedPath), []);
+  assert.deepEqual(w.removedWhileHeld, []);
 });
 
 test("an empty folder is removed whole; a recently changed one waits", async (t) => {
@@ -190,6 +221,8 @@ test("a refused archive leaves the checkout exactly where it was", async (t) => 
   const path = w.orphan("task-orphan", { "notes.md": "unfinished\n" });
   const preview = await w.leftovers.preview({ action: "removeLeftovers", entries: ["task/task-orphan"] }, new Set());
   const refusing = new WorktreeLeftovers({
+    unresolvedCleanup: () => false,
+    unfinishedArchive: () => false,
     roots: { task: w.tasksRoot, check: w.checksRoot }, tasks: () => [], checkOwned: () => new Set(),
     managedOwned: () => new Set(), pools: () => [w.pool], slots: () => [], occupancy: idle, diskBytes: async () => null,
     archives: {

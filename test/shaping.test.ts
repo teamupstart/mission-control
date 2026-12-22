@@ -1216,3 +1216,43 @@ test("the sign-in reasons are fixed sentences that point to Settings > Task shap
   assert.match(SIGN_IN_REASONS.flagOff, /shaper-sign-in/);
   assert.equal(Object.isFrozen(SIGN_IN_REASONS), true);
 });
+
+test("items that say the same thing for different parts are one delivery, joined where each source puts them", () => {
+  const heading = (parts: readonly string[]) => 10 + 4 * parts.length;
+  const item = (part: string, extra: Record<string, unknown> = {}) => ({
+    group: "g", groupBytes: 1_000, body: "words", overhead: heading([part]), keys: [`k-${part}`],
+    share: { key: "same", part, overheadFor: heading }, ...extra,
+  });
+  const allocation = allocateBudget([item("a"), { group: "g", groupBytes: 1_000, body: "other", overhead: 5 }, item("b")], 10_000);
+  assert.deepEqual(allocation.kept.map((slot) => [slot.item.body, slot.parts]), [["words", ["a", "b"]], ["other", undefined]],
+    "b's copy joined a's: said once for both, and not a second entry");
+  assert.deepEqual(allocation.kept[0]!.joined?.map((copy) => (copy as { share?: { part: string } }).share?.part), ["b"], "the copy that joined is remembered, so what is true of it is not lost");
+  assert.equal(allocation.kept[1]!.joined, undefined);
+  assert.equal(allocation.kept[0]!.bytes, utf8Length("words") + heading(["a", "b"]), "charged the longer heading, not a second body");
+  assert.equal(allocation.bytes, utf8Length("words") + heading(["a", "b"]) + utf8Length("other") + 5);
+  // When the longer heading does not fit, the join does not happen, and the copy is allocated as any item would be.
+  const tight = allocateBudget([item("a"), item("b")], utf8Length("words") + heading(["a"]));
+  assert.deepEqual(tight.kept.map((slot) => slot.parts), [["a"]], "the first copy keeps its room");
+  assert.deepEqual(tight.dropped.map((drop) => drop.item.share?.part), ["b"], "the second could not fit either way, and is recorded as dropped");
+  // A copy whose keys another item already claimed is skipped, and does not join.
+  const again = allocateBudget([item("a"), item("b", { keys: ["k-a"] })], 10_000);
+  assert.deepEqual(again.kept.map((slot) => slot.parts), [["a"]]);
+  assert.deepEqual(again.dropped, []);
+});
+
+test("a copy that cannot join because of the per-entry cap is cut, never said again beside the kept one", () => {
+  // Each copy fits under its own 14-byte heading (85 + 14 = 99 of 100), and the total and group budgets have
+  // room for both. Joined, the heading is 18 bytes and the entry would be 103: over the cap.
+  const heading = (parts: readonly string[]) => (parts.length === 1 ? 14 : 18);
+  const item = (part: string) => ({
+    group: "g", groupBytes: 10_000, body: "x".repeat(85), overhead: 14, keys: [`k-${part}`],
+    share: { key: "same", part, overheadFor: heading },
+  });
+  const allocation = allocateBudget([item("a"), item("b")], 10_000, { entryBytes: 100, minEntryBytes: 0 });
+  assert.deepEqual(allocation.kept.map((slot) => [slot.parts, slot.bytes]), [[["a"], 99]], "the body once");
+  assert.deepEqual(allocation.dropped.map((drop) => drop.item.share?.part), ["b"], "the part that could not join is recorded as cut");
+  // With no earlier copy kept, the later one is allocated as any item would be, under its own heading.
+  const second = allocateBudget([{ ...item("a"), overhead: 95 }, item("b")], 10_000, { entryBytes: 100, minEntryBytes: 0 });
+  assert.deepEqual(second.kept.map((slot) => slot.parts), [["b"]], "the first did not fit (85 + 95), so the second keeps its place");
+  assert.deepEqual(second.dropped.map((drop) => drop.item.share?.part), ["a"]);
+});

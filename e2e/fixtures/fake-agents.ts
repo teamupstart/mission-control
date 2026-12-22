@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,6 +40,9 @@ export interface FakeAgents {
     agy: string;
     cmux: string;
     herdr: string;
+    /** Herdr Desktop's window CLI and its `hc` core, both `fake-herdr-desktop.cjs`. */
+    herdrApp: string;
+    herdrCore: string;
     wezterm: string;
     keepAwake: string;
     gh: string;
@@ -100,6 +104,15 @@ export function codexCatalogControlPath(home: string): string {
 /** Switch the next and later Codex catalog probes without changing daemon environment. */
 export function writeCodexCatalogMode(home: string, mode: FakeCodexCatalogMode): void {
   writeFileSync(codexCatalogControlPath(home), `${mode}\n`);
+}
+
+/** Present a GitHub identity to the daemon while keeping all Git transport local. */
+export function configureFixtureGitHubOrigin(repo: string, cwd: string, repository: string): void {
+  const git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args]);
+  const origin = join(repo, "..", "..", "origins", "demo-repo.git");
+  git("config", "core.sshCommand", `sh -c 'exec git upload-pack "$0"' '${origin.replaceAll("'", "'\\''")}'`);
+  git("config", "ssh.variant", "simple");
+  git("remote", "set-url", "origin", `ssh://git@github.com/${repository}.git`);
 }
 
 /**
@@ -808,7 +821,7 @@ if (argv[0] === "--version") {
   process.stdout.write(
     product.preflight === "gh-version"
       ? "gh version 2.98.0 (fake)\\n"
-      : "gh version 2.101.0 (fake)\\n",
+      : "gh version 2.101.0 (2026-09-15)\\nhttps://github.com/cli/cli/releases/tag/v2.101.0\\n",
   );
 } else if (command.startsWith("auth status")) {
   preflightRefusal("gh-auth");
@@ -1013,7 +1026,10 @@ if (argv[0] === "--version") {
     } }] } } : {}),
     isDraft: false, title: "CodeRabbit fixture PR", body: "", createdAt: pr.createdAt,
     ...(pr.mergeGate ? { mergeable: pr.mergeGate.mergeable ?? "MERGEABLE", reviewDecision: null,
-      commits: { nodes: [{ commit: { statusCheckRollup: { state: pr.mergeGate.checks } } }] } } : {}),
+      commits: { nodes: [{ commit: {
+        ...(pr.headTreeOid ? { oid: pr.headRefOid, tree: { oid: pr.headTreeOid } } : {}),
+        statusCheckRollup: { state: pr.mergeGate.checks },
+      } }] } } : {}),
     reviewThreads: pr.reviewThreads ?? { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
     comments: pr.issueComments ?? { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
     reviews: { nodes: [], pageInfo: { hasPreviousPage: false, startCursor: null } },
@@ -1351,6 +1367,15 @@ export function writeFakeAgents(home: string): FakeAgents {
   const cmux = writeNativeTerminalProbe(binDir, "cmux", FAKE_CMUX);
   const herdr = writeNativeTerminalProbe(binDir, "herdr", FAKE_HERDR);
 
+  // One script under two names; the name picks the role. The core only runs when a daemon
+  // opts in with MC_E2E_HERDR_DESKTOP, so these files are inert for every other spec.
+  const herdrApp = join(binDir, "fake-herdr-app");
+  const herdrCore = join(binDir, "fake-hc");
+  for (const bin of [herdrApp, herdrCore]) {
+    copyFileSync(fileURLToPath(new URL("./fake-herdr-desktop.cjs", import.meta.url)), bin);
+    chmodSync(bin, 0o755);
+  }
+
   const wezterm = join(binDir, "fake-wezterm");
   writeFileSync(wezterm, FAKE_WEZTERM);
   chmodSync(wezterm, 0o755);
@@ -1371,5 +1396,5 @@ export function writeFakeAgents(home: string): FakeAgents {
   writeFileSync(acli, FAKE_ACLI);
   chmodSync(acli, 0o755);
 
-  return { recordDir, bins: { claude, codex, pi, agy, cmux, herdr, wezterm, keepAwake, gh, jira, acli } };
+  return { recordDir, bins: { claude, codex, pi, agy, cmux, herdr, herdrApp, herdrCore, wezterm, keepAwake, gh, jira, acli } };
 }

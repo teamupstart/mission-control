@@ -294,9 +294,10 @@ test("the ✦ glyph draws only with a handler, and its Display row only while ac
     page: "achievements",
   }));
   assert.match(onPage, /class="ghost-btn glyph-btn achievements-btn is-active"[^>]*aria-label="Achievements"[^>]*aria-current="page"/);
-  // It sits before the gear and carries no level, count or dot.
+  // It sits before the gear and carries only a decorative SVG icon (no level, count or dot).
   const glyph = onPage.match(/<button class="ghost-btn glyph-btn achievements-btn[^"]*"[^>]*>(?:(?!<\/button>).)*<\/button>/)?.[0] ?? "";
-  assert.equal(glyph.replace(/<[^>]+>/g, ""), "✦");
+  assert.match(glyph, /<svg[^>]*aria-hidden="true"/);
+  assert.equal(glyph.replace(/<[^>]+>/g, ""), "");
   assert.ok(onPage.indexOf("achievements-btn") < onPage.indexOf("gear-btn"));
 
   const flagsOn = { enableAll: false, overrides: { achievements: true } };

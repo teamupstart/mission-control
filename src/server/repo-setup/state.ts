@@ -165,6 +165,25 @@ export function isRepoSetupTask(taskId: string): boolean {
   return openDb().prepare("SELECT 1 FROM repo_setup_tasks WHERE task_id = ?").get(taskId) !== undefined;
 }
 
+/** The repository a setup task was filed for (its row's `repo_root`), or null for any other task. */
+export function repoSetupTaskRepoKey(taskId: string): string | null {
+  const row = openDb().prepare("SELECT repo_root FROM repo_setup_tasks WHERE task_id = ?").get(taskId) as { repo_root: string } | undefined;
+  return row?.repo_root ?? null;
+}
+
+/**
+ * The merge commit of every merged pull request recorded for a task, current and historical
+ * bindings both, or null for a merge GitHub reported without one.
+ */
+export function repoSetupMergeCommits(taskId: string): Array<string | null> {
+  const rows = openDb().prepare(
+    `SELECT merge_commit_sha FROM task_work_episode_bindings WHERE task_id = ? AND pr_url IS NOT NULL AND merged_at IS NOT NULL
+     UNION ALL
+     SELECT merge_commit_sha FROM historical_task_work_episode_bindings WHERE task_id = ? AND pr_url IS NOT NULL AND merged_at IS NOT NULL`,
+  ).all(taskId, taskId) as Array<{ merge_commit_sha: string | null }>;
+  return [...new Set(rows.map((row) => row.merge_commit_sha ?? null))];
+}
+
 /** Every recorded setup task id for a repository, newest first. */
 function repoSetupTaskIds(key: string): string[] {
   const rows = openDb()
@@ -274,7 +293,7 @@ export function foldRepoSetupView(
 export async function repoSetupView(ref: RepoSetupRef, options: RepoSetupViewOptions = {}): Promise<RepoSetupView> {
   const { now: fixedNow, ...checkOptions } = options;
   // Resolved once for the whole view, asynchronously and under the view's signal, so a deadline
-  // (`repoSetupViewWithin`) can end it; every read below takes this key.
+  // (`repoSetupViewOrPending`) can end it; every read below takes this key.
   const repo = await resolveRepoSetupRepoAsync(ref, {
     ...(checkOptions.signal ? { signal: checkOptions.signal } : {}),
     ...(checkOptions.run ? { run: checkOptions.run } : {}),
@@ -295,33 +314,8 @@ export function repoSetupRegistrationBlock(view: RepoSetupView): RepoSetupRegist
   return { repoName: view.repoName, reasons: [...reasons], line: repoSetupCopy({ repoName: view.repoName, reasons }).line };
 }
 
-/** How long registration waits for the view before it answers without the block. */
-export const REPO_SETUP_REGISTRATION_BUDGET_MS = 500;
-
 /**
- * The view within `budgetMs`, or null when it took longer or failed. The check's git calls are
- * stopped at the deadline, so nothing it started outlives the answer.
+ * How long registration waits for the view before it answers `repoSetupPending` instead of the
+ * block (`pending-view.ts`).
  */
-export async function repoSetupViewWithin(
-  repoRoot: string,
-  budgetMs: number,
-  options: Omit<RepoSetupViewOptions, "signal"> = {},
-): Promise<RepoSetupView | null> {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<null>((resolveDeadline) => {
-    timer = setTimeout(() => {
-      controller.abort();
-      resolveDeadline(null);
-    }, budgetMs);
-  });
-  try {
-    return await Promise.race([
-      repoSetupView(repoRoot, { ...options, signal: controller.signal }).catch(() => null),
-      deadline,
-    ]);
-  } finally {
-    clearTimeout(timer);
-    controller.abort();
-  }
-}
+export const REPO_SETUP_REGISTRATION_BUDGET_MS = 500;

@@ -1,6 +1,7 @@
 import { invalidateSettingsConfig } from "./lib/settings-config-refresh.ts";
 import { dispatchCopilotSession } from "./copilot/store.ts";
 import type { ReportItem, ReportMute } from "@shared/reports.ts";
+import type { InboxReplyGroupSummary, InboxSummaryFallbackReason } from "@shared/inbox/automatic-summaries.ts";
 import type { ReplyMute, VoiceReplyDeliveryFailure, VoiceReplyItem } from "@shared/voice-replies.ts";
 import {
   preserveReplyDraftIfActive,
@@ -33,6 +34,14 @@ import type {
   SettingsStatus,
   Task,
 } from "@shared/types.ts";
+import type { WorkStreamAutoReopenReason, WorkStreamSnapshot } from "@shared/work-stream.ts";
+import {
+  INITIAL_WORK_STREAM_STREAM_STATE,
+  applyWorkStreamRemove,
+  applyWorkStreamSnapshot,
+  applyWorkStreamUpsert,
+  type WorkStreamStreamState,
+} from "./lib/work-stream-stream.ts";
 import type { LineSummary } from "@shared/line.ts";
 import type { StorageHealth } from "@shared/storage-health.ts";
 import { EMPTY_PAUSE_STATE, type PauseState } from "@shared/pause.ts";
@@ -156,7 +165,17 @@ export interface MissionState {
   replyMutes: ReplyMute[];
   /** Content-free Reply storage failure notices (bounded to 32). Never holds reply text. */
   voiceReplyDeliveryFailures: VoiceReplyDeliveryFailure[];
+  /** Validated automatic Inbox Reply summaries keyed by opaque groupKey (`focused-inbox` Phase 5). */
+  inboxReplySummaries: ReadonlyMap<string, InboxReplyGroupSummary>;
+  /** Safe content-free fallback reason codes keyed by opaque groupKey (`focused-inbox` Phase 5). */
+  inboxReplySummaryReasons: ReadonlyMap<string, InboxSummaryFallbackReason>;
   tasks: Task[];
+  /** Bounded reconnect window of Work streams while `work-streams` is on; null when off. */
+  workStreams: WorkStreamSnapshot | null;
+  /** Bumped on reconnect and off-page/membership deltas so paged work-stream queries refresh. */
+  workStreamsPagesRevision: number;
+  /** Latest one-time live auto-reopen notice (never populated from snapshot). */
+  latestWorkStreamAutoReopen: WorkStreamAutoReopenReason | null;
   personas: PersonaView[];
   /** The SessionAction catalog, archived rows included so a node can always name its source. */
   sessionActions: SessionAction[];
@@ -403,7 +422,13 @@ export function useEventStream(): MissionState {
   const [voiceReplies, setVoiceReplies] = useState<ReadonlyMap<string, VoiceReplyItem>>(new Map());
   const [replyMutes, setReplyMutes] = useState<ReplyMute[]>([]);
   const [voiceReplyDeliveryFailures, setVoiceReplyDeliveryFailures] = useState<ReadonlyMap<string, VoiceReplyDeliveryFailure>>(new Map());
+  const [inboxReplySummaries, setInboxReplySummaries] = useState<ReadonlyMap<string, InboxReplyGroupSummary>>(new Map());
+  const [inboxReplySummaryReasons, setInboxReplySummaryReasons] = useState<ReadonlyMap<string, InboxSummaryFallbackReason>>(new Map());
+  const inboxSummaryGenerationRef = useRef(0);
   const [tasks, setTasks] = useState<Map<string, Task>>(new Map());
+  const [workStreamState, setWorkStreamState] = useState<WorkStreamStreamState>(
+    INITIAL_WORK_STREAM_STREAM_STATE,
+  );
   const [personas, setPersonas] = useState<Map<string, PersonaView>>(new Map());
   const [sessionActions, setSessionActions] = useState<Map<string, SessionAction>>(new Map());
   const [workflowCommands, setWorkflowCommands] = useState<Map<string, WorkflowCommandView>>(
@@ -540,6 +565,7 @@ export function useEventStream(): MissionState {
   const [keepAwakeStatus, setKeepAwakeStatus] = useState<KeepAwakeStatus | null>(null);
   const [pauseState, setPauseState] = useState<PauseState>(EMPTY_PAUSE_STATE);
   const [storageHealth, setStorageHealth] = useState<StorageHealth | null>(null);
+  const cleanupSequence = useRef(0);
   const [worktreeCleanupAttention, setWorktreeCleanupAttention] = useState<WorktreeCleanupAttentionState>(EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE);
   const [harnessesRevision, setHarnessesRevision] = useState(0);
   const [worktreesRevision, setWorktreesRevision] = useState(0);
@@ -699,7 +725,21 @@ export function useEventStream(): MissionState {
           setVoiceReplyDeliveryFailures(
             new Map((msg.voiceReplyDeliveryFailures ?? []).map((failure) => [failure.id, failure])),
           );
+          if (msg.inboxReplySummaries) {
+            inboxSummaryGenerationRef.current = msg.inboxReplySummaries.generation;
+            setInboxReplySummaries(
+              new Map(msg.inboxReplySummaries.summaries.map((summary) => [summary.groupKey, summary])),
+            );
+            setInboxReplySummaryReasons(
+              new Map(Object.entries(msg.inboxReplySummaries.reasons) as Array<[string, InboxSummaryFallbackReason]>),
+            );
+          } else {
+            inboxSummaryGenerationRef.current = 0;
+            setInboxReplySummaries(new Map());
+            setInboxReplySummaryReasons(new Map());
+          }
           setTasks(new Map(msg.tasks.map((t) => [t.id, t])));
+          setWorkStreamState((prev) => applyWorkStreamSnapshot(prev, msg.workStreams));
           setPersonas(new Map(msg.personas.map((persona) => [persona.id, persona])));
           setSessionActions(new Map(msg.sessionActions.map((action) => [action.id, action])));
           // Replaced wholesale, like every other collection here. A daemon that migrated or
@@ -794,6 +834,7 @@ export function useEventStream(): MissionState {
           // The `?? null` is the version-skew guard: an older daemon's snapshot has no field.
           setStorageHealth(msg.storageHealth ?? null);
           // Version-skew guard: an older daemon's snapshot carries no cleanup attention.
+          cleanupSequence.current = msg.worktreeCleanupSequence ?? 0;
           setWorktreeCleanupAttention(msg.worktreeCleanupAttention ?? EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE);
           // A fresh window loaded current settings before this first snapshot, so the marker
           // is only its baseline. On reconnect, a changed marker means the one-shot event
@@ -892,6 +933,43 @@ export function useEventStream(): MissionState {
         case "reply_mutes":
           setReplyMutes(msg.mutes);
           break;
+        case "inbox_reply_summary_upsert":
+          if (msg.summary.generation < inboxSummaryGenerationRef.current) break;
+          inboxSummaryGenerationRef.current = msg.summary.generation;
+          setInboxReplySummaries((prev) => new Map(prev).set(msg.summary.groupKey, msg.summary));
+          setInboxReplySummaryReasons((prev) => {
+            if (!prev.has(msg.summary.groupKey)) return prev;
+            const next = new Map(prev);
+            next.delete(msg.summary.groupKey);
+            return next;
+          });
+          break;
+        case "inbox_reply_summary_remove":
+          if (msg.generation < inboxSummaryGenerationRef.current) break;
+          inboxSummaryGenerationRef.current = msg.generation;
+          setInboxReplySummaries((prev) => {
+            if (!prev.has(msg.groupKey)) return prev;
+            const next = new Map(prev);
+            next.delete(msg.groupKey);
+            return next;
+          });
+          setInboxReplySummaryReasons((prev) => {
+            if (msg.reason) {
+              if (prev.get(msg.groupKey) === msg.reason) return prev;
+              return new Map(prev).set(msg.groupKey, msg.reason);
+            }
+            if (!prev.has(msg.groupKey)) return prev;
+            const next = new Map(prev);
+            next.delete(msg.groupKey);
+            return next;
+          });
+          break;
+        case "inbox_reply_summaries_clear":
+          if (msg.generation < inboxSummaryGenerationRef.current) break;
+          inboxSummaryGenerationRef.current = msg.generation;
+          setInboxReplySummaries(new Map());
+          setInboxReplySummaryReasons(new Map());
+          break;
         case "task_upsert":
           setTasks((prev) => new Map(prev).set(msg.task.id, msg.task));
           break;
@@ -901,6 +979,12 @@ export function useEventStream(): MissionState {
             next.delete(msg.id);
             return next;
           });
+          break;
+        case "work_stream_upsert":
+          setWorkStreamState((prev) => applyWorkStreamUpsert(prev, msg));
+          break;
+        case "work_stream_remove":
+          setWorkStreamState((prev) => applyWorkStreamRemove(prev, msg));
           break;
         case "persona_upsert":
           setPersonas((prev) => new Map(prev).set(msg.persona.id, msg.persona));
@@ -1177,7 +1261,12 @@ export function useEventStream(): MissionState {
           break;
         // Replaced whole: the frame carries the entire bounded state, never a patch.
         case "worktree_cleanup_changed":
-          setWorktreeCleanupAttention(msg.state);
+          if (msg.sequence !== undefined) {
+            if (msg.sequence <= cleanupSequence.current) break;
+            cleanupSequence.current = msg.sequence;
+          }
+          setWorktreeCleanupAttention(current => current.revision !== undefined && msg.state.revision !== undefined &&
+            current.revision >= msg.state.revision ? current : msg.state);
           break;
         // Counted, not stored: the event carries no config (see its declaration), so the
         // number is the whole signal - it tells the harness pickers to re-read the route.
@@ -1340,7 +1429,12 @@ export function useEventStream(): MissionState {
     voiceReplies: voiceRepliesList,
     replyMutes,
     voiceReplyDeliveryFailures: voiceReplyDeliveryFailuresList,
+    inboxReplySummaries,
+    inboxReplySummaryReasons,
     tasks: tasksList,
+    workStreams: workStreamState.snapshot,
+    workStreamsPagesRevision: workStreamState.pagesRevision,
+    latestWorkStreamAutoReopen: workStreamState.latestAutoReopen,
     personas: personasList,
     sessionActions: sessionActionsList,
     workflowCommands: workflowCommandsList,

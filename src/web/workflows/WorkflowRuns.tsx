@@ -1,3 +1,6 @@
+import { WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_STAGE_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ArrowLeft, ArrowRight, X } from "lucide-react";
+import { Icon } from "../components/Icon.tsx";
 import { judgeRepairSkipped } from "@shared/workflow-stage-status.ts";
 import { LocalInspectorReviewSchema } from "@shared/inspector-review.ts";
 import { workflowCommandName } from "@shared/workflow.ts";
@@ -205,8 +208,7 @@ import { createWorkflowLoadCommitBarrier } from "./workflow-load-commit.ts";
 import { moveWorkflowRunSelection } from "./run-navigation.ts";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 
-/** The durable audit sentence recorded by the dashboard's one-click readiness override. */
-const READINESS_OVERRIDE_REASON = "Proceed to review with unresolved evidence readiness gaps.";
+import { READINESS_OVERRIDE_REASON } from "@shared/workflow-recovery-moves.ts";
 
 /**
  * Watching a run.
@@ -1638,7 +1640,7 @@ function RunWorklist({
                   disabled={selectedIndex <= 0}
                   onClick={() => selectIn(items[selectedIndex - 1]?.key ?? null)}
                 >
-                  ← Previous
+                  <Icon icon={ArrowLeft} size="xs" /> Previous
                 </button>
               </Tooltip>
               <Tooltip label="Show the next item in this segment">
@@ -1649,7 +1651,7 @@ function RunWorklist({
                   disabled={selectedIndex < 0 || selectedIndex >= items.length - 1}
                   onClick={() => selectIn(items[selectedIndex + 1]?.key ?? null)}
                 >
-                  Next →
+                  Next <Icon icon={ArrowRight} size="xs" />
                 </button>
               </Tooltip>
             </div>
@@ -2445,7 +2447,7 @@ export function FrozenImagePreview({
         <strong className="attach-preview-name">{image.displayName}</strong>
         <Tooltip label="Close the preview (Escape)">
           <button type="button" className="icon-btn" aria-label="Close" autoFocus onClick={onClose}>
-            ✕
+            <Icon icon={X} size="sm" />
           </button>
         </Tooltip>
       </header>
@@ -3997,6 +3999,8 @@ export function WorkflowRunView({
    * posture sentence IS `runParkedSentence`'s, so the banner is where that sentence now lives.
    */
   const posture = runPosture(detail);
+  const inboxCards = useFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID);
+  const stageLedger = useFeatureFlag(WORKFLOW_STAGE_LEDGER_FLAG_ID) && inboxCards;
   const judgeRepairBlock = workflowJudgeRepairBlock(detail.run);
   const movePending = Boolean((nextMove && isActionPending(nextMove.id)) || (alternativeMove && isActionPending(alternativeMove.id)));
   const refusedSentence = runRefusedSentence(detail);
@@ -4157,7 +4161,7 @@ export function WorkflowRunView({
         </div>
 
         <div className="wf-run-actions">
-          {judgeRepairBlock && onToggleNodesDisabled && (
+          {judgeRepairBlock && !stageLedger && onToggleNodesDisabled && (
             <Tooltip label="Leave this judge out for the rest of the run and continue the review">
               <button type="button" className="btn btn-primary"
                 disabled={isActionPending(`set-nodes-disabled:true:${judgeRepairBlock.nodeId}`)}

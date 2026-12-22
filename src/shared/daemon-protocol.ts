@@ -21,6 +21,7 @@ export const DAEMON_PROTOCOL_CAPABILITIES = {
   criterionMappedWorkflowEvidence: "criterion-mapped-workflow-evidence-v1",
   daemonExecutableEnvironment: "daemon-executable-environment-v1",
   multipleScoutReports: "multiple-scout-reports-v1",
+  inboxScoutReports: "inbox-scout-reports-v1",
   explicitScoutFiles: "explicit-scout-files-v1",
   workflowCoverageMutations: "workflow-coverage-mutations-v1",
   /**
@@ -38,6 +39,7 @@ export const DAEMON_PROTOCOL_CAPABILITIES = {
    */
   inboxFigures: "inbox-figures",
   workflowEvidenceReplacements: "workflow-evidence-replacements-v1",
+  workflowTextWithdrawals: "workflow-text-withdrawals-v1",
 } as const;
 
 export type DaemonProtocolCapability =

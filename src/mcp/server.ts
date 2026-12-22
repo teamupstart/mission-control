@@ -1,5 +1,5 @@
 import {
-  PULL_REQUEST_WRITING_VERSION, PullRequestRepoSlotSchema, PullRequestWritingReadSchema, PullRequestWritingReadResultSchema, StagePullRequestDraftSchema,
+  PULL_REQUEST_WRITING_VERSION, PullRequestRepoSlotSchema, PullRequestWritingReadSchema, PullRequestWritingReadResultSchema,
 } from "@shared/pull-request-writing.ts";
 import { LAUNCH_CONTEXT_PARTS } from "@shared/home-dispatch.ts";
 import { launchContextAnswerText } from "@shared/launch-context-view.ts";
@@ -20,6 +20,7 @@ import { COPILOT_SETTINGS_PATCH_FIELDS } from "@shared/resident-overrides.ts";
 import { requestInputReview } from "@shared/request-input.ts";
 import { RUN_TASK_CONFIRM_MARKER } from "@shared/headless-run-gate.ts";
 import { MEANWHILE_MAX_CHARS } from "@shared/async-input.ts";
+import { REMOTE_INBOX_ANSWER_TOOL, REMOTE_INBOX_LIST_TOOL } from "@shared/remote-inbox.ts";
 import {
   ProposeResidentInstructionChangesSchema,
   residentInstructionOutcomeText,
@@ -27,7 +28,7 @@ import {
 } from "@shared/resident-instructions.ts";
 import { scheduleResidentIteration } from "./resident-pacing.ts";
 import {
-  DispatchBacklogTaskSchema, PLAN_DECISION_LIMITS, SESSION_CONTROL_REQUEST_REASON_MAX, SessionControlReadSchema,
+  DispatchBacklogTaskSchema, MAX_PLAN_DECISIONS_WITH_APPROVAL, PLAN_DECISION_LIMITS, SESSION_CONTROL_REQUEST_REASON_MAX, SessionControlReadSchema,
   SessionControlRequestSchema, type SessionControlRequestResult,
 } from "@shared/protocol.ts";
 import { PlanReviewInputSchema, TaskPlanInputsSchema, PlanIdentitySchema } from "@shared/managed-plans.ts";
@@ -92,7 +93,7 @@ import { reportProductIssueWithConfirmation } from "./product-issues.ts";
 import {
   PIPELINE_CALLER_CREDENTIAL_HEADER,
 } from "@shared/pipeline.ts";
-import { INTENT_MAX, INTENT_PROPOSAL_REASON_MAX } from "@shared/protocol.ts";
+import { INTENT_MAX, INTENT_PROPOSAL_REASON_MAX, WorkflowTextWithdrawalIdsSchema } from "@shared/protocol.ts";
 import { MAX_TASK_EXTRA_REPOS, inputQuestionProblem, McpTaskConfigurationSchema, McpWorkUnitChoiceSchema, McpUpdateTaskSchema, McpDeleteTaskSchema, McpCancelTaskSchema, McpListTasksSchema, McpGetTaskSchema, type McpTaskSnapshot, ProductIssueDraftSchema, WorkflowCommandExitCodeSchema } from "@shared/protocol.ts";
 import { readPipelineCallerCredential } from "./pipeline-credential.ts";
 import { submitWorkflowEvidenceToDaemon } from "./workflow-evidence.ts";
@@ -431,7 +432,7 @@ server.registerTool("list_workflow_runs", {
 });
 
 server.registerTool("get_workflow_run", {
-  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. A null ask means give dashboard directions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
+  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. attentionMoves (preview) lists the current stop’s ordered moves. Only session moves accept trigger_workflow_action. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. When ask is null, follow recoveryChoices.instructions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
   inputSchema: GetWorkflowRunSchema,
 }, async ({ runId }) => {
   try {
@@ -493,7 +494,7 @@ server.registerTool("configure_workflow_command", {
 });
 
 server.registerTool("trigger_workflow_action", {
-  description: "Execute your own workflow's dashboard controls: grant repair rounds, cancel, retry, resubmit (resubmitUnchanged explicitly reviews unchanged work), restart, prepare PR, recheck Inspector, toggle nodes, set/remove Persona feedback, recover/retry/override evidence readiness, retry/resolve delivery, submit a binding (also Run again), reattach, or start a session review. Controlling another session's workflows requires the operator's Control other sessions opt-in on YOUR session. Inspect get_workflow_run first. Reuse the same requestId when retrying the same intent after a lost response; use a new id for a new intent. Confirmations, acknowledgedRisk, delivery target identity, limits and dashboard state checks remain enforced. Failures return without automatic retry or fallback.",
+  description: "Execute your own workflow's dashboard controls: grant repair rounds, cancel, cancel-and-publish (preview, detaches this binding and asks the session to push and open or update its PR when work exists, publish: false only to opt out), retry, resubmit (resubmitUnchanged explicitly reviews unchanged work), restart, prepare PR, recheck Inspector, toggle nodes, set/remove Persona feedback, recover/retry/override evidence readiness, retry/resolve delivery, submit a binding (also Run again), reattach, or start a session review. Controlling another session's workflows requires the operator's Control other sessions opt-in on YOUR session. Inspect get_workflow_run first. Reuse the same requestId when retrying the same intent after a lost response; use a new id for a new intent. Confirmations, acknowledgedRisk, delivery target identity, limits and dashboard state checks remain enforced. Failures return without automatic retry or fallback.",
   inputSchema: WorkflowMcpActionSchema,
 }, async ({ request }) => {
   try {
@@ -716,7 +717,9 @@ server.registerTool(
     description:
       "Show a unified/git diff in the Mission Control dashboard and BLOCK until the human " +
       "approves, requests changes, or dismisses the review without a verdict. Returns their " +
-      "decision so you can proceed or revise.",
+      "decision so you can proceed or revise. While Remote Control is on for this session the " +
+      "result may instead be a receipt saying the diff is filed and NOT reviewed: then do not " +
+      "commit, push or publish the change until the verdict arrives as a message.",
     inputSchema: {
       title: z.string().describe("What this change does"),
       diff: z.string().describe("A unified or git diff"),
@@ -724,8 +727,13 @@ server.registerTool(
   },
   async ({ title, diff }, extra) => {
     try {
-      const id = await createReview("diff", title, diff);
-      const review = await waitForResolution(id, extra);
+      // `asyncCapable`: with Remote Control on, the daemon files the diff and answers with a
+      // receipt (D14), so a phone turn is never held on it; otherwise it waits as always.
+      const created = await postReview({ kind: "diff", title, body: diff, asyncCapable: true });
+      if (created.wait === "message") return textResult(created.receipt);
+      const id = created.id;
+      const review = await waitForResolution(id, extra, true);
+      if (review.converted) return textResult(review.converted.receipt);
       const result = reviewToolResult(review);
       return textResult(result.text, result.isError);
     } catch (err) {
@@ -1562,6 +1570,75 @@ server.registerTool(
     try {
       const res = await http(`/mcp/questions/${encodeURIComponent(id)}/withdraw`, "POST", { env: ENV, sessionId: SESSION_ID, cwd: process.cwd(), reason }, false, AbortSignal.timeout(30_000));
       return textResult(await res.text(), !res.ok);
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+// The phone inbox (Phase 5 of docs/plans/remote-control-sdk-sessions). Registered for every
+// session; the daemon refuses both with one sentence unless the Remote Control preview is on,
+// Remote Control is on for this session, and the call is made in a turn the operator typed
+// through Remote Control. The daemon, never this child, decides who answered.
+server.registerTool(
+  "remote_inbox_list",
+  {
+    title: "List inbox cards for the Remote Control user",
+    description:
+      "Only in a turn the operator typed through Remote Control (the Claude app or claude.ai/code). " +
+      "Lists the Mission Control inbox cards waiting for an answer that this session may answer: " +
+      "its own cards, or every card for a resident. Each has an id, kind, title, question, options " +
+      "and the session that filed it. Show the operator one card at a time, then answer it with " +
+      `${REMOTE_INBOX_ANSWER_TOOL}. Listing records each card as shown to the operator.`,
+    inputSchema: {},
+  },
+  async () => {
+    try {
+      const res = await http("/mcp/remote-inbox/list", "POST", { env: ENV, sessionId: SESSION_ID, cwd: process.cwd() }, false, AbortSignal.timeout(30_000));
+      const body = await res.json().catch(() => null) as { cards?: unknown; error?: unknown } | null;
+      if (!res.ok) return textResult(typeof body?.error === "string" ? body.error : `harness ${res.status}`, true);
+      const cards = Array.isArray(body?.cards) ? body.cards : [];
+      return textResult(cards.length === 0 ? "No inbox cards are waiting for this session's answer." : JSON.stringify({ cards }, null, 2));
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "remote_inbox_answer",
+  {
+    title: "Answer an inbox card for the Remote Control user",
+    description:
+      "Only in a turn the operator typed through Remote Control, and only for a card already shown " +
+      `in a Remote Control turn of this session (by ${REMOTE_INBOX_LIST_TOOL}, or an approval card ` +
+      "filed when a tool call was declined). Records the operator's answer, exactly as they gave " +
+      "it on the phone: never answer a card the operator did not decide. action: answer (with " +
+      "selections by decision and option id, and/or response text), approve, reject or dismiss. " +
+      "For a declined tool call's approval card, select allow to permit that exact call once " +
+      "within 10 minutes, then make the same call again.",
+    inputSchema: {
+      id: z.string().min(1).describe("The card's id"),
+      action: z.enum(["answer", "approve", "reject", "dismiss"]).describe("answer for a question or form; approve or reject for a plan or diff"),
+      response: z.string().optional().describe("The operator's words, for a free-text answer or a note"),
+      selections: z.array(z.object({
+        decisionId: z.string().min(1),
+        selected: z.array(z.string().min(1)).max(PLAN_DECISION_LIMITS.options).describe("Option ids the operator chose"),
+        other: z.string().optional().describe("The operator's own answer instead of an option"),
+      })).max(MAX_PLAN_DECISIONS_WITH_APPROVAL).optional()
+        .describe("The operator's choices, by decision id and option id, as listed"),
+    },
+  },
+  async ({ id, action, response, selections }) => {
+    try {
+      const res = await http("/mcp/remote-inbox/answer", "POST", {
+        env: ENV, sessionId: SESSION_ID, cwd: process.cwd(), id, action,
+        ...(response !== undefined ? { response } : {}),
+        ...(selections !== undefined ? { selections } : {}),
+      }, false, AbortSignal.timeout(30_000));
+      const body = await res.json().catch(() => null) as { text?: unknown; error?: unknown } | null;
+      if (!res.ok) return textResult(typeof body?.error === "string" ? body.error : `harness ${res.status}`, true);
+      return textResult(typeof body?.text === "string" ? body.text : "Answered.");
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
     }
@@ -2559,7 +2636,7 @@ server.registerTool("get_pull_request_policy", {
   }
 });
 server.registerTool("get_pull_request_writing", {
-  description: "Read version 1 pull request writing instructions. Use draft before writing, or publish for a reviewed workflow handoff. Before editing an existing PR for a workflow, include its pullRequestUrl on the publish read so the daemon can verify its repository, branch and head.",
+  description: "Read version 1 pull request writing instructions. Use draft for standalone writing or publish for a delivered workflow handoff and its evidence inventory. Before editing an existing PR for a workflow, include its pullRequestUrl on the publish read so the daemon can verify its repository, branch and head.",
   inputSchema: PullRequestWritingReadSchema.shape,
   annotations: { readOnlyHint: false },
 }, async (input) => {
@@ -2569,17 +2646,6 @@ server.registerTool("get_pull_request_writing", {
     return textResult(JSON.stringify(PullRequestWritingReadResultSchema.parse(await response.json())));
   } catch (error) {
     return textResult(`Could not read pull request writing. Refresh Mission Control's tools and skill if the version is unavailable. ${String(error)}`, true);
-  }
-});
-server.registerTool("stage_pull_request_draft", {
-  description: "Stage the exact title, body and optional planned comment for your workflow's repository review. Use the digest from get_pull_request_writing. Pass optional contestations to dispute unsupported PR draft preflight findings with specific rationale and evidence references. This does not publish the pull request.",
-  inputSchema: StagePullRequestDraftSchema.shape,
-}, async (input) => {
-  try {
-    const response = await http("/mcp/pull-request-draft", "POST", input, true);
-    return textResult(await response.text(), !response.ok);
-  } catch (error) {
-    return textResult(`Could not stage pull request draft: ${String(error)}`, true);
   }
 });
 server.registerTool("schedule_next_iteration", {
@@ -2682,7 +2748,8 @@ server.registerTool(
       "code, and output from a completed focused check for the Persona workflow that will run when " +
       "this task completes. Optionally map acceptance criteria to that evidence with proof classes and " +
       "roles. Mission Control freezes applicable evidence and coverage into the immutable submission. " +
-      "Do not commit evidence artifacts.",
+      "Text files and command outputs share a 384 KiB staged limit, 64 KiB each. " +
+      "Use withdrawClientItemIds to remove obsolete text when registering revisions. Do not commit evidence artifacts.",
     inputSchema: {
       images: z.array(z.object({
         clientItemId: z.string().min(1).max(WORKFLOW_IMAGE_LIMITS.clientItemIdChars)
@@ -2775,6 +2842,8 @@ server.registerTool(
         )
         .optional()
         .describe("Optional exact output from completed focused commands, without creating a temporary file."),
+      withdrawClientItemIds: WorkflowTextWithdrawalIdsSchema.optional()
+        .describe("Free staged text or command bytes by clientItemId. Withdraw or update linked claims in the same call. Frozen submissions stay unchanged."),
       withdrawClientCriterionIds: z.array(z.string().min(1)
         .max(WORKFLOW_EVIDENCE_COVERAGE_LIMITS.clientCriterionIdChars))
         .max(WORKFLOW_EVIDENCE_COVERAGE_LIMITS.maxClaims).optional()
@@ -2840,9 +2909,9 @@ server.registerTool(
         .describe("Optional acceptance criteria mapped to registered evidence and proof roles."),
     },
   },
-  async ({ images, artifacts, commandOutputs, coverage, withdrawClientCriterionIds }) => {
+  async ({ images, artifacts, commandOutputs, coverage, withdrawClientCriterionIds, withdrawClientItemIds }) => {
     const result = await submitWorkflowEvidenceToDaemon(
-      { images, artifacts, commandOutputs, coverage, withdrawClientCriterionIds },
+      { images, artifacts, commandOutputs, coverage, withdrawClientCriterionIds, withdrawClientItemIds },
       { env: ENV, sessionId: SESSION_ID, cwd: process.cwd() },
       http,
     );
@@ -2871,6 +2940,9 @@ server.registerTool(
       `be a self-contained static page at ${SCOUT_REPORT_PATH_SHAPE} with no JavaScript and no ` +
       "external requests. Do not open a pull request for the report.",
     inputSchema: {
+      sendToInbox: z.boolean().optional().describe(
+        "Also send this scout to the operator's Inbox Reports (requires the Scout reports in Inbox preview). Defaults to archive only. Retrying the same directory reuses the report.",
+      ),
       files: z.array(z.object({
         repoSlot: z.string().describe("An issued repository slot, e.g. repo-01"),
         path: z.string().min(1).max(SCOUT_SUBMISSION_LIMITS.sourcePathChars)
@@ -2913,7 +2985,7 @@ server.registerTool(
         ),
     },
   },
-  async ({ title, reportPath, summary, tags, supporting, files }) => {
+  async ({ title, reportPath, summary, tags, supporting, files, sendToInbox }) => {
     try {
       const health = await http("/api/health", "GET");
       const healthBody: unknown = health.ok ? await health.json() : null;
@@ -2923,7 +2995,11 @@ server.registerTool(
       if (files !== undefined && !daemonHealthSupports(healthBody, DAEMON_PROTOCOL_CAPABILITIES.explicitScoutFiles)) {
         return textResult("The running Mission Control daemon does not support explicit report files. Update/restart the daemon before submitting; no report was sent.", true);
       }
+      if (sendToInbox && !daemonHealthSupports(healthBody, DAEMON_PROTOCOL_CAPABILITIES.inboxScoutReports)) {
+        return textResult("Update the Mission Control daemon before sending scouts to Inbox. No report was sent.", true);
+      }
       const res = await http("/mcp/scouts/submit", "POST", {
+        sendToInbox,
         files,
         title,
         reportPath,
@@ -2940,13 +3016,15 @@ server.registerTool(
       }
       const body = (await res.json()) as {
         replayed?: boolean;
+        reportId?: string;
         archive?: { key?: string; artifactCount?: number; captureStatus?: string };
       };
+      const inbox = body.reportId ? `Inbox report: ${body.reportId}. ` : "";
       const fileCount = body.archive?.artifactCount ?? 0;
       return textResult(
         body.replayed
-          ? `Already submitted; the existing immutable archive of ${fileCount} file(s) still stands. Edited source bytes were not republished. Report: #/scouts/${body.archive?.key ?? ""}. Continue the requested work.`
-          : `Submitted. This report and ${Math.max(0, fileCount - 1)} supporting file(s) were archived. Report: #/scouts/${body.archive?.key ?? ""}. This does not complete your task; continue the requested work.`,
+          ? `${inbox}Already submitted; the existing immutable archive of ${fileCount} file(s) still stands. Edited source bytes were not republished. Report: #/scouts/${body.archive?.key ?? ""}. Continue the requested work.`
+          : `${inbox}Submitted. This report and ${Math.max(0, fileCount - 1)} supporting file(s) were archived. Report: #/scouts/${body.archive?.key ?? ""}. This does not complete your task; continue the requested work.`,
       );
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);

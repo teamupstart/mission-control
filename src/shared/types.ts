@@ -2357,6 +2357,10 @@ export type PrChecks = "passing" | "failing" | "pending";
 
 // ---- dispatched tasks (agents) ----
 
+export const SHIP_TASK_KIND = "ship";
+export const BUGFIX_TASK_KIND = "bugfix";
+export const DOCUMENT_TASK_KIND = "document";
+
 /**
  * What a dispatched task is FOR: ship = deliver a change (PR/merge);
  * scout = investigate/audit and report; plan = produce a reviewed plan, which can then
@@ -2376,7 +2380,7 @@ export type PrChecks = "passing" | "failing" | "pending";
  * APPEND, never reorder: `ship` at index 0 is the default every automated writer takes,
  * and the read paths that degrade an unknown persisted kind land on it.
  */
-export const TASK_KINDS = ["ship", "scout", "plan", "pipeline", "chat", "bugfix", "document", "resident"] as const;
+export const TASK_KINDS = [SHIP_TASK_KIND, "scout", "plan", "pipeline", "chat", BUGFIX_TASK_KIND, DOCUMENT_TASK_KIND, "resident"] as const;
 
 export type TaskKind = (typeof TASK_KINDS)[number];
 
@@ -2730,6 +2734,12 @@ export interface Task {
    * changes it. Only `TaskManager` mints or copies it. See `docs/work-units.md`.
    */
   workUnitId: string | null;
+  /**
+   * The work stream this task belongs to, `ws_<ULID>` (`isWorkStreamId`, @shared/work-stream.ts),
+   * or null for the Default stream (D1, D16). Mutable at any status (D8). Absent on legacy rows
+   * or snapshots from older daemons, which reads as Default (`null`).
+   */
+  workStreamId?: string | null;
   /** Short label - source of the terminal home name slug and the card title. */
   title: string;
   /** The full task prompt delivered as the agent's first message. */
@@ -3213,6 +3223,11 @@ export interface TaskSummary {
    */
   workUnitId?: string | null;
   /**
+   * The task's work stream id (`ws_<ULID>`), or null for Default (D1, View 03). Only populated
+   * while the `work-streams` preview flag is enabled; absent reads as Default (`null`).
+   */
+  workStreamId?: string | null;
+  /**
    * `Task.shaping`, carried to the session card only while `currentShaping` shows it. Absent
    * otherwise, so every unshaped card's payload is what it was before shaping existed. Readers
    * still compare its `sessionId` with the session they draw.
@@ -3566,8 +3581,29 @@ export interface ReviewItem {
    * ever carried from the earlier form.
    */
   revision?: ReviewRevision;
+  /**
+   * How the operator's answer reached Mission Control when it was not the dashboard: from a turn
+   * typed through Remote Control (`remote_inbox_answer`). `resolvedBy` is still `human`, so every
+   * reader that counts the operator's answer counts this one. Persisted (`reviews.via`, JSON);
+   * absent on every other row.
+   */
+  via?: ReviewVia | null;
   createdAt: number; // epoch ms
   resolvedAt: number | null;
+}
+
+/**
+ * The Remote Control turn an answer came from (`ReviewItem.via`). `clientPlatform` is filled in
+ * once the turn's transcript row confirms the device, which is after the answer itself.
+ */
+export interface ReviewVia {
+  channel: "remote-control";
+  /** The session whose Remote Control turn answered: the asker's own, or a resident's. */
+  sessionId: string;
+  commandUuid: string;
+  /** The words the operator typed on the phone for that turn. */
+  promptText: string;
+  clientPlatform: string | null;
 }
 
 /** Where a revised plan form sits in its chain (`ReviewItem.revision`). */
@@ -4063,6 +4099,21 @@ export interface InspectionUpdated {
 }
 
 /**
+ * Read-only Local Inspector readiness projection shared between workflow preflight diagnostics
+ * and Settings status views. Hard prerequisites set `blocksExecution: true`; advisory
+ * per-transport auth failure latches keep `blocksExecution: false` so retries after sign-in or
+ * credential updates can re-verify automatically.
+ */
+export interface LocalReviewCapability {
+  status: "ready" | "warning" | "unavailable";
+  transport: GeminiTransport | null;
+  authState: "verified" | "unverified" | "missing" | "not_applicable";
+  blocksExecution: boolean;
+  message: string | null;
+  detail: string | null;
+}
+
+/**
  * What the Inspector is set up to do, as opposed to what it has been asked to do.
  *
  * Separate from `InspectorConfig` because that is the STORED record and this is the
@@ -4070,6 +4121,7 @@ export interface InspectionUpdated {
  * split, and the same reason, as `ForemanConfig` against `ForemanStatus.models`.
  */
 export interface InspectorStatus {
+  localReviewCapability?: LocalReviewCapability;
   /**
    * Resolved, and carrying the id its provider refused.
    *
@@ -4308,7 +4360,18 @@ export type ServerEvent =
        * `docs/voice.md` for notice triggers.
        */
       voiceReplyDeliveryFailures?: import("./voice-replies.ts").VoiceReplyDeliveryFailure[];
+      /**
+       * Bounded in-memory automatic Inbox Reply summaries (`focused-inbox` Phase 5), at most 100
+       * groups / 4 KiB each, plus safe content-free fallback reason codes. Absent when off.
+       */
+      inboxReplySummaries?: import("./inbox/automatic-summaries-types.ts").InboxReplySummarySnapshot;
       tasks: Task[];
+      /**
+       * Bounded Work streams projection at connect time, present only while `work-streams` is
+       * enabled and startup reconciliation has succeeded. See `WorkStreamSnapshot` in
+       * `src/shared/work-stream.ts` and `docs/event-stream.md#work-streams`.
+       */
+      workStreams?: import("./work-stream.ts").WorkStreamSnapshot;
       personas: PersonaView[];
       /**
        * The bounded SessionAction catalog, archived rows included so a draft or version can
@@ -4491,6 +4554,8 @@ export type ServerEvent =
        * The empty state while `automatic-worktree-cleanup` is off. Optional so a snapshot from
        * an older daemon still parses; absent reads as nothing flagged.
        */
+      /** Orders cleanup frames across live preview changes. A reconnect starts a new sequence. */
+      worktreeCleanupSequence?: number;
       worktreeCleanupAttention?: import("./worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState;
       /**
        * The latest committed restore marker, or null when this daemon has restored nothing.
@@ -4526,8 +4591,49 @@ export type ServerEvent =
   | { type: "voice_reply_delivery_failure_remove"; id: string }
   /** The whole list of speakers whose Replies are muted, after a mute or an unmute. */
   | { type: "reply_mutes"; mutes: import("./voice-replies.ts").ReplyMute[] }
+  /** Validated automatic AI summary for one Inbox Reply group (`focused-inbox` Phase 5). */
+  | { type: "inbox_reply_summary_upsert"; summary: import("./inbox/automatic-summaries-types.ts").InboxReplyGroupSummary }
+  /** Invalidate one Inbox Reply group's AI summary and optionally record a safe local reason. */
+  | { type: "inbox_reply_summary_remove"; groupKey: string; generation: number; reason?: import("./inbox/automatic-summaries-types.ts").InboxSummaryFallbackReason }
+  /** Clear all derived Inbox Reply summaries (e.g. opt-out, flag rollback, or generation reset). */
+  | { type: "inbox_reply_summaries_clear"; generation: number }
   | { type: "task_upsert"; task: Task; source?: "automatic_cleanup_summary" }
   | { type: "task_remove"; id: string }
+  /**
+   * A work stream changed, or Default / off-page counts moved, while `work-streams` is on.
+   * Carries the updated summary when the stream sits in the bounded reconnect window (50 open /
+   * 20 archived), or `affectedId` for an off-page stream change so cached pages invalidate.
+   * `autoReopen` is emitted once on a live automatic reopen transition and never replayed on
+   * snapshot. Deliberately absent from `LINE_INPUT_EVENTS` (the Line reads no stream state).
+   */
+  | {
+      type: "work_stream_upsert";
+      stream?: import("./work-stream.ts").WorkStreamSummary;
+      affectedId?: string | null;
+      defaultCounts: import("./work-stream.ts").WorkStreamDefaultCounts;
+      totals: { open: number; archived: number };
+      openCursor: string | null;
+      archivedCursor: string | null;
+      offPageNeedsYou: number;
+      invalidatePages?: boolean;
+      autoReopen?: import("./work-stream.ts").WorkStreamAutoReopenReason;
+    }
+  /**
+   * A work stream left the bounded window (deleted, evicted past the window cap, moved across
+   * status windows), or `reason: "flag_disabled"` cleared the projection when the flag turned
+   * off. Deliberately absent from `LINE_INPUT_EVENTS`.
+   */
+  | {
+      type: "work_stream_remove";
+      id: string;
+      reason?: "deleted" | "evicted" | "flag_disabled";
+      defaultCounts?: import("./work-stream.ts").WorkStreamDefaultCounts;
+      totals?: { open: number; archived: number };
+      openCursor?: string | null;
+      archivedCursor?: string | null;
+      offPageNeedsYou?: number;
+      invalidatePages?: boolean;
+    }
   | { type: "persona_upsert"; persona: PersonaView }
   | { type: "persona_remove"; id: PersonaId }
   /** Archive emits UPSERT, not remove: the entity stays addressable by every draft naming it. */
@@ -4751,7 +4857,7 @@ export type ServerEvent =
    * flagged worktree was resolved elsewhere, or a question about them was asked or answered.
    * Carries the whole bounded state (at most 128 records), replaced whole by the receiver.
    */
-  | { type: "worktree_cleanup_changed"; state: import("./worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState }
+  | { type: "worktree_cleanup_changed"; sequence?: number; state: import("./worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState }
   /**
    * The database backup config was saved. Content-free: `GET /api/storage` is the one reader
    * of that config, and `storage_health` cannot stand in, because a save that prunes nothing
@@ -4906,6 +5012,11 @@ export interface TranscriptMessage {
    */
   originSession?: TurnOriginSession;
   /**
+   * The device a Remote Control turn (`origin: "remote"`) was typed on, as Claude Code recorded it
+   * on the turn's row (`clientPlatform`: `android`, `ios`, `web`). Present only beside that origin.
+   */
+  clientPlatform?: string;
+  /**
    * True when this user turn may be a delegated message whose sender could not be established
    * (its words raced another send, or the send boundary was unknown). It carries no `origin`,
    * so it reads unlabelled; readers that count the operator's own words must skip it.
@@ -4990,8 +5101,36 @@ export type TranscriptPresentation =
  * The transcript file records all of them exactly as it records a person's typing, so without this the log credits the human
  * with instructions they never wrote - and hides the machinery doing its job. `intent` is the
  * notice the daemon sends when a session's intent changes (`src/server/intent/notice.ts`).
+ *
+ * `remote` is the one origin that IS the operator: a message typed into a Remote Control session
+ * from the Claude app or claude.ai/code, which Claude Code records on its own row
+ * (`origin.kind: "human"` with a `clientPlatform`). It is labelled so the dashboard can say where
+ * it came from, and counted as the operator's own steering everywhere else (`operatorTurn`).
+ * Appended last: the values are append-only.
  */
-export type TurnOrigin = "foreman" | "harness" | "workflow" | "session" | "resident" | "intent";
+export type TurnOrigin = "foreman" | "harness" | "workflow" | "session" | "resident" | "intent" | "remote";
+
+/** The origins Mission Control itself delivers a turn under; `remote` is typed on another device. */
+export type DeliveredTurnOrigin = Exclude<TurnOrigin, "remote">;
+
+/**
+ * Whether a user turn is the operator's own words: no other sender attributed, or typed by the
+ * operator through Remote Control. The ONE rule every reader that counts the operator's steering
+ * (Goal, Foreman, workflows, retros, the dashboard's "Yours") applies, so a new operator channel
+ * is added here rather than at each reader.
+ */
+export function operatorTurn(message: Pick<TranscriptMessage, "role" | "origin" | "originUnresolved">): boolean {
+  return message.role === "user" && operatorOrigin(message.origin) && !message.originUnresolved;
+}
+
+/**
+ * Whether a turn's origin is the operator's own: none attributed, or typed through Remote Control.
+ * `operatorTurn` and every reader that looks at an origin alone use it, so a new operator channel
+ * is added here once.
+ */
+export function operatorOrigin(origin: TurnOrigin | undefined): origin is undefined | "remote" {
+  return origin === undefined || origin === "remote";
+}
 
 /** The session that typed a delegated turn: its id, and its name when the turn was sent. */
 export interface TurnOriginSession {

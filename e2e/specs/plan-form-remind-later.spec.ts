@@ -217,6 +217,8 @@ test("Remind me later parks a filed plan unapproved, tells its agent it is not a
   const snoozedEntry = detail.getByRole("note", { name: `Snoozed: ${PLAN_TITLE}` });
   await expect(snoozedEntry).toContainText(`meanwhile: ${MEANWHILE}`);
   await expect(snoozedEntry.getByRole("button", { name: "Answer now" })).toBeVisible();
+  // Answer now answers Cmd+Enter for a snoozed question only, never for a snoozed plan.
+  await expect(snoozedEntry.getByRole("button", { name: "Answer now" })).not.toHaveAttribute("data-dialog-default", /.*/);
   // The long meanwhile line wraps beside the clock, with Answer now on the same row at the right.
   const clock = (await snoozedEntry.locator(".review-snoozed-foot .clock-glyph").boundingBox())!;
   const line = (await snoozedEntry.locator(".review-snoozed-line").boundingBox())!;
@@ -239,7 +241,15 @@ test("Remind me later parks a filed plan unapproved, tells its agent it is not a
 
   // Answer now brings it back as a reminder, amber again, with the draft intact.
   const again = await openInbox(page, "snoozed");
-  await again.getByRole("region", { name: `Snoozed: ${PLAN_TITLE}` }).getByRole("button", { name: "Answer now" }).click();
+  // Cmd+Enter on a snoozed PLAN does nothing (Answer now is bound for a snoozed question only): the
+  // plan stays snoozed and its row stays. Pressed with focus on its Answer now button.
+  const snoozedPlan = again.getByRole("region", { name: `Snoozed: ${PLAN_TITLE}` });
+  await snoozedPlan.getByRole("button", { name: "Answer now" }).focus();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await page.waitForTimeout(800);
+  expect((await review(daemon, filed.id)).status).toBe("snoozed");
+  await expect(snoozedPlan).toBeVisible();
+  await snoozedPlan.getByRole("button", { name: "Answer now" }).click();
   const returned = again.getByRole("region", { name: "Selected item" });
   await expect(returned.locator(".kind-reminder")).toHaveText("reminder");
   await expect(returned.getByRole("note")).toContainText("You snoozed this at");

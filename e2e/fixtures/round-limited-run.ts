@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import type { LlmRunnerId } from "../../src/shared/llm.ts";
 import type { DaemonHandle } from "./daemon.ts";
 
 /**
@@ -44,8 +45,8 @@ export interface RoundLimitedRun {
   bindingId: string;
 }
 
-/** Seeds a run blocked at its repair limit (`maxRepairRounds` 1, both rounds spent). */
-export async function seedRoundLimitedRun(page: Page, daemon: DaemonHandle): Promise<RoundLimitedRun> {
+/** A preview review waiting for the operator to resubmit after the first round. */
+export async function seedOwedRun(page: Page, daemon: DaemonHandle, reviewerRunner?: LlmRunnerId, includeCommand = false): Promise<RoundLimitedRun> {
   await dispatch(page, daemon);
   let sessionId = "";
   await expect
@@ -57,17 +58,24 @@ export async function seedRoundLimitedRun(page: Page, daemon: DaemonHandle): Pro
     }, { message: "the dispatched session should settle to idle" })
     .toBe("idle");
 
-  const reviewer = await api<{ id: string }>(daemon, "/api/personas", { name: "Never satisfied", guidanceMarkdown: "# Never satisfied\n\nE2E_FAIL_VERDICT" });
+  const reviewer = await api<{ id: string }>(daemon, "/api/personas", {
+    name: "Never satisfied", guidanceMarkdown: "# Never satisfied\n\nE2E_FAIL_VERDICT", runner: reviewerRunner,
+  });
   const workflow = await api<{ workflow: { id: string } }>(daemon, "/api/workflows", {
     name: "E2E workflow fixes",
     draft: {
       nodes: [
         { id: "session-node", kind: "session", position: { x: 0, y: 0 } },
+        ...(includeCommand ? [{ id: "build", kind: "check", slot: "build", position: { x: 110, y: 0 } }] : []),
         { id: "reviewer", kind: "persona", personaId: reviewer.id, position: { x: 220, y: 0 } },
         { id: "end-node", kind: "end", outcome: "Approved", position: { x: 440, y: 0 } },
       ],
       edges: [
-        { id: "e-submit", source: "session-node", sourcePort: "submitted", target: "reviewer", targetPort: "activate" },
+        { id: "e-submit", source: "session-node", sourcePort: "submitted", target: includeCommand ? "build" : "reviewer", targetPort: "activate" },
+        ...(includeCommand ? [
+          { id: "build-pass", source: "build", sourcePort: "pass", target: "reviewer", targetPort: "activate" },
+          { id: "build-fail", source: "build", sourcePort: "fail", target: "session-node", targetPort: "return_for_changes" },
+        ] : []),
         { id: "e-pass", source: "reviewer", sourcePort: "pass", target: "end-node", targetPort: "terminal" },
         { id: "e-fail", source: "reviewer", sourcePort: "fail", target: "session-node", targetPort: "return_for_changes" },
       ],
@@ -82,13 +90,16 @@ export async function seedRoundLimitedRun(page: Page, daemon: DaemonHandle): Pro
   });
   const submitted = await api<{ run: { id: string } }>(daemon, `/api/workflow-bindings/${binding.id}/submit`, { requestId: "e2e-fixes-submit" });
   const runId = submitted.run.id;
-  const parked = async (why: string): Promise<void> => {
-    await expect.poll(async () => statusOf(daemon, runId), { message: why, timeout: 40_000 }).toBe("waiting_for_session");
-  };
+  await expect.poll(() => statusOf(daemon, runId), { timeout: 40_000 }).toBe("waiting_for_session");
+  return { runId, sessionId, bindingId: binding.id };
+}
 
-  await parked("round 1 should park on the scripted fail verdict");
+/** Seeds a run blocked at its repair limit (`maxRepairRounds` 1, both rounds spent). */
+export async function seedRoundLimitedRun(page: Page, daemon: DaemonHandle, reviewerRunner?: LlmRunnerId): Promise<RoundLimitedRun> {
+  const seeded = await seedOwedRun(page, daemon, reviewerRunner);
+  const { runId } = seeded;
   await api(daemon, `/api/workflow-runs/${runId}/resubmit`, { requestId: "e2e-fixes-2", resubmitUnchanged: true });
-  await parked("round 2 should park on the scripted fail verdict");
+  await expect.poll(() => statusOf(daemon, runId), { timeout: 40_000 }).toBe("waiting_for_session");
   // The refusal that blocks the run: round 3 is past the budget.
   const refused = await fetch(`${daemon.baseURL}/api/workflow-runs/${runId}/resubmit`, {
     method: "POST",
@@ -97,5 +108,5 @@ export async function seedRoundLimitedRun(page: Page, daemon: DaemonHandle): Pro
   });
   expect(refused.status).toBe(409);
   await expect.poll(async () => statusOf(daemon, runId), { message: "the refusal should block the run" }).toBe("blocked");
-  return { runId, sessionId, bindingId: binding.id };
+  return seeded;
 }

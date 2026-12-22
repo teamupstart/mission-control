@@ -55,6 +55,29 @@ export const dispatchForm = {
     labels: { type: "text", label: "Comma-separated labels, only when explicitly requested", required: false },
     model: { type: "text", label: "Model", required: false },
     effort: { type: "text", label: "Effort", required: false },
+    work_stream: { type: "text", label: "Work stream", required: false },
+  },
+  // Accepts either the exact 6-field shape (work-streams flag off) or the exact 7-field shape
+  // with `work_stream` (work-streams flag on), with no duplicates or unknown fields.
+  acceptsFields(fields: VoiceFormSnapshot["fields"]): boolean {
+    const coreIds = ["repository", "intent", "kind", "labels", "model", "effort"] as const;
+    const allIds = [...coreIds, "work_stream"] as const;
+    if (fields.length !== coreIds.length && fields.length !== allIds.length) return false;
+    const seen = new Set<string>();
+    for (const field of fields) {
+      if (seen.has(field.id)) return false;
+      seen.add(field.id);
+      const definition = dispatchForm.fields[field.id as keyof typeof dispatchForm.fields];
+      if (!definition) return false;
+      if (
+        definition.type !== field.type ||
+        definition.label !== field.label ||
+        definition.required !== field.required
+      ) {
+        return false;
+      }
+    }
+    return coreIds.every((id) => seen.has(id));
   },
   actions: [...new Set(Object.values(dispatchOperations).map(action => action.id))],
   defaultActionId: dispatchOperations.dispatch.id,

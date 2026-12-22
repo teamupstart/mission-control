@@ -1,4 +1,7 @@
-import { workflowRunIsOpen, workflowRunOwesAction, type WorkflowJson, type WorkflowRunSummary } from "./workflow.ts";
+import {
+  sessionActionWaitsOnOperator, workflowRunIsOpen, workflowRunOwesAction,
+  type WorkflowJson, type WorkflowRunSummary,
+} from "./workflow.ts";
 import { blockedPhaseClause, workflowCheckCleanupBlock, workflowResumption } from "./workflow-lifecycle.ts";
 import { recoveryKey } from "./workflow-recovery-moves.ts";
 import type { Session } from "./types.ts";
@@ -8,6 +11,8 @@ export interface WorkflowAttention {
   stopKey: string;
   since: number;
   cause: string;
+  /** This stop is postponed by work; a session event can arrive ahead of the cleared verdict. */
+  deferWhileWorking?: true;
 }
 
 interface AttentionContext {
@@ -29,6 +34,21 @@ const waits: Partial<Record<WorkflowRunSummary["status"], string>> = {
   waiting_for_evidence_readiness: "waiting for evidence",
 };
 
+export function workflowOwnerWorking(state: Session["state"] | undefined): boolean {
+  return state === "starting" || state === "working";
+}
+
+/** Apply the session side of a published verdict while its matching run update is in flight. */
+export function liveWorkflowAttention(
+  run: WorkflowRunSummary,
+  session: Pick<Session, "id" | "state"> | null | undefined,
+): WorkflowAttention | null {
+  if (!session || session.id !== run.sessionId || session.state === "exited") return null;
+  const attention = run.attention;
+  if (attention && (attention.need === "stall" || attention.deferWhileWorking) && workflowOwnerWorking(session.state)) return null;
+  return attention ?? null;
+}
+
 /** Time affects eligibility only. The identity and words of a stop stay fixed across ticks. */
 export function workflowRunAttention(run: WorkflowRunSummary, ctx: AttentionContext): WorkflowAttention | null {
   const { session } = ctx;
@@ -37,17 +57,22 @@ export function workflowRunAttention(run: WorkflowRunSummary, ctx: AttentionCont
       || run.phase === "session_disappeared" || run.phase === "conversation_changed") return null;
 
   const { id, status, phase, round, updatedAt } = run;
+  const working = workflowOwnerWorking(session.state);
+  const since = Math.max(updatedAt, session.lastActivity ?? 0, run.wakeAt ?? 0);
+  const stillProgressing = working || ctx.now - since <= ctx.thresholdMs;
   if (status === "blocked") {
+    if (run.infrastructureFailure?.retryAt != null) return null;
     const record = { status, phase, gateState: ctx.gateState ?? null };
     const resumption = workflowResumption(record);
     if (resumption?.action === "preparation" && resumption.recovery.state === "pending") return null;
-    // Readiness and lease cleanup lack an exhaustion marker. Give the sweep one stall
-    // interval to heal them, unless cleanup already explicitly requests a person.
-    if ((resumption?.action === "readiness" || workflowCheckCleanupBlock(record)?.attention === null)
-        && ctx.now - updatedAt <= ctx.thresholdMs) return null;
+    // Give readiness and automatic lease cleanup a quiet interval to heal. Cleanup
+    // that explicitly requests an operator is a hard stop even while the session works.
+    const automatic = resumption?.action === "readiness" || workflowCheckCleanupBlock(record)?.attention === null;
+    if (automatic && stillProgressing) return null;
     return {
       need: "hard", stopKey: ctx.offerKey ?? recoveryKey(id, phase, round),
-      since: updatedAt, cause: blockedPhaseClause(phase),
+      since: updatedAt, cause: run.infrastructureFailure?.cause ?? blockedPhaseClause(phase),
+      ...(automatic && { deferWhileWorking: true }),
     };
   }
   if (status === "failed") {
@@ -55,15 +80,19 @@ export function workflowRunAttention(run: WorkflowRunSummary, ctx: AttentionCont
   }
   if (!workflowRunIsOpen(status)) return null;
   if (workflowRunOwesAction(run)) {
-    const cause = status === "waiting_for_session" ? "waiting for resubmission"
+    const manual = status === "waiting_for_session" && !sessionActionWaitsOnOperator(run.actionWait);
+    if (manual && working) return null;
+    const cause = manual ? "waiting for resubmission"
       : run.actionWait === "pull_request_wrong_branch" ? "pull request on the wrong branch"
       : run.actionWait === "pull_request_wrong_repository" ? "pull request in the wrong repository"
       : "waiting for your answer";
-    return { need: "owed", stopKey: `${id}:owed:${phase}:${round}`, since: updatedAt, cause };
+    return {
+      need: "owed", stopKey: `${id}:owed:${phase}:${round}`, since: updatedAt, cause,
+      ...(manual && { deferWhileWorking: true }),
+    };
   }
 
-  const since = Math.max(updatedAt, session.lastActivity ?? 0, run.wakeAt ?? 0);
-  if (session.state === "working" || ctx.now - since <= ctx.thresholdMs) return null;
+  if (stillProgressing) return null;
   return {
     need: "stall", stopKey: `${id}:stall:${status}:${phase}:${round}`,
     since, cause: waits[status] ?? "waiting for workflow progress",

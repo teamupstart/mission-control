@@ -295,6 +295,42 @@ export interface TranscriptForwardPage<T = TranscriptMessage> {
   finishOversizedRecord?(signal?: AbortSignal): Promise<TranscriptForwardPage<T>>;
 }
 
+/**
+ * Minimal generation metadata extracted from the actual native assistant record that produced
+ * a verified Reply (`focused-inbox` Phase 5). Used solely to prove original provider and
+ * account/endpoint continuity; raw endpoints or credentials are never persisted.
+ */
+export interface ReplyGenerationEvidence {
+  provider?: string | null;
+  model?: string | null;
+  endpoint?: string | null;
+}
+
+/** Verified original provider and opaque account/endpoint provenance for one Reply. */
+export interface VerifiedReplyProvider {
+  runner: import("@shared/llm.ts").LlmRunnerId;
+  /** Opaque SHA-256 provenance digest binding runner + account/endpoint scope. */
+  provenanceKey: string;
+  /** Safe human-readable provider display label (never credentials or endpoints). */
+  providerLabel: string;
+}
+
+export interface ReplyProviderContext {
+  session: Pick<Session, "id" | "agent" | "runtime">;
+  generation: ReplyGenerationEvidence | null;
+  mixedProviders: boolean;
+  env: NodeJS.ProcessEnv;
+  /** Active Gemini transport (passed by daemon owners so harness modules stay DB-free at import time). */
+  geminiTransport?: string;
+  /** Saved agent-environment variable names forwarded to launched SDK sessions (outside one-shot runner env). */
+  agentEnvNames?: readonly string[];
+}
+
+/** Capability resolving verified original provider provenance for a harness's verified finals. */
+export interface ReplyProviderSpec {
+  resolve(context: ReplyProviderContext): VerifiedReplyProvider | null;
+}
+
 /** Native records that can prove ownership of a written final. Lifecycle and parent links
  * are retained even when they have no representation in the dashboard. A user record with
  * confirmsUptake proves that input was read even when it joined an already-running turn. */
@@ -302,9 +338,10 @@ export type NativeReplyRecord = { threadId?: string; turnId?: string } & (
   | { kind: "start"; turnId: string }
   | { kind: "end"; turnId: string }
   | { kind: "abort" }
-  | { kind: "complete"; turnId: string; text: string }
+  | { kind: "context"; generation: ReplyGenerationEvidence }
+  | { kind: "complete"; turnId: string; text: string; generation?: ReplyGenerationEvidence }
   | { kind: "link"; id: string; parentId: string | null }
-  | { kind: "message"; id: string; role: "user" | "assistant"; text: string; parentId?: string | null; confirmsUptake?: boolean; final?: boolean; awaitsCompletion?: boolean }
+  | { kind: "message"; id: string; role: "user" | "assistant"; text: string; parentId?: string | null; confirmsUptake?: boolean; final?: boolean; awaitsCompletion?: boolean; generation?: ReplyGenerationEvidence }
 );
 export type EmitReplyRecord = (record: NativeReplyRecord) => void;
 export type ReplyEvidencePage = Omit<TranscriptForwardPage, "messages" | "finishOversizedRecord"> & {
@@ -1055,6 +1092,12 @@ export interface SdkLaunchOptions {
    * (`residentFallbackSettings`).
    */
   refuseToolCall?: (toolName: string) => string | null;
+  /**
+   * The phone inbox's approval gate (D22 in docs/plans/remote-control-sdk-sessions): asked by a
+   * driver's permission callback before it would hold a call for the operator. A harness with no
+   * Remote Control ignores it.
+   */
+  remoteApprovals?: RemoteApprovalGate;
   residentCompaction?: { threshold: number; /** Previously measured native limit, replayed on resume. */ tokenLimit?: number };
   /**
    * Remote Control this session should have (`remote-control` preview): set by every relaunch of a
@@ -1247,6 +1290,12 @@ export interface SdkLaunchReceipt {
 export interface SdkSessionHandle {
   /** A resumed driver may have adopted an active provider turn before the event pump starts. */
   readonly hasActiveTurn?: boolean;
+  /**
+   * Positive proof that this exact completion still ends all accepted work. Must be
+   * false if a newer turn started (even if it already finished), work is queued, or
+   * the conversation changed. The supervisor protects sends still awaiting acceptance.
+   */
+  isDrainedAfter?(completion: Extract<SdkEvent, { kind: "turn_done" }>): boolean;
   /** Native resident backstop actually configured at launch; persisted for the next resume. */
   readonly residentCompactionTokenLimit?: number;
   /**
@@ -1320,10 +1369,23 @@ export interface SdkSessionHandle {
    */
   setRemoteControl?(enabled: boolean, name: string): Promise<SdkRemoteControlResult>;
   /**
+   * Forget this session's remote session without asking the CLI to close it: a resident's
+   * replacement run has reattached it (Phase 6). Emits `remote_control` off. `bridgeId` names that
+   * remote session: an enable of this session's that answers late on it leaves it open, since it
+   * is the replacement's now. Absent on a driver with no Remote Control.
+   */
+  releaseRemoteControl?(bridgeId: string): void;
+  /**
    * Whether the live query offers Remote Control right now: false when the installed SDK lacks the
    * method. Read by the route before it asks; absent reads as available.
    */
   readonly remoteControlAvailable?: boolean;
+  /**
+   * The Remote Control turn running right now (`SdkRemoteTurn`), or null: what a tool-approval
+   * callback asks to know whether the call came from a phone prompt. Absent on a driver that
+   * cannot tell.
+   */
+  readonly currentRemoteTurn?: SdkRemoteTurn | null;
   /** Stop the session's driver. Graceful; the handle must then emit `exited`. */
   stop(): Promise<void>;
   /**
@@ -1479,6 +1541,42 @@ export type SdkRemoteControlResult =
   | { state: "on"; url: string | null; bridgeId: string | null }
   | { state: "off" };
 
+/**
+ * Decline-and-relay for a tool call that needs approval (source plan 6.4), answered by the daemon:
+ *
+ * - `allow`: a one-time grant the operator gave for this exact call (session, tool name and the
+ *   input's canonical JSON) was waiting and is now spent; run it.
+ * - `relayed`: the call came in a Remote Control turn, so an approval card was filed and shown to
+ *   that turn; decline it now with `remoteApprovalRelay(cardId)`, so the phone turn is never held.
+ * - null: neither; hold the call for the operator as before (a dashboard turn, or the preview off).
+ */
+export type RemoteApprovalDecision = { kind: "allow" } | { kind: "relayed"; cardId: string } | null;
+
+export interface RemoteApprovalGate {
+  decide(ask: {
+    toolName: string;
+    input: Record<string, unknown>;
+    /** What the card asks: the permission prompt the dashboard would have shown. */
+    prompt: string;
+    /** The Remote Control turn running now, or null in any other turn. */
+    remoteTurn: SdkRemoteTurn | null;
+  }): RemoteApprovalDecision;
+}
+
+/**
+ * A turn a prompt typed through Remote Control started (plan section 4): on the phone app or
+ * claude.ai/code, never Mission Control. `text` is the `UserPromptSubmit` hook's, null until the
+ * hook fires (or forever, on a CLI that has no such hook); `clientPlatform` is null until the
+ * turn's transcript row confirms it.
+ */
+export interface SdkRemoteTurn {
+  commandUuid: string;
+  promptId: string | null;
+  text: string | null;
+  clientPlatform: string | null;
+  startedAt: number;
+}
+
 export type SdkEvent =
   | {
       /** Identity, as soon as the harness mints it. This is what keeps the READ path working. */
@@ -1547,6 +1645,13 @@ export type SdkEvent =
       error?: string;
       moved?: true;
     }
+  /**
+   * A Remote Control turn (`SdkRemoteTurn`), emitted three times: when the CLI starts it, when the
+   * prompt hook pairs its text, and once it ended (`endedAt`), after its transcript row was read.
+   * On the ending, `text` is the row's own words (the hook's when no row was found, null when the
+   * row shows the host typed it) and is what Goal captures.
+   */
+  | ({ kind: "remote_turn"; endedAt?: number } & SdkRemoteTurn)
   | { kind: "request"; request: SessionRequest }
   | { kind: "request_resolved"; requestId: string }
   /**
@@ -1786,4 +1891,9 @@ interface HarnessDaemonSlots {
    * launch that works today still launches with a section. See `turn-one-budget.ts`.
    */
   turnOne: import("../turn-one-budget.ts").TurnOneDeliverySpec;
+  /**
+   * Verified original provider & account/endpoint provenance for automatic Inbox summaries
+   * (`focused-inbox` Phase 5), or null when this harness has no matching isolated offline runner.
+   */
+  replyProvider: ReplyProviderSpec | null;
 }

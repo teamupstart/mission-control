@@ -1,4 +1,5 @@
 import { createContext, createElement, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { CODE_BLOCK_COPY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import type { PluggableList } from "unified";
 import remarkBreaks from "remark-breaks";
@@ -18,6 +19,8 @@ import {
   type DiagramHastNode,
 } from "../lib/rehypeDiagramFences.ts";
 import { MERMAID_MAX_DIAGRAMS } from "../lib/mermaidPreview.ts";
+import { COPY_FEEDBACK_LABEL, useCopyFeedback } from "../lib/clipboard.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import type { MarkdownDiagramRegistry } from "./markdownDiagramRegistry.tsx";
 
@@ -133,6 +136,55 @@ function WorkspaceAnchor({
 }
 
 /**
+ * A fenced block with a Copy button in its top-right corner.
+ *
+ * The text copied is the rendered block's own `textContent`, read at click time: exactly what
+ * the reader sees, with the highlighter's spans flattened and nothing stripped or trimmed.
+ * Reading it from the DOM rather than the hast node keeps it correct whatever the plugins did
+ * to the tree. It goes through `useCopyFeedback`, so the Electron fallback, the app-wide hold
+ * and the timer discipline are `clipboard.ts`'s and not respelled here.
+ *
+ * Takes `{ node }` like every `pre` override and drops it, so a wrapper that composes it with
+ * the diagram or block-anchor overrides passes the same props through unchanged.
+ */
+function CodeBlock({
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"pre"> & { node?: unknown }): React.JSX.Element {
+  const host = useRef<HTMLDivElement>(null);
+  const { copied, error, copy } = useCopyFeedback();
+  const label = copied ? COPY_FEEDBACK_LABEL : "Copy";
+  return (
+    <div className="md-code-block" ref={host}>
+      <pre {...props} />
+      <div className="md-code-copy-bar">
+        {error !== null && <span className="md-code-copy-error" role="alert">{error}</span>}
+        <Tooltip label={label}>
+          <button
+            type="button"
+            className={copied ? "md-code-copy is-copied" : "md-code-copy"}
+            aria-label={label}
+            onClick={() => { void copy(() => host.current?.querySelector("pre")?.textContent ?? ""); }}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+              {copied
+                ? <path d="m3.5 8.5 3 3 6-7" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                : (
+                  <>
+                    <rect x="5.5" y="5.5" width="8" height="8.5" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+                    <path d="M10.5 3.5v-.2A1.3 1.3 0 0 0 9.2 2H4A1.5 1.5 0 0 0 2.5 3.5v6.2A1.3 1.3 0 0 0 3.8 11H4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                  </>
+                )}
+            </svg>
+            {copied && <span className="md-code-copy-label">{COPY_FEEDBACK_LABEL}</span>}
+          </button>
+        </Tooltip>
+      </div>
+    </div>
+  );
+}
+
+/**
  * What a caller does when a reader points at a rendered block.
  *
  * A callback rather than a boolean, and ABSENT rather than empty when off, matching
@@ -226,6 +278,8 @@ interface MarkdownProps {
   breaks?: boolean;
   /** Render instructions locally without raw HTML or image requests. */
   textOnly?: boolean;
+  /** In a self-contained archive only captured links are actionable. Never expose the raw href. */
+  artifactLink?: (href: string) => (() => void) | undefined;
   /** Return true when a session-aware caller claimed the href as a workspace file. */
   onLinkClick?: WorkspaceLinkHandler;
   /** This session's checkout listing, once it is known. Null renders no path links. */
@@ -238,6 +292,12 @@ interface MarkdownProps {
    * preview, exactly like `diagramRenderers`.
    */
   blockAnchor?: MarkdownBlockAnchorHandler;
+  /**
+   * Opt-in: a Copy button on every fenced code block. Off for every caller that does not pass
+   * it - the Files preview above all - and, even when passed, only drawn while the
+   * `code-block-copy` preview is on, so the flag has one gate here and not one per surface.
+   */
+  copyButton?: boolean;
   /** File identity for remounting async hosts when equal source comes from another file. */
   diagramDocumentKey?: string;
   /**
@@ -272,11 +332,13 @@ function MarkdownBody({
   children,
   breaks = false,
   textOnly = false,
+  artifactLink,
   onLinkClick,
   filePaths = null,
   diagramRenderers,
   diagramDocumentKey = "",
   blockAnchor,
+  copyButton = false,
   find,
 }: MarkdownProps): React.JSX.Element {
   const paths = onLinkClick ? filePaths : null;
@@ -303,6 +365,9 @@ function MarkdownBody({
   const blockHandler = useRef(blockAnchor);
   blockHandler.current = blockAnchor;
   const blockAnchored = Boolean(blockAnchor);
+  // Always read, never conditional: it is a hook. Both halves must hold for the button.
+  const copyFlag = useFeatureFlag(CODE_BLOCK_COPY_FLAG_ID);
+  const copyable = copyButton && copyFlag;
   // Read out as fields, because that is how the comparator below compares them: the request
   // object is rebuilt by its caller every render while these three move only when the reader
   // types or steps.
@@ -313,8 +378,17 @@ function MarkdownBody({
   const components = useMemo(() => {
     const anchor = ({ node: _node, href, onClick: _onClick, children, ...props }: React.ComponentPropsWithoutRef<"a"> & {
       node?: unknown;
-    }) =>
-      linkable ? (
+    }) => {
+      if (artifactLink) {
+        const open = href && artifactLink(href);
+        if (!open) return <>{children}</>;
+        return (
+          <Tooltip label="Open this captured file in the report reader">
+            <button type="button" className="link-btn" onClick={open}>{children}</button>
+          </Tooltip>
+        );
+      }
+      return linkable ? (
         <WorkspaceAnchor
           {...props}
           href={href}
@@ -337,16 +411,19 @@ function MarkdownBody({
           </a>
         </Tooltip>
       );
+    };
+    // What a fence that is not a diagram renders as: the bare `pre`, or the one with the button.
+    const Plain: React.ElementType = copyable ? CodeBlock : "pre";
     const fenced = diagramRenderers
       ? ({ node, ...props }: React.ComponentPropsWithoutRef<"pre"> & { node?: unknown }) => {
         const fence = diagramFenceFromPre(node as DiagramHastNode | undefined);
         const Renderer = fence ? diagramRenderers[fence.tag] : null;
-        if (!fence || !Renderer) return <pre {...props} />;
+        if (!fence || !Renderer) return <Plain {...props} />;
         if (fence.overLimit) {
           return (
             <div className="mermaid-diagram-limit" role="note">
               <p>Diagram not rendered because this document contains more than {MERMAID_MAX_DIAGRAMS} Mermaid blocks.</p>
-              <pre {...props} />
+              <Plain {...props} />
             </div>
           );
         }
@@ -362,13 +439,14 @@ function MarkdownBody({
     if (!blockAnchored) {
       // Unchanged, and this early return is the containment: with neither opt-in passed the
       // map is exactly `{ a }`, which is what nine other callers get.
-      return fenced ? { a: anchor, pre: fenced } : { a: anchor };
+      if (fenced) return { a: anchor, pre: fenced };
+      return copyable ? { a: anchor, pre: CodeBlock } : { a: anchor };
     }
     const map: Record<string, React.ElementType> = { a: anchor };
     for (const tag of BLOCK_ANCHOR_TAGS) {
       // A fence is still a diagram host when the registry is on; the anchor wraps whatever
       // that produced rather than replacing it, so a diagram takes a comment like any block.
-      const Inner: React.ElementType | null = tag === "pre" ? fenced : null;
+      const Inner: React.ElementType | null = tag === "pre" ? (fenced ?? (copyable ? CodeBlock : null)) : null;
       map[tag] = ({ node, ...props }: { node?: unknown } & Record<string, unknown>) => {
         const rendered = Inner
           ? createElement(Inner, { ...props, node })
@@ -400,7 +478,7 @@ function MarkdownBody({
       };
     }
     return map;
-  }, [blockAnchored, diagramDocumentKey, diagramRenderers, linkable]);
+  }, [artifactLink, blockAnchored, copyable, diagramDocumentKey, diagramRenderers, linkable]);
   /*
    * The plugin list, built rather than nested.
    *
@@ -496,6 +574,7 @@ export function markdownPropsEqual(before: MarkdownProps, after: MarkdownProps):
     before.children === after.children &&
     before.breaks === after.breaks &&
     before.textOnly === after.textOnly &&
+    before.artifactLink === after.artifactLink &&
     before.filePaths === after.filePaths &&
     before.onLinkClick === after.onLinkClick &&
     before.diagramRenderers === after.diagramRenderers &&
@@ -506,6 +585,7 @@ export function markdownPropsEqual(before: MarkdownProps, after: MarkdownProps):
     // and that closure carries the file, the revision and the draft controller. A prop
     // missing from here is not a slow render, it is a silently ignored prop.
     before.blockAnchor === after.blockAnchor &&
+    before.copyButton === after.copyButton &&
     // Field by field rather than by identity, for the reason stated in the body: the caller
     // rebuilds this request every render. `onHits` IS compared by identity, exactly as
     // `onLinkClick` is - a render skipped with a new callback would report this document's

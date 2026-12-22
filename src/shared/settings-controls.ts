@@ -1,5 +1,5 @@
 import { DISPLAY_ANCHORS, SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
@@ -26,7 +26,7 @@ import { ACTIONS } from "./keyboard-settings.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
-import { VOICE_SURFACE_PLACEMENT_FLAG, voicePlacementControlId } from "./voice.ts";
+import { VOICE_CONVERSATION_FLAG, VOICE_SURFACE_PLACEMENT_FLAG, voicePlacementControlId } from "./voice.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import {
@@ -104,7 +104,7 @@ export const INBOX_CATEGORY_COPY: Record<InboxCategory, {
   },
   parkedMenus: {
     label: "Parked on a menu",
-    description: "A session parked on a terminal or permission menu.",
+    description: "Optional questions and forms. Permission prompts and single-choice terminal menus always appear.",
     keywords: ["menu", "tui", "permission prompt", "dialog"],
   },
   ensembleGates: {
@@ -117,6 +117,12 @@ export const INBOX_CATEGORY_COPY: Record<InboxCategory, {
     description: "A pipeline whose lifecycle or engine stopped for a person.",
     keywords: ["pipeline", "halt", "lifecycle", "conductor"],
   },
+  workflowRuns: {
+    label: "Workflow runs",
+    description: "Runs that need your help, including stalled runs and snoozed reminders.",
+    keywords: ["workflow", "blocked", "repair", "stalled"],
+    featureFlag: WORKFLOW_INBOX_CARDS_FLAG_ID,
+  },
   stuck: {
     label: "Stuck sessions",
     description: "A session the stall rules flagged, and its snoozed reminders.",
@@ -126,6 +132,12 @@ export const INBOX_CATEGORY_COPY: Record<InboxCategory, {
     label: "Waiting on you",
     description: "A session waiting on you that nothing else in the inbox accounts for.",
     keywords: ["waiting", "blocked", "amber", "needs you"],
+  },
+  worktreeCleanup: {
+    label: "Worktree cleanup",
+    description: "Worktrees automatic cleanup skipped because they need your decision.",
+    keywords: ["worktree", "cleanup", "dirty", "unpushed", "orphan", "disk"],
+    featureFlag: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
   },
   replies: {
     label: "Replies",
@@ -176,6 +188,18 @@ const INBOX_WRITTEN_DETAIL_CONTROL: SettingsControl = {
   category: "inbox",
   anchor: "inbox/written-detail",
   keywords: ["inbox", "written detail", "concise", "detailed", "preview", "reports", "replies", "length", "verbose", "short"],
+  featureFlag: FOCUSED_INBOX_FLAG_ID,
+  kind: "jump",
+  backup: backupDomains("ui"),
+};
+
+const INBOX_AUTOMATIC_SUMMARIES_CONTROL: SettingsControl = {
+  id: "inbox-automatic-summaries",
+  label: "Automatic Inbox summaries",
+  description: "Automatically combine 2–12 complete unread replies in one verified conversation using its verified original provider, with immediate local fallback and opt-out.",
+  category: "inbox",
+  anchor: "inbox/automatic-summaries",
+  keywords: ["inbox", "automatic", "summaries", "ai summary", "batch", "provider", "opt out", "opt-out", "local preview", "replies"],
   featureFlag: FOCUSED_INBOX_FLAG_ID,
   kind: "jump",
   backup: backupDomains("ui"),
@@ -398,6 +422,9 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
       "worktree",
       "branch",
       "model",
+      "permission mode",
+      "auto mode",
+      "mode indicator",
       "cost",
       "context",
       "goal",
@@ -527,7 +554,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     id: "conversation-header",
     label: "Conversation header",
     description:
-      "Choose how the console marks a task's kind, and whether it states a session's working directory and branch above its conversation.",
+      "Choose how the console marks a task's kind, whether it shows the session permission mode, and whether it states a session's working directory and branch above its conversation.",
     category: "display",
     anchor: DISPLAY_ANCHORS.conversationHeader,
     keywords: [
@@ -535,6 +562,10 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
       "working directory",
       "cwd",
       "branch",
+      "permission mode",
+      "auto mode",
+      "mode",
+      "mode indicator",
       "console",
       "detail",
       "conversation",
@@ -879,6 +910,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("voice"),
   },
   {
+    id: "voice-conversation-routing",
+    label: "Conversation routing",
+    description: "Offer one announced guest question during a conversation.",
+    category: "voice",
+    anchor: "voice/conversation-routing",
+    keywords: ["recipient", "guest", "cost", "provider", "conversationRouting", "privacy"],
+    featureFlag: VOICE_CONVERSATION_FLAG,
+    kind: "jump",
+    backup: backupNotApplicable("machine-local"),
+  },
+  {
     id: "voice-capture-duration",
     label: "Maximum message duration",
     description: "Limit continuous speech captured by the macOS FluidAudio listener.",
@@ -1020,6 +1062,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["pool", "capacity", "setup", "argv", "repository", "disable", "recovery", "diff", "restore"],
     kind: "jump",
     backup: backupDomains("worktrees"),
+  },
+  {
+    id: "task-worktree-retention-pause",
+    label: "Pause task worktree retention",
+    description: "Hold automatic returns of finished tasks' checkouts and pool slots while retention clocks keep running.",
+    category: "worktrees",
+    anchor: "worktrees/retention",
+    keywords: ["retention", "pause", "worktree", "cleanup", "pool", "return"],
+    kind: "jump",
+    backup: backupDomains("worktrees"),
+    featureFlag: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
   },
   {
     id: "worktree-automatic-cleanup",
@@ -1166,6 +1219,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("standing-instructions"),
   },
   {
+    id: "standing-instructions-residents",
+    label: "Standing instructions for residents",
+    description: "Shared instructions sent when Mission Control launches a resident.",
+    category: "standing-instructions",
+    anchor: "standing-instructions/residents",
+    keywords: ["resident", "instruction", "prompt", "every resident", "restart"],
+    kind: "jump",
+    backup: backupDomains("standing-instructions"),
+    featureFlag: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID,
+  },
+  {
     id: "standing-instructions-repositories",
     label: "Standing instructions per repository",
     description: "One box per checkout, sent to every session Mission Control opens into it.",
@@ -1198,7 +1262,30 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupNotApplicable("operational-action"),
   },
   INBOX_WRITTEN_DETAIL_CONTROL,
+  INBOX_AUTOMATIC_SUMMARIES_CONTROL,
   ...INBOX_CATEGORY_CONTROLS,
+  {
+    id: "inbox-workflow-alerts",
+    label: "Workflow desktop alerts",
+    description: "Choose desktop alerts for hard blocks or for hard blocks and stalls.",
+    category: "inbox",
+    anchor: "inbox/workflow-alerts",
+    requiredFlags: [WORKFLOW_INBOX_CARDS_FLAG_ID],
+    keywords: ["workflow", "stall", "desktop", "notifications"],
+    kind: "jump",
+    backup: backupDomains("ui"),
+  },
+  {
+    id: "inbox-workflow-stall",
+    label: "Workflow stall threshold",
+    description: "How many minutes a workflow can wait without progress before appearing in the Inbox.",
+    category: "inbox",
+    anchor: "inbox/workflow-stall",
+    requiredFlags: [...inboxCategoryRequiredFlags("workflowRuns")],
+    keywords: ["workflow", "stall", "minutes", "threshold"],
+    kind: "jump",
+    backup: backupDomains("ui"),
+  },
   // Settings > Achievements, drawn while the `achievements` preview is on. Jumps rather than
   // toggles: the off switch shows a note during the preview, and the chime row sits beside its
   // Hear it button, which a flip from the palette would leave behind. Both keys stay

@@ -32,6 +32,14 @@ export interface SessionRemoteControl {
   movedAt?: string;
 }
 
+/**
+ * Whether Remote Control is on for a session right now: connected, with a link. Connecting and
+ * error are not on; nothing the phone could do reaches the session then.
+ */
+export function remoteControlOn(session: { remoteControl?: SessionRemoteControl }): boolean {
+  return session.remoteControl?.state === "on";
+}
+
 /** How long one enable may take before the session reports an error. */
 export const REMOTE_CONTROL_TIMEOUT_MS = 60_000;
 
@@ -80,6 +88,21 @@ export function remoteControlNameForSession(session: {
   });
 }
 
+/**
+ * A resident run's remote session name (D19): `<resident name> · <profile>`. The resident name is
+ * the one it is addressed by (its reference name) and the profile is the profile's own name; when
+ * the two are the same, or there is no reference name, the profile's name stands alone.
+ */
+export function residentRemoteControlSessionName(input: { referenceName?: string | null; profileName: string }): string {
+  const reference = input.referenceName?.trim() || null;
+  const profile = input.profileName.trim();
+  return remoteControlSessionName({
+    callSign: reference && reference.toLowerCase() !== profile.toLowerCase() ? reference : null,
+    taskTitle: profile || null,
+    sessionName: profile,
+  });
+}
+
 /** What Send /remote-control answers once the command was typed (D20). */
 export const REMOTE_CONTROL_TERMINAL_SENT = "Sent: check the terminal for the link.";
 
@@ -94,4 +117,27 @@ export const REMOTE_CONTROL_TERMINAL_BUSY = "Available when the terminal is at i
  */
 export function terminalAtPrompt(session: Session): boolean {
   return session.state === "idle" && !agentActive(session) && !activePaneDialog(session);
+}
+
+/** The platform word Claude Code's `clientPlatform` names, as a person reads it. */
+const CLIENT_PLATFORM_WORDS: Record<string, string> = { android: "Android", ios: "iOS", web: "Web" };
+
+/** `clientPlatform` as a person reads it ("Android", "iOS", "Web"), or null when it is unknown. */
+export function clientPlatformWord(platform: string | null | undefined): string | null {
+  const value = platform?.trim();
+  if (!value) return null;
+  const key = value.toLowerCase();
+  // Own keys only: "__proto__" or "constructor" must reach the capitalized fallback.
+  return Object.hasOwn(CLIENT_PLATFORM_WORDS, key)
+    ? CLIENT_PLATFORM_WORDS[key]!
+    : `${value.charAt(0).toUpperCase()}${value.slice(1)}`;
+}
+
+/**
+ * The tag on a turn the operator typed through Remote Control (picked mock-up view 6): "via Remote
+ * Control (Android)", or "via Remote Control" when the row named no platform.
+ */
+export function remoteTurnTag(platform: string | null | undefined): string {
+  const word = clientPlatformWord(platform);
+  return word ? `via Remote Control (${word})` : "via Remote Control";
 }

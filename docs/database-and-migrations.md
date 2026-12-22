@@ -115,6 +115,11 @@ instead of `workflow_runs.intent_json`, which stays write-once. Only a row's `cr
 written later, once, by the first round that compacts it. Rows go with their run. See
 [a run adopts an approved intent](workflows.md#a-run-adopts-an-approved-intent).
 
+`workflow_publish_handoffs` (schema 176) records the outcome of
+[Cancel and open PR](workflows.md#workflow-attention-preview) in the same transaction that
+archives the binding. Existing databases start with an empty table. The request ID identifies
+retries, and the session ID and conversation key keep a pending packet with its original owner.
+
 `sdk_sessions.remote_control_wanted`, `remote_control_bridge_id`, `remote_control_url` and
 `remote_control_changed_at` (schema 172) record [Remote Control](sessions.md#remote-control) on an
 Agent SDK session: whether the operator turned it on (`0` by default), the remote session a
@@ -123,6 +128,13 @@ after the driver answered, and an off clears the remote session and the link. A 
 did not confirm as the session ended clears the link and the want but keeps the remote session id.
 A fresh database declares them in its `CREATE TABLE`; an older one gains them with `addColumn` and
 no backfill, so it opens with every row off.
+
+`reviews.via` (schema 177) records how an answer reached Mission Control when it did not come
+from the dashboard: JSON naming the Remote Control turn that answered it (session, command id,
+the phone prompt and, once the turn's transcript row is read, the device). The daemon writes it in
+the same transaction as the resolution and fills in the device later. It is nullable with no
+backfill, so every older answer reads as answered from the dashboard. See
+[the phone inbox](sessions.md#working-through-the-inbox-from-the-phone).
 
 `reviews.workflow_decision_verified` (schema 107) records whether the desktop verified
 the operator's answer. The daemon writes it with the review resolution. Existing answers
@@ -536,3 +548,14 @@ adds `return_state`, `return_hold`, `returned_at` and `released_path` to
 has not been returned. Only a checkout row that also records an end request
 (`end_requested_at`) is a pending return obligation; a legacy row without one is never selected
 for return. [Worktrees and checks](worktrees-and-checks.md) describes the return itself.
+
+### Work streams
+
+Schema version 181 adds the `work_streams` table (`id`, `name`, `name_key`, `color`, `status`,
+`first_task_at`, `created_at`, `archived_at`, `updated_at`) with unique case-insensitive
+`name_key` across both `open` and `archived` statuses and stable indexes for open (`id ASC`)
+and archived (`archived_at DESC, id DESC`) pagination. It also adds nullable
+`tasks.work_stream_id` (followed by `idx_tasks_work_stream_status` on `(work_stream_id, status)`)
+and nullable `ensemble_runs.work_stream_id` launch context with no backfill, so existing tasks
+belong to the Default stream (`NULL`). Unlike `work_unit_id`, `work_stream_id` is mutable and
+stamps `first_task_at` once when a task joins a named stream.

@@ -30,7 +30,7 @@ follow the dashboard's feature and build gates.
 | `board-card` | 2 | Read/write | UI config `hiddenDisplayItems` per `DISPLAY_ITEMS` entry, plus `taskKindCard`, `backgroundAgentsStyle`, `callSignCardStyle` (offered while the `voice` flag is on) and `residentCardNameStyles`. A hidden-item value of true hides it. The seed marker is derived. |
 | `pause-controls` | 2 | Read/write | UI config `pauseCardControls` and `pauseConsoleControls` per shown action. Pause itself is operational. |
 | `topbar` | 2 | Read/write | UI config `hiddenTopbarItems` and `compactTopbarItems` per configurable item. A hidden-item value of true hides it. The `achievements` item is offered while the `achievements` flag is on. |
-| `conversation-header` | 2 | Read/write | UI config `hiddenDisplayItems` conversation group and `taskKindHeader` |
+| `conversation-header` | 2 | Read/write | UI config `hiddenDisplayItems` conversation group (`detailPath`, `detailBranch`, `detailMode`) and `taskKindHeader` |
 | `working-indicator` | 2 | Read/write | UI config `hiddenDisplayItems` working-harness conversation and card marks |
 | `guided-dispatch` | 2 | Read/write | UI config `guidedDispatch` |
 | `headless-idle-band` | 2 | Read/write | UI config `idleBandHidden`; `mission_settings` key `ui.idleBandHidden` |
@@ -62,6 +62,7 @@ follow the dashboard's feature and build gates.
 | `voice-input-device` | 3 | Read/write | `voice.inputDevice` selects the built-in, system or currently reported input device. |
 | `voice-hotkey` | 3 | Protected | Desktop shortcut reservation and verification establish the operator's intended chord. |
 | `voice-auto-mute` | 3 | Read/write | `voice.autoMuteDuringCalls` can enable call auto-mute. Disabling it requires the operator because that can resume microphone capture. |
+| `voice-conversation-routing` | 3 | Protected | Only the operator can consent to guest questions and additional model usage on this machine. |
 | `voice-listening-mode` | 3 | Protected | Switching between automatic and held microphone capture changes when the workstation listens. |
 | `voice-capture-duration` | 3 | Read/write | `voice.captureSeconds` sets the macOS message duration limit. |
 | `voice-end-of-speech` | 3 | Read/write | `voice.endOfSpeechMs` updates automatic capture timing. |
@@ -77,7 +78,8 @@ follow the dashboard's feature and build gates.
 | `voice-custom-words` | 3 | Read/write | `voice.customWords` is a versioned replacement of the whole custom word list: each entry's `word`, up to five `heardAs` forms and a `boost` of `gentle`, `normal` or `strong`. Available while the `voice` and `voice-custom-words` flags are on. A write states the voice config revision it replaces. |
 | `grill-first-defaults` | 2 | Read/write | `skills.grillFirstKinds`, a versioned replacement of the task-kind list |
 | `worktree-policy` | 2 | Read/write | `worktrees.enabled`, `worktrees.taskRetentionDays`, `worktrees.recoveryDiffRetentionDays` and `worktrees.maxSlots`. Existing repository records expose their enabled and slot-cap leaves under a stable hashed repository key. |
-| `worktree-automatic-cleanup` | 3 | Read/write and read-only status | `worktrees.automaticCleanup.mode` (`on`, `dry-run` or `off`), `worktrees.automaticCleanup.holdDays` (1-30) and `worktrees.automaticCleanup.pauseRetention`, whether Dry run and Off also pause task worktree retention. `worktrees.automaticCleanup.summary` is read-only: the last sweep and the last 24 hours, path-free. Run now and Restore are operator actions in Settings > Worktrees. Available while the `automatic-worktree-cleanup` flag is on. |
+| `worktree-automatic-cleanup` | 3 | Read/write and read-only status | `worktrees.automaticCleanup.mode` (`on`, `dry-run` or `off`) and `worktrees.automaticCleanup.holdDays` (1-30). `worktrees.automaticCleanup.summary` returns the last sweep and the last 24 hours without paths. Run now and Restore are operator actions in Settings > Worktrees. Available while the `automatic-worktree-cleanup` flag is on. |
+| `task-worktree-retention-pause` | 3 | Read/write | `worktrees.automaticCleanup.pauseRetention` holds automatic task worktree retention returns independently of sweep mode. Available while the `automatic-worktree-cleanup` flag is on. |
 | `native-worktree-pools` | 3 | Status and actions | Worktree manager leases, adopted directories and pool operations. Cache preferences are under Storage |
 | `repository-index-directories` | 3 | Read/write | `repoIndex.directories` is a versioned replacement through the index owner. A launch environment override takes precedence. |
 | `repository-index-add` | 3 | Read/write | Add, remove or restore roots with a versioned edit of `repoIndex.directories`. Rescanning is an action. |
@@ -91,16 +93,19 @@ follow the dashboard's feature and build gates.
 | `skills-always-draft-pr` | 2 | Read/write | Skills config `alwaysDraftPr` |
 | `skills-pull-request-writing` | 2 | Protected | `skills.pullRequestSkillMarkdown` is offered while the `pull-request-writing` flag is on. Only the operator edits it in Settings > Skills so an author session cannot change the writing requirements for its own review. |
 | `standing-instructions-default` | 3 | Protected | Standing-instructions owner, operator-authored instructions injected into launches |
+| `standing-instructions-residents` | 3 | Protected | `instructions.standing.residents`, operator-authored text injected into future resident launches while the preview is enabled |
 | `standing-instructions-repositories` | 3 | Protected | Standing-instructions owner, repository-scoped launch instructions and removal |
 | `reports-guidance` | 2 | Protected | Free-form report guidance supplies tool instructions to future sessions across repositories. Edit it in Settings > Reports. |
 | `reports-muted` | 3 | Protected | ReportManager's per-author mute and unmute routes require the operator. |
 | `inbox-written-detail` | 3 | Protected | UI config `ui.inbox.writtenDetail` (`concise` or `detailed`), offered while the `focused-inbox` preview is on. Sessions can find and read it; only the operator can change it in Settings > Inbox because it changes Report writing guidance for future sessions. |
+| `inbox-automatic-summaries` | 3 | Protected | UI config `ui.inbox.automaticSummaries` (`true` by default while `focused-inbox` is on, with operator opt-out). Sessions can find and read it; only the operator can change it in Settings > Inbox because enabling it releases eligible written Reply text to the verified original provider and can incur model usage. |
 | `inbox-sessionControl` | 2 | Read/write | UI config `inbox.categories.sessionControl`, offered while the `inbox-title-bar` flag is on |
 | `inbox-parkedMenus` | 2 | Read/write | UI config `inbox.categories.parkedMenus`, offered while the `inbox-title-bar` flag is on |
 | `inbox-ensembleGates` | 2 | Read/write | UI config `inbox.categories.ensembleGates`, offered while the `inbox-title-bar` flag is on |
 | `inbox-pipelines` | 2 | Read/write | UI config `inbox.categories.pipelines`, offered while the `inbox-title-bar` flag is on |
 | `inbox-stuck` | 2 | Read/write | UI config `inbox.categories.stuck`, offered while the `inbox-title-bar` flag is on |
 | `inbox-waitingOnYou` | 2 | Read/write | UI config `inbox.categories.waitingOnYou`, offered while the `inbox-title-bar` flag is on |
+| `inbox-worktreeCleanup` | 2 | Read/write | UI config `inbox.categories.worktreeCleanup`, offered while the `inbox-title-bar` flag is on; drawn and searchable only while the `automatic-worktree-cleanup` flag is on |
 | `inbox-replies` | 2 | Read/write | UI config `inbox.categories.replies`, offered while the `inbox-title-bar` flag is on; drawn and searchable only while the `voice-inbox-replies` flag is on |
 | `inbox-reports` | 2 | Read/write | UI config `inbox.categories.reports`, offered while the `inbox-title-bar` flag is on |
 | `achievements-show` | 2 | Read/write | UI config `ui.achievementsEnabled`, the Achievements off switch, offered while the `achievements` flag is on. Off hides every achievements surface; tracking continues. Operational, so no settings backup carries it. |
@@ -161,7 +166,9 @@ follow the dashboard's feature and build gates.
 
 | Surface | Phase | Disposition | Owner and leaves |
 | --- | --- | --- | --- |
-| Workflow attention | 3 | Read-only | Sessions can find and read `inbox.workflowRuns.stallMinutes` while `workflow-inbox-cards` is enabled. Only the operator can change it through `PUT /api/ui/config` because it sets the attention threshold for all runs. Whole minutes from 5 to 240, default 15. |
+| `inbox-workflowRuns` | 3 | Read-only | Sessions can read `inbox.categories.workflowRuns` with Workflow attention and Inbox in the title bar enabled. Only the operator may hide recovery requests for the whole machine. |
+| `inbox-workflow-alerts` | 3 | Read-only | Sessions can find and read `inbox.workflowRuns.alerts` while `workflow-inbox-cards` is enabled. Only the operator can change it through `PUT /api/ui/config` because it controls desktop interruptions. Values are `off` (default), `hard` and `all`. |
+| `inbox-workflow-stall` | 3 | Read-only | Sessions can find and read `inbox.workflowRuns.stallMinutes` while `workflow-inbox-cards` is enabled. Only the operator can change it through `PUT /api/ui/config` because it sets the attention threshold for all runs. Whole minutes from 5 to 240, default 15. |
 | Display and dashboard chrome | 2 | Read/write | Installation-wide UI config `keybindingHints`, dock and fold state (`residentDrawerPinned`, `conversationRailCollapsed`, `blockedFrameCollapsed`, `collapsedBoardColumns`, `sessionRailFolded`), the Copilot console's `copilot.dock` and `copilot.size` while the `copilot` preview is on, and individual alerts preferences. Expanded Board columns and per-conversation view overrides are window-local. The console's open state, left-dock width and dragged height are saved in `ui.copilot` by the console itself, with no search entries. |
 | Keyboard | 3 | Operational | Reset all shortcuts replaces the full map. Per-chord settings are assigned to phase 2. |
 | Setup and tours | 3 | Read/write and protected | `ui.showToursOnStartup` and `dispatch.launcher.prompt` use their existing owners. The desktop updater owns Alpha, which can enable multiple previews, and install/restart. Tour launch, dismissal and announcements are runtime state. |
@@ -183,6 +190,7 @@ follow the dashboard's feature and build gates.
 | Topbar and app preferences | 3 | Read/write and operational | Away stall detection and its three thresholds use Away config. Away presence, Keep Awake, pause, focus and priority are live machine actions. Expanded Board columns and view overrides belong to the window that created them. A session supplies no dashboard window identity. |
 | Library and resident configuration | 3 | Protected and operational | Resident skill paths choose instructions loaded into future sessions. MCP commands, env values, profiles, permissions and Library definitions have dedicated authority and lifecycle flows. |
 | Resident loop schedule | 3 | Read/write for the owning resident, read-only otherwise | With `resident-loop-settings` enabled, `residents.<profile-id>.loopSchedule` exposes active hours and default wake cadence. Profile revisions version the replacement. Built-in self-edits save schedule-only overrides on their shipped defaults. |
+| Resident Remote Control on while running | 3 | Read-only | With `remote-control` enabled, `residents.remoteControl.onWhileRunning` maps each live profile resident's id to whether its current revision turns Remote Control on as each run starts (`ResidentProfileRevision.remoteControl.onWhileRunning`). Copilot is not listed. It is never writable from a session: it exposes the session to every device signed in to the operator's claude.ai account. The operator turns it on in the resident profile editor under Authority, where the save asks for confirmation, and the profile routes refuse any caller that is not the dashboard's own page. |
 
 ## Implementation decisions
 

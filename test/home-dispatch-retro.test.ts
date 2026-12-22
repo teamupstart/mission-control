@@ -5,7 +5,7 @@ import { mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import type { InspectorSummary, Session } from "../src/shared/types.ts";
-import { mkSession } from "./helpers/session-fixture.ts";
+import { mkMuxHandle, mkSession } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
@@ -409,10 +409,11 @@ test("with the retro skill off the route says to run `mctl setup`", async () => 
 });
 
 test("a skill refused for a live worker that predates it is coded, and worded for the headless caller", async () => {
-  // The reload watermark: the skill is on, but this conversation started before it was and never
-  // acknowledged the reload. The route's real config has no generation, so inject the gate.
+  // The reload watermark: the skill is on, but this terminal conversation started before it was
+  // and never acknowledged the reload. The route's real config has no generation, so inject the gate.
   const f = fixture();
   const { session } = worker(f, "/repo/predates");
+  const terminal = { ...session, runtime: "terminal" as const, terminals: [mkMuxHandle()], startedAt: 1 };
   const predates = (live: typeof session) =>
     requiredSkillCommand(live, RETRO_SKILL, {
       config: () => ({ enabled: true, skills: { [RETRO_SKILL]: true }, defaultSkillEnabled: false, generation: 5, generationAt: Date.now() + 10_000 }),
@@ -421,12 +422,12 @@ test("a skill refused for a live worker that predates it is coded, and worded fo
       installProblem: () => null,
       command: skillCommand,
     });
-  const refusal = predates({ ...session, startedAt: 1 });
+  const refusal = predates(terminal);
   assert.equal(refusal.ok, false);
-  const result = await runRetro({ ...session, startedAt: 1 }, {
+  const result = await runRetro(terminal, {
     tasks: f.tasks,
     promptBlocker: () => null,
-    requireSkill: () => predates({ ...session, startedAt: 1 }),
+    requireSkill: () => predates(terminal),
   });
   assert.equal(result.kind, "refused");
   assert.equal(result.kind === "refused" ? result.code : null, "worker-predates-skill");
@@ -435,14 +436,14 @@ test("a skill refused for a live worker that predates it is coded, and worded fo
   assert.match(worded.message, /Once the worker has ended, run the retro again and it will be filed as a task/);
 });
 
-test("the headless route words a worker that started before the skill was turned on", async () => {
+test("the headless route words a terminal worker that started before the skill was turned on, while an SDK worker delivers", async () => {
   const f = fixture();
   const { session, task } = worker(f, "/repo/predates-route");
-  // The skills generation moved after this worker began (what turning a skill on does to the
-  // disk), and the worker never acknowledged the reload.
+  // The skills generation moved after this terminal worker began (what turning a skill on does to
+  // the disk), and the worker never acknowledged the reload.
   const config = getSkillsConfig();
   setAppConfig(APP_CONFIG_ENTRIES.skills, { ...config, generation: config.generation + 1, generationAt: Date.now() });
-  patchSession(f, session.id, { startedAt: 1 });
+  patchSession(f, session.id, { runtime: "terminal", terminals: [mkMuxHandle()], startedAt: 1 });
   const res = await post(f, task.id);
   const body = (await res.json()) as Body;
   assert.equal(res.status, 409, body.message);
@@ -450,6 +451,12 @@ test("the headless route words a worker that started before the skill was turned
   assert.match(body.message, /started before the retro skill was on/);
   assert.match(body.message, /Once the worker has ended, run the retro again and it will be filed as a task/);
   assert.equal(f.typed.length, 0);
+
+  // An embedded Claude SDK worker watches its skills folders live and does not wait on `/reload-skills`.
+  patchSession(f, session.id, { runtime: "sdk", terminals: [], startedAt: 1 });
+  const sdkRes = await post(f, task.id);
+  assert.equal(sdkRes.status, 200);
+  assert.equal(f.typed.length, 1);
 });
 
 test("a missing skill link keeps its own diagnostic and is not called an old worker", async () => {

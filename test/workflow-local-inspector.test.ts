@@ -6,6 +6,7 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { InspectorVerdictSchema, type LocalInspectorFinding } from "../src/shared/inspector-review.ts";
 import { emptyWorkflowCommandView, type WorkflowCommandArtifactDescriptor } from "../src/shared/workflow.ts";
+import { personaRepositoryProviderRefusal, localInspectorCapabilityDiagnostic } from "../src/server/inspector/config.ts";
 import { planLocalReview } from "../src/server/inspector/verdict.ts";
 import { runCheck, type RunCheckInput } from "../src/server/workflows/checks.ts";
 import { seedGitHistory } from "./helpers/git-fixture.ts";
@@ -536,4 +537,94 @@ test("automatic Local Inspector distinguishes internal quota, query_budget, unsp
     assert.match(result.reason, pattern);
     assert.match(result.reason, /Gap deadbeef1234\./);
   }
+});
+
+test("the active Gemini Local Inspector leaves repository-reading Personas on Claude Code or Codex", () => {
+  assert.equal(personaRepositoryProviderRefusal(),
+    "Repository-reading Personas currently require Claude Code or Codex (Gemini is supported for Local Inspector reviews only). Choose Claude Code or Codex for this Persona in Settings > Models or on the Persona.");
+});
+
+test("automatic Local Inspector replaces opaque capability errors with actionable Gemini diagnostics", async () => {
+  const input = preflight();
+  const base = "1".repeat(40), head = "2".repeat(40), tree = "3".repeat(40);
+  const repair = localInspectorCapabilityDiagnostic("missing_binary", "gemini", "headless");
+  const result = await runCheck({
+    ...input,
+    headSha: head,
+    publicationTreeOid: tree,
+    policy: { checksEnabled: true, repoAllowlist: ["/fixture"] },
+    reserveRun: () => ({ granted: true, spent: 0, release: () => {} }),
+    localInspector: {
+      ...input.localInspector!,
+      automatic: true,
+      captured: true,
+      hasArtifact: () => true,
+      compare: async () => ({ head, mergeBase: base, baseRef: "origin/main", baseTip: base, empty: false, error: null }),
+      serial: async () => ({
+        kind: "incomplete" as const,
+        reason: "capability",
+        gapIds: ["deadbeef12345678"],
+        repair,
+      }),
+    },
+  });
+  assert.equal(result.kind, "action_required");
+  assert.match(result.reason, /Gemini.*Settings > Models/);
+  assert.match(result.reason, /Merge remains on hold\. Gap deadbeef1234\./);
+  assert.doesNotMatch(result.reason, /Check the missing evidence and submit a fresh snapshot/);
+});
+
+test("automatic Local Inspector uses structured provider identity for authentication diagnostics instead of text sniffing", async () => {
+  const input = preflight();
+  const base = "1".repeat(40), head = "2".repeat(40), tree = "3".repeat(40);
+  // Deliberately omits "Gemini", "Antigravity", and "agy" to prove selection uses structured `provider`.
+  const customGeminiRepair = "Account credentials were rejected. Re-authenticate in your terminal and retry.";
+  const geminiResult = await runCheck({
+    ...input,
+    headSha: head,
+    publicationTreeOid: tree,
+    policy: { checksEnabled: true, repoAllowlist: ["/fixture"] },
+    reserveRun: () => ({ granted: true, spent: 0, release: () => {} }),
+    localInspector: {
+      ...input.localInspector!,
+      automatic: true,
+      captured: true,
+      hasArtifact: () => true,
+      compare: async () => ({ head, mergeBase: base, baseRef: "origin/main", baseTip: base, empty: false, error: null }),
+      serial: async () => ({
+        kind: "incomplete" as const,
+        reason: "authentication",
+        provider: "gemini",
+        gapIds: ["deadbeef12345678"],
+        repair: customGeminiRepair,
+      }),
+    },
+  });
+  assert.equal(geminiResult.kind, "action_required");
+  assert.ok(geminiResult.reason.includes(customGeminiRepair));
+  assert.doesNotMatch(geminiResult.reason, /Refresh the configured provider login and submit again/);
+
+  const codexResult = await runCheck({
+    ...input,
+    headSha: head,
+    publicationTreeOid: tree,
+    policy: { checksEnabled: true, repoAllowlist: ["/fixture"] },
+    reserveRun: () => ({ granted: true, spent: 0, release: () => {} }),
+    localInspector: {
+      ...input.localInspector!,
+      automatic: true,
+      captured: true,
+      hasArtifact: () => true,
+      compare: async () => ({ head, mergeBase: base, baseRef: "origin/main", baseTip: base, empty: false, error: null }),
+      serial: async () => ({
+        kind: "incomplete" as const,
+        reason: "authentication",
+        provider: "codex",
+        gapIds: ["deadbeef12345678"],
+        repair: "Sign in to Codex, then retry.",
+      }),
+    },
+  });
+  assert.equal(codexResult.kind, "action_required");
+  assert.match(codexResult.reason, /Refresh the configured provider login and submit again/);
 });

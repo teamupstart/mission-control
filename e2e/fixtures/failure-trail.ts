@@ -1,4 +1,4 @@
-import type { Page, TestInfo } from "@playwright/test";
+import type { Page, Request, TestInfo } from "@playwright/test";
 
 /**
  * Safe failure metadata for a spec that fails only under load. It keeps request kinds, statuses,
@@ -6,35 +6,55 @@ import type { Page, TestInfo } from "@playwright/test";
  */
 export interface Trail {
   lines: string[];
+  /** Use only test-authored labels, never strings from the page or a request. */
+  mark(label: string): void;
 }
 
-export function recordTrail(page: Page, match: (path: string) => boolean): Trail {
-  const trail: Trail = { lines: [] };
-  const t0 = Date.now();
-  const stamp = () => String(Date.now() - t0).padStart(6);
-  const label = (method: string, url: string, body: () => unknown) => {
-    const { pathname } = new URL(url);
-    if (!match(pathname)) return undefined;
-    let kind = "";
-    try {
-      const sent = body() as { kind?: unknown } | null;
-      // Only a short token is kept, so a body that is not a form kind cannot reach the log.
-      if (typeof sent?.kind === "string" && /^[a-z][a-z-]{0,39}$/.test(sent.kind)) kind = " kind=" + sent.kind;
-    } catch { /* a body that is not JSON has no kind */ }
-    return `${method} ${pathname}${kind}`;
-  };
+export function createTrail(): Trail {
+  const lines: string[] = [];
+  const started = performance.now();
+  return { lines, mark(label) {
+    if (lines.length === 96) lines.shift();
+    lines.push(`+${Math.round(performance.now() - started)}ms ${label}`);
+  } };
+}
+
+const KNOWN_FAILURES = new Set([
+  "net::ERR_ABORTED", "net::ERR_FAILED", "net::ERR_TIMED_OUT", "net::ERR_CONNECTION_REFUSED",
+  "net::ERR_CONNECTION_RESET", "net::ERR_CONNECTION_CLOSED", "net::ERR_BLOCKED_BY_CLIENT",
+]);
+
+/** Record only exact, test-supplied routes and action names; null opts out of reading a body. */
+export function recordTrail(page: Page, paths: ReadonlyMap<string, ReadonlySet<string> | null>): Trail {
+  const trail = createTrail();
+  const labels = new WeakMap<Request, string>();
+  let sequence = 0;
   page.on("request", request => {
-    const text = label(request.method(), request.url(), () => request.postDataJSON());
-    if (text) trail.lines.push(`+${stamp()}ms request  ${text}`);
+    const { pathname } = new URL(request.url());
+    const kinds = paths.get(pathname);
+    if (kinds === undefined) return;
+    const verb = request.method();
+    const method = verb === "GET" || verb === "POST" ? verb : "other-method";
+    let kind = "";
+    if (kinds && method === "POST") {
+      try {
+        const sent = request.postDataJSON() as { kind?: unknown } | null;
+        kind = ` kind=${typeof sent?.kind === "string" && kinds.has(sent.kind) ? sent.kind : "unknown"}`;
+      } catch { kind = " kind=unreadable"; }
+    }
+    const label = `#${++sequence} ${method} ${pathname}${kind}`;
+    labels.set(request, label);
+    trail.mark(`request ${label}`);
   });
   page.on("response", response => {
-    const request = response.request();
-    const text = label(request.method(), response.url(), () => request.postDataJSON());
-    if (text) trail.lines.push(`+${stamp()}ms response ${text} -> ${response.status()}`);
+    const label = labels.get(response.request());
+    if (label) trail.mark(`response ${label} -> ${response.status()}`);
   });
   page.on("requestfailed", request => {
-    const text = label(request.method(), request.url(), () => request.postDataJSON());
-    if (text) trail.lines.push(`+${stamp()}ms failed   ${text} (${request.failure()?.errorText ?? "unknown"})`);
+    const label = labels.get(request);
+    if (!label) return;
+    const code = request.failure()?.errorText;
+    trail.mark(`failed ${label} (${code && KNOWN_FAILURES.has(code) ? code : "unknown"})`);
   });
   return trail;
 }
@@ -49,7 +69,7 @@ export async function readWithin<T>(read: () => Promise<T>): Promise<T | { unrea
       read(),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timed out")), READ_LIMIT_MS); }),
     ]);
-  } catch (error) { return { unreadable: (error as Error).message.slice(0, 80) }; } finally { clearTimeout(timer); }
+  } catch { return { unreadable: "page state unavailable" }; } finally { clearTimeout(timer); }
 }
 
 export async function attachTrail(testInfo: TestInfo, name: string, trail: Trail, extra: () => Promise<unknown>) {

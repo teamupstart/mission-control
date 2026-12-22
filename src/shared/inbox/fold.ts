@@ -3,9 +3,13 @@
 // Browser-safe and React-free, so the daemon can fold the same inputs the dashboard does and the
 // two can never disagree about what is owed. `src/web/lib/attention.ts` re-exports these names.
 
+import { workflowItemId, workflowSnoozeId } from "./workflow-keys.ts";
+import type { WorkflowRunSummary } from "../workflow.ts";
+import { liveWorkflowAttention } from "../workflow-attention.ts";
+import { workflowAttentionMoves } from "../workflow-recovery-moves.ts";
 import { RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, type ResidentRunSummary } from "../residents.ts";
 import type { EnsembleSummary, TaskEnsembleLink } from "../ensemble.ts";
-import type { ReviewItem, Session, SessionContextNotice, SessionControlRequestView, Task } from "../types.ts";
+import type { PaneDialog, ReviewItem, Session, SessionContextNotice, SessionControlRequestView, Task } from "../types.ts";
 import {
   pipelineCommissionAttention,
   pipelineCommissionAttentionEntries,
@@ -22,11 +26,13 @@ import { reportAuthorLabel, reportToRead, type ReportItem } from "../reports.ts"
 import type { VoiceReplyItem } from "../voice-replies.ts";
 import { legacyStallFingerprint, type ObservedStall, type Stall } from "../stall.ts";
 import { openLaunchFailureGroups, type LaunchFailureGroup } from "../launch-failure.ts";
+import { caseDismissed, cleanupCaseKey, type WorktreeCleanupAttentionState } from "../worktree-automatic-cleanup.ts";
 import { stateDisplay, type StateDisplay } from "./tone.ts";
 import { asQuestionAgent, pausedResidentSessionIds, stoppedOnQuestions } from "./questions.ts";
 import { inboxCategoryOn, type InboxCategories, type InboxCategory } from "./categories.ts";
 import { filterVisibleReplies, projectVisibleReplyGroups } from "./reply-groups.ts";
 import { projectReportReplyPairs, standaloneReplyMembershipRevision } from "./report-pairs.ts";
+import { isWorkflowAuthoringCard } from "../workflow-authoring-cards.ts";
 
 /**
  * The one display rule for a session correlated with a Pipeline commission.
@@ -71,8 +77,19 @@ export function pipelineSessionDisplay(
  * repo's DOM-less test runner.
  */
 
+export interface WorkflowRunRow {
+  kind: "workflow_run";
+  id: string;
+  run: WorkflowRunSummary;
+  session: Session;
+  attention: NonNullable<WorkflowRunSummary["attention"]>;
+  // The list and daemon count summaries. Only the open pane loads detail for its controls.
+  moves: typeof workflowAttentionMoves;
+}
+
 /** One thing to act on. Ordered by SECTION first (see `foldAttention`), never interleaved. */
 export type AttentionItem =
+  | WorkflowRunRow
   | { kind: "session_control_request"; id: string; session: Session; request: SessionControlRequestView }
   | {
       kind: "pipeline_commission";
@@ -109,11 +126,31 @@ export type AttentionItem =
       residentPaused: boolean;
     }
   | {
+      /**
+       * A workflow authoring card (`docs/workflows.md`) whose requesting session is settling or
+       * gone. Section (2) groups questions under a live session and drops the rest, but a card
+       * outlives its requester (it is exempt from orphaning) and an approved write still applies,
+       * so it is listed here, answerable in place, until the operator answers it. A card whose
+       * requester is live stays in its session's group. Not behind the authoring flag: a card
+       * raised while it was on still needs an answer after it is turned off.
+       */
+      kind: "authoring_card";
+      /** `authoring-card:<review id>`. */
+      id: string;
+      review: ReviewItem;
+      /**
+       * The requester as the fleet still shows it while it settles, or null once it has gone. Not
+       * `session`: a row with a `session` is one the list groups and focuses under a live session.
+       */
+      requester: Session | null;
+    }
+  | {
       kind: "session_dialog";
       id: string;
       session: Session;
       /** The run clause when the session is an ensemble member, null for an ordinary one. */
       context: string | null;
+      policy: ReturnType<typeof dialogPolicy>;
       /** The question the menu answers, when the parse found one above the rows. */
       prompt: string | null;
     }
@@ -204,6 +241,17 @@ export type AttentionItem =
     }
   | {
       /**
+       * Worktrees automatic cleanup left alone because only the operator can decide. One
+       * consolidated item in To answer (counted as 1 in `total`) while at least one issue is
+       * flagged and no Q&A investigation is in flight (`pendingQuestion === null`). Claims no
+       * session.
+       */
+      kind: "worktree_cleanup";
+      id: "worktree-cleanup";
+      state: WorktreeCleanupAttentionState;
+    }
+  | {
+      /**
        * A dispatch that did not start: one open launch-failure group (`openLaunchFailureGroups`),
        * under the `inbox-launch-failures` flag. Claims no session and is never in `total`: the
        * top bar already counts it as `did not start`, and an answer is not what it is owed.
@@ -271,6 +319,8 @@ export type AttentionItem =
 export const INBOX_SECTION_ORDER = [
   "ensemble_decision",
   "session_reviews",
+  "authoring_card",
+  "workflow_run",
   "session_control_request",
   "session_dialog",
   "pipeline_commission",
@@ -279,6 +329,7 @@ export const INBOX_SECTION_ORDER = [
   "session_stuck",
   "session_context",
   "parked_finalization",
+  "worktree_cleanup",
   "launch_failure",
   "voice_replies",
   "agent_reports",
@@ -304,21 +355,32 @@ export const INBOX_CATEGORY_OF_KIND = {
   parked_finalization: "ensembleGates",
   pipeline_commission: "pipelines",
   pipeline_halt: "pipelines",
+  workflow_run: "workflowRuns",
   session_stuck: "stuck",
   session_blocked: "waitingOnYou",
+  worktree_cleanup: "worktreeCleanup",
   voice_replies: "replies",
   agent_reports: "reports",
   session_reviews: null,
+  // An approval only the operator can give, like an agent's question.
+  authoring_card: null,
   launch_failure: null,
   // A session that cannot take another turn until someone changes what it sends: never hidden.
   session_context: null,
 } as const satisfies Record<AttentionItem["kind"], InboxCategory | null>;
+
+export type SnoozedWorkflowRow = Pick<WorkflowRunRow, "kind" | "id" | "session" | "run" | "attention"> & { until: number };
+
+export type SnoozedReminder = SnoozedStuckRow | SnoozedWorkflowRow;
+
+export { workflowItemId, workflowSnoozeId };
 
 /**
  * A Stuck row a "Remind me later" is holding back (`AttentionInput.snoozes`): listed on the
  * Snoozed tab with its return time, never in `items` or `total`.
  */
 export interface SnoozedStuckRow {
+  kind: "session_stuck";
   /** The Stuck row's id, `stuck:<sessionId>`: the item id its snooze is stored under. */
   id: string;
   session: Session;
@@ -357,6 +419,7 @@ export interface AttentionFold {
    * answer it - so a report never adds to `total` and never claims a session.
    */
   toRead: number;
+  snoozedWorkflowRuns?: SnoozedWorkflowRow[];
   /**
    * The Stuck rows a snooze is holding back, soonest back first. Present only on a fold built
    * with `inboxRules`, so every other fold is exactly the one it always was. Empty while the
@@ -393,9 +456,10 @@ export function ensembleRunContext(
 }
 
 export interface AttentionInput {
+  workflowRuns?: readonly WorkflowRunSummary[];
   residentRuns?: readonly ResidentRunSummary[];
   sessions: readonly Session[];
-  /** Live session lookup for reviews when the caller keeps system residents out of fleet rows. */
+  /** Live session lookup for reviews and required dialogs when the caller keeps system residents out of fleet rows. */
   reviewSessions?: readonly Session[];
   /** Reviews from the daemon. Only pending reviews with a live, non-settling session are listed. */
   reviews: readonly ReviewItem[];
@@ -453,6 +517,12 @@ export interface AttentionInput {
    * `tasks`. Absent, the fold has no such rows and is the fold every other caller already gets.
    */
   launchFailures?: boolean;
+  /**
+   * Live automatic worktree cleanup attention state (`WorktreeSweep.attentionState()`). Absent, or
+   * with no flagged issues or a question currently in flight, the fold emits no `worktree_cleanup`
+   * item.
+   */
+  worktreeCleanupAttention?: WorktreeCleanupAttentionState;
   /**
    * The inbox categories the operator turned off (`InboxCategories`). A missing key, or no
    * record at all, means on. A category set to `false` leaves its rows out of the list, `total`
@@ -519,16 +589,22 @@ export interface AttentionInput {
  */
 export function attentionDismissalKeys(item: AttentionItem): AttentionDismissalKey[] {
   switch (item.kind) {
+    case "workflow_run":
+      return [{ itemId: item.id, occurrence: item.attention.stopKey }];
     case "session_reviews":
       return item.reviews.map((review) => ({ itemId: reviewDismissalId(review.id), occurrence: questionOccurrence(review) }));
+    case "authoring_card":
+      // The question's own key, so a card dismissed while its requester was live stays dismissed.
+      return [{ itemId: reviewDismissalId(item.review.id), occurrence: questionOccurrence(item.review) }];
     case "ensemble_decision":
       return [{ itemId: item.id, occurrence: "" }];
     case "session_dialog": {
+      const dialog = activePaneDialog(item.session);
+      if (item.policy !== "optional") return [];
       // Each option's number with its label, as `dialogIdentity` reads a menu: the same labels
       // renumbered pick different rows, so that is a different menu. Not `dialogIdentity`
       // itself, which also counts a driver dialog's request id - a new id for the same
       // question asked again would bring back a menu the operator dismissed.
-      const dialog = activePaneDialog(item.session);
       return [{
         itemId: item.id,
         occurrence: occurrenceOf(
@@ -545,6 +621,15 @@ export function attentionDismissalKeys(item: AttentionItem): AttentionDismissalK
       return [{ itemId: item.id, occurrence: occurrenceOf(item.session.state, item.activity) }];
     case "parked_finalization":
       return [{ itemId: item.id, occurrence: occurrenceOf(item.error) }];
+    case "worktree_cleanup": {
+      if (item.state.capability === "inspect") {
+        return item.state.issues.flatMap(issue => issue.recovery ? [cleanupCaseKey(issue.recovery)] : []);
+      }
+      const sorted = [...item.state.issues]
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+        .flatMap((issue) => [issue.id, issue.reason, issue.cleanable ? "1" : "0"]);
+      return [{ itemId: item.id, occurrence: occurrenceOf(String(item.state.resurfaceRevision), ...sorted) }];
+    }
     case "session_control_request":
       // The inbox is the only answer surface. Decline settles the waiting MCP call.
       return [];
@@ -740,6 +825,44 @@ function isDismissed(item: AttentionItem, dismissed: ReadonlyMap<string, string>
   return keys.length > 0 && keys.every((key) => dismissed.get(key.itemId) === key.occurrence);
 }
 
+/** Also supplies Idle's links before the board order decides which stalls the Inbox keeps. */
+export function workflowInboxRows(
+  input: Pick<AttentionInput, "workflowRuns" | "categories" | "dismissed" | "snoozes" | "now">,
+  reviewSessionById: ReadonlyMap<string, Session>,
+) {
+  const claimedSessions = new Set<string>();
+  const snoozedWorkflowRuns: SnoozedWorkflowRow[] = [];
+  const workflowRows: WorkflowRunRow[] = [];
+  const claimedRuns = new Set<string>();
+  for (const run of input.workflowRuns ?? []) {
+    const { sessionId } = run;
+    const session = sessionId && reviewSessionById.get(sessionId);
+    if (!session || claimedRuns.has(run.id)) continue;
+    const attention = liveWorkflowAttention(run, session);
+    if (!attention) continue;
+    // A hidden or deferred stop must not resurface as a parked stall or session backstop.
+    claimedRuns.add(run.id);
+    claimedSessions.add(session.id);
+    if (!inboxCategoryOn(input.categories, "workflowRuns")) continue;
+    const id = workflowItemId(run.id);
+    if (input.dismissed?.get(id) === attention.stopKey) continue;
+    const snoozeId = workflowSnoozeId(run.id, attention.stopKey);
+    const snooze = input.snoozes?.get(snoozeId);
+    if (snooze?.rule === "workflow-run" && (input.now === undefined || input.now < snooze.until)) {
+      snoozedWorkflowRuns.push({ kind: "workflow_run", id: snoozeId, session, run, attention, until: snooze.until });
+      continue;
+    }
+    workflowRows.push({
+      id, kind: "workflow_run", run, session, attention,
+      moves: workflowAttentionMoves,
+    });
+  }
+  workflowRows.sort((a, b) =>
+    Number(a.attention.need === "stall") - Number(b.attention.need === "stall")
+    || a.attention.since - b.attention.since || a.id.localeCompare(b.id));
+  return { workflowRows, snoozedWorkflowRuns, claimedRuns, claimedSessions };
+}
+
 /**
  * The queue, in the order it is drained.
  *
@@ -816,10 +939,17 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   // every question was dismissed is amber, and leaving it unclaimed would let the backstop in
   // section (6) redraw it as "Waiting on you" - the dismissed row popping back under a new name.
   const bySession = new Map<string, ReviewItem[]>();
+  const strandedCards: AttentionItem[] = [];
   for (const review of input.reviews) {
     if (review.status !== "pending") continue;
     const session = reviewSessionById.get(review.sessionId);
-    if (!session || isSettling(session)) continue;
+    if (!session || isSettling(session)) {
+      // A workflow authoring card outlives its requester: its own row, so it stays answerable.
+      if (isWorkflowAuthoringCard(review) && !isReviewDismissed(review, dismissed)) {
+        strandedCards.push({ kind: "authoring_card", id: `authoring-card:${review.id}`, review, requester: session ?? null });
+      }
+      continue;
+    }
     if (isReviewDismissed(review, dismissed)) {
       represented.add(session.id);
       continue;
@@ -860,35 +990,27 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     });
   }
 
+  // Oldest card first. They claim no session: a settling requester has no fleet amber to claim.
+  strandedCards.sort((a, b) => {
+    const left = (a as Extract<AttentionItem, { kind: "authoring_card" }>).review;
+    const right = (b as Extract<AttentionItem, { kind: "authoring_card" }>).review;
+    return left.createdAt - right.createdAt || (left.id < right.id ? -1 : 1);
+  });
+  items.push(...strandedCards);
+
+  const { workflowRows, snoozedWorkflowRuns, claimedRuns, claimedSessions } = workflowInboxRows(input, reviewSessionById);
+  for (const sessionId of claimedSessions) represented.add(sessionId);
+  items.push(...workflowRows);
+
   for (const item of controlRequestItems(input.sessions)) {
     represented.add(item.session.id);
     items.push(item);
   }
 
-  // (3) Any session parked on a TUI/driver menu. A deep link, not an answer surface: a pane
-  // dialog and a review are two wire protocols, and only the review's is session-agnostic
-  // today. NOT deduplicated against section 2 - a session can hold both, and answering one
-  // does not clear the other.
-  //
-  // This used to be `s.task?.ensemble && activePaneDialog(s)`, on the reasoning that an
-  // ordinary session parked on a menu "is already amber on the fleet and is not duplicated
-  // here" (phase-4 dossier 5.1(c)). That reasoning assumed the two pulse segments were meant
-  // to describe different sets. They are meant to describe different UNITS of the same set,
-  // and under the narrow filter a lone session sitting on a permission prompt - the most
-  // definitively blocked thing the board can show - produced `1 need you` beside an inbox
-  // that opened empty.
-  const dialogs = input.sessions
-    .filter((s) => activePaneDialog(s))
-    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1));
-  for (const session of dialogs) {
-    represented.add(session.id);
-    items.push({
-      kind: "session_dialog",
-      id: `dialog:${session.id}`,
-      session,
-      context: contextFor(session),
-      prompt: activePaneDialog(session)?.prompt ?? null,
-    });
+  // (3) A review and a live menu can coexist. Each needs its own answer.
+  for (const item of dialogItems(reviewSessions, contextFor, sessionById)) {
+    represented.add(item.session.id);
+    items.push(item);
   }
 
   // (4) and (5) Pipelines whose lifecycle or engine stopped for a person.
@@ -948,6 +1070,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   for (const stall of [...(input.stalls ?? [])].sort(
     (a, b) => b.forMs - a.forMs || (a.sessionId < b.sessionId ? -1 : 1),
   )) {
+    if (stall.kind === "workflow-parked" && stall.workflowRunId && claimedRuns.has(stall.workflowRunId)) continue;
     const session = sessionById.get(stall.sessionId);
     if (!session || isSettling(session) || session.state === "working" || session.state === "starting") continue;
     const item: AttentionItem = {
@@ -977,7 +1100,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     if (snooze && snooze.rule === stall.kind && (input.now === undefined || input.now < snooze.until)) {
       represented.add(session.id);
       if (inboxCategoryOn(input.categories, "stuck")) {
-        snoozedStuck.push({ id: item.id, session, stall, until: snooze.until });
+        snoozedStuck.push({ kind: "session_stuck", id: item.id, session, stall, until: snooze.until });
       }
       continue;
     }
@@ -1020,7 +1143,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   for (const session of blocked) {
     items.push({
       kind: "session_blocked",
-      id: `blocked:${session.id}`,
+      id: blockedSessionItemId(session.id),
       session,
       context: contextFor(session),
       activity: (session.task && residentPauses.get(session.task.id)) || session.activity,
@@ -1038,6 +1161,20 @@ export function foldAttention(input: AttentionInput): AttentionFold {
       runId: summary.id,
       summary,
       error: summary.error!,
+    });
+  }
+
+  // (8b) Worktrees automatic cleanup left alone because only the operator can decide. One
+  // consolidated row while at least one issue is flagged and no Q&A investigation is in flight.
+  const cleanup = input.worktreeCleanupAttention;
+  const worktreeCleanup = cleanup?.capability === "inspect"
+    ? { ...cleanup, issues: cleanup.issues.filter(issue => issue.recovery && !caseDismissed(issue.recovery, dismissed)) }
+    : cleanup;
+  if (worktreeCleanup && worktreeCleanup.issues.length > 0 && worktreeCleanup.pendingQuestion === null) {
+    items.push({
+      kind: "worktree_cleanup",
+      id: "worktree-cleanup",
+      state: worktreeCleanup,
     });
   }
 
@@ -1162,6 +1299,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   const categories = input.categories;
   const listed = categories && Object.values(categories).includes(false)
     ? items.filter((item) => {
+        if (item.kind === "session_dialog" && item.policy !== "optional") return true;
         const category = INBOX_CATEGORY_OF_KIND[item.kind];
         return category === null || inboxCategoryOn(categories, category);
       })
@@ -1171,7 +1309,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
       ? listed
       // Report rows are never dismissed: Mark read is how a report leaves, and their empty key
       // list must never be read as "every key dismissed" by a later change to `isDismissed`.
-      : listed.filter((item) => item.kind === "session_reviews" || item.kind === "agent_reports" || item.kind === "voice_replies" ||
+      : listed.filter((item) => item.kind === "session_reviews" || item.kind === "authoring_card" || item.kind === "agent_reports" || item.kind === "voice_replies" ||
         item.kind === "launch_failure" || !isDismissed(item, dismissed, input.inboxRules));
   let total = 0;
   let toRead = 0;
@@ -1181,10 +1319,62 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     // Counted by the top bar's own `did not start` figure, never as an answer owed.
     else if (item.kind !== "launch_failure") total += item.kind === "session_reviews" ? item.reviews.length : 1;
   }
-  const extra = replyMembershipRevision !== undefined ? { replyMembershipRevision } : {};
+  const extra = {
+    ...(replyMembershipRevision !== undefined ? { replyMembershipRevision } : {}),
+    ...(snoozedWorkflowRuns.length ? { snoozedWorkflowRuns } : {}),
+  };
   if (!input.inboxRules) return { items: visible, total, toRead, ...extra };
   snoozedStuck.sort((a, b) => a.until - b.until || (a.id < b.id ? -1 : 1));
   return { items: visible, total, toRead, snoozedStuck, ...extra };
+}
+
+/**
+ * An approval must stay reachable until answered or withdrawn. A terminal exposes no
+ * reliable kind, so keep every single-choice menu with actual options. Never infer an
+ * approval (or a safe answer) from an agent's wording.
+ */
+function dialogPolicy(dialog: PaneDialog): "permission" | "required" | "optional" {
+  switch (dialog.kind) {
+    case "permission":
+    case "approval":
+    case "trust":
+      return "permission";
+    case "plan":
+      return "required";
+    case "question":
+      return dialog.operatorInboxOnly ? "required" : "optional";
+    case undefined:
+      return dialog.operatorInboxOnly || (!dialog.multiSelect && dialog.options.length > 0) ? "required" : "optional";
+  }
+}
+
+/** Without a fleet lookup only required dialogs can be shown, even during dismissal recovery. */
+function dialogItems(
+  sessions: readonly Session[],
+  contextFor: (session: Session) => string | null,
+  fleet?: ReadonlyMap<string, Session>,
+) {
+  return sessions.flatMap(session => {
+    const dialog = activePaneDialog(session);
+    if (!dialog) return [];
+    const policy = dialogPolicy(dialog);
+    if (policy === "optional" && !fleet?.has(session.id)) return [];
+    return [{
+      kind: "session_dialog" as const,
+      id: `dialog:${session.id}`,
+      policy,
+      session,
+      context: contextFor(session),
+      prompt: dialog.prompt ?? null,
+    }];
+  }).sort((a, b) =>
+    Number(b.policy === "permission") - Number(a.policy === "permission") ||
+    (a.session.name < b.session.name ? -1 : a.session.name > b.session.name ? 1 : a.id < b.id ? -1 : 1));
+}
+
+/** A hook can announce a wait before the session supplies its answerable menu. */
+export function blockedSessionItemId(sessionId: string): string {
+  return `blocked:${sessionId}`;
 }
 
 function controlRequestItems(sessions: readonly Session[]) {
@@ -1205,7 +1395,7 @@ const NOTHING_DISMISSED: ReadonlyMap<string, string> = new Map();
 /**
  * The fold while the operator's dismissals are unknown: still loading, or unreadable for as long
  * as the read keeps failing. Every row that can be dismissed is held back, because drawing one
- * over "nothing dismissed" would bring back rows the operator hid. Session control requests and reports have their
+ * over "nothing dismissed" would bring back rows the operator hid. Required dialogs, session control requests and reports have their
  * own resolution actions and stay available while dismissals load.
  *
  * `rules` is the `inbox-title-bar` flag's: its `categories` leave out a category that is off,
@@ -1220,6 +1410,7 @@ export function foldWhileDismissalsUnknown(
   controlRequestSessions: readonly Session[] = [],
   mutedAuthors?: ReadonlySet<string>,
   rules?: {
+    reviewSessions?: readonly Session[];
     categories?: InboxCategories; inboxRules?: boolean; launchFailureTasks?: readonly Task[];
     voiceReplies?: readonly VoiceReplyItem[]; mutedReplySpeakers?: ReadonlySet<string>;
     focusedInbox?: boolean; pairedReplyIds?: ReadonlySet<string>; replyExpiresBefore?: number;
@@ -1240,6 +1431,8 @@ export function foldWhileDismissalsUnknown(
     ...(rules?.replyExpiresBefore !== undefined ? { replyExpiresBefore: rules.replyExpiresBefore } : {}),
   });
   const requests = inboxCategoryOn(rules?.categories, "sessionControl") ? controlRequestItems(controlRequestSessions) : [];
-  const held = { ...reportFold, items: [...requests, ...reportFold.items], total: requests.length };
+  const dialogs = dialogItems(rules?.reviewSessions ?? controlRequestSessions, session =>
+    session.task?.ensemble ? ensembleRunContext(session.task.ensemble, null) : null);
+  const held = { ...reportFold, items: [...requests, ...dialogs, ...reportFold.items], total: requests.length + dialogs.length };
   return rules?.inboxRules ? { ...held, snoozedStuck: [] } : held;
 }

@@ -7,6 +7,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -280,6 +281,27 @@ export function seedRepo(workspace: string, name: string): string {
   return realpathSync(repo);
 }
 
+function geminiReviewDaemon(home: string): string {
+  // The worker has a deliberately private environment. Give just this daemon a
+  // sibling provider entry point so no test hook or endpoint override ships.
+  const root = join(home, "sdk-fixture");
+  const entry = join(root, "dist/server/index.mjs");
+  const worker = join(root, "dist/repository-mcp");
+  mkdirSync(dirname(entry), { recursive: true });
+  mkdirSync(worker, { recursive: true });
+  copyFileSync(join(REPO_ROOT, "dist/server/index.mjs"), entry);
+  for (const file of readdirSync(join(REPO_ROOT, "dist/server"))) {
+    if (file !== "index.mjs") symlinkSync(join(REPO_ROOT, "dist/server", file), join(dirname(entry), file));
+  }
+  for (const path of ["node_modules", "personas", "skills", "dist/native", "dist/mcp", "dist/copilot", "dist/satellites"]) {
+    symlinkSync(join(REPO_ROOT, path), join(root, path));
+  }
+  symlinkSync(join(REPO_ROOT, "dist/repository-mcp/server.mjs"), join(worker, "server.mjs"));
+  symlinkSync(join(REPO_ROOT, "dist/repository-mcp/provider.mjs"), join(worker, "real-provider.mjs"));
+  copyFileSync(fileURLToPath(new URL("./fake-gemini-review-sdk.mjs", import.meta.url)), join(worker, "provider.mjs"));
+  return entry;
+}
+
 /**
  * Boot the built daemon bundle against a throwaway state dir and wait for `/api/health`.
  *
@@ -316,7 +338,9 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   }
   writeProductAuthorizationBin(home);
   const herdrEnabled = extraEnv.MC_E2E_HERDR === "1";
+  const herdrDesktopEnabled = extraEnv.MC_E2E_HERDR_DESKTOP === "1";
   const piOnLoginShellOnly = extraEnv.MC_E2E_PI_LOGIN_SHELL_ONLY === "1";
+  const ghOnLoginShellWithOlderShim = extraEnv.MC_E2E_GH_LOGIN_SHELL_WITH_OLDER_SHIM === "1";
   const piOnVersionManagerShimOnly =
     extraEnv.MC_E2E_PI_VERSION_MANAGER_SHIM_ONLY === "1";
   const codexOnDaemonPathOnly = extraEnv.MC_E2E_CODEX_ON_DAEMON_PATH_ONLY === "1";
@@ -325,6 +349,8 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   const conductorNodeVersion = extraEnv.MC_E2E_CONDUCTOR_NODE_VERSION;
   const loginShell = join(home, "fake-login-shell");
   const loginPiBin = join(home, "login-bin", "pi");
+  const loginGhBin = join(home, "login-bin", "gh");
+  const shimGhBin = join(home, ".local", "share", "mise", "shims", "gh");
   const versionManagerPiBin = join(home, "tool-data", "mise-shims", "pi");
   const versionManagerRuntimeBin = join(home, "version-manager-runtime-bin");
   const daemonPathBin = join(home, "daemon-path-bin");
@@ -363,7 +389,19 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     mkdirSync(daemonPathBin, { recursive: true });
     writeFakeCodex(join(daemonPathBin, "codex"));
   }
-  if (piOnLoginShellOnly || conductorNodeVersion !== undefined) {
+  if (ghOnLoginShellWithOlderShim) {
+    mkdirSync(dirname(loginGhBin), { recursive: true });
+    copyFileSync(bins.gh, loginGhBin);
+    chmodSync(loginGhBin, 0o755);
+    mkdirSync(dirname(shimGhBin), { recursive: true });
+    writeFileSync(
+      shimGhBin,
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then\n  printf "gh version 2.98.0 (fake)\\n"\nelse\n  exec ' +
+        '"${0%/*}/../../../../bin/gh" "$@"\nfi\n',
+      { mode: 0o755 },
+    );
+  }
+  if (piOnLoginShellOnly || ghOnLoginShellWithOlderShim || conductorNodeVersion !== undefined) {
     if (piOnLoginShellOnly) {
       mkdirSync(dirname(loginPiBin), { recursive: true });
       copyFileSync(bins.pi, loginPiBin);
@@ -578,6 +616,12 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     MC_E2E_WEZTERM_SOCKET: herdrEnabled ? join(home, "wez.sock") : undefined,
     GHOSTTY_BIN: join(home, "missing-ghostty"),
     ITERM_BIN: join(home, "missing-iterm"),
+    // Herdr Desktop and its core, plus the core's socket, so no spec can reach the window or
+    // terminals of a Herdr Desktop installed on the machine running it. Only a spec that sets
+    // MC_E2E_HERDR_DESKTOP gets the fakes, and their socket lives in the disposable home.
+    MISSION_HERDR_APP_BIN: herdrDesktopEnabled ? bins.herdrApp : join(home, "missing-herdr-app"),
+    MISSION_HERDR_CORE_BIN: herdrDesktopEnabled ? bins.herdrCore : join(home, "missing-hc"),
+    HC_SOCKET: join(home, herdrDesktopEnabled ? "hc.sock" : "missing-hc.sock"),
     // The keep-awake provider, redirected at a fake that records its argv. With the
     // override present this daemon is "supported" on any platform - which is the point:
     // Linux CI drives the full manager/route/SSE path, and no test run ever places a
@@ -718,6 +762,20 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     isolatedEnv.MC_E2E_LOGIN_SHELL_PATH =
       `${dirname(loginPiBin)}${delimiter}${dirname(process.execPath)}${delimiter}/usr/bin${delimiter}/bin`;
     delete isolatedEnv.MC_E2E_PI_LOGIN_SHELL_ONLY;
+  } else if (ghOnLoginShellWithOlderShim) {
+    // Both candidates are local fakes. Keep them ahead of the host's real gh even when
+    // resolution picks the wrong version or preserves the inherited order.
+    isolatedEnv.MISSION_GH_BIN = "";
+    isolatedEnv.FLEET_GH_BIN = "";
+    isolatedEnv.HARNESS_GH_BIN = "";
+    isolatedEnv.MISSION_EXECUTABLE_PATHS = "";
+    isolatedEnv.FLEET_EXECUTABLE_PATHS = "";
+    isolatedEnv.HARNESS_EXECUTABLE_PATHS = "";
+    isolatedEnv.MISE_SHIMS_DIR = dirname(shimGhBin);
+    isolatedEnv.PATH = [dirname(shimGhBin), dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter);
+    isolatedEnv.SHELL = loginShell;
+    isolatedEnv.MC_E2E_LOGIN_SHELL_PATH =
+      [dirname(loginGhBin), isolatedEnv.PATH].join(delimiter);
   } else if (piOnVersionManagerShimOnly) {
     delete isolatedEnv.MISSION_PI_BIN;
     isolatedEnv.PATH = `${versionManagerRuntimeBin}${delimiter}/usr/bin${delimiter}/bin`;
@@ -748,7 +806,9 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
         REPO_ROOT, `${process.pid}-${Date.now()}`, extraEnv.MC_E2E_WEZTERM_BOUNDARY === "1",
         extraEnv.MC_E2E_MIXED_EPISODE === "1",
       )
-    : extraEnv.MC_E2E_FEATURE_FLAGS_BUNDLE ?? join(REPO_ROOT, "dist/server/index.mjs");
+    : extraEnv.MC_E2E_GEMINI_REVIEW_SDK === "1"
+      ? geminiReviewDaemon(home)
+      : extraEnv.MC_E2E_FEATURE_FLAGS_BUNDLE ?? join(REPO_ROOT, "dist/server/index.mjs");
 
   // Herdr's host CLI must expose a real socket identity to the WezTerm adapter. The
   // fixture owns its lifetime; the fake CLI only connects and never starts a server.
@@ -759,6 +819,24 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
       weztermSocket.listen(isolatedEnv.MC_E2E_WEZTERM_SOCKET!, resolve);
     });
     weztermSocket.unref();
+  }
+
+  // The fake herdr-core is a process of its own, as the real one is, so the daemon reaches it
+  // only through its socket. The window CLI the daemon execs asks this core for every answer.
+  let herdrDesktopCore: ChildProcess | null = null;
+  if (herdrDesktopEnabled) {
+    herdrDesktopCore = spawn(process.execPath, [bins.herdrCore, "serve", isolatedEnv.HC_SOCKET!, String(process.pid)], {
+      env: isolatedEnv,
+      stdio: "ignore",
+    });
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(isolatedEnv.HC_SOCKET!)) {
+      if (Date.now() > deadline) {
+        herdrDesktopCore.kill("SIGKILL");
+        throw new Error("the fake herdr-core did not open its socket");
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
   }
 
   /** Spawn the daemon bundle and wire its log and exit tracking to the shared state. */
@@ -845,6 +923,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     if (weztermSocket?.listening) {
       await new Promise<void>((resolve) => weztermSocket.close(() => resolve()));
     }
+    herdrDesktopCore?.kill("SIGTERM");
     // Retried past late `git` writers, and through directories the daemon left without a search
     // bit, such as a repository snapshot's removal-slot guard in transit. See `removeDaemonHome`.
     removeDaemonHome(home);

@@ -324,6 +324,12 @@ export const WORKFLOW_RUN_PHASE_STATUSES: Record<
   inspector_reviewed_tree_changed: ["waiting_for_session"],
 };
 
+export const BLOCKED_PHASE_SETTINGS: Partial<Record<WorkflowRunPhase, { label: string; link: string }>> = {
+  inspector_disabled: { label: "Open Trust settings", link: "#/settings/trust" },
+  provider_token_exhausted: { label: "Open model settings", link: "#/settings/models" },
+  command_action_required: { label: "Open workflow settings", link: "#/settings/workflows" },
+};
+
 /**
  * Why a stopped run stopped, as a short clause to hang off its status word.
  *
@@ -557,8 +563,8 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   capture_error: ["error", "code"],
   capture_interrupted: ["error"],
   capturing: [],
-  check_cleanup_unresolved: ["nodeId", "attempts", "error", "attention"],
-  command_action_required: ["nodeId", "attempts", "error"],
+  check_cleanup_unresolved: ["nodeId", "attempts", "error", "attention", "failedAttemptId"],
+  command_action_required: ["nodeId", "attempts", "error", "failedAttemptId"],
   complete: [...PERSONA_VERDICT_KEYS, "label", "completionPolicy"],
   conversation_changed: ["reason"],
   delivery_blocked: ["deliveryId", "reason"],
@@ -580,7 +586,7 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   // Allowed, never required, so a row written before the identity existed keeps decoding.
   image_evidence_capture: ["error", "code", "itemName", "itemClientId", "preparationRecovery"],
   evidence_reconciliation_error: ["submissionId", "error", "preparationRecovery"],
-  infrastructure_error: ["nodeId", "attempts", "error"],
+  infrastructure_error: ["nodeId", "attempts", "error", "transport", "failedAttemptId", "retryAt"],
   provider_token_exhausted: ["nodeId", "error"],
   invalid_version: ["error"],
   missing_workflow_version: ["error"],
@@ -681,6 +687,7 @@ export interface WorkflowRoundLimitBudget {
 /** The withheld check retry a resolved worktree lease lets `resumeClearedCheckCleanup` schedule. */
 export interface WorkflowCheckCleanupBlock {
   nodeId: string;
+  failedAttemptId?: string;
   attempts: number;
   error: string;
   /**
@@ -717,7 +724,6 @@ export interface WorkflowCaptureFailure {
 }
 
 export const WORKFLOW_CAPTURE_REPAIR_LIMIT = 3;
-export const WORKFLOW_PR_DRAFT_PREFLIGHT_REPAIR_LIMIT = 3;
 export const WORKFLOW_MAPPING_RECOVERY_DELAYS = [30_000, 120_000] as const;
 export const WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS = 15 * 60_000;
 export const PULL_REQUEST_DRAFT_MISSING_CODE = "pull_request_draft_missing" as const;
@@ -766,6 +772,9 @@ export function needsPreparationGate(action: ResumptionAction): action is Workfl
 
 export function workflowResumption(record: WorkflowRunLifecycleRecord):
   { action: "session" | "readiness" } | { action: "preparation"; recovery: WorkflowPreparationRecovery } | null {
+  // Keep the historical candidate index readable. Retired waits have manual
+  // recovery only and must never suppress attention or trigger a delivery.
+  if (record.phase === "pull_request_draft_capture" || record.phase === "pull_request_draft_preflight") return null;
   const rule = WORKFLOW_RESUMPTION_RULES.find(r => r.status === record.status && (!r.phase || r.phase === record.phase));
   if (!rule) return null;
   if (!needsPreparationGate(rule.action)) return { action: rule.action };
@@ -780,7 +789,7 @@ export function workflowPreparationRecovery(record: WorkflowRunLifecycleRecord):
 
 export function preparationRecoveryDue(recovery: WorkflowPreparationRecovery, now: number): boolean {
   return recovery.state === "pending"
-    && (recovery.kind === "capture" || recovery.kind === "pr_draft" || (recovery.retryAt !== null && recovery.retryAt <= now));
+    && (recovery.kind === "capture" || (recovery.retryAt !== null && recovery.retryAt <= now));
 }
 
 function readPreparationRecovery(gate: WorkflowJson | null, expectedKind: WorkflowPreparationRecovery["kind"]): WorkflowPreparationRecovery | null {
@@ -812,6 +821,17 @@ function readPreparationRecovery(gate: WorkflowJson | null, expectedKind: Workfl
  * declared - a legacy row, a reason blob, an end node's output - stays readable under
  * `detail`, and every accessor below refuses to hand it to an executable path.
  */
+export type PersonaTransportFailure = "timeout" | "connection";
+
+export type WorkflowInfrastructureFailure = {
+  nodeId: string;
+  error: string;
+  attempts?: number;
+  transport?: PersonaTransportFailure;
+  failedAttemptId: string;
+  retryAt?: number;
+};
+
 export type WorkflowGateDetail =
   | { kind: "none" }
   | { kind: "round_limit"; budget: WorkflowRoundLimitBudget }
@@ -819,6 +839,7 @@ export type WorkflowGateDetail =
   | { kind: "check_cleanup"; block: WorkflowCheckCleanupBlock }
   | { kind: "command_action_required"; block: WorkflowCheckCleanupBlock }
   | { kind: "capture_failure"; failure: WorkflowCaptureFailure }
+  | { kind: "infrastructure_failure"; failure: WorkflowInfrastructureFailure }
   | { kind: "opaque"; detail: WorkflowJson };
 
 export type WorkflowGateDetailKind = WorkflowGateDetail["kind"];
@@ -915,13 +936,14 @@ function roundLimitBudget(detail: { [key: string]: WorkflowJson }): WorkflowRoun
 function checkCleanupBlock(
   detail: { [key: string]: WorkflowJson },
 ): WorkflowCheckCleanupBlock | null {
-  const { nodeId, attempts, error, attention } = detail;
+  const { nodeId, attempts, error, attention, failedAttemptId } = detail;
   if (typeof nodeId !== "string" || nodeId === "") return null;
   if (typeof attempts !== "number" || !Number.isInteger(attempts) || attempts < 1) return null;
   return {
     nodeId,
     attempts,
     error: typeof error === "string" ? error : "",
+    ...(typeof failedAttemptId === "string" && { failedAttemptId }),
     attention: optionalText(attention),
   };
 }
@@ -1023,6 +1045,18 @@ function decodeDetail(
     const block = checkCleanupBlock(own);
     return block ? { kind: "command_action_required", block } : { kind: "opaque", detail: own };
   }
+  if (record.phase === "infrastructure_error" && record.status === "blocked") {
+    const { nodeId, error, attempts, transport, failedAttemptId, retryAt } = own;
+    if (typeof nodeId === "string" && typeof error === "string" && typeof failedAttemptId === "string") {
+      const classified = transport === "timeout" || transport === "connection";
+      return { kind: "infrastructure_failure", failure: {
+        nodeId, error, failedAttemptId,
+        ...(typeof attempts === "number" && { attempts }),
+        ...(classified && { transport }),
+        ...(classified && typeof retryAt === "number" && Number.isSafeInteger(retryAt) && retryAt > 0 && { retryAt }),
+      } };
+    }
+  }
   // Phase-first, like the branch above: `capture_error` and `image_evidence_capture` persist
   // the same two keys, so only the phase tells them apart.
   if (
@@ -1082,6 +1116,11 @@ export function workflowCheckCleanupBlock(
   return lifecycle.executable && lifecycle.detail.kind === "check_cleanup"
     ? lifecycle.detail.block
     : null;
+}
+
+export function workflowInfrastructureFailure(record: WorkflowRunLifecycleRecord): WorkflowInfrastructureFailure | null {
+  const { detail } = decodeWorkflowRunLifecycle(record);
+  return detail.kind === "infrastructure_failure" ? detail.failure : null;
 }
 
 /**

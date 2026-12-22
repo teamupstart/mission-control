@@ -560,9 +560,9 @@ test("the inbox pane survives /clear, and a session that exits tears it down", a
 
 // The launcher's own command carries the inbox words: `inbox` and `check` open the pane and put the
 // keyboard on it, `pane` shows or hides it, and none of them touches the daemon's launcher routes.
-const DISPATCH = (args: string) => ({ command: "mission-dispatch", args, origin: { kind: "composer" }, presentation: { isFullscreen: false, columns: 100 } });
+const DISPATCH = (args: string) => ({ command: "mission-control-dispatch", args, origin: { kind: "composer" }, presentation: { isFullscreen: false, columns: 100 } });
 
-test("/mission-dispatch inbox and check open the pane with the keyboard on it, and pane shows it", async ($, on) => {
+test("/mission-control-dispatch inbox and check open the pane with the keyboard on it, and pane shows it", async ($, on) => {
   const opened: { focus?: boolean }[] = [];
   const clock = world(on, [], opened);
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
@@ -689,5 +689,34 @@ test("a spent run draws the daemon's round figures, as the dashboard counts them
   await clock.settle();
   const ui = await $.ui.mount(pane("terminal"));
   expect(await ui.find({ type: "Text", text: /R16\/15/ })).toBeDefined();
+  await ui.unmount();
+});
+
+test("Needs you shows the stall and runs the daemon's Cancel and open PR in one press", async ($, on) => {
+  const posted: unknown[] = [];
+  const fix = { id: "cancel-and-publish", requestId: "cancel-stop", label: "Cancel and open PR", role: "primary",
+    input: null, confirmation: null, runnable: true, explanation: "" };
+  const run = { ...INBOX.items[1].run, runId: "stalled", status: "waiting_for_pr",
+    attention: { need: "stall", stopKey: "stall", since: 0, cause: "waiting for the pull request" }, fixes: [fix] };
+  const inbox = { ...INBOX, items: [{ ...INBOX.items[0], state: "blocked", pending: undefined, run }] };
+  const clock = world(on, [], [], e => {
+    if (e.url.includes("/dispatch/sessions")) return { ...REGISTRATION, keyboardShortcuts: true };
+    if (e.url.includes("/dispatch/workflow-fixes")) {
+      posted.push(JSON.parse(e.init.body));
+      return { ok: true, fixId: fix.id, runId: run.runId, idempotent: false, status: "cancelled", phase: null };
+    }
+    return e.url.includes("/dispatch/inbox") && !posted.length ? inbox : answer(e.url);
+  });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+  const ui = await $.ui.mount(pane("terminal"));
+  await ui.press({ key: "tab:needs-you" });
+  expect(await ui.find({ type: "Text", text: /waiting for the pull request for .+/ })).toBeDefined();
+  await ui.press({ key: "fix:ask:cancel-and-publish" });
+  await clock.settle();
+  expect(posted).toEqual([{ taskId: "ask", runId: "stalled", fixId: fix.id, requestId: fix.requestId, sessionId: "s1", cwd: "/repo" }]);
+  expect(await ui.find({ type: "Text", text: /waiting for the pull request/ })).toBeUndefined();
   await ui.unmount();
 });

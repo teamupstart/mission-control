@@ -484,6 +484,7 @@ test("global overlays stay mounted on every page, and only one page body renders
     residents: "residents body",
     achievements: "achievements body",
     "voice-practice": "voice-practice body",
+    "work-streams": "work-streams body",
   };
   const pages = Object.keys(bodies) as DashboardPage[];
   for (const page of pages) {
@@ -499,6 +500,7 @@ test("global overlays stay mounted on every page, and only one page body renders
       residents: createElement("main", null, bodies.residents),
       achievements: createElement("main", null, bodies.achievements),
       "voice-practice": createElement("main", null, bodies["voice-practice"]),
+      "work-streams": createElement("main", null, bodies["work-streams"]),
       overlays: createElement("aside", null, "global overlays"),
     }));
     assert.match(html, new RegExp(`${page} body`));

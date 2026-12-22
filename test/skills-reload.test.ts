@@ -20,6 +20,7 @@ function mkSession(over: Partial<Session> = {}): Session {
   return {
     id: "s1",
     agent: "claude",
+    runtime: "terminal",
     name: "work",
     nameSource: "tmux",
     state: "idle",
@@ -301,4 +302,36 @@ test("a Gemini session on agy acp is owed no reload: it reads its skills when it
   } finally {
     transcript.locate = locate;
   }
+});
+
+test("an embedded Claude SDK session is owed no reload: it watches its skill folders live", () => {
+  // Regression for issue #2361: SDK sessions have no pane for `/reload-skills`, and Claude Code
+  // 2.1.341+ watches its skill folders live. Counting or selecting them would promise a reload
+  // the pane-only reloader never sends.
+  const embedded = mkSession({
+    id: "claude-sdk",
+    agent: "claude",
+    runtime: "sdk",
+    terminals: [],
+    hooksSeen: true,
+    startedAt: 0,
+  });
+  assert.equal(pendingReloads([embedded], acks(), mkCfg()), 0);
+  assert.deepEqual(picked([embedded]), []);
+});
+
+test("an embedded Pi SDK session is owed no reload: SDK prompt() does not run /reload", () => {
+  const embedded = mkSession({
+    id: "pi-sdk",
+    agent: "pi",
+    runtime: "sdk",
+    terminals: [],
+    hooksSeen: false,
+    instrumented: false,
+    startedAt: 0,
+  });
+  withPiTranscriptPath("/tmp/pi-sdk.jsonl", () => {
+    assert.equal(pendingReloads([embedded], acks(), mkCfg()), 0);
+    assert.deepEqual(picked([embedded]), []);
+  });
 });

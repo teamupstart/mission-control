@@ -1,3 +1,5 @@
+import { blockedSessionItemId, type SnoozedReminder } from "@shared/inbox/fold.ts";
+import { repoLeaf } from "./format.ts";
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
 import { inboxListPreview } from "@shared/inbox/preview.ts";
 import {
@@ -10,7 +12,7 @@ import {
 import { DEFAULT_INBOX_WRITTEN_DETAIL, type InboxWrittenDetail } from "@shared/inbox/written-detail.ts";
 import type { ReportItem } from "@shared/reports.ts";
 import { replyTitle, type VoiceReplyItem } from "@shared/voice-replies.ts";
-import type { AttentionFold, AttentionItem, SnoozedStuckRow } from "./attention.ts";
+import type { AttentionFold, AttentionItem } from "./attention.ts";
 import type { SnoozedQuestion } from "./review-snooze.ts";
 import { STUCK_RULE_LABELS } from "./stall-actions.ts";
 
@@ -52,9 +54,11 @@ export const ELSEWHERE_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
   "parked_finalization",
 ]);
 
-export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" | "snoozedStuck" | "pinned", string> = {
+export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" | "snoozedReminder" | "pinned", string> = {
   ensemble_decision: "Decision",
   session_reviews: "Question",
+  authoring_card: "Approval",
+  workflow_run: "Workflow run",
   session_control_request: "Permission",
   session_dialog: "Parked on a menu",
   pipeline_commission: "Pipeline",
@@ -63,13 +67,24 @@ export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" |
   session_stuck: "Stuck",
   session_context: "Did not fit",
   parked_finalization: "Stuck finalization",
+  worktree_cleanup: "Worktree cleanup",
   launch_failure: "Did not start",
   voice_replies: "Reply",
   agent_reports: "Report",
   snoozed: "Snoozed",
-  snoozedStuck: "Snoozed",
+  snoozedReminder: "Snoozed",
   pinned: "Report",
 };
+
+export function inboxItemLabel(item: AttentionItem): string {
+  return item.kind === "session_dialog" && item.policy === "permission"
+    ? "Permission request"
+    : INBOX_SPLIT_KIND_LABELS[item.kind];
+}
+
+export function inboxEntryLabel(entry: InboxSplitEntry): string {
+  return entry.type === "item" ? inboxItemLabel(entry.item) : INBOX_SPLIT_KIND_LABELS[entry.type];
+}
 
 interface EntryBase {
   /** Stable across updates of the same thing, so the selection survives a re-fold. */
@@ -98,9 +113,7 @@ export type InboxSplitEntry =
       aliases: readonly string[];
     })
   | (EntryBase & { type: "snoozed"; group: "snoozed"; snoozed: SnoozedQuestion })
-  // A Stuck row set aside with Remind me later, under the `inbox-title-bar` flag. The fold lists
-  // it (`snoozedStuck`) only while its stall persists and the Stuck category is on.
-  | (EntryBase & { type: "snoozedStuck"; group: "snoozed"; stuck: SnoozedStuckRow })
+  | (EntryBase & { type: "snoozedReminder"; group: "snoozed"; reminder: SnoozedReminder })
   | (EntryBase & { type: "pinned"; group: "pinned"; report: ReportItem });
 
 /**
@@ -113,11 +126,12 @@ export function entrySubjectKey(entry: InboxSplitEntry): string | null {
       return entry.report.sessionId;
     case "snoozed":
       return entry.snoozed.session.id;
-    case "snoozedStuck":
-      return entry.stuck.session.id;
+    case "snoozedReminder":
+      return entry.reminder.session.id;
     case "item": {
       const { item } = entry;
       if ("session" in item) return item.session.id;
+      if (item.kind === "authoring_card") return item.review.sessionId;
       if (item.kind === "agent_reports") return item.reports[0]?.sessionId ?? null;
       if (item.kind === "voice_replies") return item.replies.at(-1)?.sessionId ?? item.replies[0]?.sessionId ?? null;
       return null;
@@ -141,8 +155,12 @@ function itemTitle(item: AttentionItem): string {
   switch (item.kind) {
     case "ensemble_decision":
       return "Every candidate has settled";
+    case "workflow_run":
+      return [item.run.workflowName, item.run.repoRoot && repoLeaf(item.run.repoRoot), item.attention.cause].filter(Boolean).join(" · ");
     case "session_reviews":
       return item.reviews[0]?.title ?? "Question";
+    case "authoring_card":
+      return item.review.title;
     case "session_control_request":
       return "Asks to control your other sessions";
     case "session_dialog":
@@ -159,6 +177,10 @@ function itemTitle(item: AttentionItem): string {
       return "Its last turn did not fit the model's context window";
     case "parked_finalization":
       return item.error;
+    case "worktree_cleanup": {
+      const count = item.state.issues.length;
+      return `${count} ${count === 1 ? "worktree needs" : "worktrees need"} your decision`;
+    }
     case "launch_failure":
       return latestLaunchFailure(item.group).error ?? "The dispatch failed without a reason.";
     case "voice_replies":
@@ -169,8 +191,17 @@ function itemTitle(item: AttentionItem): string {
 }
 
 function itemAt(item: AttentionItem): number | null {
+  if (item.kind === "workflow_run") return item.attention.since;
   if (item.kind === "session_stuck") return item.stall.since ?? null;
   if (item.kind === "session_context") return item.notice.at;
+  if (item.kind === "worktree_cleanup") {
+    const earliestDetected = item.state.issues.reduce<number | null>(
+      (min, issue) => (min === null || issue.detectedAt < min ? issue.detectedAt : min),
+      null,
+    );
+    return item.state.qaHistory.at(-1)?.answeredAt ?? earliestDetected ?? item.state.lastSweepAt ?? null;
+  }
+  if (item.kind === "authoring_card") return item.review.createdAt;
   if (item.kind === "launch_failure") return latestLaunchFailure(item.group).launchFailure?.at ?? null;
   return null;
 }
@@ -347,14 +378,15 @@ export function inboxSplitEntries(
     title: entry.review.title,
     at: entry.review.createdAt,
   }));
-  for (const stuck of fold.snoozedStuck ?? []) {
+  const reminders = [...fold.snoozedStuck ?? [], ...fold.snoozedWorkflowRuns ?? []];
+  for (const reminder of reminders.sort((a, b) => a.until - b.until)) {
     later.push({
-      type: "snoozedStuck",
-      key: `snoozed:${stuck.id}`,
+      type: "snoozedReminder",
+      key: `snoozed:${reminder.id}`,
       group: "snoozed",
-      stuck,
-      title: STUCK_RULE_LABELS[stuck.stall.kind],
-      at: stuck.stall.since ?? null,
+      reminder,
+      title: reminder.kind === "workflow_run" ? reminder.run.workflowName : STUCK_RULE_LABELS[reminder.stall.kind],
+      at: reminder.kind === "workflow_run" ? reminder.attention.since : reminder.stall.since ?? null,
     });
   }
   // One row per report: a notification's report the Reports rows already hold (its chain is
@@ -473,6 +505,8 @@ export function inboxStepDelta(
 export interface InboxViewBookmark {
   tab: InboxSplitTab;
   selected: string | null;
+  /** Preserve an expired request's empty pane without replaying the notification. */
+  missedDialog?: boolean;
   detail: boolean;
   listScrollTop: number;
   paneScrollTop: number;
@@ -495,12 +529,16 @@ export interface InboxOpen {
   sessionTargeted?: boolean;
   /** The entry to select when it is listed: the `did not start` figure opens on its newest row. */
   focusEntryKey?: string;
+  /** Each notification click is a new selection. A null key means it already expired. */
+  dialogTarget?: { key: string | null };
   /** Restored split-view state when returning from Settings > Inbox. */
   restoreView?: InboxViewBookmark;
 }
 
 /** Which order `initialSplitKey` picks by, and the review an Answer asked for. */
 export interface InitialSplitOptions {
+  /** A permission notification can only open its own row, even if it vanished after the click. */
+  dialogTarget?: InboxOpen["dialogTarget"];
   /** The review id a session-targeted open asked for: the row keyed `review:<id>`. */
   focusReviewId?: string | null;
   /** A session-targeted open: the asked-for review, the session's first pending item, the top. */
@@ -512,6 +550,7 @@ export interface InitialSplitOptions {
 /** The kinds of row that hold an action for one session (`item.session`). */
 const SESSION_ACTION_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
   "session_reviews",
+  "workflow_run",
   "session_control_request",
   "session_dialog",
   "session_blocked",
@@ -526,7 +565,8 @@ function holdsActionFor(entry: InboxSplitEntry, sessionId: string): boolean {
 }
 
 /**
- * The entry to open first. An entry asked for by key (`focusEntryKey`) wins when it is listed;
+ * A missing notification target leaves the pane empty. For other opens, an entry asked for
+ * by key (`focusEntryKey`) wins when it is listed;
  * otherwise every open uses exactly one of two orders.
  *
  * Session-targeted (`options.sessionTargeted`): the row keyed `review:<focusReviewId>` when one
@@ -544,6 +584,10 @@ export function initialSplitKey(
   openReportId: string | null,
   options: InitialSplitOptions = {},
 ): string | null {
+  if (options.dialogTarget) {
+    const { key } = options.dialogTarget;
+    return entries.some(entry => entry.key === key) ? key : null;
+  }
   if (options.focusEntryKey) {
     const exact = entries.find((entry) =>
       entry.key === options.focusEntryKey
@@ -741,7 +785,7 @@ export interface SplitSelectionChange {
  * asked for. Then a selected row that has left (settled) hands over to its successor in `drawn`,
  * the list as last drawn (`successorKey`); when it was the last row its tab listed and other rows
  * remain, the top row of All, so the inbox moves on rather than showing an empty tab; and an empty
- * selection takes the first row.
+ * selection takes the first row unless the caller is holding it empty for a missing notification.
  */
 export function nextSplitSelection(
   current: SplitSelection,
@@ -751,6 +795,7 @@ export function nextSplitSelection(
   openReportId: string | null,
   /** The chain of the open report, when known; an earlier version of a listed chain finds its row. */
   openRootId: string | null = null,
+  autoSelectFirst = true,
 ): SplitSelectionChange | null {
   let { selected } = current;
   let changed = false;
@@ -774,6 +819,11 @@ export function nextSplitSelection(
   const keys = listed.map((entry) => entry.key);
   let emptied = false;
   if (selected !== null && !keys.includes(selected)) {
+    // The hook can precede the menu. Keep the operator on the same wait when its
+    // verified choices arrive, even if there are other rows below it.
+    const dialog = listed.find(entry => entry.type === "item" && entry.item.kind === "session_dialog" &&
+      blockedSessionItemId(entry.item.session.id) === selected);
+    if (dialog) return { selection: { selected: dialog.key, seenOpenReportId: openReportId }, movedOn: false, showAll, emptied };
     selected = successorKey(drawn, selected, keys);
     if (selected === null && all.length > 0) {
       selected = all[0]!.key;
@@ -782,7 +832,7 @@ export function nextSplitSelection(
     movedOn = selected !== null;
     emptied = all.length === 0;
     changed = true;
-  } else if (selected === null && keys.length > 0) {
+  } else if (selected === null && autoSelectFirst && keys.length > 0) {
     selected = keys[0]!;
     changed = true;
   }

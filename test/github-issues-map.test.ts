@@ -177,6 +177,57 @@ test("copyLabels off files the task with none of the issue's tags", () => {
   assert.deepEqual(candidateFrom(ISSUE, cfg({ copyLabels: false }), ctx)!.labels, []);
 });
 
+test("GitHub task kinds match whole labels case-insensitively in rule order, independent of copying", () => {
+  for (const copyLabels of [false, true]) {
+    for (const [names, kind] of [
+      [["FEATURE", "BuG"], "bugfix"],
+      [["bug", "FEATURE"], "bugfix"],
+      [["documentation", "Enhancement"], "ship"],
+      [["Feature"], "ship"],
+      [["Documentation"], "document"],
+      [["Type: Bug", "bug report", " bug "], undefined],
+      [[], undefined],
+    ] as const) {
+      const labels = names.map(name => ({ name }));
+      const candidate = candidateFrom({ ...ISSUE, labels }, cfg({ copyLabels }), ctx)!;
+      assert.equal(candidate.kind, kind);
+      assert.deepEqual(candidate.labels, copyLabels ? [...names] : []);
+    }
+  }
+});
+
+test("custom mappings replace the starter rules and can be disabled", () => {
+  const rules = [{ label: "Type: Bug", kind: "scout" as const }];
+  assert.equal(candidateFrom(ISSUE, cfg({ kindMapping: { enabled: true, rules } }), ctx)!.kind, "scout");
+  assert.equal(candidateFrom(ISSUE, cfg({ kindMapping: { enabled: false, rules } }), ctx)!.kind, undefined);
+  assert.equal(candidateFrom(ISSUE, cfg({ kindMapping: { enabled: true, rules: [] } }), ctx)!.kind, undefined);
+  assert.equal(GithubIssuesConfigSchema.safeParse({
+    kindMapping: { rules: [...rules, { label: " type: BUG ", kind: "ship" }] },
+  }).success, false);
+  assert.equal(GithubIssuesConfigSchema.safeParse({
+    kindMapping: { rules: [{ label: "chat", kind: "chat" }] },
+  }).success, false);
+});
+
+test("GitHub kind mapping schema enforces label length and rule count boundaries", () => {
+  const maxLabel = "a".repeat(100);
+  const validRule = { label: maxLabel, kind: "ship" };
+  assert.equal(GithubIssuesConfigSchema.parse({
+    kindMapping: { rules: [validRule] },
+  }).kindMapping.rules[0]?.label, maxLabel);
+  for (const label of ["", " \t ", "a".repeat(101)]) {
+    assert.equal(GithubIssuesConfigSchema.safeParse({
+      kindMapping: { rules: [{ ...validRule, label }] },
+    }).success, false, `invalid label length after trimming: ${label.trim().length}`);
+  }
+
+  const rules = Array.from({ length: 100 }, (_, index) => ({ label: `label-${index}`, kind: "ship" }));
+  assert.deepEqual(GithubIssuesConfigSchema.parse({ kindMapping: { rules } }).kindMapping.rules, rules);
+  assert.equal(GithubIssuesConfigSchema.safeParse({
+    kindMapping: { rules: [...rules, { label: "overflow", kind: "ship" }] },
+  }).success, false);
+});
+
 test("an issue with no body still says something rather than nothing", () => {
   const c = candidateFrom({ ...ISSUE, body: "" }, cfg(), ctx)!;
   assert.match(c.intent, /no description/);

@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
+import { monitorEventLoopDelay, type IntervalHistogram } from "node:perf_hooks";
 import { conversationLine } from "./conversation-answer.ts";
 import { VOICE_SPEECH_STOP_UNCONFIRMED, type VoiceCapability } from "@shared/voice.ts";
 import {
-  VOICE_SPEECH_CONFIRM_LIMIT_MS, VOICE_SPEECH_END_MARGIN_MS, VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS, VOICE_SPEECH_PREPARE_LIMIT_MS,
-  VOICE_SPEECH_START_LIMIT_MS, VOICE_SPEECH_SYSTEM_LIMIT_MS, synthesisTimeoutMs,
+  VOICE_SPEECH_CONFIRM_LIMIT_MS, VOICE_SPEECH_END_MARGIN_MS, VOICE_SPEECH_PART_SYNTHESIS_ATTEMPTS, VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS,
+  VOICE_SPEECH_PREPARE_LIMIT_MS, VOICE_SPEECH_STALL_GRACE_MS, VOICE_SPEECH_STALL_THRESHOLD_MS, VOICE_SPEECH_START_LIMIT_MS,
+  VOICE_SPEECH_SYSTEM_LIMIT_MS, synthesisTimeoutMs,
   type SpeakDirective, type SpeakerOverlayState, type VoiceSpeechJob, type VoiceSpeechState,
   captionTiming, captionWordOffsets, SPEAKER_HOLD_MS, SPEAKER_FADE_MS, type SpeechPartId, type VoiceSpeechVoice,
 } from "@shared/voice-speech.ts";
@@ -46,6 +48,8 @@ interface SpeechDeps {
   wallNow?(): number;
   setTimer?(fn: () => void, ms: number): unknown;
   clearTimer?(timer: unknown): void;
+  /** Peak daemon event-loop stall (ms) observed since the current deadline was armed. */
+  eventLoopStallMs?(): number;
   /**
    * Where a job can play now. An announcement names its own voice; null when it cannot be heard.
    * `parts` says the listener plays a job as ordered parts (`audioParts` in its hello).
@@ -106,6 +110,8 @@ export interface AnnouncementJob {
    */
   speaker: string;
   conversation?: string;
+  /** Question exchanges never project review or proposal text into global captions. */
+  privateExchange?: boolean;
   playbackStarted?(id: string, atUs?: number): void;
   /** The speaker's display name, for the held list when the roster knows no call sign for it. */
   speakerName?: string;
@@ -212,6 +218,8 @@ interface Playback {
   wordStartsMs?: number[];
   timingReceipt?: TimingReceipt;
   playBy?: number;
+  /** One-shot grace already granted after a daemon event-loop stall in the current playback phase. */
+  playStallExtended?: boolean;
   /** A confirmed ordinary turn delayed the first microphone pause acknowledgment. */
   waitingForPause?: boolean;
   /** A failed hold release moves the job to stopping, hiding its prior start state. */
@@ -224,6 +232,8 @@ interface Playback {
   speed?: number;
   unanswered?: boolean;
   confirmBy?: number;
+  /** One-shot grace already granted after a daemon event-loop stall while awaiting stop confirmation. */
+  confirmStallExtended?: boolean;
   onStop?: "failed" | "stopped" | "timed-out" | "finished";
   announcement?: AnnouncementJob;
   /** The manager chose to retire this announcement unheard: its outcome is `dropped`. */
@@ -269,8 +279,6 @@ const MAX_PENDING_JOBS = 2;
 const MAX_PENDING_ANNOUNCEMENTS = 3;
 /** Synthesis attempts for one announcement: a transient failure retries once, before handoff only. */
 const ANNOUNCEMENT_ATTEMPTS = 2;
-/** Synthesis attempts for each later part of a multi-part job while playback stays active. */
-const PART_SYNTHESIS_ATTEMPTS = 2;
 
 function synthesisFailureReason(error: unknown): "timeout" | "error" {
   return typeof error === "object" && error !== null && "name" in error
@@ -331,6 +339,8 @@ function captionCutoff(elapsedMs: number, starts?: number[], pcmStartsMs?: numbe
   return timing.times.length ? { spokenWords: timing.countAt(elapsedMs), matchedWords: timing.matched } : {};
 }
 
+const STALL_PROBE_INTERVAL_MS = 50;
+
 export class VoiceSpeechManager {
   readonly announced = new Set<string>();
   lastAudition: VoiceSpeechState["lastAudition"] = null;
@@ -346,6 +356,11 @@ export class VoiceSpeechManager {
   private unknown = false;
   private enabled = true;
   private readonly synth: VoiceSynthesizer;
+  private loopDelay?: IntervalHistogram;
+  private loopDelayEnabled = false;
+  private stallBeatTimer?: ReturnType<typeof setInterval>;
+  private lastLoopBeatNs?: bigint;
+  private peakBeatGapMs = 0;
 
   constructor(private readonly deps: SpeechDeps) {
     this.synth = deps.synthesizer ?? unavailable;
@@ -391,13 +406,14 @@ export class VoiceSpeechManager {
       return { playbackRevision: this.playbackRevision, captions, current: null, ...stop };
     }
     const name = item.callSign ?? nameOf(item.announcement);
+    const showText = captions && !item.announcement.privateExchange;
     const id = speechPartId(item);
     // Analyse once, only for a captioned part with missing listener timings.
-    if (captions && item.wav && !item.pcmStartsMs) {
+    if (showText && item.wav && !item.pcmStartsMs) {
       const count = captionWordOffsets(partText(item)).length;
       item.pcmStartsMs = count > (item.wordStartsMs?.length ?? 0) ? pcmCaptionStarts(item.wav, count) : [];
     }
-    const caption = captions && job.durationMs !== null ? {
+    const caption = showText && job.durationMs !== null ? {
       ...id,
       text: partText(item),
       ...(item.pcmStartsMs && item.pcmStartsMs.length > (item.wordStartsMs?.length ?? 0) && { pcmStartsMs: item.pcmStartsMs }),
@@ -416,6 +432,7 @@ export class VoiceSpeechManager {
     if (!enabled) {
       this.stopAll(undefined, "voice-off");
       for (const item of this.items()) this.clear(item);
+      this.stopStallMonitor();
       this.synth.stop();
     } else if (this.held) {
       for (const item of this.items()) if (!item.unanswered) this.confirm(item);
@@ -983,7 +1000,7 @@ export class VoiceSpeechManager {
       if (reason === "timeout") controller.abort(new DOMException("Part synthesis timed out", "TimeoutError"));
       if (!this.jobs.has(job.id) || job.state === "stopping") return;
       const active = !item.endAfterPart && (!item.announcement || item.announcement.valid(item.delivered));
-      const willRetry = active && attempt < PART_SYNTHESIS_ATTEMPTS;
+      const willRetry = active && attempt < VOICE_SPEECH_PART_SYNTHESIS_ATTEMPTS;
       this.logSynthesisFailure(item, {
         part: partNumber, parts: totalParts, text, speed, attempt, reason,
         elapsedMs: Math.max(0, Math.round(this.deps.now() - startedAt)),
@@ -1212,7 +1229,9 @@ export class VoiceSpeechManager {
 
   private finish(item: Playback, state: "stopped" | "timed-out" | "failed" | "finished", terminalTime?: () => number | undefined) {
     this.endSpeakerPart(item, state === "finished");
-    if (item.confirmBy !== undefined && this.deps.now() >= item.confirmBy) this.missedConfirmation(item);
+    if (item.confirmBy !== undefined && this.deps.now() >= item.confirmBy) {
+      if (!this.extendConfirmForStall(item)) this.missedConfirmation(item);
+    }
     const wasFirst = item.job === this.live;
     if (item.hold && !this.releaseHold(item.hold)) {
       item.job.state = "stopping";
@@ -1230,6 +1249,7 @@ export class VoiceSpeechManager {
     this.abandonNext(item);
     item.job.state = state;
     this.jobs.delete(item.job.id);
+    if (this.jobs.size === 0) this.stopStallMonitor();
     if (item.handoff) {
       const monotonic = this.deps.now();
       const ended = (this.deps.wallNow ?? Date.now)();
@@ -1330,12 +1350,105 @@ export class VoiceSpeechManager {
     try { item.announcement.settled(outcome, atUs); } catch { /* A producer's bookkeeping cannot break playback. */ }
   }
 
+  private resetStallMonitor() {
+    if (this.deps.eventLoopStallMs || this.deps.setTimer) return;
+    if (!this.loopDelay) this.loopDelay = monitorEventLoopDelay({ resolution: 20 });
+    if (!this.loopDelayEnabled) {
+      this.loopDelay.enable();
+      this.loopDelayEnabled = true;
+    }
+    this.loopDelay.reset();
+    this.peakBeatGapMs = 0;
+    // Measure real event-loop stall time with process.hrtime.bigint() (same OS monotonic clock as
+    // monitorEventLoopDelay) so logical performance.now() mocks cannot synthesize fake stalls.
+    this.lastLoopBeatNs = process.hrtime.bigint();
+    if (!this.stallBeatTimer) {
+      this.stallBeatTimer = setInterval(() => {
+        const nowNs = process.hrtime.bigint();
+        if (this.lastLoopBeatNs !== undefined) {
+          const gapMs = Number(nowNs - this.lastLoopBeatNs) / 1e6 - STALL_PROBE_INTERVAL_MS;
+          this.peakBeatGapMs = Math.max(this.peakBeatGapMs, Math.max(0, gapMs));
+        }
+        this.lastLoopBeatNs = nowNs;
+      }, STALL_PROBE_INTERVAL_MS);
+      this.stallBeatTimer.unref();
+    }
+  }
+
+  private stopStallMonitor() {
+    if (this.loopDelay && this.loopDelayEnabled) {
+      this.loopDelay.disable();
+      this.loopDelayEnabled = false;
+    }
+    if (this.stallBeatTimer) {
+      clearInterval(this.stallBeatTimer);
+      this.stallBeatTimer = undefined;
+    }
+    this.lastLoopBeatNs = undefined;
+    this.peakBeatGapMs = 0;
+  }
+
+  private observedStallMs(expectedAt?: number) {
+    const inFlightStall = this.lastLoopBeatNs === undefined
+      ? 0
+      : Math.max(0, Number(process.hrtime.bigint() - this.lastLoopBeatNs) / 1e6 - STALL_PROBE_INTERVAL_MS);
+    const loopStall = this.deps.eventLoopStallMs
+      ? this.deps.eventLoopStallMs()
+      : Math.max(
+          this.loopDelayEnabled && this.loopDelay ? this.loopDelay.max / 1e6 : 0,
+          this.peakBeatGapMs,
+          inFlightStall,
+        );
+    const overshoot = expectedAt === undefined ? 0 : Math.max(0, this.deps.now() - expectedAt);
+    return Math.max(loopStall, overshoot);
+  }
+
+  private extendPlaybackForStall(item: Playback, expectedAt?: number): boolean {
+    if (item.playStallExtended || item.job.state === "stopping" || !this.jobs.has(item.job.id)) return false;
+    const stallMs = this.observedStallMs(expectedAt);
+    if (stallMs < VOICE_SPEECH_STALL_THRESHOLD_MS) return false;
+    item.playStallExtended = true;
+    item.playBy = this.deps.now() + VOICE_SPEECH_STALL_GRACE_MS;
+    this.resetStallMonitor();
+    console.warn(
+      `[voice] speech deadline extended phase=${item.job.state} lagMs=${Math.round(stallMs)} ` +
+      `graceMs=${VOICE_SPEECH_STALL_GRACE_MS} part=${item.part ?? 1}/${item.parts?.length ?? 1} job=${item.job.id}`,
+    );
+    this.arm(item, VOICE_SPEECH_STALL_GRACE_MS, () => this.stop(item.job.id, "timed-out"));
+    return true;
+  }
+
+  private extendConfirmForStall(item: Playback, expectedAt?: number): boolean {
+    if (item.confirmStallExtended || item.unanswered || !this.jobs.has(item.job.id)) return false;
+    const stallMs = this.observedStallMs(expectedAt);
+    if (stallMs < VOICE_SPEECH_STALL_THRESHOLD_MS) return false;
+    item.confirmStallExtended = true;
+    item.confirmBy = this.deps.now() + VOICE_SPEECH_STALL_GRACE_MS;
+    this.resetStallMonitor();
+    console.warn(
+      `[voice] speech deadline extended phase=stopping lagMs=${Math.round(stallMs)} ` +
+      `graceMs=${VOICE_SPEECH_STALL_GRACE_MS} part=${item.part ?? 1}/${item.parts?.length ?? 1} job=${item.job.id}`,
+    );
+    if (this.enabled) this.arm(item, VOICE_SPEECH_STALL_GRACE_MS, () => this.missedConfirmation(item));
+    return true;
+  }
+
   private confirm(item: Playback) {
-    item.confirmBy ??= this.deps.now() + VOICE_SPEECH_CONFIRM_LIMIT_MS;
+    if (item.confirmBy === undefined) {
+      item.confirmBy = this.deps.now() + VOICE_SPEECH_CONFIRM_LIMIT_MS;
+      item.confirmStallExtended = false;
+    }
     if (!this.enabled) return;
     const remaining = item.confirmBy - this.deps.now();
-    if (remaining <= 0) this.missedConfirmation(item);
-    else this.arm(item, remaining, () => this.missedConfirmation(item));
+    if (remaining <= 0) {
+      if (!this.extendConfirmForStall(item)) this.missedConfirmation(item);
+    } else {
+      this.resetStallMonitor();
+      const expectedAt = item.confirmBy;
+      this.arm(item, remaining, () => {
+        if (!this.extendConfirmForStall(item, expectedAt)) this.missedConfirmation(item);
+      });
+    }
   }
   private missedConfirmation(item: Playback) {
     if (item.unanswered) return;
@@ -1349,10 +1462,16 @@ export class VoiceSpeechManager {
   }
   private armPlayback(item: Playback, ms: number) {
     item.playBy = this.deps.now() + ms;
-    this.arm(item, ms, () => this.stop(item.job.id, "timed-out"));
+    item.playStallExtended = false;
+    this.resetStallMonitor();
+    const expectedAt = item.playBy;
+    this.arm(item, ms, () => {
+      if (!this.extendPlaybackForStall(item, expectedAt)) this.stop(item.job.id, "timed-out");
+    });
   }
   private checkPlaybackDeadline(item: Playback) {
     if (item.playBy !== undefined && item.job.state !== "stopping" && this.deps.now() >= item.playBy) {
+      if (this.extendPlaybackForStall(item)) return;
       this.stop(item.job.id, "timed-out");
     }
   }
@@ -1362,6 +1481,7 @@ export class VoiceSpeechManager {
   }
   dispose() {
     this.clearAlignment();
+    this.stopStallMonitor();
     for (const item of this.items()) {
       this.clear(item);
       item.synthesis?.abort();

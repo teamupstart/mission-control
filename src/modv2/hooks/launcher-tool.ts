@@ -9,7 +9,7 @@ import { DEFAULT_TASK_KIND, type TaskKind } from "@shared/types.ts";
 
 /**
  * The kind proposed: the one named when the launcher offers it, else the recommendation, else the
- * default. `/mission-dispatch` with a brief and no kind picks its steps the same way.
+ * default. `/mission-control-dispatch` with a brief and no kind picks its steps the same way.
  */
 export function kindFor(named: unknown, words: string): TaskKind {
   const offered = HOME_DISPATCH_OFFERED_KINDS.find((kind) => kind === named);

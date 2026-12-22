@@ -5,7 +5,10 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { Locator, Page } from "@playwright/test";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import type { Task } from "../../src/shared/types.ts";
+import type { SourceSyncResolutionTarget, SourceSyncReview } from "../../src/shared/task-source-sync.ts";
+import type { TaskSourcesView } from "../../src/shared/task-source.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { GITHUB_KIND_MAPPING_EDITOR_FLAG_ID, TASK_SOURCE_SYNC_REVIEW_FLAG_ID } from "../../src/shared/feature-flag-registry.ts";
 
 const original = { number: 17, title: "Imported issue", body: "Original remote description",
   url: "https://github.com/acme/demo/issues/17", labels: [{name:"triage"}], discoverable: true };
@@ -21,14 +24,18 @@ async function sweep(page: Page) {
 async function tasks(page: Page, daemon: DaemonHandle): Promise<Task[]> {
   return (await page.request.get(`${daemon.baseURL}/api/tasks`)).json();
 }
-async function configure(page: Page, daemon: DaemonHandle) {
+async function configure(page: Page, daemon: DaemonHandle, options: { maxPerSweep?: number; keepUpdated?: boolean; otherSource?: boolean } = {}) {
   upstream(daemon);
-  const res = await page.request.put(`${daemon.baseURL}/api/task-sources/config`,{data:{revision: await taskSourcesRevision(page, daemon), sources:[{
-    id:"s",kind:"github-issues",label:"Sync test issues",repoRoot:daemon.repo,enabled:false,config:{repo:"acme/demo"},
-  }]}});
+  const { otherSource, ...syncOptions } = options;
+  const source = {
+    id:"s",kind:"github-issues",label:"Sync test issues",repoRoot:daemon.repo,enabled:false,config:{repo:"acme/demo"},...syncOptions,
+  };
+  const sources = [source];
+  if (otherSource) sources.push({ ...source, id: "other", label: "Other issues", config: { repo: "acme/other" } });
+  const res = await page.request.put(`${daemon.baseURL}/api/task-sources/config`,{data:{revision: await taskSourcesRevision(page, daemon), sources}});
   expect(res.ok()).toBe(true);
   await page.goto(`${daemon.baseURL}/#/settings/task-sources`);
-  await expect(page.getByRole("checkbox",{name:"Keep imported backlog tasks updated"})).not.toBeChecked();
+  await expect(page.getByRole("checkbox",{name:"Keep imported backlog tasks updated"})).toBeChecked({ checked: options.keepUpdated ?? false });
 }
 async function enable(page: Page, daemon: DaemonHandle) {
   // A previous uncheck may still be saving. A GET can briefly see the earlier true value
@@ -287,4 +294,632 @@ test("an upstream blocking-link change that overlaps a local dependency edit is 
   expect(resolved!.dependencies).toMatchObject([{ type: "source", externalId: "acme/infra#98" }]);
   expect(resolved!.dependencies).toHaveLength(1);
   expect((await sweep(page)).sync.unchanged).toBe(1);
+});
+
+test("GitHub label rules apply without Copy labels and show kind conflicts", async ({ page, daemon }) => {
+  await configure(page, daemon);
+  const advanced = page.getByText("Advanced", { exact: true });
+  const mapping = page.getByRole("checkbox", { name: "Map GitHub labels to task kinds" });
+  await expect(advanced).toHaveCount(0);
+  await expect(mapping).toHaveCount(0);
+  expect((await page.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: GITHUB_KIND_MAPPING_EDITOR_FLAG_ID, enabled: true },
+  })).ok()).toBe(true);
+  await advanced.click();
+  await expect(mapping).toBeChecked();
+  await expect(page.getByRole("combobox", { name: "Task kind for bug", exact: true })).toHaveValue("bugfix");
+  const copyLabels = page.getByRole("checkbox", { name: /Copy the issue/ });
+  const copySaved = page.waitForResponse(r => r.url().endsWith("/api/task-sources/config") && r.request().method() === "PUT");
+  await copyLabels.uncheck();
+  expect((await copySaved).ok()).toBe(true);
+  await enable(page, daemon);
+  upstream(daemon, { labels: [{ name: "feature" }, { name: "BUG" }] });
+  await sweep(page);
+  const [imported] = await tasks(page, daemon);
+  expect(imported).toMatchObject({ kind: "bugfix", labels: [] });
+
+  const feature = page.getByRole("combobox", { name: "Task kind for feature", exact: true });
+  const edited = page.waitForResponse(r => r.url().endsWith("/api/task-sources/config") && r.request().method() === "PUT");
+  await feature.selectOption("plan");
+  expect((await edited).ok()).toBe(true);
+  await page.reload();
+  await advanced.click();
+  await expect(feature).toHaveValue("plan");
+  const evidence = process.env.MC_E2E_EVIDENCE ? artifactsDir("task-source-kind-mapping-shared-validation") : null;
+  const editor = page.locator("details").filter({ has: mapping });
+  if (evidence) {
+    mkdirSync(evidence, { recursive: true });
+    await editor.screenshot({ path: `${evidence}advanced-mapping.png` });
+  }
+
+  expect((await page.request.post(`${daemon.baseURL}/api/tasks/${imported!.id}/update`, { data: { kind: "document" } })).ok()).toBe(true);
+  upstream(daemon, { labels: [{ name: "feature" }], discoverable: false });
+  expect((await sweep(page)).sync.conflicted).toBe(1);
+  const review = page.getByRole("article", { name: "Source update for acme/demo#17" });
+  await expect(review.getByText("Kind: document", { exact: true })).toBeVisible();
+  await expect(review.getByText("Kind: plan", { exact: true })).toBeVisible();
+  if (evidence) {
+    await review.screenshot({ path: `${evidence}kind-conflict.png` });
+  }
+  await review.getByRole("button", { name: "Use source", exact: true }).click();
+  await expect(review).toHaveCount(0);
+  expect(await tasks(page, daemon)).toMatchObject([{ id: imported!.id, kind: "plan", labels: [] }]);
+
+  async function saveRuleChange(action: () => Promise<void>) {
+    const response = page.waitForResponse(r => r.url().endsWith("/api/task-sources/config") && r.request().method() === "PUT");
+    await action();
+    expect((await response).ok()).toBe(true);
+  }
+  const documentation = page.getByRole("textbox", { name: "GitHub label documentation", exact: true });
+  await saveRuleChange(async () => {
+    await documentation.fill(" docs-only ");
+    await documentation.press("Enter");
+  });
+  await page.reload();
+  await advanced.click();
+  const renamed = page.getByRole("textbox", { name: "GitHub label docs-only", exact: true });
+  await expect(renamed).toHaveValue("docs-only");
+  await expect(documentation).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Task kind for docs-only", exact: true })).toHaveValue("document");
+
+  for (const [value, message] of [
+    ["  ", "Enter a GitHub label name."],
+    ["bUg", "This label already has a rule."],
+  ] as const) {
+    await renamed.fill(value);
+    await renamed.press("Enter");
+    await expect(editor.getByRole("alert")).toHaveText(message);
+    await expect(renamed).toHaveValue("docs-only");
+  }
+  if (evidence) {
+    await page.mouse.move(0, 0);
+    await editor.screenshot({ path: `${evidence}advanced-label-validation.png` });
+  }
+  await page.reload();
+  await advanced.click();
+  const ruleGroup = page.getByRole("group", { name: "Ordered label rules" });
+  await expect(ruleGroup.getByRole("textbox")).toHaveCount(4);
+  await expect(page.getByRole("textbox", { name: "GitHub label bug", exact: true })).toHaveValue("bug");
+  await expect(renamed).toHaveValue("docs-only");
+  await expect(ruleGroup.getByRole("button", { name: "Move bug up", exact: true })).toBeDisabled();
+  await expect(ruleGroup.getByRole("button", { name: "Move docs-only down", exact: true })).toBeDisabled();
+
+  await page.getByRole("button", { name: "+ Add rule", exact: true }).click();
+  await page.getByRole("textbox", { name: "New GitHub label" }).fill("Type: Bug");
+  await saveRuleChange(() => page.getByRole("button", { name: "Add rule", exact: true }).click());
+  await saveRuleChange(() => page.getByRole("button", { name: "Move Type: Bug up", exact: true }).click());
+  const ruleKinds = ruleGroup.getByRole("combobox");
+  await expect(ruleKinds.nth(3)).toHaveAccessibleName("Task kind for Type: Bug");
+  const moveDown = ruleGroup.getByRole("button", { name: "Move Type: Bug down", exact: true });
+  await saveRuleChange(() => moveDown.click());
+  await expect(ruleKinds.nth(4)).toHaveAccessibleName("Task kind for Type: Bug");
+  await expect(moveDown).toBeDisabled();
+  await saveRuleChange(() => page.getByRole("button", { name: "Remove Type: Bug rule" }).click());
+  await expect(ruleKinds).toHaveCount(4);
+  await saveRuleChange(() => ruleGroup.getByRole("button", { name: "Move feature up", exact: true }).click());
+  await expect(ruleKinds.first()).toHaveAccessibleName("Task kind for feature");
+  await saveRuleChange(() => page.getByRole("button", { name: "Reset to defaults" }).click());
+  await page.reload();
+  await advanced.click();
+  await expect(ruleKinds).toHaveCount(4);
+  const starterRules = [
+    ["bug", "bugfix"],
+    ["feature", "ship"],
+    ["enhancement", "ship"],
+    ["documentation", "document"],
+  ] as const;
+  for (const [index, [label, kind]] of starterRules.entries()) {
+    const field = ruleGroup.getByRole("textbox").nth(index);
+    await expect(field).toHaveValue(label);
+    await expect(ruleKinds.nth(index)).toHaveAccessibleName(`Task kind for ${label}`);
+    await expect(ruleKinds.nth(index)).toHaveValue(kind);
+  }
+  await expect(renamed).toHaveCount(0);
+  await expect(ruleGroup.getByRole("button", { name: "Move bug up", exact: true })).toBeDisabled();
+  await expect(ruleGroup.getByRole("button", { name: "Move documentation down", exact: true })).toBeDisabled();
+  if (evidence) {
+    await page.mouse.move(0, 0);
+    await editor.screenshot({ path: `${evidence}starter-rules-restored.png` });
+  }
+
+  await saveRuleChange(() => mapping.uncheck());
+  await expect(feature).toBeDisabled();
+  await expect(page.getByText("Label mapping off", { exact: true })).toBeVisible();
+  expect((await sweep(page)).sync.unchanged).toBe(1);
+  expect(await tasks(page, daemon)).toMatchObject([{ id: imported!.id, kind: "plan" }]);
+});
+
+const batchPath = "**/api/task-sources/s/sync/resolve";
+
+async function enableSyncReview(page: Page, daemon: DaemonHandle) {
+  const response = await page.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: TASK_SOURCE_SYNC_REVIEW_FLAG_ID, enabled: true },
+  });
+  expect(response.ok()).toBe(true);
+}
+
+test("the Sync review tab resolves a selection and reports a stale review before keeping the rest", async ({ page, daemon }) => {
+  await page.setViewportSize({ width: 1440, height: 920 });
+  await configure(page, daemon, { maxPerSweep: 50 });
+  const issues = Array.from({ length: 39 }, (_, index) => {
+    const number = 17 + index;
+    return { ...original, number, title: `Imported issue ${number}`, url: `https://github.com/acme/demo/issues/${number}` };
+  });
+  const writeIssues = (data: typeof issues) => writeFileSync(daemon.ghIssuesPath, JSON.stringify(data));
+  writeIssues(issues);
+  await sweep(page);
+  await enable(page, daemon);
+  const imported = await tasks(page, daemon);
+  expect(imported).toHaveLength(39);
+  const taskFor = (number: number) => imported.find(task => task.source?.externalId === `acme/demo#${number}`)!;
+  const editIntent = async (number: number, intent: string) => {
+    expect((await page.request.post(`${daemon.baseURL}/api/tasks/${taskFor(number).id}/update`, { data: { intent } })).ok()).toBe(true);
+  };
+  for (const issue of issues.slice(0, 13)) await editIntent(issue.number, `Local notes for ${issue.number}`);
+  writeIssues(issues.filter(issue => issue.number !== 29).map(issue => issue.number < 29
+    ? { ...issue, title: `Source revision for ${issue.number}`, body: `Source notes for ${issue.number}` }
+    : issue));
+  // The daemon checks up to 25 linked items per sweep, independently of the import cap.
+  await sweep(page);
+  await sweep(page);
+
+  const reviewTab = page.getByRole("tab", { name: /^Sync review/ });
+  await expect(reviewTab).toHaveCount(0);
+  expect((await page.request.post(`${daemon.baseURL}/api/task-sources/s/sync/resolve`, {
+    data: { choice: "local", reviews: [{ taskId: taskFor(17).id, version: "preview-off" }] },
+  })).status()).toBe(404);
+  await enableSyncReview(page, daemon);
+
+  const configuration = page.getByRole("tab", { name: "Configuration", exact: true });
+  await expect(configuration).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("article", { name: /^Source update for/ })).toHaveCount(0);
+  await configuration.focus();
+  await configuration.press("ArrowRight");
+  await expect(reviewTab).toBeFocused();
+  await expect(reviewTab).toHaveAccessibleName("Sync review 13");
+  await expect(reviewTab).toHaveAccessibleDescription("Review updates for linked backlog items");
+
+  const panel = page.getByRole("tabpanel", { name: /^Sync review/ });
+  const selectAll = panel.getByRole("checkbox", { name: "Select all", exact: true });
+  const select = (number: number) => panel.getByRole("checkbox", { name: `Select Imported issue ${number}`, exact: true });
+  const review = (number: number) => panel.getByRole("article", { name: `Source update for acme/demo#${number}`, exact: true });
+  const useSource = panel.getByRole("button", { name: "Use source", exact: true });
+  const keepLocal = panel.getByRole("button", { name: "Keep local", exact: true });
+
+  await expect(panel.getByText(/39 linked backlog items/)).toBeVisible();
+  const queue = panel.getByRole("region", { name: "Pending sync reviews" });
+  expect(await queue.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+  await expect(page.getByRole("checkbox", { name: "Keep imported backlog tasks updated" })).toBeHidden();
+  await expect(useSource).toBeDisabled();
+  await expect(select(29)).toBeDisabled();
+  await expect(review(29).getByText(/Refresh error/)).toBeVisible();
+  await review(17).locator("summary").getByText("Imported issue 17", { exact: true }).click();
+  await expect(review(17).getByText("Local notes for 17", { exact: true })).toBeVisible();
+  await expect(review(17).getByText(/Source notes for 17/)).toBeVisible();
+  await select(17).check();
+  await select(18).check();
+  await expect(selectAll).toBeChecked({ indeterminate: true });
+  await expect(panel.getByText(/2 of 12 selected/)).toBeVisible();
+  const useSourceTip = "Apply the source values to the selected backlog items";
+  await expect(useSource).toHaveAccessibleDescription(useSourceTip);
+  await useSource.hover();
+  await expect(page.locator(".tooltip").filter({ hasText: useSourceTip })).toBeVisible();
+
+  const evidence = process.env.MC_E2E_EVIDENCE ? artifactsDir("task-source-sync") : null;
+  if (evidence) {
+    mkdirSync(evidence, { recursive: true });
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: `${evidence}sync-review-tab.png` });
+  }
+
+  const release = Promise.withResolvers<void>();
+  await page.route(batchPath, async route => {
+    await release.promise;
+    await editIntent(18, "Newer local edit for 18");
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await useSource.click();
+    await expect(panel.getByRole("status")).toHaveText("Resolving reviews… 0 of 2 processed.");
+    await expect(keepLocal).toBeDisabled();
+  } finally {
+    release.resolve();
+  }
+  await expect(panel.getByRole("status")).toHaveText("Resolved 1 of 2 selected reviews.");
+  await expect(panel.getByRole("alert")).toContainText("acme/demo#18");
+  await expect(panel.getByRole("alert")).toContainText("This review changed.");
+  await expect(review(17)).toHaveCount(0);
+  await expect(select(18)).not.toBeChecked();
+  if (evidence) await page.screenshot({ path: `${evidence}sync-review-partial-result.png` });
+
+  await selectAll.check();
+  await expect(select(18)).toBeChecked();
+  await expect(select(19)).toBeChecked();
+  await expect(select(28)).toBeChecked();
+  await expect(select(29)).not.toBeChecked();
+  await keepLocal.click();
+  await expect(panel.getByRole("status")).toHaveText("Resolved 11 of 11 selected reviews.");
+  await expect(panel.getByRole("article")).toHaveCount(1);
+  await expect(review(29)).toBeVisible();
+  await expect(selectAll).toBeDisabled();
+  await expect(useSource).toBeDisabled();
+  await expect(keepLocal).toBeDisabled();
+  const byId = new Map((await tasks(page, daemon)).map(task => [task.id, task]));
+  expect(byId.get(taskFor(17).id)?.intent).toContain("Source notes for 17");
+  expect(byId.get(taskFor(18).id)?.intent).toBe("Newer local edit for 18");
+  for (const { number } of issues.slice(2, 13)) expect(byId.get(taskFor(number).id)?.intent).toBe(`Local notes for ${number}`);
+  await configuration.click();
+  await expect(page.getByRole("checkbox", { name: "Keep imported backlog tasks updated" })).toBeChecked();
+  await expect(page.getByRole("article", { name: /^Source update for/ })).toHaveCount(0);
+});
+
+type BatchRequest = { choice: "source" | "local"; reviews: SourceSyncResolutionTarget[] };
+
+function pendingReviews(count: number): SourceSyncReview[] {
+  return Array.from({ length: count }, (_, index) => {
+    const number = index + 1;
+    const title = `Imported task ${number}`;
+    const local = { title, intent: "Local edits", priority: null, labels: [] };
+    return {
+      taskId: `task-${number}`, sourceId: "s", externalId: `acme/demo#${number}`, title,
+      local, remote: { ...local, intent: "Updated source text" }, conflicts: ["brief"],
+      adoption: false, checkedAt: null, error: null, version: `review-version-${number}`,
+    };
+  });
+}
+
+async function openScriptedSyncQueue(
+  page: Page, daemon: DaemonHandle, queue: { reviews: SourceSyncReview[]; beforeRead?: () => Promise<void> },
+  otherSource = false,
+) {
+  // Script only review state at the HTTP boundary. The built dashboard still owns
+  // selection, chunking and refresh. The real resolver is exercised by the 39-item case.
+  await page.route("**/api/task-sources/config", async route => {
+    if (route.request().method() !== "GET") return route.continue();
+    const response = await route.fetch();
+    const view: TaskSourcesView = await response.json();
+    await queue.beforeRead?.();
+    await route.fulfill({ response, json: { ...view, sync: queue.reviews } });
+  });
+  await enableSyncReview(page, daemon);
+  await configure(page, daemon, { keepUpdated: true, otherSource });
+  await page.getByRole("tab", { name: /^Sync review/ }).press("Enter");
+  const panel = page.getByRole("tabpanel", { name: /^Sync review/ });
+  return {
+    panel,
+    selectAll: panel.getByRole("checkbox", { name: "Select all", exact: true }),
+    useSource: panel.getByRole("button", { name: "Use source", exact: true }),
+    keepLocal: panel.getByRole("button", { name: "Keep local", exact: true }),
+  };
+}
+
+test("Sync review keeps its in-flight guard and partial result across source switches", async ({ page, daemon }) => {
+  const initial = pendingReviews(2);
+  const accepted = initial[0]!;
+  const stale = initial[1]!;
+  const queue = { reviews: initial };
+  const { panel, selectAll, useSource, keepLocal } = await openScriptedSyncQueue(page, daemon, queue, true);
+  const directory = page.getByRole("list", { name: "Configured task sources" });
+  const originalSource = directory.getByRole("button", { name: /^Sync test issues / });
+  const otherSource = directory.getByRole("button", { name: /^Other issues / });
+  const reviewTab = page.getByRole("tab", { name: /^Sync review/ });
+  const status = panel.getByRole("status");
+  const release = Promise.withResolvers<void>();
+  const requests: BatchRequest[] = [];
+  await page.route(batchPath, async route => {
+    requests.push(route.request().postDataJSON());
+    await release.promise;
+    queue.reviews = [stale];
+    await route.fulfill({ json: { results: [
+      { taskId: accepted.taskId, error: null },
+      { taskId: stale.taskId, error: "This review changed." },
+    ] } });
+  });
+
+  try {
+    await selectAll.check();
+    await useSource.click();
+    await expect.poll(() => requests.length).toBe(1);
+    await expect(status).toHaveText("Resolving reviews… 0 of 2 processed.");
+    await otherSource.click();
+    await reviewTab.click();
+    await expect(panel.getByText("No sync reviews waiting.")).toBeVisible();
+    await expect(status).toBeEmpty();
+    await originalSource.click();
+    await reviewTab.click();
+    await expect(status).toHaveText("Resolving reviews… 0 of 2 processed.");
+    await expect(selectAll).toBeDisabled();
+    await expect(panel.getByRole("checkbox", { name: "Select Imported task 2", exact: true })).toBeDisabled();
+    await expect(useSource).toBeDisabled();
+    await expect(keepLocal).toBeDisabled();
+  } finally {
+    release.resolve();
+  }
+
+  const failure = panel.getByRole("alert");
+  await expect(status).toHaveText("Resolved 1 of 2 selected reviews.");
+  await expect(failure).toContainText("acme/demo#2 · This review changed.");
+  await otherSource.click();
+  await originalSource.click();
+  await reviewTab.click();
+  await expect(status).toHaveText("Resolved 1 of 2 selected reviews.");
+  await expect(failure).toContainText("acme/demo#2 · This review changed.");
+  const remaining = panel.getByRole("checkbox", { name: "Select Imported task 2", exact: true });
+  await expect(remaining).toBeEnabled();
+  await expect(remaining).not.toBeChecked();
+  await expect(useSource).toBeDisabled();
+  await expect(keepLocal).toBeDisabled();
+  expect(requests).toEqual([{
+    choice: "source",
+    reviews: initial.map(({ taskId, version }) => ({ taskId, version })),
+  }]);
+});
+
+test("Sync review splits 101 versioned targets into two requests and shows an empty queue", async ({ page, daemon }) => {
+  const initial = pendingReviews(101);
+  const queue = { reviews: initial };
+  const { panel, selectAll, useSource, keepLocal } = await openScriptedSyncQueue(page, daemon, queue);
+  const first = panel.getByRole("checkbox", { name: "Select Imported task 1", exact: true });
+  await first.check();
+  await expect(useSource).toBeEnabled();
+  await expect(keepLocal).toBeEnabled();
+
+  // A newer version arrives through the ordinary config poll before submission.
+  const latest = [{ ...initial[0]!, version: "new-version" }, ...initial.slice(1)];
+  queue.reviews = latest;
+  await expect(first).not.toBeChecked();
+  await expect(useSource).toBeDisabled();
+  await expect(keepLocal).toBeDisabled();
+
+  const requests: BatchRequest[] = [];
+  await page.route(batchPath, async route => {
+    const batch: BatchRequest = route.request().postDataJSON();
+    requests.push(batch);
+    const accepted = new Set(batch.reviews.map(({ taskId }) => taskId));
+    queue.reviews = queue.reviews.filter(({ taskId }) => !accepted.has(taskId));
+    await route.fulfill({ json: { results: batch.reviews.map(({ taskId }) => ({ taskId, error: null })) } });
+  });
+  await selectAll.check();
+  await expect(panel.getByText("101 of 101 selected", { exact: true })).toBeVisible();
+  await first.uncheck();
+  await expect(panel.getByText("100 of 101 selected", { exact: true })).toBeVisible();
+  await expect(selectAll).toBeChecked({ indeterminate: true });
+  await selectAll.check();
+  await selectAll.uncheck();
+  await expect(panel.getByText("0 of 101 selected", { exact: true })).toBeVisible();
+  await expect(first).not.toBeChecked();
+  await expect(useSource).toBeDisabled();
+  await expect(keepLocal).toBeDisabled();
+  await selectAll.check();
+  await useSource.click();
+  await expect(panel.getByRole("status")).toHaveText("Resolved 101 of 101 selected reviews.");
+  const targets = latest.map(({ taskId, version }) => ({ taskId, version }));
+  expect(requests).toEqual([
+    { choice: "source", reviews: targets.slice(0, 100) },
+    { choice: "source", reviews: targets.slice(100) },
+  ]);
+  await expect(panel.getByText("No sync reviews waiting.", { exact: true })).toBeVisible();
+  await expect(selectAll).toHaveCount(0);
+  await expect(useSource).toHaveCount(0);
+  await expect(keepLocal).toHaveCount(0);
+});
+
+test("Sync review keeps pending reviews visible but disables resolution when imported updates are off", async ({ page, daemon }) => {
+  await configure(page, daemon, { keepUpdated: true });
+  await sweep(page);
+  const [task] = await tasks(page, daemon);
+  expect(task).toBeTruthy();
+  const edited = await page.request.post(`${daemon.baseURL}/api/tasks/${task!.id}/update`, {
+    data: { intent: "Local notes" },
+  });
+  expect(edited.ok()).toBe(true);
+  upstream(daemon, { title: "Proposed issue title", body: "Updated source description" });
+  expect((await sweep(page)).sync.conflicted).toBe(1);
+  await enableSyncReview(page, daemon);
+
+  const reviewTab = page.getByRole("tab", { name: "Sync review 1", exact: true });
+  const configuration = page.getByRole("tab", { name: "Configuration", exact: true });
+  const panel = page.getByRole("tabpanel", { name: /^Sync review/ });
+  const review = panel.getByRole("article", { name: "Source update for acme/demo#17", exact: true });
+  const select = review.getByRole("checkbox", { name: "Select Imported issue", exact: true });
+  const useSource = panel.getByRole("button", { name: "Use source", exact: true });
+  const keepLocal = panel.getByRole("button", { name: "Keep local", exact: true });
+  await reviewTab.click();
+  await select.check();
+  await expect(useSource).toBeEnabled();
+  await expect(keepLocal).toBeEnabled();
+
+  await configuration.click();
+  const saved = page.waitForResponse(response =>
+    response.url().endsWith("/api/task-sources/config") && response.request().method() === "PUT",
+  );
+  const updates = page.getByRole("checkbox", { name: "Keep imported backlog tasks updated", exact: true });
+  await updates.uncheck();
+  expect((await saved).ok()).toBe(true);
+  await reviewTab.click();
+
+  await expect(review).toBeVisible();
+  await review.locator("summary").getByText("Imported issue", { exact: true }).click();
+  await expect(review.getByText("Proposed issue title", { exact: true })).toBeVisible();
+  await expect(select).toBeDisabled();
+  await expect(select).not.toBeChecked();
+  await expect(panel.getByRole("checkbox", { name: "Select all", exact: true })).toBeDisabled();
+  await expect(useSource).toBeDisabled();
+  await expect(keepLocal).toBeDisabled();
+  await expect(panel.getByText("Turn on Keep imported backlog tasks updated in Configuration to resolve reviews.", {
+    exact: true,
+  })).toBeVisible();
+
+  await configuration.click();
+  await enable(page, daemon);
+  await reviewTab.click();
+  await expect(select).toBeEnabled();
+  await expect(select).not.toBeChecked();
+  await expect(panel.getByText("0 of 1 selected", { exact: true })).toBeVisible();
+  await expect(useSource).toBeDisabled();
+  await expect(keepLocal).toBeDisabled();
+});
+
+test("Sync review waits for an applied queue refresh after a batch deadline during a settings save", async ({ page, daemon }) => {
+  const time = new Date("2026-01-01T12:00:00Z");
+  await page.clock.install({ time });
+  await page.clock.pauseAt(new Date(time.getTime() + 1_000));
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (ms) => {
+      if (ms !== 60_000) return timeout(ms);
+      const deadline = new AbortController();
+      window.addEventListener("fixture:sync-batch-deadline", () => {
+        deadline.abort(new DOMException("The sync request timed out.", "TimeoutError"));
+      }, { once: true });
+      return AbortSignal.any([timeout(ms), deadline.signal]);
+    };
+  });
+  const initial = pendingReviews(2);
+  const queue = { reviews: initial };
+  const { panel, selectAll, useSource, keepLocal } = await openScriptedSyncQueue(page, daemon, queue);
+  const saveStarted = Promise.withResolvers<void>();
+  const finishSave = Promise.withResolvers<void>();
+  await page.route("**/api/task-sources/config", async route => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    saveStarted.resolve();
+    await finishSave.promise;
+    await route.continue();
+  });
+  const batchStarted = Promise.withResolvers<void>();
+  const finishBatch = Promise.withResolvers<void>();
+  await page.route(batchPath, async route => {
+    // The daemon applied the first review before its reply stalled.
+    queue.reviews = initial.slice(1);
+    batchStarted.resolve();
+    await finishBatch.promise;
+    await route.abort().catch(() => {});
+  }, { times: 1 });
+
+  const status = panel.getByRole("status");
+  const first = panel.getByRole("checkbox", { name: "Select Imported task 1", exact: true });
+  try {
+    await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+    await page.getByRole("checkbox", { name: "Allow backlog autopilot to schedule swept tasks" }).check();
+    await saveStarted.promise;
+    await page.getByRole("tab", { name: /^Sync review/ }).click();
+    await first.check();
+    await keepLocal.click();
+    await batchStarted.promise;
+    await page.evaluate(() => window.dispatchEvent(new Event("fixture:sync-batch-deadline")));
+
+    await expect(status).toHaveText("Resolved 0 of 1 selected review. Waiting for the review queue to refresh.");
+    await expect(panel.getByRole("alert")).toContainText("Check the current queue before retrying. The sync request timed out.");
+    await expect(first).toBeVisible();
+    await expect(first).toBeDisabled();
+    await expect(selectAll).toBeDisabled();
+    await expect(useSource).toBeDisabled();
+    await expect(keepLocal).toBeDisabled();
+  } finally {
+    finishBatch.resolve();
+    finishSave.resolve();
+  }
+
+  await expect(status).toHaveText("Resolved 0 of 1 selected review.");
+  await expect(first).toHaveCount(0);
+  await expect(selectAll).toBeEnabled();
+  const remaining = panel.getByRole("checkbox", { name: "Select Imported task 2", exact: true });
+  await remaining.check();
+  await expect(useSource).toBeEnabled();
+  await expect(keepLocal).toBeEnabled();
+});
+
+test("Sync review applies a slow post-batch read without a poll superseding it", async ({ page, daemon }) => {
+  const time = new Date("2026-01-01T12:00:00Z");
+  await page.clock.install({ time });
+  await page.clock.pauseAt(new Date(time.getTime() + 1_000));
+  const initial = pendingReviews(2);
+  const queue = { reviews: initial };
+  const { panel, selectAll, useSource } = await openScriptedSyncQueue(page, daemon, queue);
+  const releaseFirstRead = Promise.withResolvers<void>();
+  const releaseLaterReads = Promise.withResolvers<void>();
+  let reads = 0;
+  await page.route("**/api/task-sources/config", async route => {
+    if (route.request().method() !== "GET") return route.fallback();
+    reads++;
+    await (reads === 1 ? releaseFirstRead.promise : releaseLaterReads.promise);
+    await route.fallback();
+  });
+  await page.route(batchPath, async route => {
+    const batch: BatchRequest = route.request().postDataJSON();
+    queue.reviews = initial.slice(1);
+    await route.fulfill({ json: { results: batch.reviews.map(({ taskId }) => ({ taskId, error: null })) } });
+  });
+
+  const first = panel.getByRole("checkbox", { name: "Select Imported task 1", exact: true });
+  const remaining = panel.getByRole("checkbox", { name: "Select Imported task 2", exact: true });
+  try {
+    await first.check();
+    await useSource.click();
+    await expect.poll(() => reads).toBe(1);
+    // Cross two polling ticks while the read after the batch is still pending.
+    await page.clock.runFor(8_000);
+    await expect(selectAll).toBeDisabled();
+    releaseFirstRead.resolve();
+
+    await expect(panel.getByRole("status")).toHaveText("Resolved 1 of 1 selected review.");
+    await expect(first).toHaveCount(0);
+    await expect(remaining).toBeEnabled();
+    expect(reads).toBe(1);
+  } finally {
+    releaseFirstRead.resolve();
+    releaseLaterReads.resolve();
+  }
+});
+
+test("Sync review refreshes after an unconfirmed batch and withholds remaining requests", async ({ page, daemon }) => {
+  const time = new Date("2026-01-01T12:00:00Z");
+  await page.clock.install({ time });
+  await page.clock.pauseAt(new Date(time.getTime() + 1_000));
+  const initial = pendingReviews(201);
+  const queue: { reviews: SourceSyncReview[]; beforeRead?: () => Promise<void> } = { reviews: initial };
+  const { panel, selectAll, useSource, keepLocal } = await openScriptedSyncQueue(page, daemon, queue);
+  const release = Promise.withResolvers<void>();
+  let readingAfterFailure = false;
+  const requests: BatchRequest[] = [];
+  await page.route(batchPath, async route => {
+    const batch: BatchRequest = route.request().postDataJSON();
+    requests.push(batch);
+    if (requests.length === 2) {
+      // The server resolved one more review before the acknowledgement was lost.
+      queue.reviews = queue.reviews.filter(({ taskId }) => taskId !== initial[100]!.taskId);
+      queue.beforeRead = async () => {
+        readingAfterFailure = true;
+        await release.promise;
+      };
+      await route.fulfill({ status: 503, json: { error: "Batch acknowledgement unavailable." } });
+      return;
+    }
+    const accepted = new Set(batch.reviews.map(({ taskId }) => taskId));
+    queue.reviews = queue.reviews.filter(({ taskId }) => !accepted.has(taskId));
+    await route.fulfill({ json: { results: batch.reviews.map(({ taskId }) => ({ taskId, error: null })) } });
+  });
+
+  await selectAll.press("Space");
+  await expect(panel.getByText("201 of 201 selected", { exact: true })).toBeVisible();
+  try {
+    await keepLocal.press("Enter");
+    // With polling paused, the read can only come from the failed request's refresh.
+    await expect.poll(() => readingAfterFailure).toBe(true);
+    await expect(panel.getByRole("status")).toHaveText("Resolving reviews… 100 of 201 processed.");
+    await expect(keepLocal).toBeDisabled();
+  } finally {
+    release.resolve();
+  }
+  await expect(panel.getByRole("status")).toHaveText("Resolved 100 of 201 selected reviews.");
+  await expect(panel.getByRole("alert")).toContainText("Check the current queue before retrying. Batch acknowledgement unavailable.");
+  await expect(panel.getByRole("article", { name: "Source update for acme/demo#101", exact: true })).toHaveCount(0);
+  await expect(panel.getByRole("article", { name: "Source update for acme/demo#201", exact: true })).toHaveCount(1);
+  await expect(useSource).toBeDisabled();
+  await expect(keepLocal).toBeDisabled();
+  const targets = initial.map(({ taskId, version }) => ({ taskId, version }));
+  expect(requests).toEqual([
+    { choice: "local", reviews: targets.slice(0, 100) },
+    { choice: "local", reviews: targets.slice(100, 200) },
+  ]);
 });

@@ -51,6 +51,9 @@ const { DISPLAY_GROUP_COPY, DISPLAY_ITEMS, isDisplayItemShown } = await import(
   "../src/web/lib/board-card.ts",
 );
 const { BoardCardPanel } = await import("../src/web/components/BoardCardPanel.tsx");
+const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
+const { FEATURE_FLAGS_DEFAULTS } = await import("../src/shared/feature-flags.ts");
+const { WORK_STREAMS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { updateUiConfig } = await import("../src/web/lib/uiConfig.ts");
 const { DISPLAY_ITEM_SEEDS, UI_CONFIG_DEFAULTS, seedHiddenDisplayItems } = await import(
   "../src/shared/protocol.ts",
@@ -81,10 +84,24 @@ function escaped(text: string): string {
 }
 
 /** The panel, with a chosen hidden list in force. Restores the shipped default after. */
-async function panelWith(hidden: readonly string[]): Promise<string> {
+async function panelWith(
+  hidden: readonly string[],
+  flags: Record<string, boolean> = {},
+): Promise<string> {
   await updateUiConfig({ hiddenDisplayItems: [...hidden] });
   try {
-    return renderToStaticMarkup(createElement(BoardCardPanel));
+    return renderToStaticMarkup(
+      createElement(
+        FeatureFlagsContext.Provider,
+        {
+          value: {
+            ...FEATURE_FLAGS_DEFAULTS,
+            overrides: { ...FEATURE_FLAGS_DEFAULTS.overrides, ...flags },
+          },
+        },
+        createElement(BoardCardPanel),
+      ),
+    );
   } finally {
     await updateUiConfig({
       hiddenDisplayItems: [...UI_CONFIG_DEFAULTS.hiddenDisplayItems],
@@ -254,7 +271,10 @@ test("switching Workflow OR Workflow details off clears the expansion instead of
 });
 
 test("every registry item is reachable from the panel", async () => {
-  const html = await panelWith([]);
+  const allFlags = Object.fromEntries(
+    CARD_ITEMS.flatMap((item) => ("flag" in item && item.flag ? [[item.flag, true]] : [])),
+  );
+  const html = await panelWith([], allFlags);
   for (const item of CARD_ITEMS) {
     assert.ok(html.includes(escaped(item.label)), `the panel prints no label for "${item.id}"`);
     assert.ok(
@@ -262,21 +282,30 @@ test("every registry item is reachable from the panel", async () => {
       `the panel prints no description for "${item.id}"`,
     );
   }
+  // With `work-streams` off, the Work stream checkbox and preview tag stay hidden.
+  const offHtml = await panelWith([]);
+  assert.ok(!offHtml.includes('aria-label="Work stream"'));
+  assert.ok(!offHtml.includes("Payments v2"));
 });
 
 test("the panel's preview populates every item, so no checkbox looks broken", async () => {
   // The constraint on the fixture, stated as the consequence rather than as field coverage:
   // an item the preview session cannot draw looks identical checked and unchecked, which
   // reads as a dead control rather than as an empty session.
-  const shownAll = await panelWith([]);
+  const allFlags = Object.fromEntries(
+    CARD_ITEMS.flatMap((item) => ("flag" in item && item.flag ? [[item.flag, true]] : [])),
+  );
+  const shownAll = await panelWith([], allFlags);
   for (const item of CARD_ITEMS) {
-    const hiddenOne = await panelWith([item.id]);
+    const hiddenOne = await panelWith([item.id], allFlags);
     assert.notEqual(
       hiddenOne,
       shownAll,
       `unchecking "${item.id}" changes nothing in the preview - the fixture does not populate it`,
     );
   }
+  assert.ok(shownAll.includes("Payments v2"));
+  assert.ok(!(await panelWith(["workStream"], { [WORK_STREAMS_FLAG_ID]: true })).includes("Payments v2"));
 });
 
 /**
@@ -332,7 +361,7 @@ test("a blocked card keeps its tone and flag, and each blocker item leaves when 
   }
 });
 
-test("the conversation preview draws the band's cells, and drops the band with both off", async () => {
+test("the conversation preview draws the band's cells, drops the band with both off, and toggles the mode chip", async () => {
   // The header's preview is the only picture the conversation items have, so each of its
   // checkboxes has to move it - and the band goes whole, as the console's does, when nothing
   // is left in it.
@@ -345,6 +374,9 @@ test("the conversation preview draws the band's cells, and drops the band with b
   const all = await header([]);
   assert.match(all, /<dt>path<\/dt>/);
   assert.match(all, /<dd class="mono branch">mission\/fix-the-parser<\/dd>/);
+  assert.match(all, /class="mode /);
+  const noMode = await header(["detailMode"]);
+  assert.doesNotMatch(noMode, /class="mode /);
   const noPath = await header(["detailPath"]);
   assert.doesNotMatch(noPath, /<dt>path<\/dt>/);
   assert.match(noPath, /<dt>branch<\/dt>/);
@@ -354,21 +386,14 @@ test("the conversation preview draws the band's cells, and drops the band with b
   assert.doesNotMatch(await header(["detailPath", "detailBranch"]), /class="detail-sub"/);
 });
 
-const SHIPS_HIDDEN = ["worktree", "workflowDetails"] as const;
+const SHIPS_HIDDEN = ["worktree", "workflowDetails", "mode", "detailMode"] as const;
 
-test("the shipped default hides the worktree and the workflow details, and nothing else", () => {
-  // D2, at its narrowest, and the two exceptions are exceptions for DIFFERENT reasons.
-  // `workflowProgressBar` deliberately changes an existing card when absent from this list:
-  // the whole-pipeline view ships on, with the old rung behind its checkbox. `worktree` is
-  // the one item that is new to the card, so it ships off and the operator opts in.
-  // `workflowDetails` is the one item that ships off having previously been unconditional -
-  // by request, because a reviewer's reasoning and an in-place ladder are a paragraph of
-  // somebody else's reading per tile, and the card still states the whole stage track and
-  // the repair budget without them. Every other visible id preserves a card item that was
-  // already on screen. The two working marks were introduced hidden and ship on since, by
-  // request: they are how a working conversation reads at a glance.
+test("the shipped default hides worktree, workflow details, and both mode indicators, and nothing else", () => {
+  // `worktree` shipped hidden as a new card fact; `workflowDetails` shipped hidden to keep
+  // review cards concise; `mode` and `detailMode` ship hidden so sessions running in default
+  // auto mode do not show the mode badge unless the operator opts in under Settings > Display.
   assert.deepEqual([...UI_CONFIG_DEFAULTS.hiddenDisplayItems], [...SHIPS_HIDDEN]);
-  for (const item of CARD_ITEMS) {
+  for (const item of [...CARD_ITEMS, ...CONVERSATION_ITEMS]) {
     assert.equal(
       isDisplayItemShown(UI_CONFIG_DEFAULTS.hiddenDisplayItems, item.id),
       !(SHIPS_HIDDEN as readonly string[]).includes(item.id),
@@ -486,14 +511,13 @@ test("no two items announce the same name", () => {
   assert.equal(new Set(labels).size, labels.length, "two registry entries share a label");
 });
 
-test("the conversation band's two cells are the conversation group, and are their own switches", () => {
-  // Named exactly, because the pair is the whole feature: `detailPath` and `detailBranch`
-  // are DISTINCT from the card's `worktree` and `branch`. Coupling either pair would make
-  // one checkbox mean two surfaces, with no way to express "the path on the card and not
-  // over the conversation" - or "neither".
-  assert.deepEqual(CONVERSATION_ITEMS.map((item) => item.id), ["detailPath", "detailBranch"]);
+test("the conversation group's three items are independent of the card's own switches", () => {
+  // `detailPath`, `detailBranch`, and `detailMode` are DISTINCT from the card's `worktree`,
+  // `branch`, and `mode`. Coupling any pair would make one checkbox mean two surfaces, with
+  // no way to express showing an item on one surface and hiding it on the other.
+  assert.deepEqual(CONVERSATION_ITEMS.map((item) => item.id), ["detailPath", "detailBranch", "detailMode"]);
   const ids = new Set(DISPLAY_ITEMS.map((item) => item.id as string));
-  assert.ok(ids.has("branch") && ids.has("worktree"), "the card's own pair has been renamed");
+  assert.ok(ids.has("branch") && ids.has("worktree") && ids.has("mode"), "the card's own items have been renamed");
 });
 
 test("each conversation cell is gated on its own registry id in ConsoleDetail", () => {
@@ -524,16 +548,10 @@ test("ConsoleDetail holds no second copy of the registry", () => {
   );
 });
 
-test("both conversation cells ship visible", () => {
-  // D2 for this phase's half. The band is byte-identical to the previous release on a
-  // profile that has never opened this panel, which is what keeps the three e2e specs that
-  // read `.detail-sub` unmodified.
-  for (const item of CONVERSATION_ITEMS) {
-    assert.ok(
-      isDisplayItemShown(UI_CONFIG_DEFAULTS.hiddenDisplayItems, item.id),
-      `"${item.id}" does not ship visible`,
-    );
-  }
+test("the conversation band cells ship visible while the header mode indicator ships hidden", () => {
+  assert.ok(isDisplayItemShown(UI_CONFIG_DEFAULTS.hiddenDisplayItems, "detailPath"), '"detailPath" does not ship visible');
+  assert.ok(isDisplayItemShown(UI_CONFIG_DEFAULTS.hiddenDisplayItems, "detailBranch"), '"detailBranch" does not ship visible');
+  assert.ok(!isDisplayItemShown(UI_CONFIG_DEFAULTS.hiddenDisplayItems, "detailMode"), '"detailMode" does not ship hidden');
 });
 
 test("every conversation item is reachable from the panel, under its own heading", async () => {

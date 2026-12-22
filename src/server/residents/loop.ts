@@ -1,11 +1,10 @@
 import { liveRun as instanceRun, LiveRunDraining } from "../live-run.ts";
-import { RESIDENT_CONTEXT_OVERFLOW_PAUSE_REASON, RESIDENT_LOOP_OFF_REFUSAL, RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, ScheduleNextIterationSchema, residentLoops, residentCompactionFocus, residentRunSummary, type ResidentPacingRequest, type ResidentRun } from "@shared/residents.ts";
+import { RESIDENT_CONTEXT_OVERFLOW_PAUSE_REASON, RESIDENT_LOOP_OFF_REFUSAL, RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, ScheduleNextIterationSchema, isSystemResident, residentLoops, residentCompactionFocus, residentRunSummary, type ResidentPacingRequest, type ResidentRun } from "@shared/residents.ts";
 import { awaitsOperator } from "@shared/session.ts";
-import type { Session } from "@shared/types.ts";
+import type { Session, TranscriptMessage } from "@shared/types.ts";
 import { sessionMessages, type SessionMessages } from "../harness/index.ts";
 import { recordInjection, reserveInjection, releaseInjection } from "../injections.ts";
 import type { Registry } from "../registry.ts";
-import { noteKeyFor } from "../registry.ts";
 import type { SdkSupervisor } from "../sdk/supervisor.ts";
 import { residentOpeningHeld, RESIDENT_OPENING_PREFIX, adoptResidentLaunch, getResidentRun, listOpenResidentRuns, residentRunForTask, residentRunsWithScheduleRevision, residentWakeWithCadence } from "./store.ts";
 import { CompactionError } from "../harness/compaction.ts";
@@ -13,7 +12,7 @@ import { residentStandingRestatement } from "./launch.ts";
 import { residentAwakeAt, residentSleepingUntil } from "@shared/resident-schedule.ts";
 import {
   ResidentLoopRefusal, beginResidentCompaction, claimResidentWake, claimedIteration, clearResidentRunRequest, completeResidentCompaction,
-  completeResidentGeneration, humanResidentTurn, liveRun, markResidentCompacted, paceResident, pauseResident, pruneResidentLoop,
+  completeResidentGeneration, findResidentWakeTurn, humanResidentTurn, liveRun, markResidentCompacted, paceResident, pauseResident, pruneResidentLoop,
   recordResidentCompactionFailure, requestResidentRun, residentCompactionRetryPending, residentClaims, residentGuardrail, residentRestatementOwed, residentWakeTextFor,
   releaseResidentReviewPause, residentOwedRestatementEpoch, resumeResident, retryResidentCompaction, settleIdleResidentCompaction,
   settleResidentClaim, settleResidentRestatement, type ResidentIteration,
@@ -72,8 +71,9 @@ export class ResidentLoop {
     for (const claim of residentClaims()) {
       const run = getResidentRun(claim.run_id)?.run;
       const session = run && this.session(run);
-      const landedAt = session && run ? this.findMarker(session, claim, run) : null;
-      settleResidentClaim(claim, landedAt === null ? "unconfirmed" : "sent", landedAt ?? this.now());
+      const turn = session && run ? this.findWakeTurn(session, claim, run) : null;
+      if (turn) settleResidentClaim(claim, "sent", turn.ts, { recoveredTurn: turn });
+      else settleResidentClaim(claim, "unconfirmed", this.now());
       this.publish(claim.run_id);
     }
     pruneResidentLoop(this.now());
@@ -214,6 +214,14 @@ export class ResidentLoop {
     const cycle = session.workCycle;
     if (cycle?.active || session.state !== "idle") {
       if (run.nextWakeAt !== null) { humanResidentTurn(id); this.cancelTimer(id); this.publish(id); }
+      // A turn Mission Control did not deliver, on a resident standing by on call, is a phone
+      // message over Remote Control: the operator's, handled like a dashboard message (D21). A
+      // system resident's unclassified turn is left alone, so its origin still fails closed.
+      else if (run.loopState === "waiting" && !residentLoops(run.settings.loop) && !isSystemResident(run)) {
+        this.idleCompactionChecked.delete(id);
+        humanResidentTurn(id);
+        this.publish(id);
+      }
       return;
     }
     if (cycle?.completedAt !== null && cycle?.completedAt !== undefined &&
@@ -468,7 +476,7 @@ export class ResidentLoop {
     if (afterCompaction) { this.pause(id, afterCompaction); return; }
     let offset: number | null = null;
     try { const transcript = this.messages(session); offset = transcript?.read.size(transcript.path) ?? null; } catch { /* unknown evidence is explicit */ }
-    const claim = claimResidentWake(id, trigger, offset, this.now(), noteKeyFor(session), this.restatement(run));
+    const claim = claimResidentWake(id, trigger, offset, this.now(), session.agentSessionId, this.restatement(run));
     if (!claim) return;
     const text = residentWakeTextFor(claim, run);
     let crossed = false;
@@ -504,14 +512,14 @@ export class ResidentLoop {
         return null;
       });
       const at = this.now();
-      settleResidentClaim(claim, accepted === null ? "released" : "sent", at, accepted === null ? retryAt(at) : undefined);
+      settleResidentClaim(claim, accepted === null ? "released" : "sent", at, { retryAt: accepted === null ? retryAt(at) : undefined });
       if (accepted) recordInjection(session.id, text, "resident");
       else releaseInjection(session.id, text);
     } catch (error) {
       const draining = error instanceof LiveRunDraining;
       const unconfirmed = crossed && !draining;
       const at = this.now();
-      settleResidentClaim(claim, unconfirmed ? "unconfirmed" : "released", at, unconfirmed ? undefined : retryAt(at));
+      settleResidentClaim(claim, unconfirmed ? "unconfirmed" : "released", at, { retryAt: unconfirmed ? undefined : retryAt(at) });
       if (reserved && !unconfirmed) releaseInjection(session.id, text);
       if (draining) restore(true);
     }
@@ -530,7 +538,7 @@ export class ResidentLoop {
     const epoch = residentOwedRestatementEpoch(run.id);
     if (epoch === null) return null;
     let restatement: string;
-    try { restatement = residentStandingRestatement(run, this.deps.registry.getTask(run.taskId)); }
+    try { restatement = this.composeRestatement(run); }
     catch (error) { console.error(`[residents] could not restate the standing task for run ${run.id}:`, error); return null; }
     this.prefaced.set(turnId, { runId: run.id, epoch });
     return `${restatement}\n\nThe operator's message follows.`;
@@ -601,23 +609,17 @@ export class ResidentLoop {
    */
   private restatement(run: ResidentRun): string | null {
     if (!residentRestatementOwed(run.id)) return null;
-    try { return residentStandingRestatement(run, this.deps.registry.getTask(run.taskId)); }
+    try { return this.composeRestatement(run); }
     catch (error) { console.error(`[residents] could not restate the standing task for run ${run.id}:`, error); return null; }
   }
-  private findMarker(session: Session, claim: ResidentIteration, run: ResidentRun): number | null {
-    if (claim.transcript_offset === null) return null;
-    try {
-      const transcript = this.messages(session);
-      if (!transcript) return null;
-      const expected = residentWakeTextFor(claim, run);
-      let offset = claim.transcript_offset;
-      for (;;) {
-        const page = transcript.read.after(transcript.path, offset, 50);
-        const turn = page.messages.find((m) => m.role === "user" && m.text === expected);
-        if (turn) return turn.ts || claim.claimed_at;
-        if (page.atEnd || page.end <= offset) return null;
-        offset = page.end;
-      }
-    } catch { return null; }
+  private composeRestatement(run: ResidentRun): string {
+    return residentStandingRestatement(run, this.deps.registry.getTask(run.taskId), getResidentRun(run.id)?.sharedInstructions);
+  }
+  private findWakeTurn(session: Session, claim: ResidentIteration, run: ResidentRun): TranscriptMessage | null {
+    // A restored task/session ID can point at a different native conversation. Its transcript
+    // offsets cannot confirm this claim, even if it contains an exact copy of the wake text.
+    if (!session.agentSessionId || claim.conversation_key !== session.agentSessionId || claim.transcript_offset === null) return null;
+    try { return findResidentWakeTurn(claim, residentWakeTextFor(claim, run), this.messages(session)); }
+    catch { return null; }
   }
 }

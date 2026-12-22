@@ -100,7 +100,7 @@ test("repairing a malformed row keeps siblings inside merged fields", () => {
   });
 });
 
-test("workflow stall minutes are preview-only, session readable and operator writable", async () => {
+test("workflow alerts and stall minutes are preview-only, session readable and operator writable", async () => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { typedSettings } = await import("../src/server/session-settings-owners.ts");
   const { getUiConfig, setUiConfig } = await import("../src/server/ui-config.ts");
@@ -112,11 +112,21 @@ test("workflow stall minutes are preview-only, session readable and operator wri
   const get = () => dispatchSetting({ operation: "get", key }, catalog, () => null);
   assert.deepEqual(get(), settingsFailure("unknown_key"));
   applyFeatureFlagIntent({ kind: "flag", id: "workflow-inbox-cards", enabled: true });
+  const visibility = "inbox.categories.workflowRuns";
+  const current = dispatchSetting({ operation: "get", key: visibility }, catalog, () => null);
+  assert.ok(current.ok && current.operation === "get" && current.value === true);
+  assert.deepEqual(dispatchSetting({ operation: "set", key: visibility, value: false }, catalog, () => null), settingsFailure("read_only"));
   const result = get();
   assert.ok(result.ok && result.operation === "get");
   assert.equal(result.value, 15);
   assert.deepEqual(dispatchSetting({ operation: "set", key, value: 20 }, catalog, () => null), settingsFailure("read_only"));
+  const alerts = "inbox.workflowRuns.alerts";
+  const initial = dispatchSetting({ operation: "get", key: alerts }, catalog, () => null);
+  assert.ok(initial.ok && initial.operation === "get" && initial.value === "off");
+  assert.deepEqual(dispatchSetting({ operation: "set", key: alerts, value: "all" }, catalog, () => null), settingsFailure("read_only"));
+  setUiConfig({ inbox: { workflowRuns: { alerts: "all" } } });
   setUiConfig({ inbox: { workflowRuns: { stallMinutes: 20 } } });
+  assert.equal(getUiConfig(false).inbox.workflowRuns.alerts, "all");
   setUiConfig({ inbox: { categories: { stuck: false } } });
   assert.equal(getUiConfig(false).inbox.workflowRuns.stallMinutes, 20);
 });

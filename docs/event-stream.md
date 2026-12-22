@@ -335,3 +335,22 @@ inbox fold leaves them out, so an unmute lists them again without a fetch.
 
 `MissionState.reports` is the only browser owner. It is not a `LINE_INPUT_EVENTS` member: no Line
 stage folds reports.
+
+## Work streams
+
+While the `work-streams` preview flag is enabled, the reconnect snapshot carries `workStreams`
+(`WorkStreamSnapshot` in `src/shared/work-stream.ts`), bounded by the shared limits in that
+module (`WORK_STREAM_SNAPSHOT_MAX_BYTES`, `WORK_STREAM_SNAPSHOT_OPEN_LIMIT` open summaries
+ordered by `id ASC`, `WORK_STREAM_SNAPSHOT_ARCHIVED_LIMIT` archived summaries ordered by
+`archivedAt DESC, id DESC`, and cursors up to `WORK_STREAM_CURSOR_MAX_LENGTH`). The snapshot
+also carries separate `defaultCounts`, exact `totals`, status-specific base64url cursors, and
+`offPageNeedsYou` for open streams beyond page 1. Summaries carry only bounded scalars and
+numeric counts; touched repositories, dialog projections, and archived task history are read on
+demand via `GET /api/work-streams`, `GET /api/work-streams/:id`, and
+`GET /api/work-streams/:id/tasks`.
+
+Live updates arrive through `work_stream_remove` (evictions, deletions, or `reason: "flag_disabled"`
+to clear every open window immediately when the flag turns off) followed by `work_stream_upsert`
+(window updates, Default/envelope updates, off-page invalidations, and a one-time `autoReopen`
+reason on live automatic reopen transitions that is never replayed on snapshot). Both events are
+deliberately absent from `LINE_INPUT_EVENTS`, because the Line reads no work stream state.

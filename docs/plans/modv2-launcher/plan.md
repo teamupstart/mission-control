@@ -1,5 +1,7 @@
 # modv2 launcher
 
+> Historical: every `/mission-dispatch` below names the command as planned. It was later removed, and `/mission-control-dispatch` is the one launcher command.
+
 ## Goal
 
 Give the modv2 Claude Code plugin a way to start Mission Control work that a person can use
@@ -18,7 +20,7 @@ with one menu, one task chip, and one picker card, drawn in the `AbovePrompt` ba
      after `/clear`.
    - The conversation, at any time: Claude calls the `start_dispatch` tool when the person asks,
      in any words, for Mission Control work. Claude never offers it unprompted.
-   - Revised: v1's `/mission-dispatch` is kept as a third way in. It opens the same menu or chip
+   - Revised: v1's `/mission-dispatch` is kept as a third way in (historical: it was later removed, and `/mission-control-dispatch` is the one launcher command). It opens the same menu or chip
      at any point in the session, including a resume or after `/clear`. It adds no new free-text
      vocabulary: a kind word it recognizes opens that kind's chip, and any other text opens the
      chip for the kind the text suggests, with the text as the description. The person still
@@ -182,7 +184,7 @@ phase 1.
 
 - Document the launcher for modv2 (done, in `docs/headless-mode.md`), and record what v1
   behavior modv2 deliberately drops (the dialog chain, `More...` paging, the waiting draft).
-  `/mission-dispatch` is kept, not dropped (decision 1).
+  `/mission-dispatch` is kept, not dropped (decision 1; later removed, see `docs/headless-mode.md`).
 - Still to do: add the inline confirmation sentence to
   [Change contracts](../../agent-guides/change-contracts.md).
 

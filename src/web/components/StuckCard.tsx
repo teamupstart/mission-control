@@ -1,7 +1,7 @@
 import { InboxVoiceFoot } from "./InboxVoiceFoot.tsx";
 import { VoiceAnswersContext } from "../lib/voice-open-cards.ts";
 import { VoiceRosterContext } from "../lib/voice-roster.ts";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { canMessage } from "@shared/pane.ts";
 import { canInterruptSession } from "@shared/session.ts";
 import type { Stall, StallFacts } from "@shared/stall.ts";
@@ -36,7 +36,7 @@ import { useNow } from "../useNow.ts";
  * a parked run only when neither of those applies and the session's next turn is the step,
  * Interrupt
  * only on a session that can be interrupted, and the message controls only on a session that
- * can receive messages. There is no Cancel, on this card or any other inbox card.
+ * can receive messages. Only the Workflow runs card can cancel a run.
  *
  * Nothing here removes the row. It leaves when the daemon stops reporting the stall, which is
  * when the session has moved, or when the operator dismisses it.
@@ -128,6 +128,9 @@ export function StuckCard({
   }, [messageable]);
 
   const disabled = busy !== null;
+  // The message box names its Send as the button its own Cmd+Enter presses, ahead of the card's
+  // primary; an empty box does nothing rather than letting a stray chord press the primary.
+  const messageSendId = `stuck-message-send-${useId()}`;
   const voice = !!useContext(VoiceAnswersContext);
   const speaker = useContext(VoiceRosterContext).find(r => r.sessionId === session.id);
   const sendMessage = (text: string) => {
@@ -192,7 +195,8 @@ export function StuckCard({
             action="nudge"
             name={subject}
             className="btn btn-primary"
-            tooltip="Ask it for a one-line status and what, if anything, is blocking it"
+            tooltip="Ask it for a one-line status and what, if anything, is blocking it (Cmd+Enter)"
+            dialogDefault="keep-open"
             disabled={disabled}
             onClick={fixed("nudge")}
           />
@@ -211,7 +215,8 @@ export function StuckCard({
             action="continue"
             name={subject}
             className="btn btn-primary"
-            tooltip="Ask it to pick the open work up where it stopped"
+            tooltip="Ask it to pick the open work up where it stopped (Cmd+Enter)"
+            dialogDefault="keep-open"
             disabled={disabled}
             onClick={fixed("continue")}
           />
@@ -230,9 +235,10 @@ export function StuckCard({
             action="resubmit"
             name={subject}
             className="btn btn-primary"
-            tooltip="Open the run's next repair round from the session's current work"
+            tooltip="Open the run's next repair round from the session's current work (Cmd+Enter)"
+            dialogDefault="keep-open"
             disabled={disabled}
-            onClick={run("resubmit", () => api.resubmitWorkflowRun(facts.runId))}
+            onClick={run("resubmit", () => api.resubmitWorkflowRun(facts.runId, facts.expectedSubmissionId))}
           />
         )}
         {facts?.kind === "workflow-parked" && parkedStep(facts) === "push" && messageable && (
@@ -240,7 +246,8 @@ export function StuckCard({
             action="push"
             name={subject}
             className="btn btn-primary"
-            tooltip="Tell it to push: the review waits for a pushed head on this branch"
+            tooltip="Tell it to push: the review waits for a pushed head on this branch (Cmd+Enter)"
+            dialogDefault="keep-open"
             disabled={disabled}
             onClick={fixed("push")}
           />
@@ -253,7 +260,8 @@ export function StuckCard({
             action="continue"
             name={subject}
             className="btn btn-primary"
-            tooltip="Ask it to take its next turn on the parked run"
+            tooltip="Ask it to take its next turn on the parked run (Cmd+Enter)"
+            dialogDefault="keep-open"
             disabled={disabled}
             onClick={fixed("continue")}
           />
@@ -271,7 +279,8 @@ export function StuckCard({
             action="submit-unstarted"
             name={subject}
             className="btn btn-primary"
-            tooltip={`Start ${facts.workflowName} v${facts.workflowVersion} now on this session's current objective. The workflow's reviewers judge whether the work meets it`}
+            tooltip={`Start ${facts.workflowName} v${facts.workflowVersion} now on this session's current objective. The workflow's reviewers judge whether the work meets it (Cmd+Enter)`}
+            dialogDefault="keep-open"
             disabled={disabled}
             onClick={run("submit-unstarted", () => api.submitUnstartedWorkflow(session.id, unstartedExpected(facts)))}
           />
@@ -291,7 +300,8 @@ export function StuckCard({
             action="accept-and-start"
             name={subject}
             className="btn btn-primary"
-            tooltip={`Accept the objective quoted above as this session's intent, then start ${facts.workflowName} v${facts.workflowVersion} on it`}
+            tooltip={`Accept the objective quoted above as this session's intent, then start ${facts.workflowName} v${facts.workflowVersion} on it (Cmd+Enter)`}
+            dialogDefault="keep-open"
             disabled={disabled}
             onClick={run("accept-and-start", () => api.acceptAndStartUnstartedWorkflow(session.id, unstartedExpected(facts)))}
           />
@@ -303,6 +313,8 @@ export function StuckCard({
             className="inbox-message-input"
             rows={2}
             value={draft}
+            data-dialog-default-button={messageSendId}
+            data-dialog-default-button-keeps-inbox-open
             aria-label={facts?.kind === "escalated" ? `Reply to ${name}` : `Message ${name}`}
             placeholder={facts?.kind === "escalated" ? "Reply to what Foreman escalated" : `Message ${name}`}
             onChange={(event) => {
@@ -314,7 +326,8 @@ export function StuckCard({
             action="message"
             name={subject}
             label={facts?.kind === "escalated" ? "Reply" : undefined}
-            tooltip="Send this to the agent as your message"
+            id={messageSendId}
+            tooltip="Send this to the agent as your message (Cmd+Enter in the box)"
             disabled={disabled || draft.trim() === ""}
             onDictate={sendMessage}
             dictateDisabled={disabled}
@@ -403,7 +416,7 @@ function UnstartedLines({ facts }: { facts: UnstartedStallFacts }): React.JSX.El
  * The presets a Stuck row's Remind me later offers: the shared `REVIEW_SNOOZE_DELAYS`, each
  * saying when the row would come back. The daemon sets the actual return time from its own clock.
  */
-function RemindLaterPicker({
+export function RemindLaterPicker({
   id,
   name,
   onPick,

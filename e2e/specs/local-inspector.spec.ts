@@ -11,11 +11,6 @@ import { expect, test } from "../fixtures/test.ts";
 
 test.use({ daemonEnv: { OPENAI_API_KEY: "fixture", ANTHROPIC_API_KEY: "fixture" } });
 
-// Keep pull-request-writing off so local-inspector workflow runs do not block on PR-draft preflight.
-test.beforeEach(async ({ daemon }) => {
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "pull-request-writing", enabled: false }, "PUT");
-});
-
 async function api<T>(daemon: DaemonHandle, path: string, data?: unknown, method = data === undefined ? "GET" : "POST"): Promise<T> {
   const response = await fetch(daemon.baseURL + path, {
     method, ...(data === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(data) }),
@@ -103,12 +98,12 @@ test("preview exposes the setting, tuning and stage picker before Pull Request",
   await expect(cards).toHaveText(["Command · Local Inspector", "Pull Request"]);
   await screenshot(dashboard.locator(".wf-pipeline-strip"), "pipeline");
 
+  // Wait for the inserted stage to autosave before switching off the preview.
+  // Otherwise navigation races the save and only sometimes needs a discard dialog.
+  await expect(dashboard.getByText("Saved", { exact: true })).toBeVisible();
   await flag(daemon, false);
   await expect.poll(async () => (await api<{ localReview: boolean }>(daemon, "/api/inspector/config")).localReview).toBe(false);
   await dashboard.goto(daemon.baseURL + "/#/library/commands");
-  const leaveDraft = dashboard.getByRole("dialog", { name: "Leave with unsaved changes" });
-  await expectContentClearsBorder(leaveDraft);
-  await leaveDraft.getByRole("button", { name: "Discard and leave" }).click();
   const library = dashboard.getByRole("complementary", { name: "Command library" });
   await expect(library.getByRole("heading", { name: "Commands" })).toBeVisible();
   await expect(library.getByRole("button", { name: /Local Inspector/ })).toHaveCount(0);

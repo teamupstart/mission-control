@@ -141,6 +141,7 @@ import {
 import { isSystemResidentTask } from "./residents/store.ts";
 import { PLAN_HTML_SKILL_ID, PLAN_PHASED_SKILL_ID, isPlanTask } from "./plans/prompt.ts";
 import { planSkillsForAgent } from "./plans/skills.ts";
+import { REPO_SETUP_SKILL_ID, repoSetupLaunchRecheck } from "./repo-setup/guards.ts";
 import { grillAction, grillFirstForAgent, grillSkillId } from "./grill-first.ts";
 import { withTaskKindContract } from "./task-contract.ts";
 import type { shapeTask } from "./shaping/engine.ts";
@@ -367,9 +368,13 @@ export class Dispatcher {
        * construction: this launch's conversation does not exist yet.
        */
       planSkills?: typeof planSkillsForAgent;
+      /**
+       * An agent setup task's launch recheck (`docs/repo-setup.md`). A seam so a test can drive
+       * the previous-run lookup with a fake `gh`; production takes `repoSetupLaunchRecheck`.
+       */
+      repoSetupRecheck?: typeof repoSetupLaunchRecheck;
       /** Server-owned immutable graph check; kept injectable so this launch layer stays DB-free. */
       workflowEvidenceEnabled?: (task: Pick<Task, "kind" | "workflowId">) => boolean;
-      workflowPullRequestDraftEnabled?: (task: Pick<Task, "kind" | "workflowId">) => boolean | undefined;
       /**
        * Fired once, when a task first acquires the session it will run on.
        *
@@ -682,7 +687,6 @@ export class Dispatcher {
         return;
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
-      const workflowPullRequestDraft = this.deps.workflowPullRequestDraftEnabled?.(task);
       // Read once per launch: the requirement, the prompt's guidance and the SDK pre-approval agree
       // even if the preview is toggled while this launch provisions.
       const editableIntent = featureEnabled(EDITABLE_INTENT_FLAG_ID);
@@ -779,12 +783,18 @@ export class Dispatcher {
         : null;
       const grillFirst = grillFirstAction ? grillFirstForAgent(task.agent, grillFirstAction) : null;
       if (grillFirst && !grillFirst.ok) throw new Error(grillFirst.message);
+      // An agent setup task asks again at every launch, in the same place and for the same
+      // reason: its skill gate, another open setup task, an earlier run's open pull request or a
+      // GitHub that cannot answer throws here, before any worktree, and lands the task in
+      // `failed` with the reason on its card. Null for every other task.
+      const repoSetup = await (this.deps.repoSetupRecheck ?? repoSetupLaunchRecheck)(task);
       // The skills turn one will tell the agent to run. Under session-scoped skills the checks
       // above could only ask the catalog; once the launch has prepared its skill folder,
       // `undeliveredSkillProblem` asks whether each one actually reaches the session.
       const requiredSkillIds = [
         ...(planSkills ? [PLAN_HTML_SKILL_ID, PLAN_PHASED_SKILL_ID] : []),
         ...(grillFirstAction ? [grillSkillId(grillFirstAction)] : []),
+        ...(repoSetup ? [REPO_SETUP_SKILL_ID] : []),
       ];
       // `multiRepoDispatch`, enforced ONCE here for BOTH runtimes rather than per launch
       // path. A task that attaches repositories and cannot be given write access to them
@@ -980,8 +990,8 @@ export class Dispatcher {
         withTaskKindContract(provisioned, intentWithRepoManifest(provisioned, standingBlock), {
           planSkills: planSkills?.ok ? planSkills.commands : null,
           grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
+          repoSetupFirstStep: repoSetup?.firstStepBlock ?? null,
           workflowEvidence,
-          workflowPullRequestDraft,
           planDiscovery,
           editableIntent,
           // A stacked launch was just pinned to its prerequisite's open pull request, so the
@@ -2525,9 +2535,13 @@ export class Dispatcher {
     // nothing could honour.
     // `missionTools`, not the machine-wide `mcp` registration: Gemini on agy has no such
     // registration and still takes Mission's server per session (`carriesMissionMcp`).
-    const mcp = carriesMissionMcp(task.agent)
+    const scopedMcp = capabilitiesFor(task.agent).scopedMissionMcp !== undefined;
+    const mcp = carriesMissionMcp(task.agent) || scopedMcp
       ? await (this.deps.missionMcpDescriptor ?? missionMcpDescriptor)(wt.path, stateHome)
       : null;
+    if (scopedMcp && !mcp) {
+      throw new Error("Mission Control's MCP server is not built, so this session cannot register its tools - run: npm run build");
+    }
     // Installed-extension harnesses already passed missionToolsAvailability before
     // provisioning. Pi's inspectMissionMcpTools handshake requires every MISSION_MCP_TOOLS
     // entry, including plan/scout tools, so this covers every kind without an MCP descriptor.

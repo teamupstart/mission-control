@@ -3,7 +3,8 @@ import { InboxVoiceFoot } from "./InboxVoiceFoot.tsx";
 import { VoiceAnswersContext } from "../lib/voice-open-cards.ts";
 import { VoiceRosterContext } from "../lib/voice-roster.ts";
 import { useContext, useEffect, useId, useState, type ReactNode } from "react";
-import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ReportDocumentPreview } from "./ReportDocumentReader.tsx";
+import { FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { comparePairedReplyToReport } from "@shared/inbox/report-pairs.ts";
 import { reportUpdatedNote, type ReplyTarget, type ReportItem } from "@shared/reports.ts";
 import { hasInlineExternalLink, plainLinkText, safeExternalHref } from "@shared/inbox-links.ts";
@@ -71,6 +72,7 @@ export function ReportCard({
   report,
   open,
   target,
+  archivesRevision,
   onToggle,
   onMarkRead,
   onReply,
@@ -95,7 +97,7 @@ export function ReportCard({
   /** Where a reply can go now. */
   target: ReplyTarget;
   onToggle: () => void;
-  onMarkRead: () => void;
+  onMarkRead: () => void | Promise<unknown>;
   /** Send the operator's reply. Resolves to why it was refused, or null. */
   onReply: (text: string) => Promise<string | null>;
   /** Start, or retry, the follow-up task. Resolves to why it failed, or null. */
@@ -104,7 +106,8 @@ export function ReportCard({
   muted?: boolean;
   /** Mute the report's author. Absent draws no Mute control. */
   onMute?: () => void;
-  /** Open the attached document's stored copy in the reader. */
+  archivesRevision?: number;
+  /** Expand the scout or the attached document's stored copy in the reader. */
   onOpenDocument: () => void;
   /** Publish the attached document as a scout archive. Its outcome comes back in `publishState`. */
   onPublish: () => void;
@@ -138,6 +141,7 @@ export function ReportCard({
   /** Optional deep-linked Reply id: expands the paired original if it matches. */
   deepLinkReplyId?: string | null;
 }): React.JSX.Element {
+  const inline = useFeatureFlag(INBOX_SCOUT_REPORTS_FLAG_ID);
   const author = useReportAuthorIdentity(report.author);
   const name = spokenNameLabel(author);
   const subject = useAuthorSubject(report);
@@ -167,8 +171,17 @@ export function ReportCard({
       },
     );
   };
+  // One Mark read at a time per report: a second press of Cmd+Enter (or a second click) while the
+  // first is on its way meets the disabled button instead of filing a duplicate request.
+  const [markingId, setMarkingId] = useState<string | null>(null);
+  const marking = markingId === report.id;
+  const runMarkRead = () => {
+    if (marking) return;
+    setMarkingId(report.id);
+    void Promise.resolve(onMarkRead()).finally(() => setMarkingId(current => (current === report.id ? null : current)));
+  };
   // A report opened from its notification may already be read; there is nothing to mark.
-  const markRead = (drafting: boolean) => report.readAt === null ? (
+  const markRead = (drafting: boolean, answering: boolean) => report.readAt === null ? (
     <InboxActionButton
       action="mark-read"
       name={author}
@@ -178,7 +191,8 @@ export function ReportCard({
         : "Mark this report read (Cmd+Enter). It leaves the inbox and the to read figure, the next report opens, and it stays in its session"}
       cardOpen
       dialogDefault
-      onClick={onMarkRead}
+      disabled={marking || answering}
+      onClick={runMarkRead}
     />
   ) : (
     <span className="dim">Read</span>
@@ -223,9 +237,9 @@ export function ReportCard({
   // The card's one row of controls, drawn here once for every kind of answer: Mark read (the
   // dialog's default for Cmd+Enter) leads, then the explicit joint read when paired, then the
   // answer's own button when it has one, and Mute and Dismiss sit at the far edge.
-  const actionRow = (answer: ReactNode, drafting: boolean) => (
+  const actionRow = (answer: ReactNode, drafting: boolean, answering: boolean) => (
     <div className="agent-report-actions">
-      {markRead(drafting)}
+      {markRead(drafting, answering)}
       {markPairRead}
       {answer}
       <span className="inbox-spacer" />
@@ -266,14 +280,22 @@ export function ReportCard({
               </Tooltip>
             </p>
           )}
-          {report.document && (
-            <ReportDocumentControls
-              report={report}
-              onOpenDocument={onOpenDocument}
-              onPublish={onPublish}
-              publishState={publishState}
-              onOpenArchive={onOpenArchive}
-            />
+          {(report.document || report.publishedArchiveKey) && (
+            <div className={report.document ? "agent-report-document" : "report-scout-inline"}>
+              <ReportDocumentControls
+                inline={inline}
+                report={report}
+                onOpenDocument={onOpenDocument}
+                onPublish={onPublish}
+                publishState={publishState}
+                onOpenArchive={onOpenArchive}
+              />
+              {inline && (
+                <div className="report-inline">
+                  <ReportDocumentPreview report={report} archivesRevision={archivesRevision} />
+                </div>
+              )}
+            </div>
           )}
           {pairedReply && (
             <PairedReplySection
@@ -293,6 +315,7 @@ export function ReportCard({
             target={target}
             onReply={onReply}
             onFollowUp={onFollowUp}
+            holdSends={marking}
             actionRow={actionRow}
           />
           {pairError && <p className="inbox-line inbox-error" role="alert">{pairError}</p>}
@@ -318,6 +341,7 @@ export function ReportCard({
  * problem it named, and nothing was published.
  */
 function ReportDocumentControls({
+  inline,
   report,
   onOpenDocument,
   onPublish,
@@ -327,6 +351,7 @@ function ReportDocumentControls({
   report: ReportItem;
   onOpenDocument: () => void;
   onPublish: () => void;
+  inline: boolean;
   publishState: ReportPublishState;
   onOpenArchive: () => void;
 }): React.JSX.Element {
@@ -334,20 +359,23 @@ function ReportDocumentControls({
   const { busy, refusal } = publishState;
   const published = report.publishedArchiveKey !== null;
   return (
-    <div className="agent-report-document">
-      <p className="inbox-line">Attached: {report.document!.name}</p>
+    <>
+      {report.document && <p className="inbox-line">Attached: {report.document.name}</p>}
       <div className="agent-report-actions">
-        <InboxActionButton
-          action="open-report"
-          name={author}
-          className="btn"
-          tooltip="Read the attached document from the copy stored when this report was posted. It does not mark the report read"
-          cardOpen
-          onClick={onOpenDocument}
-        />
+        {(report.document || inline) && (
+          <InboxActionButton
+            action="open-report"
+            label={inline ? "Expand report" : undefined}
+            name={author}
+            className="btn"
+            tooltip={inline ? "Read the report in a larger window without marking it read" : "Read the attached document from the copy stored when this report was posted. It does not mark the report read"}
+            cardOpen
+            onClick={onOpenDocument}
+          />
+        )}
         {published ? (
           <>
-            <span className="agent-report-published" role="status">Published</span>
+            {report.document && <span className="agent-report-published" role="status">Published</span>}
             <InboxActionButton
               action="open-archive"
               name={author}
@@ -384,7 +412,7 @@ function ReportDocumentControls({
           )}
         </div>
       )}
-    </div>
+    </>
   );
 }
 

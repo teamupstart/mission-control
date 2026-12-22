@@ -368,7 +368,8 @@ test.describe("overdue waits", () => {
       await api(daemon, "/api/workflows/config", {
         liveEnabled: true, checksEnabled: true, repoAllowlist: [daemon.repo], kindWorkflowDefaults: { ship: null },
         checkCommands: [{ repoRoot: daemon.repo, slot: "build",
-          command: ["sh", "-c", `while [ ! -f '${gate}' ]; do sleep 0.2; done`] }],
+          // Removing scratch also ends the loop, so a failed assertion cannot leave it running.
+          command: ["sh", "-c", `while [ -d '${scratch}' ] && [ ! -f '${gate}' ]; do sleep 0.2; done`] }],
       }, "PUT");
       await api(daemon, `/api/workflow-runs/${runId}/resubmit`, { requestId: "held-command", resubmitUnchanged: true });
       const detail = () => api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`);
@@ -396,7 +397,6 @@ test.describe("overdue waits", () => {
       await expect(card(page)).toContainText("waiting for review for");
       await capture(page, "lost-work-stall");
     } finally {
-      writeFileSync(gate, "");
       rmSync(scratch, { recursive: true, force: true });
     }
   });

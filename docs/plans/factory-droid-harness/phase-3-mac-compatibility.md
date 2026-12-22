@@ -23,9 +23,24 @@ Supply Phase 6 with a repeatable collector and a checklist for process and child
 
 Prove each detector finds a seeded leak in a separate synthetic control and that the corresponding clean path was actually observed. Include chunk boundaries in stream controls. Fail on a marker match, missing capture or ineffective control. Report only per-surface verdicts and counts, runtime and candidate identity. Destroy raw captures. Record local tool access separately from product-output leakage. Only the former has an accepted exception.
 
+## Offline failure signals
+
+Phase 3 owns the mapping in `src/server/factory-droid/startup.ts` and `src/server/factory-droid/diagnostics.ts`. Exercise these cases with synthetic fixtures in `test/factory-droid-startup.test.ts`, `test/factory-sdk-connection.test.ts` and `test/factory-sdk-driver.test.ts`. Run all three with the preload below. Assert the distinct safe result and recovery guidance at the applicable startup, RPC or turn boundary.
+
+| Fixture signal | Expected guidance |
+| --- | --- |
+| Missing CLI or missing or unreadable private key file | Distinguish install or locate Droid on the daemon host from provisioning or fixing the private file and rechecking. |
+| Incompatible protocol or rejected method (`-32600`, `-32601`) | Check CLI compatibility before retrying. |
+| Rejected credentials (`-32001` or `model_authentication_failed`) | Check Factory or model provider credentials without displaying them. |
+| `model_rate_limited` | Wait before retrying. |
+| `model_usage_exhausted` | Check the account or workstream budget. |
+| Ordinary failure, unknown code or unrecognized reason | Return a fixed generic failure for that operation without guessing the cause. |
+
+Use stable structured signals only where available. Include misleading vendor prose and synthetic secrets in error data and stderr. Assert that neither reaches the result and that unknown signals stay generic. Hand Phase 6 these cases and fixed messages for dashboard verification. Never provoke a real authentication, quota or rate failure.
+
 ## Verification
 
-Run `python3 test/factory-credential-receipts.test.py` and `node --test --import ./test/setup-state.mjs --import tsx test/factory-sdk-connection.test.ts test/factory-droid-startup.test.ts test/factory-dispatch-gate.test.ts`. Run the new local marker command with fixture-only inputs and document the exact command, versions and results. Hold a fake CLI turn open with an approval pending. Atomically replace only its disposable executable and require detection within the documented monitor interval before any further input. Record sanitized identity change, failed outcome, rejected late approval and reaping. Repeat with an unchanged control and verify watcher cleanup. Hand Phase 6 this fixture and failure signal. Check packaged smoke using `node scripts/smoke-factory-sdk.mjs` with the staged app path as its argument. This fake-CLI package smoke cannot qualify output safety. Test the collector with positive and clean controls for every surface. Phase 6 owns running the full matrix on both assembled Mac paths.
+Run `python3 test/factory-credential-receipts.test.py` and `node --test --import ./test/setup-state.mjs --import tsx test/factory-sdk-connection.test.ts test/factory-droid-startup.test.ts test/factory-sdk-driver.test.ts test/factory-dispatch-gate.test.ts`. Run the new local marker command with fixture-only inputs and document the exact command, versions and results. Hold a fake CLI turn open with an approval pending. Atomically replace only its disposable executable and require detection within the documented monitor interval before any further input. Record sanitized identity change, failed outcome, rejected late approval and reaping. Repeat with an unchanged control and verify watcher cleanup. Hand Phase 6 this fixture and failure signal. Check packaged smoke using `node scripts/smoke-factory-sdk.mjs` with the staged app path as its argument. This fake-CLI package smoke cannot qualify output safety. Test the collector with positive and clean controls for every surface. Phase 6 owns running the full matrix on both assembled Mac paths.
 
 Use Node 24 or newer. Run `npm run typecheck`, `npm run lint`, `npm run konsistent`, `node scripts/check-doc-links.mjs` and applicable unit tests. Build before `npm run smoke` for runtime changes. Every visible change needs a Playwright spec under `e2e/`, `npm run build` and `npm run test:e2e` with fake agents. Keep tests offline. Register focused sanitized evidence outside Git.
 

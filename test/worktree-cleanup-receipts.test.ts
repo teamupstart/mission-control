@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { closeDb, openDb } from "../src/server/db.ts";
+import {
+  acceptCleanup, cleanupHistory, cleanupReceipt, cleanupRequest, finishCleanup, recordCleanupTarget, recoverCleanupReceipts,
+  unresolvedCleanup,
+} from "../src/server/worktrees/cleanup-receipts.ts";
+import { CleanupHistory, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, type CleanupTargetResult } from "../src/shared/worktree-automatic-cleanup.ts";
+
+test("receipt recovery protects only running and uncertain paths across restarts and history pruning", () => {
+  openDb();
+  const now = Date.now();
+  const target: CleanupTargetResult = {
+    id: "a".repeat(64), generation: "b".repeat(64), caseId: "c".repeat(64), path: "fixture",
+    kind: "task-checkout", repository: null, reason: "deletion", presence: "registered",
+    updatedAt: now, outcome: "blocked", freedBytes: null,
+  };
+  function accept(targets: CleanupTargetResult[]) {
+    const requestId = crypto.randomUUID();
+    acceptCleanup({ requestId, action: "ordinary", targets }, "selection", "consent", targets, now);
+    return requestId;
+  }
+  const running = { ...target, id: "d".repeat(64), path: "fixture/active", outcome: "running" as const };
+  const completing = { ...target, id: "e".repeat(64), path: "fixture/done" };
+  const interrupted = accept([target, running, completing]);
+  assert.equal(unresolvedCleanup(running.path), false, "acceptance alone is pending");
+  recordCleanupTarget(interrupted, running);
+  recordCleanupTarget(interrupted, { ...completing, outcome: "running" });
+  assert.equal(unresolvedCleanup(completing.path), true);
+  const done = { ...completing, outcome: "removed" as const, reason: "verified" as const, presence: "missing" as const };
+  recordCleanupTarget(interrupted, done);
+
+  // All three positions share an unresolved request. Only the position with
+  // an outstanding mutation needs protection, even after boot recovery.
+  function assertProtection() {
+    assert.equal(unresolvedCleanup(running.path), true);
+    assert.equal(unresolvedCleanup(target.path), false);
+    assert.equal(unresolvedCleanup(done.path), false);
+    assert.equal(unresolvedCleanup(running.path + "-sibling"), false);
+  }
+  assertProtection();
+  for (let i = 0; i < 2; i++) {
+    closeDb();
+    openDb();
+    recoverCleanupReceipts(now);
+    const receipt = cleanupReceipt(interrupted)!;
+    assert.deepEqual(receipt.targets.map(t => t.outcome), ["skipped", "uncertain", "removed"]);
+    assert.deepEqual(receipt.targets[2], done);
+    assert.equal(receipt.targets[1]!.presence, "unknown");
+    assertProtection();
+  }
+  const pending = accept([target]);
+  const ids = Array.from({ length: 101 }, () => {
+    const id = accept([target]);
+    recordCleanupTarget(id, target);
+    finishCleanup(id, now);
+    return id;
+  });
+  assert.equal(cleanupReceipt(ids[0]!), null);
+  assert.equal(cleanupRequest(ids[0]!)?.consent_digest, "consent");
+  const expires = now + 30 * 86_400_000;
+  const expected = [...ids.slice(1).reverse(), pending, interrupted];
+  const size = WORKTREE_CLEANUP_HISTORY_PAGE_SIZE;
+  for (let offset = 0; offset < expected.length; offset += size) {
+    const page = CleanupHistory.parse(cleanupHistory(offset, expires - 1));
+    assert.equal(page.more, offset + size < expected.length);
+    assert.deepEqual(page.items.map(r => r.requestId), expected.slice(offset, offset + size));
+  }
+  const lastFull = cleanupHistory(expected.length - size, expires - 1);
+  assert.equal(lastFull.items.length, size);
+  assert.equal(lastFull.more, false);
+  assert.ok(!CleanupHistory.safeParse({ items: [...lastFull.items, lastFull.items[0]], more: true }).success);
+  const retained = cleanupHistory(0, expires);
+  assert.equal(retained.more, false);
+  assert.deepEqual(retained.items.map(r => r.requestId), [pending, interrupted]);
+  assert.equal(cleanupRequest(ids[0]!), undefined);
+  assertProtection();
+});

@@ -227,6 +227,8 @@ function leftoverWorld(t: TestContext, over: Partial<LeftoverDeps> = {}) {
   let occupancy: (paths: readonly string[]) => Promise<Map<string, WorktreeOccupancy>> = idle;
   let archived = 0;
   const leftovers = new WorktreeLeftovers({
+    unresolvedCleanup: () => false,
+    unfinishedArchive: () => false,
     roots: { task: tasksRoot, check: checksRoot },
     tasks: () => tasks, checkOwned: () => new Set(), managedOwned: () => new Set(),
     pools: () => [pool], slots: () => [] as WorktreeSlotRow[],

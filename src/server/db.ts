@@ -7042,6 +7042,28 @@ function migrate(d: DatabaseSync): void {
   // A new table, so it is created here beside its upgrade path.
   d.exec(`
     -- Last read-only cleanup observations, including cases beyond the SSE page.
+    CREATE TABLE IF NOT EXISTS worktree_cleanup_requests (
+      request_id TEXT PRIMARY KEY,
+      operator TEXT NOT NULL,
+      action TEXT NOT NULL,
+      selection_digest TEXT NOT NULL,
+      consent_digest TEXT NOT NULL,
+      started_at INTEGER NOT NULL,
+      finished_at INTEGER,
+      unresolved INTEGER NOT NULL DEFAULT 1,
+      archived INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_cleanup_history ON worktree_cleanup_requests(archived, started_at DESC);
+    CREATE TABLE IF NOT EXISTS worktree_cleanup_targets (
+      request_id TEXT NOT NULL REFERENCES worktree_cleanup_requests(request_id) ON DELETE CASCADE,
+      position INTEGER NOT NULL,
+      target_id TEXT NOT NULL,
+      result TEXT NOT NULL,
+      PRIMARY KEY(request_id, position),
+      UNIQUE(request_id, target_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_cleanup_targets ON worktree_cleanup_targets(target_id);
+
     CREATE TABLE IF NOT EXISTS worktree_cleanup_projection (
       singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
       observations TEXT NOT NULL

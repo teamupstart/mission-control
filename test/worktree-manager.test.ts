@@ -1,3 +1,4 @@
+import { tempDir } from "./temp-root.mjs";
 import type { StorageUnitSink } from "../src/server/storage-unit-sink.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -1376,4 +1377,43 @@ test("lifecycle guard runs after native fetch and refuses newly created work bef
   assert.equal(result.outcome, "refused");
   assert.ok(existsSync(local));
   assert.equal(m.lookupLease({ leaseId: held.leaseId, path: held.path, owner: held.owner }).state, "active");
+});
+
+test("ordinary reset cannot exclude late writes even with a pinned checkout and explicit Git paths", async () => {
+  const { openSync, closeSync, writeSync, readFileSync, statfsSync } = await import("node:fs");
+  const { seedGitRepo, mkLinkedWorktree } = await import("./helpers/git-fixture.ts");
+  const { ensureNativeStateLockAddon } = await import("./helpers/native-state-lock.ts");
+  const addon = ensureNativeStateLockAddon();
+  const { nativePlanFiles } = await import("../src/server/plans/native.ts");
+  const root = realpathSync(tempDir("reset-proof-"));
+  const main = join(root, "main");
+  seedGitRepo(main);
+  const path = mkLinkedWorktree(main, "lease", join(root, "slot"));
+  const admin = gitIn(path, "rev-parse", "--absolute-git-dir").trim();
+  const head = gitIn(path, "rev-parse", "HEAD").trim();
+  const file = gitIn(path, "ls-files").trim().split("\n")[0]!;
+  const writer = openSync(join(path, file), "r+");
+  const held = openSync(path, "r");
+  try {
+    // Pass the held directory to a disposable child. Even an explicit private
+    // index and fchdir do not fence writes between checkout and clean.
+    const child = (args: string[]) => execFileSync(process.execPath, ["-e", `
+      require(process.argv[1]).enterCheckoutDirectory(3);
+      require("node:child_process").execFileSync("git", JSON.parse(process.argv[2]));
+    `, addon, JSON.stringify(args)], {
+      env: { ...process.env, GIT_DIR: admin, GIT_WORK_TREE: ".", GIT_INDEX_FILE: join(admin, "index") },
+      stdio: ["ignore", "pipe", "pipe", held],
+    });
+    assert.equal(gitIn(path, "status", "--porcelain").trim(), "");
+    child(["checkout", "--detach", head]);
+    writeSync(writer, "late edit");
+    assert.match(readFileSync(join(path, file), "utf8"), /^late edit/);
+    assert.ok(nativePlanFiles().readPlanDirectory(held).includes(file));
+    assert.equal(gitIn(path, "rev-parse", "HEAD").trim(), head);
+    assert.equal(gitIn(main, "status", "--porcelain").trim(), "");
+    console.log("reset / native lease / linked Git", process.platform, statfsSync(root).type, "writer survived detach");
+  } finally {
+    closeSync(writer);
+    closeSync(held);
+  }
 });

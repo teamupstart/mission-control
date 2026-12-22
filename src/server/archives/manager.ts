@@ -56,6 +56,7 @@ import { allScoutPromptContexts, clearScoutPromptContext } from "../scouts/promp
 import { SUBMIT_SCOUT_ARTIFACTS_TOOL } from "../scouts/submission-tool.ts";
 import type { ScoutSubmissionAuthority } from "../scouts/submission-auth.ts";
 import { removeTree } from "../util/remove-tree.ts";
+import { canonicalWorktreePath } from "../worktrees/path.ts";
 import type { ArchiveSubject, ArchiveTaskGateway } from "./task-gateway.ts";
 
 /**
@@ -759,6 +760,13 @@ export class ArchiveManager {
   /** The capture job for one task, for tests and diagnostics. Never a durable read path. */
   captureJobsForTask(taskId: string): ArchiveCaptureJob[] {
     return this.captureStore.forTask(taskId);
+  }
+
+  /** An unfinished capture still depends on the original checkout. */
+  hasUnfinishedCapture(path: string): boolean {
+    const checkout = canonicalWorktreePath(path);
+    return this.captureStore.unfinished().some(job =>
+      job.repos.some(repo => repo.root && canonicalWorktreePath(repo.root) === checkout));
   }
 
   /**

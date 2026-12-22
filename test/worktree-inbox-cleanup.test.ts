@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import files from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import {
+  closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync,
+  statfsSync, statSync, symlinkSync, utimesSync, writeFileSync,
+} from "node:fs";
+import { basename, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { CLEANUP_CASE_CLEARED } from "../src/shared/protocol.ts";
@@ -17,11 +22,14 @@ import {
   unknownRepoCleanupIssueId,
   WORKTREE_CLEANUP_ISSUE_LIMIT,
   CleanupCasePageSchema,
+  CleanupReceipt,
+  type CleanupReview,
   type InboxWorktreeCleanupResult,
   type SweepState,
   type WorktreeCleanupAttentionState,
   type WorktreeCleanupIssue,
 } from "../src/shared/worktree-automatic-cleanup.ts";
+import { ArchiveCaptureStore } from "../src/server/archives/capture-store.ts";
 import { ArchiveManager } from "../src/server/archives/manager.ts";
 import { RegistryArchiveTaskGateway } from "../src/server/archives/task-gateway.ts";
 import {
@@ -49,6 +57,9 @@ import { WorktreeManager } from "../src/server/worktrees/manager.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
 import { WorktreeOperationsService } from "../src/server/worktrees/operations.ts";
 import { canonicalWorktreePath } from "../src/server/worktrees/path.ts";
+import { cleanupReceipt, unresolvedCleanup } from "../src/server/worktrees/cleanup-receipts.ts";
+import { OrdinaryCleanup } from "../src/server/worktrees/ordinary-cleanup.ts";
+import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { reserveWorktreeUse } from "../src/server/worktrees/use-reservation.ts";
 import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkLinkedWorktree, mkOriginAndClone, seedGitRepo } from "./helpers/git-fixture.ts";
@@ -219,7 +230,6 @@ function createHarness(
   mkdirSync(checkRoot, { recursive: true });
 
   const createdTaskIds: string[] = [];
-  const createdSlotPools: string[] = [];
 
   let occupancyImpl = async (paths: readonly string[]): Promise<Map<string, WorktreeOccupancy>> =>
     new Map(paths.map((path) => [path, { status: "known" as const, occupants: [] }]));
@@ -230,13 +240,21 @@ function createHarness(
     occupancy,
     resolvePolicy: () => ({ enabled: true, maxSlots: 2, setupArgv: null }),
   });
+  // Fixture clones can live outside dir. Their pools are registration sources
+  // and must not carry into the next test in this worker.
+  const initialPools = new Set(manager.store.pools().map(pool => pool.id));
   const legacy = new LegacyTreehouseService(db);
   const tasks = new TaskManager(registry, undefined, undefined, undefined, opts.archives, undefined, manager, legacy);
   const checks = new CheckLeaseManager(db, { manager, legacy });
+  const captures = opts.archives ?? new ArchiveManager({ root: join(dir, "archives"), captureStore: new ArchiveCaptureStore(db) });
   const leftovers = new WorktreeLeftovers({
+    unresolvedCleanup,
+    unfinishedArchive: path => captures.hasUnfinishedCapture(path),
+    ordinaryUseBlocker: path => tasks.leftoverUseBlocker(path),
     roots: { task: taskRoot, check: checkRoot },
     tasks: () => registry.listTasks(),
-    checkOwned: () => new Set(),
+    checkOwned: paths => new Set([...new CheckLeaseStore(db).statesForPaths(paths)]
+      .filter(([, state]) => state !== "returned").map(([path]) => path)),
     managedOwned: () => new Set(),
     pools: () => manager.store.pools(),
     slots: () => manager.store.slots(),
@@ -377,17 +395,13 @@ function createHarness(
       deleteTaskWorktreeRetention(taskId);
       db.prepare("DELETE FROM tasks WHERE id = ?").run(taskId);
     }
-    for (const poolId of createdSlotPools) {
-      db.prepare("DELETE FROM worktree_slots WHERE pool_id = ?").run(poolId);
-      db.prepare("DELETE FROM worktree_pools WHERE id = ?").run(poolId);
-    }
     for (const slot of manager.store.slots()) {
       if (slot.path.startsWith(dir) || slot.activeOwnerKey?.startsWith("inbox-cleanup-")) {
         db.prepare("DELETE FROM worktree_slots WHERE id = ?").run(slot.id);
       }
     }
     for (const pool of manager.store.pools()) {
-      if (pool.mainCheckoutRoot.startsWith(dir)) {
+      if (!initialPools.has(pool.id)) {
         db.prepare("DELETE FROM worktree_slots WHERE pool_id = ?").run(pool.id);
         db.prepare("DELETE FROM worktree_pools WHERE id = ?").run(pool.id);
       }
@@ -1311,4 +1325,704 @@ test("classifyInboxCleanupFailure keeps git file-status prose as git-error and m
   assert.equal(classifyInboxCleanupFailure("fatal: worktree contains modified or untracked files"), "git-error");
   assert.equal(classifyInboxCleanupFailure("this task's resources are already being cleaned up"), "occupied");
   assert.equal(classifyInboxCleanupFailure("scout archive could not be published"), "fs-error");
+});
+
+test("ordinary cleanup binds the reviewed case, durably refuses purge and replays the same receipt", async t => {
+  const flag = overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const h = createHarness(t);
+  const source = join(h.taskRoot, "original");
+  const content = writeStuckHoldingEntry(h.holdingRoot, "1-abcdef12", "moving", { source, originalPath: source });
+  const state = await h.sweep.revalidateAttention();
+  const issue = state.issues.find(row => row.path === content)!;
+  const base = "/api/worktrees/inbox-cleanup/";
+  const post = (path: string, data: unknown) => h.app.request(base + path, {
+    method: "POST", headers: LOOPBACK_HEADERS, body: JSON.stringify(data),
+  });
+  const target = { id: issue.id, generation: issue.recovery!.generation };
+  const request = { requestId: crypto.randomUUID(), action: "ordinary", targets: [target] };
+  for (const step of ["preview", "execute"]) {
+    const crossSite = await h.app.request(base + step, { method: "POST",
+      headers: { ...LOOPBACK_HEADERS, origin: "https://example.org" }, body: JSON.stringify(request) });
+    assert.equal(crossSite.status, 403);
+  }
+  const preview = await post("preview", request);
+  assert.equal(preview.status, 200);
+  const review = await preview.json() as { token: string; targets: { reason: string }[] };
+  assert.equal(review.targets[0]?.reason, "holding");
+  for (const invalid of [
+    { action: "force" }, { path: source }, { targets: [target, target] }, { targets: [{ ...target, id: "*" }] },
+    { targets: Array.from({ length: 129 }, (_, i) => ({ ...target, id: i.toString(16).padStart(64, "0") })) },
+  ]) assert.equal((await post("preview", { ...request, ...invalid })).status, 400);
+  const execute = { requestId: request.requestId, action: request.action, token: review.token };
+  assert.equal((await post("execute", { ...execute, requestId: crypto.randomUUID() })).status, 409);
+  const [response, concurrent] = await Promise.all([post("execute", execute), post("execute", execute)]);
+  assert.equal(response.status, 200);
+  const receipt = await response.json() as { targets: { outcome: string; path: string }[] };
+  assert.deepEqual(await concurrent.json(), receipt);
+  assert.equal(receipt.targets[0]?.outcome, "blocked");
+  assert.equal(receipt.targets[0]?.path, issue.path);
+  assert.ok(existsSync(issue.path));
+  assert.deepEqual(await (await post("execute", execute)).json(), receipt);
+  assert.equal((await post("execute", { ...execute, token: "f".repeat(64) })).status, 409);
+  const read = await h.app.request(base + "operations/" + request.requestId, { headers: LOOPBACK_HEADERS });
+  assert.deepEqual(await read.json(), receipt);
+  flag(false);
+  assert.equal((await post("execute", execute)).status, 404);
+});
+
+test("ordinary deletion cannot fence a writer even after native exclusive staging of a linked checkout", async () => {
+  const { fstatSync, writeSync } = await import("node:fs");
+  ensureNativeStateLockAddon();
+  const { nativePlanFiles } = await import("../src/server/plans/native.ts");
+  const io = nativePlanFiles();
+  const root = realpathSync(tempDir("delete-proof-"));
+  const main = join(root, "main");
+  seedGitRepo(main);
+  const path = mkLinkedWorktree(main, "reviewed", join(root, "a"));
+  const peer = mkLinkedWorktree(main, "peer", join(root, "peer"));
+  const file = gitIn(path, "ls-files").trim().split("\n")[0]!;
+  const parent = openSync(root, "r");
+  const reviewed = openSync(path, "r");
+  const writer = openSync(join(path, file), "r+");
+  try {
+    assert.equal(gitIn(path, "status", "--porcelain").trim(), "");
+    assert.throws(() => io.renamePlanEntry(parent, "a", "peer", false));
+    io.renamePlanEntry(parent, "a", "private", false);
+    mkdirSync(path);
+    writeFileSync(join(path, "sentinel"), "replacement");
+    assert.equal(fstatSync(reviewed).ino, statSync(join(root, "private")).ino);
+    writeSync(writer, "late edit");
+    assert.match(readFileSync(join(root, "private", file), "utf8"), /^late edit/);
+    assert.equal(readFileSync(join(path, "sentinel"), "utf8"), "replacement");
+    assert.equal(gitIn(peer, "status", "--porcelain").trim(), "");
+    console.log("deletion / task and registered leftover / linked Git", process.platform, statfsSync(root).type, "writer survived capture");
+  } finally {
+    closeSync(writer);
+    closeSync(reviewed);
+    closeSync(parent);
+  }
+});
+
+test("ordinary review expires, cannot transfer across clients or restart, and skips a replaced directory", async t => {
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const h = createHarness(t);
+  let now = Date.now();
+  const create = () => new OrdinaryCleanup(h.sweep, h.operations, () => true, () => now);
+  const service = create();
+  const paths = ["2-abcdef12", "3-abcdef12"].map(id => writeStuckHoldingEntry(h.holdingRoot, id, "moving"));
+  const state = await h.sweep.revalidateAttention();
+  const targets = state.issues.filter(i => paths.includes(i.path)).map(issue => ({ id: issue.id, generation: issue.recovery!.generation }));
+  const request = { requestId: crypto.randomUUID(), action: "ordinary" as const, targets };
+  const { token } = service.preview(request, "local");
+  const exec = { requestId: request.requestId, action: request.action, token };
+  assert.throws(() => service.preview({ ...request, targets: targets.slice(1) }, "local"), /expired or changed/);
+  await assert.rejects(service.execute(exec, "other"), /expired or changed/);
+  await assert.rejects(create().execute(exec, "local"), /expired or changed/);
+  now += 120_000;
+  await assert.rejects(service.execute(exec, "local"), /expired or changed/);
+
+  const fresh = service.preview({ ...request, requestId: crypto.randomUUID() }, "local");
+  const path = paths[0]!;
+  const held = h.operations.exclusive(async () => {
+    renameSync(path, path + "-old");
+    mkdirSync(path);
+    writeFileSync(join(path, "sentinel"), "keep");
+  });
+  const result = await service.execute({ requestId: fresh.requestId, action: "ordinary", token: fresh.token }, "local");
+  await held;
+  assert.equal(result.targets.find(x => x.path === path)?.outcome, "skipped");
+  assert.equal(result.targets.find(x => x.path === paths[1])?.outcome, "blocked");
+  assert.equal(readFileSync(join(path, "sentinel"), "utf8"), "keep");
+  for (const dir of [path + "-old", paths[1]!]) assert.equal(readFileSync(join(dir, "left.txt"), "utf8"), "stuck bytes\n");
+  assert.deepEqual(h.events.filter(e => e.type === "worktree_cleanup_changed").slice(-1)[0]?.state?.receiptRevision, 2);
+});
+
+test("ordinary cleanup checks only a selected Git position, preserving local work, siblings and retention", async t => {
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const h = createHarness(t);
+  const { taskResourceGeneration } = await import("../src/server/task-resource-generation.ts");
+  const { clone } = mkOriginAndClone("ordinary-primary-");
+  const secondary = mkOriginAndClone("ordinary-secondary-").clone;
+  const path = mkLinkedWorktree(clone, "chosen", join(h.dir, "chosen"));
+  const peer = mkLinkedWorktree(secondary, "sibling", join(h.dir, "sibling"));
+  const task = makeTask({ repoRoot: clone, worktreePath: path, branch: "chosen",
+    extraRepos: [{ repoRoot: secondary, worktreePath: peer, branch: "sibling", provider: "git",
+      worktreeLeaseId: null, baseSha: null, prUrl: null, prState: null, mergedAt: null }] });
+  h.registry.upsertTask(task);
+  insertRetentionRow(task.id, "untracked files and unpushed commits");
+  db.prepare("UPDATE task_worktree_retention SET generation=? WHERE task_id=?").run(taskResourceGeneration(task), task.id);
+  const retention = getTaskWorktreeRetention(task.id);
+  gitIn(path, "checkout", "--detach");
+  gitIn(path, "commit", "--allow-empty", "-qm", "detached unpublished work");
+  writeFileSync(join(path, ".gitignore"), "ignored\n");
+  writeFileSync(join(path, "ignored"), "preserve");
+  writeFileSync(join(path, "staged"), "stage");
+  gitIn(path, "add", "staged");
+  writeFileSync(join(path, "staged"), "unstaged");
+  writeFileSync(join(peer, "untracked"), "peer");
+  const snapshot = () => [path, peer].map(dir => ({
+    head: gitIn(dir, "rev-parse", "HEAD"), refs: gitIn(dir, "show-ref"),
+    status: gitIn(dir, "status", "--porcelain", "--ignored"), link: readFileSync(join(dir, ".git"), "utf8"),
+    index: gitIn(dir, "ls-files", "--stage"),
+  }));
+  const before = snapshot();
+  const state = await h.sweep.revalidateAttention();
+  assert.ok(state.issues.some(i => i.path === peer));
+  const issue = state.issues.find(i => i.path === path)!;
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true);
+  const request = { requestId: crypto.randomUUID(), action: "ordinary" as const,
+    targets: [{ id: issue.id, generation: issue.recovery!.generation }] };
+  const { token } = service.preview(request, "local");
+  const result = await service.execute({ requestId: request.requestId, token, action: "ordinary" }, "local");
+  assert.deepEqual(result.targets.map(r => [r.path, r.outcome, r.freedBytes]), [[path, "blocked", null]]);
+  assert.equal(result.targets[0]?.reason, "local");
+  assert.deepEqual(snapshot(), before);
+  assert.equal(readFileSync(join(path, "ignored"), "utf8"), "preserve");
+  assert.equal(readFileSync(join(path, "staged"), "utf8"), "unstaged");
+  assert.equal(readFileSync(join(peer, "untracked"), "utf8"), "peer");
+  assert.deepEqual(getTaskWorktreeRetention(task.id), retention);
+  assert.equal(getTask(task.id)?.extraRepos[0]?.worktreePath, peer);
+});
+
+test("ordinary pool check skips a lease version change in the queue and never returns or destroys the slot", async t => {
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const h = createHarness(t);
+  const { clone } = mkOriginAndClone("ordinary-lease-");
+  const acquired = await h.manager.acquire({ repositoryPath: clone, baseSha: gitIn(clone, "rev-parse", "HEAD"),
+    owner: { kind: "task", key: "inbox-cleanup-orphan:0" } });
+  assert.equal(acquired.outcome, "acquired");
+  if (acquired.outcome !== "acquired") return;
+  const { lease } = acquired;
+  const state = await h.sweep.revalidateAttention();
+  const issue = state.issues.find(i => i.path === lease.path)!;
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true);
+  const targets = [{ id: issue.id, generation: issue.recovery!.generation }];
+  const prepare = () => service.preview({ requestId: crypto.randomUUID(), action: "ordinary", targets }, "local");
+  const exec = ({ requestId, token }: ReturnType<typeof prepare>) => service.execute({ requestId, token, action: "ordinary" }, "local");
+  const before = h.manager.store.slot(lease.slotId)!;
+  const head = gitIn(lease.path, "rev-parse", "HEAD");
+  const refused = (await exec(prepare())).targets[0]!;
+  assert.equal(refused.outcome, "blocked");
+  assert.equal(refused.reason, "reset");
+  assert.deepEqual(h.manager.store.slot(lease.slotId), before);
+  const reviewed = prepare();
+  const competing = h.operations.exclusive(async () => {
+    db.prepare("UPDATE worktree_slots SET version=version+1 WHERE id=?").run(lease.slotId);
+  });
+  const result = await exec(reviewed);
+  await competing;
+  assert.equal(result.targets[0]?.outcome, "skipped");
+  assert.deepEqual(h.manager.store.slot(lease.slotId), { ...before, version: before.version + 1 });
+  assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), head);
+});
+
+function ordinaryRequests(h: Harness) {
+  const preview = (issues: WorktreeCleanupIssue[], requestId: string, removeEmpty = true) =>
+    h.app.request("/api/worktrees/inbox-cleanup/preview", {
+      method: "POST", headers: LOOPBACK_HEADERS, body: JSON.stringify({
+        requestId, action: "ordinary", ...(removeEmpty && { removeEmpty }),
+        targets: issues.map(issue => ({ id: issue.id, generation: issue.recovery!.generation })),
+      }),
+    });
+  const prepare = async (issue: WorktreeCleanupIssue, removeEmpty = true) => {
+    const response = await preview([issue], crypto.randomUUID(), removeEmpty);
+    assert.equal(response.status, 200);
+    return await response.json() as CleanupReview;
+  };
+  const execute = async ({ requestId, action, token }: CleanupReview) => {
+    const response = await h.app.request("/api/worktrees/inbox-cleanup/execute", {
+      method: "POST", headers: LOOPBACK_HEADERS, body: JSON.stringify({ requestId, action, token }),
+    });
+    assert.equal(response.status, 200);
+    const receipt = CleanupReceipt.parse(await response.json());
+    assert.deepEqual(cleanupReceipt(requestId), receipt);
+    return receipt;
+  };
+  return { preview, prepare, execute };
+}
+
+async function emptyCase(t: TestContext, root: "task" | "check" = "task", reason = "Previous local changes") {
+  if (process.platform === "darwin") ensureNativeStateLockAddon();
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const h = createHarness(t);
+  h.registry.applyDiscovery([]);
+  const base = root === "task" ? h.taskRoot : h.checkRoot;
+  const path = join(base, "reviewed-empty");
+  mkdirSync(path);
+  utimesSync(path, HOUR_AGO, HOUR_AGO);
+  const peer = join(base, "other");
+  mkdirSync(peer);
+  writeFileSync(join(peer, "keep"), "peer");
+  h.setIssues([makeIssue({ id: leftoverCleanupIssueId(root + "/reviewed-empty"), targetKind: "leftover",
+    ownership: { kind: "unowned", origin: root === "task" ? "worktrees" : "check-worktrees" },
+    path, reason, risks: [] })]);
+  const state = await h.sweep.revalidateAttention();
+  const issue = state.issues.find(row => row.path === path)!;
+  const { prepare: review, execute } = ordinaryRequests(h);
+  const prepare = (removeEmpty = true) => review(issue, removeEmpty);
+  return { h, path, peer, prepare, execute, issue };
+}
+
+for (const root of ["task", "check"] as const) {
+  test("ordinary cleanup refuses empty folder removal and preserves both paths in the " + root + " root", async t => {
+    const { h, path, peer, prepare, execute } = await emptyCase(t, root);
+    const before = statSync(path, { bigint: true }).ino;
+    const checked = await execute(await prepare(false));
+    const review = await prepare();
+    const receipt = await execute(review);
+    for (const row of [checked.targets[0]!, review.targets[0]!, receipt.targets[0]!]) {
+      assert.equal(row.outcome, "blocked");
+      if (process.platform === "darwin" && statfsSync(path).type === 26) assert.equal(row.reason, "capture");
+      assert.equal(row.stagingPath, undefined);
+      assert.equal(row.freedBytes, null);
+    }
+    assert.equal(statSync(path, { bigint: true }).ino, before);
+    assert.deepEqual(readdirSync(path), []);
+    assert.ok(!existsSync(join(h.dir, ".empty-worktree-staging")));
+    writeFileSync(join(path, "new"), "keep");
+    assert.deepEqual(await execute(review), receipt);
+    assert.equal(readFileSync(join(path, "new"), "utf8"), "keep");
+    assert.equal(readFileSync(join(peer, "keep"), "utf8"), "peer");
+  });
+}
+
+test("ordinary admission rejects empty, stale and aliased selections without receipts and accepts 128 distinct targets", async t => {
+  const { h, issue } = await emptyCase(t);
+  const state = h.sweep.attentionState();
+  const key = (i: number) => i.toString(16).padStart(64, "0");
+  const issues = Array.from({ length: 128 }, (_, i) => ({
+    ...issue, id: key(i), path: join(h.taskRoot, "fixture-" + i),
+    recovery: { ...issue.recovery!, generation: key(200 + i), physical: key(400 + i), caseId: key(600 + i) },
+  }));
+  t.mock.method(h.sweep, "attentionState", () => ({ ...state, issues }));
+  t.mock.method(h.sweep, "revalidateAttention", async () => h.sweep.attentionState());
+  const targets = issues.map(i => ({ id: i.id, generation: i.recovery.generation }));
+  const post = (step: string, body: unknown) => h.app.request("/api/worktrees/inbox-cleanup/" + step, {
+    method: "POST", headers: LOOPBACK_HEADERS, body: JSON.stringify(body),
+  });
+  async function reject(selection: typeof targets, status: number) {
+    const requestId = crypto.randomUUID();
+    const response = await post("preview", { requestId, targets: selection, action: "ordinary" });
+    assert.equal(response.status, status);
+    assert.equal(cleanupReceipt(requestId), null);
+  }
+  await reject([], 400);
+  await reject([{ ...targets[0]!, generation: key(901) }], 409);
+  issues[1]!.recovery.physical = issues[0]!.recovery.physical;
+  await reject(targets.slice(0, 2), 409);
+  issues[1]!.recovery.physical = key(401);
+  const requestId = crypto.randomUUID();
+  const preview = await post("preview", { requestId, action: "ordinary", targets });
+  assert.equal(preview.status, 200);
+  const { token } = await preview.json() as { token: string };
+  assert.equal((await post("execute", { requestId, action: "ordinary", token })).status, 200);
+  assert.deepEqual(cleanupReceipt(requestId)!.targets.map(({ id, generation }) => ({ id, generation })), targets);
+});
+
+for (const mode of ["inspection failure", "capability revoked", "reservation denied", "clean registration"] as const) {
+  test("ordinary execution records " + mode + " without modifying the checkout", async t => {
+    const flag = overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+    const h = createHarness(t);
+    const { clone } = mkOriginAndClone("ordinary-registered-");
+    const path = mkLinkedWorktree(clone, "clean", join(h.taskRoot, "clean"));
+    h.setIssues([makeIssue({ id: registeredCleanupIssueId("task/clean"), targetKind: "registered-leftover",
+      path, repoRoot: clone, risks: [] })]);
+    const state = await h.sweep.revalidateAttention();
+    const issue = state.issues.find(i => i.path === path)!;
+    const service = new OrdinaryCleanup(h.sweep, h.operations, () => true);
+    const requestId = crypto.randomUUID();
+    const action = "ordinary";
+    const preview = service.preview({ requestId, action,
+      targets: [{ id: issue.id, generation: issue.recovery!.generation }] }, "local");
+    assert.equal(preview.targets[0]?.reason, "deletion");
+    const before = [gitIn(path, "rev-parse", "HEAD"), readFileSync(join(path, ".git"), "utf8")];
+    using _reservation = mode === "reservation denied" ? reserveWorktreeUse([path]) : null;
+    if (mode === "inspection failure" || mode === "capability revoked") {
+      t.mock.method(h.sweep, "revalidateAttention", async () => {
+        assert.equal(cleanupReceipt(requestId)!.targets[0]?.outcome, "pending");
+        if (mode === "inspection failure") throw new Error("incomplete observation");
+        await Promise.resolve();
+        flag(false);
+        return state;
+      });
+    }
+    const result = await service.execute({ requestId, token: preview.token, action }, "local");
+    assert.deepEqual(cleanupReceipt(requestId), result);
+    const row = result.targets[0]!;
+    assert.deepEqual([row.outcome, row.reason, row.presence],
+      mode === "reservation denied" ? ["blocked", "occupied", "registered"] :
+      mode === "clean registration" ? ["blocked", "deletion", "registered"] : ["failed", "inspection", "unknown"]);
+    assert.deepEqual([gitIn(path, "rev-parse", "HEAD"), readFileSync(join(path, ".git"), "utf8")], before);
+    assert.equal(gitIn(path, "status", "--porcelain"), "");
+  });
+}
+
+for (const swap of ["parent", "target", "late child"] as const) {
+  test("ordinary inspection skips a changed " + swap, async t => {
+    const { h, path, peer, prepare, execute } = await emptyCase(t);
+    if (process.platform !== "darwin" || statfsSync(path).type !== 26) return t.skip("No directory pin");
+    const review = await prepare();
+    assert.equal(review.targets[0]?.reason, "capture");
+    let injected = false;
+    h.setOccupancy(async paths => {
+      if (!injected) {
+        injected = true;
+        if (swap !== "late child") {
+          const source = swap === "parent" ? h.taskRoot : path;
+          renameSync(source, source + "-saved");
+          mkdirSync(path, { recursive: true });
+        }
+        writeFileSync(join(path, "sentinel"), "replacement");
+      }
+      return new Map(paths.map(p => [p, { status: "known" as const, occupants: [] }]));
+    });
+    const result = await execute(review);
+    assert.ok(injected);
+    assert.equal(result.targets[0]?.outcome, "skipped");
+    assert.deepEqual(await execute(review), result);
+    assert.equal(readFileSync(join(path, "sentinel"), "utf8"), "replacement");
+    assert.equal(readFileSync(join(swap === "parent" ? h.taskRoot + "-saved/other" : peer, "keep"), "utf8"), "peer");
+  });
+}
+
+test("ordinary cleanup admits 64 outstanding reviews and restores capacity on consumption and expiry", async t => {
+  const { h, path, issue, prepare, execute } = await emptyCase(t);
+  const { preview } = ordinaryRequests(h);
+  const supported = process.platform === "darwin" && statfsSync(path).type === 26;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const reviews: CleanupReview[] = [];
+    for (let i = 0; i < 64; i++) reviews.push(await prepare());
+    assert.equal(new Set(reviews.map(r => r.requestId)).size, 64);
+    assert.equal(new Set(reviews.map(r => r.token)).size, 64);
+    if (supported) assert.ok(reviews.every(r => r.targets[0]?.reason === "capture"));
+
+    const overflow = async () => {
+      const id = crypto.randomUUID();
+      const response = await preview([issue], id);
+      assert.equal(response.status, 503);
+      assert.deepEqual(await response.json(), { error: "Too many open reviews.", code: "unavailable" });
+      assert.equal(cleanupReceipt(id), null);
+      return id;
+    };
+    const next = await overflow();
+    // Consume one review under a use reservation so the same case remains available.
+    using use = reserveWorktreeUse([path]);
+    assert.ok(use);
+    const receipt = await execute(reviews[0]!);
+    assert.equal(receipt.targets[0]?.outcome, "blocked");
+    assert.equal((await preview([issue], next)).status, 200);
+    const waiting = await overflow();
+    t.mock.timers.tick(120_000);
+    assert.equal((await preview([issue], waiting)).status, 200);
+    assert.ok(existsSync(path));
+  } finally {
+    // Expire every remaining pin before the fixture is torn down.
+    t.mock.timers.tick(120_000);
+  }
+});
+
+test("ordinary removal refuses a conflicting Git registration acquired after empty-folder preview", async t => {
+  const { h, path, prepare, execute } = await emptyCase(t);
+  if (process.platform !== "darwin" || statfsSync(path).type !== 26) return t.skip("No directory pin");
+  const { clone } = mkOriginAndClone("ordinary-late-registration-");
+  assert.equal(await h.leftovers.ordinaryBlocker(path), null);
+  const before = statSync(path, { bigint: true }).ino;
+  const review = await prepare();
+  assert.equal(review.targets[0]?.kind, "leftover");
+  assert.equal(review.targets[0]?.reason, "capture");
+
+  // Model an incomplete worktree move. Only Git's private backlink changes.
+  // The reviewed folder stays empty, with no .git file to invalidate the pin.
+  const linked = mkLinkedWorktree(clone, "late", join(h.dir, "late"));
+  h.registry.upsertTask(makeTask({ repoRoot: clone, worktreePath: null }));
+  const backlink = join(gitIn(linked, "rev-parse", "--absolute-git-dir"), "gitdir");
+  const target = join(path, ".git") + "\n";
+  writeFileSync(backlink, target);
+  const registrations = gitIn(clone, "worktree", "list", "--porcelain");
+  assert.ok(registrations.includes("worktree " + path + "\n"));
+  const guard = t.mock.method(h.leftovers, "ordinaryBlocker");
+  const receipt = await execute(review);
+  assert.equal(guard.mock.callCount(), 1);
+  assert.deepEqual(guard.mock.calls[0]!.arguments, [path]);
+  assert.equal(await guard.mock.calls[0]!.result, "inspection");
+  const row = receipt.targets[0]!;
+  assert.deepEqual([row.path, row.outcome, row.reason, row.presence, row.freedBytes],
+    [path, "blocked", "inspection", "unknown", null]);
+  assert.equal(statSync(path, { bigint: true }).ino, before);
+  assert.deepEqual(readdirSync(path), []);
+  assert.equal(readFileSync(backlink, "utf8"), target);
+  assert.equal(gitIn(clone, "worktree", "list", "--porcelain"), registrations);
+  assert.ok(!existsSync(join(h.dir, ".empty-worktree-staging")));
+});
+
+for (const change of ["conflicting", "incomplete", "missing", "relative"] as const) {
+  test("ordinary removal retains the folder when a Git backlink becomes " + change + " during occupancy inspection", async t => {
+    const { h, path, prepare, execute } = await emptyCase(t);
+    if (process.platform !== "darwin" || statfsSync(path).type !== 26) return t.skip("No directory pin");
+    const { clone } = mkOriginAndClone("ordinary-occupancy-registration-");
+    const linked = mkLinkedWorktree(clone, "late", join(h.dir, "late"));
+    const backlink = join(gitIn(linked, "rev-parse", "--absolute-git-dir"), "gitdir");
+    const target = change === "conflicting" ? join(path, ".git") + "\n" : change === "relative" ? "../other/.git\n" : "";
+    const before = statSync(path, { bigint: true }).ino;
+    const review = await prepare();
+    assert.equal(review.targets[0]?.reason, "capture");
+    let injected = false;
+    h.setOccupancy(async paths => {
+      if (!injected) {
+        h.registry.upsertTask(makeTask({ repoRoot: clone, worktreePath: null }));
+        if (change === "missing") rmSync(backlink);
+        else writeFileSync(backlink, target);
+        injected = true;
+      }
+      return new Map(paths.map(p => [p, { status: "known" as const, occupants: [] }]));
+    });
+    const receipt = await execute(review);
+    assert.ok(injected);
+    assert.equal(receipt.targets[0]?.reason, "inspection");
+    assert.equal(receipt.targets[0]?.outcome, "blocked");
+    assert.equal(statSync(path, { bigint: true }).ino, before);
+    if (change === "missing") assert.ok(!existsSync(backlink));
+    else assert.equal(readFileSync(backlink, "utf8"), target);
+    if (change === "conflicting") {
+      assert.ok(gitIn(clone, "worktree", "list", "--porcelain").includes("worktree " + path + "\n"));
+    }
+  });
+}
+
+for (const source of ["task repository", "pool", "unresolved task root"] as const) {
+  test("ordinary removal refuses an unfenced " + source + " even without a conflicting backlink", async t => {
+    const { h, path, prepare, execute } = await emptyCase(t);
+    const root = join(h.dir, "repo");
+    if (source !== "unresolved task root") {
+      mkdirSync(root);
+      seedGitRepo(root);
+    }
+    if (source === "pool") {
+      h.manager.store.ensurePool({ id: crypto.randomUUID(), gitCommonDirectory: join(root, ".git"),
+        mainCheckoutRoot: root, poolPath: join(h.dir, "pool"), now: Date.now() });
+    } else {
+      h.registry.upsertTask(makeTask({ repoRoot: root, worktreePath: null }));
+    }
+    const before = statSync(path, { bigint: true }).ino;
+    const review = await prepare();
+    assert.equal(review.targets[0]?.outcome, "blocked");
+    const result = await execute(review);
+    assert.equal(result.targets[0]?.outcome, "blocked");
+    assert.equal(statSync(path, { bigint: true }).ino, before);
+    assert.ok(!existsSync(join(h.dir, ".empty-worktree-staging")));
+  });
+}
+
+test("ordinary removal refuses a backlink written in the first repository while inspecting the second", async t => {
+  const { h, path, prepare, execute } = await emptyCase(t);
+  if (process.platform !== "darwin" || statfsSync(path).type !== 26) return t.skip("No directory pin");
+  const before = statSync(path, { bigint: true }).ino;
+  const review = await prepare();
+  assert.equal(review.targets[0]?.reason, "capture");
+  const repos = ["first", "second"].map(name => {
+    const { clone } = mkOriginAndClone("ordinary-registration-" + name + "-");
+    const linked = mkLinkedWorktree(clone, name, join(h.dir, name));
+    const backlink = join(gitIn(linked, "rev-parse", "--absolute-git-dir"), "gitdir");
+    return { clone, backlink, original: readFileSync(backlink, "utf8") };
+  });
+  const [first, second] = [repos[0]!, repos[1]!];
+  const target = join(path, ".git") + "\n";
+  const inspected: string[] = [];
+  const open = files.open;
+  const hook = t.mock.method(files, "open", (...args: Parameters<typeof open>) => {
+    if (inspected.length < 2) {
+      if (args[0] === first.backlink) inspected.push("first");
+      if (args[0] === second.backlink) {
+        inspected.push("second");
+        writeFileSync(first.backlink, target);
+      }
+    }
+    return open(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { hook.mock.restore(); syncBuiltinESMExports(); });
+  // Both become known after preview. A negative scan still cannot authorize removal.
+  for (const { clone } of repos) h.registry.upsertTask(makeTask({ repoRoot: clone, worktreePath: null }));
+  const result = await execute(review);
+  assert.deepEqual(inspected, ["first", "second"]);
+  assert.equal(result.targets[0]?.outcome, "blocked");
+  assert.equal(statSync(path, { bigint: true }).ino, before);
+  assert.equal(readFileSync(first.backlink, "utf8"), target);
+  assert.equal(readFileSync(second.backlink, "utf8"), second.original);
+  assert.ok(gitIn(first.clone, "worktree", "list", "--porcelain").includes("worktree " + path + "\n"));
+  assert.deepEqual(await execute(review), result);
+});
+
+test("ordinary removal respects the occupancy blocker at both preview and execution for an empty folder", async t => {
+  const { path, prepare, execute } = await emptyCase(t, "task", "Process in use");
+  const review = await prepare();
+  const result = await execute(review);
+  for (const { targets } of [review, result]) {
+    assert.deepEqual([targets[0]?.outcome, targets[0]?.reason], ["blocked", "occupied"]);
+  }
+  assert.deepEqual(readdirSync(path), []);
+});
+
+test("ordinary removal rejects consent for two distinct empty folders without accepting a request", async t => {
+  if (process.platform === "darwin") ensureNativeStateLockAddon();
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const h = createHarness(t);
+  h.registry.applyDiscovery([]);
+  const paths = ["first", "second"].map(name => join(h.taskRoot, name));
+  h.setIssues(paths.map(path => {
+    mkdirSync(path);
+    utimesSync(path, HOUR_AGO, HOUR_AGO);
+    return makeIssue({ id: leftoverCleanupIssueId("task/" + basename(path)), targetKind: "leftover", path, risks: [] });
+  }));
+  const state = await h.sweep.revalidateAttention();
+  const issues = paths.map(path => state.issues.find(issue => issue.path === path)!);
+  assert.notEqual(issues[0]!.id, issues[1]!.id);
+  assert.notEqual(issues[0]!.recovery!.physical, issues[1]!.recovery!.physical);
+  const { preview } = ordinaryRequests(h);
+  const before = paths.map(path => statSync(path, { bigint: true }).ino);
+  assert.equal((await preview(issues, crypto.randomUUID(), false)).status, 200);
+  const requestId = crypto.randomUUID();
+  assert.equal((await preview(issues, requestId)).status, 400);
+  assert.equal(cleanupReceipt(requestId), null);
+  assert.deepEqual(paths.map(path => statSync(path, { bigint: true }).ino), before);
+  assert.ok(!existsSync(join(h.dir, ".empty-worktree-staging")));
+});
+
+for (const kind of ["populated folder", "registered checkout"] as const) {
+  test("ordinary removal blocks a " + kind + " at preview and execution", async t => {
+    if (process.platform === "darwin") ensureNativeStateLockAddon();
+    overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+    const h = createHarness(t);
+    h.registry.applyDiscovery([]);
+    const path = join(h.taskRoot, "protected");
+    const clone = kind === "registered checkout" ? mkOriginAndClone("ordinary-protected-").clone : null;
+    if (clone) {
+      mkLinkedWorktree(clone, "protected", path);
+    } else {
+      mkdirSync(path);
+      writeFileSync(join(path, ".hidden"), "unpublished");
+    }
+    utimesSync(path, HOUR_AGO, HOUR_AGO);
+    const snapshot = () => ({
+      inode: statSync(path, { bigint: true }).ino,
+      files: readdirSync(path).sort().map(name => [name, readFileSync(join(path, name))]),
+      registration: clone && gitIn(clone, "worktree", "list", "--porcelain"),
+      head: clone && gitIn(path, "rev-parse", "HEAD"),
+    });
+    const before = snapshot();
+    if (clone) assert.ok(before.registration?.includes(path));
+    h.setIssues([makeIssue({
+      id: clone ? registeredCleanupIssueId("task/protected") : leftoverCleanupIssueId("task/protected"),
+      targetKind: clone ? "registered-leftover" : "leftover", path, repoRoot: clone,
+      // The sweep already flagged local work. A first discovery at execution
+      // would invalidate the review before the removal guard can run.
+      risks: clone ? [] : ["local-changes"],
+    })]);
+    const issue = (await h.sweep.revalidateAttention()).issues.find(row => row.path === path)!;
+    const { prepare, execute } = ordinaryRequests(h);
+    const review = await prepare(issue);
+    assert.equal(review.targets[0]?.outcome, "blocked");
+    const reason = clone ? "deletion" : "local";
+    assert.equal(review.targets[0]?.reason, reason);
+    const receipt = await execute(review);
+    assert.equal(receipt.targets.length, 1);
+    assert.equal(receipt.targets[0]?.outcome, "blocked");
+    assert.equal(receipt.targets[0]?.reason, reason);
+    assert.equal(receipt.targets[0]?.freedBytes, null);
+    assert.deepEqual(snapshot(), before);
+    assert.ok(!existsSync(join(h.dir, ".empty-worktree-staging")));
+  });
+}
+
+for (const blocker of ["new owner", "process", "unknown occupancy", "hidden session", "unfinished archive"] as const) {
+  for (const removeEmpty of [false, true]) {
+    const mode = removeEmpty ? "removal request" : "Inbox check";
+    test("ordinary " + mode + " revalidates after preview on " + blocker, async t => {
+      const { h, path, peer, prepare, execute } = await emptyCase(t);
+      if (process.platform !== "darwin" || statfsSync(path).type !== 26) return t.skip("No directory pin");
+      const before = statSync(path, { bigint: true }).ino;
+      const review = await prepare(removeEmpty);
+      assert.equal(review.targets[0]?.outcome, "blocked");
+      if (removeEmpty) assert.equal(review.targets[0]?.reason, "capture");
+      const guard = join(h.dir, ".empty-worktree-staging");
+      if (blocker === "new owner") {
+        // A lost lease is no longer live, but the new holder still owns this path.
+        const leases = new CheckLeaseStore(db);
+        const attemptId = crypto.randomUUID();
+        leases.insertHeld({ attemptId, submissionId: "fixture", nodeId: "fixture", holderToken: crypto.randomUUID(),
+          provider: "git", repoRoot: h.dir, leasePath: path, now: Date.now() });
+        t.after(() => leases.delete(attemptId));
+        leases.setState(attemptId, "lost", Date.now());
+      } else if (blocker === "unfinished archive") {
+        const job = new ArchiveCaptureStore(db).reserve({
+          operationKey: crypto.randomUUID(), kind: "checkout", taskId: null, episodeId: null, sessionId: null,
+          producerId: crypto.randomUUID(), title: "Pending preservation", question: null,
+          origin: { agent: null, model: null, source: null },
+          repos: [{ slot: "repo-01", label: null, root: path, head: null, primary: true }],
+        });
+        t.after(() => { db.prepare("DELETE FROM archive_capture_jobs WHERE operation_key=?").run(job.operationKey); });
+      } else if (blocker === "hidden session") {
+        h.registry.applyDiscovery([], [], new Set([path]));
+      } else {
+        h.setOccupancy(async paths => {
+          return new Map(paths.map(p => [p, blocker === "unknown occupancy"
+            ? { status: "unknown" as const, reason: "fixture scan failed" }
+            : { status: "known" as const, occupants: blocker === "process" ? [
+              { pid: 4242, ppid: 1, startRaw: "now", startMs: 1, command: "vim", cwd: p, knownOwner: null },
+            ] : [] }]));
+        });
+      }
+      const receipt = await execute(review);
+      assert.ok(receipt.finishedAt);
+      const row = cleanupReceipt(review.requestId)!.targets[0]!;
+      const changed = blocker === "new owner";
+      assert.deepEqual([row.path, row.outcome, row.reason, row.presence, row.freedBytes], [
+        path, changed ? "skipped" : "blocked", changed ? "changed" : blocker === "unfinished archive" ? "archive" : "occupied",
+        "unknown", null,
+      ]);
+      assert.equal(row.stagingPath, undefined);
+      assert.ok(!existsSync(guard));
+      assert.equal(statSync(path, { bigint: true }).ino, before);
+      assert.deepEqual(readdirSync(path), []);
+      assert.equal(readFileSync(join(peer, "keep"), "utf8"), "peer");
+    });
+  }
+}
+
+test("ordinary removal never displaces a substitute at the initial capture rename boundary", async t => {
+  const { h, path, prepare, execute } = await emptyCase(t);
+  if (process.platform !== "darwin" || statfsSync(path).type !== 26) return t.skip("No directory pin");
+  const { interceptRemovalIO } = await import("./helpers/repository-artifact-fixture.ts");
+  const { nativePlanFiles } = await import("../src/server/plans/native.ts");
+  const io = nativePlanFiles();
+  const other = join(h.taskRoot, "unrelated");
+  mkdirSync(other);
+  writeFileSync(join(other, "sentinel"), "unrelated");
+  const inode = (folder: string) => statSync(folder, { bigint: true }).ino;
+  const original = inode(path);
+  const replacement = inode(other);
+  let captures = 0;
+  interceptRemovalIO(t, {
+    renamePlanEntry(...args) {
+      if (args[1] === basename(path)) {
+        captures++;
+        io.renamePlanEntry(args[0], args[1], basename(other), true);
+      }
+      io.renamePlanEntry(...args);
+    },
+  });
+  const checked = await execute(await prepare(false));
+  const review = await prepare();
+  const receipt = await execute(review);
+  assert.ok(existsSync(path), "the unrelated directory was moved out of the public checkout path");
+  for (const row of [checked.targets[0]!, review.targets[0]!, receipt.targets[0]!]) {
+    assert.deepEqual([row.outcome, row.reason, row.stagingPath], ["blocked", "capture", undefined]);
+  }
+  assert.ok(!existsSync(join(h.dir, ".empty-worktree-staging")));
+  assert.equal(captures, 0);
+  assert.equal(inode(path), original);
+  assert.equal(inode(other), replacement);
+  assert.equal(readFileSync(join(other, "sentinel"), "utf8"), "unrelated");
+  assert.deepEqual(await execute(review), receipt);
 });

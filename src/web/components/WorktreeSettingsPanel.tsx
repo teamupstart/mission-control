@@ -27,6 +27,7 @@ import { capacityGeometry, type CapacityGeometry } from "../lib/worktree-capacit
 import { BULK_SELECTION_LIMIT, changeSelection } from "../lib/worktree-selection.ts";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { CleanupHistoryPanel } from "./CleanupResults.tsx";
 import { CleanupCases } from "./CleanupCases.tsx";
 import { AutomaticCleanupPending, AutomaticCleanupSettings } from "./AutomaticCleanupSettings.tsx";
 
@@ -1094,6 +1095,7 @@ export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): Rea
           and leak duplicate DOM sections on every re-render. */}
       {config && <RetentionSettings days={config.taskRetentionDays} save={state.updateConfig} />}
       {config && managedCompletion && <RecoveryDiffRetentionSettings days={config.recoveryDiffRetentionDays} save={state.updateConfig} />}
+      {automaticCleanupEnabled && <CleanupHistoryPanel />}
       {automaticCleanupEnabled && <CleanupCases />}
       {automaticCleanup
         ? <AutomaticCleanupSettings view={automaticCleanup} save={state.updateConfig} refresh={state.refresh} />

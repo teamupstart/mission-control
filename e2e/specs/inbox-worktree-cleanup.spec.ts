@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import type { ServerEvent } from "../../src/shared/types.ts";
-import { WORKTREE_CLEANUP_ISSUE_LIMIT } from "../../src/shared/worktree-automatic-cleanup.ts";
+import {
+  CleanupHistory, CleanupReceipt, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, WORKTREE_CLEANUP_ISSUE_LIMIT, type RecoveryIssue,
+} from "../../src/shared/worktree-automatic-cleanup.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
@@ -522,12 +524,7 @@ async function seedMissingCases(dashboard: Page, daemon: DaemonHandle) {
   return { api, flag, names };
 }
 
-test("Settings navigates cleanup cases in both directions and disables navigation at each boundary", async ({ dashboard, daemon }) => {
-  test.setTimeout(180_000);
-  // Two full pages and a short final page exercise both directions from the middle.
-  // These interrupted moves live only in the fixture's holding area.
-  const limit = WORKTREE_CLEANUP_ISSUE_LIMIT;
-  const names = Array.from({ length: 2 * limit + 2 }, (_, i) => "review-checkout-" + i);
+function seedInterruptedMoves(daemon: DaemonHandle, names: string[]) {
   const heldAt = Date.now();
   for (const [index, name] of names.entries()) {
     const id = `${heldAt}-${(0xa0000000 + index).toString(16)}`;
@@ -539,6 +536,15 @@ test("Settings navigates cleanup cases in both directions and disables navigatio
       repoRoot: null, heldAt, purgeAt: heldAt + 86_400_000, bytes: 0, state: "moving",
     }));
   }
+}
+
+test("Settings navigates cleanup cases in both directions and disables navigation at each boundary", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  // Two full pages and a short final page exercise both directions from the middle.
+  // These interrupted moves live only in the fixture's holding area.
+  const limit = WORKTREE_CLEANUP_ISSUE_LIMIT;
+  const names = Array.from({ length: 2 * limit + 2 }, (_, i) => "review-checkout-" + i);
+  seedInterruptedMoves(daemon, names);
   expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
     data: { kind: "flag", id: "worktree-cleanup-recovery", enabled: true },
   })).ok()).toBe(true);
@@ -707,4 +713,259 @@ test("recovery keeps missing cases dismissed across windows and reopens one in W
   await flag("worktree-cleanup-recovery", true);
   await expect(restore).toHaveCount(2);
   await peer.close();
+});
+
+for (const [failure, message] of [
+  ["failed preview", "Couldn’t prepare cleanup. Refresh and review the current cases."],
+  ["rejected execution", "Review changed. Check the current selection again."],
+  ["unavailable receipt", "Outcome unknown. Check Cleanup history in Worktrees."],
+] as const) {
+  test("ordinary cleanup restores controls without retrying after " + failure, async ({ dashboard, daemon }) => {
+    await seedMissingCases(dashboard, daemon);
+    await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+    const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+    const selected = card.getByRole("checkbox", { name: /Select Review deployment/ });
+    await selected.check();
+    const check = card.getByRole("button", { name: /Check selected/ });
+    const calls: string[] = [];
+    let requestId: string;
+    await dashboard.route("**/inbox-cleanup/preview", route => {
+      calls.push("preview");
+      const body = route.request().postDataJSON();
+      expect(body).not.toHaveProperty("removeEmpty");
+      expect(body.targets).toHaveLength(1);
+      requestId = body.requestId;
+      return failure === "failed preview" ? route.fulfill({ status: 503 }) : route.continue();
+    });
+    await dashboard.route("**/inbox-cleanup/execute", async route => {
+      calls.push("execute");
+      expect(route.request().postDataJSON().requestId).toBe(requestId);
+      if (failure !== "unavailable receipt") return route.fulfill({ status: 409 });
+      // Lose the response after acceptance, then fail the lookup for that same request.
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await route.abort();
+    });
+    await dashboard.route("**/inbox-cleanup/operations/*", route => {
+      calls.push("lookup");
+      expect(route.request().url()).toBe(daemon.baseURL + "/api/worktrees/inbox-cleanup/operations/" + requestId);
+      return route.fulfill({ status: 503 });
+    });
+
+    await check.click();
+    const status = card.getByRole("status").filter({ hasText: message });
+    await expect(status).toBeVisible();
+    await expect(selected).toBeChecked();
+    await expect(selected).toBeEnabled();
+    await expect(check).toBeEnabled();
+    await expect(card.getByRole("button", { name: /Check all displayed/ })).toBeEnabled();
+    await shoot(dashboard, "ordinary-" + failure.replace(" ", "-"));
+    await status.getByRole("button", { name: "Dismiss result" }).click();
+    await expect(status).toHaveCount(0);
+    expect(calls).toEqual(failure === "failed preview" ? ["preview"]
+      : failure === "rejected execution" ? ["preview", "execute"] : ["preview", "execute", "lookup"]);
+  });
+}
+
+test("ordinary cleanup survives a lost response, card dismissal and daemon restart", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  await seedMissingCases(dashboard, daemon);
+  const peer = await dashboard.context().newPage();
+  await peer.goto(daemon.baseURL + "/#/settings/worktrees");
+  const history = peer.getByRole("region", { name: "Cleanup history" });
+  await expect(history).toContainText("No cleanup attempts");
+  await dashboard.setViewportSize({ width: 1400, height: 960 });
+  await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+  const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  await card.getByRole("checkbox", { name: /Select Review deployment/ }).check();
+  await dashboard.route("**/inbox-cleanup/execute", async route => {
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    await expect(history).toContainText("1 blocked");
+    await route.abort();
+  });
+  await card.getByRole("button", { name: /Check selected/ }).click();
+  const result = card.getByRole("status").filter({ hasText: "1 blocked" });
+  await expect(result).toContainText("scout-0");
+  await expect(result).not.toContainText("scout-1");
+  await shoot(dashboard, "ordinary-result");
+  await result.getByRole("button", { name: /Dismiss/ }).press("Enter");
+  await expect(result).toHaveCount(0);
+  await card.getByRole("button", { name: /Dismiss Worktree cleanup/i }).click();
+  await expect(card).toHaveCount(0);
+  await peer.close();
+  await daemon.shutdown();
+  await daemon.restart();
+  await dashboard.setViewportSize({ width: 440, height: 850 });
+  await dashboard.goto(daemon.baseURL + "/#/settings/worktrees");
+  await dashboard.reload();
+  const saved = dashboard.getByRole("region", { name: "Cleanup history" });
+  await expect(saved).toContainText("1 blocked");
+  await expect(saved).toContainText("Archive incomplete");
+  await expect(saved).toContainText("scout-0");
+  await expect(saved).not.toContainText("scout-1");
+  await saved.scrollIntoViewIfNeeded();
+  expect(await saved.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await shoot(dashboard, "ordinary-history");
+});
+
+test("ordinary cleanup checks all displayed unlocked cases only and pages through saved attempts", async ({ dashboard, daemon }) => {
+  test.setTimeout(240_000);
+  const api = daemon.baseURL + "/api";
+  const base = api + "/worktrees/inbox-cleanup/";
+  const limit = WORKTREE_CLEANUP_ISSUE_LIMIT;
+  // Two locked slots and one off-page row keep a locked case visible for
+  // every ordering of the physical case IDs.
+  const leases: { leaseId: string; path: string }[] = [];
+  for (const label of ["First locked checkout", "Second locked checkout"]) {
+    const acquired = await dashboard.request.post(api + "/worktrees/manual/acquire", {
+      data: { repositoryPath: daemon.repo, label },
+    });
+    expect(acquired.status()).toBe(201);
+    leases.push(await acquired.json());
+  }
+  await daemon.shutdown();
+  withDaemonDb(daemon, db => {
+    const now = Date.now();
+    for (const [index, lease] of leases.entries()) {
+      const id = "locked-" + index;
+      db.prepare(`INSERT INTO tasks (id, title, intent, kind, agent, repo_root, worktree_path, provider,
+        worktree_lease_id, status, created_at, updated_at)
+        VALUES (?, ?, 'Build', 'ship', 'claude', ?, ?, 'mission', ?, 'backlog', ?, ?)`)
+        .run(id, "Locked build " + index, daemon.repo, lease.path, lease.leaseId, now, now);
+      db.prepare(`UPDATE worktree_slots SET state='quarantined', quarantine_category='state',
+        quarantine_reason='active checkout', quarantined_at=?, active_owner_kind='task', active_owner_key=?
+        WHERE active_lease_id=?`).run(now, id + ":0", lease.leaseId);
+    }
+  });
+  await daemon.restart();
+  await expect.poll(async () => {
+    const view = (await (await dashboard.request.get(api + "/worktrees")).json()).automaticCleanup;
+    return !view.running && !!view.last;
+  }).toBe(true);
+  seedInterruptedMoves(daemon, Array.from({ length: limit - 1 }, (_, i) => "held-folder-" + i));
+  for (const id of ["inbox-title-bar", "worktree-cleanup-recovery"]) {
+    expect((await dashboard.request.put(api + "/feature-flags", { data: { kind: "flag", id, enabled: true } })).ok()).toBe(true);
+  }
+  await dashboard.goto(daemon.baseURL + "/#/fleet");
+  await dashboard.reload();
+  await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+  const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  await expect(card.getByRole("checkbox", { name: /Cannot select/ }).first()).toBeDisabled();
+  await expect(card.getByRole("checkbox")).toHaveCount(limit);
+  const cases = async (offset: number) =>
+    (await (await dashboard.request.get(base + "cases?offset=" + offset)).json()).issues as RecoveryIssue[];
+  const displayed = await cases(0);
+  const rest = await cases(limit);
+  expect(rest).toHaveLength(1);
+  const unlocked = displayed.filter(i => i.recovery.actionability !== "locked");
+  expect(unlocked.length).toBeGreaterThan(0);
+  expect(unlocked.length).toBeLessThan(limit);
+  const response = dashboard.waitForResponse(base + "execute", { timeout: 90_000 });
+  await card.getByRole("button", { name: "Check all displayed (" + unlocked.length + ")" }).click();
+  const receipt = CleanupReceipt.parse(await (await response).json());
+  expect(receipt.targets.map(t => t.id)).toEqual(unlocked.map(i => i.id));
+  expect(receipt.targets.some(t => t.id === rest[0]!.id || leases.some(lease => t.path === lease.path))).toBe(false);
+  await expect(card.getByRole("status").filter({ hasText: unlocked.length + " blocked" })).toBeVisible();
+
+  await dashboard.getByRole("dialog", { name: "Attention inbox" }).getByRole("button", { name: "Close (esc)" }).click();
+  // One page of older attempts places exactly one record on the second page.
+  const pageSize = WORKTREE_CLEANUP_HISTORY_PAGE_SIZE;
+  withDaemonDb(daemon, db => {
+    for (let i = 1; i <= pageSize; i++) {
+      const id = crypto.randomUUID();
+      const at = receipt.startedAt - i * 1000;
+      const target = { ...receipt.targets[0]!, path: join(daemon.home, "attempt-" + i), updatedAt: at };
+      db.prepare(`INSERT INTO worktree_cleanup_requests
+        (request_id, operator, action, selection_digest, consent_digest, started_at, finished_at, unresolved)
+        VALUES (?, 'local', 'ordinary', 'fixture', 'fixture', ?, ?, 0)`).run(id, at, at);
+      db.prepare("INSERT INTO worktree_cleanup_targets VALUES (?, 0, ?, ?)").run(id, target.id, JSON.stringify(target));
+    }
+  });
+  await dashboard.goto(daemon.baseURL + "/#/settings/worktrees");
+  const history = dashboard.getByRole("region", { name: "Cleanup history" });
+  const newer = history.getByRole("button", { name: "Newer attempts" });
+  const older = history.getByRole("button", { name: "Older attempts" });
+  const first = [...receipt.targets.map(t => t.path),
+    ...Array.from({ length: pageSize - 1 }, (_, i) => join(daemon.home, "attempt-" + (i + 1)))];
+  await expect(history.locator("code")).toHaveText(first);
+  await expect(newer).toBeDisabled();
+  await expect(older).toBeEnabled();
+  await older.click();
+  await expect(history.locator("code")).toHaveText([join(daemon.home, "attempt-" + pageSize)]);
+  await expect(newer).toBeEnabled();
+  await expect(older).toBeDisabled();
+  await history.scrollIntoViewIfNeeded();
+  await shoot(dashboard, "ordinary-older");
+  await newer.click();
+  await expect(history.locator("code")).toHaveText(first);
+  await expect(newer).toBeDisabled();
+  await expect(older).toBeEnabled();
+});
+
+test("ordinary cleanup refuses unsafe capture of an empty folder and retains the reason in history", async ({ dashboard, daemon }) => {
+  const canPin = process.platform === "darwin" && statfsSync(daemon.home).type === 26;
+  test.setTimeout(180_000);
+  const api = daemon.baseURL + "/api";
+  for (const id of ["inbox-title-bar", "worktree-cleanup-recovery"]) {
+    expect((await dashboard.request.put(api + "/feature-flags", { data: { kind: "flag", id, enabled: true } })).ok()).toBe(true);
+  }
+  await expect.poll(async () => {
+    const view = (await (await dashboard.request.get(api + "/worktrees")).json()).automaticCleanup;
+    return !view.running && !!view.last;
+  }).toBe(true);
+  const folder = join(daemon.home, "worktrees", "reviewed-folder");
+  const sibling = join(daemon.home, "worktrees", "unselected-folder");
+  mkdirSync(folder, { recursive: true });
+  mkdirSync(sibling);
+  writeFileSync(join(sibling, "notes.txt"), "untouched");
+  settle(sibling);
+  const identities = () => [folder, sibling].map(path => statSync(path, { bigint: true }).ino);
+  const before = identities();
+  writeFileSync(join(folder, "draft.txt"), "keep");
+  settle(folder);
+  expect((await dashboard.request.post(api + "/worktrees/automatic-cleanup/run", { data: {} })).ok()).toBe(true);
+  await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+  const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  await expect(card).toContainText("reviewed-folder");
+  renameSync(join(folder, "draft.txt"), join(daemon.home, "saved-draft.txt"));
+  settle(folder);
+  await card.getByRole("checkbox", { name: /Select reviewed-folder/ }).check();
+  await expect(card.getByRole("checkbox", { name: /Select unselected-folder/ })).not.toBeChecked();
+  const check = card.getByRole("button", { name: /Check selected/ });
+  const first = dashboard.waitForResponse(api + "/worktrees/inbox-cleanup/execute");
+  await check.click();
+  // A check prepared against the original file inventory must skip the change.
+  // If the live projection already caught up, the first review sees an empty folder.
+  const observed = CleanupReceipt.parse(await (await first).json()).targets[0]!;
+  if (observed.outcome === "skipped") {
+    expect(observed.reason).toBe("changed");
+    await expect(card).toContainText("1 skipped");
+    await check.click();
+  }
+  const status = card.getByRole("status").filter({ hasText: "1 blocked" });
+  await expect(status).toBeVisible();
+  await expect(card).toContainText("Local storage cannot safely remove folders");
+  if (canPin) await expect(status).toContainText("only the reviewed folder moves");
+  await expect(card.getByRole("button", { name: "Remove empty folder" })).toHaveCount(0);
+  await expect(status).not.toContainText("unselected-folder");
+  await shoot(dashboard, "ordinary-selection-blocked");
+  await status.getByRole("button", { name: "Dismiss result" }).click();
+  await dashboard.getByRole("dialog", { name: "Attention inbox" }).getByRole("button", { name: "Close (esc)" }).click();
+  await dashboard.goto(daemon.baseURL + "/#/settings/worktrees");
+  const history = dashboard.getByRole("region", { name: "Cleanup history" });
+  await expect(history).toContainText("1 blocked");
+  await expect(history).toContainText("reviewed-folder");
+  if (canPin) await expect(history).toContainText("only the reviewed folder moves");
+  const page = CleanupHistory.parse(await (await dashboard.request.get(api + "/worktrees/inbox-cleanup/history")).json());
+  const latest = page.items[0]!.targets[0]!;
+  expect(latest.outcome).toBe("blocked");
+  if (canPin) expect(latest.reason).toBe("capture");
+  expect(page.items[0]!.targets.map(t => t.path)).toEqual([folder]);
+  expect(identities()).toEqual(before);
+  expect(readFileSync(join(sibling, "notes.txt"), "utf8")).toBe("untouched");
+  expect(existsSync(join(daemon.home, ".empty-worktree-staging"))).toBe(false);
+  expect(readFileSync(join(daemon.home, "saved-draft.txt"), "utf8")).toBe("keep");
+  await history.scrollIntoViewIfNeeded();
+  await shoot(dashboard, "ordinary-selection-history");
 });

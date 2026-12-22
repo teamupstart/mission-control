@@ -123,6 +123,14 @@ export function InboxSplitView({
   const setSelected = (key: string | null) => setSelection((now) => ({ ...now, selected: key }));
   // Set when the selection moved because the entry it held was settled, not by a click.
   const [movedOn, setMovedOn] = useState(false);
+  // Which press the "Moved on" line belongs to. Every press of a submit button (a click or the
+  // shortcut) takes the next number, and the line shows only while the press that moved the
+  // selection on is the latest one: a newer press that is pending or refused retires it, and one
+  // that settles shows it again. Two numbers rather than a flag cleared on press, because a
+  // press's state update can land after the render its response causes.
+  const pressRef = useRef(0);
+  const [pressSeq, setPressSeq] = useState(0);
+  const [movedAt, setMovedAt] = useState(0);
   // Below the stacking width: whether the pane, not the list, fills the inbox.
   const [detail, setDetail] = useState(initialView ? (initialView.detail && restoredKey !== null) : initialKey !== null);
   // Whether this open was made over a held fold (never for a restored view), and whether the operator has picked a row or tab since.
@@ -213,6 +221,7 @@ export function InboxSplitView({
     setSelection(change.selection);
     if (change.selection.selected !== selected) {
       setMovedOn(change.movedOn && !preservedDraft);
+      setMovedAt(pressRef.current);
       if (!change.movedOn) setDetail(true);
     }
     if (change.showAll) setTab("all");
@@ -258,7 +267,11 @@ export function InboxSplitView({
     if (!element) return;
     const onClick = (event: MouseEvent) => {
       const target = event.target instanceof Element ? event.target : null;
-      if (dialogSubmitButton(target)) submitted.current = selectedRef.current;
+      if (dialogSubmitButton(target)) {
+        submitted.current = selectedRef.current;
+        pressRef.current += 1;
+        setPressSeq(pressRef.current);
+      }
     };
     element.addEventListener("click", onClick, true);
     return () => element.removeEventListener("click", onClick, true);
@@ -561,7 +574,7 @@ export function InboxSplitView({
               </button>
             </Tooltip>
           </div>
-          {movedOn && current && (
+          {movedOn && current && movedAt === pressSeq && (
             <p className="inbox-split-moved" role="status">Done. Moved on to the next item.</p>
           )}
           {current ? (

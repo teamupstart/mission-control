@@ -97,7 +97,7 @@ export function ReportCard({
   /** Where a reply can go now. */
   target: ReplyTarget;
   onToggle: () => void;
-  onMarkRead: () => void;
+  onMarkRead: () => void | Promise<unknown>;
   /** Send the operator's reply. Resolves to why it was refused, or null. */
   onReply: (text: string) => Promise<string | null>;
   /** Start, or retry, the follow-up task. Resolves to why it failed, or null. */
@@ -171,8 +171,17 @@ export function ReportCard({
       },
     );
   };
+  // One Mark read at a time per report: a second press of Cmd+Enter (or a second click) while the
+  // first is on its way meets the disabled button instead of filing a duplicate request.
+  const [markingId, setMarkingId] = useState<string | null>(null);
+  const marking = markingId === report.id;
+  const runMarkRead = () => {
+    if (marking) return;
+    setMarkingId(report.id);
+    void Promise.resolve(onMarkRead()).finally(() => setMarkingId(current => (current === report.id ? null : current)));
+  };
   // A report opened from its notification may already be read; there is nothing to mark.
-  const markRead = (drafting: boolean) => report.readAt === null ? (
+  const markRead = (drafting: boolean, answering: boolean) => report.readAt === null ? (
     <InboxActionButton
       action="mark-read"
       name={author}
@@ -182,7 +191,8 @@ export function ReportCard({
         : "Mark this report read (Cmd+Enter). It leaves the inbox and the to read figure, the next report opens, and it stays in its session"}
       cardOpen
       dialogDefault
-      onClick={onMarkRead}
+      disabled={marking || answering}
+      onClick={runMarkRead}
     />
   ) : (
     <span className="dim">Read</span>
@@ -227,9 +237,9 @@ export function ReportCard({
   // The card's one row of controls, drawn here once for every kind of answer: Mark read (the
   // dialog's default for Cmd+Enter) leads, then the explicit joint read when paired, then the
   // answer's own button when it has one, and Mute and Dismiss sit at the far edge.
-  const actionRow = (answer: ReactNode, drafting: boolean) => (
+  const actionRow = (answer: ReactNode, drafting: boolean, answering: boolean) => (
     <div className="agent-report-actions">
-      {markRead(drafting)}
+      {markRead(drafting, answering)}
       {markPairRead}
       {answer}
       <span className="inbox-spacer" />
@@ -305,6 +315,7 @@ export function ReportCard({
             target={target}
             onReply={onReply}
             onFollowUp={onFollowUp}
+            holdSends={marking}
             actionRow={actionRow}
           />
           {pairError && <p className="inbox-line inbox-error" role="alert">{pairError}</p>}

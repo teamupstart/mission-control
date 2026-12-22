@@ -223,7 +223,11 @@ test("Resubmit on a real parked run's Stalled card reopens that run through the 
   const card = page.getByRole("region", { name: "Workflow run: Stuck review" });
   await expect(page.getByRole("option").filter({ hasText: "Stuck review" })).toHaveCount(1);
   await card.getByRole("button", { name: "Preview fresh evidence", exact: true }).click({ timeout: 20_000 });
-  await card.getByRole("button", { name: "Submit fresh capture" }).click();
+  // Submit fresh capture is the run card's dialog default, so the keyboard presses it.
+  const submitCapture = card.getByRole("button", { name: "Submit fresh capture" });
+  await expect.soft(submitCapture).toHaveAttribute("data-dialog-default", "true");
+  await submitCapture.focus();
+  await page.keyboard.press("ControlOrMeta+Enter");
   await expect.poll(async () => {
     const next = await runOf(daemon, runId);
     return next.round === parked.round + 2 && next.status === "waiting_for_session";

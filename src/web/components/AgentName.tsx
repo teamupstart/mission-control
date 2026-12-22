@@ -91,6 +91,7 @@ export function InboxActionButton({
   disabled = false,
   cardOpen = false,
   dialogDefault = false,
+  keepsInboxOpen = false,
   voiceEnabled = true,
   id,
   ariaLabel,
@@ -110,6 +111,11 @@ export function InboxActionButton({
   cardOpen?: boolean;
   /** Let the enclosing dialog activate this button with Cmd+Enter or Ctrl+Enter. */
   dialogDefault?: boolean;
+  /**
+   * A button that answers Cmd+Enter but does not count as a submit that may close the inbox when it
+   * leaves nothing in it, so its mouse behavior is what it was before it became a dialog default.
+   */
+  keepsInboxOpen?: boolean;
   /**
    * Opt a secondary control inside a parent card (such as a paired Reply inside a Report card)
    * out of card-level voice action binding so voice commands always target the parent card.
@@ -139,6 +145,7 @@ export function InboxActionButton({
           aria-expanded={ariaExpanded}
           aria-controls={ariaControls}
           data-dialog-default={dialogDefault || undefined}
+          data-keeps-inbox-open={keepsInboxOpen || undefined}
           data-inbox-action={spec.id}
           data-voice-action={voiceActive && !(onDictate ? dictateDisabled : disabled) ? spec.id : undefined}
           ref={button => {

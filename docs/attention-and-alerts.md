@@ -208,9 +208,12 @@ The tool returns at once so the agent can carry on.
   the primary button, followed by **Send reply** (or **Start a follow-up task**), with **Mute** at
   the far end. The reply box and that row are docked at the foot of the pane, so they stay in
   reach under a long report. Once something is typed in the box, **Send reply** becomes the
-  primary button; clearing the box gives it back to **Mark read**. Press **Cmd+Enter** (**Ctrl+Enter** also works) anywhere in the inbox but the reply
-  box to mark the selected report read: it leaves the list and the next row opens, as described
-  in [Moving on](#unified-split-inbox). Marking the last thing in the inbox read closes it.
+  primary button; clearing the box gives it back to **Mark read**. Press **Cmd+Enter** (**Ctrl+Enter** also works) anywhere in the inbox, including
+  the reply box while it is empty, to mark the selected report read: it leaves the list and the next row opens, as described
+  in [Moving on](#unified-split-inbox). Marking the last thing in the inbox read closes it. A press
+  while a **Mark read** is already on its way is ignored, so a quick double press files one request.
+  **Mark read** and **Send reply** hold each other: while either request is in flight the other is
+  disabled, so one card issues one action whichever starts first.
 - An agent that posts again with `replaces` set to its earlier report's id replaces it: the inbox
   shows only the latest, with a note such as **updated 2 times**, and it keeps the first report's
   place in the queue. Reports posted without `replaces` stack.
@@ -223,8 +226,9 @@ An open report offers the answer its agent can take now, read from the live sess
 runs:
 
 - **The agent is running.** Use **Send reply**, or press **Cmd+Enter** (**Ctrl+Enter** also
-  works) while typing in the reply box. In the box the shortcut belongs to the reply: it sends
-  what you wrote, does nothing while the box is empty, and never marks the report read instead.
+  works) while typing in the reply box. While the box holds words the shortcut belongs to the reply: it sends
+  what you wrote and never marks the report read instead. While the box is empty (or only
+  whitespace) it names no button, so the shortcut marks the report read like anywhere else in the card.
   Plain Enter adds a line in the reply box. The reply is delivered through the
   session's outbox as your own message, exactly like one typed in the composer: queued behind a
   busy turn, echoed and captured the same way, and it counts toward the agent's Goal. It names the
@@ -556,8 +560,51 @@ moving on after an answer and a **Mark read**, **J**, the tabs and the narrow la
 `e2e/specs/inbox-submit-moves-on.spec.ts` covers **Cmd+Enter** and **Send reply** moving on,
 wrapping at the end, switching to **All** from an emptied tab, and closing only when nothing is left.
 `e2e/specs/inbox-report-mark-read-default.spec.ts` covers **Cmd+Enter** marking the selected
-report read and opening the next one, from the list row or the pane, while the reply box keeps the
-shortcut for its reply.
+report read and opening the next one, from the list row, the pane or the empty reply box, while a
+reply box with words keeps the shortcut for its reply.
+`e2e/specs/inbox-reply-cmd-enter.spec.ts` covers the same for Replies: a run cleared with the
+shortcut alone, one request for several quick presses, a refused **Mark read** staying put, the last
+entry closing the inbox, and the conversation card's **Mark N read**.
+
+#### Inbox keyboard defaults
+
+**Cmd+Enter** (**Ctrl+Enter**) presses the open entry's default button, shown as the primary one.
+The operator decided the following on 2026-12-21; the entries listed as kept are intentional, so a
+later audit does not raise them again.
+
+- **Bound:** Reply and Report **Mark read** (also from an empty reply box); a Reply conversation
+  card's **Mark N read**; **Open dossier** on an Ensemble decision; **Submit fresh capture** on a
+  workflow run; **Submit answers** on a terminal dialog card; **Submit now** on a pending voice
+  answer; **Answer now** on a snoozed question (never on a snoozed plan) and **Show now** on snoozed rows; the primary on a stuck-session card
+  (**Nudge**, **Continue**, **Resubmit**, **Push**, **Submit now**, **Accept and start**) and
+  **Send** in its message box; **Clean up selected** on a worktree cleanup card while no question
+  is typed.
+- **Mouse behavior is unchanged for the newly bound buttons that act on a live session or form.**
+  **Submit answers**, the stuck-session primaries and its **Send**, **Submit fresh capture**,
+  **Submit now** (voice) and **Clean up selected** carry `data-keeps-inbox-open`: the shortcut and a
+  click behave alike, and neither closes the inbox when it leaves nothing in it (the all-clear pane
+  shows instead). Reply and Report submits keep closing it, as they always did.
+- **Kept unbound, on purpose:** **Accept** on a session control request (it refuses an untrusted
+  click, and the shortcut is performed as a script click, see
+  [security](security.md)); **Clean up all flagged (N)**; **Launch again**, **Retry** and
+  **Report bug** on a did-not-start notice (no single obvious default).
+- **Where each is tested by keyboard:** `inbox-reply-cmd-enter.spec.ts` and
+  `inbox-reply-cmd-enter-voice.spec.ts` (Replies around Play, **Mark N read**, a Reply or a
+  conversation changed behind the dashboard, the narrow layout),
+  `inbox-stuck-primaries-cmd-enter.spec.ts` (**Continue**, **Push**, **Resubmit**; **Nudge** is
+  the primary of a still-working silent session, which the Inbox never lists, so only
+  `test/stuck-card.test.ts` asserts it),
+  `inbox-report-mark-read-default.spec.ts` (Reports), `inbox-ensemble-cmd-enter.spec.ts` (**Open
+  dossier**), `inbox-stuck.spec.ts` (**Submit fresh capture**), `inbox-stuck-actions.spec.ts` (the
+  stuck message box), `workflow-unstarted-inbox.spec.ts` (**Submit now**, **Accept and start**),
+  `inbox-split.spec.ts` (**Submit answers**), `voice-answer-card.spec.ts` (voice **Submit now**),
+  `inbox-external-links.spec.ts` (**Answer now**), `inbox-rules.spec.ts` (**Show now**) and
+  `inbox-worktree-cleanup.spec.ts` (**Clean up selected**). The stuck row's **Nudge**,
+  **Continue**, **Resubmit** and **Push** share one component and are asserted as defaults in
+  `test/stuck-card.test.ts`.
+- **A box that names a button.** In a reply or follow-up box the shortcut sends the words while the
+  box holds some. In a stuck card's message box and a worktree cleanup question box the box owns the
+  shortcut even while empty (it does nothing), so a stray press cannot reach the card's primary.
 
 ### Dismiss a row without resolving it
 
@@ -777,8 +824,9 @@ length independent.
   group key, and snapshot token to `POST /api/voice/replies/read-batch` (at most 1,000 IDs per
   transaction), letting fresh arrivals survive untouched, treating already-cleared rows
   idempotently, refusing stale/hidden/expired/protected targets, and retrying only outstanding
-  captured IDs on partial failure. **Cmd+Enter** and singular voice commands stay bound to one
-  explicitly selected visible original; replying to a Reply whose originating conversation changed
+  captured IDs on partial failure. **Cmd+Enter** (**Ctrl+Enter**) presses **Mark N read** on the
+  conversation card, and once one original is selected it and singular voice commands belong to that
+  one original instead (singular voice commands are never bound to **Mark N read**); replying to a Reply whose originating conversation changed
   (such as a reset session or relaunched replacement resident) requires explicit handoff
   confirmation before sending.
 - **Linked Reports and additional details.** While `focused-inbox` is on, a visible unread Report

@@ -1128,7 +1128,9 @@ In the Attention Inbox, the live card renders as a compact 5-column triage table
   directly without routing through the 3-day holding area and without a second confirmation click,
   accompanied by an inline red warning describing permanent removal.
 - **Read-only Q&A (`Respond with question`):** Typing a freeform question illuminates **Respond
-  with question** and binds **Cmd+Enter** (**Ctrl+Enter**). Submitting calls
+  with question** and binds **Cmd+Enter** (**Ctrl+Enter**). With no question typed, **Cmd+Enter**
+  presses **Clean up selected** instead (and nothing while the box has focus and is empty).
+  **Clean up all flagged** is never bound. Submitting calls
   `POST /api/worktrees/inbox-cleanup/question`, preserves checked rows, temporarily clears the card
   from **To answer** while the daemon runs read-only Git/FS inspection (excluding secret-bearing
   file contents) and the `worktree-cleanup-qa` daemon LLM job (falling back to deterministic Git/FS

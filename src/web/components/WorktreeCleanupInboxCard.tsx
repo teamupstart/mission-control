@@ -688,10 +688,15 @@ export function WorktreeCleanupInboxCard({
 
       <div className="wt-inbox-actions">
         {!inspect && <>
-        <Tooltip label="Immediately remove the checked worktrees permanently without a second confirmation">
+        <Tooltip label="Immediately remove the checked worktrees permanently without a second confirmation (Cmd+Enter while no question is typed)">
           <button
             type="button"
             className="btn btn-danger"
+            // The card's default for Cmd+Enter, by the operator's decision, only while no question is
+            // typed: a typed question owns the shortcut for Respond with question, and the question
+            // box itself always does, so a chord typed in the box never reaches this button.
+            data-dialog-default={canAsk ? undefined : "true"}
+            data-keeps-inbox-open
             disabled={busy !== null || selectedCleanableIds.length === 0}
             onClick={() => void runCleanup(selectedCleanableIds, "selected")}
           >

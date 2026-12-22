@@ -16,6 +16,9 @@ export const DIALOG_DEFAULT_SELECTOR = 'button[data-dialog-default], button[type
 /** The attribute a field uses to name, by id, the button its own Cmd+Enter presses. */
 export const FIELD_DEFAULT_ATTRIBUTE = "data-dialog-default-button";
 
+/** Marks a default whose click, by mouse or shortcut, is not a submit that may close the inbox. */
+export const KEEPS_INBOX_OPEN_ATTRIBUTE = "data-keeps-inbox-open";
+
 /** The button the focused field names for its Cmd+Enter, or null when it names none. */
 export function fieldDefaultButton(focused: Element | null): HTMLButtonElement | null {
   const id = focused?.closest(`[${FIELD_DEFAULT_ATTRIBUTE}]`)?.getAttribute(FIELD_DEFAULT_ATTRIBUTE);
@@ -30,6 +33,9 @@ export function fieldDefaultButton(focused: Element | null): HTMLButtonElement |
 export function dialogSubmitButton(target: Element | null): HTMLButtonElement | null {
   const button = target?.closest("button");
   if (!button) return null;
+  // A button that became a default after the inbox already treated its clicks as plain actions
+  // keeps that: it moves on like any submit, but never closes the inbox when it empties it.
+  if (button.hasAttribute(KEEPS_INBOX_OPEN_ATTRIBUTE)) return null;
   if (button.matches(DIALOG_DEFAULT_SELECTOR)) return button;
   if (button.id && document.querySelector(`[${FIELD_DEFAULT_ATTRIBUTE}="${CSS.escape(button.id)}"]`)) return button;
   return null;

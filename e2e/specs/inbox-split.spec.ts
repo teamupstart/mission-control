@@ -312,8 +312,18 @@ test("a parked menu is answered from the split pane, and its row leaves once the
   await capture(inbox, "04-parked-menu-in-pane", page);
 
   await form.getByRole("radio", { name: /eslint/ }).click();
+  // Half answered: the default is drawn but disabled, so the shortcut sends nothing and the form stays.
+  await expect(form.getByRole("button", { name: "Submit answers" })).toBeDisabled();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await page.waitForTimeout(700);
+  expect((await api<Session[]>(daemon, "/api/sessions")).find((s) => s.agent === "codex")?.paneDialog ?? null).not.toBeNull();
+  await expect(form).toBeVisible();
   await form.getByRole("radio", { name: /tests/ }).click();
-  await form.getByRole("button", { name: "Submit answers" }).click();
+  // Submit answers is the card's dialog default, so the keyboard presses it.
+  const submitAnswers = form.getByRole("button", { name: "Submit answers" });
+  await expect.soft(submitAnswers).toHaveAttribute("data-dialog-default", "true");
+  await submitAnswers.focus();
+  await page.keyboard.press("ControlOrMeta+Enter");
 
   await expect.poll(async () => {
     const sessions = await api<Session[]>(daemon, "/api/sessions");
@@ -321,6 +331,9 @@ test("a parked menu is answered from the split pane, and its row leaves once the
   }, { timeout: 30_000 }).toBeNull();
   await expect(row).toHaveCount(0, { timeout: 30_000 });
   await expect(form).toHaveCount(0);
+  // Submit answers answers Cmd+Enter but keeps its mouse behavior (`data-keeps-inbox-open`): the
+  // inbox stays open on its all-clear line rather than closing, by the shortcut as by a click.
+  await expect(inbox).toBeVisible();
   await expect(pane).toContainText("You are all clear.");
   await capture(inbox, "05-parked-menu-answered", page);
 });

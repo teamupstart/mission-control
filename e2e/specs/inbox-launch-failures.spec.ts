@@ -93,6 +93,11 @@ test("a dispatch that did not start is a Did not start row in the inbox, and its
     await expect(row).toContainText("Nothing will retry it until you press Retry.");
     await expect(row.getByRole("button", { name: "Retry" })).toBeVisible();
     await expect(row.getByRole("button", { name: "Show" })).toBeVisible();
+    // Kept unbound on purpose (the operator's decision): no button on the row is a dialog default,
+    // and the shortcut re-dispatches nothing.
+    await expect(row.locator("[data-dialog-default]")).toHaveCount(0);
+    await dashboard.keyboard.press("ControlOrMeta+Enter");
+    await expect(row).toContainText("1 attempt failed");
     // The inbox's one header layout ("Session names in the inbox"): a row about no session leads
     // with its kind's mark and names what it is about, in the list row and in the pane header,
     // with "time · kind · what stopped it" below the name and Show at the name's right.
@@ -156,7 +161,9 @@ test("a Did not start row's Open report session closes the inbox before it opens
     const row = inbox.getByRole("region", { name: `${title} did not start`, exact: true });
     await row.getByRole("button", { name: "Report bug" }).click();
     const confirm = dashboard.getByRole("dialog", { name: "Report this launch failure" });
-    await confirm.getByRole("button", { name: "Start report session" }).click();
+    // The Report bug dialog's submit is a default already: the keyboard starts the report session.
+    await confirm.getByRole("button", { name: "Start report session" }).focus();
+    await dashboard.keyboard.press("ControlOrMeta+Enter");
     await expect(confirm).toBeHidden();
     if (!(await inbox.isVisible())) await count.click();
     const open = row.getByRole("button", { name: "Open report session" });

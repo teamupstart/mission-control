@@ -8618,6 +8618,11 @@ a.btn {
   font-size: 13px;
   color: var(--muted);
 }
+/* In the list column, whose own padding is 8px, the empty line would sit 9px from the panel's
+   border; add the rest of the modal's inset so it clears the border like every other text. */
+.inbox-split-list .inbox-empty {
+  margin-inline: calc(var(--modal-inset, 18px) - 8px);
+}
 /* Inside a row the cards are already grouped by their session's own frame, so they need
    less air than they take in the per-session modal - but the hairline BETWEEN two questions
    stays: it is what says these are two things to answer, not one long one. */

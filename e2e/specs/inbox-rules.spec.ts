@@ -375,7 +375,11 @@ test.describe("A Stuck row set aside", () => {
     expect((await snoozedRow.locator(".snooze-when").innerText()).split(" · ")[0]).toBe(returnTime);
 
     // Show now: the stall persists and nothing else happens, and the row is back to answer.
-    await snoozedRow.getByRole("button", { name: "Show now", exact: true }).click();
+    // Show now is the snoozed row's dialog default, so the keyboard presses it.
+    const showNow = snoozedRow.getByRole("button", { name: "Show now", exact: true });
+    await expect.soft(showNow).toHaveAttribute("data-dialog-default", "true");
+    await showNow.focus();
+    await page.keyboard.press("ControlOrMeta+Enter");
     await expect(tabCount(inbox, "Snoozed")).toHaveText("0");
     await expect(tabCount(inbox, "To answer")).toHaveText("1");
     await expect.poll(() => markFigure(page, "to answer")).toBe(1);

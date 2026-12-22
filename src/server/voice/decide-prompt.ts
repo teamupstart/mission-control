@@ -33,7 +33,7 @@ export function voiceChoiceValues(question: VoiceQuestion): { value: string; id:
     : (question.kind === "who" ? question.candidates : question.options).map((choice) => ({
         value: oneLine(choice.label, 120),
         id: choice.id,
-        detail: question.kind === "option" ? oneLine(choice.detail, 200) : "",
+        detail: question.kind === "option" || question.kind === "recipient" ? oneLine(choice.detail, 200) : "",
       }));
   const counts = new Map<string, number>();
   for (const entry of raw) counts.set(entry.value.toLowerCase(), (counts.get(entry.value.toLowerCase()) ?? 0) + 1);
@@ -70,6 +70,8 @@ export function voiceQuestionName(index: number): string {
  */
 export function voiceQuestionInstructions(question: VoiceQuestion): string {
   switch (question.kind) {
+    case "recipient":
+      return 'Keep a work request with the current speaker even if a name is mentioned. Choose a guest only to take their announced question. If ambiguous choose "not sure".';
     case "endpoint":
       return 'Is this spoken thought finished? Choose "complete" only for a clear ending, "continue" for an unfinished thought, or "not sure".';
     case "who":
@@ -119,7 +121,9 @@ export function decisionInput(questions: readonly VoiceQuestion[]): string {
   const lines = [...bySpeech].map(([text, names]) => `Speech for ${names.join(", ")}: ${JSON.stringify(text)}`);
   for (const [index, question] of questions.entries()) {
     const name = voiceQuestionName(index);
-    if (question.kind === "split") {
+    if (question.kind === "recipient") {
+      lines.push(`Spoken context for ${name}: ${JSON.stringify(question.options.map(({ id, detail }) => [id, detail]))}`);
+    } else if (question.kind === "split") {
       const roster = { first: oneLine(question.first.label, 120), later: oneLine(question.second.label, 120) };
       lines.push(`Roster for ${name}: ${JSON.stringify(roster)}`);
     } else if (question.kind === "option") {

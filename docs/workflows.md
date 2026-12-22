@@ -3379,9 +3379,10 @@ other blocked phase, including one added later, keeps holding the follow-through
 ### Workflow attention (preview)
 
 Turn on **Workflow attention** in **Settings > Feature flags** to count runs that need a
-person on the Line, in its Review drawer and in headless Needs you. A live block, a failed
-run or a wait that requires an answer or manual resubmission counts immediately. A run loses
-that count when its session exits, changes conversation or loses the active binding. The Line
+person on the Line, in its Review drawer and in headless Needs you. A live hard block, a failed
+run or a wait that requires an answer counts immediately. A manual resubmission counts once the
+session stops working. A run loses that count when its session exits, changes conversation or
+loses the active binding. The Line
 lists blocked runs without a verdict under **stalled**. A failed run leaves Review when its
 session goes away.
 
@@ -3389,8 +3390,8 @@ Other open runs count under **Needs you** once they have waited longer than 15 m
 default. Work by the session resets the clock. The daemon counts from the latest of the
 run update, session activity and scheduled wake, including Local Inspector retries, Inspector
 backoff and mapping retries. Pending automatic preparation repairs stay quiet. Interrupted
-capture, legacy readiness and automatic check cleanup get one stall interval to recover.
-A cleanup that explicitly requests help counts immediately.
+capture, legacy readiness and automatic check cleanup get one stall interval without progress
+to recover. A cleanup that explicitly requests help counts immediately.
 
 The daemon publishes `WorkflowRunSummary.attention` with the kind of need, a stable stop key,
 a start time and a cause, or null when nothing is owed. It checks runs on publication, session
@@ -4381,7 +4382,7 @@ to a custom or duplicated workflow before its **Pull Request** action, then publ
 new version. The Inspector must be on, and Workflow Commands must be enabled for the repository
 through Trust.
 
-Local Inspector uses the Inspector's provider and model. On both Codex and Claude it has read
+Local Inspector uses the Inspector's provider and model. On Codex, Claude and [Gemini](configuration.md#gemini-local-inspector) it has read
 access to the exact submitted checkout through the [read-only repository workload](repository-review-workloads.md),
 including staged, unstaged and nonignored untracked files within the repository policy. The review
 prompt directs the Inspector to read the repository brief and applicable standards from that

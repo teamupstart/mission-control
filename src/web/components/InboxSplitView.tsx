@@ -7,7 +7,7 @@ import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { ReportItem } from "@shared/reports.ts";
 import { plainLinkText } from "@shared/inbox-links.ts";
 import { relativeTime } from "../lib/format.ts";
-import { dialogSubmitButton } from "../lib/dialog-default.ts";
+import { dialogSubmitButton, keepsInboxOpen } from "../lib/dialog-default.ts";
 import { hasPreservedReplyDraft, usePreservedReplyDrafts } from "../lib/reportDrafts.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import {
@@ -542,8 +542,13 @@ export function InboxSplitView({
         <section ref={pane} className="inbox-split-pane" aria-label="Selected item" tabIndex={-1}
           onClickCapture={(event) => {
             const target = event.target instanceof Element ? event.target : null;
-            if (selected !== null && event.currentTarget.contains(target) && dialogSubmitButton(target)) {
-              setSubmission({ key: selected });
+            const button = selected !== null && event.currentTarget.contains(target) ? dialogSubmitButton(target) : null;
+            if (selected !== null && button) {
+              // A "keep-open" press is not the entry's submit (it never closes the inbox) and clears the
+              // marker an earlier submit left, so it cannot close the inbox through it; a pending receipt stays.
+              // Every press retires the last "Moved on" line: a pending or refused one must not claim a move.
+              if (keepsInboxOpen(button)) setSubmission((current) => (current?.receipt ? current : null));
+              else setSubmission({ key: selected });
               setMovedOn(false);
             }
           }}>

@@ -321,7 +321,7 @@ export function AttentionInbox({
       next.delete(report.id);
       return next;
     });
-    void reports.onMarkRead(report).then((error) => {
+    return reports.onMarkRead(report).then((error) => {
       if (error) setReadRefused((current) => new Map(current).set(report.id, error));
     });
   };
@@ -1111,8 +1111,8 @@ function InboxItem({
             facts={[kind, `${item.summary.strategyLabel} · ${ensembleStageWord(item.summary)}`, <EnsembleProgressDots key="progress" summary={item.summary} />]}
             actions={
               <>
-                <Tooltip label="Open this run's decision dossier - what was at stake, every candidate side by side, and the decision">
-                  <button className="btn btn-primary" onClick={() => onOpenEnsemble(item.runId)}>
+                <Tooltip label="Open this run's decision dossier - what was at stake, every candidate side by side, and the decision (Cmd+Enter)">
+                  <button className="btn btn-primary" data-dialog-default onClick={() => onOpenEnsemble(item.runId)}>
                     Open dossier
                   </button>
                 </Tooltip>

@@ -15,6 +15,7 @@ Mission Control's product reference is organized by feature below.
 - [Task shaping](task-shaping.md): shapers that supply context for a task, registered and dry-run through the API, behind the `task-shaping` preview.
 - [Voice addressing](voice.md) covers spoken names, preview settings, routing a text capture to the operator queue, cancelling a pending message, and the in-memory Recently heard list.
 - [Work units](work-units.md): one id shared by a plan task and its phase tasks.
+- [Work streams](work-streams.md): named, colour-coded cross-repository groups of tasks and sessions, behind the `work-streams` preview.
 - [Recurring missions](recurring-missions.md)
 - [Multi-agent ensembles](ensembles.md)
 - [Residents](residents.md): long-running agents launched from resident profiles.

@@ -11,16 +11,24 @@ question never falls through to a different question's enabled action. Covered d
 cannot act on the shortcut.
 
 A text box can own the shortcut for its own button while it has focus: in the attention inbox an
-open report's default is **Mark read**, but **Cmd+Enter** typed in its reply box sends the reply
-(or does nothing while the box is empty) rather than marking the report read. On the
-[Worktree cleanup](worktrees-and-checks.md#operator-attention) inbox card, destructive cleanup
-buttons never bind **Cmd+Enter**; typing a non-empty question illuminates **Respond with question**
-and binds **Cmd+Enter** to start the read-only inspection. Under
-[Focused Inbox](attention-and-alerts.md#focused-inbox-preview), a grouped multi-reply summary
-never binds **Cmd+Enter** to bulk **Mark N read**: expand **Show N originals** and select one
-original reply to bind **Cmd+Enter** and singular voice commands to that individual item. A box names its
-button with `data-dialog-default-button` set to the button's id; that button is not itself a
-`data-dialog-default`. [`src/web/lib/dialog-default.ts`](../src/web/lib/dialog-default.ts) holds
+open report's or reply's default is **Mark read**, and **Cmd+Enter** typed in its reply box sends the
+reply while the box holds words; while the box is empty it names no button, so the shortcut marks
+the item read. On the
+[Worktree cleanup](worktrees-and-checks.md#operator-attention) inbox card, **Cmd+Enter** presses
+**Clean up selected** while no question is typed (**Clean up all flagged** is never bound); typing
+a non-empty question illuminates **Respond with question** and binds **Cmd+Enter** to start the
+read-only inspection, and the question box always owns the shortcut, so an empty box does nothing.
+Under [Focused Inbox](attention-and-alerts.md#focused-inbox-preview), a grouped multi-reply summary
+binds **Cmd+Enter** to **Mark N read** until one original reply is selected, which then takes
+**Cmd+Enter** and singular voice commands for that individual item. Which inbox buttons are
+bound and which are kept unbound on purpose is listed in
+[Inbox keyboard defaults](attention-and-alerts.md#inbox-keyboard-defaults).
+A box names its button with `data-dialog-default-button` set to the button's id, only while
+pressing it is wanted; that button is not itself a `data-dialog-default`. A button that
+should not answer the shortcut while a request is in flight (Mark read while a Send is pending, and
+the reverse) is disabled for that time, so a second press is swallowed rather than repeated. A
+default whose click must not close the inbox when it leaves nothing in it says `data-dialog-default="keep-open"`
+(one value of the one attribute, so a default is one decision). [`src/web/lib/dialog-default.ts`](../src/web/lib/dialog-default.ts) holds
 the rule for which buttons the shortcut can press, shared by the overlay and the split inbox.
 
 # What's new cards
@@ -1096,7 +1104,8 @@ available:
   again when you come back to the board.
 - **You choose what a session draws.** **Settings → Display → Session display** is a
   checklist of every optional item a session states about itself. Under **Board card** sit
-  the card's own - jump shortcut, goal, live activity, workflow, model, context meter,
+  the card's own - jump shortcut, work stream (when [Work streams](work-streams.md) is enabled),
+  goal, live activity, workflow, model, context meter,
   reasoning effort, permission mode, cost, branch, worktree, last seen and the resident
   marker - and unchecking
   one applies to every card in every column immediately. A live preview card sits in the

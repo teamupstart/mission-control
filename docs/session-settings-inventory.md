@@ -62,6 +62,7 @@ follow the dashboard's feature and build gates.
 | `voice-input-device` | 3 | Read/write | `voice.inputDevice` selects the built-in, system or currently reported input device. |
 | `voice-hotkey` | 3 | Protected | Desktop shortcut reservation and verification establish the operator's intended chord. |
 | `voice-auto-mute` | 3 | Read/write | `voice.autoMuteDuringCalls` can enable call auto-mute. Disabling it requires the operator because that can resume microphone capture. |
+| `voice-conversation-routing` | 3 | Protected | Only the operator can consent to guest questions and additional model usage on this machine. |
 | `voice-listening-mode` | 3 | Protected | Switching between automatic and held microphone capture changes when the workstation listens. |
 | `voice-capture-duration` | 3 | Read/write | `voice.captureSeconds` sets the macOS message duration limit. |
 | `voice-end-of-speech` | 3 | Read/write | `voice.endOfSpeechMs` updates automatic capture timing. |

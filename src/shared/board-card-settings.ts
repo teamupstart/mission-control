@@ -1,3 +1,5 @@
+import { WORK_STREAMS_FLAG_ID } from "./feature-flag-registry.ts";
+import type { FeatureFlagId } from "./feature-flags.ts";
 import type { ResidentCardNameStyle } from "./protocol.ts";
 
 /**
@@ -50,6 +52,8 @@ export interface DisplayItem {
    * description an operator can act on and one they cannot.
    */
   description: string;
+  /** Optional feature flag gating this display item in Settings and `mission_settings`. */
+  flag?: FeatureFlagId;
 }
 
 export const DISPLAY_ITEMS = [
@@ -75,6 +79,14 @@ export const DISPLAY_ITEMS = [
     label: "Jump shortcut",
     description:
       "The ⌘1 … ⌘0, ⌘-, ⌘= keycap on the card and beside the Console rail's state word, and the chord itself: press it to open that session's console. The keys are handed out down the fleet and across the board's columns - the rail is those columns read end to end, so a session keeps its key when you switch layout - and they move up as sessions finish. While this is on the number row belongs to the fleet: in the desktop app page zoom keeps its View menu items but gives up ⌘0/⌘-/⌘=, and in a browser tab any key your browser keeps for selecting a tab or zooming stays the browser's. Unchecked, the keycaps go, the chords stand down, and those keys zoom again.",
+  },
+  {
+    id: "workStream",
+    group: "card",
+    label: "Work stream",
+    description:
+      "The quiet colour-dot marker on session cards while viewing All streams. Hidden when filtered to a stream and for Default tasks.",
+    flag: WORK_STREAMS_FLAG_ID,
   },
   {
     id: "goal",

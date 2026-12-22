@@ -10,6 +10,7 @@ import {
   PauseCircle,
   type LucideIcon,
 } from "lucide-react";
+import { WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { DISPLAY_ANCHORS } from "@shared/session-settings-metadata.ts";
 import { Icon } from "./Icon.tsx";
 import { skinById } from "@shared/skins.ts";
@@ -37,6 +38,7 @@ import {
   type TopbarLayout,
 } from "../lib/topbar-items.ts";
 import { useUiConfig } from "../lib/uiConfig.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { useTopbarItemContext } from "../achievements/availability.ts";
 import { FormatMessagesSection, SkinSection } from "./AppearancePanel.tsx";
 import { BLOCKED_PLACEMENT_COPY, BlockedPlacementPanel } from "./BlockedPlacementPanel.tsx";
@@ -236,6 +238,7 @@ export interface DisplaySummaryInput {
   lineChoice: LineChoice;
   topbarLayout: TopbarLayout;
   topbarContext: TopbarItemContext;
+  workStreamsEnabled?: boolean;
 }
 
 function summarizePauseList(
@@ -258,10 +261,13 @@ export function summarizeDisplaySections({
   lineChoice,
   topbarLayout,
   topbarContext,
+  workStreamsEnabled = false,
 }: DisplaySummaryInput): Record<DisplaySectionId, readonly SummaryPill[]> {
   const skin = skinById(config.skin);
   const layoutLabel = LAYOUTS.find((entry) => entry.id === layout)?.label ?? layout;
-  const cardItems = DISPLAY_ITEMS.filter((item) => item.group === "card");
+  const cardItems = DISPLAY_ITEMS.filter(
+    (item) => item.group === "card" && (workStreamsEnabled || item.id !== "workStream"),
+  );
   const shownCardItems = cardItems.filter((item) => isDisplayItemShown(config.hiddenDisplayItems, item.id)).length;
   const taskKindCardChoice = DISPLAY_CHOICES.find((choice) => choice.key === "taskKindCard");
   const taskKindCardLabel =
@@ -384,6 +390,7 @@ export function DisplaySettingsPanel({
   const [lineChoice] = useLineChoice();
   const topbarLayout = useTopbarLayout();
   const topbarContext = useTopbarItemContext();
+  const workStreamsEnabled = useFeatureFlag(WORK_STREAMS_FLAG_ID);
 
   const summaries = summarizeDisplaySections({
     config,
@@ -393,6 +400,7 @@ export function DisplaySettingsPanel({
     lineChoice,
     topbarLayout,
     topbarContext,
+    workStreamsEnabled,
   });
 
   function openSection(id: DisplaySectionId, moveFocus = false): void {

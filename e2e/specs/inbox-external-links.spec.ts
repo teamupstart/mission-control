@@ -388,7 +388,11 @@ test("questions, plan decisions, reports, replies and session-control requests r
   await expect(snoozedPreview.locator("a")).toHaveCount(0);
   await expect(snoozedCard).not.toContainText("LEGACY_SEPARATE_CONTEXT_SECRET");
 
-  await snoozedCard.getByRole("button", { name: "Answer now" }).click();
+  // Answer now is the snoozed question's dialog default, so the keyboard presses it.
+  const answerNow = snoozedCard.getByRole("button", { name: "Answer now" });
+  await expect.soft(answerNow).toHaveAttribute("data-dialog-default", "true");
+  await answerNow.focus();
+  await page.keyboard.press("ControlOrMeta+Enter");
 
   // After waking, select the reopened question in the active list and verify its full descriptive link.
   const reopenedRow = list.getByRole("option").filter({ hasText: "This legacy first paragraph" });

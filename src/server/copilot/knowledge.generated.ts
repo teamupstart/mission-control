@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44997 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44971 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -326,6 +326,7 @@ Link to a screen with its hash route, for example \`[Runs](#/runs)\`. Settings p
 - \`#/settings/display\`: Settings: one page per category; see the Settings section for every category id.
 - \`#/shipped\`: Ship log: the pull requests Mission Control's agents landed, across repositories.
 - \`#/voice/practice\`: Voice practice: the hands-on voice tour.
+- \`#/work-streams\`: Manage work streams (\`work-streams\`).
 
 ## The Line, the palette and tours
 
@@ -501,47 +502,47 @@ These are the shipped defaults. Anyone can rebind any of them in Settings > Keyb
 
 | Key | Action | Where | What it does |
 | --- | --- | --- | --- |
-| \`c\` | Complete task | with a card selected | Mark the selected session's task done and close the session. |
-| \`⇧L\` | Condense or expand the Line | anywhere | Fold the pipeline strip to one row and give the space to the conversation, or unfold it to read each stage's sentence. |
-| \`⇧T\` | Continue in terminal | with a card selected | Hand the selected Agent SDK session to a terminal, continuing the same conversation. |
-| \`⇧⇥\` | Cycle permission mode | with a card selected | Cycle the selected Claude session's permission mode (Shift+Tab). |
-| \`d\` | Delete selected item | with a card selected | Use the current Delete button on the focused row or active surface. |
-| \`+\` | Dispatch an agent | anywhere | Open the form to launch or queue a new agent. |
-| \`⌃G\` | Expand the message box | with a card selected | Open what you are writing in a full-size editor. ⌘Enter or ⌃Enter puts the result back in the send box without sending it. |
-| \`⇧O\` | Find a file | with a card selected | Search the selected session's checkout and open a file. |
-| \`⌘F\` | Find in conversation | with a card selected | Search the selected session's conversation, and step between matches. |
-| \`/\` | Focus filter | anywhere | Jump to the filter box to narrow the grid. |
-| \`p\` | Focus pane | with a card selected | Bring the selected session's terminal pane to the front. |
-| \`[\` | Fold or unfold the session rail | anywhere | Fold the session list beside an open session down to a strip, giving its width to the conversation and terminal, or unfold it. |
-| \`⌃C\` | Interrupt turn | with a card selected | Stop what the selected session is doing now and drop its queued messages. |
-| \`k\` | Kill session | with a card selected | Request termination of the selected session. |
-| \`e\` | Open attention inbox | with a card selected | Open the inbox from the Board or a conversation, starting at the current conversation's question when available. |
-| \`a\` | Open Codex / Claude | with a card selected | Focus or reopen the selected session's Codex or Claude conversation. |
-| \`⇧F10\` | Open context menu | anywhere | Show the actions for the focused item or text field. |
-| \`g\` | Open conversation | with a card selected | Show the selected session's conversation. |
-| \`⇧C\` | Open Copilot | anywhere | Open or close the Copilot console, Mission Control's guide. Needs the \`copilot\` flag. |
-| \`⇧D\` | Open diff | with a card selected | Show the working diff for the selected session. |
-| \`⇧F\` | Open files | with a card selected | Open the file editor for the expanded or console session. |
-| \`f\` | Open Fleet | anywhere | Show the fleet of running sessions. |
-| \`l\` | Open in Files | with a card selected | Open the currently displayed diff file in the Files tab. |
-| \`i\` | Open Inbox | anywhere | Open or close the Inbox. In a conversation it opens on that session's first pending item. Needs the \`inbox-title-bar\` flag. |
-| \`w\` | Open Library | anywhere | Open the Library of workflows, Personas and actions. |
-| \`⇧A\` | Open Residents | anywhere | Author resident profiles and launch long-running agents from them. |
-| \`⇧S\` | Open Scouts | anywhere | Search finished investigations and the evidence they kept. |
-| \`⇧I\` | Open session intent | with a card selected | Show and edit the intent the selected session is judged against. Needs the \`editable-intent\` flag. |
-| \`⇧Y\` | Open session scouts | with a card selected | Show scout reports published by the selected session. |
-| \`y\` | Open session workflows | with a card selected | Show the selected session's workflow ladder. |
-| \`t\` | Open terminal | with a card selected | Open a terminal shell in the selected session's worktree. |
-| \`⇧H\` | Open the Residents drawer or dock | anywhere | Show the live residents and the profiles you can launch: the drawer on the right edge, or the dock beside Foreman when residents live on the Board and Console. |
-| \`r\` | Open Workflow Runs | anywhere | Show live and finished workflow runs. |
-| \`⇧R\` | Rename selected item | with a card selected | Rename the selected session or archived scout (Shift+R). |
-| \`⌃R\` | Reset checkout | with a card selected | Reset the selected session's checkout to origin and clear its context. |
-| \`b\` | Return task to backlog | with a card selected | Stop the selected session's task and put it back in the backlog at the position it had. |
-| \`⌘K\` | Search everything | anywhere | Open the palette over workflows, runs, ensembles, missions and settings. |
-| \`s\` | Send message | with a card selected | Compose and send a message to the selected session. |
-| \`⇧P\` | Toggle Sitrep | anywhere | Open or close the sitrep. |
-| \`q\` | Toggle work queue | with a card selected | Show or hide the selected session's work queue. |
-| \`v\` | Toggle workflow details | with a card selected | Show or collapse the selected Board card's full workflow without opening its session detail. |
+|\`c\`|Complete task|with a card selected|Mark the selected session's task done and close the session.|
+|\`⇧L\`|Condense or expand the Line|anywhere|Fold the pipeline strip to one row and give the space to the conversation, or unfold it to read each stage's sentence.|
+|\`⇧T\`|Continue in terminal|with a card selected|Hand the selected Agent SDK session to a terminal, continuing the same conversation.|
+|\`⇧⇥\`|Cycle permission mode|with a card selected|Cycle the selected Claude session's permission mode (Shift+Tab).|
+|\`d\`|Delete selected item|with a card selected|Use the current Delete button on the focused row or active surface.|
+|\`+\`|Dispatch an agent|anywhere|Open the form to launch or queue a new agent.|
+|\`⌃G\`|Expand the message box|with a card selected|Open what you are writing in a full-size editor. ⌘Enter or ⌃Enter puts the result back in the send box without sending it.|
+|\`⇧O\`|Find a file|with a card selected|Search the selected session's checkout and open a file.|
+|\`⌘F\`|Find in conversation|with a card selected|Search the selected session's conversation, and step between matches.|
+|\`/\`|Focus filter|anywhere|Jump to the filter box to narrow the grid.|
+|\`p\`|Focus pane|with a card selected|Bring the selected session's terminal pane to the front.|
+|\`[\`|Fold or unfold the session rail|anywhere|Fold the session list beside an open session down to a strip, giving its width to the conversation and terminal, or unfold it.|
+|\`⌃C\`|Interrupt turn|with a card selected|Stop what the selected session is doing now and drop its queued messages.|
+|\`k\`|Kill session|with a card selected|Request termination of the selected session.|
+|\`e\`|Open attention inbox|with a card selected|Open the inbox from the Board or a conversation, starting at the current conversation's question when available.|
+|\`a\`|Open Codex / Claude|with a card selected|Focus or reopen the selected session's Codex or Claude conversation.|
+|\`⇧F10\`|Open context menu|anywhere|Show the actions for the focused item or text field.|
+|\`g\`|Open conversation|with a card selected|Show the selected session's conversation.|
+|\`⇧C\`|Open Copilot|anywhere|Open or close the Copilot console, Mission Control's guide. Needs the \`copilot\` flag.|
+|\`⇧D\`|Open diff|with a card selected|Show the working diff for the selected session.|
+|\`⇧F\`|Open files|with a card selected|Open the file editor for the expanded or console session.|
+|\`f\`|Open Fleet|anywhere|Show the fleet of running sessions.|
+|\`l\`|Open in Files|with a card selected|Open the currently displayed diff file in the Files tab.|
+|\`i\`|Open Inbox|anywhere|Open or close the Inbox. In a conversation it opens on that session's first pending item. Needs the \`inbox-title-bar\` flag.|
+|\`w\`|Open Library|anywhere|Open the Library of workflows, Personas and actions.|
+|\`⇧A\`|Open Residents|anywhere|Author resident profiles and launch long-running agents from them.|
+|\`⇧S\`|Open Scouts|anywhere|Search finished investigations and the evidence they kept.|
+|\`⇧I\`|Open session intent|with a card selected|Show and edit the intent the selected session is judged against. Needs the \`editable-intent\` flag.|
+|\`⇧Y\`|Open session scouts|with a card selected|Show scout reports published by the selected session.|
+|\`y\`|Open session workflows|with a card selected|Show the selected session's workflow ladder.|
+|\`t\`|Open terminal|with a card selected|Open a terminal shell in the selected session's worktree.|
+|\`⇧H\`|Open the Residents drawer or dock|anywhere|Show the live residents and the profiles you can launch: the drawer on the right edge, or the dock beside Foreman when residents live on the Board and Console.|
+|\`r\`|Open Workflow Runs|anywhere|Show live and finished workflow runs.|
+|\`⇧R\`|Rename selected item|with a card selected|Rename the selected session or archived scout (Shift+R).|
+|\`⌃R\`|Reset checkout|with a card selected|Reset the selected session's checkout to origin and clear its context.|
+|\`b\`|Return task to backlog|with a card selected|Stop the selected session's task and put it back in the backlog at the position it had.|
+|\`⌘K\`|Search everything|anywhere|Open the palette over workflows, runs, ensembles, missions and settings.|
+|\`s\`|Send message|with a card selected|Compose and send a message to the selected session.|
+|\`⇧P\`|Toggle Sitrep|anywhere|Open or close the sitrep.|
+|\`q\`|Toggle work queue|with a card selected|Show or hide the selected session's work queue.|
+|\`v\`|Toggle workflow details|with a card selected|Show or collapse the selected Board card's full workflow without opening its session detail.|
 
 ## Voice commands
 
@@ -1823,6 +1824,7 @@ Source: docs/worktrees-and-checks.md#settings--worktrees
 - Resource protected by organization SAML enforcement: \`docs/troubleshooting.md#resource-protected-by-organization-saml-enforcement\`
 - A desktop binary update is unavailable or fails verification: \`docs/troubleshooting.md#a-desktop-binary-update-is-unavailable-or-fails-verification\`
 - Mission Control quits right after an update, or an update keeps rolling back: \`docs/troubleshooting.md#mission-control-quits-right-after-an-update-or-an-update-keeps-rolling-back\`
+- The Dock offers "Stop running in background" for an app I quit: \`docs/troubleshooting.md#the-dock-offers-stop-running-in-background-for-an-app-i-quit\`
 - Mission Control is not open anymore, or an update relaunch fails: \`docs/troubleshooting.md#mission-control-is-not-open-anymore-or-an-update-relaunch-fails\`
 - A repository-enabled Persona is blocked: \`docs/troubleshooting.md#a-repository-enabled-persona-is-blocked\`
 - Background agent, check, or Git subprocesses run slowly on macOS: \`docs/troubleshooting.md#background-agent-check-or-git-subprocesses-run-slowly-on-macos\`
@@ -1892,6 +1894,7 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 - \`docs/voice-spike-findings.md\`: Voice spike findings
 - \`docs/voice.md\`: Voice addressing
 - \`docs/work-queues.md\`: Work queues and backlog autopilot
+- \`docs/work-streams.md\`: Work streams
 - \`docs/work-units.md\`: Work units
 - \`docs/workflow-system.md\`: Workflows, personas, actions, and ensembles
 - \`docs/workflows.md\`: Workflows, Personas, and session actions
@@ -1899,4 +1902,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "29ddcc2a114a4202c2a5ed46fdc16a7cb738049db00b9db1cc2176a5c22239b7";
+export const COPILOT_DIGEST_HASH = "33a13decef8889929e2e326d10136b1c1ca1b1efcc5a0fb9ad8db6f0810679dd";

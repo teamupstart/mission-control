@@ -264,8 +264,9 @@ export function WorkflowRunContent({
       {capture && (
         <section className="workflow-inbox-evidence" aria-label="Fresh capture">
           <WorkflowEvidenceComposer controller={draft} scopes={scopes.options} disabled={busy} />
-          <Tooltip label="Submit the current checkout and attached evidence for review">
-            <button type="button" className={ledger ? "btn" : "btn btn-primary"} disabled={busy || !packet.ready}
+          <Tooltip label={`Submit the current checkout and attached evidence for review${ledger ? "" : " (Cmd+Enter)"}`}>
+            {/* Primary, and so the card's Cmd+Enter default, only without the stage ledger (which demotes it). */}
+            <button type="button" className={ledger ? "btn" : "btn btn-primary"} data-dialog-default={ledger ? undefined : "keep-open"} disabled={busy || !packet.ready}
               onClick={() => void execute(capture)}>Submit fresh capture</button>
           </Tooltip>
         </section>

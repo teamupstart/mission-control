@@ -222,6 +222,7 @@ export async function harness(
     t.after(() => { LLM_RUNNERS.claude.run = run; });
   }
   const injected: string[] = [];
+  const syntheticHead = () => options.head?.sha ?? "abc";
   const manager = new WorkflowManager(registry, store, {
     inject: (async (
       _session: Session,
@@ -236,6 +237,15 @@ export async function harness(
       return { ok: true, pasted: true, submitVerified: true };
     }) as never,
     recordInjection: (() => {}) as never,
+    // The synthetic capture below always has unpublished edits. A clean CI checkout
+    // at origin/main would otherwise supply a contradictory no-change proof.
+    ...(!options.readContextRaw && options.publicationAction ? {
+      readRepositoryHead: async () => ({
+        repositoryId: repositoryRoot, root: repositoryRoot, branch: "feature",
+        headOid: syntheticHead().padEnd(40, "0"), headCommittedAt: null,
+      }),
+      readUnchangedRepository: async () => null,
+    } : {}),
     readContextRaw: options.readContextRaw ?? (async (_registry, binding) => {
       await beforeReadContext?.();
       const raw = {
@@ -244,7 +254,7 @@ export async function harness(
         priorPersonaFeedback: [],
         session: { agent: "claude" as const, name: id, cwd: repositoryRoot, branch: "feature" },
         evidence: {
-          headSha: options.head?.sha ?? "abc",
+          headSha: syntheticHead(),
           diffFingerprint: "diff",
           diff: "patch",
           diffTruncated: false,
@@ -274,7 +284,7 @@ export async function harness(
     captureCheckoutRevision: options.captureCheckoutRevision,
     boundaryChanged: options.boundaryChanged ?? (async () => false),
     readEvidenceProbe: async () => ({
-      headSha: options.head?.sha ?? "abc",
+      headSha: syntheticHead(),
       workingTreeStatus: [" M src/file.ts"], diffFingerprint: "diff",
     }),
     reconcileContext: options.reconcileContext,

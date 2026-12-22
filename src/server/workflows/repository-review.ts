@@ -629,13 +629,16 @@ export function reportInspectorSpend(
       usage.long_context_output_tokens !== undefined ||
       usage.long_context_cache_read_input_tokens !== undefined ||
       usage.long_context_cache_creation_input_tokens !== undefined;
+    const actualModel = result.actualModel?.trim();
     const report: LlmSpendReport = {
       role: "inspector:review",
       runner: "gemini",
       runId,
       ts: Date.now(),
       models: [{
-        modelId: result.actualModel ?? execution.model,
+        // Preserve unidentified executed models as "unknown" rather than attributing usage
+        // to an unavailable configured model that never ran.
+        modelId: actualModel || "unknown",
         ...tokens,
         reportedCostUsd: null,
         ...(hasLongContextSplit
@@ -648,8 +651,9 @@ export function reportInspectorSpend(
               },
             }
           : {}),
-        // D8 fail-closed billing: only confirmed metered API/Vertex runs ("api") are priced.
-        ...(result.billing !== "api" ? { quotaOnly: true as const } : {}),
+        // D8 fail-closed billing: only confirmed metered API/Vertex runs ("api") with an
+        // identified executed model are priced.
+        ...(result.billing !== "api" || !actualModel ? { quotaOnly: true as const } : {}),
       }],
     };
     if (spendReportIsRecordable(report)) reportLlmSpend(report);

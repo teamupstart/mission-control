@@ -379,6 +379,8 @@ const voiceFields = {
   focusSpoken: "setting",
   heardLog: "setting",
   inputDevice: "setting",
+  // Local consent stays out of snapshots. The restore parser rejects injected operational keys.
+  conversationRouting: "operational",
   decisionProvider: "setting",
   backend: "setting",
   customWords: "setting",

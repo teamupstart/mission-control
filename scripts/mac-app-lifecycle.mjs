@@ -652,8 +652,8 @@ async function poll(ops, timeout, check, message, {starvedProbeHolds = false} = 
     const budget = Math.max(1, deadline - ops.now());
     try { done = await check(budget); }
     catch (error) {
-      // Only the in-place update's LaunchServices wait asks for this (`starvedProbeHolds`); every
-      // other wait reports a probe's failure as it always did.
+      // Only the LaunchServices wait asks for this (`starvedProbeHolds`); every other wait reports
+      // a probe's failure as it always did.
       //
       // The last probe can get only the sliver of the deadline left after the final sleep - often
       // less than a healthy `lsappinfo` takes - and a probe out of time rejects. Once an earlier
@@ -807,15 +807,14 @@ export const BUNDLE_HOLDERS_NAMED = 3;
 /**
  * The LaunchServices registrations of `bundle` whose process is still running from it.
  *
- * Any other row naming the bundle is stale and cannot conflict with a launch. macOS can keep a
- * quit app's Foreground row, with its exited pid, well after the app is gone: on a test app it
- * stayed for as long as a process the app had started, even one in its own session that launchd
- * adopted, kept running. Mission Control's agent sessions start `claude`, `codex` and their MCP
- * servers and tools outside the bundle, where no bundle-exit wait looks. Which process held the
- * row on 2026-12-21, when three updates in a row waited it out, was not established. `open`
- * starts a fresh instance while such a row remains, and LaunchServices then replaces it with the
- * new pid. A row whose pid now runs another program (a reused pid) is stale for the same reason.
- * A zombie has exited.
+ * Any other row naming the bundle is stale and cannot conflict with a launch. macOS keeps a quit
+ * app's Foreground row, with its exited pid, for as long as any process in the app's coalition is
+ * alive, however long ago its parent exited and whatever session it moved to. On 2026-12-21 that was
+ * 26 dev servers, test runs and browsers that Mission Control's agent sessions had started, which
+ * outlived Quit because nothing stopped them (`sdk/session-leftovers.ts` now does). `open` starts a
+ * fresh instance while such a row remains, and LaunchServices then replaces it with the new pid
+ * (observed on macOS 27.3 with a throwaway app whose setsid'd child outlived it). A row whose pid now
+ * runs another program (a reused pid) is stale for the same reason. A zombie has exited.
  */
 export async function runningRegistrations(bundle, ops, timeout = COMMAND_TIMEOUT_MS) {
   const deadline = ops.now() + timeout;
@@ -832,26 +831,28 @@ export async function runningRegistrations(bundle, ops, timeout = COMMAND_TIMEOU
 }
 
 /**
- * Register `bundle` and wait until LaunchServices no longer lists it, so `open` starts a fresh
- * instance.
+ * Register `bundle` and wait until no registration of it is still running, so `open` starts a
+ * fresh instance. Every launch waits this way: an in-place update, the binary installer's first
+ * launch and its rollback reopen, a protocol-1 relocation and an app-name migration.
  *
- * By default every row naming the bundle is waited out, as it always was. `ignoreExited` is the
- * in-place update's check: it waits only for a registration whose process still runs from the
- * bundle (`runningRegistrations`), stepping past the row of a quit app that macOS keeps while
- * anything the app started is alive. Every other caller - a protocol-1 relocation, an app-name
- * migration, the binary installer - keeps the original wait.
+ * Only a registration whose process still runs from the bundle is waited out (`runningRegistrations`).
+ * The row of a quit app is stepped past, because macOS keeps it for as long as anything the app
+ * started is alive: its coalition outlives it, and that is true of processes an agent session
+ * started, which reparent to launchd and keep running after Quit. `open` starts a fresh instance
+ * while such a row remains and LaunchServices replaces the row with the new pid (observed on
+ * macOS 27.3 with a throwaway app whose setsid'd child outlived it). A dead row therefore cannot
+ * make `open` re-activate anything, and it cannot fake a launch either: `verifyAppLaunch` and the
+ * migration's readiness check both require the new pid to be registered as a Foreground app.
  *
- * `accept` lets a caller that wants the app open end the in-place wait early: a registration it
- * accepts (the app it was about to reopen, opened meanwhile by someone else) resolves true, and
- * waiting for that registration to disappear would refuse a healthy app.
+ * The original wait, which refused any row naming the bundle, stalled the in-place update, the
+ * installer and every recovery for 25 seconds on that row and then failed them.
+ *
+ * `accept` lets a caller that wants the app open end the wait early: a registration it accepts
+ * (the app it was about to reopen, opened meanwhile by someone else) resolves true, and waiting
+ * for that registration to disappear would refuse a healthy app.
  */
-export async function prepareAppLaunch(bundle, ops, timeout = LAUNCH_TIMEOUT_MS, {accept, ignoreExited = false} = {}) {
+export async function prepareAppLaunch(bundle, ops, timeout = LAUNCH_TIMEOUT_MS, {accept} = {}) {
   await read(ops, LSREGISTER, ["-f", bundle], timeout);
-  if (!ignoreExited) {
-    await poll(ops, timeout, async (budget) => !(await apps(ops, budget)).some((row) => canonical(row.bundle) === canonical(bundle)),
-      "LaunchServices still lists an old instance. The app was not relaunched. Restart macOS if Finder and other apps also cannot open.");
-    return false;
-  }
   let open = [];
   let accepted = false;
   await poll(ops, timeout, async (budget) => {

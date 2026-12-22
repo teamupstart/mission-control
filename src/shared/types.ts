@@ -4121,6 +4121,7 @@ export interface LocalReviewCapability {
  * split, and the same reason, as `ForemanConfig` against `ForemanStatus.models`.
  */
 export interface InspectorStatus {
+  localReviewCapability?: LocalReviewCapability;
   /**
    * Resolved, and carrying the id its provider refused.
    *

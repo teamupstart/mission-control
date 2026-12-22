@@ -103,7 +103,26 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { WORK_STREAM_COLORS, type WorkStreamSummary } from "@shared/work-stream.ts";
+import {
+  WORK_STREAM_DEFAULT_FILTER,
+  missingWorkStreamMarkerIds,
+  resolveFleetWorkStreamFilter,
+  restoringMatchesWorkStreamFilter,
+  sessionMatchesWorkStreamFilter,
+  taskMatchesWorkStreamFilter,
+  useWorkStreamsCatalogue,
+  type WorkStreamFilter,
+} from "./lib/work-streams-catalogue.ts";
+import { WorkStreamRail } from "./components/work-streams/WorkStreamRail.tsx";
+import { WorkStreamNotices, type WorkStreamNotice } from "./components/work-streams/WorkStreamNotices.tsx";
+import { WorkStreamMovePicker } from "./components/work-streams/WorkStreamMovePicker.tsx";
+import { WorkStreamsPage } from "./components/work-streams/WorkStreamsPage.tsx";
+import { WorkStreamFormModal } from "./components/work-streams/WorkStreamFormModal.tsx";
+import { WorkStreamDeleteModal } from "./components/work-streams/WorkStreamDeleteModal.tsx";
+import { WorkStreamCompleteModal } from "./components/work-streams/WorkStreamCompleteModal.tsx";
+import type { ActiveWorkStreamContext } from "./components/layouts/types.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
 import { achievementsShown } from "@shared/achievements.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
@@ -128,7 +147,7 @@ import { canMessage, composerUnavailableSentence, messageBlockReason } from "@sh
 import { ReportDocumentReader } from "./components/ReportDocumentReader.tsx";
 import type { ReportPublishState } from "./lib/sessionReports.ts";
 import { AttentionInbox, type InboxReportControls, type PinnedReport } from "./components/AttentionInbox.tsx";
-import { DispatchLayer } from "./components/DispatchModal.tsx";
+import { DispatchLayer, type DispatchWorkStreamsProps } from "./components/DispatchModal.tsx";
 import { resolveDispatchOpening, type DispatchRequest } from "./lib/dispatch-mode.ts";
 import { newRequestId } from "./lib/request-id.ts";
 import { ProductIssueLayer } from "./components/ProductIssueModal.tsx";
@@ -139,7 +158,7 @@ import {
   revealLaunchFailure,
   type LaunchFailureControls,
 } from "./components/LaunchFailures.tsx";
-import { openLaunchFailureGroups } from "@shared/launch-failure.ts";
+import { latestLaunchFailure, openLaunchFailureGroups } from "@shared/launch-failure.ts";
 import { ResetModal } from "./components/ResetModal.tsx";
 import { CompleteModal } from "./components/CompleteModal.tsx";
 import { ResidentRestartPromptContext } from "./residents/restart-prompt.ts";
@@ -573,6 +592,9 @@ export function App(): React.JSX.Element {
     hasLiveSnapshot,
     sessionTransfers,
     latestSessionTransfer,
+    workStreams,
+    workStreamsPagesRevision,
+    latestWorkStreamAutoReopen,
   } = useEventStream();
   // Copilot, the system resident, runs out of sight: its sessions and tasks, live or ended, are
   // left out of fleet surfaces and fleet-derived Inbox rows. The Inbox uses `streamSessions`
@@ -607,8 +629,10 @@ export function App(): React.JSX.Element {
   // the parser. Before the first snapshot the flag is unknown, so the page slot stays empty
   // instead of redirecting a kept link away.
   const achievementsFlag = resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, featureFlags);
+  const workStreamsOn = resolveFeatureFlag(WORK_STREAMS_FLAG_ID, featureFlags);
   const disabledAchievementsRoute = requestedRoute.page === "achievements" && hasSnapshot && !achievementsFlag;
-  const route = disabledVoiceRoute || disabledAchievementsRoute ? VOICE_DISABLED_ROUTE : requestedRoute;
+  const disabledWorkStreamsRoute = requestedRoute.page === "work-streams" && hasSnapshot && !workStreamsOn;
+  const route = disabledVoiceRoute || disabledAchievementsRoute || disabledWorkStreamsRoute ? VOICE_DISABLED_ROUTE : requestedRoute;
   // A successful acknowledgment can remove the card via SSE before its HTTP response.
   const currentRoute = useRef(route);
   useLayoutEffect(() => { currentRoute.current = route; }, [route]);
@@ -622,8 +646,195 @@ export function App(): React.JSX.Element {
       && hasLiveSnapshot() && availableCardCategory(card, confirmedFlags.current) === category;
   }
   useEffect(() => {
-    if (disabledVoiceRoute || disabledAchievementsRoute) replace({ page: "fleet" });
-  }, [disabledVoiceRoute, disabledAchievementsRoute, replace]);
+    if (disabledVoiceRoute || disabledAchievementsRoute || disabledWorkStreamsRoute) {
+      replace({ page: "fleet" });
+    } else if (
+      requestedRoute.page === "fleet" &&
+      requestedRoute.stream &&
+      hasSnapshot &&
+      !workStreamsOn
+    ) {
+      replace({
+        page: "fleet",
+        ...(requestedRoute.session
+          ? { session: requestedRoute.session }
+          : requestedRoute.task
+            ? { task: requestedRoute.task }
+            : {}),
+      });
+    }
+  }, [
+    disabledVoiceRoute,
+    disabledAchievementsRoute,
+    disabledWorkStreamsRoute,
+    requestedRoute,
+    hasSnapshot,
+    workStreamsOn,
+    replace,
+  ]);
+
+  // Work streams client catalogue, URL filter resolution, notices, and modals (Phase 2).
+  const workStreamsCatalogue = useWorkStreamsCatalogue(
+    workStreamsOn,
+    workStreams,
+    workStreamsPagesRevision,
+  );
+  const [workStreamNotices, setWorkStreamNotices] = useState<WorkStreamNotice[]>([]);
+  const dismissWorkStreamNotice = useCallback((id: string) => {
+    setWorkStreamNotices((prev) => prev.filter((n) => n.id !== id));
+  }, []);
+  const pushWorkStreamNotice = useCallback((notice: WorkStreamNotice) => {
+    setWorkStreamNotices((prev) => [
+      ...prev.filter((n) => n.id !== notice.id),
+      notice,
+    ]);
+  }, []);
+  const [wsFormModal, setWsFormModal] = useState<
+    | { mode: "create" }
+    | { mode: "edit"; stream: WorkStreamSummary }
+    | null
+  >(null);
+  const [wsDeleteModal, setWsDeleteModal] = useState<WorkStreamSummary | null>(null);
+  const [wsCompleteModal, setWsCompleteModal] = useState<WorkStreamSummary | null>(null);
+  const [wsMovePicker, setWsMovePicker] = useState<{
+    taskIds: string[];
+    currentStreamId: string | null | "mixed";
+    anchor: { x: number; y: number };
+  } | null>(null);
+  const [wsMoveBusy, setWsMoveBusy] = useState(false);
+  const [wsMoveError, setWsMoveError] = useState<string | null>(null);
+
+  const openMoveWorkStreamPicker = useCallback(
+    (req: {
+      taskIds: string[];
+      currentStreamId: string | null | "mixed";
+      anchor: { x: number; y: number };
+    }) => {
+      setWsMoveError(null);
+      setWsMovePicker(req);
+    },
+    [],
+  );
+
+  const selectFleetWorkStreamFilter = useCallback(
+    (next: WorkStreamFilter) => {
+      if (next === "all") navigate({ page: "fleet" });
+      else navigate({ page: "fleet", stream: next });
+    },
+    [navigate],
+  );
+
+  const routeStreamParam = route.page === "fleet" ? route.stream : undefined;
+  const workStreamResolution = useMemo(
+    () =>
+      resolveFleetWorkStreamFilter({
+        streamParam: routeStreamParam,
+        enabled: workStreamsOn,
+        hasSnapshot,
+        snapshot: workStreams,
+        openStreams: workStreamsCatalogue.openStreams,
+        archivedStreams: workStreamsCatalogue.archivedStreams,
+        probedDetails: workStreamsCatalogue.probedDetails,
+      }),
+    [
+      routeStreamParam,
+      workStreamsOn,
+      hasSnapshot,
+      workStreams,
+      workStreamsCatalogue.openStreams,
+      workStreamsCatalogue.archivedStreams,
+      workStreamsCatalogue.probedDetails,
+    ],
+  );
+
+  const { ensureStreamDetail, probedDetails: workStreamProbedMap } = workStreamsCatalogue;
+  // Probe off-page stream ids and load touched repos for the active filtered stream.
+  // Never auto-retry already-probed (including failed) streams; explicit retry passes `{ force: true }`.
+  useEffect(() => {
+    if (!workStreamsOn) return;
+    if (workStreamResolution.kind === "pending" && workStreamResolution.needsProbe) {
+      void ensureStreamDetail(workStreamResolution.streamId);
+    } else if (
+      workStreamResolution.kind === "stream" &&
+      workStreamResolution.touchedRepos === null &&
+      workStreamResolution.stream.firstTaskAt !== null &&
+      !workStreamProbedMap.has(workStreamResolution.stream.id)
+    ) {
+      void ensureStreamDetail(workStreamResolution.stream.id);
+    }
+  }, [workStreamsOn, workStreamResolution, workStreamProbedMap, ensureStreamDetail]);
+
+  // Fallback to All streams with View 20 notice when an archived, deleted, or invalid `?stream=` link is visited.
+  const routeSession = route.page === "fleet" ? route.session : undefined;
+  const routeTask = route.page === "fleet" ? route.task : undefined;
+  useEffect(() => {
+    if (!workStreamsOn || route.page !== "fleet") return;
+    if (workStreamResolution.kind !== "fallback") return;
+    if (workStreamResolution.reason === "archived") {
+      pushWorkStreamNotice({
+        id: `archived:${workStreamResolution.streamId}`,
+        kind: "archived",
+        streamId: workStreamResolution.streamId,
+        streamName: workStreamResolution.streamName,
+        streamColor: workStreamResolution.streamColor,
+      });
+    } else {
+      pushWorkStreamNotice({
+        id: `not_found:${workStreamResolution.streamId}`,
+        kind: "not_found",
+        streamId: workStreamResolution.streamId,
+      });
+    }
+    replace({
+      page: "fleet",
+      ...(routeSession
+        ? { session: routeSession }
+        : routeTask
+          ? { task: routeTask }
+          : {}),
+    });
+  }, [workStreamsOn, route.page, routeSession, routeTask, workStreamResolution, pushWorkStreamNotice, replace]);
+
+  // Surface one-time live auto-reopen notices (View 19 Option A).
+  const seenAutoReopenRef = useRef<typeof latestWorkStreamAutoReopen>(null);
+  useEffect(() => {
+    if (!workStreamsOn || !latestWorkStreamAutoReopen) return;
+    if (latestWorkStreamAutoReopen === seenAutoReopenRef.current) return;
+    seenAutoReopenRef.current = latestWorkStreamAutoReopen;
+    const summary = workStreamsCatalogue.byId.get(latestWorkStreamAutoReopen.streamId);
+    pushWorkStreamNotice({
+      id: `reopen:${latestWorkStreamAutoReopen.streamId}:${latestWorkStreamAutoReopen.taskId}`,
+      kind: "reopen",
+      streamId: latestWorkStreamAutoReopen.streamId,
+      streamName: latestWorkStreamAutoReopen.streamName,
+      streamColor: summary?.color ?? WORK_STREAM_COLORS[0],
+      message: latestWorkStreamAutoReopen.message,
+    });
+  }, [workStreamsOn, latestWorkStreamAutoReopen, workStreamsCatalogue.byId, pushWorkStreamNotice]);
+
+  // Clear open work-stream modals/notices if the preview flag is turned off live.
+  useEffect(() => {
+    if (workStreamsOn) return;
+    setWsFormModal(null);
+    setWsDeleteModal(null);
+    setWsCompleteModal(null);
+    setWsMovePicker(null);
+    setWorkStreamNotices([]);
+  }, [workStreamsOn]);
+
+  const activeWorkStreamFilter: WorkStreamFilter =
+    workStreamResolution.kind === "default"
+      ? WORK_STREAM_DEFAULT_FILTER
+      : workStreamResolution.kind === "stream"
+        ? workStreamResolution.stream.id
+        : "all";
+  const activeWorkStreamName =
+    workStreamResolution.kind === "default"
+      ? "Default"
+      : workStreamResolution.kind === "stream"
+        ? workStreamResolution.stream.name
+        : null;
+  const tasksById = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
   // The ✦ glyph and the palette row: the flag is on and Settings > Achievements has not turned
   // achievements off.
   const achievementsOn = achievementsShown(achievementsFlag, useUiConfig().achievementsEnabled);
@@ -665,9 +876,11 @@ export function App(): React.JSX.Element {
     () => (repliesOn ? { voiceReplies, mutedReplySpeakers } : {}),
     [repliesOn, voiceReplies, mutedReplySpeakers],
   );
+  const workflowInbox = resolveFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID, featureFlags);
   const alertScope = useMemo(
     () => ({
       sessions, tasks, reviews, stalls: reportedStalls, workflowRuns, ensembleSummaries, pipelineCommissions, pipelineRuns,
+      liveWorkflowAttention: workflowInbox,
       // Reports too: a report's announce stamp raises its notification, whether or not reports
       // are listed in the inbox.
       names: residentNames, spokenNames, reports,
@@ -675,14 +888,13 @@ export function App(): React.JSX.Element {
       // still news (see `AlertScope.takenAt`).
       takenAt: Date.now(),
     }),
-    [sessions, tasks, reviews, reportedStalls, workflowRuns, ensembleSummaries, pipelineCommissions, pipelineRuns, residentNames, spokenNames, reports],
+    [sessions, tasks, reviews, reportedStalls, workflowRuns, workflowInbox, ensembleSummaries, pipelineCommissions, pipelineRuns, residentNames, spokenNames, reports],
   );
   // Who can be addressed by voice, for the fields that check a new name against it.
   const voiceRoster = voice?.roster ?? NO_SPOKEN_NAMES;
   // What a click on a report notification does. Assigned further down, once the inbox's fold
   // exists; the notifier reads it when the click lands, so the toast never holds a stale one.
   const openReportFromNotification = useRef<(reportId: string) => void>(() => undefined);
-  const workflowInbox = resolveFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID, featureFlags);
   const workflowAlerts = useUiConfig().inbox.workflowRuns.alerts;
   useNotifier(alertScope, alertSettings, hasSnapshot, {
     workflowAlerts: workflowInbox ? workflowAlerts : undefined,
@@ -2190,11 +2402,14 @@ export function App(): React.JSX.Element {
       featureFlags,
       achievements: achievementsOn,
       copilot: copilotOn,
+      ...(workStreamsOn ? { workStreams: workStreamsCatalogue.totals } : {}),
     }),
     [
       achievementsOn,
       copilotOn,
       featureFlags,
+      workStreamsOn,
+      workStreamsCatalogue.totals,
       paletteResidents,
       workflowSummaries,
       workflowRuns,
@@ -2987,6 +3202,9 @@ export function App(): React.JSX.Element {
         case "ask-copilot":
           askCopilot(target.query);
           return;
+        case "new-work-stream":
+          if (workStreamsOn) setWsFormModal({ mode: "create" });
+          return;
         default: {
           // Exhaustiveness: a new target kind fails to compile here rather than silently
           // doing nothing when its row is pressed.
@@ -3005,6 +3223,7 @@ export function App(): React.JSX.Element {
       startTour,
       openTourPicker,
       askCopilot,
+      workStreamsOn,
     ],
   );
   /**
@@ -3108,14 +3327,54 @@ export function App(): React.JSX.Element {
     },
     [navigate],
   );
+  /**
+   * Resolve whether focusing `sessionId` on Fleet preserves the active work-stream filter or
+   * switches the window back to All streams with a one-time cross-stream reveal notice (D25).
+   */
+  const resolveFleetStreamForSession = useCallback(
+    (sessionId: string): WorkStreamFilter => {
+      if (!workStreamsOn || activeWorkStreamFilter === "all") return "all";
+      const target = sessions.find((s) => s.id === sessionId);
+      if (
+        target &&
+        sessionMatchesWorkStreamFilter(
+          target,
+          tasksById,
+          activeWorkStreamFilter,
+          residentBySession.has(target.id),
+        )
+      ) {
+        return activeWorkStreamFilter;
+      }
+      if (target) {
+        pushWorkStreamNotice({
+          id: `reveal:${sessionId}`,
+          kind: "cross_stream_reveal",
+          sessionName: target.name || target.id,
+          previousStreamName: activeWorkStreamName ?? "the active stream",
+        });
+      }
+      return "all";
+    },
+    [
+      workStreamsOn,
+      activeWorkStreamFilter,
+      activeWorkStreamName,
+      sessions,
+      tasksById,
+      residentBySession,
+      pushWorkStreamNotice,
+    ],
+  );
   /** Land on the fleet with this session selected, drilling the board in if that is the layout. */
   const openSessionOnFleet = useCallback(
     (sessionId: string): void => {
-      navigate({ page: "fleet" });
+      const nextStream = resolveFleetStreamForSession(sessionId);
+      navigate(nextStream === "all" ? { page: "fleet" } : { page: "fleet", stream: nextStream });
       setSelectedId(sessionId);
       if (layout === "board") setBoardOpen(true);
     },
-    [navigate, layout],
+    [resolveFleetStreamForSession, navigate, layout],
   );
   /**
    * Open a resident's full detail: the Board drill-in on the Board, the detail pane in Console,
@@ -3193,7 +3452,11 @@ export function App(): React.JSX.Element {
     },
     // On the voice practice page a focus on a practice agent stays there: the page's own box
     // takes the caret (`VoicePracticePage`), so the step can watch it happen.
-    navigateToFleet: (sessionId) => practiceKeepsFocus(sessionId) || navigate({ page: "fleet" }),
+    navigateToFleet: (sessionId) => {
+      if (practiceKeepsFocus(sessionId)) return true;
+      const nextStream = resolveFleetStreamForSession(sessionId);
+      return navigate(nextStream === "all" ? { page: "fleet" } : { page: "fleet", stream: nextStream });
+    },
     open: (sessionId, resident) => {
       if (practiceKeepsFocus(sessionId)) return;
       // The detail pane shows a session only while the fleet filter admits it, or a resident in the
@@ -3863,7 +4126,17 @@ export function App(): React.JSX.Element {
     const placed = placement.excluded.size > 0
       ? sessions.filter((s) => !placement.excluded.has(s.id))
       : sessions;
-    const matched = !fleetQuery ? placed : placed.filter((session) => {
+    const streamScoped = activeWorkStreamFilter === "all"
+      ? placed
+      : placed.filter((s) =>
+          sessionMatchesWorkStreamFilter(
+            s,
+            tasksById,
+            activeWorkStreamFilter,
+            residentBySession.has(s.id),
+          ),
+        );
+    const matched = !fleetQuery ? streamScoped : streamScoped.filter((session) => {
       const mark = residentBySession.get(session.id);
       if (!mark) return matchesSessionFilter(session, fleetQuery, [allCallSigns.get(session.id)]);
       const residentFields = [mark.listeningTitle ?? "", mark.name, mark.label, residentMarkTitle(mark), mark.pin ? "⤒" : null];
@@ -3889,16 +4162,17 @@ export function App(): React.JSX.Element {
       matched, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents, blockedPlacement,
       awaitingIds, stalledById, workflowInboxLinks,
     );
-  }, [sessions, placement, fleetQuery, allCallSigns, residentBySession, residentSearchNow,
+  }, [sessions, placement, activeWorkStreamFilter, tasksById, fleetQuery, allCallSigns, residentBySession, residentSearchNow,
     residentLoopFeedback, layout, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey,
     pinnedResidents, blockedPlacement, awaitingIds, stalledById, workflowInboxLinks]);
   const visible = fleet.sessions;
   voiceFocusFleet.current = visible;
   // The sessions Idle's Stalled section draws, which are the only stalls the inbox leaves out
   // (`inboxStalls`). Read off the ordering itself rather than re-derived from the stall kinds, so
-  // a stalled session the fleet does not hold - a resident in the residents drawer - keeps its
-  // Stuck row instead of being shown nowhere. Ordered over the placed fleet WITHOUT the search
-  // filter: a card a search hides is still in Idle, and finding it again must not move its stall.
+  // a stalled session the fleet does not hold - a resident in the residents drawer, or a session
+  // outside the active work-stream filter - keeps its Stuck row in fleet-wide attention instead of
+  // disappearing. Ordered over the stream-scoped fleet WITHOUT the text search filter so search
+  // behavior stays unchanged.
   const stalledDrawn = useMemo(() => {
     if (stalledById.size === 0) return NO_STALLED_DRAWN;
     const drawnStalls = (groups: typeof fleet.groups) => {
@@ -3909,11 +4183,16 @@ export function App(): React.JSX.Element {
     const placed = placement.excluded.size > 0
       ? sessions.filter((s) => !placement.excluded.has(s.id))
       : sessions;
+    const streamScoped = activeWorkStreamFilter === "all"
+      ? placed
+      : placed.filter((s) =>
+          sessionMatchesWorkStreamFilter(s, tasksById, activeWorkStreamFilter, residentBySession.has(s.id)),
+        );
     return drawnStalls(orderSessions(
-      placed, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents, blockedPlacement,
+      streamScoped, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents, blockedPlacement,
       awaitingIds, stalledById, workflowInboxLinks,
     ).groups);
-  }, [stalledById, workflowInboxLinks, fleetQuery, fleet, placement, sessions, heldIds, groupByRepo, pipelineCommissionById,
+  }, [stalledById, workflowInboxLinks, fleetQuery, activeWorkStreamFilter, tasksById, residentBySession, fleet, placement, sessions, heldIds, groupByRepo, pipelineCommissionById,
     pipelineRunByKey, pinnedResidents, blockedPlacement, awaitingIds]);
   /**
    * The session whose detail is open: the fleet list first, then - in Drawer placement - the
@@ -4014,11 +4293,16 @@ export function App(): React.JSX.Element {
   // this derivation in App beside `visible`, so the layout remains an arranger rather than
   // growing a second opinion about what the operator asked to see.
   const visibleRestoringSessions = useMemo(() => {
+    const scoped = activeWorkStreamFilter === "all"
+      ? restoringSessions
+      : restoringSessions.filter((session) =>
+          restoringMatchesWorkStreamFilter(session, tasksById, activeWorkStreamFilter),
+        );
     const q = filter.trim().toLowerCase();
     return q
-      ? restoringSessions.filter((session) => matchesRestoringFilter(session, q))
-      : restoringSessions;
-  }, [restoringSessions, filter]);
+      ? scoped.filter((session) => matchesRestoringFilter(session, q))
+      : scoped;
+  }, [restoringSessions, tasksById, activeWorkStreamFilter, filter]);
 
   // The same filter over the board's Backlog column. A backlog item is a card the
   // operator is looking at, so the one filter box has to narrow it too - it used to
@@ -4026,22 +4310,34 @@ export function App(): React.JSX.Element {
   // fourteen items while the session layout beside it narrowed to none.
   const visibleBacklog = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    const items = backlogTasks(tasks);
+    const items = backlogTasks(tasks).filter((t) =>
+      taskMatchesWorkStreamFilter(t, activeWorkStreamFilter, false),
+    );
     if (!q) return items;
     return items.filter((t) => matchesBacklogSearch(t, q));
-  }, [tasks, filter]);
+  }, [tasks, activeWorkStreamFilter, filter]);
   // The Backlog's Hibernated section, narrowed by the same filter box for the same reason.
   const visibleHibernated = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    const items = hibernatedTasks(tasks);
+    const items = hibernatedTasks(tasks).filter((t) =>
+      taskMatchesWorkStreamFilter(t, activeWorkStreamFilter, false),
+    );
     if (!q) return items;
     return items.filter((t) => matchesBacklogSearch(t, q));
-  }, [tasks, filter]);
+  }, [tasks, activeWorkStreamFilter, filter]);
 
-  // Dispatched, not yet standing on a session. Deliberately NOT narrowed by `filter`: this
+  // Dispatched, not yet standing on a session. Deliberately NOT narrowed by text `filter`: this
   // is the answer to "did my dispatch land?", asked in the seconds after pressing Dispatch,
-  // and a filter left over from browsing the fleet must not make the reply look like "no".
+  // and a search left over from browsing the fleet must not make the reply look like "no".
+  // Work stream filtering DOES scope the visible provisioning placeholders (residents exempt).
   const dispatchingTasks = useMemo(() => provisioningTasks(tasks), [tasks]);
+  const visibleDispatchingTasks = useMemo(
+    () =>
+      dispatchingTasks.filter((t) =>
+        taskMatchesWorkStreamFilter(t, activeWorkStreamFilter, t.kind === "resident"),
+      ),
+    [dispatchingTasks, activeWorkStreamFilter],
+  );
   // Dispatches that never started and have not been dismissed: the failed tiles, the Backlog
   // and session-card notices, and the top bar's `did not start` count all read these groups.
   const launchFailureGroups = useMemo(() => openLaunchFailureGroups(tasks), [tasks]);
@@ -4053,7 +4349,17 @@ export function App(): React.JSX.Element {
   );
   // Any open failure keeps the layout mounted: on the Console rail every one of them is a row,
   // and on the Board a returned one whose Backlog card is hidden becomes a tile.
+  // `failedLaunchTiles` stays fleet-wide for top-bar counts; `visibleFailedLaunchTiles` scopes
+  // layout mounting to the active work stream (residents exempt).
   const failedLaunchTiles = launchFailureGroups.length;
+  const visibleFailedLaunchTiles = useMemo(
+    () =>
+      launchFailureGroups.filter((group) => {
+        const latest = latestLaunchFailure(group);
+        return taskMatchesWorkStreamFilter(latest, activeWorkStreamFilter, latest.kind === "resident");
+      }).length,
+    [launchFailureGroups, activeWorkStreamFilter],
+  );
 
   const counts = useMemo(() => summarize(sessions), [sessions]);
   // Every pause control reads this one fold (`lib/fleet-pause.ts`), so the title bar, the
@@ -4838,11 +5144,91 @@ export function App(): React.JSX.Element {
    *
    */
   function focusSession(sessionId: string): void {
-    navigate({ page: "fleet" });
     setFilter("");
-    setSelectedId(sessionId);
-    if (layout === "board") setBoardOpen(true);
+    openSessionOnFleet(sessionId);
   }
+
+  // Probe off-page work stream metadata for sessions and backlog/hibernated tasks whose
+  // stream sits beyond the bounded reconnect snapshot so All-streams card markers render.
+  const {
+    byId: workStreamsById,
+    probedDetails: workStreamProbedDetails,
+    ensureStreamDetail: ensureWorkStreamDetail,
+  } = workStreamsCatalogue;
+  useEffect(() => {
+    if (!workStreamsOn || !hasSnapshot) return;
+    const missing = missingWorkStreamMarkerIds(
+      sessions,
+      tasksById,
+      [...visibleBacklog, ...visibleHibernated],
+      workStreamsById,
+      workStreamProbedDetails,
+    );
+    for (const id of missing) {
+      void ensureWorkStreamDetail(id);
+    }
+  }, [
+    workStreamsOn,
+    hasSnapshot,
+    sessions,
+    tasksById,
+    visibleBacklog,
+    visibleHibernated,
+    workStreamsById,
+    workStreamProbedDetails,
+    ensureWorkStreamDetail,
+  ]);
+
+  const activeWorkStreamContext: ActiveWorkStreamContext | undefined = workStreamsOn
+    ? {
+        filter: activeWorkStreamFilter,
+        stream:
+          workStreamResolution.kind === "stream" ? workStreamResolution.stream : null,
+        touchedRepos:
+          workStreamResolution.kind === "stream" ? workStreamResolution.touchedRepos : null,
+        totalFleetSessions: sessions.length,
+        visibleResidentCount: visible.filter((s) => residentBySession.has(s.id)).length,
+        streamsById: workStreamsCatalogue.byId,
+        openStreams: workStreamsCatalogue.openStreams,
+        totals: workStreamsCatalogue.totals,
+        hasMoreOpen: workStreamsCatalogue.hasMoreOpen,
+        loadingMoreOpen: workStreamsCatalogue.loadingMoreOpen,
+        openLoadError: workStreamsCatalogue.openLoadError,
+        onLoadMoreOpen: () => void workStreamsCatalogue.loadMoreOpen(),
+        onClearFilter: () => selectFleetWorkStreamFilter("all"),
+        onManage: () => navigate({ page: "work-streams" }),
+        onDispatchIntoStream: () => openDispatch(),
+        onOpenMovePicker: openMoveWorkStreamPicker,
+      }
+    : undefined;
+
+  const dispatchWorkStreams: DispatchWorkStreamsProps | undefined = workStreamsOn
+    ? {
+        activeFilterStreamId:
+          workStreamResolution.kind === "stream" ? workStreamResolution.stream.id : null,
+        unresolvedFilter:
+          workStreamResolution.kind === "pending"
+            ? {
+                streamId: workStreamResolution.streamId,
+                error: workStreamResolution.error ?? null,
+                onRetry: () =>
+                  void ensureStreamDetail(workStreamResolution.streamId, { force: true }),
+              }
+            : null,
+        openStreams: workStreamsCatalogue.openStreams,
+        archivedStreams: workStreamsCatalogue.archivedStreams,
+        streamsById: workStreamsCatalogue.byId,
+        totals: workStreamsCatalogue.totals,
+        hasMoreOpen: workStreamsCatalogue.hasMoreOpen,
+        hasMoreArchived: workStreamsCatalogue.hasMoreArchived,
+        loadingMoreOpen: workStreamsCatalogue.loadingMoreOpen,
+        openLoadError: workStreamsCatalogue.openLoadError,
+        onLoadMoreOpen: () => void workStreamsCatalogue.loadMoreOpen(),
+        loadAllOpen: workStreamsCatalogue.loadAllOpen,
+        loadAllArchived: workStreamsCatalogue.loadAllArchived,
+        ensureStreamDetail: workStreamsCatalogue.ensureStreamDetail,
+      }
+    : undefined;
 
   // Everything a layout needs, and nothing it could decide for itself. App stays the
   // one owner of session state; a view only arranges what it's handed.
@@ -4858,8 +5244,9 @@ export function App(): React.JSX.Element {
     // rather than a "nothing matches" that no filter caused.
     detailSession !== null ||
     (placement.excluded.size > 0 && !filter.trim()) ||
-    dispatchingTasks.length > 0 ||
-    failedLaunchTiles > 0 ||
+    visibleDispatchingTasks.length > 0 ||
+    visibleFailedLaunchTiles > 0 ||
+    (workStreamsOn && activeWorkStreamFilter !== "all" && !fleetQuery) ||
     (layout === "board" &&
       (visibleBacklog.length > 0 || visibleHibernated.length > 0 || visibleRestoringSessions.length > 0));
   const filterableSessionCount =
@@ -5000,6 +5387,7 @@ export function App(): React.JSX.Element {
     residentReplacementBySession,
     onFocusSession: focusSession,
     onOpenResidentProfile: (profileId) => navigate({ page: "residents", profileId }),
+    workStreams: activeWorkStreamContext,
   };
 
   // Drop selection / collapse / close the diff if the session disappears
@@ -6341,7 +6729,17 @@ export function App(): React.JSX.Element {
         activeTaskId={activeTourBinding?.activeTaskId ?? null}
         activeRunId={activeTourBinding?.activeRunId ?? null}
       >
-      {!standalone && <ContextMenuHost ref={contextMenuRef} />}
+      {!standalone && (
+        <ContextMenuHost
+          ref={contextMenuRef}
+          onOpenMoveWorkStream={
+            workStreamsOn
+              ? ({ taskId, currentStreamId, anchor }) =>
+                  openMoveWorkStreamPicker({ taskIds: [taskId], currentStreamId, anchor })
+              : undefined
+          }
+        />
+      )}
       <div className={route.page === "voice-card" ? `voice-standalone voice-${route.placement}` : `app app-${layout}`} role={standalone ? "main" : undefined}>
         {spokenNames && (independentVoicePlacement
           ? renderPartitionedVoiceHosts()
@@ -6656,6 +7054,30 @@ export function App(): React.JSX.Element {
           achievements={route.page === "achievements" && achievementsFlag ? (
             <AchievementsPage {...(route.item ? { item: route.item } : {})} />
           ) : null}
+          work-streams={route.page === "work-streams" && workStreamsOn ? (
+            <WorkStreamsPage
+              openStreams={workStreamsCatalogue.openStreams}
+              archivedStreams={workStreamsCatalogue.archivedStreams}
+              defaultCounts={workStreamsCatalogue.defaultCounts}
+              totals={workStreamsCatalogue.totals}
+              hasMoreOpen={workStreamsCatalogue.hasMoreOpen}
+              hasMoreArchived={workStreamsCatalogue.hasMoreArchived}
+              loadingMoreOpen={workStreamsCatalogue.loadingMoreOpen}
+              loadingMoreArchived={workStreamsCatalogue.loadingMoreArchived}
+              openLoadError={workStreamsCatalogue.openLoadError}
+              archivedLoadError={workStreamsCatalogue.archivedLoadError}
+              initialSection={route.section}
+              getTouchedRepos={workStreamsCatalogue.getTouchedRepos}
+              ensureStreamDetail={workStreamsCatalogue.ensureStreamDetail}
+              onFilterStream={(id) => selectFleetWorkStreamFilter(id)}
+              onCreateNew={() => setWsFormModal({ mode: "create" })}
+              onEditStream={(stream) => setWsFormModal({ mode: "edit", stream })}
+              onCompleteStream={(stream) => setWsCompleteModal(stream)}
+              onDeleteStream={(stream) => setWsDeleteModal(stream)}
+              onLoadMoreOpen={() => void workStreamsCatalogue.loadMoreOpen()}
+              onLoadMoreArchived={() => void workStreamsCatalogue.loadMoreArchived()}
+            />
+          ) : null}
           voice-practice={route.page === "voice-practice" ? (
             <VoicePracticePage
               enabled={hasSnapshot ? spokenNames : null}
@@ -6744,9 +7166,9 @@ export function App(): React.JSX.Element {
               jump={settingsJump}
             />
           )}
-          fleet={(
-            <>
-
+          fleet={(() => {
+            const fleetBody = (
+              <>
         {/* The Line. Above every layout and outside the `layoutHasContent` gate below, on
             purpose: it is the one thing on this page that is worth reading when the board
             is empty. A fleet with no sessions still has a backlog, sources due to sweep and
@@ -6764,6 +7186,39 @@ export function App(): React.JSX.Element {
           // a density, which the daemon reads as switching the Line back on.
           onDensity={lineHidden ? undefined : setLineDensity}
         />
+
+        {workStreamsOn &&
+          workStreamResolution.kind === "pending" &&
+          workStreamResolution.error && (
+            <div className="ws-unresolved-bar" role="alert">
+              <span>
+                Could not load work stream filter ({workStreamResolution.error}). Showing All
+                streams until resolved.
+              </span>
+              <div className="ws-unresolved-actions">
+                <Tooltip label="Retry loading the requested work stream filter">
+                  <button
+                    type="button"
+                    className="btn btn-xs"
+                    onClick={() =>
+                      void ensureStreamDetail(workStreamResolution.streamId, { force: true })
+                    }
+                  >
+                    Retry
+                  </button>
+                </Tooltip>
+                <Tooltip label="Switch back to All streams">
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-ghost"
+                    onClick={() => selectFleetWorkStreamFilter("all")}
+                  >
+                    Show All streams
+                  </button>
+                </Tooltip>
+              </div>
+            </div>
+          )}
 
         {/* A Console with nothing to arrange has no rail, so the stages the rail would carry
             sit where the strip would have been. An empty fleet still has a backlog, and a
@@ -7043,10 +7498,108 @@ export function App(): React.JSX.Element {
           </div>
         )}
 
-            </>
-          )}
+              </>
+            );
+            if (!workStreamsOn) return fleetBody;
+            return (
+              <div className="fleet-ws-shell">
+                <WorkStreamRail
+                  activeFilter={activeWorkStreamFilter}
+                  openStreams={workStreamsCatalogue.openStreams}
+                  defaultCounts={workStreamsCatalogue.defaultCounts}
+                  totals={workStreamsCatalogue.totals}
+                  totalSessions={sessions.length}
+                  totalNeedsYou={needYou}
+                  offPageNeedsYou={workStreamsCatalogue.offPageNeedsYou}
+                  hasMoreOpen={workStreamsCatalogue.hasMoreOpen}
+                  loadingMoreOpen={workStreamsCatalogue.loadingMoreOpen}
+                  openLoadError={workStreamsCatalogue.openLoadError}
+                  onSelectFilter={selectFleetWorkStreamFilter}
+                  onOpenNew={() => setWsFormModal({ mode: "create" })}
+                  onOpenManage={() => navigate({ page: "work-streams" })}
+                  onLoadMoreOpen={() => void workStreamsCatalogue.loadMoreOpen()}
+                  onLoadAllOpen={() => void workStreamsCatalogue.loadAllOpen()}
+                />
+                <div className="fleet-ws-main">{fleetBody}</div>
+              </div>
+            );
+          })()}
           overlays={(
             <>
+              {workStreamsOn && wsFormModal && (
+                <WorkStreamFormModal
+                  stream={wsFormModal.mode === "edit" ? wsFormModal.stream : null}
+                  onSaved={() => setWsFormModal(null)}
+                  onClose={() => setWsFormModal(null)}
+                />
+              )}
+              {workStreamsOn && wsDeleteModal && (
+                <WorkStreamDeleteModal
+                  stream={wsDeleteModal}
+                  onDeleted={() => setWsDeleteModal(null)}
+                  onMarkCompleteInstead={(stream) => {
+                    setWsDeleteModal(null);
+                    setWsCompleteModal(stream);
+                  }}
+                  onClose={() => setWsDeleteModal(null)}
+                />
+              )}
+              {workStreamsOn && wsCompleteModal && (
+                <WorkStreamCompleteModal
+                  stream={wsCompleteModal}
+                  onCompleted={() => setWsCompleteModal(null)}
+                  onClose={() => setWsCompleteModal(null)}
+                />
+              )}
+              {workStreamsOn && (
+                <WorkStreamMovePicker
+                  open={wsMovePicker !== null}
+                  anchor={wsMovePicker?.anchor ?? null}
+                  taskCount={wsMovePicker?.taskIds.length ?? 0}
+                  currentStreamId={wsMovePicker?.currentStreamId ?? null}
+                  openStreams={workStreamsCatalogue.openStreams}
+                  totals={workStreamsCatalogue.totals}
+                  hasMoreOpen={workStreamsCatalogue.hasMoreOpen}
+                  loadingMoreOpen={workStreamsCatalogue.loadingMoreOpen}
+                  openLoadError={workStreamsCatalogue.openLoadError}
+                  busy={wsMoveBusy}
+                  error={wsMoveError}
+                  onLoadMoreOpen={() => void workStreamsCatalogue.loadMoreOpen()}
+                  onClose={() => {
+                    if (wsMoveBusy) return;
+                    setWsMovePicker(null);
+                    setWsMoveError(null);
+                  }}
+                  onSelect={(targetStreamId) => {
+                    if (!wsMovePicker || wsMoveBusy) return;
+                    const ids = wsMovePicker.taskIds;
+                    setWsMoveBusy(true);
+                    setWsMoveError(null);
+                    const run =
+                      ids.length === 1
+                        ? api.updateTask(ids[0]!, { workStreamId: targetStreamId })
+                        : api.bulkUpdateTasks({ taskIds: ids, set: { workStreamId: targetStreamId } });
+                    void run.then((res) => {
+                      setWsMoveBusy(false);
+                      if (!res.ok) {
+                        setWsMoveError(res.error ?? "Could not move task to that work stream.");
+                        return;
+                      }
+                      setWsMovePicker(null);
+                    });
+                  }}
+                />
+              )}
+              {workStreamsOn && workStreamNotices.length > 0 && (
+                <WorkStreamNotices
+                  notices={workStreamNotices}
+                  onDismiss={dismissWorkStreamNotice}
+                  onFilterStream={(streamId) => selectFleetWorkStreamFilter(streamId)}
+                  onViewCompleted={() =>
+                    navigate({ page: "work-streams", section: "completed" })
+                  }
+                />
+              )}
               {/* In the slot every page shares: Restart offers it from the
                   Residents page and the dock as well as the fleet. */}
               {completeSession && (
@@ -7408,6 +7961,7 @@ export function App(): React.JSX.Element {
           residentProfiles={residentProfiles}
           onEditResidentProfile={(profileId) =>
             navigate(profileId ? { page: "residents", profileId } : { page: "residents" })}
+          workStreams={dispatchWorkStreams}
         />
       </div>
       </TourTargetHost>

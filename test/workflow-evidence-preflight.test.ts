@@ -2459,8 +2459,7 @@ for (const publicationAction of [true, false]) {
         repositoryScope: "all", links: [{ clientItemId: "tests", role: "execution" }] }],
     });
     const result = await h.manager.submit(h.binding.id, { requestId: id });
-    assert.equal(result.ok, true);
-    if (!result.ok) return;
+    assert.equal(result.ok, true, result.ok ? undefined : result.message);
     const submission = h.store.getSubmission(result.value.submission.id)!;
     assert.equal(submission.readiness?.status, publicationAction ? "ready" : "gaps");
     const row = submission.readiness?.criteria[1];
@@ -2516,7 +2515,7 @@ for (const priorOverride of [false, true]) test(`existing eight-criterion run re
       proofClass: "focused_execution", repositoryScope: "all", links: [{ clientItemId: "tests", role: "execution" }] })),
   });
   const created = await h.manager.submit(h.binding.id, { requestId: "source" });
-  assert.equal(created.ok, true); if (!created.ok) return;
+  assert.equal(created.ok, true, created.ok ? undefined : created.message);
   const { run, submission } = created.value;
   legacyCriteria = h.store.getRun(run.id)!.criteria!;
   assert.equal(legacyCriteria.canonicalCriteria.length, 8);

@@ -447,8 +447,9 @@ the deadline stops mid-way and a wake that resumes after it sends no SIGKILL. Ro
 orphans its children and agents leave helpers as they stop. Every read counts
 against one ten-second budget, which a loaded Mac needs (a load average near 50 was measured), and a
 read that outlasts it is abandoned. A sweep that stopped
-something logs `[sdk] stopped N processes that session agents left running`, and it never fails the
-shutdown. Closing a single session does not run it: what that session's agent started keeps running
+something logs `[sdk] stopped N processes that session agents left running`, adding the reason when a
+later look failed and the sweep gave up there (the figure it logs is what is still running of everything it
+found), and it never fails the shutdown. Closing a single session does not run it: what that session's agent started keeps running
 until the daemon stops. It cannot see a previous daemon's leftovers (a crash), a process that changed
 directory out of every checkout, or anything on a platform without coalitions. One narrow window is
 accepted rather than closed: whether a process is an orphan comes from the process table's parent pid,
@@ -952,8 +953,10 @@ pid and a new coalition. A throwaway app on macOS 27.3 showed both halves. A dea
 `open` re-activate anything, and it cannot fake a launch: `verifyAppLaunch` and the migration's readiness
 check both require the new pid to be registered as a Foreground app. What the original wait refused was
 that row, and it stalled the installer and every recovery for 25 seconds before failing them; the one case it
-covered and this does not is a live row whose process runs from a path outside the bundle, which the
-launch-conflict sweep (`assertSafeAppLaunch`) still refuses as an unregistered main process. A timeout names the pid that
+covered and this does not is a live row whose process runs from a path outside the bundle (a bundle moved while it
+ran, say). That row is ignored like a stale one: neither the wait nor the launch-conflict sweep
+(`assertSafeAppLaunch`, which looks only for main processes beneath the bundle) counts it, so `open` starts the app
+and the post-launch verification decides. A timeout names the pid that
 is still running. When the wait's last probe is cut short by the little that remains of
 its deadline, the wait reports what still held rather than that probe's time limit. Only a command handed less
 than a second, and killed for running past it, gives way like this. A probe runs `lsappinfo` and

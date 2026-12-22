@@ -294,6 +294,9 @@ async function sweep(allRoots: Iterable<string>, options: LeftoverOptions, deps:
   // and a pane whose multiplexer server exited meanwhile stays the operator's.
   const spared = new Map<number, string>();
   let remaining = 0;
+  // Why a later look gave up, when one did. The sweep had already signalled by then, so it is not a skipped sweep and
+  // must still say what it stopped; its reason goes on that line.
+  let gaveUp: string | null = null;
 
   const alive = (pid: number): boolean => {
     const born = births.get(pid);
@@ -310,7 +313,11 @@ async function sweep(allRoots: Iterable<string>, options: LeftoverOptions, deps:
 
   for (let round = 0; round < MAX_ROUNDS && left() > 0; round += 1) {
     const found = await findLeftovers(roots, options, deps, canonical, left, spared);
-    if (typeof found === "string") return round === 0 ? skipped(found) : { skipped: null, signalled: signalled.size, remaining };
+    if (typeof found === "string") {
+      if (round === 0) return skipped(found);
+      gaveUp = found;
+      break;
+    }
     if (!found.length) { remaining = 0; break; }
     remaining = found.length;
     for (const { pid, birth } of found) births.set(pid, birth);
@@ -332,9 +339,14 @@ async function sweep(allRoots: Iterable<string>, options: LeftoverOptions, deps:
     if (found.some(({ pid }) => askedAt.has(pid) && dueAt(pid) > deadline && alive(pid))) break;
   }
 
+  // However the loop ended, what is still running is everything it ever found that has not exited.
+  remaining = [...births.keys()].filter(alive).length;
   if (signalled.size) {
     deps.log(`[sdk] stopped ${signalled.size} process${signalled.size === 1 ? "" : "es"} that session agents left running`
-      + (remaining ? ` (${remaining} still running)` : ""));
+      + (remaining ? ` (${remaining} still running)` : "")
+      + (gaveUp ? `; the next look failed: ${gaveUp}` : ""));
+  } else if (gaveUp) {
+    deps.log(`[sdk] did not stop what session agents left running: ${gaveUp}`);
   }
   return { skipped: null, signalled: signalled.size, remaining };
 }

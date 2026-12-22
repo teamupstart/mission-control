@@ -625,3 +625,37 @@ test("the budget is checked at every signal: a SIGTERM batch that crosses it sto
   await reapSessionLeftovers([checkout], {}, { ...base(wakeClock, wake, { sleep: lateWake }), listProcesses: async () => table(single), readIdentity: identityOf(single), deadlineMs: 3_000 });
   assert.deepEqual(wake, ["SIGTERM:61"], "SIGKILL went out after the budget ran out");
 });
+
+test("a later look that fails is logged with what the sweep had already stopped, and the report counts what is still running", async () => {
+  const checkout = "/Users/u/work/app";
+  const rows = [row(5, 1, `${BUNDLE}/Contents/MacOS/Mission Control`), row(10, 5, DAEMON),
+    row(71, 1, "node /w/node_modules/.bin/next dev"), row(72, 1, "node /w/node_modules/.bin/storybook dev")];
+  const clk = clock();
+  const dead = new Set<number>();
+  const logs: string[] = [];
+  let looks = 0;
+  const run = (second: Partial<ProcessTable>) => {
+    looks = 0; dead.clear(); logs.length = 0;
+    return reapSessionLeftovers([checkout], {}, {
+      platform: "darwin", appOwned: () => true, uid: 501, pid: 10, parentPid: 5, home: "/Users/u", realpath: (path) => path,
+      readCoalition: appCoalition, coalitionOf: () => 1,
+      // The first look finds both; the next one cannot read the process table.
+      listProcesses: async () => { looks += 1; return looks === 1 ? table(rows) : table(rows, second); },
+      readCwds: async (pids) => new Map(pids.map((pid) => [pid, checkout])),
+      // 71 stops when asked; 72 ignores both signals, as a process stuck in the kernel does.
+      birth: (pid) => (dead.has(pid) ? null : bornAtStart()), readIdentity: identityOf(rows),
+      kill: (pid) => { if (pid === 71) dead.add(pid); }, log: (message) => logs.push(message), now: clk.now, sleep: clk.sleep, deadlineMs: 60_000,
+    });
+  };
+  const report = await run({ incompleteRows: true });
+  // The sweep ran and signalled, so it says so and says why it stopped looking, rather than returning without a word.
+  assert.deepEqual([report.skipped, report.signalled, report.remaining], [null, 2, 1]);
+  assert.deepEqual(logs, ["[sdk] stopped 2 processes that session agents left running (1 still running); the next look failed: the process table could not be read completely"]);
+  // A failing look that came before anything was signalled is the sweep skipped, as before.
+  const skippedFirst = await reapSessionLeftovers([checkout], {}, {
+    platform: "darwin", appOwned: () => true, uid: 501, pid: 10, parentPid: 5, home: "/Users/u", realpath: (path) => path,
+    readCoalition: appCoalition, coalitionOf: () => 1, listProcesses: async () => table(rows, { incompleteRows: true }),
+    birth: bornAtStart, readIdentity: identityOf(rows), kill: () => {}, log: () => {}, now: clk.now, sleep: clk.sleep, deadlineMs: 60_000,
+  });
+  assert.equal(skippedFirst.skipped, "the process table could not be read completely");
+});

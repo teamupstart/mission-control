@@ -454,7 +454,13 @@ closed. Run the development command from a terminal app that already has microph
 An explicit denial is sent in the hello and exits with status 2. The first-time consent
 prompt belongs to the desktop launcher in [phase 10](plans/voice-addressing-for-agents/phase-10-shell-and-tray.md).
 
-On startup and every ten seconds, the helper posts to `/voice/listener/hello`. The Swift
+On startup and every ten seconds, the helper posts to `/voice/listener/hello` with a 15-second
+timeout regardless of whether a local push-to-talk hold is armed. Transient startup and heartbeat errors
+(timeouts, connection drops, HTTP 408/429/5xx) retry with bounded exponential backoff instead of
+exiting on a single stall; while audio playback is active, a terminal heartbeat exit is deferred
+for up to 30 seconds before exiting. Non-retryable rejections (HTTP 401, 404, 409, or denied microphone access)
+still exit promptly. Transient `POST /voice/listener/speech` boundary failures also retry with
+bounded backoff before logging `"Voice listener could not report a speech boundary."`. The Swift
 helper advertises version 4.3 when it has the desktop's private hold pipe and 4.2 otherwise, and
 sets `boostsVocabulary` to receive [custom words](#custom-words-preview). The Linux listener sends the
 daemon's own version, 4.4, with the same capability. The response carries the daemon's protocol version. With 4.2 on both sides, FluidAudio
@@ -3055,9 +3061,13 @@ punctuation/character boundaries for a single overlong token) before synthesis
 while keeping sentence-budget counting and abbreviation rules unchanged. The first part is
 prepared within the usual preparation deadline; each later part is synthesized while the one
 before it plays, with up to 15 seconds per attempt (`VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS`,
-scaled higher if an individual chunk is unusually long) and one automatic retry on timeout or
-helper failure while playback stays active and uncancelled. A part that still fails or runs late
-after retry ends the answer after the last good part. The tail "More is in your inbox." is the last
+scaled higher if an individual chunk is unusually long) and one automatic retry
+(`VOICE_SPEECH_PART_SYNTHESIS_ATTEMPTS = 2`) on timeout or helper failure while playback stays
+active and uncancelled. The listener's inter-part wait (`VOICE_SPEECH_PART_WAIT_MS`, 48 seconds,
+matching `Playback.defaultPartWaitMs`) covers both scaled synthesis attempts, transient daemon
+stall lag, and the start margin so a retried part can finish without the listener abandoning the
+job early. A part that still fails or
+runs late after retry ends the answer after the last good part. The tail "More is in your inbox." is the last
 part when [Replies in the inbox](#replies-in-the-inbox-preview) files the rest.
 
 **Interruptions.** Pressing the talk key during a long answer, or during Play, stops it at once
@@ -3589,7 +3599,11 @@ selection found no match. The picker uses the choice and download state to
 offer the appropriate remedy.
 A missed speech stop confirmation makes the listener unavailable even while its hello is live.
 The daemon sets `capabilities.listener.code` to `speech_stop_unconfirmed`, which tells the shell
-to replace the helper. The accompanying `reason` supplies the display text.
+to replace the helper after a brief 2-second grace (`VOICE_LISTENER_UNCONFIRMED_GRACE_MS`), so a
+transient stall that clears as an in-flight `ended` report drains does not kill a healthy listener.
+Routine `/voice/shell-report` posts use a 7-second timeout with one bounded retry (`SHELL_REPORT_TIMEOUT_MS`,
+`SHELL_REPORT_RETRY_DELAYS_MS`) so brief daemon stalls do not lapse the 15-second shell lease.
+The accompanying `reason` supplies the display text.
 `model` is the speech model manager's reading (see [The speech model](#the-speech-model)), and
 `roster` is [who can be addressed](#who-can-be-addressed).
 
@@ -4543,16 +4557,26 @@ Stop bypasses this wait. The directive
 poll checks the capture lease or playback holder both on arrival and after
 waiting for a change. An unrelated non-owner polling during a hold receives 409 with
 `capture: false` and `speak: null`, without the roster or revision. Only the job's holder
-receives the job or its stop request. A start overdue by 2 seconds, a system
-voice running beyond 10 seconds, or audio running 1.5 seconds beyond its
-duration triggers a stop request. The daemon checks elapsed time before serving a
-playback directive or WAV and before recording a holder's completion. An overdue
-completion confirms silence and records the job as timed out even when its timer
+receives the job or its stop request. A start overdue by 6 seconds
+(`VOICE_SPEECH_START_LIMIT_MS`), a system voice running beyond 10 seconds
+(`VOICE_SPEECH_SYSTEM_LIMIT_MS`), or audio running 5 seconds beyond its
+duration (`VOICE_SPEECH_END_MARGIN_MS`, accounting for the 250 ms post-playout
+decay sleep in `Playback.swift` for 4.75 seconds of net margin) triggers a stop
+request. When the daemon observes an event-loop stall or timer overshoot of at
+least 1.5 seconds (`VOICE_SPEECH_STALL_THRESHOLD_MS`) during an armed playback
+or stop-confirmation window, it grants a single bounded 3-second grace extension
+(`VOICE_SPEECH_STALL_GRACE_MS`) so queued HTTP callbacks and listener retries
+can drain before declaring a healthy part timed out or unconfirmed. Otherwise,
+the daemon checks elapsed time before serving a playback directive or WAV and
+before recording a holder's completion. An overdue completion without a detected
+stall confirms silence and records the job as timed out even when its timer
 callback is delayed. A holder reporting `started` after Stop receives HTTP 409
 with `{ ok: false, speak: { id, stop: true } }`. It must keep playback stopped
-or stop it immediately, then report `ended` to confirm silence.
-After 5 seconds without confirmation, the daemon reports the listener unavailable
-and fails jobs still waiting to play. A late confirmation also checks this deadline
+or stop it immediately, then report `ended` to confirm silence. Transient
+`started` and `part-ended` POST failures retry with bounded backoff while
+playback continues; only a non-retryable rejection stops an active player.
+After 10 seconds (`VOICE_SPEECH_CONFIRM_LIMIT_MS`) without confirmation, the
+daemon reports the listener unavailable and fails jobs still waiting to play. A late confirmation also checks this deadline
 before advancing the queue, so waiting jobs cannot play after it expires. Capture resumes only after the holder
 reports playback ended or its supervisor confirms process exit. Switching off
 the preview still lets the holder poll for Stop and either party confirm silence,

@@ -8658,6 +8658,14 @@ a.btn {
   font-size: 12px;
 }
 .wt-case-details code { white-space: pre-wrap; }
+.wt-force { font-size: 12px; overflow-wrap: anywhere; }
+.wt-force > label { display: block; padding-block: 3px; }
+.wt-force input { margin-right: 6px; vertical-align: middle; }
+.wt-force-modal { width: min(620px, calc(100vw - 24px)); max-height: 90dvh; overflow-wrap: anywhere; }
+.wt-force-modal .modal-body { overflow-y: auto; line-height: 1.5; }
+.wt-force-modal .modal-body p { margin: 0 0 14px; }
+.wt-force-modal .modal-foot { flex-wrap: wrap; justify-content: flex-end; }
+.wt-force-modal .btn { white-space: normal; }
 .wt-inspect { container-type: inline-size; }
 .wt-inspect .wt-inbox-table { table-layout: fixed; overflow-wrap: anywhere; }
 .wt-inspect .wt-inbox-col-size { width: 72px; }

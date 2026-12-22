@@ -19,8 +19,10 @@ const {
   "GET /api/tours/voice-practice/preferences": practicePreferences,
   "POST /api/workflow-runs/:id/cancel-and-publish": cancelAndPublish,
   "GET /api/worktrees/inbox-cleanup/cases": cleanupCases,
+  "GET /api/worktrees/inbox-cleanup/force-choices": cleanupForceChoices,
   "GET /api/worktrees/inbox-cleanup/history": cleanupHistory,
   "GET /api/worktrees/inbox-cleanup/operations/:id": cleanupReceipt,
+  "POST /api/worktrees/inbox-cleanup/cancel": cleanupCancel,
   "POST /api/worktrees/inbox-cleanup/preview": cleanupPreview,
   "POST /api/worktrees/inbox-cleanup/execute": cleanupExecute,
   ...oracle
@@ -69,8 +71,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Pin the recovery routes independently so the digest still checks every pre-existing route.
   assert.equal(cancelAndPublish, '409 {"code":"feature_disabled","error":"Workflow attention is disabled."}');
   assert.equal(cleanupCases, '404 {"error":"Cleanup inspection is disabled"}');
+  assert.equal(cleanupForceChoices, '404 {"error":"Cleanup recovery disabled"}');
   assert.equal(cleanupHistory, '404 {"error":"Cleanup recovery disabled"}');
   assert.equal(cleanupReceipt, '404 {"error":"Cleanup recovery disabled"}');
+  assert.equal(cleanupCancel, '403 {"error":"forbidden"}');
   assert.equal(cleanupPreview, '403 {"error":"forbidden"}');
   assert.equal(cleanupExecute, '403 {"error":"forbidden"}');
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.

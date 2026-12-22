@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
-  ordinaryCleanupBlocker, type CleanupPreviewRequest, type CleanupExecutionRequest,
+  ForceLoss, WORKTREE_CLEANUP_ISSUE_LIMIT, ordinaryCleanupBlocker, type CleanupPreviewRequest, type CleanupExecutionRequest,
   type CleanupReview, type CleanupTargetResult, type RecoveryIssue,
 } from "@shared/worktree-automatic-cleanup.ts";
 import type { pinEmptyLeftover } from "./empty-leftover.ts";
@@ -9,9 +9,12 @@ import {
   acceptCleanup, cleanupRequest, cleanupReceipt, finishCleanup, recordCleanupTarget,
 } from "./cleanup-receipts.ts";
 import { WorktreeOperationError, type WorktreeOperationsService } from "./operations.ts";
-import { reserveWorktreeCleanup } from "./use-reservation.ts";
+import { forceBlocker, forceOwners, removeReviewed, type ForceOwners, type ForcePin } from "./force-removal.ts";
+import { pauseCleanupRetries, reserveWorktreeCleanup } from "./use-reservation.ts";
 
 interface Prepared {
+  resources: DisposableStack;
+  force: Map<string, { pin: ForcePin; fingerprint: string }>;
   pin: ReturnType<typeof pinEmptyLeftover>;
   timer: NodeJS.Timeout;
   review: CleanupReview;
@@ -36,14 +39,19 @@ export class OrdinaryCleanup {
     private readonly operations: WorktreeOperationsService,
     private readonly enabled: () => boolean,
     private readonly now = Date.now,
-  ) {}
+    private readonly owners: ForceOwners = forceOwners,
+  ) {
+    sweep.onCleanupInvalidated(() => {
+      for (const id of this.prepared.keys()) this.release(id);
+    });
+  }
 
   private release(id: string) {
     const item = this.prepared.get(id);
     if (!item) return;
     this.prepared.delete(id);
     clearTimeout(item.timer);
-    item.pin?.[Symbol.dispose]();
+    item.resources.dispose();
   }
 
   private checkGate() {
@@ -60,7 +68,38 @@ export class OrdinaryCleanup {
       .map(issue => [issue.id, issue]));
   }
 
-  preview(request: CleanupPreviewRequest, context: string): CleanupReview {
+  forceChoices() {
+    this.checkGate();
+    return [...this.visible().values()].map(issue => ({
+      id: issue.id, generation: issue.recovery.generation, blocker: forceBlocker(issue, this.owners),
+    }));
+  }
+
+  cancel(request: CleanupExecutionRequest, context: string) {
+    this.checkGate();
+    const item = this.prepared.get(request.requestId);
+    if (!item || item.context !== context || request.action !== "force" ||
+        item.review.action !== request.action || item.review.token !== request.token) changed();
+    this.release(request.requestId);
+  }
+
+  async prepare(request: CleanupPreviewRequest, context: string) {
+    if (request.action === "ordinary") return this.preview(request, context);
+    const epoch = this.sweep.cleanupEpoch;
+    return this.operations.exclusive(async () => {
+      this.checkGate();
+      await this.sweep.revalidateAttention();
+      if (this.sweep.cleanupEpoch !== epoch) changed();
+      return this.freeze(request, context);
+    });
+  }
+
+  preview(request: CleanupPreviewRequest, context: string) {
+    if (request.action !== "ordinary") changed();
+    return this.freeze(request, context);
+  }
+
+  private freeze(request: CleanupPreviewRequest, context: string): CleanupReview {
     this.checkGate();
     const now = this.now();
     const epoch = this.sweep.cleanupEpoch;
@@ -74,6 +113,12 @@ export class OrdinaryCleanup {
       return prior.review;
     }
     if (this.prepared.size >= 64) throw new WorktreeOperationError(503, "Too many open reviews.", "unavailable");
+    if (request.action === "force") {
+      const pins = [...this.prepared.values()].reduce((count, item) => count + item.force.size, 0);
+      if (pins + request.targets.length > WORKTREE_CLEANUP_ISSUE_LIMIT) {
+        throw new WorktreeOperationError(503, "Too many pinned worktrees. Close another review.", "unavailable");
+      }
+    }
     const page = this.visible();
     const seen = new Set<string>();
     const revisions: string[] = [];
@@ -90,13 +135,45 @@ export class OrdinaryCleanup {
         reason: ordinaryCleanupBlocker(issue), freedBytes: null, updatedAt: now,
       };
     });
+    using resources = new DisposableStack();
+    const force: Prepared["force"] = new Map();
+    if (request.action === "force") {
+      for (const target of targets) {
+        const issue = page.get(target.id)!;
+        try {
+          const blocker = forceBlocker(issue, this.owners);
+          if (blocker) { target.reason = blocker; continue; }
+          const pause = pauseCleanupRetries(target.generation, () => this.now() < now + 120_000 &&
+            this.sweep.cleanupEpoch === epoch && this.enabled() && this.sweep.recoveryEnabled());
+          if (!pause) { target.reason = "occupied"; continue; }
+          using pending = new DisposableStack();
+          pending.use(pause);
+          using reservation = reserveWorktreeCleanup([target.path]);
+          if (!reservation || this.operations.cleanupPending(target.path)) { target.reason = "occupied"; continue; }
+          const pin = this.owners[target.kind]!.pin(issue);
+          if (typeof pin === "string") { target.reason = pin; continue; }
+          pending.use(pin);
+          target.loss = ForceLoss.parse(pin.loss);
+          force.set(target.id, { pin, fingerprint: pin.fingerprint });
+          resources.use(pending.move());
+          target.outcome = "ready";
+          target.reason = "verified";
+        } catch {
+          target.reason = "inspection";
+        }
+      }
+    }
     const review = { requestId: request.requestId, action: request.action, targets,
       token: randomBytes(32).toString("hex"), expiresAt: now + 120_000 };
     const pin = request.removeEmpty && request.targets.length === 1
       ? this.operations.leftovers?.ordinaryInspection(page.get(request.targets[0]!.id)!)?.pin() ?? null : null;
-    if (pin) targets[0]!.reason = "capture";
-    const timer = setTimeout(() => this.release(request.requestId), 120_000).unref();
-    this.prepared.set(request.requestId, { context, epoch, selection: request, review, revisions, pin, timer });
+    if (pin) {
+      resources.use(pin);
+      targets[0]!.reason = "capture";
+    }
+    if (request.action === "force" && force.size === 0) return review;
+    const timer = setTimeout(() => this.release(request.requestId), Math.max(0, review.expiresAt - this.now())).unref();
+    this.prepared.set(request.requestId, { context, epoch, selection: request, review, revisions, pin, timer, force, resources: resources.move() });
     return review;
   }
 
@@ -116,10 +193,11 @@ export class OrdinaryCleanup {
       if (!held || held.context !== context || held.epoch !== this.sweep.cleanupEpoch ||
           held.review.token !== request.token || held.review.action !== request.action || held.review.expiresAt <= now) changed();
 
-      acceptCleanup(held.selection, digest([held.selection, held.revisions]), consent, held.review.targets, now);
+      acceptCleanup(held.selection, digest([held.selection, held.revisions, held.review.targets,
+        [...held.force.values()].map(item => item.fingerprint)]), consent, held.review.targets, now);
       this.prepared.delete(requestId);
       clearTimeout(held.timer);
-      using _pin = held.pin;
+      using _resources = held.resources;
       this.sweep.receiptsChanged();
       let page: Map<string, RecoveryIssue> | undefined;
       try {
@@ -138,6 +216,9 @@ export class OrdinaryCleanup {
         }
         recordCleanupTarget(requestId, { ...result, updatedAt: this.now() });
       }
+      if (held.force.size) {
+        try { await this.sweep.revalidateAttention(); } catch { /* Results remain readable independently. */ }
+      }
       const receipt = finishCleanup(requestId, this.now());
       this.sweep.receiptsChanged();
       return receipt;
@@ -150,6 +231,25 @@ export class OrdinaryCleanup {
     const skipped = { ...target, presence: "unknown", outcome: "skipped", reason: "changed" } as const;
     const live = () => this.enabled() && this.sweep.recoveryEnabled() && this.sweep.cleanupEpoch === held.epoch &&
       this.now() < held.review.expiresAt && this.sweep.attentionState().capability === "inspect";
+    if (held.selection.action === "force") {
+      const reviewed = held.force.get(target.id);
+      if (!reviewed || target.outcome !== "ready") return target;
+      if (!page || !live()) return skipped;
+      using reservation = reserveWorktreeCleanup([target.path]);
+      if (!reservation) return { ...target, outcome: "blocked", reason: "occupied" };
+      const current = () => {
+        if (!live() || this.operations.cleanupPending(target.path)) return false;
+        const fresh = this.visible().get(target.id);
+        return !!fresh && this.operations.cleanupRevision(fresh) === held.revisions[position] &&
+          !forceBlocker(fresh, this.owners, held.selection.requestId);
+      };
+      if (!current()) return skipped;
+      // Keep the reservation until asynchronous inspection and removal finish.
+      return await removeReviewed(target, reviewed.pin, reviewed.fingerprint, current, row => {
+        recordCleanupTarget(held.selection.requestId, { ...row, updatedAt: this.now() });
+        this.sweep.receiptsChanged();
+      });
+    }
     if (!page || !live()) return failed;
     const issue = page.get(target.id);
     if (!issue || this.operations.cleanupRevision(issue) !== held.revisions[position]) return skipped;

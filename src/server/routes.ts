@@ -2534,6 +2534,29 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const ordinary = worktreeOperations && worktreeSweep
     ? new OrdinaryCleanup(worktreeSweep, worktreeOperations, cleanupEnabled) : null;
   const operatorContext = (c: Context) => JSON.stringify([c.req.header("host"), c.req.header("origin")]);
+  app.get("/api/worktrees/inbox-cleanup/force-choices", c => {
+    if (!ordinary || !cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
+    try {
+      c.header("Cache-Control", "no-store");
+      return c.json(ordinary.forceChoices());
+    } catch (error) {
+      const failure = worktreeFailure(error);
+      return c.json(failure.body, failure.status);
+    }
+  });
+  app.post("/api/worktrees/inbox-cleanup/cancel", async c => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    if (!ordinary || !cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
+    const parsed = await parseBody(c, CleanupExecutionRequest);
+    if (!parsed.ok) return parsed.res;
+    try {
+      ordinary.cancel(parsed.data, operatorContext(c));
+      return c.json({ ok: true });
+    } catch (error) {
+      const failure = worktreeFailure(error);
+      return c.json(failure.body, failure.status);
+    }
+  });
   app.post("/api/worktrees/inbox-cleanup/preview", async c => {
     if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
     if (!ordinary || !cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
@@ -2541,7 +2564,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!parsed.ok) return parsed.res;
     try {
       c.header("Cache-Control", "no-store");
-      return c.json(ordinary.preview(parsed.data, operatorContext(c)));
+      return c.json(await ordinary.prepare(parsed.data, operatorContext(c)));
     } catch (error) {
       const failure = worktreeFailure(error);
       return c.json(failure.body, failure.status);

@@ -4,9 +4,10 @@ import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import type { ServerEvent } from "../../src/shared/types.ts";
 import {
-  CleanupHistory, CleanupReceipt, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, WORKTREE_CLEANUP_ISSUE_LIMIT, type RecoveryIssue,
+  CleanupHistory, CleanupReceipt, CleanupReview, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, WORKTREE_CLEANUP_ISSUE_LIMIT, type RecoveryIssue,
 } from "../../src/shared/worktree-automatic-cleanup.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expect, test } from "../fixtures/test.ts";
@@ -946,6 +947,16 @@ test("ordinary cleanup checks all displayed unlocked cases only and pages throug
   const unlocked = displayed.filter(i => i.recovery.actionability !== "locked");
   expect(unlocked.length).toBeGreaterThan(0);
   expect(unlocked.length).toBeLessThan(limit);
+  await expect(card.getByRole("button", { name: "Force remove selected…" })).toBeDisabled();
+  const locked = displayed.find(i => i.recovery.actionability === "locked")!;
+  const remedy = dashboard.getByText(/The task is active\. Wait for it to finish\. \(\d+\)/);
+  await expect(card.getByText(/The holding area still protects this copy\. Inspect it in Worktrees\. \(\d+\)/)).toBeVisible();
+  await remedy.click();
+  const paths = card.locator("details").filter({ has: remedy });
+  await expect(paths).toContainText(locked.path);
+  await expect(paths).not.toContainText(unlocked[0]!.path);
+  await shoot(dashboard, "force-remedies");
+  await remedy.click();
   const response = dashboard.waitForResponse(base + "execute", { timeout: 90_000 });
   await card.getByRole("button", { name: "Check all displayed (" + unlocked.length + ")" }).click();
   const receipt = CleanupReceipt.parse(await (await response).json());
@@ -1053,4 +1064,294 @@ test("ordinary cleanup refuses unsafe capture of an empty folder and retains the
   expect(readFileSync(join(daemon.home, "saved-draft.txt"), "utf8")).toBe("keep");
   await history.scrollIntoViewIfNeeded();
   await shoot(dashboard, "ordinary-selection-history");
+});
+
+test("force history distinguishes incomplete owner effects from a remaining Git registration", async ({ dashboard, daemon }) => {
+  const api = daemon.baseURL + "/api";
+  expect((await dashboard.request.put(api + "/feature-flags", {
+    data: { kind: "flag", id: "worktree-cleanup-recovery", enabled: true },
+  })).ok()).toBe(true);
+  const now = Date.now();
+  const targets = [
+    ["leftover", "unregistered", "filesRemain"],
+    ["pool-slot", "missing", "slotRemains"],
+    ["holding-entry", "unknown", "manifestRemains"],
+    ["registered-leftover", "missing-registered", "partial"],
+  ].map(([kind, presence, reason], i) => ({
+    id: String(i).repeat(64), caseId: String(i).repeat(64), generation: "a".repeat(64),
+    path: "/fixture/" + kind, repository: null, outcome: "uncertain", kind, presence, reason,
+    freedBytes: null, updatedAt: now,
+  }));
+  const receipt = { action: "force", requestId: crypto.randomUUID(), startedAt: now, finishedAt: now, targets };
+  await dashboard.route(api + "/worktrees/inbox-cleanup/history*", route =>
+    route.fulfill({ json: { items: [receipt], more: false } }));
+  await dashboard.goto(daemon.baseURL + "/#/settings/worktrees");
+  await dashboard.reload();
+  const history = dashboard.getByRole("region", { name: "Cleanup history" });
+  await expect(history).toContainText("4 uncertain");
+  await expect(history).toContainText("Some files remain");
+  await expect(history).toContainText("The pool still reserves this slot");
+  await expect(history).toContainText("The holding manifest remains");
+  await expect(history.getByText("Directory removed. Git registration remains.", { exact: false })).toHaveCount(1);
+  await history.scrollIntoViewIfNeeded();
+  await shoot(dashboard, "force-incomplete-owners");
+});
+
+async function seedForceCases(dashboard: Page, daemon: DaemonHandle) {
+  const api = daemon.baseURL + "/api";
+  const base = api + "/worktrees/inbox-cleanup/";
+  for (const id of ["inbox-title-bar", "worktree-cleanup-recovery"]) {
+    expect((await dashboard.request.put(api + "/feature-flags", { data: { kind: "flag", id, enabled: true } })).ok()).toBe(true);
+  }
+  await expect.poll(async () => {
+    const view = (await (await dashboard.request.get(api + "/worktrees")).json()).automaticCleanup;
+    return !view.running && !!view.last;
+  }).toBe(true);
+  for (const name of ["draft", "changed-lease", "in-use"]) {
+    const dir = join(daemon.home, "worktrees", name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "notes.txt"), "local draft");
+    settle(dir);
+  }
+  expect((await dashboard.request.post(api + "/worktrees/automatic-cleanup/run", { data: {} })).ok()).toBe(true);
+  const rows = (await (await dashboard.request.get(base + "cases?offset=0")).json()).issues as RecoveryIssue[];
+  expect(rows).toHaveLength(3);
+  return { base, rows };
+}
+
+test("force review excludes blocked choices and refuses missing loss, empty and expired approvals", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  const { base, rows } = await seedForceCases(dashboard, daemon);
+  const choices = rows.map(row => ({ id: row.id, generation: row.recovery.generation,
+    blocker: row.path.endsWith("/in-use") ? "occupied" : null }));
+  const eligible = choices.filter(c => !c.blocker).map(({ id, generation }) => ({ id, generation }));
+  expect(eligible).toHaveLength(2);
+  let mode: "missing-loss" | "empty" | "expired" = "missing-loss";
+  let executions = 0;
+  await dashboard.route(base + "force-choices", route => route.fulfill({ json: choices }));
+  await dashboard.route(base + "execute", route => {
+    executions++;
+    return route.abort();
+  });
+  await dashboard.route(base + "cancel", route => route.fulfill({ json: { ok: true } }));
+  await dashboard.route(base + "preview", route => {
+    const { requestId, action, targets } = route.request().postDataJSON();
+    expect(action).toBe("force");
+    expect(targets).toEqual(eligible);
+    const empty = mode === "empty";
+    const now = Date.now();
+    return route.fulfill({ json: {
+      requestId, action, token: "b".repeat(64), expiresAt: now + (mode === "expired" ? -1 : 120_000),
+      targets: eligible.map((target, index) => {
+        const row = rows.find(r => r.id === target.id)!;
+        return { ...target, caseId: row.recovery.caseId, path: "/fixture/" + row.path.split("/").pop(),
+          repository: null, kind: row.targetKind, presence: row.recovery.presence, freedBytes: null, updatedAt: now,
+          outcome: empty ? "blocked" : "ready", reason: empty ? "occupied" : "verified",
+          loss: empty || (mode === "missing-loss" && index === 1) ? undefined
+            : { branch: null, files: 2, ignored: 1, unpublished: null, unlock: false, heldCopy: false } };
+      }),
+    } });
+  });
+  await dashboard.reload();
+  await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+  const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  const action = card.getByRole("button", { name: "Force remove selected…" });
+  const all = card.getByRole("checkbox", { name: "Select all eligible for force removal (2)" });
+  const blocked = card.getByRole("checkbox", { name: /Force remove .*in-use$/ });
+  await expect(blocked).toBeDisabled();
+  await all.check();
+  await expect(blocked).not.toBeChecked();
+  const modal = dashboard.getByRole("dialog", { name: /^Permanently remove/ });
+  await action.click();
+  await expect(card.getByRole("status")).toContainText("Couldn’t prepare force removal");
+  await expect(modal).toHaveCount(0);
+  await expect(all).toBeEnabled();
+  await expect(action).toBeEnabled();
+
+  for (const scenario of ["empty", "expired"] as const) {
+    mode = scenario;
+    await action.click();
+    await expectContentClearsBorder(modal);
+    const count = scenario === "empty" ? 0 : 2;
+    await expect(modal).toContainText(`2 selected · ${count} eligible · ${2 - count} skipped`);
+    if (scenario === "expired") await expect(modal.getByRole("alert")).toContainText("Review expired");
+    const confirm = modal.getByRole("button", { name: `Permanently remove ${count} worktrees` });
+    await expect(confirm).toBeDisabled();
+    await confirm.evaluate(button => (button as HTMLButtonElement).click());
+    await shoot(dashboard, "force-review-" + scenario);
+    await modal.getByRole("button", { name: "Cancel" }).click();
+    await expect(action).toBeEnabled();
+    expect(executions).toBe(0);
+  }
+});
+
+test("force review rejects ordinary previews and receipts with matching request IDs without retrying", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  const { base, rows } = await seedForceCases(dashboard, daemon);
+  const row = rows.find(r => r.path.endsWith("/draft"))!;
+  const selection = { id: row.id, generation: row.recovery.generation };
+  const target = { ...selection, caseId: row.recovery.caseId, path: "/fixture/draft", repository: null,
+    kind: row.targetKind, presence: row.recovery.presence, freedBytes: null, updatedAt: Date.now(),
+    outcome: "ready", reason: "verified",
+    loss: { branch: "draft", files: 1, ignored: 0, unpublished: null, unlock: false, heldCopy: false } };
+  const token = "c".repeat(64);
+  const calls: string[] = [];
+  let requestId: string;
+  let wrongPreview = true;
+  let pending = false;
+  const ordinaryReceipt = () => CleanupReceipt.parse({ requestId, action: "ordinary", startedAt: Date.now(),
+    finishedAt: Date.now(), targets: [{ ...target, outcome: "blocked", reason: "local" }] });
+  await dashboard.route(base + "force-choices", route => route.fulfill({ json: [{ ...selection, blocker: null }] }));
+  await dashboard.route(base + "preview", route => {
+    calls.push("preview");
+    const body = route.request().postDataJSON();
+    requestId = body.requestId;
+    expect(body).toEqual({ requestId, action: "force", targets: [selection] });
+    return route.fulfill({ json: CleanupReview.parse({ requestId, action: wrongPreview ? "ordinary" : "force",
+      token, expiresAt: Date.now() + 120_000, targets: [target] }) });
+  });
+  await dashboard.route(base + "execute", route => {
+    calls.push("execute");
+    expect(route.request().postDataJSON()).toEqual({ requestId, action: "force", token });
+    return route.fulfill({ json: pending ? { ...ordinaryReceipt(), action: "force", finishedAt: null,
+      targets: [{ ...target, outcome: "pending" }] } : ordinaryReceipt() });
+  });
+  await dashboard.route(base + "operations/*", route => {
+    calls.push("lookup");
+    expect(route.request().method()).toBe("GET");
+    expect(route.request().url()).toBe(base + "operations/" + requestId);
+    return route.fulfill({ json: ordinaryReceipt() });
+  });
+  await dashboard.reload();
+  await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+  const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  const select = card.getByRole("checkbox", { name: /Force remove .*draft$/ });
+  const action = card.getByRole("button", { name: "Force remove selected…" });
+  const modal = dashboard.getByRole("dialog", { name: "Permanently remove 1 worktree?" });
+  const status = card.getByRole("status");
+  await select.check();
+  await action.click();
+  await expect(status).toContainText("Couldn’t prepare force removal");
+  await expect(modal).toHaveCount(0);
+  expect(calls).toEqual(["preview"]);
+
+  wrongPreview = false;
+  // Both a mismatched POST reply and a pending force receipt require a
+  // read-only lookup. Its action must also match the confirmed review.
+  for (const pendingReply of [false, true]) {
+    pending = pendingReply;
+    calls.length = 0;
+    await select.check();
+    await action.click();
+    await expectContentClearsBorder(modal);
+    await modal.getByRole("button", { name: "Permanently remove 1 worktree" }).click();
+    await expect(status).toContainText("Outcome unknown. Check Cleanup history in Worktrees.");
+    await expect(status).not.toContainText("1 blocked");
+    await expect(select).toBeEnabled();
+    if (!pending) await shoot(dashboard, "force-wrong-action");
+    await status.getByRole("button", { name: "Dismiss result" }).click();
+    await expect(status).toHaveCount(0);
+    expect(calls).toEqual(["preview", "execute", "lookup"]);
+  }
+});
+
+test("force removal is separate from the first blocked check, cancels and confirms a frozen page once", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  const { base, rows } = await seedForceCases(dashboard, daemon);
+  const open = () => dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+  await open();
+  const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  const action = card.getByRole("button", { name: "Force remove selected…" });
+  await expect(action).toBeDisabled();
+  await card.getByRole("button", { name: /Check all displayed/ }).click();
+  await expect(card.getByRole("status").filter({ hasText: "3 blocked" })).toBeVisible();
+  await expect(action).toBeDisabled();
+  await expect(card).toContainText("Force removal unavailable");
+  await shoot(dashboard, "force-unavailable");
+
+  // The shipped backend has no exclusive storage. Script only this provider's
+  // responses so the real dashboard can exercise the enabled interaction.
+  const targets = rows.map(r => ({ id: r.id, generation: r.recovery.generation }));
+  let cancelled = 0;
+  let executions = 0;
+  let reviewed = "";
+  let receipt: CleanupReceipt | undefined;
+  const token = "a".repeat(64);
+  const results = rows.map((r, i) => {
+    const blocked = r.path.endsWith("/in-use");
+    const draft = r.path.endsWith("/draft");
+    return {
+      ...targets[i], caseId: r.recovery.caseId, path: "/fixture/worktrees/" + r.path.split("/").pop(),
+      repository: "/fixture/project", kind: draft ? "registered-leftover" : "pool-slot", presence: "registered",
+      outcome: blocked ? "blocked" : "ready", reason: blocked ? "occupied" : "verified",
+      loss: blocked ? undefined : { branch: draft ? "feature" : null, files: 4, ignored: 1, unpublished: null,
+        unlock: draft, heldCopy: false }, freedBytes: null, updatedAt: Date.now(),
+    };
+  });
+  await dashboard.route(base + "force-choices", route => route.fulfill({ json: targets.map(t => ({ ...t, blocker: null })) }));
+  await dashboard.route(base + "preview", async route => {
+    const request = route.request().postDataJSON();
+    expect(request.targets).toEqual(targets);
+    expect(request.action).toBe("force");
+    expect(request.requestId).not.toBe(reviewed);
+    reviewed = request.requestId;
+    await route.fulfill({ json: { requestId: reviewed, action: "force", token, expiresAt: Date.now() + 120000, targets: results } });
+  });
+  await dashboard.route(base + "cancel", async route => {
+    expect(route.request().postDataJSON()).toEqual({ requestId: reviewed, action: "force", token });
+    cancelled++;
+    await route.fulfill({ json: { ok: true } });
+  });
+  await dashboard.route(base + "execute", async route => {
+    const request = route.request().postDataJSON();
+    expect(request).toEqual({ requestId: reviewed, action: "force", token });
+    executions++;
+    receipt = CleanupReceipt.parse({ action: "force", requestId: reviewed, startedAt: Date.now(), finishedAt: Date.now(),
+      targets: results.map(r => r.outcome === "blocked" ? r : r.path.endsWith("/changed-lease")
+        ? { ...r, presence: "unknown", outcome: "skipped", reason: "changed" }
+        : { ...r, presence: "missing", outcome: "removed", reason: "permanent" }) });
+    await route.abort();
+  });
+  await dashboard.route(base + "operations/*", route => route.fulfill({ json: receipt }));
+  await dashboard.reload();
+  await open();
+  const all = card.getByRole("checkbox", { name: /Select all eligible for force removal/ });
+  await expect(all).not.toBeChecked();
+  await expect(action).toBeDisabled();
+  await card.getByRole("checkbox", { name: /Force remove .*draft$/ }).check();
+  await expect(action).toBeEnabled();
+  await all.check();
+  await action.click();
+  const modal = dashboard.getByRole("dialog", { name: "Permanently remove 2 worktrees?" });
+  await expect(modal.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await expect(modal).toContainText("3 selected · 2 eligible · 1 skipped");
+  await expect(modal).toContainText("staged, unstaged, untracked and ignored files");
+  await expect(modal).toContainText("There is no Undo");
+  await expect(modal).toContainText("Detached HEAD");
+  await expectContentClearsBorder(modal);
+  await shoot(dashboard, "force-review");
+  await dashboard.keyboard.press("Escape");
+  await expect(action).toBeFocused();
+  await expect.poll(() => cancelled).toBe(1);
+  expect(executions).toBe(0);
+  await dashboard.setViewportSize({ width: 400, height: 840 });
+  await action.click();
+  await expect(modal).toBeVisible();
+  await expectContentClearsBorder(modal);
+  expect(await modal.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await shoot(dashboard, "force-narrow");
+  await modal.getByRole("button", { name: "Permanently remove 2 worktrees" }).click();
+  const result = card.getByRole("status").filter({ hasText: "1 removed" });
+  await expect(result).toContainText("1 skipped");
+  await expect(result).toContainText("1 blocked");
+  await expect(result).toContainText("Checkout or owner changed");
+  await dashboard.route(base + "history*", route => route.fulfill({ json: { items: [receipt], more: false } }));
+  await dashboard.goto(daemon.baseURL + "/#/settings/worktrees");
+  await dashboard.reload();
+  const history = dashboard.getByRole("region", { name: "Cleanup history" });
+  await expect(history).toContainText("Force removal");
+  await expect(history).toContainText("1 removed");
+  await history.scrollIntoViewIfNeeded();
+  await shoot(dashboard, "force-history");
+  expect(executions).toBe(1);
 });

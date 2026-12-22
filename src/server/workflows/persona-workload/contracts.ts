@@ -7,6 +7,7 @@ import type {
   WorkloadBilling,
   WorkloadProvider,
 } from "@shared/repository-access.ts";
+import type { ProviderFailureTelemetry } from "../../llm/provider-failure.ts";
 
 /**
  * Internal merge-train activation gate for Gemini Local Inspector.
@@ -50,6 +51,20 @@ export type RepositoryProvider = (
 export class RepositoryCapabilityError extends Error {
   constructor(readonly reason: RepositoryCapabilityReason) {
     super(reason);
+  }
+}
+
+/**
+ * Non-retryable provider error carrying accumulated multi-turn usage/billing telemetry
+ * (for example prompt safety blocks or mid-loop aborts after an earlier billable turn).
+ */
+export class ProviderTelemetryError extends Error {
+  constructor(
+    message: string,
+    readonly telemetry?: ProviderFailureTelemetry,
+  ) {
+    super(message);
+    this.name = "ProviderTelemetryError";
   }
 }
 

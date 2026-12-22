@@ -5,15 +5,25 @@ import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import type { WorkloadProvider } from "@shared/repository-access.ts";
+import type { PersonaWorkloadRequest, WorkloadProvider } from "@shared/repository-access.ts";
+import { executableChildEnv } from "../../executables/locator.ts";
+import { geminiSdkCredentialDigest } from "../../llm/gemini-auth-state.ts";
+import { geminiGenAiAuth, GEMINI_SDK_NO_CREDENTIAL } from "../../llm/gemini-sdk.ts";
 import { ProviderFailure } from "../../llm/provider-failure.ts";
 import type { ReviewCredentials } from "./contracts.ts";
 
-// Phase 3 populates Gemini SDK credential keys here alongside its SDK provider adapter.
+const GEMINI_SDK_API_KEY_ENV_KEYS = ["GEMINI_API_KEY", "GOOGLE_API_KEY"] as const;
+const GEMINI_SDK_VERTEX_ENV_KEYS = [
+  "GOOGLE_GENAI_USE_VERTEXAI",
+  "GOOGLE_CLOUD_PROJECT",
+  "GOOGLE_CLOUD_LOCATION",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+] as const;
+
 const credentialKeys: Record<WorkloadProvider, readonly string[]> = {
   claude: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
   codex: ["OPENAI_API_KEY"],
-  gemini: [],
+  gemini: [...GEMINI_SDK_API_KEY_ENV_KEYS, ...GEMINI_SDK_VERTEX_ENV_KEYS],
 };
 type Provider = WorkloadProvider;
 
@@ -136,6 +146,7 @@ const DEFAULT_SOURCES = {
 export interface ReviewCredentialRequest {
   credentials?: ReviewCredentials;
   deadline?: number;
+  transport?: PersonaWorkloadRequest["execution"]["transport"];
 }
 
 /**
@@ -143,17 +154,40 @@ export interface ReviewCredentialRequest {
  * original login, with its refresh token, remains owned and refreshed by its CLI.
  */
 export async function repositoryProviderEnvironment(
-  provider: Provider, privateHome: string, review: ReviewCredentialRequest = {}, options = DEFAULT_SOURCES,
+  provider: Provider, privateHome: string, review: ReviewCredentialRequest = {}, options?: typeof DEFAULT_SOURCES,
 ): Promise<Record<string, string>> {
   const { credentials } = review;
+  const resolvedOptions = options ?? DEFAULT_SOURCES;
+  const sourceEnv = options
+    ? options.env
+    : provider === "gemini"
+      ? executableChildEnv(process.env)
+      : process.env;
+  if (provider === "gemini") {
+    // Headless (`agy acp`) credential posture is owned by Phase 4.
+    if (review.transport === "headless") return {};
+    const candidate: Record<string, string> = {};
+    for (const key of repositoryCredentialKeys("gemini")) {
+      if (sourceEnv[key]?.trim()) candidate[key] = sourceEnv[key]!;
+    }
+    const auth = geminiGenAiAuth(candidate);
+    if (!auth) {
+      throw new ProviderFailure(GEMINI_SDK_NO_CREDENTIAL, "unauthenticated", "authentication");
+    }
+    const scoped: Record<string, string> = {};
+    const activeKeys = auth.kind === "vertex" ? GEMINI_SDK_VERTEX_ENV_KEYS : GEMINI_SDK_API_KEY_ENV_KEYS;
+    for (const key of activeKeys) {
+      if (candidate[key]) scoped[key] = candidate[key]!;
+    }
+    credentials?.copy(geminiSdkCredentialDigest(auth, scoped), Object.keys(scoped), provider);
+    return scoped;
+  }
   const env: Record<string, string> = {};
-  for (const key of repositoryCredentialKeys(provider)) if (options.env[key]?.trim()) env[key] = options.env[key]!;
+  for (const key of repositoryCredentialKeys(provider)) if (sourceEnv[key]?.trim()) env[key] = sourceEnv[key]!;
   if (Object.keys(env).length) {
     credentials?.copy(JSON.stringify(env), Object.keys(env), provider);
     return env;
   }
-  // Gemini credential lookup is owned by Phase 3 (SDK keys) and Phase 4 (headless agy posture).
-  if (provider === "gemini") return {};
   // A copy cannot be refreshed, so it must outlast the review rather than lapse partway through.
   const lastsUntil = Math.max(review.deadline ?? 0, Date.now());
   let expiring = false;
@@ -167,12 +201,12 @@ export async function repositoryProviderEnvironment(
   let tokens: z.infer<typeof codexLogin>["tokens"] | undefined;
   try {
     if (provider === "claude") {
-      const raw = await options.readClaudeLogin();
+      const raw = await resolvedOptions.readClaudeLogin();
       const { claudeAiOauth } = claudeLogin.parse(JSON.parse(raw ?? "null"));
       requireUsable(claudeAiOauth.expiresAt);
       accessToken = claudeAiOauth.accessToken;
     } else {
-      tokens = codexLogin.parse(JSON.parse(await options.readCodexLogin())).tokens;
+      tokens = codexLogin.parse(JSON.parse(await resolvedOptions.readCodexLogin())).tokens;
       const payload = tokens.access_token.split(".")[1];
       const claims = payload ? JSON.parse(Buffer.from(payload, "base64url").toString()) : {};
       requireUsable(typeof claims.exp === "number" ? claims.exp * 1000 : undefined);

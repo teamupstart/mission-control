@@ -3007,6 +3007,9 @@ test("startup and cleanup classification require the same missing source, termin
   gitIn(clone, "worktree", "remove", "--force", "--force", path);
   await check(true);
   h.registry.upsertTask({ ...task, status: "running" });
+  const store = new ArchiveCaptureStore(db);
+  assert.equal(store.holdUnavailable(job), false, "a task reopened after observation must not be held");
+  assert.deepEqual(store.get(job.operationKey), job);
   await check(false);
   h.registry.upsertTask({ ...task, worktreeLeaseId: "replacement" });
   await check(false);

@@ -76,7 +76,7 @@ export function matchingSubmission(job: ArchiveCaptureJob, copy: Copy, existing?
 
 /** Import bytes only. No operator path or link is opened by the daemon. */
 export async function stageSubmission<T>(job: ArchiveCaptureJob, copy: Copy,
-  publish: (staged: ArchiveCaptureJob, digests: string) => Promise<T>) {
+  publish: (staged: ArchiveCaptureJob, digests: string) => Promise<T>, removeStage = removeTree) {
   const decoded = decode(job, copy);
   if (!decoded) return;
   const stage = await mkdtemp(join(await realpath(tmpdir()), "mission-" + job.archiveId + "-"));
@@ -97,6 +97,11 @@ export async function stageSubmission<T>(job: ArchiveCaptureJob, copy: Copy,
       name.startsWith(repo.slot + "/")) ? join(stage, repo.slot) : null }));
     return await publish({ ...job, repos }, decoded.digests);
   } finally {
-    await removeTree(stage);
+    // Publication may already have committed. Disposal cannot change that outcome.
+    try {
+      await removeStage(stage);
+    } catch (error) {
+      console.warn("[archives] Could not remove recovery staging directory", job.archiveId, error);
+    }
   }
 }

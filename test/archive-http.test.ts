@@ -1266,6 +1266,22 @@ test("reviewed recovery enforces the aggregate 8 MiB decoded limit, nonempty fil
   }
 });
 
+test("a staging cleanup failure cannot replace the recovery publication result", async t => {
+  const { stageSubmission } = await import("../src/server/archives/submission-recovery.ts");
+  const { held, copy } = await heldSubmission();
+  const warning = t.mock.method(console, "warn", () => {});
+  const cleanup = async (path: string) => {
+    assert.ok(path.includes("mission-" + held.archiveId + "-"));
+    throw new Error("fixture cleanup failure");
+  };
+  const original = copy(Buffer.from("proof").toString("base64"));
+  assert.equal(await stageSubmission(held, original, async () => true, cleanup), true);
+  assert.equal(warning.mock.callCount(), 1);
+  assert.match(String(warning.mock.calls[0]!.arguments[0]), /staging/);
+  await assert.rejects(stageSubmission(held, original, async () => { throw new Error("publication failed"); },
+    cleanup), /publication failed/);
+});
+
 test("reviewed recovery keeps a legacy submission held without the original file list", async () => {
   const { submissionDetails, matchingSubmission } = await import("../src/server/archives/submission-recovery.ts");
   const { store, held, report } = await heldSubmission("legacy");

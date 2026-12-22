@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { TERMINAL_TASK_STATUSES } from "@shared/task-status.ts";
 import {
   ARCHIVE_KINDS,
   ARCHIVE_TEXT_LIMITS,
@@ -370,9 +371,13 @@ export class ArchiveCaptureStore {
     return this.inTransaction(() => {
       if (job.kind !== "scout" || !job.submission || job.status !== "failed" ||
           JSON.stringify(this.get(job.operationKey)) !== JSON.stringify(job)) return false;
+      // Both startup and cleanup inspect the filesystem asynchronously. A task
+      // that resumed during inspection must still be able to correct its report.
       return !!this.db.prepare(`UPDATE archive_capture_jobs SET source_unavailable = 'missing-checkout'
-        WHERE operation_key = ? AND status = 'failed' AND kind = 'scout' AND source_unavailable IS NULL`)
-        .run(job.operationKey).changes;
+        WHERE operation_key = ? AND status = 'failed' AND kind = 'scout' AND source_unavailable IS NULL
+          AND NOT EXISTS (SELECT 1 FROM tasks WHERE id = archive_capture_jobs.task_id
+            AND status NOT IN (${TERMINAL_TASK_STATUSES.map(() => "?").join(",")}))`)
+        .run(job.operationKey, ...TERMINAL_TASK_STATUSES).changes;
     });
   }
 

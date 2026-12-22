@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cleanupReasons, type CleanupPreviewRequest, type CleanupReview, type WorktreeCleanupIssue } from "@shared/worktree-automatic-cleanup.ts";
-import { cancelCleanupReview, checkCleanupAgain, executeCleanup, prepareCleanup } from "../lib/api.ts";
+import { cancelCleanupReview, checkCleanupAgain, CleanupPreviewError, executeCleanup, prepareCleanup } from "../lib/api.ts";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -56,8 +56,15 @@ export function RecordRecovery({ issue }: { issue: WorktreeCleanupIssue }) {
     setBusy(true);
     setMessage("");
     try {
-      const copy = submission && confirmed ? { fingerprint: submission.fingerprint, originalConfirmed: true as const,
-        files: await readCopy(files, submission.files) } : undefined;
+      let copy: Copy | undefined;
+      if (submission && confirmed) {
+        const selected = await readCopy(files, submission.files).catch(() => null);
+        if (!selected) {
+          setMessage(cleanupReasons.invalidCopy);
+          return;
+        }
+        copy = { fingerprint: submission.fingerprint, originalConfirmed: true, files: selected };
+      }
       const next = await prepareCleanup(action, [{ id: issue.id, generation: info.generation }], copy);
       if (!opener.current) { await cancelCleanupReview(next); return; }
       if (next.targets[0]?.outcome !== "ready") {
@@ -66,8 +73,11 @@ export function RecordRecovery({ issue }: { issue: WorktreeCleanupIssue }) {
       }
       held.current = next;
       setReview(next);
-    } catch {
-      setMessage(submission ? cleanupReasons.invalidCopy : cleanupReasons.changed);
+    } catch (error) {
+      const status = error instanceof CleanupPreviewError ? error.status : null;
+      if (status === 409) setMessage(cleanupReasons.changed);
+      else if (submission && (status === 400 || status === 413)) setMessage(cleanupReasons.invalidCopy);
+      else setMessage("Could not load the review. Check your connection and try again.");
     } finally {
       setBusy(false);
     }

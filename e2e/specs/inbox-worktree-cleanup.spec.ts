@@ -1507,7 +1507,13 @@ test("record repair preserves the missing submission through restart and publish
   await expect(dialog.getByRole("alert")).toContainText("Copy could not be verified");
   expect(job()).toEqual({ status: "failed", attempts: 231, source_unavailable: "missing-checkout" });
   writeFileSync(join(repo, "notes.txt"), "evidence");
+  await dashboard.route("**/api/worktrees/inbox-cleanup/preview", route => route.abort("connectionreset"), { times: 1 });
   await select();
+  await expect(dialog.getByRole("alert")).toContainText("Could not load the review. Check your connection and try again.");
+  await expect(dialog.getByRole("alert")).not.toContainText("Copy could not be verified");
+  expect(job()).toEqual({ status: "failed", attempts: 231, source_unavailable: "missing-checkout" });
+  await shoot(dashboard, "recovery-request-failed");
+  await dialog.getByRole("button", { name: "Review copy" }).click();
   await expect(dialog.getByRole("button", { name: "Publish recovered copy" })).toBeVisible();
   await shoot(dashboard, "archive-recovery-narrow");
   await dialog.getByRole("button", { name: "Publish recovered copy" }).click();

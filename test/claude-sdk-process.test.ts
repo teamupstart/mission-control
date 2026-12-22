@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { claudeSdkSpec } from "../src/server/harness/claude/sdk.ts";
@@ -60,7 +60,12 @@ lines.on("close", () => { writeFileSync("drained", "stdin closed"); process.exit
 // the handle ends the agent and nothing it started. The daemon's shutdown sweep (`stopAll`) is what
 // ends those; this runs the real transport's stop and then the real sweep over the real processes.
 test("a stopped session leaves what its agent started running until the shutdown sweep stops it, even in its own session", { timeout: 90_000 }, async (t) => {
-  const root = tempDir("mission-sdk-tree-");
+  // Resolved, so the checkout and the state directory compare as they do on every host (macOS spells /var for /private/var).
+  const root = realpathSync(tempDir("mission-sdk-tree-"));
+  // The session's checkout is its own directory: the sweep refuses a root that contains the state directory
+  // (here `root/state`), so launching and sweeping at `root` itself would find no checkout to look in.
+  const checkout = join(root, "checkout");
+  mkdirSync(checkout);
   const survivors: number[] = [];
   t.after(() => {
     for (const pid of survivors) { try { process.kill(pid, "SIGKILL"); } catch { /* Already gone. */ } }
@@ -91,7 +96,7 @@ lines.on("line", (line) => {
 lines.on("close", () => process.exit(0));
 `);
   const handle = await claudeSdkSpec({ ...defaultClaudeSdkDeps, executable: async () => executable,
-    env: () => ({ PATH: process.env.PATH }) }).launch({ cwd: root, stateHome: root,
+    env: () => ({ PATH: process.env.PATH }) }).launch({ cwd: checkout, stateHome: root,
     prompt: "fixture only", model: null, effort: null, permissionMode: null,
     mcp: { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} },
     extraDirs: [], standingInstructions: "", standingInstructionsPrompt: "", resume: null });
@@ -118,7 +123,7 @@ lines.on("close", () => process.exit(0));
   assert.deepEqual({ toolShellAlive: alive(tool), devServerAlive: alive(server) }, { toolShellAlive: true, devServerAlive: true });
   // A test process belongs to no app, so the coalition a real app would report is the pids it started.
   const members = new Set([tool, server, process.pid]);
-  const report = await reapSessionLeftovers([root], { stateDirectory: join(root, "state") }, {
+  const report = await reapSessionLeftovers([checkout], { stateDirectory: join(root, "state") }, {
     platform: "darwin", appOwned: () => true, pid: process.pid, parentPid: process.ppid, home: join(root, "home"), log: () => {},
     readCoalition: async () => ({ kind: "app", coalition: 1, bundlePath: "/Applications/Fixture.app" }),
     coalitionOf: (pid) => (members.has(pid) ? 1 : null), deadlineMs: 60_000,

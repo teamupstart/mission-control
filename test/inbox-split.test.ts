@@ -346,6 +346,36 @@ test("a row that opens elsewhere is never an empty pane: it says what is waiting
   }
 });
 
+test("a vanished notification target leaves the pane empty even when another approval is first", () => {
+  const other = mkSession({ id: "other", state: "awaiting_input", paneDialog: {
+    kind: "approval", source: "driver", requestId: "second", prompt: "Run tests?",
+    highlighted: 0, options: [{ number: 1, label: "Yes" }, { number: 2, label: "No" }],
+  } });
+  const entries = inboxSplitEntries(foldAttention({ sessions: [other], reviews: [], ensembles: [] }), [], null);
+  assert.equal(initialSplitKey(entries, null, null), "dialog:other");
+  const selected = initialSplitKey(entries, "first", null, { dialogTarget: { key: "dialog:first" } });
+  assert.equal(selected, null);
+  const empty = { selected, seenOpenReportId: null };
+  assert.equal(nextSplitSelection(empty, entries, entries, [], null, null, false), null);
+  assert.equal(nextSplitSelection(empty, entries, entries, [], null)?.selection.selected, "dialog:other");
+});
+
+test("a selected wait gains its live permission choices instead of moving to another session", () => {
+  const waiting = mkSession({ id: "waiting", name: "First", state: "awaiting_input" });
+  const other = mkSession({ id: "other", name: "Next", state: "awaiting_input" });
+  const entries = (first: typeof waiting) =>
+    inboxSplitEntries(foldAttention({ sessions: [first, other], reviews: [], ensembles: [] }), [], null);
+  const before = entries(waiting).map(entry => entry.key);
+  assert.deepEqual(before, ["blocked:waiting", "blocked:other"]);
+  const after = entries({ ...waiting, paneDialog: {
+    kind: "approval", source: "driver", requestId: "new", prompt: "Run tests?",
+    highlighted: 0, options: [{ number: 1, label: "Yes" }, { number: 2, label: "No" }],
+  } });
+  const change = nextSplitSelection({ selected: before[0]!, seenOpenReportId: null }, after, after, before, null);
+  assert.equal(change?.selection.selected, "dialog:waiting");
+  assert.equal(change?.movedOn, false);
+});
+
 test("a parked menu is answered in the split pane with its numbered options", async () => {
   const parked = mkSession({
     id: "s-menu",

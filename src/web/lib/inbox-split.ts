@@ -1,4 +1,4 @@
-import type { SnoozedReminder } from "@shared/inbox/fold.ts";
+import { blockedSessionItemId, type SnoozedReminder } from "@shared/inbox/fold.ts";
 import { repoLeaf } from "./format.ts";
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
 import { inboxListPreview } from "@shared/inbox/preview.ts";
@@ -75,6 +75,16 @@ export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" |
   snoozedReminder: "Snoozed",
   pinned: "Report",
 };
+
+export function inboxItemLabel(item: AttentionItem): string {
+  return item.kind === "session_dialog" && item.policy === "permission"
+    ? "Permission request"
+    : INBOX_SPLIT_KIND_LABELS[item.kind];
+}
+
+export function inboxEntryLabel(entry: InboxSplitEntry): string {
+  return entry.type === "item" ? inboxItemLabel(entry.item) : INBOX_SPLIT_KIND_LABELS[entry.type];
+}
 
 interface EntryBase {
   /** Stable across updates of the same thing, so the selection survives a re-fold. */
@@ -495,6 +505,8 @@ export function inboxStepDelta(
 export interface InboxViewBookmark {
   tab: InboxSplitTab;
   selected: string | null;
+  /** Preserve an expired request's empty pane without replaying the notification. */
+  missedDialog?: boolean;
   detail: boolean;
   listScrollTop: number;
   paneScrollTop: number;
@@ -517,12 +529,16 @@ export interface InboxOpen {
   sessionTargeted?: boolean;
   /** The entry to select when it is listed: the `did not start` figure opens on its newest row. */
   focusEntryKey?: string;
+  /** Each notification click is a new selection. A null key means it already expired. */
+  dialogTarget?: { key: string | null };
   /** Restored split-view state when returning from Settings > Inbox. */
   restoreView?: InboxViewBookmark;
 }
 
 /** Which order `initialSplitKey` picks by, and the review an Answer asked for. */
 export interface InitialSplitOptions {
+  /** A permission notification can only open its own row, even if it vanished after the click. */
+  dialogTarget?: InboxOpen["dialogTarget"];
   /** The review id a session-targeted open asked for: the row keyed `review:<id>`. */
   focusReviewId?: string | null;
   /** A session-targeted open: the asked-for review, the session's first pending item, the top. */
@@ -549,7 +565,8 @@ function holdsActionFor(entry: InboxSplitEntry, sessionId: string): boolean {
 }
 
 /**
- * The entry to open first. An entry asked for by key (`focusEntryKey`) wins when it is listed;
+ * A missing notification target leaves the pane empty. For other opens, an entry asked for
+ * by key (`focusEntryKey`) wins when it is listed;
  * otherwise every open uses exactly one of two orders.
  *
  * Session-targeted (`options.sessionTargeted`): the row keyed `review:<focusReviewId>` when one
@@ -567,6 +584,10 @@ export function initialSplitKey(
   openReportId: string | null,
   options: InitialSplitOptions = {},
 ): string | null {
+  if (options.dialogTarget) {
+    const { key } = options.dialogTarget;
+    return entries.some(entry => entry.key === key) ? key : null;
+  }
   if (options.focusEntryKey) {
     const exact = entries.find((entry) =>
       entry.key === options.focusEntryKey
@@ -764,7 +785,7 @@ export interface SplitSelectionChange {
  * asked for. Then a selected row that has left (settled) hands over to its successor in `drawn`,
  * the list as last drawn (`successorKey`); when it was the last row its tab listed and other rows
  * remain, the top row of All, so the inbox moves on rather than showing an empty tab; and an empty
- * selection takes the first row.
+ * selection takes the first row unless the caller is holding it empty for a missing notification.
  */
 export function nextSplitSelection(
   current: SplitSelection,
@@ -774,6 +795,7 @@ export function nextSplitSelection(
   openReportId: string | null,
   /** The chain of the open report, when known; an earlier version of a listed chain finds its row. */
   openRootId: string | null = null,
+  autoSelectFirst = true,
 ): SplitSelectionChange | null {
   let { selected } = current;
   let changed = false;
@@ -797,6 +819,11 @@ export function nextSplitSelection(
   const keys = listed.map((entry) => entry.key);
   let emptied = false;
   if (selected !== null && !keys.includes(selected)) {
+    // The hook can precede the menu. Keep the operator on the same wait when its
+    // verified choices arrive, even if there are other rows below it.
+    const dialog = listed.find(entry => entry.type === "item" && entry.item.kind === "session_dialog" &&
+      blockedSessionItemId(entry.item.session.id) === selected);
+    if (dialog) return { selection: { selected: dialog.key, seenOpenReportId: openReportId }, movedOn: false, showAll, emptied };
     selected = successorKey(drawn, selected, keys);
     if (selected === null && all.length > 0) {
       selected = all[0]!.key;
@@ -805,7 +832,7 @@ export function nextSplitSelection(
     movedOn = selected !== null;
     emptied = all.length === 0;
     changed = true;
-  } else if (selected === null && keys.length > 0) {
+  } else if (selected === null && autoSelectFirst && keys.length > 0) {
     selected = keys[0]!;
     changed = true;
   }

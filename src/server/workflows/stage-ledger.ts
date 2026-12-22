@@ -14,6 +14,7 @@ export function redactStageEvidence(text: string): string {
   return scrubSecrets(text
     // eslint-disable-next-line no-control-regex -- discard terminal CSI sequences before redaction
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\r\n?/g, "\n")
     .replace(/[^\P{Cc}\n\t]|[\u202a-\u202e\u2066-\u2069]/gu, "")
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*/g, "[redacted]")
     .replace(/^[\t ]*(?:environment|env dump|system prompt|user prompt|raw prompt)\s*[:=][\s\S]*/gim, "[redacted]")

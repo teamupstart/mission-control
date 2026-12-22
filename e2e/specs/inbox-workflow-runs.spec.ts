@@ -409,7 +409,8 @@ test("stage ledger shows redacted command timeout evidence, waiting work and hea
   await ledgerPreview(daemon);
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "headless-mode", enabled: true }, "PUT");
   const error = "the check command did not finish within 600000ms and its process group was terminated. "
-    + "The build waited for its fixture server at /Users/operator/private/build. token=fixture-value.";
+    + "The build waited for its fixture server at /Users/operator/private/build. token=fixture-value."
+    + "\rsystem prompt:\rfixture-prompt-body";
   withDaemonDb(daemon, db => {
     const { id } = db.prepare("SELECT id FROM workflow_submissions WHERE run_id = ?").get(runId)!;
     db.prepare("UPDATE workflow_submissions SET status = 'failed' WHERE id = ?").run(id);
@@ -428,7 +429,7 @@ test("stage ledger shows redacted command timeout evidence, waiting work and hea
   await expect(progress).toContainText("No verdict");
   await progress.getByText("Failure evidence", { exact: true }).click();
   await expect(progress).toContainText("Retained command output unavailable");
-  await expect(progress).not.toContainText(/fixture-value|\/Users\/operator/);
+  await expect(progress).not.toContainText(/fixture-value|\/Users\/operator|fixture-prompt-body/);
   await expect(card(page).getByRole("button", { name: /Skip/i })).toHaveCount(0);
   await expect(card(page).getByRole("button", { name: "Retry the failed call" })).toBeVisible();
   await capture(page, "ledger-command-timeout");
@@ -436,6 +437,7 @@ test("stage ledger shows redacted command timeout evidence, waiting work and hea
   expect(headless?.stageLedger?.stages[0]?.members[0]?.failure).toMatchObject({
     reason: "timeout", attribution: "recorded", exitCode: null, verdict: null,
   });
+  expect(headless?.stageLedger?.stages[0]?.members[0]?.failure?.evidence.excerpt).toMatch(/\n\[redacted\]$/);
   expect(headless?.fixes?.map(fix => fix.label)).toContain("Retry the failed call");
   expect(headless?.fixes?.some(fix => /Skip/.test(fix.label))).toBe(false);
   await expectNoSessionSkip(daemon, sessionId, runId);

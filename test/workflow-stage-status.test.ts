@@ -647,3 +647,9 @@ test("An artifact without a complete line preserves its reference and leaves oth
 test("Stage evidence normalizes directional formatting before matching sensitive headers", () => {
   assert.equal(redactStageEvidence("Build stopped\nsys\u202atem prompt:\nfixture-sensitive-row"), "Build stopped\n[redacted]");
 });
+
+test("Stage evidence preserves carriage-return line boundaries for prompt redaction", () => {
+  const expected = "Build stopped\n[redacted]";
+  assert.equal(redactStageEvidence("Build stopped\rsystem prompt:\rfixture-prompt-body"), expected);
+  assert.equal(redactStageEvidence("Build stopped\r\nsystem prompt:\r\nfixture-prompt-body"), expected);
+});

@@ -374,6 +374,90 @@ waiting to start cannot release their command after shutdown begins. A check's p
 pipe also tears down its group if the daemon dies before orderly cleanup can run; durable
 startup recovery reconciles the remaining lease record.
 
+An embedded agent session's own children are stopped the same way, once the sessions themselves are.
+The daemon ends an agent by closing its input, which reaches only the agent. Whatever the agent
+started - a Bash-tool shell in its own session, `next dev` or `storybook` started with `&`, a `jest`
+run, a `git push` held in a pre-push hook, a headless browser - is reparented to launchd and used to
+run on after Quit, holding its ports, and holding the quit app's LaunchServices row (see below).
+After the sessions are stopped and marked suspended, `SdkSupervisor.stopAll` starts
+`reapSessionLeftovers` (`src/server/sdk/session-leftovers.ts`) on every checkout an embedded session
+ran in since the daemon started, extra checkouts of a multi-repository task included, and shutdown
+awaits it beside the drains that follow, before it closes the database. A process is stopped only
+when all of the following hold:
+
+- The kernel puts it in this app's coalition. `proc_pidinfo` reports each pid's coalition (the
+  native addon's `processCoalition`), for Apple's own binaries as for any other; `lsappinfo list`
+  only says which coalition is Mission Control's. Its member list is not consulted, because it
+  names at most the first 80 members of a live app, and on a long-running app the newest
+  processes are the ones missing. The row must be Mission Control's own bundle, running this
+  daemon's executable, with the daemon's coalition id. A daemon started from a terminal belongs to the
+  terminal's coalition and is never swept; neither is one that runs under launchd as the
+  [background service](background-service.md).
+- It is no longer attached to the app. Anything still beneath the app's main process, the daemon's
+  own `git` work included, is left to the daemon's teardown, and an orphan and what runs beneath it
+  are swept. What a round saw attached or protected stays spared: a hook beneath the daemon's own `git push`
+  is not swept later because that `git push` finished first, and the pane agent a multiplexer's server
+  left behind when it exited meanwhile is not swept either, while a pid handed to another process does
+  not inherit the exclusion. Which agents are still stuck is settled before the process table is read,
+  so a stuck agent that exits while the table is read leaves its tools orphaned in it (swept), and one
+  that exits just after still has them counted as its own. The exception is an agent that did not finish stopping within the drain: it and
+  everything beneath it are in scope, since nothing else will end them once the daemon is gone.
+- It is not something the app means to outlive Quit: a terminal multiplexer's server (tmux, Herdr,
+  WezTerm, cmux) and everything beneath it, so agents in panes keep running as documented; the
+  update helper, recognized by what it runs (the runtime copy
+  `<state>/update-runtimes/attempt-<nonce>/Runtime.app/Contents/MacOS/Mission Control` as the executable,
+  or a script runtime whose first argument is `scripts/apply-update.mjs`) and what it started; the
+  service starter (a script runtime running `scripts/start-service.mjs`) and what it started; and the
+  app's own bundle, judged by the executable at the start of the command line, so a tool that merely
+  names a path inside it is not protected. The helper and the starter are recognized by what the process
+  LAUNCHED, read from the kernel's own argument list rather than guessed from the flattened command
+  line, in which a space can be part of a path or the end of an argument. Every path is one argument
+  whatever it holds (a state home under `QA - Builds`, a checkout under `Work Trees`), and a watcher given
+  `repo/scripts/start-service.mjs` or `./scripts/apply-update.mjs` is a watcher. A command that names
+  one of those files and whose arguments cannot be read is unverified and is spared. They are
+  recognized by what they run and never by where they work: the update helper inherits its spawner's
+  directory and the service starter runs from a source checkout, which can be a session's. A tool that
+  merely names one of those files in its arguments (a watcher, a linter, `tail -f` of the helper's log)
+  is an agent's tool and is swept. The app's own processes are protected themselves, but not what runs
+  beneath the daemon, which is where an agent that did not finish stopping is. Another `.app` in the
+  coalition, such as a headed Playwright browser, was started by an agent's tool and is swept.
+- Its working directory, read with `lsof`, is inside a checkout an embedded session ran in. A
+  process that reports none is unverified. A checkout that is, or contains, the home directory or
+  the state directory is not a checkout.
+
+The process table, the coalition and each working directory must have been read completely, and an
+incomplete read signals nothing; a daemon that belongs to an app and could not sweep says why in its
+log (`[sdk] did not stop what session agents left running: ...`). Every observation about a process is
+bound to the process itself. The process at that pid must still have the
+start time and the command line the process table recorded, and its coalition is read between the two
+kernel birth reads that bracket that check, so the membership, the start, the command and the identity
+that authorizes the signal are about one process. A pid handed to another process since the snapshot
+(in the same second as the old one, running the same command in the same checkout, too) never inherits
+the row's command, parentage, coalition or eligibility.
+The birth is read again after the working-directory read and checked once more before each signal,
+so a pid handed on at any later point is never signalled. An agent named stuck carries the identity it had when the drain gave up on it, and is
+treated as stuck only while it is still that process. It is SIGTERM, then SIGKILL after a full 1.5 seconds
+measured from the moment that process's own SIGTERM was delivered, so time spent signalling the
+processes before it is not taken from its grace period. Only a process whose whole grace period fits in
+the budget is escalated; one asked too close to the end is left as SIGTERM left it rather than killed
+early. The budget is also checked while processes are inspected, which on a loaded Mac is the slow part,
+and nothing is signalled once it has run out: the budget is checked at every signal, right
+before it is sent and after the identity read that can itself take seconds, so a batch that crosses
+the deadline stops mid-way and a wake that resumes after it sends no SIGKILL. Rounds repeat, up to four, because stopping a parent
+orphans its children and agents leave helpers as they stop. Every read counts
+against one ten-second budget, which a loaded Mac needs (a load average near 50 was measured), and a
+read that outlasts it is abandoned. A sweep that stopped
+something logs `[sdk] stopped N processes that session agents left running`, and it never fails the
+shutdown. Closing a single session does not run it: what that session's agent started keeps running
+until the daemon stops. It cannot see a previous daemon's leftovers (a crash), a process that changed
+directory out of every checkout, or anything on a platform without coalitions. One narrow window is
+accepted rather than closed: whether a process is an orphan comes from the process table's parent pid,
+which is not read again, so a pid reused before the identity read by a daemon-owned process that runs
+the same command, started in the same second, in the same coalition and checkout, is not told apart by
+its parentage. Closing it means a new parent-pid read in the process-inspection contract, and a rule that
+rejected every parent change would also reject the legitimate orphans the sweep exists for. It runs where an app
+owns the daemon.
+
 The detached helper displays a macOS progress dialog while waiting for the old app and its
 background processes. If a bundle process remains, the dialog names its PID, executable,
 parent and owning work. **Hide** keeps progress hidden across message changes without cancelling the update. Once a blocker exits, transaction progress replaces its stale wait message. Reopening an in-place
@@ -850,21 +934,28 @@ Node-mode script, including an orphaned workflow check, is still waited on. A ti
 a script on Mission Control's bundled Node and names the program that started it, never as the
 app itself. Retry cleanup likewise neither refuses over nor signals a Node-mode main process.
 After replacement it runs
-`lsregister -f` using macOS's LaunchServices utility and waits up to 25 seconds. An in-place update
-waits until `lsappinfo list` shows no registration of the bundle whose process is still running
-from it: a row whose pid has exited, now runs another program or is a zombie is stale and does not
-count. Every other install - a protocol-1 relocation, an app-name migration, the binary installer -
-still waits until no row names the bundle at all. macOS can keep
-a quit app's Foreground row, with its exited pid, well after the app is gone. On a test app the
-row stayed for as long as a process the app had started kept running, even one in its own session
-that launchd adopted. Mission Control's agent sessions start `claude`, `codex` and their MCP
-servers and tools outside the bundle, where the bundle wait does not look. Which process held the
-row when three in-place updates in a row waited it out on 2026-12-21 was not established. `open`
-launches a fresh instance while such a row remains, and LaunchServices then replaces the row with
-the new pid. A timeout names the pid that
-is still running. When the in-place wait's last probe is cut short by the little that remains of
-its deadline, the wait reports what still held rather than that probe's time limit; every other
-wait reports that probe's error, as it always has. Only a command handed less
+`lsregister -f` using macOS's LaunchServices utility and waits up to 25 seconds until `lsappinfo list` shows
+no registration of the bundle whose process is still running from it. A row whose pid has exited, now runs
+another program or is a zombie is stale and does not count. Every launch waits this one way: an in-place
+update, the binary installer's first launch and its rollback reopen, a protocol-1 relocation and an app-name
+migration. The installer's rollback reopen also takes the in-place restore's path, which accepts an app
+someone opened meanwhile, so the installer and the updater recover the same way.
+
+macOS keeps a quit app's Foreground row, with its exited pid and the mark `(exited-with-subordinates)`, for
+as long as any process in the app's coalition lives. A coalition is the set of processes an app started: a
+process never leaves it, not when its parent exits and launchd adopts it, and not when it calls `setsid()`.
+The Dock offers "Stop running in background" for such a row. Mission Control's agent sessions start dev
+servers, test runs, `git` hooks and browsers that are exactly such processes, and until the shutdown
+sweep described under [Updates from the installed app](#updates-from-the-installed-app) they outlived every Quit (26 did on 2026-12-21, and held the row for the update attempt that captured them).
+`open` starts a fresh instance while the row remains, and LaunchServices then replaces the row with the new
+pid and a new coalition. A throwaway app on macOS 27.3 showed both halves. A dead row therefore cannot make
+`open` re-activate anything, and it cannot fake a launch: `verifyAppLaunch` and the migration's readiness
+check both require the new pid to be registered as a Foreground app. What the original wait refused was
+that row, and it stalled the installer and every recovery for 25 seconds before failing them; the one case it
+covered and this does not is a live row whose process runs from a path outside the bundle, which the
+launch-conflict sweep (`assertSafeAppLaunch`) still refuses as an unregistered main process. A timeout names the pid that
+is still running. When the wait's last probe is cut short by the little that remains of
+its deadline, the wait reports what still held rather than that probe's time limit. Only a command handed less
 than a second, and killed for running past it, gives way like this. A probe runs `lsappinfo` and
 then `ps` on what `lsappinfo` left, so the budget that counts is the one the command that ran out
 was given. A command that had a fair budget and still ran out hung, which says nothing about what

@@ -8,7 +8,7 @@ import { VOICE_SETTINGS_TABS, voiceTabForAnchor } from "../src/web/lib/voice-set
 import { VoiceSettingsPanel } from "../src/web/components/VoiceSettingsPanel.tsx";
 import type { VoiceConfigState } from "../src/web/useVoiceConfig.ts";
 import { FEATURE_FLAGS_DEFAULTS } from "../src/shared/feature-flags.ts";
-import { VOICE_CALL_POLL_RETRY, VOICE_CONFIG_DEFAULTS, voiceStateOff, type VoiceCapability, type VoiceConfig, type VoiceState } from "../src/shared/voice.ts";
+import { VOICE_CONVERSATION_FLAG, VOICE_CALL_POLL_RETRY, VOICE_CONFIG_DEFAULTS, voiceStateOff, type VoiceCapability, type VoiceConfig, type VoiceState } from "../src/shared/voice.ts";
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "../src/shared/voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "../src/shared/voice-custom-words.ts";
@@ -90,7 +90,7 @@ function renderAutoMute(config: VoiceConfig | null, detection?: VoiceCapability)
 
 /** Preview-gated controls render too, so a jump to any of them is checked against its panel. */
 const PREVIEWS_ON = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [VOICE_SPOKEN_REPLIES_FLAG]: true, [VOICE_INBOX_REPLIES_FLAG]: true, [VOICE_ANSWER_LENGTH_FLAG]: true,
-  [VOICE_CUSTOM_WORDS_FLAG]: true } };
+  [VOICE_CONVERSATION_FLAG]: true, [VOICE_CUSTOM_WORDS_FLAG]: true } };
 
 test("the panel opens on Listening, with the status line above the tabs", () => {
   const html = render(null, null);

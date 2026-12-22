@@ -378,6 +378,11 @@ export function registerVoiceRoutes(
     const parsed = await parseBody(c, VoiceConfigPatchSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
     if (!featureEnabled(VOICE_FLAG)) return c.json({ error: "This feature is disabled.", feature: VOICE_FLAG }, 404);
+    if (parsed.data.conversationRouting) {
+      const disabled = disabledFeatureResponse(c, VOICE_CONVERSATION_FLAG);
+      if (disabled) return disabled;
+      if (Object.keys(parsed.data).length !== 1) return c.json({ error: "Enable conversation routing separately." }, 400);
+    }
     const replies = parsed.data.spokenReplies;
     // Playing during a call and keeping lines for after it exclude each other: say so rather than drop the hold.
     const conflict = callRepliesConflict(getVoiceConfig().spokenReplies, replies);

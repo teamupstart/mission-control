@@ -39,6 +39,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { resolveFeatureFlag, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { ensembleStageWord, type EnsembleStrategyId, type EnsembleSummary } from "@shared/ensemble.ts";
 import { creatableStrategies } from "@shared/ensemble-strategies.ts";
@@ -169,7 +170,9 @@ export type PaletteTarget =
   | { kind: "residents-dock" }
   | { kind: "open-resident"; sessionId: string }
   /** Open the Copilot console and send `query` as a question. */
-  | { kind: "ask-copilot"; query: string };
+  | { kind: "ask-copilot"; query: string }
+  /** Open the Create work stream modal (View 24 Option A). */
+  | { kind: "new-work-stream" };
 
 export interface PaletteRow {
   /** Unique across every provider. Prefixed by kind, so two stores cannot collide on an id. */
@@ -252,6 +255,8 @@ export interface PaletteStores {
    * off, and no such row.
    */
   copilot?: boolean;
+  /** Work streams totals when the `work-streams` feature flag is on (View 24 Phase 2 subset). */
+  workStreams?: { open: number; archived: number };
 }
 
 /** One live resident, as the palette names and finds it. */
@@ -288,7 +293,7 @@ const byName = (a: string, b: string): number => a.localeCompare(b, "en-US");
  */
 const pageProvider: PaletteProvider = {
   id: "pages",
-  rows: ({ achievements }) => [
+  rows: ({ achievements, featureFlags, workStreams }) => [
     {
       id: "page:shipped",
       kind: "page",
@@ -353,6 +358,19 @@ const pageProvider: PaletteProvider = {
       glyph: "✦",
       icon: Sparkles,
       target: { kind: "route" as const, route: { page: "achievements" as const } },
+    }] : []),
+    // Phase 2 command palette subset (View 24 Option A): Work streams page under Jump to.
+    ...(resolveFeatureFlag(WORK_STREAMS_FLAG_ID, featureFlags) ? [{
+      id: "page:work-streams",
+      kind: "page" as const,
+      title: "Work streams",
+      detail: workStreams
+        ? `${workStreams.open} open, ${workStreams.archived} completed`
+        : "Group related tasks and sessions across repositories.",
+      keywords: ["work stream", "work streams", "streams", "group", "filter", "completed", "archive"],
+      glyph: "◈",
+      icon: Layers,
+      target: { kind: "route" as const, route: { page: "work-streams" as const } },
     }] : []),
   ],
 };
@@ -615,6 +633,14 @@ const strategyProvider: PaletteProvider = {
 const commandProvider: PaletteProvider = {
   id: "commands",
   rows: ({ featureFlags }) => [
+    ...(resolveFeatureFlag(WORK_STREAMS_FLAG_ID, featureFlags) ? [{
+      id: "command:new-work-stream",
+      kind: "command" as const,
+      title: "New work stream…",
+      detail: "Create a named work stream to group tasks across repositories.",
+      keywords: ["work stream", "stream", "create", "new", "group"],
+      target: { kind: "new-work-stream" as const },
+    }] : []),
     {
       id: "command:browse-tours",
       kind: "command",
@@ -816,6 +842,8 @@ function routeDestination(route: MissionRoute): string {
       return "Residents";
     case "achievements":
       return "Achievements";
+    case "work-streams":
+      return "Work streams";
   }
 }
 
@@ -846,6 +874,8 @@ export function paletteRowHint(row: PaletteRow): string {
       return "Open the Feedback form to file a public GitHub issue about Mission Control.";
     case "open-mission":
       return "Open Recurring Missions on this schedule's run history.";
+    case "new-work-stream":
+      return "Open the dialog to create a new work stream.";
     case "residents-dock":
       return "Open the Residents drawer, or the dock in the top bar when residents live on the Board and Console.";
     case "open-resident":

@@ -128,6 +128,8 @@ test("each Stuck control sends its request and lands its effect, and a failure s
   // When a fresh escalation appears on the idle session, its reply box starts empty.
   served = [stall(id, "escalated to you 7m ago, still unanswered",
     { kind: "escalated", text: "Confirm the column drop?" }, "escalated-2")];
+  // The inbox stays open after the reply (its Send keeps the inbox open, as it always did), so a
+  // regression that closed it would fail this wait instead of being re-opened around.
   await expect(row()).toContainText("Foreman escalated: Confirm the column drop?", { timeout: 15_000 });
   const box = row().getByRole("textbox", { name: `Reply to ${task.title}` });
   await expect(box).toHaveValue("");
@@ -142,6 +144,26 @@ test("each Stuck control sends its request and lands its effect, and a failure s
   await expect(box).toHaveValue(failedDraft);
   await expect(row().getByRole("button", { name: "Reply", exact: true })).toBeEnabled();
   await page.unroute("**/api/sessions/*/send");
+
+  // 3b. Cmd+Enter in the message box sends what was typed (the box owns the shortcut), where the
+  //     draft the dead network left behind goes out now that it is back.
+  const sendsBefore = sent(`/sessions/${id}/send`).length;
+  await box.click();
+  await expect.soft(box).toHaveAttribute("data-dialog-default-button", /.+/);
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect.poll(() => sent(`/sessions/${id}/send`).length).toBe(sendsBefore + 1);
+  expect(sent(`/sessions/${id}/send`).at(-1)?.body).toEqual({ text: failedDraft, submit: true, answerAloud: false });
+  await expect.poll(() => heard(daemon, id, failedDraft), { timeout: 30_000 }).toBe(true);
+  await expect.poll(() => sessionState(daemon, id), { timeout: 30_000 }).toBe("idle");
+  // The send answered the last stall: once the served list is empty the row goes and nothing is left in
+  // the inbox. Send keeps the inbox open (the field's keep-open marker), so it stays on its all-clear pane.
+  served = [];
+  await expect(row()).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByRole("dialog", { name: "Attention inbox" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Attention inbox" })).toContainText("You are all clear.");
+  served = [stall(id, "escalated to you 8m ago, still unanswered",
+    { kind: "escalated", text: "One more thing?" }, "escalated-3")];
+  await expect(row()).toContainText("Foreman escalated: One more thing?", { timeout: 15_000 });
 
   // 4. Open session leaves the inbox and focuses that session's detail.
   await row().getByRole("button", { name: "Open session", exact: true }).click();

@@ -36,6 +36,8 @@ import {
 import { ModelCatalogOptions, useHarnessModelCatalogs } from "../model-catalog.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import type { ActiveWorkStreamContext } from "./layouts/types.ts";
+import { WorkStreamCombobox } from "./work-streams/WorkStreamCombobox.tsx";
 
 /** The `<select>` value for "leave each task as it is". Never a real value of any field. */
 const LEAVE = "__leave";
@@ -65,6 +67,7 @@ export function BacklogBulkEditModal({
   allTasks,
   sessions,
   workflowSummaries,
+  workStreams,
   onClose,
 }: {
   /**
@@ -80,6 +83,7 @@ export function BacklogBulkEditModal({
   /** Live sessions, which can also be prerequisites. */
   sessions: Session[];
   workflowSummaries: WorkflowSummary[];
+  workStreams?: ActiveWorkStreamContext;
   onClose: () => void;
 }): React.JSX.Element {
   const [draft, setDraft] = useState<BulkEditDraft>(EMPTY_BULK_DRAFT);
@@ -241,6 +245,34 @@ export function BacklogBulkEditModal({
           )}
 
           <h3 className="bulk-edit-group">Triage</h3>
+          {workStreams && (
+            <BulkRow
+              label="Work stream"
+              changed={draft.workStreamId !== undefined}
+              hint={valueSummary(
+                tasks.map((task) =>
+                  task.workStreamId
+                    ? (workStreams.streamsById.get(task.workStreamId)?.name ?? "Unknown stream")
+                    : "Default",
+                ),
+              )}
+            >
+              <WorkStreamCombobox
+                mode="bulk"
+                ariaLabel="Work stream"
+                value={draft.workStreamId}
+                openStreams={workStreams.openStreams}
+                streamsById={workStreams.streamsById}
+                totals={workStreams.totals}
+                hasMoreOpen={workStreams.hasMoreOpen}
+                loadingMoreOpen={workStreams.loadingMoreOpen}
+                openLoadError={workStreams.openLoadError}
+                disabled={busy}
+                onLoadMoreOpen={workStreams.onLoadMoreOpen}
+                onChange={(next) => update({ workStreamId: next })}
+              />
+            </BulkRow>
+          )}
           <BulkRow
             label="Priority"
             changed={draft.priority !== undefined}

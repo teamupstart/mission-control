@@ -1,7 +1,8 @@
-import { ChevronLeft, Plus } from "lucide-react";
+import { ChevronLeft, FolderTree, MoreHorizontal, Plus } from "lucide-react";
 import { InboxReplyBoxesContext } from "../../lib/inbox-reply-boxes.ts";
 import { Icon } from "../Icon.tsx";
 import { SessionControlToggle } from "../SessionControlToggle.tsx";
+import { SessionToolbarMenu } from "../SessionToolbarMenu.tsx";
 import { SpeakerToggle } from "../SpeakerToggle.tsx";
 import { BadgePauseHalf, PausedBand, PauseToolbarButton } from "../PauseControls.tsx";
 import { usePauseConsoleControls } from "../../lib/pause-controls.ts";
@@ -989,6 +990,37 @@ export function ConsoleDetail({
               {/* On every tab, unlike the two below: pausing is about the session, not about
                   the pane you are reading. */}
               {pauseControls.has("toolbar") && <PauseToolbarButton session={session} />}
+              {/* View 06 None (D28): Session detail renders NO work stream chip; moving a
+                  running/idle task lives here in the toolbar overflow menu. */}
+              {view.workStreams && session.task && !resident && (
+                <SessionToolbarMenu
+                  label="More session actions"
+                  title="Session actions"
+                  icon={<Icon icon={MoreHorizontal} size="sm" />}
+                >
+                  {(closeMenu) => (
+                    <Tooltip label="Move this session's task to another work stream">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="session-toolbar-item"
+                        onClick={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          closeMenu();
+                          view.workStreams?.onOpenMovePicker({
+                            taskIds: [session.task!.id],
+                            currentStreamId: session.task!.workStreamId ?? null,
+                            anchor: { x: rect.left, y: rect.bottom + 4 },
+                          });
+                        }}
+                      >
+                        <Icon icon={FolderTree} size="xs" />
+                        <span>Move to work stream…</span>
+                      </button>
+                    </Tooltip>
+                  )}
+                </SessionToolbarMenu>
+              )}
               {/* Only on Conversation, because unlike the launchers this control is about the
                   pane you are reading rather than about somewhere else to open the session.
                   On Files or Diff it would choose a rendering for a surface that is

@@ -297,9 +297,25 @@ test("live worktree cleanup inbox card triages, answers questions read-only, cle
   // Hold fake Claude while we verify the card left To answer and advanced to the sibling report.
   writeFileSync(join(daemon.recordDir, "worktree-qa-hold"), "hold");
   const questionInput = inbox.getByLabel("Ask a question about these worktrees (optional)");
+  // Neither a press in the EMPTY question box nor the typed question below may remove a worktree:
+  // the box owns the shortcut, so Clean up selected is never reached from it.
+  const cleanupPosts: string[] = [];
+  dashboard.on("request", (request) => {
+    if (request.method() === "POST" && /\/api\/worktrees\/inbox-cleanup(\?|$)/.test(request.url())) cleanupPosts.push(request.url());
+  });
+  await questionInput.click();
+  await expect(inbox.getByRole("button", { name: "Clean up selected (2)" })).toBeEnabled();
+  await dashboard.keyboard.press("ControlOrMeta+Enter");
+  await dashboard.waitForTimeout(600);
+  expect(cleanupPosts, "an empty question box must not reach Clean up selected").toEqual([]);
+  expect(existsSync(completedWt)).toBe(true);
+  expect(existsSync(orphanWt)).toBe(true);
+  await expect(table).toBeVisible();
   await questionInput.fill("What is in notes.md and scratch.txt?");
   await expect(askButton).toBeEnabled();
   await expect(askButton).toHaveAttribute("data-dialog-default", "true");
+  // A typed question owns the shortcut: Clean up selected steps aside while it is typed.
+  await expect(inbox.getByRole("button", { name: "Clean up selected (2)" })).not.toHaveAttribute("data-dialog-default", "true");
   await shoot(dashboard, "02-question-illuminated");
 
   // Submit error paths first through the real card composer before running the real daemon Q&A:
@@ -333,6 +349,10 @@ test("live worktree cleanup inbox card triages, answers questions read-only, cle
 
   // Now submit via Cmd+Enter inside the textarea against the real daemon.
   await questionInput.press("ControlOrMeta+Enter");
+  // The typed question was submitted (the card leaves To answer below), and nothing was removed.
+  expect(cleanupPosts).toEqual([]);
+  expect(existsSync(completedWt)).toBe(true);
+  expect(existsSync(orphanWt)).toBe(true);
 
   // Card leaves To answer immediately and InboxSplitView advances to the sibling report.
   await expect(table).toHaveCount(0);
@@ -430,8 +450,28 @@ test("live worktree cleanup inbox card triages, answers questions read-only, cle
   await expect(cardAlert).toContainText("Cleaned 1 worktree; 1 worktree could not be removed:");
   await expect(cardAlert).toContainText("orphan-local: A terminal session is still inside this worktree.");
 
-  // 3) Single-click "Clean up selected (2)" against the real daemon clears the alert and removes both worktrees on disk.
-  await inbox.getByRole("button", { name: "Clean up selected (2)" }).click();
+  // 3) "Clean up selected (2)" is the card's Cmd+Enter default while no question is typed (the
+  // operator's decision); "Clean up all flagged" never is. Pressed from the keyboard against the
+  // real daemon it clears the alert and removes both worktrees on disk.
+  await expect(inbox.getByLabel("Ask a question about these worktrees (optional)")).toHaveValue("");
+  await expect.soft(inbox.getByRole("button", { name: "Clean up selected (2)" })).toHaveAttribute("data-dialog-default", "keep-open");
+  await expect(inbox.getByRole("button", { name: /^Clean up all flagged/ })).not.toHaveAttribute("data-dialog-default", "true");
+  const cleanUp = inbox.getByRole("button", { name: "Clean up selected (2)" });
+  await cleanUp.focus();
+  // Keyboard focus (not a click): a visible ring, and a tooltip that names the shortcut and the
+  // deletion it performs, over the card with its two worktrees checked. Captured in both skins.
+  await dashboard.keyboard.press("Shift+Tab");
+  await dashboard.keyboard.press("Tab");
+  await expect(cleanUp).toBeFocused();
+  await expect(dashboard.locator(".tooltip", { hasText: "Cmd+Enter while no question is typed" }).first()).toBeVisible();
+  await shoot(dashboard, "09-clean-up-selected-focused-dark");
+  await fetch(`${daemon.baseURL}/api/ui/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ skin: "orca-light" }) });
+  await expect(cleanUp).toBeFocused();
+  await expect(dashboard.locator(".tooltip", { hasText: "Cmd+Enter while no question is typed" }).first()).toBeVisible();
+  await shoot(dashboard, "10-clean-up-selected-focused-light");
+  await fetch(`${daemon.baseURL}/api/ui/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ skin: "orca-dark" }) });
+  await expect(cleanUp).toBeFocused();
+  await dashboard.keyboard.press("ControlOrMeta+Enter");
   await expect(cardAlert).toHaveCount(0, { timeout: 30_000 });
   await expect(table.getByRole("row").filter({ hasText: "Ship billing webhooks" })).toHaveCount(0, { timeout: 30_000 });
   await expect(table.getByRole("row").filter({ hasText: "orphan-local" })).toHaveCount(0, { timeout: 30_000 });

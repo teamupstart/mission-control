@@ -60,7 +60,9 @@ for (const chord of ["Meta+Enter", "Control+Enter"]) {
           if (String(url) !== "/events") return;
           this.addEventListener("message", (event) => {
             const message = JSON.parse((event as MessageEvent).data);
-            const withForm = (session: { agent?: string; paneDialog?: unknown }) => { session.paneDialog = dialog; };
+            // The form stays on the session until the spec says the pane has taken the answer.
+            const taken = (window as unknown as { __paneAnswered?: boolean }).__paneAnswered === true;
+            const withForm = (session: { agent?: string; paneDialog?: unknown }) => { session.paneDialog = taken ? null : dialog; };
             if (message.type === "session_upsert") withForm(message.session);
             else if (message.type === "snapshot") for (const session of message.sessions ?? []) withForm(session);
             else return;
@@ -105,7 +107,14 @@ for (const chord of ["Meta+Enter", "Control+Enter"]) {
       { number: 2, label: "Beta", checked: false },
       { number: 3, label: "Gamma", checked: true },
     ] });
-    // Keeps its mouse behavior: the inbox is still open after the submit.
+    // Keeps its mouse behavior. The mocked submit never clears the form, so the pane takes the answer
+    // here: the dialog leaves the session, the entry goes, and the inbox must stay open on its
+    // all-clear line (a default without the keep-open value would close it).
+    const sessionId = (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.task?.id === created.id)!.id;
+    await page.evaluate(() => { (window as unknown as { __paneAnswered?: boolean }).__paneAnswered = true; });
+    await api(daemon, `/api/sessions/${encodeURIComponent(sessionId)}/send`, { text: "carry on", submit: true });
+    await expect(form).toHaveCount(0, { timeout: 30_000 });
     await expect(inbox).toBeVisible();
+    await expect(pane).toContainText("You are all clear.");
   });
 }

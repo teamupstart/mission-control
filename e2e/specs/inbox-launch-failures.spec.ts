@@ -96,7 +96,13 @@ test("a dispatch that did not start is a Did not start row in the inbox, and its
     // Kept unbound on purpose (the operator's decision): no button on the row is a dialog default,
     // and the shortcut re-dispatches nothing.
     await expect(row.locator("[data-dialog-default]")).toHaveCount(0);
+    const dispatches: string[] = [];
+    dashboard.on("request", (request) => {
+      if (request.method() === "POST" && /\/api\/launch-failures\/(retry|report|dismiss)/.test(request.url())) dispatches.push(request.url());
+    });
     await dashboard.keyboard.press("ControlOrMeta+Enter");
+    await dashboard.waitForTimeout(800);
+    expect(dispatches, "the shortcut re-dispatches nothing").toEqual([]);
     await expect(row).toContainText("1 attempt failed");
     // The inbox's one header layout ("Session names in the inbox"): a row about no session leads
     // with its kind's mark and names what it is about, in the list row and in the pane header,

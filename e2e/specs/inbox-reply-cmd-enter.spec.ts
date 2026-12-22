@@ -415,3 +415,34 @@ test("the 'Moved on' line stays away while a refused Mark read is retried, and r
   await expect(list.getByRole("option", { selected: true })).toContainText("Reply charlie text.");
   await expect(moved).toBeVisible();
 });
+
+test("a pending Mark N read press (a keep-open default) retires the last 'Moved on' line, and leaves the inbox open once it clears the group", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await setFlag(daemon, "focused-inbox", true);
+  await seeded(page, daemon, ["alpha", "bravo", "charlie"], (name) => (name === "alpha" ? null : "conv:first"));
+  await page.route("**/api/voice/replies/read-batch", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    await route.continue();
+  });
+  const inbox = await openInbox(page, daemon);
+  const pane = inbox.getByRole("region", { name: "Selected item" });
+  const moved = pane.getByText("Done. Moved on to the next item.");
+
+  // The first Reply is marked read: the group card opens and the line says so.
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect.poll(() => stateOf(daemon, "alpha")).toBe("handled");
+  await expect(pane.getByRole("button", { name: "Mark 2 read" })).toBeVisible();
+  await expect(moved).toBeVisible();
+
+  // Mark 2 read is held open: its press is a newer press, so the earlier line is retired while it is pending.
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(pane.getByRole("button", { name: "Mark 2 read" })).toBeDisabled();
+  await expect(moved).toBeHidden();
+  expect(stateOf(daemon, "bravo")).toBe("filed");
+  await expect.poll(() => [stateOf(daemon, "bravo"), stateOf(daemon, "charlie")], { timeout: 30_000 }).toEqual(["handled", "handled"]);
+
+  // Nothing is left, and a keep-open press never closes the inbox: it stays on its all-clear line.
+  await expect(inbox).toBeVisible();
+  await expect(pane).toContainText("You are all clear.");
+});

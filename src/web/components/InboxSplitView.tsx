@@ -7,7 +7,7 @@ import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { ReportItem } from "@shared/reports.ts";
 import { plainLinkText } from "@shared/inbox-links.ts";
 import { relativeTime } from "../lib/format.ts";
-import { dialogSubmitButton } from "../lib/dialog-default.ts";
+import { dialogSubmitButton, keepsInboxOpen } from "../lib/dialog-default.ts";
 import { hasPreservedReplyDraft, usePreservedReplyDrafts } from "../lib/reportDrafts.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import {
@@ -267,8 +267,11 @@ export function InboxSplitView({
     if (!element) return;
     const onClick = (event: MouseEvent) => {
       const target = event.target instanceof Element ? event.target : null;
-      if (dialogSubmitButton(target)) {
-        submitted.current = selectedRef.current;
+      const button = dialogSubmitButton(target);
+      if (button) {
+        // A "keep-open" press is not the entry's submit (it never closes the inbox), but it is a press:
+        // a pending or refused one retires the last "Moved on" line like any other.
+        if (!keepsInboxOpen(button)) submitted.current = selectedRef.current;
         pressRef.current += 1;
         setPressSeq(pressRef.current);
       }

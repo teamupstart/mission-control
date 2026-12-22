@@ -134,7 +134,6 @@ test("Cmd+Enter presses Resubmit on a parked run, and the request names that run
   test.setTimeout(180_000);
   const { id, show, pressPrimary } = await stuckSetup(page, daemon);
   await page.route("**/api/workflow-runs/run-resubmit/resubmit", (route) => route.fulfill({ status: 200, contentType: "application/json", body: "{}" }));
-  const resubmitted = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/api/workflow-runs/run-resubmit/resubmit"), { timeout: 20_000 });
   await show(
     stall(id, {
       kind: "workflow-parked", runId: "run-resubmit", workflowName: "No-Mistakes Review", status: "waiting_for_session",
@@ -142,6 +141,8 @@ test("Cmd+Enter presses Resubmit on a parked run, and the request names that run
     }, "review round ready to resubmit", "parked-resubmit"),
     "review round ready to resubmit",
   );
+  // Started once the row is ready, so the wait's own clock does not run down while the row loads.
+  const resubmitted = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/api/workflow-runs/run-resubmit/resubmit"), { timeout: 20_000 });
   await pressPrimary("Resubmit");
   await resubmitted;
 });

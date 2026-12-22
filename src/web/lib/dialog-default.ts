@@ -39,20 +39,25 @@ export function fieldDefaultButton(focused: Element | null): HTMLButtonElement |
 
 /**
  * The button a click on `target` presses, when that button is one Cmd+Enter could press: a dialog
- * default, or a button some field names as its own. Null for any other click.
+ * default, or a button some field names as its own. Null for any other click. A "keep-open" button
+ * is returned like any other (it is pressed, it moves the selection on when its entry settles, and
+ * the inbox counts it as a press); `keepsInboxOpen` says whether it may also close the inbox.
  */
 export function dialogSubmitButton(target: Element | null): HTMLButtonElement | null {
   const button = target?.closest("button");
   if (!button) return null;
-  // A "keep-open" default (or a button whose field says so) is a plain action as far as the split
-  // inbox's submit tracking goes: the shortcut and a click still press it and the selection still
-  // moves on when its entry settles, but it is neither marked as the entry's submit nor counted as a
-  // press, so it never closes the inbox when it leaves nothing in it.
-  if (button.matches(DIALOG_DEFAULT_SELECTOR)) {
-    return button.getAttribute("data-dialog-default") === DIALOG_DEFAULT_KEEP_OPEN ? null : button;
-  }
-  if (!button.id) return null;
-  const field = document.querySelector(`[${FIELD_DEFAULT_ATTRIBUTE}="${CSS.escape(button.id)}"]`);
-  if (!field) return null;
-  return field.hasAttribute(FIELD_KEEPS_INBOX_OPEN_ATTRIBUTE) ? null : button;
+  if (button.matches(DIALOG_DEFAULT_SELECTOR)) return button;
+  if (button.id && document.querySelector(`[${FIELD_DEFAULT_ATTRIBUTE}="${CSS.escape(button.id)}"]`)) return button;
+  return null;
+}
+
+/**
+ * Whether the click on this submit button must not mark its entry as the one submitted, so it never
+ * closes the inbox when it leaves nothing in it: a "keep-open" default, or a button whose field says
+ * so. The press is still counted and the selection still advances, as for any submit.
+ */
+export function keepsInboxOpen(button: HTMLButtonElement): boolean {
+  if (button.matches(DIALOG_DEFAULT_SELECTOR)) return button.getAttribute("data-dialog-default") === DIALOG_DEFAULT_KEEP_OPEN;
+  const field = button.id ? document.querySelector(`[${FIELD_DEFAULT_ATTRIBUTE}="${CSS.escape(button.id)}"]`) : null;
+  return field?.hasAttribute(FIELD_KEEPS_INBOX_OPEN_ATTRIBUTE) ?? false;
 }

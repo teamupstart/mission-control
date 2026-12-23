@@ -3,6 +3,7 @@ import test from "node:test";
 import { WorkflowAttentionProjector } from "../src/server/workflows/attention-projector.ts";
 import { recoveryChoicesFor } from "../src/shared/workflow-recovery-moves.ts";
 import type { WorkflowRunSummary } from "../src/shared/workflow.ts";
+import type { WorkflowRunWork } from "../src/shared/workflow-attention.ts";
 import { mkSession } from "./helpers/session-fixture.ts";
 import { LADDER_SUMMARY, ladderDetail } from "./helpers/workflow-ladder.ts";
 
@@ -17,6 +18,8 @@ function fixture(probe?: () => Promise<boolean | null>) {
     reads: 0,
     run: { ...LADDER_SUMMARY, bindingState: "active" } as WorkflowRunSummary,
     events: [] as WorkflowRunSummary[],
+    work: null as WorkflowRunWork | null,
+    workReads: 0,
   };
   const projector = new WorkflowAttentionProjector({
     getSession: () => {
@@ -29,7 +32,8 @@ function fixture(probe?: () => Promise<boolean | null>) {
     getBinding: () => probe ? { ...detail.binding, state: "active", noteKey: state.run.noteKey } : null,
     runSummary: () => state.run,
     getRunMetadata: () => detail.run,
-  }, () => { state.reads++; return detail; }, () => state.enabled, () => state.now, probe);
+  }, () => { state.reads++; return detail; }, () => state.enabled, () => state.now, probe,
+  () => { state.workReads++; return state.work; });
   return { state, detail, projector };
 }
 
@@ -76,6 +80,26 @@ test("the sweep crosses the strict threshold once, session work clears and resta
   projector.tick();
   assert.equal(state.events[5]?.attention?.since, state.session.lastActivity);
   assert.equal(state.reads, 0);
+});
+
+test("the sweep holds a stall while the engine has live work and withdraws it when work returns", t => {
+  thresholdOverride(t)(100);
+  const { state, projector } = fixture();
+  state.work = { live: true, progressAt: 10, overdueSince: null };
+  state.run = projector.stamp({ ...state.run, status: "running" });
+  projector.tick();
+  assert.equal(state.workReads, 0, "attempts are read only once the run would otherwise stall");
+  state.now = 5_000;
+  projector.tick();
+  assert.equal(state.events.length, 0);
+
+  state.work = { live: false, progressAt: 5_000, overdueSince: null };
+  state.now = 5_101;
+  projector.tick();
+  assert.deepEqual(state.events.map(run => run.attention?.since), [5_000]);
+  state.work = { live: true, progressAt: 5_101, overdueSince: null };
+  projector.tick();
+  assert.equal(state.events[1]?.attention, null);
 });
 
 test("a manual repair stop withdraws and returns via session-only upserts", () => {

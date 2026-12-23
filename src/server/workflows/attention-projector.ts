@@ -1,6 +1,6 @@
 import { envVar } from "@shared/harness-runtime.mjs";
 import { WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { workflowOwnerWorking, workflowRunAttention, type WorkflowAttention } from "@shared/workflow-attention.ts";
+import { workflowOwnerWorking, workflowRunAttention, type WorkflowAttention, type WorkflowRunWork } from "@shared/workflow-attention.ts";
 import { WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE } from "@shared/workflow-lifecycle.ts";
 import { workflowRunIsOpen, type WorkflowRunDetail, type WorkflowRunSummary } from "@shared/workflow.ts";
 import { recoveryChoicesFor } from "@shared/workflow-recovery-moves.ts";
@@ -47,6 +47,7 @@ export class WorkflowAttentionProjector {
     private readonly enabled = () => featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID),
     private readonly now = Date.now,
     private readonly probe = checkoutPublishable,
+    private readonly work: (id: string) => WorkflowRunWork | null = () => null,
   ) {}
 
   /** Called before the manager publishes a fresh summary, including the boot snapshot. */
@@ -178,7 +179,7 @@ export class WorkflowAttentionProjector {
       id: owner.id, noteKey: noteKeyFor(owner), state: owner.state,
       lastActivity: Math.max(owner.lastActivity ?? 0, this.stoppedAt.get(run.id) ?? 0),
     };
-    const ctx = { now, session: session ?? null, thresholdMs: this.threshold };
+    const ctx = { now, session: session ?? null, thresholdMs: this.threshold, work: () => this.work(run.id) };
     if (!session || run.bindingState !== "active" || run.status !== "blocked") return workflowRunAttention(run, ctx);
     // Reuse a hard stop's offer between publications. Cleanup still needs its gate to
     // distinguish automatic retries from explicit requests when the threshold changes.

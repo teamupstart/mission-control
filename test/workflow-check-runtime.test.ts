@@ -576,6 +576,11 @@ test("slot defaults and a configured request timeout reach the supervisor", asyn
     acquisitionProvider: modeledProvider(pool.cli),
   });
   const timeouts: number[] = [];
+  const announced: number[] = [];
+  const onCommandStart = (timeoutMs: number) => {
+    announced.push(timeoutMs);
+    assert.equal(timeouts.length, announced.length - 1, "the limit is announced before its Command launches");
+  };
   const runtime = new CheckRuntime(leases, {
     leaseStore: leaseRows,
     platform: () => ({ supported: true, note: "" }),
@@ -590,7 +595,7 @@ test("slot defaults and a configured request timeout reach the supervisor", asyn
   });
 
   for (const slot of ["test", "typecheck"] as const) {
-    const outcome = await runtime.executorFor(attemptRef())({
+    const outcome = await runtime.executorFor({ ...attemptRef(), onCommandStart })({
       slot,
       command: PASSES,
       repoRoot,
@@ -600,7 +605,7 @@ test("slot defaults and a configured request timeout reach the supervisor", asyn
     assert.equal(outcome.kind, "exited");
   }
 
-  const configured = await runtime.executorFor(attemptRef())({
+  const configured = await runtime.executorFor({ ...attemptRef(), onCommandStart })({
     slot: "build",
     command: PASSES,
     repoRoot,
@@ -611,6 +616,7 @@ test("slot defaults and a configured request timeout reach the supervisor", asyn
   assert.equal(configured.kind, "exited");
 
   assert.deepEqual(timeouts, [60 * 60_000, 10 * 60_000, 90 * 60_000]);
+  assert.deepEqual(announced, timeouts);
 });
 
 test("an unavailable output directory does not prevent the Command from running", async () => {

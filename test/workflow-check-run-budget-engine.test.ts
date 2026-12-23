@@ -29,6 +29,7 @@ import type {
   WorkflowJudgeRepairPolicy,
 } from "../src/shared/workflow.ts";
 import { emptyWorkflowCommandView } from "../src/shared/workflow.ts";
+import { workflowRunAttention } from "../src/shared/workflow-attention.ts";
 import { gitIn, seedGitHistory } from "./helpers/git-fixture.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
@@ -1750,4 +1751,70 @@ test("a restart that finds a failed check after excused sleeps retries it instea
     await engine.stop();
   }
   assert.equal(runs, 1);
+});
+
+test("a long healthy round stays out of the Inbox, and lost or overdue work still reaches it", async () => {
+  const MIN = 60_000;
+  const start = 1_000 * MIN;
+  let now = start;
+  let asleep = 0;
+  const store = seedSubmission("live");
+  let releaseCommand!: () => void;
+  let releaseReview!: () => void;
+  const commandHeld = new Promise<void>(resolve => { releaseCommand = resolve; });
+  const reviewHeld = new Promise<void>(resolve => { releaseReview = resolve; });
+  const reviewer = scriptedRunner(() => "pass");
+  const engine = new WorkflowEngine(store, () => {}, {
+    now: () => now,
+    hostSuspend: { mark: () => ({ at: now, suspendedMs: asleep }), suspendedMsSince: mark => asleep - mark.suspendedMs },
+    concurrency: 3,
+    resolveExecution: passingExecution,
+    workflowPolicy: () => checkPolicy(),
+    workflowCommand: catalogFor(1),
+    runnerFor: id => ({ ...reviewer(id), run: async (...args) => { await reviewHeld; return reviewer(id).run(...args); } }),
+    checkDeps: attempt => ({
+      checkoutSubpath: async () => null,
+      execute: async request => {
+        attempt.onCommandStart?.(request.timeoutMs!);
+        await commandHeld;
+        return { kind: "exited" as const, exitCode: 0, output: "ok", truncatedBytes: 0 };
+      },
+    }),
+  });
+  const stall = (minute: number, owner = engine) => {
+    now = start + minute * MIN;
+    const run = { ...store.runSummary("run-live")!, bindingState: "active" as const };
+    return workflowRunAttention(run, {
+      now, thresholdMs: 15 * MIN, work: () => owner.runWork(run.id),
+      session: { id: run.sessionId!, state: "idle", lastActivity: start, noteKey: run.noteKey },
+    });
+  };
+  engine.start();
+  engine.activateSubmission("submission-live");
+  try {
+    await waitFor(() => store.listAttempts("submission-live").filter(item => item.state === "running").length === 2);
+    now = start + 9 * MIN;
+    releaseReview();
+    await waitFor(() => store.listAttempts("submission-live").some(item => item.nodeId === "p1" && item.state === "completed"));
+    assert.equal(store.getRun("run-live")!.updatedAt, start, "finishing a step does not move the run row");
+
+    // The reported case: the test command is still running after the threshold.
+    assert.equal(stall(16), null);
+    assert.equal(stall(74), null, "inside the 60-minute limit plus the 15-minute interval");
+
+    const overdue = stall(76);
+    assert.equal(overdue?.since, start + 60 * MIN);
+    assert.equal(overdue?.cause, "a step has been past its time limit");
+    asleep = 30 * MIN;
+    assert.equal(stall(76), null, "time the host slept does not count against the step");
+
+    // Same durable rows, but a process that is not running them.
+    const other = new WorkflowEngine(store);
+    assert.equal(stall(23, other), null);
+    assert.equal(stall(25, other)?.since, start + 9 * MIN);
+  } finally {
+    releaseCommand();
+    await waitFor(() => store.getRun("run-live")?.status === "completed");
+    await engine.stop();
+  }
 });

@@ -15,12 +15,24 @@ export interface WorkflowAttention {
   deferWhileWorking?: true;
 }
 
+/** What the engine is doing for a `running` run. The run row does not move while its steps do. */
+export interface WorkflowRunWork {
+  /** The engine is running a step, or holds one waiting for capacity. */
+  live: boolean;
+  /** When a step of the current submission last started, finished or came due for a retry. */
+  progressAt: number;
+  /** When a live step passed its own time limit, which should already have ended it. */
+  overdueSince: number | null;
+}
+
 interface AttentionContext {
   now: number;
   thresholdMs: number;
   session: (Pick<Session, "id" | "state" | "lastActivity"> & { noteKey: string }) | null;
   gateState?: WorkflowJson | null;
   offerKey?: string;
+  /** Read only when a running run would otherwise stall. */
+  work?: () => WorkflowRunWork | null;
 }
 
 const waits: Partial<Record<WorkflowRunSummary["status"], string>> = {
@@ -93,8 +105,16 @@ export function workflowRunAttention(run: WorkflowRunSummary, ctx: AttentionCont
   }
 
   if (stillProgressing) return null;
-  return {
-    need: "stall", stopKey: `${id}:stall:${status}:${phase}:${round}`,
+  const stall = {
+    need: "stall" as const, stopKey: `${id}:stall:${status}:${phase}:${round}`,
     since, cause: waits[status] ?? "waiting for workflow progress",
   };
+  const work = status === "running" ? ctx.work?.() : null;
+  if (!work) return stall;
+  // A step past its limit is stuck even while its siblings progress. Without one, live work is healthy.
+  const overdue = work.overdueSince !== null && ctx.now - work.overdueSince > ctx.thresholdMs;
+  if (work.live && !overdue) return null;
+  const quietSince = Math.max(since, overdue ? work.overdueSince! : work.progressAt);
+  if (ctx.now - quietSince <= ctx.thresholdMs) return null;
+  return { ...stall, since: quietSince, ...(overdue && { cause: "a step has been past its time limit" }) };
 }

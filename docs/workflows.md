@@ -3389,7 +3389,12 @@ session goes away.
 Other open runs count under **Needs you** once they have waited longer than 15 minutes by
 default. Work by the session resets the clock. The daemon counts from the latest of the
 run update, session activity and scheduled wake, including Local Inspector retries, Inspector
-backoff and mapping retries. Pending automatic preparation repairs stay quiet. Interrupted
+backoff and mapping retries. A run under review is not stalled while the daemon is running or
+has queued one of its steps, however long the round takes. If no step is live, the count
+restarts from the last step to start, finish or come due for a retry. A step that stays live
+past its own time limit counts once the same interval has passed again, and its cause reads
+**a step has been past its time limit**. A command's limit starts when the command launches,
+not while it waits for capacity or dependency setup. Pending automatic preparation repairs stay quiet. Interrupted
 capture, legacy readiness and automatic check cleanup get one stall interval without progress
 to recover. A cleanup that explicitly requests help counts immediately.
 

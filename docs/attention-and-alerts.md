@@ -707,7 +707,10 @@ and Idle's **Stalled** section so it cannot ask twice. You can still open the ru
 Other idle work keeps its own rules.
 
 In **Settings > Inbox**, the workflow stall threshold defaults to 15 minutes. Choose a whole
-number from 5 to 240. Time the session spends working does not count toward a stall.
+number from 5 to 240. Time the session spends working does not count toward a stall. Neither
+does time a review step spends running or queued, so a long test command raises no card. A
+hung step is ended by its own time limit. You get a card if the step outlives that limit by the
+stall threshold, or if a run is under review with no step behind it.
 
 **Workflow desktop alerts** in the same panel defaults to **Off**. **Hard blocks** alerts for
 blocked and failed runs with a live stop and waits that need your action.

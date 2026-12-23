@@ -146,9 +146,10 @@ with its conversation where you left it. It is a region named **Copilot** with:
   the turn finishes. The console does not queue the request.
 
 **Sizes.** Docked at the bottom, the console is **Peek** (a 44px bar with the first line of
-Copilot's latest reply and a message box, which the page makes room for), **Half** (40% of the
-window, over the page) or **Tall** (85%). Drag the grab handle, or focus it and use the arrow
-keys, to set any height in 5% steps; below 20% it folds to Peek. Docked on the left it runs the
+Copilot's latest reply and a message box), **Half** (40% of the window) or **Tall** (85%). Drag
+the grab handle, or focus it and use the arrow keys, to set any height in 5% steps; below 20% it
+folds to Peek. At every bottom-docked size the page makes room: it ends at the console's top edge
+and scrolls within what is left, so at Tall only a thin strip of page remains. Docked on the left it runs the
 window's height beside the page, 380px wide by default and resizable from 300 to 600px. A window
 narrower than 900px draws the left dock at the bottom, and one narrower than 760px draws a
 full-width sheet with Peek and Tall only, with the model and spend in the menu. Size, side, width

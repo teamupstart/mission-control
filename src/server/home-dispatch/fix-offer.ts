@@ -1,5 +1,5 @@
 import { workflowStageLedgerEnabled } from "../workflows/stage-ledger.ts";
-import type { HomeDispatchFix } from "@shared/home-dispatch.ts";
+import { SCOPED_STAGE_FIX_CONTRACT, SCOPED_STAGE_FIX_UPDATE, type HomeDispatchFix } from "@shared/home-dispatch.ts";
 import { canMessage } from "@shared/pane.ts";
 import { HEADLESS_MODE_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WORKFLOW_LIMITS, type WorkflowRunDetail, type WorkflowRunSummary } from "@shared/workflow.ts";
@@ -46,7 +46,7 @@ function fixOf(detail: WorkflowRunDetail, choice: RecoveryChoice): HomeDispatchF
   };
 }
 
-export function offeredMoves(deps: FixDeps, detail: WorkflowRunDetail, cards: boolean): Offer[] {
+export function offeredMoves(deps: FixDeps, detail: WorkflowRunDetail, cards: boolean, contract?: string): Offer[] {
   if (!cards) {
     return (fixOfferSource.choicesFor(detail)?.choices ?? []).map(choice => ({
       fix: fixOf(detail, choice), request: choice.mode === "session" ? choice.request : null,
@@ -62,6 +62,13 @@ export function offeredMoves(deps: FixDeps, detail: WorkflowRunDetail, cards: bo
         id, label, input, role: index === 0 ? "primary" : "alternative",
         explanation: explanation ?? "", confirmation: null, runnable: false,
       };
+      if (request?.action === "skip-stage") {
+        fix.contract = SCOPED_STAGE_FIX_CONTRACT;
+        if (contract !== fix.contract) {
+          fix.reason = SCOPED_STAGE_FIX_UPDATE;
+          return { fix, request: null };
+        }
+      }
       if (input === "evidence-packet" || !request) {
         fix.reason = input === "evidence-packet"
           ? "The pane cannot compose the evidence packet this fix needs."
@@ -81,15 +88,17 @@ export function offeredMoves(deps: FixDeps, detail: WorkflowRunDetail, cards: bo
 /** Skip the detail read for every run without an offer. */
 export function fixesFor(
   deps: FixDeps,
-  run: Pick<WorkflowRunSummary, "id" | "status" | "attention">,
+  run: Pick<WorkflowRunSummary, "id" | "status" | "attention"> & Partial<Pick<WorkflowRunSummary, "updatedAt">>,
   sharedDetail?: WorkflowRunDetail | null,
+  contract?: string,
 ): { runId: string; fixes: HomeDispatchFix[] } | null {
   if (!featureEnabled(HEADLESS_MODE_FLAG_ID)) return null;
   const cards = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
   if (cards ? !run.attention : run.status !== "blocked") return null;
   const found = sharedDetail === undefined ? deps.workflows?.run(run.id) : null;
   const detail = sharedDetail ?? (found?.kind === "found" ? found.detail : null);
-  if (!detail || (run.attention && run.attention.stopKey !== detail.summary.attention?.stopKey)) return null;
-  const fixes = offeredMoves(deps, detail, cards).map(({ fix }) => fix);
+  if (!detail || (run.attention && (run.attention.stopKey !== detail.summary.attention?.stopKey
+    || (workflowStageLedgerEnabled() && "updatedAt" in run && run.updatedAt !== detail.summary.updatedAt)))) return null;
+  const fixes = offeredMoves(deps, detail, cards, contract).map(({ fix }) => fix);
   return fixes.length ? { runId: run.id, fixes } : null;
 }

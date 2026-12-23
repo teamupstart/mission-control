@@ -428,7 +428,7 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
       label: "Retry the failed call",
       tooltip: detail.run.currentPhase === "command_action_required"
         ? "Resolve the reported Command problem before retrying this check on the same snapshot"
-        : "The provider call failed rather than the review - try it again",
+        : "Retry the execution that failed.",
       path: runPath(detail, "retry"),
       body: infrastructure ? { nodeAttemptId: infrastructure.failedAttemptId } : {},
       confirm: null,
@@ -1037,6 +1037,7 @@ export interface WorkflowAttentionMove {
   nextRound?: number;
   skipStage?: { nodeId: string; round: number };
   explanation?: string;
+  reason?: string;
 }
 
 export interface WorkflowAttentionFacts {
@@ -1106,9 +1107,13 @@ export function workflowAttentionMoves(detail: WorkflowRunDetail, facts: Workflo
       const latest = orderedSubmissions(detail).at(-1);
       const exception = detail.stageExceptions?.find(operation => operation.submissionId === latest?.id);
       if (exception && latest?.status === "failed") {
-        add(`retry-stage:${exception.nodeId}`, `Retry reserved round ${exception.round}`, {
+        const id = `retry-stage:${exception.nodeId}`;
+        add(id, `Retry reserved round ${exception.round}`, {
           action: "skip-stage", runId, parameters: stageExceptionReplay(exception),
         });
+        const move = moves.find(candidate => candidate.id === id)!;
+        move.explanation = `Retries the reserved round without another grant. ${exception.name} remains excluded for the rest of this run.`
+          + (exception.exclusions.length ? ` This run also excludes ${exception.exclusions.join(", ")}.` : "");
       }
     }
     const skip = facts.stageLedger && stageExceptionOffer(detail);

@@ -691,6 +691,14 @@ messages, the label reads **Cancel run** for an active run or **Detach workflow*
 run. Detaching preserves the failed outcome. The daemon checks again when you click. These
 actions have no confirmation dialog.
 
+With [Workflow Inbox stage ledger](workflows.md#workflow-inbox-stage-ledger-preview) enabled,
+the selected card shows stage progress, recorded failure evidence and the exact scope and cost
+of an eligible rerun. While details load, or if the read fails or goes stale, the card announces
+the evidence status and waits for current details before offering actions. A refused action
+announces the reason and keeps focus on the control while it remains available. Acceptance
+announces the receipt and advances focus as the stop clears. Replaying the accepted request
+does not create another stop, Inbox row, desktop alert or count.
+
 When [Workflow infrastructure auto-retry](workflows.md#workflow-infrastructure-auto-retry-preview)
 is enabled, an eligible Persona pause stays out of the Inbox during its cool-off. If the run
 still needs help after retrying, its card names the Persona and the timeout or disconnect and

@@ -3543,10 +3543,34 @@ activation of the Pull Request action require at least one earned or carried rev
 A skipped member's routing result earns no proof. Without earned or carried review proof, the
 run stays blocked. Re-enable a member and start a new round to restore review coverage.
 Publication still follows the workflow's completion policy. Turning off the preview hides new
-offers while accepted reruns and their coverage remain recorded.
+scoped offers while accepted reruns remain recorded. Reduced-coverage disclosure stays on with
+the preview off for scoped exceptions, members disabled in Runs and judges skipped at the
+repair limit. Run history, the headless Inbox, and Persona and Pull Request handoffs disclose
+these omissions so the next reviewer can see what the round actually verified.
 
 With **Headless mode** also enabled, the Inbox includes the same ledger for the caller's
-repository. Artifact references use the session's retained-output access rules.
+repository. It names the failed member, gives its recorded reason and progress, and shows the
+next round, grant, repository, omitted members and lifetime before the operator chooses a fix.
+Artifact references use the session's retained-output access rules. Older clients can read the
+diagnosis and see why a scoped fix needs a client update. The session's `get_workflow_run` tool
+includes the redacted ledger and describes scoped moves as operator actions. Use the Inbox or the
+[conversation tool](headless-mode.md#fixing-a-blocked-run-from-the-conversation) to choose one.
+
+#### Rolling back the stage ledger preview
+
+Turn off **Workflow Inbox stage ledger** to stop new scoped offers. Keep the upgraded daemon
+running while accepted reservations settle. In **Runs**, inspect the receipt and reduced
+coverage for each affected run. For open runs where full coverage should resume, re-enable the
+member in the run's node controls and start a fresh round. This lifts the exception for future
+attempts. Earlier attempts keep their omitted-member history. A request replay can return its
+receipt or resume its existing reservation without adding another grant or submission.
+
+Database schema 183 introduces typed failure evidence and scoped exception receipts. A daemon
+that supports only an older schema refuses to open that database. For a binary rollback below
+schema 183, first drain affected runs or lift their exceptions and finish any pending reruns.
+Use the verified pre-upgrade backup for the older daemon. Restoring it rolls state back to the
+backup time, so keep the upgraded database and its receipts separately. See
+[Database and migrations](database-and-migrations.md).
 
 ### Recovery from a headless client
 

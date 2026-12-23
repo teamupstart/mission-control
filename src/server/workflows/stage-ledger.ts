@@ -1,4 +1,5 @@
 import { WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_STAGE_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { stageExceptionDecision } from "@shared/workflow-stage-exceptions.ts";
 import { workflowStageLedger } from "@shared/workflow-stage-status.ts";
 import type { WorkflowRunDetail } from "@shared/workflow.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
@@ -28,7 +29,7 @@ export function projectInboxStageLedger(
   detail: WorkflowRunDetail,
   audience: "operator" | "session",
 ) {
-  return workflowStageLedger(detail, {
+  const ledger = workflowStageLedger(detail, {
     redact: redactStageEvidence,
     readArtifact(attemptId, artifactId) {
       try {
@@ -51,4 +52,7 @@ export function projectInboxStageLedger(
       }
     },
   });
+  if (!ledger || detail.summary.attention?.need !== "hard" || detail.run.currentPhase === "capture_interrupted") return ledger;
+  const decision = stageExceptionDecision(detail);
+  return "unavailable" in decision ? { ...ledger, skipUnavailable: decision.unavailable } : ledger;
 }

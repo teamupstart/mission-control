@@ -25682,7 +25682,11 @@ button.wf-carried.is-link:focus-visible {
 .app-console > .settings-page .settings-rail,
 .app-board > .settings-page .settings-rail {
   top: 8px;
-  max-height: calc(100dvh - var(--topbar-h, 88px) - 24px);
+  max-height: calc(100dvh - var(--topbar-h, 88px) - 24px - var(--copilot-page-room, 0px));
+}
+/* The status line takes 26px more, which the rail must give up too while the console is up. */
+.app:has(> .vi-status-line):has(> .copilot-dock-bottom:not(.copilot-size-peek)) > .settings-page .settings-rail {
+  max-height: calc(100dvh - var(--topbar-h, 88px) - 50px - var(--copilot-page-room, 0px));
 }
 /* Narrow windows can't spare room for a side rail; fold it into a horizontal strip
    above the pane so both stay usable. Groups become inline runs, and their labels sit in
@@ -50243,7 +50247,23 @@ button.vi { cursor: pointer; }
 .copilot-console:focus { outline: none; }
 .copilot-console:focus-visible { outline: 2px solid var(--select); outline-offset: -2px; }
 
-/* Half and Tall rise over the page from the bottom edge, above the voice status line. */
+/* Half and Tall (and any dragged height) rise from the bottom edge, above the voice status
+   line, and the shell gives their height up: the page ends at the console's top edge, so its
+   scrollbar and last rows stay reachable. `--copilot-page-room` is that height, for anything
+   inside a page that sizes itself from the window. The status line stays on the bottom edge,
+   so with one the room goes above it rather than under it. */
+.app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) {
+  --copilot-page-room: var(--copilot-console-height, 0px);
+  padding-bottom: var(--copilot-page-room);
+}
+.app:has(> .vi-status-line):has(> .copilot-dock-bottom:not(.copilot-size-peek)) { padding-bottom: 0; }
+.app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) > .vi-status-line { margin-top: var(--copilot-page-room); }
+/* Pages that are not scrollers of their own (the Fleet's empty state, the Scouts panes) become
+   one while squeezed, so nothing spills under the console. */
+.app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) > :is(.empty, .scouts-page) { min-height: 0; overflow-y: auto; }
+.app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) > .empty { padding-block: 0; }
+/* Inside the scrolled content, so it cannot hold the box taller than the room left. */
+.app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) > .empty > :first-child { margin-top: 16px; }
 .app > .copilot-dock-bottom {
   position: fixed;
   left: 0;

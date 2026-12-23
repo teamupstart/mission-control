@@ -726,7 +726,7 @@ export class Dispatcher {
         piExtensionInstalled: toolsAvailability?.available === true,
       })) {
         throw new Error(
-          "Pi Agent SDK requires an installed Pi CLI and a healthy Mission Control Pi extension. Open Settings > Setup, install both, and re-check.",
+          "Pi SDK requires an installed Pi CLI and a healthy Mission Control Pi extension. Open Settings > Setup, install both, and re-check.",
         );
       }
       // Together with binary resolution, before skill checks, base fetches and every

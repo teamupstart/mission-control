@@ -160,12 +160,13 @@ trusted, and with `MISSION_WORKSPACE_DIRS` set.
 This used to be its own **Settings → Repositories** category. A kept `#/settings/repositories`
 link now opens Setup.
 
-Pi's **Agent SDK** runtime is unlocked only when Setup reports two ready rows: the global Pi
+The **Pi SDK** runtime is unlocked only when Setup reports two ready rows: the global Pi
 CLI in **Agent CLIs** and the Mission Control Pi extension in **Agent extensions**. The Pi CLI
 row offers `npm install -g @earendil-works/pi-coding-agent` through **Run in a terminal**; the
-extension row offers **Install Pi integration** on a first install. After both complete, use
-**Re-check**, then choose Agent SDK under **Settings → Harnesses**. If either prerequisite is
-missing or unhealthy, that runtime option remains disabled.
+extension row offers **Install Pi integration** on a first install. After both complete, choose
+**Pi SDK** under **Settings → Harnesses**, which reads Setup again when you open it. While a
+prerequisite is missing, unhealthy or unchecked, the option remains disabled and the Pi card
+says which, with a **Re-check** button.
 
 The **Agent extensions** family offers **Install Pi integration** on first use and
 **Repair Pi integration** for an owned unhealthy installation. The app copies its bundled

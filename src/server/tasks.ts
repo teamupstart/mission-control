@@ -8241,6 +8241,12 @@ export class TaskManager {
     }, original);
   }
 
+  /** Terminal owners can leave the registry while retention still tracks their checkouts. */
+  cleanupTaskInUse(id: string): boolean {
+    const task = this.registry.getTask(id) ?? this.getDurable(id);
+    return !task || !!this.backgroundWorktreeUseBlocker(task);
+  }
+
   /** Account for all tracked users and durable reservations before observing a departure. */
   backgroundWorktreeUseBlocker(task: Task, paths = this.cleanupPaths(task)): string | null {
     if (managedCheckoutHeld(task, paths)) return "Managed episode holds this checkout for guarded recovery";

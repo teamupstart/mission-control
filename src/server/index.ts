@@ -716,8 +716,7 @@ let currentIdleSelection: (status: NativePoolStatus[]) => ReadonlySet<string> = 
 const worktreeOperations = new WorktreeOperationsService(worktrees, {
   retryUseBlocker: issue => {
     if (issue.ownership.kind !== "task") return !!tasks.leftoverUseBlocker(issue.path);
-    const task = registry.getTask(issue.ownership.taskId);
-    return !task || !!tasks.backgroundWorktreeUseBlocker(task);
+    return tasks.cleanupTaskInUse(issue.ownership.taskId);
   },
   legacy: legacyWorktrees,
   tasks: {

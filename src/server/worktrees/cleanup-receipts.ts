@@ -4,6 +4,7 @@ import {
 import { ArchiveCaptureStore } from "../archives/capture-store.ts";
 import { inTransaction, openDb } from "../db.ts";
 import { cleanupReviewOverlaps, worktreePathsOverlap } from "./use-reservation.ts";
+import { finishRetry, initialRetry, startRetry } from "./cleanup-retry-policy.ts";
 import { matchesArchiveCase } from "./cleanup-cases.ts";
 
 const MAX_AGE = 30 * 86_400_000;
@@ -182,15 +183,11 @@ export function stopRetries(matches: (row: RetryOwner) => boolean, reason: NonNu
   return changed;
 }
 
-function temporary(target: CleanupTargetResult) {
-  return target.outcome === "failed" &&
-    (target.reason === "contention" || target.reason === "gitBusy" || target.reason === "checkTimeout");
-}
-
 /** Commit the first failure and its budget together. A crash cannot leave an
  * unexplained temporary refusal or recreate a budget from an old receipt. */
 export function recordOrdinaryFailure(requestId: string, target: CleanupTargetResult, info: CleanupCase, revision: string) {
-  if (!temporary(target) || !info.physical ||
+  const retry = initialRetry(target);
+  if (!retry || !info.physical ||
       target.generation !== info.generation || cleanupRequest(requestId)?.action !== "ordinary") {
     return recordCleanupTarget(requestId, target);
   }
@@ -200,22 +197,16 @@ export function recordOrdinaryFailure(requestId: string, target: CleanupTargetRe
       ON CONFLICT(physical,generation) DO NOTHING`)
       .run(info.physical, info.generation, requestId, target.id, revision, info.occurrence);
     if (!inserted.changes) return recordCleanupTarget(requestId, target);
-    recordCleanupTarget(requestId, { ...target, retry: {
-      attempts: [{ at: target.updatedAt, reason: target.reason }], slot: 1, dueAt: target.updatedAt + 30_000,
-      running: false, paused: false, stop: null,
-    } });
+    recordCleanupTarget(requestId, { ...target, retry });
   });
 }
 
 export function claimRetry(row: RetryOwner, now: number) {
-  const { retry, requestId, target } = row;
-  if (retry.stop || retry.paused || retry.running || retry.dueAt === null ||
-      !temporary(target) || retry.attempts.length > 2) return false;
-  if (now >= retry.attempts[0]!.at + 120_000) retry.slot = 2;
-  retry.running = true;
-  retry.dueAt = null;
-  target.outcome = "running";
-  target.updatedAt = now;
+  const { requestId, target } = row;
+  const retry = startRetry(row.retry, target, now);
+  if (!retry) return false;
+  row.retry = retry;
+  row.target = { ...target, retry, outcome: "running", updatedAt: now };
   // A crash after this transaction is an interrupted action, never a new deadline.
   openDb().prepare("UPDATE worktree_cleanup_requests SET finished_at=NULL, unresolved=1 WHERE request_id=?").run(requestId);
   saveRetry(row);
@@ -223,18 +214,8 @@ export function claimRetry(row: RetryOwner, now: number) {
 }
 
 export function settleRetry(row: RetryOwner, result: CleanupTargetResult, now: number) {
-  const { retry } = row;
-  retry.running = false;
-  retry.attempts.push({ at: now, reason: result.reason });
-  if (!retry.stop) {
-    if (!temporary(result)) retry.stop = "settled";
-    else if (retry.slot === 2 || now >= retry.attempts[0]!.at + 120_000) retry.stop = "exhausted";
-    else {
-      retry.slot = 2;
-      retry.dueAt = retry.attempts[0]!.at + 120_000;
-    }
-  }
-  saveRetry({ ...row, target: { ...result, updatedAt: now } });
+  const retry = finishRetry(row.retry, result, now);
+  saveRetry({ ...row, retry, target: { ...result, updatedAt: now } });
 }
 
 /** The background and Settings owners may cover several paths at once. */

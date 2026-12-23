@@ -25,7 +25,9 @@ function Countdown({ due }: { due: number }) {
   return <span>{now >= due ? "Due" : "In " + Math.ceil((due - now) / 1000) + "s"} · {new Date(due).toLocaleTimeString()}</span>;
 }
 
-function RetryStatus({ requestId, target }: { requestId: string; target: CleanupTargetResult }) {
+function RetryStatus({ requestId, target, onReceipt }: {
+  requestId: string; target: CleanupTargetResult; onReceipt?: (receipt: CleanupReceipt) => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const { retry, id, generation } = target;
@@ -35,7 +37,9 @@ function RetryStatus({ requestId, target }: { requestId: string; target: Cleanup
     setBusy(true);
     setFailed(false);
     try {
-      if (!await controlCleanupRetry({ requestId, id, generation, slot, action })) setFailed(true);
+      const receipt = await controlCleanupRetry({ requestId, id, generation, slot, action });
+      if (receipt) onReceipt?.(receipt);
+      else setFailed(true);
     } catch {
       setFailed(true);
     } finally {
@@ -196,7 +200,8 @@ export function CleanupResults({ state, selected, available, busy, setBusy }: {
     {active.map(({ requestId, target }) => <div className="wt-case wt-case-details" key={target.id}>
       <code>{target.path}</code>
       <span>{cleanupReasons[target.reason]}</span>
-      <RetryStatus requestId={requestId} target={target} />
+      <RetryStatus requestId={requestId} target={target} onReceipt={receipt =>
+        setResult(current => typeof current === "object" && current?.requestId === receipt.requestId ? receipt : current)} />
     </div>)}
     {checking ? <p role="status">Checking worktrees…</p> : shown ?
       <div className="wt-case" role="status" {...click(pendingId ? undefined : dismiss)}>

@@ -269,6 +269,7 @@ function createHarness(
     diskBytes: async () => 2048,
   });
   const operations = new WorktreeOperationsService(manager, {
+    retryUseBlocker: issue => issue.ownership.kind === "task" && tasks.cleanupTaskInUse(issue.ownership.taskId),
     legacy,
     tasks: {
       get: (id) => {
@@ -3312,6 +3313,75 @@ async function retryFixture(t: TestContext) {
   return { h, gate, started, path, requestId, service, create, selection, read, reservation, issue,
     advance: (ms: number) => { now = started + ms; } };
 }
+
+test("bounded ordinary checks keep the Git blocker for a durable-only task and refuse an absent owner", async t => {
+  const { h, id, path } = await quarantinedTaskSlot(t);
+  insertRetentionRow(id, "checkout requires review");
+  (h.registry as unknown as { tasks: Map<string, Task> }).tasks.delete(id);
+  assert.equal(h.registry.getTask(id), undefined);
+  assert.equal(h.tasks.cleanupTaskInUse(id), false);
+  assert.equal(h.tasks.cleanupTaskInUse(crypto.randomUUID()), true);
+  const lock = gitIn(path, "rev-parse", "--path-format=absolute", "--git-path", "index.lock");
+  writeFileSync(lock, "writer", { flag: "wx" });
+  const issue = (await h.sweep.revalidateAttention()).issues.find(i => i.path === path && i.targetKind === "pool-slot")!;
+  assert.equal(issue.ownership.kind, "task");
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true);
+  const selection = { id: issue.id, generation: issue.recovery!.generation };
+  const requestId = crypto.randomUUID();
+  const review = service.preview({ requestId, action: "ordinary", targets: [selection] }, "local");
+  const result = await service.execute(review, "local");
+  assert.equal(result.targets[0]?.reason, "gitBusy");
+  assert.equal(result.targets[0]?.retry?.slot, 1);
+  await service.control({ requestId, ...selection, slot: 1, action: "stop" });
+});
+
+test("bounded ordinary deadline sleeps during repair review and rearms on cancellation", async t => {
+  const { acceptCleanup, finishCleanup, recordOrdinaryFailure } = await import("../src/server/worktrees/cleanup-receipts.ts");
+  const { h, clone, path } = await quarantinedTaskSlot(t);
+  gitIn(clone, "worktree", "remove", "--force", "--force", path);
+  const row = (await h.sweep.revalidateAttention()).issues.find(i => i.path === path)!;
+  assert.equal(row.recovery?.recoveryAction, "repair");
+  const selection = { id: row.id, generation: row.recovery.generation };
+  let now = Date.now();
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true, () => now);
+  // Model an outstanding retry from before this generation's directory went missing.
+  const request = { requestId: crypto.randomUUID(), action: "ordinary" as const, targets: [selection] };
+  const target = { ...service.preview(request, "local").targets[0]!, outcome: "failed" as const, reason: "contention" as const };
+  acceptCleanup(request, "selection", "consent", [target], now);
+  recordOrdinaryFailure(request.requestId, target, { ...row.recovery, physical: path }, "prior");
+  finishCleanup(request.requestId, now);
+  const due = now + 30_000;
+  const wakes: (number | null)[] = [];
+  service.connectRetries(() => wakes.push(service.nextRetry()));
+  assert.equal(wakes.at(-1), due);
+  const review = await service.prepare({ action: "repair", requestId: crypto.randomUUID(), targets: [selection] }, "local");
+  assert.equal(review.targets[0]?.outcome, "ready");
+  now = due;
+  await service.runDueRetries();
+  assert.equal(service.nextRetry(), null);
+  assert.equal(cleanupReceipt(request.requestId)?.targets[0]?.retry?.attempts.length, 1);
+  service.cancel(review, "local");
+  assert.equal(wakes.at(-1), due);
+  await service.runDueRetries();
+  assert.equal(cleanupReceipt(request.requestId)?.targets[0]?.retry?.attempts.length, 2);
+  assert.equal(service.nextRetry(), null);
+});
+
+test("bounded ordinary final retry returns its receipt even when history immediately trims it", async t => {
+  const { h, requestId, selection, started, reservation } = await retryFixture(t);
+  const newer = db.prepare(`INSERT INTO worktree_cleanup_requests
+    (request_id, operator, action, selection_digest, consent_digest, started_at, finished_at, unresolved)
+    VALUES (?, 'local', 'ordinary', 'selection', 'consent', ?, ?, 0)`);
+  for (let i = 0; i < 100; i++) newer.run(crypto.randomUUID(), started + 1, started + 1);
+  reservation[Symbol.dispose]();
+  const response = await h.app.request("/api/worktrees/inbox-cleanup/retry", {
+    method: "POST", headers: LOOPBACK_HEADERS,
+    body: JSON.stringify({ requestId, ...selection, slot: 1, action: "retry" }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(CleanupReceipt.parse(await response.json()).targets[0]?.retry?.stop, "settled");
+  assert.equal(cleanupReceipt(requestId), null);
+});
 
 test("bounded ordinary retries use the two original deadlines across restart and never force", async t => {
   const { service, create, advance, started, read, path } = await retryFixture(t);

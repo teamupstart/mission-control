@@ -1539,8 +1539,7 @@ test("record repair preserves the missing submission through restart and publish
   await shoot(dashboard, "recovery-history");
 });
 
-test("bounded ordinary Git retries stay on one ask across windows, dismissal and restart", async ({ dashboard, daemon }) => {
-  test.setTimeout(180_000);
+async function seedLockedCheckout(dashboard: Page, daemon: DaemonHandle) {
   const { api } = await seedMissingCases(dashboard, daemon);
   const base = api + "/worktrees/inbox-cleanup/";
   const acquire = await dashboard.request.post(api + "/worktrees/manual/acquire", {
@@ -1554,6 +1553,31 @@ test("bounded ordinary Git retries stay on one ask across windows, dismissal and
     quarantine_category='state', quarantine_reason='review slot', quarantined_at=? WHERE active_lease_id=?`)
     .run(Date.now(), lease.leaseId));
   expect((await dashboard.request.post(base + "recheck", { data: {} })).ok()).toBe(true);
+  return { base, lock };
+}
+
+test("retry controls update the Inbox receipt when history is unavailable", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  const { base } = await seedLockedCheckout(dashboard, daemon);
+  await dashboard.route(base + "history**", route => route.fulfill({ status: 503, json: {} }));
+  await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+  const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  const check = card.getByRole("button", { name: /Check all displayed/ });
+  await check.click();
+  await expect(card).toContainText("Retry 1 of 2", { timeout: 30_000 });
+  await expect(check).toBeDisabled();
+  await card.getByRole("button", { name: "Retry now" }).click();
+  await expect(card).toContainText("Retry 2 of 2", { timeout: 30_000 });
+  await card.getByRole("button", { name: "Stop retries" }).click();
+  await expect(card).toContainText("Retries stopped");
+  await expect(card.getByRole("button", { name: "Retry now" })).toHaveCount(0);
+  await expect(check).toBeEnabled();
+  await shoot(dashboard, "retry-without-history");
+});
+
+test("bounded ordinary Git retries stay on one ask across windows, dismissal and restart", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  const { lock } = await seedLockedCheckout(dashboard, daemon);
   const peer = await dashboard.context().newPage();
   await peer.goto(daemon.baseURL + "/#/settings/worktrees");
   const history = peer.getByRole("region", { name: "Cleanup history" });

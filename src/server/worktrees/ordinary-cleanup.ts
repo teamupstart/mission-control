@@ -80,7 +80,7 @@ export class OrdinaryCleanup {
   }
 
   private pauseScheduled(held: Prepared) {
-    const includes = (review: Prepared, row: RetryOwner) => review.selection.action === "force" &&
+    const includes = (review: Prepared, row: RetryOwner) => review.selection.action !== "ordinary" &&
       review.review.targets.some(t => t.generation === row.target.generation);
     const paused = activeRetries().filter(row => includes(held, row));
     if (!paused.length) return;
@@ -133,7 +133,7 @@ export class OrdinaryCleanup {
       // current receipt again so that a concurrent stop always wins.
       if (inTransaction(() => stopRetries(matches, "stopped"))) this.changedRetries();
     } else {
-      await this.operations.exclusive(async () => {
+      const receipt = await this.operations.exclusive(async () => {
         if (!this.enabled() || !this.sweep.recoveryEnabled()) return this.disableRetries();
         const epoch = this.sweep.cleanupEpoch;
         const row = inTransaction(() => {
@@ -163,9 +163,12 @@ export class OrdinaryCleanup {
           const current = activeRetries().find(r => r.requestId === request.requestId && r.target.id === request.id);
           if (current?.retry.running) settleRetry(current, result, this.now());
         });
-        finishCleanup(request.requestId, this.now());
+        // Finishing the last retry may immediately trim this request from history.
+        const finished = finishCleanup(request.requestId, this.now());
         this.changedRetries();
+        return finished;
       });
+      if (receipt) return receipt;
     }
     return cleanupReceipt(request.requestId);
   }
@@ -235,6 +238,7 @@ export class OrdinaryCleanup {
         const pause = pauseCleanupRetries(target.generation, () => this.prepared.get(request.requestId) === held, target.path);
         if (!pause) changed();
         held.resources.use(pause);
+        this.pauseScheduled(held);
         const current = () => this.prepared.get(request.requestId) === held && this.now() < review.expiresAt &&
           this.enabled() && this.sweep.recoveryEnabled() && !this.operations.cleanupPending(issue.path) &&
           this.operations.cleanupRevision(issue) === held.revisions[0];

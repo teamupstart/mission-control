@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44998 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44977 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1832,8 +1832,6 @@ Source: docs/worktrees-and-checks.md#settings--worktrees
 
 ## The docs
 
-Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. Read a section as \`docs/<file>.md#<anchor>\`.
-
 - \`docs/achievements.md\`: Achievements
 - \`docs/app-name-migration.md\`: macOS app-name migration
 - \`docs/architecture.md\`: Architecture overview
@@ -1851,6 +1849,7 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 - \`docs/ensembles.md\`: Multi-agent ensembles
 - \`docs/enterprise-packages.md\`: Enterprise package recommendations
 - \`docs/event-stream.md\`: Event stream
+- \`docs/factory-droid-setup.md\`: Factory Droid setup guide
 - \`docs/feature-flags.md\`: Feature flags
 - \`docs/foreman.md\`: Foreman
 - \`docs/glossary.md\`: Glossary
@@ -1903,4 +1902,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "4faecf322f58e1360baf5f2fec6813a696929db54b791b235ec1886ea9859373";
+export const COPILOT_DIGEST_HASH = "70c5e76ddb26cf12ad5d46912fb1af9dc7bbcd9736c90e1e2fab601bc6861b8d";

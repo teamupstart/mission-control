@@ -405,11 +405,7 @@ function renderDocsMap(root: string, docs: Map<string, LoadedDoc>): string {
     const title = labels.get(path) ?? doc?.sections.find((section) => section.level === 1)?.title ?? path;
     return `- \`${path}\`: ${cell(title)}`;
   });
-  return [
-    "Every guide `copilot_search_docs` and `copilot_read_doc` can open, by file. Read a section as `docs/<file>.md#<anchor>`.",
-    "",
-    ...rows,
-  ].join("\n");
+  return rows.join("\n");
 }
 
 function renderRegistry(registry: CopilotRegistry, root: string, docs: Map<string, LoadedDoc>): string {

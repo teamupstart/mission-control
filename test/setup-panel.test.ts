@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import {
+  FACTORY_DROID_SETUP_GUIDE_ANCHOR,
   HERDR_SERVER_REMEDY,
   INDEXED_REPOSITORIES_INFO,
   SETUP_REPOSITORY_ANCHORS,
@@ -172,6 +173,8 @@ test("familyForAnchor resolves both anchor shapes and refuses anything else", ()
   assert.equal(familyForAnchor("setup/family-nonsense", rows), null);
   // Not a row, but it lives in the Terminals family, so the settings palette lands there.
   assert.equal(familyForAnchor("setup/external-sessions", rows), "terminals");
+  assert.equal(familyForAnchor(FACTORY_DROID_SETUP_GUIDE_ANCHOR, rows), "factory-droid");
+  assert.equal(familyForAnchor(FACTORY_DROID_SETUP_GUIDE_ANCHOR, rows, () => false), null);
 });
 
 test("familyForAnchor resolves an environment-check row the snapshot does not carry yet", () => {

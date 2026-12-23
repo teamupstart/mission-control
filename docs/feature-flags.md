@@ -237,21 +237,8 @@ then open **Settings > Setup > Factory Droid**. The flag is off by default; neit
 nor Alpha updates turns it on. Turning it off hides the family without a restart. Dispatch,
 models, and background jobs are unchanged, even when the flag is on.
 
-- **CLI:** [Install Droid](https://docs.factory.com/droid-cli/quickstart) on the host running
-  the Mission Control daemon. Setup checks `~/.local/bin/droid` and then searches the daemon's
-  PATH. Set [`MISSION_DROID_BIN`](configuration.md#configuration) in the daemon environment
-  to select a different executable. Setup shows the resolved path and its source.
-- **API key:** On the daemon host, use your secret manager or a private editor to put only the
-  Factory key in a regular file named `FACTORY_API_KEY` at the root of the daemon's state
-  directory (`MISSION_HOME` if configured, normally `~/.mission-control`). The daemon's user
-  must own it, with mode `0600`; symbolic links are not accepted. Do not add it to Agent
-  environment, shell profiles, settings JSON or command arguments. For remote installs, use
-  the remote daemon's account and state directory, not those of the machine with the browser.
-
-Press **Re-check** after changing the prerequisites. Setup resolves the executable without
-running it and checks only for a readable key, not whether Factory accepts it. No SDK load,
-Droid process, or Factory network request happens from Setup. Remove the key file to clear the
-reading, and revoke the key at Factory if it was exposed.
+Use the [Factory Droid setup guide](factory-droid-setup.md) for the CLI and optional API key.
+Setup includes the same instructions in the Factory Droid pane.
 
 The default-off flag does not release interactive Dispatch on its own. The daemon
 keeps launch and account catalog discovery unavailable until the CLI compatibility

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, ftruncateSync, openSync, readSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, openSync, readSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { TranscriptMessage } from "@shared/types.ts";
@@ -72,30 +72,56 @@ export function openFactoryTranscript(home: string, key: string) {
 
   let pending: { id: string; evidence: FactoryEvidence; settled?: TranscriptMessage | null } | undefined;
   let closed = false;
-  let rollbackOffset: number | undefined;
-  function rollbackAppend() {
-    if (rollbackOffset === undefined) return;
-    if (fstatSync(fd).size > rollbackOffset) ftruncateSync(fd, rollbackOffset);
-    rollbackOffset = undefined;
-  }
-  function rollbackAfterError() {
-    try {
-      rollbackAppend();
-    } catch {
-      // Keep the byte boundary and preserve the error that triggered cleanup.
+  let interrupted: { offset: number; line: string; cleaned: boolean } | undefined;
+
+  // Only a reported write error needs a read-back. Keep the original boundary
+  // even after successful cleanup so a retry cannot silently adopt a new tail.
+  function reconcileAppend(): boolean {
+    if (!interrupted) return false;
+    const { offset, line } = interrupted;
+    const file = fstatSync(fd);
+    const named = lstatSync(path, { throwIfNoEntry: false });
+    const length = file.size - offset;
+    if (!named || named.dev !== file.dev || named.ino !== file.ino || file.nlink !== 1 ||
+        length < 0 || (interrupted.cleaned && length !== 0) || length > Buffer.byteLength(line)) {
+      throw new Error("Factory transcript changed during append recovery.");
     }
+    if (!length) {
+      interrupted.cleaned = true;
+      return false;
+    }
+    const bytes = Buffer.from(line);
+    const tail = Buffer.alloc(length);
+    if (readSync(fd, tail, 0, length, offset) !== length || !tail.equals(bytes.subarray(0, length))) {
+      throw new Error("Factory transcript changed during append recovery.");
+    }
+    if (length === bytes.length) return true;
+    ftruncateSync(fd, offset);
+    interrupted.cleaned = true;
+    return false;
   }
+
   function append(record: TranscriptMessage) {
     const line = JSON.stringify(record) + "\n";
-    rollbackAppend();
-    // The owned descriptor is the sole writer. Keep the last complete boundary
-    // until all bytes have landed; writeFileSync can throw after writing a prefix.
-    rollbackOffset = fstatSync(fd).size;
+    if (interrupted) {
+      const complete = reconcileAppend();
+      const same = interrupted.line === line;
+      interrupted = undefined;
+      if (complete && same) return;
+    }
+    const offset = fstatSync(fd).size;
     try {
       writeFileSync(fd, line);
-      rollbackOffset = undefined;
     } catch (error) {
-      rollbackAfterError();
+      interrupted = { offset, line, cleaned: false };
+      try {
+        if (reconcileAppend()) {
+          interrupted = undefined;
+          return;
+        }
+      } catch {
+        // Preserve the write error. Close rechecks before touching any bytes.
+      }
       throw error;
     }
   }
@@ -130,10 +156,10 @@ export function openFactoryTranscript(home: string, key: string) {
       let failure: { error: unknown } | undefined;
       try {
         finish();
-        rollbackAppend(); // A failed prompt append may have left no pending turn.
+        reconcileAppend(); // A failed prompt append may have left no pending turn.
       } catch (error) {
         failure = { error };
-        rollbackAfterError();
+        try { reconcileAppend(); } catch { /* Keep the original failure. */ }
       }
       closed = true;
       clearPending();

@@ -8,6 +8,7 @@ import { createFactorySdk } from "../src/server/factory-droid/sdk.ts";
 import { factoryMessages } from "../src/server/factory-droid/transcript.ts";
 import type { SdkEvent, SdkLaunchOptions } from "../src/server/harness/types.ts";
 import { injectionFingerprint } from "../src/server/injections.ts";
+import { failFactoryReplyWrites } from "./helpers/factory-transcript.ts";
 import { tempDir } from "./temp-root.mjs";
 
 async function fixture(t: TestContext, mode = "normal") {
@@ -99,6 +100,55 @@ test("binds one owned native Droid, acknowledges before completion, interrupts a
     "droid.initialize_session", "droid.load_session", "droid.add_user_message", "droid.interrupt_session",
     "droid.add_user_message", "droid.add_user_message", "droid.close_session",
   ]);
+});
+
+test("a completed turn is reported once when closing retries a failed reply write", { timeout: 15_000 }, async (t) => {
+  const { launch } = await fixture(t);
+  const { handle, next, bound, stream } = await launch();
+  await next("state");
+  failFactoryReplyWrites(t, 1);
+  assert.equal(await handle.send({ text: "recover" }), "started");
+  assert.equal((await next("state")).state, "working");
+  assert.equal((await next("turn_done")).usage?.output, 8);
+  assert.deepEqual(factoryMessages.initial(bound.transcriptPath!).messages.map(({ text }) => text), ["recover", "reply recover"]);
+  assert.deepEqual(await next("state"), { kind: "state", state: "idle", activity: null });
+  assert.match((await next("exited")).reason, /recovered a failed transcript write/);
+  assert.equal((await stream.next()).done, true);
+});
+
+for (const [prompt, activity] of [
+  ["model_rate_limited", "Factory rate limited the turn. Wait before retrying."],
+  ["hold", "Interrupted"],
+] as const) {
+  test(`transcript recovery preserves the native activity for ${prompt}`, { timeout: 15_000 }, async (t) => {
+    const { launch } = await fixture(t);
+    const { handle, next, stream } = await launch();
+    await next("state");
+    failFactoryReplyWrites(t, 1);
+    assert.equal(await handle.send({ text: prompt }), "started");
+    assert.equal((await next("state")).state, "working");
+    if (prompt === "hold") await handle.interrupt();
+
+    await next("turn_done");
+    assert.deepEqual(await next("state"), { kind: "state", state: "idle", activity });
+    assert.match((await next("exited")).reason, /recovered a failed transcript write/);
+    assert.equal((await stream.next()).done, true);
+  });
+}
+
+test("a persistent reply write failure exits clearly without reporting completion", { timeout: 15_000 }, async (t) => {
+  const { launch } = await fixture(t);
+  const { handle, next, bound, stream } = await launch();
+  await next("state");
+  failFactoryReplyWrites(t, Infinity);
+  assert.equal(await handle.send({ text: "cannot persist" }), "started");
+  assert.equal((await next("state")).state, "working");
+  assert.match((await next("exited")).reason, /could not finish writing its transcript/);
+  assert.equal((await stream.next()).done, true);
+  const path = bound.transcriptPath!;
+  assert.deepEqual(factoryMessages.initial(path).messages.map(({ text }) => text), ["cannot persist"]);
+  assert.equal(factoryMessages.live(path), null);
+  assert.equal((await readFile(path, "utf8")).trim().split("\n").length, 1);
 });
 
 test("binds the selected model and verifies the saved model and effort before resuming", async (t) => {

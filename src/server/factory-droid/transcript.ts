@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, openSync, readSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { TranscriptMessage } from "@shared/types.ts";
@@ -70,20 +70,71 @@ export function openFactoryTranscript(home: string, key: string) {
     throw error;
   }
 
-  let pending: { id: string; evidence: FactoryEvidence } | undefined;
+  let pending: { id: string; evidence: FactoryEvidence; settled?: TranscriptMessage | null } | undefined;
   let closed = false;
+  let interrupted: { offset: number; line: string; cleaned: boolean } | undefined;
+
+  // Only a reported write error needs a read-back. Keep the original boundary
+  // even after successful cleanup so a retry cannot silently adopt a new tail.
+  function reconcileAppend(): boolean {
+    if (!interrupted) return false;
+    const { offset, line } = interrupted;
+    const file = fstatSync(fd);
+    const named = lstatSync(path, { throwIfNoEntry: false });
+    const length = file.size - offset;
+    if (!named || named.dev !== file.dev || named.ino !== file.ino || file.nlink !== 1 ||
+        length < 0 || (interrupted.cleaned && length !== 0) || length > Buffer.byteLength(line)) {
+      throw new Error("Factory transcript changed during append recovery.");
+    }
+    if (!length) {
+      interrupted.cleaned = true;
+      return false;
+    }
+    const bytes = Buffer.from(line);
+    const tail = Buffer.alloc(length);
+    if (readSync(fd, tail, 0, length, offset) !== length || !tail.equals(bytes.subarray(0, length))) {
+      throw new Error("Factory transcript changed during append recovery.");
+    }
+    if (length === bytes.length) return true;
+    ftruncateSync(fd, offset);
+    interrupted.cleaned = true;
+    return false;
+  }
+
   function append(record: TranscriptMessage) {
-    writeFileSync(fd, JSON.stringify(record) + "\n");
+    const line = JSON.stringify(record) + "\n";
+    if (interrupted) {
+      const complete = reconcileAppend();
+      const same = interrupted.line === line;
+      interrupted = undefined;
+      if (complete && same) return;
+    }
+    const offset = fstatSync(fd).size;
+    try {
+      writeFileSync(fd, line);
+    } catch (error) {
+      interrupted = { offset, line, cleaned: false };
+      try {
+        if (reconcileAppend()) {
+          interrupted = undefined;
+          return;
+        }
+      } catch {
+        // Preserve the write error. Close rechecks before touching any bytes.
+      }
+      throw error;
+    }
+  }
+  function clearPending() {
+    if (!pending) return;
+    pending = undefined;
+    liveTurns.delete(path);
   }
   function finish() {
     if (!pending) return;
-    try {
-      const settled = pending.evidence.project(pending.id, true);
-      if (settled) append(settled);
-    } finally {
-      pending = undefined;
-      liveTurns.delete(path);
-    }
+    pending.settled ??= pending.evidence.project(pending.id, true);
+    if (pending.settled) append(pending.settled);
+    clearPending();
   }
 
   return {
@@ -97,17 +148,27 @@ export function openFactoryTranscript(home: string, key: string) {
       append({ id: randomUUID(), role: "user", text: clean, ts: Date.now(), tools: [] });
       const id = randomUUID();
       pending = { id, evidence };
-      liveTurns.set(path, () => evidence.project(id));
+      liveTurns.set(path, () => pending?.settled ?? evidence.project(id));
     },
     finish,
     close() {
       if (closed) return;
-      closed = true;
+      let failure: { error: unknown } | undefined;
       try {
         finish();
-      } finally {
-        closeSync(fd);
+        reconcileAppend(); // A failed prompt append may have left no pending turn.
+      } catch (error) {
+        failure = { error };
+        try { reconcileAppend(); } catch { /* Keep the original failure. */ }
       }
+      closed = true;
+      clearPending();
+      try {
+        closeSync(fd);
+      } catch (error) {
+        failure ??= { error };
+      }
+      if (failure) throw failure.error;
     },
   };
 }

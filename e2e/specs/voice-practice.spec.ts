@@ -517,7 +517,20 @@ test("Push-to-talk without a confirmed shortcut gates practice until Check liste
   }
 });
 
-test("while muted the lines are typed, routed the same way, and progress resumes after leaving", async ({ dashboard: page, daemon }) => {
+const testWithLiveListener = test.extend({
+  dashboard: async ({ dashboard, daemon }, provide) => {
+    // Keep the listener live across exit and resume. A single hello expires and changes the
+    // first step's heading to “Type the name first”, even though Reset progress worked.
+    const listener = await beListener(daemon, live);
+    try {
+      await provide(dashboard);
+    } finally {
+      listener.stop();
+    }
+  },
+});
+
+testWithLiveListener("while muted the lines are typed, routed the same way, and progress resumes after leaving", async ({ dashboard: page, daemon }) => {
   await setupCards(page, daemon, 1);
   expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { muted: true } })).ok()).toBe(true);
   await openFromPalette(page);

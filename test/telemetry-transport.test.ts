@@ -16,9 +16,11 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-telemetry-transport-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { closeDb, openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb, setAppConfig } = await import("../src/server/db.ts");
+const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 const { captureTelemetry } = await import("../src/server/telemetry/capture.ts");
 const {
+  getTelemetryConfig,
   installProductIngestForTesting,
   setTelemetryConfig,
   telemetryStatus,
@@ -186,7 +188,6 @@ test("a stored credential is never returned by a read path", async () => {
   assert.ok(!JSON.stringify(status).includes("super-secret-token"));
 
   // Nor by the settings surface: the telemetry entry has no backup domain at all.
-  const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
   assert.equal(APP_CONFIG_ENTRIES.telemetry.backupDomain, null);
   const stored = openDb()
     .prepare(`SELECT value FROM app_config WHERE key = 'telemetry'`)
@@ -1483,11 +1484,22 @@ test("two audiences get unrelated correlation identifiers for the same fact", as
 
 function enableManagedProduct(forced = false): void {
   const endpoint = "https://otlp.example.com";
+  const { enabled, product } = getTelemetryConfig();
   const applied = setTelemetryConfig({
     enabled: true,
     product: { enabled: true, endpoint, networkGate: "cloudflare-edge" },
   });
   assert.equal(applied.ok, true, applied.ok ? "" : applied.error);
+  // Without a stored record for the organization the managed lane may not send at all.
+  setAppConfig(APP_CONFIG_ENTRIES.telemetryOrganization, {
+    organization: ORGANIZATIONS.upstart.id,
+    presetVersion: ORGANIZATIONS.upstart.presetVersion,
+    previous: { product, enabled },
+    pilotEnrolledAt: null,
+    enabledByDefault: true,
+    noticeAcknowledgedAt: null,
+    appliedAt: 500,
+  });
   publishOrganization({ entry: ORGANIZATIONS.upstart, evidence: "fixture", endpoint, forced });
 }
 

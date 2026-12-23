@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 import { copilotRegion, evidence, startCopilot } from "../fixtures/copilot.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { setupCards } from "../fixtures/voice-cards.ts";
+import { createWorkStream, enableWorkStreams } from "../fixtures/work-streams.ts";
 
 // Issue #2622: the bottom-docked Copilot used to float over the page, hiding its scrollbar and its
 // last rows. At every size the page now ends at the console's top edge. No model tokens are spent.
@@ -75,6 +76,19 @@ test("the voice status line stays on the bottom edge, under the console", async 
     await onBottomEdge();
     await capture(page, `06-voice-fleet-empty-${size.toLowerCase()}`);
   }
+
+  // A Work streams list longer than the room left: the page, not the reserved room, gives way.
+  await enableWorkStreams(daemon.baseURL);
+  for (let n = 1; n <= 12; n += 1) await createWorkStream(daemon.baseURL, `Stream ${n}`);
+  await page.evaluate(() => { window.location.hash = "#/work-streams"; });
+  await expect(page.getByText("Stream 12", { exact: true }).first()).toBeAttached();
+  await sizes.getByRole("button", { name: "Half", exact: true }).click();
+  await expect.poll(async () => {
+    const box = (await page.locator(".ws-page").boundingBox())!;
+    const dock = (await copilotRegion(page).boundingBox())!;
+    return Math.max(0, Math.round(box.y + box.height - dock.y));
+  }).toBe(0);
+  await onBottomEdge();
 });
 
 /** Whatever of the shell reaches under the console, or spills with no scrollbar to reach it. */

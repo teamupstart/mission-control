@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { macVoiceHardware, type VoiceHardware } from "./voice-hardware.ts";
 import { dirname } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { desktopVoiceConnection } from "./voice-connection.ts";
 import { EVENT_STREAM_HEARTBEAT_MS } from "../shared/daemon-protocol.ts";
 import { desktopVoiceEndpointPath, stateDir } from "../shared/harness-runtime.mjs";
@@ -16,6 +15,10 @@ import { hasPendingMacListenerRecovery, type VoiceSigner } from "../server/voice
 import { VOICE_SUPERVISOR_PROOF_HEADER } from "../server/voice/supervisor-auth.ts";
 import { hotkeySpeechJob } from "./voice-hotkey-tap.ts";
 import { nativeVoiceListener } from "./voice-listener.ts";
+import {
+  postEdgeShellReport, postShellReportWithRetry, SHELL_REPORT_RETRY_DELAYS_MS, SHELL_REPORT_TIMEOUT_MS,
+  type ShellReportDeliveryOutcome,
+} from "./voice-shell-report.ts";
 
 import { ShellVoiceStateSchema, type ShellVoiceState } from "./voice-state-schema.ts";
 
@@ -97,16 +100,33 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
     };
   }
 
-  async function deliver(current: NonNullable<typeof connection>, owner: VoiceHardware, report: VoiceShellReport, timeoutMs = 3000) {
-    if (connection !== current || hardware !== owner || disabled()) return false;
-    const response = await current.postStatus("/voice/shell-report", report,
-      AbortSignal.any([lifetime.signal, AbortSignal.timeout(timeoutMs)]));
-    const accepted = response?.ok ?? false;
-    if (connection === current && hardware === owner) {
-      if (!accepted && !reportFailed) logMain(`Voice shell report failed status=${response?.status ?? "unavailable"}`);
-      reportFailed = !accepted;
+  function recordReportOutcome(
+    current: NonNullable<typeof connection>,
+    owner: VoiceHardware,
+    outcome: ShellReportDeliveryOutcome,
+  ) {
+    if (outcome.relevant && connection === current && hardware === owner) {
+      if (!outcome.accepted && !reportFailed) logMain(`Voice shell report failed status=${outcome.status ?? "unavailable"}`);
+      reportFailed = !outcome.accepted;
     }
-    return accepted;
+    return outcome.accepted;
+  }
+
+  async function deliver(
+    current: NonNullable<typeof connection>,
+    owner: VoiceHardware,
+    report: () => VoiceShellReport,
+  ) {
+    const stillActive = () => connection === current && hardware === owner && !disabled();
+    const outcome = await postShellReportWithRetry({
+      report,
+      post: (payload, signal) => current.postStatus("/voice/shell-report", payload, signal),
+      shouldContinue: stillActive,
+      lifetime: lifetime.signal,
+      timeoutMs: SHELL_REPORT_TIMEOUT_MS,
+      retryDelaysMs: SHELL_REPORT_RETRY_DELAYS_MS,
+    });
+    return recordReportOutcome(current, owner, outcome);
   }
 
   /**
@@ -119,7 +139,7 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
     if (!current || disabled()) return;
     try {
       await current.postStatus("/voice/shell-holders", { callApps, reportedAtHostUs },
-        AbortSignal.any([lifetime.signal, AbortSignal.timeout(3000)]));
+        AbortSignal.any([lifetime.signal, AbortSignal.timeout(SHELL_REPORT_TIMEOUT_MS)]));
     } catch { /* Diagnostics only: the next report carries the names. */ }
   }
 
@@ -128,7 +148,8 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
     try {
       while (connection && hardware && reportRequested && !disabled()) {
         reportRequested = false;
-        accepted = await deliver(connection, hardware, makeReport(hardware));
+        const owner = hardware;
+        accepted = await deliver(connection, owner, () => makeReport(owner));
       }
       return accepted;
     } finally {
@@ -159,15 +180,12 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
     // authorize a hold nothing is capturing; it weighs this only where direct holds are in force.
     undeliveredPress = edge.pushToTalkSession && press !== undefined && !delivered ? press : undefined;
     if (undeliveredPress !== undefined) edge.pushToTalkUndelivered = true;
-    if (edge.pushToTalk) return deliver(current, owner, edge);
-    // Key-up closes capture. Bound both the wait for a lost reply and the retries.
-    // Reuse the original timestamp so even an in-flight retry cannot end a newer hold.
-    for (const backoffMs of [0, 100, 250]) {
-      if (backoffMs) await delay(backoffMs);
-      if (edge !== lastEdge) return false;
-      if (await deliver(current, owner, edge, 500)) return true;
-    }
-    return false;
+    const outcome = await postEdgeShellReport(edge, {
+      post: (payload, signal) => current.postStatus("/voice/shell-report", payload, signal),
+      shouldContinue: () => connection === current && hardware === owner && !disabled() && edge === lastEdge,
+      lifetime: lifetime.signal,
+    });
+    return recordReportOutcome(current, owner, outcome);
   }
 
   function requestReport(): Promise<boolean> {

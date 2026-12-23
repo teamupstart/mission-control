@@ -1,5 +1,5 @@
 import type { EngineInterface, RenderElement } from "claude-code";
-import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
+import { SCOPED_STAGE_FIX_CONTRACT, type HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import { fetchInbox, fetchLaunchContext, fetchResidents, fetchTranscript, postAnswer, postResidentAction, postSend, postWorkflowFix, type DaemonResult } from "../../mod/client.ts";
 import type { DaemonFetcher } from "./daemon.ts";
 import { createInboxController, type InboxController, type InboxControllerDeps, type JumpOutcome } from "./inbox-controller.ts";
@@ -50,7 +50,7 @@ export function startInbox($: EngineInterface, session: InboxSession): void {
   const { fetcher, sessionId, cwd } = session;
   controller = createInboxController({
     register: session.register,
-    inbox: () => fetchInbox(fetcher, { repoRoot: null, sessionId }),
+    inbox: () => fetchInbox(fetcher, { repoRoot: null, sessionId, fixContract: SCOPED_STAGE_FIX_CONTRACT }),
     residents: () => fetchResidents(fetcher, { repoRoot: null, sessionId }),
     transcript: (taskId, since) => fetchTranscript(fetcher, { taskId, sessionId, since }),
     launchContext: (taskId) => fetchLaunchContext(fetcher, { taskId, sessionId }),

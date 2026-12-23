@@ -8,7 +8,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { rmSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 
@@ -95,4 +95,75 @@ test("a pre-feature run row upgrades, reads as nothing-disabled, and round-trips
   assert.deepEqual(store.getRun("finished-run")?.disabledNodeIds, []);
   assert.equal(store.getRun("finished-run")?.updatedAt, 2);
   assert.equal(store.listEvents("finished-run").some((event) => event.kind === "node_disabled"), false);
+});
+
+test("the scoped migration preserves pre-upgrade omissions and unknown failures across reopening", async () => {
+  const { CURRENT_DATABASE_SCHEMA_VERSION, openDb } = await import("../src/server/db.ts");
+  const { WorkflowStore } = await import("../src/server/workflows/store.ts");
+  const store = new WorkflowStore();
+  store.setRunDisabledNodes("legacy-run", ["legacy-check"]);
+  const db = openDb();
+  db.exec(`
+    DROP TABLE workflow_stage_exceptions;
+    ALTER TABLE workflow_node_attempts DROP COLUMN failure_kind;
+    INSERT INTO workflow_node_attempts
+      (id, submission_id, node_id, attempt, state, output_json, input_fingerprint, error, created_at, updated_at)
+      VALUES ('legacy-attempt', 'old-submission', 'legacy-check', 1, 'error', '{"timeout":true}', 'old', 'timeout', 1, 2);
+    PRAGMA user_version = 182;
+  `);
+  closeDb();
+  const backupRoot = join(home, "backups", "database");
+  const backups = () => readdirSync(backupRoot).filter(name => name.startsWith("pre-migration-"));
+  const previousBackups = backups();
+  assert.ok(CURRENT_DATABASE_SCHEMA_VERSION > 182);
+  for (let reopen = 0; reopen < 2; reopen++) {
+    const upgraded = openDb();
+    assert.equal(upgraded.prepare("PRAGMA user_version").get()?.user_version, CURRENT_DATABASE_SCHEMA_VERSION);
+    const [backupName] = backups().filter(name => !previousBackups.includes(name));
+    assert.ok(backupName);
+    assert.equal(backups().length, previousBackups.length + 1);
+    const backup = new DatabaseSync(join(backupRoot, backupName), { readOnly: true });
+    try {
+      assert.equal(backup.prepare("PRAGMA user_version").get()?.user_version, 182);
+      assert.equal(backup.prepare("SELECT 1 FROM sqlite_master WHERE name = 'workflow_stage_exceptions'").get(), undefined);
+      assert.equal(backup.prepare("SELECT 1 FROM pragma_table_info('workflow_node_attempts') WHERE name = 'failure_kind'").get(), undefined);
+    } finally {
+      backup.close();
+    }
+    const reader = new WorkflowStore();
+    assert.deepEqual(reader.getRun("legacy-run")?.disabledNodeIds, ["legacy-check"]);
+    assert.equal(reader.getAttempt("legacy-attempt")?.failureKind, null);
+    assert.equal(reader.getAttempt("legacy-attempt")?.error, "timeout");
+    assert.deepEqual(reader.stageExceptions("legacy-run"), []);
+    assert.equal(upgraded.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name = ?")
+      .get("idx_workflow_stage_exceptions_submission")?.n, 1);
+    closeDb();
+  }
+});
+
+test("an upgraded run persists a new exception receipt beside its existing exclusions", async () => {
+  const { openDb } = await import("../src/server/db.ts");
+  const { WorkflowStore } = await import("../src/server/workflows/store.ts");
+  openDb();
+  const store = new WorkflowStore();
+  store.insertBinding({
+    id: "binding", workflowVersionId: "version", noteKey: "upgraded", sessionId: "upgraded",
+    sessionAgent: "claude", sessionName: "upgraded", sessionCwd: home, sessionRepoRoot: home,
+    triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 5, now: 102,
+  });
+  const run = store.getRun("legacy-run")!;
+  const operation: import("../src/shared/workflow-stage-exceptions.ts").WorkflowStageException = {
+    runId: run.id, requestId: "upgraded-scope", submissionId: "upgraded-reserved",
+    failedSubmissionId: "old-submission", versionId: run.workflowVersionId,
+    stopKey: "upgraded-stop", revision: run.updatedAt, nodeId: "new-check", name: "New Command",
+    failedAttemptId: "typed-error", reason: "command_timeout", repoRoot: home, checkout: home,
+    round: 2, failedRound: 1, grant: 0, acceptedAt: 103, actor: "operator", surface: "inbox",
+    exclusions: ["Legacy Command"], excludedNodeIds: ["legacy-check"],
+  };
+  store.reserveStageException(operation, run, "manual:binding:upgraded-scope");
+  closeDb();
+  const reopened = new WorkflowStore();
+  assert.deepEqual(reopened.stageExceptionForRequest(run.id, operation.requestId), operation);
+  assert.deepEqual(reopened.getRun(run.id)?.disabledNodeIds, ["legacy-check", "new-check"]);
+  assert.equal(reopened.getSubmission(operation.submissionId)?.status, "capturing");
 });

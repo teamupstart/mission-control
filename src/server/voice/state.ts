@@ -465,6 +465,11 @@ export class VoiceStateStore {
     this.conversation?.dispose();
     this.conversation = new VoiceConversationCoordinator({
       ...ports, state: () => this.state(), listener: () => this.conversationListener(),
+      config: this.deps.config,
+      // Dictation includes holds still decoding or posting. Release records outlive
+      // that work for validation. Playback still waits for the capture pause.
+      busy: () => !!this.manager?.live || !!this.automaticCall?.open || this.dictationOpen() ||
+        this.state().mode === "push-to-talk",
       unavailable: id => this.replyPlayUnavailable(id), hostNowUs: () => this.hostNowUs(),
       publish: () => this.publish(), speech: () => this.speech,
     });

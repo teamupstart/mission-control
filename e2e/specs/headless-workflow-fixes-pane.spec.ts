@@ -1,12 +1,15 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
-import { expect, test } from "../fixtures/test.ts";
+import { expect, test, waitForSeededFlags } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
-import { api, seedOwedRun, seedRoundLimitedRun } from "../fixtures/round-limited-run.ts";
-import { stand } from "../fixtures/inbox-pane-stand.ts";
+import { api, seedOwedRun, seedRoundLimitedRun, seedScopedCommandStop } from "../fixtures/round-limited-run.ts";
+import { HomeDispatchInboxSchema, SCOPED_STAGE_FIX_CONTRACT } from "../../src/shared/home-dispatch.ts";
+import { stageExceptionOffer } from "../../src/shared/workflow-stage-exceptions.ts";
+import type { WorkflowRunDetail } from "../../src/shared/workflow.ts";
+import { stand, token } from "../fixtures/inbox-pane-stand.ts";
 
 /**
  * What is at stake: a person running Claude Code in a terminal, with Mission Control's inbox pane
@@ -80,13 +83,12 @@ test("a blocked run's fixes are read, counted, confirmed and run from the keyboa
   await expect.poll(() => budgetOf(daemon, runId), { timeout: 20_000 }).toBe(before + 3);
   const notice = pane.getByRole("button", { name: "Dismiss" });
   await expect(notice).toContainText('Added 3 rounds to "Hold a Session for the Workflow Fixes Spec"');
-  // The card is read again: the grant is gone and the budget is no longer spent. The daemon hands a
-  // granted preview run back to the resume move, which needs the dashboard's evidence composer, so the
-  // card says so with no control, exactly as the dashboard does.
+  // The card is read again: the grant is gone and the newly available repair round can be started
+  // from the pane without uploading images.
   await expect(pane.getByText(/Rounds to add/)).toHaveCount(0);
   await expect(pane.getByRole("button", { name: /^Grant \d+ rounds?$/ })).toHaveCount(0);
   await expect(pane.getByText("no repairs left")).toHaveCount(0);
-  await expect(pane.getByText("Do this one in Mission Control ↗")).toBeVisible();
+  await expect(pane.getByRole("button", { name: /^Start repair round \d+ without image uploads$/ })).toBeVisible();
   await shot(page, "03-granted-active-again");
 
   // The result is a status notice: a click closes it.
@@ -163,4 +165,201 @@ test("an owed review lists its moves and Cancel and open PR detaches and hands o
   expect(withDaemonDb(daemon, db => db.prepare("SELECT outcome FROM workflow_publish_handoffs WHERE run_id = ?").get(runId)))
     .toMatchObject({ outcome: "queued" });
   await shot(page, "06-detached");
+});
+
+test("the upgraded daemon discloses and accepts one scoped fix, then replays it after restart with the preview off", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(180_000);
+  await daemon.shutdown();
+  withDaemonDb(daemon, db => db.exec(`
+    DROP TABLE workflow_stage_exceptions;
+    ALTER TABLE workflow_node_attempts DROP COLUMN failure_kind;
+    PRAGMA user_version = 182;
+  `));
+  await daemon.restart();
+  await page.reload();
+  await expect(page.getByRole("button", { name: /Keep awake/ })).toContainText("live");
+  await waitForSeededFlags(page);
+  const { runId } = await seedScopedCommandStop(page, daemon);
+  const sessionId = "phase-three-pane";
+  const { ctl } = await stand(page, daemon, sessionId);
+  ctl.setShown(true);
+  ctl.selectTab("needs-you");
+  const pane = page.getByLabel("Mission Control inbox");
+  const skip = pane.getByRole("button", { name: /^Skip .*build.* and rerun$/i });
+  await expect(skip).toBeVisible();
+  await expect(pane).toContainText("0 of 2 stages complete");
+  await expect(pane).toContainText("No verdict");
+  await expect(pane).toContainText("Command timed out");
+  await expect(pane).toContainText("Starts round 2 with the current budget");
+  await expect(pane).toContainText("for the rest of this run");
+  await shot(page, "stage-exception-offer");
+
+  const read = () => api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`);
+  const headers = { "content-type": "application/json", "x-harness-token": token(daemon), "x-harness-surface": "mod" };
+  const readInbox = async (contract = "") => HomeDispatchInboxSchema.parse(await (await fetch(
+    `${daemon.baseURL}/dispatch/inbox?session=${sessionId}&fixContract=${contract}`, { headers },
+  )).json());
+  const old = (await readInbox()).items.find(item => item.run?.runId === runId)!;
+  expect(old.run?.fixes?.find(fix => fix.id === "skip-stage:build")).toMatchObject({
+    runnable: false, reason: "Update the session client to choose this scoped workflow fix.",
+  });
+  const oldPage = await page.context().newPage();
+  const oldPane = oldPage.getByLabel("Mission Control inbox");
+  const { ctl: oldClient } = await stand(oldPage, daemon, "phase-three-pane-without-contract", { fixContract: null });
+  oldClient.setShown(true);
+  oldClient.selectTab("needs-you");
+  await expect(oldPane.getByText("Skip Command · build and rerun", { exact: true })).toBeVisible();
+  await expect(oldPane.getByText(/Update the session client to choose/)).toBeVisible();
+  await expect(oldPane.getByRole("button", { name: /^Skip .*build.* and rerun$/i })).toHaveCount(0);
+  await shot(oldPage, "stage-exception-read-only");
+  await oldPage.close();
+  const current = (await readInbox(SCOPED_STAGE_FIX_CONTRACT)).items.find(item => item.run?.runId === runId)!;
+  const offered = current.run!.fixes!.find(fix => fix.id === "skip-stage:build")!;
+  expect(current.run?.stageLedger?.progress).toEqual(old.run?.stageLedger?.progress);
+  const post = (contract?: string) => fetch(`${daemon.baseURL}/dispatch/workflow-fixes`, {
+    method: "POST", headers, body: JSON.stringify({
+      sessionId, cwd: daemon.repo, taskId: current.taskId, runId, fixId: offered.id, requestId: offered.requestId, contract,
+    }),
+  });
+  expect(await (await post()).json()).toMatchObject({ code: "client_update_required" });
+
+  await skip.focus();
+  await page.keyboard.press("Enter");
+  const receipt = pane.getByRole("button", { name: "Dismiss" });
+  await expect(receipt).toHaveCount(1);
+  await expect(receipt).toContainText("Round 2 queued.");
+  await shot(page, "stage-exception-receipt");
+  ctl.setShown(false);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "workflow-inbox-stage-ledger", enabled: false }, "PUT");
+  await expect.poll(async () => (await read()).run.status).toBe("completed");
+  await daemon.shutdown();
+  await daemon.restart();
+
+  // Registration is process-local. The new daemon must authenticate the caller again.
+  const registered = await fetch(`${daemon.baseURL}/dispatch/sessions`, {
+    method: "POST", headers, body: JSON.stringify({
+      sessionId, harness: "claude", cwd: daemon.repo, clientVersion: "1.0.0", source: "resume",
+      entrypoint: "cli", interactive: true, beforeFirstPrompt: false, launcherDisabled: false,
+    }),
+  });
+  expect(registered.ok, await registered.text()).toBe(true);
+  const beforeReplay = await readInbox(SCOPED_STAGE_FIX_CONTRACT);
+  const replay = await post(SCOPED_STAGE_FIX_CONTRACT);
+  expect(replay.ok, await replay.clone().text()).toBe(true);
+  expect(await replay.json()).toMatchObject({ idempotent: true, receipt: expect.stringContaining("skipped for the remaining rounds") });
+  const detail = await read();
+  expect(detail.stageExceptions).toEqual([expect.objectContaining({ nodeId: "build", surface: "headless", grant: 0 })]);
+  expect(detail.submissions.map(submission => submission.round)).toEqual([1, 2]);
+  expect(detail.coverage?.counts).toMatchObject({ earned: 1, skipped: 1 });
+  const afterReplay = await readInbox(SCOPED_STAGE_FIX_CONTRACT);
+  expect(afterReplay.counts).toEqual(beforeReplay.counts);
+  expect(afterReplay.needsYou).toEqual(beforeReplay.needsYou);
+  const taskRows = afterReplay.items.filter(item => item.taskId === current.taskId);
+  expect(taskRows).toHaveLength(1);
+  expect(taskRows[0]?.run).toMatchObject({
+    coverageNotice: expect.stringContaining("Completed with reduced coverage"),
+    coverageCounts: { earned: 1, carried: 0, failed: 0, skipped: 1, unrun: 0 },
+  });
+  expect(taskRows[0]?.run?.stageLedger).toBeUndefined();
+});
+
+test("the registered pane shows the exact scoped stale refusal and refreshes without a receipt", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(180_000);
+  const { runId } = await seedScopedCommandStop(page, daemon);
+  const { ctl, holdPolls } = await stand(page, daemon, "phase-three-stale-pane");
+  ctl.setShown(true);
+  ctl.selectTab("needs-you");
+  const pane = page.getByLabel("Mission Control inbox");
+  const skip = pane.getByRole("button", { name: /^Skip .*build.* and rerun$/i });
+  await expect(skip).toBeVisible();
+  await expect(pane).toContainText("0 of 2 stages complete");
+  holdPolls();
+
+  // Invalidate the offer on the daemon while the registered client still displays it.
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "workflow-inbox-stage-ledger", enabled: false }, "PUT");
+  await expect(skip).toBeVisible();
+  await skip.press("Enter");
+
+  const reason = "This run has moved on since the fix was offered, so it was not run. Read the inbox again to see what it offers now.";
+  const notice = pane.getByRole("button", { name: "Dismiss" });
+  await expect(notice).toHaveText(`${reason} Dismiss`);
+  expect(ctl.snapshot().notice).toMatchObject({ tone: "error", text: reason });
+  await expect(skip).toHaveCount(0);
+  await expect(pane.getByText("0 of 2 stages complete")).toHaveCount(0);
+  await expect(pane.getByRole("button", { name: "Retry the failed call" })).toBeVisible();
+  await expect(pane.getByText(/Round 2 (queued|started)/)).toHaveCount(0);
+  const detail = await api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`);
+  expect(detail.stageExceptions ?? []).toEqual([]);
+  expect(detail.submissions.map(submission => submission.round)).toEqual([1]);
+  await shot(page, "stage-exception-stale-pane");
+});
+
+test.describe("interrupted stage exception", () => {
+  test.use({ daemonEnv: { MC_E2E_GIT_REVIEW_SNAPSHOT_HOLD: "1" } });
+
+  test("startup drains the accepted reservation with the stage ledger preview off", async ({ dashboard: page, daemon }) => {
+    test.setTimeout(180_000);
+    const { runId } = await seedScopedCommandStop(page, daemon, { requireGrant: true, previousExclusion: true });
+    const path = `/api/workflow-runs/${runId}`;
+    const read = () => api<WorkflowRunDetail>(daemon, path);
+    const original = await read();
+    const offer = stageExceptionOffer(original)!;
+    expect(offer?.parameters).toMatchObject({ expectedRound: 3, grant: 1, expectedDisabledNodeIds: ["lint"] });
+    const preview = (enabled: boolean) => api(daemon, "/api/feature-flags",
+      { kind: "flag", id: "workflow-inbox-stage-ledger", enabled }, "PUT");
+    const refuseWhileOff = (requestId: string) => fetch(`${daemon.baseURL}${path}/skip-stage`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...offer.parameters, requestId }),
+    });
+
+    // The same eligible stop cannot reserve a new round while the preview is disabled.
+    await preview(false);
+    expect((await refuseWhileOff(offer.parameters.requestId)).status).toBe(409);
+    expect(await read()).toMatchObject({
+      stageExceptions: [], submissions: [{ round: 2 }], run: { disabledNodeIds: ["lint"], maxRepairRounds: 1 },
+    });
+    await preview(true);
+
+    // Hold only the post-acceptance capture, so the real route commits the scoped reservation.
+    const hold = join(daemon.home, "git-review-snapshot-hold");
+    writeFileSync(hold, "");
+    const accepted = await api<{ receipt: string }>(daemon, `${path}/skip-stage`, offer.parameters);
+    expect(accepted.receipt).toBe("Round 3 queued. Command · build skipped for the remaining rounds of this run.");
+    await expect.poll(() => existsSync(join(daemon.home, "git-review-snapshot-held"))).toBe(true);
+    await preview(false);
+    const beforeCrash = await read();
+    expect(beforeCrash.run).toMatchObject({ status: "capturing", disabledNodeIds: ["lint", "build"], maxRepairRounds: 2 });
+    expect(beforeCrash.submissions).toEqual([expect.objectContaining({ round: 2 }), expect.objectContaining({ round: 3, status: "capturing" })]);
+    const reservation = beforeCrash.stageExceptions![0]!;
+    expect(reservation).toMatchObject({ requestId: offer.parameters.requestId, round: 3, grant: 1, excludedNodeIds: ["lint"] });
+
+    await daemon.crash();
+    rmSync(hold);
+    await daemon.restart();
+    // Recovery is automatic. Poll the persisted run before making any replay request.
+    await expect(async () => {
+      const detail = await read();
+      const attempts = detail.attempts.filter(attempt => attempt.submissionId === reservation.submissionId)
+        .map(({ nodeId, state, error }) => ({ nodeId, state, error }));
+      const events = detail.events.map(event => event.kind).slice(-12);
+      expect(detail.run.status, JSON.stringify({ phase: detail.run.currentPhase, attempts, events })).toBe("completed");
+    }).toPass({ timeout: 75_000 });
+    expect((await refuseWhileOff("new-exception-after-restart")).status).toBe(409);
+    const recovered = await read();
+    expect(recovered.run).toMatchObject({ disabledNodeIds: ["lint", "build"], maxRepairRounds: 2 });
+    expect(recovered.stageExceptions).toEqual([reservation]);
+    expect(recovered.submissions).toEqual([
+      expect.objectContaining({ id: original.submissions[0]!.id, round: 2 }),
+      expect.objectContaining({ id: reservation.submissionId, round: 3, status: "completed" }),
+    ]);
+    expect(recovered.coverage).toMatchObject({ counts: { earned: 1, skipped: 2 },
+      omitted: [{ nodeId: "build", failedRound: 2 }, { nodeId: "lint" }] });
+    expect(recovered.events.filter(event => event.kind === "capture_resumed")).toEqual([
+      expect.objectContaining({ payload: { submissionId: reservation.submissionId } }),
+    ]);
+    expect(recovered.events.filter(event => event.kind === "stage_exception_coverage")).toEqual([
+      expect.objectContaining({ payload: expect.objectContaining({ coverage: recovered.coverage }) }),
+    ]);
+    expect(recovered.events.filter(event => event.kind === "repair_rounds_granted")).toHaveLength(1);
+  });
 });

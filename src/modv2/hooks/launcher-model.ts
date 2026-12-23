@@ -303,7 +303,7 @@ function decideStepKey(flow: StepFlow, e: PromptKey): KeyDecision | null {
   if (e.key === "return" && !e.shift) return step({ type: "accept" });
   if (e.key === "up" || e.key === "down") return step({ type: "move", delta: e.key === "down" ? 1 : -1 });
   if (flow.at === "model" && (e.key === "left" || e.key === "right")) return step({ type: "effort", delta: e.key === "right" ? 1 : -1 });
-  if (flow.at === "repo") {
+  if (flow.at === "repo" || flow.at === "workStream") {
     if (e.key === "backspace" || e.key === "delete") return step({ type: "backspace" });
     if (e.key === "space") return step({ type: "type", text: " " });
     if (PRINTABLE.test(e.key)) return step({ type: "type", text: e.key });

@@ -1,3 +1,4 @@
+import { projectInboxStageLedger, workflowStageLedgerEnabled } from "./stage-ledger.ts";
 import { canMessage } from "@shared/pane.ts";
 import { recoveryRoute } from "@shared/workflow-actions.ts";
 import { recoveryReceipt } from "./recovery-receipt.ts";
@@ -14,7 +15,7 @@ import {
 } from "@shared/workflow-mcp.ts";
 import type { WorkflowBinding, WorkflowRunDetail } from "@shared/workflow.ts";
 import { HEADLESS_MODE_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { recoveryChoicesFor, recoveryOfferIsStale, workflowAttentionMoves } from "@shared/workflow-recovery-moves.ts";
+import { recoveryChoicesFor, recoveryOfferIsStale, workflowAttentionMoves, type WorkflowAttentionMove } from "@shared/workflow-recovery-moves.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { checkToken } from "../auth.ts";
 import { logEvent } from "../db.ts";
@@ -67,23 +68,29 @@ function actionIsOwned(
  * dashboard's moves come from. Absent with the preview flag off, and for a run that is not
  * stopped with a move on offer, so the read is unchanged there.
  */
-async function withRecoveryChoices(response: Response, mayAct: boolean, registry: Registry): Promise<Response> {
+async function withRecoveryChoices(response: Response, mayAct: boolean, registry: Registry, manager: WorkflowManager): Promise<Response> {
   // A read-only grant may see the run but not run its moves, so it is offered neither the
   // executable requests nor a question the operator could only answer into a denial.
   const legacy = featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID);
   const cards = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
-  if (!mayAct || !response.ok || (!legacy && !cards)) return response;
+  const ledgerEnabled = workflowStageLedgerEnabled();
+  if (!response.ok || (!mayAct && !ledgerEnabled) || (!legacy && !cards)) return response;
   const text = await response.text();
   const headers = { "content-type": response.headers.get("content-type") ?? "application/json" };
   try {
     const detail = JSON.parse(text) as WorkflowRunDetail;
-    const choices = legacy && recoveryChoicesFor(detail, cards);
+    const choices = mayAct && legacy && recoveryChoicesFor(detail, cards, ledgerEnabled);
+    const ledger = ledgerEnabled && projectInboxStageLedger(manager, detail, "session");
     const owner = detail.binding.sessionId && registry.getSession(detail.binding.sessionId);
-    const moves = cards && detail.summary.attention && workflowAttentionMoves(detail, {
+    const moves = mayAct && cards && detail.summary.attention && workflowAttentionMoves(detail, {
       publishable: detail.summary.publishable ?? null, canMessage: !!owner && canMessage(owner),
-    });
+      stageLedger: ledgerEnabled,
+    }).map((move): WorkflowAttentionMove => move.request?.action === "skip-stage"
+      ? { ...move, request: null, mode: "dashboard-only",
+        reason: "Choose this scoped fix in the dashboard Inbox or a current registered session pane." }
+      : move);
     return new Response(JSON.stringify({ ...detail, ...(choices && { recoveryChoices: choices }),
-      ...(moves && { attentionMoves: moves }) }), { status: response.status, headers });
+      ...(ledger && { stageLedger: ledger }), ...(moves && { attentionMoves: moves }) }), { status: response.status, headers });
   } catch {
     return new Response(text, { status: response.status, headers });
   }
@@ -146,7 +153,7 @@ export function registerWorkflowMcpRoutes(
     const mayAct = ownsBinding(registry, caller,
       manager.store.getBinding(manager.store.getRun(parsed.data.runId)?.bindingId ?? ""))
       || registry.sessionControlEnabled(caller);
-    return withRecoveryChoices(await redactUnverifiedResponse(response), mayAct, registry);
+    return withRecoveryChoices(await redactUnverifiedResponse(response), mayAct, registry, manager);
   });
 
   app.post("/mcp/workflows/read-command-output", async (c) => {
@@ -251,6 +258,12 @@ export function registerWorkflowMcpRoutes(
     // (a push changed the Inspector verdict), it is refused rather than run on a stale reading.
     const cards = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
     const route = recoveryRoute(request.action);
+    if (request.action === "skip-stage") {
+      return c.json({ error: "Choose the scoped exception in the Inbox.", code: "operator_only" }, 403);
+    }
+    if (workflowStageLedgerEnabled() && request.action === "set-nodes-disabled" && request.parameters.disabled) {
+      return c.json({ code: "recovery_not_offered", error: "Stage skips are unavailable in workflow Inbox recovery." }, 409);
+    }
     if (route?.preview && !cards) {
       return c.json({ code: "feature_disabled", error: "Workflow attention is disabled." }, 409);
     }
@@ -260,6 +273,7 @@ export function registerWorkflowMcpRoutes(
       if (found.kind === "found" && recoveryOfferIsStale(found.detail, request.parameters.requestId, {
         accepted: !!recoveryReceipt(manager.store, request.runId, request.parameters.requestId, route?.receipt),
         action: cards ? request.action : undefined,
+        stageLedger: workflowStageLedgerEnabled(),
       })) {
         return c.json({ error: "Already handled: the run no longer offers this move. Read it again with get_workflow_run.",
           code: "recovery_offer_stale" }, 409);

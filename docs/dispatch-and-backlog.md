@@ -2491,11 +2491,23 @@ source, with no baseline and no review, and it never becomes a dependency. The e
 GitHub and Jira carry at most 4,000 characters of the issue description into the intent.
 
 A saved import baseline lets Mission Control distinguish a remote change from an operator edit.
-When both changed the same fields, the source editor shows **Local task** and **Source item**.
+When both changed the same fields, the review shows **Local task** and **Source item**.
 **Use source** accepts the source's conflicting fields; **Keep local** keeps the local values and
 acknowledges that source revision. Another remote edit to those fields can require another review.
 Independent, nonconflicting fields can still update. A review that changed while it was open is
 refused so an old click cannot overwrite newer work.
+
+Enable **Task source sync review** in **Settings → Feature flags** to use the **Sync review** tab
+for a selected source. The tab shows the linked backlog count and the items needing attention.
+Expand a row to compare the local and source values. Check individual rows or use **Select all**
+to select every resolvable review, then choose **Use source** or **Keep local** for the selection.
+Refresh errors stay visible and cannot be selected. Each result is checked against the revision
+you selected, so a stale review stays unresolved while valid reviews can still finish. The tab
+counts only confirmed resolutions and identifies any refusals. If Mission Control cannot confirm
+a batch's outcome, it refreshes the review queue and stops sending further batches. Check the
+refreshed queue before retrying. The unconfirmed batch may already have applied some changes.
+
+With the preview off, reviews and individual actions appear in the source editor.
 
 For GitHub Issues, the task kind is also eligible for refresh when mapping is on. A label or
 rule change can move the task to another kind. If the winning label is removed, the next

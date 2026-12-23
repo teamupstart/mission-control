@@ -112,8 +112,21 @@ test("a browser refers Goal confirmation to the desktop, where the operator conf
           if (/\/api\/reviews\/[^/]+\/resolve$/.test(new URL(request.url()).pathname)) resolutions.push(request.url());
         });
         await inbox.getByRole("radio", { name: "Confirm amendment" }).check();
+        const stop = inbox.getByText("Confirm this Goal amendment in the Mission Control desktop app.");
+        // The shortcut first, from this fresh pending amendment and with no Submit click before it:
+        // Submit is the card's default, so the chord reaches the same stop as a click would (a script
+        // click carries no desktop confirmation) and the browser sends nothing. The refusal line is
+        // not on screen until the chord is pressed, so it is the chord that raised it.
+        await expect(stop).toHaveCount(0);
+        await inbox.getByRole("button", { name: /^Submit/ }).focus();
+        await browserPage.keyboard.press("ControlOrMeta+Enter");
+        await expect(stop).toBeVisible();
+        expect(await api(daemon, `/api/reviews/${declinedId}`)).toMatchObject({ status: "pending", resolvedBy: null });
+        expect(await api(daemon, path)).toEqual(before);
+        expect(resolutions).toEqual([]);
+        // And the click meets the same stop.
         await inbox.getByRole("button", { name: /^Submit/ }).click();
-        await expect(inbox.getByText("Confirm this Goal amendment in the Mission Control desktop app.")).toBeVisible();
+        await expect(stop).toBeVisible();
         expect(await api(daemon, `/api/reviews/${declinedId}`)).toMatchObject({ status: "pending", resolvedBy: null });
         expect(await api(daemon, path)).toEqual(before);
         expect(resolutions).toEqual([]);

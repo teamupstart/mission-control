@@ -2095,9 +2095,10 @@ export type WorkflowDraftNode =
       executionOverride?: WorkflowNodeExecutionOverride;
       /** Re-run this judge after every repair, even when machine policy reuses passes. */
       recheckAfterRepair?: boolean;
+      optionalForRecovery?: boolean;
     }
   | { id: string; kind: "all_pass"; position: Point }
-  | { id: string; kind: "check"; slot: WorkflowCheckSlot; position: Point }
+  | { id: string; kind: "check"; slot: WorkflowCheckSlot; position: Point; optionalForRecovery?: boolean }
   // A draft names the LIVE action; Publish resolves it to a snapshot. Same split as
   // `persona`, and for the same reason: a draft has to follow library edits, a version
   // must never see one.
@@ -2224,6 +2225,7 @@ export type PublishedWorkflowNode =
       executionOverride?: WorkflowNodeExecutionOverride;
       /** Re-run this judge after every repair, even when machine policy reuses passes. */
       recheckAfterRepair?: boolean;
+      optionalForRecovery?: boolean;
     }
   | { id: string; kind: "session_action"; action: SessionActionSnapshot; position: Point };
 
@@ -3396,6 +3398,19 @@ export const WORKFLOW_COMMAND_INTERPRETERS: Record<WorkflowCheckSlot, "exit_code
   documentation: "exit_code", coderabbit: "coderabbit", inspector: "inspector",
 };
 
+/**
+ * Whether a check slot's work runs in the daemon's own build capacity.
+ *
+ * A CodeRabbit review is the one that does not: the daemon ships a diff and waits, and the
+ * review itself runs on the vendor's side. Counting it against the check slots made a review
+ * that was only going to be skipped (no `.coderabbit.yaml`) wait behind unrelated `test` runs
+ * for tens of minutes, and a real one wait for capacity it never used. Decided from the
+ * interpreter registry, never from a slot name, so a new CodeRabbit-shaped slot follows.
+ */
+export function checkTakesSlot(slot: WorkflowCheckSlot): boolean {
+  return WORKFLOW_COMMAND_INTERPRETERS[slot] !== "coderabbit";
+}
+
 export const WORKFLOW_COMMAND_FAILURE_POLICIES = ["skip", "block"] as const;
 export type WorkflowCommandFailurePolicy =
   (typeof WORKFLOW_COMMAND_FAILURE_POLICIES)[number];
@@ -3714,7 +3729,22 @@ export interface WorkflowPolicy {
    * cannot trust a repository by starting in it. Operator-only, like the allowlist itself.
    */
   autoTrustRepos: boolean;
+  /**
+   * How many check Commands (typecheck, lint, test and any other local build) the daemon runs at
+   * once, across every run. Further checks wait their turn in the order they asked.
+   *
+   * A machine property, so it is the operator's to tune: a workstation that builds comfortably
+   * three at a time should not queue at two, and one that struggles with two should be able to
+   * say so. Each running check also holds a pooled worktree that dispatched sessions draw from,
+   * which is the other reason to stay modest. A CodeRabbit review is not counted - its work
+   * runs on the vendor's side. Applies without a restart: a raise admits waiting checks within
+   * a second, and a lowering lets running ones finish.
+   */
+  checkConcurrency: number;
 }
+
+/** The bounds `checkConcurrency` accepts. The ceiling is generous; pool capacity is the real limit. */
+export const WORKFLOW_CHECK_CONCURRENCY_LIMITS = { min: 1, max: 16 } as const;
 
 /**
  * Policy PLUS the legacy flat command projection: the shape `/api/workflows/config` still
@@ -3777,6 +3807,8 @@ export const DEFAULT_WORKFLOW_POLICY: WorkflowPolicy = {
   checksEnabled: true,
   // See the field: on for a fresh install; a stored policy from before it existed reads it as off.
   autoTrustRepos: true,
+  // Two, as it was when this was a constant: an upgrade changes nothing until the operator does.
+  checkConcurrency: 2,
 };
 
 /** The default policy under the legacy wire shape: no commands, because none are stored. */
@@ -4112,6 +4144,8 @@ export interface WorkflowCheckOutcome {
    * only an execution that proved nothing about the change.
    */
   misfitSignal?: string | null;
+  /** Repository-relative working directory recorded by the Command executor. */
+  workingSubpath?: string;
   exitCode: number | null;
   /** Bounded and tail-biased: a failure's last lines are the useful ones. */
   output: string;
@@ -5098,12 +5132,25 @@ export interface WorkflowPersonaRejection {
   };
 }
 
+export const WORKFLOW_EXECUTION_FAILURE_KINDS = ["command_timeout", "judge_provider"] as const;
+export type WorkflowExecutionFailureKind = typeof WORKFLOW_EXECUTION_FAILURE_KINDS[number];
+
+export function disabledWorkflowMembers(run: { disabledNodeIds?: readonly string[] }): readonly string[] {
+  return run.disabledNodeIds ?? [];
+}
+
+export function wasWorkflowMemberDisabled(attempt: Pick<WorkflowNodeAttempt, "output"> | undefined): boolean {
+  const output = attempt?.output;
+  return !!output && typeof output === "object" && !Array.isArray(output) && output.disabled === true;
+}
+
 export interface WorkflowNodeAttempt {
   id: WorkflowNodeAttemptId;
   submissionId: WorkflowSubmissionId;
   nodeId: string;
   attempt: number;
   state: WorkflowNodeAttemptState;
+  failureKind?: WorkflowExecutionFailureKind | null;
   persona: PersonaSnapshot | null;
   /**
    * The action this attempt is executing, copied from the run's immutable version.
@@ -5371,7 +5418,7 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
     diffTruncated: boolean;
     coderabbit?: CodeRabbitConfigSnapshot;
     localInspectorEnabled?: boolean;
-    localInspectorPolicy?: "automatic-v1";
+    localInspectorPolicy?: "automatic-v1" | "reviewer-v1";
     workingTreeDirty: boolean;
     workingTreeStatus: string[];
     workingTreeStatusTruncated: boolean;
@@ -5697,6 +5744,11 @@ export interface InspectorProgress {
 }
 
 export interface WorkflowRunDetail {
+  stageExceptions?: import("./workflow-stage-exceptions.ts").WorkflowStageException[];
+  stageExceptionFreshnessKnown?: boolean;
+  coverage?: ReturnType<typeof import("./workflow-stage-exceptions.ts").workflowCoverage>;
+  /** Requested by the selected Inbox card, never carried by a run summary. */
+  stageLedger?: import("./workflow-stage-ledger.ts").WorkflowStageLedger;
   inspectorProgress?: InspectorProgress;
   repositoryReview?: {
     queries: number;

@@ -3,6 +3,7 @@ export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as c
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const WORKFLOW_INBOX_CARDS_FLAG_ID = "workflow-inbox-cards" as const;
+export const WORKFLOW_STAGE_LEDGER_FLAG_ID = "workflow-inbox-stage-ledger" as const;
 export const WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID = "workflow-infrastructure-auto-retry" as const;
 export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as const;
 export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
@@ -21,6 +22,7 @@ import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
 // The shipped registry also exports these ids; the private builds that substitute it keep the export.
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
+export const CODE_BLOCK_COPY_FLAG_ID = "code-block-copy" as const;
 export const TASK_SHAPING_FLAG_ID = "task-shaping" as const;
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
@@ -31,6 +33,7 @@ export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
 export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
 export const GEMINI_INTEGRATION_FLAG_ID = "gemini-integration" as const;
 export const GITHUB_KIND_MAPPING_EDITOR_FLAG_ID = "github-kind-mapping-editor" as const;
+export const TASK_SOURCE_SYNC_REVIEW_FLAG_ID = "task-source-sync-review" as const;
 export const HERDR_DESKTOP_FLAG_ID = "herdr-desktop" as const;
 export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;

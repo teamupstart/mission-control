@@ -1,3 +1,4 @@
+import { WorkflowLedgerEvidenceStateSchema, WorkflowStageLedgerSchema } from "./workflow-stage-ledger.ts";
 import { z } from "zod";
 import { HEADLESS_MODE_FLAG_ID } from "./feature-flag-registry.ts";
 import { PLAN_DECISION_LIMITS } from "./plan-decision-limits.ts";
@@ -377,15 +378,18 @@ export const HomeDispatchDecisionFormSchema = z.object({
 });
 export type HomeDispatchDecisionForm = z.infer<typeof HomeDispatchDecisionFormSchema>;
 
+export const SCOPED_STAGE_FIX_CONTRACT = "scoped-stage-v1";
+export const SCOPED_STAGE_FIX_UPDATE = "Update the session client to choose this scoped workflow fix.";
+export const scopedStageFixNode = (id: string): string | undefined => /^(?:skip-stage|retry-stage):([\s\S]+)$/.exec(id)?.[1];
+export const isScopedStageFix = (id: string): boolean => scopedStageFixNode(id) !== undefined;
+
 /**
- * One recovery fix a workflow run offers, in the order and words of the shared move builder. `requestId` is
- * the identity the daemon offered: a client runs a fix by sending back its `id` and `requestId`,
- * and nothing else names it. `runnable` is false for a move only the dashboard can perform, with
- * the plain-English `reason`.
+ * One recovery fix in the order and words of the shared move builder. The daemon identifies
+ * runnable fixes by the offered `id` and `requestId`. Read-only offers carry a plain reason.
  */
 export const HomeDispatchFixSchema = z.object({
   id: Text,
-  /** Absent for a fix only the dashboard can run, which has nothing to send. */
+  /** Absent when this client cannot run the fix. */
   requestId: Text.optional(),
   role: z.enum(["primary", "alternative"]),
   input: z.enum(["grant-count", "evidence-packet"]).nullable().optional(),
@@ -402,6 +406,8 @@ export const HomeDispatchFixSchema = z.object({
     requirePhrase: z.string().optional(),
   }).nullable(),
   runnable: z.boolean(),
+  /** Echo this version when choosing a scoped fix that the client can disclose in full. */
+  contract: z.string().optional(),
   reason: z.string().optional(),
   /** A grant fix only: the rounds it adds by default, and the range a client may ask for. */
   grant: z.object({ suggested: Count, min: Count, max: Count }).optional(),
@@ -414,7 +420,7 @@ export type HomeDispatchFix = z.infer<typeof HomeDispatchFixSchema>;
  * instead of reporting a failure.
  */
 export const HOME_DISPATCH_FIX_REFUSALS = [
-  "stale", "not_offered", "dashboard_only", "outside_repository", "bad_count", "phrase_required", "refused",
+  "stale", "not_offered", "dashboard_only", "outside_repository", "bad_count", "phrase_required", "client_update_required", "refused",
 ] as const;
 export type HomeDispatchFixRefusal = (typeof HOME_DISPATCH_FIX_REFUSALS)[number];
 
@@ -425,6 +431,7 @@ export const HomeDispatchFixRequestSchema = z.object({
   runId: Text,
   fixId: Text,
   requestId: Text,
+  contract: z.string().optional(),
   /** Read as a count only for a grant. Validated by the route so a bad one gets a plain reason. */
   rounds: z.unknown().optional(),
   confirmPhrase: z.string().optional(),
@@ -437,6 +444,7 @@ export const HomeDispatchFixResultSchema = z.object({
   runId: Text,
   /** True when this request had already run: nothing was applied a second time. */
   idempotent: z.boolean(),
+  receipt: Text.optional(),
   /** The rounds a grant added, as recorded by the first request. */
   rounds: Count.optional(),
   status: z.enum(WORKFLOW_RUN_STATUSES),
@@ -509,6 +517,10 @@ export const HomeDispatchInboxItemSchema = z.object({
     stages: z.array(HomeDispatchStageSchema).optional(),
     /** Index into `stages` of the stage the run is on; null when every stage has settled. */
     stageIndex: Count.nullable().optional(),
+    stageLedger: WorkflowStageLedgerSchema.optional(),
+    coverageNotice: Text.optional(),
+    coverageCounts: z.object({ earned: Count, carried: Count, failed: Count, skipped: Count, unrun: Count }).optional(),
+    stageLedgerState: WorkflowLedgerEvidenceStateSchema.optional(),
     checks: z.array(z.object({
       name: z.string(),
       state: z.enum(["passed", "running", "failed", "pending"]),
@@ -681,6 +693,7 @@ export type HomeDispatchInbox = z.infer<typeof HomeDispatchInboxSchema>;
 
 /** `GET /dispatch/inbox`: `repo` is a path, or `*` for a `cli` caller (`mctl get tasks --all`). */
 export const HomeDispatchInboxQuerySchema = z.object({
+  fixContract: z.string().optional(),
   repo: z.string().optional(),
   session: z.string().optional(),
 });
@@ -782,6 +795,8 @@ export const HomeDispatchDraftCreateSchema = z.object({
   kind: z.enum(TASK_KINDS),
   workflowId: z.string().optional(),
   repo: z.string().optional(),
+  /** Optional work stream (`"default"`, `null`, an open stream id, or an open stream name). */
+  workStream: z.string().min(1).nullable().optional(),
   words: z.string().optional(),
   context: z.string().optional(),
   /** The agent to run on; omitted follows the kind's configured agent. */
@@ -797,6 +812,7 @@ export const HomeDispatchDraftUpdateSchema = z.object({
   kind: z.enum(TASK_KINDS).optional(),
   workflowId: z.string().optional(),
   repo: z.string().optional(),
+  workStream: z.string().min(1).nullable().optional(),
   words: z.string().optional(),
   context: z.string().optional(),
   agent: z.enum(AGENT_TYPES).optional(),
@@ -826,6 +842,10 @@ export const HomeDispatchDraftSummarySchema = z.object({
   /** The agent and model the draft will run on, when the draft names them. */
   agent: z.enum(AGENT_TYPES).optional(),
   model: z.string().optional(),
+  /** Present when Work streams is enabled: the selected stream id (`null` for Default) and display name/colour. */
+  workStreamId: z.string().nullable().optional(),
+  workStreamName: z.string().optional(),
+  workStreamColor: z.string().nullable().optional(),
 });
 export type HomeDispatchDraftSummary = z.infer<typeof HomeDispatchDraftSummarySchema>;
 
@@ -1434,6 +1454,16 @@ export const HomeDispatchLauncherAfterWorkSchema = z.object({
   needsLive: z.boolean(),
 });
 
+export const HomeDispatchLauncherWorkStreamSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  color: z.string().min(1),
+  colorName: z.string().min(1),
+  active: z.number().int().nonnegative(),
+  needsYou: z.number().int().nonnegative(),
+});
+export type HomeDispatchLauncherWorkStream = z.infer<typeof HomeDispatchLauncherWorkStreamSchema>;
+
 export const HomeDispatchLauncherChoicesResponseSchema = z.object({
   kind: z.enum(TASK_KINDS),
   kindLabel: z.string(),
@@ -1445,6 +1475,8 @@ export const HomeDispatchLauncherChoicesResponseSchema = z.object({
   agents: z.array(HomeDispatchLauncherAgentSchema),
   /** Live delivery is on for the machine now. */
   liveEnabled: z.boolean(),
+  /** Present when Work streams is enabled: every open stream across pages (Default is prepended in the step). */
+  workStreams: z.array(HomeDispatchLauncherWorkStreamSchema).optional(),
 });
 export type HomeDispatchLauncherChoicesResponse = z.infer<typeof HomeDispatchLauncherChoicesResponseSchema>;
 

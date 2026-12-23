@@ -1,13 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
+import { submissionDetails } from "../archives/submission-recovery.ts";
+import { absentSlotIdentity } from "./marker.ts";
 import { taskRepoRefs } from "@shared/task-repos.ts";
+import { isTerminalTask } from "@shared/task-status.ts";
+import type { Task } from "@shared/types.ts";
 import {
   parseCleanupIssueId, slotCleanupIssueId, taskCleanupIssueId,
   RecoveryIssueSchema, type CleanupCase, type RecoveryIssue, type WorktreeCleanupIssue,
 } from "@shared/worktree-automatic-cleanup.ts";
 import { taskResourceGeneration } from "../task-resource-generation.ts";
-import type { ArchiveCaptureJob } from "../archives/capture-store.ts";
+import { captureSourceRepos, type ArchiveCaptureJob, type ArchiveRepoSlot } from "../archives/capture-store.ts";
 import type { SweepFacts } from "./automatic-cleanup.ts";
 import {
   finishIssues, mapLimit, NO_PULL_REQUEST, slotOwnerTaskId, taskIssueDraft,
@@ -15,10 +19,21 @@ import {
 } from "./cleanup-attention.ts";
 import { runReadOnlyWorktreeGit } from "./cleanup-preview-facts.ts";
 
-export type CaptureObligation = Pick<ArchiveCaptureJob, "operationKey" | "taskId" | "repos" | "title" | "scope" | "status">;
+export type CaptureObligation = Pick<ArchiveCaptureJob, "operationKey" | "taskId" | "repos" | "title" | "scope" | "status"> & Partial<ArchiveCaptureJob>;
 
 function digest(...parts: unknown[]): string {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+}
+
+function archiveIdentity(job: CaptureObligation, source: ArchiveRepoSlot | null) {
+  const identity = ["archive", job.operationKey];
+  if (source && !source.primary && !job.scope) identity.push(source.slot);
+  return identity;
+}
+
+export function matchesArchiveCase(job: ArchiveCaptureJob, path: string, caseId: string) {
+  return captureSourceRepos(job).some(source => source.root === path &&
+    digest("case", digest(...archiveIdentity(job, source))) === caseId);
 }
 
 async function directory(path: string) {
@@ -57,6 +72,7 @@ async function observe(path: string, git: ReturnType<typeof inventory> | null): 
       if (error.code === "ENOENT") return null;
       throw error;
     });
+    if (!physical && ((await readdir(parent)).includes(basename(path)) || await realpath(parent) !== resolve(parent))) return uncertain;
     if (before !== await directory(parent)) return uncertain;
     if (!listing) return { ...uncertain, physical };
     const registered = listing.paths.has(actual);
@@ -67,6 +83,41 @@ async function observe(path: string, git: ReturnType<typeof inventory> | null): 
   } catch {
     return uncertain;
   }
+}
+
+export async function verifiedMissingCheckout(path: string, repoRoot: string, expected: string) {
+  const observed = await observe(path, inventory(repoRoot).catch(() => null));
+  return observed.presence === "missing" && observed.repository === expected;
+}
+
+function sourceReference(task: Task | undefined, path: string) {
+  return task && taskRepoRefs(task).find(ref => ref.worktreePath === path);
+}
+
+type ObservedPool = NonNullable<SweepFacts["pools"]>[number];
+
+function verifiedPoolAbsence(path: string, pool: ObservedPool | null | undefined) {
+  return !!pool?.poolPath && !!absentSlotIdentity(pool.poolPath, pool.id, path);
+}
+
+/** Startup observes one source at a time. The sweep reuses its inventory and
+ * pool observations. Both require a current task reference to create a hold,
+ * but an existing hold survives the subsequent release of that reference. */
+export function canHoldMissingSource(job: ArchiveCaptureJob, task: Task | undefined, path: string,
+  observation: Observation, slot: SweepFacts["slots"][number] | null | undefined,
+  pool: ObservedPool | null | undefined) {
+  if (!task || task.id !== job.taskId || !isTerminalTask(task.status) || job.kind !== "scout" ||
+      job.status !== "failed" || !job.submission || !observation.presence.startsWith("missing")) return false;
+  const ref = sourceReference(task, path);
+  if (!ref) return false;
+  if (ref.provider !== "mission") return !slot;
+  return !!ref.worktreeLeaseId && slot?.activeLeaseId === ref.worktreeLeaseId &&
+    pool?.id === slot.poolId && verifiedPoolAbsence(path, pool);
+}
+
+export async function observeCaptureSource(task: Task, path: string) {
+  const ref = sourceReference(task, path);
+  return ref && observe(path, inventory(ref.repoRoot).catch(() => null));
 }
 
 function family(draft: CleanupIssueDraft): CleanupCase["blocker"] {
@@ -89,6 +140,7 @@ export function asDraft(issue: WorktreeCleanupIssue): CleanupIssueDraft {
 export async function classifyCleanupCases(
   drafts: CleanupIssueDraft[], facts: SweepFacts, captures: readonly CaptureObligation[],
   prior: readonly WorktreeCleanupIssue[], pending?: ReadonlyMap<string, CleanupCase>,
+  hold?: (job: ArchiveCaptureJob) => ArchiveCaptureJob | null,
 ) {
   const tasks = new Map(facts.tasks.map(task => [task.id, task]));
   const slots = new Map(facts.slots.map(slot => [slot.id, slot]));
@@ -99,13 +151,13 @@ export async function classifyCleanupCases(
   };
   // Retention reports the task-wide archive gate. The failed job's frozen
   // manifest, not today's task paths, determines which sources it covers.
+  const jobs = new Map<string, ArchiveCaptureJob>();
   const archiveOwners = new Set<string>();
   const previous = new Map(prior.map(issue => [issue.recovery?.resource, issue]));
   for (const job of captures) {
     if (!job.taskId) continue;
     const task = tasks.get(job.taskId);
-    const refs = task ? taskRepoRefs(task) : [];
-    const captureSources = job.scope ? job.repos.filter(repo => repo.slot === job.scope?.slot) : job.repos;
+    const captureSources = captureSourceRepos(job);
     const reason = "Archive incomplete. The original capture still needs its source.";
     const draft: CleanupIssueDraft = task ? taskIssueDraft(task, "task-checkout", reason, NO_PULL_REQUEST, null) : {
       id: taskCleanupIssueId(job.taskId), targetKind: "task-checkout", sweepClass: "task-checkout",
@@ -115,16 +167,16 @@ export async function classifyCleanupCases(
     // Keep existing primary and scoped decisions. Additional unscoped sources
     // use their stable repository slots, even if the manifest is reordered.
     for (const source of captureSources.length ? captureSources : [null]) {
-      const identity = ["archive", job.operationKey];
-      if (source && !source.primary && !job.scope) identity.push(source.slot);
+      const identity = archiveIdentity(job, source);
       const path = source?.root ?? "";
       const resource = digest(...identity);
+      if (job.submission) jobs.set(resource, job as ArchiveCaptureJob);
       const recorded = previous.get(resource);
       // A first attempt is not a failure. Retain a failed source through
       // retries until the store confirms publication or deletion.
       if (job.status !== "failed" && !recorded && !pending?.has(resource)) continue;
       archiveOwners.add(job.taskId);
-      const ref = refs.find(repo => repo.worktreePath === path);
+      const ref = sourceReference(task, path);
       const repoRoot = ref?.repoRoot ?? (recorded?.path === path ? recorded.repoRoot : null);
       add({ ...draft, path, repoRoot, repoName: repoRoot ? basename(repoRoot) : source?.label ?? null,
         sweepClass: ref?.worktreeLeaseId ? "pool-lease" : "task-checkout",
@@ -178,6 +230,12 @@ export async function classifyCleanupCases(
       observation.presence = "unknown";
       observation.repository = old.repository;
     }
+    const slot = draft.targetKind === "pool-slot" ? slots.get(parseCleanupIssueId(draft.id)?.key ?? "") : undefined;
+    const nativeSlot = slot ?? facts.slots.find(row => row.path === path);
+    const nativePool = nativeSlot && facts.pools?.find(p => p.id === nativeSlot.poolId);
+    if (nativePool?.poolPath && observation.presence.startsWith("missing") && !verifiedPoolAbsence(path, nativePool)) {
+      observation.presence = "unknown";
+    }
     const blocker = family(draft);
     const archive = blocker === "archive";
     const physical = observation.physical ?? old?.physical ?? null;
@@ -191,6 +249,13 @@ export async function classifyCleanupCases(
     const incident = old ? old.incident : randomUUID();
     const locked = draft.ownership.kind === "task" && !draft.ownership.terminal;
     const missing = observation.presence.startsWith("missing");
+    const job = jobs.get(resource);
+    const held = job?.sourceUnavailable ? job :
+      job?.taskId && canHoldMissingSource(job, tasks.get(job.taskId), path, observation, nativeSlot, nativePool)
+        ? hold?.(job) : null;
+    const submission = held ? submissionDetails(held) : undefined;
+    const repair = slot && slot.activeLeaseId && slot.activeOwnerKind === "task" && slot.state === "quarantined"
+      && observation.presence === "missing" && draft.ownership.kind === "task";
     const actionability = locked ? "locked" : archive ? "recover" : missing ? "repair" : "inspect";
     // A failed manifest read carries the last operation. A newly observed
     // operation is material even when Git cannot verify the checkout.
@@ -217,7 +282,10 @@ export async function classifyCleanupCases(
         ? old.occurrence : digest(old.occurrence, materialFingerprint);
     }
     const id = digest(caseId, generation);
-    cases.set(id, { caseId, generation, incident, occurrence, sourceId: draft.id, presence: observation.presence,
+    cases.set(id, {
+      ...(!locked && repair && { recoveryAction: "repair" as const }),
+      ...(!locked && submission && { submission, recoveryAction: "recover" as const }),
+      caseId, generation, incident, occurrence, sourceId: draft.id, presence: observation.presence,
       ...(observation.presence === "unknown" && confirmedPresence && { confirmedPresence }),
       ...(occurrence !== materialFingerprint && { materialFingerprint }),
       physical, repository, resource, blocker, ...(holdingState && { holdingState }), actionability, previewKnown: false });

@@ -73,7 +73,8 @@ import { ShippingSettingsPanel } from "./ShippingSettingsPanel.tsx";
 import { useShipping } from "../useShipping.ts";
 import { HarnessesPanel } from "./HarnessesPanel.tsx";
 import { WorktreeSettingsPanel } from "./WorktreeSettingsPanel.tsx";
-import { TaskSourcesPanel } from "./TaskSourcesPanel.tsx";
+import { TaskSourcesPanel, type TaskSourceReassignHighlight } from "./TaskSourcesPanel.tsx";
+import type { WorkStreamsPickerContext } from "./work-streams/WorkStreamCombobox.tsx";
 import { StandingInstructionsPanel } from "./StandingInstructionsPanel.tsx";
 import { ConductorPanel } from "./ConductorPanel.tsx";
 import { TrustPanel } from "./TrustPanel.tsx";
@@ -329,6 +330,8 @@ export function SettingsPage({
   onReturnToInbox,
   voiceNavigation,
   jump = null,
+  workStreams,
+  taskSourceReassignHighlight = null,
 }: {
   /** Settings > Reports' muted agents, App's because the event stream holds them (`report_mutes`). */
   reportMutes?: readonly ReportMute[];
@@ -444,6 +447,10 @@ export function SettingsPage({
    * not a location worth a history entry.
    */
   jump?: { anchor: string; nonce: number } | null;
+  /** Shared Work streams catalogue for Settings > Task sources when the preview flag is on. */
+  workStreams?: WorkStreamsPickerContext;
+  /** Reassignment highlight when Settings > Task sources was opened from a Work stream Delete refusal. */
+  taskSourceReassignHighlight?: TaskSourceReassignHighlight | null;
 }): React.JSX.Element {
   // A category this build does not offer (Conductor, while the ai-conductor integration is
   // hidden), or one whose feature flag is off, renders the default panel, so no caller can
@@ -798,7 +805,7 @@ export function SettingsPage({
       case "skills":
         return <SkillsPanel state={skills} />;
       case "harnesses":
-        return <HarnessesPanel state={harnesses} setup={setup.view} />;
+        return <HarnessesPanel state={harnesses} setup={setup} />;
       case "tasks":
         return (
           <TaskSettingsPanel
@@ -811,7 +818,15 @@ export function SettingsPage({
       case "worktrees":
         return <WorktreeSettingsPanel state={worktrees} />;
       case "task-sources":
-        return <TaskSourcesPanel state={taskSources} />;
+        return (
+          <TaskSourcesPanel
+            state={taskSources}
+            workStreams={workStreams}
+            jumpAnchor={unhandledJump?.anchor ?? null}
+            jumpRequestId={unhandledJump?.id ?? null}
+            reassignHighlight={taskSourceReassignHighlight}
+          />
+        );
       case "standing-instructions":
         return <StandingInstructionsPanel state={standingInstructions} />;
       case "voice":

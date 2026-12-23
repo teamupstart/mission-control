@@ -223,7 +223,7 @@ test("a model with no --agent is matched across providers and the daemon pairs i
 // ---- 4. an unknown kind, workflow or model exits 2 before any create request, with a did-you-mean ----
 
 test("an unknown kind, workflow or model exits 2 before any create request, with a did-you-mean", async () => {
-  for (const [flag, value, hint] of [["--kind", "shpi", "Did you mean ship"], ["--after-work", "nightly-audt", "Did you mean nightly-audit"], ["--model", "opus 5.6", "Did you mean"]] as const) {
+  for (const [flag, value, hint] of [["--kind", "shpi", "Did you mean ship"], ["--after-work", "nightly-audt", "Did you mean nightly-audit"], ["--model", "opus 5.66", "Did you mean"]] as const) {
     const state = daemon();
     const { io, stderr } = harness(state);
     assert.equal(await run.run(["x", flag, value, ...(flag === "--model" ? ["--agent", "claude"] : [])], io), 2, flag);

@@ -1,3 +1,7 @@
+import { ArchiveCaptureStore } from "./archives/capture-store.ts";
+import { verifiedMissingCheckout } from "./worktrees/cleanup-cases.ts";
+import { absentSlotIdentity } from "./worktrees/marker.ts";
+import { isTerminalTask } from "@shared/task-status.ts";
 import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { type ManagedEpisode, endManagedEpisode, endManagedEpisodeInTransaction, joinEpisodeLauncher, holdManagedShutdown, cancelAbandonedPreparations, activeManagedEpisodes, managedDeparture, episodeForTask, reconcileManagedReceipt, settleAbandonedManagedReceipt, runtimeDeparted, confirmManagedShutdown, managedEpisode, recordProvisionalCompletion, recordEpisodeDelivery } from "./managed-episodes.ts";
 import { underTestRunner } from "./util/test-runner.ts";
@@ -181,6 +185,7 @@ import {
   getTask as getDurableTask,
   getTaskSessionClosure,
   getTaskWorktreeRetention,
+  deleteTaskWorktreeRetention,
   taskOwesWorktreeReturn,
   holdTaskWorktreeRetention,
   listTaskSessionClosures,
@@ -3927,6 +3932,29 @@ export class TaskManager {
    * `creationPolicy` carries the pair already resolved for route preflight; other creators
    * resolve it here once, after any durable producer recovery.
    */
+  /**
+   * Narrow creation entry for automated producers (Recurring Missions and Task Sources)
+   * that supply only task input, optional internal occurrence metadata, and optional work
+   * stream targeting without positional dispatch/policy parameters.
+   */
+  createAutomatedTask(
+    input: CreateTaskInput,
+    options?: {
+      internal?: InternalCreateOptions;
+      workStream?: TaskWorkStreamSource;
+    },
+  ): Task {
+    return this.create(
+      input,
+      options?.internal,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      options?.workStream,
+    );
+  }
+
   create(
     input: CreateTaskInput,
     internal?: InternalCreateOptions,
@@ -8071,7 +8099,7 @@ export class TaskManager {
       }
       const settled = (task: Task) => (task.status === "done" && task.completedAt !== null) ||
         ((task.status === "failed" || task.status === "cancelled") && task.sessionId === null);
-      if (!settled(original)) continue;
+      if (!settled(original) || new ArchiveCaptureStore().heldForTask(original.id)) continue;
       const generation = taskResourceGeneration(original);
       const current = () => {
         const task = getDurableTask(owner.taskId);
@@ -8138,6 +8166,79 @@ export class TaskManager {
     }
   }
 
+  async withArchiveRecovery(taskId: string, path: string, publish: () => Promise<boolean>) {
+    const task = getDurableTask(taskId);
+    return this.withCleanupReservation(taskId, false, async () => {
+      using reservation = reserveWorktreeCleanup([path]);
+      if (!reservation || transferForTask(taskId) || (task && (!isTerminalTask(task.status) || task.sessionId ||
+          this.backgroundWorktreeUseBlocker(task, [path])))) return false;
+      return await publish();
+    }, task ?? undefined);
+  }
+
+  async repairMissingSlot(slot: WorktreeSlotRow, repository: string, repositoryIdentity: string,
+    commit: boolean, reviewed: () => boolean): Promise<boolean> {
+    const key = slot.activeOwnerKey;
+    const leaseId = slot.activeLeaseId;
+    const owner = key && taskOwner(key);
+    if (!owner || !key || !leaseId) return false;
+    const original = getDurableTask(owner.taskId);
+    const pool = this.worktrees.store.poolForSlot(slot.id);
+    const marker = pool && absentSlotIdentity(pool.poolPath, pool.id, slot.path);
+    if (!original || !marker || !isTerminalTask(original.status) || original.sessionId ||
+        (original.terminalResourceId && !original.homeName)) return false;
+    const generation = taskResourceGeneration(original);
+    const current = () => {
+      const task = getDurableTask(owner.taskId);
+      if (!task || task.status !== original.status || taskResourceGeneration(task) !== generation ||
+          taskOwesWorktreeReturn(task) || transferForTask(task.id) || !reviewed()) return false;
+      const db = openDb();
+      const [match] = exactTaskSlots(db, task, slot.id);
+      if (!match || match.leaseId !== leaseId || match.position !== owner.position || match.path !== slot.path) return false;
+      const ledger = getTaskWorktreeRetention(task.id);
+      if (ledger && (ledger.generation !== generation || ledger.claimToken || ledger.cleanupState === "claimed")) return false;
+      if (db.prepare("SELECT 1 FROM workflow_check_leases WHERE lease_id=? AND cleanup_state IN ('held','returning')").get(leaseId)) return false;
+      const episode = taskWorkEpisodeForTask(task.id);
+      if (db.prepare(`SELECT 1 FROM workflow_runs r JOIN workflow_bindings b ON b.id = r.binding_id
+          WHERE (b.session_id = ? OR b.session_cwd = ? OR b.note_key = ?)
+            AND r.status NOT IN (${WORKFLOW_RUN_TERMINAL_STATUSES.map(() => "?").join(", ")}) LIMIT 1`)
+        .get(episode?.sessionId ?? null, slot.path, episode?.agentSessionId ?? null, ...WORKFLOW_RUN_TERMINAL_STATUSES)) return false;
+      return !this.backgroundWorktreeUseBlocker(task, [slot.path]);
+    };
+    return this.withCleanupReservation(original.id, false, async () => {
+      using reservation = reserveWorktreeCleanup([slot.path]);
+      if (!reservation || !current()) return false;
+      return await this.worktrees.repairAbsentTaskSlot({
+        slotId: slot.id, path: slot.path, expectedVersion: slot.version, leaseId, ownerKey: key,
+        repository, marker, commit,
+        verifyMissing: async () => {
+          if (original.homeName && await homeAlive(original.homeName, configuredTerminalDeps, original.homeBackend ?? null,
+              original.terminalResourceId) !== false && !await this.terminalHomeProvedAbsent(original)) return false;
+          // A registration can appear while terminal verification is in flight.
+          return verifiedMissingCheckout(slot.path, repository, repositoryIdentity);
+        },
+        handoff: {
+          current,
+          releaseInTransaction: db => {
+            const task = getDurableTask(original.id)!;
+            const now = Date.now();
+            new ArchiveCaptureStore(db).holdRepairedSource(task.id, slot.path);
+            const cleared = releasedTaskResources(task, [slot.path]);
+            const settled = { ...task, ...(owner.position === 0 ? cleared : {}),
+              extraRepos: task.extraRepos.map((entry, index) =>
+                index + 1 === owner.position ? cleared.extraRepos[index]! : entry), updatedAt: now };
+            const result = applyTaskSettlementInTransaction(db, { settled, expectedStatus: original.status,
+              expectedGeneration: generation, now });
+            if (!result.applied || taskRepoRefs(getDurableTask(task.id)!).some(ref =>
+              ref.worktreeLeaseId === leaseId || ref.worktreePath === slot.path)) throw new Error("Lease settlement failed");
+            if (!taskHoldsCleanupResources(settled)) deleteTaskWorktreeRetention(task.id);
+            return () => this.registry.publishPersistedTask(result.task ?? settled, result.displaced);
+          },
+        },
+      });
+    }, original);
+  }
+
   /** Account for all tracked users and durable reservations before observing a departure. */
   backgroundWorktreeUseBlocker(task: Task, paths = this.cleanupPaths(task)): string | null {
     if (managedCheckoutHeld(task, paths)) return "Managed episode holds this checkout for guarded recovery";
@@ -8150,16 +8251,25 @@ export class TaskManager {
     if (task.sessionId && this.supervisor?.handleFor(task.sessionId)) return "task session runtime is still present";
     if (task.hibernation || this.completing.has(task.id) || this.pipelineRecoveries.has(task.id) ||
         worktreeUseReservedIn(paths)) return "checkout is reserved for another operation";
+    return this.checkoutPathUseBlocker(paths, task);
+  }
+
+  leftoverUseBlocker(path: string): string | null {
+    if (!this.registry.sessionsObserved()) return "session discovery has not completed";
+    return this.checkoutPathUseBlocker([canonicalWorktreePath(path)]);
+  }
+
+  private checkoutPathUseBlocker(paths: string[], task?: Task): string | null {
     const { sessions, hiddenCwds } = this.registry.worktreeSessionInventory();
     return checkoutUseBlocker({
-      taskId: task.id,
+      taskId: task?.id ?? "",
       paths,
       sessions: sessions.map((session) => ({
-        id: session.id, ownsTask: this.sessionOwnsTaskResources(session, task), paths: this.sessionCheckoutPaths(session),
+        id: session.id, ownsTask: !!task && this.sessionOwnsTaskResources(session, task), paths: this.sessionCheckoutPaths(session),
       })),
-      episodeSessionId: taskWorkEpisodeForTask(task.id)?.sessionId ?? null,
+      episodeSessionId: task ? taskWorkEpisodeForTask(task.id)?.sessionId ?? null : null,
       hiddenCwds: [...hiddenCwds].map(canonicalWorktreePath),
-      otherTasks: this.registry.listTasks().filter((other) => other.id !== task.id).map((other) => this.taskReservedPaths(other)),
+      otherTasks: this.registry.listTasks().filter((other) => other.id !== task?.id).map((other) => this.taskReservedPaths(other)),
       sdkSessions: listSdkSessions().filter((row) =>
         row.status === null || row.status === "hibernated" || sdkSessionIsLive(row) ||
         this.supervisor?.handleFor(row.id) || sessions.some((session) => session.id === row.id))

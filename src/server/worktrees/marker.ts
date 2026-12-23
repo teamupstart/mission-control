@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { access, link, lstat, mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
@@ -9,6 +9,25 @@ export const WORKTREE_POOL_MARKER_VERSION = 1;
 export interface WorktreePoolMarker {
   schemaVersion: typeof WORKTREE_POOL_MARKER_VERSION;
   poolId: string;
+}
+
+/** Pin both directories and the marker for an absent-slot review. ENOENT
+ * on the leaf alone cannot distinguish a missing parent or detached volume. */
+export function absentSlotIdentity(poolPath: string, poolId: string, path: string): string | null {
+  try {
+    const file = join(poolPath, WORKTREE_POOL_MARKER);
+    const marker = lstatSync(file, { bigint: true });
+    if (!marker.isFile() || marker.size > 4096n || parseMarker(readFileSync(file, "utf8"))?.poolId !== poolId) return null;
+    const identity = [poolPath, dirname(path)].map(dir => {
+      const stat = lstatSync(dir, { bigint: true });
+      if (!stat.isDirectory() || realpathSync(dir) !== dir || stat.dev !== marker.dev) throw new Error("unverified parent");
+      return [String(stat.dev), String(stat.ino)];
+    });
+    if (lstatSync(path, { throwIfNoEntry: false })) return null;
+    return JSON.stringify([identity, String(marker.ino), String(marker.ctimeNs)]);
+  } catch {
+    return null;
+  }
 }
 
 function parseMarker(raw: string): WorktreePoolMarker | null {

@@ -3,6 +3,7 @@ import test from "node:test";
 import { spansText } from "../src/mod/pane/roles.ts";
 import { groupInbox, type InboxTab } from "../src/modv2/hooks/inbox-model.ts";
 import { inboxNodes, type ChatSnapshot, type InboxActions, type InboxNode, type InboxSnapshot } from "../src/modv2/hooks/inbox-view.ts";
+import { proposeFix } from "../src/modv2/hooks/workflow-fix-tool.ts";
 import { inbox, item, resident, run } from "./helpers/modv2-inbox-fixtures.ts";
 
 const followed: string[] = [];
@@ -155,6 +156,24 @@ test("The Needs you and Residents tabs draw their own cards", () => {
   assert.ok(needs.includes("  Delete the shim?"));
   assert.ok(!needs.some((line) => line.includes("fix-auth-bug")));
   assert.ok(listOn("residents").includes("[◌ Librarian]"));
+});
+
+test("The headless pane and conversation diagnosis display each coverage count", () => {
+  const notice = "Reduced coverage · Build was skipped by the operator after round 2.";
+  const counts = "1 earned · 2 carried · 3 failed · 4 skipped · 5 unrun";
+  const task = item({ taskId: "reduced-coverage", title: "Review with reduced coverage", state: "blocked", inThisRepo: true,
+    run: run({ status: "blocked", blockedReason: "A required check failed", coverageNotice: notice,
+      coverageCounts: { earned: 1, carried: 2, failed: 3, skipped: 4, unrun: 5 } }) });
+  const reading = inbox([task], [task.taskId]);
+  const sections = groupInbox(reading, []);
+  const lines = read(inboxNodes(snapshot({ tab: "needs-you", sections }), 80, actions)).map(line => line.trim());
+  const at = lines.indexOf(notice);
+  assert.notEqual(at, -1);
+  assert.equal(lines[at + 1], counts);
+
+  const diagnosis = proposeFix(reading, { task: task.title });
+  assert.ok("answer" in diagnosis);
+  assert.deepEqual(diagnosis.answer.split("\n").slice(0, 2), [notice, counts]);
 });
 
 test("An empty tab says so, and a daemon that is down says so above the last list it had", () => {

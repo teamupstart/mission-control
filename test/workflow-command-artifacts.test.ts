@@ -128,7 +128,8 @@ test("pages consecutive escape bytes without blocking the reader", () => {
     ], {
       env: childEnv,
       encoding: "utf8",
-      timeout: 10_000,
+      // Loading the nested runner alone can take about 10 seconds on a busy CI host.
+      timeout: 30_000,
       killSignal: "SIGKILL",
     });
     assert.equal(child.error, undefined, `reader child failed: ${child.error?.message}`);

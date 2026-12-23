@@ -319,3 +319,19 @@ test("the page names what is deliberately elsewhere rather than implying it is e
   // And it no longer sends the operator away for the two groups it now holds.
   assert.doesNotMatch(html, /Foreman's four models are under/);
 });
+
+test("Models shows the local review notice only below the Inspector model", () => {
+  const inspector = {
+    config: InspectorConfigSchema.parse({ enabled: true, localReview: true, runner: "gemini" }),
+    runner: { id: "gemini", source: "config", unknown: null },
+    localReviewCapability: {
+      status: "warning", authState: "unverified", transport: "headless", blocksExecution: false,
+      message: "Account default will be used.", detail: "Choose an offered model.",
+    },
+  } satisfies Partial<InspectorState>;
+  const html = render({ inspector });
+  assert.match(html, /Inspector Review model.*Local review model fallback.*Account default will be used.*Choose an offered model/s);
+  assert.equal(html.split("Local review model fallback").length, 2);
+  assert.doesNotMatch(render({ inspector: { ...inspector, config: InspectorConfigSchema.parse({ localReview: false }) } }),
+    /Local review model fallback/);
+});

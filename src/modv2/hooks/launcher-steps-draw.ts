@@ -1,5 +1,6 @@
 import { launcherKindLabel } from "@shared/launcher-menu.ts";
-import { CURRENT_MARK, LIVE_ASK, NEARBY_HEADING, NO_MATCH_LINE, NO_REPOS_LINE, STEPS_LOADING, STEP_KEYS, STEP_TITLE, describePromptLine } from "@shared/launcher-wording.ts";
+import { CURRENT_MARK, LIVE_ASK, NEARBY_HEADING, NO_MATCH_LINE, NO_REPOS_LINE, NO_STREAM_MATCH_LINE, STEPS_LOADING, STEP_KEYS, STEP_TITLE, describePromptLine } from "@shared/launcher-wording.ts";
+import { workStreamColorLabel } from "@shared/work-stream.ts";
 import { drawProgress, type LauncherElements } from "./launcher-draw.ts";
 import type { LauncherState } from "./launcher-model.ts";
 import {
@@ -12,6 +13,9 @@ import {
   repoChosen,
   repoEntries,
   repoSelected,
+  workStreamChosen,
+  workStreamEntries,
+  workStreamSelected,
   type StepFlow,
 } from "./launcher-steps.ts";
 
@@ -62,6 +66,8 @@ export function stepSummary(flow: StepFlow): string {
   }
   const repo = repoChosen(flow);
   if (repo !== null) parts.push(repo.name);
+  const workStream = workStreamChosen(flow);
+  if (workStream !== null && !workStream.isDefault) parts.push(workStream.name);
   return parts.join(" · ");
 }
 
@@ -152,6 +158,41 @@ function drawRepo(ui: LauncherElements, flow: StepFlow, columns: number, control
   return drawn;
 }
 
+function drawWorkStream(ui: LauncherElements, flow: StepFlow, controls: StepControls): unknown[] {
+  const shown = workStreamEntries(flow.facts, flow.filter);
+  const standing = workStreamSelected(flow);
+  const at = Math.max(0, shown.findIndex((entry) => entry.id === standing?.id));
+  const { start, end } = windowOf(shown.length, at);
+  const drawn: unknown[] = [
+    ui.Box({ key: "step:filter", flexDirection: "row", flexWrap: "wrap", children: [
+      ui.Text({ key: "step:filter:label", dimColor: true, children: "Filter " }),
+      ui.Text({ key: "step:filter:text", bold: flow.filter !== "", dimColor: flow.filter === "", children: flow.filter === "" ? "type to filter" : `${flow.filter}▏` }),
+    ] }),
+  ];
+  if (shown.length === 0) {
+    drawn.push(ui.Text({ key: "step:workStream:none", dimColor: true, children: `  ${NO_STREAM_MATCH_LINE}` }));
+    return drawn;
+  }
+  if (start > 0) drawn.push(more(ui, "step:workStream:above", "↑", start));
+  shown.slice(start, end).forEach((entry, k) => {
+    const i = start + k;
+    let note: string;
+    if (entry.isDefault) {
+      note = "(no work stream · default)";
+    } else {
+      const parts = [
+        entry.color ? workStreamColorLabel(entry.color).toLowerCase() : null,
+        `${entry.activeCount} active`,
+        entry.needsYouCount > 0 ? `${entry.needsYouCount} need you` : null,
+      ].filter((part): part is string => part !== null);
+      note = parts.join(" · ");
+    }
+    drawn.push(drawRow(ui, "workStream", i, i === at, entry.name, note, () => controls.onPick(i)));
+  });
+  if (end < shown.length) drawn.push(more(ui, "step:workStream:below", "↓", shown.length - end));
+  return drawn;
+}
+
 /**
  * The step launcher for a `steps` or `running` state. `columns` is the band's width, which decides only
  * how much a row says (the folder after a repository's name), never whether a value is cut.
@@ -189,7 +230,13 @@ export function drawSteps(
   }
   if (flow.at !== "prompt") {
     lines.push(ui.Text({ key: "step:title", bold: true, children: `  ${STEP_TITLE[flow.at]}` }));
-    const body = flow.at === "afterWork" ? drawAfterWork(ui, flow, controls) : flow.at === "model" ? drawModel(ui, flow, controls) : drawRepo(ui, flow, columns, controls);
+    const body = flow.at === "afterWork"
+      ? drawAfterWork(ui, flow, controls)
+      : flow.at === "model"
+        ? drawModel(ui, flow, controls)
+        : flow.at === "workStream"
+          ? drawWorkStream(ui, flow, controls)
+          : drawRepo(ui, flow, columns, controls);
     lines.push(ui.Box({ key: "step:body", flexDirection: "column", paddingLeft: 2, children: body }));
   }
   if (flow.error !== undefined) lines.push(ui.Text({ key: "step:error", color: "warning", children: `  ${flow.error}` }));

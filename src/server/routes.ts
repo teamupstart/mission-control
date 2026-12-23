@@ -25,8 +25,8 @@ import type { WorktreeCleanupQaService } from "./worktrees/inbox-cleanup-qa.ts";
 import { HoldingRefusal } from "./worktrees/holding.ts";
 import { createDaemonWorktreeInboxCleanup, type WorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
 import { OrdinaryCleanup } from "./worktrees/ordinary-cleanup.ts";
-import { cleanupHistory, cleanupReceipt } from "./worktrees/cleanup-receipts.ts";
-import { CleanupExecutionRequest, CleanupPreviewRequest, CleanupRequestId, cleanupCaseKey, HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
+import { activeRetries, cleanupHistory, cleanupReceipt } from "./worktrees/cleanup-receipts.ts";
+import { CleanupRetryControl, CleanupExecutionRequest, CleanupPreviewRequest, CleanupRequestId, cleanupCaseKey, HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
 import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
 import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } from "./session-settings-specialized.ts";
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
@@ -1654,6 +1654,7 @@ export interface RouteDeps {
   worktreeOperations?: WorktreeOperationsService;
   /** Automatic worktree cleanup. Its status and actions answer 503 without it. */
   worktreeSweep?: WorktreeSweep;
+  ordinaryCleanup?: OrdinaryCleanup;
   /** Snapshot-bound direct cleanup for the Attention Inbox. */
   worktreeInboxCleanup?: WorktreeInboxCleanup;
   /** Read-only Q&A inspector for flagged worktrees in the Attention Inbox. */
@@ -1762,6 +1763,7 @@ export const ROUTE_DEP_NAMES = [
   "worktrees",
   "worktreeOperations",
   "worktreeSweep",
+  "ordinaryCleanup",
   "worktreeInboxCleanup",
   "worktreeCleanupQa",
   "modelCatalogs",
@@ -2116,6 +2118,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     worktrees,
     worktreeOperations,
     worktreeSweep,
+    ordinaryCleanup,
     worktreeInboxCleanup,
     worktreeCleanupQa,
     modelCatalogs,
@@ -2536,8 +2539,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   const cleanupEnabled = () => featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID)
     && featureEnabled(WORKTREE_CLEANUP_RECOVERY_FLAG_ID);
-  const ordinary = worktreeOperations && worktreeSweep
-    ? new OrdinaryCleanup(worktreeSweep, worktreeOperations, cleanupEnabled, Date.now, undefined, archives) : null;
+  const ordinary = ordinaryCleanup ?? (worktreeOperations && worktreeSweep
+    ? new OrdinaryCleanup(worktreeSweep, worktreeOperations, cleanupEnabled, Date.now, undefined, archives) : null);
   const operatorContext = (c: Context) => JSON.stringify([c.req.header("host"), c.req.header("origin")]);
   app.get("/api/worktrees/inbox-cleanup/force-choices", c => {
     if (!ordinary || !cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
@@ -2561,6 +2564,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const failure = worktreeFailure(error);
       return c.json(failure.body, failure.status);
     }
+  });
+  app.post("/api/worktrees/inbox-cleanup/retry", async c => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    if (!ordinary || !cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
+    const parsed = await parseBody(c, CleanupRetryControl);
+    if (!parsed.ok) return parsed.res;
+    const receipt = await ordinary.control(parsed.data);
+    return receipt ? c.json(receipt) : c.json({ error: "Unknown receipt" }, 404);
   });
   app.post("/api/worktrees/inbox-cleanup/recheck", async c => {
     if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
@@ -2613,7 +2624,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         }
       }
     }
-    return c.json(history);
+    const visible = new Set(worktreeSweep?.attentionState().issues.map(issue => issue.id));
+    const active = offset === 0 ? activeRetries().filter(row => visible.has(row.target.id))
+      .map(({ requestId, target }) => ({ requestId, target })) : undefined;
+    return c.json({ ...history, active });
   });
 
   app.get("/api/worktrees/inbox-cleanup/cases", (c) => {

@@ -269,6 +269,7 @@ function createHarness(
     diskBytes: async () => 2048,
   });
   const operations = new WorktreeOperationsService(manager, {
+    retryUseBlocker: issue => issue.ownership.kind === "task" && tasks.cleanupTaskInUse(issue.ownership.taskId),
     legacy,
     tasks: {
       get: (id) => {
@@ -3285,4 +3286,341 @@ test("interrupted repair stays fenced across restart while reviewed recovery pub
   assert.deepEqual(h.manager.store.slot(slotId), slot);
   assert.equal(getTask(task.id)?.worktreePath, path);
   assert.equal(existsSync(path), false);
+});
+
+async function retryFixture(t: TestContext) {
+  const gate = overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const h = createHarness(t);
+  const { clone } = mkOriginAndClone("bounded-ordinary-");
+  const path = mkLinkedWorktree(clone, "clean", join(h.taskRoot, "clean"));
+  h.setIssues([makeIssue({ id: registeredCleanupIssueId("task/clean"), targetKind: "registered-leftover",
+    path, repoRoot: clone, risks: [] })]);
+  const issue = (await h.sweep.revalidateAttention()).issues.find(i => i.path === path)!;
+  const selection = { id: issue.id, generation: issue.recovery!.generation };
+  const started = Date.now();
+  let now = started;
+  const create = () => new OrdinaryCleanup(h.sweep, h.operations, () => true, () => now);
+  const service = create();
+  const requestId = crypto.randomUUID();
+  const request = { requestId, action: "ordinary" as const, targets: [selection] };
+  const { token } = service.preview(request, "local");
+  const { reserveWorktreeCleanup } = await import("../src/server/worktrees/use-reservation.ts");
+  const reservation = reserveWorktreeCleanup([path])!;
+  t.after(() => reservation[Symbol.dispose]());
+  await service.execute({ requestId, token, action: "ordinary" }, "local");
+  const read = () => cleanupReceipt(requestId)!.targets[0]!;
+  assert.equal(read().retry?.dueAt, started + 30_000);
+  return { h, gate, started, path, requestId, service, create, selection, read, reservation, issue,
+    advance: (ms: number) => { now = started + ms; } };
+}
+
+test("bounded ordinary checks keep the Git blocker for a durable-only task and refuse an absent owner", async t => {
+  const { h, id, path } = await quarantinedTaskSlot(t);
+  insertRetentionRow(id, "checkout requires review");
+  (h.registry as unknown as { tasks: Map<string, Task> }).tasks.delete(id);
+  assert.equal(h.registry.getTask(id), undefined);
+  assert.equal(h.tasks.cleanupTaskInUse(id), false);
+  assert.equal(h.tasks.cleanupTaskInUse(crypto.randomUUID()), true);
+  const lock = gitIn(path, "rev-parse", "--path-format=absolute", "--git-path", "index.lock");
+  writeFileSync(lock, "writer", { flag: "wx" });
+  const issue = (await h.sweep.revalidateAttention()).issues.find(i => i.path === path && i.targetKind === "pool-slot")!;
+  assert.equal(issue.ownership.kind, "task");
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true);
+  const selection = { id: issue.id, generation: issue.recovery!.generation };
+  const requestId = crypto.randomUUID();
+  const review = service.preview({ requestId, action: "ordinary", targets: [selection] }, "local");
+  const result = await service.execute(review, "local");
+  assert.equal(result.targets[0]?.reason, "gitBusy");
+  assert.equal(result.targets[0]?.retry?.slot, 1);
+  await service.control({ requestId, ...selection, slot: 1, action: "stop" });
+});
+
+test("bounded ordinary deadline sleeps during repair review and rearms on cancellation", async t => {
+  const { acceptCleanup, finishCleanup, recordOrdinaryFailure } = await import("../src/server/worktrees/cleanup-receipts.ts");
+  const { h, clone, path } = await quarantinedTaskSlot(t);
+  gitIn(clone, "worktree", "remove", "--force", "--force", path);
+  const row = (await h.sweep.revalidateAttention()).issues.find(i => i.path === path)!;
+  assert.equal(row.recovery?.recoveryAction, "repair");
+  const selection = { id: row.id, generation: row.recovery.generation };
+  let now = Date.now();
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true, () => now);
+  // Model an outstanding retry from before this generation's directory went missing.
+  const request = { requestId: crypto.randomUUID(), action: "ordinary" as const, targets: [selection] };
+  const target = { ...service.preview(request, "local").targets[0]!, outcome: "failed" as const, reason: "contention" as const };
+  acceptCleanup(request, "selection", "consent", [target], now);
+  recordOrdinaryFailure(request.requestId, target, { ...row.recovery, physical: path }, "prior");
+  finishCleanup(request.requestId, now);
+  const due = now + 30_000;
+  const wakes: (number | null)[] = [];
+  service.connectRetries(() => wakes.push(service.nextRetry()));
+  assert.equal(wakes.at(-1), due);
+  const review = await service.prepare({ action: "repair", requestId: crypto.randomUUID(), targets: [selection] }, "local");
+  assert.equal(review.targets[0]?.outcome, "ready");
+  now = due;
+  await service.runDueRetries();
+  assert.equal(service.nextRetry(), null);
+  assert.equal(cleanupReceipt(request.requestId)?.targets[0]?.retry?.attempts.length, 1);
+  service.cancel(review, "local");
+  assert.equal(wakes.at(-1), due);
+  await service.runDueRetries();
+  assert.equal(cleanupReceipt(request.requestId)?.targets[0]?.retry?.attempts.length, 2);
+  assert.equal(service.nextRetry(), null);
+});
+
+for (const failure of ["notification", "target write", "receipt write"]) {
+  test("bounded ordinary retry reconciles after failed " + failure + " without replay or restart", async t => {
+    const { service, requestId, selection, read, h, advance, started, path, gate } = await retryFixture(t);
+    const { cleanupOwned } = await import("../src/server/worktrees/cleanup-receipts.ts");
+    const wakes: (number | null)[] = [];
+    service.connectRetries(() => wakes.push(service.nextRetry()));
+    let inspections = 0;
+    h.setOccupancy(async paths => {
+      inspections++;
+      return new Map(paths.map(p => [p, { status: "known", occupants: [] }]));
+    });
+    if (failure === "notification") {
+      t.mock.method(h.sweep, "receiptsChanged", () => { throw new Error("notification failed"); }, { times: 1 });
+    } else {
+      const update = failure === "target write"
+        ? "worktree_cleanup_targets WHEN json_extract(OLD.result, '$.retry.running') = 1"
+        : "worktree_cleanup_requests WHEN NEW.finished_at IS NOT NULL";
+      db.exec(`CREATE TEMP TRIGGER refuse_retry_settlement BEFORE UPDATE ON ${update}
+        BEGIN SELECT RAISE(ABORT, 'settlement failed'); END`);
+      t.after(() => db.exec("DROP TRIGGER IF EXISTS refuse_retry_settlement"));
+    }
+    await assert.rejects(service.control({ requestId, ...selection, slot: 1, action: "retry" }), /failed/);
+    assert.equal(read().retry?.running, true);
+    assert.equal(cleanupOwned([path]), true);
+    const due = wakes.at(-1);
+    assert.ok(due && due > started, "reconciliation must have a future wake even without another check");
+    if (failure === "notification") {
+      gate(false);
+      await h.sweep.refreshCapability();
+    }
+    advance(due - started);
+    if (failure !== "notification") {
+      await assert.rejects(service.runDueRetries(), /settlement failed/);
+      assert.equal(read().retry?.running, true);
+      const later = service.nextRetry();
+      assert.ok(later && later > due, "another failed write must not cause a tight loop");
+      db.exec("DROP TRIGGER refuse_retry_settlement");
+      advance(later - started);
+    }
+    await service.runDueRetries();
+    await service.runDueRetries();
+    assert.equal(read().retry?.stop, "interrupted");
+    assert.equal(read().retry?.running, false);
+    assert.equal(read().outcome, "uncertain");
+    assert.ok(cleanupReceipt(requestId)?.finishedAt);
+    assert.equal(cleanupOwned([path]), false);
+    assert.ok(unresolvedCleanup(path));
+    assert.equal(service.nextRetry(), null);
+    assert.equal(inspections, failure === "notification" ? 0 : 1);
+  });
+}
+
+test("bounded ordinary final retry returns its receipt even when history immediately trims it", async t => {
+  const { h, requestId, selection, started, reservation } = await retryFixture(t);
+  const newer = db.prepare(`INSERT INTO worktree_cleanup_requests
+    (request_id, operator, action, selection_digest, consent_digest, started_at, finished_at, unresolved)
+    VALUES (?, 'local', 'ordinary', 'selection', 'consent', ?, ?, 0)`);
+  for (let i = 0; i < 100; i++) newer.run(crypto.randomUUID(), started + 1, started + 1);
+  reservation[Symbol.dispose]();
+  const response = await h.app.request("/api/worktrees/inbox-cleanup/retry", {
+    method: "POST", headers: LOOPBACK_HEADERS,
+    body: JSON.stringify({ requestId, ...selection, slot: 1, action: "retry" }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(CleanupReceipt.parse(await response.json()).targets[0]?.retry?.stop, "settled");
+  assert.equal(cleanupReceipt(requestId), null);
+});
+
+test("bounded ordinary retries use the two original deadlines across restart and never force", async t => {
+  const { service, create, advance, started, read, path } = await retryFixture(t);
+  advance(29_999);
+  await service.runDueRetries();
+  assert.equal(read().retry?.attempts.length, 1);
+  advance(30_000);
+  await service.runDueRetries();
+  assert.equal(read().retry?.dueAt, started + 120_000);
+  advance(120_000);
+  const restarted = create();
+  await restarted.runDueRetries();
+  await restarted.runDueRetries();
+  assert.equal(read().retry?.stop, "exhausted");
+  assert.deepEqual(read().retry?.attempts.map(a => a.at - started), [0, 30_000, 120_000]);
+  assert.equal(gitIn(path, "status", "--porcelain"), "");
+});
+
+test("bounded ordinary retry now races a timer and another window, with strict scoped stop and no duplicate", async t => {
+  const { h, requestId, selection, read, service, advance } = await retryFixture(t);
+  const post = (data: object, origin = LOOPBACK_HEADERS.origin) => h.app.request("/api/worktrees/inbox-cleanup/retry", {
+    method: "POST", headers: { ...LOOPBACK_HEADERS, origin }, body: JSON.stringify(data),
+  });
+  const retry = { requestId, ...selection, slot: 1, action: "retry" };
+  assert.equal((await post(retry, "https://example.org")).status, 403);
+  assert.equal((await post({ ...retry, path: "/" })).status, 400);
+  assert.equal((await post({ ...retry, generation: "0".repeat(64) })).status, 200);
+  assert.equal(read().retry?.attempts.length, 1);
+  advance(30_000);
+  await Promise.all([post(retry), service.runDueRetries(), post(retry)]);
+  assert.equal(read().retry?.attempts.length, 2);
+  assert.equal(read().retry?.slot, 2);
+  const stop = { ...retry, slot: 2, action: "stop" };
+  for (const request of [stop, stop, retry]) {
+    assert.equal(CleanupReceipt.parse(await (await post(request)).json()).targets[0]?.retry?.stop, "stopped");
+  }
+  advance(180_000);
+  await service.runDueRetries();
+  assert.equal(read().retry?.attempts.length, 2);
+});
+
+test("bounded ordinary overdue wake expires a slot and a later explicit check can start a fresh budget", async t => {
+  const { service, selection, read, advance } = await retryFixture(t);
+  advance(240_000);
+  await service.runDueRetries();
+  assert.equal(read().retry?.stop, "exhausted");
+  assert.equal(read().retry?.attempts.length, 2);
+  const next = service.preview({ requestId: crypto.randomUUID(), action: "ordinary", targets: [selection] }, "local");
+  const receipt = await service.execute(next, "local");
+  assert.equal(receipt.targets[0]?.retry?.slot, 1);
+  await service.control({ ...selection, requestId: receipt.requestId, slot: 1, action: "stop" });
+});
+
+test("bounded ordinary dismissal during an attempt survives reopening and preserves the result", async t => {
+  const { service, requestId, issue, selection, read, h, advance } = await retryFixture(t);
+  const { dismissAttentionItems } = await import("../src/server/attention-dismissals.ts");
+  const key = cleanupCaseKey(issue.recovery!);
+  const seen = deferred();
+  const resume = deferred();
+  h.setOccupancy(async paths => {
+    seen.resolve();
+    await resume.promise;
+    return new Map(paths.map(path => [path, { status: "known", occupants: [] }]));
+  });
+  const running = service.control({ requestId, ...selection, slot: 1, action: "retry" });
+  await seen.promise;
+  const current = () => key.occurrence;
+  const dismissed = dismissAttentionItems([{ ...key, basis: 0 }], Date.now(), current);
+  resume.resolve();
+  assert.ok(dismissed.stored);
+  assert.ok(dismissAttentionItems([{ itemId: key.itemId, occurrence: CLEANUP_CASE_CLEARED,
+    reopen: key.occurrence, basis: dismissed.accepted[0]!.revision }], Date.now(), current).stored);
+  await running;
+  advance(200_000);
+  await service.runDueRetries();
+  assert.equal(read().retry?.stop, "dismissed");
+  assert.equal(read().retry?.attempts.length, 2);
+  assert.equal(read().reason, "contention");
+  assert.equal(read().retry?.running, false);
+});
+
+test("bounded ordinary pause, stale cancel, confirmation and changed selection never replay force", async t => {
+  const { h, selection, read, reservation, advance, service, path } = await retryFixture(t);
+  reservation[Symbol.dispose]();
+  let removals = 0;
+  let reviewTime = Date.now();
+  const reviewer = new OrdinaryCleanup(h.sweep, h.operations, () => true, () => reviewTime, {
+    "registered-leftover": {
+      supports: issue => issue.path === path,
+      pin: () => ({
+        fingerprint: "clean", inspect: async () => "clean", stagingPath: join(h.dir, "stage"),
+        loss: { branch: "clean", files: 0, ignored: 0, unpublished: 0, unlock: false, heldCopy: false },
+        [Symbol.dispose]() {},
+        async remove() { removals++; return "changed"; },
+      }),
+    },
+  });
+  const prepare = () => reviewer.prepare({ requestId: crypto.randomUUID(), action: "force", targets: [selection] }, "local");
+  const first = await prepare();
+  assert.equal(read().retry?.paused, true);
+  advance(31_000);
+  await service.runDueRetries();
+  assert.equal(read().retry?.attempts.length, 1);
+  reviewer.cancel(first, "local");
+  assert.equal(read().retry?.paused, false);
+  const expiring = await prepare();
+  reviewTime = expiring.expiresAt;
+  const second = await prepare();
+  assert.throws(() => reviewer.cancel(expiring, "local"), /expired/);
+  assert.throws(() => reviewer.cancel(first, "local"), /expired/);
+  assert.equal(read().retry?.paused, true);
+  writeFileSync(join(path, "draft"), "keep");
+  const receipt = await reviewer.execute(second, "local");
+  assert.equal(receipt.targets[0]?.outcome, "skipped");
+  assert.equal(read().retry?.stop, "reviewed");
+  advance(240_000);
+  await service.runDueRetries();
+  assert.equal(removals, 0);
+  assert.equal(readFileSync(join(path, "draft"), "utf8"), "keep");
+});
+
+for (const reason of ["rollback", "replacement", "unknown use", "interrupted claim", "permanent refusal"]) {
+  test("bounded ordinary stops on " + reason, async t => {
+    const { h, service, read, gate, advance, path, requestId, reservation } = await retryFixture(t);
+    const { activeRetries, claimRetry, recoverCleanupReceipts, cleanupOwned } = await import("../src/server/worktrees/cleanup-receipts.ts");
+    assert.ok(cleanupOwned([join(h.dir, "other"), path]));
+    assert.equal(cleanupOwned([path + "-other"]), false);
+    if (reason === "rollback") {
+      gate(false);
+      await h.sweep.refreshCapability();
+      gate(true);
+    } else if (reason === "replacement") {
+      renameSync(path, path + "-prior");
+      mkdirSync(path);
+      writeFileSync(join(path, "draft"), "replacement");
+    } else if (reason === "unknown use") h.setOccupancy(async () => new Map());
+    else if (reason === "interrupted claim") {
+      assert.ok(claimRetry(activeRetries().find(row => row.requestId === requestId)!, Date.now()));
+      recoverCleanupReceipts();
+      recoverCleanupReceipts();
+      assert.equal(read().outcome, "uncertain");
+      assert.ok(unresolvedCleanup(path));
+    } else reservation[Symbol.dispose]();
+    advance(30_000);
+    await service.runDueRetries();
+    assert.ok(read().retry?.stop);
+    assert.equal(read().retry?.dueAt, null);
+    assert.equal(cleanupOwned([path]), false);
+    if (reason === "unknown use") assert.equal(read().reason, "occupied");
+    if (reason === "permanent refusal") assert.equal(read().reason, "deletion");
+    if (reason === "replacement") assert.equal(readFileSync(join(path, "draft"), "utf8"), "replacement");
+  });
+}
+
+test("bounded ordinary Git lock in a mixed batch keeps dirty work and unresolved archives outside the retry", async t => {
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const h = createHarness(t);
+  const { clone } = mkOriginAndClone("retry-mixed-");
+  const checkout = (name: string) => mkLinkedWorktree(clone, name, join(h.taskRoot, name));
+  const paths = [checkout("writer"), checkout("edits"), checkout("protected")];
+  const [writer, edits, protectedPath] = paths;
+  assert.ok(writer && edits && protectedPath);
+  const lock = gitIn(writer, "rev-parse", "--path-format=absolute", "--git-path", "index.lock");
+  writeFileSync(lock, "other writer", { flag: "wx" });
+  writeFileSync(join(edits, "notes"), "untracked");
+  h.setIssues(paths.map(path => makeIssue({ path, repoRoot: clone, targetKind: "registered-leftover",
+    reason: path === protectedPath ? "archive incomplete" : "needs review", risks: path === edits ? ["local-changes"] : [],
+    id: registeredCleanupIssueId("task/" + basename(path)) })));
+  const rows = (await h.sweep.revalidateAttention()).issues;
+  const targets = paths.map(path => {
+    const issue = rows.find(row => row.path === path)!;
+    return { id: issue.id, generation: issue.recovery!.generation };
+  });
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true);
+  const review = service.preview({ requestId: crypto.randomUUID(), action: "ordinary", targets }, "local");
+  const receipt = await service.execute(review, "local");
+  assert.deepEqual(receipt.targets.map(row => row.reason), ["gitBusy", "local", "archive"]);
+  assert.deepEqual(receipt.targets.map(row => !!row.retry), [true, false, false]);
+  const { cleanupHistory } = await import("../src/server/worktrees/cleanup-receipts.ts");
+  cleanupHistory(0, Date.now() + 31 * DAY);
+  assert.ok(cleanupReceipt(review.requestId), "pending series survives history trimming");
+  assert.equal(readFileSync(lock, "utf8"), "other writer");
+  rmSync(lock);
+  const checked = await service.control({ requestId: review.requestId, ...targets[0]!, slot: 1, action: "retry" });
+  assert.equal(checked?.targets[0]?.reason, "deletion");
+  assert.equal(checked?.targets[0]?.retry?.stop, "settled");
+  assert.deepEqual(checked?.targets.slice(1), receipt.targets.slice(1));
+  assert.equal(readFileSync(join(edits, "notes"), "utf8"), "untracked");
+  assert.equal(gitIn(writer, "status", "--porcelain"), "");
 });

@@ -6,6 +6,7 @@ import {
 } from "@shared/worktree-automatic-cleanup.ts";
 import { dismissAttentionItems, listAttentionDismissals } from "../attention-dismissals.ts";
 import { inTransaction, openDb } from "../db.ts";
+import { stopRetries } from "./cleanup-receipts.ts";
 import type { StuckHoldingEntry } from "./holding.ts";
 
 const Projection = z.object({
@@ -34,13 +35,20 @@ export interface LegacyCleanupSnapshot {
 }
 
 /** The first projection owns the incident IDs referenced by migrated dismissals.
- * Publish neither side until both writes commit. Later projections are a single write. */
+ * Publish decisions and retry cancellations with the projection they describe. */
 export function writeCleanupProjection(projection: CleanupProjection, legacy?: LegacyCleanupSnapshot) {
   const save = (value: CleanupProjection) => {
+    // A stale deadline cannot survive a change and then become current again.
+    // The projection and cancellation commit together, including on boot.
+    const current = new Map(value.cases.map(issue => [issue.id, issue.recovery]));
+    stopRetries(row => {
+      const info = current.get(row.target.id);
+      return !info || info.generation !== row.target.generation || info.occurrence !== row.occurrence;
+    }, "changed");
     openDb().prepare("INSERT OR REPLACE INTO worktree_cleanup_projection VALUES (1, ?)").run(JSON.stringify(value));
   };
   if (!legacy) {
-    save(projection);
+    inTransaction(() => save(projection));
     return { projection, migrated: false };
   }
   return inTransaction(() => {

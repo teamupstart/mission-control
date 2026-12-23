@@ -1371,6 +1371,16 @@ test("force removal is separate from the first blocked check, cancels and confir
     await route.abort();
   });
   await dashboard.route(base + "operations/*", route => route.fulfill({ json: receipt }));
+  // The isolated provider also reports an ordinary check waiting on this lease.
+  // The separate Git-lock case exercises the real deadline and control routes.
+  const writer = results.find(row => row.path.endsWith("/changed-lease"))!;
+  const at = Date.now();
+  const waiting = CleanupHistory.parse({ items: [], more: false, active: [{
+    requestId: crypto.randomUUID(), target: { ...writer, outcome: "failed", reason: "contention",
+      retry: { slot: 1, dueAt: at + 30_000, running: false, paused: false, stop: null,
+        attempts: [{ at, reason: "contention" }] } },
+  }] });
+  await dashboard.route(base + "history*", route => route.fulfill({ json: waiting }));
   await dashboard.reload();
   await open();
   const all = card.getByRole("checkbox", { name: /Select all eligible for force removal/ });
@@ -1379,6 +1389,10 @@ test("force removal is separate from the first blocked check, cancels and confir
   await card.getByRole("checkbox", { name: /Force remove .*draft$/ }).check();
   await expect(action).toBeEnabled();
   await all.check();
+  await expect(card.getByRole("button", { name: "Retry now" })).toBeEnabled();
+  await expect(card).toContainText("Retry 1 of 2");
+  await expect(action).toBeEnabled();
+  await shoot(dashboard, "retry-force-choice");
   await action.click();
   const modal = dashboard.getByRole("dialog", { name: "Permanently remove 2 worktrees?" });
   await expect(modal.getByRole("button", { name: "Cancel" })).toBeFocused();
@@ -1523,4 +1537,96 @@ test("record repair preserves the missing submission through restart and publish
   await dashboard.setViewportSize({ width: 1440, height: 960 });
   await history.scrollIntoViewIfNeeded();
   await shoot(dashboard, "recovery-history");
+});
+
+async function seedLockedCheckout(dashboard: Page, daemon: DaemonHandle) {
+  const { api } = await seedMissingCases(dashboard, daemon);
+  const base = api + "/worktrees/inbox-cleanup/";
+  const acquire = await dashboard.request.post(api + "/worktrees/manual/acquire", {
+    data: { repositoryPath: daemon.repo, label: "Index writer" },
+  });
+  expect(acquire.status()).toBe(201);
+  const lease = await acquire.json();
+  const lock = git(lease.path, "rev-parse", "--path-format=absolute", "--git-path", "index.lock");
+  writeFileSync(lock, "fixture writer", { flag: "wx" });
+  withDaemonDb(daemon, db => db.prepare(`UPDATE worktree_slots SET state='quarantined',
+    quarantine_category='state', quarantine_reason='review slot', quarantined_at=? WHERE active_lease_id=?`)
+    .run(Date.now(), lease.leaseId));
+  expect((await dashboard.request.post(base + "recheck", { data: {} })).ok()).toBe(true);
+  return { base, lock };
+}
+
+test("retry controls update the Inbox receipt when history is unavailable", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  const { base } = await seedLockedCheckout(dashboard, daemon);
+  await dashboard.route(base + "history**", route => route.fulfill({ status: 503, json: {} }));
+  await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+  const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  const check = card.getByRole("button", { name: /Check all displayed/ });
+  await check.click();
+  await expect(card).toContainText("Retry 1 of 2 · 2 remaining", { timeout: 30_000 });
+  await expect(check).toBeDisabled();
+  await card.getByRole("button", { name: "Retry now" }).click();
+  await expect(card).toContainText("Retry 2 of 2 · 1 remaining", { timeout: 30_000 });
+  await card.getByRole("button", { name: "Stop retries" }).click();
+  await expect(card).toContainText("Retries stopped");
+  await expect(card.getByRole("button", { name: "Retry now" })).toHaveCount(0);
+  await expect(check).toBeEnabled();
+  await shoot(dashboard, "retry-without-history");
+});
+
+test("bounded ordinary Git retries stay on one ask across windows, dismissal and restart", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  const { lock } = await seedLockedCheckout(dashboard, daemon);
+  const peer = await dashboard.context().newPage();
+  await peer.goto(daemon.baseURL + "/#/settings/worktrees");
+  const history = peer.getByRole("region", { name: "Cleanup history" });
+  const badge = (page: Page, n: number) => page.getByRole("button", { name: new RegExp("^Inbox, " + n + " to answer") });
+  await expect(badge(peer, 1)).toBeVisible();
+  await dashboard.setViewportSize({ width: 1400, height: 960 });
+  await badge(dashboard, 1).click();
+  const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  await expect(card).toContainText("No Git registration");
+  await expect(card).toContainText("Git registration remains");
+  await card.getByRole("button", { name: /Check all displayed/ }).click();
+  await expect(card).toContainText("Retry 1 of 2", { timeout: 30_000 });
+  await expect(card).toContainText("Git has locked the index");
+  await expect(card.getByRole("button", { name: "Force remove selected…" })).toBeDisabled();
+  await expect(history).toContainText("2 blocked");
+  await expect(history).toContainText("Retry 1 of 2 · 2 remaining");
+  await expect(card.getByRole("button", { name: /Check all displayed/ })).toBeDisabled();
+  await shoot(dashboard, "retry-first");
+  await card.getByRole("button", { name: "Retry now" }).press("Enter");
+  await expect(history).toContainText("Retry 2 of 2 · 1 remaining", { timeout: 30_000 });
+  await expect(badge(peer, 1)).toBeVisible();
+  await dashboard.setViewportSize({ width: 400, height: 840 });
+  const stop = card.getByRole("button", { name: "Stop retries" });
+  await stop.scrollIntoViewIfNeeded();
+  await expect(stop).toBeInViewport();
+  await expect(card).toContainText("Retry 2 of 2");
+  await shoot(dashboard, "retry-narrow");
+  await history.getByRole("button", { name: "Stop retries" }).click();
+  await expect(card).toContainText("Retries stopped");
+  await expect(stop).toHaveCount(0);
+  await expect(card.getByRole("button", { name: /Check all displayed/ })).toBeEnabled();
+  await card.getByRole("button", { name: /Dismiss Worktree cleanup/i }).click();
+  await expect(badge(peer, 0)).toBeVisible();
+  const inbox = dashboard.getByRole("dialog", { name: "Attention inbox" });
+  await inbox.getByRole("button", { name: "Close (esc)" }).click();
+  await expect(inbox).toHaveCount(0);
+  await peer.close();
+  await daemon.shutdown();
+  await daemon.restart();
+  await dashboard.setViewportSize({ width: 1400, height: 960 });
+  await dashboard.goto(daemon.baseURL + "/#/settings/worktrees");
+  await dashboard.reload();
+  await expect(badge(dashboard, 0)).toBeVisible();
+  const saved = dashboard.getByRole("region", { name: "Cleanup history" });
+  await expect(saved).toContainText("Retries stopped");
+  await expect(saved).toContainText("2 recorded checks");
+  await expect(saved.getByRole("button", { name: "Retry now" })).toHaveCount(0);
+  expect(readFileSync(lock, "utf8")).toBe("fixture writer");
+  await saved.getByText("2 recorded checks").click();
+  await expect(saved.getByText(/Git has locked the index/).last()).toBeVisible();
+  await shoot(dashboard, "retry-history");
 });

@@ -1,4 +1,5 @@
 import { ArchiveCaptureStore } from "./archives/capture-store.ts";
+import { cleanupOwned } from "./worktrees/cleanup-receipts.ts";
 import { verifiedMissingCheckout } from "./worktrees/cleanup-cases.ts";
 import { absentSlotIdentity } from "./worktrees/marker.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
@@ -8061,7 +8062,7 @@ export class TaskManager {
   private async rebuildDeletedTaskSlot(slot: WorktreeSlotRow, taskId: string): Promise<void> {
     await this.withCleanupReservation(taskId, undefined, async () => {
       using reservation = reserveWorktreeCleanup([slot.path]);
-      if (!reservation || getDurableTask(taskId)) return;
+      if (!reservation || cleanupOwned([slot.path]) || getDurableTask(taskId)) return;
       const result = await this.worktrees.rebuildSlot(
         slot.id,
         `a task slot quarantine, after its task was deleted: ${slot.quarantineReason ?? "no reason was recorded"}`,
@@ -8103,7 +8104,8 @@ export class TaskManager {
       const generation = taskResourceGeneration(original);
       const current = () => {
         const task = getDurableTask(owner.taskId);
-        if (worktreeCleanupReportOnly() || !task || !settled(task) || taskOwesWorktreeReturn(task) ||
+        if (worktreeCleanupReportOnly() || !task || !settled(task) || cleanupOwned([slot.path, ...this.cleanupPaths(task)]) ||
+            taskOwesWorktreeReturn(task) ||
             task.status !== original.status || task.completedAt !== original.completedAt ||
             taskResourceGeneration(task) !== generation) return false;
         const db = openDb();
@@ -8237,6 +8239,12 @@ export class TaskManager {
         },
       });
     }, original);
+  }
+
+  /** Terminal owners can leave the registry while retention still tracks their checkouts. */
+  cleanupTaskInUse(id: string): boolean {
+    const task = this.registry.getTask(id) ?? this.getDurable(id);
+    return !task || !!this.backgroundWorktreeUseBlocker(task);
   }
 
   /** Account for all tracked users and durable reservations before observing a departure. */

@@ -66,6 +66,10 @@ obligation:
    **Force remove selected…** appears separately from the ordinary check, including on its
    first failure. On current shared storage it stays disabled. Review each path and its
    blocker in Worktrees. A restart or a lost response never triggers a force retry.
+   Temporary checks show the next time, remaining attempts, **Retry now** and
+   **Stop retries**. Receipt changes refresh the existing case across windows.
+   Countdown ticks create no events. Dismissal stops future checks and keeps
+   results in Cleanup history. Reopening never replenishes the budget.
 12. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
    See [Did not start](#did-not-start). These rows are counted by the top bar's
    **did not start**, never in **to answer**.

@@ -585,6 +585,10 @@ a partial archive ahead of the report that agent may still submit.
 
 ## Recovering a missing submission
 
+Ordinary Inbox retries never resume publication or waive a missing submission.
+An unfinished capture takes precedence over scheduling another ordinary check.
+Stopping checks or dismissing the case leaves archive obligations intact.
+
 With automatic cleanup and **Worktree cleanup recovery** enabled, a failed submitted
 scout whose checkout is verified absent can enter **Source unavailable**. The job
 keeps its original operation, submission and archive ID. Startup and retention

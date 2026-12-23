@@ -469,6 +469,15 @@ export class WorktreeSweep {
     return Boolean(this.deps.recovery?.() && this.deps.enabled());
   }
 
+  cleanupTarget(id: string) {
+    return this.projection?.cases.find(issue => issue.id === id);
+  }
+
+  cleanupDismissed(issue: RecoveryIssue) {
+    const key = cleanupCaseKey(issue.recovery);
+    return this.deps.dismissals?.().get(key.itemId) === key.occurrence;
+  }
+
   recoveryTarget(id: string) {
     return this.projection?.cases.find(issue => issue.id === id && issue.recovery.recoveryAction);
   }

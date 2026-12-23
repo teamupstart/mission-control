@@ -1,8 +1,9 @@
 import {
-  CleanupReceipt, CleanupTargetResult, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, type CleanupCase, type CleanupPreviewRequest,
+  CleanupReceipt, CleanupTargetResult, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, type CleanupRetry, type CleanupCase, type CleanupPreviewRequest,
 } from "@shared/worktree-automatic-cleanup.ts";
 import { ArchiveCaptureStore } from "../archives/capture-store.ts";
 import { inTransaction, openDb } from "../db.ts";
+import { cleanupReviewOverlaps, worktreePathsOverlap } from "./use-reservation.ts";
 import { matchesArchiveCase } from "./cleanup-cases.ts";
 
 const MAX_AGE = 30 * 86_400_000;
@@ -54,6 +55,7 @@ function prune(now: number) {
   const db = openDb();
   // Retain consent digests even for batches displaced by the count limit.
   db.prepare(`UPDATE worktree_cleanup_requests SET archived=1 WHERE unresolved=0 AND archived=0 AND
+    request_id NOT IN (SELECT request_id FROM worktree_cleanup_retries) AND
     (finished_at <= ? OR request_id IN (
       SELECT request_id FROM worktree_cleanup_requests WHERE unresolved=0 AND archived=0
       ORDER BY started_at DESC, rowid DESC LIMIT -1 OFFSET 100))`).run(now - MAX_AGE);
@@ -83,6 +85,9 @@ export function acceptCleanup(request: CleanupPreviewRequest, selection: string,
     db.prepare(`INSERT INTO worktree_cleanup_requests
       (request_id, operator, action, selection_digest, consent_digest, started_at) VALUES (?,?,?,?,?,?)`)
       .run(request.requestId, operator, request.action, selection, consent, now);
+    if (request.action !== "ordinary") {
+      stopRetries(row => targets.some(t => t.generation === row.target.generation), "reviewed");
+    }
     const insert = db.prepare(`INSERT INTO worktree_cleanup_targets(request_id, position, target_id, result) VALUES (?,?,?,?)`);
     targets.forEach((target, i) => insert.run(request.requestId, i, target.id,
       JSON.stringify({ ...target, outcome: "pending", updatedAt: now })));
@@ -112,6 +117,21 @@ export function finishCleanup(id: string, now: number) {
 /** Called once under daemon state ownership, before accepting requests. Never
  * infer an effect from a reused name, or convert an interrupted write to a retry. */
 export function recoverCleanupReceipts(now = Date.now()) {
+  inTransaction(() => {
+    for (const row of activeRetries()) {
+      if (row.retry.running) {
+        row.retry.running = false;
+        row.retry.stop = "interrupted";
+        row.target.outcome = "uncertain";
+        row.target.reason = "uncertain";
+        row.target.presence = "unknown";
+        row.target.updatedAt = now;
+      }
+      // No review token survives a restart.
+      row.retry.paused = false;
+      saveRetry(row);
+    }
+  });
   const rows = openDb().prepare("SELECT request_id FROM worktree_cleanup_requests WHERE finished_at IS NULL").all();
   for (const row of rows) {
     const id = String(row.request_id);
@@ -125,4 +145,103 @@ export function recoverCleanupReceipts(now = Date.now()) {
     finishCleanup(id, now);
   }
   inTransaction(() => prune(now));
+}
+
+// Only live ownership needs an index. The receipt remains the single record of
+// the clock, claim, budget and individual outcomes after ownership ends.
+export function activeRetries() {
+  return openDb().prepare(`SELECT request_id, revision, physical, occurrence, result
+    FROM worktree_cleanup_retries JOIN worktree_cleanup_targets USING(request_id,target_id)
+    JOIN worktree_cleanup_requests USING(request_id)
+    WHERE action='ordinary' AND generation=json_extract(result,'$.generation')`).all().map(row => {
+    const target = CleanupTargetResult.parse(JSON.parse(String(row.result)));
+    return { requestId: String(row.request_id), physical: String(row.physical), revision: String(row.revision),
+      occurrence: String(row.occurrence), target, retry: target.retry! };
+  });
+}
+
+export type RetryOwner = ReturnType<typeof activeRetries>[number];
+
+export function saveRetry(row: RetryOwner) {
+  const { requestId, target, retry } = row;
+  if (retry.stop && !retry.running) {
+    openDb().prepare("DELETE FROM worktree_cleanup_retries WHERE request_id=? AND target_id=?")
+      .run(requestId, target.id);
+  }
+  recordCleanupTarget(requestId, { ...target, retry });
+}
+
+export function stopRetries(matches: (row: RetryOwner) => boolean, reason: NonNullable<CleanupRetry["stop"]>) {
+  let changed = false;
+  for (const row of activeRetries()) {
+    if (row.retry.stop || !matches(row)) continue;
+    Object.assign(row.retry, { stop: reason, dueAt: null, paused: false });
+    saveRetry(row);
+    changed = true;
+  }
+  return changed;
+}
+
+function temporary(target: CleanupTargetResult) {
+  return target.outcome === "failed" &&
+    (target.reason === "contention" || target.reason === "gitBusy" || target.reason === "checkTimeout");
+}
+
+/** Commit the first failure and its budget together. A crash cannot leave an
+ * unexplained temporary refusal or recreate a budget from an old receipt. */
+export function recordOrdinaryFailure(requestId: string, target: CleanupTargetResult, info: CleanupCase, revision: string) {
+  if (!temporary(target) || !info.physical ||
+      target.generation !== info.generation || cleanupRequest(requestId)?.action !== "ordinary") {
+    return recordCleanupTarget(requestId, target);
+  }
+  inTransaction(() => {
+    const inserted = openDb().prepare(`INSERT INTO worktree_cleanup_retries
+      (physical,generation,request_id,target_id,revision,occurrence) VALUES (?,?,?,?,?,?)
+      ON CONFLICT(physical,generation) DO NOTHING`)
+      .run(info.physical, info.generation, requestId, target.id, revision, info.occurrence);
+    if (!inserted.changes) return recordCleanupTarget(requestId, target);
+    recordCleanupTarget(requestId, { ...target, retry: {
+      attempts: [{ at: target.updatedAt, reason: target.reason }], slot: 1, dueAt: target.updatedAt + 30_000,
+      running: false, paused: false, stop: null,
+    } });
+  });
+}
+
+export function claimRetry(row: RetryOwner, now: number) {
+  const { retry, requestId, target } = row;
+  if (retry.stop || retry.paused || retry.running || retry.dueAt === null ||
+      !temporary(target) || retry.attempts.length > 2) return false;
+  if (now >= retry.attempts[0]!.at + 120_000) retry.slot = 2;
+  retry.running = true;
+  retry.dueAt = null;
+  target.outcome = "running";
+  target.updatedAt = now;
+  // A crash after this transaction is an interrupted action, never a new deadline.
+  openDb().prepare("UPDATE worktree_cleanup_requests SET finished_at=NULL, unresolved=1 WHERE request_id=?").run(requestId);
+  saveRetry(row);
+  return true;
+}
+
+export function settleRetry(row: RetryOwner, result: CleanupTargetResult, now: number) {
+  const { retry } = row;
+  retry.running = false;
+  retry.attempts.push({ at: now, reason: result.reason });
+  if (!retry.stop) {
+    if (!temporary(result)) retry.stop = "settled";
+    else if (retry.slot === 2 || now >= retry.attempts[0]!.at + 120_000) retry.stop = "exhausted";
+    else {
+      retry.slot = 2;
+      retry.dueAt = retry.attempts[0]!.at + 120_000;
+    }
+  }
+  saveRetry({ ...row, target: { ...result, updatedAt: now } });
+}
+
+/** The background and Settings owners may cover several paths at once. */
+export function cleanupOwned(paths: readonly string[]) {
+  if (!paths.length) return false;
+  if (cleanupReviewOverlaps(paths)) return true;
+  const active = openDb().prepare(`SELECT json_extract(result,'$.path') AS path
+    FROM worktree_cleanup_retries JOIN worktree_cleanup_targets USING(request_id,target_id)`).all();
+  return worktreePathsOverlap(paths, active.map(row => String(row.path)));
 }

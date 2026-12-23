@@ -11,7 +11,7 @@ import type {
   WorkStreamTaskHistoryPage,
 } from "@shared/work-stream.ts";
 import { newRequestId } from "./request-id.ts";
-import { ForceChoices, CleanupCasePageSchema, CleanupHistory, CleanupReceipt, CleanupReview, type CleanupPreviewRequest } from "@shared/worktree-automatic-cleanup.ts";
+import { ForceChoices, CleanupCasePageSchema, CleanupHistory, CleanupReceipt, CleanupReview, type CleanupRetryControl, type CleanupPreviewRequest } from "@shared/worktree-automatic-cleanup.ts";
 import {
   RepoSetupChoiceAnswerSchema,
   RepoSetupNeverListSchema,
@@ -551,6 +551,11 @@ const postCleanup = (step: string, data: unknown) => actionFetch(cleanupPath + s
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify(data), signal: AbortSignal.timeout(15_000),
 });
+
+export async function controlCleanupRetry(request: CleanupRetryControl) {
+  const response = await postCleanup("retry", request);
+  return response.ok && matchingReceipt(await response.json(), request.requestId, "ordinary");
+}
 
 export async function checkCleanupAgain() {
   return (await postCleanup("recheck", {})).ok;

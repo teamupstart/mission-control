@@ -1,8 +1,8 @@
 import { useContext, useEffect, useState } from "react";
 import {
-  cleanupReasons, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, type CleanupReceipt, type WorktreeCleanupAttentionState,
+  cleanupReasons, retryStops, type CleanupTargetResult, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, type CleanupReceipt, type WorktreeCleanupAttentionState,
 } from "@shared/worktree-automatic-cleanup.ts";
-import { checkOrdinaryCleanup, readCleanupHistory, readCleanupReceipt } from "../lib/api.ts";
+import { controlCleanupRetry, checkOrdinaryCleanup, readCleanupHistory, readCleanupReceipt } from "../lib/api.ts";
 import { formatBytes } from "../lib/format.ts";
 import { CleanupContext, presence } from "./CleanupCases.tsx";
 import { ForceCleanup } from "./ForceCleanup.tsx";
@@ -16,7 +16,57 @@ const outcomes = {
   returned: "returned to pool", removed: "removed", absent: "already absent", running: "running", pending: "pending",
 };
 
-function Batch({ receipt }: { receipt: CleanupReceipt }) {
+function Countdown({ due }: { due: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <span>{now >= due ? "Due" : "In " + Math.ceil((due - now) / 1000) + "s"} · {new Date(due).toLocaleTimeString()}</span>;
+}
+
+function RetryStatus({ requestId, target }: { requestId: string; target: CleanupTargetResult }) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const { retry, id, generation } = target;
+  if (!retry) return null;
+  const { slot, running, paused, dueAt, stop } = retry;
+  async function control(action: "retry" | "stop") {
+    setBusy(true);
+    setFailed(false);
+    try {
+      if (!await controlCleanupRetry({ requestId, id, generation, slot, action })) setFailed(true);
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div className="wt-case-details">
+    {running && <span>Checking again…</span>}
+    {stop ? <strong>{retryStops[stop]}</strong> : <>
+      {!running && <strong>Retry {slot} of 2 · {3 - slot} remaining · {paused ? "Paused for review" :
+        dueAt !== null && <Countdown due={dueAt} />}</strong>}
+      <div className="wt-slot-actions">
+        <Tooltip label="Use the next scheduled check now">
+          <button type="button" className="btn" disabled={busy || paused || running}
+            onClick={() => void control("retry")}>Retry now</button>
+        </Tooltip>
+        <Tooltip label="Cancel future checks for this worktree">
+          <button type="button" className="btn" disabled={busy}
+            onClick={() => void control("stop")}>Stop retries</button>
+        </Tooltip>
+      </div>
+    </>}
+    {failed && <span role="alert">Couldn’t verify retry status. Refresh Cleanup history.</span>}
+    <details>
+      <Tooltip label="See each check and its result"><summary>{retry.attempts.length} recorded {retry.attempts.length === 1 ? "check" : "checks"}</summary></Tooltip>
+      {retry.attempts.map((attempt, i) => <div key={i}>{new Date(attempt.at).toLocaleTimeString()} · {cleanupReasons[attempt.reason]}</div>)}
+    </details>
+  </div>;
+}
+
+function Batch({ receipt, history }: { receipt: CleanupReceipt; history?: boolean }) {
   const summary = Object.entries(outcomes).flatMap(([key, text]) => {
     const count = receipt.targets.filter(t => t.outcome === key).length;
     return count ? [count + " " + text] : [];
@@ -30,6 +80,8 @@ function Batch({ receipt }: { receipt: CleanupReceipt }) {
       {t.stagingPath && <div>Recovery location <code>{t.stagingPath}</code></div>}
       <div>{outcomes[t.outcome]} · {presence[t.presence]}{t.freedBytes !== null && " · " + formatBytes(t.freedBytes) + " freed"}</div>
       {t.outcome !== "pending" && t.outcome !== "running" && <span>{cleanupReasons[t.reason]}</span>}
+      {t.retry && (history ? <RetryStatus requestId={receipt.requestId} target={t} /> :
+        t.retry.stop && <div>{retryStops[t.retry.stop]}</div>)}
     </div>)}
   </div>;
 }
@@ -55,7 +107,7 @@ export function CleanupHistoryPanel() {
     <h3>Cleanup history</h3>
     {page === null && <p role="alert">Cleanup history unavailable. Outcomes unknown.</p>}
     {page?.items.length === 0 && <p className="wt-group-note">No cleanup attempts on this page.</p>}
-    {page?.items.map(item => <div key={item.requestId} className="wt-case"><Batch receipt={item} /></div>)}
+    {page?.items.map(item => <div key={item.requestId} className="wt-case"><Batch receipt={item} history /></div>)}
     {(offset > 0 || page?.more) && <div className="wt-slot-actions">
       <Tooltip label="Show newer cleanup attempts">
         <button type="button" className="btn" disabled={!offset}
@@ -80,6 +132,15 @@ export function CleanupResults({ state, selected, available, busy, setBusy }: {
   const dismiss = () => setResult(null);
   const visible = new Set(state.issues.map(i => i.id));
   const latest = page?.items.find(item => item.targets.some(t => visible.has(t.id)));
+  const active = (page?.active ?? (typeof result === "object" && result ? result.targets.flatMap(target =>
+    target.retry && !target.retry.stop ? [{ requestId: result.requestId, target }] : []) : []))
+    .filter(({ target }) => visible.has(target.id));
+  const waiting = new Set(active.map(({ target }) => target.id));
+  const selectedWaiting = selected.some(id => waiting.has(id));
+  const allWaiting = available.some(id => waiting.has(id));
+  const pendingTip = "Use Retry now or stop the scheduled checks first";
+  const shown = typeof result === "object" && result?.targets.some(t => t.retry)
+    ? page?.items.find(item => item.requestId === result.requestId) ?? result : result;
   const pending = typeof result === "object" && result?.finishedAt === null ? result : null;
   const pendingId = pending?.requestId;
   const pendingAction = pending?.action;
@@ -121,20 +182,25 @@ export function CleanupResults({ state, selected, available, busy, setBusy }: {
 
   return <>
     <div className="wt-inbox-toolbar">
-      <Tooltip label="Recheck selected cases and save the results without removing files">
-        <button className="btn" type="button" disabled={busy || !selected.length}
+      <Tooltip label={selectedWaiting ? pendingTip : "Recheck selected cases and save the results without removing files"}>
+        <button className="btn" type="button" disabled={busy || !selected.length || selectedWaiting}
           onClick={() => void run(selected)}>Check selected ({selected.length})</button>
       </Tooltip>
-      <Tooltip label="Check all unlocked cases on this page without removing files">
-        <button className="btn" type="button" disabled={busy || !available.length}
+      <Tooltip label={allWaiting ? pendingTip : "Check all unlocked cases on this page without removing files"}>
+        <button className="btn" type="button" disabled={busy || !available.length || allWaiting}
           onClick={() => void run(available)}>Check all displayed ({available.length})</button>
       </Tooltip>
       <span className="dim">Checks keep your files. Local storage cannot safely remove folders or reset Git checkouts. See Worktrees → Cleanup history.</span>
     </div>
     <ForceCleanup state={state} busy={busy || !!pendingId} setBusy={setBusy} report={setResult} />
-    {checking ? <p role="status">Checking worktrees…</p> : result ?
+    {active.map(({ requestId, target }) => <div className="wt-case wt-case-details" key={target.id}>
+      <code>{target.path}</code>
+      <span>{cleanupReasons[target.reason]}</span>
+      <RetryStatus requestId={requestId} target={target} />
+    </div>)}
+    {checking ? <p role="status">Checking worktrees…</p> : shown ?
       <div className="wt-case" role="status" {...click(pendingId ? undefined : dismiss)}>
-        {typeof result === "string" ? result : <Batch receipt={result} />}
+        {typeof shown === "string" ? shown : <Batch receipt={shown} />}
         {!pendingId && <Tooltip label="Hide this result and keep its history">
           <button className="btn" type="button" onClick={dismiss}>Dismiss result</button>
         </Tooltip>}

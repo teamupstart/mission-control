@@ -102,6 +102,7 @@ import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
 import { createDaemonRetentionObserver, retentionNudgesEnabled, subscribeNativeLeaseReturns } from "./task-worktree-retention.ts";
 import { missingCaptureSource, createDaemonWorktreeSweep, subscribeCleanupAttention, WORKTREE_HOLDING_DIR } from "./worktrees/automatic-cleanup-daemon.ts";
+import { OrdinaryCleanup } from "./worktrees/ordinary-cleanup.ts";
 import { recoverCleanupReceipts, unresolvedCleanup } from "./worktrees/cleanup-receipts.ts";
 import { createDaemonWorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
 import { createDaemonWorktreeCleanupQa } from "./worktrees/inbox-cleanup-qa.ts";
@@ -713,6 +714,11 @@ let onWorktreesChanged = () => {};
 // against when it is previewed and again, on the daemon, when it is executed.
 let currentIdleSelection: (status: NativePoolStatus[]) => ReadonlySet<string> = () => new Set();
 const worktreeOperations = new WorktreeOperationsService(worktrees, {
+  retryUseBlocker: issue => {
+    if (issue.ownership.kind !== "task") return !!tasks.leftoverUseBlocker(issue.path);
+    const task = registry.getTask(issue.ownership.taskId);
+    return !task || !!tasks.backgroundWorktreeUseBlocker(task);
+  },
   legacy: legacyWorktrees,
   tasks: {
     get: (id) => {
@@ -1094,6 +1100,9 @@ const worktreeCleanupQa = createDaemonWorktreeCleanupQa({
 tasks.useCheckoutHolding(worktreeSweep.checkoutHolding());
 const retentionObserver = createDaemonRetentionObserver(registry, tasks, Date.now,
   async (result, trigger) => { await worktreeSweep.run(trigger, result.reclaimed); });
+const ordinaryCleanup = new OrdinaryCleanup(worktreeSweep, worktreeOperations, () => worktreeSweep.recoveryEnabled(),
+  Date.now, undefined, archives);
+retentionObserver.attachRetries(ordinaryCleanup);
 registry.onSessionsObserved(() => retentionObserver.start());
 // A finished task's pool slots are observed as soon as the task or its session leaves, rather
 // than at the next six-hourly pass. Silent in report-only mode, unless automatic worktree cleanup
@@ -1371,6 +1380,7 @@ const app = buildApp({
   workflowCommands,
   worktrees,
   worktreeOperations,
+  ordinaryCleanup,
   worktreeSweep,
   worktreeInboxCleanup,
   worktreeCleanupQa,

@@ -208,7 +208,14 @@ Turn it on to inspect outstanding cases, dismiss them individually and reopen th
 Worktrees. The daemon disables direct Inbox cleanup while this preview is active.
 It also enables reviewed record repair and [archive recovery](archives.md#recovering-a-missing-submission).
 Turning it off restores the earlier Inbox controls and keeps case decisions, history
-and holds for missing submissions. Unused review tokens expire immediately.
+and holds for missing submissions. Turning off either gate invalidates unused
+review tokens and stops pending ordinary retries. Turning it back on preserves
+the old outcomes without scheduling new checks.
+
+Before wider rollout compare anonymous counts of refusals, unchanged repeat
+alerts, unresolved repairs, uncertain outcomes and exhausted sequences. Roll
+back on an unexpected target, repeated force, false success or renewed alert
+for an unchanged dismissed case. Keep the receipt and uncertainty guards.
 
 ## Automatic worktree cleanup
 

@@ -55,6 +55,9 @@ export class OrdinaryCleanup {
   }
 
   private rearm?: () => void;
+  // The operations queue admits one claim at a time. Settle an abandoned
+  // claim before admitting another, without repeating the checkout check.
+  private interrupted?: { requestId: string; id: string; dueAt: number };
 
   connectRetries(rearm: () => void) {
     this.rearm = rearm;
@@ -67,6 +70,7 @@ export class OrdinaryCleanup {
   }
 
   nextRetry() {
+    if (this.interrupted) return this.interrupted.dueAt;
     let next: number | null = null;
     for (const { retry } of activeRetries()) {
       if (!retry.paused && retry.dueAt !== null && (next === null || retry.dueAt < next)) next = retry.dueAt;
@@ -113,7 +117,27 @@ export class OrdinaryCleanup {
     if (newlyPaused.length) this.changedRetries();
   }
 
+  private reconcileInterrupted() {
+    if (!this.interrupted) return;
+    const { requestId, id } = this.interrupted;
+    try {
+      settleRetry(requestId, id, null, this.now());
+    } catch (error) {
+      this.deferReconciliation(requestId, id);
+      throw error;
+    }
+    this.interrupted = undefined;
+    this.changedRetries();
+  }
+
+  private deferReconciliation(requestId: string, id: string) {
+    this.interrupted = { requestId, id, dueAt: this.now() + 5_000 };
+    this.rearm?.();
+  }
+
   async runDueRetries() {
+    // A disabled gate stops new checks but must not strand a previous claim.
+    if (this.interrupted) await this.operations.exclusive(async () => this.reconcileInterrupted());
     if (!this.enabled() || !this.sweep.recoveryEnabled()) return this.disableRetries();
     const now = this.now();
     for (const [id, item] of this.prepared) {
@@ -134,6 +158,7 @@ export class OrdinaryCleanup {
       if (inTransaction(() => stopRetries(matches, "stopped"))) this.changedRetries();
     } else {
       const receipt = await this.operations.exclusive(async () => {
+        this.reconcileInterrupted();
         if (!this.enabled() || !this.sweep.recoveryEnabled()) return this.disableRetries();
         const epoch = this.sweep.cleanupEpoch;
         const row = inTransaction(() => {
@@ -143,34 +168,38 @@ export class OrdinaryCleanup {
           return owner;
         });
         if (!row) return;
-        this.changedRetries();
-        const { target, revision } = row;
-        const live = () => this.sweep.cleanupEpoch === epoch && this.enabled() && this.sweep.recoveryEnabled();
-        let result: CleanupTargetResult = { ...target, presence: "unknown", outcome: "failed", reason: "inspection" };
+        let finished;
         try {
-          await this.sweep.revalidateAttention();
-          const issue = this.sweep.cleanupTarget(target.id);
-          if (!live() || !issue || issue.recovery.generation !== target.generation ||
-              issue.recovery.physical !== row.physical || this.operations.cleanupRevision(issue) !== revision) {
-            result = { ...result, outcome: "skipped", reason: "changed" };
-          } else {
-            result = await this.checkOrdinary(target, issue, revision, live, request.requestId);
-          }
-        } catch {
-          // Only the read-only ordinary check is eligible. A failed proof ends the sequence.
+          const result = await this.checkClaim(row, epoch);
+          finished = settleRetry(request.requestId, request.id, result, this.now());
+        } catch (error) {
+          this.deferReconciliation(request.requestId, request.id);
+          throw error;
         }
-        inTransaction(() => {
-          const current = activeRetries().find(r => r.requestId === request.requestId && r.target.id === request.id);
-          if (current?.retry.running) settleRetry(current, result, this.now());
-        });
-        // Finishing the last retry may immediately trim this request from history.
-        const finished = finishCleanup(request.requestId, this.now());
         this.changedRetries();
         return finished;
       });
       if (receipt) return receipt;
     }
     return cleanupReceipt(request.requestId);
+  }
+
+  private async checkClaim(row: RetryOwner, epoch: number) {
+    this.changedRetries();
+    const { target, revision } = row;
+    const live = () => this.sweep.cleanupEpoch === epoch && this.enabled() && this.sweep.recoveryEnabled();
+    try {
+      await this.sweep.revalidateAttention();
+      const issue = this.sweep.cleanupTarget(target.id);
+      if (!live() || !issue || issue.recovery.generation !== target.generation ||
+          issue.recovery.physical !== row.physical || this.operations.cleanupRevision(issue) !== revision) {
+        return { ...target, presence: "unknown", outcome: "skipped", reason: "changed" } as const;
+      }
+      return await this.checkOrdinary(target, issue, revision, live, row.requestId);
+    } catch {
+      // Only the read-only ordinary check is eligible. A failed proof ends the sequence.
+      return { ...target, presence: "unknown", outcome: "failed", reason: "inspection" } as const;
+    }
   }
 
   private release(id: string) {

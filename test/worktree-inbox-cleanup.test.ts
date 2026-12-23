@@ -3367,6 +3367,58 @@ test("bounded ordinary deadline sleeps during repair review and rearms on cancel
   assert.equal(service.nextRetry(), null);
 });
 
+for (const failure of ["notification", "target write", "receipt write"]) {
+  test("bounded ordinary retry reconciles after failed " + failure + " without replay or restart", async t => {
+    const { service, requestId, selection, read, h, advance, started, path, gate } = await retryFixture(t);
+    const { cleanupOwned } = await import("../src/server/worktrees/cleanup-receipts.ts");
+    const wakes: (number | null)[] = [];
+    service.connectRetries(() => wakes.push(service.nextRetry()));
+    let inspections = 0;
+    h.setOccupancy(async paths => {
+      inspections++;
+      return new Map(paths.map(p => [p, { status: "known", occupants: [] }]));
+    });
+    if (failure === "notification") {
+      t.mock.method(h.sweep, "receiptsChanged", () => { throw new Error("notification failed"); }, { times: 1 });
+    } else {
+      const update = failure === "target write"
+        ? "worktree_cleanup_targets WHEN json_extract(OLD.result, '$.retry.running') = 1"
+        : "worktree_cleanup_requests WHEN NEW.finished_at IS NOT NULL";
+      db.exec(`CREATE TEMP TRIGGER refuse_retry_settlement BEFORE UPDATE ON ${update}
+        BEGIN SELECT RAISE(ABORT, 'settlement failed'); END`);
+      t.after(() => db.exec("DROP TRIGGER IF EXISTS refuse_retry_settlement"));
+    }
+    await assert.rejects(service.control({ requestId, ...selection, slot: 1, action: "retry" }), /failed/);
+    assert.equal(read().retry?.running, true);
+    assert.equal(cleanupOwned([path]), true);
+    const due = wakes.at(-1);
+    assert.ok(due && due > started, "reconciliation must have a future wake even without another check");
+    if (failure === "notification") {
+      gate(false);
+      await h.sweep.refreshCapability();
+    }
+    advance(due - started);
+    if (failure !== "notification") {
+      await assert.rejects(service.runDueRetries(), /settlement failed/);
+      assert.equal(read().retry?.running, true);
+      const later = service.nextRetry();
+      assert.ok(later && later > due, "another failed write must not cause a tight loop");
+      db.exec("DROP TRIGGER refuse_retry_settlement");
+      advance(later - started);
+    }
+    await service.runDueRetries();
+    await service.runDueRetries();
+    assert.equal(read().retry?.stop, "interrupted");
+    assert.equal(read().retry?.running, false);
+    assert.equal(read().outcome, "uncertain");
+    assert.ok(cleanupReceipt(requestId)?.finishedAt);
+    assert.equal(cleanupOwned([path]), false);
+    assert.ok(unresolvedCleanup(path));
+    assert.equal(service.nextRetry(), null);
+    assert.equal(inspections, failure === "notification" ? 0 : 1);
+  });
+}
+
 test("bounded ordinary final retry returns its receipt even when history immediately trims it", async t => {
   const { h, requestId, selection, started, reservation } = await retryFixture(t);
   const newer = db.prepare(`INSERT INTO worktree_cleanup_requests

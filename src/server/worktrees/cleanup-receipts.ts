@@ -102,17 +102,19 @@ export function recordCleanupTarget(id: string, target: CleanupTargetResult) {
 }
 
 export function finishCleanup(id: string, now: number) {
-  return inTransaction(() => {
-    const receipt = cleanupReceipt(id)!;
-    if (receipt.targets.some(t => t.outcome === "pending" || t.outcome === "running")) {
-      throw new Error("Unfinished cleanup positions");
-    }
-    const unresolved = receipt.targets.some(t => t.outcome === "uncertain");
-    openDb().prepare("UPDATE worktree_cleanup_requests SET finished_at=?, unresolved=? WHERE request_id=?")
-      .run(now, Number(unresolved), id);
-    prune(now);
-    return { ...receipt, finishedAt: now };
-  });
+  return inTransaction(() => finishReceipt(id, now));
+}
+
+function finishReceipt(id: string, now: number) {
+  const receipt = cleanupReceipt(id)!;
+  if (receipt.targets.some(t => t.outcome === "pending" || t.outcome === "running")) {
+    throw new Error("Unfinished cleanup positions");
+  }
+  const unresolved = receipt.targets.some(t => t.outcome === "uncertain");
+  openDb().prepare("UPDATE worktree_cleanup_requests SET finished_at=?, unresolved=? WHERE request_id=?")
+    .run(now, Number(unresolved), id);
+  prune(now);
+  return { ...receipt, finishedAt: now };
 }
 
 /** Called once under daemon state ownership, before accepting requests. Never
@@ -120,14 +122,7 @@ export function finishCleanup(id: string, now: number) {
 export function recoverCleanupReceipts(now = Date.now()) {
   inTransaction(() => {
     for (const row of activeRetries()) {
-      if (row.retry.running) {
-        row.retry.running = false;
-        row.retry.stop = "interrupted";
-        row.target.outcome = "uncertain";
-        row.target.reason = "uncertain";
-        row.target.presence = "unknown";
-        row.target.updatedAt = now;
-      }
+      if (row.retry.running) interruptRetry(row, now);
       // No review token survives a restart.
       row.retry.paused = false;
       saveRetry(row);
@@ -213,9 +208,30 @@ export function claimRetry(row: RetryOwner, now: number) {
   return true;
 }
 
-export function settleRetry(row: RetryOwner, result: CleanupTargetResult, now: number) {
-  const retry = finishRetry(row.retry, result, now);
-  saveRetry({ ...row, retry, target: { ...result, updatedAt: now } });
+function interruptRetry(row: RetryOwner, now: number) {
+  row.retry.running = false;
+  row.retry.stop = "interrupted";
+  row.target.outcome = "uncertain";
+  row.target.reason = "uncertain";
+  row.target.presence = "unknown";
+  row.target.updatedAt = now;
+}
+
+/** Commit the target and parent together. If either write fails, the running
+ * claim remains durable for reconciliation, including across a restart. */
+export function settleRetry(requestId: string, id: string, result: CleanupTargetResult | null, now: number) {
+  return inTransaction(() => {
+    const row = activeRetries().find(r => r.requestId === requestId && r.target.id === id);
+    if (!row?.retry.running) return cleanupReceipt(requestId);
+    if (result) {
+      row.retry = finishRetry(row.retry, result, now);
+      row.target = { ...result, updatedAt: now };
+    } else {
+      interruptRetry(row, now);
+    }
+    saveRetry(row);
+    return finishReceipt(requestId, now);
+  });
 }
 
 /** The background and Settings owners may cover several paths at once. */

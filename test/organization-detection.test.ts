@@ -70,7 +70,7 @@ test("a Mac actively enrolled in Upstart's Jamf tenant is recognized", async () 
   const found = await detectOrganization(h.deps);
   assert.equal(found?.entry.id, "upstart");
   assert.equal(found?.forced, false);
-  assert.equal(found?.endpoint, "https://corp-otel-staging-1.upstart.com");
+  assert.equal(found?.endpoint, "https://corp-otel.upstart.com");
   assert.equal(
     found?.evidence,
     "This Mac is enrolled in your organization's device management (upstart.jamfcloud.com).",

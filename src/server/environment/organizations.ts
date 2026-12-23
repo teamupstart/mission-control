@@ -15,6 +15,12 @@ export type OrganizationTelemetryPreset = Pick<
 > & {
   /** `deployment.environment.name` on a recognized machine, unless the operator overrides it. */
   environment: string;
+  /**
+   * Send the OTLP header the organization's managed Claude Code policy sets for this same
+   * endpoint. Read at send time and never stored, so this repository and the daemon's database
+   * hold no value, and a change to the policy applies to the next request.
+   */
+  usesManagedPolicyHeader: boolean;
 };
 
 export interface OrganizationEntry {
@@ -52,15 +58,16 @@ export const ORGANIZATIONS: Readonly<Record<OrganizationId, OrganizationEntry>> 
     destinationLabel: "the configured telemetry collector",
     networkLabel: "the network",
     preset: {
-      endpoint: "https://corp-otel-staging-1.upstart.com",
+      endpoint: "https://corp-otel.upstart.com",
       temporality: "delta",
       networkGate: "cloudflare-edge",
       // Datadog accepts a point up to one hour old. Anything later is counted as late.
       lateAfterMs: 3_600_000,
       exportShape: "datadog-lean",
       environment: "corp",
+      usesManagedPolicyHeader: true,
     },
-    presetVersion: 2,
+    presetVersion: 3,
     rollout: "default-on",
   },
 };

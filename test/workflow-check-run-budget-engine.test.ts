@@ -1816,6 +1816,9 @@ test("a long healthy round stays out of the Inbox, and lost or overdue work stil
   } finally {
     releaseCommand();
     await waitFor(() => store.getRun("run-live")?.status === "completed");
+    await engine.stop();
+  }
+});
 
 /**
  * The daemon's check slots bound local builds, so a CodeRabbit review is not a member of them:

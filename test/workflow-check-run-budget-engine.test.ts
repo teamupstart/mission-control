@@ -270,6 +270,7 @@ const checkPolicy = () => ({
   checksEnabled: true,
   skipPassedJudges: true,
   autoTrustRepos: false,
+  checkConcurrency: 2,
 });
 
 /** The catalog reader the engine injects, over one configured `test` Command. */
@@ -1815,6 +1816,209 @@ test("a long healthy round stays out of the Inbox, and lost or overdue work stil
   } finally {
     releaseCommand();
     await waitFor(() => store.getRun("run-live")?.status === "completed");
+    await engine.stop();
+  }
+});
+
+/**
+ * The daemon's check slots bound local builds, so a CodeRabbit review is not a member of them:
+ * its work runs on the vendor's side, and an attempt that waited for a slot only to be skipped
+ * (no `.coderabbit.yaml`) or only to ship a diff elsewhere sat "queued" behind unrelated
+ * `test` runs for tens of minutes. Every case below saturates the one slot first.
+ */
+const coderabbitGraph: PublishedWorkflowGraph = {
+  ...budgetGraph,
+  nodes: budgetGraph.nodes.map((node) => node.kind === "check" ? { ...node, slot: "coderabbit" } : node),
+};
+
+/** Takes the only check slot and keeps it until `release`, as another run's long `test` would. */
+async function occupyCheckSlot(schedule: ReturnType<typeof createCheckScheduler>) {
+  let release!: () => void;
+  let occupied!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const taken = new Promise<void>((resolve) => { occupied = resolve; });
+  const occupant = schedule(async () => { occupied(); await held; });
+  await taken;
+  return { release, done: occupant };
+}
+
+test("a CodeRabbit gate with no YAML settles while every check slot is occupied", async () => {
+  const store = seedSubmission("cr-skip-occupied", 5, coderabbitGraph);
+  const schedule = createCheckScheduler(1);
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 3,
+    checkSchedule: schedule,
+    runnerFor: scriptedRunner(() => "pass"),
+    resolveExecution: passingExecution,
+    retryBaseMs: 1,
+    workflowPolicy: () => checkPolicy(),
+    workflowCommand: catalogFor(1),
+    checkDeps: () => ({}),
+  });
+  const slot = await occupyCheckSlot(schedule);
+  engine.start();
+  try {
+    engine.activateSubmission("submission-cr-skip-occupied");
+    await waitFor(() => store.latestAttemptForNode("submission-cr-skip-occupied", "gate")?.state === "completed", 3_000);
+    assert.equal(gateOutcome(store, "submission-cr-skip-occupied").status, "skipped");
+  } finally {
+    slot.release();
+    await slot.done;
+    await engine.stop();
+  }
+});
+
+test("an enabled CodeRabbit gate really executes while every check slot is occupied", async () => {
+  const id = "cr-run-occupied";
+  const submissionId = `submission-${id}`;
+  const store = seedSubmission(id, 5, coderabbitGraph);
+  const yaml = { source: ".coderabbit.yaml" as const, enabled: true, state: "enabled" as const, digest: "a".repeat(64), diagnostic: "enabled" };
+  const evidence = { ...context.evidence, coderabbit: yaml };
+  store.updateSubmissionCapture(submissionId, {
+    context: workflowJson({ ...context, evidence }), evidence: workflowJson(evidence),
+    fingerprint: id, status: "running",
+  }, 4);
+  const comparison = store.freezeCodeRabbitComparison(submissionId, {
+    interpreterVersion: 1, yaml, head: "a".repeat(40), baseTip: "b".repeat(40), mergeBase: "c".repeat(40),
+    baseRef: "main", severity: "major", maxRuns: 1, timeoutMs: 2700000, ruleRevision: 1, empty: false, error: null,
+  });
+  const schedule = createCheckScheduler(1);
+  const executions: string[] = [];
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 3,
+    checkSchedule: schedule,
+    runnerFor: scriptedRunner(() => "pass"),
+    resolveExecution: passingExecution,
+    retryBaseMs: 1,
+    workflowPolicy: () => checkPolicy(),
+    workflowCommand: catalogFor(1),
+    checkDeps: ({ nodeId }) => ({
+      codeRabbitProbe: async () => ({ command: "/fake/coderabbit", env: {}, error: null }),
+      execute: async () => {
+        executions.push(nodeId);
+        return {
+          kind: "exited" as const, exitCode: 0, output: "", truncatedBytes: 0,
+          review: {
+            comparison, status: "complete" as const,
+            counts: { critical: 0, major: 0, minor: 0, trivial: 0, info: 0, none: 0 },
+            titles: [], diagnostic: "Complete review",
+          },
+        };
+      },
+    }),
+  });
+  const slot = await occupyCheckSlot(schedule);
+  engine.start();
+  try {
+    engine.activateSubmission(submissionId);
+    await waitFor(() => store.latestAttemptForNode(submissionId, "gate")?.state === "completed", 3_000);
+    assert.deepEqual(executions, ["gate"]);
+    assert.equal(gateOutcome(store, submissionId).status, "passed");
+  } finally {
+    slot.release();
+    await slot.done;
+    await engine.stop();
+  }
+});
+
+test("a check slot still queues a local Command while it is occupied", async () => {
+  const store = seedSubmission("cr-control-occupied");
+  const schedule = createCheckScheduler(1);
+  let executed = 0;
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 3,
+    checkSchedule: schedule,
+    runnerFor: scriptedRunner(() => "pass"),
+    resolveExecution: passingExecution,
+    retryBaseMs: 1,
+    workflowPolicy: () => checkPolicy(),
+    workflowCommand: catalogFor(1),
+    checkDeps: () => ({
+      checkoutSubpath: async () => null,
+      execute: async () => { executed++; return { kind: "exited" as const, exitCode: 0, output: "", truncatedBytes: 0 }; },
+    }),
+  });
+  const slot = await occupyCheckSlot(schedule);
+  engine.start();
+  try {
+    engine.activateSubmission("submission-cr-control-occupied");
+    await waitFor(() => store.latestAttemptForNode("submission-cr-control-occupied", "p1")?.state === "completed");
+    await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    assert.equal(store.latestAttemptForNode("submission-cr-control-occupied", "gate")?.state, "queued");
+    assert.equal(executed, 0);
+    slot.release();
+    await waitFor(() => store.latestAttemptForNode("submission-cr-control-occupied", "gate")?.state === "completed");
+    assert.equal(executed, 1);
+  } finally {
+    slot.release();
+    await slot.done;
+    await engine.stop();
+  }
+});
+
+test("a running CodeRabbit review leaves the only check slot free for a local Command", async () => {
+  // The other direction of the isolation above: a review that bypassed the queue but still
+  // counted itself against the slots would pass every saturated-slot case. So the review is
+  // started FIRST, with the slot free, and held open; only then does a local Command arrive,
+  // and it must get the slot while the review is still running.
+  const id = "cr-leaves-slot";
+  const reviewSubmission = `submission-${id}-review`;
+  const localSubmission = `submission-${id}-local`;
+  const store = seedSubmission(`${id}-review`, 5, coderabbitGraph);
+  seedSubmission(`${id}-local`);
+  const yaml = { source: ".coderabbit.yaml" as const, enabled: true, state: "enabled" as const, digest: "a".repeat(64), diagnostic: "enabled" };
+  const evidence = { ...context.evidence, coderabbit: yaml };
+  store.updateSubmissionCapture(reviewSubmission, {
+    context: workflowJson({ ...context, evidence }), evidence: workflowJson(evidence),
+    fingerprint: id, status: "running",
+  }, 4);
+  const comparison = store.freezeCodeRabbitComparison(reviewSubmission, {
+    interpreterVersion: 1, yaml, head: "a".repeat(40), baseTip: "b".repeat(40), mergeBase: "c".repeat(40),
+    baseRef: "main", severity: "major", maxRuns: 1, timeoutMs: 2700000, ruleRevision: 1, empty: false, error: null,
+  });
+  const schedule = createCheckScheduler(1);
+  let releaseReview!: () => void;
+  const reviewHeld = new Promise<void>((resolve) => { releaseReview = resolve; });
+  const started: string[] = [];
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 3,
+    checkSchedule: schedule,
+    runnerFor: scriptedRunner(() => "pass"),
+    resolveExecution: passingExecution,
+    retryBaseMs: 1,
+    workflowPolicy: () => checkPolicy(),
+    workflowCommand: catalogFor(1),
+    checkDeps: ({ runId }) => ({
+      checkoutSubpath: async () => null,
+      codeRabbitProbe: async () => ({ command: "/fake/coderabbit", env: {}, error: null }),
+      execute: async () => {
+        started.push(runId ?? "");
+        if (runId !== `run-${id}-review`) return { kind: "exited" as const, exitCode: 0, output: "", truncatedBytes: 0 };
+        await reviewHeld;
+        return {
+          kind: "exited" as const, exitCode: 0, output: "", truncatedBytes: 0,
+          review: {
+            comparison, status: "complete" as const,
+            counts: { critical: 0, major: 0, minor: 0, trivial: 0, info: 0, none: 0 },
+            titles: [], diagnostic: "Complete review",
+          },
+        };
+      },
+    }),
+  });
+  engine.start();
+  try {
+    engine.activateSubmission(reviewSubmission);
+    await waitFor(() => started.includes(`run-${id}-review`));
+    // The review is running and unfinished, and the slot has never been taken. Now a local
+    // Command arrives and must get it.
+    engine.activateSubmission(localSubmission);
+    await waitFor(() => store.latestAttemptForNode(localSubmission, "gate")?.state === "completed", 3_000);
+    assert.equal(store.latestAttemptForNode(reviewSubmission, "gate")?.state, "running");
+    assert.deepEqual([...started].sort(), [`run-${id}-local`, `run-${id}-review`]);
+  } finally {
+    releaseReview();
+    await waitFor(() => store.getRun(`run-${id}-review`)?.status === "completed");
     await engine.stop();
   }
 });

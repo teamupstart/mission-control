@@ -364,8 +364,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/inspector/status includes localReviewCapability for Local Inspector readiness.
   // Work streams Phase 3 adds POST /mcp/work-streams/list (401 without the MCP token).
   // The Pi row in GET /api/setup/checks names "the Pi SDK runtime" instead of "Pi's Agent SDK runtime".
+  // The check concurrency setting adds `checkConcurrency: 2` to GET and PUT /api/workflows/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "a1b2f95d2c6fc583ecefa502f5eabd06185b7a42ca50ac572000012fdb89a68f");
+    "74a1f7a487ebd8552edef811bd5922c000eef155d8c190a86928982d1ac0bf3d");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -1460,6 +1460,19 @@ gates still follow the workflow graph.
 The checkbox appears above the consent controls. **Allowed repositories**, including its Trust
 link, sits below the **Workflow Commands** toggle.
 
+**Settings > Workflows > Check concurrency** sets how many local Commands (typecheck, lint, test
+and the other build slots) the daemon runs at once, across every run. It defaults to 2, accepts 1
+to 16, and is also a `mission_settings` key, `workflows.checkConcurrency`. A Command beyond the
+limit shows **Queued** and is admitted, in the order it asked, as soon as the configured limit
+allows another check to start; hover the chip to read how long it has waited and what for. The
+limit applies to a running daemon within a second. A raise admits waiting Commands at once, before
+any check has finished. A lowering never stops one that is already running, and a Command waits
+until fewer checks than the new limit are running, which can take more than one finishing. Each running
+check also holds a pooled worktree that dispatched sessions draw from, so raise it only as far as
+the machine and the repository's pool allow. A CodeRabbit review is not counted: the review runs
+on the vendor's side, so it neither waits for a slot nor holds one. CodeRabbit is queued only
+behind another CodeRabbit review of the same run.
+
 Workflow settings also store binding defaults: Manual or Foreman-complete trigger, Preview
 or Live delivery, and a repair-round limit. Foreman complete plus Live is the default for
 new workflows, matching the built-in workflows. Live still needs the **Live delivery** switch
@@ -2680,7 +2693,10 @@ refreshes from the compact SSE summary's `updatedAt` signal; the SSE payload its
 The **Runs** tab reads a run on **the pipeline it was authored on** - the same Session,
 stages and End the Pipeline view draws, with a live status on every member. Reviewers show
 queued, reviewing, passed, or changes requested; Checks show their corresponding command
-state. Click a settled reviewer or Command tile to select that node's result in the review
+state, and a queued Check's tooltip says how long it has been queued and whether it waits for a
+free check slot or for the run's other CodeRabbit review. A Check queued in a run that is blocked or
+waiting stays **Queued** and says it is held until the run resumes. One still queued when its round
+ended reads **Not started** and says it will not start. Click a settled reviewer or Command tile to select that node's result in the review
 worklist below. A single-member stage header does the same; a multi-member stage keeps the
 choice on each member so the pointer target is unambiguous. Session actions stay in their own
 section because they report a lifecycle rather than a verdict. <kbd>↑</kbd> and <kbd>↓</kbd>

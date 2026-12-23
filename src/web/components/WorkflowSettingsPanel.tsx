@@ -1,4 +1,4 @@
-import { retentionShortens } from "@shared/workflow.ts";
+import { DEFAULT_WORKFLOW_POLICY, retentionShortens, WORKFLOW_CHECK_CONCURRENCY_LIMITS } from "@shared/workflow.ts";
 export { retentionShortens };
 import { useState } from "react";
 import type {
@@ -30,6 +30,12 @@ import {
   WorkflowConfirmModal,
   type WorkflowConfirmRequest,
 } from "../workflows/WorkflowConfirmModal.tsx";
+
+/** One choice per count the daemon accepts, so the control cannot offer a value it would refuse. */
+const CHECK_CONCURRENCY_CHOICES = Array.from(
+  { length: WORKFLOW_CHECK_CONCURRENCY_LIMITS.max - WORKFLOW_CHECK_CONCURRENCY_LIMITS.min + 1 },
+  (_, index) => WORKFLOW_CHECK_CONCURRENCY_LIMITS.min + index,
+);
 
 /**
  * Where workflow Commands are authored, as the hash the Library's own card produces.
@@ -724,6 +730,35 @@ export function WorkflowSettingsPanel({
               On by default. Each judge only needs to pass once per workflow run. If another
               judge fails, later repair rounds keep earlier passes and only run the remaining
               judges. Turn this off to review every judge again on each repair round.
+            </p>
+          </ConsoleCard>
+
+          <ConsoleCard title="Check concurrency" anchor="workflows/check-concurrency">
+            {/* The retention row's own layout: a small label over its box, so this control reads
+                as one of the panel's fields rather than as a second, larger kind of label. */}
+            <div className="wf-retention-inline">
+              <Tooltip label="How many local checks the daemon runs at once, across every run. Takes effect without a restart.">
+                <label>
+                  <span>Checks at once</span>
+                  <select
+                    value={config?.checkConcurrency ?? DEFAULT_WORKFLOW_POLICY.checkConcurrency}
+                    disabled={!config || busy}
+                    onChange={(event) => {
+                      if (config) void save({ checkConcurrency: Number(event.target.value) });
+                    }}
+                  >
+                    {CHECK_CONCURRENCY_CHOICES.map((count) => <option key={count} value={count}>{count}</option>)}
+                  </select>
+                </label>
+              </Tooltip>
+            </div>
+            <p className="settings-hint">
+              Typecheck, lint and test Commands from every workflow run share this many slots, and
+              further checks wait their turn in the order they asked, shown as Queued on the run.
+              Raise it if this machine builds comfortably in parallel; lower it if builds slow it down.
+              Each running check also holds a pooled worktree that dispatched sessions draw from.
+              CodeRabbit reviews are not counted: that work runs on the vendor's side. A change applies
+              within a second and never stops a check that is already running.
             </p>
           </ConsoleCard>
 

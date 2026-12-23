@@ -218,6 +218,9 @@ only one of those places is a rule an operator can save past:
 - A remote plaintext endpoint with no credential is allowed and flagged.
 - Credentials in the URL are refused; use the header field.
 - A redirect that changes origin, or downgrades to remote plaintext, drops the credential.
+- The managed lane can send the OTLP header an organization's managed Claude Code policy sets. It
+  goes only to the HTTPS origin that policy names, is read again for each request, and is never
+  stored, logged or shown.
 - `OTEL_*` environment variables are never mutated, so no agent subprocess inherits an exporter
   endpoint or credential.
 

@@ -24,6 +24,10 @@ import type { FileRead } from "./types.ts";
 // Mission Control's business, so only the four below are ever kept, and only a hostname ever
 // leaves this module. Nothing here logs.
 //
+// `readManagedOtlpHeader` is the one exception, for the managed telemetry lane alone. It hands
+// back the policy's own OTLP header for a request to the origin the policy already sends it to,
+// and nothing caches, stores or displays the value.
+//
 // Precedence decides what Claude Code obeys, so a location that exists but cannot be read stops
 // the read with no claim, rather than letting a lower-priority file speak for it: a `plutil`
 // timeout on the per-user profile says nothing about what that profile sets, and naming the
@@ -42,10 +46,17 @@ export const MANAGED_ENV_KEYS = [
 
 export type ManagedEnvKey = (typeof MANAGED_ENV_KEYS)[number];
 
-export interface ManagedClaudeEnv {
+export interface ManagedClaudeEnv<K extends string = ManagedEnvKey> {
   source: ManagedClaudeSettingsSource;
-  env: Partial<Record<ManagedEnvKey, string>>;
+  env: Partial<Record<K, string>>;
 }
+
+/** The keys `readManagedOtlpHeader` needs, read apart from the four above and never cached. */
+const MANAGED_OTLP_HEADER_KEYS = [
+  "OTEL_EXPORTER_OTLP_HEADERS",
+  "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+  "OTEL_EXPORTER_OTLP_ENDPOINT",
+] as const;
 
 /** What the policy does with metrics. Each kind carries only the host shape valid for it. */
 export type ManagedMetricsPolicy =
@@ -107,12 +118,19 @@ export function managedSettingsLocations(root: string, user: string | null): Man
 export async function readManagedClaudeEnv(
   deps: ClaudeManagedDeps,
 ): Promise<ManagedClaudeEnv | null> {
+  return readManagedEnvKeys(deps, MANAGED_ENV_KEYS);
+}
+
+async function readManagedEnvKeys<K extends string>(
+  deps: ClaudeManagedDeps,
+  keys: readonly K[],
+): Promise<ManagedClaudeEnv<K> | null> {
   for (const location of managedSettingsLocations(deps.root, deps.user)) {
     // Stat first, so a Mac with no policy at a location never spawns `plutil` for it.
     const info = await deps.stat(location.path);
     if (info === "missing") continue;
     if (info === "unreadable") return null;
-    const read = await readLocationEnv(location, deps);
+    const read = await readLocationEnv(location, deps, keys);
     if (read.kind === "absent") continue;
     if (read.kind === "unreadable") return null;
     return { source: location.source, env: read.env };
@@ -128,15 +146,16 @@ export async function readManagedClaudeEnv(
  * timeout, an overflow or a malformed file, so a profile that does not hand back an `env`
  * dictionary is unreadable. Claiming nothing there is the fail-closed direction.
  */
-type LocationRead =
-  | { kind: "env"; env: Partial<Record<ManagedEnvKey, string>> }
+type LocationRead<K extends string> =
+  | { kind: "env"; env: Partial<Record<K, string>> }
   | { kind: "absent" }
   | { kind: "unreadable" };
 
-async function readLocationEnv(
+async function readLocationEnv<K extends string>(
   location: ManagedLocation,
   deps: ClaudeManagedDeps,
-): Promise<LocationRead> {
+  keys: readonly K[],
+): Promise<LocationRead<K>> {
   let value: unknown;
   if (location.format === "plist") {
     value = await readPlistValue(location.path, "env", { run: deps.run });
@@ -150,13 +169,16 @@ async function readLocationEnv(
     if (!("env" in parsed)) return { kind: "absent" };
     value = parsed.env;
   }
-  return isRecord(value) ? { kind: "env", env: pickManagedEnv(value) } : { kind: "unreadable" };
+  return isRecord(value) ? { kind: "env", env: pickManagedEnv(value, keys) } : { kind: "unreadable" };
 }
 
-/** Only the four keys, as strings. Every other key is dropped unread. */
-function pickManagedEnv(env: Record<string, unknown>): Partial<Record<ManagedEnvKey, string>> {
-  const picked: Partial<Record<ManagedEnvKey, string>> = {};
-  for (const key of MANAGED_ENV_KEYS) {
+/** Only the named keys, as strings. Every other key is dropped unread. */
+function pickManagedEnv<K extends string>(
+  env: Record<string, unknown>,
+  keys: readonly K[],
+): Partial<Record<K, string>> {
+  const picked: Partial<Record<K, string>> = {};
+  for (const key of keys) {
     const value = env[key];
     // A plist can carry an integer or boolean where Claude Code expects a string. Claude Code
     // sees it as the process environment would, so it is read the same way.
@@ -164,6 +186,54 @@ function pickManagedEnv(env: Record<string, unknown>): Partial<Record<ManagedEnv
     else if (typeof value === "number" || typeof value === "boolean") picked[key] = String(value);
   }
   return picked;
+}
+
+/** One request header taken from the managed policy. */
+export interface ManagedOtlpHeader {
+  headerName: string;
+  headerValue: string;
+}
+
+/**
+ * The OTLP header the managed policy sends to `target`'s origin, or null.
+ *
+ * The origin has to match the policy's own endpoint exactly, over HTTPS, so the value can only
+ * go where the policy already sends it. A policy with no header, several, or a malformed one
+ * answers null: the caller waits rather than guessing which one applies. Never throws, and
+ * never says why, because the reason could only be described by quoting the policy.
+ */
+export async function readManagedOtlpHeader(
+  target: string,
+  deps: ClaudeManagedDeps | null = defaultClaudeManagedDeps(),
+): Promise<ManagedOtlpHeader | null> {
+  if (deps === null) return null;
+  try {
+    const managed = await readManagedEnvKeys(deps, MANAGED_OTLP_HEADER_KEYS);
+    if (managed === null) return null;
+    const { env } = managed;
+    const endpoint = env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT ?? env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    if (endpoint === undefined) return null;
+    const policyUrl = new URL(endpoint.trim());
+    if (policyUrl.protocol !== "https:" || policyUrl.origin !== new URL(target).origin) return null;
+    return singleHeader(env.OTEL_EXPORTER_OTLP_HEADERS);
+  } catch {
+    return null;
+  }
+}
+
+/** `name=value`, percent-decoded as the OTLP specification has it, when it is the only entry. */
+function singleHeader(raw: string | undefined): ManagedOtlpHeader | null {
+  const entries = (raw ?? "").split(",").filter((entry) => entry.trim().length > 0);
+  if (entries.length !== 1) return null;
+  const entry = entries[0]!;
+  const eq = entry.indexOf("=");
+  if (eq <= 0) return null;
+  const headerName = entry.slice(0, eq).trim();
+  const headerValue = decodeURIComponent(entry.slice(eq + 1).trim());
+  if (headerName.length === 0 || headerValue.length === 0) return null;
+  // Refuses a name or value `fetch` would throw on, whose error message would quote it.
+  new Headers([[headerName, headerValue]]);
+  return { headerName, headerValue };
 }
 
 /**

@@ -25,6 +25,8 @@ const {
 } = await import("../src/server/telemetry/config.ts");
 const { runProjectionPass } = await import("../src/server/telemetry/projection.ts");
 const { runDeliveryPass, backoffMs } = await import("../src/server/telemetry/delivery.ts");
+const { publishOrganization } = await import("../src/server/environment/organization.ts");
+const { ORGANIZATIONS } = await import("../src/server/environment/organizations.ts");
 const { registerBuiltinTelemetry, startTelemetry, telemetryCycle } = await import(
   "../src/server/telemetry/service.ts"
 );
@@ -63,6 +65,7 @@ beforeEach(() => {
   for (const table of TELEMETRY_TABLES) d.exec(`DELETE FROM ${table}`);
   d.exec("DELETE FROM app_config");
   installProductIngestForTesting(null);
+  publishOrganization(null);
 });
 
 // ---- endpoint rules ----
@@ -1474,4 +1477,77 @@ test("two audiences get unrelated correlation identifiers for the same fact", as
   });
   assert.equal(traceIds[0]!.length, 32);
   assert.notEqual(traceIds[0], traceIds[1]);
+});
+
+// ---- the managed lane's header ----
+
+function enableManagedProduct(forced = false): void {
+  const endpoint = "https://otlp.example.com";
+  const applied = setTelemetryConfig({
+    enabled: true,
+    product: { enabled: true, endpoint, networkGate: "cloudflare-edge" },
+  });
+  assert.equal(applied.ok, true, applied.ok ? "" : applied.error);
+  publishOrganization({ entry: ORGANIZATIONS.upstart, evidence: "fixture", endpoint, forced });
+}
+
+test("the managed lane sends the policy's header and stores it nowhere", async () => {
+  enableManagedProduct();
+  captureAndProject("boot-managed", 1_000);
+  const wire = fixture([ok]);
+  await runDeliveryPass({
+    fetch: wire.fetch,
+    now: () => 2_000,
+    managedHeader: async () => ({ headerName: "X-Fixture", headerValue: "fixture-value" }),
+  });
+  assert.ok(wire.attempts.length > 0);
+  for (const attempt of wire.attempts) assert.equal(attempt.headers["x-fixture"], "fixture-value");
+  const secrets = openDb().prepare(`SELECT COUNT(*) AS count FROM telemetry_secrets`).get() as { count: number };
+  assert.equal(secrets.count, 0);
+  assert.ok(!JSON.stringify([telemetryStatus(), telemetryHealth(2_100)]).includes("fixture-value"));
+});
+
+test("the managed lane waits without sending until the policy has a header, then drains", async () => {
+  enableManagedProduct();
+  captureAndProject("boot-no-policy", 1_000);
+  const wire = fixture([ok]);
+  await runDeliveryPass({ fetch: wire.fetch, now: () => 2_000, managedHeader: async () => null });
+  assert.equal(wire.attempts.length, 0, "nothing is sent without the header");
+  const waiting = telemetryHealth(2_100).profiles.find((p) => p.profile === "product")!;
+  assert.equal(waiting.pausedReason, null);
+  assert.equal(waiting.waitingSince, 2_000);
+
+  await runDeliveryPass({
+    fetch: wire.fetch,
+    now: () => 400_000,
+    managedHeader: async () => ({ headerName: "X-Fixture", headerValue: "fixture-value" }),
+  });
+  assert.ok(wire.attempts.length > 0);
+  assert.equal(telemetryHealth(400_100).profiles.find((p) => p.profile === "product")!.waitingSince, null);
+});
+
+test("a refused managed header waits for a newer policy instead of pausing", async () => {
+  enableManagedProduct();
+  captureAndProject("boot-old-policy", 1_000);
+  const wire = fixture([() => status(401)]);
+  await runDeliveryPass({
+    fetch: wire.fetch,
+    now: () => 2_000,
+    managedHeader: async () => ({ headerName: "X-Fixture", headerValue: "old-value" }),
+  });
+  const health = telemetryHealth(2_100).profiles.find((p) => p.profile === "product")!;
+  assert.equal(health.pausedReason, null);
+  assert.equal(health.waitingSince, 2_000);
+});
+
+test("a forced organization never reads the managed policy", async () => {
+  enableManagedProduct(true);
+  captureAndProject("boot-forced", 1_000);
+  const wire = fixture([ok]);
+  await runDeliveryPass({
+    fetch: wire.fetch,
+    now: () => 2_000,
+    managedHeader: async () => assert.fail("read the managed policy"),
+  });
+  assert.ok(wire.attempts.length > 0);
 });

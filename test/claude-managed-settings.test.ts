@@ -16,6 +16,7 @@ const {
   defaultClaudeManagedDeps,
   managedSettingsLocations,
   readManagedClaudeEnv,
+  readManagedOtlpHeader,
 } = await import("../src/server/environment/claude-managed.ts");
 type Deps = import("../src/server/environment/claude-managed.ts").ClaudeManagedDeps;
 
@@ -305,4 +306,45 @@ test("under the test runner, no override means nothing is read at all", () => {
   // the production deps refuse rather than reading the real `/Library` policy.
   assert.equal(process.env.MISSION_MANAGED_SETTINGS_ROOT, undefined);
   assert.equal(defaultClaudeManagedDeps(), null);
+});
+
+test("the managed header is returned only for the origin the policy sends it to", async () => {
+  const policy = (env: Record<string, unknown>) =>
+    harness({ plists: { [USER_PLIST]: answer(JSON.stringify(env)) } }).deps;
+  const env = {
+    OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://otlp.example/v1/metrics",
+    OTEL_EXPORTER_OTLP_HEADERS: "X-Fixture=one%20two",
+  };
+  assert.deepEqual(await readManagedOtlpHeader("https://otlp.example/v1/traces", policy(env)), {
+    headerName: "X-Fixture",
+    headerValue: "one two",
+  });
+  for (const target of ["https://other.example/v1/traces", "http://otlp.example/v1/traces", "https://otlp.example:8443/v1/traces", "not a url"]) {
+    assert.equal(await readManagedOtlpHeader(target, policy(env)), null, target);
+  }
+  // Plaintext in the policy itself is refused, even when the target matches it.
+  const plaintext = { ...env, OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "http://otlp.example/v1/metrics" };
+  assert.equal(await readManagedOtlpHeader("http://otlp.example/v1/metrics", policy(plaintext)), null);
+});
+
+test("a missing, repeated or malformed managed header is no header", async () => {
+  for (const headers of [undefined, "", "X-Fixture", "=value", "X-Fixture=", "a=1,b=2", "X-Fixture=%zz", "bad name=1", "X-Fixture=a%0Ab"]) {
+    const { deps } = harness({
+      files: {
+        [JSON_FILE]: policyJson({
+          OTEL_EXPORTER_OTLP_ENDPOINT: "https://otlp.example",
+          ...(headers === undefined ? {} : { OTEL_EXPORTER_OTLP_HEADERS: headers }),
+        }),
+      },
+    });
+    assert.equal(await readManagedOtlpHeader("https://otlp.example/v1/metrics", deps), null, String(headers));
+  }
+  assert.equal(await readManagedOtlpHeader("https://otlp.example/v1/metrics", harness({}).deps), null);
+});
+
+test("the cached policy reader never picks up the managed header", async () => {
+  const { deps } = harness({
+    plists: { [USER_PLIST]: answer(JSON.stringify({ OTEL_EXPORTER_OTLP_HEADERS: "X-Fixture=fixture-value" })) },
+  });
+  assert.deepEqual(await readManagedClaudeEnv(deps), { source: "mdm-user", env: {} });
 });

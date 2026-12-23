@@ -89,6 +89,16 @@ test("the voice status line stays on the bottom edge, under the console", async 
     return Math.max(0, Math.round(box.y + box.height - dock.y));
   }).toBe(0);
   await onBottomEdge();
+
+  // With Work streams on, the Fleet's empty state sits inside the rail's shell.
+  await page.evaluate(() => { window.location.hash = "#/fleet"; });
+  await expect(page.getByText("No agent sessions detected")).toBeVisible();
+  // At Tall the header alone outgrows the strip left, so only the line's place is asserted there.
+  await sizes.getByRole("button", { name: "Half", exact: true }).click();
+  await expect.poll(() => hidden(page)).toEqual([]);
+  await onBottomEdge();
+  await sizes.getByRole("button", { name: "Tall", exact: true }).click();
+  await onBottomEdge();
 });
 
 /** Whatever of the shell reaches under the console, or spills with no scrollbar to reach it. */
@@ -96,7 +106,7 @@ function hidden(page: Page): Promise<string[]> {
   return page.evaluate(() => {
     const dockTop = document.querySelector(".copilot-console")!.getBoundingClientRect().top;
     return [...document.querySelector("div.app")!.children]
-      .filter((child) => !child.matches(".copilot-console, .vi-floating, .sr-only"))
+      .filter((child) => !child.matches(".copilot-console, .vi-status-line, .vi-floating, .sr-only"))
       .filter((child) => getComputedStyle(child).position !== "fixed")
       .filter((child) => child.getBoundingClientRect().bottom > dockTop + 1
         || (getComputedStyle(child).overflowY === "visible" && child.scrollHeight > child.clientHeight + 1))
@@ -128,5 +138,49 @@ test("every page ends above a bottom-docked Copilot, at every size", async ({ da
     await sizes.getByRole("button", { name: "Half", exact: true }).click();
     await console.getByRole("separator", { name: "Resize Copilot" }).press("ArrowUp");
     await expect.poll(() => hidden(page), `${hash} dragged`).toEqual([]);
+  }
+});
+
+/** Content taller than its box with no scrollbar, or a box reaching under the console. */
+function clipped(page: Page, selector: string): Promise<boolean> {
+  return page.evaluate((target) => {
+    const element = document.querySelector(target)!;
+    const dockTop = document.querySelector(".copilot-console")!.getBoundingClientRect().top;
+    const parent = element.parentElement!.getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    return box.bottom > Math.min(dockTop, parent.bottom) + 1
+      || (getComputedStyle(element).overflowY === "visible" && element.scrollHeight > element.clientHeight + 1);
+  }, selector);
+}
+
+test("a narrow Tall sheet leaves the stacked settings rail unclipped", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 700, height: 800 });
+  await startCopilot(daemon);
+  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  await page.getByRole("button", { name: "Open Copilot", exact: true }).click();
+  const sizes = copilotRegion(page).getByRole("group", { name: "Console size" });
+  await sizes.getByRole("button", { name: "Tall", exact: true }).click();
+  // Narrow, the rail is a strip above the pane: the page scrolls it, it does not cap itself.
+  await expect.poll(() => page.locator(".settings-rail").evaluate((rail) => rail.scrollHeight - rail.clientHeight))
+    .toBeLessThanOrEqual(1);
+  await page.getByRole("tab", { name: /Feature flags/ }).click({ trial: true });
+  await capture(page, "07-narrow-tall-rail");
+});
+
+test("the Fleet's empty state stays reachable inside the Work streams shell", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await enableWorkStreams(daemon.baseURL);
+  await startCopilot(daemon);
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await expect(page.getByText("No agent sessions detected")).toBeVisible();
+  await page.getByRole("button", { name: "Open Copilot", exact: true }).click();
+  const sizes = copilotRegion(page).getByRole("group", { name: "Console size" });
+  for (const size of ["Half", "Tall"]) {
+    await sizes.getByRole("button", { name: size, exact: true }).click();
+    await expect.poll(() => hidden(page), size).toEqual([]);
+    await expect.poll(() => clipped(page, ".fleet-ws-main > .empty"), size).toBe(false);
+    await capture(page, `08-work-streams-fleet-${size.toLowerCase()}`);
   }
 });

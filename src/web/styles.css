@@ -25695,6 +25695,13 @@ button.wf-carried.is-link:focus-visible {
   .settings-page {
     flex-direction: column;
   }
+  /* The stacked rail is a strip the page scrolls, so Copilot's cap on the side rail must not
+     reach it: at Tall that cap is a few pixels. */
+  .app-console > .settings-page .settings-rail,
+  .app-board > .settings-page .settings-rail,
+  .app:has(> .vi-status-line):has(> .copilot-dock-bottom:not(.copilot-size-peek)) > .settings-page .settings-rail {
+    max-height: none;
+  }
   .settings-rail {
     flex: none;
     position: static;
@@ -50273,6 +50280,9 @@ button.vi { cursor: pointer; }
 .app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) > .empty { flex: 1 1 0; padding-block: 0; }
 /* Inside the scrolled content, so it cannot hold the box taller than the room left. */
 .app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) > .empty > :first-child { margin-top: 16px; }
+/* With Work streams on the empty state sits inside the rail's shell, and needs the same. */
+.app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) .fleet-ws-main > .empty { flex: 1 1 0; min-height: 0; overflow-y: auto; padding-block: 0; }
+.app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) .fleet-ws-main > .empty > :first-child { margin-top: 16px; }
 .app > .copilot-dock-bottom {
   position: fixed;
   left: 0;
@@ -51924,7 +51934,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 /* Fleet shell holding the always-on 44px left-column rail (View 01 Option F, D27) */
 .fleet-ws-shell {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   flex-direction: row;
   min-height: 0;
   min-width: 0;

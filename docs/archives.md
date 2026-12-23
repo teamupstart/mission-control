@@ -579,9 +579,51 @@ it is reserved, so a capture resumed after a restart writes the archive that was
 rather than rereading a later session, task or transcript. It is **not**
 evidence. A published bundle needs none of it to be read, and deleting the database loses the
 ability to resume an unfinished capture, never the ability to open a finished archive.
-On startup, a job with a recorded submission resumes even if its scout is still running. Only
+On startup, a job with a recorded submission and no source hold resumes even if its scout is still running. Only
 an unsubmitted reservation waits while its agent is still expected, so recovery cannot publish
 a partial archive ahead of the report that agent may still submit.
+
+## Recovering a missing submission
+
+With automatic cleanup and **Worktree cleanup recovery** enabled, a failed submitted
+scout whose checkout is verified absent can enter **Source unavailable**. The job
+keeps its original operation, submission and archive ID. Startup and retention
+leave it on hold even if another checkout appears at the same path. Dismissing
+the case or [repairing the slot](worktrees-and-checks.md#cleanup-recovery-preview)
+leaves that obligation intact. When repair clears a missing slot, it also puts
+any pending scout submission that depends on that checkout on hold in the same
+transaction. A late capture failure cannot restart retries. Force removal cannot
+recover files.
+
+1. In Inbox or **Settings > Worktrees > Cleanup cases**, choose **Review archive recovery**.
+   Match the task, episode and archive ID against the backup. A different partial
+   archive or a branch with a similar name cannot establish provenance.
+2. Select a separate folder containing exactly the listed paths, including the
+   repository prefix such as `repo-01/docs/reports/notes/report.html` and every
+   supporting file. Each file must be a regular file containing at least one byte.
+   All files together must total 8 MiB or less. The daemon receives bytes and
+   relative names and stages them privately. Your copy stays in place.
+3. Verify the copy's origin before checking the confirmation box. If no original
+   digests were saved, only you can attest to the origin of those bytes. Choose
+   **Review copy**, then **Publish recovered copy** to authorize immutable publication.
+   The daemon checks recorded digests where available, applies scout capture rules
+   and verifies the completed bundle before releasing the hold.
+4. Check **Cleanup history**. A rejected copy leaves the original job available
+   for another explicit review. If the original selected file list is unknown,
+   or you have no verified copy, leave the submission on hold. Older directory
+   submissions cannot establish a complete companion list.
+
+If publication was interrupted, start a fresh review of the same submission.
+Mission Control verifies any bundle already at the original archive ID against
+the copy you select. A matching bundle can finish recovery without another
+publication. A conflict leaves the submission on hold. Once Mission Control
+verifies publication, you can review other held submissions from the same
+checkout separately. The interrupted receipt stays in history and continues
+to block checkout cleanup.
+
+Disabling either gate hides the controls and invalidates consent. It preserves
+the failed capture and suppression of automatic attempts. Re-enable the preview
+to review it again.
 
 ## Discovery is automatic
 

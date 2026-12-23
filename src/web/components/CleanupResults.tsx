@@ -11,6 +11,7 @@ import { useClickToDismiss } from "./VoiceCardView.tsx";
 
 const unknownOutcome = "Outcome unknown. Check Cleanup history in Worktrees.";
 const outcomes = {
+  repaired: "record repaired", recovered: "archive recovered",
   ready: "ready", blocked: "blocked", skipped: "skipped", uncertain: "uncertain", failed: "failed",
   returned: "returned to pool", removed: "removed", absent: "already absent", running: "running", pending: "pending",
 };
@@ -24,6 +25,8 @@ function Batch({ receipt }: { receipt: CleanupReceipt }) {
     <strong>{receipt.action === "force" && "Force removal · "}{new Date(receipt.startedAt).toLocaleString()} · {summary}</strong>
     {receipt.targets.map(t => <div key={t.id}>
       <code>{t.path || "Path unknown"}</code>
+      {t.record && <div>{t.record}</div>}
+      {t.archiveIds?.map(id => <div key={id}>Archive {id}{t.recoverableArchiveIds?.includes(id) && " · Review archive recovery in Cleanup cases"}</div>)}
       {t.stagingPath && <div>Recovery location <code>{t.stagingPath}</code></div>}
       <div>{outcomes[t.outcome]} · {presence[t.presence]}{t.freedBytes !== null && " · " + formatBytes(t.freedBytes) + " freed"}</div>
       {t.outcome !== "pending" && t.outcome !== "running" && <span>{cleanupReasons[t.reason]}</span>}
@@ -45,7 +48,7 @@ function useHistory(revision: number | undefined, offset: number) {
 export function CleanupHistoryPanel() {
   const state = useContext(CleanupContext);
   const [offset, setOffset] = useState(0);
-  const revision = state?.capability && state.revision !== undefined ? state.receiptRevision ?? 0 : undefined;
+  const revision = state?.capability ? state.revision : undefined;
   const page = useHistory(revision, offset);
   if (revision === undefined) return null;
   return <section className="wt-group" aria-label="Cleanup history">
@@ -70,7 +73,7 @@ export function CleanupResults({ state, selected, available, busy, setBusy }: {
   state: WorktreeCleanupAttentionState; selected: string[]; available: string[]; busy: boolean;
   setBusy: (checking: boolean) => void;
 }) {
-  const page = useHistory(state.receiptRevision ?? 0, 0);
+  const page = useHistory(state.revision ?? state.receiptRevision ?? 0, 0);
   const [result, setResult] = useState<CleanupReceipt | string | null>(null);
   const [checking, setChecking] = useState(false);
   const click = useClickToDismiss();

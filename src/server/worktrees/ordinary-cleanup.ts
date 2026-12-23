@@ -1,12 +1,15 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
-  ForceLoss, WORKTREE_CLEANUP_ISSUE_LIMIT, ordinaryCleanupBlocker, type CleanupPreviewRequest, type CleanupExecutionRequest,
+  ForceLoss, WORKTREE_CLEANUP_ISSUE_LIMIT, ordinaryCleanupBlocker, parseCleanupIssueId, type CleanupPreviewRequest, type CleanupExecutionRequest,
   type CleanupReview, type CleanupTargetResult, type RecoveryIssue,
 } from "@shared/worktree-automatic-cleanup.ts";
+import { ArchiveCaptureStore } from "../archives/capture-store.ts";
+import type { ArchiveManager } from "../archives/manager.ts";
+import { taskOwner } from "./owners.ts";
 import type { pinEmptyLeftover } from "./empty-leftover.ts";
 import type { WorktreeSweep } from "./automatic-cleanup.ts";
 import {
-  acceptCleanup, cleanupRequest, cleanupReceipt, finishCleanup, recordCleanupTarget,
+  unresolvedCleanup, acceptCleanup, cleanupRequest, cleanupReceipt, finishCleanup, recordCleanupTarget,
 } from "./cleanup-receipts.ts";
 import { WorktreeOperationError, type WorktreeOperationsService } from "./operations.ts";
 import { forceBlocker, forceOwners, removeReviewed, type ForceOwners, type ForcePin } from "./force-removal.ts";
@@ -40,6 +43,7 @@ export class OrdinaryCleanup {
     private readonly enabled: () => boolean,
     private readonly now = Date.now,
     private readonly owners: ForceOwners = forceOwners,
+    private readonly archives?: ArchiveManager,
   ) {
     sweep.onCleanupInvalidated(() => {
       for (const id of this.prepared.keys()) this.release(id);
@@ -68,6 +72,15 @@ export class OrdinaryCleanup {
       .map(issue => [issue.id, issue]));
   }
 
+  private selectionPage(request: CleanupPreviewRequest) {
+    const page = this.visible();
+    if (request.action === "repair" || request.action === "recover") {
+      const issue = this.sweep.recoveryTarget(request.targets[0]!.id);
+      if (issue) page.set(issue.id, issue);
+    }
+    return page;
+  }
+
   forceChoices() {
     this.checkGate();
     return [...this.visible().values()].map(issue => ({
@@ -78,7 +91,7 @@ export class OrdinaryCleanup {
   cancel(request: CleanupExecutionRequest, context: string) {
     this.checkGate();
     const item = this.prepared.get(request.requestId);
-    if (!item || item.context !== context || request.action !== "force" ||
+    if (!item || item.context !== context || request.action === "ordinary" ||
         item.review.action !== request.action || item.review.token !== request.token) changed();
     this.release(request.requestId);
   }
@@ -90,8 +103,58 @@ export class OrdinaryCleanup {
       this.checkGate();
       await this.sweep.revalidateAttention();
       if (this.sweep.cleanupEpoch !== epoch) changed();
-      return this.freeze(request, context);
+      const review = this.freeze(request, context);
+      if (request.action === "force") return review;
+      const held = this.prepared.get(request.requestId)!;
+      if (review.targets[0]!.outcome === "ready") return review;
+      try {
+        const issue = this.selectionPage(request).get(request.targets[0]!.id)!;
+        const target = review.targets[0]!;
+        if (issue.recovery.recoveryAction !== request.action ||
+            unresolvedCleanup(issue.path, "", request.action, issue.recovery)) changed();
+        const pause = pauseCleanupRetries(target.generation, () => this.prepared.get(request.requestId) === held);
+        if (!pause) changed();
+        held.resources.use(pause);
+        const current = () => this.prepared.get(request.requestId) === held && this.now() < review.expiresAt &&
+          this.enabled() && this.sweep.recoveryEnabled() && !this.operations.cleanupPending(issue.path) &&
+          this.operations.cleanupRevision(issue) === held.revisions[0];
+        let ready = false;
+        if (request.action === "repair") {
+          const key = parseCleanupIssueId(issue.recovery.sourceId)?.key;
+          const slot = key && this.operations.manager.store.slot(key);
+          const owner = slot && slot.activeOwnerKey && taskOwner(slot.activeOwnerKey);
+          if (!slot || !owner || issue.ownership.kind !== "task" || issue.ownership.taskId !== owner.taskId) changed();
+          target.record = `Slot ${slot.ordinal} · lease ${slot.activeLeaseId} · task ${owner.taskId} · position ${owner.position}`;
+          target.archiveIds = new ArchiveCaptureStore().forTask(owner.taskId)
+            .filter(j => j.status !== "published" && j.status !== "deleted").map(j => j.archiveId);
+          ready = await this.operations.repairRecord(issue, false, current);
+          target.reason = "inspection";
+        } else {
+          const job = this.captureJob(issue);
+          target.archiveIds = [job.archiveId];
+          ready = !!this.archives && !!request.copy && request.copy.fingerprint === issue.recovery.submission?.fingerprint &&
+            await this.archives.canRecoverSubmission(job, request.copy);
+          target.reason = "invalidCopy";
+        }
+        if (ready && current()) {
+          target.outcome = "ready";
+          target.reason = "verified";
+        } else this.release(request.requestId);
+        return review;
+      } catch (error) {
+        this.release(request.requestId);
+        throw error;
+      }
     });
+  }
+
+  private captureJob(issue: RecoveryIssue) {
+    const owner = issue.ownership;
+    const taskId = owner.kind === "task" ? owner.taskId : owner.kind === "deleted-task" ? owner.formerTaskId : null;
+    const matches = taskId && new ArchiveCaptureStore().forTask(taskId).filter(job =>
+      job.archiveId === issue.recovery.submission?.archiveId && job.sourceUnavailable);
+    if (!matches || matches.length !== 1) changed();
+    return matches[0]!;
   }
 
   preview(request: CleanupPreviewRequest, context: string) {
@@ -112,6 +175,9 @@ export class OrdinaryCleanup {
       if (context !== prior.context || digest(prior.selection) !== digest(request)) changed();
       return prior.review;
     }
+    if (request.copy && [...this.prepared.values()].filter(item => item.selection.copy).length >= 4) {
+      throw new WorktreeOperationError(503, "Close another recovery review.", "unavailable");
+    }
     if (this.prepared.size >= 64) throw new WorktreeOperationError(503, "Too many open reviews.", "unavailable");
     if (request.action === "force") {
       const pins = [...this.prepared.values()].reduce((count, item) => count + item.force.size, 0);
@@ -119,7 +185,7 @@ export class OrdinaryCleanup {
         throw new WorktreeOperationError(503, "Too many pinned worktrees. Close another review.", "unavailable");
       }
     }
-    const page = this.visible();
+    const page = this.selectionPage(request);
     const seen = new Set<string>();
     const revisions: string[] = [];
     const targets = request.targets.map(({ id, generation }): CleanupTargetResult => {
@@ -205,7 +271,7 @@ export class OrdinaryCleanup {
       try {
         await this.sweep.revalidateAttention();
         this.checkGate();
-        if (this.sweep.cleanupEpoch === held.epoch) page = this.visible();
+        if (this.sweep.cleanupEpoch === held.epoch) page = this.selectionPage(held.selection);
       } catch {
         // An unavailable inspection proves neither absence nor a successful effect.
       }
@@ -218,7 +284,7 @@ export class OrdinaryCleanup {
         }
         recordCleanupTarget(requestId, { ...result, updatedAt: this.now() });
       }
-      if (held.force.size) {
+      if (held.selection.action !== "ordinary") {
         try { await this.sweep.revalidateAttention(); } catch { /* Results remain readable independently. */ }
       }
       const receipt = finishCleanup(requestId, this.now());
@@ -255,6 +321,34 @@ export class OrdinaryCleanup {
     if (!page || !live()) return failed;
     const issue = page.get(target.id);
     if (!issue || this.operations.cleanupRevision(issue) !== held.revisions[position]) return skipped;
+    if (held.selection.action === "repair" || held.selection.action === "recover") {
+      const { action, requestId, copy } = held.selection;
+      const current = () => live() && !this.operations.cleanupPending(issue.path) &&
+        !unresolvedCleanup(issue.path, requestId, action, issue.recovery) &&
+        this.operations.cleanupRevision(issue) === held.revisions[position];
+      if (target.outcome !== "ready" || action !== issue.recovery.recoveryAction || !current()) return skipped;
+      recordCleanupTarget(requestId, { ...target, outcome: "running", updatedAt: this.now() });
+      try {
+        if (action === "repair") {
+          return await this.operations.repairRecord(issue, true, current)
+            ? { ...target, outcome: "repaired", reason: "repaired" } : skipped;
+        }
+        const job = this.captureJob(issue);
+        const archives = this.archives;
+        if (!job.taskId || !copy || !archives) return skipped;
+        let attempted = false;
+        const ok = await this.operations.withArchiveRecovery(job.taskId, issue.path, async () => {
+          if (!current()) return false;
+          attempted = true;
+          return archives.recoverSubmission(job, copy, current);
+        });
+        if (!attempted) return { ...target, outcome: "blocked", reason: "occupied" };
+        return ok ? { ...target, outcome: "recovered", reason: "recovered" }
+          : { ...target, outcome: "failed", reason: "invalidCopy" };
+      } catch {
+        return { ...target, outcome: "uncertain", reason: "uncertain" };
+      }
+    }
     const reason = ordinaryCleanupBlocker(issue);
     const owner = this.operations.leftovers;
     const candidate = owner?.ordinaryInspection(issue);

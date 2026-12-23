@@ -206,7 +206,9 @@ section.
 (`worktree-cleanup-recovery`) starts off. It requires **Automatic worktree cleanup**.
 Turn it on to inspect outstanding cases, dismiss them individually and reopen them in
 Worktrees. The daemon disables direct Inbox cleanup while this preview is active.
-Turning it off restores the earlier Inbox controls and keeps the case decisions.
+It also enables reviewed record repair and [archive recovery](archives.md#recovering-a-missing-submission).
+Turning it off restores the earlier Inbox controls and keeps case decisions, history
+and holds for missing submissions. Unused review tokens expire immediately.
 
 ## Automatic worktree cleanup
 

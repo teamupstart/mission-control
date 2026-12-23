@@ -1,5 +1,6 @@
 import { join } from "node:path";
-import { ArchiveCaptureStore } from "../archives/capture-store.ts";
+import { canHoldMissingSource, observeCaptureSource } from "./cleanup-cases.ts";
+import { ArchiveCaptureStore, captureSourceRepos, type ArchiveCaptureJob } from "../archives/capture-store.ts";
 import { cleanupDismissals, readCleanupProjection, writeCleanupProjection } from "./cleanup-projection.ts";
 import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
@@ -29,6 +30,23 @@ import type { WorktreeOperationsService } from "./operations.ts";
 /** The holding area: beside the checkouts it holds, on the state directory's volume. */
 export const WORKTREE_HOLDING_DIR = join(STATE_DIR, "worktree-holding");
 
+/** Startup and retention can reach capture before the first attention projection. */
+export async function missingCaptureSource(job: ArchiveCaptureJob, worktrees: WorktreeManager) {
+  const enabled = () => featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID) && featureEnabled(WORKTREE_CLEANUP_RECOVERY_FLAG_ID);
+  if (!enabled() || !job.taskId) return false;
+  const task = getTask(job.taskId);
+  if (!task) return false;
+  for (const source of captureSourceRepos(job)) {
+    if (!source.root) continue;
+    const observation = await observeCaptureSource(task, source.root);
+    if (!observation) continue;
+    const slot = worktrees.store.slotByPath(source.root);
+    const pool = slot && worktrees.store.poolForSlot(slot.id);
+    if (canHoldMissingSource(job, task, source.root, observation, slot, pool)) return enabled();
+  }
+  return false;
+}
+
 /** The daemon's sweep, built from the owners each class already has. */
 export function createDaemonWorktreeSweep(input: {
   registry: Pick<Registry, "listTasks" | "sessionList" | "emitWorktreesChanged" | "getSession" | "emitWorktreeCleanupChanged"> & Partial<Pick<Registry, "emitAttentionDismissalsChanged">>;
@@ -45,6 +63,12 @@ export function createDaemonWorktreeSweep(input: {
     saveProjection: writeCleanupProjection,
     dismissals: cleanupDismissals,
     dismissalsChanged: () => input.registry.emitAttentionDismissalsChanged?.(),
+    holdCapture: job => {
+      const store = new ArchiveCaptureStore();
+      store.holdUnavailable(job);
+      const current = store.get(job.operationKey);
+      return current?.sourceUnavailable ? current : null;
+    },
     captures: () => new ArchiveCaptureStore().unfinished().filter(job => job.kind === "scout"),
     enabled: () => featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID),
     config: () => getWorktreesConfig().automaticCleanup,

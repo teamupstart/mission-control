@@ -1,3 +1,4 @@
+import { ArchiveCaptureStore } from "./archives/capture-store.ts";
 import type { Registry } from "./registry.ts";
 import type { TaskManager } from "./tasks.ts";
 import { checkoutDiagnosticClass, orphanedWorktreeReclaimMode, worktreeCleanupReportOnly } from "./worktrees/orphaned-task-checkout.ts";
@@ -211,6 +212,8 @@ export function nextRetryDelayMs(
  * the observation-only build did, which is what the zero-cleanup tests continue to drive.
  */
 export interface RetentionCleanupDeps {
+  /** A held submission can only be released by reviewed recovery. */
+  sourceUnavailable?: (taskId: string) => boolean;
   /** CAS the ledger row into a claim, given a generation and a FRESH matching fingerprint. */
   claim: typeof claimTaskWorktreeCleanup;
   /** Hand the task to `TaskManager`'s repository-serialized automatic reclaim. */
@@ -236,6 +239,7 @@ export interface RetentionCleanupDeps {
 }
 
 export const defaultRetentionCleanupDeps: Omit<RetentionCleanupDeps, "reclaim" | "refreshSummary"> = {
+  sourceUnavailable: id => new ArchiveCaptureStore().heldForTask(id),
   claim: claimTaskWorktreeCleanup,
   complete: completeTaskWorktreeCleanup,
   readRow: getTaskWorktreeRetention,
@@ -543,6 +547,7 @@ export class TaskWorktreeRetentionObserver {
         const task = candidates[next++];
         if (!task) return;
         try {
+          if (this.deps.cleanup?.sourceUnavailable?.(task.id)) continue;
           const observed = await this.observe(task);
           if (observed.outcome) {
             outcomes[observed.outcome] = (outcomes[observed.outcome] ?? 0) + 1;
@@ -741,7 +746,7 @@ export class TaskWorktreeRetentionObserver {
    */
   private async reclaimDue(due: DueCleanup): Promise<string | null> {
     const cleanup = this.deps.cleanup;
-    if (!cleanup || this.stopped) return null;
+    if (!cleanup || this.stopped || cleanup.sourceUnavailable?.(due.taskId)) return null;
     const departure = this.deps.departure;
     const policyAllowsReturn = () => departure?.canReclaim?.(due.row, due.early) ?? true;
     if (!policyAllowsReturn()) {

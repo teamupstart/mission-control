@@ -361,8 +361,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/health advertises inbox-scout-reports-v1 for direct scout submissions to Inbox.
   // GET /api/inspector/status includes localReviewCapability for Local Inspector readiness.
   // Work streams Phase 3 adds POST /mcp/work-streams/list (401 without the MCP token).
+  // The Pi row in GET /api/setup/checks names "the Pi SDK runtime" instead of "Pi's Agent SDK runtime".
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "f3a05f9d74a785e4c4f9c5c201310392f56e5174377305063accf970a3f26bee");
+    "a1b2f95d2c6fc583ecefa502f5eabd06185b7a42ca50ac572000012fdb89a68f");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -57,13 +57,24 @@ test("the voice status line stays on the bottom edge, under the console", async 
   await expect(copilotRegion(page)).toBeVisible();
 
   const statusLine = page.locator(".app > .vi-status-line");
-  await expect.poll(() => overlap(page)).toEqual({ page: 0, rail: 0 });
-  await expect.poll(async () => {
+  const onBottomEdge = (): Promise<void> => expect.poll(async () => {
     const line = (await statusLine.boundingBox())!;
     const dock = (await copilotRegion(page).boundingBox())!;
     return { lineBottom: Math.round(line.y + line.height), gap: Math.round(line.y - (dock.y + dock.height)) };
   }).toEqual({ lineBottom: 900, gap: 0 });
+  await expect.poll(() => overlap(page)).toEqual({ page: 0, rail: 0 });
+  await onBottomEdge();
   await capture(page, "02-voice-status-line");
+
+  // The Fleet's empty state is shorter than the room left, and the line must not follow it up.
+  await page.evaluate(() => { window.location.hash = "#/fleet"; });
+  await expect(page.getByText("No agent sessions detected")).toBeVisible();
+  const sizes = copilotRegion(page).getByRole("group", { name: "Console size" });
+  for (const size of ["Half", "Tall"]) {
+    await sizes.getByRole("button", { name: size, exact: true }).click();
+    await onBottomEdge();
+    await capture(page, `06-voice-fleet-empty-${size.toLowerCase()}`);
+  }
 });
 
 /** Whatever of the shell reaches under the console, or spills with no scrollbar to reach it. */

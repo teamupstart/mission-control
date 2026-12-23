@@ -50257,11 +50257,20 @@ button.vi { cursor: pointer; }
   padding-bottom: var(--copilot-page-room);
 }
 .app:has(> .vi-status-line):has(> .copilot-dock-bottom:not(.copilot-size-peek)) { padding-bottom: 0; }
-.app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) > .vi-status-line { margin-top: var(--copilot-page-room); }
+/* A spacer, ordered ahead of the line: a short page's spare height goes above the room, never
+   below the line, which would carry it up behind the console. It alone gives way when the header
+   chrome is taller than the strip left at Tall, so the line is never pushed off the window. */
+.app:has(> .vi-status-line):has(> .copilot-dock-bottom:not(.copilot-size-peek))::after {
+  content: "";
+  flex: 0 1 var(--copilot-page-room);
+  min-height: 0;
+  margin-top: auto;
+}
+.app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) > .vi-status-line { order: 1; margin-top: 0; }
 /* Pages that are not scrollers of their own (the Fleet's empty state, the Scouts panes) become
    one while squeezed, so nothing spills under the console. */
 .app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) > :is(.empty, .scouts-page) { min-height: 0; overflow-y: auto; }
-.app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) > .empty { padding-block: 0; }
+.app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) > .empty { flex: 1 1 0; padding-block: 0; }
 /* Inside the scrolled content, so it cannot hold the box taller than the room left. */
 .app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) > .empty > :first-child { margin-top: 16px; }
 .app > .copilot-dock-bottom {

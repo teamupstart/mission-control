@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import fs, { appendFileSync, chmodSync, linkSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { appendFileSync, chmodSync, fstatSync, linkSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
@@ -122,6 +122,44 @@ test("retry repairs the original append boundary even if the first rollback fail
   writer.close();
   assert.equal(readFileSync(writer.path, "utf8"), before + JSON.stringify(settled) + "\n");
 });
+
+for (const recovered of [true, false]) {
+  test(`close makes one final rollback attempt when cleanup ${recovered ? "recovers" : "still fails"}`, (t) => {
+    const writer = openFactoryTranscript(tempDir("factory-final-rollback-"), key);
+    t.after(() => writer.close());
+    const evidence = turn();
+    writer.start("initial café prompt", evidence);
+    delta(evidence, "settled reply");
+    const original = readFileSync(writer.path);
+    failFactoryReplyWrites(t, 2);
+    const truncate = fs.ftruncateSync;
+    let attempts = 0;
+    const rollback = t.mock.method(fs, "ftruncateSync", (fd: number, offset?: number) => {
+      attempts++;
+      if (attempts === 2 || (attempts === 3 && !recovered)) {
+        throw Object.assign(new Error("Simulated rollback failure"), { code: "EIO" });
+      }
+      truncate(fd, offset);
+    });
+    syncBuiltinESMExports();
+    t.after(() => { rollback.mock.restore(); syncBuiltinESMExports(); });
+
+    assert.throws(() => writer.finish(), { code: "ENOSPC" });
+    assert.deepEqual(readFileSync(writer.path), original);
+    assert.throws(() => writer.close(), { code: "ENOSPC" });
+    const final = readFileSync(writer.path);
+    if (recovered) {
+      assert.deepEqual(final, original);
+    } else {
+      assert.deepEqual(final.subarray(0, original.length), original);
+      assert.ok(final.length > original.length);
+    }
+    assert.equal(factoryMessages.live(writer.path), null);
+    assert.throws(() => fstatSync(rollback.mock.calls[0]!.arguments[0]), { code: "EBADF" });
+    writer.close();
+    assert.deepEqual(rollback.mock.calls.map((call) => call.arguments[1]), [original.length, original.length, original.length]);
+  });
+}
 
 test("private messages retract, split credentials are withheld, and evidence is bounded", () => {
   const writer = openFactoryTranscript(tempDir("factory-long-"), key);

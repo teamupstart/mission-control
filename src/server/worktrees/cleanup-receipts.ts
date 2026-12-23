@@ -4,7 +4,7 @@ import {
 import { ArchiveCaptureStore } from "../archives/capture-store.ts";
 import { inTransaction, openDb } from "../db.ts";
 import { cleanupReviewOverlaps, worktreePathsOverlap } from "./use-reservation.ts";
-import { finishRetry, initialRetry, startRetry } from "./cleanup-retry-policy.ts";
+import { finishRetry, initialRetry, interruptRetry, resumeRetry, startRetry, stopRetry } from "./cleanup-retry-policy.ts";
 import { matchesArchiveCase } from "./cleanup-cases.ts";
 
 const MAX_AGE = 30 * 86_400_000;
@@ -122,10 +122,9 @@ function finishReceipt(id: string, now: number) {
 export function recoverCleanupReceipts(now = Date.now()) {
   inTransaction(() => {
     for (const row of activeRetries()) {
-      if (row.retry.running) interruptRetry(row, now);
       // No review token survives a restart.
-      row.retry.paused = false;
-      saveRetry(row);
+      if (row.retry.running) saveInterrupted(row, now);
+      else if (row.retry.paused) saveRetry(row, resumeRetry(row.retry, true));
     }
   });
   const rows = openDb().prepare("SELECT request_id FROM worktree_cleanup_requests WHERE finished_at IS NULL").all();
@@ -158,21 +157,24 @@ export function activeRetries() {
 
 export type RetryOwner = ReturnType<typeof activeRetries>[number];
 
-export function saveRetry(row: RetryOwner) {
-  const { requestId, target, retry } = row;
+export function saveRetry(row: RetryOwner, retry: CleanupRetry, target = row.target) {
+  const { requestId } = row;
   if (retry.stop && !retry.running) {
     openDb().prepare("DELETE FROM worktree_cleanup_retries WHERE request_id=? AND target_id=?")
       .run(requestId, target.id);
   }
-  recordCleanupTarget(requestId, { ...target, retry });
+  const saved = { ...target, retry };
+  recordCleanupTarget(requestId, saved);
+  return { ...row, target: saved, retry };
 }
 
 export function stopRetries(matches: (row: RetryOwner) => boolean, reason: NonNullable<CleanupRetry["stop"]>) {
   let changed = false;
   for (const row of activeRetries()) {
-    if (row.retry.stop || !matches(row)) continue;
-    Object.assign(row.retry, { stop: reason, dueAt: null, paused: false });
-    saveRetry(row);
+    if (!matches(row)) continue;
+    const retry = stopRetry(row.retry, reason);
+    if (retry === row.retry) continue;
+    saveRetry(row, retry);
     changed = true;
   }
   return changed;
@@ -199,22 +201,16 @@ export function recordOrdinaryFailure(requestId: string, target: CleanupTargetRe
 export function claimRetry(row: RetryOwner, now: number) {
   const { requestId, target } = row;
   const retry = startRetry(row.retry, target, now);
-  if (!retry) return false;
-  row.retry = retry;
-  row.target = { ...target, retry, outcome: "running", updatedAt: now };
+  if (!retry) return null;
   // A crash after this transaction is an interrupted action, never a new deadline.
   openDb().prepare("UPDATE worktree_cleanup_requests SET finished_at=NULL, unresolved=1 WHERE request_id=?").run(requestId);
-  saveRetry(row);
-  return true;
+  return saveRetry(row, retry, { ...target, outcome: "running", updatedAt: now });
 }
 
-function interruptRetry(row: RetryOwner, now: number) {
-  row.retry.running = false;
-  row.retry.stop = "interrupted";
-  row.target.outcome = "uncertain";
-  row.target.reason = "uncertain";
-  row.target.presence = "unknown";
-  row.target.updatedAt = now;
+function saveInterrupted(row: RetryOwner, now: number) {
+  saveRetry(row, interruptRetry(row.retry), {
+    ...row.target, outcome: "uncertain", reason: "uncertain", presence: "unknown", updatedAt: now,
+  });
 }
 
 /** Commit the target and parent together. If either write fails, the running
@@ -224,12 +220,10 @@ export function settleRetry(requestId: string, id: string, result: CleanupTarget
     const row = activeRetries().find(r => r.requestId === requestId && r.target.id === id);
     if (!row?.retry.running) return cleanupReceipt(requestId);
     if (result) {
-      row.retry = finishRetry(row.retry, result, now);
-      row.target = { ...result, updatedAt: now };
+      saveRetry(row, finishRetry(row.retry, result, now), { ...result, updatedAt: now });
     } else {
-      interruptRetry(row, now);
+      saveInterrupted(row, now);
     }
-    saveRetry(row);
     return finishReceipt(requestId, now);
   });
 }

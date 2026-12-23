@@ -4,6 +4,7 @@ import {
   type CleanupRetryControl, type CleanupReview, type CleanupTargetResult, type RecoveryIssue,
 } from "@shared/worktree-automatic-cleanup.ts";
 import { ordinaryGitBlocker } from "./cleanup-preview-facts.ts";
+import { pauseRetry, resumeRetry } from "./cleanup-retry-policy.ts";
 import { inTransaction } from "../db.ts";
 import { ArchiveCaptureStore } from "../archives/capture-store.ts";
 import type { ArchiveManager } from "../archives/manager.ts";
@@ -88,12 +89,15 @@ export class OrdinaryCleanup {
       review.review.targets.some(t => t.generation === row.target.generation);
     const paused = activeRetries().filter(row => includes(held, row));
     if (!paused.length) return;
-    const newlyPaused = paused.filter(row => !row.retry.paused);
-    inTransaction(() => {
-      for (const row of newlyPaused) {
-        row.retry.paused = true;
-        saveRetry(row);
+    const newlyPaused = inTransaction(() => {
+      let changed = false;
+      for (const row of paused) {
+        const retry = pauseRetry(row.retry);
+        if (retry === row.retry) continue;
+        saveRetry(row, retry);
+        changed = true;
       }
+      return changed;
     });
     held.resources.defer(() => {
       const current = activeRetries().filter(row => row.retry.paused &&
@@ -102,19 +106,15 @@ export class OrdinaryCleanup {
       if (!current.length) return;
       inTransaction(() => {
         for (const row of current) {
-          row.retry.paused = false;
           const fresh = this.sweep.cleanupTarget(row.target.id);
-          if (!fresh || fresh.recovery.generation !== row.target.generation ||
-              fresh.recovery.occurrence !== row.occurrence) {
-            row.retry.stop = "changed";
-            row.retry.dueAt = null;
-          }
-          saveRetry(row);
+          const sameCase = fresh?.recovery.generation === row.target.generation &&
+            fresh.recovery.occurrence === row.occurrence;
+          saveRetry(row, resumeRetry(row.retry, sameCase));
         }
       });
       this.changedRetries();
     });
-    if (newlyPaused.length) this.changedRetries();
+    if (newlyPaused) this.changedRetries();
   }
 
   private reconcileInterrupted() {
@@ -163,9 +163,8 @@ export class OrdinaryCleanup {
         const epoch = this.sweep.cleanupEpoch;
         const row = inTransaction(() => {
           const owner = activeRetries().find(matches);
-          if (!owner || cleanupRetryPaused(owner.target.generation) ||
-              !claimRetry(owner, this.now())) return null;
-          return owner;
+          if (!owner || cleanupRetryPaused(owner.target.generation)) return null;
+          return claimRetry(owner, this.now());
         });
         if (!row) return;
         let finished;

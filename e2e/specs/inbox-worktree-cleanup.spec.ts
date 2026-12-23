@@ -1564,10 +1564,10 @@ test("retry controls update the Inbox receipt when history is unavailable", asyn
   const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
   const check = card.getByRole("button", { name: /Check all displayed/ });
   await check.click();
-  await expect(card).toContainText("Retry 1 of 2", { timeout: 30_000 });
+  await expect(card).toContainText("Retry 1 of 2 · 2 remaining", { timeout: 30_000 });
   await expect(check).toBeDisabled();
   await card.getByRole("button", { name: "Retry now" }).click();
-  await expect(card).toContainText("Retry 2 of 2", { timeout: 30_000 });
+  await expect(card).toContainText("Retry 2 of 2 · 1 remaining", { timeout: 30_000 });
   await card.getByRole("button", { name: "Stop retries" }).click();
   await expect(card).toContainText("Retries stopped");
   await expect(card.getByRole("button", { name: "Retry now" })).toHaveCount(0);
@@ -1593,11 +1593,11 @@ test("bounded ordinary Git retries stay on one ask across windows, dismissal and
   await expect(card).toContainText("Git has locked the index");
   await expect(card.getByRole("button", { name: "Force remove selected…" })).toBeDisabled();
   await expect(history).toContainText("2 blocked");
-  await expect(history).toContainText("Retry 1 of 2");
+  await expect(history).toContainText("Retry 1 of 2 · 2 remaining");
   await expect(card.getByRole("button", { name: /Check all displayed/ })).toBeDisabled();
   await shoot(dashboard, "retry-first");
   await card.getByRole("button", { name: "Retry now" }).press("Enter");
-  await expect(history).toContainText("Retry 2 of 2", { timeout: 30_000 });
+  await expect(history).toContainText("Retry 2 of 2 · 1 remaining", { timeout: 30_000 });
   await expect(badge(peer, 1)).toBeVisible();
   await dashboard.setViewportSize({ width: 400, height: 840 });
   const stop = card.getByRole("button", { name: "Stop retries" });

@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState } from "react";
 import {
-  cleanupReasons, retryStops, type CleanupTargetResult, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, type CleanupReceipt, type WorktreeCleanupAttentionState,
+  cleanupReasons, cleanupRetryProgress, retryStops, type CleanupTargetResult, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, type CleanupReceipt, type WorktreeCleanupAttentionState,
 } from "@shared/worktree-automatic-cleanup.ts";
 import { controlCleanupRetry, checkOrdinaryCleanup, readCleanupHistory, readCleanupReceipt } from "../lib/api.ts";
 import { formatBytes } from "../lib/format.ts";
@@ -33,6 +33,7 @@ function RetryStatus({ requestId, target, onReceipt }: {
   const { retry, id, generation } = target;
   if (!retry) return null;
   const { slot, running, paused, dueAt, stop } = retry;
+  const { total, remaining } = cleanupRetryProgress(retry);
   async function control(action: "retry" | "stop") {
     setBusy(true);
     setFailed(false);
@@ -49,7 +50,7 @@ function RetryStatus({ requestId, target, onReceipt }: {
   return <div className="wt-case-details">
     {running && <span>Checking again…</span>}
     {stop ? <strong>{retryStops[stop]}</strong> : <>
-      {!running && <strong>Retry {slot} of 2 · {3 - slot} remaining · {paused ? "Paused for review" :
+      {!running && <strong>Retry {slot} of {total} · {remaining} remaining · {paused ? "Paused for review" :
         dueAt !== null && <Countdown due={dueAt} />}</strong>}
       <div className="wt-slot-actions">
         <Tooltip label="Use the next scheduled check now">

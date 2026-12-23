@@ -673,8 +673,10 @@ export const ForceLoss = z.object({
 }).strict();
 export type ForceLoss = z.infer<typeof ForceLoss>;
 
+export const CLEANUP_RETRY_SLOTS = [1, 2] as const;
+const CleanupRetrySlot = z.literal(CLEANUP_RETRY_SLOTS);
 export const CleanupRetryControl = CleanupSelection.extend({
-  requestId: CleanupRequestId, slot: z.union([z.literal(1), z.literal(2)]),
+  requestId: CleanupRequestId, slot: CleanupRetrySlot,
   action: z.enum(["retry", "stop"]),
 });
 export type CleanupRetryControl = z.infer<typeof CleanupRetryControl>;
@@ -690,13 +692,24 @@ export const retryStops = {
   interrupted: "Interrupted attempt. Reconcile before continuing.",
 };
 const CleanupRetry = z.object({
-  attempts: z.array(z.object({ at: When, reason: CleanupReasonSchema })).min(1).max(3),
-  slot: z.union([z.literal(1), z.literal(2)]),
+  attempts: z.array(z.object({ at: When, reason: CleanupReasonSchema })).min(1).max(1 + CLEANUP_RETRY_SLOTS.length),
+  slot: CleanupRetrySlot,
   dueAt: When.nullable(),
   running: z.boolean(), paused: z.boolean(),
   stop: z.enum(Object.keys(retryStops) as [keyof typeof retryStops, ...(keyof typeof retryStops)[]]).nullable(),
-});
+}).refine(({ running, stop, paused, dueAt }) => {
+  // Stop cancels future checks, including while the current check finishes.
+  // Only a scheduled check can be paused, and a pause retains its deadline.
+  if (running || stop) return dueAt === null && !paused;
+  return dueAt !== null;
+}).readonly();
 export type CleanupRetry = z.infer<typeof CleanupRetry>;
+
+export function cleanupRetryProgress(retry: CleanupRetry) {
+  const total = CLEANUP_RETRY_SLOTS.length;
+  const remaining = retry.stop ? 0 : total - retry.slot + (retry.running ? 0 : 1);
+  return { total, remaining };
+}
 
 export const CleanupTargetResult = CleanupSelection.extend({
   retry: CleanupRetry.optional(),

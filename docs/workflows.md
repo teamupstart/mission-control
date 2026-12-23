@@ -1086,7 +1086,11 @@ start a fresh review. Keep any existing PR on the same branch and verify it befo
 No database edits or new PR are needed for recovery.
 
 The daemon retains the issued checkout, work episode and intended base independently of
-writing preferences. For a non-stacked task, a directive such as `PR base: release+hotfix`, a sentence naming the branch, or a literal
+writing preferences. After review, the Pull Request action, its delivery and the Inspector's
+read-back use the checkout and work episode the review recorded. They do not ask the live session
+again, so a daemon restart, a session reset or a task marked done after its merge does not block
+publication. GitHub's record of the branch, head, tree and base remains the proof. A legacy review
+without that record, or a no-change proof, still resolves the checkout from the live session. For a non-stacked task, a directive such as `PR base: release+hotfix`, a sentence naming the branch, or a literal
 base argument in a GitHub PR creation example selects the primary repository's base. An explicit
 destination that cannot be resolved requires clarification. The repository default applies when
 the task has no named base. Capture records the base selection for each reviewed repository.

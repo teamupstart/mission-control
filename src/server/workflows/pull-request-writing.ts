@@ -13,7 +13,7 @@ import {
 import { workflowHasUnpublishedChanges, workflowPublicationTree } from "@shared/workflow-publication.ts";
 import { workflowHasPendingPullRequestAction } from "@shared/workflow.ts";
 import { PULL_REQUEST_SKILL } from "@shared/skills.ts";
-import { planAuthority, sessionRepositoryIdentity } from "../plans/authority.ts";
+import { planAuthority } from "../plans/authority.ts";
 import { PlanStoreError } from "../plans/store.ts";
 import type { Registry } from "../registry.ts";
 import { noteKeyFor } from "../registry.ts";
@@ -188,13 +188,11 @@ export class WorkflowPullRequestWriting {
     return checkout ? this.repositorySlotForCheckout(session, checkout) : null;
   }
 
-  private scopeForBinding(session: Session, binding: WorkflowBinding, pin?: PullRequestPublicationScope): PullRequestPublicationScope | null {
+  private scopeForBinding(session: Session, binding: WorkflowBinding): PullRequestPublicationScope | null {
     const checkout = workflowCheckoutPath(binding, session);
     const slot = this.repositorySlotForBinding(session, binding);
     if (!checkout || !slot) return null;
-    // Inspector can verify a pinned publication and prepare feedback while the session is offline.
-    const scope = this.scope(pin ? sessionRepositoryIdentity(this.registry, session, slot) : planAuthority(this.registry, session, slot));
-    if (pin) this.requireScope(pin, scope);
+    const scope = this.scope(planAuthority(this.registry, session, slot));
     return containsCheckout(scope.checkout, checkout) ? scope : null;
   }
 
@@ -256,11 +254,19 @@ export class WorkflowPullRequestWriting {
     return { scope, target, selection };
   }
 
+  /**
+   * The checkout a publication belongs to. A reviewed submission pins it, and every check after
+   * review uses that pin without asking the live session again: a daemon restart, a session reset
+   * or a completed task leaves the session briefly unable to name its checkout although the work
+   * has not moved. GitHub read-back still proves the published branch, head, tree and base.
+   * Without a pin (first capture, a legacy review, a no-change proof) the live session supplies it.
+   */
   private publicationCheckout(binding: WorkflowBinding, reviewedBase?: PullRequestReviewBase, pinnedScope?: PullRequestPublicationScope) {
+    if (pinnedScope) return this.publicationForScope(binding, pinnedScope, reviewedBase);
     const session = binding.sessionId ? this.registry.getSession(binding.sessionId) : undefined;
     let scope;
     try {
-      scope = session ? this.scopeForBinding(session, binding, pinnedScope) : pinnedScope;
+      scope = session ? this.scopeForBinding(session, binding) : null;
     } catch (error) {
       if (!(error instanceof PlanStoreError) && !(error instanceof PullRequestPublicationError)) throw error;
       scope = null;
@@ -287,7 +293,7 @@ export class WorkflowPullRequestWriting {
   }
 
   publicationInstruction(binding: WorkflowBinding, submission: WorkflowSubmission): string | null {
-    const publication = this.publicationCheckout(binding, snapshotBase(submission));
+    const publication = this.publicationCheckout(binding, snapshotBase(submission), this.reviewScope(binding, submission) ?? undefined);
     return publication ? renderTaskPublicationInstruction(publication.target) : null;
   }
 
@@ -344,8 +350,9 @@ export class WorkflowPullRequestWriting {
       if (!parent) throw new PullRequestPublicationError("The action's reviewed pull request base could not be recovered.");
       const base = snapshotBase(parent);
       const attempt = submission.continuationNodeAttemptId ? this.store.getAttempt(submission.continuationNodeAttemptId) : null;
-      if (base && attempt?.sessionAction?.completion.kind === "pull_request") this.publicationCheckout(binding, base);
-      return { base, probe: null, scope: this.reviewScope(binding, parent) };
+      const scope = this.reviewScope(binding, parent);
+      if (base && attempt?.sessionAction?.completion.kind === "pull_request") this.publicationCheckout(binding, base, scope ?? undefined);
+      return { base, probe: null, scope };
     }
     const checkpoint = snapshotBase(submission);
     if (submission.refinementReason === "evidence_recovery" || !submission.evidenceFingerprint.startsWith("capturing:")) {
@@ -634,9 +641,6 @@ export class WorkflowPullRequestWriting {
       return { kind: "reviewed", scope: recovered.scope };
     }
     if (scope === null) return { kind: "unchanged" };
-    if (!this.publicationCheckout(binding, undefined, scope)) {
-      throw new PullRequestPublicationError("The reviewed checkout could not be recovered. Submit a fresh review.");
-    }
     return { kind: "reviewed", scope };
   }
 }

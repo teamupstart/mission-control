@@ -62,6 +62,7 @@ follow the dashboard's feature and build gates.
 | `voice-input-device` | 3 | Read/write | `voice.inputDevice` selects the built-in, system or currently reported input device. |
 | `voice-hotkey` | 3 | Protected | Desktop shortcut reservation and verification establish the operator's intended chord. |
 | `voice-auto-mute` | 3 | Read/write | `voice.autoMuteDuringCalls` can enable call auto-mute. Disabling it requires the operator because that can resume microphone capture. |
+| `voice-conversation-routing` | 3 | Protected | Only the operator can consent to guest questions and additional model usage on this machine. |
 | `voice-listening-mode` | 3 | Protected | Switching between automatic and held microphone capture changes when the workstation listens. |
 | `voice-capture-duration` | 3 | Read/write | `voice.captureSeconds` sets the macOS message duration limit. |
 | `voice-end-of-speech` | 3 | Read/write | `voice.endOfSpeechMs` updates automatic capture timing. |
@@ -132,6 +133,7 @@ follow the dashboard's feature and build gates.
 | `foreman-intent-changes` | 3 | Status | Intent changes applied without the operator's click, behind the `editable-intent` flag. Revert goes through the session's intent edit route |
 | `workflow-live-delivery` | 3 | Protected | Workflow policy `liveEnabled` requires operator arming |
 | `workflow-judge-passes` | 2 | Read/write | Workflow policy `skipPassedJudges` |
+| `workflow-check-concurrency` | 2 | Read/write | Workflow policy `checkConcurrency` (1 to 16, default 2). It applies to a running daemon within a second and never stops a check already running. |
 | `workflow-allowlist` | 3 | Protected | Workflow policy `repoAllowlist` grants execution |
 | `workflow-auto-trust` | 3 | Protected | Workflow policy `autoTrustRepos` grants execution in every repository a Claude Code home session starts in |
 | `workflow-test-evidence` | 3 | Status | Workflow test proof readiness, no preference |

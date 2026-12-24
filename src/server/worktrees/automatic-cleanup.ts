@@ -84,7 +84,7 @@ export interface SweepFacts {
   /** Sizes measured for task checkouts before they were returned. */
   sizes: ReadonlyMap<string, number>;
   /** The pools, so a flagged slot can name its repository. */
-  pools?: readonly Pick<WorktreePoolRow, "id" | "mainCheckoutRoot">[];
+  pools?: readonly (Pick<WorktreePoolRow, "id" | "mainCheckoutRoot"> & { poolPath?: string })[];
 }
 
 /**
@@ -322,6 +322,7 @@ export function planRegisteredLeftovers(
 export interface WorktreeSweepDeps {
   recovery?: () => boolean;
   captures?: () => CaptureObligation[];
+  holdCapture?: Parameters<typeof classifyCleanupCases>[5];
   readProjection?: () => CleanupProjection | null;
   saveProjection?: (projection: CleanupProjection, legacy?: LegacyCleanupSnapshot) =>
     { projection: CleanupProjection; migrated: boolean };
@@ -468,6 +469,21 @@ export class WorktreeSweep {
     return Boolean(this.deps.recovery?.() && this.deps.enabled());
   }
 
+  recoveryTarget(id: string) {
+    return this.projection?.cases.find(issue => issue.id === id && issue.recovery.recoveryAction);
+  }
+
+  /** Include dismissed and paged cases that still offer copy import in Settings. */
+  recoverableArchivePaths() {
+    const paths = new Map<string, string>();
+    for (const { recovery, path } of this.projection?.cases ?? []) {
+      if (recovery.recoveryAction === "recover" && recovery.submission?.files.length) {
+        paths.set(recovery.submission.archiveId, path);
+      }
+    }
+    return paths;
+  }
+
   casePage(offset: number) {
     const cases = this.projection?.cases ?? [];
     return { issues: cases.slice(offset, offset + WORKTREE_CLEANUP_ISSUE_LIMIT),
@@ -504,7 +520,25 @@ export class WorktreeSweep {
     this.publishCases(state, cases);
   }
 
+  private capabilityEpoch = 0;
+  private readonly invalidations = new Set<() => void>();
+
+  onCleanupInvalidated(release: () => void) {
+    this.invalidations.add(release);
+  }
+
+  get cleanupEpoch() { return this.capabilityEpoch; }
+
+  /** Invalidate receipt reads without changing case or dismissal identity. */
+  receiptsChanged(): void {
+    if (!this.recoveryEnabled() || !this.projection) return;
+    const { state, cases } = this.projection;
+    this.publishCases({ ...state, receiptRevision: (state.receiptRevision ?? 0) + 1 }, cases);
+  }
+
   async refreshCapability(): Promise<void> {
+    this.capabilityEpoch++;
+    for (const release of this.invalidations) release();
     this.observation++;
     this.leadingRecovery = null;
     this.revalidating = null;
@@ -577,7 +611,8 @@ export class WorktreeSweep {
       extras = await mergeInventory(extras, holding, { view, stuck }, true);
     }
     sink.drafts.push(...extras);
-    const classified = await classifyCleanupCases(sink.drafts, facts, this.deps.captures?.() ?? [], prior, this.pendingObservations);
+    const classified = await classifyCleanupCases(sink.drafts, facts, this.deps.captures?.() ?? [], prior, this.pendingObservations,
+      job => ticket === this.observation && this.recoveryEnabled() ? this.deps.holdCapture?.(job) ?? null : null);
     if (ticket !== this.observation || !this.recoveryEnabled()) return this.attentionState();
     // A newer inspection may overtake slow file previews. Chain its occurrences
     // from confirmed blockers without publishing any of the stale preview data.
@@ -603,7 +638,10 @@ export class WorktreeSweep {
       }, 30_000);
     }
     const migration = stored ? undefined : { attention: legacy, stuck };
-    const published = this.publishCases({ ...state, revision: current.revision }, cases, migration);
+    const published = this.publishCases({
+      ...state, revision: current.revision,
+      ...(current.receiptRevision !== undefined && { receiptRevision: current.receiptRevision }),
+    }, cases, migration);
     if (this.pendingObservations === classified.observations) this.pendingObservations = undefined;
     if (this.pendingInventory === pending) this.pendingInventory = null;
     return published;

@@ -1,4 +1,4 @@
-import type { HomeDispatchFix, HomeDispatchFixResult, HomeDispatchInboxItem } from "@shared/home-dispatch.ts";
+import { isScopedStageFix, SCOPED_STAGE_FIX_CONTRACT, type HomeDispatchFix, type HomeDispatchFixResult, type HomeDispatchInboxItem } from "@shared/home-dispatch.ts";
 import { span } from "../../mod/pane/roles.ts";
 import { clip, plain, wrap } from "../../mod/pane/text.ts";
 import type { PaneNode } from "../../mod/pane/types.ts";
@@ -55,11 +55,32 @@ export function grantCount(fix: HomeDispatchFix, chosen: number | undefined): nu
   return Math.max(grant.min, Math.min(grant.max, chosen ?? grant.suggested));
 }
 
+interface UnavailableFix {
+  reason: string;
+  destination: "dashboard" | "session-client";
+}
+
+type FixAvailability = { scoped: boolean } & (
+  | { requestId: string; unavailable: null }
+  | { requestId: null; unavailable: UnavailableFix }
+);
+
+/** Scoped fixes must carry a supported disclosure contract, even when the daemon marks them runnable. */
+export function fixAvailability(fix: HomeDispatchFix): FixAvailability {
+  const scoped = isScopedStageFix(fix.id) || fix.contract !== undefined;
+  if (fix.runnable && fix.requestId && (!scoped || fix.contract === SCOPED_STAGE_FIX_CONTRACT)) {
+    return { scoped, requestId: fix.requestId, unavailable: null };
+  }
+  return { scoped, requestId: null, unavailable: scoped
+    ? { destination: "session-client", reason: fix.reason ?? "Update Mission Control and the session client to choose this scoped workflow fix." }
+    : { destination: "dashboard", reason: fix.reason ?? "Only the dashboard can do this one." } };
+}
+
 /** The fix as the live inbox offers it, or undefined when it is gone or is not the one the person read. */
 export function offeredFix(item: HomeDispatchInboxItem | undefined, target: FixTarget): HomeDispatchFix | undefined {
   const run = item?.run;
   if (!run || run.runId !== target.runId) return undefined;
-  return run.fixes?.find((fix) => fix.id === target.fixId && fix.requestId === target.requestId && fix.runnable);
+  return run.fixes?.find((fix) => fix.id === target.fixId && fixAvailability(fix).requestId === target.requestId);
 }
 
 const rounds = (n: number): string => (n === 1 ? "1 round" : `${n} rounds`);
@@ -89,14 +110,18 @@ export function fixNodes(item: HomeDispatchInboxItem, progress: FixProgress, pan
   const out: PaneNode[] = [];
   for (const fix of run.fixes) {
     // A one-press move already has its full label on the button.
-    if (!fix.runnable || fix.explanation || fix.grant || fix.confirmation) {
+    const { scoped, unavailable, requestId } = fixAvailability(fix);
+    if (scoped) {
+      out.push(...wrapped(fix.label, columns, "strong"));
+    } else if (unavailable || fix.explanation || fix.grant || fix.confirmation) {
       out.push(text([span(fix.role === "primary" ? "Fix " : "Or  ", "meta"), span(clip(plain(fix.label), columns - 4), "strong")]));
     }
     if (fix.explanation) out.push(...wrapped(fix.explanation, columns, "meta"));
-    const requestId = fix.requestId;
-    if (!fix.runnable || !requestId) {
-      out.push(...wrapped(fix.reason ?? "Only the dashboard can do this one.", columns, "plain"));
-      out.push(...wrapped(fix.link ?? "Do this one in Mission Control ↗", columns, "meta"));
+    if (unavailable) {
+      out.push(...wrapped(unavailable.reason, columns, "plain"));
+      if (unavailable.destination === "dashboard") {
+        out.push(...wrapped(fix.link ?? "Do this one in Mission Control ↗", columns, "meta"));
+      }
       continue;
     }
     const target: FixTarget = { taskId: item.taskId, runId: run.runId, fixId: fix.id, requestId };
@@ -193,6 +218,7 @@ function standing(status: HomeDispatchFixResult["status"]): string {
 
 /** The notice after a fix ran, in words that name what changed. */
 export function fixDoneText(title: string, fix: HomeDispatchFix, result: HomeDispatchFixResult): string {
+  if (result.receipt) return plain(result.receipt);
   if (result.idempotent) return `"${plain(title)}": that fix had already run, so nothing more was applied. ${standing(result.status)}`;
   const what = result.rounds !== undefined ? `Added ${rounds(result.rounds)} to "${plain(title)}"` : `"${plain(title)}": ${plain(fix.label)} done`;
   return `${what}. ${standing(result.status)}`;

@@ -293,6 +293,79 @@ test("a taskless SDK session persists and replays additional checkout grants", a
   assert.deepEqual(fake.calls[1]?.extraDirs, extraDirs);
 });
 
+test("shutdown sweeps what the sessions' agents left running, once, in every checkout a session ran in", async (t) => {
+  const handles = [fakeHandle(), fakeHandle()];
+  const fake = withFakeDriver(async () => handles.shift()!);
+  t.after(fake.restore);
+  const sweeps: string[][] = [];
+  const supervisor = new SdkSupervisor(new Registry(), {
+    ...MISSION_TEST_MCP_DEPS,
+    reapLeftovers: async (roots) => { sweeps.push([...roots].sort()); return { skipped: null, signalled: 0, remaining: 0 }; },
+  });
+  const ended = await supervisor.start({ ...START, cwd: "/wt/sweep-ended" });
+  await supervisor.start({ ...START, cwd: "/wt/sweep-live" });
+  // Closing one session is not the daemon going down: what its agent started is left as it was.
+  await supervisor.stop(ended.id);
+  assert.deepEqual(sweeps, [], "ending one session swept the machine");
+  await supervisor.stopAll();
+  await supervisor.leftoversStopped;
+  // The ended session's checkout still counts: what its agent started can outlive its handle.
+  assert.deepEqual(sweeps, [["/wt/sweep-ended", "/wt/sweep-live"]]);
+});
+
+test("shutdown stops what an agent left running, and what runs beneath an agent that missed the drain; only macOS is faked", { timeout: 90_000 }, async (t) => {
+  const { spawn } = await import("node:child_process");
+  const { reapSessionLeftovers } = await import("../src/server/sdk/session-leftovers.ts");
+  const root = tempDir("mission-sdk-sweep-");
+  const checkout = join(root, "checkout");
+  mkdirSync(checkout, { recursive: true });
+  const pids: number[] = [];
+  t.after(() => {
+    for (const pid of pids) { try { process.kill(pid, "SIGKILL"); } catch { /* Already gone. */ } }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const until = async (condition: () => boolean) => {
+    for (let waited = 0; !condition() && waited < 20_000; waited += 25) await new Promise((resolve) => setTimeout(resolve, 25));
+    return condition();
+  };
+  const read = (name: string) => Number(fs.readFileSync(join(root, name), "utf8").trim());
+  // What a finished agent left: a dev server in an orphaned tool shell, reparented to launchd.
+  spawn("/bin/sh", ["-c", `( sleep 620 & echo $! > '${join(root, "orphan.pid")}' )`], { cwd: checkout, detached: true, stdio: "ignore" }).unref();
+  // A second agent that never answers the stop: our child, with its tool shell beneath it.
+  const wedged = spawn("/bin/sh", ["-c", `sleep 621 & echo $! > '${join(root, "under.pid")}'; wait`], { cwd: checkout, stdio: "ignore" });
+  pids.push(wedged.pid!);
+  assert.ok(await until(() => existsSync(join(root, "orphan.pid")) && existsSync(join(root, "under.pid"))
+    && fs.readFileSync(join(root, "orphan.pid"), "utf8").trim() !== "" && fs.readFileSync(join(root, "under.pid"), "utf8").trim() !== ""));
+  const orphan = read("orphan.pid");
+  const under = read("under.pid");
+  pids.push(orphan, under);
+  const members = new Set([orphan, under, wedged.pid!]);
+
+  const handles = [fakeHandle(), fakeHandle()];
+  const stuck = handles[1]!;
+  let release: () => void = () => {};
+  stuck.stop = () => new Promise<void>((resolve) => { release = resolve; });
+  Object.assign(stuck, { recoveryProcessId: wedged.pid! });
+  const fake = withFakeDriver(async () => handles.shift()!);
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), {
+    ...MISSION_TEST_MCP_DEPS,
+    // The real sweep over the real processes; only what macOS says about coalitions is supplied.
+    reapLeftovers: (roots, options) => reapSessionLeftovers(roots, options, {
+      platform: "darwin", appOwned: () => true, pid: process.pid, parentPid: process.ppid, home: join(root, "home"), log: () => {},
+      readCoalition: async () => ({ kind: "app", coalition: 1, bundlePath: "/Applications/Fixture.app" }),
+      coalitionOf: (pid) => (members.has(pid) ? 1 : null), deadlineMs: 60_000,
+    }),
+  });
+  await supervisor.start({ ...START, cwd: checkout });
+  await supervisor.start({ ...START, cwd: checkout, name: "wedged" });
+  await supervisor.stopAll(300);
+  await supervisor.leftoversStopped;
+  release();
+  assert.ok(await until(() => !alive(orphan) && !alive(under) && !alive(wedged.pid!)), "what the agents left running outlived the shutdown");
+});
+
 test("an SDK session's skill folder is keyed by its id at start and rebuilt under the same id on restore", async (t) => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { SESSION_SCOPED_SKILLS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");

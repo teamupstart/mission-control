@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>214</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>217</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -640,16 +640,18 @@ LIMIT 20;
             </details>
 
             <details class="family" open>
-              <summary><strong>Worktree pools and cleanup</strong><span>3 tables</span></summary>
+              <summary><strong>Worktree pools and cleanup</strong><span>5 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>worktree_cleanup_projection</code><p>The recovery preview stores the latest cleanup cases in one row, including cases beyond the first page. Their identities and occurrences let the daemon match dismissals across rechecks and restarts. Dismissal decisions live in <code>attention_dismissals</code>.</p></div>
+                <div class="table-row"><code>worktree_cleanup_requests</code><p>Each accepted cleanup check records the selection and consent digests, timing and reconciliation state. The request ID lets a retry recover its original receipt.</p></div>
+                <div class="table-row"><code>worktree_cleanup_targets</code><p>Each selected checkout has a position and an outcome in its request. Cleanup history reads these results after dismissal or restart. Running and uncertain paths stay protected during reconciliation.</p></div>
                 <div class="table-row"><code>worktree_pools</code><p>Daemon-owned pool identity keyed by the repository's physical Git common directory, including its managed root, non-reusable slot-ordinal high-water mark, and latest reconciliation outcome. <code>recent_rebuilds</code> is the JSON list of slots the <code>lease-owned-slot-state</code> preview rebuilt automatically in the last day, with the finding behind each, which raises the pool's rebuild notice at three. <code>replacements_owed</code> counts the warm replacements those rebuilds still owe the pool, paid as each is made, so a failed or interrupted replacement is made by a later maintenance pass.</p></div>
                 <div class="table-row"><code>worktree_slots</code><p>Durable slot lifecycle records with non-reused ordinals, exact active lease owner, last released lease tuple, Git commit state, and quarantine evidence: the reason, an append-only category that decides whether reconciliation may recover it, and the time the slot entered quarantine. <code>setup_stale</code> marks a slot the ignored-file sweep moved output out of. Its next lease runs the setup argv again when one is configured, and a successful lease clears the mark either way. <code>prepared_layer</code> is the JSON list of paths a slot keeps between leases while the <code>lease-owned-slot-state</code> preview is on; null means unknown, so the next lease treats every ignored entry as lease output and records a fresh layer. <code>held_reason</code> says why a quarantined slot whose last lease was a task waits for that task's completion archive before it is rebuilt. A record is deleted only after pruning is positively reconciled.</p></div>
               </div>
             </details>
 
             <details class="family" open>
-              <summary><strong>Workflow definitions and execution</strong><span>56 tables</span></summary>
+              <summary><strong>Workflow definitions and execution</strong><span>57 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>workflow_commands</code><p>The Global Command catalog: one row per built-in workflow slot holding its optional repository-neutral default argv, run budget, timeout, skip-or-block policies, revision, and timestamps. Seeded on first open, so all five rows exist before anything is configured.</p></div>
                 <div class="table-row"><code>workflow_command_overrides</code><p>One repository or subdirectory exception to a slot's default command, keyed uniquely by slot and repository root. The longest matching root wins at resolution time, which is how a monorepo package overrides its repository.</p></div>
@@ -704,6 +706,7 @@ LIMIT 20;
                 <div class="table-row"><code>workflow_expired_review_owners</code><p>The newest expired review owner for each pull request, including one Inspector adopts after history cleanup.</p></div>
                 <div class="table-row"><code>workflow_expired_submission_receipts</code><p>Accepted manual request keys and external result keys with their pinned commits, kept on the binding after run history expires.</p></div>
                 <div class="table-row"><code>workflow_recovery_notes</code><p>One row per stop of a workflow run whose owning session was sent the hidden recovery note, keyed by run, phase and round so the note is sent once across restarts.</p></div>
+                <div class="table-row"><code>workflow_stage_exceptions</code><p>Run-scoped recovery receipts keyed by request, with the omitted member, failed attempt, reserved rerun, round grant, and any later lifting of the exclusion.</p></div>
                 <div class="table-row"><code>gemini_recovery_note_evidence</code><p>Durable transcript-boundary and native turn provenance for Gemini workflow recovery notes, keyed by delivery id and stable session note key so workflow capture keeps attributing daemon-authored recovery notes after a daemon restart.</p></div>
                 <div class="table-row"><code>workflow_binding_claims</code><p>Idempotent external-orchestrator ownership of a workflow binding.</p></div>
                 <div class="table-row"><code>workflow_check_leases</code><p>The durable owner and cleanup state of a worktree held by a workflow Check node.</p></div>

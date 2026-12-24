@@ -593,3 +593,100 @@ test("a real stream with kind=task sends an upsert when a backlog task is create
     registry.removeTask("kt-new-backlog");
   }
 });
+
+test("disabling work-streams during a --stream default watch closes the stream without leaking named-stream tasks and refuses reconnect", async (t) => {
+  setFlag(true);
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { WORK_STREAMS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const { SessionStreamEventSchema } = await import("../src/shared/home-dispatch-sessions.ts");
+  const { openDb } = await import("../src/server/db.ts");
+  const { workStreamNameKey } = await import("../src/shared/work-stream.ts");
+  const { insertWorkStreamRow, mintWorkStreamId } = await import("../src/server/work-streams/store.ts");
+  const { filterRows, taskRow } = await import("../src/server/home-dispatch/session-list.ts");
+
+  applyFeatureFlagIntent({ kind: "flag", id: WORK_STREAMS_FLAG_ID, enabled: true });
+  const now = Date.now();
+  const namedStreamId = mintWorkStreamId(now);
+  insertWorkStreamRow(openDb(), {
+    id: namedStreamId,
+    name: "Watch Isolation Stream",
+    nameKey: workStreamNameKey("Watch Isolation Stream"),
+    color: "#e0714a",
+    status: "open",
+    firstTaskAt: null,
+    createdAt: now,
+    archivedAt: null,
+    updatedAt: now,
+  });
+
+  const defaultTask = mkTask({ id: "ws-default-task", title: "Default task", status: "backlog", workStreamId: null });
+  const namedTask = mkTask({ id: "ws-named-task", title: "Named task", status: "backlog", workStreamId: namedStreamId });
+
+  // Unit guard: filterRows must never treat omitted workStreamId (undefined) as Default (null).
+  const omittedRow = taskRow(namedTask, undefined);
+  assert.equal(omittedRow.workStreamId, undefined);
+  assert.deepEqual(
+    filterRows([omittedRow], { all: true }, null, null, new Set([null])),
+    [],
+    "omitted stream metadata fails closed under a Default stream filter",
+  );
+
+  t.mock.method(registry, "sessionList", () => []);
+  t.mock.method(registry, "listTasks", () => [defaultTask, namedTask]);
+  t.mock.method(registry, "listResidentRuns", () => []);
+  t.mock.method(registry, "sessionsNeedingYou", () => new Set<string>());
+
+  const res = await app.request("/dispatch/sessions/stream?kind=task&stream=default", { headers: authed });
+  assert.equal(res.status, 200);
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const readEvent = async (): Promise<ReturnType<typeof SessionStreamEventSchema.parse> | null> => {
+    for (;;) {
+      const end = buffer.indexOf("\n\n");
+      if (end !== -1) {
+        const block = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        const data = block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("");
+        if (data) return SessionStreamEventSchema.parse(JSON.parse(data));
+        continue;
+      }
+      const { value, done } = await reader.read();
+      if (done) return null;
+      buffer += decoder.decode(value, { stream: true });
+    }
+  };
+
+  try {
+    const snapshot = await readEvent();
+    assert.ok(snapshot !== null && snapshot.type === "snapshot");
+    assert.deepEqual(
+      snapshot.sessions.map((row) => row.sessionId),
+      ["ws-default-task"],
+      "initial snapshot includes only Default task, excluding named-stream task",
+    );
+
+    // Disable work-streams live while the filtered watch is active.
+    applyFeatureFlagIntent({ kind: "flag", id: WORK_STREAMS_FLAG_ID, enabled: false });
+
+    // The stream must close cleanly without ever emitting the named-stream task as an upsert.
+    const trailing: ReturnType<typeof SessionStreamEventSchema.parse>[] = [];
+    for (;;) {
+      const ev = await readEvent();
+      if (ev === null) break;
+      trailing.push(ev);
+    }
+    assert.equal(
+      trailing.some((ev) => ev.type === "upsert" && ev.session.sessionId === "ws-named-task"),
+      false,
+      "named-stream task must never leak into --stream default after flag disable",
+    );
+
+    // Reconnecting with the same stream filter while the preview is off is refused with 404.
+    const reconnect = await app.request("/dispatch/sessions/stream?kind=task&stream=default", { headers: authed });
+    assert.equal(reconnect.status, 404);
+  } finally {
+    applyFeatureFlagIntent({ kind: "flag", id: WORK_STREAMS_FLAG_ID, enabled: false });
+    await reader.cancel();
+  }
+});

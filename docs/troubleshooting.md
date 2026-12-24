@@ -540,7 +540,7 @@ not commit.
   was restored and verified; only the reopen failed. Open Mission Control from Finder or the Dock.
 - **The update error says LaunchServices still lists an old instance that is still running (pid
   N).** That pid is a running copy of the app. Quit it, then retry the update. A row whose process
-  has already exited no longer blocks an in-place update.
+  has already exited blocks no launch: not an in-place update, the installer, or a recovery.
 - **Recovery says the arguments of a Mission Control process could not be read.** Recovery could
   not prove that the update's new build never started, so it signalled nothing and changed
   nothing. Quit that process (`ps -p N`), then open Mission Control again to rerun recovery.
@@ -554,7 +554,52 @@ this recovery behavior can still fail its update the old way. The new build's re
 restores the previous version on the next open. If in-place updates keep rolling back, quit
 Mission Control and run the installer command from the [README](../README.md#installation) once,
 with `--channel alpha` if you follow `main`. It runs the downloaded build's own installer, keeps
-the state home, and later updates use the new checks.
+the state home, and later updates use the new checks. The installer steps past the leftover
+LaunchServices row of the app you quit, so it does not wait on processes your agent sessions left
+running.
+
+## The Dock offers "Stop running in background" for an app I quit
+
+`lsappinfo list` shows the app's row ending `(exited-with-subordinates)`. macOS keeps a quit app's row for as long as any process the app started is alive, even
+after its parent exited and launchd adopted it. Mission Control's agent sessions start such
+processes: dev servers (`next dev`, `storybook`), `jest` runs, a `git push` held in a pre-push hook,
+headless browsers. They also keep holding their ports, such as 3126 or 6026.
+
+A current build stops them when it quits. After the daemon has stopped its embedded sessions it
+signals each process that the kernel puts in the app's coalition, that is no longer attached to the
+app, that works inside a checkout one of those sessions ran in, and that is not a terminal
+multiplexer or the update helper. Agents in tmux, Herdr, WezTerm or cmux panes are left running. The daemon log says
+`[sdk] stopped N processes that session agents left running`. See
+[Updates from the installed app](desktop-and-packaging.md#updates-from-the-installed-app) for the
+exact rules.
+
+What a quit left running before this, or after a crash, is not swept. You can leave it: those processes
+block no update, the installer or a recovery, which step past the row.
+
+The Dock's **Stop running in background** stops EVERYTHING that app started and still runs, which is
+more than the sweep stops. That can include what Mission Control means to outlive Quit: an update helper
+that is still installing a build, and a tmux or Herdr server together with the agents in its panes.
+Use it only when none of those is running. It is not a way to stop just the agent leftovers.
+
+If you want to look first, the commands below only find CANDIDATES. `ps` has no coalition column, and
+`lsappinfo`'s `coalition:` line lists at most 80 members, so neither says who started a process. An
+orphan whose directory is a worktree can just as well be a dev server you started in a terminal, which
+has the same shape and belongs to another coalition:
+
+```sh
+lsappinfo list | grep -A8 'exited-with-subordinates'   # confirms a dead app's row is being held
+ps -axo pid,ppid,etime,command | awk '$2 == 1' | grep -E 'next|storybook|jest|chrome-headless'
+lsof -a -d cwd -p 3230,3291   # the candidates' working directories
+```
+
+Those are clues, not proof. A server another tool started in the same checkout during the same hours can
+match all of them. Neither is a session's transcript or work log proof: it shows that the session ran a
+command, not that the process running now is that one, because a terminal or another tool can run the same
+command in the same checkout after the session's own copy has exited. What links a live process to a session
+is a record of that exact process: a pid the session printed or recorded when it started the process, together
+with a start time (`ps -o lstart= -p <pid>`) that matches the moment the session started it. Mission Control
+does not keep those pids for what an agent's tools start. If you cannot establish that link, leave the process
+running. Never stop processes by pattern.
 
 ## Mission Control is not open anymore, or an update relaunch fails
 
@@ -581,7 +626,9 @@ ps -axww -o pid,ppid,stat,comm
 Use the actual job label reported by the update error. In `lsappinfo list`, look for
 `bundleID="com.mission-control.app"`, your exact bundle path, the matching PID and
 `type="Foreground"`. A row whose PID no longer appears in `ps` is stale and harmless: macOS can
-keep a quit app's row for a while after the app exits, and in-place updates ignore it. A process with state `T` is stopped. A running process whose executable
+keep a quit app's row for a while after the app exits, and every launch (updates, the installer and
+recoveries) ignores it. See [The Dock offers "Stop running in background"](#the-dock-offers-stop-running-in-background-for-an-app-i-quit)
+for why it lingers. A process with state `T` is stopped. A running process whose executable
 is the app's `Contents/MacOS/Mission Control` but has no matching Foreground registration is an
 unmanaged start. Electron helper processes normally have no separate Foreground entry.
 
@@ -624,15 +671,15 @@ If the error is `artifact_unavailable`, choose **Cancel run**, then submit the c
 again to capture a new artifact. Confirm the checkout contains the work you want reviewed.
 [Provider isolation and the executable gate](repository-review-workloads.md#provider-isolation-and-the-executable-gate)
 
-## Background agent, check, or Git subprocesses run slowly on macOS
+## SDK sessions, checks or Git subprocesses run slowly on macOS
 
-On macOS, Mission Control launches managed SDK agents, workflow check supervisors, and
-background Git readers through `/usr/sbin/taskpolicy -b` (`PRIO_DARWIN_BG`) so Apple Silicon
-schedules their CPU-heavy work on efficiency cores while local voice synthesis (`voice-speaker`),
-live transcription (`voice-listener`), the daemon, and Electron keep performance-core headroom.
+Mission Control launches managed SDK agent processes with `/usr/sbin/taskpolicy -c utility`.
+This lets the agent and its hooks yield CPU to interactive work while keeping the first tool
+call responsive under load. Workflow check supervisors and background Git readers use the
+lower background priority (`taskpolicy -b`) to leave CPU time for voice transcription and synthesis.
+The policies apply when a process starts. Relaunch existing sessions to pick up the change.
 
-If you need to verify whether background QoS is affecting a workflow check, SDK launch, or
-background Git operation, restart Mission Control with `MISSION_DISABLE_BACKGROUND_QOS=1`
-(see [Configuration](configuration.md)). On Linux and Windows, or whenever `/usr/sbin/taskpolicy`
-is absent or disallowed by a sandbox, Mission Control automatically launches those subprocesses
-unwrapped.
+To compare performance without either policy, restart Mission Control with
+`MISSION_DISABLE_BACKGROUND_QOS=1` (see [Configuration](configuration.md)).
+If macOS lacks or denies a particular mode, Mission Control launches those processes
+directly. Linux and Windows always skip both policies.

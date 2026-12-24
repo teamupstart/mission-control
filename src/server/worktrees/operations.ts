@@ -1,4 +1,6 @@
-import { getTask, getTaskWorktreeRetention } from "../db.ts";
+import { absentSlotIdentity } from "./marker.ts";
+import { ArchiveCaptureStore } from "../archives/capture-store.ts";
+import { getTask, getTaskWorktreeRetention, taskWorkEpisodeForTask } from "../db.ts";
 import { LEFTOVER_CHECKOUTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { isRetentionCandidate, taskResourceGeneration } from "../task-resource-generation.ts";
@@ -43,11 +45,11 @@ import { getWorktreesConfig, setWorktreesConfig } from "./config.ts";
 import {
   classifyInboxCleanupFailure,
   isInboxCleanableTaskStatus,
-  type InboxWorktreeCleanupFailureCode,
+  type InboxWorktreeCleanupFailureCode, parseCleanupIssueId, type RecoveryIssue,
 } from "@shared/worktree-automatic-cleanup.ts";
 import { slotOwnerTaskId } from "./cleanup-attention.ts";
 import { withWorktreeCleanupLock } from "./cleanup-lock.ts";
-import { reserveWorktreeCleanup } from "./use-reservation.ts";
+import { reserveWorktreeCleanup, worktreePathsOverlap } from "./use-reservation.ts";
 import {
   LegacyTreehouseService,
   type LegacyInventoryItem,
@@ -114,6 +116,8 @@ export class WorktreeOperationError extends Error {
 }
 
 export interface WorktreeTaskOwner {
+  withArchiveRecovery?: import("../tasks.ts").TaskManager["withArchiveRecovery"];
+  repairMissingSlot?: import("../tasks.ts").TaskManager["repairMissingSlot"];
   get(id: string): WorktreeTaskView | null;
   reclaim(id: string): Promise<{ ok: boolean; error?: string }>;
 }
@@ -503,6 +507,41 @@ export class WorktreeOperationsService {
   /** Leftover checkouts owner, exposed for direct Inbox cleanup without duplicating guards. */
   get leftovers(): WorktreeLeftovers | null {
     return this.deps.leftovers;
+  }
+
+  cleanupPending(path: string): boolean {
+    return worktreePathsOverlap([path], [...this.pendingPaths(null)]);
+  }
+
+  async withArchiveRecovery(taskId: string, path: string, publish: () => Promise<boolean>) {
+    return this.deps.tasks.withArchiveRecovery?.(taskId, path, publish) ?? false;
+  }
+
+  async repairRecord(issue: RecoveryIssue, commit: boolean, current: () => boolean) {
+    const id = parseCleanupIssueId(issue.recovery.sourceId);
+    const slot = id && id.targetKind === "pool-slot" && this.manager.store.slot(id.key);
+    if (!slot || slot.path !== issue.path || !issue.repoRoot || !issue.recovery.repository ||
+        !this.deps.tasks.repairMissingSlot) return false;
+    return this.deps.tasks.repairMissingSlot(slot, issue.repoRoot, issue.recovery.repository, commit, current);
+  }
+
+  /** Fingerprint the selected owner's safety inputs without including volatile
+   * size estimates or widening the operation to sibling checkouts. */
+  cleanupRevision(issue: RecoveryIssue): string {
+    const task = issue.ownership.kind === "task" ? getTask(issue.ownership.taskId) : null;
+    const slotId = parseCleanupIssueId(issue.recovery.sourceId);
+    const slot = slotId?.targetKind === "pool-slot" ? this.manager.store.slot(slotId.key)
+      : this.manager.store.slots().find(row => row.path === issue.path);
+    const pool = issue.recovery.recoveryAction === "repair" && slot && this.manager.store.poolForSlot(slot.id);
+    return digest([
+      pool && [pool.id, pool.mainCheckoutRoot, pool.gitCommonDirectory, absentSlotIdentity(pool.poolPath, pool.id, issue.path)],
+      issue.recovery.recoveryAction && task && [taskWorkEpisodeForTask(task.id)?.episodeId,
+        new ArchiveCaptureStore().forTask(task.id).map(job => [job.archiveId, job.status, job.sourceUnavailable])],
+      this.config(), issue.recovery, issue.repoRoot, issue.path, issue.branch, issue.risks,
+      issue.blockingFilesTotal, issue.unpushedCommitsTotal, issue.blockingFiles, issue.unpushedCommits,
+      task && [task.status, taskResourceGeneration(task)],
+      slot && [slot.id, slot.version, slot.activeLeaseId, slot.activeOwnerKey],
+    ]);
   }
 
   /** Run `work` on the cleanup queue: after every cleanup accepted before it, before any after. */

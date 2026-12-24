@@ -94,7 +94,7 @@ import {
   PIPELINE_CALLER_CREDENTIAL_HEADER,
 } from "@shared/pipeline.ts";
 import { INTENT_MAX, INTENT_PROPOSAL_REASON_MAX, WorkflowTextWithdrawalIdsSchema } from "@shared/protocol.ts";
-import { MAX_TASK_EXTRA_REPOS, inputQuestionProblem, McpTaskConfigurationSchema, McpWorkUnitChoiceSchema, McpUpdateTaskSchema, McpDeleteTaskSchema, McpCancelTaskSchema, McpListTasksSchema, McpGetTaskSchema, type McpTaskSnapshot, ProductIssueDraftSchema, WorkflowCommandExitCodeSchema } from "@shared/protocol.ts";
+import { MAX_TASK_EXTRA_REPOS, inputQuestionProblem, McpTaskConfigurationSchema, McpWorkStreamChoiceSchema, McpWorkUnitChoiceSchema, McpUpdateTaskSchema, McpDeleteTaskSchema, McpCancelTaskSchema, McpListTasksSchema, McpListWorkStreamsSchema, McpGetTaskSchema, type McpTaskSnapshot, ProductIssueDraftSchema, WorkflowCommandExitCodeSchema } from "@shared/protocol.ts";
 import { readPipelineCallerCredential } from "./pipeline-credential.ts";
 import { submitWorkflowEvidenceToDaemon } from "./workflow-evidence.ts";
 import { PlanPublicationContextSchema } from "@shared/plan-publication.ts";
@@ -432,7 +432,7 @@ server.registerTool("list_workflow_runs", {
 });
 
 server.registerTool("get_workflow_run", {
-  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. attentionMoves (preview) lists the current stop’s ordered moves. Only session moves accept trigger_workflow_action. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. When ask is null, follow recoveryChoices.instructions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
+  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. The optional stageLedger includes redacted progress and failure evidence. attentionMoves lists the current stop’s ordered moves and describes scoped reruns for operator selection. Only session moves accept trigger_workflow_action. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. When ask is null, follow recoveryChoices.instructions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
   inputSchema: GetWorkflowRunSchema,
 }, async ({ runId }) => {
   try {
@@ -748,6 +748,8 @@ function taskConfiguration(task: Task) {
     id: task.id,
     // Null for a resident run, and for an older task until it is next dispatched or assigned.
     workUnitId: task.workUnitId ?? null,
+    // Present when the Work streams preview is enabled (null for Default, ws_... for a named stream).
+    ...(task.workStreamId !== undefined ? { workStreamId: task.workStreamId } : {}),
     title: task.title,
     intent: task.intent,
     status: task.status,
@@ -791,7 +793,9 @@ server.registerTool(
       "planPrerequisites wait for artifact publication; planInputs pin the readable Markdown revision. Repository " +
       "validity is checked locally; Git and the repository host enforce push and pull-request " +
       "authority later. A task created from a plan task's session joins that plan's work unit; any other gets its own " +
-      "unless workUnit is \"inherit\". Returns the new task id, its workUnitId, saved configuration, and canonical repository set. " +
+      "unless workUnit is \"inherit\". When the Work streams preview is enabled, omitted or \"inherit\" workStream " +
+      "inherits the calling task's work stream, \"default\" places the task in Default, and an open work stream id " +
+      "from list_work_streams places it in that stream. Returns the new task id, its workUnitId, saved configuration, and canonical repository set. " +
       TASK_REFERENCE_RULE,
     inputSchema: {
       ...McpTaskConfigurationSchema.shape,
@@ -842,6 +846,7 @@ server.registerTool(
         .default(false)
         .describe("Make the session calling this tool a direct prerequisite of the new task"),
       workUnit: McpWorkUnitChoiceSchema.optional(),
+      workStream: McpWorkStreamChoiceSchema.optional(),
     },
   },
   async ({
@@ -853,6 +858,7 @@ server.registerTool(
     dependsOnCurrentSession,
     planInputs, planPrerequisites,
     workUnit,
+    workStream,
     ...configuration
   }) => {
     try {
@@ -868,8 +874,9 @@ server.registerTool(
         intent,
         dependsOnTaskIds,
         dependsOnCurrentSession,
-        // Every creation route accepts it, so it does not choose the route.
+        // Every creation route accepts these, so neither chooses the route.
         ...(workUnit !== undefined ? { workUnit } : {}),
+        ...(workStream !== undefined ? { workStream } : {}),
         ...configuration,
       };
       const path = pinnedPlans || Object.keys(configuration).length > 0
@@ -1091,7 +1098,7 @@ server.registerTool(
       "Omit filters to read all tasks; combine filters with AND. Intent is omitted unless includeIntent is true. " +
       "Each task includes saved configuration, its workUnitId, plan inputs, linked sessionId, prUrl and per-repository repoPrs, " +
       "and shaping {state, sessionId, summary, skills?, afterWork?} when task shaping added context to the launch that session received. " +
-      "Pass workUnitId to list the tasks of one work unit. " +
+      "Pass workUnitId to list the tasks of one work unit, or workStreamId (null/\"default\" or ws_...) to filter by work stream when Work streams is enabled. " +
       "Pass nextCursor as cursor with unchanged filters to continue. This is a live listing, not a frozen snapshot. " +
       TASK_REFERENCE_RULE,
     inputSchema: McpListTasksSchema,
@@ -1137,6 +1144,30 @@ server.registerTool(
       const res = await http("/mcp/tasks/get", "POST", { taskId });
       if (!res.ok) return textResult(`Could not get task (${res.status}): ${await res.text()}`, true);
       return textResult(JSON.stringify(taskReadResult(await res.json() as McpTaskSnapshot, true), null, 2));
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "list_work_streams",
+  {
+    title: "List open work streams (read-only)",
+    description:
+      "Read-only: list Default and open Mission Control work streams (requires the Work streams preview). " +
+      "Returns {workStreams, totalOpen, nextCursor} using a 50-row page limit in ascending id order. " +
+      "Default appears once on the first page (when cursor is omitted). Pass nextCursor as cursor to continue " +
+      "and reach open streams beyond the first page. Creating, renaming, archiving, reopening and deleting work " +
+      "streams remain operator-only dashboard actions.",
+    inputSchema: McpListWorkStreamsSchema,
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async ({ cursor }) => {
+    try {
+      const res = await http("/mcp/work-streams/list", "POST", cursor ? { cursor } : {}, false, AbortSignal.timeout(30_000));
+      if (!res.ok) return textResult(`Could not list work streams (${res.status}): ${await res.text()}`, true);
+      return textResult(JSON.stringify(await res.json(), null, 2));
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
     }

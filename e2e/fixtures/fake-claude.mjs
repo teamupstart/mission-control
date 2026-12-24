@@ -1174,6 +1174,14 @@ function runHeadlessSdk() {
         "clear the model override": { model: null },
         "clear the effort override": { effort: null },
         "use GPT 5.4 at high effort to scout the slow login": { model: "GPT 5.4", effort: "high", kind: "scout", intent: "Scout the slow login" },
+        "fix checkout in Payments v2": { repository: repo.options[0]?.id, intent: "Fix checkout", work_stream: "Payments v2" },
+        "fix checkout in Payments v2 and send it": { repository: repo.options[0]?.id, intent: "Fix checkout", work_stream: "Payments v2" },
+        "fix checkout in Stream 50": { repository: repo.options[0]?.id, intent: "Fix checkout", work_stream: "Stream 50" },
+        "fix checkout in Offpage Billing and send it": { repository: repo.options[0]?.id, intent: "Fix checkout", work_stream: "Offpage Billing" },
+        "put it in Offpage Billing": { work_stream: "Offpage Billing" },
+        "put it in Payments": { work_stream: "Payments" },
+        "reset work stream to default": { work_stream: null },
+        "put it in Old Launch": { work_stream: "Old Launch" },
       }[last];
       const settings = form.formId === "settings";
       const set = settings ? last.includes("uncertain") ? {} : { destination: "format-messages" }

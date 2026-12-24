@@ -242,6 +242,7 @@ const workflowFields = {
   checksEnabled: "setting",
   skipPassedJudges: "setting",
   autoTrustRepos: "setting",
+  checkConcurrency: "setting",
 } satisfies Record<keyof WorkflowPolicy, AppConfigValueClass>;
 
 const taskSourcesFields = {
@@ -379,6 +380,8 @@ const voiceFields = {
   focusSpoken: "setting",
   heardLog: "setting",
   inputDevice: "setting",
+  // Local consent stays out of snapshots. The restore parser rejects injected operational keys.
+  conversationRouting: "operational",
   decisionProvider: "setting",
   backend: "setting",
   customWords: "setting",

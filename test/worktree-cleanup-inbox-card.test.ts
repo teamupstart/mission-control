@@ -187,7 +187,10 @@ test("Compact Triage Table renders 5 columns, pre-checks only Completed tasks, l
   assert.match(html, />Clean up all flagged \(3\)<\/button>/);
 
   assert.match(html, /<button[^>]*class="btn wt-inbox-ask-btn btn-ghost"[^>]*disabled=""[^>]*>Respond with question<\/button>/);
-  assert.doesNotMatch(html, /data-dialog-default="true"/);
+  // With no question typed, Cmd+Enter presses Clean up selected (the operator's decision); the ask button is not a default.
+  assert.match(html, /<button[^>]*class="btn btn-danger"[^>]*data-dialog-default="keep-open"[^>]*>Clean up selected/);
+  assert.doesNotMatch(html, /data-dialog-default="true"[^>]*>Clean up all flagged/, "Clean up all flagged is never bound");
+  assert.doesNotMatch(html, /wt-inbox-ask-btn[^>]*data-dialog-default/);
 
   assert.doesNotMatch(html, /data-testid/);
 });
@@ -206,6 +209,8 @@ test("Respond with question illuminates and binds data-dialog-default when non-w
     /<button[^>]*class="btn wt-inbox-ask-btn btn-primary is-illuminated"[^>]*data-dialog-default="true"[^>]*>Respond with question<\/button>/,
   );
   assert.doesNotMatch(html, /is-illuminated"[^>]*disabled=""/);
+  // A typed question owns the shortcut: Clean up selected steps aside.
+  assert.doesNotMatch(html, /btn btn-danger"[^>]*data-dialog-default/);
 });
 
 test("Returned Q&A banner renders latest Markdown answer, updated badge, fallback indicator, and collapsible prior questions", () => {
@@ -332,6 +337,11 @@ test("inspection exposes dismissal and missing evidence without removal or infer
   const state = makeFixtureState({ capability: "inspect", issues: [issue], savedSelectedIds: [issue.id] });
   const html = renderToStaticMarkup(createElement(WorktreeCleanupInboxCard, { state, now: NOW }));
   assert.match(html, /Dismiss selected \(1\)/);
+  assert.match(html, /Check selected \(1\)/);
+  assert.match(html, /Local storage cannot safely remove folders or reset Git checkouts/);
+  assert.match(html, /Checking or dismissing keeps files and records/);
+  assert.match(html, /disabled=""[^>]*>Force remove selected…/);
+  assert.match(html, /Archive incomplete/);
   assert.match(html, /Git registration remains/);
   assert.match(html, /Couldn’t check files/);
   assert.match(html, /Copy path/);

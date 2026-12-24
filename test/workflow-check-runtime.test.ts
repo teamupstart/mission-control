@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { gitIn, originAndCloneAt, seedGitRepo } from "./helpers/git-fixture.ts";
 import type { PublishedWorkflowGraph, WorkflowCheckSlot, WorkflowContextSnapshot } from "../src/shared/workflow.ts";
 import { emptyWorkflowCommandView, WORKFLOW_COMMAND_OUTPUT_LIMITS } from "../src/shared/workflow.ts";
+import { workflowStageLedger } from "../src/shared/workflow-stage-status.ts";
 import { workflowCheckCleanupBlock } from "../src/shared/workflow-lifecycle.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -575,6 +576,11 @@ test("slot defaults and a configured request timeout reach the supervisor", asyn
     acquisitionProvider: modeledProvider(pool.cli),
   });
   const timeouts: number[] = [];
+  const announced: number[] = [];
+  const onCommandStart = (timeoutMs: number) => {
+    announced.push(timeoutMs);
+    assert.equal(timeouts.length, announced.length - 1, "the limit is announced before its Command launches");
+  };
   const runtime = new CheckRuntime(leases, {
     leaseStore: leaseRows,
     platform: () => ({ supported: true, note: "" }),
@@ -589,7 +595,7 @@ test("slot defaults and a configured request timeout reach the supervisor", asyn
   });
 
   for (const slot of ["test", "typecheck"] as const) {
-    const outcome = await runtime.executorFor(attemptRef())({
+    const outcome = await runtime.executorFor({ ...attemptRef(), onCommandStart })({
       slot,
       command: PASSES,
       repoRoot,
@@ -599,7 +605,7 @@ test("slot defaults and a configured request timeout reach the supervisor", asyn
     assert.equal(outcome.kind, "exited");
   }
 
-  const configured = await runtime.executorFor(attemptRef())({
+  const configured = await runtime.executorFor({ ...attemptRef(), onCommandStart })({
     slot: "build",
     command: PASSES,
     repoRoot,
@@ -610,6 +616,7 @@ test("slot defaults and a configured request timeout reach the supervisor", asyn
   assert.equal(configured.kind, "exited");
 
   assert.deepEqual(timeouts, [60 * 60_000, 10 * 60_000, 90 * 60_000]);
+  assert.deepEqual(announced, timeouts);
 });
 
 test("an unavailable output directory does not prevent the Command from running", async () => {
@@ -1140,6 +1147,58 @@ async function waitFor(check: () => boolean, message: string, timeoutMs = 10_000
   }
 }
 
+test("a supervised command timeout persists typed evidence through the engine and stage ledger", {
+  skip: !SUPPORTED, timeout: 30_000,
+}, async (t) => {
+  const id = "stage-ledger-command-timeout";
+  const { repoRoot, headSha, leases } = fixture();
+  const store = seedCheckRun(id, repoRoot, headSha);
+  // Keep the production supervisor and the worktree lease path. Override the runtime
+  // clock budget since the smallest configured operator timeout is one minute.
+  const timeoutMs = 2_500;
+  const runtime = new CheckRuntime(leases, { leaseStore: leaseRows, teardown: TEARDOWN, timeoutMs });
+  const engine = new WorkflowEngine(store, () => {}, {
+    retryBaseMs: 1,
+    workflowPolicy: () => ({
+      liveEnabled: false, repoAllowlist: [repoRoot], kindWorkflowDefaults: { ship: null },
+      retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
+      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false, checkConcurrency: 2,
+    }),
+    workflowCommand: (slot) => ({
+      ...emptyWorkflowCommandView(slot),
+      overrides: slot === "test"
+        ? [{ repoRoot, command: [process.execPath, "-e", "setInterval(() => {}, 1000)"] }]
+        : [],
+    }),
+    checkDeps: (attempt) => ({ execute: runtime.executorFor(attempt) }),
+    unresolvedCheckLease: (submissionId, nodeId) => leases.unresolvedLeaseForNode(submissionId, nodeId),
+  });
+  t.after(() => engine.stop());
+  engine.start();
+  engine.activateSubmission(`submission-${id}`);
+  await waitFor(() => store.getRun(`run-${id}`)?.status === "blocked", "the timed-out check did not block the run", 25_000);
+
+  const detail = store.runDetail(`run-${id}`);
+  assert.ok(detail);
+  assert.equal(detail.run.currentPhase, "infrastructure_error");
+  const failed = store.latestAttemptForNode(`submission-${id}`, "gate");
+  assert.ok(failed);
+  assert.equal(failed.state, "error");
+  assert.equal(failed.verdict, null);
+  assert.match(failed.error ?? "", /the check command did not finish within 2500ms/);
+  assert.ok(failed.output && typeof failed.output === "object" && !Array.isArray(failed.output));
+  assert.equal(failed.output.commandTimeoutMs, timeoutMs);
+  assert.equal(failed.output.workingSubpath, "");
+
+  detail.summary.attention = { need: "hard", since: 1, stopKey: id, cause: "Command could not finish" };
+  const ledger = workflowStageLedger(detail, { redact: String, readArtifact: () => ({ state: "unavailable" }) });
+  const failure = ledger?.stages[0]?.members[0]?.failure;
+  assert.equal(failure?.reason, "timeout");
+  assert.equal(failure?.timeoutMs, timeoutMs);
+  assert.equal(failure?.exitCode, null);
+  assert.equal(failure?.verdict, null);
+});
+
 test("engine shutdown refuses a check released after lease acquisition", { skip: !SUPPORTED, timeout: 20_000 }, async (t) => {
   const f = fixture({ slots: 1 });
   const id = "shutdown-before-spawn";
@@ -1162,7 +1221,7 @@ test("engine shutdown refuses a check released after lease acquisition", { skip:
     workflowPolicy: () => ({
       liveEnabled: false, repoAllowlist: [f.repoRoot], kindWorkflowDefaults: {},
       retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
-      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false,
+      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false, checkConcurrency: 2,
     }),
     workflowCommand: (slot) => ({ ...emptyWorkflowCommandView(slot),
       overrides: slot === "test" ? [{ repoRoot: f.repoRoot, command }] : [] }),
@@ -1245,7 +1304,7 @@ test("a second CodeRabbit hand-back probe timeout keeps the lease pinned while r
     workflowPolicy: () => ({
       liveEnabled: false, repoAllowlist: [repoRoot], kindWorkflowDefaults: {},
       retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
-      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false,
+      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false, checkConcurrency: 2,
     }),
     workflowCommand: slot => ({ ...emptyWorkflowCommandView(slot), maxRuns: 1 }),
     checkDeps: attempt => ({
@@ -1332,7 +1391,7 @@ test("reclaims a partially removed Git check worktree and resumes the same submi
     workflowPolicy: () => ({
       liveEnabled: false, repoAllowlist: [repoRoot], kindWorkflowDefaults: {},
       retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
-      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false,
+      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false, checkConcurrency: 2,
     }),
     workflowCommand: (slot) => ({ ...emptyWorkflowCommandView(slot),
       overrides: slot === "test" ? [{ repoRoot, command: PASSES }] : [] }),
@@ -1446,6 +1505,7 @@ test("an unresolved lease blocks the retry instead of taking a second tree", asy
       checksEnabled: true,
       skipPassedJudges: true,
       autoTrustRepos: false,
+      checkConcurrency: 2,
     }),
     workflowCommand: (slot) => ({
       ...emptyWorkflowCommandView(slot),
@@ -1578,7 +1638,7 @@ test("a half-removed check worktree is reclaimed and the blocked run completes o
       kindWorkflowDefaults: { ship: null },
       retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
       checksEnabled: true,
-      skipPassedJudges: true, autoTrustRepos: false,
+      skipPassedJudges: true, autoTrustRepos: false, checkConcurrency: 2,
     }),
     workflowCommand: (slot) => ({
       ...emptyWorkflowCommandView(slot),
@@ -1672,7 +1732,7 @@ test("a pre-upgrade lease that cannot be proven keeps the run blocked and tells 
       kindWorkflowDefaults: { ship: null },
       retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
       checksEnabled: true,
-      skipPassedJudges: true, autoTrustRepos: false,
+      skipPassedJudges: true, autoTrustRepos: false, checkConcurrency: 2,
     }),
     workflowCommand: (slot) => ({
       ...emptyWorkflowCommandView(slot),
@@ -2092,7 +2152,7 @@ test("lease-owned slot state: the engine reports a proved run's verdict instead 
     workflowPolicy: () => ({
       liveEnabled: false, repoAllowlist: [h.repoRoot], kindWorkflowDefaults: {},
       retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
-      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false,
+      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false, checkConcurrency: 2,
     }),
     workflowCommand: slot => ({ ...emptyWorkflowCommandView(slot), maxRuns: 1, defaultCommand: PASSES }),
     checkDeps: attempt => ({ execute: h.runtime.executorFor(attempt) }),

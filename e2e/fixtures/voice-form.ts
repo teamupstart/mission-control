@@ -1,18 +1,16 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Page } from "@playwright/test";
-import type { VoiceFormCheck, VoiceListenerDirective } from "../../src/shared/voice.ts";
-import type { DaemonHandle } from "./daemon.ts";
-import { expect } from "./test.ts";
+import { expect, type Page } from "@playwright/test";
+import { VOICE_HELLO_INTERVAL_MS, type VoiceFormCheck, type VoiceListenerDirective } from "../../src/shared/voice.ts";
 import { voiceHostTimeUs } from "../../src/server/voice/host-clock.ts";
-import { LISTENER_HELLO, voiceToken } from "./voice.ts";
+import { LISTENER_HELLO, type VoiceDaemon, voiceToken } from "./voice.ts";
 
-export function formTurns(daemon: DaemonHandle) {
+export function formTurns(daemon: VoiceDaemon) {
   const path = join(daemon.home, "form-turns.jsonl");
   return existsSync(path) ? readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
 }
 
-export function releaseTurn(daemon: DaemonHandle) {
+export function releaseTurn(daemon: VoiceDaemon) {
   writeFileSync(join(daemon.home, "form-release"), "");
 }
 
@@ -21,7 +19,10 @@ export function offered(page: Page) {
     response.ok() && response.request().postDataJSON().formTargets?.includes("dispatch"));
 }
 
-export async function activityListener(daemon: DaemonHandle) {
+export async function activityListener(
+  daemon: VoiceDaemon,
+  keepAliveFor?: { once(event: "close", listener: () => void): void },
+) {
   const headers = { "content-type": "application/json", "x-harness-token": voiceToken(daemon),
     "x-voice-listener-id": crypto.randomUUID(), "x-voice-form-capture": "1" };
   const post = async (route: string, body: unknown, extra = {}) => {
@@ -31,7 +32,11 @@ export async function activityListener(daemon: DaemonHandle) {
     expect(result.ok, route).toBe(true);
     return result;
   };
-  await post("listener/hello", LISTENER_HELLO);
+  const hello = async () => {
+    const result = await post("listener/hello", LISTENER_HELLO);
+    await result.body?.cancel();
+  };
+  await hello();
   const response = await fetch(daemon.baseURL + "/voice/listener/directive", { headers });
   const { revision, formCapture } = await response.json();
   const query = "?revision=" + encodeURIComponent(revision);
@@ -45,7 +50,21 @@ export async function activityListener(daemon: DaemonHandle) {
     expect((await result.json()).accepted, phase).toBe(true);
   };
   await activity("start");
+  // Form activity does not renew the lease. Keep the same owner and capability
+  // across reloads, with at most one hello outstanding. Observe failures now
+  // and keep the rejected promise so disposal fails the test that owns it.
+  let inFlight: Promise<void> | undefined;
+  const timer = keepAliveFor && setInterval(() => {
+    if (inFlight) return;
+    inFlight = hello().then(() => { inFlight = undefined; });
+    void inFlight.catch(() => clearInterval(timer));
+  }, VOICE_HELLO_INTERVAL_MS);
+  keepAliveFor?.once("close", () => clearInterval(timer));
   return {
+    async [Symbol.asyncDispose]() {
+      clearInterval(timer);
+      await inFlight;
+    },
     activity,
     async check() {
       const response = await fetch(daemon.baseURL + "/voice/listener/directive", { headers });

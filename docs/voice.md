@@ -274,6 +274,13 @@ On a pause, Voice sends the form conversation, eligible field values and current
 (including repository paths and the draft's model and effort) to a capable provider. Fixed choices can use the Voice
 decision provider. Free text uses a signed-in subscription runner. Automatic can try
 both decision APIs, a named API stays exclusive among APIs, and Off skips those APIs.
+When [Work streams](work-streams.md) is enabled, Dispatch also accepts spoken work stream
+selection. The form snapshot includes only the currently selected work stream label (`Default` or
+the chosen stream name) and never the catalogue of work stream names; Mission Control resolves the
+verbatim spoken span locally across all open and archived stream pages, handling explicit spoken
+Default locally before pagination, refusing exact archived-name matches before partial open-stream
+matching, showing an in-modal candidate roster when ambiguous, and leaving the draft unchanged with
+a warning when a name is archived, unknown, or cannot be loaded.
 A model tag identifies the last accepted response. If a provider fails, Voice tries the
 next eligible provider. If none can answer or the conversation reaches its limit,
 finish manually. Attachments, dependency details and advanced settings stay out of the
@@ -447,7 +454,13 @@ closed. Run the development command from a terminal app that already has microph
 An explicit denial is sent in the hello and exits with status 2. The first-time consent
 prompt belongs to the desktop launcher in [phase 10](plans/voice-addressing-for-agents/phase-10-shell-and-tray.md).
 
-On startup and every ten seconds, the helper posts to `/voice/listener/hello`. The Swift
+On startup and every ten seconds, the helper posts to `/voice/listener/hello` with a 15-second
+timeout regardless of whether a local push-to-talk hold is armed. Transient startup and heartbeat errors
+(timeouts, connection drops, HTTP 408/429/5xx) retry with bounded exponential backoff instead of
+exiting on a single stall; while audio playback is active, a terminal heartbeat exit is deferred
+for up to 30 seconds before exiting. Non-retryable rejections (HTTP 401, 404, 409, or denied microphone access)
+still exit promptly. Transient `POST /voice/listener/speech` boundary failures also retry with
+bounded backoff before logging `"Voice listener could not report a speech boundary."`. The Swift
 helper advertises version 4.3 when it has the desktop's private hold pipe and 4.2 otherwise, and
 sets `boostsVocabulary` to receive [custom words](#custom-words-preview). The Linux listener sends the
 daemon's own version, 4.4, with the same capability. The response carries the daemon's protocol version. With 4.2 on both sides, FluidAudio
@@ -1153,7 +1166,7 @@ the audio to the listener. If the agent has already read the message or you’ve
 recalled it, Mission Control skips the notice.
 
 You can [answer ordinary questions aloud](#spoken-answers-in-a-conversation).
-Approvals stay in the attention inbox. Other sessions stay silent.
+Approvals stay in the attention inbox. Other sessions stay silent by default.
 Press the shortcut during playback to stop the line and begin the next hold once
 the listener confirms silence. Work continues.
 
@@ -1269,14 +1282,55 @@ from global Voice state and live captions. Submitted answers enter the usual
 review history. Turning the preview off discards any pending proposal and
 restores ordinary Voice routing.
 
+### Conversation routing
+
+Calls stay with the selected session by default. For an occasional question from
+another session, turn on **Settings > Voice > Listening > Conversation routing**
+with the conversation preview active. Only you can turn it on. This machine keeps
+the choice outside settings backups. Turn the same switch off to discard any held
+message, stop guest playback and return without submitting an answer.
+
+With inbox question announcements enabled and private announcements off, you can
+hear “Steve has a question” between turns. Voice offers only fresh ordinary questions
+from available, unmuted speakers with call signs. It remembers up to two fully heard
+alerts for up to 45 seconds. Reports, protected decisions and old inbox items stay silent.
+A name in an instruction such as “Steve, check the build” still goes to Finch.
+
+After an alert, say “What does he need?” or give a possible answer. Wait for
+“Finch or Steve?” Say one name. **Finch** sends the original words once.
+**Steve** opens just his question. Listen through the last choice, then give a
+fresh answer and confirm it with “yes” once readback starts. Say “cancel” to
+leave the question in the inbox. You hear “Back to Finch” if Finch is still
+available. An explicit “talk to Luna” switches the call instead. An unclear
+recipient choice prompts again within the same 20 seconds. Expiry discards the words.
+
+With [model routing](#the-model-step) allowed, a possible switch can share your
+current words and the order of anonymous alerts. **Automatic** starts with the
+first available key in the [Decision model order](#faster-routing). If that API
+fails, Voice may send the same words to the other configured API for this decision.
+Both OpenAI Decisions and Jev can charge for their requests. Choosing either by
+name limits API requests to that provider.
+
+If no eligible API is available or the requests fail, an eligible signed-in Codex
+runner can receive the same words and use your subscription. An uncertain answer
+ends the lookup. Voice allows up to 900 ms for the whole decision.
+**Decision model > Off** keeps this choice local and skips Codex too.
+The Always-on pause check is separate.
+
+No provider has qualified for automatic handoff. A confident result can put a
+name first, but Voice still asks you. Before enabling any provider and model pair,
+measure calls per turn, latency distribution, abstentions, correct handoffs and
+wrong deliveries on held-out dialogues covering pronouns, mentions, simultaneous
+requests, unavailable speakers and changes of mind. Require zero wrong sends and
+report both the sample size and the fraction handled automatically.
+
 ### Conversation delivery and privacy
 
 Voice owns one in-memory recipient, work episode and listener generation. The press
 and onset belong to that generation through key-up and decoding. The ordinary outbox
 keeps the original words. Each still-current delivery adds guidance for this turn only,
 including **Your name** when set. Joining produces no agent work. A busy introduction
-uses the session's working state. No agent takes a guest turn, no model selects a
-recipient and no microphone is opened outside the selected Voice mode.
+uses the session's working state. The selected Voice mode controls microphone access.
 
 The session writes its full reply and one standalone `<spoken>…</spoken>` paragraph.
 The listener hears up to three short sentences and 25 words, even with ordinary direct
@@ -3007,9 +3061,13 @@ punctuation/character boundaries for a single overlong token) before synthesis
 while keeping sentence-budget counting and abbreviation rules unchanged. The first part is
 prepared within the usual preparation deadline; each later part is synthesized while the one
 before it plays, with up to 15 seconds per attempt (`VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS`,
-scaled higher if an individual chunk is unusually long) and one automatic retry on timeout or
-helper failure while playback stays active and uncancelled. A part that still fails or runs late
-after retry ends the answer after the last good part. The tail "More is in your inbox." is the last
+scaled higher if an individual chunk is unusually long) and one automatic retry
+(`VOICE_SPEECH_PART_SYNTHESIS_ATTEMPTS = 2`) on timeout or helper failure while playback stays
+active and uncancelled. The listener's inter-part wait (`VOICE_SPEECH_PART_WAIT_MS`, 48 seconds,
+matching `Playback.defaultPartWaitMs`) covers both scaled synthesis attempts, transient daemon
+stall lag, and the start margin so a retried part can finish without the listener abandoning the
+job early. A part that still fails or
+runs late after retry ends the answer after the last good part. The tail "More is in your inbox." is the last
 part when [Replies in the inbox](#replies-in-the-inbox-preview) files the rest.
 
 **Interruptions.** Pressing the talk key during a long answer, or during Play, stops it at once
@@ -3541,7 +3599,11 @@ selection found no match. The picker uses the choice and download state to
 offer the appropriate remedy.
 A missed speech stop confirmation makes the listener unavailable even while its hello is live.
 The daemon sets `capabilities.listener.code` to `speech_stop_unconfirmed`, which tells the shell
-to replace the helper. The accompanying `reason` supplies the display text.
+to replace the helper after a brief 2-second grace (`VOICE_LISTENER_UNCONFIRMED_GRACE_MS`), so a
+transient stall that clears as an in-flight `ended` report drains does not kill a healthy listener.
+Routine `/voice/shell-report` posts use a 7-second timeout with one bounded retry (`SHELL_REPORT_TIMEOUT_MS`,
+`SHELL_REPORT_RETRY_DELAYS_MS`) so brief daemon stalls do not lapse the 15-second shell lease.
+The accompanying `reason` supplies the display text.
 `model` is the speech model manager's reading (see [The speech model](#the-speech-model)), and
 `roster` is [who can be addressed](#who-can-be-addressed).
 
@@ -4495,16 +4557,26 @@ Stop bypasses this wait. The directive
 poll checks the capture lease or playback holder both on arrival and after
 waiting for a change. An unrelated non-owner polling during a hold receives 409 with
 `capture: false` and `speak: null`, without the roster or revision. Only the job's holder
-receives the job or its stop request. A start overdue by 2 seconds, a system
-voice running beyond 10 seconds, or audio running 1.5 seconds beyond its
-duration triggers a stop request. The daemon checks elapsed time before serving a
-playback directive or WAV and before recording a holder's completion. An overdue
-completion confirms silence and records the job as timed out even when its timer
+receives the job or its stop request. A start overdue by 6 seconds
+(`VOICE_SPEECH_START_LIMIT_MS`), a system voice running beyond 10 seconds
+(`VOICE_SPEECH_SYSTEM_LIMIT_MS`), or audio running 5 seconds beyond its
+duration (`VOICE_SPEECH_END_MARGIN_MS`, accounting for the 250 ms post-playout
+decay sleep in `Playback.swift` for 4.75 seconds of net margin) triggers a stop
+request. When the daemon observes an event-loop stall or timer overshoot of at
+least 1.5 seconds (`VOICE_SPEECH_STALL_THRESHOLD_MS`) during an armed playback
+or stop-confirmation window, it grants a single bounded 3-second grace extension
+(`VOICE_SPEECH_STALL_GRACE_MS`) so queued HTTP callbacks and listener retries
+can drain before declaring a healthy part timed out or unconfirmed. Otherwise,
+the daemon checks elapsed time before serving a playback directive or WAV and
+before recording a holder's completion. An overdue completion without a detected
+stall confirms silence and records the job as timed out even when its timer
 callback is delayed. A holder reporting `started` after Stop receives HTTP 409
 with `{ ok: false, speak: { id, stop: true } }`. It must keep playback stopped
-or stop it immediately, then report `ended` to confirm silence.
-After 5 seconds without confirmation, the daemon reports the listener unavailable
-and fails jobs still waiting to play. A late confirmation also checks this deadline
+or stop it immediately, then report `ended` to confirm silence. Transient
+`started` and `part-ended` POST failures retry with bounded backoff while
+playback continues; only a non-retryable rejection stops an active player.
+After 10 seconds (`VOICE_SPEECH_CONFIRM_LIMIT_MS`) without confirmation, the
+daemon reports the listener unavailable and fails jobs still waiting to play. A late confirmation also checks this deadline
 before advancing the queue, so waiting jobs cannot play after it expires. Capture resumes only after the holder
 reports playback ended or its supervisor confirms process exit. Switching off
 the preview still lets the holder poll for Stop and either party confirm silence,

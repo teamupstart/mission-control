@@ -1129,8 +1129,14 @@ Standard API-equivalent estimates, not subscription charges or Fast/Ultrafast bi
 GPT-6.1 Sol and Terra also have verified Standard API pricing, including cached input,
 cache writes and long-context rates ([Sol model reference](https://developers.openai.com/api/docs/models/gpt-6.1-sol),
 [Terra model reference](https://developers.openai.com/api/docs/models/gpt-6.1-terra)).
-Claude uses harness-reported costs, including for Fable 5.1, Opus 5.5, Sonnet 5.5 and Haiku 5.5;
-its spend-cap availability is independent of the smaller shipped model picker list.
+Claude uses harness-reported costs, including for Opus 5.6 and Sonnet 5.6. Its spend-cap
+availability includes published models outside the shipped picker list. The standard API rates
+below were verified on 2026-12-22 and are in USD per million tokens. [Claude Platform pricing](https://platform.claude.com/docs/en/about-claude/pricing)
+
+| Model | Input | Output | 5-minute cache write | 1-hour cache write | Cache hit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Opus 5.6 | $4 | $20 | $5 | $8 | $0.20 |
+| Sonnet 5.6 | $2 | $10 | $2.50 | $4 | $0.10 |
 
 Reaching a cap pauses and appears in the attention inbox. Resume is refused until the rolling
 window has room; the refusal names the earliest release time. Editing the profile cannot lift

@@ -105,6 +105,7 @@ export interface DraftChange {
   context?: string;
   agent?: HomeDispatchDraftCreate["agent"];
   model?: string;
+  workStream?: string | null;
 }
 
 export function updateDraft(

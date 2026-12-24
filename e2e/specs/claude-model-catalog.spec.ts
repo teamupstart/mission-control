@@ -2,6 +2,8 @@ import { mkdirSync } from "node:fs";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import type { Session } from "../../src/shared/types.ts";
 
 const OPUS = "claude-opus-5-5";
 const FABLE = "claude-fable-5-1";
@@ -34,3 +36,31 @@ test("Claude's installed models reach Settings and Dispatch as canonical model i
     await dialog.screenshot({ path: `${dir}opus-5-5-dispatch.png`, animations: "disabled" });
   }
 });
+
+for (const [model, label] of [["claude-opus-5-6", "Opus 5.6"], ["claude-sonnet-5-6", "Sonnet 5.6"]]) {
+  test(`${label} can be selected and dispatched`, async ({ dashboard, daemon }) => {
+    await dashboard.getByRole("button", { name: "Dispatch" }).click();
+    const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
+    await expectContentClearsBorder(dialog);
+    await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
+    await dashboard.keyboard.press("Escape");
+    await dialog.getByPlaceholder("What should this agent do?").fill(`Verify ${label} dispatch`);
+    await dialog.getByRole("combobox", { name: /^Agent/ }).selectOption("claude");
+    const picker = dialog.getByRole("combobox", { name: /^Model/ });
+    await expect(picker.getByRole("option", { name: label })).toBeAttached();
+    await picker.selectOption(model);
+    await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");
+    if (process.env.MC_E2E_EVIDENCE === "1") {
+      const dir = artifactsDir("claude-model-catalog");
+      mkdirSync(dir, { recursive: true });
+      await dialog.screenshot({ path: `${dir}${model}-dispatch.png`, animations: "disabled" });
+    }
+    await dialog.getByRole("button", { name: "Dispatch now" }).click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(async () => {
+      const sessions = await (await dashboard.request.get(`${daemon.baseURL}/api/sessions`)).json() as Session[];
+      const session = sessions.find((entry) => entry.configuredModel === model);
+      return { state: session?.state, model: session?.meta?.modelId };
+    }).toEqual({ state: "idle", model });
+  });
+}

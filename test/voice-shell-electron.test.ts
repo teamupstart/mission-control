@@ -1,17 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { createServer, type ServerResponse } from "node:http";
 import { once } from "node:events";
+import { Hono } from "hono";
 import { desktopVoiceEndpointPath } from "../src/shared/harness-runtime.mjs";
 import { EVENT_STREAM_HEARTBEAT_MS, REPORT_COUNTS_EVENT } from "../src/shared/daemon-protocol.ts";
 import { ensureToken } from "../src/server/auth.ts";
+import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
+import { reloadVoiceConfig, setVoiceConfig } from "../src/server/voice/config.ts";
 import { serveDesktopVoice } from "../src/server/voice/desktop-endpoint.ts";
+import { registerVoiceRoutes } from "../src/server/voice/routes.ts";
+import { voiceStateStore, wireVoiceStateEvents } from "../src/server/voice/state.ts";
 import { buildSync } from "esbuild";
 import { _electron } from "@playwright/test";
-import { voiceStateOff, type VoiceMode, type VoiceShellReport } from "../src/shared/voice.ts";
+import {
+  VOICE_LISTENER_PROTOCOL_VERSION, VOICE_SPEECH_STOP_UNCONFIRMED, voiceStateOff,
+  type VoiceMode, type VoiceShellReport,
+} from "../src/shared/voice.ts";
+import { VOICE_LISTENER_UNCONFIRMED_GRACE_MS } from "../src/main/voice-listener.ts";
 import { assertElectronGuiLaunchAllowed } from "./helpers/electron-gui.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { voiceHostTimeUs } from "../src/server/voice/host-clock.ts";
@@ -1625,6 +1634,203 @@ test("Carbon shortcut opens and closes Swift capture across a stalled daemon onl
       await post(false);
       assert.equal(utterances, beforeCancel);
     });
+  } finally {
+    await shell.evaluate(() => (globalThis as unknown as { voice: { stop(): Promise<void> } }).voice.stop());
+    await shell.close();
+  }
+});
+
+test("production shell-report caller survives a transient daemon stall preserving capabilities and avoiding listener replacement", {
+  skip: process.platform !== "darwin", timeout: 45_000,
+}, async t => {
+  assertElectronGuiLaunchAllowed();
+  const root = tempDir("voice-shell-stall-continuity-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const token = ensureToken();
+  writeFileSync(join(root, "token"), token);
+  const modelDir = join(root, "model");
+  mkdirSync(modelDir, { recursive: true });
+  writeFileSync(join(root, "input.cjs"), `
+    exports.register = () => true;
+    exports.unregister = () => {};
+  `);
+  symlinkSync("input.cjs", join(root, "voice-hotkey.node"));
+  symlinkSync(ensureNativeStateLockAddon(), join(root, "state-lock.node"));
+
+  // Real executable listener child launched by production VoiceListener inside startShellVoice.
+  const pidsLog = join(root, "listener-pids.log");
+  const signalsLog = join(root, "listener-signals.log");
+  const listenerBin = join(root, "voice-listener");
+  writeFileSync(listenerBin, `#!/bin/sh
+echo "$$" >> ${JSON.stringify(pidsLog)}
+trap 'echo "SIGTERM:$$" >> ${JSON.stringify(signalsLog)}; exit 0' TERM
+while IFS= read -r _; do :; done
+`);
+  chmodSync(listenerBin, 0o755);
+
+  // Real daemon Hono app + voiceStateStore handling /voice/shell-report and /voice/listener/hello.
+  applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+  voiceStateStore.reset();
+  setVoiceConfig({ listeningMode: "push-to-talk", hotkey: "ctrl+k", backend: "fluidaudio", muted: false });
+  const app = new Hono();
+  registerVoiceRoutes(app);
+  const daemonHello = await app.request("/voice/listener/hello", {
+    method: "POST",
+    headers: {
+      host: "127.0.0.1:7317",
+      "content-type": "application/json",
+      "x-harness-token": token,
+      "x-voice-listener-id": crypto.randomUUID(),
+    },
+    body: JSON.stringify({
+      backend: "fluidaudio",
+      version: VOICE_LISTENER_PROTOCOL_VERSION,
+      devices: [],
+      modelLoaded: true,
+      microphone: "granted",
+    }),
+  });
+  assert.equal(daemonHello.status, 200);
+
+  let stream: ServerResponse | undefined;
+  const projectState = (override?: Partial<ShellVoiceState>): ShellVoiceState => {
+    const snap = voiceStateStore.state();
+    return {
+      ...snap,
+      model: { ...snap.model, status: "ready", backend: "fluidaudio", directory: modelDir },
+      ...override,
+    };
+  };
+  const stopVoiceEvents = wireVoiceStateEvents(() => {
+    if (stream && !stream.writableEnded) {
+      stream.write("data: " + JSON.stringify({ type: "voice_state", state: projectState() }) + "\n\n");
+    }
+  });
+  t.after(() => {
+    stopVoiceEvents();
+    voiceStateStore.reset();
+    reloadVoiceConfig();
+  });
+
+  const entry = buildVoiceShellFixture(root, `
+    import { app, systemPreferences } from "electron";
+    import { startShellVoice } from "./src/main/voice-state.ts";
+    app.whenReady().then(() => {
+      systemPreferences.getMediaAccessStatus = () => "granted";
+      const voice = startShellVoice(${JSON.stringify(listenerBin)}, () => {});
+      globalThis.voice = voice;
+      app.on("before-quit", () => { void voice.stop(); });
+    });
+  `);
+
+  const reports: { status: number; hostUs: number | undefined }[] = [];
+  let failNextReport = false;
+  let failedReportHostUs: number | undefined;
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  await serveDesktopVoice(async (req, res) => {
+    if (req.url === "/events") {
+      stream = res;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write('data: {"type":"snapshot"}\n\n');
+      res.write("data: " + JSON.stringify({ type: "voice_state", state: projectState() }) + "\n\n");
+      return;
+    }
+    if (req.url === "/voice/shell-report") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const parsed = JSON.parse(body) as VoiceShellReport;
+      if (failNextReport) {
+        failNextReport = false;
+        failedReportHostUs = parsed.reportedAtHostUs;
+        reports.push({ status: 503, hostUs: parsed.reportedAtHostUs });
+        await new Promise(resolve => setTimeout(resolve, 2_500));
+        res.writeHead(503, { "content-type": "application/json" }).end(JSON.stringify({ error: "transient_stall" }));
+        return;
+      }
+      const response = await app.request("/voice/shell-report", {
+        method: "POST",
+        headers: {
+          host: "127.0.0.1:7317",
+          "content-type": "application/json",
+          "x-harness-token": String(req.headers["x-harness-token"] ?? ""),
+        },
+        body,
+      });
+      reports.push({ status: response.status, hostUs: parsed.reportedAtHostUs });
+      res.writeHead(response.status, { "content-type": "application/json" }).end(await response.text());
+      return;
+    }
+    res.writeHead(404).end();
+  }, desktopVoiceEndpointPath(root), lifetime.signal);
+
+  const shell = await launchVoiceShellFixture(root, entry);
+  try {
+    // Wait for initial shell report acceptance on the real daemon and initial listener launch.
+    await t.waitFor(() => {
+      const snap = voiceStateStore.state();
+      assert.equal(snap.mode, "waiting-for-key", JSON.stringify({ mode: snap.mode, caps: snap.capabilities, reports }));
+      assert.equal(snap.capabilities.hotkey?.available, true);
+      assert.equal(snap.capabilities.microphone?.available, true);
+      assert.equal(snap.capabilities["floating-windows"]?.available, true);
+      assert.equal(snap.capabilities.tray?.available, true);
+      assert.ok(existsSync(pidsLog));
+    });
+    const initialPids = readFileSync(pidsLog, "utf8").trim().split("\n").filter(Boolean);
+    assert.equal(initialPids.length, 1, "production VoiceListener must launch exactly one child");
+    const initialSession = voiceStateStore.state().pushToTalkSession;
+    assert.ok(initialSession);
+
+    // Inject a 2.5 s delayed HTTP 503 transient failure on the next production /voice/shell-report
+    // AND a transient speech_stop_unconfirmed state that clears within the 2 s grace window.
+    const beforeCount = reports.length;
+    failNextReport = true;
+    const checkPromise = shell.evaluate(() =>
+      (globalThis as unknown as { voice: { checkMicrophone(): Promise<string> } }).voice.checkMicrophone());
+
+    const healthy = projectState();
+    stream!.write("data: " + JSON.stringify({
+      type: "voice_state",
+      state: {
+        ...healthy,
+        capabilities: {
+          ...healthy.capabilities,
+          listener: { available: false, code: VOICE_SPEECH_STOP_UNCONFIRMED, reason: "transient stall" },
+        },
+      },
+    }) + "\n\n");
+    await new Promise(resolve => setTimeout(resolve, 500));
+    stream!.write("data: " + JSON.stringify({ type: "voice_state", state: projectState() }) + "\n\n");
+
+    const checkResult = await checkPromise;
+    assert.equal(checkResult, "checked", "production startShellVoice must recover from the transient 503 stall");
+
+    const stallReports = reports.slice(beforeCount);
+    assert.ok(stallReports.length >= 2, `expected transient 503 followed by accepted retry, got ${JSON.stringify(stallReports)}`);
+    assert.equal(stallReports[0]!.status, 503);
+    assert.equal(stallReports[1]!.status, 200);
+    assert.ok(stallReports.slice(1).every(entry => entry.status === 200),
+      `all subsequent shell reports after recovery must succeed: ${JSON.stringify(stallReports)}`);
+    assert.ok(failedReportHostUs !== undefined && stallReports[1]!.hostUs !== undefined &&
+      stallReports[1]!.hostUs - failedReportHostUs >= 2_500_000,
+      "retry must carry a fresh timestamp after the 2.5 s delayed 503 stall");
+
+    // Wait past VOICE_LISTENER_UNCONFIRMED_GRACE_MS to verify recovery prevented listener termination.
+    await new Promise(resolve => setTimeout(resolve, VOICE_LISTENER_UNCONFIRMED_GRACE_MS + 300));
+
+    const after = voiceStateStore.state();
+    assert.equal(after.mode, "waiting-for-key", "push-to-talk mode must stay healthy across the delayed report retry");
+    assert.equal(after.pushToTalkSession, initialSession, "push-to-talk session must not flap on transient report failure");
+    assert.equal(after.capabilities.hotkey?.available, true);
+    assert.equal(after.capabilities.microphone?.available, true);
+    assert.equal(after.capabilities["floating-windows"]?.available, true);
+    assert.equal(after.capabilities.tray?.available, true);
+
+    const finalPids = readFileSync(pidsLog, "utf8").trim().split("\n").filter(Boolean);
+    assert.deepEqual(finalPids, initialPids, "listener must not be replaced when unconfirmed state clears within grace");
+    assert.equal(existsSync(signalsLog), false, "healthy listener must receive no SIGTERM during transient recovery");
+    const log = existsSync(join(root, "daemon.log")) ? readFileSync(join(root, "daemon.log"), "utf8") : "";
+    assert.equal(log.includes("Voice shell report failed"), false, "recovered shell report must not log a terminal failure");
   } finally {
     await shell.evaluate(() => (globalThis as unknown as { voice: { stop(): Promise<void> } }).voice.stop());
     await shell.close();

@@ -522,6 +522,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
         runId: target.runId,
         fixId: target.fixId,
         requestId: target.requestId,
+        ...(fix.contract && { contract: fix.contract }),
         ...(rounds !== undefined ? { rounds } : {}),
         ...(required !== undefined ? { confirmPhrase: phrase } : {}),
       });
@@ -533,7 +534,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
         await readNow();
       } else if (result.kind === "error" && result.code === "stale") {
         // The run was fixed elsewhere first: nothing was granted, and the card is read again to say where it stands.
-        notice = { tone: "error", text: FIX_STALE_TEXT, taskId: target.taskId };
+        notice = { tone: "error", text: fix.contract && result.message ? plain(result.message) : FIX_STALE_TEXT, taskId: target.taskId };
         await readNow();
       } else {
         const text = result.kind === "error"

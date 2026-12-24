@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { HomeDispatchFix, HomeDispatchInboxItem } from "../src/shared/home-dispatch.ts";
+import type { EngineInterface } from "claude-code";
+import {
+  INBOX_STATES, SCOPED_STAGE_FIX_CONTRACT, type HomeDispatchFix, type HomeDispatchInboxItem,
+  type HomeSessionRegistrationAnswer,
+} from "../src/shared/home-dispatch.ts";
+import {
+  startWorkflowFix, stopWorkflowFix, workflowFixPromptSubmitted, workflowFixRegistered, workflowFixTool,
+} from "../src/modv2/hooks/workflow-fix.ts";
 import { CONFIRM_TOO_SOON, CONFIRM_UNKNOWN, confirmRefusal } from "../src/modv2/hooks/launcher-tool.ts";
 import {
   WORKFLOW_FIX_TOOL_DESCRIPTION,
@@ -241,5 +248,76 @@ test("a question without a question mark and a decimal count are not approvals",
   }
   for (const fine of ["yes, two rounds", "yes, 2 rounds.", "yes, 2.", "Thank you, go ahead", "yes, add 2 more rounds!"]) {
     assert.equal(fixApprovalRefusal(pendingOf(offer, [fine])), null, fine);
+  }
+});
+
+test("the conversation handler submits one exact scoped request and relays the daemon's receipt or refusal", async t => {
+  t.after(stopWorkflowFix);
+  const fix: HomeDispatchFix = {
+    id: "skip-stage:build", requestId: "recovery-run-1:stage-attempt-1",
+    contract: SCOPED_STAGE_FIX_CONTRACT, label: "Skip Build and rerun", role: "primary",
+    explanation: "Starts round 4 and grants one repair round. Skips Build for the rest of this run.",
+    confirmation: null, runnable: true,
+  };
+  const candidate = {
+    taskId: "t-auth", title: "Auth refactor", inThisRepo: true, kind: "ship", state: "blocked",
+    origin: "dashboard", changedAt: 1, canMessage: false, agent: "claude", runtime: null,
+    run: { workflowId: "wf", slug: "review", version: 1, status: "blocked", phase: "infrastructure_error",
+      step: 3, of: 2, checks: [], blockedReason: "Command timed out", reviewers: [], runId: "run-1", fixes: [fix] },
+  };
+  const registration: HomeSessionRegistrationAnswer = {
+    sessionId: CALLER.sessionId, repoRoot: CALLER.cwd, created: true, offerLauncher: false, launcherMenu: true,
+    counts: { running: 0, waiting: 1 }, daemonVersion: "2.7.0", minModApi: 1, dashboardUrl: "http://127.0.0.1:7317",
+  };
+  const inbox = { items: [candidate], needsYou: [candidate.taskId], dashboardOnly: 0,
+    counts: Object.fromEntries(INBOX_STATES.map(state => [state, Number(state === "blocked")])),
+    slots: { used: 0, ceiling: 20 } };
+  const receipt = "Round 4 queued. Build skipped for the remaining rounds of this run.";
+  const reason = "The checkout or staged evidence changed. Nothing was changed.";
+  let response = { status: 200, text: JSON.stringify({
+    ok: true, fixId: fix.id, runId: "run-1", idempotent: false, status: "capturing", phase: "capturing", receipt,
+  }) };
+  const requests: unknown[] = [];
+  const engine = {
+    tool: { register: async () => ({ tool: "workflow_fix" }) },
+    env: { get: async (name: string) => name === "MISSION_API_TOKEN" ? "fixture-token" : undefined },
+    clock: { after: () => ({ cancel() {} }) },
+    http: {
+      async fetch(url: string, init: { method: string; body?: string }) {
+        const path = new URL(url);
+        if (path.pathname === "/dispatch/inbox") {
+          assert.equal(path.searchParams.get("fixContract"), SCOPED_STAGE_FIX_CONTRACT);
+          assert.equal(path.searchParams.get("session"), CALLER.sessionId);
+          return { status: 200, text: JSON.stringify(inbox) };
+        }
+        assert.equal(path.pathname, "/dispatch/workflow-fixes");
+        assert.equal(init.method, "POST");
+        requests.push(JSON.parse(init.body!));
+        return response;
+      },
+    },
+  } as unknown as EngineInterface;
+  startWorkflowFix({
+    fetcher: { baseUrl: registration.dashboardUrl, fetch: async () => assert.fail("Use the engine transport") },
+    session: CALLER,
+    register: async () => ({ kind: "ok", value: registration }),
+  });
+  await workflowFixRegistered(engine, registration);
+
+  for (const expected of [receipt, `${reason} Tell the person; do not try another way.`]) {
+    const count = requests.length;
+    const proposal = await workflowFixTool(engine, { task: candidate.title, fix: fix.id });
+    assert.ok(proposal.includes(fix.explanation));
+    const confirm = /confirm: "(mcfix-\d+)"/.exec(proposal)?.[1];
+    assert.ok(confirm);
+    assert.match(await workflowFixTool(engine, { confirm }), /has not replied/);
+    assert.equal(requests.length, count);
+    workflowFixPromptSubmitted({ text: "yes, go ahead", origin: { kind: "composer" } });
+    assert.equal(await workflowFixTool(engine, { confirm }), expected);
+    assert.deepEqual(requests.slice(count), [{
+      ...CALLER, taskId: candidate.taskId, runId: candidate.run.runId,
+      fixId: fix.id, requestId: fix.requestId, contract: SCOPED_STAGE_FIX_CONTRACT,
+    }]);
+    response = { status: 409, text: JSON.stringify({ code: "refused", error: reason }) };
   }
 });

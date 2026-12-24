@@ -14,8 +14,9 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
 [Background service](background-service.md#the-preview-flag) (`background-service`),
 [Herdr Desktop](harnesses-and-terminals.md#herdr-desktop) (`herdr-desktop`, opt-in),
-[Remote Control](sessions.md#remote-control) (`remote-control`) and
-[Work streams](#work-streams) (`work-streams`) as previews.
+[Remote Control](sessions.md#remote-control) (`remote-control`),
+[Work streams](#work-streams) (`work-streams`) and
+[Copy button on code blocks](ui.md#copy-button-on-code-blocks-preview) (`code-block-copy`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Relayed Goal amendments](sessions.md#confirming-a-relayed-goal-amendment) (`relayed-goal-amendments`),
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),
@@ -108,18 +109,18 @@ preserving saved independent placements in SQLite for when it is re-enabled. See
 ### Work streams
 
 **Work streams** (`work-streams`, setting key `featureFlags.work-streams`) is a `preview` flag
-controlled only by the operator. The current preview ships the Settings > Feature flags control
-and the daemon foundation: durable cross-repository membership, the `/api/work-streams` operator
-API, the bounded `workStreams` reconnect snapshot and live `work_stream_upsert` /
-`work_stream_remove` events, `TaskSummary.workStreamId`, safe archive/reopen lifecycle, and
-automatic membership inheritance for new work spawned from inside a stream. Dashboard fleet
-filtering, stream pickers, and stream management views are not yet shipped and arrive in a
-follow-up phase. Switching the flag off keeps stored `tasks.work_stream_id` assignments intact in
-SQLite, hides stream projections, refuses explicit stream selections, suppresses inheritance, and
-returns to an undivided fleet. On startup with the flag on and on every live off-to-on transition,
-the daemon reconciles archived streams in a SQLite transaction before serving reads or snapshots,
-reopening any archived stream that holds a non-terminal task (`backlog`, `dispatching`, `running`,
-or `hibernated`) while leaving empty and terminal-only archives unchanged.
+controlled only by the operator. When enabled, it activates cross-repository work streams across
+the daemon API, dashboard, MCP tools, recurring missions, task sources, command palette, headless
+launcher, and CLI (see [Work streams](work-streams.md) for product behavior and [CLI](cli.md) for
+`mctl` commands). Switching the flag off keeps stored `tasks.work_stream_id`,
+`schedules.work_stream_id`, and task source `defaults.workStreamId` assignments intact in SQLite
+across unrelated edits, hides stream projections, MCP fields, CLI stream output, and UI surfaces,
+refuses explicit stream selections, suppresses inheritance, closes active stream-filtered CLI
+watches cleanly, and returns to an undivided fleet. On startup with the flag on and on every live
+off-to-on transition, the daemon reconciles archived streams in a SQLite transaction before
+serving reads or snapshots, reopening any archived stream that holds a non-terminal task
+(`backlog`, `dispatching`, `running`, or `hibernated`) while leaving empty and terminal-only
+archives unchanged.
 
 **Clone repositories from GitHub** (`repository-clone`) is on by default, the second of its
 [three pull requests](#three-pull-requests-per-flag); the third retires the flag after a release
@@ -158,6 +159,9 @@ after readback starts. Protected decisions stay manual. Switching the preview
 off restores ordinary spoken delivery and announcement preferences. Turning off the preview
 or either prerequisite ends the call in every window. It leaves accepted work, drafts,
 the written transcript and inbox items in place. Turning it on again requires a new start.
+The preview never enables [Conversation routing](voice.md#conversation-routing).
+Choose it separately in **Settings > Voice > Listening** to hear other sessions’
+new questions. Turn it off there to return to a single speaker.
 See [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview).
 
 ## What's new cards
@@ -202,7 +206,9 @@ section.
 (`worktree-cleanup-recovery`) starts off. It requires **Automatic worktree cleanup**.
 Turn it on to inspect outstanding cases, dismiss them individually and reopen them in
 Worktrees. The daemon disables direct Inbox cleanup while this preview is active.
-Turning it off restores the earlier Inbox controls and keeps the case decisions.
+It also enables reviewed record repair and [archive recovery](archives.md#recovering-a-missing-submission).
+Turning it off restores the earlier Inbox controls and keeps case decisions, history
+and holds for missing submissions. Unused review tokens expire immediately.
 
 ## Automatic worktree cleanup
 
@@ -703,6 +709,8 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `resident-loop-settings` | default-on | Exposes `residents.<profile-id>.loopSchedule` in `mission_settings` and applies saved schedule edits to running residents live. Off, schedule keys are hidden and running residents adopt edited hours on restart | [Resident loop settings](residents.md#resident-loop-settings) |
 | `workflow-decision-recording` | default-on | Direct decision recording in the desktop run's Intent tab and its write endpoint. Off, the control is hidden and the endpoint answers 403 | [Workflow decisions](workflows.md#operator-decision-cutoff) |
 | `workflow-mcp-authoring` | preview | The `workflow_library` MCP tool's daemon route, `POST /mcp/workflow-library`: describing operations, reading workflows, published versions, Personas, Session Actions and Commands, dry-run validation of a draft, and direct writes to workflow drafts, Personas that nothing uses and custom Session Actions, each leaving a `workflow_library_write` session event. It also shows the workflow builder's non-blocking warnings in both validation rails and the read-only Repair resumption row in Workflow settings. Only the operator can change it. Off, every call from a signed session returns `flag_disabled` (403), the tool stays listed, and the builder shows neither addition | [Workflow authoring through MCP](workflows.md#workflow-authoring-through-mcp), [builder warnings](library-and-line.md#warnings-and-repair-resumption-in-the-workflow-builder) |
+| `workflow-inbox-stage-ledger` | preview | Stage progress, bounded failure evidence and scoped operator recovery in the workflow Inbox. Requires `workflow-inbox-cards`. The headless pane and conversation tool also require `headless-mode`. Older clients retain read-only access to the diagnosis and scoped offer. Running a scoped fix requires a client that supports its contract. Reduced-coverage disclosure remains available with the stage-ledger preview off. | [Workflow Inbox stage ledger](workflows.md#workflow-inbox-stage-ledger-preview) |
+| `task-source-sync-review` | preview | Adds the Sync review tab and bulk resolution for the selected Task source. With the flag off, individual review controls remain in the source editor and the batch route is unavailable. | [Keeping imported backlog tasks updated](dispatch-and-backlog.md#keeping-imported-backlog-tasks-updated) |
 | `workflow-session-recovery` | default-on | A hidden note to the session that owns a blocked or spent workflow run, the `recoveryChoices` on `get_workflow_run`, and the withdrawal of the session's open question once the dashboard acts first. Off, no note is sent and no new field appears | [Recovery from a session](workflows.md#recovery-from-a-session) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
 | `inspector-review-recovery` | default-on | One operator grant per exhausted GitHub pull request. Off, the grant route answers 404 | [Inspector review allowance](inspector-and-shipping.md#recover-an-exhausted-review-allowance) |
@@ -730,7 +738,17 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `repository-clone` | default-on | The clone routes (`/api/repos/clone/config`, `/api/repos/clone/resolve`, `/api/repos/clone`, `/api/repos/clones` and `/api/repos/clones/:id/cancel`), the `repoClone.directory` clone folder (its **Clone folder** row in Setup > Repositories, and its search entry), the first-run clone card, shown in Dispatch's Repo step and in Setup > Repositories and reached from the empty fleet, the Repo field's clone row with **Clone and dispatch** and **Clone and add to backlog**, Setup's one-click **Sign in with gh** on the `gh-auth` row, and the `repo_clone_changed` event. Off (a stored choice, since it is on by default), every route answers 404, nothing is cloned and each surface draws what it drew before: the empty-index and GitHub-name notes, the flat Repo list, the guide link on the `gh-auth` row. On, a repository is cloned by `owner/name` through your `gh` into the clone folder as a job that can be cancelled or retried, indexed, and trusted only as you choose; an agent or CLI caller may clone without trust only | [Clone repositories from GitHub](configuration.md#clone-repositories-from-github) |
 | `foreman-workflow-auto-submit` | preview | The inbox **Stuck** row for a session whose bound Foreman Complete workflow has not started after finished work, with **Submit now** or **Accept intent and start workflow**, the same cause on the binding chip, one `stuck` alert per intent episode, Foreman's one continuation and automatic start after a countdown with **Hold** (under the **Auto-submit idle bound workflows** setting), and `GET /api/workflow-unstarted` and `POST /api/sessions/:id/workflow-unstarted/submit`, `/accept-and-start`, `/hold` and `/claim`. Off, no row, chip cause, continuation or automatic start happens and the routes answer 404. Not gated: the `workflow_auto_submit` column, and the `bindingPending` mark Foreman records on an artifact-only retire | [When a bound workflow has not started](workflows.md#when-a-bound-workflow-has-not-started) |
 | `remote-control` | preview | Remote Control for running Claude sessions: the Agent SDK session header's **Remote Control** switch, its confirmation and band, the board card's **Remote** mark, the terminal session's **Send /remote-control**, `POST /api/sessions/:id/remote-control` and `/remote-control/terminal`, and re-enabling on every relaunch. For residents it also gates the profile editor's **Remote Control on while running** checkbox and its save confirmation, the enable as a resident run starts (and the replacement run's reattach on a restart), and the read-only `residents.remoteControl.onWhileRunning` setting key. Off, no control is drawn, both routes answer 404, a stored Remote Control is inert on relaunch, the checkbox is not drawn, the setting key is not offered, and a profile stored with it on launches its runs without Remote Control. Not gated: the four `sdk_sessions.remote_control_*` columns, and the `ResidentProfileRevision.remoteControl.onWhileRunning` profile field with its save checks (Claude Code residents only; only the dashboard may turn it on) | [Remote Control](sessions.md#remote-control), [resident Remote Control](residents.md#remote-control) |
+| `code-block-copy` | preview | The Copy button in the top-right corner of every fenced code block in the conversation, plans and reports. Files preview never draws it. Off, the blocks are exactly what they were | [UI](ui.md#copy-button-on-code-blocks-preview) |
 | `display-settings-hub` | default-on | Organizes **Settings > Display** into a six-card overview hub with drill-in sub-panels | [Layout (console or board in Settings)](ui.md#layout-console-or-board-in-settings) |
+
+Before making the stage ledger default-on, compare the same command timeout and judge provider
+error across the dashboard, registered pane and session tool. Inspect the redacted receipts,
+round cost, omissions, and earned or carried coverage through publication. Read-only clients
+can receive the ledger first. Offer scoped mutations only when the daemon's execution and
+publication paths understand persisted exceptions. Preview-off stops new scoped offers while
+the upgraded daemon drains accepted work. Follow the
+[stage ledger rollback procedure](workflows.md#rolling-back-the-stage-ledger-preview) before
+reverting to a binary that predates schema 183.
 
 `test/feature-flags.test.ts` checks every shipped definition against the id rules.
 `e2e/specs/feature-flags.spec.ts` covers the shipped rows, and

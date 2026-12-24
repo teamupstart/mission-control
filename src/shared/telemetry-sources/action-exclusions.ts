@@ -7,6 +7,7 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/mcp/questions/list", "Read-only outstanding-question query for the calling session."],
   ["POST", "/mcp/tasks/list", "Read-only saved-task query with filters and pagination; no task is launched, modified or reordered."],
   ["POST", "/mcp/tasks/get", "Read-only saved-task configuration query; no task is launched, modified or reordered."],
+  ["POST", "/mcp/work-streams/list", "Read-only open work-stream catalog query with pagination; mutates no work stream or task state."],
   ["POST", "/mcp/plan-publication", "Read-only plan-publication ownership query; no plan is published by this operation."],
   ["POST", "/mcp/plans/context", "Read-only managed-plan policy and repository query; not a publication or action outcome."],
   ["POST", "/mcp/plans/read", "Read-only exact revision or catalog query; not a publication or action outcome."],
@@ -93,5 +94,9 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/api/achievements/tour", "Achievements are private to the operator and never reach telemetry: a dashboard's guided-tour signal for the achievements tour window."],
   ["POST", "/api/achievements/batches/:id/ack", "Achievements are private to the operator and never reach telemetry: a dashboard acknowledging the celebration it showed."],
   ["POST", "/api/achievements/digest/ack", "Achievements are private to the operator and never reach telemetry: a dashboard's receipt for the achievement lines its Away digest card showed."],
+  ["POST", "/api/worktrees/inbox-cleanup/recheck", "Refreshes local cleanup cases without executing cleanup or publishing an archive. Keep checkout and submission details private."],
+  ["POST", "/api/worktrees/inbox-cleanup/preview", "Read-only worktree review. Keep selection and token private."],
+  ["POST", "/api/worktrees/inbox-cleanup/cancel", "Releases a pending review without executing cleanup. Keep the review token private."],
+  ["POST", "/api/worktrees/inbox-cleanup/execute", "Runs reviewed cleanup or recovery, which can publish an immutable archive from a verified copy. Keep checkout paths, review tokens and recovered files out of action telemetry."],
   ["POST", "/api/worktrees/inbox-cleanup/question", "Read-only Q&A inspection over flagged worktrees in the Attention Inbox; mutates no worktree or repository state and question text stays private."],
 ] as const;

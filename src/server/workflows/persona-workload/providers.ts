@@ -40,7 +40,12 @@ const failedResultShape = PersonaWorkloadResultSchema.options[1].shape;
 
 function sanitizedFailureTelemetry(
   telemetry: ProviderFailure["telemetry"],
-): Partial<Pick<Extract<PersonaWorkloadResult, { status: "failed" }>, "usage" | "actualModel" | "billing">> {
+): Partial<
+  Pick<
+    Extract<PersonaWorkloadResult, { status: "failed" }>,
+    "usage" | "actualModel" | "billing" | "providerAuthFailure"
+  >
+> {
   if (!telemetry) return {};
   const usage = telemetry.usage !== undefined
     ? failedResultShape.usage.safeParse(telemetry.usage)
@@ -51,10 +56,16 @@ function sanitizedFailureTelemetry(
   const billing = telemetry.billing !== undefined
     ? failedResultShape.billing.safeParse(telemetry.billing)
     : undefined;
+  const providerAuthFailure = telemetry.authFailureKind !== undefined
+    ? failedResultShape.providerAuthFailure.safeParse(telemetry.authFailureKind)
+    : undefined;
   return {
     ...(usage?.success && usage.data ? { usage: usage.data } : {}),
     ...(actualModel?.success && actualModel.data ? { actualModel: actualModel.data } : {}),
     ...(billing?.success && billing.data ? { billing: billing.data } : {}),
+    ...(providerAuthFailure?.success && providerAuthFailure.data
+      ? { providerAuthFailure: providerAuthFailure.data }
+      : {}),
   };
 }
 

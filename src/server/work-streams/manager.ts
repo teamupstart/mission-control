@@ -43,7 +43,10 @@ import {
   type TaskWriteTxEvent,
 } from "../db.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
+import { listScheduleWorkStreamReferences } from "../schedules/store.ts";
+import { listTaskSourceWorkStreamReferences } from "../task-sources/config.ts";
 import {
+  WorkStreamReferenceCheckError,
   aggregateAllTaskCounts,
   aggregateTaskCountsForStream,
   archiveWorkStreamRow,
@@ -56,6 +59,7 @@ import {
   getWorkStreamByNameKey,
   getWorkStreamRow,
   insertWorkStreamRow,
+  listAllOpenWorkStreams,
   listArchivedWorkStreamsPage,
   listEnsembleLaunchReferences,
   listOpenWorkStreamIds,
@@ -952,6 +956,15 @@ export class WorkStreamManager {
     };
   }
 
+  /** Every open work stream summary in canonical order, computed in one pass without cursor paging. */
+  listAllOpenSummaries(): WorkStreamSummary[] {
+    this.ensureReady();
+    const d = openDb();
+    const taskCounts = aggregateAllTaskCounts(d);
+    const sessionCounts = this.liveSessionAggregates();
+    return listAllOpenWorkStreams(d).map((r) => this.buildSummary(r, taskCounts, sessionCounts));
+  }
+
   /**
    * Direct lookup by id, independent of page position in the reconnect snapshot.
    * Returns summary, touched repositories, and fresh Mark complete dialog projection + revision.
@@ -1300,10 +1313,24 @@ export class WorkStreamManager {
           firstTaskAt: current.firstTaskAt ?? current.updatedAt,
         };
       }
-      const references = [
-        ...listEnsembleLaunchReferences(d, id),
-        ...this.checkReferences(d, id),
-      ];
+      let references: WorkStreamReferenceDescriptor[];
+      try {
+        references = [
+          ...listEnsembleLaunchReferences(d, id),
+          ...listScheduleWorkStreamReferences(d, id),
+          ...listTaskSourceWorkStreamReferences(d, id),
+          ...this.checkReferences(d, id),
+        ];
+      } catch (error) {
+        if (error instanceof WorkStreamReferenceCheckError) {
+          return {
+            ok: false,
+            reason: "unreadable_references",
+            error: error.message,
+          };
+        }
+        throw error;
+      }
       if (references.length > 0) {
         return {
           ok: false,

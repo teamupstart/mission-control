@@ -9,18 +9,11 @@ import type {
 } from "@shared/repository-access.ts";
 import type { ProviderFailureTelemetry } from "../../llm/provider-failure.ts";
 
-/**
- * Internal merge-train activation gate for Gemini Local Inspector.
- *
- * Remains `false` through Phases 2-4 while the SDK and headless adapters land, and flips to
- * `true` in Phase 5 once both transports have recorded live verification and Settings UI
- * readiness is shipped. Re-exported from `providers.ts`.
- */
-export const GEMINI_LOCAL_INSPECTOR_READY = false;
+/** Both Gemini transports share this build gate and the existing preview flags. */
+export const GEMINI_LOCAL_INSPECTOR_READY = true;
 
-/** Whether Gemini Local Inspector execution is active in this process (or opted in for tests). */
-export function isGeminiLocalInspectorActive(env: NodeJS.ProcessEnv = process.env): boolean {
-  return GEMINI_LOCAL_INSPECTOR_READY || env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST === "1";
+export function isGeminiLocalInspectorActive(): boolean {
+  return GEMINI_LOCAL_INSPECTOR_READY;
 }
 
 export interface RepositoryProviderLaunch {

@@ -98,12 +98,12 @@ test("preview exposes the setting, tuning and stage picker before Pull Request",
   await expect(cards).toHaveText(["Command · Local Inspector", "Pull Request"]);
   await screenshot(dashboard.locator(".wf-pipeline-strip"), "pipeline");
 
+  // Wait for the inserted stage to autosave before switching off the preview.
+  // Otherwise navigation races the save and only sometimes needs a discard dialog.
+  await expect(dashboard.getByText("Saved", { exact: true })).toBeVisible();
   await flag(daemon, false);
   await expect.poll(async () => (await api<{ localReview: boolean }>(daemon, "/api/inspector/config")).localReview).toBe(false);
   await dashboard.goto(daemon.baseURL + "/#/library/commands");
-  const leaveDraft = dashboard.getByRole("dialog", { name: "Leave with unsaved changes" });
-  await expectContentClearsBorder(leaveDraft);
-  await leaveDraft.getByRole("button", { name: "Discard and leave" }).click();
   const library = dashboard.getByRole("complementary", { name: "Command library" });
   await expect(library.getByRole("heading", { name: "Commands" })).toBeVisible();
   await expect(library.getByRole("button", { name: /Local Inspector/ })).toHaveCount(0);
@@ -172,7 +172,7 @@ async function start(page: Page, daemon: DaemonHandle, options: {
   }).toBe(true);
   const file = join(session!.cwd, "submitted.txt");
   if (options.marker?.startsWith("E2E_RECOVERY")) {
-    // The caller obligation comes from a declaration in the fixture base.
+    // The reviewer searches for callers of a removed declaration.
     writeFileSync(file, "function callerAlias() {}\n");
     git(session!.cwd, "add", "submitted.txt");
     git(session!.cwd, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
@@ -481,42 +481,39 @@ for (const provider of ["claude", "codex"] as const) {
 const recoveryFlag = (daemon: DaemonHandle, enabled: boolean) =>
   api(daemon, "/api/feature-flags", { kind: "flag", id: "local-inspector-recovery", enabled }, "PUT");
 
-for (const exhaust of [false, true]) test("automatic evidence recovery " + (exhaust ? "holds after two passes" : "finishes unattended"), async ({ dashboard, daemon }) => {
+for (const gap of [false, true]) test("automatic evidence recovery " + (gap ? "returns a material gap to the session" : "finishes unattended"), async ({ dashboard, daemon }) => {
   test.setTimeout(120_000);
   await recoveryFlag(daemon, true);
-  const run = await start(dashboard, daemon, { marker: exhaust ? "E2E_RECOVERY_EXHAUST" : "E2E_RECOVERY", maxRuns: 1 });
+  const run = await start(dashboard, daemon, { marker: gap ? "E2E_RECOVERY_GAP" : "E2E_RECOVERY", maxRuns: 1 });
   await dashboard.goto(daemon.baseURL + "/#/runs/" + run.run.id);
   const progress = dashboard.getByRole("region", { name: "Local Inspector progress" });
   await expect(progress).toContainText("0 of 1 unit reviewed", { timeout: 30_000 });
   await dashboard.reload();
   await expect(progress).toContainText("Reviewing");
   writeFileSync(join(daemon.home, "repository-review-ready"), "ready");
-  await expect(progress).toContainText(exhaust ? "Merge on hold" : "Review complete", { timeout: 60_000 });
+  await expect(progress).toContainText(gap ? "Merge on hold" : "Review complete", { timeout: 60_000 });
   const detail = await run.detail();
-  const calls = exhaust ? 5 : 3;
-  expect(detail.inspectorProgress).toMatchObject({ calls, complete: !exhaust });
-  expect(detail.events.filter(e => e.kind === "command_action_required")).toHaveLength(exhaust ? 1 : 0);
-  expect(detail.attempts.filter(a => a.nodeId === "inspect")).toHaveLength(1);
+  expect(detail.inspectorProgress).toMatchObject({ calls: 1, retries: 0, complete: !gap, gaps: gap ? 1 : 0 });
+  expect(detail.events.filter(e => e.kind === "command_action_required")).toHaveLength(0);
+  const inspections = detail.attempts.filter(a => a.nodeId === "inspect");
+  expect(inspections).toHaveLength(1);
   expect(detail.submissions).toHaveLength(1);
-  expect(detail.llmCalls.filter(c => c.purpose === "inspector_review")).toHaveLength(calls);
-  if (exhaust) {
+  expect(detail.llmCalls.filter(c => c.purpose === "inspector_review")).toHaveLength(1);
+  if (gap) {
     await run.assertUnpublished();
-    await expect(progress).toContainText("Two follow-up checks could not verify the requested symbol search");
-    await expect(progress).toContainText("2 retries");
-    expect(detail.run.status).toBe("blocked");
-    expect(detail.summary.recovery.operations).not.toContain("retry");
-    const retry = await fetch(daemon.baseURL + run.url + "/retry", { method: "POST",
-      headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId: "same-evidence" }) });
-    expect(retry.ok).toBe(false);
-    const held = await run.detail();
-    expect(held.run.status).toBe("blocked");
-    expect(held.inspectorProgress?.calls).toBe(calls);
-    expect(held.events.filter(e => e.kind === "command_action_required")).toHaveLength(1);
+    await expect(progress).toContainText("1 open gap");
+    await expect(progress).toContainText("needs more evidence from the implementing session");
+    expect(detail.run.status).toBe("waiting_for_session");
+    expect(inspections[0]?.output).toMatchObject({ status: "failed", localInspector: { status: "blocked" },
+      output: expect.stringContaining("Show the compatibility test for dynamic callers") });
+  } else {
+    expect(inspections[0]?.output).toMatchObject({ status: "passed", localInspector: { status: "passed" } });
+    await expect.poll(async () => (await run.detail()).attempts.some(a => a.nodeId === "pull-request")).toBe(true);
   }
   await dashboard.setViewportSize({ width: 640, height: 800 });
   await expect(progress).toBeVisible();
   expect(await progress.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
-  await screenshot(progress, exhaust ? "hold" : "complete");
+  await screenshot(progress, gap ? "hold" : "complete");
 });
 
 test("automatic recovery shows the persisted next attempt in Runs until the same attempt resumes", async ({ dashboard, daemon }) => {

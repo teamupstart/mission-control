@@ -13,6 +13,8 @@ import type {
   WorkflowResumptionPolicy,
 } from "@shared/workflow.ts";
 import { WORKFLOW_MCP_AUTHORING_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { WORKFLOW_STAGE_LEDGER_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { canAuthorStageException } from "@shared/workflow-stage-exceptions.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import {
   CODERABBIT_COMMAND_STATUS_NOTE,
@@ -487,6 +489,8 @@ export function WorkflowProperties({
   onConfirm: (request: WorkflowConfirmRequest) => void;
   roundLimit?: WorkflowRoundLimitControl;
 }): React.JSX.Element {
+  const stageLedger = useFeatureFlag(WORKFLOW_STAGE_LEDGER_FLAG_ID);
+  const workflowCards = useFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID);
   const visibleCommandSlots = useWorkflowCommandSlots();
   const selectedNode = selection?.kind === "node" ? workflow.draft.nodes.find((node) => node.id === selection.id) : null;
   const selectedEdge = selection?.kind === "edge" ? workflow.draft.edges.find((edge) => edge.id === selection.id) : null;
@@ -581,6 +585,16 @@ export function WorkflowProperties({
         <section>
           <p className="workflow-eyebrow">Selected node</p>
           <h3>{nodeLabel(workflow.draft, selectedNode, personas, sessionActions)}</h3>
+          {stageLedger && workflowCards && (selectedNode.kind === "persona" || selectedNode.kind === "check")
+            && canAuthorStageException(selectedNode) && (
+            <Tooltip label="Let an operator skip this member after an eligible execution error">
+              <label>
+                <input type="checkbox" disabled={readOnly} checked={selectedNode.optionalForRecovery === true}
+                  onChange={event => replaceNode({ ...selectedNode, optionalForRecovery: event.target.checked })} />
+                Allow skipping this member after an execution error
+              </label>
+            </Tooltip>
+          )}
           {selectedNode.kind === "persona" && (
             <>
               <label>Persona

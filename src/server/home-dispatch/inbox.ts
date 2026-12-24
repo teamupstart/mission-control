@@ -1,8 +1,11 @@
+import { workflowCoverageNotice } from "@shared/workflow-stage-exceptions.ts";
+import { projectInboxStageLedger, workflowStageLedgerEnabled } from "../workflows/stage-ledger.ts";
 import { realpathSync } from "node:fs";
 import { basename } from "node:path";
 import type { Handler } from "hono";
 import {
   HomeDispatchInboxQuerySchema,
+  isScopedStageFix,
   INBOX_STATES,
   type HomeDispatchGlobal,
   type HomeDispatchInbox,
@@ -26,6 +29,7 @@ import { taskHasRepository } from "@shared/task.ts";
 import { isSystemResident, type ResidentProfile, type ResidentRunSummary } from "@shared/residents.ts";
 import { TASK_KINDS, type ForemanEpisode, type ReviewItem, type Session, type Task, type TaskKind } from "@shared/types.ts";
 import { workflowRoundFigures, workflowRunIsOpen, workflowRunWaitsOnOperator, type WorkflowBindingSummary, type WorkflowRunSummary } from "@shared/workflow.ts";
+import type { WorkflowRunDetail } from "@shared/workflow.ts";
 import { workflowStageProgress } from "@shared/workflow-stage-status.ts";
 import { openEpisodesByKey } from "../db.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
@@ -219,16 +223,9 @@ export function runForTask(
  * run's ladder no longer moves, and each read loads the run's attempts. Absent when the run has no
  * stage list, or its detail cannot be read.
  */
-function stagesOf(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSummary): Pick<NonNullable<HomeDispatchInboxItem["run"]>, "stages" | "stageIndex"> {
-  if (!workflowRunIsOpen(run.status)) return {};
-  const found = deps.workflows?.run(run.id);
-  const progress = found?.kind === "found" ? workflowStageProgress(found.detail) : null;
+function stagesOf(detail: WorkflowRunDetail | null): Pick<NonNullable<HomeDispatchInboxItem["run"]>, "stages" | "stageIndex"> {
+  const progress = detail ? workflowStageProgress(detail) : null;
   return progress ? { stages: progress.stages, stageIndex: progress.current } : {};
-}
-
-/** The run's id and fixes, only while it is blocked on the operator with a fix on offer. */
-function fixesOf(deps: Pick<HomeDispatchDeps, "workflows" | "registry">, run: WorkflowRunSummary): Pick<NonNullable<HomeDispatchInboxItem["run"]>, "runId" | "fixes"> {
-  return fixesFor(deps, run) ?? {};
 }
 
 type BoundWorkflow = Pick<WorkflowBindingSummary, "id" | "workflowId" | "workflowName" | "workflowVersion">;
@@ -309,8 +306,21 @@ function historyOf(
   };
 }
 
-function runBlock(deps: Pick<HomeDispatchDeps, "workflows" | "registry">, run: WorkflowRunSummary): NonNullable<HomeDispatchInboxItem["run"]> {
-  const fixes = fixesOf(deps, run);
+function runBlock(deps: Pick<HomeDispatchDeps, "workflows" | "registry">, run: WorkflowRunSummary, resolved: ResolvedCaller, contract?: string): NonNullable<HomeDispatchInboxItem["run"]> {
+  const open = workflowRunIsOpen(run.status);
+  const found = open || run.attention || run.status === "completed" ? deps.workflows?.run(run.id) : null;
+  const detail = found?.kind === "found" ? found.detail : null;
+  const fixes = fixesFor(deps, run, detail, contract);
+  const sameRepository = sameRepo(resolved.caller.repoRoot, run.repoRoot || detail?.binding.sessionRepoRoot || null);
+  const visibleFixes = fixes?.fixes.filter(fix => sameRepository || !isScopedStageFix(fix.id));
+  const coverageNotice = workflowCoverageNotice(detail?.coverage ?? null, run.status === "completed");
+  const wantsLedger = run.attention && workflowStageLedgerEnabled() && featureEnabled(HEADLESS_MODE_FLAG_ID)
+    && (resolved.allRepos || sameRepo(resolved.caller.repoRoot, run.repoRoot || detail?.binding.sessionRepoRoot || null));
+  const stale = detail && (detail.summary.attention?.stopKey !== run.attention?.stopKey || detail.summary.updatedAt !== run.updatedAt);
+  const ledger = wantsLedger && deps.workflows && detail && !stale
+    ? projectInboxStageLedger(deps.workflows, detail, "session") : null;
+  const stageLedgerState = !wantsLedger ? undefined : ledger ? "available"
+    : stale ? "stale" : found?.kind === "corrupt" ? "corrupt" : "unavailable";
   return {
     workflowId: run.workflowId,
     slug: workflowSlug(run.workflowName),
@@ -321,14 +331,17 @@ function runBlock(deps: Pick<HomeDispatchDeps, "workflows" | "registry">, run: W
     of: run.maxRepairRounds,
     checks: runChecksFor(run.id),
     blockedReason: runBlockedReason(run),
+    ...(coverageNotice && detail?.coverage && { coverageNotice, coverageCounts: detail.coverage.counts }),
     ...(run.attention ? { attention: run.attention } : {}),
     // Daemon-counted, as the dashboard counts them, so the pane does no round arithmetic.
     ...(featureEnabled(HEADLESS_MODE_FLAG_ID)
-      ? { rounds: workflowRoundFigures(run, fixes.fixes?.some((fix) => fix.runnable) ?? false) }
+      ? { rounds: workflowRoundFigures(run, visibleFixes?.some((fix) => fix.runnable) ?? false) }
       : {}),
     reviewers: reviewerRowsFor(run.id),
-    ...stagesOf(deps, run),
-    ...fixes,
+    ...stagesOf(open ? detail : null),
+    ...(ledger && { stageLedger: ledger }),
+    ...(stageLedgerState && { stageLedgerState }),
+    ...(fixes && visibleFixes?.length ? { runId: fixes.runId, fixes: visibleFixes } : {}),
   };
 }
 
@@ -645,6 +658,7 @@ export function buildInbox(
   now: number = Date.now(),
   /** Where an item's `shaping` comes from; the stub until task-shaping Phase 2 lands. Tests inject their own. */
   shapingOf: (task: Task) => InboxShaping | undefined = shapingFor,
+  fixContract?: string,
 ): HomeDispatchInbox {
   const { caller } = resolved;
   const tasks = deps.registry.listTasks();
@@ -715,7 +729,7 @@ export function buildInbox(
       runtime: session?.runtime ?? null,
       ...(model ? { model } : {}),
       ...(pr ? { pr } : {}),
-      ...(run && !(pending && run.attention) ? { run: runBlock(deps, run) } : {}),
+      ...(run && !(pending && run.attention) ? { run: runBlock(deps, run, resolved, fixContract) } : {}),
       ...(waiting ? { workflow: { workflowId: waiting.workflowId, slug: workflowSlug(waiting.workflowName), version: waiting.workflowVersion, state: "waiting" as const } } : {}),
       ...(history ? { history } : {}),
       // A real review always wins over the session-derived ask.
@@ -748,7 +762,7 @@ export function buildInbox(
         kind, state: "blocked", origin: (task && origins.get(task.id)?.originSurface) ?? "dashboard",
         ...repoIdentityFor(caller, { roots: task ? taskRepoRoots(task) : root ? [root] : [] }),
         changedAt: run.attention.since, canMessage: false, agent: session.agent, runtime: null,
-        run: runBlock(deps, run),
+        run: runBlock(deps, run, resolved, fixContract),
       });
       count(kind, "blocked");
     }
@@ -812,7 +826,7 @@ export const inboxHandler: HomeDispatchHandler = (deps): Handler => async (c) =>
   if (!query.success) return c.json({ error: "invalid query" }, 400);
   const outcome = await resolveCaller(deps, c, { sessionId: query.data.session, repo: query.data.repo });
   if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
-  const inbox = buildInbox(deps, outcome.resolved);
+  const inbox = buildInbox(deps, outcome.resolved, undefined, undefined, outcome.resolved.sessionId ? query.data.fixContract : undefined);
   return c.json({
     ...inbox,
     global: globalOf(inbox),

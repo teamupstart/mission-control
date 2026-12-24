@@ -26,7 +26,7 @@ import {
 import {
   approvedPath,
   matchesGlob,
-  scrubRepositoryText as scrubSecrets,
+  scrubRepositoryText,
 } from "./policy.ts";
 import { repositoryGit } from "./git.ts";
 import { z } from "zod";
@@ -153,7 +153,7 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
       mode: match[1]!,
     };
   };
-  const scanBlob = async (id: string, signal: AbortSignal): Promise<{ text: string; kind?: undefined } | { kind: "binary" | "oversized" }> => {
+  const scanBlob = async (id: string, signal: AbortSignal): Promise<{ text: string; redacted: boolean; kind?: undefined } | { kind: "binary" | "oversized" }> => {
     let data: Buffer;
     try {
       data = await blob(id, signal);
@@ -170,7 +170,8 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
     } catch {
       return { kind: "binary" };
     }
-    return { text: scrubSecrets(text) };
+    const clean = scrubRepositoryText(text);
+    return { text: clean, redacted: clean !== text };
   };
   const metadata = async (
     revision: string,
@@ -197,7 +198,7 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
         revision,
         tree,
         parents,
-        message: scrubSecrets(text.slice(separator + 2)),
+        message: scrubRepositoryText(text.slice(separator + 2)),
       },
     };
   };
@@ -247,8 +248,8 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
         };
         continue;
       }
-      const left = a ? await scanBlob(a.id, signal) : { text: "" };
-      const right = b ? await scanBlob(b.id, signal) : { text: "" };
+      const left = a ? await scanBlob(a.id, signal) : { text: "", redacted: false };
+      const right = b ? await scanBlob(b.id, signal) : { text: "", redacted: false };
       if (left.kind || right.kind) {
         yield {
           path,
@@ -358,7 +359,7 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
           // Scrub the complete text before selecting a byte window, preventing split-token leaks.
           if (data.includes(0)) throw new Refusal("unavailable");
           const original = decoder.decode(data);
-          const scrubbed = scrubSecrets(original);
+          const scrubbed = scrubRepositoryText(original);
           if (scrubbed !== original) throw new Refusal("denied_path");
           const end = Math.min(data.length, r.start + r.length);
           if (end <= r.start) return;
@@ -390,7 +391,7 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
           return;
         }
         if (data.includes(0)) throw new Refusal("unavailable");
-        const lines = scrubSecrets(decoder.decode(data)).split("\n");
+        const lines = scrubRepositoryText(decoder.decode(data)).split("\n");
         if (lines.at(-1) === "") lines.pop();
         yield* lines.slice(r.start, r.start + r.length).map(
           (line, i): Item => ({
@@ -542,6 +543,10 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
         const entry = await treeEntry(rev.tree, r.path, signal);
         if (!entry || entry.symlink || entry.submodule)
           throw new Refusal("unavailable");
+        // Blame emits individual attributed lines, so a partial request can
+        // omit the delimiter that makes a credential recognizable.
+        const source = await scanBlob(entry.id, signal);
+        if (source.kind || source.redacted) throw new Refusal("denied_path");
         // A non-complete ancestry requires a shallow view supplied by the artifact owner.
         // Never let Git walk an omitted parent or fetch a missing object.
         if (view.frontier.length) {
@@ -612,7 +617,7 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
             throw new Refusal("unavailable");
           yield {
             path: r.path,
-            text: scrubSecrets(block),
+            text: scrubRepositoryText(block),
             range: {
               kind: "line",
               startLine: line,

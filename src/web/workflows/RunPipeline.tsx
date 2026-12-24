@@ -44,6 +44,7 @@ import {
 import { moveWorkflowStageSelection } from "./run-navigation.ts";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 import { useNow } from "../useNow.ts";
+import type { QueuedCheckFate } from "@shared/workflow-stage-status.ts";
 
 /** A reviewer or Command whose current attempt has settled and has worklist data to inspect. */
 function opensReviewWorklist(raw: string | undefined): boolean {
@@ -136,6 +137,7 @@ export function RunPipeline({
   inspectorStatus = null,
   repair,
   disabledNodeIds,
+  queuedFate = "waiting",
   disabledChipFor,
   onToggleNodes,
   directiveFor,
@@ -194,6 +196,11 @@ export function RunPipeline({
    * state - never the member's chip, which stays the viewed round's history.
    */
   disabledNodeIds?: readonly string[];
+  /**
+   * What can become of a Command still queued in the viewed round, so its chip does not say it
+   * is waiting for a slot when it is held with the run or will never start. See `queuedCheckFate`.
+   */
+  queuedFate?: QueuedCheckFate;
   /**
    * The Disabled chip for one member, or null when the viewed round's real outcome must
    * show (see `disabledStatusFor`). Owned by the caller because deciding it takes the
@@ -393,6 +400,12 @@ export function RunPipeline({
                     ? checkStatus(
                         member.nodeId ? statuses[member.nodeId] : undefined,
                         member.nodeId ? checkOutcomeFor?.(member.nodeId) ?? null : null,
+                        false,
+                        member.slot ?? null,
+                        // The same clock the chip's stopwatch reads, so what the tooltip says
+                        // agrees with the number beside it and advances with it.
+                        span && span.finishedAt === null ? Math.max(0, now - span.startedAt) : null,
+                        queuedFate,
                       )
                     : reviewerStatus(member.nodeId ? statuses[member.nodeId] : undefined)),
           };

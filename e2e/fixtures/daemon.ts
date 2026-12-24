@@ -7,6 +7,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -280,6 +281,27 @@ export function seedRepo(workspace: string, name: string): string {
   return realpathSync(repo);
 }
 
+function geminiReviewDaemon(home: string): string {
+  // The worker has a deliberately private environment. Give just this daemon a
+  // sibling provider entry point so no test hook or endpoint override ships.
+  const root = join(home, "sdk-fixture");
+  const entry = join(root, "dist/server/index.mjs");
+  const worker = join(root, "dist/repository-mcp");
+  mkdirSync(dirname(entry), { recursive: true });
+  mkdirSync(worker, { recursive: true });
+  copyFileSync(join(REPO_ROOT, "dist/server/index.mjs"), entry);
+  for (const file of readdirSync(join(REPO_ROOT, "dist/server"))) {
+    if (file !== "index.mjs") symlinkSync(join(REPO_ROOT, "dist/server", file), join(dirname(entry), file));
+  }
+  for (const path of ["node_modules", "personas", "skills", "dist/native", "dist/mcp", "dist/copilot", "dist/satellites"]) {
+    symlinkSync(join(REPO_ROOT, path), join(root, path));
+  }
+  symlinkSync(join(REPO_ROOT, "dist/repository-mcp/server.mjs"), join(worker, "server.mjs"));
+  symlinkSync(join(REPO_ROOT, "dist/repository-mcp/provider.mjs"), join(worker, "real-provider.mjs"));
+  copyFileSync(fileURLToPath(new URL("./fake-gemini-review-sdk.mjs", import.meta.url)), join(worker, "provider.mjs"));
+  return entry;
+}
+
 /**
  * Boot the built daemon bundle against a throwaway state dir and wait for `/api/health`.
  *
@@ -324,6 +346,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   const codexOnDaemonPathOnly = extraEnv.MC_E2E_CODEX_ON_DAEMON_PATH_ONLY === "1";
   const gitFetchRefRace = extraEnv.MC_E2E_GIT_FETCH_REF_RACE === "1";
   const gitCheckHandBackTimeout = extraEnv.MC_E2E_GIT_CHECK_HAND_BACK_TIMEOUT === "1";
+  const gitReviewSnapshotHold = extraEnv.MC_E2E_GIT_REVIEW_SNAPSHOT_HOLD === "1";
   const conductorNodeVersion = extraEnv.MC_E2E_CONDUCTOR_NODE_VERSION;
   const loginShell = join(home, "fake-login-shell");
   const loginPiBin = join(home, "login-bin", "pi");
@@ -335,7 +358,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   const gitFetchRefRaceMarker = join(home, "git-fetch-ref-race");
   const gitFetchRefRaceCallsLog = join(home, "git-fetch-ref-race-calls.jsonl");
   // The fetch ref race is not here: it is injected through demo-repo's upload-pack below.
-  if (gitCheckHandBackTimeout) {
+  if (gitCheckHandBackTimeout || gitReviewSnapshotHold) {
     const fakeGit = join(home, "bin", "git");
     mkdirSync(dirname(fakeGit), { recursive: true });
     writeFileSync(
@@ -346,15 +369,30 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
         "const { spawnSync } = require('node:child_process');",
         `const realPath = ${JSON.stringify(process.env.PATH ?? "")};`,
         "const args = process.argv.slice(2);",
-        `const stalled = ${JSON.stringify(join(home, "git-check-hand-back-stalled"))};`,
-        "const reviews = process.env.MC_E2E_RECORD_DIR + '/coderabbit.jsonl';",
-        "if (args.slice(2).join(' ') === 'ls-remote --symref origin HEAD' && !existsSync(stalled)",
-        "    && existsSync(reviews) && readFileSync(reviews, 'utf8').includes('\"args\":[\"review\"')) {",
-        "  writeFileSync(stalled, '', { flag: 'wx' });",
-        // Leave the probe unanswered until the daemon's real 30-second deadline.
-        "  setInterval(() => {}, 1000);",
-        "  return;",
-        "}",
+        ...(gitCheckHandBackTimeout ? [
+          `const stalled = ${JSON.stringify(join(home, "git-check-hand-back-stalled"))};`,
+          "const reviews = process.env.MC_E2E_RECORD_DIR + '/coderabbit.jsonl';",
+          "if (args.slice(2).join(' ') === 'ls-remote --symref origin HEAD' && !existsSync(stalled)",
+          "    && existsSync(reviews) && readFileSync(reviews, 'utf8').includes('\"args\":[\"review\"')) {",
+          "  writeFileSync(stalled, '', { flag: 'wx' });",
+          // Leave the probe unanswered until the daemon's real 30-second deadline.
+          "  setInterval(() => {}, 1000);",
+          "  return;",
+          "}",
+        ] : []),
+        ...(gitReviewSnapshotHold ? [
+          `const hold = ${JSON.stringify(join(home, "git-review-snapshot-hold"))};`,
+          `const held = ${JSON.stringify(join(home, "git-review-snapshot-held"))};`,
+          // Review-snapshot creation checks HEAD's tree under its explicit Git identity.
+          // The pre-acceptance repository probe does not use this identity.
+          "if (process.env.GIT_AUTHOR_EMAIL === 'mission-control@localhost' && args[2] === 'rev-parse'",
+          "    && args[3] === '--verify' && args[4]?.endsWith('^{tree}') && existsSync(hold)) {",
+          "  writeFileSync(held, '');",
+          "  const parent = process.ppid;",
+          "  setInterval(() => { if (process.ppid !== parent || !existsSync(hold)) process.exit(1); }, 50);",
+          "  return;",
+          "}",
+        ] : []),
         "const result = spawnSync('git', args, { env: { ...process.env, PATH: realPath }, stdio: 'inherit' });",
         "if (result.error) throw result.error;",
         "process.exit(result.status ?? 1);",
@@ -546,7 +584,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     PATH:
       conductorNodeVersion === undefined
         ? [
-            ...(gitCheckHandBackTimeout ? [join(home, "bin")] : []),
+            ...(gitCheckHandBackTimeout || gitReviewSnapshotHold ? [join(home, "bin")] : []),
             ...(codexOnDaemonPathOnly ? [daemonPathBin] : []),
             process.env.PATH ?? "",
           ].filter(Boolean).join(delimiter)
@@ -784,7 +822,9 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
         REPO_ROOT, `${process.pid}-${Date.now()}`, extraEnv.MC_E2E_WEZTERM_BOUNDARY === "1",
         extraEnv.MC_E2E_MIXED_EPISODE === "1",
       )
-    : extraEnv.MC_E2E_FEATURE_FLAGS_BUNDLE ?? join(REPO_ROOT, "dist/server/index.mjs");
+    : extraEnv.MC_E2E_GEMINI_REVIEW_SDK === "1"
+      ? geminiReviewDaemon(home)
+      : extraEnv.MC_E2E_FEATURE_FLAGS_BUNDLE ?? join(REPO_ROOT, "dist/server/index.mjs");
 
   // Herdr's host CLI must expose a real socket identity to the WezTerm adapter. The
   // fixture owns its lifetime; the fake CLI only connects and never starts a server.

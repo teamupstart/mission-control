@@ -19,6 +19,8 @@ if (script.findingsOnFirstReview || script.connectionFailures) {
 const emit = e => process.stdout.write(JSON.stringify(e) + "\n");
 process.stderr.write("CodeRabbit diagnostic: deliberately not NDJSON\n");
 emit({ type: "review_context", expectedDuration: "15 minutes" });
+// `holdMs`: the review stays open that long, so a spec can act while it is still running.
+if (script.holdMs) await new Promise(resolve => setTimeout(resolve, script.holdMs));
 const findings = script.longTitles ? Array.from({ length: 8 }, (_, i) => ({
  type: "finding", severity: "major", fileName: "README.md", title: `Finding ${i + 1}: ${"x".repeat(250)}`, comment: "Retain this complete finding",
 })) : script.mode === "findings" && (!script.findingsOnFirstReview || reviewNumber === 1) ? [

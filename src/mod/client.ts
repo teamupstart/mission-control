@@ -162,10 +162,11 @@ export function registerSession(
 
 export function fetchInbox(
   host: Fetcher,
-  query: { repoRoot: string | null; sessionId: string },
+  query: { repoRoot: string | null; sessionId: string; fixContract?: string },
 ): Promise<DaemonResult<HomeDispatchInbox>> {
   const params = new URLSearchParams();
   if (query.repoRoot) params.set("repo", query.repoRoot);
+  if (query.fixContract) params.set("fixContract", query.fixContract);
   params.set("session", query.sessionId);
   return call(host, `${INBOX_PATH}?${params.toString()}`, { method: "GET" }, (v) => {
     const parsed = HomeDispatchInboxSchema.safeParse(v);

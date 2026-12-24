@@ -101,7 +101,8 @@ import { QueueManager } from "./queue.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
 import { createDaemonRetentionObserver, retentionNudgesEnabled, subscribeNativeLeaseReturns } from "./task-worktree-retention.ts";
-import { createDaemonWorktreeSweep, subscribeCleanupAttention, WORKTREE_HOLDING_DIR } from "./worktrees/automatic-cleanup-daemon.ts";
+import { missingCaptureSource, createDaemonWorktreeSweep, subscribeCleanupAttention, WORKTREE_HOLDING_DIR } from "./worktrees/automatic-cleanup-daemon.ts";
+import { recoverCleanupReceipts, unresolvedCleanup } from "./worktrees/cleanup-receipts.ts";
 import { createDaemonWorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
 import { createDaemonWorktreeCleanupQa } from "./worktrees/inbox-cleanup-qa.ts";
 import { SdkSupervisor } from "./sdk/supervisor.ts";
@@ -180,6 +181,7 @@ import { TaskManagerGateway } from "./ensembles/member-launch.ts";
 import { createFinalizeDeps, resolveEnsembleWorkflowVersion } from "./ensembles/finalize-deps.ts";
 import { createReviewScheduler } from "./llm/review-scheduler.ts";
 import { createCheckScheduler } from "./workflows/checks.ts";
+import { getWorkflowPolicy } from "./workflows/config.ts";
 import { WorktreeManager, type NativePoolStatus } from "./worktrees/manager.ts";
 import {
   LegacyTreehouseService,
@@ -509,7 +511,7 @@ observeInjections((sessionId, text, origin) => {
 // Spoken inbox announcements, behind their preview: the review and report owners are handed this
 // announcer, which decides whether, in whose voice and in what words the speech manager hears it.
 const inboxAnnouncer = new InboxAnnouncer({
-  conversationQuestion: (...args) => voiceStateStore.conversation?.work.question(...args) ?? false,
+  conversationQuestion: (...args) => voiceStateStore.conversation?.question(...args) ?? false,
   registry, speakers: speakerStore, claims: announcementClaims, speech: () => voiceStateStore.speech,
   enabled: featureEnabled, config: getVoiceConfig, now: Date.now,
 });
@@ -596,6 +598,7 @@ bindIntentNoticeOutbox(pendingTurns);
 // keys over, so only reports published under exactly those archives are re-checked.
 let onArchivesPruned: (keys: readonly string[]) => void = () => undefined;
 const archives = new ArchiveManager({
+  missingSource: job => missingCaptureSource(job, worktrees),
   onChanged: () => registry.emitArchiveChanged(),
   onPruned: (keys) => onArchivesPruned(keys),
   watch: true,
@@ -673,7 +676,10 @@ const reviewScheduler = createReviewScheduler();
 // definition - and a three-minute test suite holding one of its three slots would starve the
 // Persona reviews it exists to pace. Constructed here and injected for the same reason: a
 // subsystem reaching for its own limiter is a subsystem whose "two" quietly becomes four.
-const checkScheduler = createCheckScheduler();
+// Its ceiling is the operator's `checkConcurrency` workflow setting, read live: what a machine
+// can build at once is a property of the machine, and the engine's own default is only what an
+// untouched install runs. A CodeRabbit review is not counted (`checkTakesSlot`).
+const checkScheduler = createCheckScheduler(() => getWorkflowPolicy().checkConcurrency);
 // Workflow check leases and the runtime that takes them. The ORDERING here is the whole
 // protection, not tidiness: `workflows.start()` recovers runs and can schedule a check attempt
 // immediately, and a check must not be able to lease a tree before the daemon knows which
@@ -739,6 +745,8 @@ const worktreeOperations = new WorktreeOperationsService(worktrees, {
         ].flatMap((resource) => resource.path === null ? [] : [{ ...resource, path: resource.path }]),
       };
     },
+    withArchiveRecovery: tasks.withArchiveRecovery.bind(tasks),
+    repairMissingSlot: tasks.repairMissingSlot.bind(tasks),
     reclaim: (id) => tasks.reclaim(id),
   },
   checks: checkLeases,
@@ -751,6 +759,9 @@ const worktreeOperations = new WorktreeOperationsService(worktrees, {
   // Settings > Worktrees > Leftover checkouts. Ownership is read from the same rows every other
   // removal is driven by; local files go through the archive library's checkout preservation.
   leftovers: new WorktreeLeftovers({
+    unresolvedCleanup,
+    unfinishedArchive: path => archives.hasUnfinishedCapture(path),
+    ordinaryUseBlocker: path => tasks.leftoverUseBlocker(path),
     roots: { task: WORKTREES_DIR, check: CHECK_WORKTREES_DIR },
     tasks: () => registry.listTasks(),
     // A returned lease is history: its tree was confirmed back. Every other state still names
@@ -1065,6 +1076,7 @@ let stopPoller = () => {};
 const worktreeSweep = createDaemonWorktreeSweep({
   registry, worktrees, operations: worktreeOperations, tasks,
 });
+recoverCleanupReceipts();
 const worktreeInboxCleanup = createDaemonWorktreeInboxCleanup({
   registry, tasks, operations: worktreeOperations, sweep: worktreeSweep,
 });
@@ -1772,6 +1784,8 @@ async function shutdown(reason?: "duration"): Promise<void> {
   // relaunch a resident after `stopAll` has closed every session.
   await residentRecovery.stop();
   await sdkSessions.stopAll();
+  // Runs beside the drains below; awaited before the HTTP server and the database close.
+  const stoppingSessionLeftovers = sdkSessions.leftoversStopped;
   // `workflows.stop()` cancels any live check process group and then waits for its attempt to
   // release its provider-authoritative worktree before native maintenance stops.
   await stoppingWorkflows;
@@ -1822,6 +1836,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   await stopModelCatalogs;
   await stoppingHandoffs;
   await stoppingLoopWatchdog;
+  await stoppingSessionLeftovers;
   // Ends the open-ended requests (event and transcript streams, review long-polls), then bounds
   // the rest. An unbounded close held every desktop quit until the shell gave up on this process.
   // See `http-shutdown.ts`.

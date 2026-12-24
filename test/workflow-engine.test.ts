@@ -2964,6 +2964,7 @@ const passingExecution = (snapshot: { runner: LlmRunnerId | null; model: string 
 const checkPolicy = (over: Record<string, unknown> = {}) => ({
   skipPassedJudges: true,
   autoTrustRepos: false,
+  checkConcurrency: 2,
   liveEnabled: false,
   repoAllowlist: ["/repo"],
   kindWorkflowDefaults: { ship: null },
@@ -4719,21 +4720,29 @@ for (const change of ["added", "edited", "removed", "recreated"] as const) {
   });
 }
 
-test("cancelled, failed, disabled and unexecuted judges do not earn a reusable pass", () => {
+test("judge reuse classifies the newest completed execution without falling back to an older pass", () => {
   const store = seedSubmission("judge-pass-exclusions", disableGraph());
-  for (const [index, state] of ["cancelled", "error", "completed", "completed"].entries()) {
+  const cases = [
+    { label: "earned pass", state: "completed", runner: "claude", verdict: "pass", output: null, reusable: "pass-0" },
+    { label: "cancelled", state: "cancelled", runner: "claude", verdict: "pass", output: null, reusable: "pass-0" },
+    { label: "execution error", state: "error", runner: "claude", verdict: "pass", output: null, reusable: "pass-0" },
+    { label: "unexecuted", state: "completed", runner: null, verdict: "pass", output: { disabled: true }, reusable: "pass-0" },
+    { label: "adverse verdict", state: "completed", runner: "claude", verdict: "fail", output: null, reusable: undefined },
+    { label: "disabled result", state: "completed", runner: "claude", verdict: "pass", output: { disabled: true }, reusable: undefined },
+    { label: "repair-limit result", state: "completed", runner: "claude", verdict: "pass", output: { judgeRepairSkip: 1 }, reusable: undefined },
+    { label: "carried result", state: "completed", runner: "claude", verdict: "pass", output: { reusedPassAttemptId: "pass-0" }, reusable: undefined },
+    { label: "incomplete reuse marker", state: "completed", runner: "claude", verdict: "pass", output: { reusedPassAttemptId: null }, reusable: undefined },
+    { label: "fresh earned pass", state: "completed", runner: "claude", verdict: "pass", output: null, reusable: "pass-9" },
+  ] as const;
+  for (const [index, { label, state, runner, verdict, output, reusable }] of cases.entries()) {
     const attempt = store.insertAttempt({
-      id: `excluded-pass-${index}`, submissionId: "submission-judge-pass-exclusions",
+      id: `pass-${index}`, submissionId: "submission-judge-pass-exclusions",
       nodeId: "p1", attempt: index + 1, state: "queued", persona: persona("p1", "Judge", "claude", "review"),
       inputFingerprint: `exclusion-${index}`, now: 50 + index,
     });
-    store.claimAttempt(attempt.id, index < 3 ? "claude" : null, null, 60 + index);
-    store.finishAttempt(attempt.id, {
-      state: state as "cancelled" | "error" | "completed",
-      verdict: { verdict: index === 2 ? "fail" : "pass" },
-      output: index === 3 ? { outcome: "pass", disabled: true } : null,
-    }, 70 + index);
-    assert.equal(store.priorPassedJudge("run-judge-pass-exclusions", "p1", 2), null);
+    store.claimAttempt(attempt.id, runner, null, 60 + index);
+    store.finishAttempt(attempt.id, { state, verdict: { verdict }, output }, 70 + index);
+    assert.equal(store.priorPassedJudge("run-judge-pass-exclusions", "p1", 2)?.id, reusable, label);
   }
 });
 

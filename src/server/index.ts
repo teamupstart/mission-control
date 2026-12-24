@@ -101,7 +101,7 @@ import { QueueManager } from "./queue.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
 import { createDaemonRetentionObserver, retentionNudgesEnabled, subscribeNativeLeaseReturns } from "./task-worktree-retention.ts";
-import { createDaemonWorktreeSweep, subscribeCleanupAttention, WORKTREE_HOLDING_DIR } from "./worktrees/automatic-cleanup-daemon.ts";
+import { missingCaptureSource, createDaemonWorktreeSweep, subscribeCleanupAttention, WORKTREE_HOLDING_DIR } from "./worktrees/automatic-cleanup-daemon.ts";
 import { recoverCleanupReceipts, unresolvedCleanup } from "./worktrees/cleanup-receipts.ts";
 import { createDaemonWorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
 import { createDaemonWorktreeCleanupQa } from "./worktrees/inbox-cleanup-qa.ts";
@@ -181,6 +181,7 @@ import { TaskManagerGateway } from "./ensembles/member-launch.ts";
 import { createFinalizeDeps, resolveEnsembleWorkflowVersion } from "./ensembles/finalize-deps.ts";
 import { createReviewScheduler } from "./llm/review-scheduler.ts";
 import { createCheckScheduler } from "./workflows/checks.ts";
+import { getWorkflowPolicy } from "./workflows/config.ts";
 import { WorktreeManager, type NativePoolStatus } from "./worktrees/manager.ts";
 import {
   LegacyTreehouseService,
@@ -597,6 +598,7 @@ bindIntentNoticeOutbox(pendingTurns);
 // keys over, so only reports published under exactly those archives are re-checked.
 let onArchivesPruned: (keys: readonly string[]) => void = () => undefined;
 const archives = new ArchiveManager({
+  missingSource: job => missingCaptureSource(job, worktrees),
   onChanged: () => registry.emitArchiveChanged(),
   onPruned: (keys) => onArchivesPruned(keys),
   watch: true,
@@ -674,7 +676,10 @@ const reviewScheduler = createReviewScheduler();
 // definition - and a three-minute test suite holding one of its three slots would starve the
 // Persona reviews it exists to pace. Constructed here and injected for the same reason: a
 // subsystem reaching for its own limiter is a subsystem whose "two" quietly becomes four.
-const checkScheduler = createCheckScheduler();
+// Its ceiling is the operator's `checkConcurrency` workflow setting, read live: what a machine
+// can build at once is a property of the machine, and the engine's own default is only what an
+// untouched install runs. A CodeRabbit review is not counted (`checkTakesSlot`).
+const checkScheduler = createCheckScheduler(() => getWorkflowPolicy().checkConcurrency);
 // Workflow check leases and the runtime that takes them. The ORDERING here is the whole
 // protection, not tidiness: `workflows.start()` recovers runs and can schedule a check attempt
 // immediately, and a check must not be able to lease a tree before the daemon knows which
@@ -740,6 +745,8 @@ const worktreeOperations = new WorktreeOperationsService(worktrees, {
         ].flatMap((resource) => resource.path === null ? [] : [{ ...resource, path: resource.path }]),
       };
     },
+    withArchiveRecovery: tasks.withArchiveRecovery.bind(tasks),
+    repairMissingSlot: tasks.repairMissingSlot.bind(tasks),
     reclaim: (id) => tasks.reclaim(id),
   },
   checks: checkLeases,

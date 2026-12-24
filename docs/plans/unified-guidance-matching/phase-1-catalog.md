@@ -2,6 +2,8 @@
 
 [Root design](plan.md) · [Dependency graph](phased-plan.md)
 
+> **Merged on 2026-12-22** as [PR #54](https://github.com/teamupstart/shared-agentic-context-mcp/pull/54). This file records what that change set out to do. [Phase 1b](phase-1b-path-ids.md) replaces its permanent IDs, aliases, retired IDs, moved-node fixture and embedded `profile_schema`. [Phase 3](phase-3-selection.md) deletes the old reader that this phase kept. Where this file disagrees with the root design, the root design wins.
+
 **Change only shared-agentic-context-mcp.** Attach mission-control for plan context only. Start after plan publication with no earlier phase.
 
 ## Outcome and boundaries

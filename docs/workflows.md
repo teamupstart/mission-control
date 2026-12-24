@@ -1086,7 +1086,11 @@ start a fresh review. Keep any existing PR on the same branch and verify it befo
 No database edits or new PR are needed for recovery.
 
 The daemon retains the issued checkout, work episode and intended base independently of
-writing preferences. For a non-stacked task, a directive such as `PR base: release+hotfix`, a sentence naming the branch, or a literal
+writing preferences. After review, the Pull Request action, its delivery and the Inspector's
+read-back use the checkout and work episode the review recorded. They do not ask the live session
+again, so a daemon restart, a session reset or a task marked done after its merge does not block
+publication. GitHub's record of the branch, head, tree and base remains the proof. A legacy review
+without that record, or a no-change proof, still resolves the checkout from the live session. For a non-stacked task, a directive such as `PR base: release+hotfix`, a sentence naming the branch, or a literal
 base argument in a GitHub PR creation example selects the primary repository's base. An explicit
 destination that cannot be resolved requires clarification. The repository default applies when
 the task has no named base. Capture records the base selection for each reviewed repository.
@@ -1459,6 +1463,19 @@ outcome. Commands retain their own execution budgets, and Session actions and co
 gates still follow the workflow graph.
 The checkbox appears above the consent controls. **Allowed repositories**, including its Trust
 link, sits below the **Workflow Commands** toggle.
+
+**Settings > Workflows > Check concurrency** sets how many local Commands (typecheck, lint, test
+and the other build slots) the daemon runs at once, across every run. It defaults to 2, accepts 1
+to 16, and is also a `mission_settings` key, `workflows.checkConcurrency`. A Command beyond the
+limit shows **Queued** and is admitted, in the order it asked, as soon as the configured limit
+allows another check to start; hover the chip to read how long it has waited and what for. The
+limit applies to a running daemon within a second. A raise admits waiting Commands at once, before
+any check has finished. A lowering never stops one that is already running, and a Command waits
+until fewer checks than the new limit are running, which can take more than one finishing. Each running
+check also holds a pooled worktree that dispatched sessions draw from, so raise it only as far as
+the machine and the repository's pool allow. A CodeRabbit review is not counted: the review runs
+on the vendor's side, so it neither waits for a slot nor holds one. CodeRabbit is queued only
+behind another CodeRabbit review of the same run.
 
 Workflow settings also store binding defaults: Manual or Foreman-complete trigger, Preview
 or Live delivery, and a repair-round limit. Foreman complete plus Live is the default for
@@ -2680,7 +2697,10 @@ refreshes from the compact SSE summary's `updatedAt` signal; the SSE payload its
 The **Runs** tab reads a run on **the pipeline it was authored on** - the same Session,
 stages and End the Pipeline view draws, with a live status on every member. Reviewers show
 queued, reviewing, passed, or changes requested; Checks show their corresponding command
-state. Click a settled reviewer or Command tile to select that node's result in the review
+state, and a queued Check's tooltip says how long it has been queued and whether it waits for a
+free check slot or for the run's other CodeRabbit review. A Check queued in a run that is blocked or
+waiting stays **Queued** and says it is held until the run resumes. One still queued when its round
+ended reads **Not started** and says it will not start. Click a settled reviewer or Command tile to select that node's result in the review
 worklist below. A single-member stage header does the same; a multi-member stage keeps the
 choice on each member so the pointer target is unambiguous. Session actions stay in their own
 section because they report a lifecycle rather than a verdict. <kbd>↑</kbd> and <kbd>↓</kbd>
@@ -3389,7 +3409,12 @@ session goes away.
 Other open runs count under **Needs you** once they have waited longer than 15 minutes by
 default. Work by the session resets the clock. The daemon counts from the latest of the
 run update, session activity and scheduled wake, including Local Inspector retries, Inspector
-backoff and mapping retries. Pending automatic preparation repairs stay quiet. Interrupted
+backoff and mapping retries. A run under review is not stalled while the daemon is running or
+has queued one of its steps, however long the round takes. If no step is live, the count
+restarts from the last step to start, finish or come due for a retry. A step that stays live
+past its own time limit counts once the same interval has passed again, and its cause reads
+**a step has been past its time limit**. A command's limit starts when the command launches,
+not while it waits for capacity or dependency setup. Pending automatic preparation repairs stay quiet. Interrupted
 capture, legacy readiness and automatic check cleanup get one stall interval without progress
 to recover. A cleanup that explicitly requests help counts immediately.
 
@@ -3538,10 +3563,34 @@ activation of the Pull Request action require at least one earned or carried rev
 A skipped member's routing result earns no proof. Without earned or carried review proof, the
 run stays blocked. Re-enable a member and start a new round to restore review coverage.
 Publication still follows the workflow's completion policy. Turning off the preview hides new
-offers while accepted reruns and their coverage remain recorded.
+scoped offers while accepted reruns remain recorded. Reduced-coverage disclosure stays on with
+the preview off for scoped exceptions, members disabled in Runs and judges skipped at the
+repair limit. Run history, the headless Inbox, and Persona and Pull Request handoffs disclose
+these omissions so the next reviewer can see what the round actually verified.
 
 With **Headless mode** also enabled, the Inbox includes the same ledger for the caller's
-repository. Artifact references use the session's retained-output access rules.
+repository. It names the failed member, gives its recorded reason and progress, and shows the
+next round, grant, repository, omitted members and lifetime before the operator chooses a fix.
+Artifact references use the session's retained-output access rules. Older clients can read the
+diagnosis and see why a scoped fix needs a client update. The session's `get_workflow_run` tool
+includes the redacted ledger and describes scoped moves as operator actions. Use the Inbox or the
+[conversation tool](headless-mode.md#fixing-a-blocked-run-from-the-conversation) to choose one.
+
+#### Rolling back the stage ledger preview
+
+Turn off **Workflow Inbox stage ledger** to stop new scoped offers. Keep the upgraded daemon
+running while accepted reservations settle. In **Runs**, inspect the receipt and reduced
+coverage for each affected run. For open runs where full coverage should resume, re-enable the
+member in the run's node controls and start a fresh round. This lifts the exception for future
+attempts. Earlier attempts keep their omitted-member history. A request replay can return its
+receipt or resume its existing reservation without adding another grant or submission.
+
+Database schema 183 introduces typed failure evidence and scoped exception receipts. A daemon
+that supports only an older schema refuses to open that database. For a binary rollback below
+schema 183, first drain affected runs or lift their exceptions and finish any pending reruns.
+Use the verified pre-upgrade backup for the older daemon. Restoring it rolls state back to the
+backup time, so keep the upgraded database and its receipts separately. See
+[Database and migrations](database-and-migrations.md).
 
 ### Recovery from a headless client
 

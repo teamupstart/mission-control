@@ -552,10 +552,21 @@ const postCleanup = (step: string, data: unknown) => actionFetch(cleanupPath + s
   body: JSON.stringify(data), signal: AbortSignal.timeout(15_000),
 });
 
-export async function prepareCleanup(action: CleanupPreviewRequest["action"], targets: CleanupPreviewRequest["targets"]) {
+export async function checkCleanupAgain() {
+  return (await postCleanup("recheck", {})).ok;
+}
+
+export class CleanupPreviewError extends Error {
+  constructor(readonly status: number) {
+    super("Review unavailable");
+  }
+}
+
+export async function prepareCleanup(action: CleanupPreviewRequest["action"], targets: CleanupPreviewRequest["targets"],
+  copy?: CleanupPreviewRequest["copy"]) {
   const requestId = newRequestId();
-  const preview = await postCleanup("preview", { requestId, action, targets });
-  if (!preview.ok) throw new Error("Review unavailable");
+  const preview = await postCleanup("preview", { requestId, action, targets, copy });
+  if (!preview.ok) throw new CleanupPreviewError(preview.status);
   const review = CleanupReview.parse(await preview.json());
   if (review.action !== action || review.requestId !== requestId || review.targets.length !== targets.length ||
       review.targets.some((t, i) => t.id !== targets[i]?.id || t.generation !== targets[i]?.generation ||
@@ -565,8 +576,8 @@ export async function prepareCleanup(action: CleanupPreviewRequest["action"], ta
   return review;
 }
 
-export async function cancelForceReview({ requestId, token }: CleanupReview) {
-  try { await postCleanup("cancel", { requestId, action: "force", token }); }
+export async function cancelCleanupReview({ requestId, token, action }: CleanupReview) {
+  try { await postCleanup("cancel", { requestId, action, token }); }
   catch { /* The daemon releases abandoned reviews on expiry. */ }
 }
 

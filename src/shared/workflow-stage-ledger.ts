@@ -41,6 +41,7 @@ export const WorkflowStageLedgerSchema = z.object({
   stages: z.array(z.object({ name: z.string(), status: z.string(), members: z.array(MemberSchema) })),
   unplaced: z.array(MemberSchema),
   exclusions: z.array(z.string()),
+  skipUnavailable: z.string().optional(),
 });
 
 export type WorkflowStageLedger = z.infer<typeof WorkflowStageLedgerSchema>;

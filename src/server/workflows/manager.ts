@@ -1247,6 +1247,9 @@ export class WorkflowManager {
     this.attention = new WorkflowAttentionProjector(registry, this.store, id => {
       const result = this.run(id);
       return result.kind === "found" ? result.detail : null;
+    }, undefined, undefined, undefined, id => {
+      // An unreadable attempt row leaves this run's stall standing and lets the sweep go on.
+      try { return this.engine.runWork(id); } catch { return null; }
     });
     this.recoveryNotifier = new WorkflowRecoveryNotifier({
       registry,

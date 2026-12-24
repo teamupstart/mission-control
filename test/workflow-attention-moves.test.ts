@@ -186,7 +186,7 @@ test("legacy routing passes remain skipped after re-enable, until a later round 
     attempt(LADDER_NODE.evidence, { output: { reusedPassAttemptId: "earned-in-prior-round" } }),
   ];
   assert.deepEqual(workflowCoverage(detail)?.counts, { earned: 0, carried: 1, failed: 0, skipped: 1, unrun: 4 });
-  assert.equal(workflowCoverage(detail)?.omitted[0]?.nodeId, LADDER_NODE.risk);
+  assert.deepEqual(workflowCoverage(detail)?.omitted, [{ name: "Code Risk Reviewer", nodeId: LADDER_NODE.risk }]);
   detail.submissions.push(submission({ id: "next", round: 3 }));
   detail.attempts.push(attempt(LADDER_NODE.risk, { submissionId: "next", runner: "claude" }));
   assert.deepEqual(workflowCoverage(detail)?.omitted, []);

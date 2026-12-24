@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { DaemonResult } from "../src/mod/client.ts";
-import type { HomeDispatchFix, HomeDispatchFixResult, HomeDispatchInbox } from "../src/shared/home-dispatch.ts";
+import { SCOPED_STAGE_FIX_CONTRACT, type HomeDispatchFix, type HomeDispatchFixResult, type HomeDispatchInbox } from "../src/shared/home-dispatch.ts";
 import { spansText } from "../src/mod/pane/roles.ts";
 import { needsYouCard, roundsLine, sessionCard } from "../src/modv2/hooks/inbox-card.ts";
 import { createInboxController, type InboxControllerDeps } from "../src/modv2/hooks/inbox-controller.ts";
 import { FIX_STALE_TEXT, fixDoneText, grantCount, type FixTarget } from "../src/modv2/hooks/inbox-fixes.ts";
 import { groupInbox } from "../src/modv2/hooks/inbox-model.ts";
 import { inboxNodes, type InboxActions, type InboxNode, type InboxSnapshot } from "../src/modv2/hooks/inbox-view.ts";
+import { proposeFix } from "../src/modv2/hooks/workflow-fix-tool.ts";
 import { inbox, item, run } from "./helpers/modv2-inbox-fixtures.ts";
 
 // The pane's workflow fixes: what a blocked run's card draws, and what pressing a control sends.
@@ -129,6 +130,35 @@ test("A dashboard-only fix shows its reason and the pointer, and has no control"
   assert.ok(lines.some((line) => line.includes("Restarting is done from the dashboard.")));
   assert.ok(lines.some((line) => line.includes("Do this one in Mission Control ↗")));
   assert.ok(!buttons(nodes).some((button) => button.label.includes("Restart")), "nothing to press");
+});
+
+test("The pane and conversation agree on guidance for unavailable fixes", () => {
+  const update = "Update Mission Control and the session client to choose this scoped workflow fix.";
+  const cases = [
+    { fix: { ...RESTART, link: "Open Workflow Settings" }, reason: RESTART.reason!, dashboard: true },
+    { fix: { ...PLAIN, id: "skip-stage:build" }, reason: update, dashboard: false },
+    { fix: { ...PLAIN, id: "recover-check", contract: "scoped-stage-v99" }, reason: update, dashboard: false },
+    { fix: { ...RESTART, id: "recover-check", contract: SCOPED_STAGE_FIX_CONTRACT,
+      reason: "This fix requires a newer session client." }, reason: "This fix requires a newer session client.", dashboard: false },
+  ];
+  for (const { fix, reason, dashboard } of cases) {
+    const task = { ...blocked([fix]), inThisRepo: true };
+    const nodes = inboxNodes(snapshot([task]), 100, actions);
+    const pane = read(nodes).map(line => line.trim());
+    assert.ok(pane.includes(reason), fix.id);
+    assert.equal(pane.includes("Open Workflow Settings"), dashboard, fix.id);
+    assert.ok(!pane.includes("Do this one in Mission Control ↗"), fix.id);
+    assert.ok(!buttons(nodes).some(button => button.key?.startsWith("fix:")), fix.id);
+
+    const reading = inbox([task]);
+    for (const input of [{ task: task.title }, { task: task.title, fix: fix.id }]) {
+      const reply = proposeFix(reading, input);
+      assert.ok("answer" in reply, fix.id);
+      assert.ok(reply.answer.includes(reason), fix.id);
+      assert.equal(reply.answer.includes("dashboard only"), dashboard, fix.id);
+      assert.equal(reply.answer.includes("Open the run in the Mission Control dashboard."), dashboard && !!input.fix, fix.id);
+    }
+  }
 });
 
 test("No fix button takes a hotkey, so no single key runs a fix", () => {

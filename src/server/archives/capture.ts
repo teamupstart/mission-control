@@ -74,6 +74,7 @@ export interface ArchiveCaptureDeps extends CapturePlanDeps {
   /** Injected so a test can prove a failed publication leaves the previous state readable. */
   rename?: (from: string, to: string) => Promise<void>;
   /** Injected so a test can swap a validated path immediately before its source is opened. */
+  beforePublish?: (manifest: ArchiveManifest) => boolean;
   beforeCopy?: (source: string) => Promise<void>;
   now?: () => number;
 }
@@ -217,7 +218,7 @@ export type StagedBundleContent =
  */
 export async function publishBundle(
   identity: ArchiveIdentity,
-  deps: Pick<ArchiveCaptureDeps, "libraryRoot" | "rename">,
+  deps: Pick<ArchiveCaptureDeps, "libraryRoot" | "rename" | "beforePublish">,
   stage: (stageDir: string) => Promise<StagedBundleContent>,
 ): Promise<ArchiveCaptureOutcome> {
   const renameDir = deps.rename ?? ((from, to) => rename(from, to));
@@ -264,6 +265,9 @@ export async function publishBundle(
       };
     }
     await mkdir(path.dirname(finalDir), { recursive: true, mode: 0o700 });
+    if (deps.beforePublish && !deps.beforePublish(staged.bundle.manifest)) {
+      return { ok: false, problems: ["Submission or recovery evidence changed before publication"] };
+    }
     await renameDir(stageDir, finalDir);
 
     // The bundle is the completion authority, so it is verified WHERE IT LANDED rather than

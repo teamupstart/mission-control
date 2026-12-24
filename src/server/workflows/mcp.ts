@@ -1,4 +1,4 @@
-import { workflowStageLedgerEnabled } from "./stage-ledger.ts";
+import { projectInboxStageLedger, workflowStageLedgerEnabled } from "./stage-ledger.ts";
 import { canMessage } from "@shared/pane.ts";
 import { recoveryRoute } from "@shared/workflow-actions.ts";
 import { recoveryReceipt } from "./recovery-receipt.ts";
@@ -15,7 +15,7 @@ import {
 } from "@shared/workflow-mcp.ts";
 import type { WorkflowBinding, WorkflowRunDetail } from "@shared/workflow.ts";
 import { HEADLESS_MODE_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { recoveryChoicesFor, recoveryOfferIsStale, workflowAttentionMoves } from "@shared/workflow-recovery-moves.ts";
+import { recoveryChoicesFor, recoveryOfferIsStale, workflowAttentionMoves, type WorkflowAttentionMove } from "@shared/workflow-recovery-moves.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { checkToken } from "../auth.ts";
 import { logEvent } from "../db.ts";
@@ -68,24 +68,29 @@ function actionIsOwned(
  * dashboard's moves come from. Absent with the preview flag off, and for a run that is not
  * stopped with a move on offer, so the read is unchanged there.
  */
-async function withRecoveryChoices(response: Response, mayAct: boolean, registry: Registry): Promise<Response> {
+async function withRecoveryChoices(response: Response, mayAct: boolean, registry: Registry, manager: WorkflowManager): Promise<Response> {
   // A read-only grant may see the run but not run its moves, so it is offered neither the
   // executable requests nor a question the operator could only answer into a denial.
   const legacy = featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID);
   const cards = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
-  if (!mayAct || !response.ok || (!legacy && !cards)) return response;
+  const ledgerEnabled = workflowStageLedgerEnabled();
+  if (!response.ok || (!mayAct && !ledgerEnabled) || (!legacy && !cards)) return response;
   const text = await response.text();
   const headers = { "content-type": response.headers.get("content-type") ?? "application/json" };
   try {
     const detail = JSON.parse(text) as WorkflowRunDetail;
-    const choices = legacy && recoveryChoicesFor(detail, cards, workflowStageLedgerEnabled());
+    const choices = mayAct && legacy && recoveryChoicesFor(detail, cards, ledgerEnabled);
+    const ledger = ledgerEnabled && projectInboxStageLedger(manager, detail, "session");
     const owner = detail.binding.sessionId && registry.getSession(detail.binding.sessionId);
-    const moves = cards && detail.summary.attention && workflowAttentionMoves(detail, {
+    const moves = mayAct && cards && detail.summary.attention && workflowAttentionMoves(detail, {
       publishable: detail.summary.publishable ?? null, canMessage: !!owner && canMessage(owner),
-      stageLedger: workflowStageLedgerEnabled(),
-    }).filter(move => move.request?.action !== "skip-stage");
+      stageLedger: ledgerEnabled,
+    }).map((move): WorkflowAttentionMove => move.request?.action === "skip-stage"
+      ? { ...move, request: null, mode: "dashboard-only",
+        reason: "Choose this scoped fix in the dashboard Inbox or a current registered session pane." }
+      : move);
     return new Response(JSON.stringify({ ...detail, ...(choices && { recoveryChoices: choices }),
-      ...(moves && { attentionMoves: moves }) }), { status: response.status, headers });
+      ...(ledger && { stageLedger: ledger }), ...(moves && { attentionMoves: moves }) }), { status: response.status, headers });
   } catch {
     return new Response(text, { status: response.status, headers });
   }
@@ -148,7 +153,7 @@ export function registerWorkflowMcpRoutes(
     const mayAct = ownsBinding(registry, caller,
       manager.store.getBinding(manager.store.getRun(parsed.data.runId)?.bindingId ?? ""))
       || registry.sessionControlEnabled(caller);
-    return withRecoveryChoices(await redactUnverifiedResponse(response), mayAct, registry);
+    return withRecoveryChoices(await redactUnverifiedResponse(response), mayAct, registry, manager);
   });
 
   app.post("/mcp/workflows/read-command-output", async (c) => {

@@ -1,7 +1,9 @@
 import {
-  CleanupReceipt, CleanupTargetResult, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, type CleanupPreviewRequest,
+  CleanupReceipt, CleanupTargetResult, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, type CleanupCase, type CleanupPreviewRequest,
 } from "@shared/worktree-automatic-cleanup.ts";
+import { ArchiveCaptureStore } from "../archives/capture-store.ts";
 import { inTransaction, openDb } from "../db.ts";
+import { matchesArchiveCase } from "./cleanup-cases.ts";
 
 const MAX_AGE = 30 * 86_400_000;
 
@@ -24,10 +26,28 @@ export function cleanupReceipt(id: string): CleanupReceipt | null {
   });
 }
 
-export function unresolvedCleanup(path: string, exceptRequest = ""): boolean {
-  return !!openDb().prepare(`SELECT 1 FROM worktree_cleanup_targets JOIN worktree_cleanup_requests USING(request_id)
-    WHERE unresolved=1 AND request_id <> ? AND json_extract(result, '$.path')=? AND json_extract(result, '$.outcome') IN ('running','uncertain')
-    LIMIT 1`).get(exceptRequest, path);
+/** Uncertain operations still fence the checkout. Only archive review can
+ * proceed independently of a repair or reconcile its own interrupted publication. */
+export function unresolvedCleanup(path: string, exceptRequest = "", action?: CleanupPreviewRequest["action"],
+  recovery?: CleanupCase): boolean {
+  const rows = openDb().prepare(`SELECT action, finished_at, result FROM worktree_cleanup_targets
+    JOIN worktree_cleanup_requests USING(request_id)
+    WHERE unresolved=1 AND request_id <> ? AND json_extract(result, '$.path')=?
+      AND json_extract(result, '$.outcome') IN ('running','uncertain')`).iterate(exceptRequest, path);
+  for (const row of rows) {
+    if (action !== "recover" || row.finished_at == null) return true;
+    const prior = CleanupTargetResult.parse(JSON.parse(String(row.result)));
+    if (prior.outcome !== "uncertain") return true;
+    if (row.action === "repair") continue;
+    if (row.action !== "recover" || prior.archiveIds?.length !== 1 || !recovery?.submission) return true;
+    const archiveId = prior.archiveIds[0]!;
+    if (prior.caseId === recovery.caseId && archiveId === recovery.submission.archiveId) continue;
+    // Successful receipts can age out. Only the original job's verified publication
+    // releases other submissions at this path for their own independent reviews.
+    if (!new ArchiveCaptureStore().completedSubmissions(archiveId)
+      .some(job => matchesArchiveCase(job, path, prior.caseId))) return true;
+  }
+  return false;
 }
 
 function prune(now: number) {

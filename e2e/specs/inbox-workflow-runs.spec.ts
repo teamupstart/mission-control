@@ -4,7 +4,7 @@ import { connect } from "../fixtures/session-control.ts";
 import type { HomeDispatchInbox } from "../../src/shared/home-dispatch.ts";
 import type { WorkflowRunDetail } from "../../src/shared/workflow.ts";
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import type { LlmRunnerId } from "../../src/shared/llm.ts";
@@ -12,6 +12,7 @@ import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { tempDir } from "../../test/temp-root.mjs";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { api, seedOwedRun, seedRoundLimitedRun, seedScopedCommandStop } from "../fixtures/round-limited-run.ts";
 
@@ -357,6 +358,48 @@ test.describe("overdue waits", () => {
     await card(page).getByRole("button", { name: "Open run" }).click();
     await expect(page).toHaveURL(daemon.baseURL + "/#/runs/" + runId);
   });
+
+  test("a command still running past the threshold stays out of the Inbox until its work is lost", async ({ dashboard: page, daemon }) => {
+    const scratch = tempDir("mc-e2e-live-command-");
+    const gate = join(scratch, "release");
+    try {
+      await preview(daemon);
+      const { runId } = await seedOwedRun(page, daemon, undefined, true);
+      await api(daemon, "/api/workflows/config", {
+        liveEnabled: true, checksEnabled: true, repoAllowlist: [daemon.repo], kindWorkflowDefaults: { ship: null },
+        checkCommands: [{ repoRoot: daemon.repo, slot: "build",
+          // Removing scratch also ends the loop, so a failed assertion cannot leave it running.
+          command: ["sh", "-c", `while [ -d '${scratch}' ] && [ ! -f '${gate}' ]; do sleep 0.2; done`] }],
+      }, "PUT");
+      await api(daemon, `/api/workflow-runs/${runId}/resubmit`, { requestId: "held-command", resubmitUnchanged: true });
+      const detail = () => api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`);
+      const build = async () => (await detail()).attempts.filter(({ nodeId }) => nodeId === "build").at(-1)?.state;
+      await expect.poll(build, { timeout: 40_000 }).toBe("running");
+      await page.goto(daemon.baseURL + "/#/runs/" + runId);
+      // Two 15-second sweeps, each far past the 3-second threshold.
+      const until = Date.now() + 35_000;
+      while (Date.now() < until) {
+        expect((await detail()).summary.attention ?? null).toBeNull();
+        await page.waitForTimeout(1_000);
+      }
+      expect(await build()).toBe("running");
+      await expect(mark(page, 0)).toBeVisible();
+      await capture(page, "live-command-quiet");
+
+      writeFileSync(gate, "");
+      await expect.poll(async () => (await detail()).run.status, { timeout: 40_000 }).toBe("waiting_for_session");
+      // A run still marked running with no step behind it is what the card is for.
+      withDaemonDb(daemon, db => db.prepare(`UPDATE workflow_runs SET status = 'running',
+        current_phase = 'persona_review', gate_state_json = NULL WHERE id = ?`).run(runId));
+      await publish(daemon, runId);
+      await expect.poll(async () => (await detail()).summary.attention?.need, { timeout: 45_000 }).toBe("stall");
+      await mark(page, 1).click();
+      await expect(card(page)).toContainText("waiting for review for");
+      await capture(page, "lost-work-stall");
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
 });
 
 async function ledgerPreview(daemon: DaemonHandle, enabled = true) {
@@ -585,7 +628,9 @@ test("stage ledger hides recovery and failure evidence until current detail is a
     await route.fulfill(response);
   });
   const expectStatus = async (label: string) => {
-    await expect(selected.getByRole("status")).toHaveText(`Stage evidence · ${label}`);
+    const status = selected.getByRole("status");
+    await expect(status).toHaveCount(1);
+    await expect(status).toHaveText(`Stage evidence · ${label}`);
     await expect(selected).toContainText(cause!);
     await expect(progress).toHaveCount(0);
     await expect(evidence).toHaveCount(0);
@@ -785,9 +830,29 @@ test("a workflow receipt follows its submission and clears when the next Inbox a
 });
 
 test("one scoped exception grants the disclosed round, preserves the sibling and shows reduced coverage", async ({ dashboard: page, daemon }) => {
-  const { runId, bindingId } = await seedScopedCommandStop(page, daemon, true);
+  await preview(daemon);
+  await api(daemon, "/api/ui/config", {
+    alerts: { notifications: true, sound: false }, inbox: { workflowRuns: { alerts: "hard" } },
+  }, "PUT");
+  await page.addInitScript(() => {
+    const tags: string[] = [];
+    Object.defineProperty(window, "workflowNotificationTags", { value: tags });
+    window.Notification = class {
+      static permission = "granted";
+      static requestPermission = async () => "granted";
+      constructor(_title: string, options: NotificationOptions = {}) { tags.push(options.tag ?? ""); }
+      close(): void {}
+    } as unknown as typeof Notification;
+  });
+  await page.reload();
+  const { runId, bindingId, sessionId } = await seedScopedCommandStop(page, daemon, { requireGrant: true });
+  const workflowAlerts = () => page.evaluate((id) =>
+    (window as unknown as { workflowNotificationTags: string[] }).workflowNotificationTags.filter(tag => tag.includes(id)), runId);
   const path = `/api/workflow-runs/${runId}`;
   const detail = () => api<WorkflowRunDetail>(daemon, path);
+  const stopTag = `workflow-attention:${(await detail()).summary.attention?.stopKey}`;
+  await expect.poll(async () => (await workflowAlerts()).filter(tag => tag === stopTag)).toHaveLength(1);
+  const alertBaseline = await workflowAlerts();
   await mark(page, 1).click();
   const ledger = card(page).getByRole("region", { name: "Stage progress" });
   const skip = ledger.getByRole("button", { name: /^Skip .*build.* and rerun$/i });
@@ -795,6 +860,24 @@ test("one scoped exception grants the disclosed round, preserves the sibling and
   await expect(skip).toHaveAccessibleDescription("Queue the disclosed rerun and skip this member for the rest of the run");
   await expect(ledger).toContainText("Starts round 3 and grants one repair round");
   await expect(ledger).toContainText("Reduced coverage");
+  const session = (await api<Session[]>(daemon, "/api/sessions")).find(candidate => candidate.id === sessionId)!;
+  const client = await connect(daemon, session);
+  try {
+    const reply = await client.callTool({ name: "get_workflow_run", arguments: { runId } });
+    expect(reply.isError).not.toBe(true);
+    const content = reply.content as Array<{ type: string; text: string }>;
+    const read = JSON.parse(content.find(part => part.type === "text")!.text) as WorkflowRunDetail & {
+      attentionMoves: WorkflowAttentionMove[];
+    };
+    const described = read.attentionMoves.find(move => move.id === "skip-stage:build")!;
+    expect(described).toMatchObject({ label: await skip.textContent(), request: null, mode: "dashboard-only" });
+    await expect(ledger).toContainText(described.explanation!);
+    const member = read.stageLedger?.stages.flatMap(stage => stage.members).find(row => row.nodeId === "build");
+    expect(member?.failure?.reason).toBe("timeout");
+    await expect(ledger).toContainText(member!.failure!.description);
+  } finally {
+    await client.close();
+  }
   await capture(page, "stage-exception-offer");
 
   const forwarded = page.waitForResponse(response => response.url().endsWith(`${path}/skip-stage`));
@@ -802,10 +885,15 @@ test("one scoped exception grants the disclosed round, preserves the sibling and
   const reply = await forwarded;
   expect(reply.ok(), await reply.text()).toBe(true);
   const request = reply.request().postDataJSON();
-  await expect(page.getByRole("status").filter({ hasText: "Round 3 queued." })).toBeVisible();
+  const receipt = page.getByRole("status").filter({ hasText: "Round 3 queued." });
+  await expect(receipt).toBeVisible();
+  await expect(receipt).toHaveCount(1);
   await capture(page, "stage-exception-receipt");
   expect(await api(daemon, `${path}/skip-stage`, request)).toMatchObject({ idempotent: true });
+  await expect(receipt).toHaveCount(1);
+  await expect(mark(page, 0)).toBeVisible();
   await expect.poll(async () => (await detail()).run.status).toBe("completed");
+  expect(await workflowAlerts()).toEqual(alertBaseline);
 
   const finished = await detail();
   expect(finished.submissions.map(submission => submission.round)).toEqual([2, 3]);
@@ -827,12 +915,27 @@ test("one scoped exception grants the disclosed round, preserves the sibling and
 
 test("stage exception refuses a stale checkout without spending a round", async ({ dashboard: page, daemon }) => {
   const { runId, sessionId } = await seedScopedCommandStop(page, daemon);
+  const title = "ReleaseVerificationForTheServiceCatalogAndCustomerProvisioningIntegration".repeat(2);
+  withDaemonDb(daemon, db => db.prepare(`UPDATE workflow_definitions SET name = ?
+    WHERE id = (SELECT v.workflow_id FROM workflow_runs r JOIN workflow_versions v ON v.id = r.workflow_version_id WHERE r.id = ?)`).run(title, runId));
+  await publish(daemon, runId, "long-workflow-name");
+  // Zoom the existing dashboard at a phone-width viewport to exercise wrapping and focus together.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => { document.body.style.zoom = "1.25"; });
   await mark(page, 1).click();
-  const skip = card(page).getByRole("button", { name: /^Skip .*build.* and rerun$/i });
+  const selected = page.getByRole("region", { name: `Workflow run: ${title}` });
+  const skip = selected.getByRole("button", { name: /^Skip .*build.* and rerun$/i });
   await expect(skip).toBeVisible();
+  await expect(selected).toContainText(title);
+  expect(await selected.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await changeCheckout(daemon, sessionId);
-  await skip.click();
-  await expect(card(page).getByRole("alert")).toContainText("checkout or staged evidence changed");
+  await skip.focus();
+  await page.keyboard.press("Enter");
+  const alert = selected.getByRole("alert");
+  await expect(alert).toHaveCount(1);
+  await expect(alert).toContainText("checkout or staged evidence changed");
+  await expect(skip).toBeFocused();
+  await capture(page, "stage-exception-stale-at-zoom");
   const detail = await api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`);
   expect(detail.stageExceptions).toEqual([]);
   expect(detail.run.disabledNodeIds).toEqual([]);

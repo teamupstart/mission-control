@@ -53589,6 +53589,9 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   white-space: nowrap;
 }
 
+.inbox-workflow {
+  overflow-wrap: anywhere;
+}
 .workflow-ledger {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -53627,6 +53630,14 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 }
 .workflow-ledger-failure {
   margin-block-start: 5px;
+}
+.workflow-ledger-failure .btn {
+  max-inline-size: 100%;
+  white-space: normal;
+}
+.workflow-ledger-failure .btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
 }
 .workflow-ledger-failure details {
   margin-block-start: 6px;

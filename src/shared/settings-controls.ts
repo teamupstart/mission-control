@@ -1578,6 +1578,16 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("workflow-policy"),
   },
   {
+    id: "workflow-check-concurrency",
+    label: "Checks at once",
+    description: "How many local workflow checks (typecheck, lint, test) run at the same time across every run.",
+    category: "workflows",
+    anchor: "workflows/check-concurrency",
+    keywords: ["check", "checks", "concurrency", "parallel", "queue", "queued", "slot", "builds", "typecheck", "lint", "test", "coderabbit"],
+    kind: "jump",
+    backup: backupDomains("workflow-policy"),
+  },
+  {
     id: "workflow-auto-trust",
     label: "Trust repositories Claude Code starts in",
     description: "Add the repository a Claude Code session starts in to the Workflows allowlist.",

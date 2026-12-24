@@ -1413,3 +1413,114 @@ test("force removal is separate from the first blocked check, cancels and confir
   await shoot(dashboard, "force-history");
   expect(executions).toBe(1);
 });
+
+test("record repair preserves the missing submission through restart and publishes only a reviewed copy", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  const { validReportHtml } = await import("../../test/helpers/archive-fixture.ts");
+  const api = daemon.baseURL + "/api";
+  for (const id of ["inbox-title-bar", "worktree-cleanup-recovery"]) {
+    expect((await dashboard.request.put(api + "/feature-flags", { data: { kind: "flag", id, enabled: true } })).ok()).toBe(true);
+  }
+  const acquire = await dashboard.request.post(api + "/worktrees/manual/acquire", {
+    data: { repositoryPath: daemon.repo, label: "repair fixture" },
+  });
+  expect(acquire.status()).toBe(201);
+  const { path, leaseId } = await acquire.json();
+  expect(path.startsWith(daemon.home + "/")).toBe(true);
+  await daemon.shutdown();
+  const now = Date.now();
+  const archive = "de23ac16-6931-47cc-9ce8-a655151a6391";
+  const report = "docs/reports/notes/report.html";
+  const folder = join(daemon.home, "copy");
+  const repo = join(folder, "repo-01");
+  mkdirSync(join(repo, "docs/reports/notes"), { recursive: true });
+  writeFileSync(join(repo, report), validReportHtml());
+  const sentinel = join(path, "..", "untouched.txt");
+  writeFileSync(sentinel, "preserve");
+  git(daemon.repo, "worktree", "remove", "--force", "--force", path);
+  withDaemonDb(daemon, db => {
+    db.prepare(`INSERT INTO tasks (id,title,intent,kind,agent,repo_root,worktree_path,provider,
+      worktree_lease_id,status,created_at,updated_at,dispatched_at,completed_at,outcome)
+      VALUES ('notes','Deployment notes','notes','ship','claude',?,?,'mission',?,'done',?,?,?,?,'done')`)
+      .run(daemon.repo, path, leaseId, now, now, now, now);
+    db.prepare(`UPDATE worktree_slots SET state='quarantined',quarantine_category='state',quarantined_at=?,
+      quarantine_reason='prior PID missing',active_owner_kind='task',active_owner_key='notes:0',
+      task_claim_lease_id=active_lease_id,task_claim_dispatch=? WHERE active_lease_id=?`).run(now, now, leaseId);
+    db.prepare(`INSERT INTO archive_capture_jobs(operation_key,task_id,episode_id,status,producer_id,archive_id,
+      report_path,title,summary,files_json,supporting_json,tags_json,repos_json,attempts,created_at,updated_at)
+      VALUES ('notes:initial','notes','initial','failed','351ad947-82b3-478a-a5cf-6478ab695737',?,?,
+      'Deployment notes','Recovered submission',?,'[]','[]',?,231,?,?)`)
+      .run(archive, report, JSON.stringify([report, "notes.txt"].map(path => ({ repoSlot: "repo-01", path }))),
+        JSON.stringify([{ slot: "repo-01", label: "notes", root: path, primary: true, head: null }]), now, now);
+  });
+  await daemon.restart();
+  await dashboard.setViewportSize({ width: 1440, height: 960 });
+  await dashboard.goto(daemon.baseURL + "/#/fleet");
+  await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+  const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  const repair = card.getByRole("button", { name: "Review record repair" });
+  const dialog = dashboard.getByRole("dialog", { name: /Review (record repair|archive recovery)/ });
+  await repair.click();
+  await expect(dialog.getByText(/Slot .*lease/)).toBeVisible();
+  await expectContentClearsBorder(dialog);
+  await shoot(dashboard, "repair-review");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await repair.click();
+  await dialog.getByRole("button", { name: "Repair record" }).click();
+  await expect(repair).toHaveCount(0);
+  expect(readFileSync(sentinel, "utf8")).toBe("preserve");
+  expect(existsSync(path)).toBe(false);
+  const job = () => withDaemonDb(daemon, db => db.prepare(
+    "SELECT status,attempts,source_unavailable FROM archive_capture_jobs WHERE archive_id=?").get(archive));
+  expect(job()).toEqual({ status: "failed", attempts: 231, source_unavailable: "missing-checkout" });
+  expect(withDaemonDb(daemon, db => db.prepare("SELECT worktree_path,worktree_lease_id,outcome FROM tasks WHERE id='notes'").get()))
+    .toEqual({ worktree_path: null, worktree_lease_id: null, outcome: "done" });
+  await card.getByRole("button", { name: /Dismiss Worktree cleanup/i }).click();
+  await expect(card).toHaveCount(0);
+  await daemon.shutdown();
+  await daemon.restart();
+  await dashboard.goto(daemon.baseURL + "/#/settings/worktrees");
+  await dashboard.reload();
+  const history = dashboard.getByRole("region", { name: "Cleanup history" });
+  await expect(history).toContainText("Record repaired. No files deleted.");
+  await expect(history).toContainText(archive);
+  await expect(history).toContainText("Review archive recovery in Cleanup cases");
+  await dashboard.setViewportSize({ width: 390, height: 844 });
+  const recovery = dashboard.getByRole("region", { name: "Cleanup cases" }).getByRole("button", { name: "Review archive recovery" });
+  await recovery.click();
+  await expectContentClearsBorder(dialog);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await recovery.click();
+  const select = async () => {
+    await dialog.getByLabel("Recovered folder").setInputFiles(folder);
+    const confirmation = dialog.getByRole("checkbox");
+    await confirmation.hover();
+    await expect(dashboard.locator(".tooltip", { hasText: "Confirm the source of the selected files" })).toBeVisible();
+    if (process.env.MC_E2E_EVIDENCE === "1") {
+      await dashboard.screenshot({ path: `${EVIDENCE}recovery-confirmation.png`, animations: "disabled" });
+    }
+    await confirmation.check();
+    await dialog.getByRole("button", { name: "Review copy" }).click();
+  };
+  await select();
+  await expect(dialog.getByRole("alert")).toContainText("Copy could not be verified");
+  expect(job()).toEqual({ status: "failed", attempts: 231, source_unavailable: "missing-checkout" });
+  writeFileSync(join(repo, "notes.txt"), "evidence");
+  await dashboard.route("**/api/worktrees/inbox-cleanup/preview", route => route.abort("connectionreset"), { times: 1 });
+  await select();
+  await expect(dialog.getByRole("alert")).toContainText("Could not load the review. Check your connection and try again.");
+  await expect(dialog.getByRole("alert")).not.toContainText("Copy could not be verified");
+  expect(job()).toEqual({ status: "failed", attempts: 231, source_unavailable: "missing-checkout" });
+  await shoot(dashboard, "recovery-request-failed");
+  await dialog.getByRole("button", { name: "Review copy" }).click();
+  await expect(dialog.getByRole("button", { name: "Publish recovered copy" })).toBeVisible();
+  await shoot(dashboard, "archive-recovery-narrow");
+  await dialog.getByRole("button", { name: "Publish recovered copy" }).click();
+  await expect(history).toContainText("Original submission published and verified.");
+  await expect(history).not.toContainText("Review archive recovery in Cleanup cases");
+  expect(job()).toEqual({ status: "published", attempts: 231, source_unavailable: null });
+  expect(readFileSync(join(repo, report), "utf8")).toBe(validReportHtml());
+  await dashboard.setViewportSize({ width: 1440, height: 960 });
+  await history.scrollIntoViewIfNeeded();
+  await shoot(dashboard, "recovery-history");
+});

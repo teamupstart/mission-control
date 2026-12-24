@@ -84,7 +84,7 @@ export interface SweepFacts {
   /** Sizes measured for task checkouts before they were returned. */
   sizes: ReadonlyMap<string, number>;
   /** The pools, so a flagged slot can name its repository. */
-  pools?: readonly Pick<WorktreePoolRow, "id" | "mainCheckoutRoot">[];
+  pools?: readonly (Pick<WorktreePoolRow, "id" | "mainCheckoutRoot"> & { poolPath?: string })[];
 }
 
 /**
@@ -322,6 +322,7 @@ export function planRegisteredLeftovers(
 export interface WorktreeSweepDeps {
   recovery?: () => boolean;
   captures?: () => CaptureObligation[];
+  holdCapture?: Parameters<typeof classifyCleanupCases>[5];
   readProjection?: () => CleanupProjection | null;
   saveProjection?: (projection: CleanupProjection, legacy?: LegacyCleanupSnapshot) =>
     { projection: CleanupProjection; migrated: boolean };
@@ -468,6 +469,21 @@ export class WorktreeSweep {
     return Boolean(this.deps.recovery?.() && this.deps.enabled());
   }
 
+  recoveryTarget(id: string) {
+    return this.projection?.cases.find(issue => issue.id === id && issue.recovery.recoveryAction);
+  }
+
+  /** Include dismissed and paged cases that still offer copy import in Settings. */
+  recoverableArchivePaths() {
+    const paths = new Map<string, string>();
+    for (const { recovery, path } of this.projection?.cases ?? []) {
+      if (recovery.recoveryAction === "recover" && recovery.submission?.files.length) {
+        paths.set(recovery.submission.archiveId, path);
+      }
+    }
+    return paths;
+  }
+
   casePage(offset: number) {
     const cases = this.projection?.cases ?? [];
     return { issues: cases.slice(offset, offset + WORKTREE_CLEANUP_ISSUE_LIMIT),
@@ -595,7 +611,8 @@ export class WorktreeSweep {
       extras = await mergeInventory(extras, holding, { view, stuck }, true);
     }
     sink.drafts.push(...extras);
-    const classified = await classifyCleanupCases(sink.drafts, facts, this.deps.captures?.() ?? [], prior, this.pendingObservations);
+    const classified = await classifyCleanupCases(sink.drafts, facts, this.deps.captures?.() ?? [], prior, this.pendingObservations,
+      job => ticket === this.observation && this.recoveryEnabled() ? this.deps.holdCapture?.(job) ?? null : null);
     if (ticket !== this.observation || !this.recoveryEnabled()) return this.attentionState();
     // A newer inspection may overtake slow file previews. Chain its occurrences
     // from confirmed blockers without publishing any of the stale preview data.

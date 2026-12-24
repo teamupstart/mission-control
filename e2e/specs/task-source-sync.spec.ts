@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { expect, test } from "../fixtures/test.ts";
 import { taskSourcesRevision } from "../fixtures/task-sources.ts";
+import { routeSwitchable, type SwitchableRoute } from "../fixtures/switchable-route.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { Locator, Page } from "@playwright/test";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
@@ -568,13 +569,27 @@ function pendingReviews(count: number): SourceSyncReview[] {
   });
 }
 
+const scriptedSyncTest = test.extend<{ syncConfigRoute: SwitchableRoute }>({
+  syncConfigRoute: async ({ page, daemon }, provide) => {
+    const configRoute = await routeSwitchable(page, `${daemon.baseURL}/api/task-sources/config`);
+    try {
+      await provide(configRoute);
+    } finally {
+      // The page can still poll while the daemon stops. Pass new reads through and
+      // drain any in-flight rewrites before the daemon dependency tears down.
+      await configRoute.use(null);
+    }
+  },
+});
+
 async function openScriptedSyncQueue(
-  page: Page, daemon: DaemonHandle, queue: { reviews: SourceSyncReview[]; beforeRead?: () => Promise<void> },
+  { page, daemon, syncConfigRoute }: { page: Page; daemon: DaemonHandle; syncConfigRoute: SwitchableRoute },
+  queue: { reviews: SourceSyncReview[]; beforeRead?: () => Promise<void> },
   otherSource = false,
 ) {
   // Script only review state at the HTTP boundary. The built dashboard still owns
   // selection, chunking and refresh. The real resolver is exercised by the 39-item case.
-  await page.route("**/api/task-sources/config", async route => {
+  await syncConfigRoute.use(async route => {
     if (route.request().method() !== "GET") return route.continue();
     const response = await route.fetch();
     const view: TaskSourcesView = await response.json();
@@ -593,12 +608,12 @@ async function openScriptedSyncQueue(
   };
 }
 
-test("Sync review keeps its in-flight guard and partial result across source switches", async ({ page, daemon }) => {
+scriptedSyncTest("Sync review keeps its in-flight guard and partial result across source switches", async ({ page, daemon, syncConfigRoute }) => {
   const initial = pendingReviews(2);
   const accepted = initial[0]!;
   const stale = initial[1]!;
   const queue = { reviews: initial };
-  const { panel, selectAll, useSource, keepLocal } = await openScriptedSyncQueue(page, daemon, queue, true);
+  const { panel, selectAll, useSource, keepLocal } = await openScriptedSyncQueue({ page, daemon, syncConfigRoute }, queue, true);
   const directory = page.getByRole("list", { name: "Configured task sources" });
   const originalSource = directory.getByRole("button", { name: /^Sync test issues / });
   const otherSource = directory.getByRole("button", { name: /^Other issues / });
@@ -655,10 +670,10 @@ test("Sync review keeps its in-flight guard and partial result across source swi
   }]);
 });
 
-test("Sync review splits 101 versioned targets into two requests and shows an empty queue", async ({ page, daemon }) => {
+scriptedSyncTest("Sync review splits 101 versioned targets into two requests and shows an empty queue", async ({ page, daemon, syncConfigRoute }) => {
   const initial = pendingReviews(101);
   const queue = { reviews: initial };
-  const { panel, selectAll, useSource, keepLocal } = await openScriptedSyncQueue(page, daemon, queue);
+  const { panel, selectAll, useSource, keepLocal } = await openScriptedSyncQueue({ page, daemon, syncConfigRoute }, queue);
   const first = panel.getByRole("checkbox", { name: "Select Imported task 1", exact: true });
   await first.check();
   await expect(useSource).toBeEnabled();
@@ -760,7 +775,7 @@ test("Sync review keeps pending reviews visible but disables resolution when imp
   await expect(keepLocal).toBeDisabled();
 });
 
-test("Sync review waits for an applied queue refresh after a batch deadline during a settings save", async ({ page, daemon }) => {
+scriptedSyncTest("Sync review waits for an applied queue refresh after a batch deadline during a settings save", async ({ page, daemon, syncConfigRoute }) => {
   const time = new Date("2026-01-01T12:00:00Z");
   await page.clock.install({ time });
   await page.clock.pauseAt(new Date(time.getTime() + 1_000));
@@ -777,7 +792,7 @@ test("Sync review waits for an applied queue refresh after a batch deadline duri
   });
   const initial = pendingReviews(2);
   const queue = { reviews: initial };
-  const { panel, selectAll, useSource, keepLocal } = await openScriptedSyncQueue(page, daemon, queue);
+  const { panel, selectAll, useSource, keepLocal } = await openScriptedSyncQueue({ page, daemon, syncConfigRoute }, queue);
   const saveStarted = Promise.withResolvers<void>();
   const finishSave = Promise.withResolvers<void>();
   await page.route("**/api/task-sources/config", async route => {
@@ -829,13 +844,13 @@ test("Sync review waits for an applied queue refresh after a batch deadline duri
   await expect(keepLocal).toBeEnabled();
 });
 
-test("Sync review applies a slow post-batch read without a poll superseding it", async ({ page, daemon }) => {
+scriptedSyncTest("Sync review applies a slow post-batch read without a poll superseding it", async ({ page, daemon, syncConfigRoute }) => {
   const time = new Date("2026-01-01T12:00:00Z");
   await page.clock.install({ time });
   await page.clock.pauseAt(new Date(time.getTime() + 1_000));
   const initial = pendingReviews(2);
   const queue = { reviews: initial };
-  const { panel, selectAll, useSource } = await openScriptedSyncQueue(page, daemon, queue);
+  const { panel, selectAll, useSource } = await openScriptedSyncQueue({ page, daemon, syncConfigRoute }, queue);
   const releaseFirstRead = Promise.withResolvers<void>();
   const releaseLaterReads = Promise.withResolvers<void>();
   let reads = 0;
@@ -872,13 +887,13 @@ test("Sync review applies a slow post-batch read without a poll superseding it",
   }
 });
 
-test("Sync review refreshes after an unconfirmed batch and withholds remaining requests", async ({ page, daemon }) => {
+scriptedSyncTest("Sync review refreshes after an unconfirmed batch and withholds remaining requests", async ({ page, daemon, syncConfigRoute }) => {
   const time = new Date("2026-01-01T12:00:00Z");
   await page.clock.install({ time });
   await page.clock.pauseAt(new Date(time.getTime() + 1_000));
   const initial = pendingReviews(201);
   const queue: { reviews: SourceSyncReview[]; beforeRead?: () => Promise<void> } = { reviews: initial };
-  const { panel, selectAll, useSource, keepLocal } = await openScriptedSyncQueue(page, daemon, queue);
+  const { panel, selectAll, useSource, keepLocal } = await openScriptedSyncQueue({ page, daemon, syncConfigRoute }, queue);
   const release = Promise.withResolvers<void>();
   let readingAfterFailure = false;
   const requests: BatchRequest[] = [];

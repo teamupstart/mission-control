@@ -26,6 +26,7 @@ const {
   "GET /api/worktrees/inbox-cleanup/operations/:id": cleanupReceipt,
   "POST /api/worktrees/inbox-cleanup/cancel": cleanupCancel,
   "POST /api/worktrees/inbox-cleanup/preview": cleanupPreview,
+  "POST /api/worktrees/inbox-cleanup/recheck": cleanupRecheck,
   "POST /api/worktrees/inbox-cleanup/execute": cleanupExecute,
   "POST /api/task-sources/:id/sync/resolve": bulkSyncResolve,
   ...oracle
@@ -82,6 +83,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   assert.equal(cleanupReceipt, '404 {"error":"Cleanup recovery disabled"}');
   assert.equal(cleanupCancel, '403 {"error":"forbidden"}');
   assert.equal(cleanupPreview, '403 {"error":"forbidden"}');
+  assert.equal(cleanupRecheck, '403 {"error":"forbidden"}');
   assert.equal(cleanupExecute, '403 {"error":"forbidden"}');
   assert.equal(bulkSyncResolve, '404 {"error":"This feature is disabled.","feature":"task-source-sync-review"}');
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
@@ -364,8 +366,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/health advertises inbox-scout-reports-v1 for direct scout submissions to Inbox.
   // GET /api/inspector/status includes localReviewCapability for Local Inspector readiness.
   // Work streams Phase 3 adds POST /mcp/work-streams/list (401 without the MCP token).
+  // The Pi row in GET /api/setup/checks names "the Pi SDK runtime" instead of "Pi's Agent SDK runtime".
+  // The check concurrency setting adds `checkConcurrency: 2` to GET and PUT /api/workflows/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "f3a05f9d74a785e4c4f9c5c201310392f56e5174377305063accf970a3f26bee");
+    "74a1f7a487ebd8552edef811bd5922c000eef155d8c190a86928982d1ac0bf3d");
 });
 
 function sourceFiles(dir: string): string[] {

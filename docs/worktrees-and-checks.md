@@ -1113,6 +1113,37 @@ changes no files, leases, archive jobs or retry schedules. Use **Show in Inbox**
 **Cleanup cases** in Worktrees to bring a case back. Worktrees pages through all cases,
 including dismissed ones. Inbox shows up to 128 at once and advances as cases leave.
 
+**Repair a missing native slot.** Use **Check again** to refresh the case without
+running cleanup. When a terminal task's quarantined slot is missing and Git has no
+registration, open **Review record repair**. Check the repository, path, slot,
+lease and task position. Cancel leaves them unchanged. **Repair record** clears
+the slot and the matching task checkout reference in one database transaction.
+It preserves the task outcome, other positions, terminal resources and archive
+obligations. It deletes no files and reports no freed bytes.
+
+For a task with multiple repositories, the next successful scan after repair
+can start a fresh [retention window](#task-worktree-retention) for the remaining
+checkouts. They may occupy disk space longer, even if they were nearly due for
+cleanup. The default window is seven days. Mission Control tracks activity
+across all of a task's checkouts together. Once one disappears, the old record
+cannot prove the others stayed unchanged. Later scans leave the new deadline
+in place as long as the remaining checkouts stay unchanged.
+
+Missing or changed parents, a changed pool marker, a remaining Git registration,
+an unverified terminal, a competing owner or a different task attempt block the
+repair. Restore access or resolve the conflicting use before checking again.
+Do not recreate an empty worktree or prune unrelated registrations. After an
+interruption, inspect **Cleanup history** and the current task and slot. An
+uncertain repair blocks further checkout cleanup. You can still follow
+[archive recovery](archives.md#recovering-a-missing-submission) for each
+outstanding archive ID. Publishing the verified copy leaves the uncertain
+repair on record.
+
+The single-target actions `repair` and `recover` use the same preview, cancel,
+execute and operation lookup routes with independent, non-interchangeable
+consent. Turning off either preview gate cancels open reviews and removes these
+controls. Existing holds and history survive rollback and restart.
+
 The daemon keeps revisioned observations in `worktree_cleanup_projection` separately from
 the original sweep history. Case identity and generation identify observations only.
 The existing dismissal ledger compares the material occurrence and revision on each write,
@@ -2008,10 +2039,18 @@ Command did not run. The comparison reads both trees from objects in the main ch
 from the worktree, and measures from the merge base rather than the default branch's tip, so a
 lockfile the default branch changed after the branch was cut is not blamed on the change.
 
-**The check slot while claiming.** The daemon runs two check commands at once. An attempt whose
+**How many checks run at once.** The daemon runs at most `checkConcurrency` check commands at
+once across every run (Settings > Workflows > Check concurrency, default 2, range 1 to 16). A check
+beyond the limit is admitted, in the order it asked, as soon as the limit allows another to start. The limit is read live: a raise admits waiting checks within a second, and a
+lowering lets running checks finish before it holds new ones. A CodeRabbit review is not counted
+and takes no slot, because its work runs on the vendor's side. It is decided, run and retried
+without waiting for a slot, so a review skipped for a missing `.coderabbit.yaml` settles at once
+instead of queuing behind another run's test suite.
+
+**The check slot while claiming.** A counted check holds one of those slots. An attempt whose
 claim runs gives its check slot up for as long as the claim runs, and takes one again before
 anything else runs in its tree. A claim that may run for hours therefore never keeps another
-check queued, and a third check runs while two claim. A claim skipped on a matching fingerprint
+check queued, and another check runs while the others claim. A claim skipped on a matching fingerprint
 keeps its slot throughout. The order of the checks and the run-budget reservation taken before
 the lease are unchanged. A CodeRabbit review installs and runs nothing from the tree, so it takes
 its tree without a claim at all.

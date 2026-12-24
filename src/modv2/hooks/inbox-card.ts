@@ -191,6 +191,18 @@ export function withKeycap(card: InboxCard, cap: string, paneColumns: number): I
 const elsewhere = (row: { inThisRepo?: boolean; repoName?: string | null }): string | null =>
   row.inThisRepo === false && row.repoName ? plain(row.repoName) : null;
 
+function coverageLines(run: HomeDispatchInboxItem["run"], columns: number): PaneSpan[][] {
+  return coverageText(run).flatMap(value => wrap(value, columns).map(line => [span(line, "meta")]));
+}
+
+export function coverageText(run: HomeDispatchInboxItem["run"]): string[] {
+  if (!run?.coverageNotice) return [];
+  const counts = run.coverageCounts;
+  return [plain(run.coverageNotice), ...(counts ? [
+    `${counts.earned} earned · ${counts.carried} carried · ${counts.failed} failed · ${counts.skipped} skipped · ${counts.unrun} unrun`,
+  ] : [])];
+}
+
 /**
  * An active session: task type, model and time running, then its workflow's stages and rounds, then
  * its pull request and what failed.
@@ -211,7 +223,7 @@ export function sessionCard(item: HomeDispatchInboxItem, paneColumns: number, fi
     key: `session:${item.taskId}`,
     label: plain(item.title),
     heading: heading(glyphFor(item.state), item.title, columns),
-    lines: [[span(clip(facts, columns), "meta")], ...workflow, ...(rounds ? [rounds] : []), ...(history ? [history] : []), ...(prFailures ? [prFailures] : [])],
+    lines: [[span(clip(facts, columns), "meta")], ...workflow, ...coverageLines(item.run, columns), ...(rounds ? [rounds] : []), ...(history ? [history] : []), ...(prFailures ? [prFailures] : [])],
     attention: false,
     follow: { taskId: item.taskId, title: item.title },
   };
@@ -252,16 +264,15 @@ export function waitingOn(item: HomeDispatchInboxItem): PaneSpan {
 /** Lines of the question a Needs you card quotes, at most. The whole of it is one press away. */
 export const QUESTION_LINES = 2;
 
-function ledgerLines(ledger: NonNullable<NonNullable<HomeDispatchInboxItem["run"]>["stageLedger"]>, columns: number): PaneSpan[][] {
+export function stageLedgerText(ledger: NonNullable<NonNullable<HomeDispatchInboxItem["run"]>["stageLedger"]>): Array<{ value: string; role: PaneRole }> {
   const { progress, stages, unplaced } = ledger;
   const header = progress ? dotted([
     `${progress.completed} of ${progress.total} stages complete`,
     progress.current !== null ? `Stage ${progress.current + 1} of ${progress.total}` : null,
   ]) : `Stage progress unavailable · ${plain(ledger.phase.replaceAll("_", " "))}`;
-  const lines: PaneSpan[][] = [[span(header, "meta")]];
-  const add = (value: string, role: PaneRole) => {
-    lines.push(...wrap(plain(value), columns).map(line => [span(line, role)]));
-  };
+  const lines: Array<{ value: string; role: PaneRole }> = [];
+  const add = (value: string, role: PaneRole) => { lines.push({ value: plain(value), role }); };
+  add(header, "meta");
   const addMember = (member: (typeof unplaced)[number]) => {
     const failure = member.failure;
     if (failure) {
@@ -288,6 +299,8 @@ function ledgerLines(ledger: NonNullable<NonNullable<HomeDispatchInboxItem["run"
     for (const member of stage.members) addMember(member);
   }
   for (const member of unplaced) addMember(member);
+  if (ledger.exclusions?.length) add(`Current exclusions · ${ledger.exclusions.join(", ")}`, "meta");
+  if (ledger.skipUnavailable) add(`Skip unavailable · ${ledger.skipUnavailable}`, "plain");
   return lines;
 }
 
@@ -300,7 +313,7 @@ export function needsYouCard(item: HomeDispatchInboxItem, paneColumns: number, n
   const stop = !item.pending && item.run?.attention;
   const ledger = stop && item.run?.stageLedger;
   const ledgerStatus = stop && item.run?.stageLedgerState;
-  const stageEvidence = ledger ? ledgerLines(ledger, columns) : ledgerStatus
+  const stageEvidence = ledger ? stageLedgerText(ledger).flatMap(({ value, role }) => wrap(value, columns).map(line => [span(line, role)])) : ledgerStatus
     ? [[span(`Stage evidence · ${WORKFLOW_LEDGER_EVIDENCE_LABELS[ledgerStatus]}`, "meta")]] : [];
   const description = stop
     ? wrap(dotted([plain(ledger ? ledger.cause : stop.cause) + (stop.need === "stall" ? ` for ${durationLabel(now - stop.since)}` : ""), elsewhere(item)]), columns)
@@ -313,7 +326,7 @@ export function needsYouCard(item: HomeDispatchInboxItem, paneColumns: number, n
     label: `${plain(item.title)}, needs you`,
     heading: heading(glyphFor("waiting"), item.title, columns),
     lines: [...description, ...stageEvidence,
-      ...(item.run?.coverageNotice ? wrap(plain(item.run.coverageNotice), columns).map(line => [span(line, "meta")]) : []), ...(rounds ? [rounds] : []), ...(item.history ? [historyLine(item.history, columns)] : []), ...(question ? [[span(clip(plain(question), columns * QUESTION_LINES), "plain")]] : [])],
+      ...coverageLines(item.run, columns), ...(rounds ? [rounds] : []), ...(item.history ? [historyLine(item.history, columns)] : []), ...(question ? [[span(clip(plain(question), columns * QUESTION_LINES), "plain")]] : [])],
     attention: true,
     follow: { taskId: item.taskId, title: item.title },
   };

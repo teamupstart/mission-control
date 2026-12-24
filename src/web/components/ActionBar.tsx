@@ -276,6 +276,11 @@ export function ActionBar({
       showFlash({ text: "Clear the current draft before editing a queued message.", ok: false }, 3500);
       return;
     }
+    // This box has no room for chips, and recalling would drop the screenshots with the row.
+    if (latestEditable.images?.length) {
+      showFlash({ text: "This message carries screenshots. Edit it in the conversation's reply box.", ok: false }, 4500);
+      return;
+    }
     const result = await run("pending", () =>
       recallPendingTurnIntoDraft({
         client: api,

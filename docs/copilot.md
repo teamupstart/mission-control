@@ -589,6 +589,38 @@ draws no fallback row and the daemon refuses an override naming one. The fallbac
 described in [Model fallback](#model-fallback).
 Its conversation never continues in a terminal, where those tools would come back.
 
+**Pasted screenshots.** On Claude Code, Copilot cannot open a file, so a screenshot is never handed to
+it as a path. Pasting or dropping an image into its composer uploads the file to the daemon, and sending
+delivers it as native image content beside your words: the message carries the daemon's upload ids,
+the daemon resolves each to a file it issued (an unknown, expired or path-shaped id refuses the whole
+send) and the Claude Code driver encodes it as an image block. The `Read` restriction is unchanged.
+An image you attach to a queued message stays with it: **Edit** puts the words and the screenshot
+chips back in the composer, and the queued row reads "1 screenshot attached" until it is sent. A message
+carries at most eight images, and the composer says so when a ninth is pasted or dropped. A screenshot
+whose upload has expired (uploads are kept for a week) comes back as an unavailable chip, with your
+words intact. Send waits until each recalled screenshot is confirmed and until an unavailable one is
+removed (then attach it again if you still want it). Only a successful check from the daemon
+counts, so a failed or unanswered check leaves the chip unavailable. When a harness takes no images at all, the composer shows a
+reason on paste and attaches nothing. A Gemini (Antigravity) session is treated as taking images; if its
+agent declines them in its handshake, the message is refused at delivery and stays queued with that
+reason on the row, so **Edit** can remove the screenshot and keep the words.
+
+If you press **Edit** and the daemon's acknowledgement is lost, the composer cannot tell whether the
+queued row was removed. It restores your words and the screenshot from the row it holds and warns you
+to confirm the queued copy has disappeared before sending, because a send while the original is still
+queued delivers the message twice. This is the same for a message without a screenshot.
+
+How an image reaches a session is one harness capability, `imageInput`, per runtime
+(`imageInputFor` in `src/shared/harness-capabilities.ts`):
+
+| Value | Meaning | Used by |
+| --- | --- | --- |
+| `blocks` | The driver sends the pixels as native image content, so the agent needs no file access | Claude Code, Pi and Gemini sessions on the Agent SDK |
+| `path` | The image's absolute path goes into the prompt for the agent to open with its own file tools | Claude Code and Codex terminal sessions, Codex SDK sessions, Pi terminal sessions, and Factory Droid SDK sessions |
+| `none` | The harness takes neither, and the composer refuses the image with a visible reason instead of attaching it | Gemini and Factory Droid terminal sessions |
+
+Copilot's Codex fallback runs in a read-only sandbox that can read files, so it receives the path.
+
 **Cost.** Each launch runs one opening turn with the knowledge digest in its standing
 instructions, which is most of the tokens a launch spends. Copilot then wakes once a day, subject to any enabled active hours, for
 the check-in described in [The daily wake](#the-daily-wake): a few tool calls and a one-line

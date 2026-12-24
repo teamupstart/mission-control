@@ -1702,6 +1702,32 @@ test("a typed SDK drain refusal with the same owner keeps the message queued for
   assert.deepEqual(restarted.calls, [text]);
 });
 
+test("a typed prompt refusal raised after the acceptance callback releases the row with its reason", async (t) => {
+  const { PromptRefusedBeforeSubmit } = await import("../src/server/prompt-refusal.ts");
+  const f = sdkFixture("sdk-prompt-refused-before-submit", async () => {
+    throw new PromptRefusedBeforeSubmit("this agy does not accept images in a prompt, so the screenshot was not sent.");
+  });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  idle(f.registry, f.id);
+  f.manager.submit(f.id, "words with a refused screenshot");
+  await until(() => f.calls.length === 1 && listPendingTurns(f.key)[0]?.state === "queued", "the refusal to release the row");
+  assert.match(listPendingTurns(f.key)[0]?.lastError ?? "", /does not accept images/);
+});
+
+test("a queued message with screenshots is refused, not pasted as text, once its conversation is a terminal", async () => {
+  const f = terminalFixture("terminal-refuses-screenshots", async () => ({ ok: true, pasted: true, submitVerified: true }));
+  idle(f.registry, f.id);
+  f.manager.submit(f.id, "words with a screenshot", false, undefined, undefined, [{ uploadId: "shot.png", name: "shot.png" }]);
+  await until(() => f.registry.getSession(f.id)?.pendingTurns[0]?.lastError != null, "the terminal refusal");
+  assert.deepEqual(f.injected, []);
+  const turn = f.registry.getSession(f.id)?.pendingTurns[0];
+  assert.equal(turn?.state, "queued");
+  assert.match(turn?.lastError ?? "", /terminal, which cannot take screenshots/);
+  assert.equal(turn?.images?.length, 1);
+  f.manager.stop();
+  clearPendingTurns(f.key);
+});
+
 test("a typed SDK drain refusal after a conversation-owner change remains uncertain", async (t) => {
   const { LiveRunDraining } = await import("../src/server/live-run.ts");
   const f = sdkFixture("sdk-drain-owner-race", async () => {

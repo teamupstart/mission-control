@@ -20,6 +20,7 @@ const {
   "POST /api/workflow-runs/:id/cancel-and-publish": cancelAndPublish,
   "POST /api/workflow-runs/:id/skip-stage": skipStage,
   "GET /api/worktrees/inbox-cleanup/cases": cleanupCases,
+  "GET /api/uploads/:id": uploadThumbnail,
   "GET /api/worktrees/inbox-cleanup/force-choices": cleanupForceChoices,
   "GET /api/worktrees/inbox-cleanup/history": cleanupHistory,
   "GET /api/worktrees/inbox-cleanup/operations/:id": cleanupReceipt,
@@ -75,6 +76,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   assert.equal(cancelAndPublish, '409 {"code":"feature_disabled","error":"Workflow attention is disabled."}');
   assert.equal(skipStage, '503 {"error":"Workflow manager unavailable"}');
   assert.equal(cleanupCases, '404 {"error":"Cleanup inspection is disabled"}');
+  // The pasted-screenshot thumbnail route is pinned here so the historical digest still checks every other route.
+  assert.equal(uploadThumbnail, '404 {"error":"no such upload"}');
   assert.equal(cleanupForceChoices, '404 {"error":"Cleanup recovery disabled"}');
   assert.equal(cleanupHistory, '404 {"error":"Cleanup recovery disabled"}');
   assert.equal(cleanupReceipt, '404 {"error":"Cleanup recovery disabled"}');

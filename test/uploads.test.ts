@@ -157,3 +157,44 @@ test("uploads land inside the state dir, not wherever the caller fancied", () =>
   // And the dir is the daemon's own, alongside the db - not a world-writable temp.
   assert.ok(UPLOADS_DIR.startsWith(process.env.MISSION_HOME!), UPLOADS_DIR);
 });
+
+// ---- upload ids resolved for delivery as native image content (issue #2628) ----
+
+const { resolveUploadImages } = await import("../src/server/uploads.ts");
+
+test("resolveUploadImages: an id this daemon issued resolves to its file and media type", () => {
+  const saved = saveImageUpload(PNG, "Screenshot.png");
+  const resolved = resolveUploadImages([saved.uploadId]);
+  assert.ok(resolved.ok);
+  assert.deepEqual(resolved.images, [{ uploadId: saved.uploadId, path: saved.path, mediaType: "image/png" }]);
+  const jpeg = saveImageUpload(JPEG, "photo.jpg");
+  const both = resolveUploadImages([saved.uploadId, jpeg.uploadId, saved.uploadId]);
+  assert.ok(both.ok);
+  assert.deepEqual(both.images.map((image) => image.mediaType), ["image/png", "image/jpeg"]);
+});
+
+test("resolveUploadImages: an unknown id refuses the whole message", () => {
+  const saved = saveImageUpload(PNG, "known.png");
+  const resolved = resolveUploadImages([saved.uploadId, "never-issued-deadbeef.png"]);
+  assert.equal(resolved.ok, false);
+});
+
+test("resolveUploadImages: a client-supplied path, traversal or foreign file is never an id", () => {
+  const saved = saveImageUpload(PNG, "known.png");
+  for (const hostile of [
+    saved.path,
+    `../${saved.name}`,
+    "..",
+    "/etc/passwd",
+    "sub/dir.png",
+    "bad name.png",
+    "",
+  ]) {
+    assert.equal(resolveUploadImages([hostile]).ok, false, hostile);
+  }
+});
+
+test("resolveUploadImages: an upload past its TTL no longer resolves", () => {
+  const saved = saveImageUpload(PNG, "old.png");
+  assert.equal(resolveUploadImages([saved.uploadId], Date.now() + 8 * 24 * 60 * 60 * 1000).ok, false);
+});

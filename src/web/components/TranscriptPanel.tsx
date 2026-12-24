@@ -24,6 +24,9 @@ import { isFrozen, pausedAt } from "@shared/pause.ts";
 import type { ConversationView } from "@shared/protocol.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { withAttachments } from "@shared/attachments.ts";
+import { imageInputFor } from "@shared/harness-capabilities.ts";
+import { MAX_INJECT_IMAGES } from "@shared/protocol.ts";
+
 import { COMPOSER_UNAVAILABLE_TEXT, composerUnavailableSentence, messageBlockReason } from "@shared/pane.ts";
 import { pipelineDrivenSentence } from "@shared/pipeline.ts";
 import { liveActivity } from "@shared/session.ts";
@@ -108,6 +111,9 @@ import { agentAccentStyle } from "./session-bits.tsx";
 import {
   AttachmentStrip,
   readyAttachments,
+  readyImages,
+  imageRefusalFor,
+  recalledAttachments,
   revokeAttachments,
   useImageDrop,
   type PendingAttachment,
@@ -276,6 +282,9 @@ function useOffscreenInFlight(
   useEffect(() => () => watching.current?.observer.disconnect(), []);
   return offscreen;
 }
+
+/** How long a recalled screenshot may wait for the daemon to confirm it before it reads as unavailable. */
+const RECALL_CHECK_DEADLINE_MS = 8000;
 
 /**
  * Imperative surface the detail holds so the send shortcut can reach this panel's reply box.
@@ -704,7 +713,16 @@ export function TranscriptPanel({
    * in it" is a DOM read, and the dialog must not open on a value the box no longer has.
    */
   const [composerEditorText, setComposerEditorText] = useState<string | null>(null);
-  const drop = useImageDrop({ attachments, onChange: setAttachments, disabled: !canSend });
+  const imageMode = imageInputFor(session.agent, session.runtime);
+  const drop = useImageDrop({
+    attachments,
+    onChange: setAttachments,
+    disabled: !canSend,
+    // The daemon refuses a message naming more images than this, so stop at the cap on the chip.
+    ...(imageMode === "blocks" && { maxAttachments: MAX_INJECT_IMAGES }),
+    refusal: imageRefusalFor(imageMode),
+    onRefused: (reason) => showFlash({ text: reason, ok: false }, 5000),
+  });
 
   // The reply box is deliberately NOT conditioned on the transcript. Replying needs a
   // pane to paste into (`canSend`) and nothing else - the transcript is how you READ a
@@ -1441,17 +1459,26 @@ export function TranscriptPanel({
   async function send(): Promise<void> {
     const text = inputRef.current?.value.trim() ?? "";
     const ready = readyAttachments(attachments);
+    // Image blocks travel as upload ids beside the words; a path-reading agent gets the paths in them.
+    const images = imageMode === "blocks" ? readyImages(attachments) : [];
+    const imageCount = imageMode === "blocks" ? images.length : ready.length;
     // An image mid-upload has no path yet, and sending now would quietly leave it
     // out of the very prompt it was dropped on. The button says so; this guards the
     // Enter key, which doesn't.
     // `dialogOpen` is re-checked here and not only on the disabled textarea, because the
     // menu can open in the gap between reading the box and sending it. Everything else in
     // this guard is a nuisance if it slips; this one silently answers a question.
-    if (dialogOpen || drop.uploading || sending || (!text && ready.length === 0)) return;
+    if (dialogOpen || drop.uploading || sending || (!text && imageCount === 0)) return;
+    // A screenshot the daemon can no longer find is not dropped quietly: the words refer to it, so
+    // the send waits until the operator removes the chip or attaches it again.
+    if (imageMode === "blocks" && attachments.some((a) => a.status === "error")) {
+      showFlash({ text: "Remove the unavailable screenshot before sending.", ok: false }, 4000);
+      return;
+    }
     setSending(true);
-    const delivered = withAttachments(text, ready);
+    const delivered = imageMode === "blocks" ? text : withAttachments(text, ready);
     const command = composerAnswerCommand(inputRef.current?.value ?? "", readDraftPaste(sessionId, "reply"), delivered);
-    const r = await api.injectPrompt(sessionId, delivered, true, undefined, command, readDraftRecalled(sessionId, "reply"));
+    const r = await api.injectPrompt(sessionId, delivered, true, undefined, command, readDraftRecalled(sessionId, "reply"), images);
     setSending(false);
     if (r.ok) {
       const confirmation = sdkDeliveryConfirmation(r.delivery);
@@ -1507,6 +1534,23 @@ export function TranscriptPanel({
         markDraftRecalled(sessionId, "reply", turn.spokenWords !== undefined ? turn.id : undefined);
         input.focus();
         input.setSelectionRange(text.length, text.length);
+      },
+      restoreImages: (restored) => {
+        const chips = recalledAttachments(restored);
+        setAttachments(chips);
+        // An upload expires after a week. The chips wait as "uploading", which holds Send, until the
+        // daemon confirms each file; a gone one becomes an unavailable chip while the words are
+        // still here to keep, and Send stays held until it is removed.
+        for (const chip of chips) {
+          const settle = (fields: Partial<PendingAttachment>): void =>
+            setAttachments((current) => current.map((a) => (a.id === chip.id ? { ...a, ...fields } : a)));
+          // Fresh from the daemon, never the cache, and only a success confirms the file.
+          void fetch(chip.previewUrl, { method: "HEAD", cache: "no-store", signal: AbortSignal.timeout(RECALL_CHECK_DEADLINE_MS) }).then((res) => {
+            if (res.ok) settle({ status: "ready" });
+            else if (res.status === 404) settle({ status: "error", error: `${chip.name} has expired. Remove it, then attach it again.` });
+            else settle({ status: "error", error: `${chip.name} could not be checked. Remove it, then attach it again.` });
+          }).catch(() => settle({ status: "error", error: `${chip.name} could not be checked in time. Remove it, then attach it again.` }));
+        }
       },
     });
     setPendingAction(null);
@@ -2246,6 +2290,11 @@ export function PendingTurnView({
         </span>
       </div>
       <div className="turn-text">{turn.spokenWords ?? turn.text}</div>
+      {turn.images && turn.images.length > 0 && (
+        <div className="turn-text pending-turn-images">
+          {turn.images.length === 1 ? "1 screenshot attached" : `${turn.images.length} screenshots attached`}
+        </div>
+      )}
       <div className="pending-turn-actions">
         {inFlight && now !== undefined && (
           <span className="in-flight-age">Sent {sentAgo(turn.claimedAt ?? turn.updatedAt, now)} ago</span>

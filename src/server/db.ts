@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { CodeRabbitRecordSchema, type CodeRabbitRecord } from "./inspector/code-rabbit-state.ts";
 import type { CodeRabbitFinding, CodeRabbitSummary } from "@shared/code-rabbit.ts";
+import { InjectImageSchema } from "@shared/protocol.ts";
 import { TaskPlanInputsSchema, ManagedPlanPolicySchema, PlanIdentitySchema } from "@shared/managed-plans.ts";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import type {
@@ -119,6 +120,7 @@ import type {
   NoteDisposition,
   PaneDialogSummary,
   PendingTurn,
+  PendingTurnImage,
   PendingTurnState,
   PlanDecision,
   PlanDecisionAnswer,
@@ -593,7 +595,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 182: Ordinary worktree cleanup requests and their ordered per-target receipts.
 // 183: Run-scoped stage exception receipts and nullable execution failure classification.
 // 184: Missing-source holds and revision-bound submission digests on archive capture jobs.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 184;
+// 185: Screenshots on queued messages (`pending_turns.images_json`).
+export const CURRENT_DATABASE_SCHEMA_VERSION = 185;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4957,6 +4960,9 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
     addColumn(d, "operator_request_deliveries", "request_record_id", "TEXT");
     addColumn(d, "operator_request_deliveries", "request_fingerprints", "TEXT");
     addColumn(d, "pending_turns", "operator_fingerprint", "TEXT");
+    // Screenshots riding a queued message, as JSON `[{ uploadId, name }]`: the ids the daemon issued,
+    // never paths, so a recall can hand the chips back and delivery can resolve them again.
+    addColumn(d, "pending_turns", "images_json", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_operator_marker_waiting ON operator_request_deliveries(session_id) WHERE request_fingerprints IS NOT NULL AND request_record_id IS NULL");
     addColumn(d, "operator_request_deliveries", "native_turn_id", "TEXT");
     addColumn(d, "operator_request_deliveries", "cancelled_at", "INTEGER");
@@ -20312,6 +20318,22 @@ interface PendingTurnRow {
   delivery_mode: string;
   deadline_at: number | null;
   interrupt_attempted_at: number | null;
+  images_json?: string | null;
+}
+
+/** The images stored with a row, or none for a row that has no valid list. */
+function pendingTurnImages(json: string | null | undefined): PendingTurnImage[] {
+  if (!json) return [];
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((entry) => {
+      const image = InjectImageSchema.safeParse(entry);
+      return image.success ? [image.data] : [];
+    });
+  } catch {
+    return [];
+  }
 }
 
 const PENDING_TURN_STATE_SET = new Set<PendingTurnState>(["queued", "sending", "uncertain"]);
@@ -20328,6 +20350,7 @@ function rowToPendingTurn(row: PendingTurnRow): PendingTurn {
     ...(row.spoken_words != null && { spokenWords: row.spoken_words }),
     ...(row.answer_command != null && { answerCommand: !!row.answer_command }),
     ...(row.answer_choice != null && { answerChoice: !!row.answer_choice }),
+    ...(row.images_json ? (() => { const images = pendingTurnImages(row.images_json); return images.length > 0 ? { images } : {}; })() : {}),
     text: row.text,
     state,
     revision: row.revision,
@@ -20390,6 +20413,7 @@ export function createPendingTurn(input: {
   spokenWords?: string;
   spokenSessionId?: string;
   conversationIdentity?: string;
+  images?: readonly PendingTurnImage[];
   id: string;
   noteKey: string;
   text: string;
@@ -20422,9 +20446,9 @@ export function createPendingTurn(input: {
       .get(input.noteKey) as unknown as { seq: number };
     d.prepare(
       `INSERT INTO pending_turns
-         (id, note_key, seq, text, state, revision, created_at, updated_at, claimed_at, last_error, delivery_mode, deadline_at, spoken_words, conversation_identity)
-       VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, NULL, NULL, 'after-turn', NULL, ?, ?)`,
-    ).run(input.id, input.noteKey, row.seq, input.text, input.now, input.now, input.spokenWords ?? null, input.conversationIdentity ?? null);
+         (id, note_key, seq, text, state, revision, created_at, updated_at, claimed_at, last_error, delivery_mode, deadline_at, spoken_words, conversation_identity, images_json)
+       VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, NULL, NULL, 'after-turn', NULL, ?, ?, ?)`,
+    ).run(input.id, input.noteKey, row.seq, input.text, input.now, input.now, input.spokenWords ?? null, input.conversationIdentity ?? null, input.images?.length ? JSON.stringify(input.images) : null);
     if (input.operatorTarget) {
       // The outbox owns the operation ID until a confirmed handoff. A recall drops its
       // recipient binding with the row. Legacy and internally generated rows keep NULL.
@@ -20452,6 +20476,7 @@ export function createPendingTurn(input: {
       ...(input.operatorTarget?.answerChoice !== undefined && { answerChoice: input.operatorTarget.answerChoice }),
       ...(input.operatorTarget?.answerCommand !== undefined && { answerCommand: input.operatorTarget.answerCommand }),
       ...(input.spokenWords != null && { spokenWords: input.spokenWords }),
+      ...(input.images?.length && { images: [...input.images] }),
       text: input.text,
       state: "queued",
       revision: 0,

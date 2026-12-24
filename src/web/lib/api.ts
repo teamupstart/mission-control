@@ -4086,9 +4086,9 @@ export const api = {
     ),
   reattachQueue: (id: string, noteKey: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/queue/reattach`, { noteKey }),
-  /** Deliver a whole multi-line prompt as one bracketed-paste submission. */
-  injectPrompt: (id: string, text: string, buffer = true, answerAloud?: boolean, answerCommand?: boolean, recalledTurnId?: string) =>
-    post(`/api/sessions/${encodeURIComponent(id)}/inject`, { text, buffer, answerAloud, answerCommand, recalledTurnId }),
+  /** Submit a composer message: a multi-line prompt, with any screenshots it carries as image attachments. */
+  injectPrompt: (id: string, text: string, buffer = true, answerAloud?: boolean, answerCommand?: boolean, recalledTurnId?: string, images?: { uploadId: string; name: string }[]) =>
+    post(`/api/sessions/${encodeURIComponent(id)}/inject`, { text, buffer, answerAloud, answerCommand, recalledTurnId, ...(images?.length ? { images } : {}) }),
 
   // ---- Archives ----
 

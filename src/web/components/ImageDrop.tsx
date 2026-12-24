@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Attachment } from "@shared/attachments.ts";
+import type { ImageInputMode } from "@shared/harness-capabilities.ts";
 import { uploadImage } from "../lib/api.ts";
 import { captureFocusBookmark, restoreFocusBookmark } from "../tour/focus-containment.ts";
 import type { FocusBookmark } from "../tour/focus-containment.ts";
@@ -43,6 +44,36 @@ export interface PendingAttachment {
 /** The uploads that can actually be cited in a prompt - the rest aren't ready to send. */
 export function readyAttachments(list: readonly PendingAttachment[]): Attachment[] {
   return list.flatMap((a) => (a.upload ? [a.upload] : []));
+}
+
+/** What a composer tells the operator when its session's harness takes no images at all, or null. */
+export function imageRefusalFor(mode: ImageInputMode): string | null {
+  return mode === "none" ? "This agent cannot receive images, so the screenshot was not attached." : null;
+}
+
+/**
+ * The ready uploads a message delivers as native image content: the daemon-issued id and the
+ * name the chip shows. Ids, never paths - the daemon resolves them (`resolveUploadImages`).
+ */
+export function readyImages(list: readonly PendingAttachment[]): { uploadId: string; name: string }[] {
+  // The inject schema caps a display name at 200 characters; keep the tail, where the extension is.
+  return list.flatMap((a) => (a.status === "ready" && a.uploadId ? [{ uploadId: a.uploadId, name: a.name.slice(-200) }] : []));
+}
+
+/**
+ * Chips for images a recalled queued message was carrying. The bytes stay with the daemon, so the
+ * thumbnail is its upload route rather than a local blob.
+ */
+export function recalledAttachments(images: readonly { uploadId: string; name: string }[]): PendingAttachment[] {
+  return images.map((image) => ({
+    id: `att-recalled-${++seq}`,
+    name: image.name,
+    previewUrl: `/api/uploads/${encodeURIComponent(image.uploadId)}`,
+    // Not ready until the daemon has confirmed the file is still there (see `verifyRecalled`), so
+    // a send cannot race the check and cannot go out without a screenshot the words refer to.
+    status: "uploading" as const,
+    uploadId: image.uploadId,
+  }));
 }
 
 /**
@@ -91,6 +122,8 @@ export function useImageDrop({
   disabled = false,
   maxAttachments = Number.POSITIVE_INFINITY,
   windowTarget = false,
+  refusal = null,
+  onRefused,
 }: {
   attachments: PendingAttachment[];
   onChange: (next: PendingAttachment[]) => void;
@@ -99,6 +132,12 @@ export function useImageDrop({
   maxAttachments?: number;
   /** Let a transient mode accept the same drop anywhere in the browser window. */
   windowTarget?: boolean;
+  /**
+   * Why this surface cannot take images (its harness has no way to show them to the agent), or
+   * null. A paste or drop of an image is then refused with `onRefused` instead of attached.
+   */
+  refusal?: string | null;
+  onRefused?: (reason: string) => void;
 }): ImageDrop {
   const [dropping, setDropping] = useState(false);
   // Dragging over a child fires dragleave on the parent, so a boolean would flicker
@@ -129,8 +168,19 @@ export function useImageDrop({
       // window, not an attachment they meant - the daemon sniffs the bytes too, but
       // there's no reason to make the round-trip to learn that.
       const room = Math.max(0, maxAttachments - listRef.current.length);
-      const images = files.filter((f) => f.type.startsWith("image/")).slice(0, room);
-      if (disabled || images.length === 0) return;
+      const offered = files.filter((f) => f.type.startsWith("image/"));
+      const images = offered.slice(0, room);
+      if (disabled || offered.length === 0) return;
+      if (refusal) {
+        onRefused?.(refusal);
+        return;
+      }
+      // Say so when the cap turned images away: a chip that silently never appears reads as a
+      // lost paste, and the daemon refuses a message that names more than it can carry.
+      if (images.length < offered.length) {
+        onRefused?.(`A message can carry at most ${maxAttachments} images, so ${offered.length - images.length === 1 ? "one image was" : `${offered.length - images.length} images were`} not attached.`);
+      }
+      if (images.length === 0) return;
       const added = images.map<PendingAttachment>((file) => ({
         id: `att-${++seq}`,
         name: file.name || "pasted image",
@@ -155,7 +205,7 @@ export function useImageDrop({
         });
       });
     },
-    [disabled, maxAttachments, updateAttachments, patch],
+    [disabled, maxAttachments, refusal, onRefused, updateAttachments, patch],
   );
 
   const remove = useCallback(

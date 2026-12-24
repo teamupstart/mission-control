@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { extname, resolve } from "node:path";
 import type { PaneOption, PermissionMode, SdkSendDisposition, ThinkingLevel } from "@shared/types.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import { PromptRefusedBeforeSubmit } from "../../prompt-refusal.ts";
 import { agyBilling, type AgyBilling } from "./pricing.ts";
 import { opensPullRequest, pullRequestUrlsIn } from "@shared/pr-command.mjs";
 import { pullRequestEditRefusal } from "@shared/hook-bridge.mjs";
@@ -1051,11 +1052,11 @@ class GeminiSdkSession implements SdkSessionHandle {
   private async blocks(turn: SdkTurn): Promise<AcpContentBlock[]> {
     const images = turn.images ?? [];
     if (images.length && !this.config.imagesAccepted) {
-      throw new Error("this agy does not accept images in a prompt");
+      throw new PromptRefusedBeforeSubmit("this agy does not accept images in a prompt, so the screenshot was not sent. Edit the message to remove it.");
     }
     const encoded = await Promise.all(images.map((image) => imageBlock(image.path, image.mediaType)));
     // Text last, as the composer sends a pasted image followed by the sentence about it.
-    return [...encoded, { type: "text", text: turn.text }];
+    return turn.text.trim() ? [...encoded, { type: "text", text: turn.text }] : encoded;
   }
 
   /**

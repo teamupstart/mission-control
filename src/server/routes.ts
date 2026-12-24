@@ -567,11 +567,14 @@ import { isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches }
 import {
   capabilitiesFor,
   harnessOffersRuntime,
+  imageInputFor,
   interruptUnsupportedWhy,
   plainInteractiveDispatch,
   workQueueBlockedReason,
 } from "@shared/harness-capabilities.ts";
-import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS, type AgentType } from "@shared/types.ts";
+import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS, type AgentType, type PendingTurnImage } from "@shared/types.ts";
+import { readFileSync } from "node:fs";
+import { sniffRasterImageMimeType } from "@shared/images.ts";
 import {
   STANDING_INSTRUCTIONS_MAX_KEY_LENGTH,
   STANDING_INSTRUCTIONS_MAX_LENGTH,
@@ -892,7 +895,7 @@ import {
   resolveTaskRepoRoot,
 } from "./repos.ts";
 import { prepareTaskRepositories, resolveTaskRepositorySelector } from "./task-repository-preparation.ts";
-import { MAX_UPLOAD_BYTES, saveImageUpload } from "./uploads.ts";
+import { MAX_UPLOAD_BYTES, resolveImageUpload, resolveUploadImages, saveImageUpload } from "./uploads.ts";
 import {
   readSubmissionImageBody,
   WorkflowImageEvidenceError,
@@ -7331,10 +7334,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    * out as a voice request; any other caller's send is typed, as it always was.
    */
   function submitComposerMessage(manager: PendingTurnManager, c: Context, sessionId: string,
-    data: { text: string; answerAloud?: boolean; answerCommand?: boolean; recalledTurnId?: string }) {
+    data: { text: string; answerAloud?: boolean; answerCommand?: boolean; recalledTurnId?: string; images?: PendingTurnImage[] }) {
     const operator = sessionControlCallerRefusal(c) === null;
-    if (!operator || !data.recalledTurnId) return manager.submit(sessionId, data.text, operator, data.answerAloud, data.answerCommand);
-    const result = manager.submitRecalled(sessionId, data.text, data.recalledTurnId, data.answerAloud, data.answerCommand);
+    if (!operator || !data.recalledTurnId) return manager.submit(sessionId, data.text, operator, data.answerAloud, data.answerCommand, data.images);
+    const result = manager.submitRecalled(sessionId, data.text, data.recalledTurnId, data.answerAloud, data.answerCommand, data.images);
     // As the spoken deliverer does: queued speech can convert an open question now, not at its next poll.
     if (result.pendingTurn?.spokenWords !== undefined) reviews.tryFileForQueuedSpeech(sessionId);
     // A reply sent from a Reply, recalled and sent again, is still that Reply's answer: its new
@@ -7711,6 +7714,23 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!parsed.ok) return c.json({ error: parsed.error, pasted: false }, 400);
     const controller = sessionControlActor(c.req.raw)?.slice("session:".length);
     const origin = controller ? "session" : parsed.data.origin;
+    // Images are delivered as native content only through the operator's own editable outbox, and
+    // only to a session whose harness takes them. The client names uploads, never paths: each id is
+    // resolved here to a file this daemon issued, and any unknown or expired one refuses the send.
+    const attached = parsed.data.images ?? [];
+    if (!parsed.data.text.trim() && attached.length === 0) {
+      return c.json({ error: "message is empty", pasted: false }, 400);
+    }
+    if (attached.length > 0) {
+      if (origin !== "human" || !parsed.data.buffer || !pendingTurns || parsed.data.stack) {
+        return c.json({ error: "Images can only be attached to a message the operator sends from a composer.", pasted: false }, 400);
+      }
+      if (imageInputFor(session.agent, session.runtime) !== "blocks") {
+        return c.json({ error: "This session does not take image attachments as image content.", pasted: false }, 400);
+      }
+      const resolved = resolveUploadImages(attached.map((image) => image.uploadId));
+      if (!resolved.ok) return c.json({ error: resolved.error, pasted: false }, 400);
+    }
     const edit = parsed.data.proposeGoalAmendment;
     if (edit && !controller) return c.json({ error: "Only a verified controller can propose an amendment.", pasted: false }, 403);
     const amendment = edit && controller ? proposeGoalAmendment(registry, session, controller, parsed.data.text, edit) : null;
@@ -8131,6 +8151,19 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }
     },
   );
+
+  // An upload's bytes, so a recalled message can draw its screenshot chips again. Addressed by the
+  // id this daemon issued and resolved by `resolveImageUpload` alone, so no path can be named.
+  app.get("/api/uploads/:id", (c) => {
+    const upload = resolveImageUpload(c.req.param("id"));
+    if (!upload) return c.json({ error: "no such upload" }, 404);
+    const bytes = readFileSync(upload.path);
+    const mediaType = sniffRasterImageMimeType(bytes);
+    if (!mediaType) return c.json({ error: "no such upload" }, 404);
+    return new Response(new Uint8Array(bytes), {
+      headers: { "content-type": mediaType, "content-length": String(bytes.byteLength), "x-content-type-options": "nosniff", "cache-control": "private, max-age=3600" },
+    });
+  });
 
   app.post("/api/sessions/:id/focus", async (c) => {
     const session = registry.getSession(c.req.param("id"));

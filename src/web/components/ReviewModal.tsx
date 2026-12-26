@@ -410,9 +410,10 @@ export function ReviewCard({
     claim?: string,
   ) {
     if (writing.current) return;
-    const wantsConfirmation = action === "answer" && !!response && review.kind === "input"
-      && !selections?.every(answer => answer.chat) && !!(review.workflowDecisionEligible ?? review.snoozable)
-      && canAuthorizeWorkflowDecision();
+    // One definition of "asks the desktop to confirm" for the hold and the send: `asksWorkflowDecision`,
+    // plus what only an answer being sent can add. A "Chat about it" answer is never confirmed.
+    const wantsConfirmation = asksWorkflowDecision && action === "answer" && !!response
+      && !selections?.every(answer => answer.chat);
     // A daemon that reported it cannot confirm the click is not asked to: the answer goes to the
     // session in one step, as the note under the form says.
     const sendToSessionOnly = sessionOnly || (sessionOnlyByDaemon && !claim);

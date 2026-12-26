@@ -254,8 +254,13 @@ interface Playback {
   callSign?: string | null;
   /** When this line first waited for open dictation, for the handoff log line. */
   dictationWaitFrom?: number;
-  /** When Always-on speech first held this line back. Never restarted: the bound is per line. */
+  /**
+   * When Always-on speech first held this line back, moved on by each Cancel countdown since. Never
+   * restarted: the bound is per line.
+   */
   speechWaitFrom?: number;
+  /** When a Cancel countdown last stopped this line's speech clock. */
+  countdownFrom?: number;
   /** A call already offered this announcement to the held list (`holdAnnouncementsForCall`). */
   callHeld?: boolean;
   /** Why the manager ended it, for the playback log line. The first cause wins. */
@@ -806,9 +811,13 @@ export class VoiceSpeechManager {
   private awaitDictation(item: Playback): boolean {
     const dictation = this.deps.dictation?.();
     if (!dictation) return false;
-    if (dictation.speechCount) item.speechWaitFrom ??= this.deps.now();
+    const now = this.deps.now();
+    // A countdown holds the line under its own limit, so its time is not taken from the speech wait.
+    if (item.countdownFrom !== undefined && item.speechWaitFrom !== undefined) item.speechWaitFrom += now - item.countdownFrom;
+    item.countdownFrom = dictation.countdown ? now : undefined;
+    if (dictation.speechCount && !dictation.countdown) item.speechWaitFrom ??= now;
     if (!dictation.open && !(dictation.speechCount && this.speechWaitLeft(item) > 0)) return false;
-    item.dictationWaitFrom ??= this.deps.now();
+    item.dictationWaitFrom ??= now;
     return true;
   }
 

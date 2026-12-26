@@ -5174,9 +5174,9 @@ the operator that sentence. In Always-on:
   that keeps waiting: it stops reporting one unbroken stretch of speech after the capture limit plus
   30 seconds, and reports again after a quiet moment.
 - **A reply waits for the Cancel window.** While a message counts down, playback would close the
-  microphone and a spoken Cancel could not be heard. This wait ends when the countdown does and does
-  not use up the 30 seconds. During an Always-on conversation the call's own turn-taking applies
-  instead.
+  microphone and a spoken Cancel could not be heard. This wait ends when the countdown does. The 30
+  seconds stop while a countdown runs, even if you keep talking, and continue when it ends. During an
+  Always-on conversation the call's own turn-taking applies instead.
 - **A reply that starts anyway keeps the phrases you finished.** Once the 30 seconds are over the
   microphone closes for the reply. Phrases that ended before that moment are still decoded, posted
   and routed as usual. The daemon accepts them for up to 60 seconds under the grant the reply ended,

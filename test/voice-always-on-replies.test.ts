@@ -137,6 +137,38 @@ test("speech that never settles holds one reply for 30 seconds in total, across 
     /waitedMs=30000 dictationOpen=0 draining=0 speechOpen=1 waitExpired=true$/u);
 });
 
+test("a Cancel countdown takes nothing from the 30 seconds a reply waits for speech", async t => {
+  const h = fixture(t);
+  h.serve();
+  h.speech(1);
+  const job = await h.reply();
+  await h.advance(20_000);
+  h.store.setCancelWindowOpen(true, 10_000);
+  await h.advance(10_000);
+  assert.equal(job.state, "preparing", "20 seconds of speech and a 10 second countdown leave 10 seconds");
+  // The first message is still on screen past its countdown when a second one starts its own.
+  await h.advance(4000);
+  h.store.setCancelWindowOpen(true, 5000);
+  await h.advance(5000);
+  await h.advance(5999);
+  assert.equal(job.state, "preparing");
+  await h.advance(1);
+  assert.equal(job.state, "ready");
+});
+
+test("speech that starts inside a Cancel countdown gets its 30 seconds once the countdown ends", async t => {
+  const h = fixture(t);
+  h.serve();
+  h.store.setCancelWindowOpen(true, 4000);
+  h.speech(1);
+  const job = await h.reply();
+  await h.advance(4000);
+  await h.advance(29_999);
+  assert.equal(job.state, "preparing");
+  await h.advance(1);
+  assert.equal(job.state, "ready");
+});
+
 for (const listeningMode of ["always-on", "push-to-talk"] as const) {
   test(`an open Cancel window holds a reply back in ${listeningMode}`, async t => {
     const h = fixture(t, { listeningMode });
@@ -250,6 +282,20 @@ for (const [change, apply] of [
   });
 }
 
+test("a shared name that narrows to one agent and then moves to the other delivers nothing afterwards", async t => {
+  const h = fixture(t);
+  const [first, second] = [agent("Steve", "first"), agent("Steve", "second")];
+  h.setRoster([first, second]);
+  const grant = h.serve().captureRevision;
+  await h.advance(5000);
+  const finished = { startMs: h.now() - 3000, endMs: h.now() - 500 };
+  await h.reply();
+  h.setRoster([first]);
+  assert.equal(h.classify(grant, finished), "current", "the one agent left was always reachable");
+  h.setRoster([second]);
+  assert.equal(h.classify(grant, finished), "rejected");
+});
+
 test("a new agent joining the roster does not end the delivery of a finished phrase", async t => {
   const h = fixture(t);
   const grant = h.serve().captureRevision;
@@ -297,4 +343,34 @@ test("a form answer finished before a reply fills its form, and one the reply cu
   assert.equal(h.store.finishFormCapture(owner, grant, answered, randomUUID(), "Friday", undefined), true, "the form claims its answer");
   assert.deepEqual(phases(answered), ["start", "final"]);
   assert.equal(updates.at(-1)?.text, "Friday");
+});
+
+test("form reports still on their way when a reply starts do not withdraw a finished answer", async t => {
+  const h = fixture(t, {}, true);
+  const updates: FormCaptureUpdate[] = [];
+  t.after(h.store.subscribeFormCapture(update => { updates.push(update); return update.phase === "final"; }));
+  const grant = h.serve().captureRevision;
+  assert.ok(grant);
+  const stream = h.store.formCaptureDirective(owner)?.stream;
+  assert.ok(stream);
+  const report = (onsetUs: number, sequence: number, atUs: number, phase: "start" | "pause" | "words", text = "") =>
+    h.store.reportFormActivity(owner, grant, phase === "words" ? { stream, onsetUs, atUs, sequence, phase, text } : { stream, onsetUs, atUs, sequence, phase });
+  await h.advance(1000);
+  const answered = h.now() * 1000;
+  assert.equal(report(answered, 1, answered, "start"), true);
+  await h.advance(1000);
+  const unreported = h.now() * 1000;
+  await h.advance(1000);
+  const withdrawn = h.now() * 1000;
+  await h.reply();
+  await h.advance(1000);
+  assert.equal(report(answered, 2, withdrawn - 500_000, "words", "Friday"), true);
+  assert.equal(report(answered, 3, withdrawn + 250_000, "pause"), true, "the quiet after the answer ran past the reply's start");
+  assert.equal(h.store.finishFormCapture(owner, grant, answered, randomUUID(), "Friday", undefined), true);
+  assert.equal(updates.at(-1)?.phase, "final");
+  // Even a first report can be late, but none may show speech the reply cut off or was heard over.
+  assert.equal(report(unreported, 1, unreported, "start"), true);
+  assert.equal(report(unreported, 2, withdrawn + 1, "words", "Thursday"), false, "still speaking when the reply started");
+  assert.equal(report(withdrawn + 100, 1, withdrawn + 100, "start"), false, "begun after the reply");
+  assert.equal(report(1, 1, 1, "start"), false, "begun before the grant");
 });

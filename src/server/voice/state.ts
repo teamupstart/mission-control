@@ -260,6 +260,8 @@ interface RepliedOverGrant {
   readonly timingRevision: number;
   readonly ownerId: string;
   readonly issuedAt: number;
+  /** Host µs, when the listener reports form activity. */
+  readonly issuedHostUs?: number;
   /** Host µs. Speech that ended later may run into the reply, so it is never delivered. */
   readonly withdrawnAtUs: number;
   readonly binding: RosterBinding;
@@ -1000,10 +1002,19 @@ export class VoiceStateStore {
     if (!owner || !submitted || !this.ownsCapture(owner) || this.formCaptureCapability() !== "activity" ||
         this.formCaptures.stream !== sample.stream || sample.atUs > this.hostNowUs()) return false;
     const kind = this.speechCapture(submitted, sample.onsetUs, true);
-    const repliedOver = kind || sample.phase !== "invalidated" ? undefined : this.repliedOverGrant(owner, submitted);
+    const repliedOver = kind ? undefined : this.repliedOverGrant(owner, submitted);
     if (repliedOver) {
-      this.formCaptures.invalidateRevision(repliedOver.captureRevision, sample.onsetUs);
-      return true;
+      const { captureRevision, issuedHostUs, withdrawnAtUs } = repliedOver;
+      if (sample.phase === "invalidated") {
+        this.formCaptures.invalidateRevision(captureRevision, sample.onsetUs);
+        return true;
+      }
+      // A refused report makes the listener withdraw the whole answer, so one still on its way when the
+      // reply took the speaker is taken. A pause is dated after the quiet it reports, which can fall
+      // later although the answer was over. Words or speech dated later belong to an answer cut off.
+      if (issuedHostUs === undefined || sample.onsetUs < issuedHostUs || sample.onsetUs >= withdrawnAtUs ||
+          (sample.phase !== "pause" && sample.atUs > withdrawnAtUs)) return false;
+      return this.formCaptures.report(owner, captureRevision, JSON.stringify([owner, captureRevision, sample.onsetUs]), false, sample);
     }
     if (!kind) return false;
     const release = this.releasedCapture(submitted);
@@ -1153,6 +1164,7 @@ export class VoiceStateStore {
 
   /** `ms` bounds how long the countdown that just started can hold an Always-on reply back. */
   setCancelWindowOpen(open: boolean, ms = Infinity): void {
+    const counting = this.countdownOpen();
     if (open) {
       const until = this.deps.now() + ms;
       if (until > this.cancelWindowUntil) {
@@ -1166,9 +1178,11 @@ export class VoiceStateStore {
       this.cancelWindowUntil = 0;
       this.clearCancelWindowExpiry();
     }
-    if (this.cancelWindowOpen === open) return;
+    const changed = this.cancelWindowOpen !== open;
     this.cancelWindowOpen = open;
-    this.publish();
+    // A second countdown can start while a message past its own is still on screen. A waiting reply
+    // learns of it on a publish, and stops counting its speech wait.
+    if (changed || this.countdownOpen() !== counting) this.publish();
   }
 
   private clearCancelWindowExpiry() {
@@ -1220,8 +1234,11 @@ export class VoiceStateStore {
     const last = this.lastDirective;
     const sameSession = last && last.pushToTalkSession === state.pushToTalkSession && last.directive.conversation?.generation === generation;
     const sameInput = last && last.directive.captureSeconds === captureSeconds && last.directive.inputDevice === inputDevice;
-    // Every other reason to stop hearing the operator still ends a grant outright.
-    if (state.mode !== "listening" || generation || !granted || (last && (!sameSession || !sameInput))) this.repliedOverGrants = [];
+    const previousBinding = this.previousBinding ?? last?.binding;
+    const stepRebound = previousBinding !== undefined && !sameBinding(previousBinding, binding) && rosterRebound(previousBinding, binding);
+    // Every other reason to stop hearing the operator still ends a grant outright. A shared name that
+    // narrowed to one agent and then moved to the other reaches someone it did not a moment ago.
+    if (state.mode !== "listening" || generation || !granted || stepRebound || (last && (!sameSession || !sameInput))) this.repliedOverGrants = [];
     else if (this.repliedOverGrants.length) {
       this.repliedOverGrants = this.repliedOverGrants.filter(grant => sameBinding(grant.binding, binding) || !rosterRebound(grant.binding, binding));
     }
@@ -1250,9 +1267,7 @@ export class VoiceStateStore {
     // A connected Push-to-talk conversation is not routed by name: its hold goes to the conversation,
     // which binds a spoken switch command at onset and says aloud when it cannot switch.
     const conversing = target?.mode === "push-to-talk";
-    const previousBinding = this.previousBinding ?? last?.binding;
-    const rebound = !conversing && anchor !== undefined && ((!sameBinding(anchor, binding) && rosterRebound(anchor, binding)) ||
-      (previousBinding !== undefined && !sameBinding(previousBinding, binding) && rosterRebound(previousBinding, binding)));
+    const rebound = !conversing && anchor !== undefined && ((!sameBinding(anchor, binding) && rosterRebound(anchor, binding)) || stepRebound);
     this.previousBinding = binding;
     if (outstanding) this.holdRoster = rebound || anchor === undefined ? binding : rosterWithNewNames(anchor, binding);
     const previousLocal = sameSession && last.granted === granted && last.speechKey === speechKey &&
@@ -1311,7 +1326,7 @@ export class VoiceStateStore {
       const ownerId = this.captureListener()?.ownerId;
       if (ownerId) {
         this.repliedOverGrants = [...this.repliedOverGrants, { captureRevision: from, timingRevision: this.timingRevision, ownerId,
-          issuedAt: last.issuedAt, withdrawnAtUs: nowUs, binding: last.binding }].slice(-MAX_REPLIED_OVER_GRANTS);
+          issuedAt: last.issuedAt, issuedHostUs: last.issuedHostUs, withdrawnAtUs: nowUs, binding: last.binding }].slice(-MAX_REPLIED_OVER_GRANTS);
       }
     }
     this.timingRevision = sameCapture ? this.timingRevision + 1 : 0;

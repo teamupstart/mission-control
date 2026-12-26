@@ -5181,7 +5181,8 @@ the operator that sentence. In Always-on:
   microphone closes for the reply. Phrases that ended before that moment are still decoded, posted
   and routed as usual. The daemon accepts them for up to 60 seconds under the grant the reply ended,
   and only when the reply was the sole reason it ended: a mute, turning Voice off, or a change of
-  mode, input device, capture length, microphone permission or session still discards them.
+  mode, input device, capture length, microphone permission or session still discards them. So does a
+  name passing to another agent, or an agent's run being replaced by a new one.
 - **A sentence the reply cut off is never sent.** Its words are kept in Recently heard under the rule
   `cut-off` (“cut off by a spoken reply”), marked Not routed, with “Not sent: a spoken reply started
   before you finished. Say “send that to” and a name to resend it.”

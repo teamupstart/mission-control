@@ -265,6 +265,22 @@ interface RepliedOverGrant {
   /** Host µs. Speech that ended later may run into the reply, so it is never delivered. */
   readonly withdrawnAtUs: number;
   readonly binding: RosterBinding;
+  /** The run each agent had when the reply started, by agent key. */
+  readonly runs: ReadonlyMap<string, AgentRun>;
+}
+
+type AgentRun = Pick<SpokenName, "taskId" | "sessionId">;
+
+/**
+ * Whether an agent now has another run in place of the one in `before`. Always-on speech is meant for
+ * the run that was there. An idle agent starting one is not a replacement, and neither is a run ending.
+ */
+function runReplaced(before: ReadonlyMap<string, AgentRun>, roster: readonly SpokenName[]): boolean {
+  const differs = (was: string | null, now: string | null) => was !== null && now !== null && was !== now;
+  return roster.some(({ key, taskId, sessionId }) => {
+    const was = before.get(key);
+    return was !== undefined && (differs(was.taskId, taskId) || differs(was.sessionId, sessionId));
+  });
 }
 
 const MAX_REPLIED_OVER_GRANTS = 8;
@@ -1240,7 +1256,8 @@ export class VoiceStateStore {
     // narrowed to one agent and then moved to the other reaches someone it did not a moment ago.
     if (state.mode !== "listening" || generation || !granted || stepRebound || (last && (!sameSession || !sameInput))) this.repliedOverGrants = [];
     else if (this.repliedOverGrants.length) {
-      this.repliedOverGrants = this.repliedOverGrants.filter(grant => sameBinding(grant.binding, binding) || !rosterRebound(grant.binding, binding));
+      this.repliedOverGrants = this.repliedOverGrants.filter(grant => !runReplaced(grant.runs, state.roster) &&
+        (sameBinding(grant.binding, binding) || !rosterRebound(grant.binding, binding)));
     }
     // A hold is outstanding from key-down until its release can no longer be delivered. A served
     // direct grant can carry one the daemon has not heard of yet: the listener opens on the desktop's
@@ -1326,7 +1343,8 @@ export class VoiceStateStore {
       const ownerId = this.captureListener()?.ownerId;
       if (ownerId) {
         this.repliedOverGrants = [...this.repliedOverGrants, { captureRevision: from, timingRevision: this.timingRevision, ownerId,
-          issuedAt: last.issuedAt, issuedHostUs: last.issuedHostUs, withdrawnAtUs: nowUs, binding: last.binding }].slice(-MAX_REPLIED_OVER_GRANTS);
+          issuedAt: last.issuedAt, issuedHostUs: last.issuedHostUs, withdrawnAtUs: nowUs, binding: last.binding,
+          runs: new Map(state.roster.map(({ key, taskId, sessionId }) => [key, { taskId, sessionId }])) }].slice(-MAX_REPLIED_OVER_GRANTS);
       }
     }
     this.timingRevision = sameCapture ? this.timingRevision + 1 : 0;

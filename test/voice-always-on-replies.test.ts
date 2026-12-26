@@ -296,6 +296,28 @@ test("a shared name that narrows to one agent and then moves to the other delive
   assert.equal(h.classify(grant, finished), "rejected");
 });
 
+test("a finished phrase never reaches a new run that replaced the one it was meant for", async t => {
+  const resident = (taskId: string | null, sessionId: string | null): SpokenName =>
+    ({ ...agent("Luna"), key: "resident:luna", kind: "resident", taskId, sessionId, state: taskId ? "running" : "not-running" });
+  const cases: [string, SpokenName, SpokenName, "current" | "rejected"][] = [
+    ["new run", resident("run-1", "sdk:1"), resident("run-2", "sdk:2"), "rejected"],
+    ["new session", resident("run-1", "sdk:1"), resident("run-1", "sdk:2"), "rejected"],
+    ["idle agent starting", resident(null, null), resident("run-1", "sdk:1"), "current"],
+    ["run ending", resident("run-1", "sdk:1"), resident(null, null), "current"],
+  ];
+  for (const [change, before, after, expected] of cases) {
+    const h = fixture(t);
+    h.setRoster([agent("Steve"), before]);
+    const grant = h.serve().captureRevision;
+    await h.advance(5000);
+    const finished = { startMs: h.now() - 3000, endMs: h.now() - 500 };
+    await h.reply();
+    assert.equal(h.classify(grant, finished), "current", change);
+    h.setRoster([agent("Steve"), after]);
+    assert.equal(h.classify(grant, finished), expected, change);
+  }
+});
+
 test("a new agent joining the roster does not end the delivery of a finished phrase", async t => {
   const h = fixture(t);
   const grant = h.serve().captureRevision;

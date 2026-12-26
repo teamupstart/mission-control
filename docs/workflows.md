@@ -1732,8 +1732,14 @@ unconfirmed one. The voice form's "send it" is available only while the Send but
 send waits for the pending health read exactly as a click does. When the daemon has reported that it
 cannot confirm, the card refuses the spoken send itself, with no request to the daemon. It ends the
 voice fill, keeps the words in the field and says nothing was sent, and the button then sends them
-session-only. The note on a card that can be answered by voice says so beforehand. A spoken answer to
-a daemon that reported nothing still asks and can receive the refusal.
+session-only. The note on a card that can be answered by voice says so beforehand.
+
+When the daemon reported nothing, a spoken send stops one step later, still on the card. It reaches
+the desktop authorization check, and the shell arms a workflow decision only during a trusted click
+or dialog shortcut, which speech is not. The card shows "The desktop could not verify this answer"
+and sends nothing, so no request reaches the daemon and there is no 409. The words stay in the field.
+The button then submits them like any typed answer, which asks first as described above.
+
 When the same run moves between sessions, both reviewers receive eligible answers recorded
 after the original freeze while the answering session was attached. Returning to a session
 keeps its earlier attached answers and excludes answers from the gap.

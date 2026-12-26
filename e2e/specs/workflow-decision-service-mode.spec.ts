@@ -342,7 +342,11 @@ for (const order of ["the older read answers first", "the newer read answers fir
       await expect(send).toBeEnabled();
       await expect(note).toContainText("not recorded as a workflow decision");
     }
+    // Wait for the second response itself and for the page to apply it, so the checks below cannot
+    // pass in the gap before a stale answer has had its chance to replace the newest one.
+    const secondDone = page.waitForResponse((response) => response.url().endsWith("/api/health"));
     newer.resolve();
+    await secondDone;
     await settle(page);
     await expect(send).toBeEnabled();
     // The newest read said "not linked" whichever order they finished in, and the older "linked"
@@ -388,7 +392,10 @@ test("a health read that never answers times out, releases the hold, and Submit 
   // A daemon too busy to answer: the request is accepted and then nothing comes back. The page's own
   // three-second limit is what ends the wait, not anything the test releases.
   const neverAnswered = deferred();
+  // When the page's read began, so the limit is measured from there and not from later assertions.
+  let readStartedAt = 0;
   await page.route("**/api/health", async (route) => {
+    readStartedAt ||= Date.now();
     await neverAnswered.promise;
     await route.abort().catch(() => undefined);
   });
@@ -402,9 +409,11 @@ test("a health read that never answers times out, releases the hold, and Submit 
   // Held while the read is outstanding, then released by the timeout, not by an answer.
   await expect(send).toBeDisabled();
   expect(await armedClicks(page)).toBe(0);
-  const waited = Date.now();
   await expect(send).toBeEnabled({ timeout: 10_000 });
-  expect(Date.now() - waited).toBeGreaterThanOrEqual(1_000);
+  // The page's own three-second limit released it, not an answer: measured from the read's start,
+  // with slack for the route handler running just after the request began.
+  expect(readStartedAt).toBeGreaterThan(0);
+  expect(Date.now() - readStartedAt).toBeGreaterThanOrEqual(2_500);
   await expect(inbox.getByText("goes to the agent but is not recorded")).toHaveCount(0);
   await expect(answerField).toHaveValue("Typed while the daemon stayed silent.");
 

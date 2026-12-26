@@ -573,6 +573,55 @@ test("a spoken send is held while the daemon's answer is pending, then refused o
   await capture(dialog, "spoken-send-held-then-refused");
 });
 
+test("a spoken send is stopped before any request when the daemon's answer is re-read during its claim", async ({ dashboard: page, daemon }) => {
+  // The desktop bridge arms only during a trusted click, as the shell does.
+  await pretendToBeTheDesktopApp(page, { armOnlyDuringClick: true });
+  // The daemon says it can confirm a click at first. The test changes that answer while the spoken
+  // send is waiting on its claim, which is when the closure that started the send holds the old one.
+  let linked = true;
+  await page.route("**/api/health", async (route) => {
+    const body = await (await route.fetch()).json() as Record<string, unknown>;
+    await route.fulfill({ json: { ...body, workflowDecisionChannel: linked } });
+  });
+  let claimHeld = false;
+  let releaseClaim!: () => void;
+  const claimGate = new Promise<void>((done) => { releaseClaim = done; });
+  await page.route("**/api/voice/forms", async (route) => {
+    if (route.request().postDataJSON()?.kind !== "claim") return route.continue();
+    claimHeld = true;
+    await claimGate;
+    await route.continue().catch(() => undefined);
+  });
+  const session = await runningAgent(page, daemon, "Steve");
+  const id = await ask(daemon, session, "Allow this change?", { snoozable: true, workflowDecisionEligible: true });
+  const { dialog, say, posts } = await start(page, daemon);
+  await say("Inbox allow this update");
+  const answer = dialog.getByPlaceholder("Your answer…");
+  await expect(answer).toHaveValue("allow this update");
+  const send = dialog.getByRole("button", { name: "Send answer", exact: true });
+  await expect(send).toBeEnabled();
+  await expect(dialog.getByRole("note")).toHaveCount(0);
+
+  await say("send it");
+  await expect.poll(() => claimHeld).toBe(true);
+  linked = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  // The new answer has landed and the hold is over before the claim comes back.
+  await expect(dialog.getByRole("note")).toContainText("not recorded as a workflow decision");
+  await expect(send).toBeEnabled();
+  releaseClaim();
+
+  // Every read holds the Send button, which changes what the voice form offers, so the form stops
+  // the spoken send itself: the stale closure that started it never reaches `resolve`.
+  await expect(dialog.getByText("Voice submission stopped. Your draft is still open.")).toBeVisible();
+  await page.evaluate(() => new Promise<void>((done) => { requestAnimationFrame(() => requestAnimationFrame(() => done())); }));
+  expect(posts).toHaveLength(0);
+  expect(await armedClicks(page)).toBe(0);
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(answer).toHaveValue("allow this update");
+  expect((await review(daemon, id)).status).toBe("pending");
+});
+
 test("manual row selection sends the spoken radio choice once and leaves the other question pending", async ({ dashboard: page, daemon }) => {
   const session = await runningAgent(page, daemon, "Luna");
   const other = await ask(daemon, session, "Another question");

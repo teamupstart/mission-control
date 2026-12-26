@@ -559,9 +559,14 @@ test("a spoken send is held while the daemon's answer is pending, then refused o
   await expect(answer).toHaveValue("allow this update");
   await expect(dialog.getByRole("alert")).toHaveCount(0);
 
-  // Once the daemon has answered, the spoken send is available again and the card refuses it.
+  // Once the daemon has answered, the spoken send is available again and the card refuses it. The
+  // card reports the re-enabled action to the voice router, and a "send it" that arrives before the
+  // router has applied that report is dropped, so wait for the report to be acknowledged first.
+  const reported = page.waitForResponse((response) =>
+    response.url().endsWith("/api/voice/forms") && response.request().postDataJSON()?.kind === "edit");
   release();
   await expect(send).toBeEnabled();
+  await reported;
   await say("send it");
   const alert = dialog.getByRole("alert");
   await expect(alert).toContainText("A spoken answer cannot be sent while this daemon cannot confirm a workflow decision");

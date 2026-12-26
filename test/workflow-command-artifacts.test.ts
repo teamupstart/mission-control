@@ -1,9 +1,8 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { Dir, existsSync, mkdirSync, rmSync, truncateSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import { tempDir } from "./temp-root.mjs";
 import { retainedCommandSql } from "../src/server/workflows/lookup-queries.ts";
 
@@ -116,52 +115,51 @@ test("strips an ANSI sequence split across output pages", () => {
   assert.equal(second.nextCursor, null);
 });
 
-test("pages consecutive escape bytes without blocking the reader", () => {
-  // A synchronous reader regression cannot be interrupted by this worker's own timer.
-  if (process.env.MISSION_TEST_ESC_READER_CHILD !== "1") {
-    const childEnv: NodeJS.ProcessEnv = { ...process.env, MISSION_TEST_ESC_READER_CHILD: "1" };
-    // Start an independent test runner; keep the inherited isolation markers and preload.
-    delete childEnv.NODE_TEST_CONTEXT;
-    const child = spawnSync(process.execPath, [
-      "--test", "--test-name-pattern", "pages consecutive escape bytes",
-      "--import", "./test/setup-state.mjs", "--import", "tsx", fileURLToPath(import.meta.url),
-    ], {
-      env: childEnv,
-      encoding: "utf8",
-      // Loading the nested runner alone can take about 10 seconds on a busy CI host.
-      timeout: 30_000,
-      killSignal: "SIGKILL",
-    });
-    assert.equal(child.error, undefined, `reader child failed: ${child.error?.message}`);
-    assert.equal(child.status, 0, `${child.stdout}\n${child.stderr}`);
-    assert.match(child.stdout, /consecutive ESC paging assertions completed/);
-    return;
-  }
+// Generous against the reader's own work (milliseconds, even on an oversubscribed host) and short
+// enough that a reader which never returns fails the test instead of hanging the shard.
+const READER_WATCHDOG_MS = 10_000;
 
-  for (const [index, body] of [
-    "A\u001b\u001bBtail",
-    "ABC\u001b\u001b[31mD",
-    "ABC\u001b\u001b\u001bXtail",
-  ].entries()) {
+/**
+ * Runs synchronous reader work under V8's script watchdog. A timer on this thread cannot interrupt
+ * a reader that never returns, but the vm timeout fires from a separate thread and terminates the
+ * script together with every host function it called. Only `work` is timed, never fixture setup.
+ */
+function withinReaderWatchdog<T>(label: string, work: () => T): T {
+  try {
+    return runInNewContext("work()", { work }, { timeout: READER_WATCHDOG_MS }) as T;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ERR_SCRIPT_EXECUTION_TIMEOUT") throw error;
+    throw new Error(`${label}: the reader did not return within ${READER_WATCHDOG_MS} ms`, { cause: error });
+  }
+}
+
+test("pages consecutive escape bytes without blocking the reader", () => {
+  for (const [index, [body, expected]] of ([
+    ["A\u001b\u001bBtail", "ABtail"],
+    ["ABC\u001b\u001b[31mD", "ABCD"],
+    ["ABC\u001b\u001b\u001bXtail", "ABCXtail"],
+  ] as const).entries()) {
     const attemptId = `attempt-consecutive-esc-${index}`;
     const output = capture(attemptId, "run-consecutive-esc");
     output.push("stdout", Buffer.from(body));
     const stdout = output.finalize(true).find((artifact) => artifact.kind === "stdout")!;
-    let cursor: string | null = null;
-    let text = "";
-    let pages = 0;
-    do {
-      const page = service.read({
-        runId: "run-consecutive-esc", attemptId, artifactId: stdout.id, cursor,
-        limit: WORKFLOW_COMMAND_OUTPUT_LIMITS.readBytesMin,
-      });
-      text += page.text;
-      cursor = page.nextCursor;
-      assert.ok(++pages <= body.length, "paging must advance to the retained end");
-    } while (cursor !== null);
-    assert.equal(text, ["ABtail", "ABCD", "ABCXtail"][index]);
+    const text = withinReaderWatchdog(`body ${JSON.stringify(body)}`, () => {
+      let cursor: string | null = null;
+      let paged = "";
+      let pages = 0;
+      do {
+        const page = service.read({
+          runId: "run-consecutive-esc", attemptId, artifactId: stdout.id, cursor,
+          limit: WORKFLOW_COMMAND_OUTPUT_LIMITS.readBytesMin,
+        });
+        paged += page.text;
+        cursor = page.nextCursor;
+        assert.ok(++pages <= body.length, "paging must advance to the retained end");
+      } while (cursor !== null);
+      return paged;
+    });
+    assert.equal(text, expected);
   }
-  console.log("consecutive ESC paging assertions completed");
 });
 
 test("short writes are completed before retained byte counts are published", () => {

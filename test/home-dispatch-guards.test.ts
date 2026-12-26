@@ -367,8 +367,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Work streams Phase 3 adds POST /mcp/work-streams/list (401 without the MCP token).
   // The Pi row in GET /api/setup/checks names "the Pi SDK runtime" instead of "Pi's Agent SDK runtime".
   // The check concurrency setting adds `checkConcurrency: 2` to GET and PUT /api/workflows/config.
+  // GET /api/health reports `workflowDecisionChannel`, whether the daemon can ask the desktop shell to
+  // confirm a workflow decision (false here: the oracle's process was not started by the app).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "74a1f7a487ebd8552edef811bd5922c000eef155d8c190a86928982d1ac0bf3d");
+    "c83a64ab0201f49ab25290d4e0b59f40d6d44a9a5b9b222d5002eea9e49b42f3");
 });
 
 function sourceFiles(dir: string): string[] {

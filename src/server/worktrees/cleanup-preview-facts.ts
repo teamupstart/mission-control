@@ -1,5 +1,5 @@
 import { lstat, readdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import {
   WORKTREE_CLEANUP_COMMIT_SUBJECT_LIMIT, type WorktreeBlockingFile, type WorktreeUnpushedCommit,
 } from "@shared/worktree-automatic-cleanup.ts";
@@ -25,6 +25,7 @@ export interface ReadOnlyGitOptions {
 }
 
 export interface ReadOnlyGitResult {
+  timedOut?: boolean;
   ok: boolean;
   stdout: string;
 }
@@ -41,7 +42,7 @@ export async function runReadOnlyWorktreeGit(path: string, args: readonly string
       maxBuffer: options.maxBuffer ?? 1024 * 1024,
     });
     const ok = result.code === 0 && !result.outcomeUnknown && !result.overflowed;
-    return { ok, stdout: ok ? result.stdout : "" };
+    return { ok, stdout: ok ? result.stdout : "", ...(result.timedOut && { timedOut: true }) };
   } catch {
     return { ok: false, stdout: "" };
   }
@@ -160,4 +161,21 @@ async function listFolder(path: string, limit: number): Promise<WorktreeStatusPr
 async function regularFileBytes(root: string, relative: string): Promise<number | null> {
   const info = await lstat(join(root, relative)).catch(() => null);
   return info?.isFile() ? info.size : null;
+}
+
+// A persistent worktree lock protects the checkout. Only the index writer's
+// transient lock is contention. Never remove a lock or infer one from stderr.
+export async function ordinaryGitBlocker(path: string) {
+  const index = await runReadOnlyWorktreeGit(path, ["rev-parse", "--path-format=absolute", "--git-path", "index.lock"],
+    { timeoutMs: 5000 });
+  // This command reads metadata only. A timeout in a mutating command would
+  // instead leave an uncertain outcome.
+  if (index.timedOut) return "checkTimeout";
+  const lock = index.stdout.trimEnd();
+  if (!index.ok || !isAbsolute(lock) || !lock.endsWith("/index.lock")) return "inspection";
+  try {
+    return (await lstat(lock)).isFile() ? "gitBusy" : "inspection";
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : "inspection";
+  }
 }

@@ -21,6 +21,10 @@ import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { INBOX_DIRECT_ANSWERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { VOICE_CARD_FILL_FLAG } from "@shared/voice.ts";
 import { authorizeWorkflowDecision, canAuthorizeWorkflowDecision } from "../lib/session-control-authorization.ts";
+import {
+  useWorkflowDecisionChannel, WORKFLOW_DECISION_SESSION_ONLY_NOTE, WORKFLOW_DECISION_VOICE_NOTE,
+  WORKFLOW_DECISION_VOICE_REFUSAL,
+} from "../lib/workflow-decision-channel.ts";
 import { DiffView } from "./DiffView.tsx";
 import { PlanView } from "./PlanView.tsx";
 import { ChatGlyph, DecisionForm, decisionChoiceKey, toDecisionAnswers, type PlanVoiceSubmission } from "./PlanDecisions.tsx";
@@ -253,6 +257,11 @@ export function ReviewCard({
   // hints address.
   const asker = useAgentName(session ?? { name: "" });
   const question = review.kind === "input";
+  // An answer from the desktop app asks the shell to confirm the click so a bound workflow can
+  // count it as a decision (`resolve`). A daemon the app did not start cannot, and says so up front.
+  const asksWorkflowDecision = review.kind === "input" && !!(review.workflowDecisionEligible ?? review.snoozable)
+    && canAuthorizeWorkflowDecision();
+  const { unlinked: sessionOnlyByDaemon, checking: checkingDaemon } = useWorkflowDecisionChannel(asksWorkflowDecision);
   const foremanTriggerRef = useRef<HTMLButtonElement>(null);
   const decisions = reviewDecisions(review);
   const goalAmendment = review.goalAmendment;
@@ -401,11 +410,30 @@ export function ReviewCard({
     claim?: string,
   ) {
     if (writing.current) return;
+    const wantsConfirmation = action === "answer" && !!response && review.kind === "input"
+      && !selections?.every(answer => answer.chat) && !!(review.workflowDecisionEligible ?? review.snoozable)
+      && canAuthorizeWorkflowDecision();
+    // A daemon that reported it cannot confirm the click is not asked to: the answer goes to the
+    // session in one step, as the note under the form says.
+    const sendToSessionOnly = sessionOnly || (sessionOnlyByDaemon && !claim);
+    const asksDesktop = wantsConfirmation && !sendToSessionOnly;
+    // A spoken answer has no session-only send: the server refuses an unconfirmed one. So when the
+    // daemon has said it cannot confirm, refuse here, with no request, and leave the words in the
+    // field for the button. Sending it would be a failed attempt that is certain in advance. The
+    // voice fill ends with it, so the card stops inviting "send it" for a send it will refuse again.
+    if (wantsConfirmation && claim && sessionOnlyByDaemon) {
+      client?.close();
+      setErr(WORKFLOW_DECISION_VOICE_REFUSAL);
+      return;
+    }
+    // The shell arms a click only during the click itself, so this cannot wait for the daemon's
+    // answer. The send controls are held until it arrives (`checkingDaemon`); this is the backstop
+    // for a path that reaches here regardless, and it leaves the draft as it was.
+    if (asksDesktop && !claim && checkingDaemon) return;
     if (!claim) client?.close();
     setSessionOnlyConfirmation(null);
     let decisionRequestId: string | undefined;
-    if (action === "answer" && response && review.kind === "input" && !selections?.every(answer => answer.chat)
-        && (review.workflowDecisionEligible ?? review.snoozable) && !sessionOnly && canAuthorizeWorkflowDecision()) {
+    if (asksDesktop && response) {
       const requestId = crypto.randomUUID();
       if (!authorizeWorkflowDecision({ requestId, reviewId: review.id, decision: response })) {
         setErr("The desktop could not verify this answer. Try submitting it again.");
@@ -649,6 +677,7 @@ export function ReviewCard({
               </>
             ) : null
           }
+          holdSubmit={checkingDaemon}
           onDismiss={() => void resolve("dismiss", null)}
           onSubmit={(response, selections, submitId, claim) => resolve("answer", response, selections, submitId, false, claim)}
         />
@@ -689,7 +718,7 @@ export function ReviewCard({
                   <button
                     className="btn btn-primary"
                     data-dialog-default
-                    disabled={busy || !answer.trim()}
+                    disabled={busy || checkingDaemon || !answer.trim()}
                     onClick={() => void resolve("answer", answer.trim())}
                   >
                     Send answer
@@ -725,7 +754,7 @@ export function ReviewCard({
                   <button
                     className="btn btn-primary"
                     data-dialog-default
-                    disabled={busy || !answer.trim()}
+                    disabled={busy || checkingDaemon || !answer.trim()}
                     onClick={() => void resolve("answer", answer.trim())}
                   >
                     Send answer
@@ -787,6 +816,9 @@ export function ReviewCard({
       {voiceQuestion && !call?.target && !pendingAnswer && !client && <QuestionVoiceHint name={speaker} decision={directAnswers ? formDecisions?.[0] : decisions?.[0]}
         mode={speaker?.practice ? "practice" : cardFill ? "unnamed" : "named"} directAnswers={directAnswers} />}
       {voiceError && voiceError.id === revision && <p className="review-err">{voiceError.message}</p>}
+      {sessionOnlyByDaemon && <p className="review-note" role="note">
+        {WORKFLOW_DECISION_SESSION_ONLY_NOTE}{voiceQuestion && WORKFLOW_DECISION_VOICE_NOTE}
+      </p>}
       {err && (!sessionOnlyConfirmation || sendSessionOnly) && <p className="review-err" role="alert">{err}</p>}
       {sendSessionOnly && <Tooltip label="Send this answer to the session without recording a workflow decision">
         <button type="button" className="btn" disabled={busy} onClick={sendSessionOnly}>Send answer to session only</button>

@@ -12,10 +12,12 @@ import { join } from "node:path";
 import { fixtureSplitAnswer } from "./voice-split-answer.ts";
 
 import {
+  VOICE_CUT_OFF_HEADER,
   VOICE_FLAG,
   VOICE_FOCUS_UNCONFIRMED_HEADER,
   VOICE_LISTENER_PROTOCOL_VERSION,
   VOICE_LISTENER_ID_HEADER,
+  VOICE_SPEECH_OPEN_HEADER,
   type VoiceListenerDirective,
   type VoiceListenerHello,
   type VoiceState,
@@ -723,16 +725,19 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
       }
     }
   }
+  /** Finish a turn. `cutOff` marks it as the phrase the listener ended because a reply took the speaker. */
   const pendingTurn = (grant: string, startUs: number, onsetUs: number, capturedAt: number) => {
     const id = crypto.randomUUID();
-    return async (text: string) => {
+    return async (text: string, { endUs = voiceHostTimeUs(), cutOff = false } = {}) => {
       const response = await fetch(daemon.baseURL + "/voice/utterances?revision=" + grant, { method: "POST",
         headers: { ...headers, "x-voice-capture-start-host-us": String(startUs),
-          "x-voice-speech-start-host-us": String(onsetUs), "x-voice-capture-end-host-ms": String(Math.floor(voiceHostTimeUs() / 1000)) },
-        body: JSON.stringify({ id, text, capturedAt, backend: "fluidaudio" }) });
+          "x-voice-speech-start-host-us": String(onsetUs), "x-voice-capture-end-host-ms": String(Math.floor(endUs / 1000)),
+          ...(cutOff && { [VOICE_CUT_OFF_HEADER]: "1" }) },
+        body: JSON.stringify({ id, text, capturedAt, backend: interruption ? "fluidaudio" : backend }) });
       return (await response.json()).accepted;
     };
   };
+  let speechSeq = 0;
   let failure: unknown;
   const following = follow().catch(error => { if (!controller.signal.aborted) failure = error; });
   return {
@@ -762,6 +767,12 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
       const response = await post("/voice/listener/speech?revision=" + captureRevision, { phase: "start", speechStartUs: onset });
       if (!(await response.json()).accepted) throw new Error("Automatic onset refused");
       return pendingTurn(captureRevision, onset, onset, Date.now());
+    },
+    /** Report how many Always-on phrases have begun and not been posted, as the native listener does. */
+    async reportSpeech(open: number) {
+      const response = await fetch(daemon.baseURL + "/voice/listener/dictation", { method: "POST",
+        headers: { ...headers, [VOICE_SPEECH_OPEN_HEADER]: String(open) }, body: JSON.stringify({ open: 0, seq: ++speechSeq }) });
+      if (!(await response.json()).accepted) throw new Error("Speech report refused");
     },
     async sendRecordingTimings(limit?: number) {
       if (!recordingTimings) throw new Error("No held recording timings");

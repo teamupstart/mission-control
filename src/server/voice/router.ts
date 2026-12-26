@@ -536,7 +536,8 @@ export class VoiceRouter {
     private readonly speech?: { resolving?(): void; unsure(card: VoiceCard): void; stop(cardId: string): void;
       /** A voice focus moved the view: say who, when that is on. */
       focused?(target: SpokenName, background: boolean): void },
-    private readonly onCancelWindowChange?: (open: boolean) => void,
+    /** `ms` is how long a countdown that just started has left, with its transit allowance. */
+    private readonly onCancelWindowChange?: (open: boolean, ms?: number) => void,
     private readonly beginOnsetWindow?: (deadlineUs: number) => () => Promise<boolean> | undefined,
   ) {
     // A window that has gone cannot claim. Its request settles now, not at its timer.
@@ -832,7 +833,7 @@ export class VoiceRouter {
       this.sendAfterSpeech(id);
     }, duration + transit);
     item.timer.unref();
-    this.onCancelWindowChange?.(true);
+    this.onCancelWindowChange?.(true, duration + transit);
   }
 
   private cancelLatestAt(time: ActionTime, captureKey?: string, practice?: ReadonlySet<string>): string | undefined {

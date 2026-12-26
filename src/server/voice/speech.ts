@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { monitorEventLoopDelay, type IntervalHistogram } from "node:perf_hooks";
 import { conversationLine } from "./conversation-answer.ts";
-import { VOICE_SPEECH_STOP_UNCONFIRMED, type VoiceCapability } from "@shared/voice.ts";
+import { VOICE_ALWAYS_ON_SPEECH_WAIT_MS, VOICE_SPEECH_STOP_UNCONFIRMED, type VoiceCapability } from "@shared/voice.ts";
 import {
   VOICE_SPEECH_CONFIRM_LIMIT_MS, VOICE_SPEECH_END_MARGIN_MS, VOICE_SPEECH_PART_SYNTHESIS_ATTEMPTS, VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS,
   VOICE_SPEECH_PREPARE_LIMIT_MS, VOICE_SPEECH_STALL_GRACE_MS, VOICE_SPEECH_STALL_THRESHOLD_MS, VOICE_SPEECH_START_LIMIT_MS,
@@ -73,7 +73,9 @@ interface SpeechDeps {
    * accepts. Every spoken line waits while `open` holds and starts at `resume()`, so playback can
    * never cut off a message being dictated.
    */
-  dictation?(): { open: boolean; openCount: number; draining: number; countdown?: boolean };
+  dictation?(): { open: boolean; openCount: number; draining: number; countdown?: boolean;
+    /** Always-on phrases begun and not yet received. They hold one line back for a bounded total time. */
+    speechCount?: number };
   /**
    * The call sign to say before a speaker's line, or null for none: null unless the operator
    * turned on "Always say the agent's call sign" and the speaker has a name on the roster.
@@ -252,6 +254,8 @@ interface Playback {
   callSign?: string | null;
   /** When this line first waited for open dictation, for the handoff log line. */
   dictationWaitFrom?: number;
+  /** When Always-on speech first held this line back. Never restarted: the bound is per line. */
+  speechWaitFrom?: number;
   /** A call already offered this announcement to the held list (`holdAnnouncementsForCall`). */
   callHeld?: boolean;
   /** Why the manager ended it, for the playback log line. The first cause wins. */
@@ -798,11 +802,27 @@ export class VoiceSpeechManager {
     return true;
   }
 
-  /** Whether open dictation holds this line back, noting when it first did. */
+  /** Whether open dictation or Always-on speech holds this line back, noting when it first did. */
   private awaitDictation(item: Playback): boolean {
-    if (!this.deps.dictation?.().open) return false;
+    const dictation = this.deps.dictation?.();
+    if (!dictation) return false;
+    if (dictation.speechCount) item.speechWaitFrom ??= this.deps.now();
+    if (!dictation.open && !(dictation.speechCount && this.speechWaitLeft(item) > 0)) return false;
     item.dictationWaitFrom ??= this.deps.now();
     return true;
+  }
+
+  private speechWaitLeft(item: Playback): number {
+    return item.speechWaitFrom === undefined ? 0 : item.speechWaitFrom + VOICE_ALWAYS_ON_SPEECH_WAIT_MS - this.deps.now();
+  }
+
+  /** Put a line that must wait back in its place. `resume` prepares it again. */
+  private defer(item: Playback) {
+    this.clear(item);
+    item.started = false;
+    // Speech that never settles publishes nothing at the bound, so the line wakes itself.
+    const left = this.speechWaitLeft(item);
+    if (left > 0) this.arm(item, left, () => this.resume());
   }
 
   /** Start the first waiting line once nothing holds playback back (a released talk key). */
@@ -819,8 +839,7 @@ export class VoiceSpeechManager {
     if (announcement && !announcement.valid()) { item.cause ??= "invalid-before-start"; return this.finish(item, "stopped"); }
     if ((announcement && this.deps.holdAnnouncements?.()) || this.awaitDictation(item)) {
       // Not started: it keeps its claim and its place, and `resume` tries again on release.
-      item.started = false;
-      return;
+      return this.defer(item);
     }
     const target = this.deps.target(job.purpose, announcement?.voice);
     if (!target || (announcement && !announcement.valid())) {
@@ -903,11 +922,9 @@ export class VoiceSpeechManager {
     if ((announcement && this.deps.holdAnnouncements?.()) || this.awaitDictation(item)) {
       // The talk key went down, or dictation opened, during synthesis. Nothing was handed off: wait
       // for `resume`, which prepares again (the synthesizer's cache makes that cheap) and rechecks every policy.
-      this.clear(item);
       delete item.wav;
       job.durationMs = null;
-      item.started = false;
-      return;
+      return this.defer(item);
     }
     const current = this.deps.target(job.purpose, announcement?.voice);
     if (!current || !this.announced.has(current.instance) || current.voice.engine !== job.voice?.engine ||
@@ -940,13 +957,14 @@ export class VoiceSpeechManager {
     }
     job.holder = current.instance;
     const dictation = this.deps.dictation?.();
-    if (item.dictationWaitFrom !== undefined || dictation?.openCount) {
+    if (item.dictationWaitFrom !== undefined || dictation?.openCount || dictation?.speechCount) {
       // Never the words: only how long the line waited and what dictation was still open.
       console.warn(`[voice] speech handoff waited for dictation purpose=${job.purpose} ` +
         `waitedMs=${item.dictationWaitFrom === undefined ? 0 : this.deps.now() - item.dictationWaitFrom} ` +
         `dictationOpen=${dictation?.openCount ?? 0} draining=${dictation?.draining ?? 0}` +
         (dictation?.countdown ? " countdown=true" : "") +
-        (dictation?.openCount ? " waitExpired=true" : ""));
+        (dictation?.speechCount ? ` speechOpen=${dictation.speechCount}` : "") +
+        (dictation?.openCount || dictation?.speechCount ? " waitExpired=true" : ""));
     }
     item.handoff = this.handoffClock(false);
     job.state = "ready";

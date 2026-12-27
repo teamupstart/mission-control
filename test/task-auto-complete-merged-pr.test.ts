@@ -44,6 +44,8 @@ const prViewLog = join(root, "pr-view.log");
 process.env.FAKE_PR_VIEW_LOG = prViewLog;
 writeFileSync(prViewLog, "");
 process.env.PATH = `${binDir}${delimiter}${process.env.PATH ?? ""}`;
+// `gh` is looked up on the login shell's PATH first, so a PATH entry alone loses to an installed CLI.
+process.env.MISSION_GH_BIN = ghPath;
 
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager, mergedPublicationCoversCheckout } = await import("../src/server/tasks.ts");

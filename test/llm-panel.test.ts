@@ -187,9 +187,11 @@ test("every blurb is still PRINTED, once per row, not left to a tooltip", () => 
 test("every background job gets its own PROVIDER and MODEL control, named for the job", () => {
   const html = decoded(render());
   for (const job of defaultJobs) {
-    assert.ok(
+    // An original-provider job runs on each conversation's own provider, so it offers no pick.
+    assert.equal(
       html.includes(`aria-label="${LLM_JOB_SPECS[job].label} provider"`),
-      `${job} has no provider of its own`,
+      !LLM_JOB_SPECS[job].originalProviderOnly,
+      `${job}: a provider control exactly when the job can pick one`,
     );
     assert.ok(
       html.includes(`aria-label="${LLM_JOB_SPECS[job].label} model"`),
@@ -218,7 +220,7 @@ test("a job pinned to its own provider shows that provider selected, and its nei
   assert.match(goal, /<option value="codex" selected="">/, "the Goal row must show its own pick");
   // The other rows are untouched by a write that named one job - the failure that made the
   // old blanket clear-on-change unusable, asserted from the panel this time.
-  for (const job of defaultJobs.filter((j) => j !== "goal")) {
+  for (const job of defaultJobs.filter((j) => j !== "goal" && !LLM_JOB_SPECS[j].originalProviderOnly)) {
     const at = html.indexOf(`aria-label="${LLM_JOB_SPECS[job].label} provider"`);
     assert.ok(at > 0, `${job} lost its provider control`);
   }

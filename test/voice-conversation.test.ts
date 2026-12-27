@@ -488,7 +488,8 @@ test("a submission exception after outbox commit preserves acceptance and the co
   };
   assert.equal(call.accept(release, null), true);
   assert.deepEqual(rows, [["a", "Check the build."]]);
-  assert.equal(call.guidance("a", VOICE_TURN_PREFIX + release.utterance.id), conversationGuidance("Avery"));
+  // Focused Inbox, on by default, asks a conversation answer to say whether it covers everything.
+  assert.equal(call.guidance("a", VOICE_TURN_PREFIX + release.utterance.id), conversationGuidance("Avery", { covers: true }));
   assert.equal(call.guidance("a", release.utterance.id), null);
 });
 

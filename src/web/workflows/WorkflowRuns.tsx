@@ -2,7 +2,7 @@ import { WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_STAGE_LEDGER_FLAG_ID } from "@sh
 import { ArrowLeft, ArrowRight, X } from "lucide-react";
 import { Icon } from "../components/Icon.tsx";
 import { stageExceptionReceipt, workflowCoverageNotice } from "@shared/workflow-stage-exceptions.ts";
-import { judgeRepairSkipped } from "@shared/workflow-stage-status.ts";
+import { judgeRepairSkipped, queuedCheckFate } from "@shared/workflow-stage-status.ts";
 import { LocalInspectorReviewSchema } from "@shared/inspector-review.ts";
 import { workflowCommandName } from "@shared/workflow.ts";
 import {
@@ -4444,6 +4444,7 @@ export function WorkflowRunView({
         <RunPipeline
           version={version}
           statuses={statuses}
+          queuedFate={queuedCheckFate(detail, viewed?.id ?? null)}
           session={viewed
             ? submissionStatus(viewed, roundAttempts.some((attempt) => verdictOf(attempt)?.verdict === "fail"))
             : { tone: "waiting", label: "No submission yet" }}

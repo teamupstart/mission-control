@@ -81,7 +81,7 @@ A submitted answer follows the existing review history policy.
 
 ### Automatic Inbox summaries
 
-When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is enabled,
+When [Focused Inbox](attention-and-alerts.md#focused-inbox) (`focused-inbox`) is enabled,
 `ui.inbox.automaticSummaries` defaults on with an explicit operator-only opt-out in **Settings >
 Inbox** and at first exposure in the Inbox. It is separate from spoken routing consent and
 private announcement wording:

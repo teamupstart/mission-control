@@ -66,6 +66,10 @@ obligation:
    **Force remove selected…** appears separately from the ordinary check, including on its
    first failure. On current shared storage it stays disabled. Review each path and its
    blocker in Worktrees. A restart or a lost response never triggers a force retry.
+   Temporary checks show the next time, remaining attempts, **Retry now** and
+   **Stop retries**. Receipt changes refresh the existing case across windows.
+   Countdown ticks create no events. Dismissal stops future checks and keeps
+   results in Cleanup history. Reopening never replenishes the budget.
 12. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
    See [Did not start](#did-not-start). These rows are counted by the top bar's
    **did not start**, never in **to answer**.
@@ -200,8 +204,8 @@ The tool returns at once so the agent can carry on.
   [send a scout to Reports](archives.md#send-a-scout-to-inbox). Select it under **To read**
   to see the sandboxed page inline. Follow a captured link or use **Report and evidence**
   to switch files, including Markdown companions. **Expand report** opens a larger reader.
-  The preview also shows attached HTML and Markdown documents inline. Turning it off hides
-  the previews and preserves read state. **Open archive** still takes you to the saved scout.
+  The flag, on by default, also shows attached HTML and Markdown documents inline. Turning it off
+  under **Advanced** hides the previews and preserves read state. **Open archive** still takes you to the saved scout.
 - A report stays in **to read** until you press **Mark read**, reply to it, or start a follow-up
   task from it that is dispatched. Opening it, opening its document, publishing it, or opening
   the inbox does not clear it; Mission
@@ -691,6 +695,14 @@ messages, the label reads **Cancel run** for an active run or **Detach workflow*
 run. Detaching preserves the failed outcome. The daemon checks again when you click. These
 actions have no confirmation dialog.
 
+With [Workflow Inbox stage ledger](workflows.md#workflow-inbox-stage-ledger-preview) enabled,
+the selected card shows stage progress, recorded failure evidence and the exact scope and cost
+of an eligible rerun. While details load, or if the read fails or goes stale, the card announces
+the evidence status and waits for current details before offering actions. A refused action
+announces the reason and keeps focus on the control while it remains available. Acceptance
+announces the receipt and advances focus as the stop clears. Replaying the accepted request
+does not create another stop, Inbox row, desktop alert or count.
+
 When [Workflow infrastructure auto-retry](workflows.md#workflow-infrastructure-auto-retry-preview)
 is enabled, an eligible Persona pause stays out of the Inbox during its cool-off. If the run
 still needs help after retrying, its card names the Persona and the timeout or disconnect and
@@ -707,7 +719,10 @@ and Idle's **Stalled** section so it cannot ask twice. You can still open the ru
 Other idle work keeps its own rules.
 
 In **Settings > Inbox**, the workflow stall threshold defaults to 15 minutes. Choose a whole
-number from 5 to 240. Time the session spends working does not count toward a stall.
+number from 5 to 240. Time the session spends working does not count toward a stall. Neither
+does time a review step spends running or queued, so a long test command raises no card. A
+hung step is ended by its own time limit. You get a card if the step outlives that limit by the
+stall threshold, or if a run is under review with no step behind it.
 
 **Workflow desktop alerts** in the same panel defaults to **Off**. **Hard blocks** alerts for
 blocked and failed runs with a live stop and waits that need your action.
@@ -786,11 +801,11 @@ tab and in the Inbox mark's neutral unread-reports badge; use the Reports catego
 inbox. So on the first open after the upgrade that made the flag default-on, the unread reports of
 agents you had muted are listed again; dismiss them, or turn the Reports category off.
 
-### Focused Inbox (preview)
+### Focused Inbox
 
-Turn on **Focused Inbox** (`focused-inbox`) in **Settings > Feature flags** to manage Inbox volume
-and written detail from one place while keeping ordinary conversation answers and spoken answer
-length independent.
+**Focused Inbox** (`focused-inbox`) is on by default. It manages Inbox volume and written detail
+from one place while keeping ordinary conversation answers and spoken answer length independent.
+To turn it off, use **Settings > Feature flags > Advanced**.
 
 - **Quick access and return.** The Inbox header shows an **Inbox settings** button in both the
   title-bar and legacy Inbox layouts. Clicking it opens **Settings > Inbox** and offers **Return

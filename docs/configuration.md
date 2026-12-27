@@ -1294,7 +1294,7 @@ traversing directories.
 
 ## Focused Inbox preference
 
-With the `focused-inbox` preview enabled, `ui.inbox.writtenDetail` (`concise` by default, or
+With the `focused-inbox` flag on, as it is by default, `ui.inbox.writtenDetail` (`concise` by default, or
 `detailed`) and `ui.inbox.automaticSummaries` (`true` by default, with operator opt-out) are
 stored per machine inside the `ui` app-config record and backed up with the `ui` settings backup
 domain. Partial updates to `inbox.categories`, `inbox.writtenDetail`, and
@@ -1303,5 +1303,5 @@ omits `inbox.automaticSummaries` preserves an explicit local `false` opt-out. Th
 `MISSION_INBOX_SUMMARY_MODEL` environment variable overrides the model used by the
 `inbox-summary` job within each conversation's verified original provider (provider overrides are
 refused). See the [session settings inventory](session-settings-inventory.md) for session
-read/write access policy and [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) for
+read/write access policy and [Focused Inbox](attention-and-alerts.md#focused-inbox) for
 dashboard behavior.

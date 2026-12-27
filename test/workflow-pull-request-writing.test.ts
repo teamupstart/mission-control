@@ -1633,11 +1633,81 @@ test("Inspector can verify the pinned publication while the session is offline w
   const verify = () => writing.readback(binding, reviewed, pin, "https://github.com/owner/repo/pull/9", head);
   await assert.rejects(writing.read(session, { ...scope, operation: "publish" }), /active registered session/);
   assert.equal((await verify()).kind, "verified");
+  // After review the pin names the checkout, so a live session that moved does not change what is
+  // verified; GitHub read-back of the branch, head and base remains the proof.
   const reads = calls().length;
   session.gitRoot = tempDir("unrelated-checkout-");
-  await assert.rejects(verify(), /checkout could not be recovered/);
-  assert.equal(calls().length, reads);
+  assert.equal((await verify()).kind, "verified");
+  assert.ok(calls().length > reads);
+  await assert.rejects(writing.read(session, { ...scope, operation: "publish" }), /active registered session/);
 });
+
+/** Windows in which a still-registered session cannot name its checkout although the work has not moved. */
+const unanswerableSession: [string, (h: Harness, task: Task) => void][] = [
+  ["the daemon restarts and the session is rebinding", h => {
+    const episode = h.registry.workEpisodeForSession.bind(h.registry);
+    h.registry.workEpisodeForSession = (id: string) => {
+      const current = episode(id);
+      return current && { ...current, awaitingAgentRebind: true };
+    };
+  }],
+  ["the session is being reset", h => { h.registry.sessionResetInProgress = () => true; }],
+  ["the task is marked done after its pull request merges", (_h, task) => { task.status = "done"; }],
+];
+
+async function reviewedPublicationFixture(t: TestContext, name: string) {
+  const checkout = tempDir("pinned-publication-");
+  const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
+  git("init", "--quiet", "--initial-branch=feature");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--quiet", "--allow-empty", "-m", "Reviewed work");
+  git("remote", "add", "origin", "https://github.com/owner/repo.git");
+  const head = git("rev-parse", "HEAD");
+  allowFixtureCheckout(t, checkout);
+  const h = await harness(`pinned-publication-${name}-${randomUUID().slice(0, 8)}`,
+    { checkout, pullRequest: true, repositoryHeadOid: head, probeEvidence: true });
+  h.contentTree.oid = git("rev-parse", "HEAD^{tree}");
+  t.after(() => h.stop());
+  const task = { id: `pinned-publication-${name}`, kind: "ship", status: "running", repoRoot: checkout,
+    worktreePath: checkout, extraRepos: [], intent: "" } as unknown as Task;
+  t.mock.method(h.registry, "taskForSession", () => task);
+  const runId = await runToAction(h);
+  await waitFor(() => h.store.listDeliveries(runId).some(d => d.kind === "session_action" && d.state === "delivered"),
+    "publication was not delivered");
+  return { h, task, runId, checkout };
+}
+
+for (const [window, interrupt] of unanswerableSession) {
+  test(`after review the publication checks use the reviewed checkout while ${window}`, async t => {
+    const { h, task, runId } = await reviewedPublicationFixture(t, "direct");
+    const run = h.store.getRun(runId)!;
+    const binding = h.store.getBinding(run.bindingId)!;
+    const reviewed = h.store.latestSubmission(runId)!;
+    const { pullRequestScope: pin, pullRequestBase } = WorkflowContextSnapshotSchema.parse(reviewed.context);
+    assert.ok(pin && pullRequestBase, "the review pinned its checkout and base");
+    const writing = h.manager.pullRequestWriting;
+    const before = writing.publicationInstruction(binding, reviewed);
+    interrupt(h, task);
+    assert.ok(h.registry.getSession(h.sessionId), "the session is still registered");
+    assert.deepEqual(writing.reviewed(run, binding, reviewed), { kind: "reviewed", scope: pin });
+    assert.deepEqual(writing.reviewedPublicationCheckout(binding, reviewed)?.scope, pin);
+    assert.equal(writing.publicationInstruction(binding, reviewed), before);
+  });
+}
+
+for (const [window, interrupt] of unanswerableSession.filter(([window]) => !window.includes("reset"))) {
+  test(`a waiting Pull Request action is not blocked when ${window}`, async t => {
+    const { h, task, runId } = await reviewedPublicationFixture(t, "observer");
+    const attemptId = waitingActionAttemptId(h, runId);
+    interrupt(h, task);
+    h.adoptPr({ number: 105, key: "owner/repo#105", url: "https://github.com/owner/repo/pull/105" });
+    h.runActionTurn();
+    await h.manager.sweepSessionActions(SETTLED());
+    const attempt = h.store.getAttempt(attemptId)!;
+    assert.doesNotMatch(attempt.error ?? "", /checkout could not be recovered/);
+    assert.equal(attempt.state, "waiting");
+    assert.notEqual(h.store.getRun(runId)?.status, "blocked");
+  });
+}
 
 test("an adoption without a polled head still requires the reviewed tree and the correct branch", async t => {
   const checkout = tempDir("writing-unpolled-");

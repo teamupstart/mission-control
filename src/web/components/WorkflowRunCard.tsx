@@ -110,7 +110,7 @@ function LedgerMember({ member, actions }: { member: WorkflowLedgerMember; actio
     {skip && <div className="workflow-ledger-failure">
       <p>{skip.explanation}</p>
       <Tooltip label="Queue the disclosed rerun and skip this member for the rest of the run">
-        <button type="button" className="btn" disabled={actions.disabled}
+        <button type="button" className="btn" aria-disabled={actions.disabled}
           onClick={() => actions.execute(skip)}>{skip.label}</button>
       </Tooltip>
     </div>}
@@ -137,6 +137,7 @@ function StageLedger({ ledger, actions }: { ledger: WorkflowStageLedger; actions
         </li>;
       })}
     </ol>}
+    {ledger.skipUnavailable && <p>Skip unavailable · {ledger.skipUnavailable}</p>}
     {unplaced.length > 0 && <ul>{unplaced.map((member) => <LedgerMember key={member.nodeId} member={member} actions={actions} />)}</ul>}
   </section>;
 }

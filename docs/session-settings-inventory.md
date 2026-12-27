@@ -97,7 +97,7 @@ follow the dashboard's feature and build gates.
 | `standing-instructions-repositories` | 3 | Protected | Standing-instructions owner, repository-scoped launch instructions and removal |
 | `reports-guidance` | 2 | Protected | Free-form report guidance supplies tool instructions to future sessions across repositories. Edit it in Settings > Reports. |
 | `reports-muted` | 3 | Protected | ReportManager's per-author mute and unmute routes require the operator. |
-| `inbox-written-detail` | 3 | Protected | UI config `ui.inbox.writtenDetail` (`concise` or `detailed`), offered while the `focused-inbox` preview is on. Sessions can find and read it; only the operator can change it in Settings > Inbox because it changes Report writing guidance for future sessions. |
+| `inbox-written-detail` | 3 | Protected | UI config `ui.inbox.writtenDetail` (`concise` or `detailed`), offered while the `focused-inbox` flag is on. Sessions can find and read it; only the operator can change it in Settings > Inbox because it changes Report writing guidance for future sessions. |
 | `inbox-automatic-summaries` | 3 | Protected | UI config `ui.inbox.automaticSummaries` (`true` by default while `focused-inbox` is on, with operator opt-out). Sessions can find and read it; only the operator can change it in Settings > Inbox because enabling it releases eligible written Reply text to the verified original provider and can incur model usage. |
 | `inbox-sessionControl` | 2 | Read/write | UI config `inbox.categories.sessionControl`, offered while the `inbox-title-bar` flag is on |
 | `inbox-parkedMenus` | 2 | Read/write | UI config `inbox.categories.parkedMenus`, offered while the `inbox-title-bar` flag is on |
@@ -133,6 +133,7 @@ follow the dashboard's feature and build gates.
 | `foreman-intent-changes` | 3 | Status | Intent changes applied without the operator's click, behind the `editable-intent` flag. Revert goes through the session's intent edit route |
 | `workflow-live-delivery` | 3 | Protected | Workflow policy `liveEnabled` requires operator arming |
 | `workflow-judge-passes` | 2 | Read/write | Workflow policy `skipPassedJudges` |
+| `workflow-check-concurrency` | 2 | Read/write | Workflow policy `checkConcurrency` (1 to 16, default 2). It applies to a running daemon within a second and never stops a check already running. |
 | `workflow-allowlist` | 3 | Protected | Workflow policy `repoAllowlist` grants execution |
 | `workflow-auto-trust` | 3 | Protected | Workflow policy `autoTrustRepos` grants execution in every repository a Claude Code home session starts in |
 | `workflow-test-evidence` | 3 | Status | Workflow test proof readiness, no preference |

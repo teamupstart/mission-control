@@ -805,7 +805,7 @@ export function SettingsPage({
       case "skills":
         return <SkillsPanel state={skills} />;
       case "harnesses":
-        return <HarnessesPanel state={harnesses} setup={setup.view} />;
+        return <HarnessesPanel state={harnesses} setup={setup} />;
       case "tasks":
         return (
           <TaskSettingsPanel

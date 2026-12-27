@@ -25,6 +25,8 @@ const {
   "GET /api/worktrees/inbox-cleanup/operations/:id": cleanupReceipt,
   "POST /api/worktrees/inbox-cleanup/cancel": cleanupCancel,
   "POST /api/worktrees/inbox-cleanup/preview": cleanupPreview,
+  "POST /api/worktrees/inbox-cleanup/recheck": cleanupRecheck,
+  "POST /api/worktrees/inbox-cleanup/retry": cleanupRetry,
   "POST /api/worktrees/inbox-cleanup/execute": cleanupExecute,
   "POST /api/task-sources/:id/sync/resolve": bulkSyncResolve,
   ...oracle
@@ -79,6 +81,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   assert.equal(cleanupReceipt, '404 {"error":"Cleanup recovery disabled"}');
   assert.equal(cleanupCancel, '403 {"error":"forbidden"}');
   assert.equal(cleanupPreview, '403 {"error":"forbidden"}');
+  assert.equal(cleanupRecheck, '403 {"error":"forbidden"}');
+  assert.equal(cleanupRetry, '403 {"error":"forbidden"}');
   assert.equal(cleanupExecute, '403 {"error":"forbidden"}');
   assert.equal(bulkSyncResolve, '404 {"error":"This feature is disabled.","feature":"task-source-sync-review"}');
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
@@ -361,8 +365,15 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/health advertises inbox-scout-reports-v1 for direct scout submissions to Inbox.
   // GET /api/inspector/status includes localReviewCapability for Local Inspector readiness.
   // Work streams Phase 3 adds POST /mcp/work-streams/list (401 without the MCP token).
+  // The Pi row in GET /api/setup/checks names "the Pi SDK runtime" instead of "Pi's Agent SDK runtime".
+  // The check concurrency setting adds `checkConcurrency: 2` to GET and PUT /api/workflows/config.
+  // Focused Inbox is default-on: GET /api/reports/guidance adds `style` and `writtenDetail`, GET
+  // /api/llm/status lists `inbox-summary`, and POST /api/reports/:id/read-with-reply answers in the
+  // default build instead of 404.
+  // Updating Claude's cheap-tier default from claude-haiku-4-5 to claude-haiku-5-5 updates the
+  // default model reported in GET /api/foreman/status (triage) and GET /api/llm/status.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "f3a05f9d74a785e4c4f9c5c201310392f56e5174377305063accf970a3f26bee");
+    "780417f0de8aa8fb2b854d273425c8680661e2cfc9ffc3bffda178d090570ac7");
 });
 
 function sourceFiles(dir: string): string[] {

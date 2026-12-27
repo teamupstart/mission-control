@@ -1,3 +1,4 @@
+import { RecordRecovery } from "./RecordRecovery.tsx";
 import { createContext, useContext, useEffect, useState } from "react";
 import { CLEANUP_CASE_CLEARED } from "@shared/protocol.ts";
 import {
@@ -26,6 +27,7 @@ export function CleanupDetails({ issue }: { issue: WorktreeCleanupIssue }) {
     <span>{cleanupReasons[ordinaryCleanupBlocker(issue)]}</span>
     <span>{issue.repoRoot ?? "Repository unknown"}</span>
     <code>{issue.path || "Path unknown"}</code>
+    <RecordRecovery issue={issue} />
     {!issue.recovery.previewKnown && <span className="dim">Couldn’t check files or commits</span>}
     {issue.path && <Tooltip label="Copy the checkout path to the clipboard">
       <button className="wt-inbox-inline-link" type="button" onClick={() => void copy.copy(issue.path)}>

@@ -216,6 +216,12 @@ Turn the preview on and the pane uses the dashboard's verdict and ordered moves.
 shows the cause for hard blocks, owed waits, failures and stalls. Stalls come last and show
 the elapsed time from `run.attention.since`. Runs without a verdict offer nothing.
 
+With **Workflow Inbox stage ledger** on, Needs you shows stage progress and the exact redacted
+failure before the fix controls. A scoped skip names its member, any existing exclusions, the
+repository, the remaining-run lifetime and the round cost. Choose the named action once.
+The daemon answers with the queued, started or stopped receipt. When detail is missing or stale,
+the pane explains the missing evidence and withholds stale actions.
+
 - Each fix carries its `id`, `label` and `input`. Choose a runnable move once. For
   `grant-rounds`, choose a whole number within `grant.min` and `grant.max` or use `grant.suggested`.
 - Depending on the stop, moves include `continue`, `push`, `skip-judge`, `recover-evidence`,
@@ -231,7 +237,13 @@ the elapsed time from `run.attention.since`. Runs without a verdict offer nothin
 
 `POST /dispatch/workflow-fixes` runs one with `{ sessionId, taskId, runId, fixId, requestId }`
 taken from the inbox, plus `rounds` for a grant (the suggested count when left out) and
-`confirmPhrase` for a fix whose confirmation asks for a typed phrase. A fix is named only by the
+`confirmPhrase` for a fix whose confirmation asks for a typed phrase. A client that renders the
+scoped disclosure requests `fixContract=scoped-stage-v1` on the Inbox read and echoes the offer's
+`contract` on the POST. Omit `rounds` for a scoped fix because the offer fixes the round and budget.
+With a supported contract, any supplied `rounds` value returns HTTP 400 with `bad_count`, including
+a whole number or `null`. An absent or unknown contract leaves the offer read-only. Clients that
+read a scoped offer without the contract also leave it read-only. The CLI continues to refuse
+workflow fix mutations. A fix is named only by the
 identity the daemon offered, so a client never builds a request of its own. The call has exactly
 the dashboard's effect. A refusal is `{ code, error }` with the `error` in plain English, and
 nothing is changed:
@@ -240,19 +252,25 @@ nothing is changed:
 | --- | --- | --- |
 | `stale` | 409 | The offer was read at an earlier stop, or the run was fixed elsewhere since. Read the inbox again. |
 | `not_offered` | 403, 404, 409 | The fix, run or request id is not on offer for this run and task. A 409 means the request id already ran a different fix, or belongs to another task or session. |
+| `client_update_required` | 403 | The session client did not send the scoped fix contract. |
 | `dashboard_only` | 403 | The move needs a dashboard link or evidence composer, or is dashboard-only in the legacy offer. |
 | `outside_repository` | 403 | The task is not in the calling session's repository. |
-| `bad_count` | 400 | A grant's `rounds` is not a whole number from `min` to `max`. |
+| `bad_count` | 400 | A grant supplies a `rounds` value other than a whole number from `min` to `max`, or a scoped fix supplies any `rounds` value. |
 | `phrase_required` | 403 | The exact confirmation phrase was not sent. |
 | `refused` | 400, 403, 404, 409, 503 | The call was refused before any fix was considered or the workflow itself refused it. 400 or 403: the caller could not be resolved (no session or repository named, or an unregistered session), is the command line, or has no registered session. 404 or 409: the workflow reported the run missing (404) or refused the fix (409). 503: the workflow manager is unavailable. |
 
-Sending the same request again returns the first result with `idempotent: true` and applies
-nothing more, even when the repeat asks for another count. The daemon replays the original
-result from the headless `recovery_move` event or a legacy `headless_fix_run` record. A request
-another surface applied is `stale`. See [recovery from a headless client](workflows.md#recovery-from-a-headless-client).
-Only a registered home session runs a fix; the command line and `mctl` do not.
+Sending the same request again returns `idempotent: true`. A scoped replay reads the
+persisted reservation and its current receipt. Replaying can resume an interrupted reservation,
+with the same round and grant. Other fixes replay the original result from `recovery_move` or
+the legacy `headless_fix_run` record, even when a repeat asks for another count. For those
+fixes an id applied by another surface is stale. See
+[recovery from a headless client](workflows.md#recovery-from-a-headless-client).
+Only a registered home session runs a fix. The command line is report-only.
 
-The [v2 mod's inbox pane](#the-v2-mods-inbox-pane) runs these from the keyboard: the grant, with a count it can change, and any other fix marked `runnable`. A fix marked `runnable: false` still needs the dashboard, and the pane shows its reason with no control. A refusal's `code` is how the pane tells `stale` (the run moved on) from every other reason, which it shows as the daemon worded it.
+The [v2 mod's inbox pane](#the-v2-mods-inbox-pane) runs fixes from the keyboard. It lets the
+operator choose a count on grant offers. A fix marked `runnable: false` shows its reason
+without a control, including when the operator needs the dashboard or a client update. The
+pane re-reads the Inbox after a stale refusal.
 
 `mctl status` reads it, and, from a daemon that sends the `sessions` block, the same session figures the banner shows:
 
@@ -514,7 +532,7 @@ The tool takes two calls. The first reads the inbox and proposes: it names the t
 
 The second call carries the confirmation code the first gave. The mod refuses it unless it names the latest proposal and your latest message after the proposal, typed at the terminal or through Remote Control, says a plain yes ("yes", "go ahead", "ok, do it", "yes, add two more rounds"). The check is an allowlist: a reply approves only if every word is plain approval wording, so anything else fails closed. A condition ("yes, after CI passes"), a changed count ("okay, make it three"), a question, a refusal ("leave it blocked") or anything that says neither is a reply but not an approval; Claude proposes again if the fix changed and you say yes to that one. a later yes approves the same proposal. This is `confirmRefusal`, so a notification, a peer's message or a slash command does not count and Claude cannot approve its own proposal. A proposal stays confirmable until the daemon's offer changes or the session ends. A fix whose confirmation asks for a typed phrase runs only when one of your own messages after the proposal contains that exact phrase and none of your later messages withdrew it; the mod records only whether a message approved and whether it held the phrase, never the text; the tool has no field to pass it, so Claude cannot supply it.
 
-On a confirm the mod reads the inbox again and refuses, running nothing, when the run, the fix or its request id differ from what you were shown, a grant's count is no longer in range, or the run was fixed elsewhere: Claude reports that the run has already moved on and nothing was granted. Otherwise it sends the one `POST /dispatch/workflow-fixes` request that every headless client uses, with the request id the daemon offered, so the daemon's checks and idempotency apply unchanged and the run's history records the [headless move](workflows.md#recovery-from-a-headless-client). The mod holds the operator token and makes the call; Claude never receives it. Claude then reports the result, or the daemon's reason word for word, in plain English, and the inbox pane reads the list at once, as it does after one of its own actions.
+On a confirm the mod reads the inbox again and refuses, running nothing, when the run, the fix or its request id differ from what you were shown, a grant's count is no longer in range, or the run was fixed elsewhere: Claude reports that the run has already moved on and nothing was granted. Otherwise it sends the one `POST /dispatch/workflow-fixes` request that every headless client uses, with the request id the daemon offered, so the daemon's checks and idempotency apply unchanged and the run's history records the [headless move](workflows.md#recovery-from-a-headless-client). The mod holds the operator token and makes the call; Claude never receives it. For a scoped fix the proposal includes the same progress, failure, target, omissions, lifetime and round cost as the pane. Claude then reports the daemon’s scoped receipt or refusal in plain English, and the inbox pane reads the list at once, as it does after one of its own actions.
 
 You confirm in the conversation because you asked for the fix and are at the terminal. This is not a question an agent raised, which still goes to the attention inbox. The logic is in `src/modv2/hooks/workflow-fix-tool.ts` and `workflow-fix.ts`; `test/modv2-workflow-fix-tool.test.ts` covers the rules and `src/modv2/engine-tests/workflow-fix.test.ts` runs the tool in the engine.
 

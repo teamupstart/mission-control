@@ -147,6 +147,8 @@ export interface TerminalTaskHandoff {
   releaseInTransaction(db: DatabaseSync): (() => void) | void;
 }
 
+type StaleLease = { leaseId: string; ownerKind: string; ownerKey: string };
+
 export interface WorktreePoolRow {
   id: string;
   gitCommonDirectory: string;
@@ -780,19 +782,38 @@ export class WorktreeStore {
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
   }
 
+  markPruning(slotId: string, version: number, now: number,
+    unreferenced: readonly WorktreeOwnerReference[],
+    staleLease?: StaleLease,
+    handoff?: TerminalTaskHandoff,
+  ): { slot: WorktreeSlotRow; publish?: () => void } | null {
+    return this.withPruneIntent(slotId, version, now, unreferenced, staleLease, handoff,
+      (slot, publish) => ({ slot, publish }));
+  }
+
+  /** Commit both sides of an absent task lease together. There is no filesystem work left. */
+  settleAbsentTaskSlot(slotId: string, version: number, now: number, leaseId: string, ownerKey: string,
+    handoff: TerminalTaskHandoff,
+  ): { settledSlotId: string; publish?: () => void } | null {
+    return this.withPruneIntent(slotId, version, now, [], { leaseId, ownerKind: "task", ownerKey }, handoff,
+      (slot, publish) => {
+        if (!this.removePruned(slot.id, slot.version) || this.slot(slot.id)) throw new Error("Could not settle absent slot");
+        return { settledSlotId: slot.id, publish };
+      });
+  }
+
   /**
    * Check the version's active and last-released domain references in the same synchronous
    * write transaction as the prune intent. No owner can record a lease between this read and
    * the intent. The manager has already checked pending grants and live warm owners.
    */
-  markPruning(slotId: string, version: number, now: number,
-    unreferenced: readonly WorktreeOwnerReference[],
-    staleLease?: { leaseId: string; ownerKind: string; ownerKey: string },
-    handoff?: TerminalTaskHandoff,
-  ): { slot: WorktreeSlotRow; publish?: () => void } | null {
+  private withPruneIntent<T>(slotId: string, version: number, now: number,
+    unreferenced: readonly WorktreeOwnerReference[], staleLease: StaleLease | undefined,
+    handoff: TerminalTaskHandoff | undefined, finish: (slot: WorktreeSlotRow, publish?: () => void) => T,
+  ): T | null {
     this.db.exec("BEGIN IMMEDIATE;");
     try {
-      let pruning: { slot: WorktreeSlotRow; publish?: () => void } | null = null;
+      let result: T | null = null;
       if ((!handoff || handoff.current()) && unreferenced.every((reference) => !nativeWorktreeOwnerReferenced(reference, this.db))) {
         const changed = this.db
           .prepare(
@@ -810,11 +831,11 @@ export class WorktreeStore {
           .run(now, slotId, version, ...(staleLease ? [staleLease.leaseId, staleLease.ownerKind, staleLease.ownerKey] : []));
         if (Number(changed.changes) === 1) {
           const publish = handoff?.releaseInTransaction(this.db);
-          pruning = { slot: this.slot(slotId)!, publish: publish || undefined };
+          result = finish(this.slot(slotId)!, publish || undefined);
         }
       }
       this.db.exec("COMMIT;");
-      return pruning;
+      return result;
     } catch (error) {
       try { this.db.exec("ROLLBACK;"); } catch { /* Preserve the original failure. */ }
       throw error;

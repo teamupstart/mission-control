@@ -410,3 +410,24 @@ test("the list limit is bounded at the store, not only at the route", async () =
   const page = store.list({ ...EMPTY_QUERY, limit: 10_000 });
   assert.ok(page.rows.length <= ARCHIVE_SEARCH_LIMITS.maxLimit);
 });
+
+test("a failed submission held for missing source survives restart without accepting replacement or retries", async () => {
+  const { ArchiveCaptureStore } = await import("../src/server/archives/capture-store.ts");
+  const store = new ArchiveCaptureStore(db);
+  const job = store.reserve({ kind: "scout", taskId: "missing", sessionId: null, episodeId: "original",
+    producerId: "producer", title: "Missing", question: null, origin: { agent: null, model: null, source: null },
+    repos: [{ slot: "repo-01", root: join(home, "gone"), label: null, primary: true, head: null }] });
+  const submission = { reportPath: "docs/reports/initial/report.html", tags: [], supporting: [], summary: "original" };
+  store.recordSubmission(job.operationKey, submission);
+  store.markFailed(job.operationKey, "missing");
+  const failed = store.get(job.operationKey)!;
+  store.holdUnavailable(failed);
+  const restarted = new ArchiveCaptureStore(db);
+  restarted.noteAttempt(job.operationKey);
+  assert.equal(restarted.recordSubmission(job.operationKey, { ...submission, summary: "replacement" }), null);
+  const held = restarted.unfinished().find(row => row.operationKey === job.operationKey)!;
+  assert.equal(held.attempts, 0);
+  assert.equal(held.sourceUnavailable, "missing-checkout");
+  assert.deepEqual(held.submission, submission);
+  assert.equal(held.status, "failed");
+});

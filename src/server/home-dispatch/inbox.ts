@@ -5,6 +5,7 @@ import { basename } from "node:path";
 import type { Handler } from "hono";
 import {
   HomeDispatchInboxQuerySchema,
+  isScopedStageFix,
   INBOX_STATES,
   type HomeDispatchGlobal,
   type HomeDispatchInbox,
@@ -305,13 +306,13 @@ function historyOf(
   };
 }
 
-function runBlock(deps: Pick<HomeDispatchDeps, "workflows" | "registry">, run: WorkflowRunSummary, resolved: ResolvedCaller): NonNullable<HomeDispatchInboxItem["run"]> {
+function runBlock(deps: Pick<HomeDispatchDeps, "workflows" | "registry">, run: WorkflowRunSummary, resolved: ResolvedCaller, contract?: string): NonNullable<HomeDispatchInboxItem["run"]> {
   const open = workflowRunIsOpen(run.status);
   const found = open || run.attention || run.status === "completed" ? deps.workflows?.run(run.id) : null;
   const detail = found?.kind === "found" ? found.detail : null;
-  const fixes = fixesFor(deps, run, detail);
+  const fixes = fixesFor(deps, run, detail, contract);
   const sameRepository = sameRepo(resolved.caller.repoRoot, run.repoRoot || detail?.binding.sessionRepoRoot || null);
-  const visibleFixes = fixes?.fixes.filter(fix => sameRepository || !/^(skip|retry)-stage:/.test(fix.id));
+  const visibleFixes = fixes?.fixes.filter(fix => sameRepository || !isScopedStageFix(fix.id));
   const coverageNotice = workflowCoverageNotice(detail?.coverage ?? null, run.status === "completed");
   const wantsLedger = run.attention && workflowStageLedgerEnabled() && featureEnabled(HEADLESS_MODE_FLAG_ID)
     && (resolved.allRepos || sameRepo(resolved.caller.repoRoot, run.repoRoot || detail?.binding.sessionRepoRoot || null));
@@ -330,7 +331,7 @@ function runBlock(deps: Pick<HomeDispatchDeps, "workflows" | "registry">, run: W
     of: run.maxRepairRounds,
     checks: runChecksFor(run.id),
     blockedReason: runBlockedReason(run),
-    ...(coverageNotice && { coverageNotice }),
+    ...(coverageNotice && detail?.coverage && { coverageNotice, coverageCounts: detail.coverage.counts }),
     ...(run.attention ? { attention: run.attention } : {}),
     // Daemon-counted, as the dashboard counts them, so the pane does no round arithmetic.
     ...(featureEnabled(HEADLESS_MODE_FLAG_ID)
@@ -657,6 +658,7 @@ export function buildInbox(
   now: number = Date.now(),
   /** Where an item's `shaping` comes from; the stub until task-shaping Phase 2 lands. Tests inject their own. */
   shapingOf: (task: Task) => InboxShaping | undefined = shapingFor,
+  fixContract?: string,
 ): HomeDispatchInbox {
   const { caller } = resolved;
   const tasks = deps.registry.listTasks();
@@ -727,7 +729,7 @@ export function buildInbox(
       runtime: session?.runtime ?? null,
       ...(model ? { model } : {}),
       ...(pr ? { pr } : {}),
-      ...(run && !(pending && run.attention) ? { run: runBlock(deps, run, resolved) } : {}),
+      ...(run && !(pending && run.attention) ? { run: runBlock(deps, run, resolved, fixContract) } : {}),
       ...(waiting ? { workflow: { workflowId: waiting.workflowId, slug: workflowSlug(waiting.workflowName), version: waiting.workflowVersion, state: "waiting" as const } } : {}),
       ...(history ? { history } : {}),
       // A real review always wins over the session-derived ask.
@@ -760,7 +762,7 @@ export function buildInbox(
         kind, state: "blocked", origin: (task && origins.get(task.id)?.originSurface) ?? "dashboard",
         ...repoIdentityFor(caller, { roots: task ? taskRepoRoots(task) : root ? [root] : [] }),
         changedAt: run.attention.since, canMessage: false, agent: session.agent, runtime: null,
-        run: runBlock(deps, run, resolved),
+        run: runBlock(deps, run, resolved, fixContract),
       });
       count(kind, "blocked");
     }
@@ -824,7 +826,7 @@ export const inboxHandler: HomeDispatchHandler = (deps): Handler => async (c) =>
   if (!query.success) return c.json({ error: "invalid query" }, 400);
   const outcome = await resolveCaller(deps, c, { sessionId: query.data.session, repo: query.data.repo });
   if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
-  const inbox = buildInbox(deps, outcome.resolved);
+  const inbox = buildInbox(deps, outcome.resolved, undefined, undefined, outcome.resolved.sessionId ? query.data.fixContract : undefined);
   return c.json({
     ...inbox,
     global: globalOf(inbox),

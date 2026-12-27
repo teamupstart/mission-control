@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import {
   cleanupReasons, type CleanupReceipt, type CleanupReview, type WorktreeCleanupAttentionState,
 } from "@shared/worktree-automatic-cleanup.ts";
-import { cancelForceReview, executeCleanup, prepareCleanup, readForceChoices } from "../lib/api.ts";
+import { cancelCleanupReview, executeCleanup, prepareCleanup, readForceChoices } from "../lib/api.ts";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -61,7 +61,7 @@ export function ForceCleanup({ state, busy, setBusy, report }: {
     if (!abandoned) return;
     pending.current = null;
     setBusy(false);
-    if (abandoned !== "preparing") void cancelForceReview(abandoned);
+    if (abandoned !== "preparing") void cancelCleanupReview(abandoned);
   });
   useEffect(() => () => abandonReview(), []);
   useEffect(() => {
@@ -87,7 +87,7 @@ export function ForceCleanup({ state, busy, setBusy, report }: {
     setBusy(true);
     try {
       const next = await prepareCleanup("force", targets);
-      if (!pending.current) return void cancelForceReview(next);
+      if (!pending.current) return void cancelCleanupReview(next);
       pending.current = next;
       setReview(next);
     } catch {
@@ -99,7 +99,7 @@ export function ForceCleanup({ state, busy, setBusy, report }: {
   }
 
   function close() {
-    if (pending.current && pending.current !== "preparing") void cancelForceReview(pending.current);
+    if (pending.current && pending.current !== "preparing") void cancelCleanupReview(pending.current);
     pending.current = null;
     setReview(undefined);
     setBusy(false);

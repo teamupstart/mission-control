@@ -7,6 +7,10 @@ import { after, beforeEach, test } from "node:test";
 import { randomUUID } from "node:crypto";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import { tempDir } from "./temp-root.mjs";
+import { attempt, ladderDetail, LADDER_NODE } from "./helpers/workflow-ladder.ts";
+import { workflowAttentionMoves } from "../src/shared/workflow-recovery-moves.ts";
+import { SCOPED_STAGE_FIX_CONTRACT, SCOPED_STAGE_FIX_UPDATE } from "../src/shared/home-dispatch.ts";
+import { confirmedRequest, fixProposalText, proposeFix } from "../src/modv2/hooks/workflow-fix-tool.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
@@ -28,8 +32,9 @@ const { WORKFLOW_LIMITS } = await import("../src/shared/workflow.ts");
 const { HomeDispatchFixResultSchema, HomeDispatchInboxItemSchema } = await import("../src/shared/home-dispatch.ts");
 const { mkTask, mkMuxHandle } = await import("./helpers/session-fixture.ts");
 const { phraseRefusal, fixOfferSource } = await import("../src/server/home-dispatch/fixes.ts");
-const { fixesFor } = await import("../src/server/home-dispatch/fix-offer.ts");
+const { fixesFor, offeredMoves } = await import("../src/server/home-dispatch/fix-offer.ts");
 const { workflowItemId } = await import("../src/shared/home-dispatch-inbox.ts");
+const { projectInboxStageLedger } = await import("../src/server/workflows/stage-ledger.ts");
 
 const registry = new Registry();
 const workflows = new WorkflowManager(registry);
@@ -808,4 +813,121 @@ test("owed, stalled, failed and hard offers preserve builder order, inputs and l
   assert.equal(fixesFor({ workflows, registry }, detail.summary)!.fixes.at(-1)!.label, "Detach workflow");
   detail.summary.attention = null;
   assert.equal(fixesFor({ workflows, registry }, detail.summary), null);
+});
+
+test("the pane and conversation tool use the scoped descriptor and older clients receive a read-only offer", async t => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  overrideFeatureFlag(t, "workflow-inbox-cards", true);
+  overrideFeatureFlag(t, "workflow-inbox-stage-ledger", true);
+  const home = await homeIn("scoped-contract");
+  const other = await homeIn("scoped-contract-other");
+  const { taskId, runId } = stoppedRun("scoped-contract", home.repo);
+  const detail = structuredClone(ladderDetail("changes"));
+  const target = detail.version!.graph.nodes.find(node => node.id === LADDER_NODE.test)!;
+  assert.equal(target.kind, "check");
+  target.optionalForRecovery = true;
+  const last = detail.submissions.at(-1)!;
+  last.status = "failed";
+  const failure = attempt(target.id, { state: "error", verdict: null, failureKind: "command_timeout", error: "Command timed out" });
+  detail.attempts = [failure];
+  detail.stageExceptionFreshnessKnown = true;
+  Object.assign(detail.run, { id: runId, status: "blocked", currentPhase: "infrastructure_error",
+    gateState: { nodeId: target.id, failedAttemptId: failure.id } });
+  Object.assign(detail.summary, { id: runId, status: "blocked", phase: "infrastructure_error",
+    attention: { need: "hard", cause: "Command needs operator action", stopKey: "scoped-stop", since: 1 } });
+  detail.binding.sessionRepoRoot = home.repo;
+  const facts = { publishable: false, canMessage: false, stageLedger: true };
+  const descriptor = workflowAttentionMoves(detail, facts).find(move => move.request?.action === "skip-stage")!;
+  assert.ok(descriptor);
+  const offers = (contract?: string) => offeredMoves({ registry }, detail, true, contract).find(({ fix }) => fix.id === descriptor.id)!;
+  const legacy = offers();
+  assert.equal(legacy.request, null);
+  assert.equal(legacy.fix.runnable, false);
+  assert.equal(legacy.fix.reason, SCOPED_STAGE_FIX_UPDATE);
+  assert.equal(legacy.fix.requestId, undefined);
+  const current = offers(SCOPED_STAGE_FIX_CONTRACT);
+  assert.deepEqual(current.request, descriptor.request);
+  assert.equal(current.fix.explanation, descriptor.explanation);
+  const original = HomeDispatchInboxItemSchema.parse(await itemOf(home, taskId));
+  const stageLedger = projectInboxStageLedger(workflows, detail, "session")!;
+  const candidate = { ...original, run: { ...original.run!, runId, stageLedger, fixes: [current.fix] } };
+  const proposed = proposeFix({ items: [candidate] }, { task: candidate.title, fix: current.fix.id });
+  assert.ok("offer" in proposed);
+  const disclosure = fixProposalText(proposed.offer, proposed.fix, "fixture", proposed.diagnosis);
+  assert.ok(disclosure.includes(current.fix.explanation));
+  assert.match(disclosure, /stages complete/);
+  assert.match(disclosure, /Command timed out/);
+  const confirmed = confirmedRequest({ code: "fixture", offer: proposed.offer, replied: true, approved: true, phraseTyped: false },
+    { items: [candidate] }, { sessionId: home.sessionId, cwd: home.dir });
+  assert.ok("request" in confirmed);
+  assert.equal(confirmed.request.contract, SCOPED_STAGE_FIX_CONTRACT);
+  assert.equal(confirmed.request.requestId, current.fix.requestId);
+  const previousDaemon = { ...current.fix, contract: undefined };
+  const reading = proposeFix({ items: [{ ...candidate, run: { ...candidate.run, fixes: [previousDaemon] } }] },
+    { task: candidate.title, fix: current.fix.id });
+  assert.ok("answer" in reading && /Update Mission Control/.test(reading.answer));
+  const request = { taskId, runId, fixId: current.fix.id, requestId: current.fix.requestId };
+  const submissionsBefore = store.listSubmissions(runId).map(submission => submission.id);
+  const budgetBefore = budget(runId);
+  for (const contract of [undefined, "scoped-stage-v99"]) {
+    const reply = await runFix(home, { ...request, contract });
+    assert.equal(reply.status, 403);
+    assert.deepEqual(await refusal(reply), { code: "client_update_required", error: SCOPED_STAGE_FIX_UPDATE });
+  }
+  for (const rounds of [0, 1, null]) {
+    const reply = await runFix(home, { ...request, contract: SCOPED_STAGE_FIX_CONTRACT, rounds });
+    assert.equal(reply.status, 400);
+    assert.deepEqual(await refusal(reply), {
+      code: "bad_count", error: "This fix reserves the exact round and budget shown in the offer.",
+    });
+  }
+  assert.equal((await refusal(await runFix(other, { ...request, contract: SCOPED_STAGE_FIX_CONTRACT }))).code, "outside_repository");
+  assert.deepEqual(store.listSubmissions(runId).map(submission => submission.id), submissionsBefore);
+  assert.equal(budget(runId), budgetBefore);
+  assert.equal([...store.runEventsOfKind(runId, "repair_rounds_granted")].length, 0);
+  delete detail.stageExceptionFreshnessKnown;
+  assert.equal(offers(SCOPED_STAGE_FIX_CONTRACT), undefined);
+  assert.deepEqual(store.stageExceptions(runId), []);
+});
+
+test("corrupt or stale headless detail preserves one stop and withholds its fixes", async t => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  overrideFeatureFlag(t, "workflow-inbox-cards", true);
+  overrideFeatureFlag(t, "workflow-inbox-stage-ledger", true);
+  const home = await homeIn("unreadable-stage");
+  const { taskId, runId } = stoppedRun("unreadable-stage", home.repo);
+  const manager = new WorkflowManager(registry, store);
+  t.after(() => manager.stop());
+  const routes = buildApp({ registry, reviews: new ReviewManager(registry), tasks: new TaskManager(registry),
+    queues: new QueueManager(registry), workflows: manager });
+  const readStop = async () => {
+    const rows = (await inbox(home, routes)).items.filter(item => item.taskId === taskId);
+    assert.equal(rows.length, 1);
+    return HomeDispatchInboxItemSchema.parse(rows[0]);
+  };
+  const current = await readStop();
+  const attention = current.run?.attention;
+  assert.ok(attention?.cause);
+  assert.equal(current.run?.stageLedgerState, "available");
+  assert.ok(current.run?.fixes?.some(fix => fix.runnable));
+
+  const original = manager.run.bind(manager);
+  const found = original(runId);
+  assert.equal(found.kind, "found");
+  assert.equal(found.detail.summary.attention?.stopKey, attention.stopKey);
+  // Change only the detail revision, leaving the stop key and runnable moves intact.
+  const staleDetail = { ...found.detail, summary: { ...found.detail.summary, updatedAt: found.detail.summary.updatedAt - 1 } };
+  for (const [state, result] of [
+    ["corrupt", { kind: "corrupt" }],
+    ["stale", { kind: "found", detail: staleDetail }],
+  ] as const) {
+    await t.test(`${state} detail withholds fixes`, async subtest => {
+      subtest.mock.method(manager, "run", (id: string) => id === runId ? result : original(id));
+      const row = await readStop();
+      assert.deepEqual(row.run?.attention, attention);
+      assert.equal(row.run?.stageLedgerState, state);
+      assert.equal(row.run?.stageLedger, undefined);
+      assert.equal(row.run?.fixes, undefined);
+    });
+  }
 });

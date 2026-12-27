@@ -230,3 +230,42 @@ test("manual removal can be retried while Headless mode stays enabled", async ({
   await expect(install).toBeEnabled();
   expect(readdirSync(loadedDir)).toEqual([]);
 });
+
+test("an upgrade notice survives reload and clears on explicit reinstall", async ({ dashboard: page, daemon }) => {
+  // The desktop and daemon both write this receipt before removing an old installation.
+  const { startupRemovalNotice } = await import("../../scripts/launchd-service.mjs");
+  writeFileSync(startupRemovalNotice(daemon.home), "headless-off\n");
+  await open(page, daemon.baseURL, false);
+  const warning = panel(page).getByText(/removed at startup because Headless mode was off/);
+  await expect(warning).toBeVisible();
+  await page.reload();
+  await expect(warning).toBeVisible();
+  await panel(page).screenshot({ path: "e2e/.artifacts/service-upgrade-notice.png" });
+  await enablePreview(page, daemon.baseURL);
+  await expect(warning).toBeVisible();
+  await panel(page).getByRole("button", { name: "Install background service" }).click();
+  await page.getByRole("button", { name: "Install and start at login" }).click();
+  await expect(pill(page)).toHaveText("Running");
+  await expect(warning).toHaveCount(0);
+  expect(existsSync(startupRemovalNotice(daemon.home))).toBe(false);
+});
+
+test("a late verified removal clears its timeout while Headless mode remains enabled", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(150_000);
+  await open(page, daemon.baseURL);
+  await panel(page).getByRole("button", { name: "Install background service" }).click();
+  await page.getByRole("button", { name: "Install and start at login" }).click();
+  await expect(pill(page)).toHaveText("Running");
+  const remove = panel(page).getByRole("button", { name: "Turn off background service" });
+  await expect(remove).toBeEnabled();
+  // Delay only visibility of the result. The real uninstall and subsequent status check still run.
+  const previous = await (await page.request.get(daemon.baseURL + "/api/service")).json();
+  await page.route("**/api/service", route => route.fulfill({ json: previous }));
+  await remove.click();
+  const timeout = panel(page).getByText(/service is still stopping/);
+  await expect(timeout).toBeVisible({ timeout: 110_000 });
+  await page.unroute("**/api/service");
+  await expect(pill(page)).toHaveText("Not installed");
+  await expect(timeout).toHaveCount(0);
+  await expect(panel(page).getByRole("button", { name: "Install background service" })).toBeEnabled();
+});

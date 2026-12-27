@@ -347,6 +347,9 @@ test("offline restart cannot load owned jobs with Headless mode off", async () =
     stateDir: m.state, env: { MISSION_PORT: String(port) } })).ok);
   for (const label of [DAEMON_LABEL, FOREMAN_LABEL]) rmSync(join(loadedDir, label));
   rmSync(callLog);
+  const status = await m.run({}, "service", "status");
+  assert.match(status.out, /mctl service install --yes/);
+  assert.doesNotMatch(status.out, /mctl service restart/);
   const result = await m.run({ MISSION_PORT: String(port) }, "service", "restart");
   assert.equal(result.code, 1);
   assert.match(result.err, /Headless mode/);
@@ -588,4 +591,26 @@ test("Settings accepts new consent after failed disable and verified CLI cleanup
   const result = await app.request("/api/service/install", { method: "POST", headers: { "content-type": "application/json" }, body: '{"consent":true}' });
   assert.equal(result.status, 200);
   assert.equal(readdirSync(loadedDir).length, 2);
+});
+
+test("startup removal leaves a notice for the next daemon and CLI until reinstall", async t => {
+  const m = machine();
+  const env = process.env;
+  const stateDir = env.HARNESS_HOME!;
+  m.env.MISSION_HOME = stateDir;
+  process.env = { ...env, ...m.env };
+  t.after(() => { process.env = env; });
+  const install = () => installService({ home: m.home, executable: m.executable, appRoot: m.appRoot, stateDir });
+  assert.ok((await install()).ok);
+  const queue: Array<() => Promise<unknown>> = [];
+  registerBackgroundServiceRoutes(new Hono(), { ld: launchd(), installEnabled: () => false, defer: work => queue.push(work) });
+  await queue.shift()!();
+  assert.deepEqual(readdirSync(loadedDir), []);
+  const next = new Hono();
+  registerBackgroundServiceRoutes(next, { env: m.env, installEnabled: () => false });
+  const read = async () => (await (await next.request("/api/service")).json()).startupNotice;
+  assert.match(await read(), /removed at startup/);
+  assert.match((await m.run({}, "service", "status")).out, /removed at startup/);
+  assert.ok((await install()).ok);
+  assert.equal(await read(), undefined);
 });

@@ -43,6 +43,14 @@ export const RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID = "resident-standing-instruc
  */
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 
+/**
+ * The one owner of the guidance matching preview's id. Setup review of repository membership,
+ * saved choices and the evidence collector run only while it is on and a selector's manifest has
+ * opted in (`guidanceMatching.enabled`). Saved choices are not applied at launch while it is off.
+ * See `docs/task-shaping.md#guidance-matching`.
+ */
+export const GUIDANCE_MATCHING_FLAG_ID = "guidance-matching" as const;
+
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 export const RESIDENT_LOOP_SETTINGS_FLAG_ID = "resident-loop-settings" as const;
 
@@ -578,6 +586,14 @@ export const FEATURE_FLAGS = [
     keywords: ["shaping", "shaper", "oauth", "sign-in", "login", "token"],
   },
   {
+    id: GUIDANCE_MATCHING_FLAG_ID,
+    label: "Guidance matching",
+    description: "Review in setup which shared guidance a repository matches. Saved choices are not applied while off.",
+    stage: "preview",
+    sessionSetting: "Lets setup read a repository's tracked files to propose matches and save choices in it.",
+    keywords: ["guidance", "matching", "catalog", "setup", "decisions"],
+  },
+  {
     id: VOICE_FLAG,
     label: "Voice addressing",
     description:
@@ -613,7 +629,7 @@ export const FEATURE_FLAGS = [
       "Look for the call sign in the first five words, not only the first: \"Yeah. Sidekick, check the build.\" goes to " +
       "Sidekick and the stray \"Yeah.\" is dropped. A name that only sounds close asks who it is for. A push-to-talk hold " +
       "with no name asks you to pick a recipient instead of dropping your words. Speech that names an agent in its first " +
-      "five words can be sent to it; the cancel countdown still applies. A call sign said as the first word routes as before.",
+      "five words can be sent to it; the cancel countdown still applies.",
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name",
@@ -639,7 +655,7 @@ export const FEATURE_FLAGS = [
     label: "Voice card fill without a name",
     description:
       "With a question or plan card focused in the inbox, say your answer without a call sign: \"first one A, second one B\", " +
-      "\"option two\", \"pick B\" or \"Postgres\" fills that card, and \"submit\" sends a focused plan. A stray leading word such as \"Yeah.\" is skipped. " +
+      "\"option two\", \"pick B\" or \"Postgres\" fills that card, and \"submit\" sends a focused plan. " +
       "Starting with a call sign still sends a message to that agent.",
     stage: "default-on",
     sessionSetting: "read-write",
@@ -686,8 +702,7 @@ export const FEATURE_FLAGS = [
     id: VOICE_INBOX_REPLIES_FLAG,
     label: "Voice replies in the inbox",
     description:
-      "File the written reply to a voice request in a Replies section of the inbox when it was not fully spoken, " +
-      "so \"My reply is in your inbox\" leads somewhere. Each Reply can be played, marked read and muted per agent, " +
+      "File the written reply to a voice request in a Replies section of the inbox when it was not fully spoken. Each Reply can be played, marked read and muted per agent, " +
       "answered with a reply or followed up with a new task as a report is, " +
       "and its stored text is deleted after the retention you choose. Requires Spoken inbox announcements.",
     stage: "default-on",

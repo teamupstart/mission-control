@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { formatBytes } from "./format-bytes.ts";
+import { GuidanceMatchingSettingSchema } from "./guidance-matching.ts";
 import { residentMcpLoopbackHost } from "./resident-mcp.ts";
 import { holdsSecretShape } from "./secret-shapes.ts";
 import { taskKindLaunchesHarness } from "./task.ts";
@@ -403,6 +404,12 @@ function shaperFields<const Stages extends readonly [string, ...string[]]>(stage
     maxBytes: z.number().int().min(SHAPING_LIMIT_RANGES.maxBytes.min).max(SHAPING_LIMIT_RANGES.maxBytes.max).optional(),
     /** An optional content pin, sent as the request's `version`. */
     version: z.string().min(1).max(SHAPING_LIMITS.versionChars).nullable().default(null),
+    /**
+     * Opts an MCP selector in to saved choices, evidence and the catalog review. Absent means off:
+     * the shaper is called, and setup behaves, exactly as without it. Only a `select` shaper on an
+     * `mcp` transport may carry it (`guidanceMatchingPlacement`).
+     */
+    guidanceMatching: GuidanceMatchingSettingSchema.optional(),
   };
 }
 
@@ -876,6 +883,22 @@ function builtinStageDeclared(value: unknown, ctx: z.RefinementCtx): void {
 }
 
 /**
+ * `guidanceMatching` belongs to a selector reached over MCP, because the catalog is read through
+ * the same connection and sign-in the selector's calls use. Anywhere else it would be a setting
+ * nothing reads, so the entry is refused instead of silently ignored.
+ */
+function guidanceMatchingPlacement(value: unknown, ctx: z.RefinementCtx): void {
+  const { stage, transport, guidanceMatching } = value as { stage?: unknown; transport?: { type?: unknown }; guidanceMatching?: unknown };
+  if (guidanceMatching === undefined) return;
+  if (stage !== "select" || transport?.type !== "mcp") {
+    ctx.addIssue({
+      code: "custom", path: ["guidanceMatching"],
+      message: "Guidance matching is a setting of a select-stage shaper reached over MCP.",
+    });
+  }
+}
+
+/**
  * A registered shaper has no folder, so a `./` command has nothing to resolve against and could
  * never run. Only a manifest in the shapers folder may name one.
  */
@@ -898,6 +921,7 @@ export const ShaperSchema = ShaperObjectSchema
   .superRefine(jsonBytesWithin(SHAPING_LIMITS.entryJsonBytes))
   .superRefine(credentialsAreReferences)
   .superRefine(builtinStageDeclared)
+  .superRefine(guidanceMatchingPlacement)
   .superRefine(registeredCommandResolvable);
 export type Shaper = z.output<typeof ShaperSchema>;
 
@@ -1014,7 +1038,8 @@ export const ShaperManifestSchema = ShaperObjectSchema
   .extend({ enabled: z.boolean().optional() })
   .superRefine(jsonBytesWithin(SHAPING_LIMITS.entryJsonBytes))
   .superRefine(credentialsAreReferences)
-  .superRefine(builtinStageDeclared);
+  .superRefine(builtinStageDeclared)
+  .superRefine(guidanceMatchingPlacement);
 export type ShaperManifest = z.output<typeof ShaperManifestSchema>;
 
 /**
@@ -1024,7 +1049,8 @@ export type ShaperManifest = z.output<typeof ShaperManifestSchema>;
 export const DiscoveredDefinitionSchema = ShaperObjectSchema
   .superRefine(jsonBytesWithin(SHAPING_LIMITS.entryJsonBytes))
   .superRefine(credentialsAreReferences)
-  .superRefine(builtinStageDeclared);
+  .superRefine(builtinStageDeclared)
+  .superRefine(guidanceMatchingPlacement);
 
 /**
  * The strict definition over a different stage tuple, so a test can model another build. The
@@ -1034,7 +1060,8 @@ export function shaperSchemaForStages(stages: readonly [string, ...string[]], op
   const schema = z.strictObject(shaperFields(stages))
     .superRefine(jsonBytesWithin(SHAPING_LIMITS.entryJsonBytes))
     .superRefine(credentialsAreReferences)
-    .superRefine(builtinStageDeclared);
+    .superRefine(builtinStageDeclared)
+    .superRefine(guidanceMatchingPlacement);
   return (options.discovered ? schema : schema.superRefine(registeredCommandResolvable)) as unknown as z.ZodType<Shaper>;
 }
 

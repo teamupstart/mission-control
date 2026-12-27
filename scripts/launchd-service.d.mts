@@ -42,6 +42,7 @@ export function stopServiceJobs(options: { labels: readonly string[]; ld?: Launc
 export function retargetedExecutable(text: string | null, appPath: string): string | null;
 
 export function serviceLockPath(home: string): string;
+export function startupRemovalNotice(stateDir: string): string;
 export function removalMarker(stateDir: string): string;
 export function recordRemoval(stateDir: string, failure?: string): void;
 export function removalFailure(stateDir: string): string | null;

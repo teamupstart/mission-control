@@ -310,6 +310,7 @@ export async function installService({ home, executable, appRoot, stateDir, env 
     const base = error instanceof Error ? error.message : String(error);
     return { ok: false, reason: "launchctl", message: problems.length ? base + ". The install was only partly undone (" + problems.join("; ") + "). Run mctl service status." : base + ". Nothing was left installed." };
   }
+  rmSync(startupRemovalNotice(stateDir), { force: true });
   return { ok: true, plists: written };
 }
 
@@ -363,6 +364,10 @@ export async function uninstallService({ home, ld = launchd(), sleep = realSleep
   }
   if (!failures.length && stateDir) rmSync(removalMarker(stateDir), { force: true });
   return { ok: failures.length === 0, removed, failures };
+}
+
+export function startupRemovalNotice(stateDir) {
+  return join(stateDir, ".service-removed-at-startup");
 }
 
 export function removalMarker(stateDir) {

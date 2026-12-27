@@ -9,6 +9,7 @@ import { tempDir } from "./temp-root.mjs";
 // The background service is opt-in. The headless-mode flag, `mctl setup` without --service, the headless
 // setup routes and the app's own start never register one. Only these explicit entry points may.
 const EXPLICIT = new Set([
+  "src/cli/commands/setup.ts", // mctl setup --service --yes
   "src/cli/commands/service.ts", // mctl service install --yes
   "src/server/background-service-routes.ts", // Settings > Background service, body needs consent: true
   "src/web/components/BackgroundServicePanel.tsx", // the panel's consent dialog confirm button
@@ -27,7 +28,7 @@ test("only the explicit entry points can call the service installer", () => {
   const root = join(import.meta.dirname, "..");
   const callers = sources(join(root, "src")).concat(sources(join(root, "scripts")))
     .map((path) => relative(root, path))
-    .filter((path) => readFileSync(join(root, path), "utf8").match(/\binstallBackgroundService\s*\(|\binstallService\s*\(/))
+    .filter((path) => readFileSync(join(root, path), "utf8").match(/\b(?:installBackgroundService|installService|installFromCli)\s*\(/))
     // The definitions themselves.
     .filter((path) => path !== "src/main/background-service.ts" && path !== "scripts/launchd-service.mjs");
   assert.deepEqual(callers.sort(), [...EXPLICIT].sort());
@@ -37,7 +38,7 @@ test("the headless flag, its setup routes and the headless mod stage never insta
   const root = join(import.meta.dirname, "..");
   for (const file of ["src/server/headless-setup.ts", "src/server/feature-flags/index.ts", "src/main/headless-mod-stage.ts", "src/cli/setup-steps/flag.ts", "src/cli/setup-steps/run.ts"]) {
     const text = readFileSync(join(root, file), "utf8");
-    assert.doesNotMatch(text, /launchd-service|installService|installBackgroundService/, file);
+    assert.doesNotMatch(text, /launchd-service|installService|installBackgroundService|installFromCli/, file);
   }
 });
 

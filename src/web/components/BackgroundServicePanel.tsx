@@ -64,6 +64,7 @@ export function BackgroundServiceView({
       {read && words && (
         <>
           <p>{stopping ? "Waiting for Foreman and the daemon to stop. The app will reconnect automatically." : unhealthy ? "The service is loaded, but the daemon does not answer. Restart it, and check daemon.log in your Mission Control state folder." : words.detail}</p>
+          {read.startupNotice && <RemedyNotice tone="attention" detail={read.startupNotice} />}
           <p className="background-service-note">
             {!installAllowed && "Headless mode is off. Enable it in Settings > Feature flags to install. "}This is separate from <strong>Start at login</strong> in the tray menu, which opens the app window. With the service installed, the app attaches to it and Quit only closes the window.
           </p>
@@ -110,12 +111,19 @@ export function BackgroundServiceView({
   );
 }
 
+function completed(key: Exclude<Busy, null>, next: BackgroundServiceRead) {
+  return !next.lastFailure && next.pending === null && (key === "uninstall"
+    ? next.state === "not-installed"
+    : next.state === "loaded" && next.healthy === true);
+}
+
 export function BackgroundServicePanel(): React.JSX.Element {
   const [read, setRead] = useState<BackgroundServiceRead | null>(null);
   const [readFailed, setReadFailed] = useState(false);
   const [busy, setBusy] = useState<Busy>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [timeout, setTimeoutAction] = useState<"restart" | "uninstall" | null>(null);
   const [confirming, setConfirming] = useState(false);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -125,6 +133,7 @@ export function BackgroundServicePanel(): React.JSX.Element {
     if (!alive.current) return;
     if (!next) { setReadFailed(true); return; }
     setRead(next);
+    setTimeoutAction(key => key && completed(key, next) ? null : key);
     setReadFailed(false);
     if (next.lastFailure || next.state === "not-installed" ||
         (!next.pending && next.state === "loaded" && next.healthy)) setNotice(null);
@@ -139,9 +148,6 @@ export function BackgroundServicePanel(): React.JSX.Element {
   const settle = useCallback(async (key: Exclude<Busy, null>) => {
     // A healthy reply is not the end of a restart while the daemon answering still has it pending: that may be
     // the daemon about to be replaced. A replacement starts with nothing pending.
-    const done = (next: BackgroundServiceRead) => next.pending === null && (key === "uninstall"
-      ? next.state === "not-installed"
-      : next.state === "loaded" && next.healthy === true);
     // A fresh install is registered once launchd has the jobs, whether or not they have answered yet.
     for (let i = 0; i < (key === "install" ? 30 : 130) && alive.current; i += 1) {
       await new Promise((r) => setTimeout(r, 500));
@@ -150,17 +156,18 @@ export function BackgroundServicePanel(): React.JSX.Element {
       setRead(next);
       setReadFailed(false);
       if (next.lastFailure) return;
-      if (done(next)) return;
+      if (completed(key, next)) return;
     }
     if (key === "install") {
       if (alive.current) setNotice("The service was registered but has not confirmed startup. Check mctl service status or turn off the service to recover.");
       return;
     }
-    if (alive.current) setError(key === "uninstall" ? "The service is still stopping. Check its status again in a moment." : "The service has not responded yet. Check daemon.log in your Mission Control state folder.");
+    if (alive.current) setTimeoutAction(key);
   }, []);
 
   const run = async (key: Exclude<Busy, null>, work: () => Promise<{ ok: boolean; error?: string; message?: string }>) => {
     setBusy(key);
+    setTimeoutAction(null);
     setError(null);
     setNotice(null);
     const result = await work();
@@ -175,13 +182,15 @@ export function BackgroundServicePanel(): React.JSX.Element {
     if (!installAllowed) setConfirming(false);
     void refresh();
   }, [installAllowed, refresh]);
-  const unsettled = read && !read.lastFailure && (notice || read.pending || (!installAllowed && read.state !== "not-installed" && read.state !== "legacy"));
+  const timeoutError = timeout === "uninstall" ? "The service is still stopping. Check its status again in a moment."
+    : timeout === "restart" ? "The service has not responded yet. Check daemon.log in your Mission Control state folder." : null;
+  const unsettled = read && !read.lastFailure && (timeout || notice || read.pending || (!installAllowed && read.state !== "not-installed" && read.state !== "legacy"));
   useEffect(() => {
     if (!unsettled || busy) return;
     const timer = setInterval(() => void refresh(), 1500);
     return () => clearInterval(timer);
   }, [unsettled, busy, refresh]);
-  return <BackgroundServiceView read={read} installAllowed={installAllowed} readFailed={readFailed} busy={busy} error={error ?? read?.lastFailure ?? null} notice={notice} confirming={confirming}
+  return <BackgroundServiceView read={read} installAllowed={installAllowed} readFailed={readFailed} busy={busy} error={error ?? read?.lastFailure ?? timeoutError} notice={notice} confirming={confirming}
     onAsk={() => setConfirming(true)}
     onCancel={() => setConfirming(false)}
     onConfirm={() => { setConfirming(false); void run("install", () => installBackgroundService(read?.state === "legacy")); }}

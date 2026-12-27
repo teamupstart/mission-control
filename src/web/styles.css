@@ -8400,10 +8400,18 @@ a.btn {
   border-color: color-mix(in oklab, var(--attention) 45%, var(--border));
 }
 .review-err {
-  color: var(--exited);
+  color: var(--danger);
   font-size: 12px;
   margin: 8px 0 0;
 }
+/* What a send will and will not do, said before it is sent. Muted: it informs, it is not a failure. */
+.review-note {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 8px 0 0;
+}
+/* The offer that follows a refusal sits apart from the message that explains it. */
+.review-err + .btn { margin-top: 8px; }
 
 /* ---- attention inbox (one queue for everything waiting on a person) ----
 

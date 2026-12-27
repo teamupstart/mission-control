@@ -1,3 +1,4 @@
+import { guidanceSetupLaunchTools } from "../shaping/guidance/launch-tools.ts";
 import { liveRun, LiveRunDraining } from "../live-run.ts";
 import { createSdkChildOwner } from "./child-lifetime.ts";
 import { managedRestoreState, managedDeparture } from "../managed-episodes.ts";
@@ -913,7 +914,9 @@ export class SdkSupervisor {
       } finally {
         releaseStartOwnership();
       }
-      liveRun.assertCanStart();
+      // A returned driver has accepted the opening turn unless it was held.
+      // Only an unstarted turn may be replayed by the backlog dispatcher.
+      if (deferResidentOpening || !input.prompt) liveRun.assertCanStart();
       throw new Error("the SDK supervisor is shutting down");
     }
     let started: Session;
@@ -2435,7 +2438,9 @@ export class SdkSupervisor {
     const task = row.taskId ? this.registry.getTask(row.taskId) : null;
     // The owning task decides, like the work unit: launch provenance does not track reassignment.
     const owner = this.restoreOwnerTask(row, ownerTaskId) ?? task;
-    const preapprovedMissionTools = owner ? intentMissionMcpTools(owner, featureEnabled(EDITABLE_INTENT_FLAG_ID)) : [];
+    const preapprovedMissionTools = owner
+      ? [...intentMissionMcpTools(owner, featureEnabled(EDITABLE_INTENT_FLAG_ID)), ...guidanceSetupLaunchTools(owner.id)]
+      : [];
     // Older task-backed rows reconstruct the launch grants once and record them on adoption.
     const extraDirs = row.extraDirs ?? (task?.extraRepos ?? [])
       .flatMap((entry) => entry.worktreePath ? [entry.worktreePath] : []);

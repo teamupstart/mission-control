@@ -1,9 +1,7 @@
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { APP_CONFIG_ENTRIES } from "../shared/app-config-entries.ts";
+import { readOfflineFeatureFlags } from "../server/app-config-reader.ts";
 import { resolveFeatureFlag } from "../shared/feature-flags.ts";
 import {
-  attachedForeman, attachToService, loadMissingServiceJobs, readServiceStatus, recoverUnavailableService,
+  recordStartupRemoval, attachedForeman, attachToService, loadMissingServiceJobs, readServiceStatus, recoverUnavailableService,
   restartBackgroundService, replacementReady, serviceTargetProblem, serviceStateDir, removalPending, serviceChangeLock, serviceHome, serviceRegistered, uninstallBackgroundService,
   watchServiceRemoval, type RecoveryChoice, type ServiceEnv,
 } from "./background-service.ts";
@@ -30,19 +28,17 @@ const pause = () => new Promise(resolve => setTimeout(resolve, 500));
 
 /** Unloaded jobs cannot serve the flag route. Read only the existing committed
  * config, without opening the daemon's writable store or running migrations. */
-function offlineHeadlessChoice(service: ServiceEnv): boolean | null {
+function offlineHeadlessChoice(service: ServiceEnv, log: DesktopOptions["log"]): boolean | null {
   const endpoint = installedEndpoint(serviceHome(service));
   if (!endpoint?.stateDir || endpoint.stateDir !== serviceStateDir(service)) return null;
   try {
-    const db = new DatabaseSync(join(endpoint.stateDir, "harness.db"), { readOnly: true });
-    try {
-      const entry = APP_CONFIG_ENTRIES.featureFlags;
-      const row = db.prepare("SELECT value FROM app_config WHERE key = ?").get(entry.key);
-      if (!row) return resolveFeatureFlag(HEADLESS_MODE_FLAG_ID, entry.schema.parse({}));
-      if (typeof row.value !== "string") return null;
-      return resolveFeatureFlag(HEADLESS_MODE_FLAG_ID, entry.schema.parse(JSON.parse(row.value)));
-    } finally { db.close(); }
-  } catch { return null; }
+    return resolveFeatureFlag(HEADLESS_MODE_FLAG_ID, readOfflineFeatureFlags(endpoint.stateDir));
+  } catch (error) {
+    const reason = error instanceof SyntaxError ? "invalid JSON" : error instanceof Error && error.name === "ZodError"
+      ? "invalid feature flags" : String(error);
+    log("Cannot read offline Headless mode: " + reason);
+    return null;
+  }
 }
 
 /** The desktop keeps one owner across startup, installation and verified removal.
@@ -55,19 +51,20 @@ export function startDesktopBackground(options: DesktopOptions) {
     const live = (await featureFlagsAt(baseUrl))(HEADLESS_MODE_FLAG_ID);
     if (live !== null || await compatibility() !== "unreachable") return live;
     if (await serviceTargetProblem(service)) return null;
-    return offlineHeadlessChoice(service);
+    return offlineHeadlessChoice(service, log);
   };
   const publish = (owner: Ownership) => { options.publish(owner); return owner; };
-  const removeLocked = async () => {
+  const removeLocked = async (automatic = false) => {
     const endpoint = installedEndpoint(home);
     if (endpoint?.stateDir && service.env.MISSION_HOME && endpoint.stateDir !== service.env.MISSION_HOME) {
       throw new Error("The background service belongs to another state directory.");
     }
+    if (automatic) recordStartupRemoval(service);
     return uninstallBackgroundService(service);
   };
-  const remove = async () => {
+  const remove = async (automatic = false) => {
     using _lock = serviceChangeLock(home);
-    return await removeLocked();
+    return await removeLocked(automatic);
   };
   const activate = async (restart: boolean) => {
     const failed = (message: string) => ({ ok: false, failures: [{ label: "service", message }] });
@@ -109,7 +106,7 @@ export function startDesktopBackground(options: DesktopOptions) {
       const enabled = await flag();
       if (enabled === false || removalPending(service)) {
         try {
-          const result = await remove();
+          const result = await remove(true);
           if (result.ok) return idle;
           for (const failure of result.failures) log(failure.message);
           break;
@@ -161,13 +158,15 @@ export function startDesktopBackground(options: DesktopOptions) {
         if (registered()) continue;
         if (status.jobs.some(job => job.kind === "owned" || (job.kind === "absent" && job.loaded)) &&
             (removalPending(service) || await flag() === false)) {
-          const result = await removeLocked();
+          const result = await removeLocked(true);
           if (!result.ok) throw new Error(result.failures.map(f => f.message).join(", "));
           if (status.state === "legacy") continue;
           attached = true;
           return serviceProcesses();
         }
-        if (status.jobs.every(job => !job.loaded && job.kind !== "owned") &&
+        const legacy = status.state === "legacy" && status.daemon.loaded &&
+          status.foreman.kind === "absent" && !status.foreman.loaded && await compatibility() === "compatible";
+        if ((legacy || status.jobs.every(job => !job.loaded && job.kind !== "owned")) &&
             !registered() && !stopped && !quitting()) {
           return options.own(false);
         }

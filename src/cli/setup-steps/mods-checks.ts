@@ -225,12 +225,12 @@ export async function checkForemanLaunchAgent(deps: SetupDeps): Promise<DoctorCh
     case "app-missing":
       return warn(name, `the background service points at an app that is gone (${status.daemon.executable ?? "unknown"})`, "Reinstall Mission Control, then run `mctl service install --yes`, or run `mctl service uninstall`.");
     case "not-running":
-      return warn(name, `the background service is loaded but has no running process (daemon pid ${status.daemon.pid ?? "none"}, Foreman pid ${status.foreman.pid ?? "none"}); the daemon may be held by the app's own`, "Quit the app, or run `mctl service restart`, then check daemon.log in your Mission Control state folder.");
+      return warn(name, `the background service is loaded but has no running process (daemon pid ${status.daemon.pid ?? "none"}, Foreman pid ${status.foreman.pid ?? "none"}); the daemon may be held by the app's own`, "Open Mission Control or run `mctl service install --yes` to enable Headless mode and reload.");
     case "installed-not-loaded":
-      return warn(name, `the background service is installed but ${jobs} are not all loaded`, "Run `mctl service restart`.");
+      return warn(name, `the background service is installed but ${jobs} are not all loaded`, "Open Mission Control or run `mctl service install --yes` to enable Headless mode and reload.");
     case "loaded":
       return status.healthy === false
-        ? warn(name, "the background service is loaded, but the daemon launchd owns does not answer", "Run `mctl service restart`, then check the daemon log in your Mission Control state folder.")
+        ? warn(name, "the background service is loaded, but the daemon launchd owns does not answer", "Open Mission Control or run `mctl service install --yes` to enable Headless mode and reload.")
         : ok(name, `the background service is loaded and healthy (daemon pid ${status.daemon.pid ?? "unknown"}, Foreman pid ${status.foreman.pid ?? "unknown"})`);
   }
 }

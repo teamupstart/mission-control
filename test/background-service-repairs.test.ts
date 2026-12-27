@@ -509,18 +509,22 @@ for (const choice of [true, false, null]) test("offline desktop startup with unl
   db.prepare("INSERT INTO app_config VALUES ('featureFlags', ?)").run(JSON.stringify({ overrides: { "headless-mode": choice } }));
   db.close();
   let reads = 0;
+  const offlineLogs: string[] = [];
   let stopped = false;
   t.mock.method(globalThis, "fetch", async () => { reads++; throw new Error("no endpoint"); });
   const stop = startDesktopBackground({
     service: { env: { HOME: f.home, MISSION_HOME: f.stateDir }, ld: f.fake.ld }, baseUrl: "http://127.0.0.1:1",
     own: () => assert.fail("unexpected takeover"), publish: () => {},
     compatibility: async () => f.fake.loaded.has(DAEMON_LABEL) ? "compatible" : "unreachable",
-    quitting: () => stopped, choose: async () => "wait", log: () => {},
+    quitting: () => stopped, choose: async () => "wait", log: line => offlineLogs.push(line),
   });
   t.after(() => { stopped = true; stop(); });
   if (choice === true) await t.waitFor(() => assert.equal(f.fake.loaded.size, 2), { timeout: 2000 });
   else if (choice === false) await t.waitFor(() => assert.ok(!existsSync(plistPathFor(f.home, DAEMON_LABEL))), { timeout: 2000 });
-  else await t.waitFor(() => assert.ok(reads >= 2));
+  else {
+    await t.waitFor(() => assert.ok(reads >= 2));
+    assert.match(offlineLogs.join(" "), /Cannot read offline Headless mode: invalid feature flags/);
+  }
   for (const label of [DAEMON_LABEL, FOREMAN_LABEL]) {
     assert.equal(existsSync(plistPathFor(f.home, label)), choice !== false);
     assert.equal(f.fake.loaded.has(label), choice === true);
@@ -609,6 +613,9 @@ for (const compatible of [false, true]) test(compatible
   });
   t.after(() => { stopped = true; stop(); });
   await t.waitFor(() => assert.ok(compatible ? adopted : logs.some(line => line.includes("app daemon is healthy"))), { timeout: 4000 });
+  const { startupNotice } = await import("../src/main/background-service.ts");
+  if (compatible) assert.equal(startupNotice(f.stateDir), undefined);
+  else assert.match(startupNotice(f.stateDir) ?? "", /removed at startup/);
   assert.equal(started, compatible ? 0 : 1);
   assert.equal(f.fake.loaded.size, 0);
 });
@@ -627,6 +634,11 @@ test("Settings and desktop refuse activation for a different installed target ev
   const res = await app.request("/api/service/restart", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   for (const work of queue) await work();
   assert.equal(res.status, 409);
+  const install = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ consent: true }) };
+  assert.equal((await app.request("/api/service/install", install)).status, 409);
+  const same = new Hono();
+  registerBackgroundServiceRoutes(same, { ...service, env: { HOME: f.home, MISSION_HOME: f.stateDir }, installEnabled: () => true });
+  assert.deepEqual(await (await same.request("/api/service/install", install)).json(), { ok: true, already: true });
   t.mock.method(globalThis, "fetch", async () => Response.json({ config: { overrides: { "headless-mode": true } } }));
   let quitting = false;
   const logs: string[] = [];
@@ -664,4 +676,35 @@ test("attached desktop observes a worker failure after daemon exit and can finis
   assert.equal(prompted, 1);
   assert.match(logs.join(" "), /final check denied/);
   for (const label of [DAEMON_LABEL, FOREMAN_LABEL]) assert.equal(existsSync(plistPathFor(f.home, label)), false);
+});
+
+test("a compatible legacy daemon is adopted and Foreman starts without changing its registration", async t => {
+  const { startDesktopBackground } = await import("../src/main/desktop-background.ts");
+  const { ownElectronBackgroundStart } = await import("../src/main/daemon-policy.ts");
+  const f = fixture();
+  const path = plistPathFor(f.home, DAEMON_LABEL);
+  const legacy = "<plist><string>/repo/scripts/start-service.mjs</string></plist>";
+  writeFileSync(path, legacy);
+  f.fake.loaded.add(DAEMON_LABEL);
+  let foreman = 0;
+  let compatible = false;
+  const stop = startDesktopBackground({
+    service: { env: { HOME: f.home, MISSION_HOME: f.stateDir }, ld: f.fake.ld },
+    baseUrl: "http://127.0.0.1:1",
+    own: fresh => {
+      assert.equal(fresh, false);
+      assert.ok(compatible);
+      return ownElectronBackgroundStart(undefined, async () => ({ adopted: true, stop: async () => {} }),
+        async () => { foreman++; return { stop: async () => {} }; });
+    },
+    publish: () => {}, compatibility: async () => compatible ? "compatible" : "incompatible",
+    quitting: () => false, choose: async () => assert.fail(), log: () => {},
+  });
+  t.after(stop);
+  await t.waitFor(() => assert.ok(f.fake.calls.some(call => call.endsWith(FOREMAN_LABEL))));
+  assert.equal(foreman, 0);
+  compatible = true;
+  await t.waitFor(() => assert.equal(foreman, 1));
+  assert.equal(readFileSync(path, "utf8"), legacy);
+  assert.ok(f.fake.calls.every(call => call.startsWith("print ")));
 });

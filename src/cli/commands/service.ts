@@ -6,7 +6,7 @@ import { FeatureFlagsConfigSchema, resolveFeatureFlag } from "../../shared/featu
 import { daemonCall } from "../daemon-call.ts";
 import type { ServiceEnv } from "../../main/background-service.ts";
 import {
-  SERVICE_CONSENT, serviceTargetProblem, serviceStateDir, removalPending, daemonAnswers, replacementReady, serviceChangeLock, serviceHome, withInstalledEndpoint, installBackgroundService, readServiceStatus, restartBackgroundService, uninstallBackgroundService,
+  startupNotice, SERVICE_CONSENT, serviceTargetProblem, serviceStateDir, removalPending, daemonAnswers, replacementReady, serviceChangeLock, serviceHome, withInstalledEndpoint, installBackgroundService, readServiceStatus, restartBackgroundService, uninstallBackgroundService,
 } from "../../main/background-service.ts";
 import type { FlagSpec } from "../args.ts";
 import type { CommandSpec } from "./types.ts";
@@ -166,11 +166,14 @@ export const command: CommandSpec = {
       legacy: "the legacy `npm run install-service` job is installed; `mctl service install --yes --replace-legacy` replaces it",
       "app-missing": "installed, but the app it runs cannot be found",
       loaded: status.healthy === false ? "loaded, but the launchd daemon does not answer" : "loaded and healthy",
-      "not-running": "loaded, but a job has no running process (if the app runs its own daemon, quit the app or run `mctl service restart`)",
-      "installed-not-loaded": "installed but not loaded (run `mctl service restart`)",
+      "not-running": "loaded, but a job has no running process (open Mission Control or run `mctl service install --yes` to enable Headless mode and reload)",
+      "installed-not-loaded": "installed but not loaded (open Mission Control or run `mctl service install --yes` to enable Headless mode and reload)",
     };
     io.stdout("service: " + summary[status.state] + "\n");
-    const failure = removalFailure(serviceStateDir({ env: withInstalledEndpoint(e.env, serviceHome(e)) }));
+    const state = serviceStateDir({ env: withInstalledEndpoint(e.env, serviceHome(e)) });
+    const notice = status.state === "not-installed" && startupNotice(state);
+    if (notice) io.stdout(notice + "\n");
+    const failure = removalFailure(state);
     if (failure) {
       io.stderr("Service removal failed: " + failure + ". Retry mctl service uninstall.\n");
       return 1;

@@ -2814,8 +2814,11 @@ for (const deadline of [false, true]) test("shutdown owns a fresh SDK launch alr
     }
     const stopping = supervisor.stopAll(200);
     releaseLaunch!(handle);
-    if (deadline) await assert.rejects(starting, LiveRunDraining);
-    else await assert.rejects(starting, /shutting down/);
+    await assert.rejects(starting, error => {
+      assert.ok(error instanceof Error && !(error instanceof LiveRunDraining), "accepted turn must not requeue");
+      assert.match(error.message, /shutting down/);
+      return true;
+    });
     await stopping;
 
     assert.equal(handle.stopped, true);

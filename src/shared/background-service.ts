@@ -35,6 +35,7 @@ export const BackgroundServiceReadSchema = z.object({
   foreman: BackgroundServiceJobSchema,
   /** Why this daemon cannot install the service (not started by a packaged app), or null. */
   installProblem: z.string().nullable(),
+  startupNotice: z.string().optional(),
   /** What the last restart or removal, which runs after its response, reported as wrong; null when it worked. */
   lastFailure: z.string().nullable(),
   /** A restart or removal this daemon has accepted and not finished. The answer to "is it done" cannot be inferred from a healthy reply: the daemon answering may be the one about to be replaced. */

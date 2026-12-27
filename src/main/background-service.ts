@@ -4,10 +4,10 @@ import { dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BASE_URL, resolveStateDir } from "@shared/harness-runtime.mjs";
 import {
-  DAEMON_LABEL, SERVICE_LABELS, launchd, removalMarker, serviceLockPath, classifyPlist, installService, installedEndpoint, plistExecutable, plistPathFor, restartService, resumeService, serviceStatus, uninstallService,
+  DAEMON_LABEL, SERVICE_LABELS, launchd, removalMarker, startupRemovalNotice, serviceLockPath, classifyPlist, installService, installedEndpoint, plistExecutable, plistPathFor, restartService, resumeService, serviceStatus, uninstallService,
   type AppPaths, type InstallResult, type Launchd, type ServiceStatus,
 } from "../../scripts/launchd-service.mjs";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { daemonBaseUrl } from "../mod/daemon-link.ts";
 
 /**
@@ -80,6 +80,21 @@ export function withInstalledEndpoint(
 
 export const serviceStateDir = (e: ServiceEnv) => resolveStateDir(e.env, serviceHome(e));
 export const removalPending = (e: ServiceEnv) => existsSync(removalMarker(serviceStateDir(e)));
+
+const startupMessage = "The background service was removed at startup because Headless mode was off. Schedules and Foreman now require the app to stay open. To restore background work, enable Headless mode and reinstall the service.";
+
+/** Record the reason before bootout can kill the answering daemon. A requested
+ * disable or uninstall already has a removal receipt and needs no upgrade notice. */
+export function recordStartupRemoval(e: ServiceEnv) {
+  const state = serviceStateDir(e);
+  if (removalPending(e) || installedEndpoint(serviceHome(e))?.stateDir !== state) return;
+  const path = startupRemovalNotice(state);
+  if (!existsSync(path)) writeFileSync(path, "headless-off\n", { flag: "wx", mode: 0o600, flush: true });
+}
+
+export function startupNotice(state: string) {
+  return existsSync(startupRemovalNotice(state)) ? startupMessage : undefined;
+}
 
 export function supportsLaunchd(env: ServiceEnv["env"]): boolean {
   return process.platform === "darwin" || !!env.MISSION_LAUNCHCTL_BIN;

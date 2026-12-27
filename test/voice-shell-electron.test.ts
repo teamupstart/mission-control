@@ -1993,6 +1993,7 @@ for (const missing of [false, true]) test("desktop startup removes retained jobs
     import { startForeman } from "./src/main/foreman.ts";
     import { launchd, DAEMON_LABEL, FOREMAN_LABEL } from "./scripts/launchd-service.mjs";
     import { logMain } from "./src/main/main-log.ts";
+    import { holdQuitUntilDrained } from "./src/main/quit-drain.ts";
     const root = process.env.MISSION_HOME;
     const baseUrl = ${JSON.stringify(baseUrl)};
     process.on("uncaughtException", error => { logMain("fixture error " + error.stack); app.exit(1); });
@@ -2027,7 +2028,14 @@ for (const missing of [false, true]) test("desktop startup removes retained jobs
             async () => startForeman({ workerEntry: root + "/worker.cjs", cwd: root, logPath })); },
         });
       };
-      globalThis.finish = async () => { stop?.(); await voice.stop(); await owner?.stop(); };
+      holdQuitUntilDrained(app, {
+        beforeQuit: () => stop?.(), owned: () => true,
+        drain: async () => {
+          await voice.stop();
+          await owner?.stop();
+          logMain("fixture shutdown complete");
+        },
+      });
     });
   `);
   buildHandoffDevices(root, helper);
@@ -2066,10 +2074,10 @@ for (const missing of [false, true]) test("desktop startup removes retained jobs
     console.error(await fetch(baseUrl + "/api/health").then(r => r.text()).catch(() => "offline"));
     throw error;
   } finally {
-    try {
-      await shell.evaluate(() => (globalThis as unknown as { finish(): Promise<void> }).finish());
-    } finally { await shell.close(); }
+    await shell.close();
   }
+  assert.match(log(), /fixture shutdown complete/);
+  assert.doesNotMatch(log(), /fixture error/);
 });
 
 function buildHandoffDevices(root: string, helper: string) {

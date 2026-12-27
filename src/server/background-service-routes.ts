@@ -11,12 +11,12 @@ import {
   BACKGROUND_SERVICE_CONSENT, BACKGROUND_SERVICE_ROUTES, BackgroundServiceInstallRequestSchema, type BackgroundServiceRead,
 } from "../shared/background-service.ts";
 import {
-  replacementReady, installBackgroundService, readServiceStatus, resolveServiceApp, restartBackgroundService, uninstallBackgroundService,
+  recordStartupRemoval, startupNotice, replacementReady, installBackgroundService, readServiceStatus, resolveServiceApp, restartBackgroundService, uninstallBackgroundService,
   serviceChangeLock, serviceHome, serviceTargetProblem, supportsLaunchd, removalPending, serviceStateDir, type ServiceEnv,
 } from "../main/background-service.ts";
 import { resolveFeatureFlag } from "../shared/feature-flags.ts";
 import { HEADLESS_MODE_FLAG_ID } from "../shared/feature-flag-registry.ts";
-import { beforeHeadlessDisable, featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
+import { beforeFeatureDisable, featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import { parseBody } from "./http-body.ts";
 import { trustedLoopbackJsonRequest } from "./loopback.ts";
 
@@ -142,7 +142,9 @@ export function registerBackgroundServiceRoutes(app: Hono, deps: BackgroundServi
       if (!accepted() && enabled()) return { ok: true, failures: [] };
       const status = await (async () => {
         using _probe = detachedRemoval(service) ? lock() : null;
-        return await readServiceStatus(service);
+        const current = await readServiceStatus(service);
+        if (current.state !== "unverified" && !accepted()) recordStartupRemoval(service);
+        return current;
       })();
       if (status.state === "unverified") {
         return { ok: false, failures: status.jobs.flatMap(job => job.problem ? [{ label: job.label, message: job.problem }] : []) };
@@ -152,7 +154,7 @@ export function registerBackgroundServiceRoutes(app: Hono, deps: BackgroundServi
     });
   }
   if (managed) {
-    beforeHeadlessDisable(() => recordRemoval(stateDir));
+    beforeFeatureDisable(HEADLESS_MODE_FLAG_ID, () => recordRemoval(stateDir));
     let previous = enabled();
     onFeatureFlagsChanged(config => {
       const next = deps.installEnabled ? enabled() : resolveFeatureFlag(HEADLESS_MODE_FLAG_ID, config);
@@ -177,6 +179,7 @@ export function registerBackgroundServiceRoutes(app: Hono, deps: BackgroundServi
     const app = resolveServiceApp(env);
     const job = (j: typeof status.daemon) => ({ label: j.label, loaded: j.loaded, pid: j.pid });
     return {
+      ...(status.state === "not-installed" && { startupNotice: startupNotice(stateDir) }),
       state: status.state, healthy: status.healthy, daemon: job(status.daemon), foreman: job(status.foreman),
       installProblem: app.ok ? null : app.message, lastFailure: lastFailure ?? durableFailure ?? (progress === "failed" ? "Could not verify both replacement jobs and daemon health. Check mctl service status." : null),
       pending: pending ?? (progress === "pending" ? "restart" : null), consent: [...BACKGROUND_SERVICE_CONSENT],
@@ -196,7 +199,11 @@ export function registerBackgroundServiceRoutes(app: Hono, deps: BackgroundServi
     try {
       using _held = lock();
       const before = await readServiceStatus(service);
-      if (before.state === "loaded") return c.json({ ok: true, already: true });
+      if (before.state === "loaded") {
+        const problem = await serviceTargetProblem(service, false);
+        if (problem) return c.json({ error: problem }, 409);
+        return c.json({ ok: true, already: true });
+      }
       const result = await installBackgroundService(service, { replaceLegacy: parsed.data.replaceLegacy === true });
       if (!result.ok) return c.json({ ok: false, reason: result.reason, error: result.message, message: result.message }, result.reason === "launchctl" ? 500 : 409);
       return c.json({ ok: true });

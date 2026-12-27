@@ -115,6 +115,30 @@ test("Foreman resolves deep and balanced roles from the daemon's Codex catalog",
   });
 });
 
+test("Foreman llmSelection carries discovered per-provider catalogs for Triage and other roles", async () => {
+  const { ForemanConfigSchema } = await import("../src/shared/protocol.ts");
+  const { triageModel } = await import("../src/server/foreman/triage.ts");
+  const status = {
+    runner: { id: "claude" },
+    codexModelIds: ["gpt-6-luna", "gpt-6.2-luna"],
+    providerModelIds: {
+      claude: ["claude-haiku-5-5", "claude-haiku-5-6"],
+      codex: ["gpt-6-luna", "gpt-6.2-luna"],
+      gemini: ["gemini-4-hydrogen", "gemini-4.5-hydrogen"],
+    },
+  };
+  await withProcessEnv({ FOREMAN_TRIAGE_MODEL: undefined }, async () => {
+    const selection = await withDaemon(status, () => client.llmSelection());
+    assert.deepEqual(selection.providerModelIds, status.providerModelIds);
+    assert.equal(triageModel(ForemanConfigSchema.parse({}), "claude", selection.providerModelIds), "claude-haiku-5-6");
+    assert.equal(triageModel(ForemanConfigSchema.parse({}), "codex", selection.providerModelIds), "gpt-6.2-luna");
+    assert.equal(
+      triageModel(ForemanConfigSchema.parse({ triageModel: "claude-sonnet-5" }), "claude", selection.providerModelIds),
+      "claude-sonnet-5",
+    );
+  });
+});
+
 test("workflow evidence distinguishes explicit ineligibility from missing or unreadable authority", async () => {
   const tray = { generation: 0, images: [], artifacts: [] };
   for (const registrationEligible of [false, true]) {

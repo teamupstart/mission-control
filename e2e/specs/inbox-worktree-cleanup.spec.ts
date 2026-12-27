@@ -279,11 +279,16 @@ test("live worktree cleanup inbox card triages, answers questions read-only, cle
   await expect(inbox.getByRole("button", { name: "Clean up all flagged (4)" })).toBeEnabled();
 
   // Expand row details on Ship billing webhooks: shows untracked file, unpushed commit, and worktree path (zero LLM tokens).
-  const completedRow = table.getByRole("row").filter({ hasText: "Ship billing webhooks" });
-  await completedRow.getByText(/Details \(/).click();
-  await expect(completedRow).toContainText("notes.md");
-  await expect(completedRow).toContainText("WIP billing retry");
-  await expect(completedRow).toContainText(completedWt);
+  await expect(table.getByRole("rowheader", { name: /^Would lose work/ })).toBeVisible();
+  await expect(table.getByRole("rowheader", { name: /^Skipped/ })).toBeVisible();
+  const toggle = table.getByRole("button", { name: "Ship billing webhooks", exact: true });
+  const completedDetail = table.getByRole("row").filter({ hasText: completedWt });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(completedDetail).toHaveCount(0);
+  await toggle.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(completedDetail).toContainText("notes.md");
+  await expect(completedDetail).toContainText("WIP billing retry");
   await shoot(dashboard, "01-triage-table");
 
   // 6. Respond with question: muted while empty, illuminates + binds Cmd+Enter when typed,
@@ -418,6 +423,16 @@ test("live worktree cleanup inbox card triages, answers questions read-only, cle
   await inbox.getByRole("button", { name: "Clean up selected (2)" }).click();
   await expect(cardAlert).toBeVisible();
   await expect(cardAlert).toContainText("Worktree daemon is busy.");
+
+  // A long list of failures scrolls in place instead of growing over the cases.
+  await dashboard.route("**/api/worktrees/inbox-cleanup", (route) => route.fulfill({ json: {
+    ok: true, cleaned: [], failed: Array.from({ length: 40 }, (_, i) => ({
+      id: `busy-${i}`, label: `busy-${i}`, code: "occupied", error: "A terminal session is still inside this worktree.",
+    })),
+  } }), { times: 1 });
+  await inbox.getByRole("button", { name: "Clean up selected (2)" }).click();
+  await expect(cardAlert).toContainText("40 worktrees could not be removed:");
+  expect((await cardAlert.boundingBox())!.height).toBeLessThan(dashboard.viewportSize()!.height * 0.25);
   await expect(table.getByRole("row").filter({ hasText: "Ship billing webhooks" })).toHaveCount(1);
 
   // 2) Partial failure renders cleaned count and the per-item failed label + error in role="alert".
@@ -635,7 +650,7 @@ test("Settings navigates cleanup cases in both directions and disables navigatio
 });
 
 type CleanupWindow = Window & {
-  cleanupReplay: (frames: Array<[sequence: number, revision: number, visible: boolean] | "reconnect" | "legacy">) => void;
+  cleanupReplay: (frames: Array<[sequence: number, revision: number, visible: boolean] | "reconnect" | "legacy" | "regroup">) => void;
 };
 
 async function installCleanupReplay(dashboard: Page) {
@@ -654,6 +669,13 @@ async function installCleanupReplay(dashboard: Page) {
             for (const frame of frames) {
               if (frame === "legacy") {
                 send({ type: "worktree_cleanup_changed", state: { ...original, capability: undefined, revision: undefined } });
+                continue;
+              }
+              if (frame === "regroup") {
+                // The first case gains a repair, so it moves to another group of the same card.
+                const issues = original.issues.map((issue, i) => i || !issue.recovery ? issue
+                  : { ...issue, recovery: { ...issue.recovery, recoveryAction: "repair" as const } });
+                send({ type: "worktree_cleanup_changed", sequence: 1_000, state: { ...original, issues, revision: 1_000 } });
                 continue;
               }
               if (frame === "reconnect") {
@@ -708,6 +730,25 @@ test("recovery ignores duplicate and older sequences and projection revisions, t
   await expect(mark(0)).toBeVisible();
 });
 
+test("a case that changes group stays open and keeps keyboard focus", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  await seedMissingCases(dashboard, daemon);
+  await installCleanupReplay(dashboard);
+  await dashboard.reload();
+  await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+  const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  const table = card.getByRole("table", { name: "Flagged worktrees" });
+  const first = table.getByRole("button", { expanded: false }).first();
+  const toggle = table.getByRole("button", { name: await first.innerText(), exact: true });
+  await expect(card.getByRole("rowheader", { name: /^Can be repaired/ })).toHaveCount(0);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await dashboard.evaluate(() => (window as CleanupWindow).cleanupReplay(["regroup"]));
+  await expect(card.getByRole("rowheader", { name: /^Can be repaired/ })).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(toggle).toBeFocused();
+});
+
 test("recovery keeps missing cases dismissed across windows and reopens one in Worktrees", async ({ dashboard, daemon }) => {
   test.setTimeout(180_000);
   const { api, flag, names } = await seedMissingCases(dashboard, daemon);
@@ -722,6 +763,8 @@ test("recovery keeps missing cases dismissed across windows and reopens one in W
   }
   await mark(dashboard, 1).click();
   const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  // A missing checkout keeps nothing locally, so both cases wait on inspection or repair.
+  await expect(card.getByRole("rowheader", { name: /^Has work to keep/ })).toHaveCount(0);
   await expect(card).toContainText("No Git registration");
   await expect(card).toContainText("Git registration remains");
   await expect(card.getByRole("button", { name: /Clean up/ })).toHaveCount(0);
@@ -734,7 +777,14 @@ test("recovery keeps missing cases dismissed across windows and reopens one in W
   await expect(card).not.toContainText(names[0]!);
   await expect(mark(peer, 1)).toBeVisible();
   await dashboard.setViewportSize({ width: 440, height: 850 });
+  const compare = card.getByRole("button", { name: /^Compare storage/ });
+  await expect(card.getByRole("button", { name: /Dismiss Compare storage/ })).toHaveCount(0);
+  await compare.click();
   await expect(card.getByRole("button", { name: /Dismiss Compare storage/ })).toBeVisible();
+  expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  // This narrow, the actions follow the cases, and nothing hides them once scrolled to.
+  await card.getByRole("button", { name: /Check selected/ }).scrollIntoViewIfNeeded();
+  await expect(card.getByRole("button", { name: /Check selected/ })).toBeInViewport();
   await shoot(dashboard, "recovery-narrow");
   await card.getByRole("button", { name: /Dismiss Compare storage/ }).click();
   await expect(mark(peer, 0)).toBeVisible();
@@ -947,8 +997,13 @@ test("ordinary cleanup checks all displayed unlocked cases only and pages throug
   }
   await dashboard.goto(daemon.baseURL + "/#/fleet");
   await dashboard.reload();
+  // Open in a window too short for a sticky dock, then grow it: focus must clear the dock it gains.
+  const size = dashboard.viewportSize()!;
+  await dashboard.setViewportSize({ width: size.width, height: 620 });
   await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
   const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  await expect(card).toBeVisible();
+  await dashboard.setViewportSize(size);
   await expect(card.getByRole("checkbox", { name: /Cannot select/ }).first()).toBeDisabled();
   await expect(card.getByRole("checkbox")).toHaveCount(limit);
   const cases = async (offset: number) =>
@@ -961,14 +1016,37 @@ test("ordinary cleanup checks all displayed unlocked cases only and pages throug
   expect(unlocked.length).toBeLessThan(limit);
   await expect(card.getByRole("button", { name: "Force remove selected…" })).toBeDisabled();
   const locked = displayed.find(i => i.recovery.actionability === "locked")!;
-  const remedy = dashboard.getByText(/The task is active\. Wait for it to finish\. \(\d+\)/);
+  // The actions stay in reach at both ends of a full page of cases.
+  const check = card.getByRole("button", { name: /^Check selected/ });
+  const toggles = card.getByRole("table", { name: "Flagged worktrees" }).getByRole("button", { expanded: false });
+  await expect(toggles).toHaveCount(limit);
+  for (const edge of [toggles.first(), toggles.last()]) {
+    await edge.focus();
+    await expect(edge).toBeInViewport({ ratio: 1 });
+    await expect(check).toBeInViewport({ ratio: 1 });
+    const [row, dock] = await Promise.all([edge.boundingBox(), check.boundingBox()]);
+    expect(row!.y + row!.height, "the dock must not cover the focused case").toBeLessThan(dock!.y);
+  }
+  // Tab through the middle of the list too: a control under the dock is in the scrollport but not in sight.
+  await toggles.first().focus();
+  for (let step = 0; step < 40; step++) {
+    await dashboard.keyboard.press("Tab");
+    const [bottom, dockTop] = await check.evaluate((button) => [
+      document.activeElement!.getBoundingClientRect().bottom, button.getBoundingClientRect().top,
+    ]);
+    expect(bottom, `the dock covers the control focused by Tab ${step + 1}`).toBeLessThan(dockTop!);
+  }
+  await expect(card.getByRole("rowheader", { name: /^In use/ })).toBeVisible();
+  const unavailable = card.getByText(/^Force removal unavailable: \d+ reasons$/);
+  const remedy = card.getByText(/The task is active\. Wait for it to finish\. \(\d+\)/);
+  await expect(remedy).toBeHidden();
+  await unavailable.click();
   await expect(card.getByText(/The holding area still protects this copy\. Inspect it in Worktrees\. \(\d+\)/)).toBeVisible();
-  await remedy.click();
-  const paths = card.locator("details").filter({ has: remedy });
+  const paths = card.getByRole("listitem").filter({ hasText: /^The task is active/ });
   await expect(paths).toContainText(locked.path);
   await expect(paths).not.toContainText(unlocked[0]!.path);
   await shoot(dashboard, "force-remedies");
-  await remedy.click();
+  await unavailable.click();
   const response = dashboard.waitForResponse(base + "execute", { timeout: 90_000 });
   await card.getByRole("button", { name: "Check all displayed (" + unlocked.length + ")" }).click();
   const receipt = CleanupReceipt.parse(await (await response).json());
@@ -1474,6 +1552,12 @@ test("record repair preserves the missing submission through restart and publish
   const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
   const repair = card.getByRole("button", { name: "Review record repair" });
   const dialog = dashboard.getByRole("dialog", { name: /Review (record repair|archive recovery)/ });
+  await expect(card.getByRole("rowheader", { name: /^Can be repaired/ })).toBeVisible();
+  // The task checkout and its pool slot are separate cases with one name.
+  const closed = card.getByRole("button", { name: "Deployment notes", exact: true, expanded: false });
+  await expect(closed).toHaveCount(2);
+  await closed.first().click();
+  await closed.click();
   await repair.click();
   await expect(dialog.getByText(/Slot .*lease/)).toBeVisible();
   await expectContentClearsBorder(dialog);
@@ -1596,10 +1680,17 @@ test("bounded ordinary Git retries stay on one ask across windows, dismissal and
   await expect(history).toContainText("Retry 1 of 2 · 2 remaining");
   await expect(card.getByRole("button", { name: /Check all displayed/ })).toBeDisabled();
   await shoot(dashboard, "retry-first");
+  // The retry and the result share one short scroller, so the cases above keep most of the pane.
+  const retryTop = (await card.getByText("Retry 1 of 2").boundingBox())!.y;
+  const question = (await card.getByRole("textbox").boundingBox())!;
+  expect(question.y + question.height - retryTop).toBeLessThan(400);
   await card.getByRole("button", { name: "Retry now" }).press("Enter");
   await expect(history).toContainText("Retry 2 of 2 · 1 remaining", { timeout: 30_000 });
   await expect(badge(peer, 1)).toBeVisible();
   await dashboard.setViewportSize({ width: 400, height: 840 });
+  // Too narrow for a dock: at the top of the card the actions wait below the cases.
+  await card.getByRole("button", { name: /Dismiss Worktree cleanup/i }).scrollIntoViewIfNeeded();
+  await expect(card.getByRole("textbox")).not.toBeInViewport();
   const stop = card.getByRole("button", { name: "Stop retries" });
   await stop.scrollIntoViewIfNeeded();
   await expect(stop).toBeInViewport();

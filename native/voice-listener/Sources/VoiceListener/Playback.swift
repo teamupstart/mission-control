@@ -233,6 +233,8 @@ enum SpeechContent: Equatable {
     /// How long, after one part ends, to wait for the directive naming the next before the job
     /// ends as failed. Covers the daemon's full per-part synthesis retry window plus start margin.
     let partWaitMs: Int
+    /// Reads the host clock for physical playback receipts. Tests pin it so part boundaries keep a fixed spacing.
+    private let now: () -> Int64
     private var held: String?
     /// The held job's part playing now, or the last one that ended while the next is awaited.
     private var part: Int?
@@ -279,13 +281,15 @@ enum SpeechContent: Equatable {
     var busy: Bool { held != nil }
 
     convenience init(player: SpeechPlayer, fetch: @escaping (String) async throws -> Data,
-         report: @escaping (String, PlaybackEvent) async throws -> Void) {
-        self.init(player: player, fetchPart: { id, _ in try await fetch(id) }, report: report, reportPart: { _, _ in })
+         report: @escaping (String, PlaybackEvent) async throws -> Void, now: @escaping () -> Int64 = uptimeUs) {
+        self.init(player: player, fetchPart: { id, _ in try await fetch(id) }, report: report, reportPart: { _, _ in }, now: now)
     }
 
     init(player: SpeechPlayer, fetchPart: @escaping (String, Int?) async throws -> Data,
          report: @escaping (String, PlaybackEvent) async throws -> Void,
-         reportPart: @escaping (String, PartEnded) async throws -> Void, partWaitMs: Int = Playback.defaultPartWaitMs) {
+         reportPart: @escaping (String, PartEnded) async throws -> Void, partWaitMs: Int = Playback.defaultPartWaitMs,
+         now: @escaping () -> Int64 = uptimeUs) {
+        self.now = now
         self.player = player
         self.fetch = fetchPart
         self.report = report
@@ -369,7 +373,7 @@ enum SpeechContent: Equatable {
                 try Task.checkCancellation()
                 playing = true
                 try player.play(content, started: {
-                    let start = uptimeUs()
+                    let start = self.now()
                     if self.firstStartedUs == nil { self.firstStartedUs = start }
                     self.audiblePart = part ?? 1
                     self.physical = grant.map {
@@ -414,7 +418,7 @@ enum SpeechContent: Equatable {
         stoppingPlayer = false
         awaitingPart = true
         let started = reporting
-        physical?.finishedUs = uptimeUs()
+        physical?.finishedUs = now()
         let receipt = PartEnded(part: part, finished: physical)
         if let physical { finished?(physical, .awaitingPart) }
         // Only a physical receipt can stand in for an unacknowledged start.
@@ -479,13 +483,13 @@ enum SpeechContent: Equatable {
         let hadPlayer = playing
         let interruption: PlaybackInterruption?
         if let onset = interruptionOnset, let part = physical {
-            let time = uptimeUs()
+            let time = now()
             interruption = PlaybackInterruption(generation: part.generation, grant: part.grant, part: part.part,
                                                 startedUs: part.startedUs, onsetUs: onset, stoppedUs: time)
             if part.finishedUs == nil { physical?.stoppedUs = time }
         } else { interruption = nil }
         if hadPlayer && outcome == "finished" && !stopRequested && !stoppingPlayer && audiblePart == (part ?? 1) {
-            physical?.finishedUs = uptimeUs()
+            physical?.finishedUs = now()
         }
         let receipt = physical
         if let receipt, receipt.finishedUs != nil || receipt.stoppedUs != nil {

@@ -372,8 +372,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Focused Inbox is default-on: GET /api/reports/guidance adds `style` and `writtenDetail`, GET
   // /api/llm/status lists `inbox-summary`, and POST /api/reports/:id/read-with-reply answers in the
   // default build instead of 404.
+  // Updating Claude's cheap-tier default from claude-haiku-4-5 to claude-haiku-5-5 updates the
+  // default model reported in GET /api/foreman/status (triage) and GET /api/llm/status.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "23b6f6189e2cf0b51662991aa1e5494bb9f5d9da49b1f1635646919a7da8595c");
+    "5e1f710f4afe1b7db545bf2bfb01548deb6663928741e69ebc82dfd648b387d9");
 });
 
 function sourceFiles(dir: string): string[] {

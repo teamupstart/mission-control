@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   cleanupReasons, type CleanupReceipt, type CleanupReview, type WorktreeCleanupAttentionState,
@@ -45,9 +45,18 @@ function Confirmation({ review, cancel, confirm, running }: {
   </Overlay>, document.body);
 }
 
-export function ForceCleanup({ state, busy, setBusy, report }: {
+/**
+ * The card's action row for a recovery case, and under it what force removal can reach. Force removal
+ * keeps its own selection: a case checked for a check is never carried into a deletion.
+ */
+export function ForceCleanup({ state, busy, setBusy, report, summary, note, children }: {
   state: WorktreeCleanupAttentionState; busy: boolean; setBusy: (busy: boolean) => void;
   report: (result: CleanupReceipt | string | null) => void;
+  /** What is selected for the ordinary actions, at the start of the row. */
+  summary: ReactNode;
+  note: string;
+  /** The ordinary actions, after the destructive one. */
+  children: ReactNode;
 }) {
   const [choices, setChoices] = useState<Awaited<ReturnType<typeof readForceChoices>>>([]);
   const [selection, setSelection] = useState<string[]>([]);
@@ -122,43 +131,49 @@ export function ForceCleanup({ state, busy, setBusy, report }: {
     }
   }
 
-  return <div className="wt-force">
-    <div className="wt-inbox-toolbar">
+  return <>
+    <div className="wt-dock-row">
+      {summary}
+      <span className="inbox-spacer" />
       <Tooltip label="Review the selected paths and what will be lost">
         <button className="btn btn-danger-ghost" type="button" ref={opener} disabled={busy || !targets.length}
           onClick={() => void prepare()}>Force remove selected…</button>
       </Tooltip>
-      {eligible.length > 0 ? <Tooltip label="Select all eligible worktrees on this page for review">
+      {children}
+    </div>
+    <div className="wt-dock-notes">
+      <span>{note}</span>
+      {!eligible.length && (reasons.length > 1 ? <details className="wt-dock-scroll">
+        <Tooltip label="Show each reason and the paths it affects">
+          <summary>Force removal unavailable: {reasons.length} reasons</summary>
+        </Tooltip>
+        <ul>{reasons.map(reason => {
+          const affected = rows.filter(row => row.blocker === reason);
+          return <li key={reason ?? "unverified"}>
+            <strong>{cleanupReasons[reason ?? "inspection"]} ({affected.length})</strong>
+            {affected.map(({ issue }) => <code key={issue.id}>{issue.path || issue.label}</code>)}
+          </li>;
+        })}</ul>
+      </details> : <span>Force removal unavailable. {cleanupReasons[reasons[0] ?? "inspection"]}</span>)}
+    </div>
+    {eligible.length > 0 && <div className="wt-force wt-dock-scroll">
+      <Tooltip label="Select all eligible worktrees on this page for review">
         <label>
           <input type="checkbox" checked={targets.length === eligible.length} disabled={busy}
             onChange={e => setSelection(e.target.checked ? eligible.map(r => r.issue.id) : [])} />
           Select all eligible for force removal ({eligible.length})
         </label>
-      </Tooltip> : <span className="dim">Force removal unavailable.{reasons.length === 1 &&
-        " " + cleanupReasons[reasons[0] ?? "inspection"]}</span>}
-    </div>
-    {!eligible.length && reasons.length > 1 && reasons.map(reason => {
-      const affected = rows.filter(row => row.blocker === reason);
-      return <details key={reason ?? "unverified"} className="wt-inbox-details">
-        <Tooltip label="Show the paths affected by this blocker">
-          <summary className="wt-inbox-details-summary">
-            {cleanupReasons[reason ?? "inspection"]} ({affected.length})
-          </summary>
-        </Tooltip>
-        <div className="wt-inbox-details-body">
-          {affected.map(({ issue }) => <code key={issue.id}>{issue.path || issue.label}</code>)}
-        </div>
-      </details>;
-    })}
-    {eligible.length > 0 && rows.map(({ issue, blocker }) => <Tooltip key={issue.id}
-      label={blocker === null ? "Include this worktree in the force removal review" : cleanupReasons[blocker ?? "inspection"]}>
-      <label>
-        <input type="checkbox" aria-label={"Force remove " + issue.path} disabled={busy || blocker !== null}
-          checked={targets.some(t => t.id === issue.id)}
-          onChange={e => setSelection(e.target.checked ? [...selection, issue.id] : selection.filter(id => id !== issue.id))} />
-        <code>{issue.path}</code>{blocker && " · " + cleanupReasons[blocker]}
-      </label>
-    </Tooltip>)}
+      </Tooltip>
+      {rows.map(({ issue, blocker }) => <Tooltip key={issue.id}
+        label={blocker === null ? "Include this worktree in the force removal review" : cleanupReasons[blocker ?? "inspection"]}>
+        <label>
+          <input type="checkbox" aria-label={"Force remove " + issue.path} disabled={busy || blocker !== null}
+            checked={targets.some(t => t.id === issue.id)}
+            onChange={e => setSelection(e.target.checked ? [...selection, issue.id] : selection.filter(id => id !== issue.id))} />
+          <code>{issue.path}</code>{blocker && " · " + cleanupReasons[blocker]}
+        </label>
+      </Tooltip>)}
+    </div>}
     {review && <Confirmation review={review} cancel={close} confirm={() => void confirm()} running={running} />}
-  </div>;
+  </>;
 }

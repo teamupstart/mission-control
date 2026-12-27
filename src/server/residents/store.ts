@@ -976,6 +976,20 @@ export function listOpenResidentRuns(): StoredResidentRun[] {
   return rows.flatMap((row) => rowToRun(row) ?? []);
 }
 
+/**
+ * Every run `ResidentRecovery` may have to act on: the open ones, and an ended one whose old
+ * session went away before anybody completed it (Restart on new profile, then a crash).
+ */
+export function listRecoverableResidentRuns(): StoredResidentRun[] {
+  const rows = openDb()
+    .prepare(`${RUN_SELECT} WHERE u.ended_at IS NULL OR (u.launch_state = 'launched' AND u.task_id IN (
+      SELECT e.task_id FROM managed_episodes e JOIN tasks t ON t.id = e.task_id
+       WHERE e.state = 'recoverable' AND e.refusal IS NULL AND e.disposition IS NULL
+         AND t.kind = 'resident' AND t.status IN ('dispatching', 'running'))) ORDER BY u.created_at`)
+    .all() as unknown as RunRow[];
+  return rows.flatMap((row) => rowToRun(row) ?? []);
+}
+
 export interface ReserveResidentRunInput {
   workspaceDir?: string | null;
   id: string;

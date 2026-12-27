@@ -2,22 +2,27 @@ import { fetchPr, parsePrUrl, type PrSnapshot } from "../inspector/github.ts";
 import type { PullRequestPublicationBase } from "../stacking/lineage.ts";
 import { FULL_SHA } from "./commit-id.ts";
 
-export interface PullRequestPublicationSource { branch: string; repository: string; head: string | null }
+export interface PullRequestPublicationSource { repository: string; head: string | null }
 interface PullRequestReadbackObservation { headOid: string; state: PrSnapshot["state"]; baseSha?: string }
 export type PullRequestReadbackResult =
   | (PullRequestReadbackObservation & { kind: "verified"; observedAt: number; headTreeOid?: string })
   | { kind: "unavailable"; detail: string }
   | { kind: "failed"; detail: string; observation?: PullRequestReadbackObservation };
-interface PullRequestSourceBranch { headRefName: string | null; headRepository?: string | null }
 
 const unavailable: PullRequestReadbackResult = {
   kind: "unavailable",
   detail: "GitHub could not confirm the reviewed pull request content on the adopted head.",
 };
 
-export function publicationBranchMatches(source: Pick<PullRequestPublicationSource, "branch" | "repository">,
-  pr: PullRequestSourceBranch): boolean {
-  return pr.headRefName === source.branch && pr.headRepository?.toLowerCase() === source.repository;
+/**
+ * Whether a pull request is opened from the reviewed repository.
+ *
+ * Its branch name is deliberately not part of the proof. A review can run on a detached checkout
+ * or on a branch the agent later renames, and the repository, base and published content already
+ * identify the work.
+ */
+export function publicationRepositoryMatches(repository: string, pr: { headRepository?: string | null }): boolean {
+  return pr.headRepository?.toLowerCase() === repository.toLowerCase();
 }
 
 export function publicationTreeMatches(pr: Pick<PrSnapshot, "headSha" | "headTreeOid">, reviewedTree: string | null | undefined): boolean {
@@ -54,8 +59,8 @@ export async function readPullRequestPublication(
   const movedHead = source.head !== pr.headSha;
   const treePending = movedHead && pr.headTreeOid === undefined && typeof reviewedTree === "string"
     && FULL_SHA.test(pr.headSha);
-  if (!publicationBranchMatches(source, pr) || (movedHead && !treePending && !publicationTreeMatches(pr, reviewedTree))) {
-    return failed("GitHub could not confirm the reviewed repository, source branch, and head of the pull request.");
+  if (!publicationRepositoryMatches(source.repository, pr) || (movedHead && !treePending && !publicationTreeMatches(pr, reviewedTree))) {
+    return failed("GitHub could not confirm the reviewed repository and head of the pull request.");
   }
   if (!publicationBaseMatches(base, pr.baseRefName, pr.defaultBranch)) {
     return failed("GitHub could not confirm the intended base of the reviewed pull request.");

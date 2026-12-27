@@ -10,6 +10,8 @@ import { onUiConfigChanged } from "../ui-config.ts";
 import { WorkflowReader } from "./reader.ts";
 import { ReviewedPullRequestBaseChanged, usesPullRequestPolicy, workflowPreparesPullRequest, WorkflowPullRequestWriting, type ReviewedPullRequest } from "./pull-request-writing.ts";
 import {
+  postReviewRepairRefusal,
+  publishesPostReviewRepairs,
   readFreshInspectorThreadResolutions,
   readPostReviewRepairEvidence,
   remoteThreadStateKey,
@@ -1209,10 +1211,8 @@ export class WorkflowManager {
     this.reader = new WorkflowReader(store);
     this.pullRequestWriting = new WorkflowPullRequestWriting(this.store, registry,
       options.readRepositoryHead, options.readUnchangedRepository, async (input) => {
-        const version = this.store.getWorkflowVersionById(input.run.workflowVersionId);
-        if (version?.completionPolicy.kind !== "inspector" || version.completionPolicy.onFindings !== "inspector_only") {
-          return null;
-        }
+        const policy = this.store.getWorkflowVersionById(input.run.workflowVersionId)?.completionPolicy;
+        if (!policy || !publishesPostReviewRepairs(policy)) return null;
         const delivery = this.store.getDelivery(input.deliveryId);
         const actionDeliveredAt = delivery?.deliveredAt ?? input.submission.createdAt;
         const verdict = await this.verifyPostReviewRepairProofForRun({
@@ -1220,7 +1220,6 @@ export class WorkflowManager {
           cwd: input.binding.sessionCwd ?? input.binding.sessionRepoRoot ?? null,
           prKey: input.prKey,
           prUrl: input.prUrl,
-          expectedBranch: input.branch,
           expectedRepository: input.repository,
           expectedHeadSha: input.headSha,
           expectedBase: input.base,
@@ -1231,7 +1230,7 @@ export class WorkflowManager {
           actionDeliveredAt,
           minimumObservedAt: actionDeliveredAt,
         });
-        if (verdict?.kind !== "accepted") return null;
+        if (verdict?.kind !== "accepted" || postReviewRepairRefusal(policy, verdict)) return null;
         if (verdict.baseSha) {
           this.store.appendEvent(input.run.id, "pull_request_repair_verified", {
             deliveryId: input.deliveryId,
@@ -7220,7 +7219,6 @@ export class WorkflowManager {
     cwd: string | null;
     prKey: string;
     prUrl: string;
-    expectedBranch: string;
     expectedRepository: string | null;
     expectedHeadSha: string;
     expectedBase: PostReviewRepairProofInput["expectedBase"];
@@ -7264,7 +7262,6 @@ export class WorkflowManager {
       ...remote,
       remoteCleanReviewTimes: mergedCleanReviewTimes,
       expectedPrKey: input.prKey,
-      expectedBranch: input.expectedBranch,
       expectedRepository: input.expectedRepository,
       expectedHeadSha: input.expectedHeadSha,
       expectedBase: input.expectedBase,
@@ -7283,7 +7280,6 @@ export class WorkflowManager {
     publishedSubmission: WorkflowSubmission;
     reviewedHeadSha: string | null;
     reviewedTreeOid: string;
-    expectedBranch: string;
     actionDeliveredAt: number;
   } | null {
     const published = submission.mode === "inspector_only"
@@ -7300,8 +7296,7 @@ export class WorkflowManager {
     const parsed = WorkflowContextSnapshotSchema.safeParse(reviewedSubmission.context);
     if (!parsed.success) return null;
     const reviewedTreeOid = workflowPublicationTree(parsed.data.evidence);
-    const expectedBranch = parsed.data.session.branch;
-    if (!reviewedTreeOid || !expectedBranch) return null;
+    if (!reviewedTreeOid) return null;
     const actionDelivery = shippingOnly && published.continuationNodeAttemptId
       ? this.store.listDeliveriesForAttempt(published.continuationNodeAttemptId)
           .find((delivery) => delivery.state === "delivered" && delivery.deliveredAt !== null) ?? null
@@ -7312,7 +7307,6 @@ export class WorkflowManager {
       publishedSubmission: published,
       reviewedHeadSha: capturedHead(parsed.data.evidence),
       reviewedTreeOid,
-      expectedBranch,
       actionDeliveredAt,
     };
   }
@@ -7600,7 +7594,6 @@ export class WorkflowManager {
       cwd: checkoutPath,
       prKey: state.prKey,
       prUrl: state.prUrl,
-      expectedBranch: origin.expectedBranch,
       expectedRepository: originRepo,
       expectedHeadSha,
       expectedBase,
@@ -10285,8 +10278,7 @@ export class WorkflowManager {
           && repository?.headOid
           && readback.observation?.headOid === repository.headOid
           && publication.acceptedContentTreeOid
-          && resolved.version.completionPolicy.kind === "inspector"
-          && resolved.version.completionPolicy.onFindings === "inspector_only"
+          && publishesPostReviewRepairs(resolved.version.completionPolicy)
         ) {
           const firstObservedBaseSha = readback.observation?.baseSha && FULL_SHA.test(readback.observation.baseSha)
             ? readback.observation.baseSha
@@ -10310,13 +10302,11 @@ export class WorkflowManager {
                 const checkout = this.pullRequestWriting.reviewedPublicationCheckout(binding, submission);
                 const resolveOrigin = this.options.resolveGitHubOrigin ?? checkoutGitHubOrigin;
                 const originRepo = await resolveOrigin(reviewed.scope.checkout).catch(() => null);
-                const branch = parentContext.success ? parentContext.data.session.branch : null;
-                const verdict = branch ? await this.verifyPostReviewRepairProofForRun({
+                const verdict = await this.verifyPostReviewRepairProofForRun({
                   runId: run.id,
                   cwd: reviewed.scope.checkout,
                   prKey: publication.pullRequestKey,
                   prUrl: publication.pullRequestUrl,
-                  expectedBranch: branch,
                   expectedRepository: originRepo,
                   expectedHeadSha: repository.headOid,
                   expectedBase: checkout?.target.base ?? null,
@@ -10326,8 +10316,9 @@ export class WorkflowManager {
                   reviewedTreeOid: publication.acceptedContentTreeOid,
                   actionDeliveredAt: anchor.deliveredAt,
                   minimumObservedAt: anchor.deliveredAt,
-                }) : null;
-                if (verdict?.kind === "accepted"
+                });
+                const refusal = verdict && postReviewRepairRefusal(resolved.version.completionPolicy, verdict);
+                if (verdict?.kind === "accepted" && !refusal
                   && (!expectedRepairBaseSha || (verdict.baseSha && verdict.baseSha === expectedRepairBaseSha))) {
                   readback = retried;
                   const confirmedBaseSha = expectedRepairBaseSha ?? verdict.baseSha;
@@ -10341,11 +10332,14 @@ export class WorkflowManager {
                       baseSha: confirmedBaseSha,
                     });
                   }
-                } else if (branch && (verdict === null || (verdict.kind === "rejected" && verdict.reason === "stale_or_missing_proof"))) {
+                } else if (verdict === null || (verdict.kind === "rejected" && verdict.reason === "stale_or_missing_proof")) {
                   readback = {
                     kind: "unavailable",
                     detail: verdict?.detail ?? "Post-review repair proof is temporarily unavailable.",
                   };
+                } else if (refusal) {
+                  // Say why the later push was not accepted, not only that the content differs.
+                  readback = { ...readback, detail: `${readback.detail} ${refusal}` };
                 }
               }
             } else if (retried.kind === "unavailable") {

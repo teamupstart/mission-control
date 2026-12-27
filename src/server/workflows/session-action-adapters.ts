@@ -257,35 +257,36 @@ export function acknowledgesUnchangedCheckout(kind: SessionActionCompletionKind 
  *
  *  - the same repository root, so a session that has several checkouts open cannot satisfy
  *    one repository's action with another repository's pull request;
- *  - the same head branch, so a pull request that merely CONTAINS this commit - a stacked
- *    branch, a release branch someone cherry-picked onto - is not mistaken for the pull
- *    request this branch's work belongs to;
+ *  - the checkout's own branch, or this session as its opener, so a pull request somebody else
+ *    has at this commit - a stacked branch, a release branch - is not mistaken for this work.
+ *    The session's own pull request needs no branch match: it may have pushed a detached HEAD
+ *    to a branch it named, or renamed its branch, and the commit still identifies the work;
  *  - the exact head object id, which is what makes the whole thing a proof rather than a
  *    guess. A commit id is not something a session can be mistaken about.
  *
- * The row's `sessionId` is deliberately NOT required to be the bound session. Adoption is
+ * On this branch the row's `sessionId` is deliberately NOT required to be the bound session. Adoption is
  * already Mission Control's own record of "we opened this", and the plan's already-open case
  * is exactly a pull request some earlier session opened for this branch: refusing it would
  * mean opening a second pull request for work that already has one.
  */
 function matchesActionWork(
   pr: SessionActionAdoptedPullRequest,
-  repositoryId: string,
-  branch: string,
+  repository: SessionActionRepositoryFacts,
+  sessionId: string,
   headOid: string,
 ): boolean {
-  return pr.repositoryRoot === repositoryId
-    && pr.branch === branch
-    && pr.observedHeadOid === headOid;
+  return pr.repositoryRoot === repository.repositoryId
+    && pr.observedHeadOid === headOid
+    && (pr.sessionId === sessionId || belongsToBranch(pr, repository.repositoryId, repository.branch));
 }
 
 /** Whether an adopted row is on this branch at all, whatever its head has reached. */
 function belongsToBranch(
   pr: SessionActionAdoptedPullRequest,
   repositoryId: string,
-  branch: string,
+  branch: string | null,
 ): boolean {
-  return pr.repositoryRoot === repositoryId && pr.branch === branch;
+  return branch !== null && pr.repositoryRoot === repositoryId && pr.branch === branch;
 }
 
 /**
@@ -364,6 +365,12 @@ function pullRequestExpectation(
     acceptedContentTreeOid,
     observedAt: pr.observedAt ?? pr.adoptedAt,
   };
+}
+
+function pushedRefMismatch(pr: SessionActionAdoptedPullRequest, target: string): string {
+  return `The pull request was opened, but its pushed ref ${pr.observedHeadOid?.slice(0, 12) ?? "is unknown"} `
+    + `did not match the checked ref ${target.slice(0, 12)}. The workflow continued; run it `
+    + "again to review the published ref.";
 }
 
 function pullRequestWarning(detail: string): SessionActionWarning {
@@ -456,7 +463,7 @@ const pullRequest: SessionActionAdapter = {
     const repository = context.repository;
     if (repository && context.acceptedContentTreeOid) {
       const published = historicalMerges.filter(pr =>
-        belongsToBranch(pr, repository.repositoryId, repository.branch ?? "")
+        belongsToBranch(pr, repository.repositoryId, repository.branch)
         && pr.mergedContentTreeOid === context.acceptedContentTreeOid);
       const chosen = published.sort((a, b) => a.number - b.number)[0];
       if (chosen) return {
@@ -474,7 +481,7 @@ const pullRequest: SessionActionAdapter = {
       && (!context.capturedHeadOid || context.capturedHeadOid === unchanged.headOid)
       && context.acceptedContentTreeOid === unchanged.treeOid
       && !context.adoptedPullRequests.some(pr =>
-        belongsToBranch(pr, repository.repositoryId, repository.branch ?? "")
+        belongsToBranch(pr, repository.repositoryId, repository.branch)
         || earlierAdoption(pr, context.session.id, repository, context.session.cwd ?? null).matches
         || (openedByThisTurn(pr, context.session.id, context.deliveredAt)
           && (pr.repositoryRoot === null || pr.repositoryRoot === repository.repositoryId)))) {
@@ -488,12 +495,12 @@ const pullRequest: SessionActionAdapter = {
       : null;
     // Adoption, not checkout comparison data, is the completion boundary. If the checkout is
     // unavailable after this turn opened a PR, preserve that diagnostic and continue.
-    if (!repository || !repository.branch) {
+    if (!repository) {
       if (adoptedThisTurn) {
         return completePullRequest(
           adoptedThisTurn,
           context,
-          "The pull request was opened, but the checked repository or branch could not be read for comparison. The workflow continued; run it again to review the published ref.",
+          "The pull request was opened, but the checked repository could not be read for comparison. The workflow continued; run it again to review the published ref.",
         );
       }
       return unprovenPullRequest(context);
@@ -513,10 +520,10 @@ const pullRequest: SessionActionAdapter = {
     }
 
     const onBranch = context.adoptedPullRequests.filter(
-      (pr) => belongsToBranch(pr, repository.repositoryId, repository.branch!),
+      (pr) => belongsToBranch(pr, repository.repositoryId, repository.branch),
     );
-    const matching = onBranch.filter(
-      (pr) => matchesActionWork(pr, repository.repositoryId, repository.branch!, target),
+    const matching = context.adoptedPullRequests.filter(
+      (pr) => matchesActionWork(pr, repository, context.session.id, target),
     );
     const open = matching.filter((pr) => pr.observedState === "OPEN");
     if (open.length > 0) {
@@ -549,9 +556,7 @@ const pullRequest: SessionActionAdapter = {
       return completePullRequest(
         chosen,
         context,
-        `The pull request was opened, but its pushed ref ${chosen.observedHeadOid?.slice(0, 12) ?? "is unknown"} `
-          + `did not match the checked ref ${target.slice(0, 12)}. The workflow continued; run it `
-          + "again to review the published ref.",
+        pushedRefMismatch(chosen, target),
       );
     }
     // Nothing on this branch. Before reporting that as "no pull request yet", ask whether this
@@ -562,7 +567,7 @@ const pullRequest: SessionActionAdapter = {
     // the run for a turn that opened a stray pull request first and the right one second.
     const strays = openedThisTurn;
     // Repository first: a pull request in another repository is the larger mistake, and a
-    // branch comparison across two repositories would be meaningless anyway.
+    // commit comparison across two repositories would be meaningless anyway.
     //
     // Both mismatch tests demand a KNOWN value that DIFFERS, never merely one that fails to
     // match. A row the poller has not reached yet carries null comparison values; the final
@@ -578,17 +583,8 @@ const pullRequest: SessionActionAdapter = {
           + "this workflow checked. The workflow continued; run it again against the published ref.",
       );
     }
-    const wrongBranch = strays.find(
-      (pr) => pr.branch !== null && pr.branch !== repository.branch,
-    );
-    if (wrongBranch) {
-      return completePullRequest(
-        wrongBranch,
-        context,
-        `The pull request was opened from ${wrongBranch.branch}, not the checked branch `
-          + `${repository.branch}. The workflow continued; run it again to review the published ref.`,
-      );
-    }
+    const otherRef = strays.find((pr) => pr.observedHeadOid !== null && pr.observedHeadOid !== target);
+    if (otherRef) return completePullRequest(otherRef, context, pushedRefMismatch(otherRef, target));
     // A freshly adopted row may not have any comparison metadata yet. The adoption itself is
     // still durable proof that this turn opened a PR, so complete with the generated metadata
     // warning rather than waiting for an optional provider poll.

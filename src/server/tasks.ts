@@ -145,6 +145,7 @@ import {
   headBranch,
   headCommit,
   releasedTaskResources,
+  slugify,
   teardownWorktree,
   worktreeSlotPath,
   type TaskDispatchOptions,
@@ -230,6 +231,7 @@ import { collectNativeLocalWork, type NativeReturnRetention, holdsOnlyNativeLeas
 import { preserveDisposableIgnored } from "./worktrees/disposable-ignored.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { gitInfo } from "./util/git.ts";
+import { startTaskBranch, taskShortId } from "./git/task-branch.ts";
 import {
   grillFirstMissionMcpTools,
   kindMissionMcpRequirement,
@@ -6527,6 +6529,11 @@ export class TaskManager {
         scope: "task",
       };
     }
+
+    // The reset put this checkout on the latest default branch, detached. Give the task its own
+    // branch there, as a dispatched one gets. A checkout the reset left on its default branch is
+    // somebody's main checkout, and stays on it.
+    if (done.detached && done.root) await startTaskBranch(done.root, slugify(ready.title), taskShortId(ready.id));
 
     // Type the prompt BEFORE claiming the task: if the pane refuses (it is locked, or
     // the agent died between the drop and here) the task must stay in the backlog,

@@ -252,6 +252,7 @@ import { clampPrompt } from "./util/prompt-text.ts";
 // living inside `.worktrees/add`.
 import { withinRoot } from "./util/repo-doc.ts";
 import { gitInfo, gitRemoteUrls, headContainsBranch } from "./util/git.ts";
+import { isTaskStartingBranch } from "./git/task-branch.ts";
 import {
   clearPendingTurns as clearPendingTurnsDb,
   clearQueue as clearQueueDb,
@@ -5042,15 +5043,15 @@ export class Registry extends EventEmitter {
     if (!taskHasRepository(s.task ?? {})) return;
     const url = urls[0];
     if (!url) return;
-    // Native leases are detached at registration. The driver observed `gh pr create`, so
-    // read the branch from the checkout now and adopt it in place before the poller confirms
-    // the PR. The ordinary discovery refresh remains authoritative for later branch moves.
-    const gitBranch = s.gitBranch ?? (s.cwd ? gitInfo(s.cwd).branch : null);
+    // The stored branch can still be the one the task started on, or none. The driver observed
+    // `gh pr create`, so read the branch from the checkout now and adopt it in place before the
+    // poller confirms the PR. The ordinary discovery refresh remains authoritative for later moves.
+    const gitBranch = this.settledBranch(s) ?? (s.cwd ? gitInfo(s.cwd).branch : null) ?? s.gitBranch;
     const createdAt = Date.now();
     const next: Session = {
       ...s,
       gitBranch,
-      ...(gitBranch !== null && s.gitBranch === null ? { lastSeen: Math.max(s.lastSeen, createdAt) } : {}),
+      ...(gitBranch !== s.gitBranch ? { lastSeen: Math.max(s.lastSeen, createdAt) } : {}),
     };
     const episode = sessionWorkEpisodeFor(s.id);
     const recorded = this.applyCreatedPrimaryPr(next, episode, url);
@@ -5241,14 +5242,14 @@ export class Registry extends EventEmitter {
       const transcriptPath = agentRebound && evt.transcriptPath === target.transcriptPath
         ? null
         : evt.transcriptPath ?? (agentRebound ? null : target.transcriptPath);
-      // A native lease starts detached. A live SDK hook after the agent creates its branch
-      // is a better moment to observe that branch than a later passive sweep. Keep a known
-      // branch untouched, but let the first real branch replace the acquisition-time null
-      // so the existing PR and workflow lifecycles can use it immediately.
-      const gitBranch = target.gitBranch ??
+      // A task starts on a branch Mission Control named, or detached. A live SDK hook after the
+      // agent creates its own is a better moment to observe that branch than a later passive
+      // sweep. Keep a known branch untouched, but let the agent's first one replace the starting
+      // point so the existing PR and workflow lifecycles can use it immediately.
+      const gitBranch = this.settledBranch(target) ??
         (target.runtime === "sdk" && target.cwd && taskHasRepository(target.task ?? {})
           ? gitInfo(target.cwd).branch
-          : null);
+          : null) ?? target.gitBranch;
       let next: Session = {
         ...target,
         instrumented: true,
@@ -5261,7 +5262,7 @@ export class Registry extends EventEmitter {
         agentSessionId,
         transcriptPath,
         gitBranch,
-        ...(gitBranch !== null && target.gitBranch === null ? { lastSeen: Math.max(target.lastSeen, now) } : {}),
+        ...(gitBranch !== target.gitBranch ? { lastSeen: Math.max(target.lastSeen, now) } : {}),
       };
       if (noteKeyFor(next) !== noteKeyFor(target)) {
         next.workCycle = workCycleForBoundSession(next.id, noteKeyFor(next)) ?? undefined;
@@ -6726,10 +6727,15 @@ export class Registry extends EventEmitter {
         };
       }
     }
+    const taskId = existing.branch !== session.gitBranch ? dbTaskIdForSession(session.id) : null;
+    // Nothing has been published from here yet, so the first other branch is this work's own.
+    const unsettled =
+      existing.branch === null ||
+      DEFAULT_WORK_BRANCHES.has(existing.branch) ||
+      this.onUnusedStartingBranch(existing, taskId);
     const branchChanged =
-      existing.branch !== null &&
+      !unsettled &&
       session.gitBranch !== null &&
-      !DEFAULT_WORK_BRANCHES.has(existing.branch) &&
       existing.branch !== session.gitBranch;
     if (branchChanged) {
       // Leaving a stacked pull request that merged into its parent's branch is the recovery
@@ -6746,6 +6752,8 @@ export class Registry extends EventEmitter {
       // there would cancel the task and orphan every pull request it already opened (#1955),
       // so while it is continuing that stack the episode, and with it the task, stays.
       if (this.keepsStackedWorkAcrossBranches(existing, session)) return existing;
+      // Going back to the branch its task started on is not leaving the task.
+      if (taskId && isTaskStartingBranch(session.gitBranch, taskId)) return existing;
       return this.startWorkEpisode(
         session.id,
         session.agentSessionId,
@@ -6761,7 +6769,7 @@ export class Registry extends EventEmitter {
       session.gitBranch !== null &&
       existing.branch !== session.gitBranch &&
       session.lastSeen >= existing.startedAt &&
-      (existing.branch === null || DEFAULT_WORK_BRANCHES.has(existing.branch))
+      unsettled
     ) {
       const next = { ...existing, branch: session.gitBranch, updatedAt: now };
       replaceSessionWorkEpisode(next);
@@ -6771,6 +6779,22 @@ export class Registry extends EventEmitter {
     }
     this.bindActiveSessionTaskToEpisode(session.id, existing, now);
     return existing;
+  }
+
+  /**
+   * Whether an episode still sits on the branch its task started on with no pull request opened
+   * from it. Mission Control chose that name, not the agent, so it says where the work began and
+   * nothing about whose work it is: moving off it is the agent naming its branch, exactly as
+   * leaving a detached checkout or the default branch is.
+   */
+  private onUnusedStartingBranch(episode: SessionWorkEpisode, taskId: string | null): boolean {
+    return taskId !== null && episode.prUrl === null && isTaskStartingBranch(episode.branch, taskId)
+      && openStackCreationsForEpisode(episode.episodeId, taskId, null).length === 0;
+  }
+
+  /** The session's branch once its work has settled on one, or null while the agent may yet pick it. */
+  private settledBranch(s: Session): string | null {
+    return s.prUrl === null && s.task && isTaskStartingBranch(s.gitBranch, s.task.id) ? null : s.gitBranch;
   }
 
   /**
@@ -7192,7 +7216,7 @@ export class Registry extends EventEmitter {
     // record reads it; the session's branch, and the branch-change rule, stay discovery's.
     const branch = gitInfo(session.cwd).branch ?? session.gitBranch;
     const needsDecision = episode.branch !== null && branch !== null &&
-      branch !== episode.branch && headContainsBranch(session.cwd, episode.branch) !== true;
+      branch !== episode.branch && !this.onUnusedStartingBranch(episode, binding.taskId) && headContainsBranch(session.cwd, episode.branch) !== true;
     const repoKeys = remotes === null ? null : gitHubRepoKeys(remotes);
     for (const url of urls) {
       recordWorkEpisodeCreatedPr({
@@ -7280,12 +7304,12 @@ export class Registry extends EventEmitter {
       if (!task || task.extraRepos.length === 0) continue;
       const episode = sessionWorkEpisodeFor(s.id);
       for (const entry of task.extraRepos) {
-        // Native acquisition records the detached checkout honestly as `branch: null`.
-        // Agents create their branches later, so use the recorded provision-time branch
-        // when one exists and otherwise observe the checkout now. Do not write it back to
-        // the task: its resource record remains the exact acquisition result.
+        // The record holds the branch the checkout was provisioned on. Agents often publish
+        // from one they named later, so observe the checkout now and use the record only while
+        // it is detached, as a rebase leaves it. Do not write it back to the task: its resource
+        // record remains the exact acquisition result.
         if (!entry.worktreePath) continue;
-        const branch = entry.branch ?? gitInfo(entry.worktreePath).branch;
+        const branch = gitInfo(entry.worktreePath).branch ?? entry.branch;
         if (!branch) continue;
         out.push({
           key: repoPrTargetKey(s.id, entry.repoRoot),

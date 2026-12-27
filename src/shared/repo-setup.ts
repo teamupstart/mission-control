@@ -338,8 +338,8 @@ export function repoSetupTaskTitle(repoName: string): string {
 }
 
 /**
- * The head branch prefix Mission Control's git-fallback branch name (`harness/<slugify(title)>-<id>`)
- * gives a setup task. A native lease names its own branch, which the other signals cover.
+ * The head branch prefix Mission Control's starting branch name (`harness/<slugify(title)>-<id>`)
+ * gives a setup task. An agent can publish from a branch it named, which the other signals cover.
  */
 export const REPO_SETUP_TASK_BRANCH_PREFIX = "harness/set-up-agent-context-in-";
 

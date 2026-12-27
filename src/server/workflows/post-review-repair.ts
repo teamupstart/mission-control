@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { PrChecks } from "@shared/types.ts";
 import { ghBin } from "../config.ts";
 import type { ChecksState } from "@shared/shipping.ts";
+import type { WorkflowCompletionPolicy } from "@shared/workflow.ts";
 import {
   authenticatedLogin,
   cleanReviewExists,
@@ -20,7 +21,7 @@ import {
 import type { PullRequestPublicationBase } from "../stacking/lineage.ts";
 import { run } from "../util/exec.ts";
 import { FULL_SHA } from "./commit-id.ts";
-import { publicationBaseMatches, publicationBranchMatches } from "./pull-request-readback.ts";
+import { publicationBaseMatches, publicationRepositoryMatches } from "./pull-request-readback.ts";
 
 const GH_TIMEOUT_MS = 30_000;
 const ACTIVITY_PAGE_SIZE = 100;
@@ -229,7 +230,6 @@ export interface PostReviewRepairRemoteEvidence {
 
 export interface PostReviewRepairProofInput extends Omit<PostReviewRepairRemoteEvidence, "remoteInspectorTriggers"> {
   expectedPrKey: string;
-  expectedBranch: string;
   expectedRepository: string | null;
   expectedHeadSha: string;
   expectedBase: PullRequestPublicationBase | null;
@@ -270,6 +270,29 @@ export type PostReviewRepairVerdict =
       reason: PostReviewRepairRejectionReason;
       detail: string;
     };
+
+/**
+ * Whether a workflow's Pull Request action may publish a repair pushed after its review.
+ *
+ * `restart_workflow` asks for every repair to be reviewed again, so it never may.
+ */
+export function publishesPostReviewRepairs(policy: WorkflowCompletionPolicy): boolean {
+  return policy.kind === "none" || policy.onFindings === "inspector_only";
+}
+
+/**
+ * Why this verdict does not let the action publish, or null when it does.
+ *
+ * A workflow with no completion policy has no Inspector gate to confirm that a finding was
+ * resolved, so only repairs of a failed CI check are accepted there.
+ */
+export function postReviewRepairRefusal(policy: WorkflowCompletionPolicy, verdict: PostReviewRepairVerdict): string | null {
+  if (verdict.kind === "rejected") return verdict.detail;
+  const finding = policy.kind === "none" ? verdict.repairChain.find((push) => push.trigger === "inspector") : undefined;
+  return finding
+    ? `Push ${finding.to.slice(0, 12)} after ${finding.from.slice(0, 12)} answers an Inspector finding, not a failed CI check, and this workflow has no Inspector stage to confirm it.`
+    : null;
+}
 
 function reject(reason: PostReviewRepairRejectionReason, detail: string): PostReviewRepairVerdict {
   return { kind: "rejected", reason, detail };
@@ -687,7 +710,7 @@ function selectInitialPushIndex(
 /**
  * Pure verification for Option 2 post-review repairs:
  *
- * 1. Fresh proof confirms the exact open PR, head, tree, repository, branch, and base.
+ * 1. Fresh proof confirms the exact open PR, head, tree, repository, and base.
  * 2. Contiguous branch push history proves the first PR push for this review matched the
  *    original Persona-reviewed tree.
  * 3. Every subsequent push up to the current head is attributable to a real GitHub CI
@@ -709,11 +732,8 @@ export function verifyPostReviewRepairProof(input: PostReviewRepairProofInput): 
   if (!input.expectedRepository) {
     return reject("stale_or_missing_proof", "Pull request source repository could not be verified for the reviewed publication.");
   }
-  if (!publicationBranchMatches({ branch: input.expectedBranch, repository: input.expectedRepository.toLowerCase() }, {
-    headRefName: pr.headRefName,
-    headRepository: pr.headRepository,
-  })) {
-    return reject("wrong_pr", "Pull request repository or source branch does not match the reviewed publication.");
+  if (!publicationRepositoryMatches(input.expectedRepository, pr)) {
+    return reject("wrong_pr", "Pull request repository does not match the reviewed publication.");
   }
   if (!FULL_SHA.test(pr.headSha) || pr.headSha !== input.expectedHeadSha) {
     return reject("head_changed", "Pull request head changed during post-review repair verification.");
@@ -751,7 +771,7 @@ export function verifyPostReviewRepairProof(input: PostReviewRepairProofInput): 
   const isNewPr = pr.createdAt >= deliverySec;
   const walked = walkContiguousPushChain(
     input.refUpdates,
-    `refs/heads/${input.expectedBranch}`,
+    `refs/heads/${pr.headRefName}`,
     input.expectedHeadSha,
     deliverySec,
     pr.createdAt,
@@ -826,7 +846,7 @@ export function verifyPostReviewRepairProof(input: PostReviewRepairProofInput): 
       const pushRepo = failure.pushRepository?.toLowerCase() ?? null;
       const failureEvent = failure.event?.toLowerCase() ?? null;
       const matchesExactBranchPush = (): boolean => {
-        if (failure.branchName !== input.expectedBranch) return false;
+        if (failure.branchName !== pr.headRefName) return false;
         if (!pushRepo || !expectedSourceRepo || pushRepo !== expectedSourceRepo) return false;
         if (failure.pushAfterSha !== prevHead) return false;
         return ZERO_OID.test(prevUpdate.before)

@@ -24,7 +24,7 @@ import { Hono } from "hono";
 import { act, app, applyFeatureFlagIntent, capture, cards, home, listenerId, post, readHeard, registry, token, utterancePath, voiceStateStore as store } from "./helpers/voice-http.ts";
 import { VoiceStateStore } from "../src/server/voice/state.ts";
 import { registerVoiceRoutes } from "../src/server/voice/routes.ts";
-import { VOICE_CONFIG_DEFAULTS, VOICE_HELLO_LAPSE_MS, VOICE_LISTENER_PROTOCOL_VERSION, VOICE_LOCAL_HOLDS_FLAG, VOICE_MODEL_STATE_NONE, VoiceShellReportSchema } from "../src/shared/voice.ts";
+import { VOICE_CONFIG_DEFAULTS, VOICE_HELLO_LAPSE_MS, VOICE_LISTENER_PROTOCOL_VERSION, VOICE_LOCAL_HOLDS_FLAG, VOICE_MODEL_STATE_NONE, VOICE_REVOKE_REASON_HEADER, VoiceShellReportSchema } from "../src/shared/voice.ts";
 import {
   VOICE_INSTANCE_HEADER, VOICE_SPEECH_CONFIRM_LIMIT_MS, VOICE_SPEECH_DEFAULT_NEURAL,
   VOICE_SPEECH_START_LIMIT_MS, VOICE_SPEECH_SYSTEM_LIMIT_MS,
@@ -2871,4 +2871,212 @@ test("recovery remains closed when neither ledger repair nor supervisor enumerat
   assert.equal((await peer.report("exited")).status, 200);
   assert.equal((await p.poll()).capture, true);
   rmSync(supervised, { recursive: true }); rmSync(ledger, { recursive: true });
+});
+
+test("directive emits x-voice-revoke-reason: speaker while capturePausePending withholds speak, and grant for non-speaker revocation", async t => {
+  const putConfig = async (patch: Record<string, unknown>) => {
+    const res = await app.request("/api/voice/config", {
+      method: "PUT",
+      headers: { host: "localhost", "content-type": "application/json", "sec-fetch-site": "same-origin" },
+      body: JSON.stringify(patch),
+    });
+    assert.equal(res.status, 200);
+  };
+  t.after(() => putConfig({ listeningMode: "always-on", muted: false }));
+  const holder = player();
+  await holder.announce();
+  await holder.hello();
+
+  // While capturing normally, no revoke-reason header is sent.
+  const activeRes = await holder.request("/voice/listener/directive");
+  assert.equal(activeRes.status, 200);
+  assert.equal(activeRes.headers.get(VOICE_REVOKE_REASON_HEADER), null);
+  const active = await activeRes.json() as { revision: string; capture: boolean; speak: unknown };
+  assert.equal(active.capture, true);
+  assert.equal(active.speak, null);
+
+  // Opening a spoken reply holds the speaker while captureGrants keeps capturePausePending=true.
+  const id = await audition();
+  assert.equal(store.capturePausePending, true, "capture pause is still pending before listener acknowledges");
+  const pauseRes = await holder.request("/voice/listener/directive");
+  assert.equal(pauseRes.status, 200);
+  assert.equal(pauseRes.headers.get(VOICE_REVOKE_REASON_HEADER), "speaker",
+    "speaker revoke reason must be explicit even while capturePausePending withholds speak");
+  const paused = await pauseRes.json() as { revision: string; capture: boolean; speak: unknown };
+  assert.equal(paused.capture, false);
+  assert.equal(paused.speak, null, "speak is still withheld until capture pause is acknowledged");
+
+  // After acknowledging the pause revision, speak is delivered and speaker revoke reason stays explicit.
+  const speakRes = await holder.request("/voice/listener/directive?revision=" + encodeURIComponent(paused.revision));
+  assert.equal(speakRes.status, 200);
+  assert.equal(speakRes.headers.get(VOICE_REVOKE_REASON_HEADER), "speaker");
+  const speaking = await speakRes.json() as { revision: string; capture: boolean; speak: { id: string } | null };
+  assert.equal(speaking.capture, false);
+  assert.equal(speaking.speak?.id, id);
+
+  // Finish playback and verify capture resumes with no revoke-reason header.
+  assert.equal((await holder.event(id, "ended")).status, 200);
+  const resumedRes = await holder.request("/voice/listener/directive");
+  assert.equal(resumedRes.headers.get(VOICE_REVOKE_REASON_HEADER), null);
+  assert.equal((await resumedRes.json() as { capture: boolean }).capture, true);
+
+  // Non-speaker revocation (push-to-talk with no registered hotkey / grant) emits grant, not speaker.
+  await putConfig({ listeningMode: "push-to-talk" });
+  const grantRes = await holder.request("/voice/listener/directive");
+  assert.equal(grantRes.status, 200);
+  assert.equal(grantRes.headers.get(VOICE_REVOKE_REASON_HEADER), "grant");
+  assert.equal((await grantRes.json() as { capture: boolean }).capture, false);
+
+  // Muted Always-on emits x-voice-stop-listening: 1 and omits x-voice-revoke-reason.
+  await putConfig({ listeningMode: "always-on", muted: true });
+  const mutedRes = await holder.request("/voice/listener/directive");
+  assert.equal(mutedRes.status, 200);
+  assert.equal(mutedRes.headers.get("x-voice-stop-listening"), "1");
+  assert.equal(mutedRes.headers.get(VOICE_REVOKE_REASON_HEADER), null);
+});
+
+test("HTTP dropped and utterance routes settle unsettled pending releases and preserve pending state across aborted retries", async t => {
+  const putConfig = async (patch: Record<string, unknown>) => {
+    const res = await app.request("/api/voice/config", {
+      method: "PUT",
+      headers: { host: "localhost", "content-type": "application/json", "sec-fetch-site": "same-origin" },
+      body: JSON.stringify(patch),
+    });
+    assert.equal(res.status, 200);
+  };
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_LOCAL_HOLDS_FLAG, enabled: true });
+  await putConfig({ listeningMode: "push-to-talk", muted: false, cancelWindow: { enabled: false } });
+  t.after(async () => {
+    applyFeatureFlagIntent({ kind: "flag", id: VOICE_LOCAL_HOLDS_FLAG, enabled: false });
+    await putConfig({ listeningMode: "always-on", muted: false, cancelWindow: { enabled: true } });
+  });
+
+  const holder = player();
+  await holder.announce();
+  let hostUs = Math.floor(store.hostNowUs());
+  t.mock.method(store, "hostNowUs", () => hostUs);
+  const nextUs = (step = 5_000) => (hostUs += step);
+  const helloRes = await holder.request("/voice/listener/hello", {
+    version: "4.3",
+    backend: "fluidaudio",
+    devices: [],
+    modelLoaded: true,
+    microphone: "granted",
+    speech: { audio: true, systemVoices: [{ id: "sample", name: "Sample", language: "en", quality: "default" }] },
+  });
+  assert.equal(helloRes.status, 200);
+  const shellReport = async (patch: Record<string, unknown> = {}) => {
+    const res = await app.request("/voice/shell-report", {
+      method: "POST",
+      headers: { host: "localhost", "content-type": "application/json", "x-harness-token": token },
+      body: JSON.stringify({
+        reportedAtHostUs: nextUs(1000),
+        callActive: false,
+        pushToTalk: false,
+        pushToTalkSession: store.state().pushToTalkSession,
+        registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
+        capabilities: { hotkey: { available: true, reason: null } },
+        ...patch,
+      }),
+    });
+    assert.equal(res.status, 200);
+  };
+  const armGrant = async () => {
+    const dir = await holder.poll() as { localHold?: { grant: string } };
+    assert.ok(dir.localHold?.grant, "expected an armed direct push-to-talk grant");
+    return dir.localHold.grant;
+  };
+  const finishAudition = async (id: string) => {
+    await holder.pickup();
+    assert.equal((await holder.event(id, "ended")).status, 200);
+  };
+  const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
+
+  await shellReport();
+
+  // 1) POST /voice/listener/dropped settles an unsettled key-up release and resumes a deferred reply.
+  const grant1 = await armGrant();
+  const press1 = nextUs();
+  await shellReport({ pushToTalk: true, pushToTalkPressedAtHostUs: press1 });
+  const release1 = nextUs(10_000);
+  await shellReport({ pushToTalk: false, pushToTalkReleasedAtHostUs: release1 });
+  assert.equal(store.pendingReleaseOpen(), true);
+  const job1 = await audition();
+  await flush();
+  assert.equal(store.speech.live?.state, "preparing", "reply defers while release is unsettled");
+
+  const dropRes = await holder.request(`/voice/listener/dropped?revision=${encodeURIComponent(`${grant1}:${press1}`)}`,
+    { reason: "no-speech", released: true, holdMs: 600, phrases: 0 });
+  assert.equal(dropRes.status, 200);
+  await flush();
+  assert.equal(store.pendingReleaseOpen(), false, "/voice/listener/dropped settles the pending release");
+  assert.equal(store.speech.live?.state, "ready", "deferred reply resumes after /voice/listener/dropped");
+  await finishAudition(job1);
+
+  // 2) POST /voice/utterances settles an unsettled key-up release and resumes a deferred reply.
+  const grant2 = await armGrant();
+  const press2 = nextUs();
+  await shellReport({ pushToTalk: true, pushToTalkPressedAtHostUs: press2 });
+  const release2 = nextUs(10_000);
+  await shellReport({ pushToTalk: false, pushToTalkReleasedAtHostUs: release2 });
+  assert.equal(store.pendingReleaseOpen(), true);
+  const job2 = await audition();
+  await flush();
+  assert.equal(store.speech.live?.state, "preparing");
+
+  const postDirect = (revision: string, pressUs: number, releaseUs: number, body: ReturnType<typeof capture>, signal?: AbortSignal) =>
+    app.request(`/voice/utterances?revision=${encodeURIComponent(revision)}`, {
+      method: "POST",
+      headers: {
+        host: "localhost",
+        "content-type": "application/json",
+        "x-harness-token": token,
+        "x-voice-listener-id": listenerId,
+        "x-voice-local-release-us": String(releaseUs),
+        "x-voice-capture-start-host-us": String(pressUs),
+        "x-voice-capture-end-host-ms": String(Math.floor(releaseUs / 1000)),
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+
+  const utt2Res = await postDirect(`${grant2}:${press2}`, press2, release2, capture("Steve check the build"));
+  assert.equal(utt2Res.status, 200);
+  await flush();
+  assert.equal(store.pendingReleaseOpen(), false, "/voice/utterances settles the pending release");
+  assert.equal(store.speech.live?.state, "ready", "deferred reply resumes after /voice/utterances completes");
+  await finishAudition(job2);
+
+  // 3) An aborted /voice/utterances request triggers allowRetry/retryingRelease, keeping the release
+  //    pending until the retried identical utterance finishes.
+  const grant3 = await armGrant();
+  const press3 = nextUs();
+  await shellReport({ pushToTalk: true, pushToTalkPressedAtHostUs: press3 });
+  const release3 = nextUs(10_000);
+  await shellReport({ pushToTalk: false, pushToTalkReleasedAtHostUs: release3 });
+  assert.equal(store.pendingReleaseOpen(), true);
+  const job3 = await audition();
+  await flush();
+  assert.equal(store.speech.live?.state, "preparing");
+
+  const payload3 = capture("Steve check the build again");
+  const abortController = new AbortController();
+  const resolveMock = t.mock.method(registry.voiceRouter!, "resolveDictation", async () => {
+    abortController.abort();
+    return undefined;
+  }, { times: 1 });
+  const abortedRes = await postDirect(`${grant3}:${press3}`, press3, release3, payload3, abortController.signal);
+  assert.equal(resolveMock.mock.callCount(), 1);
+  assert.deepEqual(await abortedRes.json(), { accepted: false });
+  await flush();
+  assert.equal(store.pendingReleaseOpen(), true, "aborted upload must keep the release pending for its retry");
+  assert.equal(store.speech.live?.state, "preparing", "deferred reply stays deferred while retry is pending");
+
+  // Retrying the identical utterance settles the release and resumes the deferred reply.
+  const retryRes = await postDirect(`${grant3}:${press3}`, press3, release3, payload3);
+  assert.equal(retryRes.status, 200);
+  await flush();
+  assert.equal(store.pendingReleaseOpen(), false, "retried utterance settles the pending release");
+  assert.equal(store.speech.live?.state, "ready", "deferred reply resumes once retried utterance settles");
+  await finishAudition(job3);
 });

@@ -5197,15 +5197,19 @@ Nothing heard while a reply plays is accepted; that check is unchanged.
 A message spoken with push-to-talk is never silently lost to a spoken reply. Three rules keep it:
 
 - **A reply waits for dictation.** On every directive poll, and with a `POST /voice/listener/dictation`
-  `{ open }` whenever it changes, the listener reports how many captures still hold dictation the
+  `{ open }` whenever it changes (retried with bounded backoff on transient transport errors,
+  confirming the reported state only on success), the listener reports how many captures still hold dictation the
   daemon has not received: a hold whose microphone is open, and each released hold still decoding
   or posting (`x-voice-dictation-open`). Each observation carries a sequence (`x-voice-dictation-seq`,
-  or `seq` in the report), so an older one, such as a poll retried after a 503, never replaces a newer. An Always-on microphone, open between messages, is never
+  or `seq` in the report), so an older one, such as a poll retried after a 503, never replaces a newer. Even if a dictation report is missed, unsettled key-up releases recorded by the daemon also defer spoken replies until they settle, a fresh zero-open report arrives, or `VOICE_DICTATION_HANDOFF_GRACE_MS` elapses. An Always-on microphone, open between messages, is never
   counted here; its speech is counted separately
   (see [Always-on listening and spoken replies](#always-on-listening-and-spoken-replies)). While any is open, no spoken line of any purpose is handed
   to the listener. It keeps its place and starts once the count reaches zero. The wait is bounded
   by the hold limit plus 30 seconds (`VOICE_DICTATION_HANDOFF_GRACE_MS`), so a listener that stops
-  reporting cannot silence replies. A line handed over while a hold is still open anyway (once that
+  reporting cannot silence replies. When a spoken line withdraws capture or `localHold` while `speak`
+  is still deferred for the capture pause, the directive carries `x-voice-revoke-reason: speaker`
+  (versus `grant` for non-speaker revocations) so the listener classifies the close as
+  `speech-to-play` instead of `directive-change`. A line handed over while a hold is still open anyway (once that
   wait has expired, or by an older daemon) needs the speaker, so the microphone closes: a hold that
   heard speech ends there and posts its words (`event=hold-ended reason=speech-to-play`), and the
   daemon keeps them in a **Not sent** row that reads “Not sent: a spoken reply started during this
@@ -5213,7 +5217,7 @@ A message spoken with push-to-talk is never silently lost to a spoken reply. Thr
   cancel window: playback closes the microphone, so a spoken Cancel could not be heard, and handing
   it over would retire the hold's grant so the countdown could not prove Cancel was not said.
 - **Pressing the key interrupts a reply.** A press while a line holds the speaker stops that line
-  through the listener's stop handshake, including every remaining part of a long spoken answer. Lines still waiting keep their place. Once the stop is
+  through the listener's stop handshake, including every remaining part of a long spoken answer. Lines still waiting keep their place. If a direct hold opened over the pipe before its shell key-down report reached the daemon and a speaker revocation closes it first, the listener preserves that held press across the pause and stop handshake without letting capture overlap playback. Once the stop is
   confirmed the daemon arms a grant that serves that same press, the microphone opens and the hold
   is delivered as usual. The microphone opens only after playback stops, about a third of a second
   after the press on an Apple silicon Mac, so start speaking once the reply goes quiet: words spoken

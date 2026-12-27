@@ -2616,7 +2616,8 @@ export class VoiceStateStore {
         report.pushToTalkSession === this.pushToTalkSession && awaitingVoiceHold(this.state().mode)) {
       const issuedAt = this.lastDirective!.issuedAt;
       this.directive();
-      if (!this.releases.has(held.revision)) this.recordRelease(held.revision, heldSince, eventAt, issuedAt, !this.accounted(heldSince));
+      // Only a hold whose directive/grant was served to a listener can be draining on the listener.
+      if (!this.releases.has(held.revision)) this.recordRelease(held.revision, heldSince, eventAt, issuedAt, issuedAt !== undefined && !this.accounted(heldSince));
       this.latestRelease = held.revision;
     }
     if (!down && !staleKey && heldSince !== null && eventAt !== undefined) this.noteKeyUpOfWithdrawnHolds(heldSince, eventAt);

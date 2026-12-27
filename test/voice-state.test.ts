@@ -3268,4 +3268,23 @@ test("unsettled daemon draining releases defer spoken replies when dictation POS
   h.advance(200);
   await flush();
   assert.equal(line3.state, "ready", "bounded grace expiry wakes and hands off waiting speech");
+  const pause3 = h.store.directiveFor(instance);
+  h.store.directiveServed(listenerId, pause3);
+  h.store.acknowledgeDirective(listenerId, pause3.revision);
+  assert.equal(h.store.speech.event(line3.id, instance, "ended", "finished"), "accepted");
+
+  // 4) A classic hold whose directive was never served to a listener cannot be draining, so it
+  // does not defer waiting speech on key-up.
+  assert.ok(h.store.acceptHello(listenerId, { ...HELLO, backend: "sherpa-onnx",
+    speech: { audio: true, systemVoices: [] } }, instance).ok);
+  h.advance(5);
+  const unservedPress = h.hostNowUs();
+  report({ pushToTalk: true, pushToTalkPressedAtHostUs: unservedPress });
+  h.advance(20);
+  report({ pushToTalk: false, pushToTalkReleasedAtHostUs: h.hostNowUs() });
+  assert.equal(h.store.pendingReleaseOpen(), false, "unserved hold does not mark pendingReleaseOpen");
+  const line4 = h.store.speech.open("audition", "Unserved hold does not defer.", null);
+  assert.ok(line4);
+  await flush();
+  assert.equal(line4.state, "ready", "speech hands off immediately after an unserved hold");
 });

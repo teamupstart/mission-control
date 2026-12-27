@@ -138,8 +138,17 @@ test("Check again completes an eligible duplicate and settles its merged task", 
   expect(await claim()).toMatchObject({ runId: accepted.runId, state: "already_claimed" });
   await hook("PreToolUse", { toolName: "Bash" });
   await hook("Stop");
+  // A later idle now reuses the accepted run even without a pending CI observation.
+  expect(await claim()).toMatchObject({ runId: accepted.runId, state: "already_claimed" });
+  await hook("PreToolUse", { toolName: "Bash" });
+  await hook("Stop");
   const completedAt = new Date().toISOString();
-  const duplicate = await claim();
+  // Model the old daemon's missing proof for one claim in this disposable store.
+  // Restore visibility of the original evidence before exercising legacy recovery.
+  const setPruned = (at: number | null) => withDaemonDb(daemon, db =>
+    db.prepare("UPDATE workflow_runs SET evidence_pruned_at = ? WHERE id = ?").run(at, accepted.runId));
+  setPruned(Date.now());
+  const duplicate = await claim().finally(() => setPruned(null));
   expect(duplicate.state).toBe("started");
   expect(duplicate.runId).not.toBe(accepted.runId);
   await awaitPublication(duplicate.runId);

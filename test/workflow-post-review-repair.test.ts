@@ -3491,7 +3491,9 @@ test("duplicatePublicationProof accepts an unmodified prior run and withholds pr
   // `ci.startedAt <= prior.claimedAt < ci.finishedAt <= dupRun.startedAt < ci.mergedAt`.
   await new Promise((resolve) => setTimeout(resolve, 10));
 
-  // Next consecutive cycle starts a duplicate Foreman review on the same commit.
+  // Simulate the historical daemon missing the accepted publication on the next
+  // claim. Keep the proof itself available for the recovery checks below.
+  const missing = t.mock.method(h.store, "acceptedPublication", () => null);
   h.runActionTurn();
   const dupCycle = h.registry.getSession(h.sessionId)!.workCycle!;
   const dupClaim = await h.manager.claimCompletion(h.sessionId, {
@@ -3507,6 +3509,7 @@ test("duplicatePublicationProof accepts an unmodified prior run and withholds pr
       episodeKey: "intent:1:1",
     },
   });
+  missing.mock.restore();
   assert.equal(dupClaim.claimed, true);
   assert.notEqual(dupClaim.runId, runId);
   const dupRunId = dupClaim.runId;

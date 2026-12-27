@@ -32,7 +32,7 @@ export function plistExecutable(text: string | null): string | null;
 export function realLaunchctl(args: string[]): Promise<RunResult>;
 export function launchd(options?: { uid?: number; run?: (args: string[]) => Promise<RunResult> }): Launchd;
 export function serviceStatus(options: { home: string; ld?: Launchd; health?: (daemonPid: number | null) => Promise<boolean> }): Promise<ServiceStatus>;
-export function installService(options: AppPaths & { home: string; ld?: Launchd; replaceLegacy?: boolean; sleep?: (ms: number) => Promise<void> }): Promise<InstallResult>;
+export function installService(options: AppPaths & { home: string; ld?: Launchd; replaceLegacy?: boolean; confirm?: () => Promise<void>; sleep?: (ms: number) => Promise<void> }): Promise<InstallResult>;
 export function uninstallService(options: { home: string; stateDir?: string; ld?: Launchd; sleep?: (ms: number) => Promise<void> }): Promise<{ ok: boolean; removed: string[]; failures: JobFailure[] }>;
 export function restartService(options: { home: string; ld?: Launchd }): Promise<{ ok: boolean; failures: JobFailure[] }>;
 export function suspendService(options: { home: string; ld?: Launchd; sleep?: (ms: number) => Promise<void>; failures?: JobFailure[]; bundle?: string }): Promise<string[]>;

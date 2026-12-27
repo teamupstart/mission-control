@@ -33,11 +33,8 @@ export async function installFromCli(e: ServiceEnv, replaceLegacy: boolean) {
   if (problem) return { ok: false as const, message: problem };
   const target = { env: withInstalledEndpoint(e.env, home) };
   if (removalPending(target)) return { ok: false as const, message: "Finish removal with mctl service uninstall before installing again." };
-  const before = await readServiceStatus(e);
-  const result = await installBackgroundService(e, { replaceLegacy });
-  if (!result.ok) return result;
-  const env = withInstalledEndpoint(e.env, home);
-  try {
+  return installBackgroundService(e, { replaceLegacy, confirm: async () => {
+    const env = withInstalledEndpoint(e.env, home);
     let ready = false;
     for (let i = 0; i < 40; i++) {
       if (await daemonAnswers(500, env)) { ready = true; break; }
@@ -45,12 +42,7 @@ export async function installFromCli(e: ServiceEnv, replaceLegacy: boolean) {
     }
     if (!ready) throw new Error("The daemon did not answer.");
     await setFlag(resolveDeps({ env }), HEADLESS_MODE_FLAG_ID, true);
-    return result;
-  } catch (error) {
-    const rollback = before.state === "not-installed" ? await uninstallBackgroundService(e) : null;
-    return { ok: false as const, message: "Could not verify Headless mode. " + String(error) +
-      (rollback?.ok ? " Removed the new service." : " Check mctl service status.") };
-  }
+  } });
 }
 
 export const command: CommandSpec = {

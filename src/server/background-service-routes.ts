@@ -4,7 +4,7 @@ import { z } from "zod";
 import { processLifetime } from "./platform/process-lifetime.ts";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
-import { installedEndpoint, recordRemoval, removalFailure } from "../../scripts/launchd-service.mjs";
+import { installedEndpoint, recordRemoval, removalMarker, removalFailure } from "../../scripts/launchd-service.mjs";
 import { homedir } from "node:os";
 import type { Hono } from "hono";
 import {
@@ -154,7 +154,12 @@ export function registerBackgroundServiceRoutes(app: Hono, deps: BackgroundServi
     });
   }
   if (managed) {
-    beforeFeatureDisable(HEADLESS_MODE_FLAG_ID, () => recordRemoval(stateDir));
+    beforeFeatureDisable(HEADLESS_MODE_FLAG_ID, () => {
+      // Preserve any earlier accepted request, including a late worker failure.
+      if (accepted()) return;
+      recordRemoval(stateDir);
+      return () => rmSync(removalMarker(stateDir), { force: true });
+    });
     let previous = enabled();
     onFeatureFlagsChanged(config => {
       const next = deps.installEnabled ? enabled() : resolveFeatureFlag(HEADLESS_MODE_FLAG_ID, config);
@@ -232,12 +237,16 @@ export function registerBackgroundServiceRoutes(app: Hono, deps: BackgroundServi
       if (before.state === "unverified" || !before.jobs.every(job => job.kind === "owned")) {
         throw new Error("Cannot verify both installed jobs. Check mctl service status.");
       }
-      const temp = receipt + "." + randomUUID();
-      writeFileSync(temp, JSON.stringify({ daemon: before.daemon.pid, foreman: before.foreman.pid,
-        deadline: Date.now() + 60_000 }), { flag: "wx", mode: 0o600 });
-      renameSync(temp, receipt);
+      const save = (deadline: number) => {
+        const temp = receipt + "." + randomUUID();
+        writeFileSync(temp, JSON.stringify({ daemon: before.daemon.pid, foreman: before.foreman.pid, deadline }),
+          { flag: "wx", mode: 0o600 });
+        renameSync(temp, receipt);
+      };
+      save(Date.now() + 60_000);
       const result = await restartBackgroundService(service);
-      if (!result.ok) rmSync(receipt, { force: true });
+      // A partial restart can still replace this daemon. Keep both old PIDs and surface failure immediately.
+      if (!result.ok) save(0);
       return result;
     });
     return c.json({ ok: true });

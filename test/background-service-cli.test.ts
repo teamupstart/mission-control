@@ -614,3 +614,43 @@ test("startup removal leaves a notice for the next daemon and CLI until reinstal
   assert.ok((await install()).ok);
   assert.equal(await read(), undefined);
 });
+
+test("failed CLI flag confirmation restores the loaded legacy job it replaced", async t => {
+  const m = machine();
+  const daemon = createFakeDaemon({ token: "different-token" });
+  const { port } = await daemon.listen();
+  t.after(() => daemon.close());
+  const path = plistPathFor(m.home, DAEMON_LABEL);
+  mkdirSync(join(m.home, "Library", "LaunchAgents"), { recursive: true });
+  const legacy = "<plist>/repo/scripts/start-service.mjs</plist>";
+  writeFileSync(path, legacy);
+  writeFileSync(join(loadedDir, DAEMON_LABEL), "");
+  const result = await m.run({ MISSION_PORT: String(port) }, "service", "install", "--yes", "--replace-legacy");
+  assert.equal(result.code, 1);
+  assert.match(result.err, /401.*Restored/);
+  assert.deepEqual(readdirSync(loadedDir), [DAEMON_LABEL]);
+  assert.equal(readFileSync(path, "utf8"), legacy);
+  assert.equal(existsSync(plistPathFor(m.home, FOREMAN_LABEL)), false);
+});
+
+test("a rejected disable rolls back only its own removal request", async t => {
+  const { applyFeatureFlagIntent, beforeFeatureDisable, featureEnabled } = await import("../src/server/feature-flags/index.ts");
+  const m = machine();
+  const env = process.env;
+  const state = env.HARNESS_HOME!;
+  process.env = { ...env, ...m.env, MISSION_HOME: state };
+  const marker = removalMarker(state);
+  t.after(() => { process.env = env; rmSync(marker, { force: true }); });
+  const id = "headless-mode";
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  registerBackgroundServiceRoutes(new Hono(), { ld: launchd(), defer: () => {} });
+  const unsubscribe = beforeFeatureDisable(id, () => { throw Error("commit refused"); });
+  t.after(unsubscribe);
+  const disable = () => applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+  assert.throws(disable, /commit refused/);
+  assert.equal(featureEnabled(id), true);
+  assert.equal(existsSync(marker), false);
+  writeFileSync(marker, "failed: earlier uninstall");
+  assert.throws(disable, /commit refused/);
+  assert.equal(readFileSync(marker, "utf8"), "failed: earlier uninstall");
+});

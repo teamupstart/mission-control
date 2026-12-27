@@ -48,23 +48,22 @@ export function startDesktopBackground(options: DesktopOptions) {
   const home = serviceHome(service);
   const registered = () => serviceRegistered(home);
   const flag = async () => {
+    const problem = await serviceTargetProblem(service, false);
+    if (problem) { log(problem); return null; }
     const live = (await featureFlagsAt(baseUrl))(HEADLESS_MODE_FLAG_ID);
     if (live !== null || await compatibility() !== "unreachable") return live;
-    if (await serviceTargetProblem(service)) return null;
     return offlineHeadlessChoice(service, log);
   };
   const publish = (owner: Ownership) => { options.publish(owner); return owner; };
   const removeLocked = async (automatic = false) => {
-    const endpoint = installedEndpoint(home);
-    if (endpoint?.stateDir && service.env.MISSION_HOME && endpoint.stateDir !== service.env.MISSION_HOME) {
-      throw new Error("The background service belongs to another state directory.");
-    }
+    const problem = await serviceTargetProblem(service, false);
+    if (problem) throw new Error(problem);
     if (automatic) recordStartupRemoval(service);
     return uninstallBackgroundService(service);
   };
-  const remove = async (automatic = false) => {
+  const remove = async () => {
     using _lock = serviceChangeLock(home);
-    return await removeLocked(automatic);
+    return await removeLocked();
   };
   const activate = async (restart: boolean) => {
     const failed = (message: string) => ({ ok: false, failures: [{ label: "service", message }] });
@@ -106,7 +105,10 @@ export function startDesktopBackground(options: DesktopOptions) {
       const enabled = await flag();
       if (enabled === false || removalPending(service)) {
         try {
-          const result = await remove(true);
+          using _lock = serviceChangeLock(home);
+          // The CLI can finish a consented install while the first read is in flight.
+          if (!removalPending(service) && await flag() !== false) continue;
+          const result = await removeLocked(true);
           if (result.ok) return idle;
           for (const failure of result.failures) log(failure.message);
           break;

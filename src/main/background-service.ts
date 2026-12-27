@@ -148,11 +148,11 @@ export function readServiceStatus(e: ServiceEnv): Promise<ServiceStatus> {
   return serviceStatus({ home: serviceHome(e), ...(e.ld ? { ld: e.ld } : {}), health: e.health ? (() => e.health!()) : ((pid) => daemonAnswers(1500, withServiceEndpoint(e.env, serviceHome(e)), pid)) });
 }
 
-export async function installBackgroundService(e: ServiceEnv, options: { replaceLegacy?: boolean } = {}): Promise<InstallResult> {
+export async function installBackgroundService(e: ServiceEnv, options: { replaceLegacy?: boolean; confirm?: () => Promise<void> } = {}): Promise<InstallResult> {
   // Re-installing keeps the endpoint the installed jobs already run on for anything this shell does not name.
   const app = resolveServiceApp(withInstalledEndpoint(e.env, serviceHome(e)));
   if (!app.ok) return { ok: false, reason: "launchctl", message: app.message };
-  return installService({ home: serviceHome(e), ...app.app, ...(e.ld ? { ld: e.ld } : {}), ...(options.replaceLegacy ? { replaceLegacy: true } : {}) });
+  return installService({ home: serviceHome(e), ...app.app, ...(e.ld ? { ld: e.ld } : {}), ...options });
 }
 
 /**

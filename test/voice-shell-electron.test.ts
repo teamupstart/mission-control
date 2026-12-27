@@ -1980,7 +1980,7 @@ for (const missing of [false, true]) test("desktop startup removes retained jobs
     res.end("{}");
   }, desktopVoiceEndpointPath(root, addr.port), lifetime.signal);
   const ld = launchd({ run: async ([verb]) => ({ code: verb === "print" ? 113 : 0, stdout: "", stderr: "" }) });
-  assert.ok((await installService({ home: root, ld, appRoot: root, executable: process.execPath, stateDir: root })).ok);
+  assert.ok((await installService({ home: root, ld, appRoot: root, executable: process.execPath, stateDir: root, env: { MISSION_PORT: String(addr.port) } })).ok);
   const entry = buildVoiceShellFixture(root, `
     import { app, systemPreferences } from "electron";
     import { createPrivateKey } from "node:crypto";
@@ -2005,7 +2005,7 @@ for (const missing of [false, true]) test("desktop startup removes retained jobs
         if (label === DAEMON_LABEL) await fetch(baseUrl + "/stop");
         loaded.delete(label);
       } else if (verb !== "print") throw Error("unexpected activation " + verb);
-      return { code: loaded.has(label) ? 0 : 113, stdout: "pid = 4242\\nMISSION_BACKGROUND_SERVICE => 1\\nMISSION_HOME => " + root, stderr: "" };
+      return { code: loaded.has(label) ? 0 : 113, stdout: "pid = 4242\\nMISSION_BACKGROUND_SERVICE => 1\\nMISSION_HOME => " + root + "\\nMISSION_PORT => " + process.env.MISSION_PORT, stderr: "" };
     } });
     app.whenReady().then(() => {
       systemPreferences.getMediaAccessStatus = () => "granted";

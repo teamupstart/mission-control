@@ -639,7 +639,7 @@ test("Settings and desktop refuse activation for a different installed target ev
   const same = new Hono();
   registerBackgroundServiceRoutes(same, { ...service, env: { HOME: f.home, MISSION_HOME: f.stateDir }, installEnabled: () => true });
   assert.deepEqual(await (await same.request("/api/service/install", install)).json(), { ok: true, already: true });
-  t.mock.method(globalThis, "fetch", async () => Response.json({ config: { overrides: { "headless-mode": true } } }));
+  const wrongPort = t.mock.method(globalThis, "fetch", async () => Response.json({ config: { overrides: { "headless-mode": false } } }));
   let quitting = false;
   const logs: string[] = [];
   const stop = startDesktopBackground({
@@ -648,6 +648,7 @@ test("Settings and desktop refuse activation for a different installed target ev
   });
   t.after(() => { quitting = true; stop(); });
   await t.waitFor(() => assert.match(logs.join(" "), /state directory or port/));
+  assert.equal(wrongPort.mock.callCount(), 0);
   assert.ok(f.fake.calls.every(call => call.startsWith("print ")));
 });
 
@@ -707,4 +708,43 @@ test("a compatible legacy daemon is adopted and Foreman starts without changing 
   await t.waitFor(() => assert.equal(foreman, 1));
   assert.equal(readFileSync(path, "utf8"), legacy);
   assert.ok(f.fake.calls.every(call => call.startsWith("print ")));
+});
+
+test("a delayed off response cannot remove jobs after a consented install enables the flag", async t => {
+  const { startDesktopBackground } = await import("../src/main/desktop-background.ts");
+  const f = fixture();
+  await installService({ ...f, ld: f.fake.ld, sleep: noSleep });
+  f.fake.calls.length = 0;
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async () => Response.json({ config: { overrides: { "headless-mode": ++reads > 1 } } }));
+  let attached = false;
+  const stop = startDesktopBackground({
+    service: { env: { HOME: f.home, MISSION_HOME: f.stateDir }, ld: f.fake.ld }, baseUrl: "http://127.0.0.1:7317",
+    own: () => assert.fail(), publish: owner => { void owner.ready.then(stack => { attached = !!stack?.daemon.adopted; }); },
+    compatibility: async () => "compatible", quitting: () => false, choose: async () => assert.fail(), log: () => {},
+  });
+  t.after(stop);
+  await t.waitFor(() => assert.ok(attached));
+  assert.ok(reads >= 2);
+  assert.equal(f.fake.loaded.size, 2);
+  assert.ok(f.fake.calls.every(call => call.startsWith("print ")));
+});
+
+test("a partially failed restart remains unverified in the replacement daemon", async () => {
+  const { Hono } = await import("hono");
+  const { registerBackgroundServiceRoutes } = await import("../src/server/background-service-routes.ts");
+  const f = fixture();
+  await installService({ ...f, ld: f.fake.ld, sleep: noSleep });
+  f.fake.knobs.failTerminate.add(FOREMAN_LABEL);
+  const queue: Array<() => Promise<unknown>> = [];
+  const env = { HOME: f.home, MISSION_HOME: f.stateDir };
+  const app = new Hono();
+  const deps = { env, ld: f.fake.ld, installEnabled: () => true, health: async () => true };
+  registerBackgroundServiceRoutes(app, { ...deps, defer: work => queue.push(work) });
+  assert.equal((await app.request("/api/service/restart", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status, 200);
+  await queue.shift()!();
+  const next = new Hono();
+  const ld = { ...f.fake.ld, print: async (label: string) => ({ loaded: true, pid: label === DAEMON_LABEL ? 5111 : 4242 }) };
+  registerBackgroundServiceRoutes(next, { ...deps, ld });
+  assert.match((await (await next.request("/api/service")).json()).lastFailure, /Could not verify both replacement jobs/);
 });

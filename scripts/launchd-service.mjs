@@ -10,6 +10,7 @@
 // Installing always requires consent. Disabling Headless mode removes owned jobs.
 
 import { randomUUID } from "node:crypto";
+import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -238,7 +239,7 @@ const failure = (label, r) => {
  * old job. If any step fails, what this call did is undone: new jobs are booted out and their plists removed, and
  * every plist and loaded job it replaced is put back.
  */
-export async function installService({ home, executable, appRoot, stateDir, env = {}, ld = launchd(), replaceLegacy = false, sleep = realSleep }) {
+export async function installService({ home, executable, appRoot, stateDir, env = {}, ld = launchd(), replaceLegacy = false, confirm, sleep = realSleep }) {
   const jobs = serviceJobs({ executable, appRoot, stateDir, env });
   const older = [];
   for (const job of jobs) {
@@ -305,12 +306,16 @@ export async function installService({ home, executable, appRoot, stateDir, env 
       if (r.code !== 0) throw Object.assign(new Error("launchctl could not load " + job.label + ": " + failure(job.label, r).message), { launchctl: true });
       written.push(path);
     }
+    // CLI consent includes enabling Headless mode. Keep all snapshots until
+    // the daemon has acknowledged that write, even for legacy replacement.
+    await confirm?.();
   } catch (error) {
     const problems = await rollback();
     const base = error instanceof Error ? error.message : String(error);
-    return { ok: false, reason: "launchctl", message: problems.length ? base + ". The install was only partly undone (" + problems.join("; ") + "). Run mctl service status." : base + ". Nothing was left installed." };
+    return { ok: false, reason: "launchctl", message: problems.length ? base + ". The install was only partly undone (" + problems.join("; ") + "). Run mctl service status." : base + (older.length || snapshots.some(s => s.text !== null) ? ". Restored the previous installation." : ". Nothing was left installed.") };
   }
-  rmSync(startupRemovalNotice(stateDir), { force: true });
+  try { rmSync(startupRemovalNotice(stateDir), { force: true }); }
+  catch (error) { console.warn("Could not clear the startup notice:", error.message); }
   return { ok: true, plists: written };
 }
 
@@ -398,8 +403,8 @@ export function serviceLockPath(home) {
 
 // The service daemon cannot witness its own departure. Its detached copy runs
 // this packaged module directly and exits only after both launchd checks.
-if (import.meta.main && process.argv[1]?.endsWith("/scripts/launchd-service.mjs") &&
-    process.argv[2] === "--remove-owned" && process.env.HOME) {
+if (process.argv[2] === "--remove-owned" && process.env.HOME && process.argv[1] &&
+    pathToFileURL(process.argv[1]).href === import.meta.url) {
   void removeOwnedJobs(process.env.HOME);
 }
 

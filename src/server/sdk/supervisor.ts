@@ -77,6 +77,7 @@ import {
   reserveInjection,
   type HumanEchoTicket,
 } from "../injections.ts";
+import { gitInfo } from "../util/git.ts";
 import { standingInstructionsForResume } from "../instructions/resume.ts";
 import { getTask as getDurableTask, taskIdForSession, taskSessionClosureForSession } from "../db.ts";
 import type { RepoTaskSkillRecord, StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
@@ -2720,7 +2721,7 @@ export class SdkSupervisor {
           // interrupted restores stay `starting`; the latter receives its recovery turn below.
           initialState: continueInterrupted ? "starting" : "idle",
           permissionMode: row.permissionMode,
-          gitBranch: task?.branch ?? null,
+          gitBranch: restoredBranch(row, task),
           gitRoot: task && !taskHasRepository(task) ? null : row.cwd,
           repoRoot: task && taskHasRepository(task) ? task.repoRoot : null,
           launchWorkUnitId: workUnitId,
@@ -2850,7 +2851,7 @@ export class SdkSupervisor {
         name: restoredName(row, task?.title ?? null),
         cwd: row.cwd,
         permissionMode: row.permissionMode,
-        gitBranch: task?.branch ?? null,
+        gitBranch: restoredBranch(row, task),
         gitRoot: task && !taskHasRepository(task) ? null : row.cwd,
         repoRoot: task && taskHasRepository(task) ? task.repoRoot : null,
       });
@@ -3366,4 +3367,14 @@ export class SdkSupervisor {
  */
 function restoredName(row: SdkSessionRow, taskTitle: string | null): string {
   return row.displayName ?? (taskTitle?.trim() || basename(row.cwd) || row.id);
+}
+
+/**
+ * The branch a restored session is on: what its checkout has out now, detached included. The task
+ * records the branch it started on, so it answers only when the checkout cannot be read.
+ */
+function restoredBranch(row: SdkSessionRow, task: Task | null | undefined): string | null {
+  if (task && !taskHasRepository(task)) return null;
+  const live = gitInfo(row.cwd);
+  return live.root ? live.branch : task?.branch ?? null;
 }

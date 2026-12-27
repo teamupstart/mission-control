@@ -21,8 +21,9 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
  * the card. Neither is a fact markup alone can state.
  */
 
-const SHIP = { title: "Ship the kind badge", intent: "mark every task with its kind" };
-const SCOUT = { title: "Scout the kind badge", intent: "survey where the kind is printed" };
+// Neither title names its kind: a task's branch is made from its title, and the band shows the branch.
+const SHIP = { title: "Label the kind badge", intent: "mark every task with its kind" };
+const SCOUT = { title: "Survey the kind badge", intent: "survey where the kind is printed" };
 
 const EVIDENCE = artifactsDir("task-kind-visibility");
 

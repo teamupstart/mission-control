@@ -1027,8 +1027,10 @@ A SessionAction is a durable side effect, not an evaluator:
   Known changed work, including commits on a detached HEAD, waits for PR adoption even when
   the accepted content tree is missing. No timeout or agent assertion is treated as proof of publication.
 - New publication requires a durable adoption in Mission Control's ledger. Repository,
-  branch, head and content comparisons are advisory for a newly opened PR; differences are
-  recorded as warnings. Earlier open adoptions use the existing session/checkout checks.
+  head and content comparisons are advisory for a newly opened PR; differences are
+  recorded as warnings. The branch name is evidence of nothing here: a review can capture a
+  detached checkout, or a branch the session renames before it publishes, so never compare the
+  PR's branch with the reviewed one. Use the PR's own `headRefName` to read its push history. Earlier open adoptions use the existing session/checkout checks.
   `Session.prUrl` alone proves nothing. Earlier merged publication follows the stricter
   content proof below.
 - It never talks to a provider. The GitHub Inspector poller is the only thing that does, and

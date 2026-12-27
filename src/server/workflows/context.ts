@@ -2913,7 +2913,8 @@ export async function readWorkflowContextRaw(
       // The reviewed checkout, so a Persona reading the snapshot is told which repository the
       // diff beside it came from rather than the session's cwd in every case.
       cwd: checkout,
-      branch: diff.branch ?? session.gitBranch,
+      // Git abbreviates a detached HEAD to the word "HEAD", which names no branch.
+      branch: diff.branch === "HEAD" ? null : diff.branch ?? session.gitBranch,
     },
     evidence: {
       ...(coderabbit ? { coderabbit } : {}),

@@ -1117,8 +1117,9 @@ The daemon checks these conditions before the action completes.
    it, and the session has since settled without a question outstanding.
 2. Mission Control has **adopted** a pull request into the
    [GitHub Inspector ledger](inspector-and-shipping.md#inspector-automated-pr-review).
-3. GitHub confirms the scoped publication's repository, branch, intended base and head.
-   A URL alone cannot complete the action.
+3. GitHub confirms the scoped publication's repository, intended base and head.
+   A URL alone cannot complete the action. The PR's branch name is not compared: the session can
+   create or rename its branch after the review.
 
 When Mission Control verifies there are no changes to publish, the action completes and Runs
 explains **No changes to publish**. If required proof is unavailable and no PR was adopted,
@@ -1131,11 +1132,10 @@ While a Pull Request action is waiting, Mission Control periodically looks for a
 branch in the bound checkout's GitHub origin, including PRs opened through GitHub's API or web UI.
 The general poller can also prompt a lookup. When multiple open PRs share that branch, the workflow
 continues only if exactly one targets the intended base. Before adopting a discovered PR or a PR the session
-supplies by URL during the publication handoff, the daemon verifies the repository, source branch,
-intended base, and reviewed content. If the published commit differs from the bound checkout's HEAD,
-GitHub's tree for the exact PR head must match the reviewed tree, or - under an `inspector_only`
-completion policy - fresh GitHub proof must verify an attributable post-review repair (see
-[Completion and status](inspector-and-shipping.md#completion-and-status)).
+supplies by URL during the publication handoff, the daemon verifies the repository, intended base,
+and reviewed content. If the published commit differs from the bound checkout's HEAD,
+GitHub's tree for the exact PR head must match the reviewed tree, or fresh GitHub proof must verify
+[a repair pushed after review](#repairs-pushed-after-review).
 Transient GitHub failures leave the action waiting for another observation.
 
 **Recheck pull request** appears in **Runs** while the Pull Request action is **Awaiting PR**
@@ -1152,11 +1152,23 @@ notice. A packaging commit can have a different ID and still contain the reviewe
 The adopted attempt keeps waiting if GitHub has yet to return the tree of a moved head,
 a read temporarily fails, or a newer observation contradicts the response.
 A current mismatch blocks the attempt. If the head changes before read-back, the action can
-continue on the new head once GitHub confirms the reviewed tree, or - under an
-`inspector_only` completion policy - once fresh GitHub proof verifies an attributable post-review
-repair chain as described in [Completion and status](inspector-and-shipping.md#completion-and-status).
+continue on the new head once GitHub confirms the reviewed tree, or once fresh GitHub proof verifies
+[a repair pushed after review](#repairs-pushed-after-review).
 When the run finishes, **Run this review again** captures the published state for a fresh full
 workflow run.
+
+<a id="repairs-pushed-after-review"></a>
+**Repairs pushed after review.** What the action accepts depends on the workflow's completion policy.
+
+| Completion policy | Later pushes the action accepts |
+|---|---|
+| None, such as Bug Fix Review | Repairs of a failed GitHub CI check |
+| `inspector_only`, such as No-Mistakes Review | Repairs of a failed CI check or of a posted Inspector finding |
+| `restart_workflow` | None. Every later change is reviewed again |
+
+The first push must match the reviewed tree and each later push must be attributable, by the rules in
+[Completion and status](inspector-and-shipping.md#completion-and-status). Reviewers have not seen an
+accepted repair. A refused push blocks the action, and the block says which push was not accepted and why.
 
 **Downgrade compatibility:** the no-change result stores a `no_change` expectation that older
 builds cannot read. Keep a build that supports this result when inspecting or resuming those
@@ -1197,7 +1209,7 @@ Runs can show these current and historical states.
 | **Awaiting PR** | The action still needs an adoption or a current GitHub observation confirming the publication. |
 | **Awaiting push** | Historical state. A moved head needs a matching tree or authorized repair proof. |
 | **PR on another repo** | Historical state. Verify the origin and the PR source repository. |
-| **PR on another branch** | Historical state. Verify the source branch against the reviewed branch. |
+| **PR on another branch** | Historical state. The source branch is no longer compared with the reviewed one. |
 
 Mission Control attributes an adoption opened during this action to it only when the pull request
 belongs to the bound session and was adopted after the instruction was delivered. A pull request

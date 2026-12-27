@@ -88,6 +88,18 @@ paths still share Git registration metadata, and a concurrent creation can see a
 before its `commondir` file exists. Slot reservations remain short; resets and setup commands
 do not hold this creation lock.
 
+#### The starting branch
+
+After the pool grants a slot, dispatch creates the task's branch in it, at the task's base commit:
+`harness/<title>-<task id>`. If that name is taken by an earlier attempt, the branch gets a number,
+such as `-2`. If Git refuses the branch, the task starts detached and the daemon logs the reason. A
+workflow check's slot stays detached.
+
+The agent can keep this branch, rename it, or create its own. Moving to its own branch before it opens
+a pull request does not end the task. The task records the branch it started on, so anything that needs
+the current branch reads the checkout. When the slot is returned, the branch is deleted only if it still
+points at the base commit and no checkout uses it. A branch that holds commits is kept.
+
 A slot never crosses a task boundary holding a branch. Reset detaches the checkout at the exact
 requested commit before it hard-resets and cleans, and both state transitions that hand a slot on
 - finalizing a lease and marking a returned slot available - independently prove path, repository,

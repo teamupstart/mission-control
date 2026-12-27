@@ -333,10 +333,10 @@ One dispatch then produces **one** session, not one per repo:
   the task/session join, hook and MCP ingest, the report panel - is unchanged, because the
   primary repo stays the task's `repoRoot`.
 - Each attached repo gets its **own worktree**, provisioned under that repository's native policy.
-  Native slots are detached; disposable Git fallbacks are cut on the **same branch name**, which
-  makes the resulting pull requests legible as a single piece of work. A task mixing native and
-  disposable providers can therefore hold both detached and named worktrees, so the manifest
-  states each repository's branch individually.
+  Every worktree starts from its repository's latest default branch, on the **same branch name**,
+  which makes the resulting pull requests legible as a single piece of work. See
+  [the starting branch](worktrees-and-checks.md#the-starting-branch). The name can be numbered in one
+  repository where it is already taken, so the manifest states each repository's branch individually.
 - The agent is granted **write access** to all of them at launch: Claude through
   `--add-dir` (and the Agent SDK's equivalent), Codex through its sandbox writable roots.
   The dispatch modal offers the control only for a harness that can hold write access
@@ -913,11 +913,14 @@ agent that declares no clear command has its context left alone rather than bein
 command it does not speak). Without it the next task inherits the last one's branch and
 context, putting two unrelated tasks in one PR.
 
+The reset checkout then gets the new task's own starting branch, as a dispatched one does. A main
+checkout that was already on its default branch stays there.
+
 So the drop **asks first whenever there's something to lose**: a dialog naming the agent's
 queued work items, the branch being released, and the context being cleared, and nothing
-happens until you confirm it. An agent with nothing to lose - no work queue, already
-detached, which is how a pooled worktree is handed out - takes the task in one gesture,
-with no dialog. What the dialog lists is what the daemon saw when it refused, not a second
+happens until you confirm it. An agent with nothing to lose - no work queue, and a checkout
+that is detached or on an unused [starting branch](worktrees-and-checks.md#the-starting-branch) -
+takes the task in one gesture, with no dialog. What the dialog lists is what the daemon saw when it refused, not a second
 look, so it can't disagree with what the confirmation then does.
 
 **Committed work is never the thing you're asked about.** If the checkout holds anything

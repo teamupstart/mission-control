@@ -23,6 +23,8 @@ import {
   extractRemoteCommentCommits,
   extractRemoteInspectorTriggers,
   extractRemoteThreads,
+  postReviewRepairRefusal,
+  publishesPostReviewRepairs,
   readFreshInspectorThreadResolutions,
   readPostReviewRepairEvidence,
   verifyPostReviewRepairProof,
@@ -80,7 +82,6 @@ function pr2369ProofInput(overrides: Partial<PostReviewRepairProofInput> = {}): 
   ]);
   return {
     expectedPrKey: PR_KEY,
-    expectedBranch: BRANCH,
     expectedRepository: "teamupstart/mission-control",
     expectedHeadSha: FIX3_HEAD,
     expectedBase: { kind: "default" },
@@ -1219,7 +1220,6 @@ process.exit(1);
   const verdict = verifyPostReviewRepairProof({
     ...evidence,
     expectedPrKey: PR_KEY,
-    expectedBranch: BRANCH,
     expectedRepository: "teamupstart/mission-control",
     expectedHeadSha: FIX3_HEAD,
     expectedBase: { kind: "default" },
@@ -1246,7 +1246,6 @@ process.exit(1);
   const cancelledVerdict = verifyPostReviewRepairProof({
     ...cancelledEvidence,
     expectedPrKey: PR_KEY,
-    expectedBranch: BRANCH,
     expectedRepository: "teamupstart/mission-control",
     expectedHeadSha: FIX3_HEAD,
     expectedBase: { kind: "default" },
@@ -1272,7 +1271,6 @@ process.exit(1);
   const otherBranchVerdict = verifyPostReviewRepairProof({
     ...otherBranchEvidence,
     expectedPrKey: PR_KEY,
-    expectedBranch: BRANCH,
     expectedRepository: "teamupstart/mission-control",
     expectedHeadSha: FIX3_HEAD,
     expectedBase: { kind: "default" },
@@ -1299,7 +1297,6 @@ process.exit(1);
   const otherPrVerdict = verifyPostReviewRepairProof({
     ...otherPrEvidence,
     expectedPrKey: PR_KEY,
-    expectedBranch: BRANCH,
     expectedRepository: "teamupstart/mission-control",
     expectedHeadSha: FIX3_HEAD,
     expectedBase: { kind: "default" },
@@ -1327,7 +1324,6 @@ process.exit(1);
   const workflowRunOtherPrVerdict = verifyPostReviewRepairProof({
     ...workflowRunOtherPrEvidence,
     expectedPrKey: PR_KEY,
-    expectedBranch: BRANCH,
     expectedRepository: "teamupstart/mission-control",
     expectedHeadSha: FIX3_HEAD,
     expectedBase: { kind: "default" },
@@ -1353,7 +1349,6 @@ process.exit(1);
   const workflowRunErrorVerdict = verifyPostReviewRepairProof({
     ...workflowRunErrorEvidence,
     expectedPrKey: PR_KEY,
-    expectedBranch: BRANCH,
     expectedRepository: "teamupstart/mission-control",
     expectedHeadSha: FIX3_HEAD,
     expectedBase: { kind: "default" },
@@ -1381,7 +1376,6 @@ process.exit(1);
   const missingStartedVerdict = verifyPostReviewRepairProof({
     ...missingStartedEvidence,
     expectedPrKey: PR_KEY,
-    expectedBranch: BRANCH,
     expectedRepository: "teamupstart/mission-control",
     expectedHeadSha: FIX3_HEAD,
     expectedBase: { kind: "default" },
@@ -1422,7 +1416,6 @@ process.exit(1);
     ...inspectorEvidence,
     commits: commitsWithoutA96Ci,
     expectedPrKey: PR_KEY,
-    expectedBranch: BRANCH,
     expectedRepository: "teamupstart/mission-control",
     expectedHeadSha: FIX3_HEAD,
     expectedBase: { kind: "default" },
@@ -1440,7 +1433,6 @@ process.exit(1);
     ...inspectorEvidence,
     commits: commitsWithoutA96Ci,
     expectedPrKey: PR_KEY,
-    expectedBranch: BRANCH,
     expectedRepository: "teamupstart/mission-control",
     expectedHeadSha: FIX3_HEAD,
     expectedBase: { kind: "default" },
@@ -1481,7 +1473,6 @@ process.exit(1);
     ...resolvedInspectorEvidence,
     commits: resolvedCommitsWithoutA96Ci,
     expectedPrKey: PR_KEY,
-    expectedBranch: BRANCH,
     expectedRepository: "teamupstart/mission-control",
     expectedHeadSha: FIX3_HEAD,
     expectedBase: { kind: "default" },
@@ -1515,7 +1506,6 @@ process.exit(1);
       ...incompleteEvidence,
       commits: commitsNoCi,
       expectedPrKey: PR_KEY,
-      expectedBranch: BRANCH,
       expectedRepository: "teamupstart/mission-control",
       expectedHeadSha: FIX3_HEAD,
       expectedBase: { kind: "default" },
@@ -1554,7 +1544,6 @@ process.exit(1);
   const baseMovedVerdict = verifyPostReviewRepairProof({
     ...baseMovedEvidence,
     expectedPrKey: PR_KEY,
-    expectedBranch: BRANCH,
     expectedRepository: "teamupstart/mission-control",
     expectedHeadSha: FIX3_HEAD,
     expectedBase: { kind: "default" },
@@ -1582,7 +1571,6 @@ process.exit(1);
   const retargetedVerdict = verifyPostReviewRepairProof({
     ...retargetedEvidence,
     expectedPrKey: PR_KEY,
-    expectedBranch: BRANCH,
     expectedRepository: "teamupstart/mission-control",
     expectedHeadSha: FIX3_HEAD,
     expectedBase: { kind: "default" },
@@ -3006,6 +2994,36 @@ process.exit(1);
   await waitFor(() => h.store.getRun(runId)?.gateState != null, "PR action did not advance to Inspector gate");
 });
 
+test("only workflows that do not restart review publish later repairs, and without an Inspector stage only CI ones", () => {
+  const inspectorOnly = { kind: "inspector", onFindings: "inspector_only", missingPrAction: "wait" } as const;
+  const none = { kind: "none" } as const;
+  assert.equal(publishesPostReviewRepairs(none), true);
+  assert.equal(publishesPostReviewRepairs(inspectorOnly), true);
+  assert.equal(publishesPostReviewRepairs({ ...inspectorOnly, onFindings: "restart_workflow" }), false);
+
+  const ci = verifyPostReviewRepairProof(pr2369ProofInput());
+  assert.ok(ci.kind === "accepted");
+  assert.equal(postReviewRepairRefusal(none, ci), null);
+  const mixed = { ...ci, repairChain: [...ci.repairChain, { from: FIX3_HEAD, to: INSP_FIX_HEAD, trigger: "inspector" as const }] };
+  assert.equal(postReviewRepairRefusal(inspectorOnly, mixed), null);
+  assert.match(postReviewRepairRefusal(none, mixed) ?? "", /^Push c0ffee123000 after b157850f6000 answers an Inspector finding/);
+  for (const policy of [none, inspectorOnly]) {
+    assert.equal(postReviewRepairRefusal(policy, { kind: "rejected", reason: "unexplained_edit", detail: "Unexplained." }), "Unexplained.");
+  }
+});
+
+test("a repair pushed to a pull request published from another branch is still attributable", () => {
+  const base = pr2369ProofInput();
+  const ref = "refs/heads/fix/published";
+  const verdict = verifyPostReviewRepairProof({ ...base,
+    pr: { ...base.pr, headRefName: "fix/published" },
+    refUpdates: base.refUpdates.map((update) => ({ ...update, ref })),
+  });
+  assert.equal(verdict.kind, "accepted", JSON.stringify(verdict));
+  // Pushes to some other branch still prove nothing about this pull request.
+  assert.equal(verifyPostReviewRepairProof({ ...base, pr: { ...base.pr, headRefName: "fix/published" } }).kind, "rejected");
+});
+
 test("publication readback retries a moved head and records it only when attribution proof succeeds", async (t) => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { updateInspectorPr } = await import("../src/server/db.ts");
@@ -3017,8 +3035,9 @@ test("publication readback retries a moved head and records it only when attribu
   t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "pull-request-writing", enabled: false }); });
 
   const validBaseSha = "bb".repeat(20);
-  for (const scenario of ["fail", "ok", "missing-live-base", "stale-proof"] as const) {
-    const allowAttribution = scenario !== "fail";
+  for (const scenario of ["fail", "ok", "missing-live-base", "stale-proof", "no-policy-ok", "no-policy-fail", "restart-policy"] as const) {
+    const allowAttribution = scenario !== "fail" && scenario !== "no-policy-fail";
+    const noPolicy = scenario === "no-policy-ok" || scenario === "no-policy-fail";
     const checkout = tempDir(`post-review-readback-${scenario}-`);
     const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
     const author = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"];
@@ -3039,7 +3058,8 @@ test("publication readback retries a moved head and records it only when attribu
       const prFile = join(ghDir, "pr.json");
       const callsFile = join(ghDir, "calls.txt");
       writeFileSync(callsFile, "");
-      const numberByScenario = { fail: 2420, ok: 2421, "missing-live-base": 2422, "stale-proof": 2423 };
+      const numberByScenario = { fail: 2420, ok: 2421, "missing-live-base": 2422, "stale-proof": 2423,
+        "no-policy-ok": 2424, "no-policy-fail": 2425, "restart-policy": 2426 };
       const number = numberByScenario[scenario];
       const key = `owner/repo#${number}`;
       writeFileSync(fakeGh, `#!${process.execPath}
@@ -3063,8 +3083,8 @@ process.exit(1);
       const h = await harness(`readback-moved-head-${scenario}`, {
       checkout,
       pullRequest: true,
-      inspector: true,
-      inspectorFindingsPolicy: "inspector_only",
+      inspector: !noPolicy,
+      inspectorFindingsPolicy: scenario === "restart-policy" ? "restart_workflow" : "inspector_only",
       realLedger: true,
       repositoryHeadOid: reviewedHead,
       readPostReviewRepairEvidence: async ({ expectedHeadSha, actionDeliveredAt }) => {
@@ -3154,9 +3174,19 @@ process.exit(1);
 
     // Verify the initial readback mismatched on reviewedHead and retried against repairedHead.
     const graphqlCalls = readFileSync(callsFile, "utf8").split("\n").filter((line) => line.includes("api graphql"));
-    assert.ok(graphqlCalls.length >= 2, `expected initial readback and moved-head retry, got ${graphqlCalls.length}`);
+    assert.ok(graphqlCalls.length >= (scenario === "restart-policy" ? 1 : 2), `expected initial readback and moved-head retry, got ${graphqlCalls.length}`);
 
-    if (scenario === "fail" || scenario === "missing-live-base") {
+    if (scenario === "no-policy-ok") {
+      // Nothing follows the action in a workflow without a completion policy, so the run is done.
+      assert.equal(h.store.getRun(runId)?.status, "completed", JSON.stringify(h.store.getRun(runId)?.gateState));
+      const delivery = h.store.listDeliveries(runId).find((d) => d.state === "delivered");
+      const completed = SessionActionCompletedOutputSchema.parse(h.store.getAttempt(delivery!.nodeAttemptId!)?.output);
+      assert.ok(completed.expectation?.kind === "pull_request");
+      assert.equal(completed.expectation.expectedHeadOid, repairedHead);
+    } else if (scenario === "fail" || scenario === "missing-live-base" || scenario === "no-policy-fail" || scenario === "restart-policy") {
+      if (scenario === "no-policy-fail") {
+        assert.match(JSON.stringify(h.store.getRun(runId)?.gateState), /is not attributable to a GitHub CI failure/);
+      }
       assert.equal(h.store.getRun(runId)?.status, "blocked");
       assert.equal((h.store.getRun(runId)?.gateState as { code?: string } | null)?.code, "capture_failed");
       assert.equal(h.store.listSubmissions(runId).length, 1);
@@ -7527,7 +7557,6 @@ process.exit(0);
   const verdict = verifyPostReviewRepairProof({
     ...evidence,
     expectedPrKey: PR_KEY,
-    expectedBranch: BRANCH,
     expectedRepository: "teamupstart/mission-control",
     expectedHeadSha: FIX1_HEAD,
     expectedBase: { kind: "default" },
@@ -7554,7 +7583,6 @@ process.exit(0);
   const truncatedVerdict = verifyPostReviewRepairProof({
     ...truncatedEvidence,
     expectedPrKey: PR_KEY,
-    expectedBranch: BRANCH,
     expectedRepository: "teamupstart/mission-control",
     expectedHeadSha: FIX1_HEAD,
     expectedBase: { kind: "default" },

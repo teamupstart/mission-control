@@ -279,11 +279,16 @@ test("live worktree cleanup inbox card triages, answers questions read-only, cle
   await expect(inbox.getByRole("button", { name: "Clean up all flagged (4)" })).toBeEnabled();
 
   // Expand row details on Ship billing webhooks: shows untracked file, unpushed commit, and worktree path (zero LLM tokens).
-  const completedRow = table.getByRole("row").filter({ hasText: "Ship billing webhooks" });
-  await completedRow.getByText(/Details \(/).click();
-  await expect(completedRow).toContainText("notes.md");
-  await expect(completedRow).toContainText("WIP billing retry");
-  await expect(completedRow).toContainText(completedWt);
+  await expect(table.getByRole("rowheader", { name: /^Would lose work/ })).toBeVisible();
+  await expect(table.getByRole("rowheader", { name: /^Skipped/ })).toBeVisible();
+  const toggle = table.getByRole("button", { name: "Ship billing webhooks", exact: true });
+  const completedDetail = table.getByRole("row").filter({ hasText: completedWt });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(completedDetail).toHaveCount(0);
+  await toggle.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(completedDetail).toContainText("notes.md");
+  await expect(completedDetail).toContainText("WIP billing retry");
   await shoot(dashboard, "01-triage-table");
 
   // 6. Respond with question: muted while empty, illuminates + binds Cmd+Enter when typed,
@@ -722,6 +727,8 @@ test("recovery keeps missing cases dismissed across windows and reopens one in W
   }
   await mark(dashboard, 1).click();
   const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  // A missing checkout keeps nothing locally, so both cases wait on inspection or repair.
+  await expect(card.getByRole("rowheader", { name: /^Has work to keep/ })).toHaveCount(0);
   await expect(card).toContainText("No Git registration");
   await expect(card).toContainText("Git registration remains");
   await expect(card.getByRole("button", { name: /Clean up/ })).toHaveCount(0);
@@ -734,7 +741,12 @@ test("recovery keeps missing cases dismissed across windows and reopens one in W
   await expect(card).not.toContainText(names[0]!);
   await expect(mark(peer, 1)).toBeVisible();
   await dashboard.setViewportSize({ width: 440, height: 850 });
+  const compare = card.getByRole("button", { name: /^Compare storage/ });
+  await expect(card.getByRole("button", { name: /Dismiss Compare storage/ })).toHaveCount(0);
+  await compare.click();
   await expect(card.getByRole("button", { name: /Dismiss Compare storage/ })).toBeVisible();
+  expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await expect(card.getByRole("button", { name: /Check selected/ })).toBeInViewport();
   await shoot(dashboard, "recovery-narrow");
   await card.getByRole("button", { name: /Dismiss Compare storage/ }).click();
   await expect(mark(peer, 0)).toBeVisible();
@@ -961,14 +973,28 @@ test("ordinary cleanup checks all displayed unlocked cases only and pages throug
   expect(unlocked.length).toBeLessThan(limit);
   await expect(card.getByRole("button", { name: "Force remove selected…" })).toBeDisabled();
   const locked = displayed.find(i => i.recovery.actionability === "locked")!;
-  const remedy = dashboard.getByText(/The task is active\. Wait for it to finish\. \(\d+\)/);
+  // The actions stay in reach at both ends of a full page of cases.
+  const check = card.getByRole("button", { name: /^Check selected/ });
+  const toggles = card.getByRole("table", { name: "Flagged worktrees" }).getByRole("button", { expanded: false });
+  await expect(toggles).toHaveCount(limit);
+  for (const edge of [toggles.first(), toggles.last()]) {
+    await edge.focus();
+    await expect(edge).toBeInViewport({ ratio: 1 });
+    await expect(check).toBeInViewport({ ratio: 1 });
+    const [row, dock] = await Promise.all([edge.boundingBox(), check.boundingBox()]);
+    expect(row!.y + row!.height, "the dock must not cover the focused case").toBeLessThan(dock!.y);
+  }
+  await expect(card.getByRole("rowheader", { name: /^In use/ })).toBeVisible();
+  const unavailable = card.getByText(/^Force removal unavailable: \d+ reasons$/);
+  const remedy = card.getByText(/The task is active\. Wait for it to finish\. \(\d+\)/);
+  await expect(remedy).toBeHidden();
+  await unavailable.click();
   await expect(card.getByText(/The holding area still protects this copy\. Inspect it in Worktrees\. \(\d+\)/)).toBeVisible();
-  await remedy.click();
-  const paths = card.locator("details").filter({ has: remedy });
+  const paths = card.getByRole("listitem").filter({ hasText: /^The task is active/ });
   await expect(paths).toContainText(locked.path);
   await expect(paths).not.toContainText(unlocked[0]!.path);
   await shoot(dashboard, "force-remedies");
-  await remedy.click();
+  await unavailable.click();
   const response = dashboard.waitForResponse(base + "execute", { timeout: 90_000 });
   await card.getByRole("button", { name: "Check all displayed (" + unlocked.length + ")" }).click();
   const receipt = CleanupReceipt.parse(await (await response).json());
@@ -1460,6 +1486,12 @@ test("record repair preserves the missing submission through restart and publish
   const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
   const repair = card.getByRole("button", { name: "Review record repair" });
   const dialog = dashboard.getByRole("dialog", { name: /Review (record repair|archive recovery)/ });
+  await expect(card.getByRole("rowheader", { name: /^Can be repaired/ })).toBeVisible();
+  // The task checkout and its pool slot are separate cases with one name.
+  const closed = card.getByRole("button", { name: "Deployment notes", exact: true, expanded: false });
+  await expect(closed).toHaveCount(2);
+  await closed.first().click();
+  await closed.click();
   await repair.click();
   await expect(dialog.getByText(/Slot .*lease/)).toBeVisible();
   await expectContentClearsBorder(dialog);

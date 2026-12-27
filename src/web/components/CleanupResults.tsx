@@ -1,23 +1,22 @@
 import { useContext, useEffect, useState } from "react";
 import {
-  cleanupReasons, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, type CleanupReceipt, type WorktreeCleanupAttentionState,
+  cleanupReasons, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, type CleanupReceipt, type CleanupTargetResult, type WorktreeCleanupAttentionState,
 } from "@shared/worktree-automatic-cleanup.ts";
 import { checkOrdinaryCleanup, readCleanupHistory, readCleanupReceipt } from "../lib/api.ts";
 import { formatBytes } from "../lib/format.ts";
 import { CleanupContext, presence } from "./CleanupCases.tsx";
-import { ForceCleanup } from "./ForceCleanup.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { useClickToDismiss } from "./VoiceCardView.tsx";
 
 const unknownOutcome = "Outcome unknown. Check Cleanup history in Worktrees.";
-const outcomes = {
+export const cleanupOutcomes = {
   repaired: "record repaired", recovered: "archive recovered",
   ready: "ready", blocked: "blocked", skipped: "skipped", uncertain: "uncertain", failed: "failed",
   returned: "returned to pool", removed: "removed", absent: "already absent", running: "running", pending: "pending",
 };
 
 function Batch({ receipt }: { receipt: CleanupReceipt }) {
-  const summary = Object.entries(outcomes).flatMap(([key, text]) => {
+  const summary = Object.entries(cleanupOutcomes).flatMap(([key, text]) => {
     const count = receipt.targets.filter(t => t.outcome === key).length;
     return count ? [count + " " + text] : [];
   }).join(", ");
@@ -28,7 +27,7 @@ function Batch({ receipt }: { receipt: CleanupReceipt }) {
       {t.record && <div>{t.record}</div>}
       {t.archiveIds?.map(id => <div key={id}>Archive {id}{t.recoverableArchiveIds?.includes(id) && " · Review archive recovery in Cleanup cases"}</div>)}
       {t.stagingPath && <div>Recovery location <code>{t.stagingPath}</code></div>}
-      <div>{outcomes[t.outcome]} · {presence[t.presence]}{t.freedBytes !== null && " · " + formatBytes(t.freedBytes) + " freed"}</div>
+      <div>{cleanupOutcomes[t.outcome]} · {presence[t.presence]}{t.freedBytes !== null && " · " + formatBytes(t.freedBytes) + " freed"}</div>
       {t.outcome !== "pending" && t.outcome !== "running" && <span>{cleanupReasons[t.reason]}</span>}
     </div>)}
   </div>;
@@ -69,17 +68,17 @@ export function CleanupHistoryPanel() {
   </section>;
 }
 
-export function CleanupResults({ state, selected, available, busy, setBusy }: {
-  state: WorktreeCleanupAttentionState; selected: string[]; available: string[]; busy: boolean;
-  setBusy: (checking: boolean) => void;
-}) {
-  const page = useHistory(state.revision ?? state.receiptRevision ?? 0, 0);
+/**
+ * The card's non-destructive checks: running one, following its receipt until it settles, and the
+ * saved history the cases read their last check from. `enabled` is the recovery preview; without it
+ * nothing is fetched.
+ */
+export function useCleanupChecks(
+  state: WorktreeCleanupAttentionState, enabled: boolean, busy: boolean, setBusy: (checking: boolean) => void,
+) {
+  const page = useHistory(enabled ? state.revision ?? state.receiptRevision ?? 0 : undefined, 0);
   const [result, setResult] = useState<CleanupReceipt | string | null>(null);
   const [checking, setChecking] = useState(false);
-  const click = useClickToDismiss();
-  const dismiss = () => setResult(null);
-  const visible = new Set(state.issues.map(i => i.id));
-  const latest = page?.items.find(item => item.targets.some(t => visible.has(t.id)));
   const pending = typeof result === "object" && result?.finishedAt === null ? result : null;
   const pendingId = pending?.requestId;
   const pendingAction = pending?.action;
@@ -119,30 +118,35 @@ export function CleanupResults({ state, selected, available, busy, setBusy }: {
     }
   }
 
-  return <>
-    <div className="wt-inbox-toolbar">
-      <Tooltip label="Recheck selected cases and save the results without removing files">
-        <button className="btn" type="button" disabled={busy || !selected.length}
-          onClick={() => void run(selected)}>Check selected ({selected.length})</button>
+  /** The newest saved result for one case. History is newest first. */
+  const lastCheck = (id: string): CleanupTargetResult | undefined => {
+    for (const item of page?.items ?? []) {
+      const target = item.targets.find(t => t.id === id);
+      if (target) return target;
+    }
+    return undefined;
+  };
+
+  return { run, checking, result, setResult, page, lastCheck, pending: !!pendingId, setChecking: setBusy };
+}
+
+/** What the last check did, beside the buttons that ran it. */
+export function CleanupOutcome({ checks, state }: { checks: ReturnType<typeof useCleanupChecks>; state: WorktreeCleanupAttentionState }) {
+  const { checking, result, setResult, page, pending } = checks;
+  const click = useClickToDismiss();
+  const dismiss = () => setResult(null);
+  const visible = new Set(state.issues.map(i => i.id));
+  const latest = page?.items.find(item => item.targets.some(t => visible.has(t.id)));
+  return checking ? <p role="status">Checking worktrees…</p> : result ?
+    <div className="wt-case wt-dock-scroll" role="status" {...click(pending ? undefined : dismiss)}>
+      {typeof result === "string" ? result : <Batch receipt={result} />}
+      {!pending && <Tooltip label="Hide this result and keep its history">
+        <button className="btn" type="button" onClick={dismiss}>Dismiss result</button>
+      </Tooltip>}
+    </div> : latest ? <details className="wt-dock-scroll">
+      <Tooltip label="Show or hide the last cleanup results">
+        <summary>Last cleanup attempt · {new Date(latest.startedAt).toLocaleString()}</summary>
       </Tooltip>
-      <Tooltip label="Check all unlocked cases on this page without removing files">
-        <button className="btn" type="button" disabled={busy || !available.length}
-          onClick={() => void run(available)}>Check all displayed ({available.length})</button>
-      </Tooltip>
-      <span className="dim">Checks keep your files. Local storage cannot safely remove folders or reset Git checkouts. See Worktrees → Cleanup history.</span>
-    </div>
-    <ForceCleanup state={state} busy={busy || !!pendingId} setBusy={setBusy} report={setResult} />
-    {checking ? <p role="status">Checking worktrees…</p> : result ?
-      <div className="wt-case" role="status" {...click(pendingId ? undefined : dismiss)}>
-        {typeof result === "string" ? result : <Batch receipt={result} />}
-        {!pendingId && <Tooltip label="Hide this result and keep its history">
-          <button className="btn" type="button" onClick={dismiss}>Dismiss result</button>
-        </Tooltip>}
-      </div> : latest ? <details>
-        <Tooltip label="Show or hide the last cleanup results">
-          <summary>Last cleanup attempt · {new Date(latest.startedAt).toLocaleString()}</summary>
-        </Tooltip>
-        <Batch receipt={latest} />
-      </details> : page === null && <p>Last outcome unknown. Check Cleanup history in Worktrees.</p>}
-  </>;
+      <Batch receipt={latest} />
+    </details> : page === null ? <p>Last outcome unknown. Check Cleanup history in Worktrees.</p> : null;
 }

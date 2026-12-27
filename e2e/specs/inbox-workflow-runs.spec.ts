@@ -52,7 +52,7 @@ test("Grant on an automatic run withdraws its only card and counts without confi
   await expect(page.getByRole("button", { name: "1 need you", exact: true })).toBeVisible();
   await mark(page, 1).click();
   await expect(card(page)).toContainText("out of rounds");
-  await expect(card(page)).toContainText("Round 2 · 1 repair round allowed");
+  await expect(card(page)).toContainText("1 of 1 repair used");
   await expect(card(page).getByRole("button", { name: /^Grant/ })).toHaveAccessibleDescription("Add the selected number of repair rounds");
   await expect(page.getByRole("option").filter({ hasText: "E2E workflow fixes" })).toHaveCount(1);
   await card(page).getByRole("spinbutton").fill("2");
@@ -353,7 +353,10 @@ test.describe("overdue waits", () => {
     await publish(daemon, runId);
     await expect(mark(page, 0)).toBeVisible();
     await mark(page, 1).click({ timeout: 45_000 });
-    await expect(card(page)).toContainText("waiting for the pull request for");
+    const stop = card(page).getByRole("group", { name: "Why this run stopped" });
+    await expect(stop).toContainText("waiting for the pull request");
+    await expect(stop).toContainText("Stalled for less than a minute");
+    await expect(page.getByRole("group", { name: "Workflow runs · Stalled" }).getByRole("option")).toHaveCount(1);
     await capture(page, "stall");
     await card(page).getByRole("button", { name: "Open run" }).click();
     await expect(page).toHaveURL(daemon.baseURL + "/#/runs/" + runId);
@@ -394,7 +397,7 @@ test.describe("overdue waits", () => {
       await publish(daemon, runId);
       await expect.poll(async () => (await detail()).summary.attention?.need, { timeout: 45_000 }).toBe("stall");
       await mark(page, 1).click();
-      await expect(card(page)).toContainText("waiting for review for");
+      await expect(card(page)).toContainText(/waiting for review\s*Stalled for/);
       await capture(page, "lost-work-stall");
     } finally {
       rmSync(scratch, { recursive: true, force: true });
@@ -686,13 +689,21 @@ for (const width of [1152, 390]) {
     await expect(start).toHaveText("Start next round");
     await expect(start).toHaveAccessibleDescription("Submit the current checkout for the next review round");
     await expect(start).toHaveAttribute("aria-keyshortcuts", "Meta+Enter Control+Enter");
-    const footer = card(page).locator("footer");
     await expect(card(page).locator(".btn-primary")).toHaveCount(1);
-    const [left, right, row] = await Promise.all([open.boundingBox(), start.boundingBox(), footer.boundingBox()]);
-    expect(left && right && row).toBeTruthy();
-    expect(Math.abs(left!.y - right!.y)).toBeLessThan(2);
-    expect(left!.x).toBeLessThan(right!.x);
-    expect(Math.abs(right!.x + right!.width - row!.x - row!.width)).toBeLessThan(2);
+    // The stop and the move that clears it come first, the stages after it, Open run last.
+    const stop = card(page).getByRole("group", { name: "Why this run stopped" });
+    await expect(stop.getByRole("button", { name: "Start next round", exact: true })).toBeVisible();
+    await expect(stop).toContainText("Your turn");
+    const [stopBox, startBox, progressBox, openBox] = await Promise.all(
+      [stop, start, progress, open].map(target => target.boundingBox()));
+    expect(startBox!.x + startBox!.width).toBeLessThanOrEqual(stopBox!.x + stopBox!.width);
+    expect(stopBox!.y + stopBox!.height).toBeLessThanOrEqual(progressBox!.y);
+    expect(progressBox!.y).toBeLessThan(openBox!.y);
+    await expect(start).toBeInViewport();
+    await expect(open).toBeInViewport();
+    await expect(progress.getByRole("listitem").and(progress.locator('[aria-current="step"]'))).toHaveCount(1);
+    await expect(progress).toContainText("0 of ");
+    expect(await card(page).evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     await start.focus();
     await expect(start).toBeFocused();
     if (exclusions.length > 0) {

@@ -3512,7 +3512,9 @@ did.
 ### Workflow Inbox stage ledger preview
 
 Enable **Workflow Inbox stage ledger** (`workflow-inbox-stage-ledger`) with **Workflow attention**
-to see the selected stop's stage and member progress. The ledger reads the pinned graph and
+to see the selected stop's stage and member progress. One bar shows every stage and marks the
+current one. Members that failed are listed in full; the rest fold into counts, such as
+**4 passed**, that expand to each member. The ledger reads the pinned graph and
 current submission. It distinguishes a judge's requested changes, an exited command, and an
 execution error. Expand **Failure evidence** for the bounded, redacted excerpt and retained
 output availability. If bytes were dropped from the beginning of command output, the ledger

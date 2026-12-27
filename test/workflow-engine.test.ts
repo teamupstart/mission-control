@@ -58,7 +58,7 @@ const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { WorkflowStore, WorkflowRowError, parseWorkflowNodeAttemptRow, workflowJson } = await import("../src/server/workflows/store.ts");
 const { WorkflowEngine, reviewedCommit } = await import("../src/server/workflows/engine.ts");
-const { recordedRoutingLabel, verdictMeta } = await import("../src/web/workflows/run-model.ts");
+const { recordedRoutingLabel, runPosture, verdictMeta } = await import("../src/web/workflows/run-model.ts");
 const { evidenceTelemetryKey, guidanceDigest } = await import(
   "../src/server/workflows/test-evidence-audit.ts"
 );
@@ -3272,6 +3272,28 @@ test("an attempt row rejected after a Persona verdict blocks advancement without
   } finally {
     await engine.stop();
   }
+});
+
+test("a SQLite advancement failure keeps a bounded, redacted reason in the log, run and banner", t => {
+  const store = seedSubmission("insert-aborted", providerRetryGraph);
+  const runId = "run-insert-aborted";
+  const logs: string[] = [];
+  t.mock.method(console, "error", (line: string) => logs.push(line));
+  openDb().exec(`CREATE TEMP TRIGGER abort_insert BEFORE INSERT ON workflow_node_attempts
+    WHEN NEW.submission_id = 'submission-insert-aborted' AND NEW.node_id = 'p'
+    BEGIN SELECT RAISE(ABORT, 'Attempt rejected\nBearer fixture-credential ${"x".repeat(550)}'); END`);
+  t.after(() => { openDb().exec("DROP TRIGGER abort_insert"); store.cancelRun(runId, "test_cleanup"); });
+  new WorkflowEngine(store).activateSubmission("submission-insert-aborted");
+  const detail = store.runDetail(runId)!;
+  assert.equal(detail.run.currentPhase, "infrastructure_error");
+  const reason = "Attempt rejected Bearer [redacted] " + "x".repeat(550);
+  const line = logs.find(entry => entry.includes("event=attempt_failed"))!;
+  assert.match(line, /error=ERR_SQLITE/);
+  assert.ok(line.endsWith(`message="${reason.slice(0, 200)}"`), line);
+  assert.deepEqual(detail.run.gateState, { advancementFailed: true, error: reason.slice(0, 500) });
+  assert.match(runPosture(detail)!.sentence, /Attempt rejected Bearer \[redacted\]/);
+  const event = store.listEvents(runId).find(item => item.kind === "workflow_advancement_failed")!;
+  assert.deepEqual(event.payload, { submissionId: "submission-insert-aborted", ...detail.run.gateState });
 });
 
 test("a downstream Persona receives frozen Check evidence in its prompt and input identity", async () => {

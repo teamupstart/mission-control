@@ -1980,10 +1980,11 @@ export function runPosture(detail: WorkflowRunDetail): RunPosture | null {
         return autoPosture(`${infrastructure.cause}. The Persona will retry on this submission after ${new Date(infrastructure.retryAt).toLocaleTimeString()}.`);
       }
       const record = { status, phase: detail.run.currentPhase, gateState: detail.run.gateState ?? null };
-      if (record.phase === "infrastructure_error" && decodeWorkflowRunLifecycle(record).detail.kind === "advancement_failure") {
+      const failure = record.phase === "infrastructure_error" && decodeWorkflowRunLifecycle(record).detail;
+      if (failure && failure.kind === "advancement_failure") {
         return yoursPosture("Mission Control could not advance this review. Completed results are saved."
-          + " Check the daemon log for the cause."
-          + (detail.summary.recovery?.primary === "resubmit" ? " A fresh review uses another round." : ""));
+          + (detail.summary.recovery?.primary === "resubmit" ? " A fresh review uses another round." : "")
+          + `\n${failure.error}`);
       }
       const cleanup = workflowCheckCleanupBlock(record);
       if (cleanup?.attention) {

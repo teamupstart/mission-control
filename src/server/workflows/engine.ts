@@ -811,9 +811,9 @@ export class WorkflowEngine {
     retry?: { run: WorkflowRunMetadata; failed: WorkflowNodeAttempt },
   ): void {
     const { runId, id } = submission;
-    const message = error instanceof WorkflowRowError
-      ? scrubRunnerError(error.message).replace(/\s+/g, " ").slice(0, 500)
-      : undefined;
+    const reason = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+    const message = scrubRunnerError(reason).replace(/[\s\p{Cc}]+/gu, " ").trim().slice(0, 500)
+      || "Workflow execution failed without an error message.";
     workflowLog("error", {
       event: "attempt_failed", run: runId, submission: id, call, error: workflowErrorCode(error), message,
     });
@@ -828,7 +828,7 @@ export class WorkflowEngine {
       } else if (run.status !== "running" || latest.status !== "running") return false;
       const gate = workflowInspectorGate({ status: run.status, phase: run.currentPhase, gateState: run.gateState });
       const detail = {
-        error: message ?? "Workflow execution could not advance. Check the daemon log for details.",
+        error: message,
         ...(retry ? { nodeId: retry.failed.nodeId, failedAttemptId: retry.failed.id } : { advancementFailed: true }),
       };
       if (!retry) this.store.setSubmissionState(id, "failed", now);

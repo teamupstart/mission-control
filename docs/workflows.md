@@ -2624,8 +2624,9 @@ line rather than guessing at one.
 
 If the daemon cannot create an attempt or advance the workflow, it blocks the run in
 `infrastructure_error` and records `workflow_advancement_failed` in the timeline. Completed
-verdicts stay intact. For a rejected database row, the daemon log includes the table, row ID
-and a bounded reason. The call ID can belong to the reviewer that just finished.
+verdicts stay intact. The Runs banner and daemon log show a bounded reason with credentials
+redacted. For a rejected database row, the reason includes the table and row ID. The call ID
+can belong to the reviewer that just finished.
 
 **Retry the failed call** requires a saved failed attempt. If the insert rolled back, there
 is no such call to retry. Once the cause is fixed, an attached run that allows another manual

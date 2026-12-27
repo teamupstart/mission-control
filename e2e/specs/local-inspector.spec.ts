@@ -509,6 +509,7 @@ test("a rejected Inspector insert shows a blocked run and a fresh review can rea
   expect(blocked.attempts.some(a => a.nodeId === "inspect")).toBe(false);
   await expect(dashboard.getByText("review execution failed", { exact: true }).first()).toBeVisible();
   await expect(dashboard.locator("header.wf-run-head")).toContainText("Mission Control could not advance this review");
+  await expect(dashboard.locator("header.wf-run-head")).toContainText("only a Persona attempt may carry an operator directive");
   const resubmit = dashboard.locator("header.wf-run-head").getByRole("button", { name: "Preview fresh evidence" });
   await expect(resubmit).toBeVisible();
   await screenshot(dashboard.locator("header.wf-run-head"), "blocked-insert");

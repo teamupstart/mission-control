@@ -776,8 +776,9 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     await until(() => peer.diagnostics.filter(line => line.includes("event=phrase-decoded")).length === 2, "phrase-decoded diagnostics");
     // Without the raise a held capture's tasks decode at userInitiated (25). Recognition runs at 33,
     // user-interactive, further above the utility priority of a session's builds and tests.
+    // stdout events arrive on their own pipe, apart from the POST and the stderr diagnostics.
+    await until(() => peer.events.filter(line => line.startsWith("decode-priority ")).length >= 3, "each phrase of the hold to reach the recognizer");
     const priorities = peer.events.filter(line => line.startsWith("decode-priority "));
-    assert.ok(priorities.length >= 3, "each phrase of the hold reached the recognizer");
     assert.deepEqual([...new Set(priorities.map(line => line.split(" ")[1]))], ["33"]);
     const decoded = peer.diagnostics.filter(line => line.includes("event=phrase-decoded"));
     const revision = `${peer.grant}:${press}`;

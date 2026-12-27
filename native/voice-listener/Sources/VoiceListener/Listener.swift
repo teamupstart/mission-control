@@ -1082,6 +1082,8 @@ protocol HoldTranscript: Encodable, Sendable {
             do {
                 let started = DispatchTime.now().uptimeNanoseconds
                 let words = try await decode(index, phrase)
+                // Inference can return normally after cancellation; a cancelled decode logs nothing.
+                try Task.checkCancellation()
                 let decodeMs = (DispatchTime.now().uptimeNanoseconds - started + 500_000) / 1_000_000
                 let audioMs = max(0, (phrase.endedAtHostUs - phrase.startedAtHostUs + 500) / 1000)
                 // Timing only, never words, so slow recognition under load shows in daemon.log apart

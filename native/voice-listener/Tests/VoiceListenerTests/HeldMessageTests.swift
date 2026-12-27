@@ -224,6 +224,42 @@ final class HeldMessageTests: XCTestCase {
         XCTAssertTrue(logs[0].hasPrefix("Voice listener dictation event=phrase-decoded reason=decoded revision=hold phraseIndex=1 phrases=3 priority=33 audioMs=500 decodeMs="))
     }
 
+    /// Native inference can ignore cancellation and return words anyway; that phrase still logs nothing.
+    @MainActor func testCancelledPhraseDecodeThatReturnsNormallyLogsNothing() async throws {
+        let phrases = (0..<3).map {
+            Segment(samples: Array(repeating: 0, count: 8000), startNs: Int64($0) * 1_000_000_000,
+                    capturedAt: Int64($0) * 1000, firstVoicedSample: 0)
+        }
+        let suspended = expectation(description: "second phrase is decoding")
+        var resume: CheckedContinuation<Void, Never>?
+        var calls: [Int] = []
+        var logs: [String] = []
+        let hold = Task { @MainActor in
+            var cache = PhraseDecodes<Utterance>()
+            return try await cache.message(phrases, revision: "hold", log: { logs.append($0) }) { i, phrase in
+                calls.append(i)
+                if i == 1 {
+                    await withCheckedContinuation {
+                        resume = $0
+                        suspended.fulfill()
+                    }
+                }
+                return Utterance(text: "private\(i)", words: [], capturedAt: phrase.capturedAt)
+            }
+        }
+        await fulfillment(of: [suspended], timeout: 2)
+        hold.cancel()
+        resume?.resume()
+        do {
+            _ = try await hold.value
+            XCTFail("Cancelled hold returned a transcript")
+        } catch is CancellationError {}
+        XCTAssertEqual(calls, [0, 1])
+        XCTAssertEqual(logs.count, 1)
+        XCTAssertTrue(logs[0].contains(" phraseIndex=1 "))
+        XCTAssertFalse(logs.joined().contains("private"))
+    }
+
     /// The decode runs in a detached task, which does not inherit cancellation, so the helper must forward it.
     func testCancellingTheCallerCancelsTheDetachedSpeechDecode() async throws {
         let started = expectation(description: "decode started")

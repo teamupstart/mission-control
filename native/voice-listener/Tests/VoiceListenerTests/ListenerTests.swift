@@ -2547,7 +2547,7 @@ final class ListenerTests: XCTestCase {
         await daemon.drainSpeechFinishes()
     }
 
-    @MainActor func testPromotedDirectHoldWithSpeechReopensAndEarlyReleaseSkipsDuplicateDrop() async throws {
+    @MainActor func testDirectHoldThatHeardSpeechDoesNotReopenAsPartialTailOnSpeakerRevocation() async throws {
         let player = HoldSpeechPlayer()
         let requestLock = NSLock()
         var droppedRequests: [[String: Any]] = []
@@ -2602,9 +2602,9 @@ final class ListenerTests: XCTestCase {
         var revision: String?
         var formStream: String?
 
-        // 1) Active direct hold that already heard speech is revoked by speaker -> ends partial hold,
-        //    sets promotedHoldEnded, and reopens cleanly once the reply stops and grant2 arms
-        //    (even though endDirectHold advanced latestPress past press1).
+        // 1) Active direct hold that already heard speech is revoked by speaker -> ends the hold
+        //    under grant1 (so the daemon keeps those words in Recently heard) and must NOT reopen
+        //    the same press under grant2, which could otherwise deliver only the tail fragment.
         try await listener.applyDirective(
             try decodeDirective(#"{"revision":"rev-1","capture":false,"inputDevice":"built-in","roster":[],"localHold":{"session":"\#(session)","grant":"\#(grant1)"}}"#),
             http: makeDirectiveResponse(),
@@ -2648,18 +2648,16 @@ final class ListenerTests: XCTestCase {
             revision: &revision,
             formStream: &formStream
         )
-        XCTAssertEqual(openedCount, 2, "promoted hold that already heard speech must reopen under replacement grant")
-        XCTAssertEqual(listener.current?.revision, "\(grant2):\(press1)")
-        XCTAssertFalse(logs.contains { $0.reason == "stale-press" }, "reopened press must not be rejected as stale-press: \(logs)")
+        XCTAssertEqual(openedCount, 1, "direct hold that already heard speech must not reopen as a partial tail")
+        XCTAssertNil(listener.current)
         listener.handle(HoldEdge(action: .release, session: session, press: press1, release: hostTimeUs()))
         XCTAssertNil(listener.current)
 
-        // 2) Active direct hold that already heard speech is revoked by speaker, then key-up arrives
-        //    BEFORE grant3 arms -> clears pending reopen without emitting a duplicate drop notice.
+        // 2) Releasing the key before grant3 arms also skips any duplicate drop notice.
         let press2 = hostTimeUs()
         listener.handle(HoldEdge(action: .start, session: session, press: press2, release: nil))
         listener.current?.speechHeard.set()
-        XCTAssertEqual(openedCount, 3)
+        XCTAssertEqual(openedCount, 2)
 
         try await listener.applyDirective(
             try decodeDirective(#"{"revision":"rev-pause-2","capture":false,"inputDevice":"built-in","roster":[]}"#),
@@ -2676,7 +2674,7 @@ final class ListenerTests: XCTestCase {
             revision: &revision,
             formStream: &formStream
         )
-        XCTAssertEqual(openedCount, 3, "early key-up before re-arming must prevent reopen")
+        XCTAssertEqual(openedCount, 2, "early key-up after hold-ended must not reopen")
         XCTAssertNil(listener.current)
         XCTAssertFalse(logs.contains { $0.event == "press-ignored" },
             "early key-up after hold-ended must not emit a duplicate press-ignored log: \(logs)")

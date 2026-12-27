@@ -1632,7 +1632,7 @@ export class VoiceStateStore {
     if (open === 0) {
       clearTimeout(this.dictationExpiry);
       // A fresh zero-open observation from the listener (a transition from open, a newer positive
-      // sequence, or an unsequenced report) confirms any pending key-up release has drained —
+      // sequence, or an unsequenced report) confirms any pending key-up release has drained,
       // including short silent taps that never post an utterance or drop report.
       const freshZero = (previous?.owner === owner && previous.open > 0) ||
         seq === undefined ||
@@ -2206,11 +2206,10 @@ export class VoiceStateStore {
       }
       return { kind: "cutoff", release };
     }
+    // Leave `record.pendingAt` intact until the utterance route finishes routing/accepting and
+    // calls `settlePendingRelease` in its `finally`, so a publish during focus wait or routing
+    // cannot hand off a deferred reply before the words are routed or a cancel window opens.
     const record = this.releases.get(release.revision);
-    if (record && record.pendingAt !== undefined) {
-      record.pendingAt = undefined;
-      this.syncReleaseDrainExpiry();
-    }
     if (releaseUs !== undefined && utteranceId) {
       // Each admitted attempt owns its record. Only a refusal before delivery can reopen it for this ID.
       return { kind: "released", release, allowRetry: () => {

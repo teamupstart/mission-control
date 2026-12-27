@@ -5217,7 +5217,7 @@ A message spoken with push-to-talk is never silently lost to a spoken reply. Thr
   cancel window: playback closes the microphone, so a spoken Cancel could not be heard, and handing
   it over would retire the hold's grant so the countdown could not prove Cancel was not said.
 - **Pressing the key interrupts a reply.** A press while a line holds the speaker stops that line
-  through the listener's stop handshake, including every remaining part of a long spoken answer. Lines still waiting keep their place. If a direct hold opened over the pipe before its shell key-down report reached the daemon and a speaker revocation closes it first, the listener preserves that held press across the pause and stop handshake without letting capture overlap playback. Once the stop is
+  through the listener's stop handshake, including every remaining part of a long spoken answer. Lines still waiting keep their place. If a direct hold opened over the pipe before its shell key-down report reached the daemon and a speaker revocation closes it before any speech was heard, the listener preserves that held press across the pause and stop handshake without letting capture overlap playback. Once the stop is
   confirmed the daemon arms a grant that serves that same press, the microphone opens and the hold
   is delivered as usual. The microphone opens only after playback stops, about a third of a second
   after the press on an Apple silicon Mac, so start speaking once the reply goes quiet: words spoken

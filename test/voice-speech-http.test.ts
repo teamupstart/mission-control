@@ -3062,6 +3062,11 @@ test("HTTP dropped and utterance routes settle unsettled pending releases and pr
   const payload3 = capture("Steve check the build again");
   const abortController = new AbortController();
   const resolveMock = t.mock.method(registry.voiceRouter!, "resolveDictation", async () => {
+    // classifyUtterance has returned `released`, but routing has not finished yet: a publish
+    // during focus resolution must not hand off the deferred reply before settlement.
+    assert.equal(store.pendingReleaseOpen(), true, "release stays pending while awaiting focus resolution");
+    store.publish();
+    assert.equal(store.speech.live?.state, "preparing", "publish during focus wait must not hand off deferred reply");
     abortController.abort();
     return undefined;
   }, { times: 1 });

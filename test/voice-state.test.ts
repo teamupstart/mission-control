@@ -2795,6 +2795,7 @@ test("retired grant roster binding does not block a newer grant from re-binding 
   assert.equal(h.store.classifyUtterance(`${grant2}:${freshPress}`, freshRelease, h.wallNow(),
     { startUs: freshPress, endMs: Math.floor(freshRelease / 1000) }).kind, "released",
     "fresh hold on grant2 is delivered cleanly");
+  h.store.settlePendingRelease(`${grant2}:${freshPress}`);
 
   // B) Name changes owner directly while idle after a reply rotation, then a later fresh hold delivers.
   h.advance(5);

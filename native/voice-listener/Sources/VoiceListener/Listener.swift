@@ -1838,9 +1838,6 @@ struct HelloRetryPolicy {
     /// A promoted direct press that already opened once under an earlier grant and may reopen under a
     /// replacement grant without triggering `.stalePress` against `latestPress`.
     private var reopenPress: Int64?
-    /// Whether `unarmedPress` already ended and queued partial speech into `draining` when revoked,
-    /// so releasing the key before re-arming does not emit a duplicate drop notice.
-    private var promotedHoldEnded = false
     /// Loss reason reported if `unarmedPress` is released before the speaker is free.
     private var deferredPressLoss: DictationLoss = .playbackBusy
     private var deadline: Task<Void, Never>?
@@ -1850,7 +1847,6 @@ struct HelloRetryPolicy {
         unarmedPress = nil
         pressDuringPlayback = false
         reopenPress = nil
-        promotedHoldEnded = false
         deferredPressLoss = .playbackBusy
     }
 
@@ -1886,7 +1882,6 @@ struct HelloRetryPolicy {
                 unarmedPress = edge
                 pressDuringPlayback = playback.busy
                 reopenPress = nil
-                promotedHoldEnded = false
                 deferredPressLoss = .playbackBusy
                 if playback.busy {
                     logDictationEvent("press-deferred", DictationLoss.playbackBusy.rawValue, nil, 0, 0, false)
@@ -1894,8 +1889,8 @@ struct HelloRetryPolicy {
             } else if edge.action == .start {
                 ignorePress(edge, .microphonePermission, revision: nil)
             } else if unarmedPress?.session == edge.session && unarmedPress?.press == edge.press {
-                // Released before the speaker was free: nothing further was captured for this press.
-                if pressDuringPlayback && !promotedHoldEnded { ignorePress(edge, deferredPressLoss, revision: nil) }
+                // Released before the speaker was free: nothing was captured for this press.
+                if pressDuringPlayback { ignorePress(edge, deferredPressLoss, revision: nil) }
                 clearDeferredPress()
             }
             return
@@ -1920,7 +1915,6 @@ struct HelloRetryPolicy {
                 : now - edge.press >= maxHoldUs ? .holdLimit : !hasRecognizer ? .noRecognizer
                 : playback.busy ? .playbackBusy : microphonePermission() != "granted" ? .microphonePermission : nil
             if let loss {
-                if reopening && promotedHoldEnded { clearDeferredPress(); return }
                 ignorePress(edge, loss, revision: revision)
                 return
             }
@@ -2006,15 +2000,15 @@ struct HelloRetryPolicy {
         deadline?.cancel()
         if let current {
             let preserveDirectHold = keepSpeech && (reason == .speechToPlay || reason == .playbackBusy) &&
-                current.direct && !current.keyReleased && current.holdEdge != nil && microphonePermission() == "granted"
-            var endedHoldingSpeech = false
+                current.direct && !current.keyReleased && !current.heardSpeech && current.holdEdge != nil &&
+                microphonePermission() == "granted"
             if keepSpeech, Self.endsHoldKeepingSpeech.contains(reason), current.held, current.heardSpeech, !current.keyReleased,
                microphonePermission() == "granted" {
                 // The daemon withdrew this hold's grant, or a spoken reply needs the speaker, while the key
                 // was down. What was said is already captured: end the hold here and post it under its own
                 // revision. The daemon refuses it and keeps the words in Recently heard, where they can be resent.
+                // Do not reopen this press afterwards, or a later fragment could deliver without its opening words.
                 current.endedByChange = true
-                endedHoldingSpeech = true
                 let end = hostTimeUs()
                 if current.direct {
                     endDirectHold(current, at: end)
@@ -2030,14 +2024,13 @@ struct HelloRetryPolicy {
                 discard(current, reason, event: "hold-cancelled")
             }
             if preserveDirectHold, let edge = current.holdEdge {
-                // The key is still physically held while the speaker revokes this direct grant
-                // (for example, speech handoff raced ahead of the shell key-down report). Promote
-                // the active hold so it reopens once the interrupted reply stops and re-arms,
-                // without ever overlapping active speaker playback.
+                // The key is still physically held and no speech was heard yet when the speaker
+                // revokes this direct grant (for example, speech handoff raced ahead of the shell
+                // key-down report). Promote the active hold so it reopens once the interrupted reply
+                // stops and re-arms, without ever overlapping active speaker playback.
                 unarmedPress = edge
                 pressDuringPlayback = true
                 reopenPress = edge.press
-                promotedHoldEnded = endedHoldingSpeech
                 deferredPressLoss = reason
             }
         }

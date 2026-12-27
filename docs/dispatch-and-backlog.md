@@ -7,8 +7,8 @@ daemon:
 
 1. provisions an **isolated worktree** for the task from the daemon's
    [native pool](worktrees-and-checks.md#native-pools), or a disposable `git worktree` on a
-   fresh `harness/…` branch when native policy is disabled or capacity positively refuses, so
-   an agent never shares a working tree with another session,
+   fresh `harness/…` branch when native pools are disabled or refuse for capacity, so
+   agents never share a working tree,
 2. resolves the chosen harness's [session runtime](sessions.md#session-runtimes-terminal-or-the-agent-sdk)
    at launch, then takes exactly one path. **Terminal** launches the agent
    (`claude`/`codex`/`pi`) in a terminal home rooted there - a named multiplexer home when
@@ -569,8 +569,7 @@ agent did not survive - the plan directories this task wrote are captured into t
 after the worktree, the task card, and even the database are gone. Which directories those are
 comes from the task's own diff, so an unrelated plan sitting in the same checkout is never
 swept up. Unlike a scout, nothing about a plan **waits** on that: the task reaches done on its
-own boundary, and a plan task that wrote no plan at all releases its worktree cleanly rather
-than holding it.
+own boundary, and a plan task that wrote no plan releases its worktree.
 
 **pipeline** hands the whole run to the enabled external engine. It preselects **None** for
 After work because Mission Control has no task worktree or agent completion boundary to hand

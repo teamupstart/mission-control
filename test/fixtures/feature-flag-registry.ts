@@ -54,6 +54,7 @@ export const REMOTE_CONTROL_FLAG_ID = "remote-control" as const;
 export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_MCP_AUTHORING_FLAG_ID = "workflow-mcp-authoring" as const;
 export const WORK_STREAMS_FLAG_ID = "work-streams" as const;
+export const WORKTREES_SPLIT_VIEW_FLAG_ID = "worktrees-split-view" as const;
 
 // Replaces only the registry module in reader tests.
 export const FEATURE_FLAGS = [

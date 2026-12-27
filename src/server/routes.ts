@@ -9914,9 +9914,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (LLM_JOB_SPECS[job].fixedThinking && parsed.data.efforts?.[job]) {
         return c.json({ error: "Thinking is fixed for this job." }, 400);
       }
-      if (LLM_JOB_SPECS[job].fixedModels && parsed.data.models?.[job]) {
-        return c.json({ error: "This job uses a fixed model for each provider." }, 400);
-      }
       if (LLM_JOB_SPECS[job].originalProviderOnly && parsed.data.runners?.[job]) {
         return c.json({ error: "This job always uses each conversation's verified original provider." }, 400);
       }

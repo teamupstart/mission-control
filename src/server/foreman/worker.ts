@@ -38,6 +38,7 @@ import type {
   WorkItem,
 } from "@shared/types.ts";
 import { shipRecoveryMarker } from "@shared/ship-recovery.ts";
+import type { ProviderModelCatalogIds } from "@shared/model.ts";
 import { activePaneDialog, reportBucket, settledIdle } from "@shared/session.ts";
 import {
   ForemanClient,
@@ -284,7 +285,7 @@ function observeModel<T>(
 ): Promise<T> {
   const runner = roleRunnerIds[role];
   return workerHealth.observe({
-    operation, runner, model: resolveForemanModel(role, cfg, process.env, runner, codexModelIds).id, session,
+    operation, runner, model: resolveForemanModel(role, cfg, process.env, runner, providerModelIds).id, session,
   }, run);
 }
 /** Per-session cooldown so a flapping marker can't trigger back-to-back reviews. */
@@ -524,7 +525,7 @@ async function main(): Promise<void> {
     // Before the role resolution below, which walks past any provider missing from it.
     if (llmSelection) {
       availableRunners = llmSelection.availableRunners;
-      codexModelIds = llmSelection.codexModelIds;
+      providerModelIds = llmSelection.providerModelIds;
     }
     // PER ROLE. The app-wide rung is whatever the daemon last told us; the two above it -
     // the role's own provider and Foreman's group-level one - are read straight off the
@@ -543,7 +544,7 @@ async function main(): Promise<void> {
     ) as Record<ForemanModelRole, LlmRunnerId>;
     for (const role of FOREMAN_MODEL_ROLES) {
       const runner = roleRunnerIds[role];
-      const model = resolveForemanModel(role, cfg, process.env, runner, codexModelIds).id;
+      const model = resolveForemanModel(role, cfg, process.env, runner, providerModelIds).id;
       workerHealth.useModel(role, runner, model);
       if (role === "review") workerHealth.useModel("ship-recovery", runner, model);
     }
@@ -792,7 +793,7 @@ async function syncBacklogPlanner(
   cfg: ForemanConfig,
   runner: LlmRunnerId,
 ): Promise<void> {
-  const identity = { runner, model: backlogModel(cfg, runner, codexModelIds) };
+  const identity = { runner, model: backlogModel(cfg, runner, providerModelIds) };
   const changed = backlogPlanner.setIdentity(identity);
   if (changed === "changed") {
     lastBacklogNote = "";
@@ -4091,7 +4092,7 @@ function roleEffort(
 
 function roleModelOptions(cfg: ForemanConfig, role: ForemanModelRole): [string, LlmRunnerId, ThinkingLevel?] {
   const runner = roleRunnerIds[role];
-  const model = resolveForemanModel(role, cfg, process.env, runner, codexModelIds).id;
+  const model = resolveForemanModel(role, cfg, process.env, runner, providerModelIds).id;
   return [model, runner, roleEffort(cfg, role, runner, model)];
 }
 
@@ -4122,7 +4123,7 @@ let geminiTransport: GeminiTransport = foremanGeminiTransportFallback();
  * the daemon has answered, a preview provider is not assumed to be on.
  */
 let availableRunners: LlmRunnerId[] = visibleLlmRunners(false);
-let codexModelIds: readonly string[] | undefined;
+let providerModelIds: ProviderModelCatalogIds | undefined;
 
 /**
  * Adapt the daemon client to the cheap tier's read-only dependency surface.
@@ -4134,7 +4135,7 @@ let codexModelIds: readonly string[] | undefined;
 function triageDeps(client: ForemanClient, cfg: ForemanConfig, session: Session): TriageDeps {
   const runner = roleRunnerIds.triage;
   const context = { operation: "triage" as const, runner,
-    model: resolveForemanModel("triage", cfg, process.env, runner).id, session };
+    model: resolveForemanModel("triage", cfg, process.env, runner, providerModelIds).id, session };
   return {
     onModelResult: (error) => {
       if (error) workerHealth.failure(context, error);
@@ -4142,6 +4143,7 @@ function triageDeps(client: ForemanClient, cfg: ForemanConfig, session: Session)
     },
     transcript: (id, turns) => client.transcript(id, turns),
     runner,
+    providerModels: providerModelIds,
     runModel: async (prompt, model, schema) =>
       llmRunner(runner).run(prompt, {
         model,

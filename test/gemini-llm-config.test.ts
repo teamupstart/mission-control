@@ -286,7 +286,7 @@ test("Gemini model defaults and the provider guard keep the three catalogs apart
   }
   assert.deepEqual(guardProviderModel("gemini", "claude-opus-5-5", "deep"), { id: "gemini-2.5-pro", unsupported: "claude-opus-5-5" });
   assert.deepEqual(guardProviderModel("gemini", "gpt-6-luna"), { id: "gemini-2.5-flash-lite", unsupported: "gpt-6-luna" });
-  assert.deepEqual(guardProviderModel("claude", "gemini-2.5-flash"), { id: "claude-haiku-4-5", unsupported: "gemini-2.5-flash" });
+  assert.deepEqual(guardProviderModel("claude", "gemini-2.5-flash"), { id: "claude-haiku-5-5", unsupported: "gemini-2.5-flash" });
   assert.deepEqual(guardProviderModel("codex", "gemini-2.5-pro", "deep"), { id: "gpt-6.2-sol", unsupported: "gemini-2.5-pro" });
   assert.deepEqual(guardProviderModel("gemini", "gemini-3-flash-preview"), { id: "gemini-3-flash-preview", unsupported: null });
   assert.equal(providerOwningModel("gemini-2.5-flash"), "gemini");

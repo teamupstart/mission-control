@@ -389,7 +389,7 @@ test("on Claude through the Agent SDK: thinking disabled, the system prompt repl
   const seen = options as ClaudeSdkOneShotQueryOptions & { thinking?: unknown; systemPrompt?: unknown; outputFormat?: { schema: { properties: { answers: unknown } } } };
   assert.deepEqual(seen.thinking, { type: "disabled" });
   assert.equal(seen.systemPrompt, VOICE_ROUTING_SYSTEM_PROMPT);
-  assert.equal(seen.model, "claude-haiku-4-5");
+  assert.equal(seen.model, "claude-haiku-5-5");
   assert.deepEqual(seen.tools, []);
   assert.deepEqual(seen.settingSources, []);
   assert.ok(seen.outputFormat, "the schema is enforced by the provider");
@@ -436,12 +436,13 @@ test("on Claude through claude -p: MAX_THINKING_TOKENS=0 and --system-prompt", a
   }
   const argv = readFileSync(record("claude-argv"), "utf8").split("\n");
   assert.equal(argv[argv.indexOf("--system-prompt") + 1], VOICE_ROUTING_SYSTEM_PROMPT.split("\n")[0]);
-  assert.equal(argv[argv.indexOf("--model") + 1], "claude-haiku-4-5");
+  assert.equal(argv[argv.indexOf("--model") + 1], "claude-haiku-5-5");
   assert.ok(argv.includes("--json-schema"));
   assert.equal(readFileSync(record("claude-thinking"), "utf8"), "0");
 });
 
-test("the caller's provider wins over the job's configured one, and the model stays pinned to the measured rung", async () => {
+test("the caller's provider wins over the job's configured one, while same-provider model overrides are honored", async (t) => {
+  t.after(() => setLlmConfig({ runners: { "voice-routing": "" }, models: { "voice-routing": "" } }));
   const codexModel = () => {
     const argv = readFileSync(record("codex-argv"), "utf8").split("\n");
     return argv[argv.indexOf("--model") + 1];
@@ -449,9 +450,9 @@ test("the caller's provider wins over the job's configured one, and the model st
   setLlmConfig({ runners: { "voice-routing": "claude" }, models: { "voice-routing": "claude-sonnet-5" } });
   await runVoiceRoutingJob([QUESTION], { runner: "codex", timeoutMs: 10_000 });
   assert.equal(codexModel(), "gpt-6-luna", "a Claude model is never handed to Codex");
-  setLlmConfig({ models: { "voice-routing": "gpt-6-sol" } });
+  setLlmConfig({ models: { "voice-routing": "gpt-6.2-sol" } });
   await runVoiceRoutingJob([QUESTION], { runner: "codex", timeoutMs: 10_000 });
-  assert.equal(codexModel(), "gpt-6-luna", "a stored override cannot substitute an unmeasured model");
+  assert.equal(codexModel(), "gpt-6.2-sol", "a configured same-provider model override is honored");
 });
 
 test("expired Luna lookups release both slots before executable discovery returns", async (t) => {

@@ -48,6 +48,22 @@ test("a recoverable episode is amber, keeps its full path and says when its diff
   assert.match(html, />Complete<\/button>/);
 });
 
+test("a resident being recovered shows its held checkout and offers neither Resume nor Complete", () => {
+  const html = render([{ ...recoverable, resident: true }]);
+  assert.match(html, /<article class="mh-card tone-working">/);
+  assert.match(html, />Recovering automatically</);
+  assert.match(html, />Held for guarded recovery</);
+  assert.doesNotMatch(html, /<button/);
+});
+
+test("an ended resident keeps its held checkout, its saved recovery diff and Restore in view", () => {
+  const html = render([{ ...closed, resident: true }]);
+  assert.match(html, />Held for guarded recovery</);
+  assert.ok(html.includes(`Recovery diff saved · <b>Expires ${recoveryExpiry(saved.expiresAt!)}</b>`));
+  assert.match(html, />Restore[^<]*<\/button>/);
+  assert.equal(html, render([closed]), "the same card an ordinary task session gets");
+});
+
 test("a closed episode's checkout shows its flag, bold expiry and its whole return hold", () => {
   const html = render([closed], "Could not load session history. Retrying…");
   assert.match(html, /<p class="mh-banner" role="alert"><i aria-hidden="true"><\/i>Could not load session history\. Retrying…<\/p>/);

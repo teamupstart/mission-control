@@ -71,6 +71,11 @@ export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
  */
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 /**
+ * The one owner of the split Worktrees settings page's flag id: `SettingsPage` picks the panel by
+ * it and the Inbox's Worktrees link picks its anchor. See `docs/worktrees-and-checks.md`.
+ */
+export const WORKTREES_SPLIT_VIEW_FLAG_ID = "worktrees-split-view" as const;
+/**
  * The one owner of the unstarted-workflow safety net's flag id: the daemon's stall projection, the
  * Submit now and Accept intent and start workflow routes, the inbox row and the bind chip all gate
  * on it. See `docs/workflows.md#when-a-bound-workflow-has-not-started`.
@@ -767,6 +772,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["setup", "tours", "walkthroughs", "gallery", "help"],
+  },
+  {
+    id: WORKTREES_SPLIT_VIEW_FLAG_ID,
+    label: "Simpler Worktrees settings",
+    description: "Tabs, search and plain-language actions in Settings > Worktrees.",
+    stage: "preview",
+    sessionSetting: "Controls which layout Settings > Worktrees uses. No worktree changes either way.",
+    keywords: ["worktrees", "pool", "repository", "search", "cleanup", "settings", "layout"],
   },
   {
     id: CODE_BLOCK_COPY_FLAG_ID,

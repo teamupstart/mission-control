@@ -106,6 +106,10 @@ The gate records `postReviewRepair` provenance separately from the Persona-revie
 claims later edits received Persona review (and Local Inspector never matches a changed tree). This
 intentionally accepts the Persona coverage gap on attributable CI and Inspector repairs.
 
+A workflow with no completion policy (such as Bug Fix Review) has no final gate. Its Pull Request
+action uses the same proof, limited to repairs of a failed CI check, and the run then completes. See
+[repairs pushed after review](workflows.md#repairs-pushed-after-review).
+
 When a changed tree has no verified post-review repair provenance, unproven initial matches,
 unexplained edits, `restart_workflow` policies, and missing or stale attribution proof hold as
 `reviewed_tree_changed`. Once a repair head has already been verified (`postReviewRepair` is

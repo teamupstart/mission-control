@@ -43,7 +43,7 @@ import {
   workflowRunResumesItself,
 } from "@shared/workflow.ts";
 import type { WorkflowCaptureFailure } from "@shared/workflow-lifecycle.ts";
-import { blockedPhaseClause, isRetryableRepositoryCaptureCode, workflowCaptureFailure, workflowCheckCleanupBlock, workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
+import { blockedPhaseClause, decodeWorkflowRunLifecycle, isRetryableRepositoryCaptureCode, workflowCaptureFailure, workflowCheckCleanupBlock, workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
 import { PersonaVerdictSchema } from "@shared/protocol.ts";
 import { relativeTime } from "../lib/format.ts";
 import {
@@ -1979,7 +1979,14 @@ export function runPosture(detail: WorkflowRunDetail): RunPosture | null {
       if (infrastructure?.retryAt != null) {
         return autoPosture(`${infrastructure.cause}. The Persona will retry on this submission after ${new Date(infrastructure.retryAt).toLocaleTimeString()}.`);
       }
-      const cleanup = workflowCheckCleanupBlock({ status, phase: detail.run.currentPhase, gateState: detail.run.gateState ?? null });
+      const record = { status, phase: detail.run.currentPhase, gateState: detail.run.gateState ?? null };
+      const failure = record.phase === "infrastructure_error" && decodeWorkflowRunLifecycle(record).detail;
+      if (failure && failure.kind === "advancement_failure") {
+        return yoursPosture("Mission Control could not advance this review. Completed results are saved."
+          + (detail.summary.recovery?.primary === "resubmit" ? " A fresh review uses another round." : "")
+          + `\n${failure.error}`);
+      }
+      const cleanup = workflowCheckCleanupBlock(record);
       if (cleanup?.attention) {
         // The one cleanup that cannot clear itself: the reclamation pass refused to delete a
         // directory it could not prove was the check's, and says what a person has to do.

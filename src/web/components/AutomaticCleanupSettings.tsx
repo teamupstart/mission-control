@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { formatBytes } from "@shared/format-bytes.ts";
 import type { WorktreesConfigPatch } from "@shared/protocol.ts";
 import {
   CLEANUP_HOLD_MAX_DAYS, CLEANUP_HOLD_MIN_DAYS, HELD_PAGE_SIZE, SWEEP_CLASSES, SWEEP_CLASS_LABELS, totalReclaimed,
-  type AutomaticCleanupMode, type AutomaticCleanupView, type HeldCheckoutView, type SweepSummary, type SweepTrigger,
+  type AutomaticCleanupMode, type AutomaticCleanupView, type SweepSummary, type SweepTrigger,
 } from "@shared/worktree-automatic-cleanup.ts";
-import { fetchHeldCheckouts, restoreHeldCheckout, runAutomaticCleanup } from "../lib/api.ts";
+import { restoreHeldCheckout, runAutomaticCleanup } from "../lib/api.ts";
 import { relativeTime } from "../lib/format.ts";
+import { useHeldCheckouts } from "../useHeldCheckouts.ts";
 import { useSavedDaysDraft } from "../useWorktrees.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -194,40 +195,14 @@ function SkippedList({ summary }: { summary: SweepSummary }): React.JSX.Element 
   );
 }
 
-/**
- * The holding area. The view carries the newest page; Show more loads older entries a page at a
- * time, so every held entry stays reachable for Restore. The older entries stay loaded across a
- * refresh (a restore, a sweep), reloaded from the same point, so Restore never loses the place.
- */
+/** What the sweep removed and can still put back. See `useHeldCheckouts` for how it pages. */
 function HoldingArea({ view, now, pending, onRestore }: {
   view: AutomaticCleanupView;
   now: number;
   pending: string | null;
   onRestore: (id: string) => void;
 }): React.JSX.Element {
-  const [older, setOlder] = useState<HeldCheckoutView[]>([]);
-  const [wanted, setWanted] = useState(0);
-  const [loading, setLoading] = useState(false);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    if (wanted === 0) {
-      setOlder([]);
-      return;
-    }
-    let current = true;
-    setLoading(true);
-    void fetchHeldCheckouts(view.held.length, wanted).then((page) => {
-      if (!current) return;
-      setLoading(false);
-      setLoadFailed(page === null);
-      if (page) setOlder(page.items);
-    });
-    return () => { current = false; };
-  }, [view, wanted, attempt]);
-  const shownIds = new Set(view.held.map((item) => item.id));
-  const items = [...view.held, ...older.filter((item) => !shownIds.has(item.id))];
-  const remaining = Math.max(0, view.heldTotal.count - items.length);
+  const { items, remaining, loading, loadFailed, loadMore } = useHeldCheckouts(view);
   return (
     <div className="wt-sweep-holding">
       <p className="settings-hint">
@@ -259,7 +234,7 @@ function HoldingArea({ view, now, pending, onRestore }: {
           </span>
           <Tooltip label={loadFailed ? "Ask for the older held entries again" : "Load the next older held entries, up to 50"}>
             <button className="btn btn-ghost" type="button" disabled={loading}
-              onClick={() => (loadFailed ? setAttempt((count) => count + 1) : setWanted((count) => count + HELD_PAGE_SIZE))}>
+              onClick={loadMore}>
               {loading ? "Loading…" : loadFailed ? "Try again" : `Show ${Math.min(remaining, HELD_PAGE_SIZE)} more`}
             </button>
           </Tooltip>

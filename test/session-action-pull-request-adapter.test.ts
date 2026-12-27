@@ -118,16 +118,19 @@ test("no adopted pull request at all waits for one", () => {
   assert.deepEqual(decision, { kind: "waiting", reason: "awaiting_pull_request" });
 });
 
-test("a pull request THIS TURN opened on another branch completes with a warning", () => {
-  // The state an operator most needs told apart from "no pull request yet": the turn finished
-  // and put its pull request on a branch this action is not about. A stacked branch, or one
-  // that was never switched, can carry this exact commit - so matching on the commit alone
-  // would have let it satisfy the action, and reporting it as "awaiting" would have left
-  // somebody watching for a pull request that already existed where they were not looking.
+test("a pull request THIS TURN opened at the checked commit completes whatever its branch is called", () => {
+  // The session can push its commit to a branch it named, or rename its branch afterwards. The
+  // repository and commit already identify the work, so the name alone is not a disagreement.
   const decision = decide([pr({ branch: "other-branch" })]);
   assert.equal(decision.kind, "complete");
+  assert.equal("warnings" in decision, false);
+});
+
+test("a pull request THIS TURN opened on another branch at another commit completes with a ref warning", () => {
+  const decision = decide([pr({ branch: "other-branch", observedHeadOid: OTHER_HEAD })]);
+  assert.equal(decision.kind, "complete");
   if (decision.kind !== "complete") return;
-  assert.match(decision.warnings?.[0]?.detail ?? "", /different branch|not the checked branch/);
+  assert.match(decision.warnings?.[0]?.detail ?? "", /pushed ref .* did not match the checked ref/);
 });
 
 test("a pull request THIS TURN opened in another repository completes with a warning", () => {
@@ -140,9 +143,9 @@ test("a pull request THIS TURN opened in another repository completes with a war
   assert.match(decision.warnings?.[0]?.detail ?? "", /different repository/);
 });
 
-test("the repository mismatch warning is selected ahead of a branch mismatch beside it", () => {
+test("the repository mismatch warning is selected ahead of a commit mismatch beside it", () => {
   const decision = decide([
-    pr({ key: "owner/repo#8", number: 8, branch: "other-branch" }),
+    pr({ key: "owner/repo#8", number: 8, branch: "other-branch", observedHeadOid: OTHER_HEAD }),
     pr({ key: "owner/other#1", number: 1, repositoryRoot: "/somewhere/else" }),
   ]);
   assert.equal(decision.kind, "complete");
@@ -155,8 +158,8 @@ test("a stray pull request nobody can attribute is never reported as this sessio
   // rather than accusing an operator's session of opening something it did not.
   //
   // A null session link is a pull request that outlived the session that opened it. An
-  // adoption OLDER than this action's delivery is the same session's earlier work - still on
-  // the branch it belonged to, and no evidence at all about this turn.
+  // adoption OLDER than this action's delivery, at another commit, is the same session's earlier
+  // work - still on the branch it belonged to, and no evidence at all about this turn.
   assert.deepEqual(
     decide([pr({ branch: "other-branch", sessionId: null })]),
     { kind: "waiting", reason: "awaiting_pull_request" },
@@ -166,7 +169,7 @@ test("a stray pull request nobody can attribute is never reported as this sessio
     { kind: "waiting", reason: "awaiting_pull_request" },
   );
   assert.deepEqual(
-    decide([pr({ branch: "other-branch", adoptedAt: 9 })]),
+    decide([pr({ branch: "other-branch", adoptedAt: 9, observedHeadOid: OTHER_HEAD })]),
     { kind: "waiting", reason: "awaiting_pull_request" },
   );
 });
@@ -270,16 +273,16 @@ test("an adopted pull request completes when the checkout cannot be read", () =>
   const decision = decide([pr()], { repository: null });
   assert.equal(decision.kind, "complete");
   if (decision.kind !== "complete") return;
-  assert.match(decision.warnings?.[0]?.detail ?? "", /repository or branch could not be read/);
+  assert.match(decision.warnings?.[0]?.detail ?? "", /repository could not be read/);
 });
 
 test("an adopted pull request completes from a detached checkout", () => {
-  const decision = decide([pr()], {
-    repository: { repositoryId: REPO, root: REPO, branch: null, headOid: HEAD, headCommittedAt: 4_000 },
-  });
+  const detached = { repository: { repositoryId: REPO, root: REPO, branch: null, headOid: HEAD, headCommittedAt: 4_000 } };
+  const decision = decide([pr()], detached);
   assert.equal(decision.kind, "complete");
-  if (decision.kind !== "complete") return;
-  assert.match(decision.warnings?.[0]?.detail ?? "", /repository or branch could not be read/);
+  assert.equal("warnings" in decision, false, "a detached checkout at the published commit is not a disagreement");
+  assert.deepEqual(decide([pr({ sessionId: "some-other-session" })], detached),
+    { kind: "waiting", reason: "awaiting_pull_request" }, "without a branch, only this session's pull request is its work");
 });
 
 test("an adopted pull request completes when the checked ref cannot be read", () => {

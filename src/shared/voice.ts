@@ -1180,6 +1180,12 @@ export const VOICE_DRAINING_REVISIONS_HEADER = "x-voice-draining-revisions";
  * discards every released capture not in `x-voice-draining-revisions`, direct holds included.
  */
 export const VOICE_STOP_LISTENING_HEADER = "x-voice-stop-listening";
+/**
+ * Directive response header (`speaker` or `grant`) when capture or `localHold` is withheld outside
+ * muted/off: `speaker` when a pending or active spoken reply holds the speaker (even while `speak`
+ * is deferred for `capturePausePending`), and `grant` otherwise.
+ */
+export const VOICE_REVOKE_REASON_HEADER = "x-voice-revoke-reason";
 /** Directive request header: how many captures still hold dictation the daemon has not received. */
 export const VOICE_DICTATION_OPEN_HEADER = "x-voice-dictation-open";
 /** Directive request header: the sequence of that observation, so an older one never replaces a newer. */

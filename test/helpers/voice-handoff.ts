@@ -36,6 +36,9 @@ export async function checkVoiceHandoff(server: Hono, token: string, listener: s
   await key(false);
   assert.equal(store.state().mode, "waiting-for-key");
   assert.equal((await poll()).capture, false);
+  // The simulated listener captured silence. Settle this release before requesting speech.
+  assert.equal((await request("/voice/listener/dictation", { open: 0, seq: 1 })).status, 200);
+  assert.equal(store.pendingReleaseOpen(), false);
   const audition = await request("/api/voice/speech/audition", {});
   assert.equal(audition.status, 200, await audition.clone().text());
   const { id } = await audition.json();

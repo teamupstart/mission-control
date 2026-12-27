@@ -2430,7 +2430,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       -- Exact run-scoped feedback this Persona attempt claimed. NULL for every non-Persona
       -- attempt and for a Persona that started while no directive was active.
       operator_directive_json TEXT,
-      -- Same-submission Check outcomes frozen when a Persona first became runnable.
+      -- Frozen Check outcomes for a Persona (array) or Local Inspector (recipient and checks).
       check_evidence_json     TEXT,
       review_input_json       TEXT,
       review_rejections_json  TEXT,

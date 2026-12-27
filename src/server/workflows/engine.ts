@@ -90,10 +90,11 @@ import { canonicalOnlyCitations, frozenPersonaCitations, restorePersonaManifest 
 import { buildPersonaPrompt, directCitationCorrection, fitPersonaCorrection, personaCorrectionFits, PRE_LABEL_RETRY_GUIDANCE } from "./prompt.ts";
 import { resolvePersonaExecution, resolveWorkflowNodeExecution } from "./personas.ts";
 import { ensureProviderModelCatalog } from "../harness/model-catalog-service.ts";
-import { type WorkflowStore, type WorkflowRunMetadata, workflowJson } from "./store.ts";
+import { type WorkflowStore, type WorkflowRunMetadata, WorkflowRowError, workflowJson } from "./store.ts";
 import { readinessReviewDisagreementEvent } from "./readiness-disagreement.ts";
 import { normalizePersonaVerdict, parsePersonaVerdictReply, PersonaVerdictMiss, recoverClippedPersonaVerdictMiss, verdictRequestedChanges } from "./verdict.ts";
-import { workflowLog } from "./log.ts";
+import { workflowErrorCode, workflowLog } from "./log.ts";
+import { scrubRunnerError } from "./context-call-failure.ts";
 import { classifyPersonaTransport, isPersonaProviderRetry, personaTransportCode, personaTransportFailure, PERSONA_INFRASTRUCTURE_COOL_OFFS_MS } from "./persona-transport.ts";
 import { ReviewCredentialMemory } from "./persona-workload/credentials.ts";
 import type { ReviewCredentials } from "./persona-workload/contracts.ts";
@@ -772,7 +773,12 @@ export class WorkflowEngine {
     } catch (error) {
       console.warn(`[workflow] a submission-activated subscriber failed for ${submission.id}:`, error);
     }
-    this.advanceStructure(submission, version);
+    try {
+      this.advanceStructure(submission, version);
+    } catch (error) {
+      this.failAdvancement(submission, error);
+      return;
+    }
     this.onRunChanged(run.id);
     this.wake();
   }
@@ -781,14 +787,67 @@ export class WorkflowEngine {
   continueSubmission(run: WorkflowRun, version: WorkflowVersion): void {
     const submission = this.store.latestSubmission(run.id);
     if (submission?.status === "running") {
-      this.advanceStructure(submission, version);
-      // Restart leaves interrupted siblings parked until the operator releases the pause.
-      if (this.store.getRun(run.id)?.status === "running"
-        && this.store.listAttempts(submission.id).some((attempt) => this.restartInterrupted(attempt))) {
-        this.recoverSubmission(submission, version);
+      try {
+        this.advanceStructure(submission, version);
+        // Restart leaves interrupted siblings parked until the operator releases the pause.
+        if (this.store.getRun(run.id)?.status === "running"
+          && this.store.listAttempts(submission.id).some((attempt) => this.restartInterrupted(attempt))) {
+          this.recoverSubmission(submission, version);
+        }
+      } catch (error) {
+        this.failAdvancement(submission, error);
       }
     }
     this.wake();
+  }
+
+  // An insert can roll back after the preceding verdict committed. Never turn that verdict
+  // into a failed call or invent a retry target. Recovery offers Resubmit when no error
+  // attempt survived. A late sibling must not overwrite a newer submission or operator stop.
+  private failAdvancement(
+    submission: Pick<WorkflowSubmission, "runId" | "id">,
+    error: unknown,
+    call?: string,
+    retry?: { run: WorkflowRunMetadata; failed: WorkflowNodeAttempt },
+  ): void {
+    const { runId, id } = submission;
+    const reason = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+    const message = scrubRunnerError(reason).replace(/[\s\p{Cc}]+/gu, " ").trim().slice(0, 500)
+      || "Workflow execution failed without an error message.";
+    workflowLog("error", {
+      event: "attempt_failed", run: runId, submission: id, call, error: workflowErrorCode(error), message,
+    });
+    const now = this.now();
+    const blocked = this.store.transact(() => {
+      const run = this.store.getRunMetadata(runId);
+      const latest = this.store.latestSubmissionMetadata(runId);
+      if (!run || latest?.id !== id) return false;
+      if (retry) {
+        if (run.status !== "blocked" || latest.status !== "failed" || run.currentPhase !== retry.run.currentPhase
+            || run.updatedAt !== retry.run.updatedAt) return false;
+      } else if (run.status !== "running" || latest.status !== "running") return false;
+      const gate = workflowInspectorGate({ status: run.status, phase: run.currentPhase, gateState: run.gateState });
+      const detail = {
+        error: message,
+        ...(retry ? { nodeId: retry.failed.nodeId, failedAttemptId: retry.failed.id } : { advancementFailed: true }),
+      };
+      if (!retry) this.store.setSubmissionState(id, "failed", now);
+      this.store.setRunState(runId, "blocked", "infrastructure_error", withInspectorGate(detail, gate), now);
+      this.store.appendEvent(runId, "workflow_advancement_failed", { submissionId: id, ...detail }, now);
+      return true;
+    });
+    if (blocked) this.onRunChanged(runId);
+  }
+
+  // A replacement attempt must commit with the revival. On rollback, release the automatic
+  // wait and keep the original failed attempt available for manual Retry.
+  private resumeBlockedAttempt<T>(run: WorkflowRunMetadata, failed: WorkflowNodeAttempt, resume: () => T): T | undefined {
+    try {
+      return this.store.transact(resume);
+    } catch (error) {
+      this.failAdvancement({ runId: run.id, id: failed.submissionId }, error, failed.id, { run, failed });
+      return undefined;
+    }
   }
 
   private advanceStructure(submission: WorkflowSubmission, version: WorkflowVersion): void {
@@ -907,9 +966,8 @@ export class WorkflowEngine {
           activatedActions.push(target.id);
           continue;
         }
-        // One arm for both runnable kinds: they differ only in whether the attempt row
-        // carries a Persona snapshot. A Check has none, because its command is not part of
-        // the version and there is nothing about it to freeze.
+        // Local Inspector is a Check, but under reviewer-v1 it also consumes frozen upstream
+        // outcomes. Only Personas carry the Persona snapshot and readiness contract.
         if (target.kind === "persona" || target.kind === "check") {
           const latest = this.store.latestAttemptForNode(submission.id, target.id);
           if (!latest || latest.state === "cancelled") {
@@ -929,6 +987,7 @@ export class WorkflowEngine {
             try {
               reviewInput = target.kind === "persona" ? personaReviewInput(this.store.getSubmission(submission.id) ?? submission, version) : undefined;
             } catch (error) {
+              if (error instanceof WorkflowRowError) throw error;
               this.store.setSubmissionState(submission.id, "failed", this.now());
               this.store.setRunState(submission.runId, "blocked", "infrastructure_error", {
                 nodeId: target.id, error: `Invalid frozen Persona readiness input: ${String(error)}`,
@@ -1310,11 +1369,10 @@ export class WorkflowEngine {
         // skipped once a slot opens. `runCheckAttempt` still gates its executor as a race-safe
         // fallback if the budget epoch or catalog changes after this read.
         const promise = (skipCheckLimit ? run() : checkLimitHeld ? this.checkLimit(run) : this.limit(run))
-          .catch((error) => workflowLog("error", {
-            event: "attempt_failed",
-            call: attempt.id,
-            error: error instanceof Error ? error.name : "unknown",
-          }))
+          .catch(error => {
+            if (resolved) this.failAdvancement(resolved.submission, error, attempt.id);
+            else workflowLog("error", { event: "attempt_failed", call: attempt.id, error: workflowErrorCode(error) });
+          })
           .finally(() => {
             this.inFlight.delete(promise);
             this.scheduledAttempts.delete(attempt.id);
@@ -2999,7 +3057,8 @@ export class WorkflowEngine {
       const version = this.store.getWorkflowVersionById(run.workflowVersionId);
       const node = version?.graph.nodes.find(item => item.id === failed.nodeId);
       if (!manualSiblingFailure && version && node && isPersona(node) && !this.repositoryReview.pendingCancellations(run.id, failure.nodeId).length) {
-        const resumed = this.store.resumeInfrastructureRetry(run.id, failed, now);
+        const resumed = this.resumeBlockedAttempt(run, failed, () => this.store.resumeInfrastructureRetry(run.id, failed, now));
+        if (resumed === undefined) return;
         if (resumed) {
           this.continueSubmission(resumed, version);
           this.onRunChanged(run.id);
@@ -3204,30 +3263,32 @@ export class WorkflowEngine {
     // that transition outright, and a running run over a failed submission is invisible to
     // `listRunnableAttempts` - the run would look alive and never execute another attempt.
     // A null here means another pass or an operator got there first, which is the whole guard.
-    if (!this.store.reviveFailedSubmission(submission.id, run.id, CHECK_CLEANUP_UNRESOLVED_PHASE, now)) {
-      return;
-    }
-    const retryAt = now + this.infraRetryDelayMs(failed);
-    this.store.insertAttempt({
-      id: randomUUID(),
-      submissionId: submission.id,
-      nodeId: gate.nodeId,
-      attempt: failed.attempt + 1,
-      state: "retry_wait",
-      persona: failed.persona,
-      checkEvidence: failed.checkEvidence,
-      reviewInput: failed.reviewInput ? { ...failed.reviewInput, operationId: randomUUID() } : undefined,
-      inputFingerprint: failed.inputFingerprint,
-      retryAt,
-      error: `Retry scheduled after the check cleanup resolved: ${gate.error}`,
-      now,
+    const resumed = this.resumeBlockedAttempt(run, failed, () => {
+      if (!this.store.reviveFailedSubmission(submission.id, run.id, CHECK_CLEANUP_UNRESOLVED_PHASE, now)) return false;
+      const retryAt = now + this.infraRetryDelayMs(failed);
+      this.store.insertAttempt({
+        id: randomUUID(),
+        submissionId: submission.id,
+        nodeId: gate.nodeId,
+        attempt: failed.attempt + 1,
+        state: "retry_wait",
+        persona: failed.persona,
+        checkEvidence: failed.checkEvidence,
+        reviewInput: failed.reviewInput ? { ...failed.reviewInput, operationId: randomUUID() } : undefined,
+        inputFingerprint: failed.inputFingerprint,
+        retryAt,
+        error: `Retry scheduled after the check cleanup resolved: ${gate.error}`,
+        now,
+      });
+      this.store.setRunState(run.id, "running", "persona_review", null, now);
+      this.store.appendEvent(run.id, "check_cleanup_resolved", {
+        nodeId: gate.nodeId,
+        attempt: failed.attempt + 1,
+        retryAt,
+      }, now);
+      return true;
     });
-    this.store.setRunState(run.id, "running", "persona_review", null, now);
-    this.store.appendEvent(run.id, "check_cleanup_resolved", {
-      nodeId: gate.nodeId,
-      attempt: failed.attempt + 1,
-      retryAt,
-    }, now);
+    if (!resumed) return;
     this.onRunChanged(run.id);
     this.wake();
   }
@@ -3258,12 +3319,14 @@ export class WorkflowEngine {
     const failed = latestNodeAttempts(this.store.listAttempts(submission.id))
       .filter(attempt => attempt.state === "error" || attempt.state === "cancelled");
     const gateNode = run.gateState.nodeId;
-    if (!failed.some(a => a.state === "error" && a.nodeId === gateNode)
+    const target = failed.find(a => a.state === "error" && a.nodeId === gateNode);
+    if (!target
       || !failed.every(a => {
         const code = this.store.lastPersonaCallErrorCode(a.id);
         return this.canFallBack(a) && (code === "persona_token_exhausted" || isPersonaProviderRetry(code));
       })) return;
-    this.store.queuePersonaFallback(run.id, failed, run.currentPhase, this.now());
+    const phase = run.currentPhase;
+    this.resumeBlockedAttempt(run, target, () => this.store.queuePersonaFallback(run.id, failed, phase, this.now()));
     this.onRunChanged(run.id);
   }
 
@@ -3300,13 +3363,17 @@ export class WorkflowEngine {
       for (const submissionId of this.store.restartRecoverySubmissionIds(run.id, run.status)) {
         const submission = this.store.getSubmission(submissionId);
         if (!submission) continue;
-        const currentRun = this.store.getRun(run.id);
-        // A completed pause belongs to the operator. Recover interrupted siblings once
-        // the operator releases the submission, so their errors cannot replace the pause.
-        if (currentRun && submission.status === "running" && this.restoreJudgePause(currentRun, submission, version)) {
-          continue;
+        try {
+          const currentRun = this.store.getRun(run.id);
+          // A completed pause belongs to the operator. Recover interrupted siblings once
+          // the operator releases the submission, so their errors cannot replace the pause.
+          if (currentRun && submission.status === "running" && this.restoreJudgePause(currentRun, submission, version)) {
+            continue;
+          }
+          this.recoverSubmission(submission, version);
+        } catch (error) {
+          this.failAdvancement(submission, error);
         }
-        this.recoverSubmission(submission, version);
       }
       this.onRunChanged(run.id);
     }

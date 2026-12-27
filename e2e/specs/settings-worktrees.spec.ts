@@ -184,7 +184,7 @@ test("Settings Worktrees configures, inventories, previews, blocks, launches, an
   // inventory anchor, while the direct hash below proves the bookmark grammar too.
   await dashboard.keyboard.press("Meta+k");
   await dashboard.getByRole("combobox", { name: "Search everything" }).fill("native worktree pools");
-  await dashboard.getByRole("option", { name: /Native worktree pools/ }).click();
+  await dashboard.getByRole("option", { name: /Repository worktrees/ }).click();
   await expect(dashboard).toHaveURL(/#\/settings\/worktrees$/);
   await expect(dashboard.getByRole("tab", { name: /Worktrees/ })).toHaveAttribute("aria-selected", "true");
   await expect(dashboard.getByText(/Mission Control owns these checkouts/)).toBeVisible();

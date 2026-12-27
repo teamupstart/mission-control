@@ -297,7 +297,9 @@ import {
   McpDeleteTaskSchema,
   McpCancelTaskSchema,
   McpListTasksSchema,
+  McpCreateWorkStreamSchema,
   McpListWorkStreamsSchema,
+  McpMoveTasksToWorkStreamSchema,
   McpGetTaskSchema,
   type UpdateTask,
   McpAdoptPipelineRunSchema,
@@ -6380,6 +6382,32 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       totalOpen: result.page.totals.open,
       nextCursor: result.page.nextCursor,
     });
+  });
+
+  app.post("/mcp/work-streams/create", async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const disabled = disabledFeatureResponse(c, WORK_STREAMS_FLAG_ID);
+    if (disabled) return disabled;
+    if (!workStreams) return c.json({ error: "Work streams manager unavailable" }, 503);
+    const parsed = await parseBody(c, McpCreateWorkStreamSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = workStreams.create(parsed.data);
+    if (result.ok) return c.json(result, 201);
+    const { status, ...refusal } = result;
+    return c.json(refusal, status);
+  });
+
+  app.post("/mcp/work-streams/move-tasks", async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const disabled = disabledFeatureResponse(c, WORK_STREAMS_FLAG_ID);
+    if (disabled) return disabled;
+    if (!workStreams) return c.json({ error: "Work streams manager unavailable" }, 503);
+    const parsed = await parseBody(c, McpMoveTasksToWorkStreamSchema);
+    if (!parsed.ok) return parsed.res;
+    const { taskIds, workStream } = parsed.data;
+    const results = workStreams.moveTasks(taskIds, workStream === "default" ? null : workStream);
+    const ok = results.some(({ status }) => status === "moved" || status === "already_there");
+    return c.json({ ok, results });
   });
 
   app.post("/mcp/tasks/:id/update", async (c) => {

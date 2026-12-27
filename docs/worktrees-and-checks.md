@@ -88,6 +88,18 @@ paths still share Git registration metadata, and a concurrent creation can see a
 before its `commondir` file exists. Slot reservations remain short; resets and setup commands
 do not hold this creation lock.
 
+#### The starting branch
+
+After the pool grants a slot, dispatch creates the task's branch in it, at the task's base commit:
+`harness/<title>-<task id>`. If that name is taken by an earlier attempt, the branch gets a number,
+such as `-2`. If Git refuses the branch, the task starts detached and the daemon logs the reason. A
+workflow check's slot stays detached.
+
+The agent can keep this branch, rename it, or create its own. Moving to its own branch before it opens
+a pull request does not end the task. The task records the branch it started on, so anything that needs
+the current branch reads the checkout. When the slot is returned, the branch is deleted only if it still
+points at the base commit and no checkout uses it. A branch that holds commits is kept.
+
 A slot never crosses a task boundary holding a branch. Reset detaches the checkout at the exact
 requested commit before it hard-resets and cleans, and both state transitions that hand a slot on
 - finalizing a lease and marking a returned slot available - independently prove path, repository,
@@ -679,6 +691,47 @@ merge, process, lease, and owner checks apply as usual.
 Inventory is an observation, not a second owner database. Open dashboards receive only a
 content-free change signal and fetch the bounded view again. They do not receive raw process
 commands, Git diffs, environment values, or unbounded errors.
+
+#### Simpler Worktrees settings (preview)
+
+With **Simpler Worktrees settings** (`worktrees-split-view`) on in **Settings > Feature flags**, the
+same page is split into three tabs. The daemon does exactly what the rest of this section says
+either way: the previews, acknowledgements, background queue and policies are shared, and turning
+the flag off brings the layout above back.
+
+- **Repositories** lists every repository on the left with a search box and three filters: **All**,
+  **Can clean up** and **Needs attention**. Repositories that need a decision come first, including
+  any holding a worktree the last automatic cleanup left for you. Search
+  matches each typed word against the name or path. Down Arrow moves from the box into the list, and
+  Enter opens a repository. The chosen repository opens on the right with its counts, its worktrees
+  and its own **Repository settings**. A row says what a worktree holds in words. Its folder, commit
+  and process details open from its number. Ticked worktrees stay ticked as you move between
+  repositories, and one bar deletes them together.
+- **Cleanup** shows what automatic cleanup last did, what it left alone and why, leftover folders and
+  folders that can still be restored. Its tab counts what needs you.
+- **Settings** holds the defaults for every repository, how long finished work is kept and the
+  automatic cleanup mode.
+
+A setting found with **Command+K**, **Storage**'s link to leftovers and the Inbox's Worktrees link
+each open the tab that holds their target.
+
+The labels name the result instead of the mechanism:
+
+| Label | Operation described below |
+|---|---|
+| **Stop task and free**, **Stop check and free**, **Release**, **Free** | Return, named for what holds the worktree |
+| **Delete**, **Delete all N worktrees** | Destroy, for one worktree, a selection or every worktree of a repository |
+| **Delete N unused** | Safe prune |
+| **Delete N to get under it** | Right-size prune |
+| **Recheck status** | Reconcile |
+| **Check and reuse** | Recover |
+| **Reinstall dependencies** | Rebuild layer |
+| **Preview only** | The Dry run cleanup mode |
+
+The confirmation says what is deleted, what is kept and which tasks stop, using the exact set the
+server previewed. The server's own statements stay under **Technical details**.
+
+`test/worktrees-split-view.test.ts` and `e2e/specs/worktrees-split-view.spec.ts` cover it.
 
 ### Leftover checkouts
 

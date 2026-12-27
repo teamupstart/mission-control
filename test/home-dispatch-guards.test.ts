@@ -29,6 +29,8 @@ const {
   "POST /api/worktrees/inbox-cleanup/retry": cleanupRetry,
   "POST /api/worktrees/inbox-cleanup/execute": cleanupExecute,
   "POST /api/task-sources/:id/sync/resolve": bulkSyncResolve,
+  "POST /mcp/work-streams/create": createWorkStream,
+  "POST /mcp/work-streams/move-tasks": moveTasksToWorkStream,
   ...oracle
 } = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
 
@@ -85,6 +87,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   assert.equal(cleanupRetry, '403 {"error":"forbidden"}');
   assert.equal(cleanupExecute, '403 {"error":"forbidden"}');
   assert.equal(bulkSyncResolve, '404 {"error":"This feature is disabled.","feature":"task-source-sync-review"}');
+  assert.equal(createWorkStream, '401 {"error":"unauthorized"}');
+  assert.equal(moveTasksToWorkStream, '401 {"error":"unauthorized"}');
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
   assert.equal(pauseCheck, voiceDisabled, "POST /voice/listener/endpoint");

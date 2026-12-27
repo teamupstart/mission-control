@@ -21,10 +21,10 @@ import type { Task } from "@shared/types.ts";
  *
  * Each repo's branch is stated PER REPO and read from what was actually provisioned. The
  * design's intent is one shared name across the set - that is what makes the resulting pull
- * requests legible as one task - and the Git fallback delivers it, while a native lease is
- * detached. Claiming a shared name a native repo does not have would send the agent to push
- * a branch that does not exist there, so the manifest reports the set it got and says plainly
- * when they differ.
+ * requests legible as one task - and provisioning asks for it in every repo. A repo where that
+ * name was taken gets a numbered one, and one that refused a branch stays detached. Claiming a
+ * shared name a repo does not have would send the agent to push a branch that does not exist
+ * there, so the manifest reports the set it got and says plainly when they differ.
  *
  * Repos with no worktree are omitted rather than listed as unavailable: this text is
  * delivered after provisioning, so an entry without one is a bug being reported to the
@@ -34,9 +34,9 @@ export function taskRepoManifest(task: Task): string {
   const attached = task.extraRepos.filter((entry) => entry.worktreePath !== null);
   if (attached.length === 0) return "";
   const branchOf = (branch: string | null): string => (branch ? `, on branch ${branch}` : "");
-  // Whether the whole set really did land on one branch name. The Git fallback cuts
-  // `harness/<slug>-<shortId>` in every repo, while a native lease is detached. A mixed set
-  // can therefore carry branch names and nulls, and this is read from what was provisioned -
+  // Whether the whole set really did land on one branch name. Provisioning asks for
+  // `harness/<slug>-<shortId>` in every repo, but a set can still carry a numbered name or a
+  // null, and this is read from what was provisioned -
   // a manifest that promised one shared branch would send the agent to push a branch that
   // does not exist in the secondary.
   const branches = [task.branch, ...attached.map((entry) => entry.branch)];

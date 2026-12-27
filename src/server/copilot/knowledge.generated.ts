@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44947 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44954 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -201,8 +201,8 @@ and archive/reopen lifecycle behind the \`work-streams\` preview flag.
 
 #### [Worktree](docs/worktrees-and-checks.md#isolated-worktrees)
 
-A worktree is the isolated Git checkout assigned to a task, check, or manual session. Mission
-Control owns native, durable pools and can fall back to disposable Git worktrees.
+A worktree is the isolated Git checkout of a task, check, or manual session. Mission Control
+reuses them through native pools, or falls back to disposable ones.
 
 ## What Mission Control does
 
@@ -952,8 +952,8 @@ daemon:
 
 1. provisions an **isolated worktree** for the task from the daemon's
    [native pool](docs/worktrees-and-checks.md#native-pools), or a disposable \`git worktree\` on a
-   fresh \`harness/…\` branch when native policy is disabled or capacity positively refuses, so
-   an agent never shares a working tree with another session,
+   fresh \`harness/…\` branch when native pools are disabled or refuse for capacity, so
+   agents never share a working tree,
 2. resolves the chosen harness's [session runtime](docs/sessions.md#session-runtimes-terminal-or-the-agent-sdk)
    at launch, then takes exactly one path. **Terminal** launches the agent
    (\`claude\`/\`codex\`/\`pi\`) in a terminal home rooted there - a named multiplexer home when
@@ -1135,8 +1135,7 @@ agent did not survive - the plan directories this task wrote are captured into t
 after the worktree, the task card, and even the database are gone. Which directories those are
 comes from the task's own diff, so an unrelated plan sitting in the same checkout is never
 swept up. Unlike a scout, nothing about a plan **waits** on that: the task reaches done on its
-own boundary, and a plan task that wrote no plan at all releases its worktree cleanly rather
-than holding it.
+own boundary, and a plan task that wrote no plan releases its worktree.
 
 **pipeline** hands the whole run to the enabled external engine. It preselects **None** for
 After work because Mission Control has no task worktree or agent completion boundary to hand
@@ -1401,7 +1400,7 @@ Each category is a page at \`#/settings/<id>\`. Search the individual settings w
 - **Tasks** (\`#/settings/tasks\`): What each kind of task is dispatched with.
 - **Telemetry** (\`#/settings/telemetry\`): What this app records about itself, and where any of it is sent.
 - **Voice** (\`#/settings/voice\`): Talking to agents by name: whether voice is listening, and how it behaves. Shown only with the \`voice\` flag on.
-- **Worktrees** (\`#/settings/worktrees\`): Checkout policy, native pool safety, and legacy drain.
+- **Worktrees** (\`#/settings/worktrees\`): Repositories, limits and cleanup.
 
 **Background work**
 
@@ -1492,6 +1491,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`workflow-persona-model-fallback\`|Workflow Persona model fallback|default-on|Continue a Persona review on Codex when Claude reaches its account usage limit.|
 |\`workflow-session-recovery\`|Workflow recovery from sessions|default-on|When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.|
 |\`worktree-cleanup-recovery\`|Worktree cleanup recovery|preview|Inspect and dismiss individual cleanup cases. Reopen them in Worktrees. Disables direct Inbox removal.|
+|\`worktrees-split-view\`|Simpler Worktrees settings|preview|Tabs, search and plain-language actions in Settings > Worktrees.|
 
 ## How do I: recipes
 
@@ -1904,4 +1904,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "6c1fe905879370da52066a8174a502c7ee3c96637e3be4f4ace625e519b2ac67";
+export const COPILOT_DIGEST_HASH = "35accdedd385c3868e6a5a46462bb60bceb3458afba0d299f96305a46a5ab351";

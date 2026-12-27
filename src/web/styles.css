@@ -9160,8 +9160,19 @@ a.wt-inbox-pr:hover {
 }
 /* Results, reasons and force choices can run to a line per case: they scroll inside the dock. */
 .wt-dock-scroll {
-  max-height: 30vh;
+  max-height: 22vh;
   overflow-y: auto;
+}
+.wt-dock-scroll:empty {
+  display: none;
+}
+.wt-dock-scroll > p {
+  margin: 0;
+}
+.wt-dock-scroll > .wt-case:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
 }
 .wt-dock .wt-inbox-warning {
   margin: 0;
@@ -9197,6 +9208,8 @@ a.wt-inbox-pr:hover {
   .wt-case-row > .wt-case-status, .wt-case-row > .wt-case-work { padding-top: 0; }
   .wt-case-row:has([aria-expanded="true"]) { border-bottom-color: transparent; }
   .wt-case-status > * { display: inline; margin-right: 10px; }
+  /* Its buttons wrap to half the pane here, so the dock follows the cases instead of covering them. */
+  .wt-dock { position: static; }
 }
 .wt-inbox-ask-btn {
   transition: box-shadow 140ms ease, background-color 140ms ease, border-color 140ms ease;

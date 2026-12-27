@@ -208,26 +208,25 @@ export function CleanupOutcome({ checks, state }: { checks: ReturnType<typeof us
   const dismiss = () => setResult(null);
   const visible = new Set(state.issues.map(i => i.id));
   const latest = page?.items.find(item => item.targets.some(t => visible.has(t.id)));
-  return <>
-    {active.length > 0 && <div className="wt-dock-scroll">
-      {active.map(({ requestId, target }) => <div className="wt-case wt-case-details" key={target.id}>
-        <code>{target.path}</code>
-        <span>{cleanupReasons[target.reason]}</span>
-        <RetryStatus requestId={requestId} target={target} onReceipt={receipt =>
-          setResult(current => typeof current === "object" && current?.requestId === receipt.requestId ? receipt : current)} />
-      </div>)}
-    </div>}
+  // One scroller for both: a scroller each would let the dock grow over the cases it acts on.
+  return <div className="wt-dock-scroll">
+    {active.map(({ requestId, target }) => <div className="wt-case wt-case-details" key={target.id}>
+      <code>{target.path}</code>
+      <span>{cleanupReasons[target.reason]}</span>
+      <RetryStatus requestId={requestId} target={target} onReceipt={receipt =>
+        setResult(current => typeof current === "object" && current?.requestId === receipt.requestId ? receipt : current)} />
+    </div>)}
     {checking ? <p role="status">Checking worktrees…</p> : shown ?
-      <div className="wt-case wt-dock-scroll" role="status" {...click(pending ? undefined : dismiss)}>
+      <div className="wt-case" role="status" {...click(pending ? undefined : dismiss)}>
         {typeof shown === "string" ? shown : <Batch receipt={shown} />}
         {!pending && <Tooltip label="Hide this result and keep its history">
           <button className="btn" type="button" onClick={dismiss}>Dismiss result</button>
         </Tooltip>}
-      </div> : latest ? <details className="wt-dock-scroll">
+      </div> : latest ? <details>
         <Tooltip label="Show or hide the last cleanup results">
           <summary>Last cleanup attempt · {new Date(latest.startedAt).toLocaleString()}</summary>
         </Tooltip>
         <Batch receipt={latest} />
       </details> : page === null && <p>Last outcome unknown. Check Cleanup history in Worktrees.</p>}
-  </>;
+  </div>;
 }

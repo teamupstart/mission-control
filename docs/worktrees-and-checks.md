@@ -1257,7 +1257,8 @@ in **Settings > Inbox** (`inbox.categories.worktreeCleanup`, on by default while
 
 In the Attention Inbox, the live card groups its cases by next step. Each case shows its task or
 worktree, task status, local files and unpushed commits, and size. The selection count, the
-actions and the question box stay at the bottom of the pane while the cases scroll.
+actions and the question box stay at the bottom of the pane while the cases scroll. In a narrow
+pane they follow the last case.
 
 | Mode | Groups |
 | --- | --- |

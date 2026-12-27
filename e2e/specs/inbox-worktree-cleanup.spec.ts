@@ -746,6 +746,8 @@ test("recovery keeps missing cases dismissed across windows and reopens one in W
   await compare.click();
   await expect(card.getByRole("button", { name: /Dismiss Compare storage/ })).toBeVisible();
   expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  // This narrow, the actions follow the cases, and nothing hides them once scrolled to.
+  await card.getByRole("button", { name: /Check selected/ }).scrollIntoViewIfNeeded();
   await expect(card.getByRole("button", { name: /Check selected/ })).toBeInViewport();
   await shoot(dashboard, "recovery-narrow");
   await card.getByRole("button", { name: /Dismiss Compare storage/ }).click();
@@ -1628,10 +1630,17 @@ test("bounded ordinary Git retries stay on one ask across windows, dismissal and
   await expect(history).toContainText("Retry 1 of 2 · 2 remaining");
   await expect(card.getByRole("button", { name: /Check all displayed/ })).toBeDisabled();
   await shoot(dashboard, "retry-first");
+  // The retry and the result share one short scroller, so the cases above keep most of the pane.
+  const retryTop = (await card.getByText("Retry 1 of 2").boundingBox())!.y;
+  const question = (await card.getByRole("textbox").boundingBox())!;
+  expect(question.y + question.height - retryTop).toBeLessThan(400);
   await card.getByRole("button", { name: "Retry now" }).press("Enter");
   await expect(history).toContainText("Retry 2 of 2 · 1 remaining", { timeout: 30_000 });
   await expect(badge(peer, 1)).toBeVisible();
   await dashboard.setViewportSize({ width: 400, height: 840 });
+  // Too narrow for a dock: at the top of the card the actions wait below the cases.
+  await card.getByRole("button", { name: /Dismiss Worktree cleanup/i }).scrollIntoViewIfNeeded();
+  await expect(card.getByRole("textbox")).not.toBeInViewport();
   const stop = card.getByRole("button", { name: "Stop retries" });
   await stop.scrollIntoViewIfNeeded();
   await expect(stop).toBeInViewport();

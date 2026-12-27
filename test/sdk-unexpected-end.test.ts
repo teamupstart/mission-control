@@ -167,6 +167,39 @@ test("a managed session a dead daemon left live reopens in place under the same 
   }
 });
 
+test("a clean restart that is refused is an unexpected end; one that is only deferred is still owed a resume", async () => {
+  const sdk = new FakePiSdk();
+  sdk.sessions.set("pi-session-1", "/fake/.pi/agent/sessions/--wt--/ts_pi-session-1.jsonl");
+  const scripted = withScriptedPi(sdk);
+  const cwd = tempDir("sdk-unexpected-end-cwd-");
+  const row = { agent: "pi" as const, cwd, taskId: null, model: null, effort: null, permissionMode: null, status: "suspended" as const, turnInProgress: false };
+  // Pi no longer holds this conversation, so its resume is refused.
+  upsertSdkSession({ ...row, id: "sdk:refused", agentSessionId: "pi-session-gone", extraDirs: [] });
+  // Its extra checkout grants cannot be read this time, so its resume waits for a later restore.
+  upsertSdkSession({ ...row, id: "sdk:deferred", agentSessionId: "pi-session-1", extraDirs: [] });
+  openDb().prepare("UPDATE sdk_sessions SET extra_dirs_json='unreadable' WHERE id='sdk:deferred'").run();
+  const supervisor = new SdkSupervisor(new Registry(), { missionMcpDescriptor: async () => null });
+  try {
+    await supervisor.restore();
+    assert.equal(getSdkSession("sdk:refused")?.status, "failed");
+    assert.equal(supervisor.endedUnexpectedly("sdk:refused"), true);
+    assert.equal(supervisor.resumeDeferred("sdk:refused"), false);
+    assert.equal(getSdkSession("sdk:deferred")?.status, "suspended");
+    assert.equal(supervisor.endedUnexpectedly("sdk:deferred"), false);
+    assert.equal(supervisor.resumeDeferred("sdk:deferred"), true);
+
+    // Still refused: the row stays deferred. Readable again: the same conversation reopens.
+    await assert.rejects(supervisor.reopenAfterExit("sdk:deferred"));
+    assert.equal(supervisor.resumeDeferred("sdk:deferred"), true);
+    openDb().prepare("UPDATE sdk_sessions SET extra_dirs_json='[]' WHERE id='sdk:deferred'").run();
+    assert.equal((await supervisor.reopenAfterExit("sdk:deferred")).id, "sdk:deferred");
+    assert.equal(supervisor.resumeDeferred("sdk:deferred"), false);
+    await supervisor.stopAll(2_000);
+  } finally {
+    scripted.restore();
+  }
+});
+
 test("reopening refuses a hibernated session and leaves a failed relaunch's row as it was", async () => {
   const sdk = new FakePiSdk();
   const scripted = withScriptedPi(sdk);

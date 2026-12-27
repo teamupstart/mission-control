@@ -265,11 +265,11 @@ export function confirmManagedShutdown(id: string, sessionId: string): void {
     if (changed.changes) openDb().prepare("UPDATE managed_episode_checkouts SET shutdown_at=?,shutdown_session_id=? WHERE episode_id=? AND end_requested_at IS NOT NULL").run(now, sessionId, id);
   });
 }
-export function endManagedEpisode(id: string) {
-  return inTransaction(() => endManagedEpisodeInTransaction(id));
+export function endManagedEpisode(id: string, reason?: string) {
+  return inTransaction(() => endManagedEpisodeInTransaction(id, reason));
 }
 
-export function endManagedEpisodeInTransaction(id: string) {
+export function endManagedEpisodeInTransaction(id: string, reason?: string) {
   if (!openDb().isTransaction) throw new Error("Ending a managed episode requires a transaction");
   const e = managedEpisode(id);
   if (!e || e.refusal) throw new Error("Episode is unavailable");
@@ -284,7 +284,7 @@ export function endManagedEpisodeInTransaction(id: string) {
     claim_state=CASE WHEN claim_state='unsubmitted' THEN NULL ELSE claim_state END WHERE id=?`).run(disposition, now, id);
   openDb().prepare("UPDATE managed_episode_checkouts SET end_requested_at=?,end_session_id=? WHERE episode_id=?").run(now, e.sessionId, id);
   if (!task || (task.status === "done" && e.deliveryOutcome) || providerOwnsTaskCompletion(task.kind)) return null;
-  const updated: Task = { ...task, status: "done", outcome: disposition, error: null, completedAt: now, updatedAt: now };
+  const updated: Task = { ...task, status: "done", outcome: reason ? `${disposition}: ${reason}` : disposition, error: null, completedAt: now, updatedAt: now };
   const displaced = upsertTask(updated);
   // The second writer of `done` shares the one ledger write, in this same transaction.
   recordCompletionOutcome(updated, task);
@@ -395,11 +395,19 @@ export function episodeHistory(): ManagedEpisodeView[] {
   const db = openDb();
   // System residents (Copilot) stay out of fleet surfaces and cannot continue in a terminal,
   // so their episodes never surface in Session history or displace operator sessions from the window.
-  const nonSystem = `AND (task_id IS NULL OR task_id NOT IN (SELECT task_id FROM (${SYSTEM_RESIDENT_RUNS_SQL})))`;
+  // The daemon recovers or ends every other resident itself, so one that owns no checkout has
+  // nothing to show either. One that does stays, marked, because its checkout may hold work.
+  const residentEpisode = "COALESCE((SELECT kind FROM tasks WHERE id=task_id),'')='resident'";
+  const nonSystem = `AND (task_id IS NULL OR task_id NOT IN (SELECT task_id FROM (${SYSTEM_RESIDENT_RUNS_SQL})))
+    AND NOT (${residentEpisode} AND attachments='[]')`;
   const pending = db.prepare(`${select} WHERE refusal IS NULL AND state IN ('ending','recoverable') ${nonSystem} ORDER BY rowid DESC`).all();
   const closed = db.prepare(`${select} WHERE refusal IS NULL AND state='ended' ${nonSystem} ORDER BY shutdown_at DESC,rowid DESC LIMIT ?`)
     .all(RECENT_CLOSED_EPISODE_LIMIT);
-  return [...pending, ...closed].map(row => episodeView(decodeEpisode(row)));
+  const isResident = db.prepare("SELECT 1 FROM tasks WHERE id=? AND kind='resident'");
+  return [...pending, ...closed].map(row => {
+    const view = episodeView(decodeEpisode(row));
+    return view.taskId && isResident.get(view.taskId) ? { ...view, resident: true as const } : view;
+  });
 }
 // Legacy SDK sessions can predate managed episodes. The SDK departure proofs
 // use the durable driver identity for the session, independent of enrollment.

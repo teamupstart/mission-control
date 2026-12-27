@@ -844,8 +844,8 @@ stays off. Enable all and Alpha updates no longer decide it; as for every flag u
 only Enable all's **Turn them on too** clears a stored off. A session that is already
 running enrolls the next time the daemon observes it, with no restart, and an enrolled session
 offers Complete in place of Kill. Turn it off under **Settings > Feature flags > Advanced**.
-Residents are the exception: they ship nothing, so Mission Control reopens or relaunches them itself
-([after an unexpected exit](residents.md#after-an-unexpected-exit)) rather than leaving them in Session history.
+Residents are the exception: they ship nothing, so Mission Control reopens, relaunches or ends them itself
+([after an unexpected exit](residents.md#after-an-unexpected-exit)) and never offers Resume or Complete. Session history lists a resident only while it owns a checkout.
 The history API includes every recoverable episode and pending shutdown, plus the 50 most recent verified shutdowns.
 The Board shows an episode while it can be resumed or completed, shutdown or launch confirmation is pending, a checkout still needs to be returned, or an unexpired recovery diff still needs to be restored. The column disappears when the last item resolves. A history read error stays visible while the Board retries.
 The original conversation and directory grants, including directories attached when a standalone session gains a task, must still be verifiable before Resume.

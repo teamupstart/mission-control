@@ -659,6 +659,12 @@ export class SdkSupervisor {
             // A deferral that has not cleared in `MAX_RESUME_DEFERRALS` restores is no longer
             // transient. It takes the ordinary refusal from here: a card, an eviction that says
             // why, and the task settled visibly - never a silent retry on every restart.
+            // Nobody asked for this end, so resident recovery acts on it as it does on a crash.
+            try {
+              markSdkSessionEndedUnexpectedly(row.id);
+            } catch (error) {
+              console.error(`[sdk] could not record that ${row.id} ended unexpectedly:`, error);
+            }
             this.registerAndEvict(row, why);
           }
         } finally {
@@ -1960,13 +1966,21 @@ export class SdkSupervisor {
 
   /**
    * Whether this session's runtime went away without anybody asking: a driver that ended on its
-   * own, or a live row a dead daemon left behind. Durable across restarts
+   * own, a live row a dead daemon left behind, or a restore that was refused. Durable across restarts
    * (`sdk_sessions.ended_unexpectedly_at`). An operator's Kill, a hibernation, a handoff and a
    * clean shutdown never set it, so automatic recovery acting only on these never undoes a
    * deliberate end.
    */
   endedUnexpectedly(id: string): boolean {
     return sdkSessionEndedUnexpectedly(id);
+  }
+
+  /**
+   * Whether the last restore left this session suspended for the next one (`ResumeDeferred`), with
+   * no driver now. That is a resume still owed, not an end somebody asked for.
+   */
+  resumeDeferred(id: string): boolean {
+    return !this.handles.has(id) && getSdkSession(id)?.status === "suspended";
   }
 
   /** The unexpected end has been dealt with: reopened, replaced or left to the operator. */
@@ -1982,7 +1996,8 @@ export class SdkSupervisor {
   /**
    * Relaunch a session whose driver ended unexpectedly under the SAME id and conversation,
    * exactly as a daemon restart does (`resume`). The row is `exited` or `failed`: a previous
-   * daemon died without suspending it, or its runtime went away while this daemon ran.
+   * daemon died without suspending it, its restore was refused, or its runtime went away while
+   * this daemon ran. Or it is `suspended`: its restore was deferred.
    *
    * The caller owns the proof that the old runtime is gone and the claim on the session's work
    * episode; this owns only the relaunch. A relaunch that does not adopt leaves the row as it
@@ -1997,7 +2012,7 @@ export class SdkSupervisor {
     if (this.registry.getSession(id)) throw new Error("it is still shutting down. Try again in a few seconds");
     const row = getSdkSession(id);
     if (!row) throw new Error("its embedded session record is gone");
-    if (row.status !== "exited" && row.status !== "failed") {
+    if (row.status !== "exited" && row.status !== "failed" && row.status !== "suspended") {
       throw new Error(`its embedded session is ${row.status ?? row.statusRaw}, not exited`);
     }
     const endedAs = row.status;

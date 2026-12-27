@@ -864,13 +864,15 @@ const residents = new ResidentManager({
 const residentRecovery = new ResidentRecovery({
   task: (id) => registry.getTask(id) ?? getDurableTask(id),
   sessionActive: (id) => !!registry.getSession(id) || !!sdkSessions.handleFor(id) || sdkSessions.reopening(id) || !!transferForSource(id),
+  canStart: () => liveRun.allowsStart(),
   endedUnexpectedly: (id) => sdkSessions.endedUnexpectedly(id),
+  resumeDeferred: (id) => sdkSessions.resumeDeferred(id),
   settleUnexpectedEnd: (id) => sdkSessions.settleUnexpectedEnd(id),
   departureBlocker: (episode) => tasks.managedRuntimeDepartureBlocker(episode, "Original runtime departure is unconfirmed"),
   reopen: (id) => sdkSessions.reopenAfterExit(id),
   afterReopen: (runId) => residents.rewatchGrantForReopen(runId),
   afterScan: waitingTasks => reviews.reconcileStartupReviews(waitingTasks),
-  complete: (id, expected) => tasks.completeManagedEpisode(id, expected, workflows.cancel.bind(workflows)),
+  complete: (id, expected, reason) => tasks.completeManagedEpisode(id, expected, workflows.cancel.bind(workflows), reason),
   launch: (profileId, input) => residents.launch(profileId, { ...input, answerWhen: "accepted" }),
   replaceSystemResident: (profileId, runId) => copilot.restartSystemResident(profileId, "restart", { runId, sessionDeparted: true }),
 });

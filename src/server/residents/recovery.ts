@@ -4,7 +4,7 @@ import { isSystemResident, residentRecoveryRequestId, type LaunchResident } from
 import { taskHasRepository } from "@shared/task.ts";
 import { isActiveTask } from "@shared/task-status.ts";
 import { claimEpisodeInPlaceReopen, episodeForTask, managedDeparture, managedEpisode, type ManagedEpisode } from "../managed-episodes.ts";
-import { getResidentRun, listOpenResidentRuns, residentRunIdentityByRequest, type StoredResidentRun } from "./store.ts";
+import { getResidentRun, listRecoverableResidentRuns, residentRunIdentityByRequest, type StoredResidentRun } from "./store.ts";
 import type { ResidentLaunchOutcome } from "./manager.ts";
 
 /**
@@ -17,17 +17,23 @@ const DEFAULT_DEPARTURE_RETRY_MS = 15_000;
 /**
  * A resident reopened this many times within the window that keeps going away again is not
  * reopened or relaunched any more: a relaunch would flap the same way, and each relaunch is a new
- * run with its own relaunch. It is left in Session history for the operator.
+ * run with its own relaunch. It is ended, with the reason on its task.
  */
 const DEFAULT_REOPEN_LIMIT = 3;
 const DEFAULT_REOPEN_WINDOW_MS = 10 * 60_000;
+/** The longest refusal kept on an ended resident's task outcome. */
+const MAX_REFUSAL_CHARS = 300;
 
 export interface ResidentRecoveryDeps {
   task(id: string): Task | undefined;
+  /** False while the daemon drains: nothing may start, so nothing is recovered or given up on. */
+  canStart?(): boolean;
   /** A card, a driver, a reopen or a handoff already holds this session. */
   sessionActive(sessionId: string): boolean;
   /** Nobody asked this session to end (`SdkSupervisor.endedUnexpectedly`). */
   endedUnexpectedly(sessionId: string): boolean;
+  /** Its last restore was deferred, so a resume is still owed (`SdkSupervisor.resumeDeferred`). */
+  resumeDeferred?(sessionId: string): boolean;
   settleUnexpectedEnd(sessionId: string): void;
   /** Null once the episode's previous runtime is verifiably gone, else why it is not. */
   departureBlocker(episode: ManagedEpisode): Promise<string | null>;
@@ -41,8 +47,8 @@ export interface ResidentRecoveryDeps {
   afterReopen?(runId: string): void;
   /** Task ids whose recovery is still pending, even if reading the session failed. */
   afterScan?(waitingTasks: ReadonlySet<string>): void;
-  /** `TaskManager.completeManagedEpisode`. */
-  complete(episodeId: string, expected: EndManagedEpisode): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** `TaskManager.completeManagedEpisode`; `reason` is kept on the task's outcome. */
+  complete(episodeId: string, expected: EndManagedEpisode, reason?: string): Promise<{ ok: true } | { ok: false; error: string }>;
   /** `ResidentManager.launch`. */
   launch(profileId: string, input: LaunchResident): Promise<ResidentLaunchOutcome>;
   /** Replace a system resident run whose session could not be reopened in place (`CopilotSupervisor`). */
@@ -73,13 +79,19 @@ export function residentReplacementRequest(task: Task, run: StoredResidentRun["r
   };
 }
 
+/** A launch refusal as one clause of a task's outcome. */
+function refusalClause(error: string): string {
+  const line = error.replace(/\s+/g, " ").trim().replace(/\.$/, "");
+  return line.length > MAX_REFUSAL_CHARS ? `${line.slice(0, MAX_REFUSAL_CHARS - 1)}…` : line;
+}
+
 /**
- * Bring a resident back after its session went away unexpectedly: a daemon that died, a reboot,
- * or the OS killing its runtime while the daemon ran.
+ * Bring a resident back after its session went away, or end it, without asking anybody.
  *
- * A resident ships nothing, so the Session history card such an exit leaves - Resume in a
- * terminal, or Complete - has nothing to offer the operator. Instead, for every open resident
- * run whose managed episode is `recoverable` after an unexpected end:
+ * A resident ships nothing, so a Session history card - Resume in a terminal, or Complete - has
+ * nothing to offer the operator. This is the one path for every resident whose managed episode is
+ * `recoverable`, whether a daemon crashed, a reboot or the OS took its runtime, or a clean restart
+ * could not resume it:
  *
  * 1. **Reopen in place.** Once the previous runtime is verifiably gone, the same session and
  *    conversation are relaunched in the Agent SDK, as a daemon restart does, and the run carries
@@ -88,10 +100,12 @@ export function residentReplacementRequest(task: Task, run: StoredResidentRun["r
  * 2. **Otherwise relaunch.** A fresh run of the same profile with the same repositories and run
  *    instructions, under a request id derived from the old run so it happens at most once, and
  *    the old episode is completed as Ended without shipping.
+ * 3. **Otherwise end it.** A resident that keeps going away right after its reopens, or whose
+ *    relaunch is refused, is completed with that reason on its task.
  *
- * A deliberate end - Kill, Complete, hibernation, handoff, Restart on new profile, shutdown -
- * is never touched: only a session the supervisor saw end unexpectedly is. A resident that keeps
- * going away right after its reopens is left in Session history rather than looped.
+ * An end somebody asked for - Kill, Restart on new profile - is never undone: such a resident
+ * goes straight to step 3. Hibernation, a handoff and shutdown leave no episode to act on here.
+ * Nothing is completed while a reopen or relaunch is still pending.
  */
 export class ResidentRecovery {
   /** When each run's departure first could not be confirmed, for the wait's deadline. */
@@ -114,7 +128,7 @@ export class ResidentRecovery {
   private readonly log: (message: string) => void;
 
   constructor(private readonly deps: ResidentRecoveryDeps) {
-    this.openRuns = deps.openRuns ?? listOpenResidentRuns;
+    this.openRuns = deps.openRuns ?? listRecoverableResidentRuns;
     this.episodeForTask = deps.episodeForTask ?? episodeForTask;
     this.departureWaitMs = deps.departureWaitMs ?? DEFAULT_DEPARTURE_WAIT_MS;
     this.departureRetryMs = deps.departureRetryMs ?? DEFAULT_DEPARTURE_RETRY_MS;
@@ -126,7 +140,7 @@ export class ResidentRecovery {
 
   /** Recover every run that needs it. Calls that overlap a scan coalesce into one more scan. */
   recover(): Promise<void> {
-    if (this.stopped) return Promise.resolve();
+    if (this.halted()) return Promise.resolve();
     if (this.scanning) {
       this.rescan = true;
       return this.scanning;
@@ -159,6 +173,11 @@ export class ResidentRecovery {
     return scan;
   }
 
+  /** Shutting down or draining: whatever is unfinished stays marked for the next daemon. */
+  private halted(): boolean {
+    return this.stopped || this.deps.canStart?.() === false;
+  }
+
   /** Stop scanning, and wait for a scan already under way so nothing it starts outlives shutdown. */
   async stop(): Promise<void> {
     this.stopped = true;
@@ -168,63 +187,45 @@ export class ResidentRecovery {
   }
 
   private async recoverRun({ run }: StoredResidentRun): Promise<"waiting" | undefined> {
-    if (run.launchState !== "launched" || run.endedAt !== null) return;
+    if (run.launchState !== "launched") return;
     const task = this.deps.task(run.taskId);
     // Only a task still running on the session: a hibernated or settled one was ended on purpose.
     if (!task || task.kind !== "resident" || !isActiveTask(task.status) || !task.sessionId) return;
-    const episode = this.episodeForTask(task);
-    if (!episode || episode.state !== "recoverable" || episode.receipt || episode.disposition) return;
-    if (!this.deps.endedUnexpectedly(episode.sessionId) || this.deps.sessionActive(episode.sessionId)) return;
+    let episode = this.episodeForTask(task);
+    if (!episode || episode.receipt || episode.disposition) return;
+    if (this.deps.sessionActive(episode.sessionId)) return;
 
     const systemResident = isSystemResident(run);
+    const unexpected = this.deps.endedUnexpectedly(episode.sessionId);
+    if (episode.state === "live" && unexpected) {
+      // The card a refused resume leaves for a few seconds is not joined to its episode, so its
+      // removal does not record the departure (`Registry.remove`). Without this the resident would
+      // stay down, its task running, until the next restart.
+      managedDeparture(episode.sessionId);
+      episode = managedEpisode(episode.id);
+    }
+    if (episode?.state !== "recoverable") return;
+    // A system resident's own supervisor owns every end but an unexpected one.
+    if (systemResident && (!unexpected || run.endedAt !== null)) return;
+    if (run.endedAt !== null) return await this.end(run, episode, "its run had already ended");
+    if (!unexpected && !this.deps.resumeDeferred?.(episode.sessionId)) {
+      // Somebody ended the session. Never undo that, but leave nothing for a person to complete.
+      return await this.end(run, episode, "its session had already ended");
+    }
+
     const requestId = residentRecoveryRequestId(run.id);
     if (!residentRunIdentityByRequest(requestId)) {
       const recent = this.recentReopens(run.id);
       if (recent.length >= this.reopenLimit) {
-        if (systemResident) {
-          // A system resident has no Session history card: complete the flapping episode so
-          // its supervisor ends the run and applies its own retry/stop policy.
-          this.log(`system resident run ${run.id} kept exiting after ${recent.length} reopens in ${Math.round(this.reopenWindowMs / 60_000)} minutes; completing its episode for supervisor backoff`);
-          const result = await this.deps.complete(episode.id, {
-            expectedSessionId: episode.sessionId,
-            expectedTaskId: episode.taskId,
-            expectedDisposition: managedEndDisposition(episode),
-          });
-          if (!result.ok) {
-            this.log(`system resident run ${run.id}: could not complete its flapping episode: ${result.error}`);
-            if (!this.systemEpisodeResolved(run.id, episode.id)) {
-              this.retryLater(run.id, this.departureRetryMs);
-              return "waiting";
-            }
-          }
-        } else {
-          // Reopened again and again, and gone again each time. Neither another reopen nor a
-          // relaunch would end that, so the operator gets the Session history card instead.
-          this.log(`resident run ${run.id} kept exiting after ${recent.length} reopens in ${Math.round(this.reopenWindowMs / 60_000)} minutes; left in Session history`);
-        }
-        this.settle(run.id, episode.sessionId);
-        return;
+        // Reopened again and again, and gone again each time. Neither another reopen nor a
+        // relaunch would end that. A system resident's supervisor sees its run end and applies
+        // its own retry and stop policy.
+        return await this.end(run, episode, `it kept exiting after ${recent.length} reopens in ${Math.round(this.reopenWindowMs / 60_000)} minutes`);
       }
-      let blocker: string | null;
-      try {
-        blocker = await this.deps.departureBlocker(episode);
-      } catch (error) {
-        // A failed probe leaves departure unconfirmed. Keep the same deadline and
-        // protect the session's pending reviews while the retry is outstanding.
-        blocker = "Original runtime departure could not be checked";
-        this.log(`resident run ${run.id}: ${blocker}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      if (this.stopped) return;
-      if (blocker) {
-        const now = this.now();
-        const since = this.blockedSince.get(run.id) ?? now;
-        this.blockedSince.set(run.id, since);
-        if (now - since < this.departureWaitMs) {
-          this.retryLater(run.id, Math.min(this.departureRetryMs, since + this.departureWaitMs - now));
-          return "waiting";
-        }
-        this.log(`resident run ${run.id}: ${blocker}; relaunching instead of reopening`);
-      } else {
+      const departure = await this.departure(run.id, episode, this.departureWaitMs);
+      if (this.halted()) return "waiting";
+      if (departure === "waiting") return "waiting";
+      if (departure === "departed") {
         const reopened = await this.reopen(run.id, episode);
         if (reopened !== "failed") {
           // Running again, or the operator took the episode (history Resume or Complete) while
@@ -233,67 +234,96 @@ export class ResidentRecovery {
           return;
         }
       }
-      if (this.stopped) return;
+      if (this.halted()) return "waiting";
       // The wait and the reopen both awaited: only a relaunch of an episode still left untouched.
-      const latest = managedEpisode(episode.id);
-      if (!latest || latest.state !== "recoverable" || latest.receipt || latest.disposition || latest.refusal) {
+      if (this.resolved(run.id, episode.id)) {
         this.settle(run.id, episode.sessionId);
         return;
       }
       if (systemResident) {
-        if (this.deps.replaceSystemResident) {
-          const replaced = await this.deps.replaceSystemResident(run.profileId, run.id);
-          if (!replaced.ok) {
-            this.log(`system resident run ${run.id} could not be replaced: ${replaced.error}`);
-            if (!this.systemEpisodeResolved(run.id, latest.id)) {
-              this.retryLater(run.id, this.departureRetryMs);
-              return "waiting";
-            }
-          }
-        } else {
-          const result = await this.deps.complete(latest.id, {
-            expectedSessionId: latest.sessionId,
-            expectedTaskId: latest.taskId,
-            expectedDisposition: managedEndDisposition(latest),
-          });
-          if (!result.ok) {
-            this.log(`system resident run ${run.id}: the unrecoverable episode was not completed: ${result.error}`);
-            if (!this.systemEpisodeResolved(run.id, latest.id)) {
-              this.retryLater(run.id, this.departureRetryMs);
-              return "waiting";
-            }
-          }
-        }
-        this.settle(run.id, episode.sessionId);
-        return;
+        if (!this.deps.replaceSystemResident) return await this.end(run, episode);
+        const replaced = await this.deps.replaceSystemResident(run.profileId, run.id);
+        return this.finished(run, episode, replaced.ok ? null : ` could not be replaced: ${replaced.error}`);
       }
       const outcome = await this.deps.launch(run.profileId, residentReplacementRequest(task, run, requestId));
+      if (this.halted()) return "waiting";
       if (!outcome.ok && !("result" in outcome)) {
-        // Refused before a run was reserved, so there is nothing for the operator to see but the
-        // Session history card. Leave it there rather than retry the same refusal.
-        this.log(`resident run ${run.id} could not be relaunched: ${outcome.error}`);
-        this.settle(run.id, episode.sessionId);
-        return;
+        // Refused before a run was reserved, and the same request would be refused again.
+        return await this.end(run, episode, `it could not be relaunched (${refusalClause(outcome.error)})`);
       }
     }
     // A replacement is reserved - started, still starting, or failed with its own launch tile -
     // so the old episode has nothing left to wait for.
-    const current = managedEpisode(episode.id);
-    if (current && current.state === "recoverable" && !current.receipt && !current.disposition) {
-      const result = await this.deps.complete(current.id, {
-        expectedSessionId: current.sessionId,
-        expectedTaskId: current.taskId,
-        expectedDisposition: managedEndDisposition(current),
-      });
-      if (!result.ok) this.log(`resident run ${run.id}: the replaced episode was not completed: ${result.error}`);
-    }
-    this.settle(run.id, episode.sessionId);
+    return await this.end(run, episode);
   }
 
-  /** Whether the old system-resident run or its managed episode was already retired by another step. */
-  private systemEpisodeResolved(runId: string, episodeId: string): boolean {
+  /**
+   * End a resident nothing will bring back, or whose replacement is already reserved. The one place
+   * recovery completes an episode, and only while nobody else has taken it.
+   */
+  private async end(run: StoredResidentRun["run"], episode: ManagedEpisode, reason?: string): Promise<"waiting" | undefined> {
+    // A terminal is only observed, never owned: a sweep that has not found it yet looks the same as
+    // one that ended. The supervisor already vouches for an SDK session, and ending it re-verifies.
+    if (episode.source.runtime === "terminal" && await this.departure(run.id, episode, Infinity) !== "departed") return "waiting";
+    const current = managedEpisode(episode.id);
+    if (this.halted()) return "waiting";
+    if (!current || this.resolved(run.id, episode.id)) {
+      this.settle(run.id, episode.sessionId);
+      return;
+    }
+    const systemResident = isSystemResident(run);
+    if (reason) this.log(`ending ${systemResident ? "system " : ""}resident run ${run.id}: ${reason}`);
+    const result = await this.deps.complete(current.id, {
+      expectedSessionId: current.sessionId,
+      expectedTaskId: current.taskId,
+      expectedDisposition: managedEndDisposition(current),
+    // Copilot's supervisor records its own reasons.
+    }, systemResident ? undefined : reason);
+    return this.finished(run, episode, result.ok ? null : `: its episode was not completed: ${result.error}`);
+  }
+
+  /** Settle a run whose episode is dealt with; keep its mark and try again when it is not. */
+  private finished(run: StoredResidentRun["run"], episode: ManagedEpisode, error: string | null): "waiting" | undefined {
+    if (error) {
+      this.log(`${isSystemResident(run) ? "system " : ""}resident run ${run.id}${error}`);
+      if (!this.resolved(run.id, episode.id)) {
+        this.retryLater(run.id, this.departureRetryMs);
+        return "waiting";
+      }
+    }
+    this.settle(run.id, episode.sessionId);
+    return;
+  }
+
+  /** Whether the old runtime is verifiably gone; `unverified` once `waitMs` has passed without proof. */
+  private async departure(runId: string, episode: ManagedEpisode, waitMs: number): Promise<"departed" | "waiting" | "unverified"> {
+    let blocker: string | null;
+    try {
+      blocker = await this.deps.departureBlocker(episode);
+    } catch (error) {
+      // A failed probe leaves departure unconfirmed. Keep the same deadline and
+      // protect the session's pending reviews while the retry is outstanding.
+      blocker = "Original runtime departure could not be checked";
+      this.log(`resident run ${runId}: ${blocker}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (!blocker) return "departed";
+    if (this.stopped) return "waiting";
+    const now = this.now();
+    const since = this.blockedSince.get(runId) ?? now;
+    this.blockedSince.set(runId, since);
+    if (now - since < waitMs) {
+      this.retryLater(runId, Math.min(this.departureRetryMs, since + waitMs - now));
+      return "waiting";
+    }
+    this.log(`resident run ${runId}: ${blocker}; relaunching instead of reopening`);
+    return "unverified";
+  }
+
+  /** Whether the episode was already retired, or taken by an operator, by another step. */
+  private resolved(runId: string, episodeId: string): boolean {
     const stored = getResidentRun(runId);
-    if (stored && stored.run.endedAt !== null) return true;
+    // Copilot's supervisor ends the run first and lets its episode follow.
+    if (stored && isSystemResident(stored.run) && stored.run.endedAt !== null) return true;
     const current = managedEpisode(episodeId);
     return !current || current.state !== "recoverable" || !!current.receipt || !!current.disposition || !!current.refusal;
   }

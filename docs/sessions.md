@@ -4272,7 +4272,7 @@ An agent posts to your Inbox with the Mission Control MCP tool `post_report`. It
 `.html` or `.md` `file`, an http(s) `url`, `replaces` (the id of one of its own earlier unread
 reports), and `requestId` (the originating request id from a `[mission-control:...]` request marker
 when answering a specific operator request). A standalone report needs no `requestId` and creates
-no Reply; under [Focused Inbox](attention-and-alerts.md#focused-inbox-preview), a verified
+no Reply; under [Focused Inbox](attention-and-alerts.md#focused-inbox), a verified
 `requestId` (or, when omitted, the only open request for this session within 24 hours) lets the Inbox pair a matching unread Reply
 beside the report without copying Reply text into permanent report storage or altering report
 history on `GET /api/sessions/:id/reports`. The tool returns at once with a receipt naming the report's id (`r-42`) and telling the
@@ -4284,7 +4284,7 @@ child reads it once as it starts (`GET /mcp/reports/guidance`, with a short time
 default on any failure), so a change reaches sessions started afterwards and a running session
 keeps what it started with. Unsolicited progress goes to `report_status`, and anything urgent or needing
 your decision is a `request_input` question; that half of the description never changes. When the
-[Focused Inbox](attention-and-alerts.md#focused-inbox-preview) preview is on,
+[Focused Inbox](attention-and-alerts.md#focused-inbox) flag is on,
 `GET /mcp/reports/guidance` also supplies a separate `style` paragraph matching
 `ui.inbox.writtenDetail` (**Concise** or **Detailed**): for reports posted under your guidance
 above (such as requested results or review-worthy findings), it asks agents to update the same
@@ -4325,7 +4325,7 @@ answers, and spoken answer length stay unchanged.
   restated, then your words (see the format in
   [Answering a report](attention-and-alerts.md#answering-a-report)).
   Messages you type in the composer are unchanged: nothing is added to them. Under
-  [Focused Inbox](attention-and-alerts.md#focused-inbox-preview), replying to a filed voice Reply
+  [Focused Inbox](attention-and-alerts.md#focused-inbox), replying to a filed voice Reply
   whose originating conversation has changed (after a session reset or when a resident has been
   relaunched in a new run) refuses a silent send and asks for explicit handoff confirmation naming
   the current target session before delivering the draft. When a Reply's session is no longer open
@@ -4365,7 +4365,7 @@ with the session selected to open it, or use the tab in either Board or Console 
 Selecting a report opens its source HTML in the Files preview. **Open archive** reads the
 immutable published copy in the archive reader with a source-session filter. Report publication is
 available from every task kind and from taskless sessions; it does not complete the task.
-With the **Scout reports in Inbox** preview, a session can also
+With **Scout reports in Inbox** on, which is the default, a session can also
 [send the same archive to Reports](archives.md#send-a-scout-to-inbox) in the submission call.
 See [Archives](archives.md) for titles, immutable retries, and retained provenance.
 

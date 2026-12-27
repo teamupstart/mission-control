@@ -590,6 +590,8 @@
   "POST /mcp/copilot/show": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/ensembles/submit": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/file-comments/replies": "401 {\"error\":\"unauthorized\"}",
+  "POST /mcp/guidance-setup/read": "401 {\"error\":\"unauthorized\"}",
+  "POST /mcp/guidance-setup/save": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/intent/propose": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/intent/read": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/pipelines/adopt": "401 {\"error\":\"unauthorized\"}",

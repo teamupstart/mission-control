@@ -807,6 +807,7 @@ test("after restart a surviving player regains eligibility by replaying its sign
 
 test("restart rejects buffered playback frames under a missing, old, or freshly supplied revision", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  t.mock.method(performance, "now", Date.now);
   const holder = player();
   await holder.announce(); await holder.hello();
   const id = await audition();
@@ -830,6 +831,7 @@ test("restart rejects buffered playback frames under a missing, old, or freshly 
 
 test("after recovered silence the first authorized capture response sets the restart cutoff at its delayed poll", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  t.mock.method(performance, "now", Date.now);
   const holder = player(), other = player(crypto.randomUUID());
   await holder.announce(); await holder.hello();
   const id = await audition();

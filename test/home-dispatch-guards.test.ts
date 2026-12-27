@@ -367,6 +367,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Work streams Phase 3 adds POST /mcp/work-streams/list (401 without the MCP token).
   // The Pi row in GET /api/setup/checks names "the Pi SDK runtime" instead of "Pi's Agent SDK runtime".
   // The check concurrency setting adds `checkConcurrency: 2` to GET and PUT /api/workflows/config.
+  // GET /api/health reports `workflowDecisionChannel`, whether the daemon can ask the desktop shell to
+  // confirm a workflow decision (false here: the oracle's process was not started by the app).
   // Guidance matching's setup tools add POST /mcp/guidance-setup/read and /save (401 without the MCP token).
   // Focused Inbox is default-on: GET /api/reports/guidance adds `style` and `writtenDetail`, GET
   // /api/llm/status lists `inbox-summary`, and POST /api/reports/:id/read-with-reply answers in the
@@ -374,7 +376,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Updating Claude's cheap-tier default from claude-haiku-4-5 to claude-haiku-5-5 updates the
   // default model reported in GET /api/foreman/status (triage) and GET /api/llm/status.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "11267db485e408749475a82f900dd884552a453d23cd2fa86a06ebdefb114310");
+    "17ef381b49867329008fe157ae8c860837b2289e161de92b8437975a33ae4b80");
 });
 
 function sourceFiles(dir: string): string[] {

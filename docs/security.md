@@ -288,7 +288,17 @@ to that daemon. Stop the standalone daemon and reopen the app to use the menu.
 
 Direct workflow decisions use the same private desktop channel. A trusted **Record decision**
 click authorizes the exact run, request ID, and decision text once, for 15 seconds. A local API
-request without that authorization cannot add an operator decision.
+request without that authorization cannot add an operator decision. A daemon without that channel
+reports `workflowDecisionChannel: false` on `GET /api/health` so the dashboard can say so before
+Submit. The field only changes what the dashboard says and asks. It never marks anything verified:
+the daemon confirms every request itself.
+
+The two routes refuse differently without the channel. An inbox answer
+(`POST /api/reviews/:id/resolve`) that names a request ID is refused with 409
+`workflow_decision_channel_unavailable`, and the dashboard offers to send it to the session without
+recording a decision. **Record decision** (`POST /api/workflow-runs/:id/record-decision`) cannot
+obtain its authorization, so it answers 403 and says to record the decision from the desktop app
+using its own daemon.
 
 ### Session control requests
 

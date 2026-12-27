@@ -139,7 +139,7 @@ import { registerWorkflowLibraryMcpRoute } from "./workflows/library-mcp.ts";
 import { PullRequestPublicationError } from "./workflows/pull-request-writing.ts";
 import { amendmentDeliveryCurrent, fileAmendment, proposeGoalAmendment } from "./goal/relayed-amendment.ts";
 import { sessionControlAuthorization, workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
-import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
+import { WORKFLOW_DECISION_CHANNEL_UNAVAILABLE, WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { hostIsLoopback, trustedLoopbackJsonRequest } from "./loopback.ts";
 import { parseBody } from "./http-body.ts";
 import { openAckPostHandler } from "./home-dispatch/open-acks.ts";
@@ -2265,6 +2265,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // The desktop app's window says it followed a link from `mctl open` (`home-dispatch/open-acks.ts`).
   app.post("/api/open-ack", openAckPostHandler);
 
+  // Whether this daemon can ask the desktop shell to confirm a workflow decision. Only a daemon the
+  // app started has that private channel, so a background-service daemon cannot. One answer for the
+  // refusal on the resolve route and for the dashboard, which reads it here to say so before the
+  // operator submits instead of after the daemon refuses.
+  const workflowDecisionChannel = !!deps.authorizeWorkflowDecision || !!process.parentPort;
+
   app.get("/api/health", (c) =>
     c.json({
       ok: true,
@@ -2273,6 +2279,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       version: SERVICE_VERSION,
       pid: process.pid,
       capabilities: advertisedDaemonCapabilities({ headlessMode: featureEnabled(HEADLESS_MODE_FLAG_ID) }),
+      workflowDecisionChannel,
     }),
   );
 
@@ -7245,9 +7252,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const { response, action } = parsed.data;
     const review = registry.getReview(id);
     const decisionRequestId = parsed.data.workflowDecisionRequestId;
-    if (decisionRequestId && !deps.authorizeWorkflowDecision && !process.parentPort) {
+    if (decisionRequestId && !workflowDecisionChannel) {
       return c.json({ code: "workflow_decision_channel_unavailable",
-        error: "This daemon cannot verify a workflow decision. You can still send the answer to the session." }, 409);
+        error: WORKFLOW_DECISION_CHANNEL_UNAVAILABLE }, 409);
     }
     const workflowDecisionVerified = !!(decisionRequestId && response && action === "answer"
       && review?.kind === "input" && (review.workflowDecisionEligible ?? review.snoozable)

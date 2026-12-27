@@ -313,7 +313,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 401 without the MCP token.
   // Workflow publication retires POST /mcp/pull-request-draft.
   // Work streams Phase 3 adds POST /mcp/work-streams/list, which answers 401 without the MCP token.
-  assert.equal(others.length, 648);
+  assert.equal(others.length, 650);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -367,8 +367,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Work streams Phase 3 adds POST /mcp/work-streams/list (401 without the MCP token).
   // The Pi row in GET /api/setup/checks names "the Pi SDK runtime" instead of "Pi's Agent SDK runtime".
   // The check concurrency setting adds `checkConcurrency: 2` to GET and PUT /api/workflows/config.
+  // Guidance matching's setup tools add POST /mcp/guidance-setup/read and /save (401 without the MCP token).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "74a1f7a487ebd8552edef811bd5922c000eef155d8c190a86928982d1ac0bf3d");
+    "6cea43abba94e89b4aeb827a06b2211b11075a3bf481dda215e4b4e7127d1439");
 });
 
 function sourceFiles(dir: string): string[] {

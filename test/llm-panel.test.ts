@@ -184,8 +184,7 @@ test("every blurb is still PRINTED, once per row, not left to a tooltip", () => 
   );
 });
 
-test("every background job gets its own PROVIDER control, named for the job", () => {
-  // Every job can select its provider, including jobs with a fixed model per provider.
+test("every background job gets its own PROVIDER and MODEL control, named for the job", () => {
   const html = decoded(render());
   for (const job of defaultJobs) {
     // An original-provider job runs on each conversation's own provider, so it offers no pick.
@@ -194,13 +193,6 @@ test("every background job gets its own PROVIDER control, named for the job", ()
       !LLM_JOB_SPECS[job].originalProviderOnly,
       `${job}: a provider control exactly when the job can pick one`,
     );
-    if (LLM_JOB_SPECS[job].originalProviderOnly) continue;
-    const fixed = LLM_JOB_SPECS[job].fixedModels;
-    if (fixed) {
-      assert.ok(html.includes(`<code>${fixed.claude}</code>`), `${job} must show its fixed model`);
-      assert.ok(!html.includes(`aria-label="${LLM_JOB_SPECS[job].label} model"`));
-      continue;
-    }
     assert.ok(
       html.includes(`aria-label="${LLM_JOB_SPECS[job].label} model"`),
       `${job}'s model select lost its accessible name when the visible label came off`,

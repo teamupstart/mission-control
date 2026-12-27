@@ -36,18 +36,18 @@ import {
 // default as the operator's own choice.
 
 test("the shipped model for each background job is pinned", () => {
-  // The literals as they stood in task-title.ts:20, goal/refiner.ts:39 and away/digest.ts:17
-  // before this migration. Pinned, not derived.
-  assert.equal(LLM_JOB_SPECS["task-title"].fallback, "claude-haiku-4-5");
-  assert.equal(LLM_JOB_SPECS.goal.fallback, "claude-haiku-4-5");
-  assert.equal(LLM_JOB_SPECS["away-digest"].fallback, "claude-haiku-4-5");
-  assert.equal(LLM_JOB_SPECS["workflow-context"].fallback, "claude-haiku-4-5");
+  // Pinned as literals rather than read back off the spec so silent tier drift fails here.
+  assert.equal(LLM_JOB_SPECS["task-title"].fallback, "claude-haiku-5-5");
+  assert.equal(LLM_JOB_SPECS.goal.fallback, "claude-haiku-5-5");
+  assert.equal(LLM_JOB_SPECS["away-digest"].fallback, "claude-haiku-5-5");
+  assert.equal(LLM_JOB_SPECS["workflow-context"].fallback, "claude-haiku-5-5");
   // The ensemble comparison is a review, but its untuned default is still the cheap tier every
   // other job ships - a comparison the operator has not tuned must not silently spend the priciest
   // one. A judging Persona's own model, or a Settings value, is what replaces it.
-  assert.equal(LLM_JOB_SPECS["ensemble-comparison"].fallback, "claude-haiku-4-5");
-  assert.equal(LLM_JOB_SPECS["worktree-cleanup-qa"].fallback, "claude-haiku-4-5");
-  assert.equal(LLM_JOB_SPECS["inbox-summary"].fallback, "claude-haiku-4-5");
+  assert.equal(LLM_JOB_SPECS["ensemble-comparison"].fallback, "claude-haiku-5-5");
+  assert.equal(LLM_JOB_SPECS["voice-routing"].fallback, "claude-haiku-5-5");
+  assert.equal(LLM_JOB_SPECS["worktree-cleanup-qa"].fallback, "claude-haiku-5-5");
+  assert.equal(LLM_JOB_SPECS["inbox-summary"].fallback, "claude-haiku-5-5");
 });
 
 test("LLM_JOB_IDS keeps existing ids in append-only order with worktree-cleanup-qa and inbox-summary appended", () => {
@@ -167,6 +167,53 @@ test("a runner id this build does not have falls back AND says which one it drop
   const fromEnv = resolveLlmRunner("", "ollama", EVERY_LLM_RUNNER);
   assert.equal(fromEnv.id, DEFAULT_LLM_RUNNER_ID);
   assert.equal(fromEnv.unknown, "ollama");
+});
+
+test("voice-routing is operator-configurable and defaults to latest Haiku, Luna, or Hydrogen per provider", () => {
+  assert.deepEqual(resolveLlmJobModel("voice-routing", {}, undefined, "claude"), {
+    job: "voice-routing",
+    id: "claude-haiku-5-5",
+    source: "default",
+    unsupported: null,
+  });
+  assert.deepEqual(resolveLlmJobModel("voice-routing", {}, undefined, "codex"), {
+    job: "voice-routing",
+    id: "gpt-6-luna",
+    source: "default",
+    unsupported: null,
+  });
+  assert.deepEqual(resolveLlmJobModel("voice-routing", {}, undefined, "gemini"), {
+    job: "voice-routing",
+    id: "gemini-4-hydrogen",
+    source: "default",
+    unsupported: null,
+  });
+  assert.deepEqual(
+    resolveLlmJobModel("voice-routing", {}, undefined, "codex", { codex: ["gpt-6-luna", "gpt-6.2-luna", "gpt-6.2-sol"] }),
+    { job: "voice-routing", id: "gpt-6.2-luna", source: "default", unsupported: null },
+  );
+  assert.deepEqual(
+    resolveLlmJobModel("voice-routing", {}, undefined, "gemini", { gemini: ["gemini-4-hydrogen", "gemini-4.5-hydrogen"] }),
+    { job: "voice-routing", id: "gemini-4.5-hydrogen", source: "default", unsupported: null },
+  );
+  assert.deepEqual(resolveLlmJobModel("voice-routing", { "voice-routing": "claude-sonnet-5" }, "claude-haiku-5-5", "claude"), {
+    job: "voice-routing",
+    id: "claude-sonnet-5",
+    source: "config",
+    unsupported: null,
+  });
+  assert.deepEqual(resolveLlmJobModel("voice-routing", {}, "gpt-6.2-luna", "codex"), {
+    job: "voice-routing",
+    id: "gpt-6.2-luna",
+    source: "env",
+    unsupported: null,
+  });
+  assert.deepEqual(resolveLlmJobModel("voice-routing", { "voice-routing": "claude-sonnet-5" }, undefined, "gemini"), {
+    job: "voice-routing",
+    id: "gemini-4-hydrogen",
+    source: "default",
+    unsupported: "claude-sonnet-5",
+  });
 });
 
 test("the default runner is one this build actually implements", () => {

@@ -4,6 +4,7 @@ import type { LlmConfig } from "@shared/protocol.ts";
 import { resolveLlmEffort, type LlmRunnerId } from "@shared/llm.ts";
 import type { ThinkingLevel } from "@shared/types.ts";
 import { getLlmConfig, llmJobModel, llmJobRunner } from "./config.ts";
+import { daemonProviderModelIds } from "../harness/model-catalog-service.ts";
 import { llmRunner } from "./index.ts";
 import { runStructured, type ModelReplyMiss } from "./structured.ts";
 import type { StructuredAttemptObserver, StructuredResult } from "./structured.ts";
@@ -132,7 +133,7 @@ function jobExecution(job: LlmJobId, cfg: LlmConfig, runnerOverride?: LlmRunnerI
     throw new Error(`LLM job "${job}" requires an explicit verified runner and may not inherit a default provider`);
   }
   const runner = runnerOverride ?? llmJobRunner(job, cfg).id;
-  const model = llmJobModel(job, cfg, runner).id;
+  const model = llmJobModel(job, cfg, runner, daemonProviderModelIds()).id;
   const effort = !LLM_JOB_SPECS[job].fixedThinking
     ? resolveLlmEffort(runner, model, cfg.efforts?.[job]).level
     : null;

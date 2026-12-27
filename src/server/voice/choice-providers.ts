@@ -1,11 +1,11 @@
 import { LLM_RUNNER_IDS, type LlmFormConversation, type LlmRunnerId } from "@shared/llm.ts";
-import { MODEL_CATALOG, providerModelDefault } from "@shared/model.ts";
+import { MODEL_CATALOG, providerModelDefault, type ProviderModelCatalogIds } from "@shared/model.ts";
 import {
   VOICE_DECISION_PROVIDER_TIMEOUT_MS, VOICE_KEY_PROVIDERS, type VoiceKeyProvider,
 } from "@shared/voice-decide.ts";
 import type { VoiceDecisionProvider } from "@shared/voice.ts";
 import { locateExecutable } from "../executables/locator.ts";
-import { codexProviderModelIds } from "../harness/model-catalog-service.ts";
+import { daemonProviderModelIds } from "../harness/model-catalog-service.ts";
 import { liveLlmRunnerAvailable } from "../llm/config.ts";
 import { FORM_RUN_REPLY_LIMIT, opaqueCredentialGeneration } from "../llm/form-subscription.ts";
 import { llmRunner } from "../llm/index.ts";
@@ -34,6 +34,18 @@ export interface ChoiceProviderDependencies {
   prepare(id: LlmRunnerId, signal: AbortSignal): Promise<Preparation>;
 }
 
+/** Default fast model for a voice choice provider given the latest discovered provider catalogs. */
+export function defaultChoiceProviderModel(
+  id: LlmRunnerId,
+  providerIds: ProviderModelCatalogIds | undefined = daemonProviderModelIds(),
+): string | null {
+  if (!liveLlmRunnerAvailable(id) || !llmRunner(id).prepareFormConversation) return null;
+  const preferred = providerModelDefault(id, id === "gemini" ? "balanced" : "cheap", providerIds);
+  const codexIds = id === "codex" ? providerIds?.codex : undefined;
+  if (!codexIds || codexIds.includes(preferred)) return preferred;
+  return MODEL_CATALOG.codex.find(model => model.id.endsWith("-luna") && codexIds.includes(model.id))?.id ?? null;
+}
+
 const defaults: ChoiceProviderDependencies = {
   now: Date.now,
   decisionSettings() {
@@ -45,11 +57,7 @@ const defaults: ChoiceProviderDependencies = {
       .map(id => locateExecutable(id, signal)));
   },
   model(id) {
-    if (!liveLlmRunnerAvailable(id) || !llmRunner(id).prepareFormConversation) return null;
-    const preferred = providerModelDefault(id, id === "gemini" ? "balanced" : "cheap");
-    const codexIds = id === "codex" ? codexProviderModelIds() : undefined;
-    if (!codexIds || codexIds.includes(preferred)) return preferred;
-    return MODEL_CATALOG.codex.find(model => model.id.endsWith("-luna") && codexIds.includes(model.id))?.id ?? null;
+    return defaultChoiceProviderModel(id);
   },
   async prepare(id, signal) {
     return await llmRunner(id).prepareFormConversation?.(signal) ?? null;

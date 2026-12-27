@@ -193,3 +193,25 @@ for (const skin of ["default", "daylight"] as const) {
     }
   });
 }
+
+test("a repository resident being recovered keeps its held checkout in view with nothing to resume or complete", async ({ dashboard: page, daemon }) => {
+  // No production provider admits a checkout-owning episode yet, so this state is served from a fixture.
+  await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+  await page.route("**/api/managed-episodes", route => route.fulfill({ json: [
+    { ...base, id: "resident", sessionId: "s-resident", name: "Agent Shepherd", resident: true }, base,
+  ] satisfies ManagedEpisodeView[] }));
+  await page.goto(daemon.baseURL);
+  const cards = page.getByRole("region", { name: "Managed session history" }).getByRole("article");
+  const resident = cards.filter({ hasText: "Agent Shepherd" });
+  await expectEpisodeStatus(resident, "Unexpected exit", "Recovering automatically");
+  await expect(resident.getByText("Held for guarded recovery")).toBeVisible();
+  await expect(resident.getByRole("button")).toHaveCount(0);
+  // An ordinary task session still asks.
+  const ordinary = cards.filter({ hasText: base.name });
+  await expectEpisodeStatus(ordinary, "Unexpected exit", "Recoverable");
+  for (const action of ["Resume", "Complete"]) await expect(ordinary.getByRole("button", { name: action, exact: true })).toBeVisible();
+  if (process.env.MC_E2E_EVIDENCE) {
+    mkdirSync(artifactsDir("session-history-cards"), { recursive: true });
+    await page.screenshot({ path: join(artifactsDir("session-history-cards"), "resident-recovering.png"), animations: "disabled" });
+  }
+});

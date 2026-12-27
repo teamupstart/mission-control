@@ -60,6 +60,7 @@ export function useManagedEpisodeHistory(enabled: boolean, liveIds: string) {
 function episodeState(e: ManagedEpisodeView): { label: string; tone: "attention" | "working" | "neutral"; wrap: boolean } {
   if (e.receiptPending) return { label: "Waiting for resume launch confirmation", tone: "working", wrap: true };
   if (e.state === "ending") return { label: "Waiting for shutdown", tone: "working", wrap: true };
+  if (e.state === "recoverable" && e.resident) return { label: "Recovering automatically", tone: "working", wrap: true };
   if (e.state === "recoverable") return { label: "Recoverable", tone: "attention", wrap: false };
   return { label: "Closed", tone: "neutral", wrap: false };
 }
@@ -155,7 +156,8 @@ export function ManagedEpisodeHistory({ tasks, episodesNeedingAttention: episode
           <div className="mh-acts"><Tooltip label="Close the terminal list without resuming">
             <button className="btn btn-ghost" onClick={() => { setSelection(null); setFocusTo({ id: e.id, selector: FOOT }); }}>Cancel</button></Tooltip></div></div>
         : <>
-          {e.state === "recoverable" && <div className="mh-acts">
+          {/* The daemon reopens, relaunches or ends a resident itself, so its card offers neither choice. */}
+          {e.state === "recoverable" && !e.resident && <div className="mh-acts">
             <Tooltip label="Resume this conversation in a terminal"><button className="btn btn-send" disabled={e.receiptPending} onClick={async () => {
               const available = await fetchTerminalTargets();
               if (!available?.targets.length) { setError(e.id, "No terminal targets available. Retry Resume."); return; }

@@ -678,6 +678,61 @@ test("delayed utterances are logged within the playback history window and disca
   assert.equal((await (await send(Date.now(), "Steve fresh capture")).json()).accepted, true);
 });
 
+test("an Always-on phrase finished before a reply is routed once, and one the reply cut off waits in Recently heard", async t => {
+  let now = Date.now();
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
+  t.mock.method(performance, "now", Date.now);
+  t.mock.method(store, "hostNowUs", () => Date.now() * 1000);
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { warnings.push(line); });
+  const tick = (ms: number) => { t.mock.timers.tick(ms); now += ms; };
+  const holder = player();
+  await holder.announce(); await holder.hello();
+  const grant = (await holder.poll()).captureRevision as string;
+  tick(5000);
+  const finished = { start: now - 3000, end: now - 500 };
+  const running = { start: now - 400, end: now };
+  const report = (open: number, seq: number) => app.request("/voice/listener/dictation", { method: "POST",
+    headers: { host: "localhost", "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": listenerId, "x-voice-speech-open": String(open) },
+    body: JSON.stringify({ open: 0, seq }) });
+  assert.equal((await report(2, 1)).status, 200);
+  const response = await post("/api/voice/speech/audition");
+  assert.equal(response.status, 200);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(store.speech.live?.state, "preparing", "the reply waits for both phrases");
+  assert.equal((await holder.poll()).capture, true);
+  for (let i = 0; i < 6; i++) {
+    tick(5000);
+    await holder.hello(); // The listener's heartbeat.
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(store.speech.live?.state, "ready", "and starts at its bound");
+  const paused = await holder.request("/voice/listener/directive");
+  assert.equal(paused.headers.get("x-voice-draining-revisions"), grant, "the listener is told to finish what it holds");
+  assert.equal((await paused.json()).capture, false);
+
+  // Speech longer than the wait: one phrase ended before the handoff, the other had not.
+  finished.start += 20_000; finished.end += 20_000; running.start += 20_000; running.end = now;
+  const send = (text: string, phrase: { start: number; end: number }, cutOff = false, id: string = crypto.randomUUID()) => app.request(
+    "/voice/utterances?revision=" + grant, { method: "POST", headers: { host: "localhost", "content-type": "application/json",
+      "x-harness-token": token, "x-voice-listener-id": listenerId, "x-voice-capture-start-host-us": String(phrase.start * 1000),
+      "x-voice-speech-start-host-us": String(phrase.start * 1000), "x-voice-capture-end-host-ms": String(phrase.end),
+      ...(cutOff && { "x-voice-cut-off": "1" }) }, body: JSON.stringify({ ...capture(text, id), capturedAt: phrase.start }) });
+  assert.deepEqual(await (await send("Steve check the build", finished)).json(), { accepted: true });
+  const [routed] = await readHeard();
+  assert.deepEqual([routed?.text, routed?.outcome, routed?.matchedName], ["Steve check the build", "pending", "Steve"]);
+  const id = crypto.randomUUID();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual(await (await send("Steve delete the", running, true, id)).json(), { accepted: false });
+  }
+  const heard = await readHeard();
+  assert.deepEqual(heard.filter(entry => entry.id === id).map(entry => [entry.text, entry.outcome, entry.rule, entry.matchedName, entry.detail]),
+    [["Steve delete the", "ignored", "cut-off", null, "Not sent: a spoken reply started before you finished. Say “send that to” and a name to resend it."]]);
+  assert.equal(cards.filter(card => card.id === id).length, 0, "half a sentence never becomes a message");
+  assert.equal(warnings.filter(line => line === `[voice] kept an Always-on phrase a spoken reply cut off revision=${grant}`).length, 1);
+  assert.doesNotMatch(warnings.join("\n"), /check the build|delete the/u);
+});
+
 test("a fresh capture grant accepts the release millisecond while a delayed playback revision is ignored", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
   t.mock.method(performance, "now", Date.now);
@@ -2401,6 +2456,8 @@ test("a late start or a stop before pickup waits for the holder; muting stops As
     assert.deepEqual((await p.poll()).speak, { id: ask.id, stop: true });
     await p.event(ask.id, "ended");
     assert.equal(ask.state, "stopped");
+    // The picked message counts down, and no line is spoken while it can still be cancelled by voice.
+    if (action === "pick") assert.equal((await act(words.id, "cancel")).status, 200);
   }
   assert.equal(resolving.mock.callCount(), 3, "each card considered warm-up upon entering resolving");
   assert.equal(store.speech.open("ask", "Muted?", "muted")?.state, "failed");

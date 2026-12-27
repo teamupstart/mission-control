@@ -297,7 +297,7 @@ test("retireEndedSystemResidentEpisodes cleans stranded pre-fix Copilot episodes
     episodeState: "recoverable",
     sdkStatus: "exited",
   });
-  // 8. Ordinary resident (Sidekick) recoverable episode with suspended SDK row (must stay untouched and visible).
+  // 8. Ordinary resident (Sidekick) recoverable episode with suspended SDK row (must stay untouched; the daemon owns residents, so it is not listed).
   seedDirect({
     episodeId: "ep-sidekick-recoverable",
     sessionId: "sdk:sidekick-recoverable",
@@ -313,7 +313,7 @@ test("retireEndedSystemResidentEpisodes cleans stranded pre-fix Copilot episodes
   // Before retirement, episodeHistory already hides Copilot episodes while showing operator ones.
   assert.deepEqual(
     episodeHistory().map((e) => e.id).sort(),
-    ["ep-ship-recoverable", "ep-sidekick-recoverable"],
+    ["ep-ship-recoverable"],
   );
 
   const retired = retireEndedSystemResidentEpisodes();
@@ -405,13 +405,14 @@ test("retireEndedSystemResidentEpisodes preserves flag-off and reassigned Copilo
   assert.equal(getSdkSession("sdk:copilot-reassigned")?.status, "suspended");
 });
 
-test("restartSystemResident with sessionDeparted replaces an exited crashed run and refuses non-exited ones", async () => {
+// `exited`: the runtime went away or its daemon died. `failed`: a restart could not resume it.
+for (const ended of ["exited", "failed"] as const) test(`restartSystemResident with sessionDeparted replaces a run whose session ${ended} and refuses one that has not ended`, async () => {
   const registry = new Registry();
   const tasks = new TaskManager(registry);
   taskManagers.push(tasks);
 
-  const taskId = "task-copilot-departed";
-  const sessionId = "sdk:copilot-departed";
+  const taskId = `task-copilot-departed-${ended}`;
+  const sessionId = `sdk:copilot-departed-${ended}`;
   const runId = seedResidentRun(taskId, COPILOT_PROFILE_ID, clock);
   upsertSdkSession({
     id: sessionId, agent: "claude", agentSessionId: "native-departed", cwd: home,
@@ -427,7 +428,7 @@ test("restartSystemResident with sessionDeparted replaces an exited crashed run 
     residents: {
       launch: async () => {
         launched += 1;
-        const nextTaskId = `task-copilot-fresh-${launched}`;
+        const nextTaskId = `task-copilot-fresh-${ended}-${launched}`;
         const nextRunId = seedResidentRun(nextTaskId, COPILOT_PROFILE_ID, clock + 1);
         return { ok: true as const, result: { run: { id: nextRunId } } } as never;
       },
@@ -457,20 +458,20 @@ test("restartSystemResident with sessionDeparted replaces an exited crashed run 
   assert.equal(whileRunning.ok, false);
   assert.equal(launched, 0);
 
-  // Mark SDK row exited, but hold an outstanding turn -> still refused.
-  openDb().prepare("UPDATE sdk_sessions SET status = 'exited' WHERE id = ?").run(sessionId);
+  // Mark the SDK row ended, but hold an outstanding turn -> still refused.
+  openDb().prepare("UPDATE sdk_sessions SET status = ? WHERE id = ?").run(ended, sessionId);
   outstanding = true;
   const whileOutstanding = await supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart", { runId, sessionDeparted: true });
   assert.equal(whileOutstanding.ok, false);
   assert.equal(launched, 0);
 
-  // Without sessionDeparted, an absent exited session is still refused on the normal operator path.
+  // Without sessionDeparted, an absent ended session is still refused on the normal operator path.
   outstanding = false;
   const withoutFlag = await supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart", { runId });
   assert.equal(withoutFlag.ok, false);
   assert.equal(launched, 0);
 
-  // With sessionDeparted and an exited SDK row with no outstanding turn, replacement completes and relaunches.
+  // With sessionDeparted and an ended SDK row with no outstanding turn, replacement completes and relaunches.
   const replaced = await supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart", { runId, sessionDeparted: true });
   assert.deepEqual(replaced, { ok: true });
   assert.equal(launched, 1);

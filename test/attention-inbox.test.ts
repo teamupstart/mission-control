@@ -1478,3 +1478,42 @@ test("a workflow authoring card whose requester is settling or gone keeps its ow
   assert.equal(after.total, 0);
   assert.ok(INBOX_SECTION_ORDER.indexOf("authoring_card") === INBOX_SECTION_ORDER.indexOf("session_reviews") + 1);
 });
+
+test("workflow rows lead with the cause under Needs you then Stalled, in the fold's own order", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { AttentionInbox } = await import("../src/web/components/AttentionInbox.tsx");
+  const { withOverlayHost } = await import("./helpers/overlay-host.ts");
+  const run = (id: string, need: "hard" | "owed" | "stall", since: number, cause: string) => ({
+    ...ladderDetail("changes").summary, id, sessionId: `s-${id}`, repoRoot: `/work/${id}`,
+    attention: { need, since, cause, stopKey: id },
+  });
+  const runs = [
+    run("docs", "stall", 1, "waiting for Inspector"),
+    run("api", "owed", 3, "waiting for resubmission"),
+    run("billing", "hard", 2, "out of rounds"),
+    run("search", "stall", 4, "waiting for evidence"),
+  ];
+  const fold = foldAttention({
+    sessions: runs.map(({ sessionId }) => mkSession({ id: sessionId, name: sessionId, state: "idle" })),
+    reviews: [], ensembles: [], workflowRuns: runs,
+  });
+  const order = fold.items.flatMap((item) => (item.kind === "workflow_run" ? [item.run.id] : []));
+  assert.deepEqual(order, ["billing", "api", "docs", "search"], "oldest first, stalls last");
+  const html = renderToStaticMarkup(withOverlayHost(createElement(AttentionInbox, {
+    fold, onClose: () => {}, onDismiss: async () => null, onOpenEnsemble: () => {}, onOpenSession: () => {},
+    reports: mkReportControls().controls,
+  })));
+  const groups = [...html.matchAll(/role="group" aria-label="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(groups.filter((name) => name!.startsWith("Workflow runs")),
+    ["Workflow runs · Needs you", "Workflow runs · Stalled"]);
+  // Drawn in the same order, each row reading cause, repository, then workflow.
+  const { workflowName } = runs[0]!;
+  const list = html.slice(html.indexOf('role="listbox"'), html.indexOf('aria-label="Selected item"'));
+  const at = [
+    "Workflow runs · Needs you", `Out of rounds · billing · ${workflowName}`, `Waiting for resubmission · api · ${workflowName}`,
+    "Workflow runs · Stalled", `Waiting for Inspector · docs · ${workflowName}`, `Waiting for evidence · search · ${workflowName}`,
+  ].map((text) => list.indexOf(text));
+  assert.ok(at.every((index) => index >= 0), JSON.stringify(at));
+  assert.deepEqual(at, [...at].sort((a, b) => a - b));
+});

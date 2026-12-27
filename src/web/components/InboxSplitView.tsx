@@ -518,8 +518,10 @@ export function InboxSplitView({
       <div className={`modal-bleed inbox-split${detail && current ? " is-detail" : ""}`}>
         <div ref={list} className="inbox-split-list" role="listbox" aria-label="Inbox items" tabIndex={-1}>
           {groups.length === 0 && <p className="inbox-empty">{emptyText}</p>}
-          {groups.map((group) => (
-            <div key={group.heading} role="group" aria-label={group.heading}>
+          {groups.map((group, index) => (
+            // A heading can come back further down. Counting it, rather than naming the first row, keeps the
+            // group and any focus inside it mounted when that row leaves.
+            <div key={`${group.heading}:${groups.slice(0, index).filter(({ heading }) => heading === group.heading).length}`} role="group" aria-label={group.heading}>
               <div className="inbox-split-heading">
                 <span aria-hidden>{group.heading}</span>
                 {group.entries[0]?.group === "read" && entryReport(group.entries[0]) !== null
@@ -687,7 +689,8 @@ function SplitRow({
           {entry.type === "item" && entry.item.kind === "voice_replies" && entry.item.replies.length > 1
             ? ` · ${entry.item.replies.length} unread replies`
             : (
-                <>
+                // A workflow row's heading already names its kind, and its cause needs the width.
+                !(entry.type === "item" && entry.item.kind === "workflow_run") && <>
                   {" · "}{inboxEntryLabel(entry)}
                   {entry.type === "item" && entry.position && ` · ${entry.position}`}
                 </>

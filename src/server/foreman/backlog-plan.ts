@@ -8,6 +8,7 @@ import { nullAsAbsent, providerJsonSchema } from "../llm/json-schema.ts";
 import { runStructured, parseModelReply } from "../llm/structured.ts";
 import { buildBacklogPrompt } from "./backlog-prompt.ts";
 import { FOREMAN_MODEL_SPECS, resolveForemanModel } from "@shared/foreman-models.ts";
+import type { ProviderModelCatalogIds } from "@shared/model.ts";
 
 // The backlog dependency read: one fresh, tool-less model call over every backlog
 // item, returning an order and a `dependsOn` list per item.
@@ -98,9 +99,9 @@ export function backlogModel(
    * and hands the answer down.
    */
   runner: LlmRunnerId = DEFAULT_LLM_RUNNER_ID,
-  codexModels?: readonly string[],
+  providerModels?: readonly string[] | ProviderModelCatalogIds,
 ): string {
-  return resolveForemanModel("backlog", cfg, process.env, runner, codexModels).id;
+  return resolveForemanModel("backlog", cfg, process.env, runner, providerModels).id;
 }
 
 /** What the model returns, before any of it is believed. See `sanitizePlan`. */

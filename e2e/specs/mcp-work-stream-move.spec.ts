@@ -13,6 +13,8 @@ test("MCP creates a stream and moves a running task on the open dashboard", asyn
 }) => {
   await enableWorkStreams(daemon.baseURL);
   await setLayout(daemon.baseURL, "board");
+  // The dashboard fixture opens in Console. Load the saved Board layout before testing the live move.
+  await page.reload();
   const source = await createWorkStream(daemon.baseURL, "API migration");
   const task = await createTask(daemon.baseURL, {
     repoRoot: daemon.repo,

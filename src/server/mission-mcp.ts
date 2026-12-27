@@ -93,6 +93,8 @@ export const MISSION_MCP_TOOLS = [
   PLAN_SAVE_TOOL,
   PLAN_READ_TOOL,
   "publish_plan",
+  "guidance_setup_read",
+  "guidance_setup_save",
   "get_pull_request_policy",
   "get_pull_request_writing",
   "request_input",

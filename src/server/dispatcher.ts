@@ -138,6 +138,7 @@ import {
   type MissionMcpDescriptor,
   type MissionMcpRequirement,
 } from "./mission-mcp.ts";
+import { withGuidanceSetupTools } from "./shaping/guidance/launch-tools.ts";
 import { isSystemResidentTask } from "./residents/store.ts";
 import { PLAN_HTML_SKILL_ID, PLAN_PHASED_SKILL_ID, isPlanTask } from "./plans/prompt.ts";
 import { planSkillsForAgent } from "./plans/skills.ts";
@@ -693,7 +694,7 @@ export class Dispatcher {
       // A system resident's requirement is its own tool list alone (C2), last so nothing is added after it.
       const missionMcp = withSystemResidentTools(
         withOperatorInputTools(
-          kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence, editableIntent),
+          withGuidanceSetupTools(kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence, editableIntent), task.id),
           capabilitiesFor(task.agent).missionTools?.mechanism,
         ),
         task.kind === "resident" && isSystemResidentTask(task.id),

@@ -814,7 +814,7 @@ test("managed Pi dispatch requires its extension for ship, bugfix, and chat befo
 
     const task = registry.getTask("task-pi-extension")!;
     assert.equal(task.status, "failed", `${kind} cannot bypass the managed SDK extension preflight`);
-    assert.match(task.error ?? "", /Pi Agent SDK requires.*Pi extension.*Settings.*Setup/i);
+    assert.match(task.error ?? "", /Pi SDK requires.*Pi extension.*Settings.*Setup/i);
     assert.equal(task.worktreePath, null);
     assert.equal(supervisor.starts.length, 0);
   }
@@ -842,7 +842,7 @@ test("a managed Pi dispatch refuses before provisioning when Pi is missing but i
 
   const task = registry.getTask("task-pi-cli")!;
   assert.equal(task.status, "failed");
-  assert.match(task.error ?? "", /Pi Agent SDK requires.*Pi CLI.*Pi extension.*Settings.*Setup/i);
+  assert.match(task.error ?? "", /Pi SDK requires.*Pi CLI.*Pi extension.*Settings.*Setup/i);
   assert.equal(task.worktreePath, null);
   assert.equal(supervisor.starts.length, 0);
 });

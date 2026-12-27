@@ -378,15 +378,18 @@ export const HomeDispatchDecisionFormSchema = z.object({
 });
 export type HomeDispatchDecisionForm = z.infer<typeof HomeDispatchDecisionFormSchema>;
 
+export const SCOPED_STAGE_FIX_CONTRACT = "scoped-stage-v1";
+export const SCOPED_STAGE_FIX_UPDATE = "Update the session client to choose this scoped workflow fix.";
+export const scopedStageFixNode = (id: string): string | undefined => /^(?:skip-stage|retry-stage):([\s\S]+)$/.exec(id)?.[1];
+export const isScopedStageFix = (id: string): boolean => scopedStageFixNode(id) !== undefined;
+
 /**
- * One recovery fix a workflow run offers, in the order and words of the shared move builder. `requestId` is
- * the identity the daemon offered: a client runs a fix by sending back its `id` and `requestId`,
- * and nothing else names it. `runnable` is false for a move only the dashboard can perform, with
- * the plain-English `reason`.
+ * One recovery fix in the order and words of the shared move builder. The daemon identifies
+ * runnable fixes by the offered `id` and `requestId`. Read-only offers carry a plain reason.
  */
 export const HomeDispatchFixSchema = z.object({
   id: Text,
-  /** Absent for a fix only the dashboard can run, which has nothing to send. */
+  /** Absent when this client cannot run the fix. */
   requestId: Text.optional(),
   role: z.enum(["primary", "alternative"]),
   input: z.enum(["grant-count", "evidence-packet"]).nullable().optional(),
@@ -403,6 +406,8 @@ export const HomeDispatchFixSchema = z.object({
     requirePhrase: z.string().optional(),
   }).nullable(),
   runnable: z.boolean(),
+  /** Echo this version when choosing a scoped fix that the client can disclose in full. */
+  contract: z.string().optional(),
   reason: z.string().optional(),
   /** A grant fix only: the rounds it adds by default, and the range a client may ask for. */
   grant: z.object({ suggested: Count, min: Count, max: Count }).optional(),
@@ -415,7 +420,7 @@ export type HomeDispatchFix = z.infer<typeof HomeDispatchFixSchema>;
  * instead of reporting a failure.
  */
 export const HOME_DISPATCH_FIX_REFUSALS = [
-  "stale", "not_offered", "dashboard_only", "outside_repository", "bad_count", "phrase_required", "refused",
+  "stale", "not_offered", "dashboard_only", "outside_repository", "bad_count", "phrase_required", "client_update_required", "refused",
 ] as const;
 export type HomeDispatchFixRefusal = (typeof HOME_DISPATCH_FIX_REFUSALS)[number];
 
@@ -426,6 +431,7 @@ export const HomeDispatchFixRequestSchema = z.object({
   runId: Text,
   fixId: Text,
   requestId: Text,
+  contract: z.string().optional(),
   /** Read as a count only for a grant. Validated by the route so a bad one gets a plain reason. */
   rounds: z.unknown().optional(),
   confirmPhrase: z.string().optional(),
@@ -513,6 +519,7 @@ export const HomeDispatchInboxItemSchema = z.object({
     stageIndex: Count.nullable().optional(),
     stageLedger: WorkflowStageLedgerSchema.optional(),
     coverageNotice: Text.optional(),
+    coverageCounts: z.object({ earned: Count, carried: Count, failed: Count, skipped: Count, unrun: Count }).optional(),
     stageLedgerState: WorkflowLedgerEvidenceStateSchema.optional(),
     checks: z.array(z.object({
       name: z.string(),
@@ -686,6 +693,7 @@ export type HomeDispatchInbox = z.infer<typeof HomeDispatchInboxSchema>;
 
 /** `GET /dispatch/inbox`: `repo` is a path, or `*` for a `cli` caller (`mctl get tasks --all`). */
 export const HomeDispatchInboxQuerySchema = z.object({
+  fixContract: z.string().optional(),
   repo: z.string().optional(),
   session: z.string().optional(),
 });

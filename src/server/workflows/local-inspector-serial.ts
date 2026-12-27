@@ -51,6 +51,8 @@ export interface SerialInspectorOptions {
 interface Runtime extends SerialInspectorOptions {
   automatic?: boolean;
   changed?: () => void;
+  /** The review clock started. Automatic recovery can extend it past the configured timeout. */
+  onReviewStart?: (limitMs: number) => void;
   store: WorkflowStore;
   commandArtifacts?: WorkflowCommandArtifactService;
   review: RepositoryReview;
@@ -262,6 +264,7 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
         recovery: { total: plan.unitCount, bytes: plan.bytes, tokenBound: plan.tokenBound } }),
       authorize,
     });
+    runtime.onReviewStart?.(ledger.deadline - Date.now());
     if (runtime.automatic) timer = setTimeout(() => outer.abort(), ledger.deadline - Date.now()).unref();
     const changed = new Set<string>();
     let pageNumber = 0;

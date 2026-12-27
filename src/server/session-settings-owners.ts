@@ -391,6 +391,7 @@ export function typedSettings(
       },
     }, [
       field("workflows", "skipPassedJudges", "workflow-judge-passes"),
+      field("workflows", "checkConcurrency", "workflow-check-concurrency"),
       ...(["rawEvidenceDays", "completedRunDays", "maxCompletedRuns"] as const).map(id =>
         field("workflows", `retention.${id}`, "workflow-retention", { label: `Workflow retention ${id}` })),
 

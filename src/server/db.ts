@@ -592,7 +592,9 @@ let checkpointer: WalCheckpointer | undefined;
 //      status index, and nullable `ensemble_runs.work_stream_id` launch context).
 // 182: Ordinary worktree cleanup requests and their ordered per-target receipts.
 // 183: Run-scoped stage exception receipts and nullable execution failure classification.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 183;
+// 184: Missing-source holds and revision-bound submission digests on archive capture jobs.
+// 185: Active ownership of bounded ordinary cleanup retries.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 185;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4034,6 +4036,9 @@ function createSchemaObjects(d: DatabaseSync): void {
       summary         TEXT,
       tags_json       TEXT,
       supporting_json TEXT,
+      source_unavailable TEXT,
+      submission_revision INTEGER NOT NULL DEFAULT 0,
+      submitted_digests TEXT,
       -- Display and provenance the manifest needs, frozen at reservation time.
       title           TEXT,
       question        TEXT,
@@ -7028,6 +7033,9 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "archive_capture_jobs", "scope_json", "TEXT");
   // Null preserves legacy directory capture; [] is an explicit (invalid) selection, never discovery.
   addColumn(d, "archive_capture_jobs", "files_json", "TEXT");
+  addColumn(d, "archive_capture_jobs", "source_unavailable", "TEXT");
+  addColumn(d, "archive_capture_jobs", "submission_revision", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "archive_capture_jobs", "submitted_digests", "TEXT");
 
   // Prompt context is additive in both places. The capture row is immutable recovery
   // coordination; the archive row is a disposable projection rebuilt from manifests.
@@ -7076,6 +7084,18 @@ function migrate(d: DatabaseSync): void {
       UNIQUE(request_id, target_id)
     );
     CREATE INDEX IF NOT EXISTS idx_cleanup_targets ON worktree_cleanup_targets(target_id);
+
+    CREATE TABLE IF NOT EXISTS worktree_cleanup_retries (
+      physical TEXT NOT NULL,
+      generation TEXT NOT NULL,
+      request_id TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      occurrence TEXT NOT NULL,
+      PRIMARY KEY(physical, generation),
+      UNIQUE(request_id, target_id),
+      FOREIGN KEY(request_id, target_id) REFERENCES worktree_cleanup_targets(request_id, target_id) ON DELETE CASCADE
+    );
 
     CREATE TABLE IF NOT EXISTS worktree_cleanup_projection (
       singleton INTEGER PRIMARY KEY CHECK(singleton = 1),

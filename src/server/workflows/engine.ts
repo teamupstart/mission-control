@@ -29,7 +29,7 @@ import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts
 import { workflowPublicationTree } from "@shared/workflow-publication.ts";
 import { CodeRabbitReviewSummarySchema } from "@shared/protocol.ts";
 import { resolveCodeRabbitComparison } from "./coderabbit.ts";
-import { codeRabbitReviewIsClean, PERSONA_TURN_LIMIT, defaultWorkflowCommandMaxRuns, emptyWorkflowCommandView } from "@shared/workflow.ts";
+import { checkTakesSlot, codeRabbitReviewIsClean, PERSONA_TURN_LIMIT, defaultWorkflowCommandMaxRuns, emptyWorkflowCommandView } from "@shared/workflow.ts";
 import { personaReviewInput, personaReviewInputDigest, personaContractViolation } from "./persona-contract.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { operatorAnswersDigest } from "./operator-answers.ts";
@@ -62,6 +62,7 @@ import type {
   WorkflowPolicy,
 } from "@shared/workflow.ts";
 import type { WorkflowVerdictNode } from "@shared/workflow.ts";
+import type { WorkflowRunWork } from "@shared/workflow-attention.ts";
 import {
   WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE,
   workflowCheckCleanupBlock,
@@ -595,6 +596,8 @@ export class WorkflowEngine {
 
   hasInFlightWork(): boolean { return this.inFlight.size > 0; }
   private scheduledAttempts = new Set<string>();
+  /** When each live attempt's current limit started. Absent while it is queued or preparing. */
+  private readonly stepLimits = new Map<string, { startedAt: number; limitMs: number; mark: HostSuspendMark }>();
   private readonly scheduledCodeRabbitRuns = new Set<string>();
   /**
    * One abort controller per check attempt from the moment it is claimed until it settles.
@@ -693,6 +696,32 @@ export class WorkflowEngine {
   wake(): void {
     if (this.stopped || this.pumping) return;
     queueMicrotask(() => void this.pump());
+  }
+
+  private startStepLimit(attemptId: string, limitMs: number): void {
+    this.stepLimits.set(attemptId, { startedAt: this.now(), limitMs, mark: this.hostSuspend.mark() });
+  }
+
+  /**
+   * Whether this process still owns work for a run, for the stall verdict. `scheduledAttempts` is
+   * the authority on that: a durable `running` row can outlive the process that was running it.
+   */
+  runWork(runId: string): WorkflowRunWork | null {
+    const submission = this.store.latestSubmission(runId);
+    if (!submission) return null;
+    const work: WorkflowRunWork = { live: false, progressAt: submission.updatedAt, overdueSince: null };
+    for (const attempt of this.store.listAttempts(submission.id)) {
+      work.progressAt = Math.max(work.progressAt, attempt.createdAt, attempt.startedAt ?? 0,
+        attempt.finishedAt ?? 0, attempt.state === "retry_wait" ? attempt.retryAt ?? 0 : 0);
+      if (!this.scheduledAttempts.has(attempt.id)) continue;
+      work.live = true;
+      const limit = this.stepLimits.get(attempt.id);
+      if (!limit) continue;
+      // The limits count awake time, so a laptop that slept mid-step is not overdue.
+      const deadline = limit.startedAt + limit.limitMs + this.hostSuspend.suspendedMsSince(limit.mark);
+      if (deadline < this.now()) work.overdueSince = Math.min(work.overdueSince ?? deadline, deadline);
+    }
+    return work;
   }
 
   // The ordinary resumption sweep also covers lost notifications and host sleep.
@@ -1255,9 +1284,15 @@ export class WorkflowEngine {
         // inside `runAttempt`. This gate wraps the whole attempt, so an inner check limiter
         // would still have made every waiting and running check occupy one of the three
         // tool-less model-review slots, which is exactly what a separate budget is for.
+        //
+        // A CodeRabbit review is no member of the check budget at all: its work runs on the
+        // vendor's side, so it neither needs one of the local build slots to be decided nor
+        // holds one while it runs. It takes the direct branch below, never the review
+        // limiter - `checkLimitHeld` false alone would route it there.
         const skipCheckLimit = resolved && target?.kind === "check"
-          && !(target.slot === "inspector" && this.store.hasInspectorReservation(attempt.id))
-          && this.checkBudgetAlreadySpent(resolved.run, target);
+          && (!checkTakesSlot(target.slot)
+            || (!(target.slot === "inspector" && this.store.hasInspectorReservation(attempt.id))
+              && this.checkBudgetAlreadySpent(resolved.run, target)));
         const checkLimitHeld = target?.kind === "check" && !skipCheckLimit;
         // The held check slot goes to the attempt, which gives it up while a dependency claim
         // runs and takes one again before its Command spawns.
@@ -1283,6 +1318,7 @@ export class WorkflowEngine {
           .finally(() => {
             this.inFlight.delete(promise);
             this.scheduledAttempts.delete(attempt.id);
+            this.stepLimits.delete(attempt.id);
             if (codeRabbitRunId) this.scheduledCodeRabbitRuns.delete(codeRabbitRunId);
             this.wake();
           });
@@ -1730,6 +1766,7 @@ export class WorkflowEngine {
       let citationCorrectionOffset: number | undefined;
       const result = await runStructured(
         async (request) => {
+          this.startStepLimit(claimed.id, Math.min(PERSONA_TIMEOUT_MS, remainingMs));
           try {
             return await (readRepository ? this.repositoryReview.run({
               attemptId: claimed.id, submissionId: submission.id, persona: node.persona, prompt: request,
@@ -2212,6 +2249,7 @@ export class WorkflowEngine {
       submissionId: submission.id,
       nodeId: node.id,
       signal,
+      onCommandStart: (timeoutMs: number) => this.startStepLimit(claimed.id, timeoutMs),
       ...(checkSlot ? { checkSlot } : {}),
     };
     const baseDeps = this.checkDeps(attemptRef);
@@ -2224,7 +2262,10 @@ export class WorkflowEngine {
       ...baseDeps,
       execute: (request: Parameters<NonNullable<CheckRunDeps["execute"]>>[0]) => {
         const execute = () => baseDeps.execute!({...request, signal: shutdown});
-        return checkLimitHeld ? execute() : gated(execute);
+        // The fallback slot is for a check that did not arrive holding one. A CodeRabbit review
+        // never takes one, so its executor must not either: it would show as running while
+        // it waited behind the same builds it was exempted from.
+        return checkLimitHeld || !checkTakesSlot(node.slot) ? execute() : gated(execute);
       },
     } : baseDeps;
 
@@ -2261,6 +2302,7 @@ export class WorkflowEngine {
             store: this.store, review: this.repositoryReview, schedule: this.limit, resolve: () => resolveInspector(inspector),
             signal: AbortSignal.any([signal, shutdown]), ...serial, automatic,
             changed: automatic ? () => this.onRunChanged(run.id) : undefined,
+            onReviewStart: limitMs => this.startStepLimit(claimed.id, limitMs),
             runId: run.id, nodeId: node.id, attemptId: claimed.id, submissionId: submission.id,
             repoRoot: binding.sessionRepoRoot!, round: submission.round, segment: submission.segment,
             authorized: serialAuthorized, commandArtifacts: this.commandArtifacts,
@@ -2526,6 +2568,7 @@ export class WorkflowEngine {
     }
     const purpose = "inspector_review";
     const deadline = Date.now() + timeoutMs;
+    this.startStepLimit(attempt.id, timeoutMs);
     // The copied access token can be rotated mid-review by another Claude or Codex process. The
     // ledger decides whether a refusal earns a retry with a fresh read, inside the same deadline.
     const credentials: ReviewCredentials = new ReviewCredentialMemory();

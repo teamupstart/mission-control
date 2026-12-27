@@ -2094,3 +2094,18 @@ test("lease-owned slot state: a terminal task's slot is not rebuilt while a volu
   assert.equal(f.manager.store.slot(f.lease.slotId), null, "rebuilt once the volume is gone");
   await f.manager.settleReplacements();
 });
+
+test("bounded ordinary review ownership defers terminal quarantine without changing the lease", async () => {
+  const { pauseCleanupRetries } = await import("../src/server/worktrees/use-reservation.ts");
+  const { manager, tasks, lease } = await quarantinedTaskLease("review-paused", "done", Date.now());
+  saveLocalWork(lease.path);
+  {
+    using pause = pauseCleanupRetries("fixture-generation", () => true, lease.path);
+    assert.ok(pause);
+    await tasks.destroyTerminalQuarantines();
+    assert.equal(manager.store.slot(lease.slotId)?.activeLeaseId, lease.leaseId);
+    assert.ok(existsSync(lease.path));
+  }
+  await tasks.destroyTerminalQuarantines();
+  assert.equal(manager.store.slot(lease.slotId), null);
+});

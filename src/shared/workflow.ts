@@ -3398,6 +3398,19 @@ export const WORKFLOW_COMMAND_INTERPRETERS: Record<WorkflowCheckSlot, "exit_code
   documentation: "exit_code", coderabbit: "coderabbit", inspector: "inspector",
 };
 
+/**
+ * Whether a check slot's work runs in the daemon's own build capacity.
+ *
+ * A CodeRabbit review is the one that does not: the daemon ships a diff and waits, and the
+ * review itself runs on the vendor's side. Counting it against the check slots made a review
+ * that was only going to be skipped (no `.coderabbit.yaml`) wait behind unrelated `test` runs
+ * for tens of minutes, and a real one wait for capacity it never used. Decided from the
+ * interpreter registry, never from a slot name, so a new CodeRabbit-shaped slot follows.
+ */
+export function checkTakesSlot(slot: WorkflowCheckSlot): boolean {
+  return WORKFLOW_COMMAND_INTERPRETERS[slot] !== "coderabbit";
+}
+
 export const WORKFLOW_COMMAND_FAILURE_POLICIES = ["skip", "block"] as const;
 export type WorkflowCommandFailurePolicy =
   (typeof WORKFLOW_COMMAND_FAILURE_POLICIES)[number];
@@ -3716,7 +3729,22 @@ export interface WorkflowPolicy {
    * cannot trust a repository by starting in it. Operator-only, like the allowlist itself.
    */
   autoTrustRepos: boolean;
+  /**
+   * How many check Commands (typecheck, lint, test and any other local build) the daemon runs at
+   * once, across every run. Further checks wait their turn in the order they asked.
+   *
+   * A machine property, so it is the operator's to tune: a workstation that builds comfortably
+   * three at a time should not queue at two, and one that struggles with two should be able to
+   * say so. Each running check also holds a pooled worktree that dispatched sessions draw from,
+   * which is the other reason to stay modest. A CodeRabbit review is not counted - its work
+   * runs on the vendor's side. Applies without a restart: a raise admits waiting checks within
+   * a second, and a lowering lets running ones finish.
+   */
+  checkConcurrency: number;
 }
+
+/** The bounds `checkConcurrency` accepts. The ceiling is generous; pool capacity is the real limit. */
+export const WORKFLOW_CHECK_CONCURRENCY_LIMITS = { min: 1, max: 16 } as const;
 
 /**
  * Policy PLUS the legacy flat command projection: the shape `/api/workflows/config` still
@@ -3779,6 +3807,8 @@ export const DEFAULT_WORKFLOW_POLICY: WorkflowPolicy = {
   checksEnabled: true,
   // See the field: on for a fresh install; a stored policy from before it existed reads it as off.
   autoTrustRepos: true,
+  // Two, as it was when this was a constant: an upgrade changes nothing until the operator does.
+  checkConcurrency: 2,
 };
 
 /** The default policy under the legacy wire shape: no commands, because none are stored. */

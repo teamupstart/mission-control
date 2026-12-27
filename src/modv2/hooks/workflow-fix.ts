@@ -1,5 +1,5 @@
 import type { EngineInterface } from "claude-code";
-import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
+import { SCOPED_STAGE_FIX_CONTRACT, type HomeDispatchFixResult, type HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import { fetchInbox, postWorkflowFix, type DaemonResult } from "../../mod/client.ts";
 import type { FlowSession } from "../../mod/flows/routes.ts";
 import { createDaemonFetcher, type DaemonFetcher } from "./daemon.ts";
@@ -122,14 +122,14 @@ function flagOff(proposal: PendingFix): string {
 
 async function proposeFixCall($: EngineInterface, current: WorkflowFixWiring, input: Record<string, unknown>): Promise<string> {
   const fetcher = await createDaemonFetcher($);
-  const inbox = await fetchInbox(fetcher, { repoRoot: null, sessionId: current.session.sessionId }).catch(() => ({ kind: "down" as const }));
+  const inbox = await fetchInbox(fetcher, { repoRoot: null, sessionId: current.session.sessionId, fixContract: SCOPED_STAGE_FIX_CONTRACT }).catch(() => ({ kind: "down" as const }));
   if (inbox.kind !== "ok") return unreadable(inbox);
   const proposed = proposeFix(inbox.value, input);
   // A request that proposes nothing leaves any earlier proposal as it was: only a new proposal replaces it.
   if ("answer" in proposed) return proposed.answer;
   proposals += 1;
   pending = { code: `mcfix-${proposals}`, offer: proposed.offer, replied: false, approved: false, phraseTyped: false };
-  return fixProposalText(proposed.offer, proposed.fix, pending.code);
+  return fixProposalText(proposed.offer, proposed.fix, pending.code, proposed.diagnosis);
 }
 
 async function confirmFixCall($: EngineInterface, current: WorkflowFixWiring, code: string): Promise<string> {
@@ -146,7 +146,7 @@ async function confirmFixCall($: EngineInterface, current: WorkflowFixWiring, co
   if (pending !== proposal) return FIX_NOT_PENDING;
   const fetcher = await createDaemonFetcher($);
   // The offer is read again: a proposal cannot be confirmed once the daemon's offer has changed.
-  const inbox = await fetchInbox(fetcher, { repoRoot: null, sessionId: current.session.sessionId }).catch(() => ({ kind: "down" as const }));
+  const inbox = await fetchInbox(fetcher, { repoRoot: null, sessionId: current.session.sessionId, fixContract: SCOPED_STAGE_FIX_CONTRACT }).catch(() => ({ kind: "down" as const }));
   if (mine !== generation) return FIX_ENDED;
   if (inbox.kind === "off") return flagOff(proposal);
   if (inbox.kind !== "ok") return unreadable(inbox);
@@ -171,9 +171,10 @@ async function confirmFixCall($: EngineInterface, current: WorkflowFixWiring, co
 }
 
 /** What the confirmed call answers, in plain English. The daemon's own reason is passed on word for word. */
-function resultLine(proposal: PendingFix, answer: DaemonResult<{ status: string; phase: string | null; idempotent: boolean }>): string {
+function resultLine(proposal: PendingFix, answer: DaemonResult<HomeDispatchFixResult>): string {
   const { title, label, rounds } = proposal.offer;
   if (answer.kind === "ok") {
+    if (answer.value.receipt) return answer.value.receipt;
     const done = rounds === undefined ? `Ran "${label}" on "${title}"` : `Added ${rounds} repair round${rounds === 1 ? "" : "s"} to "${title}"`;
     const where = answer.value.phase ? `${answer.value.status}, in ${answer.value.phase}` : answer.value.status;
     return `${done}${answer.value.idempotent ? " (it had already run, so nothing more was applied)" : ""}. The run is now ${where}.`;

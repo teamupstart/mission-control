@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { LADDER_SUMMARY } from "./helpers/workflow-ladder.ts";
-import { workflowRunAttention } from "../src/shared/workflow-attention.ts";
+import { workflowRunAttention, type WorkflowRunWork } from "../src/shared/workflow-attention.ts";
 import { WORKFLOW_RUN_PHASE_STATUSES, blockedPhaseClause } from "../src/shared/workflow-lifecycle.ts";
 import { workflowRunAttentionSplit, workflowRunWaitsOnOperator, type WorkflowRunSummary } from "../src/shared/workflow.ts";
 import { UiConfigPatchSchema, UiConfigSchema } from "../src/shared/protocol.ts";
@@ -122,4 +122,31 @@ test("the workflow stall setting defaults to 15 minutes and accepts only whole m
     assert.equal(UiConfigPatchSchema.safeParse({ inbox: { workflowRuns: { stallMinutes } } }).success,
       stallMinutes === 5 || stallMinutes === 240);
   }
+});
+
+test("a running run stalls only without live work or when a step outlives its own limit", () => {
+  const run = { ...base, status: "running" as const };
+  const at = (now: number, work: WorkflowRunWork | null) => workflowRunAttention(run, { ...ctx, now, work: () => work });
+  const live = { live: true, progressAt: 20, overdueSince: null };
+  // Hours into one step, still healthy.
+  assert.equal(at(999_999, live), null);
+
+  // Nothing live: the clock counts from the last step to start or finish, not from the round.
+  const quiet = { ...live, live: false };
+  assert.equal(at(120, quiet), null);
+  assert.deepEqual(at(121, quiet), {
+    need: "stall", stopKey: "run:stall:running:persona_review:2", since: 20, cause: "waiting for review",
+  });
+
+  // Past its own limit: the usual interval first, then a stop that a progressing sibling cannot hide.
+  const overdue = { live: true, progressAt: 5_050, overdueSince: 5_000 };
+  assert.equal(at(5_100, overdue), null);
+  assert.deepEqual(at(5_101, overdue), {
+    need: "stall", stopKey: "run:stall:running:persona_review:2", since: 5_000,
+    cause: "a step has been past its time limit",
+  });
+
+  assert.equal(at(120, null)?.need, "stall");
+  assert.equal(workflowRunAttention({ ...run, status: "waiting_for_pr" }, { ...ctx, work: () => live })?.need, "stall",
+    "live work only answers for a running run");
 });

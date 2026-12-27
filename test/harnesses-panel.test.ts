@@ -101,7 +101,10 @@ function render(
     ? FEATURE_FLAGS_DEFAULTS
     : { ...FEATURE_FLAGS_DEFAULTS, overrides: { [GEMINI_INTEGRATION_FLAG_ID]: false } };
   return renderToStaticMarkup(
-    createElement(FeatureFlagsContext.Provider, { value: flags }, createElement(HarnessesPanel, { state, setup })),
+    createElement(FeatureFlagsContext.Provider, { value: flags }, createElement(HarnessesPanel, {
+      state,
+      setup: { view: setup && { ...setup, snapshotToken: "t" }, loading: false, error: null, refresh: async () => {} },
+    })),
   );
 }
 
@@ -376,23 +379,26 @@ test("the runtime control renders only for a harness with a driver and a choice 
   }
 });
 
-test("Pi's Agent SDK option stays disabled until both Pi and its extension are ready", () => {
-  for (const setup of [setupView(false, false), setupView(true, false), setupView(false, true)]) {
-    const html = render({}, {}, setup);
-    assert.match(
-      html,
-      /<option value="sdk" disabled="">Agent SDK \(recommended\)<\/option>/,
-    );
-    assert.match(html, /Install Pi and the Mission Control Pi extension in/);
+test("Pi SDK stays disabled and names what blocks it until Pi and its extension are ready", () => {
+  const disabled = /<option value="sdk" disabled="">Pi SDK<\/option>/;
+  for (const [cli, extension] of [[false, false], [true, false], [false, true]] as const) {
+    const html = render({}, {}, setupView(cli, extension));
+    assert.match(html, disabled);
+    assert.equal(html.includes("Setup did not find the Pi CLI."), !cli);
+    assert.equal(html.includes("The Mission Control Pi extension is not installed."), !extension);
     assert.match(html, /href="#\/settings\/setup"/);
+    assert.match(html, />Re-check<\/button>/);
   }
 
   const ready = render({}, {}, setupView(true, true));
-  assert.doesNotMatch(
-    ready,
-    /<option value="sdk" disabled="">Agent SDK \(recommended\)<\/option>/,
-  );
-  assert.doesNotMatch(ready, /Install Pi and the Mission Control Pi extension in/);
+  assert.match(ready, /<option value="sdk">Pi SDK<\/option>/);
+  assert.doesNotMatch(ready, /Pi SDK is unavailable|>Re-check<\/button>/);
+});
+
+test("a chosen Pi SDK is named as Pi's own, not as the Agent SDK", () => {
+  const html = render({ sessionRuntime: { pi: "sdk" } }, {}, setupView(true, true));
+  assert.match(html, /<option value="sdk" selected="">Pi SDK<\/option>/);
+  assert.match(html, /They run inside Mission Control on the Pi SDK/);
 });
 
 test("a fresh card shows the shipped runtime defaults", () => {

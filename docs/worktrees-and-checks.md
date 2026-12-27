@@ -1007,7 +1007,28 @@ that post cleanup IDs receive HTTP 409 and must refresh.
 including the observed registration and a next step. History survives dismissal, Inbox
 advancement, and daemon restarts. An unknown result means the daemon could not verify
 the outcome. Consult history before trying again. A check never estimates freed space,
-stops a session, clears a sibling checkout or lease, or schedules a retry.
+stops a session or clears a sibling checkout or lease.
+
+**Temporary failures.** A competing cleanup, a Git index lock or a timeout reading
+the index location can delay an otherwise verified check. The daemon never removes
+a lock. The same receipt records up to two more ordinary checks, due 30 seconds
+and two minutes after the first failure. **Retry now** uses the next one early.
+**Stop retries** and dismissal cancel future checks. A check already running
+still reports its result. The countdown runs locally. **Check again** refreshes
+evidence only. After exhaustion, choose **Check selected** to start a new sequence.
+
+The daemon persists ownership by physical directory and generation. Retention
+wakes its existing queue at the earliest deadline. A restart keeps the original
+deadlines. If both are past, only the second slot remains. Each check takes the
+Settings cleanup queue and repeats the owner and selection proofs. A changed
+checkout, local work, uncertain use, incomplete archive, failed inspection or
+permanent refusal ends the sequence. Interrupted claims require reconciliation.
+No retry can return a lease, remove a checkout, repair a record or publish a report.
+The history records individual checks, including those made before a stop.
+
+POST `retry` under the cleanup route takes the ordinary receipt's `requestId`,
+target `id`, `generation`, scheduled `slot` and action `retry` or `stop`.
+A duplicate or stale request reads the current receipt without using another slot.
 
 Both checks are read-only. **Local storage blocks removal even for empty
 folders.** Another process can replace the reviewed directory between the
@@ -1088,7 +1109,10 @@ An ordinary token cannot confirm force. A review with no eligible paths cannot e
 The daemon sets an in-memory retry pause marker for each eligible worktree generation
 in a force review. The marker expires after two minutes or ends sooner on cancellation,
 invalidation or completion. It prevents a second force review of the same generation.
-Ordinary retry scheduling does not yet use this marker.
+A review waits for a running check, then pauses scheduled retries before returning
+the review token. Cancel or expiry releases the pause without resetting the
+deadlines. Confirmation stops retries even for selected paths later skipped.
+A restart invalidates the review and never replays force.
 
 POST `execute` rechecks each approved position. Changes skip that path. A blocked path
 cannot join the batch later. For incomplete removal, Cleanup history shows what the
@@ -1109,9 +1133,40 @@ A capture covering multiple repositories keeps a case for each original source. 
 capture tracks only its selected repository. Each case shows whether Git still lists the
 checkout. If the parent or repository cannot be verified, the case says so. An unreadable
 preview cannot establish a clean checkout. Dismissal
-changes no files, leases, archive jobs or retry schedules. Use **Show in Inbox** under
+stops future Inbox retries for that occurrence and leaves files, leases, archive jobs and unrelated retention schedules alone. Use **Show in Inbox** under
 **Cleanup cases** in Worktrees to bring a case back. Worktrees pages through all cases,
 including dismissed ones. Inbox shows up to 128 at once and advances as cases leave.
+
+**Repair a missing native slot.** Use **Check again** to refresh the case without
+running cleanup. When a terminal task's quarantined slot is missing and Git has no
+registration, open **Review record repair**. Check the repository, path, slot,
+lease and task position. Cancel leaves them unchanged. **Repair record** clears
+the slot and the matching task checkout reference in one database transaction.
+It preserves the task outcome, other positions, terminal resources and archive
+obligations. It deletes no files and reports no freed bytes.
+
+For a task with multiple repositories, the next successful scan after repair
+can start a fresh [retention window](#task-worktree-retention) for the remaining
+checkouts. They may occupy disk space longer, even if they were nearly due for
+cleanup. The default window is seven days. Mission Control tracks activity
+across all of a task's checkouts together. Once one disappears, the old record
+cannot prove the others stayed unchanged. Later scans leave the new deadline
+in place as long as the remaining checkouts stay unchanged.
+
+Missing or changed parents, a changed pool marker, a remaining Git registration,
+an unverified terminal, a competing owner or a different task attempt block the
+repair. Restore access or resolve the conflicting use before checking again.
+Do not recreate an empty worktree or prune unrelated registrations. After an
+interruption, inspect **Cleanup history** and the current task and slot. An
+uncertain repair blocks further checkout cleanup. You can still follow
+[archive recovery](archives.md#recovering-a-missing-submission) for each
+outstanding archive ID. Publishing the verified copy leaves the uncertain
+repair on record.
+
+The single-target actions `repair` and `recover` use the same preview, cancel,
+execute and operation lookup routes with independent, non-interchangeable
+consent. Turning off either preview gate cancels open reviews and removes these
+controls. Existing holds and history survive rollback and restart.
 
 The daemon keeps revisioned observations in `worktree_cleanup_projection` separately from
 the original sweep history. Case identity and generation identify observations only.
@@ -2008,10 +2063,18 @@ Command did not run. The comparison reads both trees from objects in the main ch
 from the worktree, and measures from the merge base rather than the default branch's tip, so a
 lockfile the default branch changed after the branch was cut is not blamed on the change.
 
-**The check slot while claiming.** The daemon runs two check commands at once. An attempt whose
+**How many checks run at once.** The daemon runs at most `checkConcurrency` check commands at
+once across every run (Settings > Workflows > Check concurrency, default 2, range 1 to 16). A check
+beyond the limit is admitted, in the order it asked, as soon as the limit allows another to start. The limit is read live: a raise admits waiting checks within a second, and a
+lowering lets running checks finish before it holds new ones. A CodeRabbit review is not counted
+and takes no slot, because its work runs on the vendor's side. It is decided, run and retried
+without waiting for a slot, so a review skipped for a missing `.coderabbit.yaml` settles at once
+instead of queuing behind another run's test suite.
+
+**The check slot while claiming.** A counted check holds one of those slots. An attempt whose
 claim runs gives its check slot up for as long as the claim runs, and takes one again before
 anything else runs in its tree. A claim that may run for hours therefore never keeps another
-check queued, and a third check runs while two claim. A claim skipped on a matching fingerprint
+check queued, and another check runs while the others claim. A claim skipped on a matching fingerprint
 keeps its slot throughout. The order of the checks and the run-budget reservation taken before
 the lease are unchanged. A CodeRabbit review installs and runs nothing from the tree, so it takes
 its tree without a claim at all.

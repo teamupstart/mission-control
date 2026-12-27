@@ -137,7 +137,7 @@ export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
 export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
 export const INBOX_SCOUT_REPORTS_FLAG_ID = "inbox-scout-reports" as const;
 /**
- * The one owner of the Focused Inbox preview's id. Gates Inbox volume controls, the Inbox
+ * The one owner of the Focused Inbox flag's id (default-on). Gates Inbox volume controls, the Inbox
  * settings link, written detail previews for individual Replies and Reports, and matching Report
  * style guidance for newly started MCP children. See `docs/attention-and-alerts.md`.
  */
@@ -310,17 +310,17 @@ export const FEATURE_FLAGS = [
     id: INBOX_SCOUT_REPORTS_FLAG_ID,
     label: "Scout reports in Inbox",
     description: "Let sessions send archived scouts to Reports. Read scout evidence and attached documents inline or expand them for more space.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can allow sessions to send scout archives to the Inbox.",
-    keywords: ["inbox", "reports", "scouts", "archive", "evidence", "preview"],
+    keywords: ["inbox", "reports", "scouts", "archive", "evidence"],
   },
   {
     id: FOCUSED_INBOX_FLAG_ID,
     label: "Focused Inbox",
     description: "Control Inbox volume and written detail in one place, with concise previews for Replies and Reports and matching Report writing guidance for new sessions.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can enable Focused Inbox because it changes Report writing guidance for future sessions.",
-    keywords: ["inbox", "focused", "written detail", "concise", "detailed", "preview", "reports", "replies", "quiet", "noise"],
+    keywords: ["inbox", "focused", "written detail", "concise", "detailed", "reports", "replies", "quiet", "noise"],
   },
   {
     id: INBOX_DIRECT_ANSWERS_FLAG_ID,
@@ -604,7 +604,7 @@ export const FEATURE_FLAGS = [
   {
     id: GUIDANCE_MATCHING_FLAG_ID,
     label: "Guidance matching",
-    description: "Review in setup which shared guidance a repository matches. Saved choices are not applied while this is off.",
+    description: "Review in setup which shared guidance a repository matches. Saved choices are not applied while off.",
     stage: "preview",
     sessionSetting: "Lets setup read a repository's tracked files to propose matches and save choices in it.",
     keywords: ["guidance", "matching", "catalog", "setup", "decisions"],

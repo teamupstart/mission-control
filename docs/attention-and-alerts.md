@@ -204,8 +204,8 @@ The tool returns at once so the agent can carry on.
   [send a scout to Reports](archives.md#send-a-scout-to-inbox). Select it under **To read**
   to see the sandboxed page inline. Follow a captured link or use **Report and evidence**
   to switch files, including Markdown companions. **Expand report** opens a larger reader.
-  The preview also shows attached HTML and Markdown documents inline. Turning it off hides
-  the previews and preserves read state. **Open archive** still takes you to the saved scout.
+  The flag, on by default, also shows attached HTML and Markdown documents inline. Turning it off
+  under **Advanced** hides the previews and preserves read state. **Open archive** still takes you to the saved scout.
 - A report stays in **to read** until you press **Mark read**, reply to it, or start a follow-up
   task from it that is dispatched. Opening it, opening its document, publishing it, or opening
   the inbox does not clear it; Mission
@@ -801,11 +801,11 @@ tab and in the Inbox mark's neutral unread-reports badge; use the Reports catego
 inbox. So on the first open after the upgrade that made the flag default-on, the unread reports of
 agents you had muted are listed again; dismiss them, or turn the Reports category off.
 
-### Focused Inbox (preview)
+### Focused Inbox
 
-Turn on **Focused Inbox** (`focused-inbox`) in **Settings > Feature flags** to manage Inbox volume
-and written detail from one place while keeping ordinary conversation answers and spoken answer
-length independent.
+**Focused Inbox** (`focused-inbox`) is on by default. It manages Inbox volume and written detail
+from one place while keeping ordinary conversation answers and spoken answer length independent.
+To turn it off, use **Settings > Feature flags > Advanced**.
 
 - **Quick access and return.** The Inbox header shows an **Inbox settings** button in both the
   title-bar and legacy Inbox layouts. Clicking it opens **Settings > Inbox** and offers **Return

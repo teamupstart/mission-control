@@ -368,8 +368,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The Pi row in GET /api/setup/checks names "the Pi SDK runtime" instead of "Pi's Agent SDK runtime".
   // The check concurrency setting adds `checkConcurrency: 2` to GET and PUT /api/workflows/config.
   // Guidance matching's setup tools add POST /mcp/guidance-setup/read and /save (401 without the MCP token).
+  // Focused Inbox is default-on: GET /api/reports/guidance adds `style` and `writtenDetail`, GET
+  // /api/llm/status lists `inbox-summary`, and POST /api/reports/:id/read-with-reply answers in the
+  // default build instead of 404.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "6cea43abba94e89b4aeb827a06b2211b11075a3bf481dda215e4b4e7127d1439");
+    "4d158904ee5b364a4b7654fe5c2f4748ca27c987ac5f54f1f6101e71b8abfc97");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -61,6 +61,7 @@ import { copilotCaller, missionMcpCredential, systemResidentCredential } from ".
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
+import { registerGuidanceSetupRoutes } from "./shaping/guidance/routes.ts";
 import type { SpokenChoice } from "./voice/conversation-questions.ts";
 import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/routes.ts";
 import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
@@ -11049,6 +11050,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // Task shaping, behind its preview flag. See docs/task-shaping.md.
   registerShapingRoutes(app, { taskById: (id) => tasks.get(id) ?? tasks.getDurable(id) });
+  // The setup skill's guidance tools, behind the guidance matching preview flag. See docs/task-shaping.md.
+  registerGuidanceSetupRoutes(app, { registry, authed });
 
   // Voice addressing, behind its preview flag. See docs/voice.md.
   // An intent card is answered in a dashboard text box by the operator, never by voice.

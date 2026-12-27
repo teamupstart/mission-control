@@ -459,6 +459,12 @@ private final class ConversationTap {
     }
 }
 
+/// Polls until the condition holds, for up to 10 s. A fixed count of 5 ms sleeps runs out on a loaded machine.
+@MainActor private func waitUntil(_ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(10)
+    while !condition() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+}
+
 @MainActor final class ConversationPlaybackTests: XCTestCase {
     private func makeDaemon() throws -> Daemon {
         final class OnsetProtocol: URLProtocol {
@@ -566,16 +572,18 @@ private final class ConversationTap {
         let player = TestPlayer()
         var release: CheckedContinuation<Void, Never>?
         var stops: [PlaybackInterruption] = []
+        // Physical receipts read this pinned clock, so playback starts as the fed audio ends, as it does when idle.
+        var clock = uptimeUs()
         let playback = Playback(player: player, fetch: { _ in
             await withCheckedContinuation { release = $0 }
             batch.reference = []
             return Data()
         }, report: { _, event in
             if let stop = event.interruption { stops.append(stop) }
-        })
+        }, now: { clock })
         playback.began = batch.playbackBegan
         playback.finished = batch.playbackFinished
-        let openingTime = uptimeUs() - 260_000
+        let openingTime = clock - 260_000
         let initial = (0..<4).flatMap { tone(170 + Double($0) * 11) }
         if let ordinaryGrant {
             let current = Capture(ordinaryGrant, daemon: daemon)
@@ -603,17 +611,18 @@ private final class ConversationTap {
             XCTAssertEqual(grant, batch.revision)
             return tap.mic
         }
-        for _ in 0..<100 where release == nil { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitUntil { release != nil }
         let fetch = try XCTUnwrap(release)
-        tap.base = uptimeUs() - 160_000
+        tap.base = clock - 160_000
         let opening = (0..<8).flatMap { tone(145 + Double($0 % 6) * 9) }
         try tap.feed(8, speech: true)
         XCTAssertTrue(detected.isEmpty)
         XCTAssertNil(tap.mic.preview)
         fetch.resume()
-        for _ in 0..<100 where playback.physical == nil { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitUntil { playback.physical != nil }
         let start = try XCTUnwrap(playback.physical?.startedUs)
         try await Task.sleep(for: .milliseconds(125))
+        clock += 125_000
         try tap.feed(6, speech: true)
         let onset = try XCTUnwrap(detected.first)
         let carried = ordinaryGrant == "ordinary"
@@ -667,6 +676,8 @@ private final class ConversationTap {
         player.delayStop = delayStop
         var reports: [NSDictionary] = []
         var startPending = false
+        // Physical receipts read this pinned clock, so stop receipts and the echo tail line up with the fed audio.
+        var clock = uptimeUs()
         let playback = Playback(player: player, fetch: { _ in Data() }, report: { id, event in
             if event.type == "started", stallStart {
                 startPending = true
@@ -681,11 +692,11 @@ private final class ConversationTap {
             let response = try await daemon.reportPlayback(id, event)
             XCTAssertEqual(response.http.url?.path, "/voice/speech/jobs/line/events")
             reports.append(try XCTUnwrap(JSONSerialization.jsonObject(with: response.data) as? NSDictionary))
-        })
+        }, now: { clock })
         playback.began = batch.playbackBegan
         playback.finished = batch.playbackFinished
         try await playback.apply(.audioPart(id: "line", durationMs: 1000, part: 2, last: true), conversation: batch.conversation)
-        for _ in 0..<100 where reports.isEmpty && !startPending { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitUntil { !reports.isEmpty || startPending }
         XCTAssertEqual(startPending, stallStart)
         let start = try XCTUnwrap(playback.physical?.startedUs)
         let physical: [String: Any] = ["generation": generation, "grant": grant, "part": 2, "startedUs": start]
@@ -693,6 +704,7 @@ private final class ConversationTap {
         XCTAssertEqual(reports, expectedStarts)
         tap.base = start + 1000
         try await Task.sleep(for: .milliseconds(250))
+        clock += 250_000
         try tap.feed(2)
         try tap.feed(10, speech: true)
         let phrase = try XCTUnwrap(tap.mic.preview)
@@ -700,7 +712,7 @@ private final class ConversationTap {
         XCTAssertEqual(detected, [phrase.speechStartHostUs])
         XCTAssertEqual(phrase.samples.count, 12 * 320)
         XCTAssertFalse(player.stopped)
-        var before = uptimeUs()
+        var before = clock
         XCTAssertTrue(batch.overlapOnset(onset, player: playback))
         XCTAssertTrue(player.stopped)
         if delayStop {
@@ -708,15 +720,16 @@ private final class ConversationTap {
             XCTAssertNil(daemon.pendingOnset(revision: grant))
             // Advance past the echo tail a provisional stop would have started.
             try await Task.sleep(for: .milliseconds(240))
-            let pendingFrame = Int((uptimeUs() - tap.base) / 20_000)
+            clock += 240_000
+            let pendingFrame = Int((clock - tap.base) / 20_000)
             try tap.feed(pendingFrame - 12)
             try tap.feed(1) { _ in echo }
             XCTAssertEqual(tap.mic.preview.map { Array($0.samples.suffix(320)) }, tone(0))
             XCTAssertEqual(reports, expectedStarts)
-            before = uptimeUs()
+            before = clock
             player.finish?("stopped")
         }
-        let after = uptimeUs()
+        let after = clock
         if delayStop {
             XCTAssertEqual(daemon.pendingOnset(revision: grant), onset)
             try tap.feed(1) { _ in echo }
@@ -864,6 +877,9 @@ private final class ConversationTap {
         var reports: [NSDictionary] = []
         var betweenParts = false
         var startPending = false
+        // Physical receipts read this pinned clock, so part 2 always starts 100 ms after part 1 as the fed
+        // audio's timestamps assume. On a loaded machine the real gap could exceed the lead-in window.
+        var clock = uptimeUs()
         let playback = Playback(player: player, fetchPart: { _, _ in
             batch.reference = []
             return Data()
@@ -882,26 +898,26 @@ private final class ConversationTap {
             XCTAssertEqual(response.http.url?.path, "/voice/speech/jobs/line/events")
             reports.append(try XCTUnwrap(JSONSerialization.jsonObject(with: response.data) as? NSDictionary))
             betweenParts = true
-        })
+        }, now: { clock })
         playback.began = batch.playbackBegan
         playback.finished = batch.playbackFinished
         try await playback.apply(.audioPart(id: "line", durationMs: 80, part: 1, last: false), conversation: batch.conversation)
-        for _ in 0..<100 where reports.isEmpty && !startPending { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitUntil { !reports.isEmpty || startPending }
         XCTAssertEqual(startPending, stallStart)
         let start = try XCTUnwrap(playback.physical?.startedUs)
         tap.base = start + 1000
         try tap.feed(4, speech: true)
         XCTAssertNil(tap.mic.preview)
         try await Task.sleep(for: .milliseconds(85))
-        let before = uptimeUs()
+        clock += 85_000
+        let finishedAt = clock
         player.finish?("finished")
-        let after = uptimeUs()
-        for _ in 0..<100 where !betweenParts { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitUntil { betweenParts }
         XCTAssertTrue(betweenParts)
         XCTAssertEqual(reports.count, stallStart ? 1 : 2)
         let finish = try XCTUnwrap(reports.last?["finished"] as? NSDictionary)
         let time = try XCTUnwrap(finish["finishedUs"] as? Int64)
-        XCTAssertTrue((before...after).contains(time))
+        XCTAssertEqual(time, finishedAt)
         let physical: [String: Any] = ["part": 1, "grant": "grant", "generation": "call", "startedUs": start, "finishedUs": time]
         XCTAssertEqual(reports.last, ["type": "part-ended", "part": 1, "finished": physical] as NSDictionary)
         XCTAssertEqual(playback.physical?.finishedUs, time)
@@ -920,10 +936,13 @@ private final class ConversationTap {
         XCTAssertFalse(batch.continuePlayback(call(3)))
         XCTAssertTrue(batch.continuePlayback(call(2)))
         if startNext {
+            clock += 15_000
             try await playback.apply(.audioPart(id: "line", durationMs: 1000, part: 2, last: true), conversation: batch.conversation)
-            for _ in 0..<100 where reports.last?["type"] as? String != "started" { try await Task.sleep(for: .milliseconds(5)) }
+            try await waitUntil { reports.last?["type"] as? String == "started" }
+            XCTAssertEqual(playback.physical?.part, 2)
         }
         try await Task.sleep(for: .milliseconds(120))
+        clock += 120_000
         try tap.feed(6, speech: true)
         let phrase = try XCTUnwrap(tap.mic.preview)
         let onset = phrase.speechStartHostUs

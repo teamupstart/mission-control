@@ -679,6 +679,12 @@ call responsive under load. Workflow check supervisors and background Git reader
 lower background priority (`taskpolicy -b`) to leave CPU time for voice transcription and synthesis.
 The policies apply when a process starts. Relaunch existing sessions to pick up the change.
 
+Builds and tests that a session starts inherit its utility priority and can run on the performance
+cores. The Mac voice listener therefore runs speech recognition at user-interactive priority, above
+that work. If dictation still feels slow while sessions are busy, look in `daemon.log` for
+`event=phrase-decoded` lines (see [Voice](voice.md)). Small `decodeMs` values on a late message point at
+the POST or the daemon after recognition; large ones mean the recognition call itself was slow.
+
 To compare performance without either policy, restart Mission Control with
 `MISSION_DISABLE_BACKGROUND_QOS=1` (see [Configuration](configuration.md)).
 If macOS lacks or denies a particular mode, Mission Control launches those processes

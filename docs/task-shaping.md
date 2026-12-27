@@ -1717,8 +1717,9 @@ separate file from the flat `.agents/repo-facts.json`, which setup never writes.
   shows as not reviewed.
 - Neither an existing flat facts file nor a timestamp in it can expire, seed or overwrite a
   decision, and only the reviewed description reaches the evidence.
-- `reviewed_release` is the last release whose new and changed nodes were all answered. A save that
-  leaves one unanswered keeps the earlier release, so that node shows as new or changed again next time.
+- `reviewed_release` is the last release whose new nodes all have an answer and whose changed nodes
+  were all re-answered in the save that advanced it. A save that leaves one open keeps the earlier
+  release, so that node shows as new or changed again next time.
 - Choices are recorded but not applied at launch yet. Setup says so when it saves them.
 - To roll back, switch the flag or the integration off. Both files stay as they are, so the saved
   choices are retained. They take effect at launch only once a later phase applies them, and then

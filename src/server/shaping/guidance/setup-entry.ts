@@ -235,8 +235,16 @@ export async function guidanceSetupSave(checkout: SetupCheckout, input: Guidance
       // The last reviewed release moves forward only when this save answers every node the release added or
       // changed since it. Otherwise those nodes must still show as new or changed on the next review.
       const previous = await readCatalogRelease(connection.call, selector.setting, discovered.discovery, current.reviewed_release, signal);
-      const needing = previous.ok ? [...diffGuidanceReleases(previous.release, read.release).added, ...diffGuidanceReleases(previous.release, read.release).changed].filter((id) => ids.has(id)) : null;
-      const covered = needing !== null && needing.every((id) => Object.hasOwn(applied.ok ? applied.file.decisions : {}, id));
+      let covered = false;
+      if (previous.ok && applied.ok) {
+        const diff = diffGuidanceReleases(previous.release, read.release);
+        // A new node is answered when the file holds an answer for it, so partial saves accumulate. A changed
+        // node already had an answer under its old criteria, so only an answer given in this save counts.
+        const answers = applied.file.decisions;
+        const answeredNew = diff.added.filter((id) => ids.has(id)).every((id) => Object.hasOwn(answers, id));
+        const answeredChanged = diff.changed.filter((id) => ids.has(id)).every((id) => Object.hasOwn(input.set ?? {}, id));
+        covered = answeredNew && answeredChanged;
+      }
       if (!covered) applied = applyGuidanceDecisionChanges(current, { ...review, advanceRelease: false }, changes);
     }
     if (!applied.ok) return { saved: false, kind: "invalid", reason: applied.reason };

@@ -626,8 +626,9 @@ go on to step 7.
    the `decisions.digest` from the read, the confirmed `set` and `remove`, and the
    `description` if it changed. Never write `.agents/guidance-decisions.json` yourself. A
    refusal changes nothing: report its reason, and offer to read again. The saved review release moves
-   forward only when this save answers every node marked `new` or `changed`: a node left
-   unanswered shows again as new or changed on the next review. After a save, tell
+   forward only when the file holds an answer for every node marked `new` and this save
+   re-answers every node marked `changed`: a node left unanswered shows again as new or changed on
+   the next review. After a save, tell
    the user the choices are recorded and are not applied at launch yet. When
    `decisions.state` is `invalid`, do not save: report its reason, and leave the file.
    Cancelled, conflicting and partly read reviews write nothing.

@@ -938,5 +938,5 @@ test("the guidance review treats every coverage gap, including unreadable inputs
 
 test("the review step says the reviewed release advances only when every new or changed node is answered", () => {
   const review = flat(section("## 6. Review guidance matches (only when the integration is configured)"));
-  assert.ok(review.includes("The saved review release moves forward only when this save answers every node marked `new` or `changed`"));
+  assert.ok(review.includes("The saved review release moves forward only when the file holds an answer for every node marked `new` and this save re-answers every node marked `changed`"));
 });

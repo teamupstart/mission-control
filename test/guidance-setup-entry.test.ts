@@ -375,6 +375,17 @@ test("the last reviewed release advances only when the save answers every node t
   assert.ok(second.saved && second.changed);
   const afterSecond = await readDecisions(target.checkout);
   assert.ok(afterSecond.state === "valid" && afterSecond.file.reviewed_release === "v1.1.0");
+  // A changed node's old answer does not count: answering only the new node leaves the release behind.
+  const changedOnly = checkout({ [DECISIONS]: decisionsText({ "technology/service/rest/go": true }, "v1.0.0") });
+  const partial = await guidanceSetupSave(changedOnly, { ...SAVE, expectedDigest: (await readDecisions(changedOnly.checkout)).digest, set: { "business-domain/billing": true } }, deps);
+  assert.ok(partial.saved && partial.changed);
+  const afterPartial = await readDecisions(changedOnly.checkout);
+  assert.ok(afterPartial.state === "valid" && afterPartial.file.reviewed_release === "v1.0.0", "go changed and was not re-answered in this save");
+  // Re-answering the changed node in a later save, together with the new one already saved, advances it.
+  const rest = await guidanceSetupSave(changedOnly, { ...SAVE, expectedDigest: afterPartial.digest, set: { "technology/service/rest/go": true } }, deps);
+  assert.ok(rest.saved);
+  const afterRest = await readDecisions(changedOnly.checkout);
+  assert.ok(afterRest.state === "valid" && afterRest.file.reviewed_release === "v1.1.0");
   // A first save has no earlier review to cover, so it records the release it was made against.
   const fresh = checkout();
   const created = await guidanceSetupSave(fresh, { ...SAVE, expectedDigest: "absent", set: { "technology/service/rest/java": false } }, deps);

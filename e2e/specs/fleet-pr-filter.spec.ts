@@ -1,8 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { writeGhPullRequests } from "../fixtures/fake-agents.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test } from "../fixtures/test.ts";
 
@@ -47,6 +49,14 @@ async function dispatch(page: Page, daemon: DaemonHandle): Promise<SessionRow> {
 
 async function announcePullRequest(daemon: DaemonHandle, session: SessionRow): Promise<void> {
   const token = readFileSync(join(daemon.home, "token"), "utf8").trim();
+  // The fake GitHub has to know the pull request too: otherwise the daemon's next poll finds
+  // none and drops it from the session, and the assertions below race that poll.
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: session.cwd, encoding: "utf8" }).trim();
+  git("switch", "-c", "feat/searchable-pr");
+  writeGhPullRequests(daemon.home, [{
+    cwd: session.cwd, number: PR_NUMBER, url: PR_URL, state: "OPEN", createdAt: new Date().toISOString(),
+    mergedAt: null, headRefOid: git("rev-parse", "HEAD"), headRefName: "feat/searchable-pr",
+  }]);
   const response = await fetch(`${daemon.baseURL}/hooks/Stop`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-harness-token": token },

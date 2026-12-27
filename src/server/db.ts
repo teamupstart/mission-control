@@ -593,7 +593,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 182: Ordinary worktree cleanup requests and their ordered per-target receipts.
 // 183: Run-scoped stage exception receipts and nullable execution failure classification.
 // 184: Missing-source holds and revision-bound submission digests on archive capture jobs.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 184;
+// 185: Active ownership of bounded ordinary cleanup retries.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 185;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -7083,6 +7084,18 @@ function migrate(d: DatabaseSync): void {
       UNIQUE(request_id, target_id)
     );
     CREATE INDEX IF NOT EXISTS idx_cleanup_targets ON worktree_cleanup_targets(target_id);
+
+    CREATE TABLE IF NOT EXISTS worktree_cleanup_retries (
+      physical TEXT NOT NULL,
+      generation TEXT NOT NULL,
+      request_id TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      occurrence TEXT NOT NULL,
+      PRIMARY KEY(physical, generation),
+      UNIQUE(request_id, target_id),
+      FOREIGN KEY(request_id, target_id) REFERENCES worktree_cleanup_targets(request_id, target_id) ON DELETE CASCADE
+    );
 
     CREATE TABLE IF NOT EXISTS worktree_cleanup_projection (
       singleton INTEGER PRIMARY KEY CHECK(singleton = 1),

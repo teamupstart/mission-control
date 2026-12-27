@@ -29,7 +29,7 @@ import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts
 import { workflowPublicationTree } from "@shared/workflow-publication.ts";
 import { CodeRabbitReviewSummarySchema } from "@shared/protocol.ts";
 import { resolveCodeRabbitComparison } from "./coderabbit.ts";
-import { codeRabbitReviewIsClean, PERSONA_TURN_LIMIT, defaultWorkflowCommandMaxRuns, emptyWorkflowCommandView } from "@shared/workflow.ts";
+import { checkTakesSlot, codeRabbitReviewIsClean, PERSONA_TURN_LIMIT, defaultWorkflowCommandMaxRuns, emptyWorkflowCommandView } from "@shared/workflow.ts";
 import { personaReviewInput, personaReviewInputDigest, personaContractViolation } from "./persona-contract.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { operatorAnswersDigest } from "./operator-answers.ts";
@@ -1284,9 +1284,15 @@ export class WorkflowEngine {
         // inside `runAttempt`. This gate wraps the whole attempt, so an inner check limiter
         // would still have made every waiting and running check occupy one of the three
         // tool-less model-review slots, which is exactly what a separate budget is for.
+        //
+        // A CodeRabbit review is no member of the check budget at all: its work runs on the
+        // vendor's side, so it neither needs one of the local build slots to be decided nor
+        // holds one while it runs. It takes the direct branch below, never the review
+        // limiter - `checkLimitHeld` false alone would route it there.
         const skipCheckLimit = resolved && target?.kind === "check"
-          && !(target.slot === "inspector" && this.store.hasInspectorReservation(attempt.id))
-          && this.checkBudgetAlreadySpent(resolved.run, target);
+          && (!checkTakesSlot(target.slot)
+            || (!(target.slot === "inspector" && this.store.hasInspectorReservation(attempt.id))
+              && this.checkBudgetAlreadySpent(resolved.run, target)));
         const checkLimitHeld = target?.kind === "check" && !skipCheckLimit;
         // The held check slot goes to the attempt, which gives it up while a dependency claim
         // runs and takes one again before its Command spawns.
@@ -2256,7 +2262,10 @@ export class WorkflowEngine {
       ...baseDeps,
       execute: (request: Parameters<NonNullable<CheckRunDeps["execute"]>>[0]) => {
         const execute = () => baseDeps.execute!({...request, signal: shutdown});
-        return checkLimitHeld ? execute() : gated(execute);
+        // The fallback slot is for a check that did not arrive holding one. A CodeRabbit review
+        // never takes one, so its executor must not either: it would show as running while
+        // it waited behind the same builds it was exempted from.
+        return checkLimitHeld || !checkTakesSlot(node.slot) ? execute() : gated(execute);
       },
     } : baseDeps;
 

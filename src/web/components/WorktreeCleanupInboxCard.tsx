@@ -154,6 +154,8 @@ export function WorktreeCleanupInboxCard({
   const caseCount = visibleCases > state.issues.length ? `${state.issues.length} of ${visibleCases} cases`
     : `${visibleCases} ${visibleCases === 1 ? "case" : "cases"}`;
   const checks = useCleanupChecks(state, inspect, busy !== null, checking => setBusy(checking ? "cleaning" : null));
+  const allWaiting = checks.waitingTip(cleanableIds);
+  const selectedWaiting = checks.waitingTip(selectedCleanableIds);
 
   const canAsk = question.trim().length > 0 && busy === null && state.issues.length > 0;
   const latestQa = state.qaHistory.at(-1) ?? null;
@@ -244,8 +246,8 @@ export function WorktreeCleanupInboxCard({
           ) : null,
         ]}
         actions={<>
-          {inspect && <Tooltip label="Check all unlocked cases on this page without removing files">
-            <button className="btn btn-ghost" type="button" disabled={busy !== null || !cleanableIds.length}
+          {inspect && <Tooltip label={allWaiting ?? "Check all unlocked cases on this page without removing files"}>
+            <button className="btn btn-ghost" type="button" disabled={busy !== null || !cleanableIds.length || allWaiting !== null}
               onClick={() => void checks.run(cleanableIds)}>Check all displayed ({cleanableIds.length})</button>
           </Tooltip>}
           {dismissButton}
@@ -435,8 +437,9 @@ export function WorktreeCleanupInboxCard({
               <button className="btn" type="button" disabled={busy !== null || !selectedCleanableIds.length}
                 onClick={() => onDismissCases?.(selectedCleanableIds)}>Dismiss selected ({selectedCleanableIds.length})</button>
             </Tooltip>
-            <Tooltip label="Recheck selected cases and save the results without removing files">
-              <button className={canAsk ? "btn" : "btn btn-primary"} type="button" disabled={busy !== null || !selectedCleanableIds.length}
+            <Tooltip label={selectedWaiting ?? "Recheck selected cases and save the results without removing files"}>
+              <button className={canAsk ? "btn" : "btn btn-primary"} type="button"
+                disabled={busy !== null || !selectedCleanableIds.length || selectedWaiting !== null}
                 onClick={() => void checks.run(selectedCleanableIds)}>Check selected ({selectedCleanableIds.length})</button>
             </Tooltip>
           </ForceCleanup>

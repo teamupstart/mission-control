@@ -133,6 +133,7 @@ follow the dashboard's feature and build gates.
 | `foreman-intent-changes` | 3 | Status | Intent changes applied without the operator's click, behind the `editable-intent` flag. Revert goes through the session's intent edit route |
 | `workflow-live-delivery` | 3 | Protected | Workflow policy `liveEnabled` requires operator arming |
 | `workflow-judge-passes` | 2 | Read/write | Workflow policy `skipPassedJudges` |
+| `workflow-check-concurrency` | 2 | Read/write | Workflow policy `checkConcurrency` (1 to 16, default 2). It applies to a running daemon within a second and never stops a check already running. |
 | `workflow-allowlist` | 3 | Protected | Workflow policy `repoAllowlist` grants execution |
 | `workflow-auto-trust` | 3 | Protected | Workflow policy `autoTrustRepos` grants execution in every repository a Claude Code home session starts in |
 | `workflow-test-evidence` | 3 | Status | Workflow test proof readiness, no preference |

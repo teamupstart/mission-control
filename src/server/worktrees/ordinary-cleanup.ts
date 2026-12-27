@@ -1,19 +1,23 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   ForceLoss, WORKTREE_CLEANUP_ISSUE_LIMIT, ordinaryCleanupBlocker, parseCleanupIssueId, type CleanupPreviewRequest, type CleanupExecutionRequest,
-  type CleanupReview, type CleanupTargetResult, type RecoveryIssue,
+  type CleanupRetryControl, type CleanupReview, type CleanupTargetResult, type RecoveryIssue,
 } from "@shared/worktree-automatic-cleanup.ts";
+import { ordinaryGitBlocker } from "./cleanup-preview-facts.ts";
+import { pauseRetry, resumeRetry } from "./cleanup-retry-policy.ts";
+import { inTransaction } from "../db.ts";
 import { ArchiveCaptureStore } from "../archives/capture-store.ts";
 import type { ArchiveManager } from "../archives/manager.ts";
 import { taskOwner } from "./owners.ts";
 import type { pinEmptyLeftover } from "./empty-leftover.ts";
 import type { WorktreeSweep } from "./automatic-cleanup.ts";
 import {
+  activeRetries, claimRetry, saveRetry, settleRetry, recordOrdinaryFailure, stopRetries, type RetryOwner,
   unresolvedCleanup, acceptCleanup, cleanupRequest, cleanupReceipt, finishCleanup, recordCleanupTarget,
 } from "./cleanup-receipts.ts";
 import { WorktreeOperationError, type WorktreeOperationsService } from "./operations.ts";
 import { forceBlocker, forceOwners, removeReviewed, type ForceOwners, type ForcePin } from "./force-removal.ts";
-import { pauseCleanupRetries, reserveWorktreeCleanup } from "./use-reservation.ts";
+import { cleanupRetryPaused, pauseCleanupRetries, reserveWorktreeCleanup, worktreeCleanupReserved, worktreeUseReserved } from "./use-reservation.ts";
 
 interface Prepared {
   resources: DisposableStack;
@@ -46,8 +50,155 @@ export class OrdinaryCleanup {
     private readonly archives?: ArchiveManager,
   ) {
     sweep.onCleanupInvalidated(() => {
+      this.disableRetries();
       for (const id of this.prepared.keys()) this.release(id);
     });
+  }
+
+  private rearm?: () => void;
+  // The operations queue admits one claim at a time. Settle an abandoned
+  // claim before admitting another, without repeating the checkout check.
+  private interrupted?: { requestId: string; id: string; dueAt: number };
+
+  connectRetries(rearm: () => void) {
+    this.rearm = rearm;
+    if (!this.enabled() || !this.sweep.recoveryEnabled()) this.disableRetries();
+    rearm();
+  }
+
+  private disableRetries() {
+    if (inTransaction(() => stopRetries(() => true, "disabled"))) this.rearm?.();
+  }
+
+  nextRetry() {
+    if (this.interrupted) return this.interrupted.dueAt;
+    let next: number | null = null;
+    for (const { retry } of activeRetries()) {
+      if (!retry.paused && retry.dueAt !== null && (next === null || retry.dueAt < next)) next = retry.dueAt;
+    }
+    return next;
+  }
+
+  private changedRetries() {
+    this.rearm?.();
+    this.sweep.receiptsChanged();
+  }
+
+  private pauseScheduled(held: Prepared) {
+    const includes = (review: Prepared, row: RetryOwner) => review.selection.action !== "ordinary" &&
+      review.review.targets.some(t => t.generation === row.target.generation);
+    const paused = activeRetries().filter(row => includes(held, row));
+    if (!paused.length) return;
+    const newlyPaused = inTransaction(() => {
+      let changed = false;
+      for (const row of paused) {
+        const retry = pauseRetry(row.retry);
+        if (retry === row.retry) continue;
+        saveRetry(row, retry);
+        changed = true;
+      }
+      return changed;
+    });
+    held.resources.defer(() => {
+      const current = activeRetries().filter(row => row.retry.paused &&
+        paused.some(p => p.requestId === row.requestId && p.target.id === row.target.id) &&
+        ![...this.prepared.values()].some(other => includes(other, row)));
+      if (!current.length) return;
+      inTransaction(() => {
+        for (const row of current) {
+          const fresh = this.sweep.cleanupTarget(row.target.id);
+          const sameCase = fresh?.recovery.generation === row.target.generation &&
+            fresh.recovery.occurrence === row.occurrence;
+          saveRetry(row, resumeRetry(row.retry, sameCase));
+        }
+      });
+      this.changedRetries();
+    });
+    if (newlyPaused) this.changedRetries();
+  }
+
+  private reconcileInterrupted() {
+    if (!this.interrupted) return;
+    const { requestId, id } = this.interrupted;
+    try {
+      settleRetry(requestId, id, null, this.now());
+    } catch (error) {
+      this.deferReconciliation(requestId, id);
+      throw error;
+    }
+    this.interrupted = undefined;
+    this.changedRetries();
+  }
+
+  private deferReconciliation(requestId: string, id: string) {
+    this.interrupted = { requestId, id, dueAt: this.now() + 5_000 };
+    this.rearm?.();
+  }
+
+  async runDueRetries() {
+    // A disabled gate stops new checks but must not strand a previous claim.
+    if (this.interrupted) await this.operations.exclusive(async () => this.reconcileInterrupted());
+    if (!this.enabled() || !this.sweep.recoveryEnabled()) return this.disableRetries();
+    const now = this.now();
+    for (const [id, item] of this.prepared) {
+      if (item.review.expiresAt <= now) this.release(id);
+    }
+    for (const { requestId, target, retry } of activeRetries()) {
+      if (retry.paused || retry.dueAt === null || retry.dueAt > now) continue;
+      await this.control({ requestId, id: target.id, generation: target.generation, slot: retry.slot, action: "retry" });
+    }
+  }
+
+  async control(request: CleanupRetryControl) {
+    const matches = (row: RetryOwner) => row.requestId === request.requestId && row.target.id === request.id &&
+      row.target.generation === request.generation && row.retry.slot === request.slot;
+    if (request.action === "stop") {
+      // Stops need not wait for an already claimed check. Settlement reads the
+      // current receipt again so that a concurrent stop always wins.
+      if (inTransaction(() => stopRetries(matches, "stopped"))) this.changedRetries();
+    } else {
+      const receipt = await this.operations.exclusive(async () => {
+        this.reconcileInterrupted();
+        if (!this.enabled() || !this.sweep.recoveryEnabled()) return this.disableRetries();
+        const epoch = this.sweep.cleanupEpoch;
+        const row = inTransaction(() => {
+          const owner = activeRetries().find(matches);
+          if (!owner || cleanupRetryPaused(owner.target.generation)) return null;
+          return claimRetry(owner, this.now());
+        });
+        if (!row) return;
+        let finished;
+        try {
+          const result = await this.checkClaim(row, epoch);
+          finished = settleRetry(request.requestId, request.id, result, this.now());
+        } catch (error) {
+          this.deferReconciliation(request.requestId, request.id);
+          throw error;
+        }
+        this.changedRetries();
+        return finished;
+      });
+      if (receipt) return receipt;
+    }
+    return cleanupReceipt(request.requestId);
+  }
+
+  private async checkClaim(row: RetryOwner, epoch: number) {
+    this.changedRetries();
+    const { target, revision } = row;
+    const live = () => this.sweep.cleanupEpoch === epoch && this.enabled() && this.sweep.recoveryEnabled();
+    try {
+      await this.sweep.revalidateAttention();
+      const issue = this.sweep.cleanupTarget(target.id);
+      if (!live() || !issue || issue.recovery.generation !== target.generation ||
+          issue.recovery.physical !== row.physical || this.operations.cleanupRevision(issue) !== revision) {
+        return { ...target, presence: "unknown", outcome: "skipped", reason: "changed" } as const;
+      }
+      return await this.checkOrdinary(target, issue, revision, live, row.requestId);
+    } catch {
+      // Only the read-only ordinary check is eligible. A failed proof ends the sequence.
+      return { ...target, presence: "unknown", outcome: "failed", reason: "inspection" } as const;
+    }
   }
 
   private release(id: string) {
@@ -112,9 +263,10 @@ export class OrdinaryCleanup {
         const target = review.targets[0]!;
         if (issue.recovery.recoveryAction !== request.action ||
             unresolvedCleanup(issue.path, "", request.action, issue.recovery)) changed();
-        const pause = pauseCleanupRetries(target.generation, () => this.prepared.get(request.requestId) === held);
+        const pause = pauseCleanupRetries(target.generation, () => this.prepared.get(request.requestId) === held, target.path);
         if (!pause) changed();
         held.resources.use(pause);
+        this.pauseScheduled(held);
         const current = () => this.prepared.get(request.requestId) === held && this.now() < review.expiresAt &&
           this.enabled() && this.sweep.recoveryEnabled() && !this.operations.cleanupPending(issue.path) &&
           this.operations.cleanupRevision(issue) === held.revisions[0];
@@ -212,7 +364,7 @@ export class OrdinaryCleanup {
           const blocker = forceBlocker(issue, this.owners);
           if (blocker) { target.reason = blocker; return; }
           const pause = pauseCleanupRetries(target.generation, () => this.now() < now + 120_000 &&
-            this.sweep.cleanupEpoch === epoch && this.enabled() && this.sweep.recoveryEnabled());
+            this.sweep.cleanupEpoch === epoch && this.enabled() && this.sweep.recoveryEnabled(), target.path);
           if (!pause) { target.reason = "occupied"; return; }
           using pending = new DisposableStack();
           pending.use(pause);
@@ -242,6 +394,7 @@ export class OrdinaryCleanup {
     if (request.action === "force" && force.size === 0) return review;
     const timer = setTimeout(() => this.release(request.requestId), Math.max(0, review.expiresAt - this.now())).unref();
     this.prepared.set(request.requestId, { context, epoch, selection: request, review, revisions, pin, timer, force, resources: resources.move() });
+    if (request.action === "force") this.pauseScheduled(this.prepared.get(request.requestId)!);
     return review;
   }
 
@@ -261,6 +414,10 @@ export class OrdinaryCleanup {
       if (!held || held.context !== context || held.epoch !== this.sweep.cleanupEpoch ||
           held.review.token !== request.token || held.review.action !== request.action || held.review.expiresAt <= now) changed();
 
+      if (request.action === "ordinary") {
+        const scheduled = new Set(activeRetries().map(row => row.target.generation));
+        if (held.review.targets.some(t => cleanupRetryPaused(t.generation) || scheduled.has(t.generation))) changed();
+      }
       acceptCleanup(held.selection, digest([held.selection, held.revisions, held.review.targets,
         [...held.force.values()].map(item => item.fingerprint)]), consent, held.review.targets, now);
       this.prepared.delete(requestId);
@@ -282,13 +439,19 @@ export class OrdinaryCleanup {
         } catch {
           result = { ...target, presence: "unknown", outcome: "failed", reason: "inspection" };
         }
-        recordCleanupTarget(requestId, { ...result, updatedAt: this.now() });
+        const final = { ...result, updatedAt: this.now() };
+        const issue = page?.get(target.id);
+        if (issue && request.action === "ordinary" && final.outcome === "failed" &&
+            held.epoch === this.sweep.cleanupEpoch && this.enabled() && this.sweep.recoveryEnabled() &&
+            !this.sweep.cleanupDismissed(issue)) {
+          recordOrdinaryFailure(requestId, final, issue.recovery, held.revisions[position]!);
+        } else recordCleanupTarget(requestId, final);
       }
       if (held.selection.action !== "ordinary") {
         try { await this.sweep.revalidateAttention(); } catch { /* Results remain readable independently. */ }
       }
       const receipt = finishCleanup(requestId, this.now());
-      this.sweep.receiptsChanged();
+      this.changedRetries();
       return receipt;
     });
   }
@@ -349,20 +512,46 @@ export class OrdinaryCleanup {
         return { ...target, outcome: "uncertain", reason: "uncertain" };
       }
     }
+    return this.checkOrdinary(target, issue, held.revisions[position]!, live, held.selection.requestId, held);
+  }
+
+  private async checkOrdinary(target: CleanupTargetResult, issue: RecoveryIssue, revision: string,
+    live: () => boolean, requestId: string, held?: Prepared): Promise<CleanupTargetResult> {
+    const failed = { ...target, presence: "unknown", outcome: "failed", reason: "inspection" } as const;
+    const skipped = { ...failed, outcome: "skipped", reason: "changed" } as const;
     const reason = ordinaryCleanupBlocker(issue);
     const owner = this.operations.leftovers;
     const candidate = owner?.ordinaryInspection(issue);
-    using check = !held.selection.removeEmpty ? candidate?.pin() : null;
-    const pin = candidate && (held.pin ?? check);
+    using check = !held?.selection.removeEmpty ? candidate?.pin() : null;
+    const pin = candidate && (held?.pin ?? check);
     const blocked = { ...target, outcome: "blocked", reason } as const;
     if (!pin && reason !== "reset" && reason !== "deletion") return blocked;
-    using reservation = reserveWorktreeCleanup([issue.path]);
+    if (unresolvedCleanup(issue.path, requestId)) return { ...blocked, reason: "uncertain" };
+    const paths = [issue.path];
+    const competing = () => worktreeCleanupReserved(paths) || this.operations.cleanupPending(issue.path);
+    if (worktreeUseReserved(paths)) return { ...blocked, reason: "occupied" };
+    if (!held?.selection.removeEmpty && issue.recovery.physical && issue.recovery.previewKnown &&
+        (reason === "reset" || reason === "deletion")) {
+      if (this.archives?.hasUnfinishedCapture(issue.path)) return { ...blocked, reason: "archive" };
+      const git = issue.recovery.presence === "registered" ? await ordinaryGitBlocker(issue.path) : null;
+      if (git === "inspection") return failed;
+      if (git || competing()) {
+        if (await this.operations.cleanupOccupied(issue) || worktreeUseReserved(paths)) {
+          return { ...blocked, reason: "occupied" };
+        }
+        const fresh = this.sweep.cleanupTarget(issue.id);
+        if (!live() || !fresh || this.operations.cleanupRevision(fresh) !== revision) return skipped;
+        if (this.archives?.hasUnfinishedCapture(issue.path)) return { ...blocked, reason: "archive" };
+        if (git || competing()) return { ...target, outcome: "failed", reason: git ?? "contention" };
+      }
+    }
+    using reservation = reserveWorktreeCleanup(paths);
     if (!reservation || this.operations.cleanupPending(issue.path)) return { ...blocked, reason: "occupied" };
     if (!pin || !owner) return blocked;
     const current = () => {
       if (!live() || this.operations.cleanupPending(issue.path)) return false;
-      const fresh = this.visible().get(target.id);
-      return !!fresh && this.operations.cleanupRevision(fresh) === held.revisions[position];
+      const fresh = this.sweep.cleanupTarget(target.id);
+      return !!fresh && this.operations.cleanupRevision(fresh) === revision;
     };
     const blocker = await owner.ordinaryBlocker(issue.path);
     if (!live()) return failed;

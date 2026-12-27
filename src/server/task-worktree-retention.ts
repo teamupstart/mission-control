@@ -1,3 +1,5 @@
+import { cleanupOwned } from "./worktrees/cleanup-receipts.ts";
+import type { OrdinaryCleanup } from "./worktrees/ordinary-cleanup.ts";
 import { ArchiveCaptureStore } from "./archives/capture-store.ts";
 import type { Registry } from "./registry.ts";
 import type { TaskManager } from "./tasks.ts";
@@ -213,6 +215,7 @@ export function nextRetryDelayMs(
  */
 export interface RetentionCleanupDeps {
   /** A held submission can only be released by reviewed recovery. */
+  cleanupOwned?: (taskId: string) => boolean;
   sourceUnavailable?: (taskId: string) => boolean;
   /** CAS the ledger row into a claim, given a generation and a FRESH matching fingerprint. */
   claim: typeof claimTaskWorktreeCleanup;
@@ -239,6 +242,10 @@ export interface RetentionCleanupDeps {
 }
 
 export const defaultRetentionCleanupDeps: Omit<RetentionCleanupDeps, "reclaim" | "refreshSummary"> = {
+  cleanupOwned: id => {
+    const task = getTask(id);
+    return !!task && cleanupOwned(taskRepoRefs(task).flatMap(ref => ref.worktreePath ? [ref.worktreePath] : []));
+  },
   sourceUnavailable: id => new ArchiveCaptureStore().heldForTask(id),
   claim: claimTaskWorktreeCleanup,
   complete: completeTaskWorktreeCleanup,
@@ -424,7 +431,36 @@ export class TaskWorktreeRetentionObserver {
         console.log(`[retention] reopened ${reopened} cleanup claim(s) left by a previous run`);
       }
     }
+    this.armRetry();
     void this.tick();
+  }
+
+  private retries?: Pick<OrdinaryCleanup, "connectRetries" | "nextRetry" | "runDueRetries">;
+  private cancelRetry?: () => void;
+  private drainingRetries = false;
+
+  attachRetries(owner: NonNullable<TaskWorktreeRetentionObserver["retries"]>) {
+    this.retries = owner;
+    owner.connectRetries(() => this.armRetry());
+  }
+
+  private armRetry() {
+    this.cancelRetry?.();
+    this.cancelRetry = undefined;
+    const owner = this.retries;
+    if (!owner || !this.started || this.stopped || this.drainingRetries) return;
+    const due = owner.nextRetry();
+    if (due === null) return;
+    this.cancelRetry = this.deps.schedule(() => {
+      this.drainingRetries = true;
+      void this.serialized(async () => {
+        if (!this.stopped) await owner.runDueRetries();
+      }).catch(error => console.error("[retention] ordinary check failed", error))
+        .finally(() => {
+          this.drainingRetries = false;
+          this.armRetry();
+        });
+    }, Math.max(0, due - this.deps.now()));
   }
 
   private tick(): void {
@@ -507,6 +543,7 @@ export class TaskWorktreeRetentionObserver {
    */
   async stop(): Promise<void> {
     this.stopped = true;
+    this.cancelRetry?.();
     this.cancelTimer?.();
     this.cancelTimer = null;
     this.cancelNudge?.();
@@ -748,7 +785,7 @@ export class TaskWorktreeRetentionObserver {
     const cleanup = this.deps.cleanup;
     if (!cleanup || this.stopped || cleanup.sourceUnavailable?.(due.taskId)) return null;
     const departure = this.deps.departure;
-    const policyAllowsReturn = () => departure?.canReclaim?.(due.row, due.early) ?? true;
+    const policyAllowsReturn = () => !cleanup.cleanupOwned?.(due.taskId) && (departure?.canReclaim?.(due.row, due.early) ?? true);
     if (!policyAllowsReturn()) {
       logRetentionOutcome(due.taskId, "retention policy no longer allows return");
       return null;

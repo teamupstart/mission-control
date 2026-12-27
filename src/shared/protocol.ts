@@ -169,6 +169,7 @@ import { INSPECTOR_LIMITS, INSPECTOR_MAX_EXTRA_REVIEWS, INSPECTOR_POSTURES } fro
 import {
   DEFAULT_WORKFLOW_BINDING_DEFAULTS,
   DEFAULT_WORKFLOW_POLICY,
+  WORKFLOW_CHECK_CONCURRENCY_LIMITS,
   DEFAULT_WORKFLOW_CONFIG,
   WORKFLOW_RETENTION_MODES,
   DEFAULT_WORKFLOW_RESUMPTION_POLICY,
@@ -9035,6 +9036,9 @@ export const WorkflowPolicySchema = z.object({
   }).prefault(DEFAULT_WORKFLOW_POLICY.retention),
   checksEnabled: z.boolean().default(DEFAULT_WORKFLOW_POLICY.checksEnabled),
   autoTrustRepos: z.boolean().default(DEFAULT_WORKFLOW_POLICY.autoTrustRepos),
+  checkConcurrency: z.number().int()
+    .min(WORKFLOW_CHECK_CONCURRENCY_LIMITS.min).max(WORKFLOW_CHECK_CONCURRENCY_LIMITS.max)
+    .default(DEFAULT_WORKFLOW_POLICY.checkConcurrency),
 });
 export type WorkflowPolicyInput = z.input<typeof WorkflowPolicySchema>;
 
@@ -9182,7 +9186,11 @@ export const WorkflowConfigSchema = z.preprocess(aliasLegacyDefaultWorkflowId, w
  * their own revisions, and a preference this build cannot parse says nothing about them.
  */
 function readStoredPolicyWith<Retention>(retentionSchema: z.ZodType<Retention>) {
-  const preferences = WorkflowPolicySchema.omit({ retention: true });
+  // A concurrency this build cannot accept reads as the default. It is not part of the
+  // authorization pair above, so it must not drag the allowlist back to defaults with it.
+  const preferences = WorkflowPolicySchema.omit({ retention: true }).extend({
+    checkConcurrency: WorkflowPolicySchema.shape.checkConcurrency.unwrap().catch(DEFAULT_WORKFLOW_POLICY.checkConcurrency),
+  });
   const readPreferences = z.preprocess(migrateLegacyDefaultWorkflowId, preferences).catch(() => preferences.parse({}));
   const container = z.object({ retention: z.unknown().optional() });
   return z.unknown().transform(input => {

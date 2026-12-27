@@ -42,8 +42,8 @@ export function sessionPlanAuthorities(registry: Registry, session: Session): Pl
   return slots.map((slot) => planAuthority(registry, session, slot));
 }
 
-/** Resolve repository identity for a daemon read, even while a writer is offline. */
-export function sessionRepositoryIdentity(registry: Registry, session: Session, slot: string) {
+/** The session's issued repository identity for one slot; planAuthority adds writer checks. */
+function sessionRepositoryIdentity(registry: Registry, session: Session, slot: string) {
   if (registry.sessionResetInProgress(session.id)) throw new PlanStoreError("An active registered session is required", 403);
   const task = registry.taskForSession(session.id, session.cwd);
   if (task && !isActiveTask(task.status)) throw new PlanStoreError("This task is no longer active; use the session's current work episode");

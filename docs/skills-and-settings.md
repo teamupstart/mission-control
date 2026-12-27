@@ -354,11 +354,11 @@ person did not decide, and a topic already decided is not asked again. A package
 within 100 lines and 6 KiB, and setup asks before passing that rather than trimming the
 file.
 
-Once the person confirms the facts, it writes `.agents/repo-facts.json`: one flat JSON object
-whose keys are `archetype`, `api_style`, `language`, `framework`, `domain` and `sub_domain`,
-each a string or a list of strings. This is the shape the
-[`repository-files` gatherer](task-shaping.md#the-built-in-gatherer) reads as a repository's
-facts. It also initializes the [repository memory](repository-memory.md) layout: a
+Setup does not propose flat facts and writes no `.agents/repo-facts.json`. A file it does not
+write, such as an existing one, is left byte for byte and never reported as a conflict. The
+[`repository-files` gatherer](task-shaping.md#the-built-in-gatherer) still reads an existing
+facts file; see [Agent setup for a repository](repo-setup.md#the-setup-check). Setup also
+initializes the [repository memory](repository-memory.md) layout: a
 header-only index and the pointer line in the root doc. Setup never writes a lesson, never
 edits `CODEOWNERS`, and never commits, pushes or opens a pull request. It leaves its changes
 in the working tree and ends with a summary of what changed and what is still open.

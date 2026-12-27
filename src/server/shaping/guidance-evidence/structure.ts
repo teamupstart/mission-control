@@ -143,7 +143,10 @@ export function planComponents(input: PlanInput): ComponentPlan {
     const kind = manifestKind(base);
     if (kind !== null) owner.kinds.add(kind);
     const language = isLockfile(base) ? null : languageOf(base);
-    if (language) owner.languages.set(language, (owner.languages.get(language) ?? 0) + 1);
+    // A file under a test, e2e or example folder nested deeper than a role container still belongs to the
+    // component's files, but never to the product's languages.
+    const nestedFixture = pathRole(dirOf(path)) !== null && pathRole(owner.path) === null;
+    if (language && !nestedFixture) owner.languages.set(language, (owner.languages.get(language) ?? 0) + 1);
   }
   // A role that depended on kinds is decided again now that every manifest kind is known.
   for (const component of components.values()) {

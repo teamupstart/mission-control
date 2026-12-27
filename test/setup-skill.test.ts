@@ -935,3 +935,8 @@ test("the guidance review treats every coverage gap, including unreadable inputs
   }
   assert.ok(inspect.includes("A missing dependency, framework or interface is never evidence of absence while one of them is set."));
 });
+
+test("the review step says the reviewed release advances only when every new or changed node is answered", () => {
+  const review = flat(section("## 6. Review guidance matches (only when the integration is configured)"));
+  assert.ok(review.includes("The saved review release moves forward only when this save answers every node marked `new` or `changed`"));
+});

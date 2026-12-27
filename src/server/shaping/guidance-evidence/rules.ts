@@ -78,10 +78,11 @@ function fromOwners(text: string): string[] {
 }
 
 /** The values a rule reads from one file's text, before any export filter. */
-export function applyRule(rule: GuidanceEvidenceRule, text: string): { values: string[]; parseError: boolean } {
+export function applyRule(rule: GuidanceEvidenceRule, text: string): { values: string[]; parseError: boolean; limited: boolean } {
   const read = rule.format === "json" ? fromJson(text, rule)
     : { values: rule.format === "owners" ? fromOwners(text) : fromLines(text, rule), parseError: false };
   const prefix = rule.valuePrefix;
   const kept = prefix === undefined ? read.values : read.values.filter((value) => value.startsWith(prefix));
-  return { values: [...new Set(kept)].sort().slice(0, MAX_VALUES_PER_FILE), parseError: read.parseError };
+  const distinct = [...new Set(kept)].sort();
+  return { values: distinct.slice(0, MAX_VALUES_PER_FILE), parseError: read.parseError, limited: distinct.length > MAX_VALUES_PER_FILE };
 }

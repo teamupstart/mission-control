@@ -331,8 +331,10 @@ function dockerfile(text: string): ExtractedManifest {
     const match = /^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?/i.exec(raw);
     if (!match) continue;
     const image = match[1]!;
+    // A stage alias names later instructions only: `FROM node AS node` pulls the external image `node`.
+    const earlierStage = stages.has(image.toLowerCase());
     if (match[2]) stages.add(match[2].toLowerCase());
-    if (image.toLowerCase() === "scratch" || image.includes("$") || stages.has(image.toLowerCase())) continue;
+    if (image.toLowerCase() === "scratch" || image.includes("$") || earlierStage) continue;
     const name = image.replace(/@.*$/, "").split("/").pop()!.replace(/:.*$/, "");
     addDependency(out, validName(name.toLowerCase()), false);
   }

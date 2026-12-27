@@ -226,7 +226,8 @@ test("a save writes only the confirmed changes, keeps lost IDs and never touches
   const after = await readDecisions(target.checkout);
   assert.ok(after.state === "valid");
   assert.deepEqual(after.file.decisions, { "business-domain/payments": false, "technology/service/rest/go": true, "technology/service/rest/java": false });
-  assert.equal(after.file.reviewed_release, "v1.1.0");
+  // billing is new and go changed in v1.1.0 and this save answered neither, so the last reviewed release stays v1.0.0.
+  assert.equal(after.file.reviewed_release, "v1.0.0");
   assert.equal(after.file.description, "A reviewed description.");
   assert.equal(after.digest, saved.digest);
   assert.equal(readFileSync(join(target.checkout, ".agents/repo-facts.json"), "utf8"), facts, "byte for byte");
@@ -359,4 +360,54 @@ test("a read stopped during the late conflict check can never look like an absen
   const result = await guidanceSetupSave(target, { ...SAVE, expectedDigest: "absent", set: { "technology/service/rest/go": true } }, { selector: ONE, call: catalog(RELEASES), signal: controller.signal });
   assert.ok(!result.saved);
   assert.ok(!existsSync(join(target.checkout, DECISIONS)));
+});
+
+test("the last reviewed release advances only when the save answers every node the release added or changed", async () => {
+  const deps = { selector: ONE, call: catalog(RELEASES) };
+  const target = checkout({ [DECISIONS]: decisionsText({ "technology/service/rest/go": true }, "v1.0.0") });
+  // A description-only save, and a save that defers the changed and new nodes, leave the review where it was.
+  const first = await guidanceSetupSave(target, { ...SAVE, expectedDigest: (await readDecisions(target.checkout)).digest, description: "Only a description." }, deps);
+  assert.ok(first.saved && first.changed);
+  const afterFirst = await readDecisions(target.checkout);
+  assert.ok(afterFirst.state === "valid" && afterFirst.file.reviewed_release === "v1.0.0");
+  // v1.1.0 added business-domain/billing and changed technology/service/rest/go: answering both advances it.
+  const second = await guidanceSetupSave(target, { ...SAVE, expectedDigest: afterFirst.digest, set: { "business-domain/billing": true, "technology/service/rest/go": true } }, deps);
+  assert.ok(second.saved && second.changed);
+  const afterSecond = await readDecisions(target.checkout);
+  assert.ok(afterSecond.state === "valid" && afterSecond.file.reviewed_release === "v1.1.0");
+  // A first save has no earlier review to cover, so it records the release it was made against.
+  const fresh = checkout();
+  const created = await guidanceSetupSave(fresh, { ...SAVE, expectedDigest: "absent", set: { "technology/service/rest/java": false } }, deps);
+  assert.ok(created.saved);
+  const file = await readDecisions(fresh.checkout);
+  assert.ok(file.state === "valid" && file.file.reviewed_release === "v1.1.0");
+});
+
+test("a file edited while the catalog was read is a conflict even when the save would change nothing", async () => {
+  const target = checkout({ [DECISIONS]: decisionsText({ "technology/service/rest/go": true }, "v1.1.0") });
+  const digest = (await readDecisions(target.checkout)).digest;
+  const edited = decisionsText({ "technology/service/rest/go": false }, "v1.1.0");
+  const inner = catalog(RELEASES);
+  const editing: CatalogToolCall = async (tool, args) => {
+    if (tool === "nodes") writeFileSync(join(target.checkout, DECISIONS), edited);
+    return inner(tool, args);
+  };
+  const result = await guidanceSetupSave(target, { ...SAVE, expectedDigest: digest, set: { "technology/service/rest/go": true } }, { selector: ONE, call: editing });
+  assert.ok(!result.saved && result.kind === "conflict", JSON.stringify(result));
+  assert.equal(readFileSync(join(target.checkout, DECISIONS), "utf8"), edited);
+});
+
+test("two saves made against the same digest cannot both succeed", async () => {
+  const target = checkout({ [DECISIONS]: decisionsText({ "technology/service/rest/go": true }, "v1.1.0") });
+  const digest = (await readDecisions(target.checkout)).digest;
+  const deps = { selector: ONE, call: catalog(RELEASES) };
+  const results = await Promise.all([
+    guidanceSetupSave(target, { ...SAVE, expectedDigest: digest, set: { "technology/service/rest/java": true } }, deps),
+    guidanceSetupSave(target, { ...SAVE, expectedDigest: digest, set: { "technology/service/rest/java": false } }, deps),
+  ]);
+  assert.equal(results.filter((result) => result.saved).length, 1, JSON.stringify(results));
+  assert.ok(results.some((result) => !result.saved && result.kind === "conflict"));
+  const final = await readDecisions(target.checkout);
+  assert.ok(final.state === "valid");
+  assert.equal(Object.keys(final.file.decisions).length, 2, "the winner's answer is kept and nothing is lost");
 });

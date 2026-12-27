@@ -75,8 +75,12 @@ function compareRanked(a: RankedSignal, b: RankedSignal): number {
  * keeps a small reserved floor first; the rest of the room goes by rank, and the first signal that
  * does not fit ends the selection, so nothing lower in priority is kept over something higher.
  */
+/** The most signals a package may carry (`GuidanceEvidenceSchema`). */
+const MAX_SIGNALS = 512;
+
 export function fitSignals(all: readonly RankedSignal[]): { kept: GuidanceSignal[]; omitted: number } {
-  const ordered = [...all].sort(compareRanked).slice(0, 512);
+  // Floors are reserved over every signal; only then does the schema's count ceiling cut the rest.
+  const ordered = [...all].sort(compareRanked);
   // `"signals":` plus the comma before it, and the brackets.
   const base = 11 + 2;
   const budget = BUDGET.signals - base;
@@ -90,7 +94,7 @@ export function fitSignals(all: readonly RankedSignal[]): { kept: GuidanceSignal
     for (const item of ordered) {
       if (item.signal.type !== type) continue;
       const size = cost(item);
-      if (spent + size > TYPE_FLOOR_BYTES || reserved + size > FLOOR_TOTAL_BYTES || used + size > budget) break;
+      if (spent + size > TYPE_FLOOR_BYTES || reserved + size > FLOOR_TOTAL_BYTES || used + size > budget || chosen.size >= MAX_SIGNALS) break;
       chosen.add(item);
       spent += size;
       reserved += size;
@@ -100,7 +104,7 @@ export function fitSignals(all: readonly RankedSignal[]): { kept: GuidanceSignal
   for (const item of ordered) {
     if (chosen.has(item)) continue;
     const size = cost(item);
-    if (used + size > budget) break;
+    if (used + size > budget || chosen.size >= MAX_SIGNALS) break;
     chosen.add(item);
     used += size;
   }
@@ -165,9 +169,10 @@ export function fitStructure(candidate: StructureCandidate): StructureSection {
   grab("rootNames", candidate.rootNames, ROOT_NAME_CAP);
 
   const sampleDemand = candidate.samples.reduce((sum, path) => sum + itemCost(path), 0);
-  const spillRoom = Math.max(0, remaining - Math.min(SAMPLE_FLOOR, sampleDemand));
   const spill = (key: "components" | "directories" | "rootNames", list: readonly unknown[]): void => {
-    const { taken, used } = takeWithin(list, counts[key], Math.min(spillRoom, remaining), itemCost);
+    // Recomputed for each spill, so the three together never eat the samples' reserve.
+    const spillRoom = Math.max(0, remaining - Math.min(SAMPLE_FLOOR, sampleDemand));
+    const { taken, used } = takeWithin(list, counts[key], spillRoom, itemCost);
     counts[key] += taken;
     remaining -= used;
   };

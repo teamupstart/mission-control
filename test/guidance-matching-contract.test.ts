@@ -99,6 +99,14 @@ test("applying changes refuses what it cannot apply, and writes nothing in those
   assert.equal(kind(file(many), { set: { "n/extra": true } }, { ...review, releaseIds: ids }), "invalid");
 });
 
+test("removing a choice looks only at saved choices, never at inherited properties", () => {
+  const review = { catalog: "fixture-catalog", release: "v1.0.0", releaseIds: new Set(["constructor"]) };
+  const result = applyGuidanceDecisionChanges(file({}), review, { remove: ["constructor"] });
+  assert.ok(!result.ok && result.kind === "not-saved");
+  const saved = applyGuidanceDecisionChanges(file({ constructor: true }), review, { remove: ["constructor"] });
+  assert.ok(saved.ok && !("constructor" in saved.file.decisions && Object.hasOwn(saved.file.decisions, "constructor")));
+});
+
 test("applying the same answers again changes nothing, and absent means unassessed", () => {
   const review = { catalog: "fixture-catalog", release: "v1.0.0", releaseIds: new Set(["a/one", "a/two"]) };
   const first = applyGuidanceDecisionChanges(null, review, { set: { "a/one": true } });
@@ -175,6 +183,9 @@ test("the setting is strict: unknown keys, missing tools, bad names and repeated
   assert.ok(!parse({ ...setting, evidence: { rules: [{ ...rule, files: ["../escape"] }] } }));
   assert.ok(!parse({ ...setting, evidence: { rules: [{ ...rule, files: ["/abs"] }] } }));
   assert.ok(!parse({ ...setting, evidence: { rules: [{ ...rule, pattern: ".*" }] } }), "no operator-written patterns");
+  for (const glob of ["*.owners.yaml", "svc/?.yaml", "svc/[ab].yaml", "{a,b}.yaml"]) {
+    assert.ok(!parse({ ...setting, evidence: { rules: [{ ...rule, files: [glob] }] } }), `a glob is refused: ${glob}`);
+  }
   const owners = { type: "team", files: ["CODEOWNERS"], format: "owners", keys: ["owners"] };
   assert.ok(!parse({ ...setting, evidence: { rules: [owners] } }), "an owners rule needs the prefix that makes a token an identifier");
   assert.ok(parse({ ...setting, evidence: { rules: [{ ...owners, valuePrefix: "@example-org/" }] } }));

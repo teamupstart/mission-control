@@ -69,6 +69,17 @@ async function ensureAgentsDirectory(realRoot: string): Promise<DecisionsWrite |
   return { ok: true, directory };
 }
 
+const writeQueues = new Map<string, Promise<void>>();
+
+/** One write at a time per checkout, so the digest check and the rename of one save are never interleaved with another's. */
+function serialized<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  const result = (writeQueues.get(key) ?? Promise.resolve()).then(operation);
+  const settled = result.then(() => {}, () => {});
+  writeQueues.set(key, settled);
+  void settled.then(() => { if (writeQueues.get(key) === settled) writeQueues.delete(key); });
+  return result;
+}
+
 /**
  * Replace the decisions file with `text`, only if the file still has `expectedDigest`. The digest
  * is checked before the temporary file is written and again right before the rename, and a
@@ -77,6 +88,10 @@ async function ensureAgentsDirectory(realRoot: string): Promise<DecisionsWrite |
 export async function writeDecisions(root: string, text: string, expectedDigest: string, signal?: AbortSignal): Promise<DecisionsWrite> {
   let realRoot: string;
   try { realRoot = await realpath(root); } catch { return { ok: false, kind: "io", reason: "The repository could not be resolved, so nothing was written." }; }
+  return serialized(realRoot, () => writeDecisionsNow(realRoot, text, expectedDigest, signal));
+}
+
+async function writeDecisionsNow(realRoot: string, text: string, expectedDigest: string, signal?: AbortSignal): Promise<DecisionsWrite> {
   const prepared = await ensureAgentsDirectory(realRoot);
   if (!("directory" in prepared)) return prepared;
   const target = path.join(realRoot, GUIDANCE_DECISIONS_PATH);

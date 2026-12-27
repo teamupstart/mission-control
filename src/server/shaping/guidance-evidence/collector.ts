@@ -304,6 +304,7 @@ async function collect(input: CollectGuidanceEvidenceInput, repository: string):
       if (text === null) continue;
       const applied = applyRule(rule, text);
       if (applied.parseError) parseErrors++;
+      if (applied.limited) extractionLimited = true;
       for (const value of applied.values) raw.rules.push({ type: rule.type, path: file, value });
     }
   }

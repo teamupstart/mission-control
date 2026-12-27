@@ -217,6 +217,57 @@ test("Cargo dependencies declared for one platform are read like the others", as
   assert.ok(values.has("framework:axum") || values.has("dependency:axum"));
 });
 
+test("a Dockerfile stage alias does not hide the external image of the same name", async () => {
+  const evidence = await collect(repo({
+    "Dockerfile": "FROM node:20 AS node\nRUN true\nFROM node AS final\nFROM builder AS app\n",
+    "src/a.ts": "x",
+  }));
+  const names = evidence.signals.filter((signal) => signal.type === "dependency").map((signal) => signal.value);
+  assert.ok(names.includes("node"), "the first FROM names an external image");
+  // `FROM node AS final` names the earlier stage `node`, and `builder` was never declared, so it is external.
+  assert.ok(names.includes("builder"));
+});
+
+test("a configured rule that reads more values than one file may report says so", async () => {
+  const values = Object.fromEntries(Array.from({ length: 9 }, (_, index) => [`v${index}`, `team-${index}`]));
+  const rules: GuidanceEvidenceRule[] = [{ type: "team", files: ["service-meta.json"], format: "json", keys: ["owners"] }];
+  const many = await collect(repo({ "service-meta.json": JSON.stringify({ owners: Object.values(values) }), "src/a.ts": "x" }), { policy: { schema: 1, rules } });
+  assert.equal(many.coverage.extractionLimited, true);
+  const few = await collect(repo({ "service-meta.json": JSON.stringify({ owners: ["team-a", "team-b"] }), "src/a.ts": "x" }), { policy: { schema: 1, rules } });
+  assert.equal(few.coverage.extractionLimited, false);
+});
+
+test("an absolute path anywhere in a configured value or the summary is removed and counted", async () => {
+  const dir = repo({
+    "service-meta.yaml": "owner: /data/private-client\nname: ok\n",
+    "AGENTS.md": "# Notes\nBuilds read /data/private-client/secrets and @scope/pkg stays.\n",
+    "src/a.ts": "x",
+  });
+  const evidence = await collect(dir, { policy: { schema: 1, rules: [{ type: "team", files: ["service-meta.yaml"], format: "lines", keys: ["owner"] }] } });
+  const json = JSON.stringify(evidence);
+  assert.ok(!json.includes("private-client"), "no path outside the listed roots survives");
+  assert.ok(json.includes("@scope/pkg"), "a scoped package name is not a path");
+  assert.ok(evidence.filtered.absolutePaths >= 1);
+});
+
+test("a deeply nested fixture folder never becomes the product's language", async () => {
+  const evidence = await collect(repo({
+    "package.json": pkg({ express: "4" }),
+    "src/app.ts": "x",
+    "src/parser/fixtures/sample/a/b/main.py": "print(1)",
+    "src/parser/fixtures/sample/a/b/other.py": "print(2)",
+  }));
+  assert.ok(!evidence.signals.some((signal) => signal.type === "language" && signal.value === "python"));
+  assert.ok(evidence.signals.some((signal) => signal.type === "language" && signal.value === "typescript"));
+});
+
+test("a reserved floor for a non-core signal survives a flood of dependency signals", async () => {
+  const manifests = Object.fromEntries(Array.from({ length: 13 }, (_, index) => [`pkg${index}/package.json`, pkg(Object.fromEntries(Array.from({ length: 40 }, (_, dep) => [`dep-${index}-${dep}`, "1"])))]));
+  const evidence = await collect(repo({ ...manifests, "z/openapi.yaml": "openapi: 3.0.0\npaths:\n  /a: {}\n", "src/a.ts": "x" }));
+  assert.ok(evidence.signals.some((signal) => signal.type === "api-definition"), "the API definition keeps its reserved floor");
+  assertValid(evidence);
+});
+
 test("infra-only dependencies in a subfolder are the subfolder's, not the repository's stack", async () => {
   const dir = repo({
     "requirements.txt": "fastapi\nrequests\n",

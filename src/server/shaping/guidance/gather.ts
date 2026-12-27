@@ -47,7 +47,9 @@ export async function gatherGuidanceEvidence(
     });
     ctx.scope.shared.set(guidanceEvidenceKey(request.context.target), evidence);
     return evidence;
-  } catch {
+  } catch (error) {
+    // The cause goes to the daemon's log, never the package or any repository text.
+    console.warn(`[guidance-setup] gather failed unexpectedly: ${error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 300) : "not an error"}`);
     return null;
   }
 }

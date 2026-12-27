@@ -263,7 +263,9 @@ test("a configured review reads the catalog over the selector's connection, asks
     // The declined removal is kept as it was; the confirmed one is gone; nothing moved to another ID.
     expect(file.decisions).toEqual({ ...set, "business-domain/payments": false });
     expect(file.decisions).not.toHaveProperty("technology/service/legacy-soap");
-    expect(file.reviewed_release).toBe("v1.1.0");
+    // The unsure core-engineering node, new in v1.1.0, was not answered, so the last reviewed release stays v1.0.0
+    // and that node still shows as new next time.
+    expect(file.reviewed_release).toBe("v1.0.0");
     expect(file.decisions).not.toHaveProperty("technology/service/rest/go");
     expect(file.decisions).not.toHaveProperty("business-domain/cross-cutting/core-engineering");
     expect(existsSync(join(cwd, ".agents/repo-facts.json"))).toBe(false);

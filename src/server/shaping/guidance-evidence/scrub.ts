@@ -28,7 +28,9 @@ const URL = /\b[A-Za-z][A-Za-z0-9+.-]{1,15}:\/\/[^\s<>"'`)\]]*/g;
 const WWW = /(?<![\w.-])www\.[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})+[^\s<>"'`)\]]*/gi;
 const EMAIL = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})+/g;
 const PHONE = /(?<![\w.])(?:\+\d{1,3}[ .-]?)?(?:\(\d{3}\)[ .-]?|\d{3}[ .-])\d{3}[ .-]\d{4}(?![\w])|(?<![\w.])\+\d[\d ().-]{8,16}\d(?![\w])/g;
-const UNIX_ABSOLUTE = /(?<![\w.:/~-])(?:\/(?:Users|home|var|etc|opt|usr|tmp|private|mnt|root|srv|Volumes|Library|Applications|System|nix|proc|dev|bin|sbin)(?:\/[^\s"'`<>)\]]*)?|~\/[^\s"'`<>)\]]*)/g;
+// Any absolute path with two or more segments, wherever it points, and the usual system roots alone. A relative path or a scoped
+// package name never matches, because the slash there follows a word character.
+const UNIX_ABSOLUTE = /(?<![\w.:/~@-])(?:\/(?:Users|home|var|etc|opt|usr|tmp|private|mnt|root|srv|Volumes|Library|Applications|System|nix|proc|dev|bin|sbin)(?:\/[^\s"'`<>)\]]*)?|\/[A-Za-z0-9._-]+(?:\/[^\s"'`<>)\]]+)+|~\/[^\s"'`<>)\]]*)/g;
 const WINDOWS_ABSOLUTE = /(?<![\w])[A-Za-z]:[\\/][^\s"'`<>)\]]*|\\\\[\w.$-]{1,64}\\[^\s"'`<>)\]]*/g;
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g;

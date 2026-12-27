@@ -3,7 +3,7 @@ import path from "node:path";
 import {
   applyGuidanceDecisionChanges, diffGuidanceReleases, GUIDANCE_CHOICES_NOT_APPLIED_NOTICE, GUIDANCE_DECISIONS_PATH,
   GUIDANCE_NOT_CONFIGURED_MESSAGE, GUIDANCE_SETUP_PAGE_NODES, guidanceEvidenceBytes, reviewableRows,
-  type GuidanceCatalogDiscovery, type GuidanceCatalogRelease, type GuidanceEvidence, type GuidanceEvidencePolicy,
+  type GuidanceCatalogRelease, type GuidanceEvidence,
   type GuidanceReleaseDiff, type GuidanceSetupNode, type GuidanceSetupReadInput, type GuidanceSetupReadReply,
   type GuidanceSetupSaveInput, type GuidanceSetupSaveReply,
 } from "@shared/guidance-matching.ts";
@@ -51,6 +51,11 @@ export interface SetupEntryDeps {
   signal?: AbortSignal;
 }
 
+/** Why a read or save failed unexpectedly, in the daemon's log only. Never the package, the decisions or any repository text. */
+export function logFailure(what: string, error: unknown): void {
+  console.warn(`[guidance-setup] ${what} failed unexpectedly: ${error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 300) : "not an error"}`);
+}
+
 const NOT_CONFIGURED: GuidanceSetupReadReply = { configured: false, message: GUIDANCE_NOT_CONFIGURED_MESSAGE };
 
 function ambiguousMessage(ids: readonly string[]): string {
@@ -83,10 +88,6 @@ function catalogConnection(selector: Extract<OptedInSelector, { kind: "one" }>, 
 
 function unavailableReply(repository: string, failure: CatalogFailure): GuidanceSetupReadReply {
   return { configured: true, available: false, repository, kind: failure.kind, reason: failure.reason };
-}
-
-function defaultRelease(discovery: GuidanceCatalogDiscovery): string | null {
-  return discovery.default;
 }
 
 /** What `evidence.leaves` says. It is the same sentence whatever the package holds. */
@@ -123,7 +124,7 @@ export async function guidanceSetupRead(checkout: SetupCheckout, input: Guidance
       }).catch(() => null)
       : Promise.resolve(null);
 
-    const releaseName = input.release ?? defaultRelease(discovered.discovery);
+    const releaseName = input.release ?? discovered.discovery.default;
     if (releaseName === null) return unavailableReply(checkout.repository, { ok: false, kind: "unknown-release", reason: "The catalog has no default release to review." });
     const current = await readCatalogRelease(connection.call, selector.setting, discovered.discovery, releaseName, signal);
     if (!current.ok) return unavailableReply(checkout.repository, current);
@@ -138,8 +139,9 @@ export async function guidanceSetupRead(checkout: SetupCheckout, input: Guidance
     } else if (reviewedRelease !== null) previousInfo = { release: reviewedRelease, compared: true };
 
     const evidence = await evidencePending;
-    return buildReply(checkout, input, selector.policy, current.release, previous, previousInfo, decisions, evidence);
-  } catch {
+    return buildReply(checkout, input, current.release, previous, previousInfo, decisions, evidence);
+  } catch (error) {
+    logFailure("read", error);
     return { configured: true, available: false, repository: checkout.repository, kind: "unavailable", reason: "The review could not finish, so nothing was proposed or written." };
   } finally {
     connection.close();
@@ -149,7 +151,6 @@ export async function guidanceSetupRead(checkout: SetupCheckout, input: Guidance
 function buildReply(
   checkout: SetupCheckout,
   input: GuidanceSetupReadInput,
-  _policy: GuidanceEvidencePolicy,
   release: GuidanceCatalogRelease,
   previous: GuidanceCatalogRelease | null,
   previousInfo: { release: string; compared: boolean; reason?: string } | null,
@@ -163,7 +164,7 @@ function buildReply(
   const changed = new Set(diff?.changed ?? []);
   const nodes: GuidanceSetupNode[] = rows.map((row) => ({
     id: row.id, name: row.display_name, parent: row.parent, criteria: row.repository_criteria,
-    ...(row.id in saved ? { saved: saved[row.id]! } : {}),
+    ...(Object.hasOwn(saved, row.id) ? { saved: saved[row.id]! } : {}),
     ...(added.has(row.id) ? { since: "new" as const } : changed.has(row.id) ? { since: "changed" as const } : {}),
   }));
   const pages = Math.max(1, Math.ceil(nodes.length / GUIDANCE_SETUP_PAGE_NODES));
@@ -226,19 +227,32 @@ export async function guidanceSetupSave(checkout: SetupCheckout, input: Guidance
     const read = await readCatalogRelease(connection.call, selector.setting, discovered.discovery, input.release, signal);
     if (!read.ok) return { saved: false, kind: "unavailable", reason: read.reason };
     const ids = new Set(read.release.rows.filter((row) => row.selection === "tree").map((row) => row.id));
-    const applied = applyGuidanceDecisionChanges(
-      decisions.state === "valid" ? decisions.file : null,
-      { catalog: read.release.catalog, release: read.release.release, releaseIds: ids },
-      { ...(input.set ? { set: input.set } : {}), ...(input.remove ? { remove: input.remove } : {}), ...(input.description !== undefined ? { description: input.description } : {}) },
-    );
+    const current = decisions.state === "valid" ? decisions.file : null;
+    const changes = { ...(input.set ? { set: input.set } : {}), ...(input.remove ? { remove: input.remove } : {}), ...(input.description !== undefined ? { description: input.description } : {}) };
+    const review = { catalog: read.release.catalog, release: read.release.release, releaseIds: ids };
+    let applied = applyGuidanceDecisionChanges(current, review, changes);
+    if (applied.ok && current && current.reviewed_release !== read.release.release) {
+      // The last reviewed release moves forward only when this save answers every node the release added or
+      // changed since it. Otherwise those nodes must still show as new or changed on the next review.
+      const previous = await readCatalogRelease(connection.call, selector.setting, discovered.discovery, current.reviewed_release, signal);
+      const needing = previous.ok ? [...diffGuidanceReleases(previous.release, read.release).added, ...diffGuidanceReleases(previous.release, read.release).changed].filter((id) => ids.has(id)) : null;
+      const covered = needing !== null && needing.every((id) => Object.hasOwn(applied.ok ? applied.file.decisions : {}, id));
+      if (!covered) applied = applyGuidanceDecisionChanges(current, { ...review, advanceRelease: false }, changes);
+    }
     if (!applied.ok) return { saved: false, kind: "invalid", reason: applied.reason };
     if (!applied.changed) {
+      // The catalog reads took time: an edit made meanwhile must not be reported as already saved.
+      const latest = await readDecisions(root, signal);
+      if (latest.digest !== input.expectedDigest) {
+        return { saved: false, kind: "conflict", reason: "The decisions file changed since it was read, so nothing was written. Read it again and review the differences." };
+      }
       return { saved: true, changed: false, digest: decisions.digest, path: GUIDANCE_DECISIONS_PATH, decisions: Object.keys(applied.file.decisions).length, notice: GUIDANCE_CHOICES_NOT_APPLIED_NOTICE };
     }
     const written = await writeDecisions(root, applied.text, input.expectedDigest, signal);
     if (!written.ok) return { saved: false, kind: written.kind === "io" ? "unavailable" : written.kind, reason: written.reason };
     return { saved: true, changed: true, digest: written.digest, path: GUIDANCE_DECISIONS_PATH, decisions: Object.keys(applied.file.decisions).length, notice: GUIDANCE_CHOICES_NOT_APPLIED_NOTICE };
-  } catch {
+  } catch (error) {
+    logFailure("save", error);
     return { saved: false, kind: "unavailable", reason: "The save could not finish, so nothing was written." };
   } finally {
     connection.close();

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { boundedRecord } from "./zod-shapes.ts";
 
 /**
  * The repository guidance matching contract that setup review and (in a later phase) dispatch
@@ -91,7 +92,9 @@ const ToolNameSchema = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_
 const RulePathSchema = z.string().min(1).max(256)
   .refine((value) => !value.includes("\u0000") && !value.startsWith("/") && !value.split("/").some((part) => part === ".." || part === "." || part === ""), {
     message: "A rule file is a relative path or file name with no empty, . or .. segment.",
-  });
+  })
+  // A file name is matched exactly, never as a pattern: a glob would validate and then match nothing.
+  .refine((value) => !/[*?[\]{}]/.test(value), { message: "A rule file is a literal path or file name. Patterns are not supported." });
 const RuleKeySchema = z.string().min(1).max(64).regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/, { message: "A rule key is letters, digits, dots, underscores and hyphens." });
 
 /**
@@ -370,11 +373,12 @@ export type GuidanceDecisionsApplication =
 /**
  * The file that results from applying `changes` to `current` for a review of `release` of
  * `catalog`. Every saved ID not named in `changes.remove` stays, including IDs the release no
- * longer has. A choice never moves to another ID. Nothing is written here.
+ * longer has. A choice never moves to another ID. `reviewed_release` moves to the release under
+ * review unless `review.advanceRelease` is false. Nothing is written here.
  */
 export function applyGuidanceDecisionChanges(
   current: GuidanceDecisionsFile | null,
-  review: { catalog: string; release: string; releaseIds: ReadonlySet<string> },
+  review: { catalog: string; release: string; releaseIds: ReadonlySet<string>; advanceRelease?: boolean },
   changes: GuidanceDecisionChanges,
 ): GuidanceDecisionsApplication {
   if (current && current.catalog !== review.catalog) {
@@ -390,7 +394,7 @@ export function applyGuidanceDecisionChanges(
     decisions[id] = set[id]!;
   }
   for (const id of remove) {
-    if (!(id in decisions)) return { ok: false, kind: "not-saved", reason: `"${id}" has no saved choice to remove.` };
+    if (!Object.hasOwn(decisions, id)) return { ok: false, kind: "not-saved", reason: `"${id}" has no saved choice to remove.` };
     delete decisions[id];
   }
   let description = current?.description;
@@ -399,7 +403,9 @@ export function applyGuidanceDecisionChanges(
   const next: GuidanceDecisionsFile = {
     schema: GUIDANCE_DECISIONS_SCHEMA,
     catalog: review.catalog,
-    reviewed_release: review.release,
+    // A save that did not cover what the release added or changed leaves the last reviewed release as it was,
+    // so those nodes still show as new or changed on the next review.
+    reviewed_release: review.advanceRelease === false && current ? current.reviewed_release : review.release,
     ...(description !== undefined ? { description } : {}),
     decisions,
   };
@@ -565,7 +571,7 @@ export const GuidanceSetupSaveInputSchema = z.object({
   release: GuidanceReleaseSchema,
   /** The `decisions.digest` the read returned. A file changed since then is refused. */
   expectedDigest: z.string().regex(/^(?:absent|[0-9a-f]{64})$/),
-  set: z.record(GuidanceIdSchema, z.boolean()).optional().refine((value) => value === undefined || Object.keys(value).length <= GUIDANCE_LIMITS.decisionIds, { message: "At most 1,024 decisions." }),
+  set: boundedRecord(GuidanceIdSchema, z.boolean(), GUIDANCE_LIMITS.decisionIds, "At most 1,024 decisions.").optional(),
   remove: z.array(GuidanceIdSchema).max(GUIDANCE_LIMITS.decisionIds).optional(),
   description: z.string().refine((value) => utf8Bytes(value) <= GUIDANCE_LIMITS.descriptionBytes, { message: "The description is at most 1 KiB." }).nullable().optional(),
 }).strict();

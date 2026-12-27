@@ -2521,7 +2521,8 @@ export class TaskManager {
     return departed ? null : reason + detail;
   }
 
-  async completeManagedEpisode(id: string, expected: EndManagedEpisode, cancelWorkflow?: (runId: string, requestId: string) => void):
+  /** `reason` is kept on the task's outcome after the disposition, for an end no person confirmed. */
+  async completeManagedEpisode(id: string, expected: EndManagedEpisode, cancelWorkflow?: (runId: string, requestId: string) => void, reason?: string):
     Promise<{ok: true} | {ok: false; reason: "missing" | "conflict"; error: string}> {
     const episode = managedEpisode(id);
     if (!episode || episode.refusal) return {ok: false, reason: "missing", error: "Unknown managed episode"};
@@ -2535,7 +2536,7 @@ export class TaskManager {
     if ((current && current.managedEpisode?.id !== id) || transferForSource(episode.sessionId))
       return {ok: false, reason: "conflict", error: "The session binding changed or is transferring"};
 
-    const change = endManagedEpisode(episode.id);
+    const change = endManagedEpisode(episode.id, reason);
     if (episode.taskId) this.autoCompleted.delete(episode.taskId);
     if (change) this.registry.publishPersistedTask(change.updated, change.displaced);
     try {

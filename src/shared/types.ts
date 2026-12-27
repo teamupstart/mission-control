@@ -721,6 +721,11 @@ export interface ManagedEpisodeView {
   deliveryOutcome: string | null;
   observedPrState: PrState | "observed" | null;
   checkouts: string[];
+  /**
+   * A resident's episode, which the daemon recovers or ends by itself (`ResidentRecovery`): never
+   * offered to a person to resume or complete. Present only on session history reads.
+   */
+  resident?: true;
   /** Per owned checkout recovery-diff state. Present only on session history reads. */
   recovery?: RecoveryCheckoutView[];
 }

@@ -496,7 +496,8 @@ export class CopilotSupervisor {
     const { task, session } = this.runBinding(runId);
     if (allowDeparted && !session && task?.status === "running" && task.sessionId) {
       if (target && (target.runId !== runId || (target.sessionId && target.sessionId !== task.sessionId))) return false;
-      return !this.deps.hasOutstandingTurn(task.sessionId) && getSdkSession(task.sessionId)?.status === "exited";
+      const ended = getSdkSession(task.sessionId)?.status;
+      return !this.deps.hasOutstandingTurn(task.sessionId) && (ended === "exited" || ended === "failed");
     }
     if (target && (!target.sessionId || target.runId !== runId || session?.id !== target.sessionId
       || task?.status !== "running" || session.runtime !== "sdk" || session.task?.id !== task.id)) return false;

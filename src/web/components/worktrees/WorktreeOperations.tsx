@@ -37,7 +37,7 @@ export function WorktreeOperations({ operations, inventory, onRequest, onDismiss
                 <StatusLabel status={{ label: removed > 0 ? "Partly done" : "Did not finish", tone: "danger" }} />
                 <span>
                   <strong>{operationCopy(operation, inventory)}</strong>
-                  {operation.changed && removed === 0 && <span>Something changed after you confirmed, so nothing was done.</span>}
+                  {operation.changed && removed === 0 && <span>Something changed after you confirmed, so this stopped early.</span>}
                   {removed > 0 && (
                     <>
                       <span>{removed} deleted before this stopped{left > 0 ? `, ${counted(left, "folder")} left in place` : ""}.</span>
@@ -46,7 +46,7 @@ export function WorktreeOperations({ operations, inventory, onRequest, onDismiss
                       </ul>
                     </>
                   )}
-                  {operation.error && (!operation.changed || removed > 0) && <span className="wt-operation-error">{blockerCopy(operation.error)}</span>}
+                  {operation.error && <span className="wt-operation-error">{blockerCopy(operation.error)}</span>}
                 </span>
                 <span className="wt-operation-actions">
                   {retry && (

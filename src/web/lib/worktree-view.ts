@@ -87,12 +87,12 @@ function dayOf(at: number): string {
 }
 
 /** Whether the task holding this worktree has ended and is only keeping it for a while. */
-export function heldByFinishedTask(slot: NativeWorktreeSlotView): boolean {
+export function heldByFinishedTask(slot: Pick<NativeWorktreeSlotView, "owner">): boolean {
   return slot.owner?.kind === "task" && slot.owner.cleanupDueAt != null;
 }
 
 /** Whether a delete or a free of this worktree would stop a task that is still running. */
-export function stopsRunningTask(slot: NativeWorktreeSlotView): boolean {
+export function stopsRunningTask(slot: Pick<NativeWorktreeSlotView, "owner">): boolean {
   return slot.owner?.kind === "task" && !heldByFinishedTask(slot);
 }
 

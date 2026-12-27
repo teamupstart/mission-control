@@ -143,7 +143,9 @@ export function CleanupTab({ inventory, automatic, leftoversShown, actions, refr
           : !view ? <p>Could not read what automatic cleanup last did. Refresh to try again.</p>
             : view.mode === "off" ? (
               <>
-                <p>Automatic cleanup is off, so nothing is deleted unless you do it.</p>
+                <p>Automatic cleanup is off, so leftover folders stay until you delete them. {inventory.config.automaticCleanup.pauseRetention
+                  ? "Finished tasks keep their worktrees too."
+                  : `A finished task's worktree is still freed after ${counted(inventory.config.taskRetentionDays, "day")}.`}</p>
                 <Tooltip label="Open the Settings tab, where automatic cleanup is turned on">
                   <button className="btn btn-sm" type="button" onClick={onOpenSettings}>Change in Settings</button>
                 </Tooltip>

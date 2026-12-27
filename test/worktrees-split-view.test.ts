@@ -90,7 +90,7 @@ test("a failed action keeps its report, says what was already deleted and offers
   assert.match(partly, />Review again</);
   assert.match(partly, />Dismiss</);
   const stale = render({ operations: [{ ...failed, changed: true }] });
-  assert.match(stale, /Something changed after you confirmed, so nothing was done\./);
+  assert.match(stale, /Something changed after you confirmed, so this stopped early\.[^]*disk error/);
   const finished = render({ operations: [{ ...failed, completed: [free, busy].map(({ id, path }) => ({ id, path })) }] });
   assert.doesNotMatch(finished, />Review again</);
 });
@@ -129,7 +129,7 @@ test("Cleanup counts on its tab what needs a person, and says what it left alone
   assert.match(html, /Clean up now/);
   assert.match(html, /Nothing to restore\./);
   const off = render({}, { ...inventory, automaticCleanup: cleanup({ mode: "off" }) }, "worktrees/cleanup");
-  assert.match(off, /Automatic cleanup is off, so nothing is deleted unless you do it\./);
+  assert.match(off, /leftover folders stay until you delete them\. A finished task(&#x27;|')s worktree is still freed after 7 days\./);
   assert.match(off, /Change in Settings/);
   assert.match(render({}, { ...inventory, automaticCleanup: cleanup({ mode: "dry-run" }) }, "worktrees/cleanup"), /Preview now/);
 });
@@ -141,6 +141,17 @@ test("Show is offered only when Repositories lists the worktree that cleanup lef
   const issue = { sweepClass: "pool-lease", ownership: { kind: "task", taskId: "task-2" }, path: busy.path, reason: "has uncommitted changes" } as WorktreeCleanupIssue;
   assert.match(render({}, read, "worktrees/cleanup", [issue]), show);
   assert.match(render({}, read, "worktrees/native-pools", [issue]), /Automatic cleanup left it: has uncommitted changes/);
+});
+
+test("the space a delete frees counts only the folders that go", () => {
+  const sized = slotFixture(1, { diskBytes: 1024 });
+  const sibling = heldSlotFixture(2, "Fix login redirect", { diskBytes: 4096 });
+  const show = (request: WorktreeActionRequest) => renderToStaticMarkup(withOverlayHost(createElement(WorktreeActionPreviewDialog, {
+    preview: previewFixture(request, [sized, sibling]), inventory: inventoryFixture([repositoryFixture("web", [sized, sibling])]),
+    error: null, changed: false, busy: false, onClose: () => {}, onExecute: () => {}, onRefresh: () => {},
+  })));
+  assert.match(show({ action: "destroy", target: { kind: "slot", slotId: sized.id } }), /Frees 1\.0 KiB\./);
+  assert.doesNotMatch(show({ action: "rebuildLayer", slotId: sized.id }), /Frees |KiB/);
 });
 
 function dialog(over: Parameters<typeof previewFixture>[2] = {}, changed = false): string {

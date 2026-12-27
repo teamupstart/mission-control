@@ -38,6 +38,23 @@ test("deleting a selection counts only the selection and says which task stops",
   assert.match(facts(copy).Kept!, /Task work is archived first/);
 });
 
+test("what stops comes from the preview, not from an older list", () => {
+  const listed = inventoryFixture([repositoryFixture("web", [free])]);
+  const claimed = heldSlotFixture(1, "Just started", { id: free.id });
+  const gone = worktreeActionCopy(previewFixture({ action: "destroy", target: { kind: "slot", slotId: free.id } }, [claimed]), listed);
+  assert.equal(gone.warning, "1 task will stop.");
+  const freed = worktreeActionCopy(previewFixture({ action: "return", slotId: free.id }, [claimed]), listed);
+  assert.equal(freed.title, "Stop this task and free worktree #1 in web?");
+  assert.match(facts(freed).Cleared!, /The task's work is archived first/);
+
+  // Only the list knows a task has finished, and that still counts while both name the same one.
+  const finished = heldSlotFixture(3, "Done", { owner: { kind: "task", key: "task-3:0", label: "Done", cleanupDueAt: 1 } });
+  const previewed = heldSlotFixture(3, "Done");
+  const quiet = worktreeActionCopy(
+    previewFixture({ action: "destroy", target: { kind: "slot", slotId: finished.id } }, [previewed]), inventoryFixture([repositoryFixture("web", [finished])]));
+  assert.equal(quiet.warning, null);
+});
+
 test("deleting a whole repository's worktrees says all, and that the main checkout stays", () => {
   const copy = worktreeActionCopy(previewFixture({ action: "destroy", target: { kind: "pool", poolId: web.id } }, []), inventory);
   assert.match(copy.title, /^Delete all 0 worktrees/);

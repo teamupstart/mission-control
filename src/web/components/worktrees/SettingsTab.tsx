@@ -13,7 +13,7 @@ import { NumberSetting, SettingRow, SettingsCard, SwitchSetting } from "./parts.
 const MODES: Array<{ id: AutomaticCleanupMode; label: string; desc: string; tooltip: string }> = [
   { id: "on", label: "On", desc: "Cleans up whatever passes every safety check.", tooltip: "Clean up automatically after tasks finish" },
   { id: "dry-run", label: "Preview only", desc: "Reports what it would clean up. Deletes nothing.", tooltip: "Only report what would be cleaned up" },
-  { id: "off", label: "Off", desc: "Nothing is cleaned up unless you do it.", tooltip: "Stop automatic cleanup" },
+  { id: "off", label: "Off", desc: "Leftover folders stay until you delete them. Finished tasks' worktrees are still freed on time.", tooltip: "Stop automatic cleanup" },
 ];
 
 /** Defaults for every repository, and how long finished work is kept. */

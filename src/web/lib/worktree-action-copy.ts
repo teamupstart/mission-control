@@ -1,5 +1,6 @@
 import type {
   NativeWorktreeSlotView,
+  WorktreeActionAffected,
   WorktreeActionPreview,
   WorktreeActionRequest,
   WorktreeActionRisk,
@@ -50,6 +51,28 @@ function removedIds(request: WorktreeActionRequest, preview: WorktreeActionPrevi
   return new Set(preview.affected.map((item) => item.id));
 }
 
+/**
+ * The affected entries whose whole folder goes. A task's other worktrees are only freed, and
+ * clearing dependencies keeps the folder, so neither counts towards the space a delete frees.
+ */
+export function deletedIds(preview: WorktreeActionPreview, byId: ById): Set<string> {
+  switch (preview.request.action) {
+    case "destroy": case "prune": case "trimIdle": case "removeLeftovers": case "removeEmptyOrdinals":
+      return removedIds(preview.request, preview, byId);
+    default: return new Set();
+  }
+}
+
+/**
+ * Who holds an affected worktree. The preview says, because the inventory can be older than it.
+ * Only the inventory knows that a task has finished, so that is added when both name one holder.
+ */
+function holderOf(item: WorktreeActionAffected | undefined, byId: ById): Pick<NativeWorktreeSlotView, "owner"> {
+  if (!item?.owner) return { owner: null };
+  const listed = byId.get(item.id)?.slot.owner;
+  return { owner: listed?.key === item.owner.key ? { ...listed, ...item.owner } : item.owner };
+}
+
 /** "in web", "in 3 repositories", or nothing when no worktree could be located. */
 function place(ids: Iterable<string>, byId: ById): string {
   const repos = new Map([...ids].flatMap((id) => {
@@ -64,10 +87,10 @@ function stopWarning(preview: WorktreeActionPreview, byId: ById): string | null 
   const tasks = new Set<string>();
   const checks = new Set<string>();
   for (const item of preview.affected) {
-    const slot = byId.get(item.id)?.slot;
+    const holder = holderOf(item, byId);
     // A task's key names one of its repositories (`<task>:<position>`), and it stops once.
-    if (slot && stopsRunningTask(slot)) tasks.add(slot.owner!.key.replace(/:\d+$/, ""));
-    if (slot?.owner?.kind === "check") checks.add(slot.owner.key);
+    if (stopsRunningTask(holder)) tasks.add(holder.owner!.key.replace(/:\d+$/, ""));
+    if (holder.owner?.kind === "check") checks.add(holder.owner.key);
   }
   const parts = [
     ...(tasks.size ? [counted(tasks.size, "task")] : []),
@@ -141,17 +164,18 @@ function returnCopy(preview: WorktreeActionPreview, byId: ById): WorktreeActionC
   const request = preview.request as Extract<WorktreeActionRequest, { action: "return" }>;
   const found = byId.get(request.slotId);
   const slot = found?.slot;
-  const owner = slot?.owner?.kind ?? null;
+  const holder = holderOf(preview.affected.find((item) => item.id === request.slotId), byId);
+  const owner = holder.owner?.kind ?? null;
   const where = found ? ` #${found.slot.ordinal} in ${found.repo.name}` : "";
   const others = preview.affected.filter((item) => item.id !== request.slotId).length;
-  const title = owner === "task" && slot && !heldByFinishedTask(slot) ? `Stop this task and free worktree${where}?`
+  const title = owner === "task" && !heldByFinishedTask(holder) ? `Stop this task and free worktree${where}?`
     : owner === "check" ? `Stop this check and free worktree${where}?`
       : owner === "manual" ? `Release worktree${where}?`
         : `Free worktree${where}?`;
   const confirm = title.startsWith("Stop") ? `Stop ${owner} and free` : owner === "manual" ? "Release worktree" : "Free worktree";
   // An ordinary return resets the folder for the next task. One Mission Control is holding back
   // is only released, and what happens to it is said in the server's own words.
-  const ordinary = slot?.state === "leased" && !slot.orphaned;
+  const ordinary = (slot?.state === "leased" || (slot?.state === "available" && owner !== null)) && !slot.orphaned;
   return {
     title,
     facts: ordinary ? [

@@ -148,7 +148,7 @@ test("an action whose worktree changed after it was shown does nothing and offer
   writeFileSync(join(lease.path, "README.md"), "typed while the dialog was open\n");
   await dialog.getByRole("button", { name: "Delete worktree" }).click();
   // The daemon refuses at once or in its own recheck; either way the review is asked for again.
-  await expect(dashboard.getByText(/^Something changed (since you opened this|after you confirmed, so nothing was done)\.$/)).toBeVisible({ timeout: RUNS_MS });
+  await expect(dashboard.getByText(/^Something changed (since you opened this|after you confirmed, so this stopped early)\.$/)).toBeVisible({ timeout: RUNS_MS });
   expect(existsSync(lease.path)).toBe(true);
   await dashboard.getByRole("button", { name: "Review again" }).click();
   await expect(dialog.getByRole("checkbox", { name: "Uncommitted files in these worktrees will be removed." })).toBeVisible();
@@ -194,6 +194,16 @@ test("the repository open by default stays open once it no longer needs a decisi
   await expect(list.first()).toContainText("alpha");
   await expect(dashboard.getByRole("heading", { name: "zebra", exact: true })).toBeVisible();
   await expect(row(dashboard, 2)).toHaveCount(0);
+
+  // A link into this tab clears a search left in it, which would otherwise hide repositories.
+  const search = dashboard.getByRole("searchbox", { name: "Find a repository" });
+  await search.fill("alpha");
+  await expect(list).toHaveCount(1);
+  await dashboard.keyboard.press("Meta+k");
+  await dashboard.getByRole("combobox", { name: "Search everything" }).fill("Repository worktrees");
+  await dashboard.getByRole("option", { name: /Repository worktrees/ }).click();
+  await expect(search).toHaveValue("");
+  await expect(list).toHaveCount(2);
 });
 
 test("fourteen repositories are searched, filtered and walked by keyboard without scrolling the page", async ({ dashboard, daemon }) => {
@@ -306,7 +316,14 @@ test("settings have their own tab, save on their own, and search opens the right
   await expect.poll(async () => Object.values((await config()).repositories).map((entry) => entry.maxSlots)).toEqual([4]);
   await dashboard.getByRole("button", { name: "Edit kept paths" }).click();
   await dashboard.getByRole("textbox", { name: "Paths to keep, one per line" }).fill("node_modules");
+  // While it saves, nothing can be typed that the saved answer would then replace.
+  let finishSave = (): void => {};
+  const held = new Promise<void>((resolve) => { finishSave = resolve; });
+  await dashboard.route("**/api/worktrees/config", async (route) => { await held; await route.continue(); });
   await dashboard.getByRole("button", { name: "Save paths" }).click();
+  await expect(dashboard.getByRole("textbox", { name: "Paths to keep, one per line" })).toBeDisabled();
+  await expect(dashboard.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  finishSave();
   await expect(dashboard.getByText("Kept so the next task starts faster:")).toBeVisible();
   await shoot(dashboard, "21-repository-settings");
   await dashboard.getByRole("button", { name: "Use defaults" }).click();

@@ -688,7 +688,8 @@ either way: the previews, acknowledgements, background queue and policies are sh
 the flag off brings the layout above back.
 
 - **Repositories** lists every repository on the left with a search box and three filters: **All**,
-  **Can clean up** and **Needs attention**. Repositories that need a decision come first. Search
+  **Can clean up** and **Needs attention**. Repositories that need a decision come first, including
+  any holding a worktree the last automatic cleanup left for you. Search
   matches each typed word against the name or path. Down Arrow moves from the box into the list, and
   Enter opens a repository. The chosen repository opens on the right with its counts, its worktrees
   and its own **Repository settings**. A row says what a worktree holds in words. Its folder, commit

@@ -38,6 +38,10 @@ export function WorktreesSplitView({ state, jumpAnchor = null, jumpRequestId = n
     setSeenJump(jumpRequestId);
     const target = worktreeTabForAnchor(jumpAnchor);
     if (target) setTab(target);
+    if (target === "repositories") {
+      setFilter("all");
+      setVisit((count) => count + 1);
+    }
   }
   // Before the first read there is no list yet, so what stands in its place answers a link to it.
   const placeholder = tab === "repositories" ? { "data-anchor": "worktrees/native-pools" } : {};

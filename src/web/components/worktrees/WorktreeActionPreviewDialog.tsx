@@ -1,6 +1,6 @@
 import type { WorktreeActionAffected, WorktreeActionPreview, WorktreeInventory, WorktreeRiskKey } from "@shared/worktrees.ts";
 import { formatBytes } from "../../lib/format.ts";
-import { blockerCopy, locateWorktrees, riskCopy, worktreeActionCopy } from "../../lib/worktree-action-copy.ts";
+import { blockerCopy, deletedIds, locateWorktrees, riskCopy, worktreeActionCopy } from "../../lib/worktree-action-copy.ts";
 import { ownerWords, worktreeStatus } from "../../lib/worktree-view.ts";
 import { useActionDialog } from "../../useActionDialog.ts";
 import { Overlay, OVERLAY_IDS } from "../Overlay.tsx";
@@ -34,8 +34,8 @@ export function WorktreeActionPreviewDialog({ preview, inventory, error, changed
   const copy = worktreeActionCopy(preview, inventory);
   const byId = locateWorktrees(inventory);
   const spansRepositories = new Set(preview.affected.map((item) => byId.get(item.id)?.repo.id ?? null)).size > 1;
-  const deletes = copy.facts.some((fact) => fact.term === "Deleted");
-  const size = deletes ? sizeOf(preview.affected) : null;
+  const deleted = deletedIds(preview, byId);
+  const size = sizeOf(preview.affected.filter((item) => deleted.has(item.id)));
   const required = preview.risks.filter((risk) => preview.requiredAcknowledgements.includes(risk.key));
   // Nothing to accept, but still true: said in view when it changes what a person would decide.
   const stated = preview.risks.filter((risk) => !required.includes(risk));
@@ -87,7 +87,7 @@ export function WorktreeActionPreviewDialog({ preview, inventory, error, changed
                       <span>{item.owner ? ownerWords(item.owner) : (found ? worktreeStatus(found.slot).what : item.path)}</span>
                       {(found || item.owner) && <code>{item.path}</code>}
                     </span>
-                    {deletes && <small>{item.diskBytes === null ? "" : formatBytes(item.diskBytes)}</small>}
+                    {deleted.has(item.id) && <small>{item.diskBytes === null ? "" : formatBytes(item.diskBytes)}</small>}
                   </li>
                 );
               })}

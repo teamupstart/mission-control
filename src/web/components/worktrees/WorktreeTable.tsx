@@ -82,13 +82,13 @@ function WorktreeDetails({ slot, terminals, terminal, onTerminal, onOpen }: {
         <Tooltip label="Choose which terminal app opens this folder">
           <select aria-label={`Terminal app for worktree ${slot.ordinal}`} value={terminal ?? ""} disabled={!terminals.targets}
             onChange={(event) => onTerminal(event.target.value as TerminalBackendId)}>
-            {!terminals.targets && <option value="">Checking terminals…</option>}
+            {!terminals.targets && <option value="">{terminals.failed ? "Could not check terminals" : "Checking terminals…"}</option>}
             {terminals.targets?.map((target) => (
               <option key={target.id} value={target.id} disabled={target.unavailable !== null}>{target.label}{target.unavailable ? `: ${target.unavailable}` : ""}</option>
             ))}
           </select>
         </Tooltip>
-        <Tooltip label={terminal ? "Open a shell in this folder" : "No terminal app is available"}>
+        <Tooltip label={terminal ? "Open a shell in this folder" : terminals.failed ? "Could not check which terminal apps are available" : "No terminal app is available"}>
           <button className="btn btn-sm" type="button" disabled={!terminal} onClick={onOpen}>Open in terminal</button>
         </Tooltip>
       </div>

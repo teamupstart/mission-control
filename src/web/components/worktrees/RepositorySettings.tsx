@@ -20,8 +20,16 @@ export function RepositorySettings({ repo, overridden, updateConfig }: {
   const kept = repo.policy.preservePaths ?? [];
   const patch = (value: NonNullable<WorktreesConfigPatch["repositories"]>[string]) =>
     updateConfig({ repositories: { [repo.commonDirectory]: value } });
-  const saveAndClose = (value: NonNullable<WorktreesConfigPatch["repositories"]>[string]) =>
-    void patch(value).then((result) => { if (result.ok) setEditing(null); });
+  // An edit made during a save would be dropped when the saved value comes back, so none can be.
+  const [saving, setSaving] = useState(false);
+  async function saveAndClose(value: NonNullable<WorktreesConfigPatch["repositories"]>[string]): Promise<void> {
+    setSaving(true);
+    try {
+      if ((await patch(value)).ok) setEditing(null);
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
     <div className="wtv-card">
@@ -36,25 +44,25 @@ export function RepositorySettings({ repo, overridden, updateConfig }: {
           : "Files or folders that stay when a worktree is cleaned for the next task. None are set."}>
         {editing !== "paths" && (
           <Tooltip label="Choose files or folders to keep when a worktree is cleaned">
-            <button type="button" className="btn btn-sm" aria-label="Edit kept paths" onClick={() => setEditing("paths")}>Edit</button>
+            <button type="button" className="btn btn-sm" aria-label="Edit kept paths" disabled={saving} onClick={() => setEditing("paths")}>Edit</button>
           </Tooltip>
         )}
       </SettingRow>
       {editing === "paths" && (
         <div className="wtv-editor">
           <label htmlFor={`wtv-paths-${repo.id}`}>Paths to keep, one per line</label>
-          <textarea id={`wtv-paths-${repo.id}`} className="field-input" rows={4} value={draft.paths} aria-describedby={`wtv-paths-note-${repo.id}`}
+          <textarea id={`wtv-paths-${repo.id}`} className="field-input" rows={4} value={draft.paths} disabled={saving} aria-describedby={`wtv-paths-note-${repo.id}`}
             onChange={(event) => draft.setPaths(event.target.value)} />
           <p className="wtv-note" id={`wtv-paths-note-${repo.id}`}>
-            Relative to the repository, with <code>*</code> for one folder or file name. Copied env files are always removed, and so is anything else Git ignores.
+            Relative to the repository, with <code>*</code> for one folder or file name. Copied env files are always removed. So is anything else Git ignores, except what the setup command installed.
           </p>
           {!draft.pathsValid && <p className="wtv-invalid" role="alert">Enter up to 64 paths inside the repository. Use * for one level only.</p>}
           <div className="wtv-editor-actions">
             <Tooltip label="Save the paths to keep in this repository's worktrees">
-              <button type="button" className="btn btn-sm" disabled={!draft.pathsValid || !draft.pathsChanged} onClick={() => saveAndClose({ preservePaths: draft.preservePaths })}>Save paths</button>
+              <button type="button" className="btn btn-sm" disabled={saving || !draft.pathsValid || !draft.pathsChanged} onClick={() => void saveAndClose({ preservePaths: draft.preservePaths })}>{saving ? "Saving…" : "Save paths"}</button>
             </Tooltip>
             <Tooltip label="Close without saving these paths">
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => { draft.setPaths(kept.join("\n")); setEditing(null); }}>Cancel</button>
+              <button type="button" className="btn btn-ghost btn-sm" disabled={saving} onClick={() => { draft.setPaths(kept.join("\n")); setEditing(null); }}>Cancel</button>
             </Tooltip>
           </div>
         </div>
@@ -64,7 +72,7 @@ export function RepositorySettings({ repo, overridden, updateConfig }: {
           : "A command to run when a worktree is created, such as installing dependencies. None is set."}>
         {editing !== "setup" && (
           <Tooltip label="Choose the command that prepares a new worktree">
-            <button type="button" className="btn btn-sm" aria-label="Edit setup command" onClick={() => { if (!draft.setup.length) draft.setSetup([""]); setEditing("setup"); }}>Edit</button>
+            <button type="button" className="btn btn-sm" aria-label="Edit setup command" disabled={saving} onClick={() => { if (!draft.setup.length) draft.setSetup([""]); setEditing("setup"); }}>Edit</button>
           </Tooltip>
         )}
       </SettingRow>
@@ -73,24 +81,24 @@ export function RepositorySettings({ repo, overridden, updateConfig }: {
           <p className="wtv-note">Enter the program first, then one argument per box. No shell is involved, so quotes and <code>&amp;&amp;</code> have no special meaning.</p>
           {draft.setup.map((arg, index) => (
             <div className="wtv-argument" key={index}>
-              <input className="field-input" aria-label={index === 0 ? "Program" : `Argument ${index}`} placeholder={index === 0 ? "npm" : ""} value={arg}
+              <input className="field-input" aria-label={index === 0 ? "Program" : `Argument ${index}`} placeholder={index === 0 ? "npm" : ""} value={arg} disabled={saving}
                 onChange={(event) => draft.setSetup((current) => current.map((value, at) => at === index ? event.target.value : value))} />
               <Tooltip label="Remove this box from the command">
-                <button type="button" className="btn btn-ghost btn-sm" aria-label={index === 0 ? "Remove program" : `Remove argument ${index}`}
+                <button type="button" className="btn btn-ghost btn-sm" aria-label={index === 0 ? "Remove program" : `Remove argument ${index}`} disabled={saving}
                   onClick={() => draft.setSetup((current) => current.filter((_, at) => at !== index))}>Remove</button>
               </Tooltip>
             </div>
           ))}
           <div className="wtv-editor-actions">
             <Tooltip label={draft.setup.length ? "Save this setup command" : "Save with no setup command"}>
-              <button type="button" className="btn btn-sm" disabled={!draft.setupChanged || draft.setup.some((arg) => !arg)}
-                onClick={() => saveAndClose({ setupArgv: draft.setup.length ? draft.setup : null })}>Save command</button>
+              <button type="button" className="btn btn-sm" disabled={saving || !draft.setupChanged || draft.setup.some((arg) => !arg)}
+                onClick={() => void saveAndClose({ setupArgv: draft.setup.length ? draft.setup : null })}>{saving ? "Saving…" : "Save command"}</button>
             </Tooltip>
             <Tooltip label="Add another box to the command">
-              <button type="button" className="btn btn-ghost btn-sm" disabled={draft.setup.length >= SETUP_ARGUMENT_LIMIT} onClick={() => draft.setSetup((current) => [...current, ""])}>Add argument</button>
+              <button type="button" className="btn btn-ghost btn-sm" disabled={saving || draft.setup.length >= SETUP_ARGUMENT_LIMIT} onClick={() => draft.setSetup((current) => [...current, ""])}>Add argument</button>
             </Tooltip>
             <Tooltip label="Close without saving this command">
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => { draft.setSetup(saved); setEditing(null); }}>Cancel</button>
+              <button type="button" className="btn btn-ghost btn-sm" disabled={saving} onClick={() => { draft.setSetup(saved); setEditing(null); }}>Cancel</button>
             </Tooltip>
           </div>
         </div>
@@ -99,7 +107,7 @@ export function RepositorySettings({ repo, overridden, updateConfig }: {
         ? "Removes everything set for this repository alone, including kept paths and the setup command. Worktrees stay."
         : "This repository has no settings of its own, so it follows the Settings tab."}>
         <Tooltip label="Remove this repository's own settings and follow the defaults">
-          <button className="btn btn-sm" type="button" disabled={!overridden} onClick={() => void updateConfig({ repositories: { [repo.commonDirectory]: null } })}>Use defaults</button>
+          <button className="btn btn-sm" type="button" disabled={saving || !overridden} onClick={() => void updateConfig({ repositories: { [repo.commonDirectory]: null } })}>Use defaults</button>
         </Tooltip>
       </SettingRow>
     </div>

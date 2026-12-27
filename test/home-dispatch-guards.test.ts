@@ -313,7 +313,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 401 without the MCP token.
   // Workflow publication retires POST /mcp/pull-request-draft.
   // Work streams Phase 3 adds POST /mcp/work-streams/list, which answers 401 without the MCP token.
-  assert.equal(others.length, 650);
+  // The work stream create and move MCP routes also answer 401 without the MCP token.
+  assert.equal(others.length, 652);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -374,7 +375,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Updating Claude's cheap-tier default from claude-haiku-4-5 to claude-haiku-5-5 updates the
   // default model reported in GET /api/foreman/status (triage) and GET /api/llm/status.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "11267db485e408749475a82f900dd884552a453d23cd2fa86a06ebdefb114310");
+    "bbc42065bfd88c8bdccee2f480a5663545f7641e4e87f1dbf66defdb0eb5a446");
 });
 
 function sourceFiles(dir: string): string[] {

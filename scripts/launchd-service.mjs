@@ -404,7 +404,7 @@ export function serviceLockPath(home) {
 // The service daemon cannot witness its own departure. Its detached copy runs
 // this packaged module directly and exits only after both launchd checks.
 if (process.argv[2] === "--remove-owned" && process.env.HOME && process.argv[1] &&
-    pathToFileURL(process.argv[1]).href === import.meta.url) {
+    pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
   void removeOwnedJobs(process.env.HOME);
 }
 

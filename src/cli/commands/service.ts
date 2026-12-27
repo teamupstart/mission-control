@@ -18,22 +18,27 @@ const INSTALL_FLAGS: readonly FlagSpec[] = [{ name: "yes", takesValue: false }, 
 
 const SUBCOMMANDS = ["install", "status", "restart", "uninstall"] as const;
 
+const busyMessage = "Another service change is in progress. Check mctl service status and retry.";
+
+function tryServiceLock(home: string): Disposable | null {
+  try { return serviceChangeLock(home); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ELOCKED") throw error;
+    return null;
+  }
+}
+
 /** The first install may itself supply the daemon. Hold the lock until its flag
  * write is acknowledged, so startup cannot undo that consent mid-install. */
 export async function installFromCli(e: ServiceEnv, replaceLegacy: boolean) {
   const home = serviceHome(e);
-  let lock: Disposable;
-  try { lock = serviceChangeLock(home); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ELOCKED") throw error;
-    return { ok: false as const, message: "Another service change is in progress. Check mctl service status and retry." };
-  }
-  using _lock = lock;
+  using lock = tryServiceLock(home);
+  if (!lock) return { ok: false as const, message: busyMessage };
   const problem = await serviceTargetProblem(e);
   if (problem) return { ok: false as const, message: problem };
   const target = { env: withInstalledEndpoint(e.env, home) };
   if (removalPending(target)) return { ok: false as const, message: "Finish removal with mctl service uninstall before installing again." };
-  return installBackgroundService(e, { replaceLegacy, confirm: async () => {
+  return await installBackgroundService(e, { replaceLegacy, confirm: async () => {
     const env = withInstalledEndpoint(e.env, home);
     let ready = false;
     for (let i = 0; i < 40; i++) {
@@ -90,7 +95,8 @@ export const command: CommandSpec = {
       return 0;
     }
 
-    using _lock = sub === "status" ? null : serviceChangeLock(serviceHome(e));
+    using lock = sub === "status" ? null : tryServiceLock(serviceHome(e));
+    if (sub !== "status" && !lock) { io.stderr(busyMessage + "\n"); return 1; }
     const problem = sub === "status" ? null : await serviceTargetProblem(e);
     if (problem) { io.stderr(problem + "\n"); return 1; }
     if (sub === "uninstall") {

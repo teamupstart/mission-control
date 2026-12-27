@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import test, { after } from "node:test";
@@ -357,8 +357,30 @@ test("offline restart cannot load owned jobs with Headless mode off", async () =
   assert.deepEqual(readdirSync(loadedDir), []);
 });
 
-test("a detached removal excludes CLI install after the old daemon exits", async t => {
+test("CLI installation excludes uninstall until the daemon confirms the flag write", async t => {
   const m = machine();
+  const daemon = createFakeDaemon({ flag: false });
+  const { port } = await daemon.listen();
+  t.after(() => daemon.close());
+  const live = { MISSION_PORT: String(port) };
+  const request = globalThis.fetch;
+  let attempt: Awaited<ReturnType<typeof m.run>> | undefined;
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    if (init?.method === "PUT") attempt = await m.run(live, "service", "uninstall");
+    return request(input, init);
+  });
+  const installed = await m.run(live, "service", "install", "--yes");
+  assert.equal(installed.code, 0, installed.err);
+  assert.equal(attempt?.code, 1);
+  assert.match(attempt.err, /Another service change is in progress/);
+  assert.deepEqual(readdirSync(loadedDir).sort(), [DAEMON_LABEL, FOREMAN_LABEL]);
+  assert.equal((await m.run(live, "service", "uninstall")).code, 0);
+});
+
+test("a detached removal through a symlink excludes CLI install after the old daemon exits", async t => {
+  const m = machine();
+  const worker = join(m.home, "launchd-service.mjs");
+  symlinkSync(resolve("scripts/launchd-service.mjs"), worker);
   assert.ok((await installService({ home: m.home, executable: m.executable, appRoot: m.appRoot, stateDir: m.state })).ok);
   const pause = join(scratch, "pause");
   writeFileSync(pause, "");
@@ -367,7 +389,7 @@ test("a detached removal excludes CLI install after the old daemon exits", async
     execFileSync(process.execPath, ["-e", `
       require("node:child_process").spawn(process.execPath, [process.argv[1], "--remove-owned"],
         { detached: true, stdio: "ignore" }).unref();
-    `, resolve("scripts/launchd-service.mjs")], { env: { ...process.env, ...m.env } });
+    `, worker], { env: { ...process.env, ...m.env } });
     await t.waitFor(() => assert.ok(existsSync(join(scratch, "checking"))));
     assert.deepEqual(readdirSync(loadedDir), []);
     assert.ok(existsSync(plistPathFor(m.home, DAEMON_LABEL)));

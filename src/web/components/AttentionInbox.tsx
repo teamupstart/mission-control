@@ -63,6 +63,7 @@ import {
 import { WorkflowRunCard } from "./WorkflowRunCard.tsx";
 import { StuckCard } from "./StuckCard.tsx";
 import { LaunchFailureInboxCard } from "./LaunchFailures.tsx";
+import { WorkflowNeedIcon } from "./WorkflowNeed.tsx";
 import { WorktreeCleanupInboxCard } from "./WorktreeCleanupInboxCard.tsx";
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
 import { fullTaskTitle } from "@shared/title.ts";
@@ -785,13 +786,19 @@ function splitHeading(entry: InboxSplitEntry): string {
       return SECTION_TITLES.launch_failure;
     case "answer":
       if (entry.type === "item" && entry.item.kind === "session_dialog" && entry.item.policy === "permission") return "Permission requests";
+      // The fold already lists stalled runs last, so this names the split without moving a row.
+      if (entry.type === "item" && entry.item.kind === "workflow_run")
+        return `${SECTION_TITLES.workflow_run} · ${entry.item.attention.need === "stall" ? "Stalled" : "Needs you"}`;
       return entry.type === "item" ? SECTION_TITLES[entry.item.kind] : "";
   }
 }
 
 /** Who a list row is about, by the same naming rule as the pane's header. */
 function SplitSubject({ entry }: { entry: InboxSplitEntry }): React.JSX.Element {
-  if (entry.type === "item") return <ItemSubject item={entry.item} />;
+  if (entry.type === "item") return <>
+    {entry.item.kind === "workflow_run" && <WorkflowNeedIcon need={entry.item.attention.need} labelled />}
+    <ItemSubject item={entry.item} />
+  </>;
   if (entry.type === "snoozed") return <SessionSubject session={entry.snoozed.session} />;
   if (entry.type === "snoozedReminder") return <SessionSubject session={entry.reminder.session} />;
   return <PinnedSubject report={entry.report} />;

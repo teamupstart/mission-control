@@ -1071,7 +1071,7 @@ be on. The Inbox category controls visibility only.
 
 **Force removal has a separate safety gate.** No shipped provider currently qualifies.
 Enabling both previews cannot override these limits. When several reasons block
-removal, expand a reason in Inbox to see the paths it affects.
+removal, expand **Force removal unavailable** in Inbox to see each reason and the paths it affects.
 
 | Storage and layout | Test result | Force removal |
 | --- | --- | --- |
@@ -1255,16 +1255,26 @@ and the daemon's desktop inbox figures fold the same state under the **Worktree 
 in **Settings > Inbox** (`inbox.categories.worktreeCleanup`, on by default while
 `automatic-worktree-cleanup` is on).
 
-In the Attention Inbox, the live card renders as a compact 5-column triage table (**Sel**,
-**Task / Worktree**, **Task Status**, **Why Automatic Cleanup Skipped**, and **Size**):
+In the Attention Inbox, the live card groups its cases by next step. Each case shows its task or
+worktree, task status, local files and unpushed commits, and size. The selection count, the
+actions and the question box stay at the bottom of the pane while the cases scroll. In a narrow
+pane they follow the last case.
+
+| Mode | Groups |
+| --- | --- |
+| **Worktree cleanup recovery** on | **Can be repaired**, **Has work to keep**, **Inspect first**, **In use** |
+| **Worktree cleanup recovery** off | **Would lose work**, **No local work listed**, **Skipped** |
+
+With recovery off, the card works as follows:
 
 - **Defaults and active-task lock:** Only completed (`done`) tasks are pre-checked by default;
   incomplete terminal (`failed` / `cancelled`) tasks and unowned/edge leftovers stay unchecked, and
   non-terminal (`running`, `dispatching`, `hibernated`, `backlog`) tasks render with a disabled
   checkbox, an **Open session** (or **Settings > Worktrees**) link, and are excluded from bulk
   cleanup.
-- **Expandable details (zero LLM tokens):** Expanding any row reveals bounded blocking files,
-  unpushed commit SHAs and subjects, and the worktree path inline.
+- **Expandable details (zero LLM tokens):** Choosing a case opens it in place, in either mode, to
+  show bounded blocking files, unpushed commit SHAs and subjects, the reason it was skipped and
+  the worktree path. In recovery mode it also holds that case's repair, check and **Dismiss**.
 - **Single-click direct cleanup:** **Clean up selected** and **Clean up all flagged (N)** call
   `POST /api/worktrees/inbox-cleanup` with the exact snapshot-bound list of rendered cleanable IDs
   (never a wildcard, and never touching newly flagged worktrees or active tasks). Removal executes

@@ -156,7 +156,12 @@ function itemTitle(item: AttentionItem): string {
     case "ensemble_decision":
       return "Every candidate has settled";
     case "workflow_run":
-      return [item.run.workflowName, item.run.repoRoot && repoLeaf(item.run.repoRoot), item.attention.cause].filter(Boolean).join(" · ");
+      // The cause leads: a row cut short keeps why the run stopped and gives up the workflow's name.
+      return [
+        item.attention.cause.charAt(0).toUpperCase() + item.attention.cause.slice(1),
+        item.run.repoRoot && repoLeaf(item.run.repoRoot),
+        item.run.workflowName,
+      ].filter(Boolean).join(" · ");
     case "session_reviews":
       return item.reviews[0]?.title ?? "Question";
     case "authoring_card":

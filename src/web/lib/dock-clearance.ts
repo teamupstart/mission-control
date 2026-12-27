@@ -11,12 +11,18 @@ export function useDockClearance<T extends HTMLElement>(): RefObject<T | null> {
     const dock = ref.current;
     const card = dock?.parentElement;
     if (!dock || !card || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
+    const publish = () => {
       const height = getComputedStyle(dock).position === "sticky" ? dock.offsetHeight : 0;
       card.style.setProperty("--dock-height", `${height}px`);
-    });
+    };
+    const observer = new ResizeObserver(publish);
     observer.observe(dock);
-    return () => observer.disconnect();
+    // A window resize can make the dock sticky, or stop it, without changing its size.
+    window.addEventListener("resize", publish);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", publish);
+    };
   }, []);
   return ref;
 }

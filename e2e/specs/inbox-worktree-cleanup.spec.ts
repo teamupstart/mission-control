@@ -997,8 +997,13 @@ test("ordinary cleanup checks all displayed unlocked cases only and pages throug
   }
   await dashboard.goto(daemon.baseURL + "/#/fleet");
   await dashboard.reload();
+  // Open in a window too short for a sticky dock, then grow it: focus must clear the dock it gains.
+  const size = dashboard.viewportSize()!;
+  await dashboard.setViewportSize({ width: size.width, height: 620 });
   await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
   const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  await expect(card).toBeVisible();
+  await dashboard.setViewportSize(size);
   await expect(card.getByRole("checkbox", { name: /Cannot select/ }).first()).toBeDisabled();
   await expect(card.getByRole("checkbox")).toHaveCount(limit);
   const cases = async (offset: number) =>

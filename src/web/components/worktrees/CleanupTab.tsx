@@ -29,7 +29,11 @@ function lastRun(last: SweepSummary, now: number): React.JSX.Element {
     : <>Last run <b>{when}</b>: cleaned up <b>{total.count}</b> ({formatBytes(total.bytes)}), left <b>{left}</b> alone.</>;
 }
 
-function LeftAlone({ last, onShowAttention }: { last: SweepSummary; onShowAttention: () => void }): React.JSX.Element {
+function LeftAlone({ last, shownReasons, onShowAttention }: {
+  last: SweepSummary;
+  shownReasons: ReadonlySet<string>;
+  onShowAttention: () => void;
+}): React.JSX.Element {
   return (
     <section className="wtv-block" aria-label="Left alone last time">
       <header><h3>Left alone last time</h3></header>
@@ -39,7 +43,7 @@ function LeftAlone({ last, onShowAttention }: { last: SweepSummary; onShowAttent
             <li key={`${skip.class}:${skip.reason}`}>
               <StatusLabel status={skip.needsOperator ? { label: "Needs you", tone: "danger" } : { label: "Waiting", tone: "neutral" }} />
               <span className="wtv-list-main"><span>{skip.reason}</span><small>{CLASS_WORDS[skip.class]}, {skip.count}</small></span>
-              {skip.needsOperator && skip.class === "pool-lease" && (
+              {skip.needsOperator && skip.class === "pool-lease" && shownReasons.has(skip.reason) && (
                 <Tooltip label="Open Repositories, showing only those that need attention">
                   <button className="btn btn-sm" type="button" onClick={onShowAttention}>Show</button>
                 </Tooltip>
@@ -105,13 +109,15 @@ function RecentlyDeleted({ view, now, pending, onRestore }: {
 }
 
 /** What automatic cleanup did and left, what is left over, and what can still be put back. */
-export function CleanupTab({ inventory, automatic, leftoversShown, actions, refresh, onShowAttention, onOpenSettings, now = Date.now() }: {
+export function CleanupTab({ inventory, automatic, leftoversShown, actions, refresh, shownReasons, onShowAttention, onOpenSettings, now = Date.now() }: {
   inventory: WorktreeInventory;
   /** Whether automatic cleanup is switched on as a feature; its own mode is in the view. */
   automatic: boolean;
   leftoversShown: boolean;
   actions: WorktreeActions;
   refresh: () => Promise<void>;
+  /** Why worktrees were left, for each reason Repositories lists one under Needs attention. */
+  shownReasons: ReadonlySet<string>;
   onShowAttention: () => void;
   onOpenSettings: () => void;
   now?: number;
@@ -163,7 +169,7 @@ export function CleanupTab({ inventory, automatic, leftoversShown, actions, refr
           </ul>
         </details>
       )}
-      {view?.last && <LeftAlone last={view.last} onShowAttention={onShowAttention} />}
+      {view?.last && <LeftAlone last={view.last} shownReasons={shownReasons} onShowAttention={onShowAttention} />}
       {leftovers && <LeftoverFolders leftovers={leftovers} actions={actions} />}
       {view && <RecentlyDeleted view={view} now={now} pending={pending} onRestore={(id) => void act(`restore:${id}`, () => restoreHeldCheckout(id))} />}
       {automatic && <CleanupCases note="Worktrees waiting for you to decide. They also appear in Inbox. Dismissing one there only hides it. Its files and any unfinished archive stay." />}

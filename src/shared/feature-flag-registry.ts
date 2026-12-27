@@ -792,9 +792,7 @@ export const FEATURE_FLAGS = [
   {
     id: WORKTREES_SPLIT_VIEW_FLAG_ID,
     label: "Simpler Worktrees settings",
-    description:
-      "Split Settings > Worktrees into Repositories, Cleanup and Settings tabs, with repository " +
-      "search and plain-language actions. What each action does to a worktree is unchanged.",
+    description: "Tabs, search and plain-language actions in Settings > Worktrees.",
     stage: "preview",
     sessionSetting: "Controls which layout Settings > Worktrees uses. No worktree changes either way.",
     keywords: ["worktrees", "pool", "repository", "search", "cleanup", "settings", "layout"],

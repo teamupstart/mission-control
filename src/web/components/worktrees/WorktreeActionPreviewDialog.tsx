@@ -37,6 +37,8 @@ export function WorktreeActionPreviewDialog({ preview, inventory, error, changed
   const deletes = copy.facts.some((fact) => fact.term === "Deleted");
   const size = deletes ? sizeOf(preview.affected) : null;
   const required = preview.risks.filter((risk) => preview.requiredAcknowledgements.includes(risk.key));
+  // Nothing to accept, but still true: said in view when it changes what a person would decide.
+  const stated = preview.risks.filter((risk) => !required.includes(risk));
   return (
     <Overlay id={OVERLAY_IDS.worktreeAction} onClose={onClose} className="modal wt-action-modal wtv-dialog" role="dialog" ariaLabel={copy.title} closable={!busy}>
       <div ref={dialog}>
@@ -71,6 +73,9 @@ export function WorktreeActionPreviewDialog({ preview, inventory, error, changed
             </dl>
           )}
           {copy.warning && <p className="wtv-warning">{copy.warning}</p>}
+          {preview.allowed && stated.some((risk) => risk.key === "occupied") && (
+            <p className="wtv-warning">Programs are running in one or more of these folders.</p>
+          )}
           {preview.affected.length > 0 && (
             <ul className="wtv-affected" aria-label="What this covers">
               {preview.affected.map((item) => {
@@ -114,13 +119,14 @@ export function WorktreeActionPreviewDialog({ preview, inventory, error, changed
               ))}
             </fieldset>
           )}
-          {(preview.consequences.length > 0 || preview.recovery) && (
+          {(preview.consequences.length > 0 || stated.length > 0 || preview.recovery) && (
             <details className="wtv-more" open={copy.facts.length === 0}>
               <Tooltip label="Read exactly what Mission Control will do"><summary>Technical details</summary></Tooltip>
               <ul>
                 {preview.recovery && <li>Held back: {preview.recovery.reason ?? "reason not recorded"}</li>}
                 {preview.recovery && <li>Kind: {preview.recovery.category ?? "not recorded"}. Since: {preview.recovery.quarantinedAt === null ? "not recorded" : new Date(preview.recovery.quarantinedAt).toLocaleString()}</li>}
                 {preview.consequences.map((item) => <li key={item}>{item}</li>)}
+                {stated.map((risk) => <li key={risk.key}>{risk.label}</li>)}
                 {preview.blockers.filter((item) => blockerCopy(item) !== item).map((item) => <li key={item}>{item}</li>)}
               </ul>
             </details>

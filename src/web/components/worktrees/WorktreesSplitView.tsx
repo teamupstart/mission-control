@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useContext, useMemo, useState } from "react";
 import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, LEFTOVER_CHECKOUTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { WORKTREE_TABS, worktreeTabForAnchor, type RepositoryFilter, type WorktreeTab } from "../../lib/worktree-view.ts";
+import { leftForPerson, WORKTREE_TABS, worktreeStatus, worktreeTabForAnchor, type RepositoryFilter, type WorktreeTab } from "../../lib/worktree-view.ts";
 import { useFeatureFlag } from "../../useFeatureFlag.ts";
 import { useWorktreeActions } from "../../useWorktreeActions.ts";
 import type { WorktreesState } from "../../useWorktrees.ts";
+import { CleanupContext } from "../CleanupCases.tsx";
 import { Tooltip } from "../Tooltip.tsx";
 import { CleanupTab } from "./CleanupTab.tsx";
 import { TabStrip } from "./parts.tsx";
@@ -45,6 +46,12 @@ export function WorktreesSplitView({ state, jumpAnchor = null, jumpRequestId = n
   const leftoversShown = useFeatureFlag(LEFTOVER_CHECKOUTS_FLAG_ID);
   const sessions = useFeatureFlag("managed-session-completion");
   const { inventory, loading, error, preview, previewError, previewChanged, busy, operations } = state;
+  const issues = useContext(CleanupContext)?.issues;
+  const left = useMemo(() => leftForPerson(inventory?.repositories ?? [], (automatic && issues) || []), [inventory, automatic, issues]);
+  // The reasons whose worktrees Needs attention really lists, so a link there never opens onto nothing.
+  const shownReasons = new Set(inventory?.repositories.flatMap((repo) => repo.slots)
+    .filter((slot) => worktreeStatus(slot, actions.pendingBySlot.get(slot.id) ?? null, left).group === "attention")
+    .flatMap((slot) => left.get(slot.id)?.reason ?? []));
   const needYou = automatic
     ? inventory?.automaticCleanup?.last?.skipped.reduce((sum, skip) => sum + (skip.needsOperator ? skip.count : 0), 0) ?? 0
     : 0;
@@ -83,10 +90,10 @@ export function WorktreesSplitView({ state, jumpAnchor = null, jumpRequestId = n
         ) : (
           <div className="wtv-loading" role="status" {...placeholder}><span aria-hidden /><span aria-hidden /><span aria-hidden />Reading your worktrees…</div>
         ) : tab === "repositories" ? (
-          <RepositoriesTab key={visit} inventory={inventory} actions={actions} leftoversShown={leftoversShown} filter={filter} onFilter={setFilter} updateConfig={state.updateConfig} />
+          <RepositoriesTab key={visit} inventory={inventory} left={left} actions={actions} leftoversShown={leftoversShown} filter={filter} onFilter={setFilter} updateConfig={state.updateConfig} />
         ) : tab === "cleanup" ? (
           <CleanupTab inventory={inventory} automatic={automatic} leftoversShown={leftoversShown} actions={actions} refresh={state.refresh}
-            onShowAttention={showAttention} onOpenSettings={() => setTab("settings")} />
+            shownReasons={shownReasons} onShowAttention={showAttention} onOpenSettings={() => setTab("settings")} />
         ) : <SettingsTab config={inventory.config} automatic={automatic} sessions={sessions} save={state.updateConfig} />}
       </div>
 

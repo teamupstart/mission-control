@@ -80,7 +80,7 @@ export function RepositoryDetail({ summary, emptyFolders, overridden, actions, u
       <div role="tabpanel" id={`${id}-panel-${view}`} aria-labelledby={`${id}-tab-${view}`} className="wtv-panel">
         {view === "settings" ? <RepositorySettings repo={repo} overridden={overridden} updateConfig={updateConfig} />
           : total === 0 ? <div className="wt-state"><p><strong>No worktrees yet.</strong> Mission Control creates one the next time a task needs it in {repo.name}.</p></div>
-            : <WorktreeTable name={repo.name} slots={repo.slots} actions={actions} />}
+            : <WorktreeTable name={repo.name} slots={repo.slots} left={summary.left} actions={actions} />}
         {view === "worktrees" && repo.rebuildNotice && (
           <p className="wtv-note" role="status">{repo.rebuildNotice.count} worktrees were rebuilt automatically in the last day. Nothing needs doing.</p>
         )}

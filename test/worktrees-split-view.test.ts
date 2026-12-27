@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { SWEEP_CLASSES, type AutomaticCleanupView } from "../src/shared/worktree-automatic-cleanup.ts";
+import {
+  emptyWorktreeCleanupAttention, SWEEP_CLASSES, type AutomaticCleanupView, type WorktreeCleanupIssue,
+} from "../src/shared/worktree-automatic-cleanup.ts";
 import type { WorktreeActionRequest, WorktreeInventory } from "../src/shared/worktrees.ts";
+import { CleanupContext } from "../src/web/components/CleanupCases.tsx";
 import { WorktreeActionPreviewDialog } from "../src/web/components/worktrees/WorktreeActionPreviewDialog.tsx";
 import { WorktreesSplitView } from "../src/web/components/worktrees/WorktreesSplitView.tsx";
 import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
@@ -20,9 +23,10 @@ const stuck = quarantinedSlotFixture(3);
 const web = repositoryFixture("web", [free, busy, stuck]);
 const inventory = inventoryFixture([repositoryFixture("api", [slotFixture(1, { poolId: "pool-api" })]), web]);
 
-function render(over: Partial<WorktreesState> = {}, read: WorktreeInventory | null = inventory, jumpAnchor?: string): string {
+function render(over: Partial<WorktreesState> = {}, read: WorktreeInventory | null = inventory, jumpAnchor?: string, issues: WorktreeCleanupIssue[] = []): string {
   return renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: { enableAll: true, overrides: {} } },
-    createElement(WorktreesSplitView, { state: worktreesStateFixture(read, over), ...(jumpAnchor && { jumpAnchor, jumpRequestId: 1 }) })));
+    createElement(CleanupContext.Provider, { value: { ...emptyWorktreeCleanupAttention(), issues } },
+      createElement(WorktreesSplitView, { state: worktreesStateFixture(read, over), ...(jumpAnchor && { jumpAnchor, jumpRequestId: 1 }) }))));
 }
 
 const tag = (html: string, label: string) => new RegExp(`<[a-z]+[^>]*aria-label="${label}"[^>]*>`).exec(html)?.[0] ?? null;
@@ -130,6 +134,15 @@ test("Cleanup counts on its tab what needs a person, and says what it left alone
   assert.match(render({}, { ...inventory, automaticCleanup: cleanup({ mode: "dry-run" }) }, "worktrees/cleanup"), /Preview now/);
 });
 
+test("Show is offered only when Repositories lists the worktree that cleanup left", () => {
+  const read = { ...inventory, automaticCleanup: cleanup() };
+  const show = />Show<\/button>/;
+  assert.doesNotMatch(render({}, read, "worktrees/cleanup"), show);
+  const issue = { sweepClass: "pool-lease", ownership: { kind: "task", taskId: "task-2" }, path: busy.path, reason: "has uncommitted changes" } as WorktreeCleanupIssue;
+  assert.match(render({}, read, "worktrees/cleanup", [issue]), show);
+  assert.match(render({}, read, "worktrees/native-pools", [issue]), /Automatic cleanup left it: has uncommitted changes/);
+});
+
 function dialog(over: Parameters<typeof previewFixture>[2] = {}, changed = false): string {
   return renderToStaticMarkup(withOverlayHost(createElement(WorktreeActionPreviewDialog, {
     preview: previewFixture({ action: "destroy", target: { kind: "slot", slotId: busy.id } }, [busy], over),
@@ -148,14 +161,15 @@ test("the confirmation names the result, and stays closed until each required po
   const risky = dialog({
     risks: [
       { key: "dirty", label: "server dirty", acknowledgeable: true },
-      { key: "processes", label: "2 processes are running", acknowledgeable: false },
-    ] as never,
+      { key: "occupied", label: "2 process(es) occupy a target path", acknowledgeable: false },
+    ],
     requiredAcknowledgements: ["dirty"], consequences: ["Deletes the exact path."],
   });
   assert.match(risky, /Confirm first/);
   assert.match(risky, /Uncommitted files in these worktrees will be removed\./);
   assert.equal(risky.match(/type="checkbox"/g)?.length, 1);
-  assert.match(risky, /Technical details[^]*Deletes the exact path\./);
+  assert.match(risky, /Technical details[^]*Deletes the exact path\.[^]*2 process\(es\) occupy a target path/);
+  assert.match(risky, /Programs are running in one or more of these folders\./);
   assert.ok(confirmButton(risky).includes("disabled"));
 });
 

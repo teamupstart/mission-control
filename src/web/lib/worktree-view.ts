@@ -1,3 +1,4 @@
+import type { WorktreeCleanupIssue } from "@shared/worktree-automatic-cleanup.ts";
 import type { NativeWorktreeSlotView, WorktreeOperationView, WorktreeOwnerView, WorktreeRepositoryView } from "@shared/worktrees.ts";
 
 /**
@@ -32,10 +33,42 @@ export interface WorktreeStatus {
 }
 
 const PENDING_LABELS: Partial<Record<WorktreeOperationView["request"]["action"], [queued: string, running: string]>> = {
-  return: ["Waiting to be freed", "Being freed"],
   recover: ["Waiting to be checked", "Being checked"],
+  reconcile: ["Waiting to be rechecked", "Being rechecked"],
   rebuildLayer: ["Waiting to clear", "Clearing"],
 };
+
+/** Only the operation's removal set is deleted. A task's other worktrees are freed along with it. */
+function pendingLabel(slot: NativeWorktreeSlotView, operation: WorktreeOperationView): string {
+  const [queued, running] = PENDING_LABELS[operation.request.action]
+    ?? (operation.removals.some((target) => target.id === slot.id)
+      ? ["Waiting to be deleted", "Being deleted"]
+      : ["Waiting to be freed", "Being freed"]);
+  return operation.state === "running" ? running : queued;
+}
+
+/** A worktree automatic cleanup left for a person, by worktree id. */
+export type LeftForPerson = ReadonlyMap<string, { reason: string; note: string }>;
+
+/**
+ * The worktrees the last cleanup left for a person. A held one is matched by the task it was left
+ * for as well as its path, so a worktree another task has since taken is never blamed for it.
+ */
+export function leftForPerson(repositories: readonly WorktreeRepositoryView[], issues: readonly WorktreeCleanupIssue[]): LeftForPerson {
+  const left = new Map<string, { reason: string; note: string }>();
+  for (const { sweepClass, ownership, path, reason } of issues) {
+    if (sweepClass !== "pool-lease") continue;
+    const taskId = ownership.kind === "task" ? ownership.taskId : ownership.kind === "deleted-task" ? ownership.formerTaskId : null;
+    for (const slot of repositories.flatMap((repo) => repo.slots)) {
+      const holds = slot.owner?.kind === "task" && slot.owner.key.replace(/:\d+$/, "") === taskId;
+      if (slot.state === "leased" ? !holds : slot.state !== "quarantined" || slot.path !== path) continue;
+      left.set(slot.id, { reason, note: ownership.kind === "deleted-task"
+        ? "Its task no longer exists. Kept until you free or delete it"
+        : `Automatic cleanup left it: ${reason}` });
+    }
+  }
+  return left;
+}
 
 function plural(count: number, noun: string, many = `${noun}s`): string {
   return `${count} ${count === 1 ? noun : many}`;
@@ -124,15 +157,18 @@ function heldBackStatus(slot: NativeWorktreeSlotView): WorktreeStatus {
         note: "Not reused until you decide" };
 }
 
-export function worktreeStatus(slot: NativeWorktreeSlotView, pending: WorktreeOperationView | null = null): WorktreeStatus {
-  const observed: WorktreeStatus = slot.state === "leased" ? usedStatus(slot)
+export function worktreeStatus(
+  slot: NativeWorktreeSlotView, pending: WorktreeOperationView | null = null, left: LeftForPerson = new Map(),
+): WorktreeStatus {
+  const waiting = left.get(slot.id);
+  const observed: WorktreeStatus = slot.state === "leased"
+    ? waiting ? { ...usedStatus(slot), group: "attention", label: "Needs attention", tone: "danger", note: waiting.note } : usedStatus(slot)
     : slot.state === "available" ? freeStatus(slot)
       : slot.state === "quarantined" ? heldBackStatus(slot)
         : { group: "moving", tone: "neutral", note: null, what: "Mission Control is working on it",
             label: slot.state === "provisioning" ? "Being created" : slot.state === "returning" ? "Being freed" : "Being removed" };
   if (!pending) return observed;
-  const [queued, running] = PENDING_LABELS[pending.request.action] ?? ["Waiting to be deleted", "Being deleted"];
-  return { ...observed, group: "moving", tone: "neutral", label: pending.state === "running" ? running : queued };
+  return { ...observed, group: "moving", tone: "neutral", label: pendingLabel(slot, pending) };
 }
 
 export interface RepositorySummary {
@@ -151,16 +187,19 @@ export interface RepositorySummary {
   counted: number;
   over: number;
   needsAttention: boolean;
+  /** Why cleanup left each worktree that needs a person. */
+  left: LeftForPerson;
 }
 
 export function summarizeRepository(
   repo: WorktreeRepositoryView,
   pendingBySlot: ReadonlyMap<string, WorktreeOperationView> = new Map(),
+  left: LeftForPerson = new Map(),
 ): RepositorySummary {
   const groups: Record<WorktreeGroup, number> = { used: 0, safe: 0, work: 0, attention: 0, hold: 0, moving: 0 };
   const safeSlots = new Set<string>();
   for (const slot of repo.slots) {
-    const { group } = worktreeStatus(slot, pendingBySlot.get(slot.id) ?? null);
+    const { group } = worktreeStatus(slot, pendingBySlot.get(slot.id) ?? null, left);
     groups[group] += 1;
     if (group === "safe") safeSlots.add(slot.id);
   }
@@ -179,6 +218,7 @@ export function summarizeRepository(
     safeOver: extras.filter((slot) => safeSlots.has(slot.id)).length,
     counted: repo.counts.total - repo.counts.quarantined,
     over,
+    left,
     needsAttention: groups.attention > 0 || over > 0 || repo.status === "unavailable" || repo.reconciliationError !== null,
   };
 }
@@ -206,9 +246,10 @@ export function sortRepositories(summaries: readonly RepositorySummary[]): Repos
 const GROUP_ORDER: Record<WorktreeGroup, number> = { attention: 0, hold: 1, work: 2, safe: 3, moving: 4, used: 5 };
 
 /** Worktrees a person can act on come before those in use, then by number. A cleanup does not move its row. */
-export function sortWorktrees(slots: readonly NativeWorktreeSlotView[]): NativeWorktreeSlotView[] {
+export function sortWorktrees(slots: readonly NativeWorktreeSlotView[], left: LeftForPerson = new Map()): NativeWorktreeSlotView[] {
+  const order = (slot: NativeWorktreeSlotView) => GROUP_ORDER[worktreeStatus(slot, null, left).group];
   return [...slots].sort((a, b) =>
-    GROUP_ORDER[worktreeStatus(a).group] - GROUP_ORDER[worktreeStatus(b).group] || a.ordinal - b.ordinal);
+    order(a) - order(b) || a.ordinal - b.ordinal);
 }
 
 /** The counts in words, for the line under a meter and for its label. Zeroes are left out. */

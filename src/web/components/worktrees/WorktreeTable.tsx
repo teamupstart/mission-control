@@ -7,7 +7,7 @@ import { useCopyFeedback } from "../../lib/clipboard.ts";
 import { formatBytes, relativeTime } from "../../lib/format.ts";
 import { useTerminalTargets, type TerminalTargetsState } from "../../lib/terminalTargets.ts";
 import { BULK_SELECTION_LIMIT } from "../../lib/worktree-selection.ts";
-import { heldByFinishedTask, sortWorktrees, worktreeStatus } from "../../lib/worktree-view.ts";
+import { heldByFinishedTask, sortWorktrees, worktreeStatus, type LeftForPerson } from "../../lib/worktree-view.ts";
 import type { RequestWorktreeAction, WorktreeActions } from "../../useWorktreeActions.ts";
 import { Icon } from "../Icon.tsx";
 import { Tooltip } from "../Tooltip.tsx";
@@ -96,9 +96,10 @@ function WorktreeDetails({ slot, terminals, terminal, onTerminal, onOpen }: {
   );
 }
 
-function WorktreeRow({ slot, pending, actions, terminals, terminal, onTerminal }: {
+function WorktreeRow({ slot, pending, left, actions, terminals, terminal, onTerminal }: {
   slot: NativeWorktreeSlotView;
   pending: WorktreeOperationView | null;
+  left: LeftForPerson;
   actions: WorktreeActions;
   terminals: TerminalTargetsState;
   terminal: TerminalBackendId | null;
@@ -107,7 +108,7 @@ function WorktreeRow({ slot, pending, actions, terminals, terminal, onTerminal }
   const [open, setOpen] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
   const copy = useCopyFeedback({ resetOn: slot.path });
-  const status = worktreeStatus(slot, pending);
+  const status = worktreeStatus(slot, pending, left);
   const selected = actions.selected.has(slot.id);
   const full = actions.selected.size >= BULK_SELECTION_LIMIT;
   const deletable = slot.actions.includes("destroy");
@@ -196,9 +197,10 @@ function WorktreeRow({ slot, pending, actions, terminals, terminal, onTerminal }
 }
 
 /** One repository's worktrees: what each is doing, what is in it and the one thing to do about it. */
-export function WorktreeTable({ name, slots, actions }: {
+export function WorktreeTable({ name, slots, left, actions }: {
   name: string;
   slots: readonly NativeWorktreeSlotView[];
+  left: LeftForPerson;
   actions: WorktreeActions;
 }): React.JSX.Element {
   const [limit, setLimit] = useState(PAGE);
@@ -206,7 +208,7 @@ export function WorktreeTable({ name, slots, actions }: {
   const [chosenTerminal, setChosenTerminal] = useState<TerminalBackendId | null>(null);
   const usable = terminals.targets?.filter((target) => target.unavailable === null) ?? [];
   const terminal = (usable.find((target) => target.id === chosenTerminal) ?? usable[0])?.id ?? null;
-  const sorted = sortWorktrees(slots);
+  const sorted = sortWorktrees(slots, left);
   const selectable = slots.filter((slot) => slot.actions.includes("destroy") && !actions.pendingBySlot.has(slot.id));
   const chosen = selectable.filter((slot) => actions.selected.has(slot.id)).length;
   const all = selectable.length > 0 && chosen === selectable.length;
@@ -231,7 +233,7 @@ export function WorktreeTable({ name, slots, actions }: {
         </thead>
         <tbody>
           {sorted.slice(0, limit).map((slot) => (
-            <WorktreeRow key={slot.id} slot={slot} pending={actions.pendingBySlot.get(slot.id) ?? null} actions={actions}
+            <WorktreeRow key={slot.id} slot={slot} pending={actions.pendingBySlot.get(slot.id) ?? null} left={left} actions={actions}
               terminals={terminals} terminal={terminal} onTerminal={setChosenTerminal} />
           ))}
         </tbody>

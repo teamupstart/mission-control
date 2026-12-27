@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  countParts, matchesFilter, matchesSearch, sortRepositories, sortWorktrees, summarizeRepository, worktreeStatus,
+  countParts, leftForPerson, matchesFilter, matchesSearch, sortRepositories, sortWorktrees, summarizeRepository, worktreeStatus,
   worktreeTabForAnchor,
 } from "../src/web/lib/worktree-view.ts";
+import type { WorktreeCleanupIssue } from "../src/shared/worktree-automatic-cleanup.ts";
 import { ALL_SETTINGS_CONTROLS } from "../src/shared/settings-controls.ts";
 import { heldSlotFixture, operationFixture, quarantinedSlotFixture, repositoryFixture, slotFixture } from "./helpers/worktree-inventory.ts";
 
@@ -53,6 +54,43 @@ test("a queued or running action replaces the status, whatever the worktree was"
   assert.equal(worktreeStatus(slot, destroy).label, "Waiting to be deleted");
   assert.equal(worktreeStatus(slot, { ...destroy, state: "running" }).label, "Being deleted");
   assert.equal(worktreeStatus(slot, destroy).group, "moving");
+});
+
+test("only what an action removes is said to be deleted; what it frees or rechecks is not", () => {
+  const doomed = heldSlotFixture(1, "Fix login redirect");
+  const sibling = heldSlotFixture(2, "Fix login redirect");
+  const destroy = operationFixture({ action: "destroy", target: { kind: "slot", slotId: doomed.id } }, [doomed, sibling], {
+    removals: [{ id: doomed.id, path: doomed.path }],
+  });
+  assert.equal(worktreeStatus(doomed, destroy).label, "Waiting to be deleted");
+  assert.equal(worktreeStatus(sibling, destroy).label, "Waiting to be freed");
+  assert.equal(worktreeStatus(sibling, { ...destroy, state: "running" }).label, "Being freed");
+  const recheck = operationFixture({ action: "reconcile", poolId: doomed.poolId }, [doomed], { removals: [] });
+  assert.equal(worktreeStatus(doomed, recheck).label, "Waiting to be rechecked");
+});
+
+test("a held worktree cleanup left for a person needs attention until another task takes it", () => {
+  const issue = (taskId: string, path: string, over: Partial<WorktreeCleanupIssue> = {}) => ({
+    sweepClass: "pool-lease", ownership: { kind: "task", taskId }, path, reason: "has uncommitted changes", ...over,
+  }) as WorktreeCleanupIssue;
+  const slot = heldSlotFixture(1, "Fix login redirect");
+  const repo = repositoryFixture("web", [slot, heldSlotFixture(2, "Another task")]);
+  assert.equal(summarizeRepository(repo).needsAttention, false);
+
+  const left = leftForPerson([repo], [issue("task-1", slot.path)]);
+  assert.deepEqual([...left.keys()], [slot.id]);
+  const status = worktreeStatus(slot, null, left);
+  assert.deepEqual([status.group, status.what, status.note],
+    ["attention", "Fix login redirect", "Automatic cleanup left it: has uncommitted changes"]);
+  const summary = summarizeRepository(repo, new Map(), left);
+  assert.ok(matchesFilter(summary, "attention"));
+  assert.equal(summary.attention, 1);
+  assert.equal(sortWorktrees([...repo.slots].reverse(), left)[0]!.id, slot.id);
+
+  assert.equal(leftForPerson([repo], [issue("task-gone", slot.path)]).size, 0, "the same folder, now another task's");
+  assert.equal(leftForPerson([repo], [issue("task-1", slot.path, { sweepClass: "task-checkout" })]).size, 0);
+  const deleted = leftForPerson([repo], [issue("", slot.path, { ownership: { kind: "deleted-task", formerTaskId: "task-1" } })]);
+  assert.match(deleted.get(slot.id)!.note, /^Its task no longer exists\./);
 });
 
 test("the limit ignores held-back worktrees, and only safe extras are offered", () => {

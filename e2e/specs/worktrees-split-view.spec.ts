@@ -176,6 +176,26 @@ function manyRepositories(): WorktreeInventory["repositories"] {
   ];
 }
 
+test("the repository open by default stays open once it no longer needs a decision", async ({ dashboard, daemon }) => {
+  await setFeatureFlag(daemon.baseURL, FLAG, true);
+  let settled = false;
+  await dashboard.route("**/api/worktrees", async (route) => {
+    const real = await (await route.fetch()).json() as WorktreeInventory;
+    const zebra = repositoryFixture("zebra", settled ? [slotFixture(1)] : [slotFixture(1), quarantinedSlotFixture(2)]);
+    await route.fulfill({ json: { ...real, repositories: [repositoryFixture("alpha", [slotFixture(1)]), zebra] } });
+  });
+  await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
+  const list = repositories(dashboard).getByRole("button");
+  await expect(list.first()).toContainText("zebra");
+  await expect(row(dashboard, 2)).toBeVisible();
+
+  settled = true;
+  await dashboard.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(list.first()).toContainText("alpha");
+  await expect(dashboard.getByRole("heading", { name: "zebra", exact: true })).toBeVisible();
+  await expect(row(dashboard, 2)).toHaveCount(0);
+});
+
 test("fourteen repositories are searched, filtered and walked by keyboard without scrolling the page", async ({ dashboard, daemon }) => {
   await setFeatureFlag(daemon.baseURL, FLAG, true);
   await dashboard.route("**/api/worktrees", async (route) => {

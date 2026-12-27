@@ -3,7 +3,7 @@ import type { WorktreeInventory } from "@shared/worktrees.ts";
 import { counted, locateWorktrees } from "../../lib/worktree-action-copy.ts";
 import { BULK_SELECTION_LIMIT } from "../../lib/worktree-selection.ts";
 import {
-  matchesFilter, matchesSearch, sortRepositories, summarizeRepository, type RepositoryFilter,
+  matchesFilter, matchesSearch, sortRepositories, summarizeRepository, type LeftForPerson, type RepositoryFilter,
 } from "../../lib/worktree-view.ts";
 import type { WorktreeActions } from "../../useWorktreeActions.ts";
 import type { WorktreesState } from "../../useWorktrees.ts";
@@ -41,8 +41,9 @@ function SelectionBar({ inventory, actions }: { inventory: WorktreeInventory; ac
 }
 
 /** Repositories on the left, the chosen one on the right. */
-export function RepositoriesTab({ inventory, actions, leftoversShown, filter, onFilter, updateConfig }: {
+export function RepositoriesTab({ inventory, left, actions, leftoversShown, filter, onFilter, updateConfig }: {
   inventory: WorktreeInventory;
+  left: LeftForPerson;
   actions: WorktreeActions;
   leftoversShown: boolean;
   /** Owned by the page, so the Cleanup tab can open this one already filtered. */
@@ -53,8 +54,8 @@ export function RepositoriesTab({ inventory, actions, leftoversShown, filter, on
   const [query, setQuery] = useState("");
   const [chosen, setChosen] = useState<string | null>(null);
   const summaries = useMemo(
-    () => sortRepositories(inventory.repositories.map((repo) => summarizeRepository(repo, actions.pendingBySlot))),
-    [inventory, actions.pendingBySlot],
+    () => sortRepositories(inventory.repositories.map((repo) => summarizeRepository(repo, actions.pendingBySlot, left))),
+    [inventory, actions.pendingBySlot, left],
   );
   if (summaries.length === 0) {
     return (
@@ -68,6 +69,8 @@ export function RepositoriesTab({ inventory, actions, leftoversShown, filter, on
   // The chosen repository stays open while its own state changes, so deleting its last unused
   // worktree never swaps the page underneath. Only typing or filtering moves on from it.
   const current = summaries.find((summary) => summary.repo.id === chosen) ?? visible(query, filter)[0] ?? summaries[0]!;
+  // The one opened by default is held the same way, or the first read after an action could re-sort it away.
+  if (chosen !== current.repo.id) setChosen(current.repo.id);
   function narrow(nextQuery: string, nextFilter: RepositoryFilter): void {
     const shown = visible(nextQuery, nextFilter);
     if (shown.length > 0 && !shown.some((summary) => summary.repo.id === current.repo.id)) setChosen(shown[0]!.repo.id);

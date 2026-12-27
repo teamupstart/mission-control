@@ -889,7 +889,8 @@ export function registerVoiceUtteranceRoutes(
         lastFocusLine = index;
         voiceStateStore.speech.open("confirmation", line, null);
       },
-    }, (open, ms) => voiceStateStore.setCancelWindowOpen(open, ms), deadlineUs => voiceStateStore.beginOnsetWindow(deadlineUs));
+    }, (open, ms) => voiceStateStore.setCancelWindowOpen(open, ms), deadlineUs => voiceStateStore.beginOnsetWindow(deadlineUs),
+    open => voiceStateStore.setResolvingOpen(open));
   // The subscriber runs synchronously inside finishFormCapture. The fresh
   // dictation probe wins even if the DOM focus report has not arrived yet.
   let finalHasEditor = false;

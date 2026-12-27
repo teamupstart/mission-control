@@ -113,7 +113,11 @@ test("a Reply whose session ended, or whose resident is not running, refuses a r
   f.registry.upsertResidentRun({ id: "watcher-run", profileId: "watcher", taskId: "watcher-run-task" } as never);
   t.after(() => f.registry.removeResidentRun("watcher-run"));
   assert.equal(f.registry.getSession(f.sessionId)?.task?.id, "watcher-run-task", "the run's session carries its task");
-  const result = f.replies.reply("resident-down", "Go", accepting("resident-reply"));
+  // A new run is a new conversation, so Focused Inbox asks the operator to confirm the handoff.
+  assert.throws(() => f.replies.reply("resident-down", "Go", accepting("x")),
+    (error: unknown) => error instanceof ReplyRefusal && error.details?.code === "target-changed");
+  assert.equal(state("resident-down"), "filed");
+  const result = f.replies.reply("resident-down", "Go", accepting("resident-reply"), { confirmTargetSessionId: f.sessionId });
   assert.equal(result.sessionId, f.sessionId);
   assert.equal(state("resident-down"), "handled");
 });

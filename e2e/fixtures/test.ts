@@ -4,7 +4,7 @@ import { startBrowserCoverage } from "./coverage.ts";
 import { FIXTURE_FEATURE_FLAGS_SEED, startDaemon, type DaemonHandle } from "./daemon.ts";
 
 /** The default-on inbox flags the `daemon` fixture seeds off unless a spec sets `legacyInbox: false`. */
-export const LEGACY_INBOX_FLAGS = ["inbox-title-bar", "inbox-file-previews", "inbox-launch-failures"] as const;
+export const LEGACY_INBOX_FLAGS = ["inbox-title-bar", "inbox-file-previews", "inbox-launch-failures", "focused-inbox", "inbox-scout-reports"] as const;
 
 /**
  * The fixture daemon's `MISSION_FEATURE_FLAGS_SEED`: `FIXTURE_FEATURE_FLAGS_SEED`, plus an off for
@@ -82,7 +82,7 @@ export const test = base.extend<{
    */
   shippedFlagDefaults: boolean;
   /**
-   * Add an off for the three inbox flags (`LEGACY_INBOX_FLAGS`) to that seed. They ship on by
+   * Add an off for the five inbox flags (`LEGACY_INBOX_FLAGS`) to that seed. They ship on by
    * default, but the suite was written while they were previews: about sixty specs open the inbox
    * through the `to answer` and `to read` title-bar segments the Inbox mark replaces, or expect a
    * checkout link in a question to open Files. Seeded off, those go on saying what they always

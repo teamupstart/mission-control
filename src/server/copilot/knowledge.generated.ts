@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44957 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44989 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -846,6 +846,7 @@ upgrade that could not resume the conversation:
 1. **It reopens in place.** Once Mission Control has verified that the old agent process is gone,
    it reopens the same session and conversation. The resident carries on as it does after a clean
    restart. If the old process cannot be verified gone, it keeps checking for one minute.
+   A resume held up by something temporary is retried, for up to three starts of Mission Control.
 2. **Otherwise it relaunches.** Mission Control launches the profile again, on its current revision
    with the same repositories and run instructions, as
    [Restart on new profile](docs/residents.md#the-persistent-loop) does. The old session is completed as
@@ -1903,4 +1904,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "9a53c21dadc82b22ef8104719e7e4c3c6c6b159d469247832f4b2fe69a531740";
+export const COPILOT_DIGEST_HASH = "72f37ffaf699fb72771febc41c519b8afb7c2dff312f668d946e424aa6e315ae";

@@ -1738,7 +1738,9 @@ These rules hold across phases:
    scans, because a scan runs on every `session_remove`. A run reopened `DEFAULT_REOPEN_LIMIT`
    times inside the window, or whose relaunch is refused, is completed with the reason on its
    task's outcome. Nothing is completed while the daemon drains or a reopen or relaunch is pending,
-   and a completion that fails is retried. `episodeHistory` leaves out residents with no checkout
+   and a completion that fails is retried.
+   A reopen that `ResumeDeferred` holds up leaves the session owed its conversation, and recovery
+   retries it instead of relaunching until `MAX_RESUME_DEFERRALS` daemons have deferred it. `episodeHistory` leaves out residents with no checkout
    and marks the rest `resident`, which removes Resume and Complete from their cards. Copilot's own
    supervisor (`src/server/copilot/supervisor.ts`) keeps every other end of a system resident. A
    relaunch never consumes a Launch click (rule 5). `prepareRestore` keeps the

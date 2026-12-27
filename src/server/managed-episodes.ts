@@ -39,8 +39,9 @@ export interface ManagedEpisode extends ManagedEpisodeView {
 }
 // Only the process that entered the backend call can report that the submitter has joined.
 const launcherIncarnation = randomUUID();
-const select = `SELECT id, session_id AS sessionId, task_id AS taskId, name, refusal,
-  provisional_completed_at AS provisionalCompletedAt, state, disposition, hold_reason AS holdReason, delivery_outcome AS deliveryOutcome, observed_pr_state AS observedPrState, source, grants, attachments, receipt, claim_state AS claimState, launcher, launcher_joined AS joined FROM managed_episodes`;
+const columns = `id, session_id AS sessionId, task_id AS taskId, name, refusal,
+  provisional_completed_at AS provisionalCompletedAt, state, disposition, hold_reason AS holdReason, delivery_outcome AS deliveryOutcome, observed_pr_state AS observedPrState, source, grants, attachments, receipt, claim_state AS claimState, launcher, launcher_joined AS joined`;
+const select = `SELECT ${columns} FROM managed_episodes`;
 function decodeEpisode(row: Record<string, unknown>): ManagedEpisode {
   return {
     ...row, source: JSON.parse(String(row.source)), grants: JSON.parse(String(row.grants)),
@@ -400,13 +401,13 @@ export function episodeHistory(): ManagedEpisodeView[] {
   const residentEpisode = "COALESCE((SELECT kind FROM tasks WHERE id=task_id),'')='resident'";
   const nonSystem = `AND (task_id IS NULL OR task_id NOT IN (SELECT task_id FROM (${SYSTEM_RESIDENT_RUNS_SQL})))
     AND NOT (${residentEpisode} AND attachments='[]')`;
-  const pending = db.prepare(`${select} WHERE refusal IS NULL AND state IN ('ending','recoverable') ${nonSystem} ORDER BY rowid DESC`).all();
-  const closed = db.prepare(`${select} WHERE refusal IS NULL AND state='ended' ${nonSystem} ORDER BY shutdown_at DESC,rowid DESC LIMIT ?`)
+  const history = `SELECT ${columns}, ${residentEpisode} AS resident FROM managed_episodes`;
+  const pending = db.prepare(`${history} WHERE refusal IS NULL AND state IN ('ending','recoverable') ${nonSystem} ORDER BY rowid DESC`).all();
+  const closed = db.prepare(`${history} WHERE refusal IS NULL AND state='ended' ${nonSystem} ORDER BY shutdown_at DESC,rowid DESC LIMIT ?`)
     .all(RECENT_CLOSED_EPISODE_LIMIT);
-  const isResident = db.prepare("SELECT 1 FROM tasks WHERE id=? AND kind='resident'");
   return [...pending, ...closed].map(row => {
     const view = episodeView(decodeEpisode(row));
-    return view.taskId && isResident.get(view.taskId) ? { ...view, resident: true as const } : view;
+    return row.resident ? { ...view, resident: true as const } : view;
   });
 }
 // Legacy SDK sessions can predate managed episodes. The SDK departure proofs

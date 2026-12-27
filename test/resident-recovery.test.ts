@@ -338,6 +338,50 @@ test("a deferred resume is still owed: it reopens rather than being ended", asyn
   assert.deepEqual(recorded.completed, []);
 });
 
+test("a deferred resume that fails to reopen is retried until it succeeds, never relaunched", async (t) => {
+  seedEpisode();
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000_000 });
+  const scans: string[][] = [];
+  let blocker: string | null = "not proven";
+  let held = true;
+  let owed = true;
+  let attempts = 0;
+  const { subject, recorded } = recovery({
+    unexpected: false, resumeDeferred: () => owed, departureWaitMs: 60_000, departureRetryMs: 15_000,
+    departureBlocker: async () => blocker,
+    afterScan: waiting => scans.push([...waiting]),
+    reopen: async () => { attempts++; if (held) throw new Error("its MCP server could not be checked"); owed = false; },
+  });
+  t.after(() => subject.stop());
+  await subject.recover();
+  // Past the wait after which a crashed resident is relaunched without proof.
+  for (let i = 0; i < 6; i++) { t.mock.timers.tick(15_000); await settled(); }
+  assert.equal(attempts, 0);
+  blocker = null;
+  t.mock.timers.tick(15_000);
+  await settled();
+  assert.equal(attempts, 1);
+  assert.equal(managedEpisode(EPISODE)?.state, "recoverable");
+  held = false;
+  t.mock.timers.tick(60_000);
+  await settled();
+  assert.equal(attempts, 2);
+  assert.equal(managedEpisode(EPISODE)?.state, "live");
+  assert.deepEqual([recorded.launched, recorded.completed, recorded.settled], [[], [], []]);
+  assert.deepEqual(scans.at(-1), []);
+  assert.ok(scans.slice(0, -1).every((waiting) => waiting[0] === "task-a"), "its pending questions are kept meanwhile");
+});
+
+test("a deferred resume that is refused after all is relaunched", async () => {
+  seedEpisode();
+  let owed = true;
+  const { subject, recorded } = recovery({ unexpected: false, resumeDeferred: () => owed,
+    reopen: async () => { owed = false; throw new Error("conversation gone"); } });
+  await subject.recover();
+  assert.equal(recorded.launched.length, 1);
+  assert.deepEqual(recorded.completed, [{ id: EPISODE, expected: ENDED }]);
+});
+
 test("a terminal resident is ended only once its runtime is proven gone, however long that takes", async (t) => {
   seedEpisode();
   openDb().prepare("UPDATE managed_episodes SET source=json_set(source,'$.runtime','terminal') WHERE id=?").run(EPISODE);

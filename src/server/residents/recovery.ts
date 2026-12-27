@@ -37,8 +37,8 @@ export interface ResidentRecoveryDeps {
   settleUnexpectedEnd(sessionId: string): void;
   /** Null once the episode's previous runtime is verifiably gone, else why it is not. */
   departureBlocker(episode: ManagedEpisode): Promise<string | null>;
-  /** `SdkSupervisor.reopenAfterExit`. */
-  reopen(sessionId: string): Promise<unknown>;
+  /** `SdkSupervisor.reopenAfterExit`. With `keepDeferred`, a reopen that is only deferred stays owed. */
+  reopen(sessionId: string, keepDeferred: boolean): Promise<unknown>;
   /**
    * Called once the reopened session is registered, so a recorded session-control grant is
    * decided again on its identity. Never before the reopen: with the session absent, the grant
@@ -96,7 +96,8 @@ function refusalClause(error: string): string {
  * 1. **Reopen in place.** Once the previous runtime is verifiably gone, the same session and
  *    conversation are relaunched in the Agent SDK, as a daemon restart does, and the run carries
  *    on. Proof may lag a daemon's death, so the reopen waits for it up to a deadline measured
- *    from the first unconfirmed check, with at most one retry timer per run.
+ *    from the first unconfirmed check, with at most one retry timer per run. A resume that is only
+ *    deferred is retried, not replaced, while the supervisor still owes it.
  * 2. **Otherwise relaunch.** A fresh run of the same profile with the same repositories and run
  *    instructions, under a request id derived from the old run so it happens at most once, and
  *    the old episode is completed as Ended without shipping.
@@ -222,11 +223,13 @@ export class ResidentRecovery {
         // its own retry and stop policy.
         return await this.end(run, episode, `it kept exiting after ${recent.length} reopens in ${Math.round(this.reopenWindowMs / 60_000)} minutes`);
       }
-      const departure = await this.departure(run.id, episode, this.departureWaitMs);
+      // A deferred resume is still owed its conversation, so no wait is long enough to replace it.
+      const deferred = this.deps.resumeDeferred?.(episode.sessionId) === true;
+      const departure = await this.departure(run.id, episode, deferred ? Infinity : this.departureWaitMs);
       if (this.halted()) return "waiting";
       if (departure === "waiting") return "waiting";
       if (departure === "departed") {
-        const reopened = await this.reopen(run.id, episode);
+        const reopened = await this.reopen(run.id, episode, !systemResident);
         if (reopened !== "failed") {
           // Running again, or the operator took the episode (history Resume or Complete) while
           // departure was being checked. Either way there is nothing to replace.
@@ -235,6 +238,11 @@ export class ResidentRecovery {
         }
       }
       if (this.halted()) return "waiting";
+      if (this.deps.resumeDeferred?.(episode.sessionId)) {
+        // Held up by something temporary. The supervisor decides when that has gone on too long.
+        this.retryLater(run.id, this.departureWaitMs);
+        return "waiting";
+      }
       // The wait and the reopen both awaited: only a relaunch of an episode still left untouched.
       if (this.resolved(run.id, episode.id)) {
         this.settle(run.id, episode.sessionId);
@@ -355,10 +363,10 @@ export class ResidentRecovery {
    * owns the episode, so recovery must not replace it. `failed` when the claimed reopen did not
    * adopt, which hands the episode back for a relaunch.
    */
-  private async reopen(runId: string, episode: ManagedEpisode): Promise<"reopened" | "claim-refused" | "failed"> {
+  private async reopen(runId: string, episode: ManagedEpisode, keepDeferred: boolean): Promise<"reopened" | "claim-refused" | "failed"> {
     if (!claimEpisodeInPlaceReopen(episode.id)) return "claim-refused";
     try {
-      await this.deps.reopen(episode.sessionId);
+      await this.deps.reopen(episode.sessionId, keepDeferred);
     } catch (error) {
       managedDeparture(episode.sessionId);
       this.log(`resident run ${runId} could not be reopened: ${error instanceof Error ? error.message : String(error)}`);

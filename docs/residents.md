@@ -801,6 +801,7 @@ upgrade that could not resume the conversation:
 1. **It reopens in place.** Once Mission Control has verified that the old agent process is gone,
    it reopens the same session and conversation. The resident carries on as it does after a clean
    restart. If the old process cannot be verified gone, it keeps checking for one minute.
+   A resume held up by something temporary is retried, for up to three starts of Mission Control.
 2. **Otherwise it relaunches.** Mission Control launches the profile again, on its current revision
    with the same repositories and run instructions, as
    [Restart on new profile](#the-persistent-loop) does. The old session is completed as

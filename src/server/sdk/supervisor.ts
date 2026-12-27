@@ -429,6 +429,8 @@ export class SdkSupervisor {
   private waking = new Set<string>();
   /** Exited sessions `reopenAfterExit` is relaunching, so a second attempt cannot launch it twice. */
   private reopeningExited = new Set<string>();
+  /** Deferral counts (`countResumeDeferral`) of the sessions this daemon has already counted once. */
+  private resumeDeferrals = new Map<string, number>();
   /**
    * Woken drivers whose task has not been bound back to them yet. One that ends in that window,
    * stopped by a Resume that refused it or exiting on its own, leaves its row `hibernated` as it
@@ -631,7 +633,7 @@ export class SdkSupervisor {
           // leaves every row it does not finish.
           const draining = err instanceof LiveRunDraining;
           const counted = err instanceof ResumeDeferred && !this.shuttingDown;
-          const deferrals = counted ? noteSdkSessionResumeDeferred(row.id) : 0;
+          const deferrals = counted ? this.countResumeDeferral(row.id) : 0;
           const deferred = draining || (err instanceof ResumeDeferred && (this.shuttingDown || deferrals < MAX_RESUME_DEFERRALS));
           const why = err instanceof ResumeDeferred && !deferred ? `${reason} (after ${deferrals} restores)` : reason;
           if (!deferred) console.error(`[sdk] could not resume ${row.id}: ${why}`);
@@ -1983,6 +1985,13 @@ export class SdkSupervisor {
     return !this.handles.has(id) && getSdkSession(id)?.status === "suspended";
   }
 
+  /** Count this daemon's deferral of a session once, however often its resume is tried again. */
+  private countResumeDeferral(id: string): number {
+    const counted = this.resumeDeferrals.get(id) ?? noteSdkSessionResumeDeferred(id);
+    this.resumeDeferrals.set(id, counted);
+    return counted;
+  }
+
   /** The unexpected end has been dealt with: reopened, replaced or left to the operator. */
   settleUnexpectedEnd(id: string): void {
     clearSdkSessionUnexpectedEnd(id);
@@ -2000,11 +2009,13 @@ export class SdkSupervisor {
    * this daemon ran. Or it is `suspended`: its restore was deferred.
    *
    * The caller owns the proof that the old runtime is gone and the claim on the session's work
-   * episode; this owns only the relaunch. A relaunch that does not adopt leaves the row as it
-   * found it and throws with the reason. On success the session is registered and its task,
+   * episode; this owns only the relaunch. A relaunch that does not adopt throws with the reason and
+   * leaves the row as it found it, except that a refused `suspended` row becomes an unexpected end.
+   * With `keepDeferred`, one that was only deferred leaves the row `suspended`, still owed
+   * (`resumeDeferred`), until `MAX_RESUME_DEFERRALS` daemons have deferred it. On success the session is registered and its task,
    * which an unexpected exit leaves bound to it, carries on with it.
    */
-  async reopenAfterExit(id: string): Promise<Session> {
+  async reopenAfterExit(id: string, { keepDeferred = false }: { keepDeferred?: boolean } = {}): Promise<Session> {
     using _operation = liveRun.track();
     if (this.shuttingDown) throw new Error("Mission Control is shutting down");
     if (this.handles.has(id)) throw new Error("its agent is already running");
@@ -2016,18 +2027,33 @@ export class SdkSupervisor {
       throw new Error(`its embedded session is ${row.status ?? row.statusRaw}, not exited`);
     }
     const endedAs = row.status;
-    if (!existsSync(row.cwd)) throw new Error(`its working directory ${row.cwd} no longer exists`);
+    // A deferred resume that is refused after all is lost like any other refused one.
+    const refused = (): void => {
+      if (endedAs === "suspended") markSdkSessionEndedUnexpectedly(id);
+      setSdkSessionStatus(id, endedAs === "suspended" ? "failed" : endedAs);
+    };
     this.reopeningExited.add(id);
     // A continuation, not a new session, to every count and card that tells the two apart.
     noteSessionRestoring(row.id, row.taskId);
     try {
+      if (!existsSync(row.cwd)) throw new Error(`its working directory ${row.cwd} no longer exists`);
       await this.resume(row);
     } catch (error) {
       if (this.handles.has(id)) {
         // Adopted, then a later step threw: the conversation is open again and its pump owns it.
         console.error(`[sdk] ${id} reopened, but a step after adoption failed:`, error);
       } else {
-        setSdkSessionStatus(id, endedAs);
+        if (this.shuttingDown || error instanceof LiveRunDraining) {
+          setSdkSessionStatus(id, endedAs);
+          throw error;
+        }
+        // The bound a restore has: past it, a deferral is a refusal.
+        const deferrals = keepDeferred && error instanceof ResumeDeferred ? this.countResumeDeferral(id) : null;
+        if (deferrals !== null && deferrals < MAX_RESUME_DEFERRALS) {
+          setSdkSessionStatus(id, "suspended");
+          throw error;
+        }
+        refused();
         throw error;
       }
     } finally {
@@ -2037,6 +2063,8 @@ export class SdkSupervisor {
     if (session) {
       // Reopened: adoption cleared the mark, and an end from here on is decided afresh by the new
       // driver's pump.
+      this.resumeDeferrals.delete(id);
+      clearSdkSessionResumeDeferrals(id);
       return session;
     }
     // A driver no card holds must not keep the conversation open with nothing to show or end it.
@@ -2048,7 +2076,8 @@ export class SdkSupervisor {
         stopFailure = error instanceof Error ? error.message : String(error);
       }
     }
-    setSdkSessionStatus(id, endedAs);
+    if (this.shuttingDown) setSdkSessionStatus(id, endedAs);
+    else refused();
     throw new Error(stopFailure === null
       ? "its agent started but did not register"
       : `its agent started but did not register, and could not be stopped (${stopFailure})`);

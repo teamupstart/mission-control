@@ -442,6 +442,22 @@ export interface GuardedProviderModel {
  * provider the app's own calls can spawn through, and its provider-qualified ids belong to
  * nobody here.
  */
+const AGY_GEMINI_ONLY_MODELS = AGY_MODEL_CATALOG.filter((choice) => choice.id.startsWith("gemini-"));
+
+function runnerCatalogChoices(runner: LlmRunnerId): readonly ShippedHarnessModelChoice[] {
+  return runner === "gemini" ? [...MODEL_CATALOG.gemini, ...AGY_GEMINI_ONLY_MODELS] : MODEL_CATALOG[runner];
+}
+
+function runnerOwnsModel(
+  runner: LlmRunnerId,
+  id: string,
+  providerModels?: readonly string[] | ProviderModelCatalogIds,
+): boolean {
+  if (runnerCatalogChoices(runner).some((choice) => choice.id === id)) return true;
+  if (runner === "gemini" && !id.startsWith("gemini-")) return false;
+  return (catalogIdsFor(runner, providerModels) ?? []).includes(id);
+}
+
 /**
  * Which provider a model id POSITIVELY belongs to, or null when nobody can claim it.
  *
@@ -454,12 +470,6 @@ export interface GuardedProviderModel {
  * keeps whatever provider it would have used anyway. An id in more than one catalog belongs to
  * neither for this purpose: recording one of them would be picking a side no evidence supports.
  */
-const AGY_GEMINI_ONLY_MODELS = AGY_MODEL_CATALOG.filter((choice) => choice.id.startsWith("gemini-"));
-
-function runnerCatalogChoices(runner: LlmRunnerId): readonly ShippedHarnessModelChoice[] {
-  return runner === "gemini" ? [...MODEL_CATALOG.gemini, ...AGY_GEMINI_ONLY_MODELS] : MODEL_CATALOG[runner];
-}
-
 export function providerOwningModel(modelId: string): LlmRunnerId | null {
   const asked = modelId.trim();
   if (!asked) return null;
@@ -487,11 +497,11 @@ export function guardProviderModel(
 ): GuardedProviderModel {
   const asked = modelId.trim();
   if (!asked) return { id: providerModelDefault(provider, tier, providerModels), unsupported: null };
-  if (runnerCatalogChoices(provider).some((choice) => choice.id === asked)) {
+  if (runnerOwnsModel(provider, asked, providerModels)) {
     return { id: asked, unsupported: null };
   }
   const belongsElsewhere = LLM_RUNNER_IDS.some(
-    (other) => other !== provider && runnerCatalogChoices(other).some((choice) => choice.id === asked),
+    (other) => other !== provider && runnerOwnsModel(other, asked, providerModels),
   );
   if (!belongsElsewhere) return { id: asked, unsupported: null };
   return { id: providerModelDefault(provider, tier, providerModels), unsupported: asked };

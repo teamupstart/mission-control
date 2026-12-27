@@ -125,6 +125,33 @@ test("voiceRoutingModelDefault picks latest Haiku, Luna, or Hydrogen per provide
     id: "claude-haiku-5-5",
     unsupported: "gemini-4-hydrogen",
   });
+  // Discovered IDs owned by another provider are rejected rather than leaking across providers,
+  // while same-provider discovered IDs and unknown custom IDs stay untouched.
+  const discovered = {
+    claude: ["claude-haiku-5-6"],
+    codex: ["gpt-6.2-luna"],
+    gemini: ["gemini-4.5-hydrogen", "claude-opus-5-5"],
+  };
+  assert.deepEqual(guardProviderModel("codex", "claude-haiku-5-6", "cheap", discovered), {
+    id: "gpt-6.2-luna",
+    unsupported: "claude-haiku-5-6",
+  });
+  assert.deepEqual(guardProviderModel("claude", "claude-haiku-5-6", "cheap", discovered), {
+    id: "claude-haiku-5-6",
+    unsupported: null,
+  });
+  assert.deepEqual(guardProviderModel("codex", "gemini-4.5-hydrogen", "cheap", discovered), {
+    id: "gpt-6.2-luna",
+    unsupported: "gemini-4.5-hydrogen",
+  });
+  assert.deepEqual(guardProviderModel("gemini", "claude-opus-5-5", "deep", discovered), {
+    id: "gemini-2.5-pro",
+    unsupported: "claude-opus-5-5",
+  });
+  assert.deepEqual(guardProviderModel("codex", "custom-model-id", "cheap", discovered), {
+    id: "custom-model-id",
+    unsupported: null,
+  });
 });
 
 test("modelLabel maps Claude ids to friendly names", () => {

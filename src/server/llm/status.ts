@@ -45,6 +45,7 @@ export function llmStatus(cfg: LlmConfig = getLlmConfig()): LlmStatus {
     codexTransport: codexTransportChoice(cfg),
     geminiTransport: geminiTransportChoice(cfg),
     ...(codexModelIds && { codexModelIds }),
+    ...(providerModels && { providerModelIds: providerModels }),
     // Each job against ITS provider, which is no longer one answer for all five.
     models: Object.fromEntries(Object.entries(
       resolveLlmJobModels(cfg.models, envValues, (job) => llmJobRunner(job, cfg).id, providerModels),

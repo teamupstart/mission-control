@@ -29,6 +29,7 @@ import {
   LLM_RUNNER_IDS,
 } from "@shared/llm.ts";
 import type { ClaudeTransport, CodexTransport, GeminiTransport, LlmRunnerId } from "@shared/llm.ts";
+import type { ProviderModelCatalogIds } from "@shared/model.ts";
 import { FeatureFlagsConfigSchema, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { INTENT_MISMATCH_STATES, type IntentMismatchRead, type IntentMismatchState } from "@shared/intent.ts";
 import type { FileIntentMismatch } from "@shared/protocol.ts";
@@ -134,6 +135,7 @@ export interface ForemanLlmSelection {
   codexTransport: CodexTransport;
   geminiTransport: GeminiTransport;
   codexModelIds?: string[];
+  providerModelIds?: ProviderModelCatalogIds;
   /**
    * The providers the daemon would run new work on right now. A role whose own or group
    * provider is missing here is walked past, exactly as the daemon walks past it, so a
@@ -1080,14 +1082,27 @@ export class ForemanClient implements ForemanActions {
       codexTransport?: string;
       geminiTransport?: string;
       codexModelIds?: unknown;
+      providerModelIds?: unknown;
       runners?: unknown;
     }>("/api/llm/status");
     const id = status?.runner?.id;
     const transport = status?.claudeTransport;
     const codex = status?.codexTransport;
     const gemini = status?.geminiTransport;
-    const codexModelIds = z.array(ModelIdSchema).max(HARNESS_MODEL_CATALOG_LIMITS.choices)
-      .safeParse(status?.codexModelIds).data;
+    const modelIdList = z.array(ModelIdSchema).max(HARNESS_MODEL_CATALOG_LIMITS.choices);
+    const codexModelIds = modelIdList.safeParse(status?.codexModelIds).data;
+    const rawProviderModels = status?.providerModelIds && typeof status.providerModelIds === "object"
+      ? status.providerModelIds as Record<string, unknown>
+      : null;
+    const parsedProviderModels: ProviderModelCatalogIds = {};
+    if (rawProviderModels) {
+      for (const runner of LLM_RUNNER_IDS) {
+        const parsed = modelIdList.safeParse(rawProviderModels[runner]).data;
+        if (parsed) parsedProviderModels[runner] = parsed;
+      }
+    }
+    if (codexModelIds && !parsedProviderModels.codex) parsedProviderModels.codex = codexModelIds;
+    const providerModelIds = Object.keys(parsedProviderModels).length > 0 ? parsedProviderModels : undefined;
     return {
       runner: id && isLlmRunnerId(id) ? id : DEFAULT_LLM_RUNNER_ID,
       claudeTransport: transport && isClaudeTransport(transport)
@@ -1103,6 +1118,7 @@ export class ForemanClient implements ForemanActions {
         : foremanGeminiTransportFallback(),
       availableRunners: availableRunnersFromStatus(status?.runners),
       ...(codexModelIds && { codexModelIds }),
+      ...(providerModelIds && { providerModelIds }),
     };
   }
 

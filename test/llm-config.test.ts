@@ -463,11 +463,6 @@ test("every headless transport env var is documented where an operator would loo
   }
 });
 
-/**
- * The values and the default, not just the variable name. A page that names
- * `MISSION_CODEX_TRANSPORT` without saying what may be put in it, or which value holds when
- * nobody sets it, has documented that a knob exists and nothing an operator can act on.
- */
 test("voice-routing accepts operator model overrides and falls back to latest Haiku, Luna, or Hydrogen per provider", () => {
   assert.deepEqual(llmJobModel("voice-routing", getLlmConfig(), "claude"), {
     job: "voice-routing", id: "claude-haiku-5-5", source: "default", unsupported: null,
@@ -488,6 +483,11 @@ test("voice-routing accepts operator model overrides and falls back to latest Ha
   });
 });
 
+/**
+ * The values and the default, not just the variable name. A page that names
+ * `MISSION_CODEX_TRANSPORT` without saying what may be put in it, or which value holds when
+ * nobody sets it, has documented that a knob exists and nothing an operator can act on.
+ */
 test("the readme names every transport value and which one ships as the default", () => {
   const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
   for (const value of [...CLAUDE_TRANSPORTS, ...CODEX_TRANSPORTS, ...GEMINI_TRANSPORTS]) {

@@ -103,7 +103,8 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORK_STREAMS_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { WORKTREE_CLEANUP_ANCHOR } from "./lib/worktree-view.ts";
 import { WORK_STREAM_COLORS, type WorkStreamSummary } from "@shared/work-stream.ts";
 import {
   WORK_STREAM_DEFAULT_FILTER,
@@ -632,6 +633,7 @@ export function App(): React.JSX.Element {
   // the parser. Before the first snapshot the flag is unknown, so the page slot stays empty
   // instead of redirecting a kept link away.
   const achievementsFlag = resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, featureFlags);
+  const worktreesSplitView = resolveFeatureFlag(WORKTREES_SPLIT_VIEW_FLAG_ID, featureFlags);
   const workStreamsOn = resolveFeatureFlag(WORK_STREAMS_FLAG_ID, featureFlags);
   const disabledAchievementsRoute = requestedRoute.page === "achievements" && hasSnapshot && !achievementsFlag;
   const disabledWorkStreamsRoute = requestedRoute.page === "work-streams" && hasSnapshot && !workStreamsOn;
@@ -7780,7 +7782,7 @@ export function App(): React.JSX.Element {
                     if (sessionId === copilotSession?.id) openCopilotConsole();
                     else focusSession(sessionId);
                   }}
-                  onOpenWorktreeSettings={() => openSettingsAnchor("worktrees", "worktrees/automatic-cleanup")}
+                  onOpenWorktreeSettings={() => openSettingsAnchor("worktrees", worktreesSplitView ? WORKTREE_CLEANUP_ANCHOR : "worktrees/automatic-cleanup")}
                   onOpenPipelineCommission={openPipelineCommission}
                   onShowLaunchFailure={showLaunchFailure}
                   onComplete={setCompleteSessionId}

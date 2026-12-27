@@ -680,6 +680,46 @@ Inventory is an observation, not a second owner database. Open dashboards receiv
 content-free change signal and fetch the bounded view again. They do not receive raw process
 commands, Git diffs, environment values, or unbounded errors.
 
+#### Simpler Worktrees settings (preview)
+
+With **Simpler Worktrees settings** (`worktrees-split-view`) on in **Settings > Feature flags**, the
+same page is split into three tabs. The daemon does exactly what the rest of this section says
+either way: the previews, acknowledgements, background queue and policies are shared, and turning
+the flag off brings the layout above back.
+
+- **Repositories** lists every repository on the left with a search box and three filters: **All**,
+  **Can clean up** and **Needs attention**. Repositories that need a decision come first. Search
+  matches each typed word against the name or path. Down Arrow moves from the box into the list, and
+  Enter opens a repository. The chosen repository opens on the right with its counts, its worktrees
+  and its own **Repository settings**. A row says what a worktree holds in words. Its folder, commit
+  and process details open from its number. Ticked worktrees stay ticked as you move between
+  repositories, and one bar deletes them together.
+- **Cleanup** shows what automatic cleanup last did, what it left alone and why, leftover folders and
+  folders that can still be restored. Its tab counts what needs you.
+- **Settings** holds the defaults for every repository, how long finished work is kept and the
+  automatic cleanup mode.
+
+A setting found with **Command+K**, **Storage**'s link to leftovers and the Inbox's Worktrees link
+each open the tab that holds their target.
+
+The labels name the result instead of the mechanism:
+
+| Label | Operation described below |
+|---|---|
+| **Stop task and free**, **Stop check and free**, **Release**, **Free** | Return, named for what holds the worktree |
+| **Delete**, **Delete all N worktrees** | Destroy, for one worktree, a selection or every worktree of a repository |
+| **Delete N unused** | Safe prune |
+| **Delete N to get under it** | Right-size prune |
+| **Recheck status** | Reconcile |
+| **Check and reuse** | Recover |
+| **Reinstall dependencies** | Rebuild layer |
+| **Preview only** | The Dry run cleanup mode |
+
+The confirmation says what is deleted, what is kept and which tasks stop, using the exact set the
+server previewed. The server's own statements stay under **Technical details**.
+
+`test/worktrees-split-view.test.ts` and `e2e/specs/worktrees-split-view.spec.ts` cover it.
+
 ### Leftover checkouts
 
 Deleting a task, re-cloning a main checkout or stopping a check before it records its lease can

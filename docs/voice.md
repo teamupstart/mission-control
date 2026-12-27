@@ -5176,10 +5176,13 @@ the operator that sentence. In Always-on:
   long monologue cannot keep a reply from playing. The listener has its own backstop for a daemon
   that keeps waiting: it stops reporting one unbroken stretch of speech after the capture limit plus
   30 seconds, and reports again after a quiet moment.
-- **A reply waits for the Cancel window.** While a message counts down, playback would close the
-  microphone and a spoken Cancel could not be heard. This wait ends when the countdown does. The 30
-  seconds stop while a countdown runs, even if you keep talking, and continue when it ends. During an
-  Always-on conversation the call's own turn-taking applies instead.
+- **A reply waits for the Cancel window and routing resolution.** While a message is still resolving
+  its recipient or split asynchronously (`resolving`) or counting down in its Cancel window, playback
+  would close the microphone and a spoken Cancel could not be heard. Replies wait seamlessly from
+  `resolving` into the Cancel window (or release as soon as the card moves to `unsure`, cancels, or
+  finishes without a countdown). The 30 seconds stop while resolving or a countdown runs, even if you
+  keep talking, and continue when it ends. During an Always-on conversation the call's own
+  turn-taking applies instead.
 - **A reply that starts anyway keeps the phrases you finished.** Once the 30 seconds are over the
   microphone closes for the reply. Phrases that ended before that moment are still decoded, posted
   and routed as usual. The daemon accepts them for up to 60 seconds under the grant the reply ended,
@@ -5213,9 +5216,20 @@ A message spoken with push-to-talk is never silently lost to a spoken reply. Thr
   wait has expired, or by an older daemon) needs the speaker, so the microphone closes: a hold that
   heard speech ends there and posts its words (`event=hold-ended reason=speech-to-play`), and the
   daemon keeps them in a **Not sent** row that reads “Not sent: a spoken reply started during this
-  hold. Say “send that to” and a name to resend it.” A hold that heard nothing is reported as before. In Push-to-talk a line also waits while a message counts down in its
+  hold. Say “send that to” and a name to resend it.” A hold that heard nothing is reported as before. In Push-to-talk a line also waits while a message is asynchronously resolving (`resolving`) or counting down in its
   cancel window: playback closes the microphone, so a spoken Cancel could not be heard, and handing
-  it over would retire the hold's grant so the countdown could not prove Cancel was not said.
+  it over would retire the hold's grant so the countdown could not prove Cancel was not said. Once
+  push-to-talk dictation settles with no Cancel window or routing resolution active (such as focused-editor
+  dictation), queued spoken replies (`announcement`) wait through a brief 700 ms post-dictation grace
+  (`VOICE_POST_DICTATION_GRACE_MS`) so rapid back-to-back holds are not interrupted; starting another
+  hold cancels the timer cleanly and re-defers the reply, while immediate operator and routing speech
+  (`ask`, `confirmation`, `audition`, and explicit stored-reply playback) is not delayed. Time spent
+  waiting specifically behind active operator dictation (a held talk key or draining dictation) is
+  credited against the 2-minute announcement freshness TTL (`ANNOUNCEMENT_FRESH_MS`) and the
+  `voice_replies` `outcome_deadline` through one shared `DictationFreshness` tracker, strictly bounded
+  by `dictationWaitMs()`, so replies queued during a 2-5 minute hold still play cleanly without
+  expiring at 120 seconds, triggering premature `deadline-expired` filing under `unspoken`, or spilling
+  into the call-hold queue.
 - **Pressing the key interrupts a reply.** A press while a line holds the speaker stops that line
   through the listener's stop handshake, including every remaining part of a long spoken answer. Lines still waiting keep their place. If a direct hold opened over the pipe before its shell key-down report reached the daemon and a speaker revocation closes it before any speech was heard, the listener preserves that held press across the pause and stop handshake without letting capture overlap playback. Once the stop is
   confirmed the daemon arms a grant that serves that same press, the microphone opens and the hold

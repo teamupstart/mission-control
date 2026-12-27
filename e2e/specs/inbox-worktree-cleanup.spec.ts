@@ -423,6 +423,16 @@ test("live worktree cleanup inbox card triages, answers questions read-only, cle
   await inbox.getByRole("button", { name: "Clean up selected (2)" }).click();
   await expect(cardAlert).toBeVisible();
   await expect(cardAlert).toContainText("Worktree daemon is busy.");
+
+  // A long list of failures scrolls in place instead of growing over the cases.
+  await dashboard.route("**/api/worktrees/inbox-cleanup", (route) => route.fulfill({ json: {
+    ok: true, cleaned: [], failed: Array.from({ length: 40 }, (_, i) => ({
+      id: `busy-${i}`, label: `busy-${i}`, code: "occupied", error: "A terminal session is still inside this worktree.",
+    })),
+  } }), { times: 1 });
+  await inbox.getByRole("button", { name: "Clean up selected (2)" }).click();
+  await expect(cardAlert).toContainText("40 worktrees could not be removed:");
+  expect((await cardAlert.boundingBox())!.height).toBeLessThan(dashboard.viewportSize()!.height * 0.25);
   await expect(table.getByRole("row").filter({ hasText: "Ship billing webhooks" })).toHaveCount(1);
 
   // 2) Partial failure renders cleaned count and the per-item failed label + error in role="alert".
@@ -640,7 +650,7 @@ test("Settings navigates cleanup cases in both directions and disables navigatio
 });
 
 type CleanupWindow = Window & {
-  cleanupReplay: (frames: Array<[sequence: number, revision: number, visible: boolean] | "reconnect" | "legacy">) => void;
+  cleanupReplay: (frames: Array<[sequence: number, revision: number, visible: boolean] | "reconnect" | "legacy" | "regroup">) => void;
 };
 
 async function installCleanupReplay(dashboard: Page) {
@@ -659,6 +669,13 @@ async function installCleanupReplay(dashboard: Page) {
             for (const frame of frames) {
               if (frame === "legacy") {
                 send({ type: "worktree_cleanup_changed", state: { ...original, capability: undefined, revision: undefined } });
+                continue;
+              }
+              if (frame === "regroup") {
+                // The first case gains a repair, so it moves to another group of the same card.
+                const issues = original.issues.map((issue, i) => i || !issue.recovery ? issue
+                  : { ...issue, recovery: { ...issue.recovery, recoveryAction: "repair" as const } });
+                send({ type: "worktree_cleanup_changed", sequence: 1_000, state: { ...original, issues, revision: 1_000 } });
                 continue;
               }
               if (frame === "reconnect") {
@@ -711,6 +728,25 @@ test("recovery ignores duplicate and older sequences and projection revisions, t
   await expect(mark(1)).toBeVisible();
   await dashboard.evaluate(() => (window as CleanupWindow).cleanupReplay([[3, 10, true], [4, 2, false]]));
   await expect(mark(0)).toBeVisible();
+});
+
+test("a case that changes group stays open and keeps keyboard focus", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  await seedMissingCases(dashboard, daemon);
+  await installCleanupReplay(dashboard);
+  await dashboard.reload();
+  await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+  const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  const table = card.getByRole("table", { name: "Flagged worktrees" });
+  const first = table.getByRole("button", { expanded: false }).first();
+  const toggle = table.getByRole("button", { name: await first.innerText(), exact: true });
+  await expect(card.getByRole("rowheader", { name: /^Can be repaired/ })).toHaveCount(0);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await dashboard.evaluate(() => (window as CleanupWindow).cleanupReplay(["regroup"]));
+  await expect(card.getByRole("rowheader", { name: /^Can be repaired/ })).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(toggle).toBeFocused();
 });
 
 test("recovery keeps missing cases dismissed across windows and reopens one in Worktrees", async ({ dashboard, daemon }) => {
@@ -985,6 +1021,15 @@ test("ordinary cleanup checks all displayed unlocked cases only and pages throug
     await expect(check).toBeInViewport({ ratio: 1 });
     const [row, dock] = await Promise.all([edge.boundingBox(), check.boundingBox()]);
     expect(row!.y + row!.height, "the dock must not cover the focused case").toBeLessThan(dock!.y);
+  }
+  // Tab through the middle of the list too: a control under the dock is in the scrollport but not in sight.
+  await toggles.first().focus();
+  for (let step = 0; step < 40; step++) {
+    await dashboard.keyboard.press("Tab");
+    const [bottom, dockTop] = await check.evaluate((button) => [
+      document.activeElement!.getBoundingClientRect().bottom, button.getBoundingClientRect().top,
+    ]);
+    expect(bottom, `the dock covers the control focused by Tab ${step + 1}`).toBeLessThan(dockTop!);
   }
   await expect(card.getByRole("rowheader", { name: /^In use/ })).toBeVisible();
   const unavailable = card.getByText(/^Force removal unavailable: \d+ reasons$/);

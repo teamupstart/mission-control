@@ -13,7 +13,7 @@ import {
   WorktreeCleanupInboxCard,
 } from "../src/web/components/WorktreeCleanupInboxCard.tsx";
 import { issueStatusBadge } from "../src/web/components/WorktreeCaseRow.tsx";
-import { cleanupGroups, knownDiskBytes } from "../src/web/lib/cleanup-groups.ts";
+import { cleanupGroups, diskSize } from "../src/web/lib/cleanup-groups.ts";
 
 const NOW = 1_900_000_060_000;
 
@@ -372,6 +372,29 @@ test("cases group by what they ask of the operator, and only the recovery previe
     ["Skipped", ["locked"]],
   ]);
   assert.deepEqual(cleanupGroups([], true), []);
-  assert.equal(knownDiskBytes([makeIssue({ id: "a", diskBytes: 5 }), makeIssue({ id: "b", diskBytes: null })]), 5);
-  assert.equal(knownDiskBytes([makeIssue({ id: "b", diskBytes: null })]), null);
+});
+
+test("a size that leaves out an unmeasured case says so", () => {
+  const measured = makeIssue({ id: "a", diskBytes: 1024 });
+  const unmeasured = makeIssue({ id: "b", diskBytes: null });
+  assert.equal(diskSize([measured]), "1.0 KiB");
+  assert.equal(diskSize([measured, unmeasured]), "at least 1.0 KiB");
+  assert.equal(diskSize([unmeasured]), null);
+  const html = renderToStaticMarkup(createElement(WorktreeCleanupInboxCard, {
+    state: makeFixtureState({ issues: [measured, unmeasured] }), now: NOW,
+  }));
+  assert.match(html, /at least 1\.0 KiB on disk/);
+  assert.match(html, /at least 1\.0 KiB reclaimable/);
+});
+
+test("a registered checkout whose files could not be read never claims to hold no local work", () => {
+  const row = (previewKnown: boolean) => renderToStaticMarkup(createElement(WorktreeCleanupInboxCard, { now: NOW,
+    state: makeFixtureState({ capability: "inspect", issues: [makeIssue({ id: "r", cleanable: false,
+      blockingFiles: [], blockingFilesTotal: 0, unpushedCommits: [], unpushedCommitsTotal: 0, risks: [],
+      recovery: { caseId: "case", generation: "generation", occurrence: "a".repeat(64), sourceId: "task:t",
+        presence: "registered", blocker: "inspection", actionability: "inspect", previewKnown,
+        physical: null, repository: null, resource: "r" } })] }) }));
+  assert.match(row(true), /No local work found/);
+  assert.doesNotMatch(row(false), /No local work found/);
+  assert.match(row(false), /Unverified/);
 });

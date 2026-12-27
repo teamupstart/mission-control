@@ -7,6 +7,7 @@ import { canMessage } from "@shared/pane.ts";
 import { WORKFLOW_LIMITS, workflowRoundFigures } from "@shared/workflow.ts";
 import type { WorkflowAttentionMove } from "@shared/workflow-recovery-moves.ts";
 import { OPERATION_SURFACE_HEADER } from "@shared/telemetry-ingress.ts";
+import { useDockClearance } from "../lib/dock-clearance.ts";
 import { relativeTime, repoLeaf } from "../lib/format.ts";
 import type { InboxSubject } from "../lib/inbox-subject.ts";
 import { useNow } from "../useNow.ts";
@@ -91,6 +92,7 @@ function RepairBudget({ run }: { run: WorkflowRunRow["run"] }) {
 export function WorkflowRunContent({
   item, subject, rules, onOpenRun, onLeave, onDismiss, beginSubmission, moves, loadError, ledger,
 }: Props & { moves: WorkflowAttentionMove[]; loadError?: string; ledger?: WorkflowStageLedger | WorkflowLedgerEvidenceState }): React.JSX.Element {
+  const dock = useDockClearance<HTMLElement>();
   const { run, session, attention } = item;
   const [rounds, setRounds] = useState(String(run.recovery?.grantRounds ?? 1));
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -250,7 +252,7 @@ export function WorkflowRunContent({
           {typeof ledger === "string" && <span role="status">Stage evidence · {WORKFLOW_LEDGER_EVIDENCE_LABELS[ledger]}</span>}
           <RepairBudget run={run} />
         </div>}
-      <footer className="inbox-card-dock workflow-footer">
+      <footer className="inbox-card-dock workflow-footer" ref={dock}>
         <Tooltip label="View the full workflow history on the Runs page">
           <button type="button" className="btn btn-ghost" onClick={() => onOpenRun(run.id)}>Open run</button>
         </Tooltip>

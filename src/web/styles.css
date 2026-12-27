@@ -9113,6 +9113,10 @@ a.wt-inbox-pr:hover {
   border-radius: 0 0 var(--radius-md) var(--radius-md);
   background: var(--bg-2);
 }
+/* Focus scrolls a control clear of the dock, whose height `useDockClearance` keeps current. */
+.inbox-item :is(a, button, input, summary, textarea):not(.inbox-card-dock *) {
+  scroll-margin-bottom: var(--dock-height, 0px);
+}
 .wt-dock {
   display: flex;
   flex-direction: column;

@@ -1,6 +1,7 @@
 import {
   canSelectCleanupCase, cleanupReasons, isInboxCleanableTaskStatus, ordinaryCleanupBlocker, type WorktreeCleanupIssue,
 } from "@shared/worktree-automatic-cleanup.ts";
+import { formatBytes } from "./format.ts";
 
 /**
  * How the worktree cleanup card groups its cases: by what each one asks of the operator. Pure, and
@@ -63,8 +64,10 @@ export function cleanupGroups(issues: readonly WorktreeCleanupIssue[], inspect: 
     .filter((group) => group.issues.length > 0);
 }
 
-/** The known size of a set of cases, or null when none of them has been measured. */
-export function knownDiskBytes(issues: readonly WorktreeCleanupIssue[]): number | null {
+/** The size of a set of cases in words, or null when none of them has been measured. */
+export function diskSize(issues: readonly WorktreeCleanupIssue[]): string | null {
   const known = issues.flatMap((issue) => (issue.diskBytes === null ? [] : [issue.diskBytes]));
-  return known.length > 0 ? known.reduce((sum, bytes) => sum + bytes, 0) : null;
+  if (known.length === 0) return null;
+  const total = formatBytes(known.reduce((sum, bytes) => sum + bytes, 0));
+  return known.length < issues.length ? `at least ${total}` : total;
 }

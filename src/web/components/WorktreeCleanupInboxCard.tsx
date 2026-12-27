@@ -2,8 +2,9 @@ import { File, Lock, Search, Wrench, type LucideIcon } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { WorktreeCleanupAttentionState } from "@shared/worktree-automatic-cleanup.ts";
 import { askInboxWorktreeQuestion, cleanupInboxWorktrees } from "../lib/api.ts";
-import { cleanupGroups, isIssueCleanable, isIssueSelectable, knownDiskBytes, type CleanupGroupId } from "../lib/cleanup-groups.ts";
-import { formatBytes, relativeTime } from "../lib/format.ts";
+import { cleanupGroups, diskSize, isIssueCleanable, isIssueSelectable, type CleanupGroupId } from "../lib/cleanup-groups.ts";
+import { useDockClearance } from "../lib/dock-clearance.ts";
+import { relativeTime } from "../lib/format.ts";
 import { CleanupOutcome, useCleanupChecks } from "./CleanupResults.tsx";
 import { ForceCleanup } from "./ForceCleanup.tsx";
 import { Icon } from "./Icon.tsx";
@@ -90,6 +91,7 @@ export function WorktreeCleanupInboxCard({
 }: WorktreeCleanupInboxCardProps): React.JSX.Element {
   const inspect = state.capability === "inspect";
   const baseId = useId();
+  const dock = useDockClearance<HTMLDivElement>();
   const questionInputId = `${baseId}-question`;
   const askButtonId = `${baseId}-ask-submit`;
 
@@ -147,9 +149,9 @@ export function WorktreeCleanupInboxCard({
   const activeCount = state.issues.length - cleanableIssues.length;
   const hasUnknownRepo = state.issues.some((issue) => issue.targetKind === "unknown-repository");
   const groups = useMemo(() => cleanupGroups(state.issues, inspect), [state.issues, inspect]);
-  const totalBytes = knownDiskBytes(state.issues);
-  const reclaimableBytes = knownDiskBytes(cleanableIssues);
-  const selectedBytes = knownDiskBytes(cleanableIssues.filter((issue) => selected.has(issue.id)));
+  const totalSize = diskSize(state.issues);
+  const reclaimableSize = diskSize(cleanableIssues);
+  const selectedSize = diskSize(cleanableIssues.filter((issue) => selected.has(issue.id)));
   const visibleCases = Math.max(state.visibleCases ?? 0, state.issues.length);
   const caseCount = visibleCases > state.issues.length ? `${state.issues.length} of ${visibleCases} cases`
     : `${visibleCases} ${visibleCases === 1 ? "case" : "cases"}`;
@@ -237,7 +239,7 @@ export function WorktreeCleanupInboxCard({
         subject={{ name: "Worktree cleanup", colorId: null, glyph: "⑂" }}
         facts={[
           caseCount,
-          totalBytes !== null && `${formatBytes(totalBytes)} on disk`,
+          totalSize && `${totalSize} on disk`,
           state.lastSweepAt ? `Last sweep ${relativeTime(state.lastSweepAt, now)}` : null,
           latestQa ? (
             <span key="updated" className="wt-inbox-updated-badge">
@@ -349,10 +351,11 @@ export function WorktreeCleanupInboxCard({
             <th scope="col">Details</th>
           </tr>
         </thead>
-        {groups.map((group) => (
-          <tbody key={group.id}>
-            <tr className={`wt-group-row is-${group.id}`}>
-              <th scope="rowgroup" colSpan={6}>
+        {/* One body: a case that changes group moves as a sibling and keeps its open details. */}
+        <tbody>
+          {groups.flatMap((group) => [
+            <tr key={`group:${group.id}`} className={`wt-group-row is-${group.id}`}>
+              <th scope="row" colSpan={6}>
                 <div>
                   <Icon icon={GROUP_ICONS[group.id]} />
                   <strong>{group.title}</strong>
@@ -360,8 +363,8 @@ export function WorktreeCleanupInboxCard({
                   <span className="wt-group-say">{group.note}</span>
                 </div>
               </th>
-            </tr>
-            {group.issues.map((issue) => (
+            </tr>,
+            ...group.issues.map((issue) => (
               <WorktreeCaseRow
                 key={issue.id}
                 issue={issue}
@@ -375,9 +378,9 @@ export function WorktreeCleanupInboxCard({
                 onOpenSession={onOpenSession}
                 onOpenWorktreeSettings={onOpenWorktreeSettings}
               />
-            ))}
-          </tbody>
-        ))}
+            )),
+          ])}
+        </tbody>
       </table>
       <div className="wt-list-foot">
         {visibleCases > state.issues.length && <span>Showing {state.issues.length} of {visibleCases}. See all cases in Worktrees.</span>}
@@ -390,7 +393,7 @@ export function WorktreeCleanupInboxCard({
         )}
       </div>
 
-      <div className="inbox-card-dock wt-dock">
+      <div className="inbox-card-dock wt-dock" ref={dock}>
         {!inspect && busy === "cleaning" && (
           <p className="inbox-line wt-inbox-progress" role="status">
             Cleaning up {cleaningCount} {cleaningCount === 1 ? "worktree" : "worktrees"}…
@@ -403,7 +406,7 @@ export function WorktreeCleanupInboxCard({
         )}
 
         {feedback && (feedback.error || feedback.failed.length > 0) && (
-          <div className="wt-inbox-alert" role="alert">
+          <div className="wt-inbox-alert wt-dock-scroll" role="alert">
             {feedback.error && <p>{feedback.error}</p>}
             {feedback.failed.length > 0 && (
               <>
@@ -430,7 +433,7 @@ export function WorktreeCleanupInboxCard({
           <ForceCleanup state={state} busy={busy !== null || checks.pending} setBusy={checks.setChecking} report={checks.setResult}
             summary={<>
               <strong>{selectedCleanableIds.length} selected</strong>
-              {selectedBytes !== null && <span className="dim">{formatBytes(selectedBytes)}</span>}
+              {selectedSize && <span className="dim">{selectedSize}</span>}
             </>}
             note="Checking or dismissing keeps files and records. Local storage cannot safely remove folders or reset Git checkouts.">
             <Tooltip label="Hide the selected cases from Inbox and keep their files">
@@ -446,7 +449,7 @@ export function WorktreeCleanupInboxCard({
         ) : <>
           <div className="wt-dock-row">
             <strong>{selectedCleanableIds.length} of {cleanableIds.length} removable selected</strong>
-            {reclaimableBytes !== null && <span className="dim">{formatBytes(reclaimableBytes)} reclaimable</span>}
+            {reclaimableSize && <span className="dim">{reclaimableSize} reclaimable</span>}
             <span className="inbox-spacer" />
             <Tooltip label="Immediately remove every removable worktree currently listed above (skips active tasks and never includes items added later)">
               <button

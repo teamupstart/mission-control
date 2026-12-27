@@ -174,7 +174,10 @@ export function WorktreeCaseRow({
       <td className="wt-case-work">
         {issue.blockingFilesTotal > 0 && <span><Icon icon={File} size="sm" />{count(issue.blockingFilesTotal, "file", "files")}</span>}
         {issue.unpushedCommitsTotal > 0 && <span><Icon icon={GitCommitHorizontal} size="sm" />{issue.unpushedCommitsTotal} unpushed</span>}
-        {!local && recovery && <span className="dim">{SHORT_PRESENCE[recovery.presence]}</span>}
+        {!local && recovery && <span className="dim">
+          {/* A failed read also counts no files, and says nothing about local work. */}
+          {SHORT_PRESENCE[recovery.presence === "registered" && !recovery.previewKnown ? "unknown" : recovery.presence]}
+        </span>}
       </td>
       <td className="wt-case-size">{issue.diskBytes !== null ? formatBytes(issue.diskBytes) : "Unknown"}</td>
       <td className="wt-case-chevron"><Icon icon={ChevronRight} size="sm" /></td>

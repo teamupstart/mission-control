@@ -47,6 +47,7 @@ import {
   VOICE_SPEECH_OPEN_HEADER,
   VOICE_DRAINING_REVISIONS_HEADER,
   VOICE_STOP_LISTENING_HEADER,
+  VOICE_REVOKE_REASON_HEADER,
   VOICE_FOCUS_UNCONFIRMED_HEADER,
   VOICE_FORM_CAPTURE_HEADER,
   VOICE_FORM_CAPTURE_VERSION,
@@ -254,7 +255,10 @@ export function registerVoiceRoutes(
     const speak = store.speech.speak(c.req.header(VOICE_INSTANCE_HEADER));
     if (speak && "stop" in speak) return;
     const pause = store.formerOwnerPause(c.req.header(VOICE_LISTENER_ID_HEADER));
-    if (pause) return c.json(pause);
+    if (pause) {
+      c.header(VOICE_REVOKE_REASON_HEADER, "speaker");
+      return c.json(pause);
+    }
     if (speak) return;
     const disabled = disabledFeatureResponse(c, VOICE_FLAG);
     if (disabled) return disabled;
@@ -681,6 +685,8 @@ export function registerVoiceRoutes(
     if (draining.length) c.header(VOICE_DRAINING_REVISIONS_HEADER, draining.join(","));
     // Muted or off is a request to stop listening: nothing it has not been told to keep posts any more.
     if (state.mode === "muted" || state.mode === "off") c.header(VOICE_STOP_LISTENING_HEADER, "1");
+    const revokeReason = store.revokeReason(next, state);
+    if (revokeReason) c.header(VOICE_REVOKE_REASON_HEADER, revokeReason);
     // The poll may have missed capture-off between key-up and the following press.
     // A release withdrawn before this poll still ends at its key-up, though its words will be refused.
     const release = store.releasedCapture(c.req.query("revision")) ?? store.withdrawnReleaseBoundary(c.req.query("revision")) ??
@@ -1184,6 +1190,7 @@ export function registerVoiceUtteranceRoutes(
     const { reason, released, holdMs, phrases } = parsed.data;
     const revision = c.req.query("revision");
     voiceStateStore.noteListenerOutcome(revision);
+    voiceStateStore.settlePendingRelease(revision);
     voiceStateStore.invalidateFormCapture(revision);
     console.warn(`[voice] listener dropped dictation reason=${reason} released=${released} holdMs=${holdMs} ` +
       `phrases=${phrases} revision=${logToken(revision)}` +
@@ -1214,6 +1221,7 @@ export function registerVoiceUtteranceRoutes(
     const end = endHeader ? Number(endHeader) : NaN;
     const onsetHeader = c.req.header(VOICE_SPEECH_START_HEADER);
     const onsetUs = onsetHeader === undefined ? undefined : Number(onsetHeader.trim() || NaN);
+    const hadPendingRelease = voiceStateStore.hasPendingRelease(submitted);
     const classify = (revision: string | undefined) =>
       voiceStateStore.classifyUtterance(revision, releaseUs, receivedUtterance.capturedAt, { owner, startUs, onsetUs, endMs: end,
         cutOff: c.req.header(VOICE_CUT_OFF_HEADER) === "1" }, receivedUtterance.id);
@@ -1291,17 +1299,22 @@ export function registerVoiceUtteranceRoutes(
         unpin();
       }
     }
-    if (disposition.kind !== "current" && disposition.kind !== "released") return c.json({ accepted: false });
+    if (disposition.kind !== "current" && disposition.kind !== "released") {
+      if (disposition.kind !== "held" && disposition.kind !== "cutoff") voiceStateStore.settlePendingRelease(submitted);
+      return c.json({ accepted: false });
+    }
     admit(receivedUtterance.id);
     const release = disposition.kind === "released" ? disposition.release : undefined;
     const heldBeforeRelease = release !== undefined;
     // Match the revision the listener used for this segment's onset, even after a timing edit.
     const captureKey = onsetUs === undefined ? undefined : speechCaptureKey(owner, submitted, onsetUs);
     const allowRetry = disposition.kind === "released" ? disposition.allowRetry : undefined;
+    let retryingRelease = false;
+    const retryRelease = allowRetry ? () => { retryingRelease = true; allowRetry(); } : undefined;
     const signal = c.req.raw.signal;
     try {
       if (signal.aborted) {
-        allowRetry?.();
+        retryRelease?.();
         return c.json({ accepted: false });
       }
       // The release has passed the existing capture grant, key-up and playback guards.
@@ -1343,14 +1356,14 @@ export function registerVoiceUtteranceRoutes(
       }
       if (call?.current) return c.json({ accepted: false });
       // A timed-out upload can retry while this request is still waiting for focus.
-      if (allowRetry) signal.addEventListener("abort", allowRetry, { once: true });
+      if (retryRelease) signal.addEventListener("abort", retryRelease, { once: true });
       const dictation = await router.resolveDictation().finally(() => {
-        if (allowRetry) signal.removeEventListener("abort", allowRetry);
+        if (retryRelease) signal.removeEventListener("abort", retryRelease);
       });
       const disabled = disabledFeatureResponse(c, VOICE_FLAG);
       if (disabled) return disabled;
       if (signal.aborted || !voiceStateStore.ownsCapture(owner)) {
-        allowRetry?.();
+        retryRelease?.();
         return c.json({ accepted: false });
       }
       if (epoch !== call?.epoch) return c.json({ accepted: false });
@@ -1390,9 +1403,10 @@ export function registerVoiceUtteranceRoutes(
       // A local hold is speech captured under a verified direct push-to-talk grant and released by its key.
       const localHold = heldBeforeRelease && releaseUs !== undefined;
       return c.json({ accepted: await router.accept(utterance, { heldBeforeRelease, localHold, startHostUs: startUs, speechStartHostUs: onsetUs,
-        captureKey, dictation: dictation ?? null, onCapacity: allowRetry }, state) });
+        captureKey, dictation: dictation ?? null, onCapacity: retryRelease }, state) });
     } finally {
       if (captureKey) router.speechFinished(captureKey);
+      if (!retryingRelease) voiceStateStore.settlePendingRelease(release?.revision ?? submitted, hadPendingRelease);
       if (voiceStateStore.conversation?.current?.mode === "always-on") voiceStateStore.publish();
     }
   });

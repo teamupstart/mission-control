@@ -13,6 +13,8 @@ import { fixtureSplitAnswer } from "./voice-split-answer.ts";
 
 import {
   VOICE_CUT_OFF_HEADER,
+  VOICE_DICTATION_OPEN_HEADER,
+  VOICE_DICTATION_SEQ_HEADER,
   VOICE_FLAG,
   VOICE_FOCUS_UNCONFIRMED_HEADER,
   VOICE_LISTENER_PROTOCOL_VERSION,
@@ -567,8 +569,19 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
     throw error;
   }
   const heartbeat = setInterval(() => void hello().catch(() => {}), HELLO_EVERY_MS);
+  let openHolds = 0;
+  let openSpeech = 0;
+  let dictationSeq = 0;
   const read = (revision?: string) => fetch(daemon.baseURL + "/voice/listener/directive" +
-    (revision ? "?revision=" + encodeURIComponent(revision) : ""), { headers, signal: controller.signal });
+    (revision ? "?revision=" + encodeURIComponent(revision) : ""), {
+    headers: {
+      ...headers,
+      [VOICE_DICTATION_OPEN_HEADER]: String(openHolds),
+      [VOICE_SPEECH_OPEN_HEADER]: String(openSpeech),
+      [VOICE_DICTATION_SEQ_HEADER]: String(dictationSeq),
+    },
+    signal: controller.signal,
+  });
   const poll = async () => {
     const response = await read();
     if (!response.ok) throw new Error("Directive status " + response.status);
@@ -631,7 +644,9 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
       }
       if (!response.ok) throw new Error("Directive status " + response.status);
       const directive = await response.json() as VoiceListenerDirective;
+      const wasCapturing = capturing;
       capturing = directive.capture;
+      if (wasCapturing && !capturing && openHolds === 0) dictationSeq++;
       if (capturing && playing) throw new Error("Capture resumed during playback.");
       revision = directive.revision;
       const speak = directive.speak;
@@ -737,7 +752,6 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
       return (await response.json()).accepted;
     };
   };
-  let speechSeq = 0;
   let failure: unknown;
   const following = follow().catch(error => { if (!controller.signal.aborted) failure = error; });
   return {
@@ -770,8 +784,9 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
     },
     /** Report how many Always-on phrases have begun and not been posted, as the native listener does. */
     async reportSpeech(open: number) {
+      openSpeech = open;
       const response = await fetch(daemon.baseURL + "/voice/listener/dictation", { method: "POST",
-        headers: { ...headers, [VOICE_SPEECH_OPEN_HEADER]: String(open) }, body: JSON.stringify({ open: 0, seq: ++speechSeq }) });
+        headers: { ...headers, [VOICE_SPEECH_OPEN_HEADER]: String(openSpeech) }, body: JSON.stringify({ open: openHolds, seq: ++dictationSeq }) });
       if (!(await response.json()).accepted) throw new Error("Speech report refused");
     },
     async sendRecordingTimings(limit?: number) {
@@ -783,19 +798,38 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
     async beginHold() {
       const { revision, capture } = await poll();
       if (!capture) throw new Error("Listener was not granted capture");
+      openHolds++;
+      dictationSeq++;
       const query = "?revision=" + encodeURIComponent(revision);
       const speechStartUs = voiceHostTimeUs();
       const capturedAt = Date.now();
       const speech = (phase: string, text?: string) => post("/voice/listener/speech" + query, { phase, speechStartUs, text });
-      if (!(await (await speech("start")).json()).accepted) throw new Error("Listener onset refused");
+      if (!(await (await speech("start")).json()).accepted) {
+        openHolds = Math.max(0, openHolds - 1);
+        dictationSeq++;
+        throw new Error("Listener onset refused");
+      }
+      let finished = false;
       return {
         preview: (text: string) => speech("preview", text),
         finish: async (text: string, release: number) => {
-          const response = await fetch(daemon.baseURL + "/voice/utterances" + query, { method: "POST",
-            headers: { ...headers, "x-voice-capture-start-host-us": String(speechStartUs),
-              "x-voice-speech-start-host-us": String(speechStartUs), "x-voice-capture-end-host-ms": String(Math.floor(release / 1000)) },
-            body: JSON.stringify({ id: crypto.randomUUID(), text, capturedAt, backend }) });
-          return (await response.json()).accepted;
+          try {
+            const response = await fetch(daemon.baseURL + "/voice/utterances" + query, { method: "POST",
+              headers: { ...headers, "x-voice-capture-start-host-us": String(speechStartUs),
+                "x-voice-speech-start-host-us": String(speechStartUs), "x-voice-capture-end-host-ms": String(Math.floor(release / 1000)) },
+              body: JSON.stringify({ id: crypto.randomUUID(), text, capturedAt, backend }) });
+            return (await response.json()).accepted;
+          } finally {
+            if (!finished) {
+              finished = true;
+              openHolds = Math.max(0, openHolds - 1);
+              const seq = ++dictationSeq;
+              const response = await fetch(daemon.baseURL + "/voice/listener/dictation", { method: "POST",
+                headers: { ...headers, [VOICE_SPEECH_OPEN_HEADER]: String(openSpeech) },
+                body: JSON.stringify({ open: openHolds, seq }), signal: controller.signal }).catch(() => null);
+              await response?.body?.cancel();
+            }
+          }
         },
       };
     },

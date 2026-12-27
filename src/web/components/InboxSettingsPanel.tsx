@@ -1,4 +1,5 @@
 import { useContext, useRef, useState } from "react";
+import { ListChecks, Mail, MessageSquareText, Workflow, type LucideIcon } from "lucide-react";
 import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "@shared/inbox/categories.ts";
@@ -13,10 +14,20 @@ import { WorkflowAlertsSchema, WorkflowStallMinutesSchema } from "@shared/protoc
 import { useUiConfig, updateUiConfig } from "../lib/uiConfig.ts";
 import { useAlertSettings } from "../lib/alertSettings.ts";
 import { useInboxAutomaticSummaries, useInboxCategories, useInboxWrittenDetail } from "../lib/inbox-categories.ts";
+import {
+  INBOX_READ_CATEGORIES,
+  INBOX_SETTINGS_SECTIONS,
+  inboxCategorySection,
+  inboxSectionForAnchor,
+  inboxSettingsHubDrawn,
+  summarizeInboxSections,
+  type InboxSettingsSectionId,
+} from "../lib/inbox-settings-sections.ts";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
 import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import type { VoiceConfigState } from "../useVoiceConfig.ts";
 import { RepliesInInboxEditor, REPLY_FILING_LABELS, REPLY_SCOPE_LABELS } from "./SpokenReplies.tsx";
+import { SettingsHub } from "./SettingsHub.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 const WRITTEN_DETAIL_DESCRIPTIONS: Record<InboxWrittenDetail, string> = {
@@ -24,18 +35,28 @@ const WRITTEN_DETAIL_DESCRIPTIONS: Record<InboxWrittenDetail, string> = {
   detailed: "Show context, evidence, and changed outcomes in up to five sentences, with caveats and links kept visible. New sessions add methods, findings, limits, and verification in Reports.",
 };
 
-const VOLUME_CATEGORIES: readonly InboxCategory[] = ["replies", "reports"];
+const SECTION_ICONS: Record<InboxSettingsSectionId, LucideIcon> = {
+  answer: ListChecks,
+  read: Mail,
+  previews: MessageSquareText,
+  workflows: Workflow,
+};
 
-function WorkflowAlertsControl(): React.JSX.Element {
+/** A save failure the panel holds, so it is still shown after its control's page is left. */
+interface SaveError {
+  error: string | null;
+  setError: (error: string | null) => void;
+}
+
+function WorkflowAlertsControl({ error, setError }: SaveError): React.JSX.Element {
   const alerts = useUiConfig().inbox.workflowRuns.alerts;
-  const [failed, setFailed] = useState(false);
   return (
     <div data-anchor="inbox/workflow-alerts">
       <label className="settings-toggle">
         <Tooltip label="Choose which workflow runs can send a desktop alert">
           <select aria-label="Workflow desktop alerts" value={alerts} onChange={async event => {
             const value = WorkflowAlertsSchema.parse(event.target.value);
-            setFailed(!await updateUiConfig({ inbox: { workflowRuns: { alerts: value } } }));
+            setError(await updateUiConfig({ inbox: { workflowRuns: { alerts: value } } }) ? null : "Could not save workflow desktop alerts.");
           }}>
             <option value="off">Off</option>
             <option value="hard">Hard blocks</option>
@@ -47,15 +68,16 @@ function WorkflowAlertsControl(): React.JSX.Element {
           <span className="settings-toggle-desc">Hard blocks include runs waiting for your action. Open cards still appear in the Away digest.</span>
         </span>
       </label>
-      {failed && <p className="settings-error" role="alert">Could not save workflow desktop alerts.</p>}
+      {error && <p className="settings-error" role="alert">{error}</p>}
     </div>
   );
 }
 
-function WorkflowThreshold(): React.JSX.Element {
+function WorkflowThreshold({ draft, setDraft, error, setError }: SaveError & {
+  draft: string | null;
+  setDraft: (draft: string | null) => void;
+}): React.JSX.Element {
   const minutes = useUiConfig().inbox.workflowRuns.stallMinutes;
-  const [draft, setDraft] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const save = async () => {
     if (draft === null) return;
     const parsed = WorkflowStallMinutesSchema.safeParse(Number(draft));
@@ -132,6 +154,8 @@ function CategoryToggle({
  * With `focused-inbox` on, surfaces the effective volume rules, written detail (Concise vs
  * Detailed), Replies and Reports visibility, shared Reply filing/retention controls, blocked
  * prerequisites without turning them on, and links to Reports and Voice settings.
+ * With `inbox-settings-hub` also on, the same controls sit on four pages behind an overview of
+ * cards, and the cards' values take the place of the effective rules list.
  */
 export function InboxSettingsPanel({
   voiceConfig,
@@ -139,12 +163,17 @@ export function InboxSettingsPanel({
   reportMutes = [],
   onNavigate,
   onReturnToInbox,
+  jumpAnchor = null,
+  jumpRequestId = null,
 }: {
   voiceConfig?: Pick<VoiceConfigState, "config" | "update"> & { error?: VoiceConfigState["error"] };
   replyMutes?: readonly ReplyMute[];
   reportMutes?: readonly ReportMute[];
   onNavigate?: SettingsNavigate;
   onReturnToInbox?: () => void;
+  /** The control a deep link asks for, so the hub opens its page. */
+  jumpAnchor?: string | null;
+  jumpRequestId?: number | null;
 }): React.JSX.Element {
   const [categories, setCategory] = useInboxCategories();
   const [writtenDetail, setWrittenDetail] = useInboxWrittenDetail();
@@ -156,6 +185,10 @@ export function InboxSettingsPanel({
   const automaticAttempt = useRef(0);
   const [categoryErrors, setCategoryErrors] = useState<Partial<Record<InboxCategory, string>>>({});
   const categoryAttempts = useRef<Partial<Record<InboxCategory, number>>>({});
+  const [workflowAlertsError, setWorkflowAlertsError] = useState<string | null>(null);
+  const [stallDraft, setStallDraft] = useState<string | null>(null);
+  const [stallError, setStallError] = useState<string | null>(null);
+  const uiConfig = useUiConfig();
   const flags = useContext(FeatureFlagsContext);
 
   const handleCategoryChange = (category: InboxCategory, checked: boolean) => {
@@ -177,8 +210,22 @@ export function InboxSettingsPanel({
       }
     });
   };
+  const categoryToggle = (category: InboxCategory) => (
+    <CategoryToggle
+      key={category}
+      category={category}
+      checked={categories[category]}
+      error={categoryErrors[category]}
+      onChange={(checked) => handleCategoryChange(category, checked)}
+    />
+  );
+
   const focusedInbox = resolveFeatureFlag(FOCUSED_INBOX_FLAG_ID, flags);
-  const workflowAlerts = resolveFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID, flags) && <WorkflowAlertsControl />;
+  const workflowAlerts = resolveFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID, flags)
+    && <WorkflowAlertsControl error={workflowAlertsError} setError={setWorkflowAlertsError} />;
+  const workflowThreshold = (
+    <WorkflowThreshold draft={stallDraft} setDraft={setStallDraft} error={stallError} setError={setStallError} />
+  );
   const titleBar = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, flags);
   const voiceOn = resolveFeatureFlag(VOICE_FLAG, flags);
   const spokenRepliesOn = resolveFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG, flags);
@@ -203,16 +250,8 @@ export function InboxSettingsPanel({
             <h4>Inbox categories</h4>
           </div>
         </div>
-        {visibleCategories.map((category) => (
-          <CategoryToggle
-            key={category}
-            category={category}
-            checked={categories[category]}
-            error={categoryErrors[category]}
-            onChange={(checked) => handleCategoryChange(category, checked)}
-          />
-        ))}
-        {visibleCategories.includes("workflowRuns") && <WorkflowThreshold />}
+        {visibleCategories.map(categoryToggle)}
+        {visibleCategories.includes("workflowRuns") && workflowThreshold}
         {workflowAlerts}
       </section>
     );
@@ -227,8 +266,8 @@ export function InboxSettingsPanel({
   const storedReplies = voiceConfig?.config?.spokenReplies ?? null;
   const reportsVisible = titleBar ? categories.reports : alerts.reportsInInbox;
   const repliesVisible = titleBar ? categories.replies : true;
-  const leadingCategories = visibleCategories.filter((c) => VOLUME_CATEGORIES.includes(c));
-  const otherCategories = visibleCategories.filter((c) => !VOLUME_CATEGORIES.includes(c));
+  const leadingCategories = visibleCategories.filter((c) => INBOX_READ_CATEGORIES.includes(c));
+  const otherCategories = visibleCategories.filter((c) => !INBOX_READ_CATEGORIES.includes(c));
 
   const handleDetailChange = (next: InboxWrittenDetail) => {
     const attempt = ++detailAttempt.current;
@@ -250,17 +289,291 @@ export function InboxSettingsPanel({
     });
   };
 
-  return (
-    <section className="settings-section inbox-settings-focused" aria-label="Inbox">
-      {onReturnToInbox && (
-        <div className="inbox-settings-return">
-          <Tooltip label="Return to the Inbox with your filter, selection, scroll position, and drafts preserved">
-            <button type="button" className="btn" onClick={onReturnToInbox}>
-              ← Return to Inbox
+  const returnToInbox = onReturnToInbox && (
+    <div className="inbox-settings-return">
+      <Tooltip label="Return to the Inbox with your filter, selection, scroll position, and drafts preserved">
+        <button type="button" className="btn" onClick={onReturnToInbox}>
+          ← Return to Inbox
+        </button>
+      </Tooltip>
+    </div>
+  );
+
+  const writtenDetailGroup = (
+    <section className="inbox-settings-group" data-anchor="inbox/written-detail" aria-labelledby="inbox-written-detail-heading">
+      <div className="settings-section-head">
+        <div>
+          <h4 id="inbox-written-detail-heading">Written detail</h4>
+          <p className="settings-hint">
+            Applies immediately to Inbox previews for Replies and Reports, and to new sessions&apos;
+            Report writing guidance. Running sessions keep their Report guidance. Ordinary
+            conversation answers and spoken answer length stay independent.
+          </p>
+        </div>
+      </div>
+      <div className="inbox-detail-choices" role="radiogroup" aria-labelledby="inbox-written-detail-heading">
+        {INBOX_WRITTEN_DETAILS.map((option) => {
+          const selected = writtenDetail === option;
+          const inputId = `inbox-written-detail-${option}`;
+          const descId = `${inputId}-desc`;
+          return (
+            <label key={option} htmlFor={inputId} className={`inbox-detail-option${selected ? " is-selected" : ""}`}>
+              <Tooltip label={WRITTEN_DETAIL_DESCRIPTIONS[option]}>
+                <input
+                  id={inputId}
+                  type="radio"
+                  name="inbox-written-detail"
+                  value={option}
+                  checked={selected}
+                  aria-label={INBOX_WRITTEN_DETAIL_LABELS[option]}
+                  aria-describedby={descId}
+                  onChange={() => handleDetailChange(option)}
+                />
+              </Tooltip>
+              <span className="settings-toggle-text">
+                <span className="settings-toggle-label">{INBOX_WRITTEN_DETAIL_LABELS[option]}</span>
+                <span className="settings-toggle-desc" id={descId}>{WRITTEN_DETAIL_DESCRIPTIONS[option]}</span>
+              </span>
+            </label>
+          );
+        })}
+      </div>
+      {detailError && <p className="settings-error" role="alert">{detailError}</p>}
+    </section>
+  );
+
+  const automaticSummariesGroup = (
+    <section className="inbox-settings-group" data-anchor="inbox/automatic-summaries" aria-labelledby="inbox-automatic-summaries-heading">
+      <div className="settings-section-head">
+        <div>
+          <h4 id="inbox-automatic-summaries-heading">Automatic summaries</h4>
+          <p className="settings-hint">
+            On by default while Focused Inbox is enabled. Separate from Written detail, private
+            announcement wording, and voice routing.
+          </p>
+        </div>
+      </div>
+      <label className={`settings-toggle${automaticSummaries ? " is-on" : ""}`}>
+        <Tooltip
+          label={
+            automaticSummaries
+              ? "Turn off automatic AI summaries immediately and keep only the deterministic local preview"
+              : "Allow automatic AI summaries for newly filed unread replies using each conversation's verified original provider"
+          }
+        >
+          <input
+            type="checkbox"
+            checked={automaticSummaries}
+            aria-label="Automatic Inbox summaries"
+            aria-describedby="inbox-automatic-summaries-desc"
+            onChange={(event) => handleAutomaticChange(event.target.checked)}
+          />
+        </Tooltip>
+        <span className="settings-toggle-text">
+          <span className="settings-toggle-label">Automatic Inbox summaries</span>
+          <span className="settings-toggle-desc" id="inbox-automatic-summaries-desc">
+            {AUTOMATIC_SUMMARIES_DISCLOSURE}
+          </span>
+        </span>
+      </label>
+      {automaticError && <p className="settings-error" role="alert">{automaticError}</p>}
+    </section>
+  );
+
+  const readVisibility = titleBar ? (
+    leadingCategories.map((category) => (
+      <CategoryToggle
+        key={category}
+        category={category}
+        checked={categories[category]}
+        error={categoryErrors[category]}
+        description={
+          category === "replies"
+            ? "Show filed Replies in the Inbox. Turning this off hides Replies from the list and counts while filing and retention continue."
+            : "Show agent Reports in the Inbox and the to read count. Turning this off hides them without marking read."
+        }
+        onChange={(checked) => handleCategoryChange(category, checked)}
+      />
+    ))
+  ) : (
+    <div className="inbox-legacy-visibility">
+      <label className={`settings-toggle${alerts.reportsInInbox ? " is-on" : ""}`}>
+        <Tooltip label="Show or hide agent reports in the inbox. Off, reports stay in each conversation and are not marked read">
+          <input
+            type="checkbox"
+            checked={alerts.reportsInInbox}
+            aria-label="Agent reports are listed in the inbox"
+            onChange={(event) => updateAlerts({ reportsInInbox: event.target.checked })}
+          />
+        </Tooltip>
+        <span className="settings-toggle-text">
+          <span className="settings-toggle-label">Agent reports are listed in the inbox</span>
+          <span className="settings-toggle-desc">
+            Off, reports stay in each conversation and are not marked read. Per-category
+            filters require the Inbox in the title bar flag.
+          </span>
+        </span>
+      </label>
+      {onNavigate && (
+        <p className="settings-hint">
+          Inbox categories are unavailable while Inbox in the title bar is off.{" "}
+          <Tooltip label="Open Settings > Feature flags to manage Inbox in the title bar">
+            <button type="button" className="settings-link" onClick={() => onNavigate("feature-flags")}>
+              Open Feature flags
             </button>
           </Tooltip>
+        </p>
+      )}
+    </div>
+  );
+
+  const replyFiling = (Heading: "h4" | "h5") => (
+    <div className="inbox-replies-block">
+      <Heading>Reply filing and retention</Heading>
+      {repliesReady && voiceConfig ? (
+        <RepliesInInboxEditor
+          config={voiceConfig.config}
+          update={voiceConfig.update}
+          mutes={replyMutes}
+          idPrefix="inbox-"
+          focusedInbox
+          saveError={voiceConfig.error}
+        />
+      ) : (
+        <div className="inbox-prereq-notice" role="note">
+          <p className="settings-hint">
+            Reply filing is inactive because {missingReplyPrereqs.join(", ")}{" "}
+            {missingReplyPrereqs.length === 1 ? "is" : "are"} off. Report controls and Written
+            detail still work without Voice. Saved Reply filing preferences are preserved.
+          </p>
+          {onNavigate && (
+            <div className="si-actions">
+              <Tooltip label="Open Settings > Feature flags to review Voice prerequisites">
+                <button type="button" className="btn btn-ghost" onClick={() => onNavigate("feature-flags")}>
+                  Review in Feature flags
+                </button>
+              </Tooltip>
+            </div>
+          )}
         </div>
       )}
+    </div>
+  );
+
+  const relatedLinks = onNavigate && (
+    <div className="inbox-settings-links">
+      <Tooltip label="Edit Report guidance and manage muted report authors">
+        <button type="button" className="settings-link" onClick={() => onNavigate("reports", "reports/guidance")}>
+          Report guidance &amp; muted agents{reportMutes.length > 0 ? ` (${reportMutes.length} muted)` : ""}
+        </button>
+      </Tooltip>
+      {voiceOn && (
+        <Tooltip label="Manage speech playback, spoken answer length, and Voice settings">
+          <button type="button" className="settings-link" onClick={() => onNavigate("voice", "voice/spoken-replies")}>
+            Voice spoken replies &amp; answer length
+          </button>
+        </Tooltip>
+      )}
+    </div>
+  );
+
+  const muteRules = [
+    {
+      mute: "Report mute",
+      effect: titleBar
+        ? "silences notifications and spoken announcements while keeping reports listed."
+        : "silences notifications and hides that author's reports from the Inbox.",
+    },
+    { mute: "Reply mute", effect: "hides that speaker's Replies from Inbox lists and counts while filing continues." },
+    { mute: "Spoken source mute", effect: "silences speech independently." },
+  ];
+
+  if (inboxSettingsHubDrawn(flags)) {
+    const failures: { section: InboxSettingsSectionId; error: string | null | undefined }[] = [
+      ...visibleCategories.map((category) => ({ section: inboxCategorySection(category), error: categoryErrors[category] })),
+      { section: "read", error: repliesReady ? voiceConfig?.error : null },
+      { section: "previews", error: detailError },
+      { section: "previews", error: automaticError },
+      { section: "workflows", error: stallError },
+      { section: "workflows", error: workflowAlertsError },
+    ];
+    const answerCategories = visibleCategories.filter((category) => inboxCategorySection(category) === "answer");
+    const available: Record<InboxSettingsSectionId, boolean> = {
+      answer: answerCategories.length > 0,
+      read: true,
+      previews: true,
+      workflows: !!workflowAlerts,
+    };
+    const pages: Record<InboxSettingsSectionId, () => React.ReactNode> = {
+      answer: () => (
+        <>
+          <p className="settings-hint settings-blurb">
+            Questions from agents always appear. Turning a kind off hides its rows and counts; nothing
+            is answered, resolved or marked read.
+          </p>
+          <div className="inbox-settings-stack">{answerCategories.map(categoryToggle)}</div>
+        </>
+      ),
+      read: () => (
+        <>
+          <div className="inbox-settings-stack">{readVisibility}</div>
+          {replyFiling("h4")}
+          <div className="inbox-settings-summary">
+            <h4>How mutes differ</h4>
+            <ul>
+              {muteRules.map(({ mute, effect }) => <li key={mute}><strong>{mute}</strong> {effect}</li>)}
+            </ul>
+          </div>
+          {relatedLinks}
+        </>
+      ),
+      previews: () => <>{writtenDetailGroup}{automaticSummariesGroup}</>,
+      workflows: () => (
+        <div className="inbox-settings-stack">
+          {visibleCategories.includes("workflowRuns") && <>{categoryToggle("workflowRuns")}{workflowThreshold}</>}
+          {workflowAlerts}
+        </div>
+      ),
+    };
+    return (
+      <>
+        {returnToInbox}
+        <SettingsHub
+          name="Inbox"
+          idPrefix="inbox"
+          intro="Choose what to configure. Each card shows what is in effect right now. Stored for this machine."
+          sections={INBOX_SETTINGS_SECTIONS.filter((section) => available[section.id])
+            .map((section) => ({ ...section, icon: SECTION_ICONS[section.id] }))}
+          summaries={summarizeInboxSections({
+            offered: visibleCategories,
+            categories,
+            reportsListed: reportsVisible,
+            filing: repliesReady ? storedReplies : "paused",
+            muted: replyMutes.length + reportMutes.length,
+            writtenDetail,
+            automaticSummaries,
+            workflowRuns: uiConfig.inbox.workflowRuns,
+          })}
+          sectionForAnchor={inboxSectionForAnchor}
+          jumpAnchor={jumpAnchor}
+          jumpRequestId={jumpRequestId}
+          // A page draws its own failures beside the control. Everywhere else they are named here, so
+          // leaving a page before its save fails does not lose the failure.
+          renderNotice={(active) => failures.filter(({ section, error }) => error && section !== active)
+            .map(({ section, error }) => (
+              <p key={`${section}:${error}`} className="settings-error" role="alert">
+                {INBOX_SETTINGS_SECTIONS.find(({ id }) => id === section)!.label}: {error}
+              </p>
+            ))}
+          renderSection={(id) => pages[id]()}
+        />
+      </>
+    );
+  }
+
+  return (
+    <section className="settings-section inbox-settings-focused" aria-label="Inbox">
+      {returnToInbox}
       <p className="settings-hint settings-blurb">
         Control Inbox volume and how much written detail previews and future Reports show. Stored
         for this machine. Hiding a category removes rows from the Inbox and counts without marking
@@ -295,89 +608,14 @@ export function InboxSettingsPanel({
           </li>
           <li>
             <strong>How mutes differ:</strong>{" "}
-            {titleBar
-              ? "Report mute silences notifications and spoken announcements while keeping reports listed. Reply mute hides that speaker's Replies from Inbox lists and counts while filing continues. Spoken source mute silences speech independently."
-              : "Report mute silences notifications and hides that author's reports from the Inbox. Reply mute hides that speaker's Replies from Inbox lists and counts while filing continues. Spoken source mute silences speech independently."}
+            {muteRules.map(({ mute, effect }) => `${mute} ${effect}`).join(" ")}
           </li>
         </ul>
       </div>
 
-      <section className="inbox-settings-group" data-anchor="inbox/written-detail" aria-labelledby="inbox-written-detail-heading">
-        <div className="settings-section-head">
-          <div>
-            <h4 id="inbox-written-detail-heading">Written detail</h4>
-            <p className="settings-hint">
-              Applies immediately to Inbox previews for Replies and Reports, and to new sessions&apos;
-              Report writing guidance. Running sessions keep their Report guidance. Ordinary
-              conversation answers and spoken answer length stay independent.
-            </p>
-          </div>
-        </div>
-        <div className="inbox-detail-choices" role="radiogroup" aria-labelledby="inbox-written-detail-heading">
-          {INBOX_WRITTEN_DETAILS.map((option) => {
-            const selected = writtenDetail === option;
-            const inputId = `inbox-written-detail-${option}`;
-            const descId = `${inputId}-desc`;
-            return (
-              <label key={option} htmlFor={inputId} className={`inbox-detail-option${selected ? " is-selected" : ""}`}>
-                <Tooltip label={WRITTEN_DETAIL_DESCRIPTIONS[option]}>
-                  <input
-                    id={inputId}
-                    type="radio"
-                    name="inbox-written-detail"
-                    value={option}
-                    checked={selected}
-                    aria-label={INBOX_WRITTEN_DETAIL_LABELS[option]}
-                    aria-describedby={descId}
-                    onChange={() => handleDetailChange(option)}
-                  />
-                </Tooltip>
-                <span className="settings-toggle-text">
-                  <span className="settings-toggle-label">{INBOX_WRITTEN_DETAIL_LABELS[option]}</span>
-                  <span className="settings-toggle-desc" id={descId}>{WRITTEN_DETAIL_DESCRIPTIONS[option]}</span>
-                </span>
-              </label>
-            );
-          })}
-        </div>
-        {detailError && <p className="settings-error" role="alert">{detailError}</p>}
-      </section>
+      {writtenDetailGroup}
 
-      <section className="inbox-settings-group" data-anchor="inbox/automatic-summaries" aria-labelledby="inbox-automatic-summaries-heading">
-        <div className="settings-section-head">
-          <div>
-            <h4 id="inbox-automatic-summaries-heading">Automatic summaries</h4>
-            <p className="settings-hint">
-              On by default while Focused Inbox is enabled. Separate from Written detail, private
-              announcement wording, and voice routing.
-            </p>
-          </div>
-        </div>
-        <label className={`settings-toggle${automaticSummaries ? " is-on" : ""}`}>
-          <Tooltip
-            label={
-              automaticSummaries
-                ? "Turn off automatic AI summaries immediately and keep only the deterministic local preview"
-                : "Allow automatic AI summaries for newly filed unread replies using each conversation's verified original provider"
-            }
-          >
-            <input
-              type="checkbox"
-              checked={automaticSummaries}
-              aria-label="Automatic Inbox summaries"
-              aria-describedby="inbox-automatic-summaries-desc"
-              onChange={(event) => handleAutomaticChange(event.target.checked)}
-            />
-          </Tooltip>
-          <span className="settings-toggle-text">
-            <span className="settings-toggle-label">Automatic Inbox summaries</span>
-            <span className="settings-toggle-desc" id="inbox-automatic-summaries-desc">
-              {AUTOMATIC_SUMMARIES_DISCLOSURE}
-            </span>
-          </span>
-        </label>
-        {automaticError && <p className="settings-error" role="alert">{automaticError}</p>}
-      </section>
+      {automaticSummariesGroup}
 
       <section className="inbox-settings-group" aria-labelledby="inbox-volume-heading">
         <div className="settings-section-head">
@@ -388,100 +626,11 @@ export function InboxSettingsPanel({
             </p>
           </div>
         </div>
-        {titleBar ? (
-          leadingCategories.map((category) => (
-            <CategoryToggle
-              key={category}
-              category={category}
-              checked={categories[category]}
-              error={categoryErrors[category]}
-              description={
-                category === "replies"
-                  ? "Show filed Replies in the Inbox. Turning this off hides Replies from the list and counts while filing and retention continue."
-                  : "Show agent Reports in the Inbox and the to read count. Turning this off hides them without marking read."
-              }
-              onChange={(checked) => handleCategoryChange(category, checked)}
-            />
-          ))
-        ) : (
-          <div className="inbox-legacy-visibility">
-            <label className={`settings-toggle${alerts.reportsInInbox ? " is-on" : ""}`}>
-              <Tooltip label="Show or hide agent reports in the inbox. Off, reports stay in each conversation and are not marked read">
-                <input
-                  type="checkbox"
-                  checked={alerts.reportsInInbox}
-                  aria-label="Agent reports are listed in the inbox"
-                  onChange={(event) => updateAlerts({ reportsInInbox: event.target.checked })}
-                />
-              </Tooltip>
-              <span className="settings-toggle-text">
-                <span className="settings-toggle-label">Agent reports are listed in the inbox</span>
-                <span className="settings-toggle-desc">
-                  Off, reports stay in each conversation and are not marked read. Per-category
-                  filters require the Inbox in the title bar flag.
-                </span>
-              </span>
-            </label>
-            {onNavigate && (
-              <p className="settings-hint">
-                Inbox categories are unavailable while Inbox in the title bar is off.{" "}
-                <Tooltip label="Open Settings > Feature flags to manage Inbox in the title bar">
-                  <button type="button" className="settings-link" onClick={() => onNavigate("feature-flags")}>
-                    Open Feature flags
-                  </button>
-                </Tooltip>
-              </p>
-            )}
-          </div>
-        )}
+        {readVisibility}
 
-        <div className="inbox-replies-block">
-          <h5>Reply filing and retention</h5>
-          {repliesReady && voiceConfig ? (
-            <RepliesInInboxEditor
-              config={voiceConfig.config}
-              update={voiceConfig.update}
-              mutes={replyMutes}
-              idPrefix="inbox-"
-              focusedInbox
-              saveError={voiceConfig.error}
-            />
-          ) : (
-            <div className="inbox-prereq-notice" role="note">
-              <p className="settings-hint">
-                Reply filing is inactive because {missingReplyPrereqs.join(", ")}{" "}
-                {missingReplyPrereqs.length === 1 ? "is" : "are"} off. Report controls and Written
-                detail still work without Voice. Saved Reply filing preferences are preserved.
-              </p>
-              {onNavigate && (
-                <div className="si-actions">
-                  <Tooltip label="Open Settings > Feature flags to review Voice prerequisites">
-                    <button type="button" className="btn btn-ghost" onClick={() => onNavigate("feature-flags")}>
-                      Review in Feature flags
-                    </button>
-                  </Tooltip>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+        {replyFiling("h5")}
 
-        {onNavigate && (
-          <div className="inbox-settings-links">
-            <Tooltip label="Edit Report guidance and manage muted report authors">
-              <button type="button" className="settings-link" onClick={() => onNavigate("reports", "reports/guidance")}>
-                Report guidance &amp; muted agents{reportMutes.length > 0 ? ` (${reportMutes.length} muted)` : ""}
-              </button>
-            </Tooltip>
-            {voiceOn && (
-              <Tooltip label="Manage speech playback, spoken answer length, and Voice settings">
-                <button type="button" className="settings-link" onClick={() => onNavigate("voice", "voice/spoken-replies")}>
-                  Voice spoken replies &amp; answer length
-                </button>
-              </Tooltip>
-            )}
-          </div>
-        )}
+        {relatedLinks}
       </section>
 
       {titleBar && otherCategories.length > 0 && (
@@ -495,16 +644,8 @@ export function InboxSettingsPanel({
               </p>
             </div>
           </div>
-          {otherCategories.map((category) => (
-            <CategoryToggle
-              key={category}
-              category={category}
-              checked={categories[category]}
-              error={categoryErrors[category]}
-              onChange={(checked) => handleCategoryChange(category, checked)}
-            />
-          ))}
-          {otherCategories.includes("workflowRuns") && <WorkflowThreshold />}
+          {otherCategories.map(categoryToggle)}
+          {otherCategories.includes("workflowRuns") && workflowThreshold}
         </section>
       )}
       {workflowAlerts}

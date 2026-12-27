@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44954 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44988 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1443,6 +1443,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`inbox-file-previews\`|Inbox file previews|default-on|Open linked checkout files over the inbox so you can return to your unfinished answer.|
 |\`inbox-launch-failures\`|Did not start in the inbox|default-on|List each dispatch that did not start in the attention inbox, with its reason, how many attempts failed, and what Mission Control will do next.|
 |\`inbox-scout-reports\`|Scout reports in Inbox|default-on|Let sessions send archived scouts to Reports. Read scout evidence and attached documents inline or expand them for more space.|
+|\`inbox-settings-hub\`|Inbox settings hub|preview|Split Settings > Inbox into overview cards and pages.|
 |\`inbox-title-bar\`|Inbox in the title bar|default-on|Choose which kinds of row reach the inbox, remind yourself about a stuck session later, and dismiss stuck rules and reports for good.|
 |\`inspector-review-recovery\`|Inspector review recovery|default-on|Allow the operator to grant a bounded number of additional reviews to one exhausted pull request.|
 |\`leftover-checkouts\`|Leftover checkouts|default-on|Review and remove worktree folders, orphaned checkouts and dead Git registrations nothing cleans up.|
@@ -1904,4 +1905,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "35accdedd385c3868e6a5a46462bb60bceb3458afba0d299f96305a46a5ab351";
+export const COPILOT_DIGEST_HASH = "cc64d8764bc0c6038ec67f03d36e355fdda9733704c2f9e4653609f57e9c780c";

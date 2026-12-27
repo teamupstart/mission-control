@@ -123,6 +123,7 @@ import {
   settingsCategory,
   type SettingsCategoryId,
 } from "../lib/settings-registry.ts";
+import { inboxSettingsHubDrawn } from "../lib/inbox-settings-sections.ts";
 import { settingsRailDot, storageDotTone, type SettingsDotTone } from "../lib/settings-dots.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import type { TourId } from "../tour/contracts.ts";
@@ -547,9 +548,12 @@ export function SettingsPage({
   useEffect(() => {
     if (jump) requestFlash(jump.anchor);
   }, [jump, requestFlash, previewingPreference]);
-  // Replay a Display or Worktrees deep link if the flag that picks its layout flips after
+  // Replay a Display, Worktrees or Inbox deep link if the flag that picks its layout flips after
   // hydration while the operator is there and the initial render already consumed the link.
-  const drawnLayout = shown === "display" ? displaySettingsHub : shown === "worktrees" ? worktreesSplitView : null;
+  const drawnLayout = shown === "display" ? displaySettingsHub
+    : shown === "worktrees" ? worktreesSplitView
+      : shown === "inbox" ? inboxSettingsHubDrawn(flags)
+        : null;
   const prevLayout = useRef({ shown, drawnLayout });
   useEffect(() => {
     const flipped = prevLayout.current.shown === shown && prevLayout.current.drawnLayout !== drawnLayout;
@@ -799,6 +803,8 @@ export function SettingsPage({
             reportMutes={reportMutes}
             onNavigate={navigateWithAnchor}
             onReturnToInbox={onReturnToInbox}
+            jumpAnchor={unhandledJump?.anchor ?? null}
+            jumpRequestId={unhandledJump?.id ?? null}
           />
         );
       case "achievements":

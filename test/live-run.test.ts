@@ -84,3 +84,18 @@ test("expiry waits without cancelling active work, including persistence and cle
   assert.deepEqual(events, ["draining", "result persisted", "cleanup finished", "shutdown"]);
   stop();
 });
+
+test("a service shutdown closes admission synchronously and joins dispatch before SDK teardown", async () => {
+  const run = new LiveRun();
+  const dispatch = run.track();
+  let stopped = false;
+  const shutdown = run.drainForShutdown().then(() => { stopped = true; });
+  assert.throws(() => run.assertCanStart(), LiveRunDraining);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stopped, false);
+  dispatch[Symbol.dispose]();
+  await shutdown;
+  assert.equal(stopped, true);
+  assert.equal(run.allowsStart(), false);
+  assert.equal(new LiveRun().allowsStart(), true);
+});

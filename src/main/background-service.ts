@@ -1,9 +1,10 @@
+import { loadNativeStateLockBinding } from "../server/state-ownership-native.ts";
 import { homedir } from "node:os";
 import { dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BASE_URL, resolveStateDir } from "@shared/harness-runtime.mjs";
 import {
-  DAEMON_LABEL, classifyPlist, installService, installedEndpoint, plistExecutable, plistPathFor, restartService, resumeService, serviceStatus, uninstallService,
+  DAEMON_LABEL, SERVICE_LABELS, launchd, removalMarker, serviceLockPath, classifyPlist, installService, installedEndpoint, plistExecutable, plistPathFor, restartService, resumeService, serviceStatus, uninstallService,
   type AppPaths, type InstallResult, type Launchd, type ServiceStatus,
 } from "../../scripts/launchd-service.mjs";
 import { existsSync, readFileSync } from "node:fs";
@@ -12,7 +13,7 @@ import { daemonBaseUrl } from "../mod/daemon-link.ts";
 /**
  * The per-user background service (launchd), as the CLI, the daemon's Settings route and the desktop
  * shell see it. The launchd mechanics live in `scripts/launchd-service.mjs`, which the detached update
- * helper also loads. Nothing here runs unless a person asked: the headless-mode flag never calls it.
+ * helper also loads. The Headless mode flag can remove jobs, but only explicit consent can install them.
  */
 
 export interface ServiceEnv {
@@ -27,6 +28,14 @@ export interface ServiceEnv {
 }
 
 export const serviceHome = (e: ServiceEnv): string => e.home ?? e.env.HOME ?? homedir();
+
+/** Serialize CLI and Settings changes, including the first boot before a CLI install
+ * has enabled Headless mode. A crashed caller releases the kernel lock. */
+export function serviceChangeLock(home: string): Disposable {
+  const binding = loadNativeStateLockBinding();
+  const handle = binding.acquire(serviceLockPath(home), String(process.pid));
+  return { [Symbol.dispose]: () => binding.release(handle) };
+}
 
 /** The packaged app's binary and root, or why this process cannot say. */
 export function resolveServiceApp(
@@ -67,6 +76,35 @@ export function withInstalledEndpoint(
   const withPort = withServiceEndpoint(env, home);
   const stateDir = installedEndpoint(home)?.stateDir;
   return stateDir && !(env.MISSION_HOME ?? env.FLEET_HOME ?? env.HARNESS_HOME) ? { ...withPort, MISSION_HOME: stateDir } : withPort;
+}
+
+export const serviceStateDir = (e: ServiceEnv) => resolveStateDir(e.env, serviceHome(e));
+export const removalPending = (e: ServiceEnv) => existsSync(removalMarker(serviceStateDir(e)));
+
+export function supportsLaunchd(env: ServiceEnv["env"]): boolean {
+  return process.platform === "darwin" || !!env.MISSION_LAUNCHCTL_BIN;
+}
+
+/** Check each owned job, including a surviving Foreman. Never use a flag from
+ * another daemon as authority to change this login's jobs. */
+export async function serviceTargetProblem(e: ServiceEnv, inferCliDefaults = true): Promise<string | null> {
+  const home = serviceHome(e);
+  const env = inferCliDefaults ? withInstalledEndpoint(e.env, home) : e.env;
+  for (const label of SERVICE_LABELS) {
+    let endpoint = installedEndpoint(home, label);
+    if (!endpoint) {
+      if (existsSync(plistPathFor(home, label))) continue; // legacy or foreign
+      const live = await (e.ld ?? launchd()).print(label);
+      if (!live.loaded) continue;
+      if (!live.owned || !live.stateDir) return "Cannot verify the state directory or port of " + label;
+      endpoint = { stateDir: live.stateDir, port: live.port ?? null };
+    }
+    const url = daemonBaseUrl(endpoint.port ? { MISSION_PORT: endpoint.port } : {});
+    if (endpoint.stateDir !== resolveStateDir(env, home) || url !== daemonBaseUrl(env)) {
+      return "The installed service uses a different state directory or port. Check MISSION_HOME and MISSION_PORT.";
+    }
+  }
+  return null;
 }
 
 /**
@@ -119,7 +157,13 @@ export const loadMissingServiceJobs = (e: ServiceEnv) => {
   } catch { /* nothing installed */ }
   return resumeService({ home, ...(e.ld ? { ld: e.ld } : {}), ...(appPath ? { appPath } : {}) });
 };
-export const uninstallBackgroundService = (e: ServiceEnv) => uninstallService({ home: serviceHome(e), ...(e.ld ? { ld: e.ld } : {}) });
+export const uninstallBackgroundService = (e: ServiceEnv) => uninstallService({ home: serviceHome(e), stateDir: serviceStateDir(e), ...(e.ld ? { ld: e.ld } : {}) });
+/** A successful signal says nothing about whether either old process has left. */
+export function replacementReady(before: { daemon: number | null; foreman: number | null }, after: ServiceStatus): boolean {
+  return after.state === "loaded" && after.healthy === true &&
+    after.daemon.pid !== before.daemon && after.foreman.pid !== before.foreman;
+}
+
 export const restartBackgroundService = (e: ServiceEnv) => restartService({ home: serviceHome(e), ...(e.ld ? { ld: e.ld } : {}) });
 
 /** True when our daemon plist exists, so the desktop shell attaches instead of owning the processes. */
@@ -137,8 +181,9 @@ export interface AttachOptions {
   compatibility: () => Promise<"compatible" | "incompatible" | "unreachable">;
   /** Load the jobs when they are installed but not loaded. */
   load: () => Promise<void>;
-  /** Restart the jobs in place, for a daemon from another build. */
-  restart: () => Promise<void>;
+  /** Return the verified outcome if the caller waits for both replacements.
+   * A signal-only caller leaves the ordinary connection wait to this function. */
+  restart: () => Promise<void | boolean>;
   sleep?: (ms: number) => Promise<void>;
   timeoutMs?: number;
   log?: (line: string) => void;
@@ -158,8 +203,11 @@ export async function attachToService(options: AttachOptions): Promise<{ adopted
   let first = await options.compatibility();
   if (first === "compatible") return controller;
   try {
-    if (first === "incompatible") { log("background service: restarting the daemon from another build"); await options.restart(); }
-    else { log("background service: loading the registered service"); await options.load(); }
+    if (first === "incompatible") {
+      log("background service: restarting the daemon from another build");
+      const verified = await options.restart();
+      if (verified !== undefined) return { ...controller, answered: verified };
+    } else { log("background service: loading the registered service"); await options.load(); }
   } catch (error) {
     log("background service: " + (error instanceof Error ? error.message : String(error)));
   }
@@ -175,37 +223,43 @@ export async function attachToService(options: AttachOptions): Promise<{ adopted
 /** Nothing for the shell to own: the Foreman job belongs to launchd. */
 export const attachedForeman = { stop: async () => {} };
 
-/**
- * While the shell is attached, watch for the service being removed (Settings > Turn off, or
- * `mctl service uninstall`). The shell never spawned the processes it attached to, so once the plist is
- * gone and the service's daemon has left, nothing would run: `takeOver` starts the shell's own daemon and
- * Foreman, exactly as an app with no service would. It fires once, unless `takeOver` reports that the service still owns the daemon (a removal that failed and was undone), in which case it keeps watching. Returns a function that stops watching.
- */
+/** Only one ownership change can run at a time. Re-read registration after every
+ * await, including failures, so an install or removal during a handoff is observed. */
 export function watchServiceRemoval(options: {
   registered: () => boolean;
-  /** Resolves false when the service still owns the daemon (a removal that failed and was undone): keep watching. */
+  attached?: boolean;
+  attach?: () => Promise<boolean>;
+  checkAttached?: () => Promise<void>;
   takeOver: () => Promise<boolean | void>;
   intervalMs?: number;
   log?: (line: string) => void;
 }): () => void {
+  let attached = options.attached ?? true;
   let stopped = false;
-  let timer: ReturnType<typeof setInterval> | null = null;
-  const arm = (): void => {
-    timer = setInterval(() => {
-      if (stopped || options.registered()) return;
-      if (timer) clearInterval(timer);
-      timer = null;
-      options.log?.("background service removed: the app is starting its own daemon and Foreman");
-      void options.takeOver().then((tookOver) => {
-        if (tookOver !== false || stopped) return;
-        options.log?.("background service is still registered: watching for its removal again");
-        arm();
-      }).catch((error: unknown) => options.log?.("takeover failed: " + (error instanceof Error ? error.message : String(error))));
-    }, options.intervalMs ?? 2000);
-    timer.unref?.();
+  let timer: NodeJS.Timeout;
+  const check = async () => {
+    try {
+      const registered = options.registered();
+      if (registered === attached) {
+        if (attached) await options.checkAttached?.();
+        return;
+      }
+      if (registered) {
+        if (options.attach && await options.attach()) attached = true;
+      } else {
+        options.log?.("background service removed: the app is starting its own daemon and Foreman");
+        if (await options.takeOver() !== false) attached = false;
+      }
+    } catch (error) {
+      options.log?.("takeover failed: " + (error instanceof Error ? error.message : String(error)));
+      if (!options.attach) stopped = true;
+    } finally {
+      if (!stopped && (attached || options.attach)) arm();
+    }
   };
+  const arm = () => { timer = setTimeout(() => void check(), options.intervalMs ?? 2000).unref(); };
   arm();
-  return () => { stopped = true; if (timer) clearInterval(timer); };
+  return () => { stopped = true; clearTimeout(timer); };
 }
 
 export type RecoveryChoice = "restart" | "turn-off" | "wait";
@@ -231,6 +285,6 @@ export async function recoverUnavailableService(options: {
     const result = await (choice === "restart" ? options.restart() : options.uninstall());
     for (const failure of result.failures ?? []) log("background service: " + failure.label + ": " + failure.message);
     if (choice === "turn-off") return result.ok ? "turned-off" : "waiting";
-    if (await options.answered()) return "answered";
+    if (result.ok && await options.answered()) return "answered";
   }
 }

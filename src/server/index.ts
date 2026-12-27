@@ -1706,6 +1706,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   if (shutdownStarted) return;
   shutdownStarted = true;
   stopLiveRun();
+  const dispatchDrain = liveRun.drainForShutdown();
   clearInterval(directAnswerScan);
   const shutdownStartedAt = Date.now();
   // Before anything tears a session down, so the departures that follow are attributed to the
@@ -1792,6 +1793,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   // Before the drivers drain, and awaited: a recovery scan already under way must not reopen or
   // relaunch a resident after `stopAll` has closed every session.
   await residentRecovery.stop();
+  await dispatchDrain;
   await sdkSessions.stopAll();
   // Runs beside the drains below; awaited before the HTTP server and the database close.
   const stoppingSessionLeftovers = sdkSessions.leftoversStopped;

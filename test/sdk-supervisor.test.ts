@@ -2786,7 +2786,14 @@ test("shutdown stays bounded while an in-flight restore owns late handle cleanup
   }
 });
 
-test("shutdown owns a fresh SDK launch already waiting on its provider", async () => {
+for (const deadline of [false, true]) test("shutdown owns a fresh SDK launch already waiting on its provider" +
+  (deadline ? " past the dispatch drain deadline" : ""), async t => {
+  const { LiveRun, liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  const run = new LiveRun();
+  if (deadline) {
+    t.mock.method(liveRun, "track", () => run.track());
+    t.mock.method(liveRun, "assertCanStart", () => run.assertCanStart());
+  }
   const id = "sdk:11111111-2222-4333-8444-555555555555";
   const handle = fakeHandle();
   let releaseLaunch: ((value: Handle) => void) | null = null;
@@ -2800,9 +2807,15 @@ test("shutdown owns a fresh SDK launch already waiting on its provider", async (
     const starting = supervisor.start({ ...START, sessionId: id });
     await waitFor(() => fake.calls.length === 1);
 
+    if (deadline) {
+      await run.drainForShutdown(0);
+      assert.ok(run.inFlight > 0);
+      assert.throws(() => run.assertCanStart(), LiveRunDraining);
+    }
     const stopping = supervisor.stopAll(200);
     releaseLaunch!(handle);
-    await assert.rejects(starting, /shutting down/);
+    if (deadline) await assert.rejects(starting, LiveRunDraining);
+    else await assert.rejects(starting, /shutting down/);
     await stopping;
 
     assert.equal(handle.stopped, true);

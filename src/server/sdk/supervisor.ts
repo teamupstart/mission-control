@@ -905,6 +905,7 @@ export class SdkSupervisor {
       } finally {
         releaseStartOwnership();
       }
+      liveRun.assertCanStart();
       throw new Error("the SDK supervisor is shutting down");
     }
     let started: Session;

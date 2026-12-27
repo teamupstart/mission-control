@@ -397,6 +397,12 @@ Teardown releases the binding without clearing the draft.
 
 ## Listening from the desktop app
 
+With the [background service](background-service.md) installed, open the desktop app for the microphone, hotkey and speech output. The service stays running when you open or quit the app. The app-owned daemon receives the shell verifier through its private Electron parent port. A launchd daemon instead accepts the public key on a private Unix socket after checking the macOS peer identity, executable, signature and launch mode. It pins the key for its lifetime. The HTTP token alone cannot grant supervisor authority.
+
+In an isolated reproduction, both launchd jobs survived a restart with Headless Mode off. The old service daemon lacked the desktop verifier. Dropping a listener start response in the fixture left a shell slot without a PID and a pending signed exit. The original interruption is unknown. The service rejected the exit with HTTP 403, so Electron could not start a replacement listener and logged `pid=none` every five seconds. Push-to-talk had no listener to receive the key press. After `POST /api/service/uninstall` removed both jobs, the app took ownership, verified and cleared that same signed exit, and returned to `waiting-for-key`.
+
+If the listener is unavailable while the microphone, shortcut and model are ready, check Settings > Setup > Background service. Restart the service or turn it off and wait for the app to reconnect. The listener must verify any outstanding signed exit before it can start again. Leave the recovery records in place. A failed verification is logged in daemon.log.
+
 Voice addressing and its spoken-reply flags are on by default. In Setup, download the speech
 model and choose **Ask macOS** to grant the microphone. The app also asks automatically when
 the verified model and listener are available. If the request fails while permission is still

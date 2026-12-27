@@ -11,7 +11,7 @@ import { publishedIsCurrent, refuseCheckoutDestination, stageMod, withModLock } 
  * onto the published path). Staging never installs, and never replaces a published v1 marketplace (setup does that, as part of the migration). When the installed version differs from the
  * staged one, doctor's `mod-current` reports it and `mctl setup` brings it current.
  *
- * The flag lives in the daemon's database, which the shell never opens, so it is read from the daemon's own
+ * Mod staging requires a running daemon and reads the flag from its own
  * flag route, `GET /api/feature-flags`. */
 
 export interface StageAtStartPorts {

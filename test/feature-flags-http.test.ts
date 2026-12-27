@@ -261,3 +261,14 @@ test("reopened database reads persisted choices instead of retaining cached stat
   assert.equal(calls, 0);
   off();
 });
+
+test("split service settings migrate without granting or revoking terminal authority", () => {
+  for (const enabled of [true, false]) {
+    setAppConfig(APP_CONFIG_ENTRIES.featureFlags, { enableAll: false, overrides: {
+      "headless-mode": enabled, "background-service": !enabled, "future-feature": true,
+    } });
+    const expected = { enableAll: false, overrides: { "headless-mode": enabled, "future-feature": true } };
+    assert.deepEqual(flags.reloadFeatureFlags(), expected);
+    assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.featureFlags), expected);
+  }
+});

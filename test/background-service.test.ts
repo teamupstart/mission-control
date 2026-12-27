@@ -153,13 +153,13 @@ test("suspend boots out only loaded jobs of ours, Foreman first; resume brings b
   assert.match(boots[1]!, new RegExp(FOREMAN_LABEL));
 });
 
-test("with no service, suspend does nothing and restart kickstarts a loaded job in place", async () => {
+test("with no service, suspend does nothing and restart gracefully stops a loaded job in place", async () => {
   const f = fixture();
   assert.deepEqual(await suspendService({ home: f.home, ld: f.fake.ld, sleep: noSleep }), []);
   await installService({ ...f, ld: f.fake.ld, sleep: noSleep });
   f.fake.calls.length = 0;
   await restartService({ home: f.home, ld: f.fake.ld });
-  assert.ok(f.fake.calls.includes("kickstart -k gui/501/" + DAEMON_LABEL));
+  assert.ok(f.fake.calls.includes("kill SIGTERM gui/501/" + DAEMON_LABEL));
 });
 
 test("the shell attaches to a compatible service without starting or stopping anything", async () => {
@@ -209,13 +209,13 @@ test("mctl service install shows the consent text and installs nothing without -
   assert.equal(await service.run(["bogus"], io), 2);
   assert.equal(await service.run(["status", "--x"], io), 2);
   out.length = 0;
-  assert.equal(await service.run(["status"], io), 3, "not installed is its own exit code");
-  assert.match(out.join(""), /service: not installed/);
+  assert.equal(await service.run(["status"], io), 1, "the test runner blocks launchctl, so absence is unverified");
+  assert.match(out.join(""), /service: launchd status unverified/);
   assert.equal(await service.run(["restart"], io), 1);
-  assert.equal(await service.run(["uninstall"], io), 0);
+  assert.equal(await service.run(["uninstall"], io), 1, "an unavailable launchctl cannot verify removal");
 });
 
-test("the service routes need no headless flag, refuse an install without consent, and defer restart and removal", async () => {
+test("the service routes refuse an install without consent, and defer restart and removal", async () => {
   const f = fixture();
   const app = new Hono();
   const deferred: Array<() => Promise<unknown>> = [];
@@ -242,6 +242,8 @@ test("the service routes need no headless flag, refuse an install without consen
   assert.equal(((await (await app.request("/api/service")).json()) as { state: string }).state, "loaded");
 
   assert.equal((await post("/api/service/restart", {})).status, 200);
+  assert.equal((await post("/api/service/uninstall", {})).status, 409, "overlapping changes are refused");
+  await deferred.shift()!();
   assert.equal((await post("/api/service/uninstall", {})).status, 200);
   assert.equal(f.fake.loaded.size, 2, "answered first; the work runs after the response");
   for (const work of deferred) await work();
@@ -286,7 +288,7 @@ test("a stopped watcher never takes over, and a failed takeover is logged rather
   assert.match(lines.join("\n"), /takeover failed: port busy/);
 });
 
-test("uninstall survives being run by the daemon it stops: the plists are gone before the daemon's own bootout kills the caller", async () => {
+test("an interrupted uninstall leaves the daemon plist for a verified retry", async () => {
   const f = fixture();
   await installService({ ...f, ld: f.fake.ld, sleep: noSleep });
   const watched = plistPathFor(f.home, DAEMON_LABEL);
@@ -303,29 +305,31 @@ test("uninstall survives being run by the daemon it stops: the plists are gone b
     },
   };
   await assert.rejects(uninstallService({ home: f.home, ld, sleep: noSleep }), /terminated/);
-  // Foreman's plist is still there while Foreman stops; by the daemon's own bootout both are already gone.
-  assert.deepEqual(seen, ["bootout:" + FOREMAN_LABEL + ":plists=true/true", "bootout:" + DAEMON_LABEL + ":plists=false/false"]);
-  assert.equal(existsSync(watched), false, "the plist the shell watches is already gone, so the takeover fires");
+  // The detached helper can retry without losing the original ownership record.
+  assert.deepEqual(seen, ["bootout:" + FOREMAN_LABEL + ":plists=true/true", "bootout:" + DAEMON_LABEL + ":plists=false/true"]);
+  assert.equal(existsSync(watched), true);
+  assert.equal((await uninstallService({ home: f.home, ld: base, sleep: noSleep })).ok, true);
+  assert.equal(existsSync(watched), false);
   assert.equal(existsSync(plistPathFor(f.home, FOREMAN_LABEL)), false);
   assert.equal(f.fake.loaded.size, 0);
 });
 
-test("restart survives being run by the daemon: Foreman is kickstarted first and the daemon's own kickstart is last", async () => {
+test("restart survives being run by the daemon: Foreman receives SIGTERM before the daemon", async () => {
   const f = fixture();
   await installService({ ...f, ld: f.fake.ld, sleep: noSleep });
   const kicked: string[] = [];
   const base = f.fake.ld;
   const ld = {
     ...base,
-    kickstart: async (label: string, kill?: boolean) => {
+    terminate: async (label: string) => {
       kicked.push(label);
-      // kickstart -k of the daemon ends the process running this code.
+      // kill SIGTERM of the daemon ends the process running this code.
       if (label === DAEMON_LABEL) throw new Error("terminated");
-      return base.kickstart(label, kill);
+      return base.terminate(label);
     },
   };
   await assert.rejects(restartService({ home: f.home, ld }), /terminated/);
-  assert.deepEqual(kicked, [FOREMAN_LABEL, DAEMON_LABEL], "nothing is left to do after the daemon's own kickstart");
+  assert.deepEqual(kicked, [FOREMAN_LABEL, DAEMON_LABEL], "nothing is left to do after the daemon's own SIGTERM");
 });
 
 test("a restart or removal that fails after its response is kept and shown by the next read", async () => {
@@ -333,8 +337,8 @@ test("a restart or removal that fails after its response is kept and shown by th
   await installService({ ...f, ld: f.fake.ld, sleep: noSleep });
   const app = new Hono();
   const deferred: Array<() => Promise<unknown>> = [];
-  const failing = launchd({ uid: 501, run: async (args) => (args[0] === "kickstart" ? { code: 1, stdout: "", stderr: "kickstart refused" } : await realish(f, args)) });
-  registerBackgroundServiceRoutes(app, { env: { HOME: f.home, MISSION_APP_EXECUTABLE: f.executable, MISSION_APP_ROOT: f.appRoot, MISSION_HOME: f.stateDir }, home: f.home, ld: failing, health: async () => true, defer: (work) => { deferred.push(work); } });
+  const failing = launchd({ uid: 501, run: async (args) => (args[0] === "kill" ? { code: 1, stdout: "", stderr: "SIGTERM refused" } : await realish(f, args)) });
+  registerBackgroundServiceRoutes(app, { env: { HOME: f.home, MISSION_APP_EXECUTABLE: f.executable, MISSION_APP_ROOT: f.appRoot, MISSION_HOME: f.stateDir }, home: f.home, ld: failing, installEnabled: () => true, health: async () => true, defer: (work) => { deferred.push(work); } });
   const originalError = console.error;
   console.error = () => {};
   try {
@@ -344,5 +348,57 @@ test("a restart or removal that fails after its response is kept and shown by th
     console.error = originalError;
   }
   const read = await (await app.request("/api/service")).json() as { lastFailure: string | null };
-  assert.match(read.lastFailure ?? "", /kickstart refused/);
+  assert.match(read.lastFailure ?? "", /SIGTERM refused/);
 });
+
+test("the desktop follows repeated installs and verified removals without overlapping ownership changes", async t => {
+  let registered = false;
+  let changing = false;
+  const changes: boolean[] = [];
+  const change = async (service: boolean) => {
+    assert.equal(changing, false);
+    changing = true;
+    await new Promise(resolve => setTimeout(resolve, 10));
+    changes.push(service);
+    changing = false;
+    return true;
+  };
+  const stop = watchServiceRemoval({ attached: false, registered: () => registered, intervalMs: 2,
+    attach: () => change(true), takeOver: () => change(false) });
+  t.after(stop);
+  for (const next of [true, false, true, false]) {
+    const count = changes.length;
+    registered = next;
+    await t.waitFor(() => assert.equal(changes.length, count + 1));
+  }
+  assert.deepEqual(changes, [true, false, true, false]);
+});
+
+test("a missing plist does not prove that launchd stopped the job", async () => {
+  const f = fixture();
+  f.fake.loaded.add(DAEMON_LABEL);
+  const status = await serviceStatus({ home: f.home, ld: f.fake.ld });
+  assert.notEqual(status.state, "not-installed");
+  const result = await uninstallService({ home: f.home, ld: f.fake.ld, sleep: noSleep });
+  assert.equal(result.ok, false);
+  assert.ok(f.fake.loaded.has(DAEMON_LABEL), "never remove an unidentified job");
+});
+
+for (const failed of [DAEMON_LABEL, FOREMAN_LABEL]) {
+  test(`missing plists cannot authorize takeover when launchctl cannot check ${failed}`, async () => {
+    const { home } = fixture();
+    let denied = true;
+    const ld = launchd({ run: async ([verb, target]) => {
+      assert.equal(verb, "print");
+      return denied && target?.endsWith("/" + failed)
+        ? { code: 1, stdout: "", stderr: "permission denied" }
+        : { code: 113, stdout: "", stderr: "" };
+    } });
+    const status = await serviceStatus({ home, ld });
+    assert.equal(status.state, "unverified");
+    assert.equal(status.jobs.find(job => job.label === failed)?.problem, "permission denied");
+    assert.equal((await uninstallService({ home, ld })).ok, false);
+    denied = false;
+    assert.equal((await serviceStatus({ home, ld })).state, "not-installed");
+  });
+}

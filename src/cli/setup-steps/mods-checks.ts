@@ -216,6 +216,8 @@ export async function checkForemanLaunchAgent(deps: SetupDeps): Promise<DoctorCh
   });
   const jobs = `${status.daemon.label} and ${status.foreman.label}`;
   switch (status.state) {
+    case "unverified":
+      return { ...warn(name, "launchd could not verify the background service", "Retry `mctl service status`."), unverified: true };
     case "not-installed":
       return warn(name, "the background service is not installed, so the daemon and Foreman run only while the app is open", "Optional. Install it in Settings > Setup, or run `mctl service install`.");
     case "legacy":

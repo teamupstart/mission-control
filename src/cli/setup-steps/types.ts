@@ -35,6 +35,8 @@ export interface SetupStepOptions {
 /** One line of `mctl doctor`: what was checked, whether it holds, and the fix when it does not. */
 export interface DoctorCheck {
   name: string;
+  /** A warning due to an unavailable check, even for an optional component. */
+  unverified?: boolean;
   /** `warn` is reported but never fails the run. */
   status: "ok" | "warn" | "fail";
   message: string;

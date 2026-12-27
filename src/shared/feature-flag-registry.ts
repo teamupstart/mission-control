@@ -107,13 +107,6 @@ export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" a
 export const WORKTREE_CLEANUP_RECOVERY_FLAG_ID = "worktree-cleanup-recovery" as const;
 
 /**
- * The one owner of the Background service preview's id: Settings > Setup may register the daemon and Foreman
- * as login-started LaunchAgents. Opt-in. It gates only new installs from Settings; status, restart and
- * removal never depend on it. See `docs/background-service.md`.
- */
-export const BACKGROUND_SERVICE_FLAG_ID = "background-service" as const;
-
-/**
  * The one owner of the title-bar Inbox flag's id. Default-on: an install that never chose gets
  * the Inbox mark and Settings > Inbox, and only a stored off turns it off. See
  * `docs/attention-and-alerts.md#inbox-categories`.
@@ -447,15 +440,6 @@ export const FEATURE_FLAGS = [
     keywords: ["history", "workflow", "retention", "cleanup", "blocked"],
   },
   {
-    id: BACKGROUND_SERVICE_FLAG_ID,
-    label: "Background service",
-    description: "Offer to run the daemon and Foreman as login-started background services, so headless mode works with the app closed.",
-    stage: "preview",
-    optIn: true,
-    sessionSetting: "Only the operator can enable installing the background service from Settings.",
-    keywords: ["service", "launchd", "launchagent", "background", "login", "daemon", "foreman", "headless"],
-  },
-  {
     id: LEFTOVER_CHECKOUTS_FLAG_ID,
     label: "Leftover checkouts",
     description: "Review and remove worktree folders, orphaned checkouts and dead Git registrations nothing cleans up.",
@@ -572,10 +556,10 @@ export const FEATURE_FLAGS = [
   {
     id: HEADLESS_MODE_FLAG_ID,
     label: "Headless mode",
-    description: "Dispatch work to Mission Control from a Claude Code terminal session.",
+    description: "Dispatch from a terminal and optionally install the background service. Turning this off removes both login jobs.",
     stage: "preview",
     sessionSetting: "Enables terminal dispatch authority.",
-    keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
+    keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod", "background service", "launchd", "foreman"],
   },
   {
     id: TASK_SHAPING_FLAG_ID,
@@ -873,4 +857,5 @@ export const RETIRED_FEATURE_FLAG_IDS = [
   "pooled-ignored-sweep",
   "task-proposal-card",
   "workflow-judge-repair-limits",
+  "background-service",
 ] as const;

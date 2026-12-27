@@ -435,6 +435,7 @@ struct FixtureUtterance: HoldTranscript {
 
     func transcribe(_ segment: Segment, boosting: Boosting?) async throws -> FixtureUtterance? {
         observe("decode " + segment.label)
+        observe("decode-priority \(Task.currentPriority.rawValue) " + segment.label)
         if segment.label == "Steve stalled draft" {
             try Data().write(to: directory.appending(path: "stalled-preview-started"))
             // Simulate native inference returning even when its caller was cancelled.

@@ -234,6 +234,9 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
       lines.close();
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      // Previews, conversation endpointing and final phrases all reach the fixture recognizer.
+      assert.deepEqual(events.filter(line => line.startsWith("decode-priority ") && !line.startsWith("decode-priority 33 ")), [],
+        "every recognizer call decodes at user-interactive priority");
     });
 
     async function nextPoll(revision: string | null) {
@@ -827,6 +830,26 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     const failures = peer.diagnostics.filter(line => line.includes("reason=decode-failed"));
     assert.equal(failures.length, 1);
     assert.match(failures[0]!, /event=phrase-failed .* phraseIndex=2 phrases=3 audioMs=100 errorDomain=NSCocoaErrorDomain errorCode=4864 errorType=(?:NSError|CocoaError)$/u);
+    assert.doesNotMatch(peer.diagnostics.join("\n"), /first phrase|undecodable|final phrase/u);
+  });
+
+  it("decodes a held capture at user-interactive priority and logs each decode time without words", async t => {
+    const peer = await armedPipe(t, "mixed-hold");
+    const press = peer.start();
+    await until(() => peer.events.includes("holding audio"), "hold to buffer speech");
+    peer.release(press);
+    await until(() => peer.posted.length === 1, "recovered hold to post");
+    await until(() => peer.diagnostics.filter(line => line.includes("event=phrase-decoded")).length === 2, "phrase-decoded diagnostics");
+    // Without the raise a held capture's tasks decode at userInitiated (25). Recognition runs at 33,
+    // user-interactive, further above the utility priority of a session's builds and tests.
+    // stdout events arrive on their own pipe, apart from the POST and the stderr diagnostics.
+    await until(() => peer.events.filter(line => line.startsWith("decode-priority ")).length >= 3, "each phrase of the hold to reach the recognizer");
+    const priorities = peer.events.filter(line => line.startsWith("decode-priority "));
+    assert.deepEqual([...new Set(priorities.map(line => line.split(" ")[1]))], ["33"]);
+    const decoded = peer.diagnostics.filter(line => line.includes("event=phrase-decoded"));
+    const revision = `${peer.grant}:${press}`;
+    assert.match(decoded[0]!, new RegExp(`^Voice listener dictation event=phrase-decoded reason=decoded revision=${revision} phraseIndex=1 phrases=3 priority=33 audioMs=\\d+ decodeMs=\\d+$`, "u"));
+    assert.match(decoded[1]!, new RegExp(`^Voice listener dictation event=phrase-decoded reason=decoded revision=${revision} phraseIndex=3 phrases=3 priority=33 audioMs=\\d+ decodeMs=\\d+$`, "u"));
     assert.doesNotMatch(peer.diagnostics.join("\n"), /first phrase|undecodable|final phrase/u);
   });
 
@@ -1937,7 +1960,8 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     await until(() => events.includes("released second"), "second utterance to finish");
     assert.deepEqual(posted.map(p => p.text), ["first", "second"]);
     // One structured line per post, with its answer and never the words.
-    assert.deepEqual(diagnostics.map(line => line.replace(/ holdMs=\d+/u, "")), [
+    // Each successful decode also logs its timing; this test covers what the posts report.
+    assert.deepEqual(diagnostics.filter(line => !line.includes("event=phrase-decoded")).map(line => line.replace(/ holdMs=\d+/u, "")), [
       "Voice listener dictation event=posted reason=declined revision=first phrases=1 released=false",
       "Voice listener dictation event=posted reason=accepted revision=first phrases=1 released=false",
     ]);

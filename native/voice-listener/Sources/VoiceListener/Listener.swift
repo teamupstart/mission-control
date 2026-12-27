@@ -548,6 +548,19 @@ func logDictation(_ event: String, reason: String, revision: String?, holdMs: In
     fputs(line + "\n", stderr)
 }
 
+/// Recognition runs at user-interactive QoS (TaskPriority has no case for it; its raw value is 33).
+/// The confined listener decodes on the CPU, and on macOS managed agent sessions and their builds run at
+/// utility priority, which can also use the performance cores. A held capture's tasks otherwise carry
+/// user-initiated (25), which did not keep dictation prompt on a loaded machine.
+let speechDecodePriority = TaskPriority(rawValue: 33)
+
+/// Runs one recognizer call at `speechDecodePriority`. Only an unstructured task moves the decode onto
+/// threads at that QoS; a task-group child keeps running at its parent's. Cancelling the caller cancels it.
+func atSpeechDecodePriority<T: Sendable>(_ decode: @escaping @Sendable () async throws -> T) async throws -> T {
+    let task = Task.detached(priority: speechDecodePriority, operation: decode)
+    return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+}
+
 final class Daemon: NSObject, URLSessionTaskDelegate {
     typealias Response = (data: Data, http: HTTPURLResponse)
     typealias CaptureTimes = (startUs: Int64, speechStartUs: Int64, endMs: Int64)
@@ -1084,7 +1097,7 @@ struct HeldPreview: PreviewSnapshot {
 
 /// A transcript that can stand for a whole capture. A hold's phrases decode separately and join into
 /// one message, in spoken order; a phrase that decoded to nothing contributes no words.
-protocol HoldTranscript: Encodable {
+protocol HoldTranscript: Encodable, Sendable {
     static func message(_ phrases: [(segment: Segment, transcript: Self?)]) -> Self?
 }
 
@@ -1103,7 +1116,17 @@ protocol HoldTranscript: Encodable {
             if index < results.count, results[index].endedAt == phrase.endedAt { continue }
             results.removeLast(results.count - index)
             do {
+                let started = DispatchTime.now().uptimeNanoseconds
                 let words = try await decode(index, phrase)
+                // Inference can return normally after cancellation; a cancelled decode logs nothing.
+                try Task.checkCancellation()
+                let decodeMs = (DispatchTime.now().uptimeNanoseconds - started + 500_000) / 1_000_000
+                let audioMs = max(0, (phrase.endedAtHostUs - phrase.startedAtHostUs + 500) / 1000)
+                // Timing only, never words, so slow recognition under load shows in daemon.log apart
+                // from a slow POST or daemon.
+                log("Voice listener dictation event=phrase-decoded reason=decoded revision=\(revision)" +
+                    " phraseIndex=\(index + 1) phrases=\(phrases.count) priority=\(speechDecodePriority.rawValue)" +
+                    " audioMs=\(audioMs) decodeMs=\(decodeMs)")
                 results.append((phrase.endedAt, words, false))
             } catch {
                 try Task.checkCancellation()
@@ -1329,7 +1352,10 @@ protocol SegmentTranscriber {
     /// Decodes with the current separator. A hold keeps both versions for the daemon's check on the joined text.
     func transcribe<T: SegmentTranscriber>(_ segment: Segment, using recognizer: T,
                                            boosting: T.Boosting?) async throws -> T.Transcript? {
-        try await recognizer.transcribe(segment, boosting: boosting, separator: separator, deferInboxRewrite: held)
+        let (separator, held) = (separator, held)
+        return try await atSpeechDecodePriority {
+            try await recognizer.transcribe(segment, boosting: boosting, separator: separator, deferInboxRewrite: held)
+        }
     }
 
     private func stopPreview() {
@@ -2265,7 +2291,9 @@ struct HelloRetryPolicy {
         // `current` was set before the microphone opened, so report the open hold now.
         dictationChanged()
         batch.previewTask = Task { [daemon, weak batch] in
-            let decode = { (phrase: Segment) in try await recognizer.transcribe(phrase, boosting: nil)?.text }
+            let decode = { (phrase: Segment) in
+                try await atSpeechDecodePriority { try await recognizer.transcribe(phrase, boosting: nil)?.text }
+            }
             if let call = next.conversation {
                 await runConversationEndpoint(microphone: microphone, decode: decode) { text, onset, last in
                     struct Check: Encodable { let generation: String; let onsetUs, lastVoiceUs: Int64; let text: String }

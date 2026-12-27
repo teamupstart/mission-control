@@ -2793,7 +2793,7 @@ line played unmuted to its end. One pure function decides this (`replyComplete` 
 `evaluateReplyCoverage` in `src/shared/voice-replies.ts`), evaluated on the full written final
 before the 64 KiB storage limit.
 
-When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is on, the
+When [Focused Inbox](attention-and-alerts.md#focused-inbox) (`focused-inbox`) is on, the
 request marker and Push-to-talk conversation guidance ask for `covers: true` only when the spoken
 version carries every result, exception, remaining action and verification detail the operator
 needs. Coverage evaluation applies the same visual-block veto without spoken-vs-written token
@@ -2846,7 +2846,7 @@ adds "More is in your inbox." after the budget check, the way it adds the call s
 line. With the preview off every line is unchanged.
 
 **Settings.** **Settings > Voice > Spoken replies > Inbox replies** holds three settings, above the **Muted replies** list.
-When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is on, **Settings > Inbox** exposes the same shared Reply filing, scope, retention, and muted-replies editor, warns before shortening retention so older stored Replies are not expired unexpectedly, and keeps **Spoken answer length**, spoken routing consent, and private announcement wording independent of **Written detail** and **Automatic Inbox summaries**.
+When [Focused Inbox](attention-and-alerts.md#focused-inbox) (`focused-inbox`) is on, **Settings > Inbox** exposes the same shared Reply filing, scope, retention, and muted-replies editor, warns before shortening retention so older stored Replies are not expired unexpectedly, and keeps **Spoken answer length**, spoken routing consent, and private announcement wording independent of **Written detail** and **Automatic Inbox summaries**.
 `mission_settings` can find and read them, and only the dashboard changes them, because they
 decide what operator reply text is stored and for how long.
 

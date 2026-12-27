@@ -137,7 +137,7 @@ control Workflow reviews.
 | Workflow context | `claude-haiku-4-5` | `MISSION_WORKFLOW_CONTEXT_MODEL` | Compacts Preview evidence, canonically reconciles authored criterion ids, and suggests proof classes without replacing the preserved goal, human decisions, author declarations, or deterministic readiness rules |
 | Ensemble evaluation | `claude-haiku-4-5` | `MISSION_ENSEMBLE_COMPARISON_MODEL` | Ranks Best-of-N candidates, mines a Consensus run's divergences, or scores one Panel-vote ballot per judge, all tool-less. A judging Persona's own model wins over this |
 | Voice routing | Haiku (disabled) or `gpt-6-luna` | Fixed per provider | Settles a spoken sentence the names alone could not: who was meant, or a split across two agents. Behind the `voice` preview; see below |
-| Inbox summaries | `claude-haiku-4-5` (or provider cheap default) | `MISSION_INBOX_SUMMARY_MODEL` | Combines 2 to 12 eligible unread Replies per verified conversation using its verified original provider only. Behind the `focused-inbox` preview; see below |
+| Inbox summaries | `claude-haiku-4-5` (or provider cheap default) | `MISSION_INBOX_SUMMARY_MODEL` | Combines 2 to 12 eligible unread Replies per verified conversation using its verified original provider only. Behind the `focused-inbox` flag, on by default; see below |
 
 The configurable models resolve the same way [Foreman's four](foreman.md#which-model-foreman-runs-as) and the
 [GitHub Inspector's one](inspector-and-shipping.md#the-review-model) do: **your setting, then the environment variable, then the

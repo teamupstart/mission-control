@@ -369,8 +369,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The check concurrency setting adds `checkConcurrency: 2` to GET and PUT /api/workflows/config.
   // GET /api/health reports `workflowDecisionChannel`, whether the daemon can ask the desktop shell to
   // confirm a workflow decision (false here: the oracle's process was not started by the app).
+  // Focused Inbox is default-on: GET /api/reports/guidance adds `style` and `writtenDetail`, GET
+  // /api/llm/status lists `inbox-summary`, and POST /api/reports/:id/read-with-reply answers in the
+  // default build instead of 404.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "c83a64ab0201f49ab25290d4e0b59f40d6d44a9a5b9b222d5002eea9e49b42f3");
+    "23b6f6189e2cf0b51662991aa1e5494bb9f5d9da49b1f1635646919a7da8595c");
 });
 
 function sourceFiles(dir: string): string[] {

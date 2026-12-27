@@ -258,10 +258,11 @@ test("settings have their own tab, save on their own, and search opens the right
   await dashboard.getByRole("option", { name: /Worktree policy/ }).click();
   const tabs = dashboard.getByRole("tablist", { name: "Worktree views" });
   await expect(tabs.getByRole("tab", { name: "Settings", exact: true })).toHaveAttribute("aria-selected", "true");
+  const limit = dashboard.getByRole("spinbutton", { name: "Worktrees per repository" });
+  await expect(limit).toBeVisible();
   await shoot(dashboard, "20-settings");
 
   // Typing does not save. Save does, and a refused save puts the saved value back in reach.
-  const limit = dashboard.getByRole("spinbutton", { name: "Worktrees per repository" });
   const before = (await config()).maxSlots;
   await limit.fill("0");
   await expect(dashboard.getByText("Enter a whole number from 1 to 128.")).toBeVisible();

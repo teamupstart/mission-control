@@ -5164,8 +5164,8 @@ export interface WorkflowNodeAttempt {
   /** Exact run-scoped directive this Persona attempt claimed, if any. */
   operatorDirective?: WorkflowPersonaDirectiveSnapshot | null;
   /**
-   * Completed same-submission Check outcomes frozen when this Persona became runnable.
-   * Absent on historical attempts and every non-Persona attempt.
+   * Same-submission Check outcomes frozen when a Persona or reviewer-v1 Local Inspector
+   * became runnable. Absent on historical attempts and other node kinds.
    */
   checkEvidence?: WorkflowCheckEvidence[];
   reviewInput?: WorkflowPersonaReviewInput;

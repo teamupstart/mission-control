@@ -57,7 +57,7 @@ const { maintainScoutSessionCredentials } = await import("../src/server/scouts/s
 const { sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
 const { sessionScoutCredentialPath, sessionScoutCredentialDirectory } = await import("../src/shared/harness-runtime.mjs");
 after(() => rmSync(sessionScoutCredentialDirectory(), { recursive: true, force: true }));
-const { closeDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 after(() => {
   closeDb();
   rmSync(home, { recursive: true, force: true });
@@ -1434,6 +1434,35 @@ test("get_workflow_run returns recovery choices only with the preview flag on, f
   f.registry.setSessionControlEnabled(f.caller.id, false);
   await f.call("get_workflow_run", { runId: other.run.id }, /Control other sessions|session control/i);
   await f.call("trigger_workflow_action", { request: { ...request, runId: other.run.id } }, /Control other sessions|session control/i);
+});
+
+test("MCP offers and executes Resubmit when attempt creation rolls back without a failed attempt", async t => {
+  overrideFeatureFlag(t, WORKFLOW_SESSION_RECOVERY_FLAG_ID, true);
+  overrideFeatureFlag(t, WORKFLOW_INBOX_CARDS_FLAG_ID, true);
+  const f = await runtimeFixture(t);
+  const { run, submission } = f.seedRun(f.bind({ kind: "none" }, f.caller.id));
+  const db = openDb();
+  db.exec(`CREATE TEMP TRIGGER break_reviewer AFTER INSERT ON workflow_node_attempts
+    WHEN NEW.node_id = 'reviewer'
+    BEGIN UPDATE workflow_node_attempts SET check_evidence_json = '{' WHERE id = NEW.id; END`);
+  try {
+    f.workflows.engine.activateSubmission(submission.id);
+  } finally {
+    db.exec("DROP TRIGGER break_reviewer");
+  }
+  const detail = await f.call("get_workflow_run", { runId: run.id });
+  assert.equal(detail.run.status, "blocked");
+  assert.equal(detail.run.currentPhase, "infrastructure_error");
+  assert.match(detail.run.gateState.error, /workflow_node_attempts row .+: check_evidence_json is not valid JSON/);
+  assert.equal(detail.summary.attention.need, "hard");
+  assert.equal(f.store.latestAttemptForNode(submission.id, "reviewer"), null);
+  assert.deepEqual(detail.summary.recovery.operations, ["cancel", "resubmit"]);
+  const { request } = detail.recoveryChoices.choices[0];
+  assert.equal(request.action, "resubmit");
+  assert.equal(request.parameters.expectedSubmissionId, submission.id);
+  const fresh = await f.call("trigger_workflow_action", { request });
+  assert.equal(fresh.submission.round, submission.round + 1);
+  assert.equal(f.store.latestAttemptForNode(fresh.submission.id, "reviewer")?.state, "queued");
 });
 
 test("MCP can run the advertised resubmit without uploading images", async (t) => {

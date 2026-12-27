@@ -2661,6 +2661,19 @@ id. A submission whose reconciliation resolved neither - one that came back `una
 claim no canonical criterion matched - shows its images without an item id and without a "cited by"
 line rather than guessing at one.
 
+### When review cannot advance
+
+If the daemon cannot create an attempt or advance the workflow, it blocks the run in
+`infrastructure_error` and records `workflow_advancement_failed` in the timeline. Completed
+verdicts stay intact. The Runs banner and daemon log show a bounded reason with credentials
+redacted. For a rejected database row, the reason includes the table and row ID. The call ID
+can belong to the reviewer that just finished.
+
+**Retry the failed call** requires a saved failed attempt. If the insert rolled back, there
+is no such call to retry. Once the cause is fixed, an attached run that allows another manual
+round offers a fresh review in Runs and through MCP `resubmit`. This captures current evidence
+and spends one repair round. A disabled Check still needs an attempt before it can be skipped.
+
 ### Workflow infrastructure auto-retry (preview)
 
 Enable **Workflow infrastructure auto-retry** under **Settings > Feature flags > Advanced**.
@@ -4520,7 +4533,9 @@ With `automatic-v1`, the daemon requires specific caller checks and a missing Gi
 comparison blocks for operator action. The following behavior applies to `reviewer-v1`.
 
 Inspector sees the frozen changes, upstream check results and bounded excerpts of
-submitted evidence. It uses read-only MCP to investigate the submission, including
+submitted evidence. Its attempt keeps the completed Check results routed to it in the same
+submission, including skips and spent allowances. These remain distinct from passing results.
+It uses read-only MCP to investigate the submission, including
 unchanged callers and tests. It chooses which searches matter. An optional lookup
 can run out of space without invalidating a completed review. A missing material
 check goes to the implementing session through the normal return-for-changes edge.

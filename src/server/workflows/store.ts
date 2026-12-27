@@ -2356,6 +2356,24 @@ const WorkflowNodeAttemptRowSchema = z.object({
   finished_at: nullableInteger,
 });
 
+const FrozenChecksSchema = z.array(WorkflowCheckEvidenceSchema).max(WORKFLOW_LIMITS.graphNodes);
+
+// The historical array belongs exclusively to Personas. Inspector records identify the
+// recipient verified at insert, so batched reads need no graph or submission context lookups.
+function frozenChecks(row: z.infer<typeof WorkflowNodeAttemptRowSchema>): WorkflowCheckEvidence[] | undefined {
+  if (row.check_evidence_json === null) return undefined;
+  if (row.session_action_snapshot_json !== null) {
+    throw new WorkflowRowError("workflow_node_attempts", row.id, "a session action cannot carry frozen Check evidence");
+  }
+  const schema = row.persona_snapshot_json !== null ? FrozenChecksSchema : z.object({
+    inspectorNodeId: z.literal(row.node_id),
+    submissionId: z.literal(row.submission_id),
+    checks: FrozenChecksSchema,
+  }).transform(record => record.checks);
+  return parseJson("workflow_node_attempts", row.id, "check_evidence_json",
+    row.check_evidence_json, schema, WORKFLOW_EXECUTION_LIMITS.contextJsonBytes);
+}
+
 export function parseWorkflowNodeAttemptRow(value: unknown): WorkflowNodeAttempt {
   const row = parseShape("workflow_node_attempts", WorkflowNodeAttemptRowSchema, value);
   // An attempt executes ONE kind of thing. Carrying both snapshots would make every reader
@@ -2382,13 +2400,6 @@ export function parseWorkflowNodeAttemptRow(value: unknown): WorkflowNodeAttempt
       "workflow_node_attempts",
       row.id,
       "only a Persona attempt may carry an operator directive",
-    );
-  }
-  if ((row.check_evidence_json ?? null) !== null && row.persona_snapshot_json === null) {
-    throw new WorkflowRowError(
-      "workflow_node_attempts",
-      row.id,
-      "only a Persona attempt may carry frozen Check evidence",
     );
   }
   return {
@@ -2438,14 +2449,7 @@ export function parseWorkflowNodeAttemptRow(value: unknown): WorkflowNodeAttempt
       })).max(2),
       WORKFLOW_EXECUTION_LIMITS.contextJsonBytes) ?? undefined,
     reviewInput: parseNullableJson("workflow_node_attempts", row.id, "review_input_json", row.review_input_json, WorkflowPersonaReviewInputSchema, WORKFLOW_EXECUTION_LIMITS.contextJsonBytes) ?? undefined,
-    checkEvidence: parseNullableJson(
-      "workflow_node_attempts",
-      row.id,
-      "check_evidence_json",
-      row.check_evidence_json ?? null,
-      z.array(WorkflowCheckEvidenceSchema).max(WORKFLOW_LIMITS.graphNodes),
-      WORKFLOW_EXECUTION_LIMITS.contextJsonBytes,
-    ) ?? undefined,
+    checkEvidence: frozenChecks(row),
     runner: row.runner_id ?? null,
     model: row.model_id ?? null,
     ...withEffort(row.effort),
@@ -3227,7 +3231,7 @@ export interface WorkflowAttemptInsert {
   sessionAction?: SessionActionSnapshot | null;
   /** The waiting attempt's initial observation state, written with the row. */
   sessionActionState?: SessionActionAttemptState | null;
-  /** Frozen only for Persona attempts; omitted everywhere else. */
+  /** Frozen for Personas and Local Inspector under the reviewer policy. */
   checkEvidence?: readonly WorkflowCheckEvidence[];
   reviewInput?: WorkflowPersonaReviewInput;
   inputFingerprint: string;
@@ -11268,6 +11272,22 @@ export class WorkflowStore {
     });
   }
 
+  private frozenChecksJson(input: WorkflowAttemptInsert): string | null {
+    if (!input.checkEvidence) return null;
+    if (input.persona) return JSON.stringify(input.checkEvidence);
+    // Check the pinned graph, including custom workflows, and the policy at capture.
+    // A queued Check has no execution reservation yet. Live flags cannot identify its role.
+    const submission = this.mustSubmission(input.submissionId);
+    const run = this.getRunMetadata(submission.runId);
+    const node = run && this.getWorkflowVersionById(run.workflowVersionId)?.graph.nodes.find(n => n.id === input.nodeId);
+    if (input.sessionAction || node?.kind !== "check" || node.slot !== "inspector"
+      || WorkflowContextSnapshotSchema.safeParse(submission.context).data?.evidence.localInspectorPolicy !== "reviewer-v1") {
+      throw new WorkflowRowError("workflow_node_attempts", input.id,
+        "only a Persona or reviewer-v1 Local Inspector attempt may carry frozen Check evidence");
+    }
+    return JSON.stringify({ inspectorNodeId: node.id, submissionId: submission.id, checks: input.checkEvidence });
+  }
+
   insertAttempt(input: WorkflowAttemptInsert): WorkflowNodeAttempt {
     return this.mutate(() => {
       if (input.reviewInput && (!input.persona || input.reviewInput.submissionId !== input.submissionId)) {
@@ -11288,7 +11308,7 @@ export class WorkflowStore {
         input.state,
         input.persona === null ? null : JSON.stringify(input.persona),
         input.sessionAction ? JSON.stringify(input.sessionAction) : null,
-        input.checkEvidence ? JSON.stringify(input.checkEvidence) : null,
+        this.frozenChecksJson(input),
         input.reviewInput ? JSON.stringify(WorkflowPersonaReviewInputSchema.parse(input.reviewInput)) : null,
         // The waiting attempt's observation state is written WITH the row, not after it: a
         // daemon that stopped between the two would leave an attempt nothing can tell apart

@@ -543,7 +543,8 @@ app.whenReady().then(async () => {
   void updaterStart;
 
   // Retain startup failure handling and process ownership; the window owns health polling.
-  await backgroundStart!.ready;
+  if (!backgroundStart) throw new Error("Desktop startup did not publish a background owner");
+  await backgroundStart.ready;
   // Headless mode: publish the bundled mod once the daemon can say whether the flag is on.
   void stageBundledModAtStart({ appRoot, stateDir: stateDir(), baseUrl: BASE_URL, log: logMain });
 }).catch((error: unknown) => {

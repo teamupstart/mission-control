@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44998 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44956 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1423,7 +1423,6 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 | --- | --- | --- | --- |
 |\`achievements\`|Achievements|default-on|Earn achievements and Mission Control levels for using the app, counted on this machine from what you have already done.|
 |\`automatic-worktree-cleanup\`|Automatic worktree cleanup|default-on|Clean up finished tasks' checkouts, idle pool leases, check residue and leftover folders in the background, holding removed leftovers for a few days.|
-|\`background-service\`|Background service|opt-in preview|Offer to run the daemon and Foreman as login-started background services, so headless mode works with the app closed.|
 |\`backlog-delete-close-source\`|Close source item when deleting backlog tasks|preview|When deleting a backlog task imported from a task source such as GitHub Issues or Jira, offer an optional choice to close or resolve the upstream item with an optional reason.|
 |\`bug-fix-inspector\`|Bug Fix Inspector|preview|Offer an optional resident that investigates Mission Control bugs and prepares GitHub issues for approval.|
 |\`code-block-copy\`|Copy button on code blocks|preview|Add a Copy button to the top-right corner of every fenced code block in the conversation, plans and reports, so a command can be copied without selecting it by hand. Files preview is unchanged.|
@@ -1433,16 +1432,16 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`ensemble-live-review\`|Live review for ensemble winners|default-on|Start a Live workflow on the winning session after you confirm the winner in Ensemble.|
 |\`enterprise-packages\`|Enterprise package recommendations|preview|Show your organization’s recommended packages and installation guides under each coding agent in Setup.|
 |\`factory-droid-preview\`|Factory Droid preview|opt-in preview|Show local CLI and API key readiness in Settings > Setup. Does not enable dispatch.|
-|\`focused-inbox\`|Focused Inbox|preview|Control Inbox volume and written detail in one place, with concise previews for Replies and Reports and matching Report writing guidance for new sessions.|
+|\`focused-inbox\`|Focused Inbox|default-on|Control Inbox volume and written detail in one place, with concise previews for Replies and Reports and matching Report writing guidance for new sessions.|
 |\`foreman-workflow-auto-submit\`|Unstarted workflow notices|preview|When a session's Foreman Complete workflow has not started after its work finished, show a Stuck row in the inbox and the same state on the bind chip, naming the workflow and the cause, with Submit now (or Accept intent and start workflow) to start it in one click.|
 |\`gemini-integration\`|Gemini via Antigravity CLI|default-on|Enable Gemini sessions, run on Google's Antigravity CLI (agy), across Setup, Harnesses, Dispatch, and backlog pickers.|
 |\`github-kind-mapping-editor\`|GitHub task kind mapping editor|preview|Show the Advanced editor for GitHub issue label rules in Task sources. Each source keeps using its saved mapping when the editor is hidden.|
-|\`headless-mode\`|Headless mode|preview|Dispatch work to Mission Control from a Claude Code terminal session.|
+|\`headless-mode\`|Headless mode|preview|Dispatch from a terminal and optionally install the background service. Turning this off removes both login jobs.|
 |\`herdr-desktop\`|Herdr Desktop|opt-in preview|Use Herdr Desktop as a terminal backend: discover its panes, dispatch into a space you choose, and focus them.|
 |\`inbox-direct-answers\`|Direct decision answers|default-on|Always permit a direct multiline free-form answer on every request_input and plan decision, with stacked actions on free-text questions.|
 |\`inbox-file-previews\`|Inbox file previews|default-on|Open linked checkout files over the inbox so you can return to your unfinished answer.|
 |\`inbox-launch-failures\`|Did not start in the inbox|default-on|List each dispatch that did not start in the attention inbox, with its reason, how many attempts failed, and what Mission Control will do next.|
-|\`inbox-scout-reports\`|Scout reports in Inbox|preview|Let sessions send archived scouts to Reports. Read scout evidence and attached documents inline or expand them for more space.|
+|\`inbox-scout-reports\`|Scout reports in Inbox|default-on|Let sessions send archived scouts to Reports. Read scout evidence and attached documents inline or expand them for more space.|
 |\`inbox-title-bar\`|Inbox in the title bar|default-on|Choose which kinds of row reach the inbox, remind yourself about a stuck session later, and dismiss stuck rules and reports for good.|
 |\`inspector-review-recovery\`|Inspector review recovery|default-on|Allow the operator to grant a bounded number of additional reviews to one exhausted pull request.|
 |\`leftover-checkouts\`|Leftover checkouts|default-on|Review and remove worktree folders, orphaned checkouts and dead Git registrations nothing cleans up.|
@@ -1903,4 +1902,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "4faecf322f58e1360baf5f2fec6813a696929db54b791b235ec1886ea9859373";
+export const COPILOT_DIGEST_HASH = "db3be2ca332c90dc91177f95d568170ed056c9d948129e0c6c870ee997ab8a49";

@@ -43,7 +43,7 @@ test("the mark badges the asks in amber and the unread reports in neutral, and n
   const html = mark(figures({ asks: 6, blocking: 4, stillWorking: 2, unreadReports: 2 }));
   assert.equal(amberBadge(html), "6");
   assert.equal(neutralBadge(html), "2");
-  assert.equal(ariaLabel(html), "Inbox, 6 to answer, 4 blocking, 2 still working, 2 unread reports");
+  assert.equal(ariaLabel(html), "Inbox, 6 to answer, 4 blocking, 2 still working, 2 items to read");
   // A real button, wrapped in the one tooltip, whose drawing is hidden from assistive tech.
   assert.match(html, /<button type="button" class="inbox-mark"/);
   assert.match(html, /<svg class="inbox-mark-ring"[^>]*aria-hidden="true"/);
@@ -59,7 +59,7 @@ test("zero asks with unread reports: an all-track ring, no amber badge, and the 
   assert.equal(neutralBadge(html), "2");
   assert.match(html, /class="inbox-mark-track"/);
   assert.doesNotMatch(html, /inbox-mark-arc/);
-  assert.equal(ariaLabel(html), "Inbox, 0 to answer, 2 unread reports");
+  assert.equal(ariaLabel(html), "Inbox, 0 to answer, 2 items to read");
 });
 
 test("zero asks and no unread reports: no badges at all, and the mark is still drawn", () => {
@@ -94,7 +94,7 @@ test("held: a dashed track in place of the arcs, a held name, and each badge fro
   assert.match(reports, /class="inbox-mark-held"/);
   assert.equal(amberBadge(reports), null);
   assert.equal(neutralBadge(reports), "2");
-  assert.equal(ariaLabel(reports), `${held}, 0 to answer, 2 unread reports`);
+  assert.equal(ariaLabel(reports), `${held}, 0 to answer, 2 items to read`);
   // Neither.
   const neither = mark(figures(), true);
   assert.match(neither, /class="inbox-mark-held"/);
@@ -249,7 +249,7 @@ test("the title bar under the preview: the mark is the last control, and the thr
     assert.equal(buttons.some(([, , inner]) => inner!.includes("working")), false, `working is not a button (${mode})`);
   }
   assert.match(off, /2 sessions are waiting on you\. Open the inbox/, "fallback need you tooltip states that it opens the inbox");
-  assert.match(on, /aria-label="Inbox, 3 to answer, 3 blocking, 0 still working, 2 unread reports, 1 snoozed"/);
+  assert.match(on, /aria-label="Inbox, 3 to answer, 3 blocking, 0 still working, 2 items to read, 1 snoozed"/);
   // The last control in the action cluster, after the tools group.
   const actions = on.slice(on.indexOf('class="topbar-actions"'));
   assert.ok(actions.indexOf("tb-tools") < actions.indexOf('class="inbox-mark'), "the mark follows the tools group");

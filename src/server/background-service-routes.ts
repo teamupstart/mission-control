@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { z } from "zod";
+import { processLifetime } from "./platform/process-lifetime.ts";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { installedEndpoint, recordRemoval, removalFailure } from "../../scripts/launchd-service.mjs";
@@ -46,7 +47,7 @@ async function removeJobs(service: ServiceEnv) {
   if (!root || !detachedRemoval(service)) return uninstallBackgroundService(service);
   return new Promise<{ ok: boolean; failures: { label: string; message: string }[] }>((resolve, reject) => {
     const child = spawn(process.execPath, [join(root, "scripts/launchd-service.mjs"), "--remove-owned"], {
-      detached: true, stdio: ["ignore", "ignore", "pipe"],
+      ...processLifetime.treeRootOptions, stdio: ["ignore", "ignore", "pipe"],
       env: { ...service.env, HOME: serviceHome(service), ELECTRON_RUN_AS_NODE: "1" },
     });
     let message = "";

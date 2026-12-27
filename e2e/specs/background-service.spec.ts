@@ -218,6 +218,10 @@ test("manual removal can be retried while Headless mode stays enabled", async ({
     await expect(pill(page)).toHaveText("Unverified");
     await expect(retry).toBeEnabled();
     await panel(page).screenshot({ path: "e2e/.artifacts/service-enabled-retry.png" });
+    await retry.hover();
+    const label = "Try again to stop and unregister the daemon and Foreman";
+    await expect(retry).toHaveAccessibleDescription(label);
+    await expect(page.locator(".tooltip").filter({ hasText: label })).toBeVisible();
   } finally {
     rmSync(deny, { force: true });
   }

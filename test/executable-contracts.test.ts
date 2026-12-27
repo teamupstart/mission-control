@@ -54,6 +54,9 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/cli/present/prompt.ts": [
     { operation: "spawn", command: "executable", contract: "operator-command", reason: "mctl opens the editor the operator named in VISUAL or EDITOR on a private temporary file; the command is the operator's own, run directly with no shell" },
   ],
+  "src/server/background-service-routes.ts": [
+    { operation: "spawn", command: "process.execPath", contract: "current-runtime", reason: "the bundled launchd removal worker uses the daemon runtime in Node mode to finish verification after bootout" },
+  ],
   "src/pi/mcp-client.ts": [
     { operation: "spawn", command: "runtime.command", contract: "current-runtime", reason: "Pi runs Mission's bridge with the daemon-owned runtime descriptor; explicit custom bridge overrides retain Pi's runtime" },
   ],

@@ -69,7 +69,9 @@ export function BackgroundServiceView({
           </p>
           <div className="background-service-actions">
             {state === "unverified" && (
-              <button type="button" className="btn" disabled={!idle} onClick={onUninstall}>Retry removal</button>
+              <Tooltip label="Try again to stop and unregister the daemon and Foreman">
+                <button type="button" className="btn" disabled={!idle} onClick={onUninstall}>Retry removal</button>
+              </Tooltip>
             )}
             {!installed && state !== "unverified" && (
               <Tooltip label={!installAllowed ? "Turn on Headless mode in Settings > Feature flags to install" : (read.installProblem ?? "Review what runs, then install the service")}>

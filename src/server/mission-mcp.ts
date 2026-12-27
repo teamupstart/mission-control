@@ -83,6 +83,8 @@ export const MISSION_MCP_TOOLS = [
   "run_task",
   "list_tasks",
   "list_work_streams",
+  "create_work_stream",
+  "move_tasks_to_work_stream",
   "get_task",
   "get_launch_context",
   "update_task",
@@ -275,6 +277,8 @@ export const COPILOT_MISSION_MCP_TOOLS = [
   // wake turn. `mission_settings:set` still needs Settings > Trust, as for any session.
   "create_task",
   "update_task",
+  "create_work_stream",
+  "move_tasks_to_work_stream",
   "dispatch_task",
   "cancel_task",
   "delete_task",
@@ -297,6 +301,8 @@ export const COPILOT_MISSION_MCP_TOOLS = [
 export const COPILOT_ACT_TOOLS = [
   "create_task",
   "update_task",
+  "create_work_stream",
+  "move_tasks_to_work_stream",
   "dispatch_task",
   "cancel_task",
   "delete_task",

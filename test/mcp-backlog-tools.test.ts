@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { WORK_STREAMS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { TASK_STATUSES, type Task } from "../src/shared/types.ts";
 import { LOCAL_PLAN_VALIDATION_WORKFLOW_ID, NO_MISTAKES_REVIEW_WORKFLOW_ID, PLAN_VALIDATION_WORKFLOW_ID } from "../src/shared/builtin-workflow.ts";
 import { McpTaskConfigurationSchema, type McpTaskSnapshot } from "../src/shared/protocol.ts";
@@ -32,6 +33,7 @@ const { QueueManager } = await import("../src/server/queue.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { closeDb, getTask, listTasks, openDb, upsertTask } = await import("../src/server/db.ts");
 const { setHarnessesConfig, resolveDispatchModel, resolveDispatchEffort } = await import("../src/server/harnesses.ts");
 const { applySkillsConfig } = await import("../src/server/skills/config.ts");
@@ -178,6 +180,36 @@ test("MCP dispatch returns an error result when the HTTP request rejects", async
     type: "text", text: "Could not reach Mission Control: TypeError: fetch failed",
   }]);
   assert.deepEqual(f.paths, [], "the connection failed before an HTTP handler answered");
+});
+
+test("MCP work stream writes report daemon refusals and transport failures", async (t) => {
+  const f = await fixture(t);
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: WORK_STREAMS_FLAG_ID, enabled: false }).ok);
+  const tools = [
+    {
+      name: "create_work_stream",
+      args: { name: "Agent Platform" },
+      path: "/mcp/work-streams/create",
+      refusal: /^Could not create work stream \(404\): .*This feature is disabled\./,
+    },
+    {
+      name: "move_tasks_to_work_stream",
+      args: { taskIds: ["existing-task"], workStream: "default" },
+      path: "/mcp/work-streams/move-tasks",
+      refusal: /^Could not move tasks \(404\): .*This feature is disabled\./,
+    },
+  ];
+  const expectedPaths = tools.map(tool => tool.path);
+  await t.test("both tools return an MCP error carrying the daemon's refusal", async () => {
+    for (const tool of tools) await f.call(tool.name, tool.args, tool.refusal);
+    assert.deepEqual(f.paths, expectedPaths);
+  });
+
+  f.disconnectHttp();
+  await t.test("both tools return an MCP error when no HTTP response arrives", async () => {
+    for (const tool of tools) await f.call(tool.name, tool.args, /^Could not reach Mission Control: .+/);
+    assert.deepEqual(f.paths, expectedPaths, "the failed connections did not reach an HTTP handler");
+  });
 });
 
 test("MCP dispatch defaultModel selects an unpinned launch model and preserves a pinned model", async (t) => {

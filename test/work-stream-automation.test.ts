@@ -9,8 +9,10 @@ import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagsConfig } from "../src/shared/f
 import { draftSummaryText } from "../src/shared/dispatch-options.ts";
 import { renderRunTaskPreview } from "../src/shared/home-dispatch-run-task.ts";
 import { openTargetHash } from "../src/shared/home-dispatch-open.ts";
-import type { Session, Task, TaskStatus } from "../src/shared/types.ts";
-import type { WorkStreamSummary } from "../src/shared/work-stream.ts";
+import { TOUR_DEMO_LABEL } from "../src/shared/protocol.ts";
+import { TASK_STATUSES, type Session, type Task, type TaskStatus } from "../src/shared/types.ts";
+import { VOICE_PRACTICE_LABEL, VOICE_PRACTICE_TITLES, voicePracticeIntent } from "../src/shared/voice-practice.ts";
+import { WORK_STREAM_COLORS, WORK_STREAM_OPEN_CAP, type WorkStreamSummary } from "../src/shared/work-stream.ts";
 import type { QueueManager } from "../src/server/queue.ts";
 import type { ReviewManager } from "../src/server/reviews.ts";
 import type { CliIo } from "../src/cli/commands/types.ts";
@@ -33,6 +35,7 @@ import { drawSteps, stepSummary } from "../src/modv2/hooks/launcher-steps-draw.t
 import { searchPalette, type PaletteStores } from "../src/web/lib/palette-index.ts";
 import { confirmLoop } from "../src/mod/flows/dispatch.ts";
 import type { ModHost } from "../src/mod/host.ts";
+import { mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-ws-auto-home-");
@@ -430,6 +433,229 @@ test("MCP list_work_streams pagination >50 and list_tasks / get_task workStreamI
   assert.equal(offGet.status, 200);
   const offTask = (await offGet.json()) as Record<string, unknown>;
   assert.equal("workStreamId" in offTask, false);
+});
+
+test("MCP creates an open stream through the shared catalogue with token and preview gates", async () => {
+  setFlag(WORK_STREAMS_FLAG_ID, true);
+  const { ws, app, token } = setupRuntime();
+  const route = "/mcp/work-streams/create";
+  const input = { name: "  Agent Platform  " };
+  assert.equal((await mcpReq(app, "invalid-token", route, input)).status, 401);
+  assert.equal((await mcpReq(app, token, route, { name: "Default" })).status, 400);
+  assert.equal((await mcpReq(app, token, route, { ...input, color: "chartreuse" })).status, 400);
+  const created = await mcpReq(app, token, route, input);
+  assert.equal(created.status, 201);
+  const { stream } = await created.json() as { stream: WorkStreamSummary };
+  assert.equal(stream.name, "Agent Platform");
+  assert.equal(stream.status, "open");
+  assert.equal(stream.color, WORK_STREAM_COLORS[0]);
+  assert.equal(ws.getDetail(stream.id)?.stream.name, stream.name);
+
+  const checkDuplicate = async (reason: string) => {
+    const duplicate = await mcpReq(app, token, route, { name: "agent platform" });
+    assert.equal(duplicate.status, 409);
+    const body = await duplicate.json();
+    assert.equal(body.reason, reason);
+    assert.equal(body.existingId, stream.id);
+  };
+  await checkDuplicate("duplicate_name");
+  const detail = ws.getDetail(stream.id)!;
+  assert.ok((await ws.complete(stream.id, { revision: detail.completion.revision, closeSessions: false }, completeOps)).ok);
+  await checkDuplicate("archived_name");
+
+  for (let i = 0; i < WORK_STREAM_OPEN_CAP; i++) {
+    assert.ok(ws.create({ name: `Open stream ${i}`, color: WORK_STREAM_COLORS[0] }).ok);
+  }
+  const capped = await mcpReq(app, token, route, { name: "Another stream" });
+  assert.equal(capped.status, 409);
+  assert.equal((await capped.json()).reason, "open_cap");
+  setFlag(WORK_STREAMS_FLAG_ID, false);
+  assert.equal((await mcpReq(app, token, route, { name: "Preview is off" })).status, 404);
+});
+
+test("MCP returns and persists an explicit non-default work stream color", async () => {
+  setFlag(WORK_STREAMS_FLAG_ID, true);
+  const { app, token } = setupRuntime();
+  const color = WORK_STREAM_COLORS[1];
+  const created = await mcpReq(app, token, "/mcp/work-streams/create", { name: "Agent Platform", color });
+
+  assert.equal(created.status, 201);
+  const { stream } = await created.json() as { stream: WorkStreamSummary };
+  assert.equal(stream.color, color);
+  assert.equal(getWorkStreamRow(stream.id)?.color, color);
+});
+
+const movePath = "/mcp/work-streams/move-tasks";
+
+test("MCP moves selected tasks of every status, including pruned history, without changing their work unit or session", async () => {
+  setFlag(WORK_STREAMS_FLAG_ID, true);
+  const { registry, ws, app, token } = setupRuntime();
+  const source = ws.create({ name: "Source", color: "#e0714a" });
+  const target = ws.create({ name: "Destination", color: "#19b3b8" });
+  assert.ok(source.ok && target.ok);
+  const { session, task: template } = seedSessionWithTask(registry, source.stream.id);
+  assert.equal(registry.sessionControlEnabled(session.id), false);
+  const workUnitId = "wu_00000000000000000000000001";
+  const selected = TASK_STATUSES.map(status => {
+    const task: Task = {
+      ...template,
+      id: status === "running" ? template.id : randomUUID(),
+      sessionId: status === "running" ? session.id : null,
+      status,
+      workUnitId,
+    };
+    // A durable terminal row can outlive the in-memory board.
+    if (status === "done") db.upsertTask(task);
+    else registry.upsertTask(task);
+    return task.id;
+  });
+  const siblingId = randomUUID();
+  registry.upsertTask({ ...template, id: siblingId, sessionId: null, status: "backlog", workUnitId });
+  const alreadyThereId = randomUUID();
+  registry.upsertTask({ ...template, id: alreadyThereId, sessionId: null, status: "backlog", workStreamId: target.stream.id });
+  const residentId = randomUUID();
+  registry.upsertTask({ ...template, id: residentId, kind: "resident", sessionId: null, workStreamId: null });
+  const missingId = randomUUID();
+  const snapshots = selected.map(id => db.getTask(id)!);
+
+  const response = await mcpReq(app, token, movePath, {
+    taskIds: [...selected, missingId, alreadyThereId, residentId],
+    workStream: target.stream.id,
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    ok: true,
+    results: [
+      ...selected.map(taskId => ({ taskId, status: "moved" })),
+      { taskId: missingId, status: "not_found" },
+      { taskId: alreadyThereId, status: "already_there" },
+      { taskId: residentId, status: "refused", reason: "Resident tasks stay in Default and cannot be moved." },
+    ],
+  });
+  for (const original of snapshots) {
+    const moved = db.getTask(original.id)!;
+    assert.deepEqual(moved, { ...original, workStreamId: target.stream.id, updatedAt: moved.updatedAt });
+  }
+  assert.equal(registry.getTask(selected[TASK_STATUSES.indexOf("done")]!), undefined);
+  assert.equal(registry.getTask(siblingId)?.workStreamId, source.stream.id);
+  assert.equal(registry.getTask(siblingId)?.workUnitId, workUnitId);
+  assert.equal(registry.getTask(residentId)?.workStreamId, null);
+  assert.equal(registry.getSession(session.id)?.task?.workStreamId, target.stream.id);
+  assert.equal(registry.getSession(session.id)?.state, session.state);
+  assert.equal(ws.getDetail(target.stream.id)?.stream.counts.active, 2);
+
+  const beforeRetry = db.getTask(template.id);
+  const retry = await mcpReq(app, token, movePath, { taskIds: [template.id], workStream: target.stream.id });
+  assert.deepEqual(await retry.json(), { ok: true, results: [{ taskId: template.id, status: "already_there" }] });
+  assert.deepEqual(db.getTask(template.id), beforeRetry);
+
+  const toDefault = await mcpReq(app, token, movePath, { taskIds: [template.id], workStream: "default" });
+  assert.deepEqual(await toDefault.json(), { ok: true, results: [{ taskId: template.id, status: "moved" }] });
+  assert.equal(db.getTask(template.id)?.workStreamId, null);
+  assert.equal(registry.getSession(session.id)?.task?.workStreamId, null);
+});
+
+test("MCP moving a pruned task updates its open session's stream", async (t) => {
+  setFlag(WORK_STREAMS_FLAG_ID, true);
+  const { registry, ws, app, token } = setupRuntime();
+  const source = ws.create({ name: "Source", color: "#e0714a" });
+  const target = ws.create({ name: "Destination", color: "#19b3b8" });
+  assert.ok(source.ok && target.ok);
+  const { session, task } = seedSessionWithTask(registry, source.stream.id, "done");
+  // Push the oldest finished task past the registry's 50-task retention limit.
+  for (let i = 1; i <= 50; i++) {
+    registry.upsertTask(mkTask({ id: randomUUID(), repoRoot: repoA, status: "done", updatedAt: task.updatedAt + i }));
+  }
+  assert.equal(registry.getTask(task.id), undefined);
+  assert.equal(db.getTask(task.id)?.sessionId, session.id);
+  const before = registry.getSession(session.id)?.task;
+  assert.equal(before?.id, task.id);
+  assert.equal(before?.boundToSession, true);
+  assert.equal(before?.workStreamId, source.stream.id);
+
+  const sessionUpdates: Session[] = [];
+  t.after(registry.subscribe(event => {
+    if (event.type === "session_upsert" && event.session.id === session.id) sessionUpdates.push(event.session);
+  }));
+  const response = await mcpReq(app, token, movePath, { taskIds: [task.id], workStream: target.stream.id });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, results: [{ taskId: task.id, status: "moved" }] });
+  assert.equal(registry.getTask(task.id), undefined);
+  assert.equal(db.getTask(task.id)?.workStreamId, target.stream.id);
+  const expectedSummary = { ...before, workStreamId: target.stream.id };
+  assert.deepEqual(registry.getSession(session.id)?.task, expectedSummary);
+  assert.deepEqual(sessionUpdates.at(-1)?.task, expectedSummary);
+});
+
+test("MCP refuses to move a voice practice task and preserves its saved stream", async () => {
+  setFlag(WORK_STREAMS_FLAG_ID, true);
+  const { registry, ws, app, token } = setupRuntime();
+  const target = ws.create({ name: "Destination", color: "#19b3b8" });
+  assert.ok(target.ok);
+  const task = mkTask({
+    id: randomUUID(),
+    repoRoot: repoA,
+    kind: "chat",
+    status: "running",
+    workStreamId: null,
+    title: VOICE_PRACTICE_TITLES.agent,
+    intent: voicePracticeIntent("agent", "Echo"),
+    labels: [TOUR_DEMO_LABEL, VOICE_PRACTICE_LABEL],
+    callSign: "Echo",
+  });
+  registry.upsertTask(task);
+  assert.equal(db.getTask(task.id)?.workStreamId, null);
+
+  const response = await mcpReq(app, token, movePath, { taskIds: [task.id], workStream: target.stream.id });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    ok: false,
+    results: [{ taskId: task.id, status: "refused", reason: "Voice practice manages this task." }],
+  });
+  assert.equal(db.getTask(task.id)?.workStreamId, null);
+});
+
+test("MCP move validates the target, token, preview flag and 100-task batch limit", async () => {
+  setFlag(WORK_STREAMS_FLAG_ID, true);
+  const { registry, ws, app, token } = setupRuntime();
+  const archived = ws.create({ name: "Archived destination", color: "#e0714a" });
+  assert.ok(archived.ok);
+  const detail = ws.getDetail(archived.stream.id)!;
+  const completed = await ws.complete(archived.stream.id, { revision: detail.completion.revision, closeSessions: false }, completeOps);
+  assert.ok(completed.ok);
+  const { task } = seedSessionWithTask(registry, null);
+  const before = db.getTask(task.id);
+  for (const [workStream, reason] of [
+    [archived.stream.id, /archived/i],
+    ["ws_00000000000000000000000000", /not found/i],
+  ] as const) {
+    const res = await mcpReq(app, token, movePath, { taskIds: [task.id], workStream });
+    assert.equal(res.status, 200);
+    const { ok, results } = await res.json();
+    assert.equal(ok, false);
+    assert.equal(results.length, 1);
+    assert.equal(results[0].taskId, task.id);
+    assert.equal(results[0].status, "refused");
+    assert.match(results[0].reason, reason);
+  }
+
+  const workStream = "default";
+  assert.equal((await mcpReq(app, "invalid-token", movePath, { taskIds: [task.id], workStream })).status, 401);
+  const taskIds = [task.id, ...Array.from({ length: 99 }, () => randomUUID())];
+  const atLimit = await mcpReq(app, token, movePath, { taskIds, workStream });
+  assert.equal(atLimit.status, 200);
+  assert.equal((await atLimit.json()).results.length, 100);
+  for (const invalid of [
+    { taskIds: [...taskIds, randomUUID()], workStream },
+    { taskIds: [task.id, task.id], workStream },
+    { taskIds: [], workStream },
+    { taskIds: [task.id], workStream: "inherit" },
+  ]) {
+    assert.equal((await mcpReq(app, token, movePath, invalid)).status, 400);
+  }
+  setFlag(WORK_STREAMS_FLAG_ID, false);
+  assert.equal((await mcpReq(app, token, movePath, { taskIds: [task.id], workStream })).status, 404);
+  assert.deepEqual(db.getTask(task.id), before);
 });
 
 // ---------------------------------------------------------------------------

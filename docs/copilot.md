@@ -314,7 +314,8 @@ act, and when no tip is waiting it ends at once.
 ## Acting for you
 
 When you ask, Copilot does it, with no confirmation step: it can create, update, dispatch, cancel
-and delete tasks, create, edit, pause, resume and archive recurring missions, change settings with
+and delete tasks, create [work streams](work-streams.md#agents-mcp-and-mission_settings) and move tasks between them,
+create, edit, pause, resume and archive recurring missions, change settings with
 `mission_settings` set, file questions to your inbox with `request_input`, withdraw its own filed
 questions with `withdraw_question`, post reports and report a product issue. It edits a mission
 with `update_schedule`, the Missions page's own edit, and

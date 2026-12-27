@@ -2474,11 +2474,19 @@ export type BulkDeleteTasks = z.infer<typeof BulkDeleteTasksSchema>;
  */
 export const TASK_ANNOTATION_FIELDS = ["priority", "labels", "callSign", "workStreamId"] as const satisfies readonly (keyof UpdateTask & keyof Task)[];
 
-// ---- Work streams (operator API schemas) ----
+// ---- Work stream API schemas ----
 
 export const WorkStreamIdSchema = z
   .string()
   .regex(WORK_STREAM_ID_PATTERN, "workStreamId must be a valid work stream id (ws_ and 26 Crockford base32 characters)");
+
+export const McpMoveTasksToWorkStreamSchema = z.object({
+  taskIds: z.array(McpGetTaskSchema.shape.taskId).min(1).max(100)
+    .refine(ids => new Set(ids).size === ids.length, { message: "duplicate task id" })
+    .describe("1 to 100 distinct task ids in any status"),
+  workStream: z.union([z.literal("default"), WorkStreamIdSchema])
+    .describe('"default" or an open work stream id from list_work_streams'),
+}).strict();
 
 export const WorkStreamColorSchema = z.enum(WORK_STREAM_COLORS);
 
@@ -2499,6 +2507,10 @@ export const CreateWorkStreamSchema = z.object({
   color: WorkStreamColorSchema,
 });
 export type CreateWorkStream = z.infer<typeof CreateWorkStreamSchema>;
+
+export const McpCreateWorkStreamSchema = CreateWorkStreamSchema.extend({
+  color: WorkStreamColorSchema.default(WORK_STREAM_COLORS[0]).describe("Optional work stream palette color"),
+}).strict();
 
 export const UpdateWorkStreamSchema = z
   .object({

@@ -915,15 +915,18 @@ for (const sessionKept of [false, true]) test(`a drained retry restores its earl
   assert.deepEqual(registry.getTask(before.id)?.launchFailure, { ...before.launchFailure, sessionKept });
 });
 
-for (const committedDuringPreparation of [false, true]) test(`drain defers launch with ${committedDuringPreparation ? "operator commits" : "an untouched fallback branch"}`, async (t) => {
-  const { liveRun } = await import("../src/server/live-run.ts");
+for (const scenario of ["operator commits", "an untouched fallback branch", "a service shutdown past its deadline"]) test(`drain defers launch with ${scenario}`, async (t) => {
+  const { liveRun, LiveRun } = await import("../src/server/live-run.ts");
+  const committedDuringPreparation = scenario === "operator commits";
+  const shutdown = scenario === "a service shutdown past its deadline";
   const registry = new Registry();
-  const repo = seedRepo(`duration-repo-${committedDuringPreparation}`);
-  const task = mkTask({ id: `duration-preparing-${committedDuringPreparation}`, status: "dispatching", repoRoot: repo, title: "Deadline preparation" });
+  const repo = seedRepo(`duration-repo-${committedDuringPreparation}-${shutdown}`);
+  const task = mkTask({ id: `duration-preparing-${committedDuringPreparation}-${shutdown}`, status: "dispatching", repoRoot: repo, title: "Deadline preparation" });
   registry.upsertTask(task);
   const supervisor = fakeSupervisor(registry);
-  let admitting = true;
-  t.mock.method(liveRun, "allowsStart", () => admitting);
+  let run = new LiveRun();
+  t.mock.method(liveRun, "allowsStart", () => run.allowsStart());
+  if (shutdown) t.mock.method(liveRun, "track", () => run.track());
   let branch: string | null = null;
   let operatorHead: string | null = null;
   const worktrees = new WorktreeManager(undefined, {
@@ -943,7 +946,10 @@ for (const committedDuringPreparation of [false, true]) test(`drain defers launc
           operatorHead = gitIn(provisioned.worktreePath, "rev-parse", "HEAD");
           assert.notEqual(operatorHead, provisioned.baseSha);
         }
-        admitting = false;
+        if (shutdown) {
+          await run.drainForShutdown(0);
+          assert.ok(run.inFlight > 0, "the shutdown deadline expired with preparation in progress");
+        } else run = new LiveRun(0);
       }
       return MISSION_DESCRIPTOR;
     },
@@ -959,9 +965,9 @@ for (const committedDuringPreparation of [false, true]) test(`drain defers launc
   const before = registry.getTask(task.id);
   await dispatcher.dispatch(task.id);
   assert.deepEqual(registry.getTask(task.id), before, "queued work is preserved throughout drain");
-  assert.equal(liveRun.inFlight, 0);
+  assert.equal((shutdown ? run : liveRun).inFlight, 0);
   if (!committedDuringPreparation) {
-    admitting = true;
+    run = new LiveRun();
     await dispatcher.dispatch(task.id);
     assert.equal(registry.getTask(task.id)?.status, "running", "restart can recreate the untouched branch");
     assert.equal(supervisor.starts.length, 1);

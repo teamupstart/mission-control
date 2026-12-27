@@ -12,9 +12,20 @@ export class LiveRun {
   readonly deadline: number | null;
   private operations = 0;
   private draining = false;
+  private closing = false;
+  get shuttingDown(): boolean { return this.closing; }
 
   constructor(durationMs?: number, private readonly now = () => performance.now(), startedAt = now()) {
     this.deadline = durationMs === undefined ? null : startedAt + durationMs;
+  }
+
+  /** Close admission synchronously, then let tracked launches record their outcome
+   * before the SDK supervisor shuts down. Stay within launchd's termination grace. */
+  async drainForShutdown(graceMs = 5000): Promise<void> {
+    this.closing = true;
+    this.draining = true;
+    const until = performance.now() + graceMs;
+    while (this.operations && performance.now() < until) await new Promise(resolve => setTimeout(resolve, 25));
   }
 
   allowsStart(): boolean {
@@ -23,7 +34,7 @@ export class LiveRun {
   }
 
   assertCanStart(): void {
-    if (!this.allowsStart()) throw new LiveRunDraining();
+    if (!this.allowsStart()) throw new LiveRunDraining(this.closing);
     delegatedAdmission.getStore()?.();
   }
 
@@ -52,7 +63,10 @@ export class LiveRun {
 }
 
 export class LiveRunDraining extends Error {
-  constructor() { super("Mission Control is draining after its live duration; new work waits for the next startup."); }
+  constructor(shuttingDown = liveRun.shuttingDown) {
+    super(shuttingDown ? "Mission Control is shutting down. Retry after it reconnects."
+      : "Mission Control is draining after its live duration; new work waits for the next startup.");
+  }
 }
 
 /** Same composed h/m/s grammar and 30-day ceiling as Sardine Run's --duration. */

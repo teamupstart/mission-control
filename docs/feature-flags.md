@@ -12,7 +12,6 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`),
 [Workflow attention](workflows.md#workflow-attention-preview) (`workflow-inbox-cards`),
 [Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
-[Background service](background-service.md#the-preview-flag) (`background-service`),
 [Herdr Desktop](harnesses-and-terminals.md#herdr-desktop) (`herdr-desktop`, opt-in),
 [Remote Control](sessions.md#remote-control) (`remote-control`),
 [Work streams](#work-streams) (`work-streams`),
@@ -302,7 +301,7 @@ in every open window, with no Save button or restart. A refused write rolls back
 inline error. Preview features are off until enabled individually or through the master switch.
 With no preview declared the panel shows its empty state instead of a list.
 
-**Headless mode** (`headless-mode`) enables the Claude Code session control preview. It ships off
+**Headless mode** (`headless-mode`) enables Claude Code session control and lets you install the [background service](background-service.md#the-preview-flag) with separate consent. Disabling the flag stops and unregisters both service jobs. It ships off
 until chosen. [Setup and doctor](headless-mode.md) enable the flag, install the mod, and report
 problems. `mctl setup --off` disables the flag without uninstalling the mod. With it off, every
 `/dispatch/*` route answers 404 and the `home-dispatch-v1` health capability is absent. While it is on, its row

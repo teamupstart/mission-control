@@ -63,6 +63,7 @@ import {
   type AppConfigInput,
   type AppConfigValue,
 } from "@shared/app-config-entries.ts";
+import { readConfigRow } from "./app-config-reader.ts";
 import { DB_PATH, envVar } from "./config.ts";
 import { startWalCheckpointer, type WalCheckpointer, type WalCheckpointMode } from "./wal-checkpointer.ts";
 import { fleetRowContribution } from "./fleet-ledger-contribution.ts";
@@ -22556,14 +22557,11 @@ export function getAppConfig<Entry extends AppConfigEntry>(
   entry: Entry,
   db = openDb(),
 ): AppConfigValue<Entry> | undefined {
-  const r = db.prepare(`SELECT value FROM app_config WHERE key = ?`).get(entry.key) as
-    | { value: string }
-    | undefined;
-  if (!r) return undefined;
   try {
-    return JSON.parse(r.value) as AppConfigValue<Entry>;
-  } catch {
-    return undefined;
+    return readConfigRow(db, entry);
+  } catch (error) {
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
   }
 }
 

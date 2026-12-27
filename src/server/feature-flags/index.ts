@@ -15,12 +15,14 @@ import { readProofEpochFenceStrict } from "../voice/reply-durability.ts";
 
 // A connection owns its cached config and listeners. Closing/reopening a database cannot
 // inherit either, and isolated test workers never share an operator's settings.
+type BeforeDisable = () => void | (() => void);
 const stores = new WeakMap<ReturnType<typeof openDb>, {
   config: FeatureFlagsConfig;
   resolved: Record<string, boolean>;
   listeners: Set<(config: FeatureFlagsConfig) => void>;
   pending: Array<{ config: FeatureFlagsConfig; listeners: Array<(config: FeatureFlagsConfig) => void> }>;
   publishing: boolean;
+  beforeDisable: Map<FeatureFlagId, Set<BeforeDisable>>;
 }>();
 function immutable(config: FeatureFlagsConfig): FeatureFlagsConfig {
   Object.freeze(config.overrides);
@@ -28,14 +30,15 @@ function immutable(config: FeatureFlagsConfig): FeatureFlagsConfig {
 }
 function readConfig(): FeatureFlagsConfig {
   const parsed = FeatureFlagsConfigSchema.safeParse(getAppConfig(APP_CONFIG_ENTRIES.featureFlags) ?? {});
-  return immutable(parsed.success ? parsed.data : { ...FEATURE_FLAGS_DEFAULTS });
+  if (!parsed.success) return immutable({ ...FEATURE_FLAGS_DEFAULTS });
+  return immutable(parsed.data);
 }
 function store() {
   const db = openDb();
   let state = stores.get(db);
   if (!state) {
     const config = readConfig();
-    state = { config, resolved: resolveFeatureFlags(config), listeners: new Set(), pending: [], publishing: false };
+    state = { config, resolved: resolveFeatureFlags(config), listeners: new Set(), beforeDisable: new Map(), pending: [], publishing: false };
     stores.set(db, state);
   }
   return state;
@@ -164,6 +167,15 @@ export function onFeatureFlagsChanged(listener: (config: FeatureFlagsConfig) => 
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
+/** A failed durable removal request must abort the flag write. Post-commit
+ * listeners are best effort and cannot provide that guarantee. */
+export function beforeFeatureDisable(id: FeatureFlagId, record: BeforeDisable): () => void {
+  const hooks = store().beforeDisable;
+  const listeners = hooks.get(id) ?? new Set<BeforeDisable>();
+  listeners.add(record);
+  hooks.set(id, listeners);
+  return () => { listeners.delete(record); };
+}
 export function applyFeatureFlagIntent(intent: FeatureFlagIntent): FeatureFlagIntentResult {
   const prevConfig = store().config;
   const prevResolved = resolveFeatureFlags(prevConfig);
@@ -172,10 +184,25 @@ export function applyFeatureFlagIntent(intent: FeatureFlagIntent): FeatureFlagIn
   // Enforce the stored bound too: a single new choice can grow a full overrides record.
   const config = FeatureFlagsConfigSchema.parse(result.config);
   const nextResolved = resolveFeatureFlags(config);
-  inTransaction(() => {
-    setAppConfig(APP_CONFIG_ENTRIES.featureFlags, config);
-    recordVoiceReplyToggleFence(prevResolved, nextResolved);
-  });
+  const rollback: Array<() => void> = [];
+  try {
+    inTransaction(() => {
+      setAppConfig(APP_CONFIG_ENTRIES.featureFlags, config);
+      recordVoiceReplyToggleFence(prevResolved, nextResolved);
+      for (const [id, listeners] of store().beforeDisable) {
+        if (!prevResolved[id] || nextResolved[id]) continue;
+        for (const record of listeners) {
+          const undo = record();
+          if (undo) rollback.push(undo);
+        }
+      }
+    });
+  } catch (error) {
+    for (const undo of rollback.reverse()) {
+      try { undo(); } catch (failure) { console.error("Could not undo feature disable:", failure); }
+    }
+    throw error;
+  }
   return { ok: true, config: publish(config) };
 }
 export function disabledFeatureResponse(c: Context, id: FeatureFlagId) {

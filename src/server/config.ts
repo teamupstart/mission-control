@@ -18,7 +18,8 @@ export { HOST, PORT, envVar };
  */
 export const STATE_DIR = stateDir();
 // The db filename stays "harness.db" so an upgraded install keeps its tasks/reviews.
-export const DB_PATH = join(STATE_DIR, "harness.db");
+export const databasePath = (state: string) => join(state, "harness.db");
+export const DB_PATH = databasePath(STATE_DIR);
 export const TOKEN_PATH = tokenPath();
 /** Isolated worktrees the daemon creates for dispatched tasks (git-worktree fallback). */
 export const WORKTREES_DIR = join(STATE_DIR, "worktrees");

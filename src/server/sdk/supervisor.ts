@@ -915,6 +915,9 @@ export class SdkSupervisor {
       } finally {
         releaseStartOwnership();
       }
+      // A returned driver has accepted the opening turn unless it was held.
+      // Only an unstarted turn may be replayed by the backlog dispatcher.
+      if (deferResidentOpening || !input.prompt) liveRun.assertCanStart();
       throw new Error("the SDK supervisor is shutting down");
     }
     let started: Session;

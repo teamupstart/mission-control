@@ -50,8 +50,7 @@ const audition = async () => (await (await post("/api/voice/speech/audition")).j
 const toggle = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled });
 
 /** A fake process owns capture and speech through separate headers. Its successor may own neither. */
-function player(owner: string = listenerId, server = app) {
-  const supervisor = fixtureVoiceSupervisor(owner === listenerId ? "shell" : "dev");
+function player(owner: string = listenerId, server = app, supervisor = fixtureVoiceSupervisor(owner === listenerId ? "shell" : "dev")) {
   const { instance } = supervisor;
   const base = { host: "localhost", "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": owner };
   const urls: string[] = [];
@@ -91,17 +90,16 @@ async function expectReplacementCapture(server = app) {
   assert.equal((await replacement.poll()).capture, true);
 }
 
-function deferredVerifierServer(t: TestContext) {
+function deferredVerifierServer(t: TestContext, restoreEnv = process.env) {
   const { port1: daemonPort, port2: shellPort } = new MessageChannel();
   const server = new Hono();
   // Route registration captures the private port that Electron supplies in a utility process.
   Object.assign(process, { parentPort: daemonPort });
   try { registerVoiceRoutes(server, store); }
   finally { Reflect.deleteProperty(process, "parentPort"); }
-  const originalEnv = process.env;
-  process.env = { ...originalEnv, MISSION_VOICE_DESKTOP_VERIFIER: "1" };
+  process.env = { ...process.env, MISSION_VOICE_DESKTOP_VERIFIER: "1" };
   delete process.env.MISSION_VOICE_SHELL_PUBLIC_KEY;
-  t.after(() => { process.env = originalEnv; shellPort.close(); daemonPort.close(); });
+  t.after(() => { process.env = restoreEnv; shellPort.close(); daemonPort.close(); });
   return { server, shellPort };
 }
 
@@ -2871,6 +2869,109 @@ test("recovery remains closed when neither ledger repair nor supervisor enumerat
   assert.equal((await peer.report("exited")).status, 200);
   assert.equal((await p.poll()).capture, true);
   rmSync(supervised, { recursive: true }); rmSync(ledger, { recursive: true });
+});
+
+for (const takeover of [false, true]) test(takeover
+  ? "uninstall hands a pending PID-less signed exit to the app and restores push-to-talk and playback"
+  : "a service recovers a PID-less signed exit before allowing push-to-talk and supervised playback", {
+  skip: process.platform !== "darwin", timeout: 15_000,
+}, async t => {
+  const { MacListenerSupervisor } = await import("../src/server/voice/macos-supervisor.ts");
+  const { serveServiceVerifier } = await import("../src/server/voice/service-verifier.ts");
+  const { sendServiceVerifier } = await import("../src/main/voice-connection.ts");
+  const key = generateKeyPairSync("ed25519").privateKey;
+  const signer = createVoiceSupervisor("shell", key);
+  const original = process.env;
+  process.env = { ...original };
+  delete process.env.MISSION_VOICE_SHELL_PUBLIC_KEY;
+  t.after(() => { process.env = original; });
+  let trusted = false;
+  const channel = await serveServiceVerifier(() => trusted);
+  t.after(() => channel.close());
+  const issuer = newFixtureSupervisor("shell", key);
+  const instance = issuer.newInstance();
+  const peer = player(listenerId, app, { ...fixtureVoiceSupervisor(), instance,
+    proof: (state, subject = instance) => issuer.proof(subject, state) });
+  const slot = join(supervised, "shell.json");
+  const helper = join(home, "missing-" + crypto.randomUUID());
+  const first = new MacListenerSupervisor(home, "shell", signer, helper, async (instance, state, proof) => {
+    assert.equal((await peer.report(state, instance, proof)).status, 403);
+    throw new Error("lost start response");
+  });
+  try { await assert.rejects(first.start({}), /lost start response/); }
+  finally { await first.close(); }
+  const record = JSON.parse(readFileSync(slot, "utf8"));
+  assert.equal(record.pid, undefined);
+  assert.equal(readdirSync(retirementDirectory(home)).length, 1);
+  const verifier = signer.daemonEnv.MISSION_VOICE_SHELL_PUBLIC_KEY!;
+  assert.equal(await sendServiceVerifier(channel.path, verifier), false);
+  assert.equal(process.env.MISSION_VOICE_SHELL_PUBLIC_KEY, undefined);
+  const [pending] = readdirSync(retirementDirectory(home));
+  const exit = JSON.parse(readFileSync(join(retirementDirectory(home), pending!), "utf8"));
+  assert.equal(exit.instance, record.instance);
+  assert.equal((await peer.report("exited", exit.instance, exit.proof)).status, 403);
+  let server = app;
+  if (takeover) {
+    const { installService, launchd, serviceStatus } = await import("../scripts/launchd-service.mjs");
+    const { registerBackgroundServiceRoutes } = await import("../src/server/background-service-routes.ts");
+    const { watchServiceRemoval, serviceRegistered } = await import("../src/main/background-service.ts");
+    const loaded = new Set<string>();
+    const ld = launchd({ run: async ([verb, target, path]) => {
+      const label = (path ?? target)!.split("/").pop()!.replace(/\.plist$/, "");
+      if (verb === "bootstrap") loaded.add(label);
+      if (verb === "bootout") loaded.delete(label);
+      return { code: verb === "print" && !loaded.has(label) ? 113 : 0, stdout: "pid = 4242", stderr: "" };
+    } });
+    assert.ok((await installService({ home, ld, executable: process.execPath, appRoot: home, stateDir: home })).ok);
+    const service = new Hono();
+    const queue: Array<() => Promise<unknown>> = [];
+    registerBackgroundServiceRoutes(service, { home, ld, env: { HOME: home, MISSION_HOME: home }, defer: work => queue.push(work) });
+    let owned: Hono | undefined;
+    const stop = watchServiceRemoval({ registered: () => serviceRegistered(home), intervalMs: 5,
+      takeOver: async () => {
+        if ((await serviceStatus({ home, ld })).state !== "not-installed") return false;
+        store.reset();
+        // Both teardown hooks must restore the pre-service verifier.
+        const { server, shellPort } = deferredVerifierServer(t, original);
+        shellPort.on("message", ask => shellPort.postMessage({ data: { ...ask, key: verifier } }));
+        owned = server;
+        return true;
+      } });
+    t.after(stop);
+    const response = await service.request("/api/service/uninstall", { method: "POST",
+      headers: { "content-type": "application/json" }, body: "{}" });
+    assert.equal(response.status, 200);
+    assert.equal(loaded.size, 2);
+    assert.deepEqual(readdirSync(retirementDirectory(home)), [pending]);
+    await queue.shift()!();
+    await t.waitFor(() => assert.ok(owned));
+    server = owned!;
+    assert.equal(loaded.size, 0);
+    assert.deepEqual(readdirSync(retirementDirectory(home)), [pending]);
+  } else {
+    trusted = true;
+    assert.equal(await sendServiceVerifier(channel.path, verifier), true);
+  }
+  const recipient = player(listenerId, server);
+  assert.equal((await recipient.report("exited", record.instance, "0".repeat(128))).status, 403);
+  const restarted = new MacListenerSupervisor(home, "shell", createVoiceSupervisor("shell", key), helper,
+    async (instance, state, proof) => {
+      assert.equal(instance, record.instance);
+      assert.equal(state, "exited");
+      assert.equal(proof, exit.proof);
+      assert.equal((await recipient.report(state, instance, proof)).status, 200);
+    });
+  try {
+    await restarted.recoverPrevious();
+    await t.waitFor(() => assert.deepEqual(readdirSync(retirementDirectory(home)), []));
+    assert.equal(fs.existsSync(slot), false);
+    assert.equal(store.speech.launchExited(record.instance), true);
+  } finally { await restarted.close(); }
+
+  const { checkVoiceHandoff } = await import("./helpers/voice-handoff.ts");
+  assert.equal((await server.request("/api/voice/config", { method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
+    body: JSON.stringify({ listeningMode: "push-to-talk" }) })).status, 200);
+  await checkVoiceHandoff(server, token, listenerId, instance, issuer.proof(instance, "started"));
 });
 
 test("directive emits x-voice-revoke-reason: speaker while capturePausePending withholds speak, and grant for non-speaker revocation", async t => {

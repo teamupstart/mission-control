@@ -2787,7 +2787,15 @@ test("shutdown stays bounded while an in-flight restore owns late handle cleanup
   }
 });
 
-test("shutdown owns a fresh SDK launch already waiting on its provider", async () => {
+for (const opening of ["accepted", "accepted past deadline", "empty", "deferred"] as const)
+test("shutdown owns a fresh SDK launch already waiting on its provider: " + opening, async t => {
+  const deadline = opening !== "accepted";
+  const { LiveRun, liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  const run = new LiveRun();
+  if (deadline) {
+    t.mock.method(liveRun, "track", () => run.track());
+    t.mock.method(liveRun, "assertCanStart", () => run.assertCanStart());
+  }
   const id = "sdk:11111111-2222-4333-8444-555555555555";
   const handle = fakeHandle();
   let releaseLaunch: ((value: Handle) => void) | null = null;
@@ -2798,12 +2806,40 @@ test("shutdown owns a fresh SDK launch already waiting on its provider", async (
   try {
     const registry = new Registry();
     const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
-    const starting = supervisor.start({ ...START, sessionId: id });
+    const taskId = opening === "deferred" ? "deferred-shutdown" : null;
+    if (taskId) {
+      const { ResidentProfileRevisionSchema, residentLaunchInput } = await import("../src/shared/residents.ts");
+      const residents = await import("../src/server/residents/store.ts");
+      const settings = ResidentProfileRevisionSchema.parse({
+        identity: { name: "Deferred shutdown" }, persona: { personaId: "p" }, execution: { agent: START.agent, model: "test-model" },
+      });
+      residents.createResidentProfile({ id: taskId, settings, at: 1 });
+      residents.reserveResidentRun({ id: taskId, profileId: taskId, profileRevision: 1, taskId,
+        launchRequestId: taskId, launchInput: residentLaunchInput("/repo", ""), repoSpelling: "/repo",
+        persona: { personaId: "p", name: "P", guidanceMarkdown: "" }, runInstructions: "", at: 1 });
+      openDb().prepare("UPDATE resident_runs SET handoff = ? WHERE id = ?").run(JSON.stringify({ scope: "replacement" }), taskId);
+      registry.upsertTask(mkTask({ id: taskId, kind: "resident", status: "running", agent: START.agent }));
+    }
+    const starting = supervisor.start({ ...START, taskId, sessionId: id, prompt: opening === "empty" ? "" : START.prompt });
     await waitFor(() => fake.calls.length === 1);
+    if (taskId) {
+      assert.ok(fake.calls[0]?.deferResidentOpening);
+      fake.calls[0].deferResidentOpening(START.prompt);
+    }
 
+    if (deadline) {
+      await run.drainForShutdown(0);
+      assert.ok(run.inFlight > 0);
+      assert.throws(() => run.assertCanStart(), LiveRunDraining);
+    }
     const stopping = supervisor.stopAll(200);
     releaseLaunch!(handle);
-    await assert.rejects(starting, /shutting down/);
+    await assert.rejects(starting, error => {
+      if (opening === "empty" || opening === "deferred") return error instanceof LiveRunDraining;
+      assert.ok(error instanceof Error && !(error instanceof LiveRunDraining), "accepted turn must not requeue");
+      assert.match(error.message, /shutting down/);
+      return true;
+    });
     await stopping;
 
     assert.equal(handle.stopped, true);

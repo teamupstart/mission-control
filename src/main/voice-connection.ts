@@ -1,10 +1,28 @@
+import { createConnection } from "node:net";
 import { readFileSync } from "node:fs";
 import { X509Certificate } from "node:crypto";
 import { Agent, fetch, Headers, type RequestInit } from "undici";
 import { z } from "zod";
 import { desktopVoiceEndpointPath, HOST, readToken } from "../shared/harness-runtime.mjs";
 
-const Endpoint = z.object({ port: z.number().int().min(1).max(65535), certificate: z.string().min(1) });
+export function sendServiceVerifier(path: string, key: string): Promise<boolean> {
+  return new Promise(resolve => {
+    const socket = createConnection(path);
+    const finish = (ok: boolean) => { socket.destroy(); resolve(ok); };
+    socket.setTimeout(2000, () => finish(false));
+    socket.once("error", () => finish(false));
+    socket.once("close", () => resolve(false));
+    socket.once("connect", () => socket.end(key));
+    let reply = "";
+    socket.on("data", chunk => {
+      reply += chunk;
+      if (reply.length > 7) finish(false);
+    });
+    socket.once("end", () => finish(reply === "ok"));
+  });
+}
+
+const Endpoint = z.object({ verifier: z.string().regex(/^\/tmp\/mission-voice-[a-f0-9-]{36}\.sock$/u).optional(), port: z.number().int().min(1).max(65535), certificate: z.string().min(1) });
 
 function publishedEndpoint() {
   return Endpoint.parse(JSON.parse(readFileSync(desktopVoiceEndpointPath(), "utf8")));
@@ -13,7 +31,7 @@ function publishedEndpoint() {
 /** Trust comes from the operator's state directory, never from the process answering a port. */
 export function desktopVoiceConnection() {
   try {
-    const { port, certificate } = publishedEndpoint();
+    const { port, certificate, verifier } = publishedEndpoint();
     const pin = new X509Certificate(Buffer.from(certificate, "base64"));
     const origin = `https://${HOST}:${port}`;
     const dispatcher = new Agent({ connect: {
@@ -26,7 +44,7 @@ export function desktopVoiceConnection() {
       return fetch(origin + path, { ...options, headers, dispatcher, redirect: "error" });
     }
     return {
-      origin, certificate, request,
+      origin, certificate, request, verifier,
       stillPublished() {
         try {
           const current = publishedEndpoint();

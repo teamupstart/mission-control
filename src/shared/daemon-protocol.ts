@@ -78,6 +78,19 @@ export function daemonHealthSupports(
   return daemonHealthCompatibility(value, capability) === "compatible";
 }
 
+/**
+ * Whether `GET /api/health` says this daemon can ask the desktop shell to confirm a workflow
+ * decision, which it can only do when the app started it (the private utility-process channel).
+ * `null` means the response says nothing: an older daemon, an unreadable body or no answer. A
+ * caller keeps its earlier behavior then, so only an explicit `false` ever changes what it does.
+ */
+export function daemonHealthWorkflowDecisionChannel(value: unknown): boolean | null {
+  if (typeof value !== "object" || value === null) return null;
+  const health = value as { service?: unknown; workflowDecisionChannel?: unknown };
+  if (health.service !== "mission-control") return null;
+  return typeof health.workflowDecisionChannel === "boolean" ? health.workflowDecisionChannel : null;
+}
+
 /** Whether a workflow-evidence request would be changed or rejected by the older wire shape. */
 export function workflowEvidenceNeedsCriterionMappedCapability(input: {
   coverage?: readonly unknown[];

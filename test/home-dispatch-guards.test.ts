@@ -29,6 +29,8 @@ const {
   "POST /api/worktrees/inbox-cleanup/retry": cleanupRetry,
   "POST /api/worktrees/inbox-cleanup/execute": cleanupExecute,
   "POST /api/task-sources/:id/sync/resolve": bulkSyncResolve,
+  "POST /mcp/work-streams/create": createWorkStream,
+  "POST /mcp/work-streams/move-tasks": moveTasksToWorkStream,
   ...oracle
 } = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
 
@@ -85,6 +87,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   assert.equal(cleanupRetry, '403 {"error":"forbidden"}');
   assert.equal(cleanupExecute, '403 {"error":"forbidden"}');
   assert.equal(bulkSyncResolve, '404 {"error":"This feature is disabled.","feature":"task-source-sync-review"}');
+  assert.equal(createWorkStream, '401 {"error":"unauthorized"}');
+  assert.equal(moveTasksToWorkStream, '401 {"error":"unauthorized"}');
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
   assert.equal(pauseCheck, voiceDisabled, "POST /voice/listener/endpoint");
@@ -313,8 +317,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 401 without the MCP token.
   // Workflow publication retires POST /mcp/pull-request-draft.
   // Work streams Phase 3 adds POST /mcp/work-streams/list, which answers 401 without the MCP token.
-  // The work stream create and move MCP routes also answer 401 without the MCP token.
-  assert.equal(others.length, 652);
+  assert.equal(others.length, 650);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -368,6 +371,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Work streams Phase 3 adds POST /mcp/work-streams/list (401 without the MCP token).
   // The Pi row in GET /api/setup/checks names "the Pi SDK runtime" instead of "Pi's Agent SDK runtime".
   // The check concurrency setting adds `checkConcurrency: 2` to GET and PUT /api/workflows/config.
+  // GET /api/health reports `workflowDecisionChannel`, whether the daemon can ask the desktop shell to
+  // confirm a workflow decision (false here: the oracle's process was not started by the app).
   // Guidance matching's setup tools add POST /mcp/guidance-setup/read and /save (401 without the MCP token).
   // Focused Inbox is default-on: GET /api/reports/guidance adds `style` and `writtenDetail`, GET
   // /api/llm/status lists `inbox-summary`, and POST /api/reports/:id/read-with-reply answers in the
@@ -375,7 +380,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Updating Claude's cheap-tier default from claude-haiku-4-5 to claude-haiku-5-5 updates the
   // default model reported in GET /api/foreman/status (triage) and GET /api/llm/status.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "bbc42065bfd88c8bdccee2f480a5663545f7641e4e87f1dbf66defdb0eb5a446");
+    "17ef381b49867329008fe157ae8c860837b2289e161de92b8437975a33ae4b80");
 });
 
 function sourceFiles(dir: string): string[] {

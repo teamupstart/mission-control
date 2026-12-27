@@ -8,6 +8,7 @@ import { voiceToken } from "../fixtures/voice.ts";
 import { api, finalBundle } from "../fixtures/final-bundle.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { armedClicks, pretendToBeTheDesktopApp, storedDecisionVerified } from "../fixtures/desktop-decision-bridge.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import type { ReviewItem, Session } from "../../src/shared/types.ts";
 import { VOICE_FORM_CLAIM_HEADER } from "../../src/shared/voice-form-targets.ts";
@@ -490,6 +491,140 @@ test("a required desktop workflow decision stays pending and keeps the draft aft
   await expect(dialog.getByRole("button", { name: "Send answer to session only" })).toHaveCount(0);
   expect((await review(daemon, id)).status).toBe("pending");
   expect(posts).toHaveLength(1);
+});
+
+test("a spoken answer is refused on the card, before any request, when the daemon cannot confirm it", async ({ dashboard: page, daemon }) => {
+  // The desktop bridge is a stub and this fixture daemon is standalone, so it reports that it cannot
+  // confirm a click, as the background service does.
+  await pretendToBeTheDesktopApp(page);
+  const session = await runningAgent(page, daemon, "Steve");
+  const id = await ask(daemon, session, "Allow this change?", { snoozable: true, workflowDecisionEligible: true });
+  const { dialog, say, posts } = await start(page, daemon);
+  await say("Inbox allow this update");
+  const answer = dialog.getByPlaceholder("Your answer…");
+  await expect(answer).toHaveValue("allow this update");
+  // The card says so before anything is spoken to send: a spoken answer is not sent in this state.
+  const note = dialog.getByRole("note");
+  await expect(note).toContainText("not recorded as a workflow decision");
+  await expect(note).toContainText("A spoken answer is not sent while this daemon cannot confirm it");
+
+  await say("send it");
+  // Refused on the card before any request: the daemon already said it cannot confirm a click, so a
+  // spoken send could only be refused, and nothing is sent, armed or left half-submitted.
+  const alert = dialog.getByRole("alert");
+  await expect(alert).toContainText("A spoken answer cannot be sent while this daemon cannot confirm a workflow decision");
+  await expect(alert).toContainText("nothing was sent");
+  await page.evaluate(() => new Promise<void>((done) => { requestAnimationFrame(() => requestAnimationFrame(() => done())); }));
+  expect(posts).toHaveLength(0);
+  expect(await armedClicks(page)).toBe(0);
+  await expect(dialog.getByRole("button", { name: "Send answer to session only" })).toHaveCount(0);
+  await expect(answer).toHaveValue("allow this update");
+  expect((await review(daemon, id)).status).toBe("pending");
+  await capture(dialog, "spoken-refusal-before-any-request");
+
+  // The refused words stay in the field, and the button sends them session-only in one step.
+  const typed = resolved(page, id);
+  await dialog.getByRole("button", { name: "Send answer", exact: true }).click();
+  const delivered = await typed;
+  expect(delivered.status()).toBe(200);
+  expect(delivered.request().postDataJSON()).not.toHaveProperty("workflowDecisionRequestId");
+  expect(await armedClicks(page)).toBe(0);
+  expect(await review(daemon, id)).toMatchObject({ status: "answered", response: "allow this update" });
+  expect(storedDecisionVerified(daemon, id)).toBe(false);
+});
+
+test("a spoken send is held while the daemon's answer is pending, then refused on the card", async ({ dashboard: page, daemon }) => {
+  // The stub arms only during a trusted click, as the desktop shell does: a spoken send is not one.
+  await pretendToBeTheDesktopApp(page, { armOnlyDuringClick: true });
+  const session = await runningAgent(page, daemon, "Steve");
+  const id = await ask(daemon, session, "Allow this change?", { snoozable: true, workflowDecisionEligible: true });
+  const { dialog, say, posts } = await start(page, daemon);
+  await say("Inbox allow this update");
+  const answer = dialog.getByPlaceholder("Your answer…");
+  await expect(answer).toHaveValue("allow this update");
+  const send = dialog.getByRole("button", { name: "Send answer", exact: true });
+  await expect(send).toBeEnabled();
+
+  // A window regaining focus starts a new read, and the daemon's answer to it is held. The voice
+  // form's "send it" is only available while this button is, so the spoken send is held with it.
+  let release!: () => void;
+  const gate = new Promise<void>((done) => { release = done; });
+  await page.route("**/api/health", async (route) => { await gate; await route.continue().catch(() => undefined); });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(send).toBeDisabled();
+  await say("send it");
+  await page.evaluate(() => new Promise<void>((done) => { requestAnimationFrame(() => requestAnimationFrame(() => done())); }));
+  expect(posts).toHaveLength(0);
+  expect(await armedClicks(page)).toBe(0);
+  await expect(answer).toHaveValue("allow this update");
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+
+  // Once the daemon has answered, the spoken send is available again and the card refuses it. The
+  // card reports the re-enabled action to the voice router, and a "send it" that arrives before the
+  // router has applied that report is dropped, so wait for the report to be acknowledged first.
+  const reported = page.waitForResponse((response) =>
+    response.url().endsWith("/api/voice/forms") && response.request().postDataJSON()?.kind === "edit");
+  release();
+  await expect(send).toBeEnabled();
+  await reported;
+  await say("send it");
+  const alert = dialog.getByRole("alert");
+  await expect(alert).toContainText("A spoken answer cannot be sent while this daemon cannot confirm a workflow decision");
+  await page.evaluate(() => new Promise<void>((done) => { requestAnimationFrame(() => requestAnimationFrame(() => done())); }));
+  expect(posts).toHaveLength(0);
+  expect(await armedClicks(page)).toBe(0);
+  await expect(answer).toHaveValue("allow this update");
+  expect((await review(daemon, id)).status).toBe("pending");
+  await capture(dialog, "spoken-send-held-then-refused");
+});
+
+test("a spoken send is stopped before any request when the daemon's answer is re-read during its claim", async ({ dashboard: page, daemon }) => {
+  // The desktop bridge arms only during a trusted click, as the shell does.
+  await pretendToBeTheDesktopApp(page, { armOnlyDuringClick: true });
+  // The daemon says it can confirm a click at first. The test changes that answer while the spoken
+  // send is waiting on its claim, which is when the closure that started the send holds the old one.
+  let linked = true;
+  await page.route("**/api/health", async (route) => {
+    const body = await (await route.fetch()).json() as Record<string, unknown>;
+    await route.fulfill({ json: { ...body, workflowDecisionChannel: linked } });
+  });
+  let claimHeld = false;
+  let releaseClaim!: () => void;
+  const claimGate = new Promise<void>((done) => { releaseClaim = done; });
+  await page.route("**/api/voice/forms", async (route) => {
+    if (route.request().postDataJSON()?.kind !== "claim") return route.continue();
+    claimHeld = true;
+    await claimGate;
+    await route.continue().catch(() => undefined);
+  });
+  const session = await runningAgent(page, daemon, "Steve");
+  const id = await ask(daemon, session, "Allow this change?", { snoozable: true, workflowDecisionEligible: true });
+  const { dialog, say, posts } = await start(page, daemon);
+  await say("Inbox allow this update");
+  const answer = dialog.getByPlaceholder("Your answer…");
+  await expect(answer).toHaveValue("allow this update");
+  const send = dialog.getByRole("button", { name: "Send answer", exact: true });
+  await expect(send).toBeEnabled();
+  await expect(dialog.getByRole("note")).toHaveCount(0);
+
+  await say("send it");
+  await expect.poll(() => claimHeld).toBe(true);
+  linked = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  // The new answer has landed and the hold is over before the claim comes back.
+  await expect(dialog.getByRole("note")).toContainText("not recorded as a workflow decision");
+  await expect(send).toBeEnabled();
+  releaseClaim();
+
+  // Every read holds the Send button, which changes what the voice form offers, so the form stops
+  // the spoken send itself: the stale closure that started it never reaches `resolve`.
+  await expect(dialog.getByText("Voice submission stopped. Your draft is still open.")).toBeVisible();
+  await page.evaluate(() => new Promise<void>((done) => { requestAnimationFrame(() => requestAnimationFrame(() => done())); }));
+  expect(posts).toHaveLength(0);
+  expect(await armedClicks(page)).toBe(0);
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(answer).toHaveValue("allow this update");
+  expect((await review(daemon, id)).status).toBe("pending");
 });
 
 test("manual row selection sends the spoken radio choice once and leaves the other question pending", async ({ dashboard: page, daemon }) => {

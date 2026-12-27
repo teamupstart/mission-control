@@ -296,6 +296,20 @@ final class Segment {
         } else if selection == "dropped-segment" || selection == "capture-limit" {
             onSpeechStart(123_456)
             onSegmentDropped(123_456, selection == "capture-limit" ? .captureLimit : .interrupted)
+        } else if selection == "voiced-phrases" {
+            // Two finished phrases, the first still decoding, and a third that has not reached its pause.
+            let finished = opening == 1 ? [Segment("in-flight", endedAt: 2000), Segment("buffered", endedAt: 2100, onset: 1625)]
+                : [Segment("fresh", onset: 3625)]
+            for segment in finished {
+                onSpeechStart(segment.speechStartHostUs)
+                source.yield(segment)
+            }
+            if opening == 1 {
+                let unfinished = Segment("half a sentence", endedAt: 2200, onset: 2625)
+                onSpeechStart(unfinished.speechStartHostUs)
+                preview = unfinished
+                heldPhrases = [unfinished]
+            }
         } else if selection == "unfinished-segment" {
             onSpeechStart(123_456)
         } else if selection == "two-segments" {
@@ -421,6 +435,7 @@ struct FixtureUtterance: HoldTranscript {
 
     func transcribe(_ segment: Segment, boosting: Boosting?) async throws -> FixtureUtterance? {
         observe("decode " + segment.label)
+        observe("decode-priority \(Task.currentPriority.rawValue) " + segment.label)
         if segment.label == "Steve stalled draft" {
             try Data().write(to: directory.appending(path: "stalled-preview-started"))
             // Simulate native inference returning even when its caller was cancelled.

@@ -1,7 +1,7 @@
 # Discovering one set of packages
 
 This is the brief for discovering the patterns of one **set**: at most eight code packages
-that step 3 of the skill grouped together. It is written for a reader who has only this
+that step 2 of the skill grouped together. It is written for a reader who has only this
 file, [patterns.md](patterns.md) and [inspect.md](inspect.md). A subagent started for the
 set gets this brief and nothing else, and a session that discovers without subagents uses
 it as its checklist. Work through the packages of the set in path order, and keep one

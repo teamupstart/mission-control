@@ -33,6 +33,7 @@ export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
 export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
 export const GEMINI_INTEGRATION_FLAG_ID = "gemini-integration" as const;
 export const GITHUB_KIND_MAPPING_EDITOR_FLAG_ID = "github-kind-mapping-editor" as const;
+export const GUIDANCE_MATCHING_FLAG_ID = "guidance-matching" as const;
 export const TASK_SOURCE_SYNC_REVIEW_FLAG_ID = "task-source-sync-review" as const;
 export const HERDR_DESKTOP_FLAG_ID = "herdr-desktop" as const;
 export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;

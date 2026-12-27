@@ -1148,7 +1148,7 @@ test("worktree-cleanup-qa appears in live jobs and llmStatus only while automati
   overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, true);
   assert.ok(liveLlmJobIds((flag) => flag === AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID).includes("worktree-cleanup-qa"));
   const enabledStatus = llmStatus();
-  assert.equal(enabledStatus.models["worktree-cleanup-qa"]?.id, "claude-haiku-4-5");
+  assert.equal(enabledStatus.models["worktree-cleanup-qa"]?.id, "claude-haiku-5-5");
 
   overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
   assert.ok(!liveLlmJobIds(() => false).includes("worktree-cleanup-qa"));

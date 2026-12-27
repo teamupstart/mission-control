@@ -401,6 +401,12 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<T | null>
   }
 }
 
+/**
+ * The daemon's unauthenticated health answer, unparsed: callers read only the fields they need.
+ * Bounded, because a caller may be holding a control until it answers; a daemon that is too busy to
+ * answer in time reads as one that said nothing.
+ */
+export const fetchDaemonHealth = () => fetchJson<unknown>("/api/health", { signal: AbortSignal.timeout(3000) });
 export const fetchForemanConfig = () => fetchJson<ForemanConfig>("/api/foreman/config");
 export const fetchForemanStatus = () => fetchJson<ForemanStatus>("/api/foreman/status");
 /**

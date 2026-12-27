@@ -752,7 +752,31 @@ function contentText(content: unknown): string[] {
  * `unavailable`; none is retried. A shaper with no marker is not
  * touched: its `401` is `failed`, as it always was.
  */
-export const callMcp: ShapingTransport<"mcp"> = async (request, shaper, ctx) => {
+export const callMcp: ShapingTransport<"mcp"> = (request, shaper, ctx) => callMcpAs(request, shaper, ctx, null);
+
+/**
+ * A call of another tool on the same server, with the same connection rules: the egress rule,
+ * the sign-in, the caps, the scrubbing and the run's shared connection. Setup's catalog review
+ * reads its pages this way, so it holds no second MCP client. `arguments` are sent as given and
+ * never carry the task, the repository or any collected context.
+ */
+export function callMcpTool(
+  request: ShapingRequest,
+  shaper: ShaperOf<"mcp">,
+  ctx: TransportContext,
+  tool: string,
+  toolArguments: Record<string, unknown>,
+): Promise<TransportReply> {
+  return callMcpAs(request, shaper, ctx, { tool, arguments: toolArguments });
+}
+
+/** A tool and arguments that stand in for the shaper's own tool and the folded request. */
+interface ToolOverride {
+  tool: string;
+  arguments: Record<string, unknown>;
+}
+
+async function callMcpAs(request: ShapingRequest, shaper: ShaperOf<"mcp">, ctx: TransportContext, override: ToolOverride | null): Promise<TransportReply> {
   const { server } = shaper.transport;
   let http: RemoteCall | null = null;
   let signIn: SignInGrant | null = null;
@@ -771,10 +795,10 @@ export const callMcp: ShapingTransport<"mcp"> = async (request, shaper, ctx) => 
       : { headers: resolution.headers, resolved: resolution.resolved, signIn: null };
   }
   const seen: Refusal = { connection: null, handshake: false };
-  const reply = await callOnServer(request, shaper, ctx, http, seen);
+  const reply = await callOnServer(request, shaper, ctx, http, seen, override);
   // The connection already told the service when the `401` arrived: the call only answers it.
   return signIn && (seen.handshake || seen.connection?.unauthorized) ? SIGN_IN_REFUSED_REPLY : reply;
-};
+}
 
 /** Where a signed-in call could have been answered `401`: its connection's handshake, or the connection since. */
 interface Refusal {
@@ -789,8 +813,10 @@ async function callOnServer(
   ctx: TransportContext,
   http: RemoteCall | null,
   seen: Refusal,
+  override: ToolOverride | null = null,
 ): Promise<TransportReply> {
-  const { tool, contextDelivery } = shaper.transport;
+  const { contextDelivery } = shaper.transport;
+  const tool = override?.tool ?? shaper.transport.tool;
   const signal = callSignal(ctx);
   const timedOut = () => ({ kind: "timed_out" as const, reason: `Timed out after ${seconds(ctx.timeoutMs)}.` });
   // A call already cancelled opens nothing: `connectionFor` starts a server or sends a handshake
@@ -833,7 +859,7 @@ async function callOnServer(
   try {
     result = await Promise.race([
       pendingCall.run({ fail, signal: callStreams }, () => connection.client.callTool(
-        { name: tool, arguments: mcpToolArguments(request, contextDelivery), ...(meta ? { _meta: meta } : {}) },
+        { name: tool, arguments: override ? override.arguments : mcpToolArguments(request, contextDelivery), ...(meta ? { _meta: meta } : {}) },
         undefined,
         { signal: AbortSignal.any([signal, stop.signal]), timeout: Math.max(1, ctx.timeoutMs) },
       )),

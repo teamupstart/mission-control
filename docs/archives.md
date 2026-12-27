@@ -239,13 +239,14 @@ time is unknown the two cannot be ordered, and the disk check stands on its own.
 
 ### Send a scout to Inbox
 
-With **Scout reports in Inbox** enabled under **Settings > Feature flags**, set
+With **Scout reports in Inbox** (`inbox-scout-reports`, on by default under
+**Settings > Feature flags > Advanced**), set
 `sendToInbox: true` on `submit_scout_artifacts`. The normal signed submission captures the
 static HTML page and selected evidence first. The session then posts the captured title and
 summary to **Inbox > To read > Reports**, linked to the same archive. The tool returns the
 Inbox report id alongside the archive key. Omitting the option keeps the submission archive-only.
 
-An opted-in call while the preview is off is refused before capture. A call already accepted
+An opted-in call while the flag is off is refused before capture. A call already accepted
 can finish after the flag changes. If delivery fails after capture, retry the same directory
 from the same live session. A retry uses the original metadata and reuses any existing Inbox
 entry, even if already read. If a temporarily unavailable archive returns, a verified retry

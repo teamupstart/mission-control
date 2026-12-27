@@ -1497,6 +1497,14 @@ Like every registered shaper it is stored switched off. Dry-run it, then switch 
   list of at most 64 strings, and every string, in a list or not, is at most 1024 characters.
   A file that is not such an object is skipped with a note, and no facts are returned.
 
+Setup no longer proposes flat facts: the setup skill stopped writing `.agents/repo-facts.json`,
+and leaves an existing one byte for byte. This option and `parseFacts` still read whatever facts
+file the option names, and the gatherer can supply those facts to `route_skills`. Which
+repositories that covers depends on this gatherer's configuration and on whether the named file exists, which setup
+no longer decides; [Agent setup for a repository](repo-setup.md#the-setup-check) states the
+routing-input change and the retired 45-day `verified_at` expiry. The `facts-stale`,
+`no-repo-facts` and `repo-facts-invalid` setup reasons stay declared and unproduced.
+
 The summary and facts are handed to the selectors in their requests. They are not added to the
 section by themselves. A path is relative to the worktree, and every repository attached to a
 task is read at the same paths in its own worktree, so two worktrees give two entries.
@@ -1576,3 +1584,143 @@ before it opens a file and gives it back only once the file's close has finished
 stalled on a hung mount holds the slot, and later runs wait for it instead of opening more files.
 However long a mount hangs, the gatherer holds at most one file descriptor, and a run waiting
 for the slot holds none and gives up at its deadline.
+
+## Guidance matching
+
+Guidance matching lets a person review, during [repository setup](repo-setup.md), which shared
+guidance a repository belongs to, and saves each answer in the repository. It is generic: it
+names no organization, tool, URL or catalog. Everything specific to one organization comes from
+the manifest of the selector that opts in.
+
+**Two switches, and both must be on.** With either one off, setup, Gather and launches behave as
+they did before this feature, apart from [the retired flat-facts step](repo-setup.md#the-setup-check),
+which has no switch. Saved choices are not applied at launch while the flag is off.
+
+| Switch | Where | Off means |
+| --- | --- | --- |
+| The `guidance-matching` preview flag, with `task-shaping` on | **Settings > Feature flags**. Takes effect without a restart. | The two setup tools answer one plain sentence. No inventory is read and nothing is collected. |
+| `guidanceMatching.enabled` in a selector's manifest | The shaper's definition or manifest. Absent counts as off. | That selector is not an integration. Setup runs its generic steps only. |
+
+`guidanceMatching` belongs to a `select`-stage shaper reached over `mcp`, because the catalog is
+read over that shaper's own connection, signed in through Mission Control when it signs in. Any
+other placement is refused when the definition is saved. At most one selector may be opted in for
+a repository: two are reported as ambiguous and neither is used.
+
+```json
+{
+  "id": "example-selector",
+  "label": "Example selector",
+  "stage": "select",
+  "transport": { "type": "mcp", "tool": "select", "server": { "type": "http", "url": "https://guidance.example.test/mcp" } },
+  "guidanceMatching": {
+    "enabled": true,
+    "versionsTool": "versions",
+    "nodesTool": "nodes",
+    "catalog": "example-catalog",
+    "evidence": {
+      "rules": [
+        { "type": "team", "files": ["service-meta.yaml"], "format": "lines", "keys": ["owner"] }
+      ]
+    }
+  }
+}
+```
+
+- `versionsTool` describes the catalog and its releases, and `nodesTool` lists one release's
+  nodes a page at a time. Servers may prefix tool names, so both are configured.
+- `catalog`, when set, refuses a server that serves another catalog.
+- `evidence.rules` are the only place organization-specific signals live. Each rule names the
+  files to look in (a name with no `/` matches that file at any depth of the tracked files, one
+  with `/` that exact path), a `format` (`json` with a dotted key path, `lines` with a
+  `key: value` or `key=value` line, or `owners` for the owner tokens of an ownership file such as
+  `CODEOWNERS`), the `keys` that carry the value and a `valuePrefix` that a value must start with.
+  The prefix is required for `owners`: it is what makes a token a team identifier worth reporting. There are no operator-written patterns, and a rule cannot reuse a built-in
+  signal type. At most 16 rules.
+
+### The evidence collector
+
+One side-effect-free collector (`src/server/shaping/guidance-evidence/`) builds a sanitized
+package from a repository's tracked files. Setup and Gather call the same function with the same
+policy, so identical inputs give byte-identical evidence. The evidence package is shown for review
+and is not sent to the selector by the setup read: the read sends the selector's catalog tools
+only their catalog, release and page arguments, and no package, task, repository name or saved
+choice. The package is what a later launch would send.
+
+- **Built in:** manifests, languages, frameworks, dependency identifiers, API definitions, and
+  generic ownership files such as `CODEOWNERS`. For an ownership file only the fact that it names
+  owners is exported (`ownership-file`, with its path), so a gap stays visible. Who the owners are
+  is organization-specific and never built in. **Configured:** the `evidence.rules` above, and
+  nothing else.
+- **Bounds:** at most 25,000 tracked paths or 2 MiB of listing, 128 inspected files, 64 KiB each,
+  1 MiB in all, and the remaining time. Samples run through depth three, a root file counting as
+  depth one. Test and end-to-end samples may take at most one eighth of the structure budget.
+  The serialized package is at most 16 KiB of UTF-8, in budgets of 5 KiB for text, 4 KiB for
+  structure, 5 KiB for signals and 2 KiB for the envelope. Whole low-priority items are dropped,
+  and omissions are counted. Evidence cut by any limit is reported in `coverage`, never silently:
+  `unreadableInputs` for tracked files that could not be read, and `extractionLimited` for
+  dependencies or workspace members past one manifest's limit, API definitions past the read limits, files a configured rule matched past its limit, or a tracked `setup.py`, which is never read.
+- **Never:** it executes repository code, follows a symbolic link or a submodule, reads an
+  untracked file, or falls back to walking the directory when Git is unavailable. Secrets,
+  contacts, URLs, absolute paths and sensitive names are filtered by default and counted without
+  being named.
+- **Gather.** `gatherGuidanceEvidence` (`src/server/shaping/guidance/gather.ts`) runs the same
+  collector only when both switches are on and an opted-in selector applies, and keeps the package
+  in the run's own scope, never in a shaper's result. Launches do not call it yet: a later phase
+  wires it into dispatch. With no opted-in selector it does no inventory and keeps no cache.
+
+### The setup tools
+
+The setup skill reaches the catalog only through two Mission Control tools, both limited to the
+checkout the session was issued (no path is passed):
+
+- `guidance_setup_read` (read-only, `POST /mcp/guidance-setup/read`). With no opted-in selector
+  it answers only `{ "configured": false, "message": … }`. Otherwise it reads every page of the
+  catalog's default release, the saved choices, the last reviewed release for comparison, and the
+  evidence package. Nodes come 100 to a page: page 1 reports the release, and every later page
+  must name it (`release`), so all pages come from one release. A catalog that cannot be read whole (a cancelled,
+  short, repeated, reordered or changed read) answers `available: false` and nothing is
+  proposed.
+- `guidance_setup_save` (`POST /mcp/guidance-setup/save`). Takes the `decisions.digest` from the
+  read, the release, only the choices to set, the IDs to remove after confirmation and the
+  description. Every ID is checked against that release, a file that changed since the read is
+  refused, and the file is replaced by renaming a finished temporary file. A linked `.agents`
+  folder or file is never written through.
+
+Both tools are available to any registered session. A setup task's launch pre-approves the read
+tool even with the feature off, because the skill asks it on every run and a permission prompt
+would change how setup behaves today, and the save tool only while both switches are on. No other
+task's launch changes. The read tool sends the session's agent and task as the caller, so a
+selector header such as `{caller.agent}` resolves as it does at dispatch.
+
+### The decisions file
+
+`.agents/guidance-decisions.json` holds the reviewed description and the human answers. It is a
+separate file from the flat `.agents/repo-facts.json`, which setup never writes.
+
+```json
+{
+  "schema": 2,
+  "catalog": "example-catalog",
+  "reviewed_release": "v1.0.0",
+  "description": "A Go REST service for payment processing.",
+  "decisions": { "technology/service/rest/go": true }
+}
+```
+
+- IDs are folder paths: lowercase segments joined by `/`, at most 128 ASCII characters. The file
+  is at most 64 KiB, holds at most 1,024 decisions, and a description of at most 1 KiB. A
+  repeated key, a value that is not a boolean, a wrong catalog and an oversize result are refused
+  before anything is replaced.
+- A missing ID is unassessed. An answer is never moved to another ID. When a release no longer
+  has an ID (a folder was renamed, moved or deleted), setup lists the saved answer with its
+  display name and offers to remove it, and removes it only after confirmation. The new node
+  shows as not reviewed.
+- Neither an existing flat facts file nor a timestamp in it can expire, seed or overwrite a
+  decision, and only the reviewed description reaches the evidence.
+- `reviewed_release` is the last release whose new nodes all have an answer and whose changed nodes
+  were all re-answered in the save that advanced it. A save that leaves one open keeps the earlier
+  release, so that node shows as new or changed again next time.
+- Choices are recorded but not applied at launch yet. Setup says so when it saves them.
+- To roll back, switch the flag or the integration off. Both files stay as they are, so the saved
+  choices are retained. They take effect at launch only once a later phase applies them, and then
+  only while both switches are on.

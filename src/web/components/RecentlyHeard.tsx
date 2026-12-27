@@ -20,7 +20,7 @@ const ruleLabels: Record<string, string> = {
   "no-name": "no opening name", "no-message": "name without a message",
   "capture-limit": "duration limit", "not-sent": "not sent", "nothing-pending": "nothing to cancel", "ambiguous-name": "ambiguous name",
   "second-name": "second name", cancel: "spoken cancel", pick: "spoken selection",
-  "separator-only": "separator word only",
+  "separator-only": "separator word only", "cut-off": "cut off by a spoken reply",
   "recovered-prefix": "name within the first five words", "suggested-prefix": "possible name within the first five words",
   "unaddressed-hold": "push-to-talk without a clear recipient",
   focus: "focus command", "focus-unsure": "focus: which agent?",

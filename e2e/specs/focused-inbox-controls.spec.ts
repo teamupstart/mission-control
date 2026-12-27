@@ -150,6 +150,8 @@ test("Focused Inbox Phase 1: live controls across two windows, safe previews, re
     await expect(peer.getByRole("region", { name: "Effective Inbox rules" })).toHaveCount(0);
 
     // Enable Focused Inbox from Settings > Feature flags and observe live appearance in the peer window.
+    // It ships on by default, so its switch is under Advanced.
+    await page.getByRole("button", { name: /Advanced/, expanded: false }).click();
     await page.getByRole("button", { name: "Focused Inbox: off" }).click();
     await expect(page.getByRole("button", { name: "Focused Inbox: on" })).toBeVisible();
     await expect(peer.getByRole("region", { name: "Effective Inbox rules" })).toBeVisible();

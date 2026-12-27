@@ -138,6 +138,7 @@ import {
   type MissionMcpDescriptor,
   type MissionMcpRequirement,
 } from "./mission-mcp.ts";
+import { guidanceSetupLaunchTools, withGuidanceSetupTools } from "./shaping/guidance/launch-tools.ts";
 import { isSystemResidentTask } from "./residents/store.ts";
 import { PLAN_HTML_SKILL_ID, PLAN_PHASED_SKILL_ID, isPlanTask } from "./plans/prompt.ts";
 import { planSkillsForAgent } from "./plans/skills.ts";
@@ -693,7 +694,7 @@ export class Dispatcher {
       // A system resident's requirement is its own tool list alone (C2), last so nothing is added after it.
       const missionMcp = withSystemResidentTools(
         withOperatorInputTools(
-          kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence, editableIntent),
+          withGuidanceSetupTools(kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence, editableIntent), task.id),
           capabilitiesFor(task.agent).missionTools?.mechanism,
         ),
         task.kind === "resident" && isSystemResidentTask(task.id),
@@ -2602,7 +2603,11 @@ export class Dispatcher {
       // The intent tools a judged task's launch pre-approves while the preview is on, as the
       // terminal launch's `--allowed-tools` does (`kindMissionMcpRequirement`).
       // Decided with the requirement this launch already carries, so they cannot disagree.
-      preapprovedMissionTools: intentMissionMcpTools(task, missionMcp?.tools.includes("propose_intent_change") === true),
+      // A setup task also pre-approves its guidance setup tools, decided with the same requirement.
+      preapprovedMissionTools: [
+        ...intentMissionMcpTools(task, missionMcp?.tools.includes("propose_intent_change") === true),
+        ...(missionMcp?.tools ?? []).filter((tool) => guidanceSetupLaunchTools(task.id).includes(tool)),
+      ],
       residentMcp,
       extraDirs,
       requiredSkills,

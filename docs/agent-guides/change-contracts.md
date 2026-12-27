@@ -1721,19 +1721,28 @@ These rules hold across phases:
    agent-facing route or tool that writes `resident_profile_revisions` or a Persona's guidance
    directly; a live run still reads only its pinned revision (rule 2).
 9. **An unexpected exit recovers only through `ResidentRecovery`** (`src/server/residents/recovery.ts`).
-   It acts only on a session `SdkSupervisor.endedUnexpectedly` names, which reads the durable
-   `sdk_sessions.ended_unexpectedly_at`. That covers a driver that ended with no stop,
-   hibernation, handoff or shutdown in progress, and a live managed row that a dead daemon left
-   behind for `prepareRestore`. Adoption clears the mark. The migration that added the column
+   It is the one recover-or-complete path for a lost resident; never add a special case beside it.
+   It reopens or relaunches only a session `SdkSupervisor.endedUnexpectedly` names, which reads the
+   durable `sdk_sessions.ended_unexpectedly_at`, or one whose restore was deferred
+   (`resumeDeferred`). The mark covers a driver that ended with no stop, hibernation, handoff or
+   shutdown in progress, a live managed row that a dead daemon left behind for `prepareRestore`,
+   and a restore that was refused. Adoption clears the mark. The migration that added the column
    backfilled it once, for resident episodes an older build left recoverable with their task
    still running. A deliberate end is never in that set, so
-   recovery can never undo one. It reopens in place only after
+   recovery can never undo one: it completes a lost resident without the mark, and never brings it
+   back. It reopens in place only after
    `TaskManager.managedRuntimeDepartureBlocker` clears and `claimEpisodeInPlaceReopen` wins the
    episode. Otherwise it relaunches through `ResidentManager.launch` with
    `residentRecoveryRequestId(oldRunId)`, so it relaunches at most once, and then completes the
    old episode. The departure wait is a deadline per run with one retry timer, never a count of
    scans, because a scan runs on every `session_remove`. A run reopened `DEFAULT_REOPEN_LIMIT`
-   times inside the window is left in Session history instead of reopened or relaunched. A
+   times inside the window, or whose relaunch is refused, is completed with the reason on its
+   task's outcome. Nothing is completed while the daemon drains or a reopen or relaunch is pending,
+   and a completion that fails is retried.
+   A reopen that `ResumeDeferred` holds up leaves the session owed its conversation, and recovery
+   retries it instead of relaunching until `MAX_RESUME_DEFERRALS` daemons have deferred it. `episodeHistory` leaves out residents with no checkout
+   and marks the rest `resident`, which removes Resume and Complete from their cards. Copilot's own
+   supervisor (`src/server/copilot/supervisor.ts`) keeps every other end of a system resident. A
    relaunch never consumes a Launch click (rule 5). `prepareRestore` keeps the
    guarded behaviour for every managed episode, so never add a resident branch there.
 

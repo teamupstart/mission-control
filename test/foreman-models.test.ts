@@ -149,6 +149,8 @@ test("Review and Verify fallbacks move in lockstep with Claude's deep default", 
   const deepDefault = providerModelDefault("claude", "deep");
   assert.equal(FOREMAN_MODEL_SPECS.review.fallback, deepDefault);
   assert.equal(FOREMAN_MODEL_SPECS.verify.fallback, deepDefault);
+  assert.equal(FOREMAN_MODEL_SPECS.triage.fallback, "claude-haiku-5-5");
+  assert.equal(FOREMAN_MODEL_SPECS.triage.fallback, providerModelDefault("claude", "cheap"));
 });
 
 // ---- what the panel says ---------------------------------------------------------------

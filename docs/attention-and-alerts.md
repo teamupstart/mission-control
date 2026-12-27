@@ -53,14 +53,14 @@ obligation:
    [category](#inbox-categories), because the session cannot take another turn until someone
    changes what it sends. See [When a launch would not fit](residents.md#when-a-launch-would-not-fit).
 10. **Stuck finalizations** - a promotion that stopped on an error.
-11. **Worktree cleanup** - one live triage table covering every worktree [automatic worktree cleanup](worktrees-and-checks.md#operator-attention)
+11. **Worktree cleanup** - one live table, grouped by next step, covering every worktree [automatic worktree cleanup](worktrees-and-checks.md#operator-attention)
    skipped because only you can decide (dirty checkouts, unpushed commits, quarantined slots,
    ownerless leftovers, unknown-repository folders, or stuck holding entries). Counts `1` in
    **to answer** while issues remain and no read-only Q&A investigation is in flight, and
    auto-withdraws as soon as the last item is resolved.
    With [Worktree cleanup recovery](worktrees-and-checks.md#cleanup-recovery-preview) enabled,
-   **Dismiss** hides just the displayed cases. Use a row's **Dismiss** or **Dismiss selected**
-   for a subset. The Inbox and desktop count one ask while any case is visible and zero when
+   **Dismiss** hides just the displayed cases. Open a case to use its own **Dismiss**, or use
+   **Dismiss selected** for a subset. The Inbox and desktop count one ask while any case is visible and zero when
    all are hidden. **Show in Inbox** in Settings > Worktrees reverses a dismissal. The Inbox
    category can still hide the whole group.
    **Force remove selected…** appears separately from the ordinary check, including on its
@@ -204,8 +204,8 @@ The tool returns at once so the agent can carry on.
   [send a scout to Reports](archives.md#send-a-scout-to-inbox). Select it under **To read**
   to see the sandboxed page inline. Follow a captured link or use **Report and evidence**
   to switch files, including Markdown companions. **Expand report** opens a larger reader.
-  The preview also shows attached HTML and Markdown documents inline. Turning it off hides
-  the previews and preserves read state. **Open archive** still takes you to the saved scout.
+  The flag, on by default, also shows attached HTML and Markdown documents inline. Turning it off
+  under **Advanced** hides the previews and preserves read state. **Open archive** still takes you to the saved scout.
 - A report stays in **to read** until you press **Mark read**, reply to it, or start a follow-up
   task from it that is dispatched. Opening it, opening its document, publishing it, or opening
   the inbox does not clear it; Mission
@@ -687,6 +687,10 @@ then stalled runs, oldest first within each group. A run whose session has gone 
 The Inbox, Need you, tray and dock count each visible run once, even when several repositories
 share one session. If the session was already in Needs you, its first run takes that place.
 
+The list names each run's session, then the cause of its stop. The selected card opens with why
+the run stopped, whether it needs a decision, failed, is your turn or stalled, and the moves that
+clear it. Below that, the round and the repairs used so far show how much budget is left.
+
 Choose a recovery move directly. Adjust the extra rounds before granting them, or expand
 a fresh capture to supply evidence. **Open run** goes to Runs. **Cancel and open PR** detaches
 this repository's workflow and asks the session to publish. On a failed run, this action reads
@@ -801,11 +805,11 @@ tab and in the Inbox mark's neutral unread-reports badge; use the Reports catego
 inbox. So on the first open after the upgrade that made the flag default-on, the unread reports of
 agents you had muted are listed again; dismiss them, or turn the Reports category off.
 
-### Focused Inbox (preview)
+### Focused Inbox
 
-Turn on **Focused Inbox** (`focused-inbox`) in **Settings > Feature flags** to manage Inbox volume
-and written detail from one place while keeping ordinary conversation answers and spoken answer
-length independent.
+**Focused Inbox** (`focused-inbox`) is on by default. It manages Inbox volume and written detail
+from one place while keeping ordinary conversation answers and spoken answer length independent.
+To turn it off, use **Settings > Feature flags > Advanced**.
 
 - **Quick access and return.** The Inbox header shows an **Inbox settings** button in both the
   title-bar and legacy Inbox layouts. Clicking it opens **Settings > Inbox** and offers **Return

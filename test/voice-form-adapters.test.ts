@@ -39,7 +39,7 @@ const snapshot = (version = 0, value = "manual draft"): VoiceFormSnapshot => ({
 });
 const say = (sequence: number, text: string, revision = 0) => ({ sequence, text, revision });
 const MODEL = { claude: "claude-haiku-4-5-20251001", codex: "gpt-6-luna" };
-const REQUESTED_CLAUDE_MODEL = "claude-haiku-4-5";
+const REQUESTED_CLAUDE_MODEL = "claude-haiku-5-5";
 const CODEX_FILE_PROBE = ["login", "status", "-c", 'cli_auth_credentials_store="file"'];
 type Provider = keyof typeof MODEL;
 type Fixture = {

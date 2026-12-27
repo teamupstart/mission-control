@@ -61,6 +61,7 @@ import { copilotCaller, missionMcpCredential, systemResidentCredential } from ".
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
+import { registerGuidanceSetupRoutes } from "./shaping/guidance/routes.ts";
 import type { SpokenChoice } from "./voice/conversation-questions.ts";
 import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/routes.ts";
 import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
@@ -138,7 +139,7 @@ import { registerWorkflowLibraryMcpRoute } from "./workflows/library-mcp.ts";
 import { PullRequestPublicationError } from "./workflows/pull-request-writing.ts";
 import { amendmentDeliveryCurrent, fileAmendment, proposeGoalAmendment } from "./goal/relayed-amendment.ts";
 import { sessionControlAuthorization, workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
-import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
+import { WORKFLOW_DECISION_CHANNEL_UNAVAILABLE, WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { hostIsLoopback, trustedLoopbackJsonRequest } from "./loopback.ts";
 import { parseBody } from "./http-body.ts";
 import { openAckPostHandler } from "./home-dispatch/open-acks.ts";
@@ -2264,6 +2265,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // The desktop app's window says it followed a link from `mctl open` (`home-dispatch/open-acks.ts`).
   app.post("/api/open-ack", openAckPostHandler);
 
+  // Whether this daemon can ask the desktop shell to confirm a workflow decision. Only a daemon the
+  // app started has that private channel, so a background-service daemon cannot. One answer for the
+  // refusal on the resolve route and for the dashboard, which reads it here to say so before the
+  // operator submits instead of after the daemon refuses.
+  const workflowDecisionChannel = !!deps.authorizeWorkflowDecision || !!process.parentPort;
+
   app.get("/api/health", (c) =>
     c.json({
       ok: true,
@@ -2272,6 +2279,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       version: SERVICE_VERSION,
       pid: process.pid,
       capabilities: advertisedDaemonCapabilities({ headlessMode: featureEnabled(HEADLESS_MODE_FLAG_ID) }),
+      workflowDecisionChannel,
     }),
   );
 
@@ -7244,9 +7252,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const { response, action } = parsed.data;
     const review = registry.getReview(id);
     const decisionRequestId = parsed.data.workflowDecisionRequestId;
-    if (decisionRequestId && !deps.authorizeWorkflowDecision && !process.parentPort) {
+    if (decisionRequestId && !workflowDecisionChannel) {
       return c.json({ code: "workflow_decision_channel_unavailable",
-        error: "This daemon cannot verify a workflow decision. You can still send the answer to the session." }, 409);
+        error: WORKFLOW_DECISION_CHANNEL_UNAVAILABLE }, 409);
     }
     const workflowDecisionVerified = !!(decisionRequestId && response && action === "answer"
       && review?.kind === "input" && (review.workflowDecisionEligible ?? review.snoozable)
@@ -9914,9 +9922,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (LLM_JOB_SPECS[job].fixedThinking && parsed.data.efforts?.[job]) {
         return c.json({ error: "Thinking is fixed for this job." }, 400);
       }
-      if (LLM_JOB_SPECS[job].fixedModels && parsed.data.models?.[job]) {
-        return c.json({ error: "This job uses a fixed model for each provider." }, 400);
-      }
       if (LLM_JOB_SPECS[job].originalProviderOnly && parsed.data.runners?.[job]) {
         return c.json({ error: "This job always uses each conversation's verified original provider." }, 400);
       }
@@ -11045,6 +11050,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // Task shaping, behind its preview flag. See docs/task-shaping.md.
   registerShapingRoutes(app, { taskById: (id) => tasks.get(id) ?? tasks.getDurable(id) });
+  // The setup skill's guidance tools, behind the guidance matching preview flag. See docs/task-shaping.md.
+  registerGuidanceSetupRoutes(app, { registry, authed });
 
   // Voice addressing, behind its preview flag. See docs/voice.md.
   // An intent card is answered in a dashboard text box by the operator, never by voice.

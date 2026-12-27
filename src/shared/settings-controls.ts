@@ -1795,6 +1795,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
       "goal",
       "digest",
       "workflow",
+      "voice routing",
       "provider",
       "default provider",
       "app-wide provider",

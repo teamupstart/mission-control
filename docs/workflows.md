@@ -1709,8 +1709,37 @@ owning session's current, daemon-worded recovery form stays in review history as
 answer. It leaves the requirements digest intact so the retry can use the same snapshot.
 Added instructions, edited forms and unrecognized offers retain ordinary decision handling.
 Other clients can still answer the question for the session.
-If the desktop app is connected to a standalone daemon, it asks before sending an
-answer to the session without recording it in workflow history.
+If the desktop app is connected to a daemon it did not start, such as the
+[background service](background-service.md) or a daemon launched on its own, that daemon has no
+private channel to the shell and cannot confirm the click. It reports
+`workflowDecisionChannel: false` on `GET /api/health`, and the answer form says before Submit that
+the answer goes to the agent but is not recorded as a workflow decision. Submit then sends it to
+the session in one step and arms no click.
+
+The send controls wait for a health answer read when the card appears and again each time the
+window regains focus. That takes milliseconds on loopback and at most three seconds from a busy
+daemon, because the shell arms a click only during the click itself and the click cannot wait for
+it, so no earlier answer is trusted at click time. Only the newest read decides how Submit sends.
+The previous answer stays on screen while a read runs and is dropped if that read says nothing, so
+a daemon the app has since changed is never treated as the old one.
+
+A daemon that reports nothing, such as an older build or one that did not answer in time, is still
+asked first. If it refuses with `workflow_decision_channel_unavailable`, the form keeps the draft,
+names the cause in the error and offers **Send answer to session only**.
+
+A spoken answer to such a question has no session-only send, because the server refuses an
+unconfirmed one. The voice form's "send it" is available only while the Send button is, so a spoken
+send waits for the pending health read exactly as a click does. When the daemon has reported that it
+cannot confirm, the card refuses the spoken send itself, with no request to the daemon. It ends the
+voice fill, keeps the words in the field and says nothing was sent, and the button then sends them
+session-only. The note on a card that can be answered by voice says so beforehand.
+
+When the daemon reported nothing, a spoken send stops one step later, still on the card. It reaches
+the desktop authorization check, and the shell arms a workflow decision only during a trusted click
+or dialog shortcut, which speech is not. The card shows "The desktop could not verify this answer"
+and sends nothing, so no request reaches the daemon and there is no 409. The words stay in the field.
+The button then submits them like any typed answer, which asks first as described above.
+
 When the same run moves between sessions, both reviewers receive eligible answers recorded
 after the original freeze while the answering session was attached. Returning to a session
 keeps its earlier attached answers and excludes answers from the gap.
@@ -3532,7 +3561,9 @@ did.
 ### Workflow Inbox stage ledger preview
 
 Enable **Workflow Inbox stage ledger** (`workflow-inbox-stage-ledger`) with **Workflow attention**
-to see the selected stop's stage and member progress. The ledger reads the pinned graph and
+to see the selected stop's stage and member progress. One bar shows every stage and marks the
+current one. Members that failed are listed in full; the rest fold into counts, such as
+**4 passed**, that expand to each member. The ledger reads the pinned graph and
 current submission. It distinguishes a judge's requested changes, an exited command, and an
 execution error. Expand **Failure evidence** for the bounded, redacted excerpt and retained
 output availability. If bytes were dropped from the beginning of command output, the ledger

@@ -586,7 +586,7 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   // Allowed, never required, so a row written before the identity existed keeps decoding.
   image_evidence_capture: ["error", "code", "itemName", "itemClientId", "preparationRecovery"],
   evidence_reconciliation_error: ["submissionId", "error", "preparationRecovery"],
-  infrastructure_error: ["nodeId", "attempts", "error", "transport", "failedAttemptId", "retryAt"],
+  infrastructure_error: ["nodeId", "attempts", "error", "transport", "failedAttemptId", "retryAt", "advancementFailed"],
   provider_token_exhausted: ["nodeId", "error"],
   invalid_version: ["error"],
   missing_workflow_version: ["error"],
@@ -840,6 +840,7 @@ export type WorkflowGateDetail =
   | { kind: "command_action_required"; block: WorkflowCheckCleanupBlock }
   | { kind: "capture_failure"; failure: WorkflowCaptureFailure }
   | { kind: "infrastructure_failure"; failure: WorkflowInfrastructureFailure }
+  | { kind: "advancement_failure"; error: string }
   | { kind: "opaque"; detail: WorkflowJson };
 
 export type WorkflowGateDetailKind = WorkflowGateDetail["kind"];
@@ -1047,6 +1048,9 @@ function decodeDetail(
   }
   if (record.phase === "infrastructure_error" && record.status === "blocked") {
     const { nodeId, error, attempts, transport, failedAttemptId, retryAt } = own;
+    if (own.advancementFailed === true && typeof error === "string") {
+      return { kind: "advancement_failure", error };
+    }
     if (typeof nodeId === "string" && typeof error === "string" && typeof failedAttemptId === "string") {
       const classified = transport === "timeout" || transport === "connection";
       return { kind: "infrastructure_failure", failure: {

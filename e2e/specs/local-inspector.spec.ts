@@ -137,7 +137,7 @@ test("the Graph palette adds the visible Command after the Local Inspector previ
 
 async function start(page: Page, daemon: DaemonHandle, options: {
   provider?: "claude" | "codex"; marker?: string; maxRuns?: number; maxRepairRounds?: number; exhaustion?: "skip" | "block";
-  allowCommands?: boolean; workflowName?: string;
+  allowCommands?: boolean; workflowName?: string; upstreamCheck?: boolean;
 } = {}) {
   await flag(daemon, true);
   await api(daemon, "/api/inspector/config", {
@@ -148,6 +148,12 @@ async function start(page: Page, daemon: DaemonHandle, options: {
     liveEnabled: true, checksEnabled: true, repoAllowlist: options.allowCommands === false ? [] : [daemon.repo],
     defaultWorkflowId: null, checkCommands: [],
   }, "PUT");
+  if (options.upstreamCheck) {
+    const url = "/api/workflow-commands/test";
+    const command = await api<WorkflowCommandView>(daemon, url);
+    await api(daemon, url, { ...command, expectedRevision: command.revision,
+      defaultCommand: ["sh", "-c", "echo upstream-passed"], maxRuns: 2 }, "PUT");
+  }
   if (options.maxRuns !== undefined) {
     const command = await api<WorkflowCommandView>(daemon, commandUrl);
     await api(daemon, commandUrl, { ...command, expectedRevision: command.revision, maxRuns: options.maxRuns,
@@ -181,7 +187,15 @@ async function start(page: Page, daemon: DaemonHandle, options: {
   }
   writeFileSync(file, "submitted placeholder\n");
   git(daemon.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-  const { workflow } = await api<{ workflow: { id: string } }>(daemon, "/api/workflows", { name: options.workflowName ?? "Local Inspector fixture", draft: inspectorGraph });
+  const draft = options.upstreamCheck ? {
+    nodes: [...inspectorGraph.nodes, { id: "tests", kind: "check", slot: "test", position: { x: 100, y: 0 } }],
+    edges: [
+      ...inspectorGraph.edges.map(edge => edge.id === "submit" ? { ...edge, target: "tests" } : edge),
+      { id: "tested", source: "tests", sourcePort: "pass", target: "inspect", targetPort: "activate" },
+      { id: "test-repair", source: "tests", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+    ],
+  } : inspectorGraph;
+  const { workflow } = await api<{ workflow: { id: string } }>(daemon, "/api/workflows", { name: options.workflowName ?? "Local Inspector fixture", draft });
   const { version } = await api<{ version: { id: string } }>(daemon, `/api/workflows/${workflow.id}/publish`, { expectedDraftRevision: 1 });
   const binding = await api<{ id: string }>(daemon, "/api/workflow-bindings", {
     workflowVersionId: version.id, sessionId: session!.id, deliveryMode: "preview", maxRepairRounds: options.maxRepairRounds ?? 5,
@@ -480,6 +494,39 @@ for (const provider of ["claude", "codex"] as const) {
 
 const recoveryFlag = (daemon: DaemonHandle, enabled: boolean) =>
   api(daemon, "/api/feature-flags", { kind: "flag", id: "local-inspector-recovery", enabled }, "PUT");
+
+test("a rejected Inspector insert shows a blocked run and a fresh review can reach Inspector", async ({ dashboard, daemon }) => {
+  test.setTimeout(120_000);
+  await recoveryFlag(daemon, true);
+  withDaemonDb(daemon, db => db.exec(`CREATE TRIGGER reject_inspector AFTER INSERT ON workflow_node_attempts
+    WHEN NEW.node_id = 'inspect'
+    BEGIN UPDATE workflow_node_attempts SET operator_directive_json = '{}' WHERE id = NEW.id; END`));
+  const run = await start(dashboard, daemon, { marker: "E2E_RECOVERY", upstreamCheck: true });
+  await dashboard.goto(daemon.baseURL + "/#/runs/" + run.run.id);
+  await expect.poll(async () => (await run.detail()).run.currentPhase).toBe("infrastructure_error");
+  const blocked = await run.detail();
+  expect(blocked.run.status).toBe("blocked");
+  expect(blocked.attempts.some(a => a.nodeId === "inspect")).toBe(false);
+  await expect(dashboard.getByText("review execution failed", { exact: true }).first()).toBeVisible();
+  await expect(dashboard.locator("header.wf-run-head")).toContainText("Mission Control could not advance this review");
+  const resubmit = dashboard.locator("header.wf-run-head").getByRole("button", { name: "Preview fresh evidence" });
+  await expect(resubmit).toBeVisible();
+  await screenshot(dashboard.locator("header.wf-run-head"), "blocked-insert");
+  withDaemonDb(daemon, db => db.exec("DROP TRIGGER reject_inspector"));
+  await resubmit.click();
+  const confirm = dashboard.getByRole("dialog", { name: "Preview fresh evidence" });
+  await expectContentClearsBorder(confirm);
+  await confirm.getByRole("button", { name: "Preview fresh evidence" }).click();
+  const progress = dashboard.getByRole("region", { name: "Local Inspector progress" });
+  await expect(progress).toContainText("Reviewing", { timeout: 30_000 });
+  writeFileSync(join(daemon.home, "repository-review-ready"), "ready");
+  await expect(progress).toContainText("Review complete", { timeout: 60_000 });
+  const fresh = await run.detail();
+  const check = fresh.attempts.find(a => a.nodeId === "inspect")!;
+  expect(fresh.submissions.find(s => s.id === check.submissionId)?.round).toBe(2);
+  expect(check.checkEvidence).toMatchObject([{ slot: "test", status: "passed", outputTail: expect.stringContaining("upstream-passed") }]);
+  await screenshot(progress, "resubmitted-inspector");
+});
 
 for (const gap of [false, true]) test("automatic evidence recovery " + (gap ? "returns a material gap to the session" : "finishes unattended"), async ({ dashboard, daemon }) => {
   test.setTimeout(120_000);

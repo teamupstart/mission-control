@@ -257,7 +257,7 @@ test("a job runs on its own provider, and its neighbours do not move", () => {
   }
   // ...and the MODEL re-bases onto that provider, or the job spawns Codex with a Claude id.
   assert.equal(llmJobModel("goal").id, "gpt-6-luna");
-  assert.equal(llmJobModel("task-title").id, "claude-haiku-4-5");
+  assert.equal(llmJobModel("task-title").id, "claude-haiku-5-5");
 });
 
 test("an unset job resolves exactly as it did before any of this existed", () => {
@@ -468,6 +468,26 @@ test("every headless transport env var is documented where an operator would loo
  * `MISSION_CODEX_TRANSPORT` without saying what may be put in it, or which value holds when
  * nobody sets it, has documented that a knob exists and nothing an operator can act on.
  */
+test("voice-routing accepts operator model overrides and falls back to latest Haiku, Luna, or Hydrogen per provider", () => {
+  assert.deepEqual(llmJobModel("voice-routing", getLlmConfig(), "claude"), {
+    job: "voice-routing", id: "claude-haiku-5-5", source: "default", unsupported: null,
+  });
+  assert.deepEqual(llmJobModel("voice-routing", getLlmConfig(), "codex"), {
+    job: "voice-routing", id: "gpt-6-luna", source: "default", unsupported: null,
+  });
+  assert.deepEqual(llmJobModel("voice-routing", getLlmConfig(), "gemini"), {
+    job: "voice-routing", id: "gemini-4-hydrogen", source: "default", unsupported: null,
+  });
+  setLlmConfig({ models: { "voice-routing": "claude-sonnet-5" } });
+  assert.deepEqual(llmJobModel("voice-routing", getLlmConfig(), "claude"), {
+    job: "voice-routing", id: "claude-sonnet-5", source: "config", unsupported: null,
+  });
+  setLlmConfig({ models: { "voice-routing": "" } });
+  assert.deepEqual(llmJobModel("voice-routing", getLlmConfig(), "claude"), {
+    job: "voice-routing", id: "claude-haiku-5-5", source: "default", unsupported: null,
+  });
+});
+
 test("the readme names every transport value and which one ships as the default", () => {
   const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
   for (const value of [...CLAUDE_TRANSPORTS, ...CODEX_TRANSPORTS, ...GEMINI_TRANSPORTS]) {

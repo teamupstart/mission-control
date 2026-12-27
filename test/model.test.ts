@@ -11,6 +11,8 @@ import {
   modelLabel,
   parseContextWindowSize,
   providerModelDefault,
+  providerOwningModel,
+  voiceRoutingModelDefault,
 } from "../src/shared/model.ts";
 
 test("Claude catalog leads with current Fable and Opus while preserving older choices", () => {
@@ -31,6 +33,7 @@ for (const [id, label] of [
   ["claude-sonnet-5-5", "Sonnet 5.5"],
   ["claude-opus-5-6", "Opus 5.6"],
   ["claude-sonnet-5-6", "Sonnet 5.6"],
+  ["claude-haiku-5-5", "Haiku 5.5"],
 ] as const) {
   test(`${label} is selectable with Claude effort levels, long context and reported spend`, () => {
     assert.equal(MODEL_CATALOG.claude.find(choice => choice.id === id)?.label, label);
@@ -47,10 +50,22 @@ test("Claude 5.6 advisor compatibility follows the model families", () => {
   assert.equal(advisor.weakerThan("sonnet", "claude-opus-5-6"), true);
 });
 
-test("Claude deep calls default to Opus 5.5 while cheaper tiers stay unchanged", () => {
+test("Claude deep calls default to Opus 5.5 and cheap calls default to latest Haiku", () => {
   assert.equal(providerModelDefault("claude", "deep"), "claude-opus-5-5");
   assert.equal(providerModelDefault("claude", "balanced"), "claude-sonnet-5");
-  assert.equal(providerModelDefault("claude", "cheap"), "claude-haiku-4-5");
+  assert.equal(providerModelDefault("claude", "cheap"), "claude-haiku-5-5");
+  assert.equal(
+    providerModelDefault("claude", "cheap", { claude: ["claude-haiku-4-5-20251001", "claude-haiku-5-5-20261101", "claude-haiku-5-5"] }),
+    "claude-haiku-5-5",
+  );
+  assert.equal(
+    providerModelDefault("claude", "cheap", { claude: ["claude-haiku-5-5", "claude-haiku-5-6", "claude-haiku-6-0-preview"] }),
+    "claude-haiku-5-6",
+  );
+  const haiku55 = MODEL_CATALOG.claude.findIndex((choice) => choice.id === "claude-haiku-5-5");
+  const haiku45 = MODEL_CATALOG.claude.findIndex((choice) => choice.id === "claude-haiku-4-5");
+  assert.ok(haiku55 >= 0 && haiku45 === haiku55 + 1);
+  assert.equal(MODEL_CATALOG.claude[haiku45]?.hint, "previous-generation Haiku");
 });
 
 test("Codex defaults use the current model family at each workload tier", () => {
@@ -79,11 +94,36 @@ test("Codex deep and balanced defaults order visible Sol versions numerically", 
     }
   }
   assert.equal(providerModelDefault("codex", "cheap", live), "gpt-6-luna");
+  assert.equal(providerModelDefault("codex", "cheap", ["gpt-6-luna", "gpt-6.2-luna", "gpt-6.1-luna"]), "gpt-6.2-luna");
+  assert.equal(providerModelDefault("codex", "cheap", { codex: ["gpt-6-luna", "gpt-6.10-luna", "gpt-6.2-luna"] }), "gpt-6.10-luna");
   assert.deepEqual(guardProviderModel("codex", "gpt-5.6-sol", "deep", live), {
     id: "gpt-5.6-sol", unsupported: null,
   });
   assert.deepEqual(guardProviderModel("codex", "claude-sonnet-5", "deep", live), {
     id: "gpt-6.10-sol", unsupported: "claude-sonnet-5",
+  });
+});
+
+test("voiceRoutingModelDefault picks latest Haiku, Luna, or Hydrogen per provider", () => {
+  assert.equal(voiceRoutingModelDefault("claude"), "claude-haiku-5-5");
+  assert.equal(voiceRoutingModelDefault("codex"), "gpt-6-luna");
+  assert.equal(voiceRoutingModelDefault("gemini"), "gemini-4-hydrogen");
+  assert.equal(
+    voiceRoutingModelDefault("claude", { claude: ["claude-haiku-5-5", "claude-haiku-5-6"] }),
+    "claude-haiku-5-6",
+  );
+  assert.equal(
+    voiceRoutingModelDefault("codex", { codex: ["gpt-6-luna", "gpt-6.2-luna", "gpt-6.2-sol"] }),
+    "gpt-6.2-luna",
+  );
+  assert.equal(
+    voiceRoutingModelDefault("gemini", { gemini: ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4.5-hydrogen"] }),
+    "gemini-4.5-hydrogen",
+  );
+  assert.equal(providerOwningModel("gemini-4-hydrogen"), "gemini");
+  assert.deepEqual(guardProviderModel("claude", "gemini-4-hydrogen"), {
+    id: "claude-haiku-5-5",
+    unsupported: "gemini-4-hydrogen",
   });
 });
 

@@ -1084,9 +1084,12 @@ that was not on the card a confidence of 1.0.
    confidence below 0.98 leaves routing unsure. An error, timeout, malformed reply, or choice
    outside the offered values falls to the next rung with the time remaining.
 2. **The `voice-routing` job**, with thinking off and its own short system prompt, on the time
-   left. It runs on Codex (Luna, `gpt-6-luna`, floor 0.98) when every agent involved is a Codex
-   session, on Claude (Haiku) when every one is a Claude session, and otherwise on the provider
-   chosen for background jobs in **Settings > Models**. The Haiku rung is **off**: its retest
+   left. It runs on Codex (defaulting to latest Luna, `gpt-6-luna`, floor 0.98) when every agent
+   involved is a Codex session, on Claude (defaulting to latest Haiku, `claude-haiku-5-5`) when
+   every one is a Claude session, and otherwise on the provider chosen for **Voice routing** (or
+   background jobs) in **Settings > Models** (defaulting to latest Gemini Hydrogen,
+   `gemini-4-hydrogen`, on Gemini). The model can be overridden in **Settings > Models** or via
+   `MISSION_VOICE_ROUTING_MODEL`. The Haiku rung is **off**: its retest
    passed on accuracy and missed the five-second deadline once in 60 calls (see
    [the spike findings](voice-spike-findings.md#s7-addendum-haiku-retest)), so a sentence to
    Claude sessions skips this rung. Luna is never used in its place.

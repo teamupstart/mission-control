@@ -46,7 +46,10 @@ export class DictationFreshness {
     if (this.creditedMs > before) {
       for (const listener of Array.from(this.listeners)) {
         try { listener(this.creditedMs); }
-        catch { /* A consumer's deadline bookkeeping must not break playback. */ }
+        catch (error) {
+          // A consumer's deadline bookkeeping must not break playback; log content-free diagnostics only.
+          console.warn("[voice] dictation freshness listener failed:", error instanceof Error ? error.name : "unknown");
+        }
       }
     }
     return this.creditedMs;

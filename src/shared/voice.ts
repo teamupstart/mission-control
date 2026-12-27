@@ -1189,6 +1189,18 @@ export const VOICE_DICTATION_SEQ_HEADER = "x-voice-dictation-seq";
  * listener that stops reporting cannot hold speech back for longer.
  */
 export const VOICE_DICTATION_HANDOFF_GRACE_MS = 30_000;
+/**
+ * Request header beside the two above: how many Always-on phrases the operator has begun that the
+ * daemon has not received. It shares their sequence. Absent from a listener that does not report it.
+ */
+export const VOICE_SPEECH_OPEN_HEADER = "x-voice-speech-open";
+/**
+ * The longest one spoken reply waits, in total, for Always-on speech to settle. Counted once from
+ * when speech first held that reply back, so background noise cannot keep a reply from playing.
+ */
+export const VOICE_ALWAYS_ON_SPEECH_WAIT_MS = 30_000;
+/** Utterance request header, `1` on a phrase the listener ended because a reply took the speaker. */
+export const VOICE_CUT_OFF_HEADER = "x-voice-cut-off";
 export const VoiceListenerIdSchema = z.uuid();
 
 /** The values macOS reports for a media permission, which a Linux listener can also name. */

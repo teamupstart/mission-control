@@ -42,7 +42,9 @@ import {
   VOICE_CAPTURE_END_HEADER,
   VOICE_CAPTURE_START_HEADER,
   VOICE_DICTATION_OPEN_HEADER,
+  VOICE_CUT_OFF_HEADER,
   VOICE_DICTATION_SEQ_HEADER,
+  VOICE_SPEECH_OPEN_HEADER,
   VOICE_DRAINING_REVISIONS_HEADER,
   VOICE_STOP_LISTENING_HEADER,
   VOICE_FOCUS_UNCONFIRMED_HEADER,
@@ -649,7 +651,7 @@ export function registerVoiceRoutes(
     if (refusal) return refusal;
     // Before the long poll: a spoken reply waits for the dictation this reports.
     store.noteDictation(c.req.header(VOICE_LISTENER_ID_HEADER), c.req.header(VOICE_DICTATION_OPEN_HEADER),
-      c.req.header(VOICE_DICTATION_SEQ_HEADER));
+      c.req.header(VOICE_DICTATION_SEQ_HEADER), c.req.header(VOICE_SPEECH_OPEN_HEADER));
     const instance = c.req.header(VOICE_INSTANCE_HEADER);
     const current = store.directiveFor(instance);
     const signal = c.req.raw.signal;
@@ -711,7 +713,7 @@ export function registerVoiceRoutes(
       seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional() }).strict(), { strict: true });
     if (!parsed.ok) return parsed.res;
     store.noteDictation(c.req.header(VOICE_LISTENER_ID_HEADER), String(parsed.data.open),
-      parsed.data.seq === undefined ? undefined : String(parsed.data.seq));
+      parsed.data.seq === undefined ? undefined : String(parsed.data.seq), c.req.header(VOICE_SPEECH_OPEN_HEADER));
     return c.json({ accepted: true });
   });
   app.post("/voice/listener/onset-check", gate, limitBody, async c => {
@@ -803,6 +805,7 @@ type ListenerDropReason = z.infer<typeof ListenerDropSchema>["reason"];
 const NOT_SENT_WHILE_SPEAKING = `Not sent: this was heard while a spoken reply played. ${VOICE_RESEND_INSTRUCTION}`;
 // A declined push-to-talk message always keeps its words in Recently heard, so it points to resend.
 const NOT_SENT_DECLINED: string = VOICE_HOLD_KEPT_TEXT.released;
+const NOT_SENT_CUT_OFF = `Not sent: a spoken reply started before you finished. ${VOICE_RESEND_INSTRUCTION}`;
 const NOT_SENT_FOCUS_UNCONFIRMED = `Not sent: Mission Control could not confirm which field to type this into. ${VOICE_RESEND_INSTRUCTION}`;
 
 /** The Recently heard sentence for a hold the listener discarded. */
@@ -880,7 +883,7 @@ export function registerVoiceUtteranceRoutes(
         lastFocusLine = index;
         voiceStateStore.speech.open("confirmation", line, null);
       },
-    }, open => voiceStateStore.setCancelWindowOpen(open), deadlineUs => voiceStateStore.beginOnsetWindow(deadlineUs));
+    }, (open, ms) => voiceStateStore.setCancelWindowOpen(open, ms), deadlineUs => voiceStateStore.beginOnsetWindow(deadlineUs));
   // The subscriber runs synchronously inside finishFormCapture. The fresh
   // dictation probe wins even if the DOM focus report has not arrived yet.
   let finalHasEditor = false;
@@ -1212,7 +1215,8 @@ export function registerVoiceUtteranceRoutes(
     const onsetHeader = c.req.header(VOICE_SPEECH_START_HEADER);
     const onsetUs = onsetHeader === undefined ? undefined : Number(onsetHeader.trim() || NaN);
     const classify = (revision: string | undefined) =>
-      voiceStateStore.classifyUtterance(revision, releaseUs, receivedUtterance.capturedAt, { owner, startUs, onsetUs, endMs: end }, receivedUtterance.id);
+      voiceStateStore.classifyUtterance(revision, releaseUs, receivedUtterance.capturedAt, { owner, startUs, onsetUs, endMs: end,
+        cutOff: c.req.header(VOICE_CUT_OFF_HEADER) === "1" }, receivedUtterance.id);
     let disposition = classify(submitted);
     if (disposition.kind === "held") {
       await waitForDirective(voiceStateStore, disposition.revision, c.req.raw.signal);
@@ -1236,6 +1240,17 @@ export function registerVoiceUtteranceRoutes(
       } else {
         router.heard.record({ id, time: capturedAt, text, outcome: "ignored", matchedName: null,
           pauseMs: null, rule: "while-speaking", detail: "Heard while speaking" });
+      }
+    }
+    // An Always-on phrase the reply cut short, or one that ran past the handoff. Its words may be half a
+    // sentence, so they are kept for the operator to resend and never routed.
+    if (disposition.kind === "cut-off") {
+      voiceStateStore.invalidateFormCapture(submitted, Number(c.req.header(VOICE_FORM_ONSET_HEADER) ?? NaN) || onsetUs);
+      const { id, capturedAt, text } = corrected();
+      if (!voiceStateStore.spokenBeforeListeningStopped(capturedAt) && !router.heard.has(id)) {
+        console.warn(`[voice] kept an Always-on phrase a spoken reply cut off revision=${logToken(submitted)}`);
+        router.heard.record({ id, time: capturedAt, text, outcome: "ignored", matchedName: null,
+          pauseMs: null, rule: "cut-off", detail: NOT_SENT_CUT_OFF });
       }
     }
     if (disposition.kind === "rejected") {
@@ -1346,9 +1361,8 @@ export function registerVoiceUtteranceRoutes(
         c.header(VOICE_FOCUS_UNCONFIRMED_HEADER, "1");
         return c.json({ accepted: false });
       }
-      const current = voiceStateStore.directive();
       const authorized = heldBeforeRelease ? voiceStateStore.releasedCapture(release.revision)?.at === release.at
-        : current.capture && voiceStateStore.resolveCaptureRevision(submitted, current) === current.revision;
+        : voiceStateStore.acceptsAutomaticSpeech(owner, submitted, end);
       if (!authorized) {
         declined(corrected(), releaseUs, submitted, true);
         return c.json({ accepted: false });

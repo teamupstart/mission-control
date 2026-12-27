@@ -1139,6 +1139,27 @@ test("Always-on delivers an ordinary turn once on the fresh capture grant after 
   assert.equal(submitted.length, 1);
 });
 
+// A connected call decides itself when speech may overlap a reply, so neither hold that ordinary
+// Always-on listening puts on a reply may reach it (docs/voice.md#always-on-listening-and-spoken-replies).
+for (const hold of ["open Always-on speech", "an open Cancel window"] as const) {
+  test(`an Always-on conversation hands a reply over at once despite ${hold}`, async t => {
+    const { store, player, sourceKey, playback, headers } = await automaticSpeech(t);
+    if (hold === "open Always-on speech") store.noteDictation(headers["x-voice-listener-id"], "0", "1", "1");
+    else store.setCancelWindowOpen(true, 4000);
+    const reply = store.speech.open("announcement", "", null, {
+      eventKey: randomUUID(), priority: "interactive", kind: "reply", speaker: sourceKey,
+      voice: { engine: "neural", id: SPEAKER_VOICE_IDS[0]! }, conversation: playback.generation,
+      valid: () => true, render: () => "The build passed.",
+    });
+    assert.ok(reply);
+    await flush();
+    assert.equal(reply.state, "ready");
+    const pause = await player.poll();
+    assert.equal(pause.conversation.generation, playback.generation, "the call is still connected");
+    assert.equal(pause.conversation.leadIn.job, reply.id, "and its own lead-in carries speech across the pause");
+  });
+}
+
 test("Always-on drains a confirmed onset racing the speaker pause before acknowledging it", async t => {
   const { store, player, sourceKey, playback, speech, send, submitted, onsetUs, advance, captureRevision, endpoint, other, headers, server } =
     await automaticSpeech(t);

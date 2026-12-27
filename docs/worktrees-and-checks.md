@@ -96,7 +96,8 @@ such as `-2`. If Git refuses the branch, the task starts detached and the daemon
 workflow check's slot stays detached.
 
 The agent can keep this branch, rename it, or create its own. Moving to its own branch before it opens
-a pull request does not end the task. When the slot is returned, the branch is deleted only if it still
+a pull request does not end the task. The task records the branch it started on, so anything that needs
+the current branch reads the checkout. When the slot is returned, the branch is deleted only if it still
 points at the base commit and no checkout uses it. A branch that holds commits is kept.
 
 A slot never crosses a task boundary holding a branch. Reset detaches the checkout at the exact

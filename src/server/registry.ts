@@ -6792,6 +6792,11 @@ export class Registry extends EventEmitter {
       && openStackCreationsForEpisode(episode.episodeId, taskId, null).length === 0;
   }
 
+  /** Whether a session is detached or still on the branch its task started on, so its branch need not name its PR's. */
+  private onNoBranchOfItsOwn(s: Session): boolean {
+    return s.gitBranch === null || (!!s.task && isTaskStartingBranch(s.gitBranch, s.task.id));
+  }
+
   /** The session's branch once its work has settled on one, or null while the agent may yet pick it. */
   private settledBranch(s: Session): string | null {
     return s.prUrl === null && s.task && isTaskStartingBranch(s.gitBranch, s.task.id) ? null : s.gitBranch;
@@ -7687,11 +7692,12 @@ export class Registry extends EventEmitter {
       if (!taskHasRepository(s.task ?? {})) continue;
       let match = found.get(id) ?? null;
       const currentEpisode = sessionWorkEpisodeFor(id);
-      // A detached checkout has no branch for the branch poller to query. Preserve a link
+      // A detached checkout has no branch for the branch poller to query, and one still on its
+      // task's starting branch may have published from a branch it only named remotely. Preserve a link
       // that this session's current episode itself created or owns while by-URL polling tracks it.
       if (
         match === null &&
-        s.gitBranch === null &&
+        this.onNoBranchOfItsOwn(s) &&
         s.prUrl !== null &&
         currentEpisode !== null &&
         !currentEpisode.awaitingAgentRebind &&
@@ -8285,12 +8291,12 @@ export class Registry extends EventEmitter {
         target.taskIds,
         mergeCommitFor(target.episode.prUrl),
       );
-      // Keep a live detached session's card chip in step when the by-URL path lands its merge.
+      // Keep the card chip of a live session with no branch of its own in step when the by-URL path lands its merge.
       const live = this.sessions.get(target.episode.sessionId);
       const liveEpisode = live ? sessionWorkEpisodeFor(live.id) : null;
       if (
         live &&
-        live.gitBranch === null &&
+        this.onNoBranchOfItsOwn(live) &&
         liveEpisode?.episodeId === target.episode.episodeId &&
         liveEpisode.agentSessionId === target.episode.agentSessionId &&
         (live.prUrl !== target.episode.prUrl || live.prState !== "merged")

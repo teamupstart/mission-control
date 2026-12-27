@@ -6,6 +6,7 @@ import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs, { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
@@ -2874,6 +2875,29 @@ test("restore carries durable task attribution through session telemetry", async
     fake.restore();
     setTelemetryConfig({ enabled: false });
     resetSessionTelemetryForTesting();
+  }
+});
+
+test("restore reads the branch from the checkout, not the one the task started on", async () => {
+  const fake = withFakeDriver(async () => fakeHandle());
+  const registry = new Registry();
+  const own = tempDir("restore-own-branch-");
+  execFileSync("git", ["init", "-b", "fix/own-branch"], { cwd: own, stdio: "ignore" });
+  const cases = { "own-branch": own, "gone-tree": "/wt/restore-branch-gone" };
+  for (const [name, cwd] of Object.entries(cases)) {
+    registry.upsertTask(mkTask({ id: name, status: "running", sessionId: `sdk:${name}`, repoRoot: cwd,
+      worktreePath: cwd, branch: `harness/work-${name}` }));
+    upsertSdkSession({ id: `sdk:${name}`, agent: "claude", agentSessionId: `conversation-${name}`, cwd, taskId: name,
+      model: null, effort: null, permissionMode: null, status: "suspended", turnInProgress: false });
+  }
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  try {
+    await supervisor.restore();
+    assert.equal(registry.getSession("sdk:own-branch")?.gitBranch, "fix/own-branch");
+    assert.equal(registry.getSession("sdk:gone-tree")?.gitBranch, "harness/work-gone-tree", "nothing to read falls back to the record");
+  } finally {
+    await supervisor.stopAll();
+    fake.restore();
   }
 });
 

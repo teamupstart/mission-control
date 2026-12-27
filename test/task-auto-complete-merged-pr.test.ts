@@ -153,23 +153,26 @@ async function settleTicks(): Promise<void> {
   for (let i = 0; i < 10; i++) await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
-test("detached-checkout created PR stays tracked, polls by URL, waits while working, and auto-completes when idle", async () => {
+for (const where of ["detached", "starting-branch"] as const) {
+test(`${where} checkout created PR stays tracked, polls by URL, waits while working, and auto-completes when idle`, async () => {
   applyFeatureFlagIntent({ kind: "flag", id: "managed-session-completion", enabled: false });
   setShippingConfig({ closeSessionAfterMerge: false });
-  const { dir } = makeGitRepo("detached-idle", { detached: true });
+  // Published from a branch the agent named only on the remote, so the checkout never left where it started.
+  const gitBranch = where === "detached" ? null : "harness/auto-complete-test-task-branch";
+  const { dir } = makeGitRepo(`${where}-idle`, gitBranch ? { branch: gitBranch } : { detached: true });
   const registry = new Registry();
   const tasks = new TaskManager(registry);
-  const id = "sdk:detached-idle";
-  const taskId = "task-detached-idle";
-  const prUrl = "https://github.com/example/repo/pull/501";
+  const id = `sdk:${where}-idle`;
+  const taskId = where === "detached" ? "task-detached-idle" : "branch-idle";
+  const prUrl = `https://github.com/example/repo/pull/${where === "detached" ? 501 : 551}`;
 
   registry.registerSdkSession({
     id,
     agent: "claude",
     name: "Detached worker",
     cwd: dir,
-    agentSessionId: "native-detached-idle",
-    gitBranch: null,
+    agentSessionId: `native-${where}-idle`,
+    gitBranch,
   });
   registry.applyDriverEvent(id, { kind: "state", state: "working", activity: "Opening PR" });
   registry.upsertTask(baseTask({ id: taskId, sessionId: id, repoRoot: dir, worktreePath: dir }));
@@ -195,7 +198,7 @@ test("detached-checkout created PR stays tracked, polls by URL, waits while work
   assert.equal(
     registry.getSession(id)?.prUrl,
     prUrl,
-    "reconcilePrs preserves the detached session's created PR while open",
+    "reconcilePrs preserves the session's created PR while open",
   );
   assert.equal(registry.getTask(taskId)?.status, "running");
 
@@ -220,6 +223,7 @@ test("detached-checkout created PR stays tracked, polls by URL, waits while work
   assert.ok(registry.getTask(taskId)?.outcome?.includes(prUrl));
   await tasks.stop();
 });
+}
 
 test("detached-checkout departed session auto-completes when its created PR merges later", async () => {
   applyFeatureFlagIntent({ kind: "flag", id: "managed-session-completion", enabled: false });
@@ -736,6 +740,18 @@ test("Shipping YOLO merge records observedState=MERGED, PrUrlPollState.clear res
     gitBranch: null,
   });
   assert.equal(await mergedPublicationCoversCheckout(reg.getSession("sdk:yolo-detached")!, detachedPrUrl), true);
+
+  // A checkout still on its task's starting branch published the same way, under another name.
+  const starting = "harness/pushed-elsewhere-branch";
+  execFileSync("git", ["switch", "-c", starting], { cwd: detached.dir, stdio: "ignore" });
+  const attached = { ...reg.getSession("sdk:yolo-detached")!, gitBranch: starting };
+  const task = { id: "branch-pushed" } as NonNullable<typeof attached.task>;
+  assert.equal(await mergedPublicationCoversCheckout({ ...attached, task }, detachedPrUrl), true);
+  assert.equal(await mergedPublicationCoversCheckout({ ...attached, task: { ...task, id: "someone-else" } }, detachedPrUrl), false,
+    "another task's starting branch proves nothing");
+  assert.equal(await mergedPublicationCoversCheckout({ ...attached, task, gitBranch: null }, detachedPrUrl), false,
+    "the checkout must still be where the session was");
+  execFileSync("git", ["switch", "--detach"], { cwd: detached.dir, stdio: "ignore" });
 
   writeFileSync(join(detached.dir, "dirty.txt"), "uncommitted\n");
   assert.equal(await mergedPublicationCoversCheckout(reg.getSession("sdk:yolo-detached")!, detachedPrUrl), false);

@@ -231,7 +231,7 @@ import { collectNativeLocalWork, type NativeReturnRetention, holdsOnlyNativeLeas
 import { preserveDisposableIgnored } from "./worktrees/disposable-ignored.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { gitInfo } from "./util/git.ts";
-import { startTaskBranch, taskShortId } from "./git/task-branch.ts";
+import { isTaskStartingBranch, startTaskBranch, taskShortId } from "./git/task-branch.ts";
 import {
   grillFirstMissionMcpTools,
   kindMissionMcpRequirement,
@@ -1219,9 +1219,11 @@ export async function mergedPublicationCoversCheckout(session: Session, url: str
   const parsed = parsePrUrl(url);
   const pr = parsed ? getInspectorPr(parsed.key) : null;
   const merged = pr?.observedState === "MERGED" || pr?.mergedAt != null;
-  const detached = session.gitBranch === null;
+  // A detached checkout, or one still on its task's starting branch, can have published under
+  // another name. The tree is the proof there; a branch the agent chose must also match.
+  const ownBranch = session.gitBranch !== null && !(session.task && isTaskStartingBranch(session.gitBranch, session.task.id));
   if (!session.cwd || !pr?.repoRoot || !merged || !pr.observedHeadSha
-    || (!detached && (!pr.headRefName || pr.headRefName !== session.gitBranch))) return false;
+    || (ownBranch && pr.headRefName !== session.gitBranch)) return false;
   const git = (root: string, args: string[]) => exec("git", ["-C", root, ...args]);
   const [localRepo, adoptedRepo, status, headTree, mergedTree, branch] = await Promise.all([
     git(session.cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
@@ -1233,7 +1235,7 @@ export async function mergedPublicationCoversCheckout(session: Session, url: str
   ]);
   const matches = localRepo.code === 0 && adoptedRepo.code === 0
     && realpathSync(localRepo.stdout.trim()) === realpathSync(adoptedRepo.stdout.trim())
-    && branch.code === 0 && (detached ? branch.stdout.trim() === "" : branch.stdout.trim() === pr.headRefName)
+    && branch.code === 0 && branch.stdout.trim() === (session.gitBranch ?? "")
     && status.code === 0 && !status.stdout.trim()
     && headTree.code === 0 && headTree.stdout.trim() === mergedTree;
   if (!matches) return false;

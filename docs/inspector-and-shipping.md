@@ -21,24 +21,38 @@ head saying the pull request is safe to merge.
 
 ### Completion and status
 
-An Inspector completion gate waits for the exact commit the workflow reviewed and every
-Inspector finding to be resolved. Captured short commit IDs are resolved in the bound repository
-before comparison with GitHub's full ID. A genuinely different PR head without accepted
-post-review repair proof requires a fresh workflow submission; the gate shows both expected and
-observed commits instead of implying a review is still running. Existing waiting gates use the
-same normalization after restart.
+The Pull Request action and the Inspector gate answer different questions. A final action
+verifies that the right PR published the Persona-reviewed tree. Inspector checks the **current
+head**. The gate can recover the same open PR in the same repository from its adoption ledger
+if the session loses its PR association. A stacked base is eligible.
 
-If the session has lost its PR association, the gate and **Check again** use the completed
-Pull Request action's recorded PR. The gate pins it when the Inspector ledger still shows
-it open in the same repository at the exact submitted commit. A stacked base is eligible.
-The gate then waits for a fresh Inspector observation and the required review.
+With `inspector_only`, a verified opening lets the gate follow later pushes, even while a review
+or repair round is in progress. The gate checks the current PR, source repository, head, tree
+and intended base branch. A new commit on that base branch is allowed. If the base changes
+during a read or the result conflicts with Inspector's reviewed base, the gate waits for fresh
+proof. A clean review of a superseded head cannot clear a newer one.
 
-When a PR action publishes edits made after review, the Persona pass applies only to the original
-reviewed tree. Under an `inspector_only` completion policy (such as No-Mistakes Review),
-publication handoff and the final Inspector gate can accept and record attributable post-review
-repairs without another full Persona round - including repairs pushed before the Pull Request
-action returns, and even while CI or GitHub Inspector is still pending or failing - when fresh
-remote proof establishes all of the following:
+The gate records the opening and the current head separately in `postReviewRepair`. **Runs**
+and the [PR note](workflows.md#repairs-pushed-after-review) identify the later changes as
+unreviewed by Personas. A merge of main, review fix or test change needs no explanation from
+CI or a posted finding. The same rule applies to larger changes. Local Inspector cannot clear
+a changed tree. GitHub Inspector findings remain actionable throughout the wait.
+
+For these later pushes, the gate requires all of the following before completion.
+
+- The pinned PR is still open at the verified head and current base.
+- GitHub CI is passing on that head.
+- Inspector has reviewed that head. All pages of GitHub review threads have been checked
+  and every Inspector finding is resolved. Live mode also requires a confirmed clean review.
+  A human can resolve individual threads on GitHub while other findings remain open.
+
+The explicit `restart_workflow` policy retains its fresh-review requirement for changed content.
+With no completion policy the workflow ends at publication. Shipping still considers the live PR.
+
+**When attribution is still required.** Downstream workflow stages consume the published head.
+Gates without a verified final publication also retain the earlier repair checks. Captured
+short commit IDs are resolved in the bound repository before comparison with GitHub's full ID.
+For an Inspector-only repair on this path, remote evidence must establish each of the following.
 
 - the first PR push for that review matched the original Persona-reviewed tree (for a newly opened
   PR, proving the reviewed head was still current when the PR opened);
@@ -68,18 +82,8 @@ remote proof establishes all of the following:
   commit from publication into the final gate for both unchanged and repaired handoffs, and
   preserving `verifiedBaseSha` across attempts and temporary proof outages).
 
-Recording `postReviewRepair` establishes repair attribution and preserves Persona provenance on the
-original reviewed tree; it does not complete the final gate on its own. While CI is still pending
-or failing or Inspector has open findings, the gate keeps open findings actionable under
-`inspector_only` and waits on the repaired head. The final gate completes on that repaired head
-only when fresh remote proof additionally confirms:
-
-- the pinned PR remains open on the verified head and unchanged base;
-- GitHub CI is green (`passing`) on the current head; and
-- GitHub Inspector is clean on the current head (with verified complete paginated GitHub
-  review-thread state, zero open Inspector threads, and a confirmed Live clean review when Live;
-  human-resolved GitHub threads on the exact posting are reconciled individually on both unchanged
-  and repaired heads while keeping any still-open findings actionable).
+These older repairs still require passing CI, verified threads and current-head Inspector
+review before the run completes.
 
 For Inspector finding attribution, Mission Control stores monotonic per-posting witness timestamps
 (`first_resolved_at`, `open_verified_until`, and `witness_comment_url`) in its Inspector ledger.
@@ -99,19 +103,7 @@ witness) is available. Because GitHub's `PullRequestReviewThread` API exposes on
 an unobserved external resolve-then-reopen between polls from a continuously open thread at the
 next poll.
 
-Open Inspector findings on an attributable post-review repair head stay actionable under
-`inspector_only` rather than inheriting `restart_workflow`, and the gate verifies the newly pushed
-repaired head again against the same fresh PR, head, base, green CI, and clean Inspector proof.
-The gate records `postReviewRepair` provenance separately from the Persona-reviewed tree and never
-claims later edits received Persona review (and Local Inspector never matches a changed tree). This
-intentionally accepts the Persona coverage gap on attributable CI and Inspector repairs.
-
-When Pull Request ends a workflow with no completion policy (such as Bug Fix Review), the
-run finishes on the verified publication. Later pushes and PR discussions are separate from
-that workflow result. Shipping and any independent Inspector review still use the current head. See
-[repairs pushed after review](workflows.md#repairs-pushed-after-review).
-
-At an Inspector gate, when a changed tree has no verified post-review repair provenance, unproven initial matches,
+Without a verified final publication, unproven initial matches,
 unexplained edits, `restart_workflow` policies, and missing or stale attribution proof hold as
 `reviewed_tree_changed`. Once a repair head has already been verified (`postReviewRepair` is
 recorded), a proof outage (`stale_or_missing_proof`) or transient base, CI, thread, or readback

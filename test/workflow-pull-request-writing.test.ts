@@ -60,7 +60,6 @@ function fakeGithubReadback(t: TestContext) {
   const binary = join(directory, "gh");
   const response = join(directory, "response.json");
   const publicationResponse = join(directory, "publication.json");
-  const publicationHeld = join(directory, "hold-publication-response");
   const branchMatches = join(directory, "branch-matches.json");
   const defaultBranch = join(directory, "default-branch.json");
   const baseMatches = join(directory, "base-matches.json");
@@ -102,7 +101,6 @@ for arg do
 done
 while test -f '${held}'; do sleep 0.02; done
 if test "$readback" -gt 1 && test -f '${publicationResponse}'; then
-  while test -f '${publicationHeld}'; do sleep 0.02; done
   exec cat '${publicationResponse}'
 fi
 if test -f '${response}.pr-'"$number"; then
@@ -143,10 +141,6 @@ cat '${response}'
     holdResponse() {
       writeFileSync(held, "");
       return () => rmSync(held, { force: true });
-    },
-    holdPublicationResponse() {
-      writeFileSync(publicationHeld, "");
-      return () => rmSync(publicationHeld, { force: true });
     },
     calls() {
       return readFileSync(calls, "utf8").split("\n").filter(Boolean);
@@ -1100,7 +1094,8 @@ test("signed publication adopts a remote-only PR head with the reviewed tree des
   assert.equal(git(checkout, "rev-parse", "HEAD"), reviewedHead);
 });
 
-for (const { name, number, legacy, replacement } of [
+for (const { name, number, legacy, replacement, gated } of [
+  { name: "signed gated handoff reuses the opening of an existing PR and returns the unreviewed range for its note", number: 2696, gated: true },
   { name: "signed final publication survives a post-green session push and a parked publisher without another review", number: 2691 },
   { name: "a parked publisher with a base-only publication receipt recovers after restart without crediting a new head", number: 2693, legacy: true },
   { name: "signed final publication follows a verified replacement after the first PR closes unmerged", number: 2695, replacement: true },
@@ -1124,6 +1119,7 @@ for (const { name, number, legacy, replacement } of [
   let repairReads = 0;
   const h = await harness(`signed-post-green-push-${number}`, {
     checkout, pullRequest: true, realLedger: true, repositoryHeadOid: head,
+    inspector: gated, inspectorFindingsPolicy: "inspector_only",
     readPostReviewRepairEvidence: async () => { repairReads++; return null; },
   });
   t.after(() => h.stop());
@@ -1131,13 +1127,18 @@ for (const { name, number, legacy, replacement } of [
   const fixture = await prCreationFixture(h.registry, checkout, { workflows: h.manager, port });
   t.after(() => fixture.close());
   const { scope } = bindReview(h);
+  const url = `https://github.com/owner/repo/pull/${number}`;
+  if (gated) {
+    const before = Date.now() - 60_000;
+    assert.ok(adoptPr(url, { sessionId: h.sessionId, cwd: checkout, repoRoot: checkout }, "hook", before));
+    updateInspectorPr(`owner/repo#${number}`, { observedHeadSha: head, observedState: "OPEN", headRefName: "feature", observedAt: before }, before);
+  }
   const runId = await runToAction(h);
   const attemptId = waitingActionAttemptId(h, runId);
   await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "delivered"), "no PR action");
   h.reportWorking();
   await h.manager.sweepSessionActions(SETTLED());
   const client = await fixture.connect(signedWorkflowLocator(t, h));
-  const url = `https://github.com/owner/repo/pull/${number}`;
   const publish = (pullRequestUrl = url) => client.callTool({ name: "get_pull_request_writing", arguments: {
     ...scope, operation: "publish", pullRequestUrl,
   } });
@@ -1167,7 +1168,10 @@ for (const { name, number, legacy, replacement } of [
   write(pushed, "unrelated");
   assert.equal((await publish()).isError, true, "publication never authorizes an unintended base");
   write(pushed);
-  assert.notEqual((await publish()).isError, true);
+  const updated = await publish();
+  assert.notEqual(updated.isError, true);
+  if (!legacy) assert.ok(JSON.stringify(updated.content).includes(
+    `Changes after ${head.slice(0, 12)} through ${pushed.slice(0, 12)} are unreviewed by Personas.`));
   assert.equal(repairReads, 0, "later pushes need no CI or comment attribution");
   assert.equal((await publish("https://github.com/owner/repo/pull/2692")).isError, true, "another PR cannot use this receipt");
   assert.equal(h.store.listEvents(runId).filter(e => e.kind === "pull_request_adoption_verified").length, replacement ? 2 : 1);
@@ -1179,12 +1183,16 @@ for (const { name, number, legacy, replacement } of [
   github.fail();
   await h.manager.sweepSessionActions(SETTLED());
   await h.settle();
-  assert.equal(h.store.getRun(runId)?.status, "completed");
+  if (gated) {
+    assert.ok(h.store.listEvents(runId).some(e => e.kind === "inspector_gate_entered"));
+    assert.notEqual(h.store.getRun(runId)?.status, "completed");
+  } else assert.equal(h.store.getRun(runId)?.status, "completed");
   assert.equal(h.store.runSummary(runId)?.round, 1);
   assert.equal(h.injected.length, 1);
   assert.ok(h.registry.getBlocker(h.sessionId));
   assert.partialDeepStrictEqual(h.store.getAttempt(attemptId), { state: "completed", output: {
-    expectation: { pullRequestUrl: url, expectedHeadOid: legacy ? null : head, acceptedContentTreeOid: tree }, warnings: [],
+    expectation: { pullRequestUrl: url, expectedHeadOid: legacy ? null : head, acceptedContentTreeOid: tree,
+      ...(!legacy ? { unreviewedHeadOid: pushed } : {}) }, warnings: [],
   } });
 });
 
@@ -1884,7 +1892,7 @@ test("GitHub verifies identity and accepts text-only proof without an image (#25
   write({ ...current, headRefOid: "b".repeat(40) });
   assert.deepEqual(await readPullRequestPublication(checkout, url, source, { kind: "default" }),
     { kind: "failed", detail: "GitHub could not confirm the reviewed repository and head of the pull request.",
-      observation: { headOid: "b".repeat(40), state: "OPEN" } });
+      observation: { headOid: "b".repeat(40), state: "OPEN", baseRefName: "main" } });
 });
 
 for (const [index, [name, reviewedOn]] of ([
@@ -2040,8 +2048,15 @@ for (const [index, [scenario, name]] of ([
     github.writeBranchMatches([{ url, state: "OPEN" }]);
     github.write(adoptsMovedHead ? { ...pr, headRefOid: movedHead,
       commits: { nodes: [{ commit: { oid: movedHead, tree: { oid: reviewedTree } } }] } } : pr);
-    // The second GitHub read confirms publication. Hold its response when
-    // modeling a newer observation of the same PR during that read.
+    // Branch discovery verifies the opening in one read. A hook and poll only
+    // identify the candidate, so exercise read-back races without a receipt.
+    const needsReadback = inspector && !adoptsMovedHead;
+    assert.equal(getInspectorPr(key), null);
+    if (needsReadback) {
+      const now = Date.now();
+      assert.ok(adoptPr(url, { sessionId: h.sessionId, cwd: checkout, repoRoot: checkout }, "hook", now));
+      updateInspectorPr(key, { observedHeadSha: adoptedHead, observedState: "OPEN", headRefName: "feature", observedAt: now }, now);
+    }
     const readHead = readAdoptedHead ? adoptedHead : movedHead;
     const readTree = readAdoptedHead ? reviewedTree : movedTree;
     const headCommit = {
@@ -2055,15 +2070,15 @@ for (const [index, [scenario, name]] of ([
         body: scenario === "changed-comment" ? "Changed verification notes." : candidate.comment,
       }], pageInfo: { hasNextPage: false, endCursor: null } },
     };
-    github.writePublication(publicationResponse);
-    assert.equal(getInspectorPr(key), null);
+    if (needsReadback) github.write(publicationResponse);
+    else github.writePublication(publicationResponse);
     const reads = () => github.calls().filter(call => call.startsWith("api graphql")).length;
     const newerObservation = readAdoptedHead || staleHeadMismatch || scenario === "newer-poll" || scenario === "newer-inspection";
-    const release = newerObservation ? github.holdPublicationResponse() : null;
+    const release = newerObservation ? github.holdResponse() : null;
     try {
       assert.equal(h.manager.retry(runId, { requestId: "recheck-before-head-moves", nodeAttemptId: attemptId }, SETTLED()).ok, true);
       if (release) {
-        await waitFor(() => reads() === 2, "publication read-back did not start");
+        await waitFor(() => reads() === 1, "publication read-back did not start");
         // The newer observation can supersede either the adopted head or a replacement commit.
         const observedAt = Date.now();
         if (inspectorSawClosure) {
@@ -2086,9 +2101,11 @@ for (const [index, [scenario, name]] of ([
       release?.();
     }
     await h.settle();
-    if (!adoptsMovedHead) assert.equal(reads(), final ? 1 : 2);
+    // A changed tree also starts an opening-history lookup before the poll supersedes it.
+    const expectedReads = staleHeadMismatch ? 2 : 1;
+    assert.equal(reads(), expectedReads);
     assert.partialDeepStrictEqual(getInspectorPr(key), {
-      source: "workflow", observedHeadSha: adoptsMovedHead ? movedHead : adoptedHead,
+      source: needsReadback ? "hook" : "workflow", observedHeadSha: adoptsMovedHead ? movedHead : adoptedHead,
       state: inspectorSawClosure ? "closed" : "open",
     });
     assert.equal(h.store.runSummary(runId)?.round, original.round);
@@ -2114,11 +2131,11 @@ for (const [index, [scenario, name]] of ([
       assert.deepEqual(h.store.listSubmissions(runId), [original]);
       if (staleClosure || staleHeadMismatch || missingExactTree) {
         const expectedHeadOid = missingExactTree ? movedHead : adoptedHead;
-        github.writePublication({ ...publicationResponse, state: "OPEN", headRefOid: expectedHeadOid, commits: { nodes: [{ commit: {
+        github.write({ ...publicationResponse, state: "OPEN", headRefOid: expectedHeadOid, commits: { nodes: [{ commit: {
           oid: expectedHeadOid, tree: { oid: reviewedTree },
         } }] } });
         await h.manager.sweepSessionActions(SETTLED());
-        assert.equal(reads(), 3);
+        assert.equal(reads(), expectedReads + 1);
         assert.equal(h.store.getRun(runId)?.status, "waiting_for_inspector");
         assert.partialDeepStrictEqual(h.store.getAttempt(attemptId), {
           state: "completed", output: { expectation: { pullRequestUrl: url, expectedHeadOid, acceptedContentTreeOid: reviewedTree } },

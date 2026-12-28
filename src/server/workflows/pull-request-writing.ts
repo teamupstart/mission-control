@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import {
-  PullRequestReviewBaseSchema,
+  PullRequestReviewBaseSchema, unreviewedPushNote,
   type PullRequestPublicationScope, type PullRequestReviewBase, type PullRequestWritingReadSchema,
   type PullRequestWritingReadResultSchema,
 } from "@shared/pull-request-writing.ts";
@@ -62,6 +62,7 @@ interface PublicationHandoff {
   submission: WorkflowSubmission;
   deliveryId: string;
   finalPublication: boolean;
+  inspector: boolean;
   deliveredAt: number;
 }
 
@@ -110,9 +111,9 @@ function snapshotBase(submission: WorkflowSubmission): PullRequestReviewBase | u
   return base.data;
 }
 
-/** No downstream work consumes the published head, including an Inspector completion gate. */
+/** Inspector runs after End. Only a downstream graph node needs a new workflow snapshot. */
 export function publicationEndsWorkflow(version: WorkflowVersion, nodeId: string): boolean {
-  return version.completionPolicy.kind === "none" && sessionActionContinuationReachesOnlyEnd(version.graph, nodeId);
+  return sessionActionContinuationReachesOnlyEnd(version.graph, nodeId);
 }
 
 export function workflowPreparesPullRequest(version: WorkflowVersion): boolean {
@@ -153,19 +154,19 @@ export class WorkflowPullRequestWriting {
     private readonly readPublicationEvidence = readPostReviewRepairEvidence) {}
 
   /** Receipts in publication order for this delivery. Older receipts only pinned the base. */
-  *verifiedAdoptions(runId: string, deliveryId: string) {
+  *verifiedAdoptions(runId: string, deliveryId: string, requireHead = false) {
     for (const event of this.store.runEventsOfKind(runId, "pull_request_adoption_verified")) {
       const data = event.payload;
       if (!data || typeof data !== "object" || Array.isArray(data) || data.deliveryId !== deliveryId
         || typeof data.prKey !== "string") continue;
       const baseSha = typeof data.baseSha === "string" && FULL_SHA.test(data.baseSha) ? data.baseSha : null;
       const headSha = typeof data.headSha === "string" && FULL_SHA.test(data.headSha) ? data.headSha : null;
-      if (headSha || baseSha) yield { prKey: data.prKey, headSha, baseSha, observedAt: event.timestamp };
+      if (headSha || (!requireHead && baseSha)) yield { prKey: data.prKey, headSha, baseSha, observedAt: event.timestamp };
     }
   }
 
-  verifiedAdoption(runId: string, deliveryId: string, prKey: string) {
-    for (const receipt of this.verifiedAdoptions(runId, deliveryId)) {
+  verifiedAdoption(runId: string, deliveryId: string, prKey: string, requireHead = false) {
+    for (const receipt of this.verifiedAdoptions(runId, deliveryId, requireHead)) {
       if (receipt.prKey.toLowerCase() === prKey.toLowerCase()) return receipt;
     }
     return null;
@@ -180,16 +181,17 @@ export class WorkflowPullRequestWriting {
   /** Discovery may lag PR creation. Recover only the publication the workflow was responsible for. */
   private async verifyOpening(input: {
     checkout: string; prUrl: string; prKey: string; repository: string; headSha: string;
-    base: PullRequestPublicationBase; baseSha: string | null; reviewedTreeOid: string; deliveredAt: number;
+    base: PullRequestPublicationBase; baseRefName: string | null; reviewedTreeOid: string; deliveredAt: number;
   }) {
     const evidence = await this.readPublicationEvidence({
       cwd: input.checkout, prUrl: input.prUrl, expectedHeadSha: input.headSha,
       actionDeliveredAt: input.deliveredAt, initialOnly: true,
     }).catch(() => null);
-    if (!evidence) return null;
+    if (!evidence || evidence.baseShaChangedDuringRead || !evidence.pr.baseSha || !FULL_SHA.test(evidence.pr.baseSha)) return null;
+    // Publication is tied to the intended branch. Its tip can advance between discovery and this read.
     return verifyInitialPublication({
       ...evidence, expectedPrKey: input.prKey, expectedRepository: input.repository, expectedHeadSha: input.headSha,
-      expectedBase: input.base, expectedBaseRefName: null, expectedBaseSha: input.baseSha,
+      expectedBase: input.base, expectedBaseRefName: input.baseRefName,
       reviewedTreeOid: input.reviewedTreeOid, actionDeliveredAt: input.deliveredAt, minimumObservedAt: input.deliveredAt,
     });
   }
@@ -263,7 +265,7 @@ export class WorkflowPullRequestWriting {
     const attempt = delivery.nodeAttemptId && this.store.getAttempt(delivery.nodeAttemptId);
     const finalPublication = !!version && !!attempt && publicationEndsWorkflow(version, attempt.nodeId);
     return submission ? { scope, run, binding, submission, deliveryId: delivery.id,
-      deliveredAt: delivery.deliveredAt ?? submission.createdAt, finalPublication } : null;
+      deliveredAt: delivery.deliveredAt ?? submission.createdAt, finalPublication, inspector: version?.completionPolicy.kind === "inspector" } : null;
   }
 
   /** Resolve the latest delivered writing contract for this issued repository only. */
@@ -429,7 +431,8 @@ export class WorkflowPullRequestWriting {
   }
 
   async readback(binding: WorkflowBinding, submission: WorkflowSubmission, pinnedScope: PullRequestPublicationScope,
-    url: string, head: string | null, reviewedTree?: string | null, finalDeliveryAt?: number): Promise<PullRequestReadbackResult> {
+    url: string, head: string | null, reviewedTree?: string | null,
+    finalDelivery?: Pick<PublicationHandoff, "deliveredAt" | "inspector">): Promise<PullRequestReadbackResult> {
     const reviewedBase = snapshotBase(submission);
     const publication = this.publicationCheckout(binding, reviewedBase, pinnedScope);
     if (!publication) return { kind: "failed", detail: "The issued pull request checkout could not be recovered for this review." };
@@ -441,17 +444,27 @@ export class WorkflowPullRequestWriting {
     }
     const readStartedAt = Date.now();
     const result = await readPullRequestPublication(publication.scope.checkout, url, { repository, head }, publication.target.base, reviewedTree);
+    // A poll can name a commit before GitHub provides its tree. The poll alone
+    // cannot grant Inspector permission to follow later pushes.
+    if (finalDelivery?.inspector && reviewedTree && result.kind === "verified" && !result.headTreeOid) {
+      const tree = await resolveCommitTree(publication.scope.checkout, result.headOid).catch(() => null);
+      if (tree !== reviewedTree) {
+        return { kind: "unavailable", detail: "The reviewed pull request tree could not yet be verified." };
+      }
+      result.headTreeOid = tree;
+    }
     const target = parsePrUrl(url);
     let opening: PullRequestReadbackResult | undefined;
-    if (finalDeliveryAt !== undefined && target && reviewedTree && result.kind === "failed"
+    if (finalDelivery && target && reviewedTree && result.kind === "failed"
       && result.contentMismatch && result.observation?.state === "OPEN") {
       const proof = await this.verifyOpening({
         checkout: publication.scope.checkout, prUrl: url, prKey: target.key, repository,
-        headSha: result.observation.headOid, base: publication.target.base, baseSha: result.observation.baseSha ?? null,
-        reviewedTreeOid: reviewedTree, deliveredAt: finalDeliveryAt,
+        headSha: result.observation.headOid, base: publication.target.base, baseRefName: result.observation.baseRefName ?? null,
+        reviewedTreeOid: reviewedTree, deliveredAt: finalDelivery.deliveredAt,
       });
       if (proof?.kind === "published") {
         opening = { kind: "verified", state: "OPEN", headOid: proof.initialHeadSha, headTreeOid: reviewedTree, observedAt: proof.observedAt,
+          unreviewedHeadOid: result.observation.headOid,
           ...(proof.baseSha ? { baseSha: proof.baseSha } : {}) };
       } else if (!proof || proof.reason === "stale_or_missing_proof" || proof.reason === "head_changed") {
         opening = { kind: "unavailable", detail: "The original pull request publication could not yet be verified." };
@@ -529,7 +542,7 @@ export class WorkflowPullRequestWriting {
 
   /** An externally opened PR can join the adoption ledger only after the handoff proves its target. */
   private async verifyExistingPullRequest(session: Session, handoff: PublicationHandoff,
-    policy: PublicationAdoptionPolicy): Promise<PublicationHandoff & { adoptedPullRequestKey: string; verifiedBaseSha: string | null }> {
+    policy: PublicationAdoptionPolicy): Promise<PublicationHandoff & { adoptedPullRequestKey: string; verifiedBaseSha: string | null; reviewNote?: string }> {
     const refuse = () => new PullRequestPublicationError("The existing pull request could not be verified on this handoff's reviewed repository, head, and intended base.");
     const { run, binding, submission, scope } = handoff;
     const repoSlot = scope.repoSlot;
@@ -569,7 +582,7 @@ export class WorkflowPullRequestWriting {
       || !publicationRepositoryMatches(repository, pr)
       || !publicationBaseMatches(intendedBase, pr.baseRefName, pr.defaultBranch)) throw refuse();
     const reviewedTreeOid = workflowPublicationTree(context.data.evidence);
-    const receipt = handoff.finalPublication && this.verifiedAdoption(run.id, handoff.deliveryId, target.key);
+    const receipt = handoff.finalPublication && this.verifiedAdoption(run.id, handoff.deliveryId, target.key, handoff.inspector);
     const checkoutAtPrHead = pr.headSha === checkoutHead.headOid;
     let publishedHead = pr.headSha;
     let verified = !!receipt || (checkoutAtPrHead
@@ -579,12 +592,12 @@ export class WorkflowPullRequestWriting {
     if (!verified && reviewedTreeOid && handoff.finalPublication) {
       const opening = await this.verifyOpening({
         checkout: scope.checkout, prUrl, prKey: target.key, repository, headSha: pr.headSha,
-        base: intendedBase, baseSha: verifiedBaseSha, reviewedTreeOid, deliveredAt: handoff.deliveredAt,
+        base: intendedBase, baseRefName: pr.baseRefName ?? null, reviewedTreeOid, deliveredAt: handoff.deliveredAt,
       });
       if (opening?.kind === "published") {
         verified = true;
         publishedHead = opening.initialHeadSha;
-        verifiedBaseSha ??= opening.baseSha;
+        verifiedBaseSha = opening.baseSha;
       }
     } else if (!verified && reviewedTreeOid && this.verifyPostReviewRepair
       && (checkoutAtPrHead || await checkoutMatchesReviewedHead(scope.checkout, context.data.evidence, checkoutHead.headOid))) {
@@ -637,7 +650,10 @@ export class WorkflowPullRequestWriting {
       this.recordAdoption(run.id, handoff.deliveryId, target.key, verifiedBaseSha,
         handoff.finalPublication ? publishedHead : undefined);
     }
-    return { ...current, adoptedPullRequestKey: target.key, verifiedBaseSha };
+    const opening = receipt ? receipt.headSha : publishedHead;
+    const reviewNote = handoff.finalPublication && opening && opening !== pr.headSha
+      ? unreviewedPushNote(opening, pr.headSha) : undefined;
+    return { ...current, adoptedPullRequestKey: target.key, verifiedBaseSha, reviewNote };
   }
 
   /** Resolve a sole branch candidate, then verify the delivered publication contract. */
@@ -670,8 +686,11 @@ export class WorkflowPullRequestWriting {
       if (!handoff) throw new PullRequestPublicationError("No current reviewed pull request handoff was delivered for this repository.");
       const baseProblem = this.publicationBaseProblem(handoff);
       if (baseProblem) throw new PullRequestPublicationError(baseProblem);
+      let reviewNote: string | undefined;
       if (input.pullRequestUrl) {
-        handoff = await this.verifyExistingPullRequest(session, handoff, { kind: "session_request", url: input.pullRequestUrl });
+        const verified = await this.verifyExistingPullRequest(session, handoff, { kind: "session_request", url: input.pullRequestUrl });
+        handoff = verified;
+        reviewNote = verified.reviewNote;
       }
       const id = handoff.submission.id;
       const evidence = [
@@ -682,7 +701,8 @@ export class WorkflowPullRequestWriting {
           displayName, caption, sha256, inheritedFromRound: inheritedFrom?.round ?? null, availability,
         }));
       const publicationRequirements = handoff.submission.readiness?.criteria
-        .filter(item => item.deferredToAction === "pull_request").map(item => item.criterion);
+        .filter(item => item.deferredToAction === "pull_request").map(item => item.criterion) ?? [];
+      if (reviewNote) publicationRequirements.push("Include this note on the pull request and verify it on GitHub. " + reviewNote);
       return { ...result(resolvePullRequestWriting(), true), evidence,
         ...(publicationRequirements?.length ? { publicationRequirements } : {}) };
     }

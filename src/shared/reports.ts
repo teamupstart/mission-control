@@ -538,8 +538,10 @@ export function reportSession(
       const taskIds = new Set(residentRuns
         .filter((run) => run.profileId === report.author.residentProfileId)
         .map((run) => run.taskId));
-      const running = sessions.find((session) => session.state !== "exited"
-        && (session.id === report.sessionId || (session.task && taskIds.has(session.task.id))));
+      const up = sessions.filter((session) => session.state !== "exited");
+      // The session that filed it first, whatever order the two are listed in.
+      const running = up.find((session) => session.id === report.sessionId)
+        ?? up.find((session) => session.task && taskIds.has(session.task.id));
       return running ? { kind: "open", sessionId: running.id } : { kind: "resident-not-running" };
     }
   }

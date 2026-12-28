@@ -162,6 +162,21 @@ test("Open session on a resident's report shows the run that is up, even one tha
   assert.deepEqual(reportSession(report, [], []), { kind: "resident-not-running" });
 });
 
+test("a resident's replaced session that is still open is what its own report opens", () => {
+  const author = { key: "resident:steve", name: "Steve", residentProfileId: "steve" };
+  const report = mkReport({ id: "r-1", sessionId: "old-run", author, repository: "/ws" });
+  // Restart on new profile ends the old run but leaves its session open beside the new one.
+  const runs = [{ profileId: "steve", taskId: "t-new" }];
+  const replaced = session({ id: "old-run", task: mkTaskSummary({ id: "t-old" }) });
+  const current = session({ id: "new-run", task: mkTaskSummary({ id: "t-new" }) });
+  const own = { kind: "open", sessionId: "old-run" };
+  assert.deepEqual(reportSession(report, [current, replaced], runs), own);
+  assert.deepEqual(replyTarget(report, [current, replaced], runs), { kind: "live", sessionId: "old-run" });
+  // Once neither takes a message, the filing session still wins over list order.
+  const mute = { runtime: "terminal" as const, terminals: [] };
+  assert.deepEqual(reportSession(report, [{ ...current, ...mute }, { ...replaced, ...mute }], runs), own);
+});
+
 test("a report's header offers Open session, or says why there is none to open", async () => {
   const { createElement } = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");

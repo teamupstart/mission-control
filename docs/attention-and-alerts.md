@@ -217,7 +217,9 @@ The tool returns at once so the agent can carry on.
   **Dismiss**: one of those is how it leaves.
 - **Open session**, at the top right of a report, closes the inbox and shows the session that
   filed it, without marking the report read. A session that is running but cannot take a message
-  still has the button. A resident's report opens the run that is up now. With no running session
+  still has the button. It opens the session a reply would reach: for a resident, the session that
+  filed the report while that session can take a message, even after **Restart on new profile**
+  has replaced its run, and otherwise the run that is up now. With no running session
   the header reads **Session ended**, or **Not running** for a resident. A notice from Mission
   Control has no session and shows neither.
 - **Mark read** is an open report's default action. It leads the card's one row of controls as

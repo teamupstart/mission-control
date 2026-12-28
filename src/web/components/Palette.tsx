@@ -1,7 +1,7 @@
 import { featureAction, featureVisit, endFeatureVisit } from "../lib/experience.ts";
 import { isAchievementsPaletteTarget } from "../achievements/telemetry.ts";
 import { useEffect, useId, useRef, useState } from "react";
-import { Search } from "lucide-react";
+import { Check, Search } from "lucide-react";
 import {
   nextPaletteKind,
   PALETTE_KIND_INFO,
@@ -14,6 +14,7 @@ import {
 import { Icon } from "./Icon.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { WorkStreamDiamond, WorkStreamRing } from "./work-streams/palette.tsx";
 
 // The everything-palette: `⌘K` from anywhere, over the Library's assets, the Line's live
 // runs and ensembles, the missions that file work, and every setting - grouped as Jump to /
@@ -271,14 +272,32 @@ export function Palette({
                       onClick={() => activate(index)}
                     >
                       <span className="pal-row-icon" aria-hidden>
-                        <Icon icon={row.icon ?? info.icon} size="md" />
+                        {typeof row.swatchColor === "string" ? (
+                          <WorkStreamDiamond color={row.swatchColor} size={8} />
+                        ) : row.swatchColor === null ? (
+                          <WorkStreamRing size={9} />
+                        ) : (
+                          <Icon icon={row.icon ?? info.icon} size="md" />
+                        )}
                       </span>
                       <span className="pal-row-text">
                         <span className="pal-row-label">{row.title}</span>
-                        <span className={`pal-row-desc${row.attention ? " is-attention" : ""}`}>
-                          {row.detail}
-                        </span>
+                        {row.attentionPrefix && row.detail.startsWith(row.attentionPrefix) ? (
+                          <span className="pal-row-desc">
+                            <span className="pal-row-att">{row.attentionPrefix}</span>
+                            {row.detail.slice(row.attentionPrefix.length)}
+                          </span>
+                        ) : (
+                          <span className={`pal-row-desc${row.attention ? " is-attention" : ""}`}>
+                            {row.detail}
+                          </span>
+                        )}
                       </span>
+                      {row.checked && (
+                        <span className="pal-row-check" aria-label="Active filter">
+                          <Icon icon={Check} size="xs" />
+                        </span>
+                      )}
                       {row.switchOn !== undefined && (
                         <span className="pal-switch" data-on={row.switchOn ? "true" : "false"} aria-hidden />
                       )}

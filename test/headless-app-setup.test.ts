@@ -293,7 +293,10 @@ async function machine(version = "2.2.0", skills?: { enabled: boolean; rows: Rec
   };
   const app = makeApp(join(home, "apps"));
   const deps: HeadlessSetupDeps = {
-    setup: () => ({ env, runCache: {} }),
+    setup: () => ({
+      env, runCache: {},
+      serviceLaunchd: launchd({ uid: 501, run: async () => ({ code: 113, stdout: "", stderr: "" }) }),
+    }),
     loginPath: () => env.PATH!,
     home: () => home,
     app: () => ({ executable: app.executable, appRoot: app.appRoot }),
@@ -338,7 +341,7 @@ test("the readiness rows are the doctor's own results for the same machine, in m
       }
     }
     // The Mods can load and LaunchAgent rows are doctor's own checks too: a clean fake machine passes the
-    // mods checks, and no LaunchAgent is a warning that readiness reports as unknown.
+    // mods checks, and launchd confirms both jobs are absent.
     const rows = (await headlessReadiness(m.deps)).rows;
     for (const name of MODS_CHECK_NAMES) assert.equal(rows.find((r) => r.id === name)!.state, "ok", name);
     const foreman = rows.find((r) => r.id === "foreman-launch-agent")!;

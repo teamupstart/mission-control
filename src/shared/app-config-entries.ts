@@ -242,6 +242,7 @@ const workflowFields = {
   checksEnabled: "setting",
   skipPassedJudges: "setting",
   autoTrustRepos: "setting",
+  checkConcurrency: "setting",
 } satisfies Record<keyof WorkflowPolicy, AppConfigValueClass>;
 
 const taskSourcesFields = {

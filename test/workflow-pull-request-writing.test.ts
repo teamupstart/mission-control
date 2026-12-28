@@ -345,7 +345,7 @@ test("review accepts mapped evidence without PR writing and the publisher receiv
   assert.doesNotMatch(h.injected[0]!, /stage_pull_request_draft|exact candidate/);
 });
 
-test("a managed workflow edit requires the reviewed PR source branch, repository, and head", async t => {
+test("a managed workflow edit requires the reviewed PR repository and head, not its branch name", async t => {
   const checkout = tempDir("handoff-primary-");
   const otherCheckout = tempDir("handoff-sibling-");
   for (const [path, origin] of [[checkout, "git@github.com:Owner/Repo.git"], [otherCheckout, "https://github.com/owner/sibling.git"]] as const) {
@@ -413,7 +413,7 @@ test("a managed workflow edit requires the reviewed PR source branch, repository
       sessionId: session.id, cwd: checkout, repoRoot: checkout,
     }, "hook", now), true);
     updateInspectorPr(`Owner/Repo#${number}`, {
-      observedState: "OPEN", observedHeadRepository: "Owner/Repo", observedHeadSha: head,
+      observedState: "OPEN", observedHeadRepository: "Owner/Repo", observedHeadSha: number === 2 ? "b".repeat(40) : head,
       headRefName: branch, baseRefName: number === 1 ? "release" : "main", observedDefaultBranch: "main",
     }, now);
   }
@@ -429,6 +429,8 @@ test("a managed workflow edit requires the reviewed PR source branch, repository
     assert.match(denied.reason, /Refresh or restart/);
     updateInspectorPr("Owner/Repo#1", { observedHeadRepository: "Owner/Repo", observedHeadSha: head }, Date.now());
   }
+  assert.equal(await checkEdit(checkout, edit), null);
+  updateInspectorPr("Owner/Repo#1", { headRefName: "renamed-after-review" }, Date.now());
   assert.equal(await checkEdit(checkout, edit), null);
   const otherPr = await checkEdit(checkout, `MISSION_PR_WRITING_DIGEST=${staleDigest} ${edit.replace("/pull/1", "/pull/2")}`);
   assert.partialDeepStrictEqual(otherPr, { decision: "block" });
@@ -804,7 +806,9 @@ for (const [index, [scenario, name]] of ([
       assert.deepEqual(verificationCalls, [], "a lookup without a single open candidate must not start verification");
       if (scenario === "ambiguous" || pollerAmbiguous) assert.equal(getInspectorPr("owner/repo#3131"), null);
     } else {
-      assert.equal(verificationCalls.length, completes ? 2 : 1, "the action must verify the reported PR before deciding whether to adopt it");
+      // Content that differs from the review is adopted only as a proven repair, which is a second read.
+      const readsRepairProof = unreviewed || scenario === "remote-head-unconfirmed";
+      assert.equal(verificationCalls.length, completes || readsRepairProof ? 2 : 1, "the action must verify the reported PR before deciding whether to adopt it");
       assert.ok(github.calls().some(call => call.endsWith(` number=${number}`)));
     }
     if (closesInFlight || cachedClosure) {
@@ -922,12 +926,13 @@ for (const kind of ["stacked", "non-stacked"] as const) {
         baseRefName: "main", stack: { taskId: "unrelated-task", episode: "other-episode" },
       });
     }
-    for (const wrong of [{ headRefName: "unrelated" }, { headRefOid: "f".repeat(40) }, { headRepository: { nameWithOwner: "fork/repo" } }]) {
+    for (const wrong of [{ headRefOid: "f".repeat(40) }, { headRepository: { nameWithOwner: "fork/repo" } }]) {
       readback.write({ ...target, ...wrong });
       assert.equal((await verify()).isError, true);
       assert.equal(getInspectorPr(`owner/repo#${correctNumber}`), null);
     }
-    readback.write(target);
+    // The agent may publish from a branch it named after the review, so the name is not compared.
+    readback.write({ ...target, headRefName: "renamed-after-review" });
     if (kind === "stacked") {
       const db = openDb();
       db.exec(`CREATE TEMP TRIGGER fail_verified_pr_observation BEFORE UPDATE OF observed_head_sha ON inspector_prs
@@ -951,7 +956,7 @@ for (const kind of ["stacked", "non-stacked"] as const) {
     });
     assert.partialDeepStrictEqual(getInspectorPr(`owner/repo#${correctNumber}`), {
       source: kind === "stacked" ? "workflow" : "hook", observedState: "OPEN", observedHeadSha: head, observedHeadRepository: "owner/repo",
-      headRefName: "feature", baseRefName: base, observedDefaultBranch: "main", title: target.title,
+      headRefName: "renamed-after-review", baseRefName: base, observedDefaultBranch: "main", title: target.title,
     });
     if (kind === "non-stacked") assert.partialDeepStrictEqual(getInspectorPr(`owner/repo#${correctNumber}`), {
       sessionId: "original-adopter", noteKey: "original-note", adoptedAt: now,
@@ -1633,28 +1638,98 @@ test("Inspector can verify the pinned publication while the session is offline w
   const verify = () => writing.readback(binding, reviewed, pin, "https://github.com/owner/repo/pull/9", head);
   await assert.rejects(writing.read(session, { ...scope, operation: "publish" }), /active registered session/);
   assert.equal((await verify()).kind, "verified");
+  // After review the pin names the checkout, so a live session that moved does not change what is
+  // verified; GitHub read-back of the branch, head and base remains the proof.
   const reads = calls().length;
   session.gitRoot = tempDir("unrelated-checkout-");
-  await assert.rejects(verify(), /checkout could not be recovered/);
-  assert.equal(calls().length, reads);
+  assert.equal((await verify()).kind, "verified");
+  assert.ok(calls().length > reads);
+  await assert.rejects(writing.read(session, { ...scope, operation: "publish" }), /active registered session/);
 });
 
-test("an adoption without a polled head still requires the reviewed tree and the correct branch", async t => {
+/** Windows in which a still-registered session cannot name its checkout although the work has not moved. */
+const unanswerableSession: [string, (h: Harness, task: Task) => void][] = [
+  ["the daemon restarts and the session is rebinding", h => {
+    const episode = h.registry.workEpisodeForSession.bind(h.registry);
+    h.registry.workEpisodeForSession = (id: string) => {
+      const current = episode(id);
+      return current && { ...current, awaitingAgentRebind: true };
+    };
+  }],
+  ["the session is being reset", h => { h.registry.sessionResetInProgress = () => true; }],
+  ["the task is marked done after its pull request merges", (_h, task) => { task.status = "done"; }],
+];
+
+async function reviewedPublicationFixture(t: TestContext, name: string) {
+  const checkout = tempDir("pinned-publication-");
+  const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
+  git("init", "--quiet", "--initial-branch=feature");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--quiet", "--allow-empty", "-m", "Reviewed work");
+  git("remote", "add", "origin", "https://github.com/owner/repo.git");
+  const head = git("rev-parse", "HEAD");
+  allowFixtureCheckout(t, checkout);
+  const h = await harness(`pinned-publication-${name}-${randomUUID().slice(0, 8)}`,
+    { checkout, pullRequest: true, repositoryHeadOid: head, probeEvidence: true });
+  h.contentTree.oid = git("rev-parse", "HEAD^{tree}");
+  t.after(() => h.stop());
+  const task = { id: `pinned-publication-${name}`, kind: "ship", status: "running", repoRoot: checkout,
+    worktreePath: checkout, extraRepos: [], intent: "" } as unknown as Task;
+  t.mock.method(h.registry, "taskForSession", () => task);
+  const runId = await runToAction(h);
+  await waitFor(() => h.store.listDeliveries(runId).some(d => d.kind === "session_action" && d.state === "delivered"),
+    "publication was not delivered");
+  return { h, task, runId, checkout };
+}
+
+for (const [window, interrupt] of unanswerableSession) {
+  test(`after review the publication checks use the reviewed checkout while ${window}`, async t => {
+    const { h, task, runId } = await reviewedPublicationFixture(t, "direct");
+    const run = h.store.getRun(runId)!;
+    const binding = h.store.getBinding(run.bindingId)!;
+    const reviewed = h.store.latestSubmission(runId)!;
+    const { pullRequestScope: pin, pullRequestBase } = WorkflowContextSnapshotSchema.parse(reviewed.context);
+    assert.ok(pin && pullRequestBase, "the review pinned its checkout and base");
+    const writing = h.manager.pullRequestWriting;
+    const before = writing.publicationInstruction(binding, reviewed);
+    interrupt(h, task);
+    assert.ok(h.registry.getSession(h.sessionId), "the session is still registered");
+    assert.deepEqual(writing.reviewed(run, binding, reviewed), { kind: "reviewed", scope: pin });
+    assert.deepEqual(writing.reviewedPublicationCheckout(binding, reviewed)?.scope, pin);
+    assert.equal(writing.publicationInstruction(binding, reviewed), before);
+  });
+}
+
+for (const [window, interrupt] of unanswerableSession.filter(([window]) => !window.includes("reset"))) {
+  test(`a waiting Pull Request action is not blocked when ${window}`, async t => {
+    const { h, task, runId } = await reviewedPublicationFixture(t, "observer");
+    const attemptId = waitingActionAttemptId(h, runId);
+    interrupt(h, task);
+    h.adoptPr({ number: 105, key: "owner/repo#105", url: "https://github.com/owner/repo/pull/105" });
+    h.runActionTurn();
+    await h.manager.sweepSessionActions(SETTLED());
+    const attempt = h.store.getAttempt(attemptId)!;
+    assert.doesNotMatch(attempt.error ?? "", /checkout could not be recovered/);
+    assert.equal(attempt.state, "waiting");
+    assert.notEqual(h.store.getRun(runId)?.status, "blocked");
+  });
+}
+
+test("an adoption without a polled head still requires the reviewed tree and the correct repository", async t => {
   const checkout = tempDir("writing-unpolled-");
   const { write } = fakeGithubReadback(t);
   const head = "a".repeat(40);
   const tree = "b".repeat(40);
-  const source = { head: null, branch: "topic", repository: "owner/repo" };
+  const source = { head: null, repository: "owner/repo" };
   const read = (observedHead: string | null) => readPullRequestPublication(checkout,
     "https://github.com/owner/repo/pull/9", { ...source, head: observedHead }, { kind: "branch", name: "main" }, tree);
   const pr = {
-    state: "OPEN", headRefOid: head, headRefName: source.branch, headRepository: { nameWithOwner: source.repository },
+    state: "OPEN", headRefOid: head, headRefName: "topic", headRepository: { nameWithOwner: source.repository },
     baseRefName: "main", title: "Current wording", body: "",
   };
   write(pr);
   assert.equal((await read(null)).kind, "unavailable");
   const withTree = { ...pr, commits: { nodes: [{ commit: { oid: head, tree: { oid: tree } } }] } };
-  write({ ...withTree, headRefName: "other" });
+  write({ ...withTree, headRepository: { nameWithOwner: "fork/repo" } });
   assert.equal((await read(null)).kind, "failed");
   write(withTree);
   assert.equal((await read(null)).kind, "verified");
@@ -1668,7 +1743,7 @@ test("GitHub verifies identity and accepts text-only proof without an image (#25
   const head = "a".repeat(40);
   const candidate = { title: "fix(api)!: retain reviewed changes", body: "## Impact", comment: "x".repeat(6356) };
   const url = "https://github.com/owner/repo/pull/2";
-  const source = { head, branch: "topic", repository: "owner/repo" };
+  const source = { head, repository: "owner/repo" };
   const current = {
     state: "OPEN", headRefOid: head, headRefName: "topic", headRepository: { nameWithOwner: "Owner/Repo" },
     baseRefName: "main", repository: { defaultBranchRef: { name: "main" } },
@@ -1689,9 +1764,68 @@ test("GitHub verifies identity and accepts text-only proof without an image (#25
   assert.partialDeepStrictEqual(await readPullRequestPublication(checkout, url, source, { kind: "default" }), { kind: "verified", headOid: head });
   write({ ...current, headRefOid: "b".repeat(40) });
   assert.deepEqual(await readPullRequestPublication(checkout, url, source, { kind: "default" }),
-    { kind: "failed", detail: "GitHub could not confirm the reviewed repository, source branch, and head of the pull request.",
+    { kind: "failed", detail: "GitHub could not confirm the reviewed repository and head of the pull request.",
       observation: { headOid: "b".repeat(40), state: "OPEN" } });
 });
+
+for (const [index, [name, reviewedOn]] of ([
+  ["a review of a detached checkout completes with the branch its publication created", null],
+  ["a review of a branch renamed before publication completes with the published one", "work/original-name"],
+] as const).entries()) {
+  test(name, async t => {
+    const checkout = tempDir("pr-branch-after-review-");
+    const git = (...args: string[]) => execFileSync("git",
+      ["-C", checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", ...args], { encoding: "utf8" }).trim();
+    git("init", "--quiet", "--initial-branch=main");
+    git("commit", "--quiet", "--allow-empty", "-m", "Base");
+    git("remote", "add", "origin", "https://github.com/owner/repo.git");
+    git("switch", "--quiet", ...(reviewedOn ? ["-c", reviewedOn] : ["--detach"]));
+    writeFileSync(join(checkout, "reviewed.txt"), "Reviewed content\n");
+    git("add", "reviewed.txt");
+    git("commit", "--quiet", "-m", "Reviewed work");
+    const head = git("rev-parse", "HEAD");
+    const tree = git("rev-parse", "HEAD^{tree}");
+
+    allowFixtureCheckout(t, checkout);
+    preview(true);
+    t.after(() => preview(false));
+    const github = fakeGithubReadback(t);
+    const h = await harness(`pr-branch-after-review-${index}`, { checkout, pullRequest: true, realLedger: true, repositoryHeadOid: head });
+    t.after(() => h.stop());
+    h.contentTree.oid = tree;
+    bindReview(h);
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some(d => d.kind === "session_action" && d.state === "delivered"),
+      "the publication packet was not delivered");
+    const attemptId = waitingActionAttemptId(h, runId);
+    // The harness always reviews on one branch, so store what a real capture of this checkout holds.
+    const submission = h.store.latestSubmission(runId)!;
+    const context = WorkflowContextSnapshotSchema.parse(submission.context);
+    openDb().prepare("UPDATE workflow_submissions SET context_json = ? WHERE id = ?")
+      .run(JSON.stringify({ ...context, session: { ...context.session, branch: reviewedOn } }), submission.id);
+
+    if (reviewedOn) git("branch", "--move", "fix/published"); else git("switch", "--quiet", "-c", "fix/published");
+    const number = 2700 + index;
+    const url = `https://github.com/owner/repo/pull/${number}`;
+    github.writeBranchMatches([{ url, state: "OPEN" }]);
+    github.write({
+      title: "fix(api): keep the reviewed response", body: "## Impact", state: "OPEN", headRefName: "fix/published", headRefOid: head,
+      headRepository: { nameWithOwner: "owner/repo" }, baseRefName: "main", repository: { defaultBranchRef: { name: "main" } },
+      commits: { nodes: [{ commit: { oid: head, tree: { oid: tree } } }] },
+    });
+    h.runActionTurn();
+    await h.manager.sweepSessionActions(SETTLED());
+    if (h.store.getRun(runId)?.status !== "completed") {
+      assert.equal(h.manager.retry(runId, { requestId: "recheck-published-branch", nodeAttemptId: attemptId }, SETTLED()).ok, true);
+    }
+    await h.settle();
+
+    assert.equal(h.store.getRun(runId)?.status, "completed", JSON.stringify(h.store.getRun(runId)?.gateState));
+    assert.partialDeepStrictEqual(h.store.getAttempt(attemptId), {
+      state: "completed", output: { expectation: { pullRequestUrl: url, expectedHeadOid: head, acceptedContentTreeOid: tree } },
+    });
+  });
+}
 
 for (const [index, [scenario, name]] of ([
   ["same-tree", "Pull Request read-back advances the original attempt on a moved head with the reviewed tree"],
@@ -1874,7 +2008,7 @@ for (const [index, [scenario, name]] of ([
       }
     } else {
       assert.equal(h.store.getRun(runId)?.status, "blocked");
-      assert.match(h.store.getAttempt(attemptId)?.error ?? "", /could not confirm the reviewed repository, source branch, and head/);
+      assert.match(h.store.getAttempt(attemptId)?.error ?? "", /could not confirm the reviewed repository and head/);
       assert.deepEqual(h.store.listSubmissions(runId), [original]);
     }
   });
@@ -2049,7 +2183,7 @@ for (const [index, [outcome, failure, taskIntent, explicitBase]] of ([
       } else {
         assert.equal(h.store.getRun(runId)?.status, "blocked");
         assert.equal(attempt.state, "error");
-        const reason = failure === "source" ? /could not confirm the reviewed repository, source branch, and head/
+        const reason = failure === "source" ? /could not confirm the reviewed repository and head/
           : failure === "closed" ? /The reviewed pull request is closed/
           : /could not confirm the intended base/;
         assert.match(attempt.error!, reason);
@@ -2144,7 +2278,7 @@ test("legacy Inspector blocks a wrong-source or retargeted PR and accepts change
     } });
     assert.notEqual(verified.isError, true, JSON.stringify(verified));
     assert.equal(getInspectorPr(`owner/repo#${number}`)?.baseRefName, "main");
-    writeReadback({ ...remote, headRefName: "different-branch" });
+    writeReadback({ ...remote, headRepository: { nameWithOwner: "fork/repo" } });
     await observeCleanInspectorReview(h, number, head, Date.now());
     await waitFor(() => h.store.getRun(runId)?.inspectorPrKey === `owner/repo#${number}`, "Inspector did not pin the adopted PR");
     h.runActionTurn();
@@ -2153,8 +2287,8 @@ test("legacy Inspector blocks a wrong-source or retargeted PR and accepts change
     const mismatch = (reason: RegExp) => h.store.listEvents(runId).find(event => event.kind === "pull_request_readback_unverified"
       && reason.test(JSON.stringify(event.payload)));
     await observeCleanInspectorReview(h, number, head, Date.now() + 1);
-    await waitFor(() => !!mismatch(/could not confirm the reviewed repository, source branch, and head/),
-      "the legacy Inspector did not reject the different source branch");
+    await waitFor(() => !!mismatch(/could not confirm the reviewed repository and head/),
+      "the legacy Inspector did not reject the different source repository");
     assert.equal(h.store.getRun(runId)?.status, "waiting_for_inspector");
 
     writeReadback({ ...remote, baseRefName: "release" });

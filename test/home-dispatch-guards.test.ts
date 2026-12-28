@@ -18,14 +18,19 @@ const {
   "POST /api/voice/conversation/question/cancel": cancelQuestion,
   "GET /api/tours/voice-practice/preferences": practicePreferences,
   "POST /api/workflow-runs/:id/cancel-and-publish": cancelAndPublish,
+  "POST /api/workflow-runs/:id/skip-stage": skipStage,
   "GET /api/worktrees/inbox-cleanup/cases": cleanupCases,
   "GET /api/worktrees/inbox-cleanup/force-choices": cleanupForceChoices,
   "GET /api/worktrees/inbox-cleanup/history": cleanupHistory,
   "GET /api/worktrees/inbox-cleanup/operations/:id": cleanupReceipt,
   "POST /api/worktrees/inbox-cleanup/cancel": cleanupCancel,
   "POST /api/worktrees/inbox-cleanup/preview": cleanupPreview,
+  "POST /api/worktrees/inbox-cleanup/recheck": cleanupRecheck,
+  "POST /api/worktrees/inbox-cleanup/retry": cleanupRetry,
   "POST /api/worktrees/inbox-cleanup/execute": cleanupExecute,
   "POST /api/task-sources/:id/sync/resolve": bulkSyncResolve,
+  "POST /mcp/work-streams/create": createWorkStream,
+  "POST /mcp/work-streams/move-tasks": moveTasksToWorkStream,
   ...oracle
 } = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
 
@@ -71,14 +76,19 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // Pin the recovery routes independently so the digest still checks every pre-existing route.
   assert.equal(cancelAndPublish, '409 {"code":"feature_disabled","error":"Workflow attention is disabled."}');
+  assert.equal(skipStage, '503 {"error":"Workflow manager unavailable"}');
   assert.equal(cleanupCases, '404 {"error":"Cleanup inspection is disabled"}');
   assert.equal(cleanupForceChoices, '404 {"error":"Cleanup recovery disabled"}');
   assert.equal(cleanupHistory, '404 {"error":"Cleanup recovery disabled"}');
   assert.equal(cleanupReceipt, '404 {"error":"Cleanup recovery disabled"}');
   assert.equal(cleanupCancel, '403 {"error":"forbidden"}');
   assert.equal(cleanupPreview, '403 {"error":"forbidden"}');
+  assert.equal(cleanupRecheck, '403 {"error":"forbidden"}');
+  assert.equal(cleanupRetry, '403 {"error":"forbidden"}');
   assert.equal(cleanupExecute, '403 {"error":"forbidden"}');
   assert.equal(bulkSyncResolve, '404 {"error":"This feature is disabled.","feature":"task-source-sync-review"}');
+  assert.equal(createWorkStream, '401 {"error":"unauthorized"}');
+  assert.equal(moveTasksToWorkStream, '401 {"error":"unauthorized"}');
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
   assert.equal(pauseCheck, voiceDisabled, "POST /voice/listener/endpoint");
@@ -306,7 +316,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The Remote Control phone inbox (Phase 5) adds POST /mcp/remote-inbox/list and /answer, which
   // answer 401 without the MCP token.
   // Workflow publication retires POST /mcp/pull-request-draft.
-  assert.equal(others.length, 647);
+  // Work streams Phase 3 adds POST /mcp/work-streams/list, which answers 401 without the MCP token.
+  assert.equal(others.length, 650);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -357,8 +368,19 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Hiding mode and detailMode by default updates hiddenDisplayItems and hiddenDisplayItemsSeed (4) in GET /api/ui/config.
   // GET /api/health advertises inbox-scout-reports-v1 for direct scout submissions to Inbox.
   // GET /api/inspector/status includes localReviewCapability for Local Inspector readiness.
+  // Work streams Phase 3 adds POST /mcp/work-streams/list (401 without the MCP token).
+  // The Pi row in GET /api/setup/checks names "the Pi SDK runtime" instead of "Pi's Agent SDK runtime".
+  // The check concurrency setting adds `checkConcurrency: 2` to GET and PUT /api/workflows/config.
+  // GET /api/health reports `workflowDecisionChannel`, whether the daemon can ask the desktop shell to
+  // confirm a workflow decision (false here: the oracle's process was not started by the app).
+  // Guidance matching's setup tools add POST /mcp/guidance-setup/read and /save (401 without the MCP token).
+  // Focused Inbox is default-on: GET /api/reports/guidance adds `style` and `writtenDetail`, GET
+  // /api/llm/status lists `inbox-summary`, and POST /api/reports/:id/read-with-reply answers in the
+  // default build instead of 404.
+  // Updating Claude's cheap-tier default from claude-haiku-4-5 to claude-haiku-5-5 updates the
+  // default model reported in GET /api/foreman/status (triage) and GET /api/llm/status.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "37d0e405c7cd1ec534af090529d32bb4a9c1117242ebc69f245066a7bcd51113");
+    "17ef381b49867329008fe157ae8c860837b2289e161de92b8437975a33ae4b80");
 });
 
 function sourceFiles(dir: string): string[] {

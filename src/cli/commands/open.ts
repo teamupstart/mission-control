@@ -49,9 +49,9 @@ async function show(io: CliIo, link: string): Promise<OpenOutcome> {
 
 export const command: CommandSpec = {
   name: "open",
-  summary: "Open a session, task or resident profile in Mission Control",
+  summary: "Open a session, task, resident profile or work stream in Mission Control",
   usage: OPEN_USAGE,
-  completion: { flags: SPECS, positionals: [["session", "task", "profile-name"]] },
+  completion: { flags: SPECS, positionals: [["session", "task", "profile-name", "stream"]] },
   owner: "P10",
   implemented: true,
   run: async (argv, io: CliIo) => {

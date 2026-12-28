@@ -63,6 +63,7 @@ import {
   type AppConfigInput,
   type AppConfigValue,
 } from "@shared/app-config-entries.ts";
+import { readConfigRow } from "./app-config-reader.ts";
 import { DB_PATH, envVar } from "./config.ts";
 import { startWalCheckpointer, type WalCheckpointer, type WalCheckpointMode } from "./wal-checkpointer.ts";
 import { fleetRowContribution } from "./fleet-ledger-contribution.ts";
@@ -591,7 +592,10 @@ let checkpointer: WalCheckpointer | undefined;
 // 181: Work streams (`work_streams` table, nullable `tasks.work_stream_id` with composite
 //      status index, and nullable `ensemble_runs.work_stream_id` launch context).
 // 182: Ordinary worktree cleanup requests and their ordered per-target receipts.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 182;
+// 183: Run-scoped stage exception receipts and nullable execution failure classification.
+// 184: Missing-source holds and revision-bound submission digests on archive capture jobs.
+// 185: Active ownership of bounded ordinary cleanup retries.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 185;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -2019,6 +2023,16 @@ function createSchemaObjects(d: DatabaseSync): void {
       resumption_failure_json TEXT,
       ended_reason          TEXT
     );
+    CREATE TABLE IF NOT EXISTS workflow_stage_exceptions (
+      run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+      request_id TEXT NOT NULL,
+      submission_id TEXT NOT NULL,
+      receipt_json TEXT NOT NULL,
+      PRIMARY KEY (run_id, request_id)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_stage_exceptions_submission
+      ON workflow_stage_exceptions(submission_id);
+
     CREATE TABLE IF NOT EXISTS workflow_publish_handoffs (
       request_id TEXT PRIMARY KEY,
       run_id TEXT NOT NULL UNIQUE REFERENCES workflow_runs(id) ON DELETE CASCADE,
@@ -2416,7 +2430,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       -- Exact run-scoped feedback this Persona attempt claimed. NULL for every non-Persona
       -- attempt and for a Persona that started while no directive was active.
       operator_directive_json TEXT,
-      -- Same-submission Check outcomes frozen when a Persona first became runnable.
+      -- Frozen Check outcomes for a Persona (array) or Local Inspector (recipient and checks).
       check_evidence_json     TEXT,
       review_input_json       TEXT,
       review_rejections_json  TEXT,
@@ -4023,6 +4037,9 @@ function createSchemaObjects(d: DatabaseSync): void {
       summary         TEXT,
       tags_json       TEXT,
       supporting_json TEXT,
+      source_unavailable TEXT,
+      submission_revision INTEGER NOT NULL DEFAULT 0,
+      submitted_digests TEXT,
       -- Display and provenance the manifest needs, frozen at reservation time.
       title           TEXT,
       question        TEXT,
@@ -5532,6 +5549,7 @@ function migrate(d: DatabaseSync): void {
       ON workflow_bindings(note_key, repo_root) WHERE state = 'active';
   `);
 
+  addColumn(d, "workflow_node_attempts", "failure_kind", "TEXT");
   addColumn(d, "workflow_node_attempts", "runner_id", "TEXT");
   addColumn(d, "workflow_node_attempts", "model_id", "TEXT");
   // Phase 6 retention markers are nullable because pre-retention rows contain full
@@ -7016,6 +7034,9 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "archive_capture_jobs", "scope_json", "TEXT");
   // Null preserves legacy directory capture; [] is an explicit (invalid) selection, never discovery.
   addColumn(d, "archive_capture_jobs", "files_json", "TEXT");
+  addColumn(d, "archive_capture_jobs", "source_unavailable", "TEXT");
+  addColumn(d, "archive_capture_jobs", "submission_revision", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "archive_capture_jobs", "submitted_digests", "TEXT");
 
   // Prompt context is additive in both places. The capture row is immutable recovery
   // coordination; the archive row is a disposable projection rebuilt from manifests.
@@ -7064,6 +7085,18 @@ function migrate(d: DatabaseSync): void {
       UNIQUE(request_id, target_id)
     );
     CREATE INDEX IF NOT EXISTS idx_cleanup_targets ON worktree_cleanup_targets(target_id);
+
+    CREATE TABLE IF NOT EXISTS worktree_cleanup_retries (
+      physical TEXT NOT NULL,
+      generation TEXT NOT NULL,
+      request_id TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      occurrence TEXT NOT NULL,
+      PRIMARY KEY(physical, generation),
+      UNIQUE(request_id, target_id),
+      FOREIGN KEY(request_id, target_id) REFERENCES worktree_cleanup_targets(request_id, target_id) ON DELETE CASCADE
+    );
 
     CREATE TABLE IF NOT EXISTS worktree_cleanup_projection (
       singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
@@ -22524,14 +22557,11 @@ export function getAppConfig<Entry extends AppConfigEntry>(
   entry: Entry,
   db = openDb(),
 ): AppConfigValue<Entry> | undefined {
-  const r = db.prepare(`SELECT value FROM app_config WHERE key = ?`).get(entry.key) as
-    | { value: string }
-    | undefined;
-  if (!r) return undefined;
   try {
-    return JSON.parse(r.value) as AppConfigValue<Entry>;
-  } catch {
-    return undefined;
+    return readConfigRow(db, entry);
+  } catch (error) {
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
   }
 }
 

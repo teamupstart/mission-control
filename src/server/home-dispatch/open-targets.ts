@@ -1,15 +1,20 @@
 import type { Handler } from "hono";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { sessionCallSign } from "@shared/display-name.ts";
+import { WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { OpenTarget, OpenTargetList } from "@shared/home-dispatch-open.ts";
 import type { Session, Task } from "@shared/types.ts";
 import { taskKindTakesCallSign } from "@shared/voice-names.ts";
+import { WORK_STREAM_DEFAULT_NAME } from "@shared/work-stream.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
+import { listAllOpenWorkStreams } from "../work-streams/store.ts";
 import { sessionRowState } from "./session-list.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
 // `GET /dispatch/open-targets`: the read behind `mctl open`. Sessions first, then the tasks no
-// session stands for (a backlog task has none), then resident profiles. A task that has a session
-// is that session, and a resident's task is its profile, so no item is listed twice. Nothing here writes.
+// session stands for (a backlog task has none), then resident profiles, then open work streams
+// (when enabled). A task that has a session is that session, and a resident's task is its profile,
+// so no item is listed twice. Nothing here writes.
 
 const distinct = (names: ReadonlyArray<string | null | undefined>, not: string): string[] => [
   ...new Set(names.filter((n): n is string => typeof n === "string" && n !== "" && n !== not)),
@@ -45,8 +50,22 @@ function taskTarget(task: Task): OpenTarget {
   };
 }
 
+function workStreamTargets(deps?: HomeDispatchDeps): OpenTarget[] {
+  if (!featureEnabled(WORK_STREAMS_FLAG_ID)) return [];
+  deps?.workStreams?.ensureReady();
+  return [
+    { kind: "stream", id: "default", name: WORK_STREAM_DEFAULT_NAME, detail: "work stream" },
+    ...listAllOpenWorkStreams().map((record): OpenTarget => ({
+      kind: "stream",
+      id: record.id,
+      name: record.name,
+      detail: "work stream",
+    })),
+  ];
+}
+
 /** Builds the list from the registry. Pure over the registry's own reads, so a test needs no daemon. */
-export function openTargets(registry: HomeDispatchDeps["registry"]): OpenTargetList {
+export function openTargets(registry: HomeDispatchDeps["registry"], deps?: HomeDispatchDeps): OpenTargetList {
   const needsYou = registry.sessionsNeedingYou();
   const sessions = registry.sessionList();
   const sessionTasks = new Set(sessions.flatMap((s) => (s.task ? [s.task.id] : [])));
@@ -65,10 +84,11 @@ export function openTargets(registry: HomeDispatchDeps["registry"]): OpenTargetL
         name: profile.name,
         detail: profile.builtin ? "built-in resident profile" : "resident profile",
       })),
+      ...workStreamTargets(deps),
     ],
   };
 }
 
 /** `GET /dispatch/open-targets`. */
 export const openTargetsHandler: HomeDispatchHandler = (deps: HomeDispatchDeps): Handler => (c) =>
-  c.json(openTargets(deps.registry));
+  c.json(openTargets(deps.registry, deps));

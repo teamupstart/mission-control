@@ -14,7 +14,7 @@ import { removeReviewed } from "../src/server/worktrees/force-removal.ts";
 import { tempDir } from "./temp-root.mjs";
 
 test("receipt tables trigger a recovery backup before upgrading schema 181", () => {
-  openDb().exec("DROP TABLE worktree_cleanup_targets; DROP TABLE worktree_cleanup_requests; PRAGMA user_version=181");
+  openDb().exec("DROP TABLE worktree_cleanup_retries; DROP TABLE worktree_cleanup_targets; DROP TABLE worktree_cleanup_requests; PRAGMA user_version=181");
   closeDb();
   const upgraded = openDb();
   assert.equal(databaseMigratedOnOpen(), true);
@@ -140,4 +140,14 @@ test("force receipts preserve owner observations and fence every incomplete remo
   recoverCleanupReceipts(now);
   assert.deepEqual(cleanupReceipt(requestId), receipt);
   for (const target of targets) assert.equal(unresolvedCleanup(target.path), true);
+});
+
+test("schema 184 gains empty retry ownership once and never retries old attempts", () => {
+  const before = cleanupHistory(0);
+  openDb().exec("DROP TABLE worktree_cleanup_retries; PRAGMA user_version=184");
+  for (let i = 0; i < 2; i++) {
+    closeDb();
+    assert.equal(openDb().prepare("SELECT count(*) AS n FROM worktree_cleanup_retries").get()?.n, 0);
+    assert.deepEqual(cleanupHistory(0), before);
+  }
 });

@@ -7,10 +7,13 @@
 // Two jobs, each running the packaged app's own binary as Node (ELECTRON_RUN_AS_NODE=1):
 //   com.mission-control.daemon   dist/server/index.mjs
 //   com.mission-control.foreman  dist/server/foreman-worker.mjs
-// Nothing here runs unless a person asked for it. The headless-mode flag never calls it.
+// Installing always requires consent. Disabling Headless mode removes owned jobs.
 
+import { randomUUID } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import { createRequire } from "node:module";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 export const DAEMON_LABEL = "com.mission-control.daemon";
@@ -125,8 +128,9 @@ export function plistEnv(text, key) {
 }
 
 /** The port and state home an installed service of ours runs with, so a shell started without them can find it. */
-export function installedEndpoint(home) {
-  const text = readPlist(plistPathFor(home, DAEMON_LABEL));
+export function installedEndpoint(home, label) {
+  if (!label) return installedEndpoint(home, DAEMON_LABEL) ?? installedEndpoint(home, FOREMAN_LABEL);
+  const text = readPlist(plistPathFor(home, label));
   if (classifyPlist(text) !== "owned") return null;
   return { port: plistEnv(text, "MISSION_PORT"), stateDir: plistEnv(text, "MISSION_HOME") };
 }
@@ -163,13 +167,17 @@ export function launchd({ uid = process.getuid?.() ?? 501, run = realLaunchctl }
     domain,
     print: async (label) => {
       const r = await run(["print", domain + "/" + label]);
-      if (r.code !== 0) return { loaded: false, pid: null };
+      if (r.code !== 0) return { loaded: false, pid: null, ...(r.code === 113 ? {} : { problem: r.stderr || "Could not check " + label }) };
       const pid = /\bpid = (\d+)/.exec(r.stdout);
-      return { loaded: true, pid: pid ? Number(pid[1]) : null };
+      return { loaded: true, pid: pid ? Number(pid[1]) : null,
+        port: /^\s*MISSION_PORT\s*=>\s*(\d+)$/m.exec(r.stdout)?.[1],
+        stateDir: /^\s*MISSION_HOME\s*=>\s*(.+)$/m.exec(r.stdout)?.[1]?.trim(),
+        owned: /\bMISSION_BACKGROUND_SERVICE\s*=>\s*1\s*$/m.test(r.stdout) };
     },
     bootstrap: (plist) => run(["bootstrap", domain, plist]),
     bootout: (label) => run(["bootout", domain + "/" + label]),
-    kickstart: (label, kill = false) => run(["kickstart", ...(kill ? ["-k"] : []), domain + "/" + label]),
+    terminate: (label) => run(["kill", "SIGTERM", domain + "/" + label]),
+    kickstart: (label) => run(["kickstart", domain + "/" + label]),
   };
 }
 
@@ -188,13 +196,15 @@ export async function serviceStatus({ home, ld = launchd(), health }) {
     const path = plistPathFor(home, label);
     const text = readPlist(path);
     const kind = classifyPlist(text);
-    const state = kind === "absent" ? { loaded: false, pid: null } : await ld.print(label);
-    jobs.push({ label, path, kind, loaded: state.loaded, pid: state.pid, executable: kind === "owned" ? plistExecutable(text) : null });
+    const state = await ld.print(label);
+    jobs.push({ label, path, kind, ...(state.problem ? { problem: state.problem } : {}), loaded: state.loaded, pid: state.pid, executable: kind === "owned" ? plistExecutable(text) : null });
   }
   const [daemon, foreman] = jobs;
   let state;
-  if (daemon.kind === "legacy") state = "legacy";
-  else if (jobs.every((j) => j.kind === "absent")) state = "not-installed";
+  // Missing plists alone cannot authorize desktop takeover. Only launchctl exit 113 confirms absence.
+  if (jobs.some((j) => j.problem)) state = "unverified";
+  else if (daemon.kind === "legacy") state = "legacy";
+  else if (jobs.every((j) => j.kind === "absent" && !j.loaded)) state = "not-installed";
   else if (jobs.some((j) => j.kind === "owned" && j.executable && !existsSync(j.executable))) state = "app-missing";
   else if (!jobs.every((j) => j.kind === "owned" && j.loaded)) state = "installed-not-loaded";
   else if (jobs.some((j) => j.pid === null)) state = "not-running";
@@ -203,10 +213,12 @@ export async function serviceStatus({ home, ld = launchd(), health }) {
   return { state, jobs, daemon, foreman, healthy };
 }
 
-async function bootoutAndWait(ld, label, sleep, attempts = 120) {
+async function bootoutAndWait(ld, label, sleep, attempts = 120, onProblem) {
   await ld.bootout(label);
   for (let i = 0; i < attempts; i++) {
-    if (!(await isLoaded(ld, label))) return true;
+    const status = await ld.print(label);
+    if (status.problem && onProblem) { onProblem(status.problem); return false; }
+    if (!status.loaded && !status.problem) return true;
     await sleep(250);
   }
   return false;
@@ -227,7 +239,7 @@ const failure = (label, r) => {
  * old job. If any step fails, what this call did is undone: new jobs are booted out and their plists removed, and
  * every plist and loaded job it replaced is put back.
  */
-export async function installService({ home, executable, appRoot, stateDir, env = {}, ld = launchd(), replaceLegacy = false, sleep = realSleep }) {
+export async function installService({ home, executable, appRoot, stateDir, env = {}, ld = launchd(), replaceLegacy = false, confirm, sleep = realSleep }) {
   const jobs = serviceJobs({ executable, appRoot, stateDir, env });
   const older = [];
   for (const job of jobs) {
@@ -294,45 +306,133 @@ export async function installService({ home, executable, appRoot, stateDir, env 
       if (r.code !== 0) throw Object.assign(new Error("launchctl could not load " + job.label + ": " + failure(job.label, r).message), { launchctl: true });
       written.push(path);
     }
+    // CLI consent includes enabling Headless mode. Keep all snapshots until
+    // the daemon has acknowledged that write, even for legacy replacement.
+    await confirm?.();
   } catch (error) {
     const problems = await rollback();
     const base = error instanceof Error ? error.message : String(error);
-    return { ok: false, reason: "launchctl", message: problems.length ? base + ". The install was only partly undone (" + problems.join("; ") + "). Run mctl service status." : base + ". Nothing was left installed." };
+    return { ok: false, reason: "launchctl", message: problems.length ? base + ". The install was only partly undone (" + problems.join("; ") + "). Run mctl service status." : base + (older.length || snapshots.some(s => s.text !== null) ? ". Restored the previous installation." : ". Nothing was left installed.") };
   }
+  try { rmSync(startupRemovalNotice(stateDir), { force: true }); }
+  catch (error) { console.warn("Could not clear the startup notice:", error.message); }
   return { ok: true, plists: written };
 }
 
 /**
  * Unload and delete both plists. State, token and logs stay. Idempotent. A legacy or foreign plist is left alone.
  *
- * A plist is deleted only once its job is confirmed gone, so a job that would not stop stays visible to status
- * and to the next uninstall. The daemon is the exception: this can run inside the daemon it stops (Settings >
- * Turn off), where booting it out ends the caller, so its plist goes first and is put back if the daemon is
- * still loaded when the bootout returns. The shell's takeover watches that plist, and one left behind would
- * bring the service back at the next login.
+ * Run outside the job being removed. Keep the daemon registered until Foreman is
+ * gone, so a failed stop never invites a second owner.
  */
-export async function uninstallService({ home, ld = launchd(), sleep = realSleep }) {
+export async function uninstallService({ home, ld = launchd(), sleep = realSleep, stateDir }) {
   const removed = [];
   const failures = [];
+  // Check the pair before touching Foreman. A surviving job can outlive its
+  // plist, in which case launchd is the only record of its state home.
+  if (stateDir) {
+    for (const label of SERVICE_LABELS) {
+      const text = readPlist(plistPathFor(home, label));
+      const kind = classifyPlist(text);
+      if (kind === "legacy" || kind === "foreign") continue;
+      const live = kind === "absent" ? await ld.print(label) : null;
+      if (live && !live.loaded && !live.problem) continue;
+      if (live?.problem || (live ? live.stateDir : plistEnv(text, "MISSION_HOME")) !== stateDir) {
+        failures.push({ label, message: live?.problem || "Cannot verify the state directory of " + label });
+        return { ok: false, removed, failures };
+      }
+    }
+  }
   for (const label of [FOREMAN_LABEL, DAEMON_LABEL]) {
     const path = plistPathFor(home, label);
     const text = readPlist(path);
-    if (classifyPlist(text) !== "owned") continue;
-    if (label === DAEMON_LABEL) rmSync(path, { force: true });
-    const stopped = await bootoutAndWait(ld, label, sleep);
-    if (!stopped) {
-      if (label === DAEMON_LABEL) writeFileSync(path, text);
-      failures.push({ label, message: label + " is still loaded after launchctl bootout" });
-      continue;
+    const kind = classifyPlist(text);
+    if (kind !== "owned" && kind !== "absent") continue;
+    const status = await ld.print(label);
+    if (status.problem || (kind === "absent" && status.loaded && !status.owned)) {
+      failures.push({ label, message: status.problem || "Cannot verify ownership of " + label });
+      break;
     }
-    rmSync(path, { force: true });
-    removed.push(path);
+    let problem;
+    if (status.loaded && !(await bootoutAndWait(ld, label, sleep, 120, message => { problem = message; }))) {
+      failures.push({ label, message: problem || label + " is still loaded after launchctl bootout" });
+      break;
+    }
+    if (text !== readPlist(path)) {
+      failures.push({ label, message: label + " changed during removal. Check service status and retry." });
+      break;
+    }
+    if (kind === "owned") {
+      rmSync(path, { force: true });
+      removed.push(path);
+    }
   }
+  if (!failures.length && stateDir) rmSync(removalMarker(stateDir), { force: true });
   return { ok: failures.length === 0, removed, failures };
 }
 
+export function startupRemovalNotice(stateDir) {
+  return join(stateDir, ".service-removed-at-startup");
+}
+
+export function removalMarker(stateDir) {
+  return join(stateDir, ".service-removal-pending");
+}
+
+// The worker can outlive the HTTP server. Publish the request and any late
+// failure atomically in the same state home. Only verified removal deletes it.
+export function recordRemoval(stateDir, failure) {
+  const marker = removalMarker(stateDir);
+  const temp = marker + "." + randomUUID();
+  writeFileSync(temp, failure ? "failed: " + failure.slice(-2048) : "pending\n", { flag: "wx", mode: 0o600, flush: true });
+  renameSync(temp, marker);
+}
+
+export function removalFailure(stateDir) {
+  try {
+    const text = readFileSync(removalMarker(stateDir), "utf8");
+    return text.startsWith("failed: ") ? text.slice(8).trim() : null;
+  } catch (error) {
+    return error.code === "ENOENT" ? null : "Cannot read the service removal request. Check the state directory.";
+  }
+}
+
+export function serviceLockPath(home) {
+  return join(home, ".mission-service.lock");
+}
+
+// The service daemon cannot witness its own departure. Its detached copy runs
+// this packaged module directly and exits only after both launchd checks.
+if (process.argv[2] === "--remove-owned" && process.env.HOME && process.argv[1] &&
+    pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
+  void removeOwnedJobs(process.env.HOME);
+}
+
+async function removeOwnedJobs(home) {
+  // Bootout can kill our parent before print confirms absence. Keep the kernel
+  // lock here until both checks and file removals are complete.
+  const binding = createRequire(import.meta.url)("../dist/native/state-lock.node");
+  try {
+    const handle = binding.acquire(serviceLockPath(home), String(process.pid));
+    try {
+      const endpoint = installedEndpoint(home);
+      if (endpoint?.stateDir && process.env.MISSION_HOME && endpoint.stateDir !== process.env.MISSION_HOME) {
+        throw new Error("The background service belongs to another state directory.");
+      }
+      const result = await uninstallService({ home, stateDir: process.env.MISSION_HOME });
+      if (!result.ok) throw new Error(result.failures.map(f => f.label + ": " + f.message).join("; "));
+    } catch (error) {
+      if (process.env.MISSION_HOME) recordRemoval(process.env.MISSION_HOME, error.message);
+      throw error;
+    } finally { binding.release(handle); }
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = error.code === "ELOCKED" ? 75 : 1;
+  }
+}
+
 /**
- * Restart both jobs in place (kickstart -k), loading any that are installed but not loaded. A launchctl refusal
+ * Let running jobs drain on SIGTERM. KeepAlive brings them back. Load idle jobs explicitly. A launchctl refusal
  * is returned, not dropped. Foreman first and the daemon last: when the caller is the daemon, its own kickstart
  * ends it, so nothing may follow.
  */
@@ -341,7 +441,10 @@ export async function restartService({ home, ld = launchd() }) {
   for (const label of [FOREMAN_LABEL, DAEMON_LABEL]) {
     const path = plistPathFor(home, label);
     if (classifyPlist(readPlist(path)) !== "owned") continue;
-    const r = (await isLoaded(ld, label)) ? await ld.kickstart(label, true) : await ld.bootstrap(path);
+    const status = await ld.print(label);
+    if (status.problem) { failures.push({ label, message: status.problem }); break; }
+    const r = !status.loaded ? await ld.bootstrap(path)
+      : status.pid === null ? await ld.kickstart(label) : await ld.terminate(label);
     if (r.code !== 0) failures.push(failure(label, r));
   }
   return { ok: failures.length === 0, failures };

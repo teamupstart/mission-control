@@ -54,6 +54,7 @@ export const RunTaskConfirmSchema = z.strictObject({
   dependsOn: z.array(z.string().min(1)).max(MAX_TASK_DEPENDENCIES).optional(),
   attach: z.array(z.string().min(1)).max(MAX_TASK_EXTRA_REPOS).optional(),
   personaId: z.string().min(1).optional(),
+  workStream: z.string().min(1).nullable().optional(),
   trustRepo: z.literal(true).optional(),
 });
 export type RunTaskConfirm = z.infer<typeof RunTaskConfirmSchema>;
@@ -113,6 +114,9 @@ export function renderRunTaskPreview(preview: RunTaskPreview): string {
     "Mission Control task preview (nothing has been created)",
     "",
     `Repo: ${preview.repo.label}`,
+    ...(plan.workStream
+      ? [`Work stream: ${plan.workStream.label}${plan.workStream.color ? ` (${plan.workStream.color})` : ""} (${mark(plan.workStream.default)})`]
+      : []),
     `Kind: ${plan.kind.label} (${mark(plan.kind.default)})`,
     `Agent: ${plan.provider.label} (${mark(plan.provider.default)})`,
     `Model: ${plan.model.label} (${mark(plan.model.default)})`,

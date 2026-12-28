@@ -26,6 +26,7 @@ import {
   carriedStatus,
   checkOutcomeOf,
   checkStatus,
+  queuedCheckFate,
   checkStatusView,
   disabledMemberStatus,
   disabledStatusFor,
@@ -584,6 +585,60 @@ test("a check uses deterministic status vocabulary", () => {
   assert.deepEqual(checkStatus("error"), { tone: "failed", label: "Command failed to run" });
   assert.deepEqual(checkStatus("pass"), { tone: "passed", label: "Passed" });
   assert.deepEqual(checkStatus("fail"), { tone: "failed", label: "Failed" });
+});
+
+test("a queued check says what it is waiting for, by slot", () => {
+  // A local Command waits for one of the daemon's shared check slots; the chip keeps its
+  // word and the tooltip names the wait and where its limit is set.
+  for (const slot of ["test", "lint", "typecheck"] as const) {
+    const status = checkStatus("queued", null, false, slot);
+    assert.equal(status.label, "Queued");
+    assert.match(status.tooltip ?? "", /Waiting for a free check slot/);
+    assert.match(status.tooltip ?? "", /Settings > Workflows > Check concurrency/);
+  }
+  // A CodeRabbit review never waits for a slot, so it must not claim to.
+  const review = checkStatus("queued", null, false, "coderabbit");
+  assert.equal(review.label, "Queued");
+  assert.match(review.tooltip ?? "", /other CodeRabbit review/);
+  assert.doesNotMatch(review.tooltip ?? "", /check slot\. The daemon/);
+  // The wait so far leads the sentence, so a reader gets how long as well as what for.
+  assert.match(checkStatus("queued", null, false, "test", 39 * 60_000 + 49_000).tooltip ?? "", /^Queued for 39m so far\. Waiting for a free check slot/);
+  assert.match(checkStatus("queued", null, false, "lint", 12_000).tooltip ?? "", /^Queued for 12s so far\. /);
+  assert.match(checkStatus("queued", null, false, "test", 3 * 3_600_000 + 5 * 60_000).tooltip ?? "", /^Queued for 3h 5m so far\. /);
+  assert.match(checkStatus("queued", null, false, "coderabbit", 90_000).tooltip ?? "", /^Queued for 1m so far\. Waiting for this run's other CodeRabbit review/);
+  // A round that ended never starts its queued check, so the chip must not promise a slot.
+  const stopped = checkStatus("queued", null, false, "test", 60_000, "stopped");
+  assert.equal(stopped.label, "Not started");
+  assert.match(stopped.tooltip ?? "", /will not start/);
+  assert.doesNotMatch(stopped.tooltip ?? "", /free check slot|Settings > Workflows/);
+  // A check held with a blocked run keeps its Queued chip and says it starts if the run resumes.
+  const held = checkStatus("queued", null, false, "test", 60_000, "held");
+  assert.equal(held.label, "Queued");
+  assert.match(held.tooltip ?? "", /not running right now.*once the run resumes/);
+  assert.doesNotMatch(held.tooltip ?? "", /will not start/);
+  assert.match(held.tooltip ?? "", /check slot is free/);
+  // A CodeRabbit review never needs a slot, held or not.
+  const heldReview = checkStatus("queued", null, false, "coderabbit", 60_000, "held");
+  assert.match(heldReview.tooltip ?? "", /once the run resumes\./);
+  assert.doesNotMatch(heldReview.tooltip ?? "", /check slot/);
+  // Without a slot there is nothing true to add.
+  assert.deepEqual(checkStatus("queued"), { tone: "waiting", label: "Queued" });
+});
+
+test("a queued check is waiting, held with its run, or stopped for good", () => {
+  const detail = (run: string, round: string) => ({
+    run: { status: run }, submissions: [{ id: "s1", status: round }],
+  }) as unknown as Parameters<typeof queuedCheckFate>[0];
+  assert.equal(queuedCheckFate(detail("running", "running"), "s1"), "waiting");
+  // A blocked run is open and can resume (a round grant, a reattach), and its round has not ended.
+  assert.equal(queuedCheckFate(detail("blocked", "running"), "s1"), "held");
+  assert.equal(queuedCheckFate(detail("waiting_for_session", "running"), "s1"), "held");
+  // A round that ended, a run that is over, or a round that is not there never starts it.
+  assert.equal(queuedCheckFate(detail("running", "failed"), "s1"), "stopped");
+  assert.equal(queuedCheckFate(detail("blocked", "failed"), "s1"), "stopped");
+  assert.equal(queuedCheckFate(detail("cancelled", "running"), "s1"), "stopped");
+  assert.equal(queuedCheckFate(detail("running", "running"), "other"), "stopped");
+  assert.equal(queuedCheckFate(detail("running", "running"), null), "stopped");
 });
 
 test("a check that never ran says so, and is never laundered into Passed", () => {

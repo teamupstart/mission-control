@@ -24,6 +24,9 @@
 #if defined(__APPLE__)
 #include <signal.h>
 #include <libproc.h>
+#include <Security/Security.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/clonefile.h>
 #include <sys/sysctl.h>
 #endif
@@ -1368,6 +1371,57 @@ napi_value RemoveEntryAt(napi_env env, napi_callback_info info, bool replace) {
 napi_value UnlinkEntryAt(napi_env env, napi_callback_info info) { return RemoveEntryAt(env, info, false); }
 napi_value ReplaceEmptyDirectoryAt(napi_env env, napi_callback_info info) { return RemoveEntryAt(env, info, true); }
 
+#if defined(__APPLE__)
+// The service cannot inherit Electron's parent port. Bind the verifier connection to
+// a kernel audit token (not a caller-supplied pid) and the running app's identity.
+bool DesktopPeer(int fd, pid_t* pid) {
+  uid_t uid;
+  gid_t gid;
+  audit_token_t token{};
+  socklen_t size = sizeof(token);
+  if (getpeereid(fd, &uid, &gid) != 0 || uid != geteuid() ||
+      getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &size) != 0 || size != sizeof(token)) return false;
+  size = sizeof(*pid);
+  if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, pid, &size) != 0 || *pid <= 0 || *pid == getpid()) return false;
+  char own[PROC_PIDPATHINFO_MAXSIZE], peer[PROC_PIDPATHINFO_MAXSIZE];
+  if (proc_pidpath(getpid(), own, sizeof(own)) <= 0 || proc_pidpath(*pid, peer, sizeof(peer)) <= 0 ||
+      std::strcmp(own, peer) != 0) return false;
+  CFDataRef audit = CFDataCreate(nullptr, reinterpret_cast<const UInt8*>(&token), sizeof(token));
+  if (!audit) return false;
+  const void* keys[] = {kSecGuestAttributeAudit};
+  const void* values[] = {audit};
+  CFDictionaryRef attrs = CFDictionaryCreate(nullptr, keys, values, 1, &kCFTypeDictionaryKeyCallBacks,
+                                              &kCFTypeDictionaryValueCallBacks);
+  CFRelease(audit);
+  if (!attrs) return false;
+  SecCodeRef guest = nullptr, self = nullptr;
+  SecRequirementRef requirement = nullptr;
+  SecStaticCodeRef code = nullptr;
+  const bool valid = SecCodeCopySelf(kSecCSDefaultFlags, &self) == errSecSuccess &&
+      SecCodeCopyStaticCode(self, kSecCSDefaultFlags, &code) == errSecSuccess &&
+      SecCodeCopyDesignatedRequirement(code, kSecCSDefaultFlags, &requirement) == errSecSuccess &&
+      SecCodeCopyGuestWithAttributes(nullptr, attrs, kSecCSDefaultFlags, &guest) == errSecSuccess &&
+      SecCodeCheckValidity(guest, kSecCSDefaultFlags, requirement) == errSecSuccess;
+  if (guest) CFRelease(guest);
+  if (requirement) CFRelease(requirement);
+  if (code) CFRelease(code);
+  if (self) CFRelease(self);
+  CFRelease(attrs);
+  return valid;
+}
+
+napi_value VerifiedDesktopPeer(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value argv[1], result;
+  int32_t fd;
+  pid_t pid = 0;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 1 ||
+      napi_get_value_int32(env, argv[0], &fd) != napi_ok || !DesktopPeer(fd, &pid)) return Undefined(env);
+  napi_create_int32(env, pid, &result);
+  return result;
+}
+#endif
+
 // One process's argv and environment from the kernel's own record (KERN_PROCARGS2), which is
 // what `ps` reads. `ps -E` then joins the entries with unescaped spaces, so a value containing
 // " NAME=1" cannot be told from a real NAME entry there; here every entry stays its own string.
@@ -1551,6 +1605,9 @@ NAPI_MODULE_INIT() {
       {"unlinkEntryAt", nullptr, UnlinkEntryAt, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"replaceEmptyDirectoryAt", nullptr, ReplaceEmptyDirectoryAt, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"removePlanDirectory", nullptr, RemovePlanDirectory, nullptr, nullptr, nullptr, napi_default, nullptr},
+#if defined(__APPLE__)
+      {"verifiedDesktopPeer", nullptr, VerifiedDesktopPeer, nullptr, nullptr, nullptr, napi_default, nullptr},
+#endif
       {"processArguments", nullptr, ProcessArguments, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"processCoalition", nullptr, ProcessCoalition, nullptr, nullptr, nullptr, napi_default, nullptr},
   };

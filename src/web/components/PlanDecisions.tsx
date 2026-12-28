@@ -209,12 +209,18 @@ export function DecisionForm({
    */
   allowChat = false,
   foremanRecommended,
-  besideSubmit, footer, voiceLetters, voicePending, planAddress, unsure, onEdit,
+  besideSubmit, footer, voiceLetters, voicePending, planAddress, unsure, onEdit, holdSubmit = false,
   answers: heldAnswers,
   onAnswersChange,
 }: {
   decisions: PlanDecision[];
   busy: boolean;
+  /**
+   * Hold the Submit button, and only it, while the caller learns whether this answer can be sent as
+   * it would like. The fields stay editable: a held send is a wait of milliseconds, and disabling a
+   * field would drop the focus of someone already typing.
+   */
+  holdSubmit?: boolean;
   /**
    * `response` is the agent's tool result, `selections` the record kept beside it. Handed
    * up together, from one derivation, so the two can never describe different answers.
@@ -582,7 +588,7 @@ export function DecisionForm({
           <button
             className="btn btn-approve"
             data-dialog-default
-            disabled={busy || !complete}
+            disabled={busy || holdSubmit || !complete}
             onClick={() => onSubmit(formatResponse(decisions, payload, lead), payload)}
           >
             {chatCount ? `Submit & chat (${chatCount})` : "Submit"}

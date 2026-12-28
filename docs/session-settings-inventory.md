@@ -97,7 +97,7 @@ follow the dashboard's feature and build gates.
 | `standing-instructions-repositories` | 3 | Protected | Standing-instructions owner, repository-scoped launch instructions and removal |
 | `reports-guidance` | 2 | Protected | Free-form report guidance supplies tool instructions to future sessions across repositories. Edit it in Settings > Reports. |
 | `reports-muted` | 3 | Protected | ReportManager's per-author mute and unmute routes require the operator. |
-| `inbox-written-detail` | 3 | Protected | UI config `ui.inbox.writtenDetail` (`concise` or `detailed`), offered while the `focused-inbox` preview is on. Sessions can find and read it; only the operator can change it in Settings > Inbox because it changes Report writing guidance for future sessions. |
+| `inbox-written-detail` | 3 | Protected | UI config `ui.inbox.writtenDetail` (`concise` or `detailed`), offered while the `focused-inbox` flag is on. Sessions can find and read it; only the operator can change it in Settings > Inbox because it changes Report writing guidance for future sessions. |
 | `inbox-automatic-summaries` | 3 | Protected | UI config `ui.inbox.automaticSummaries` (`true` by default while `focused-inbox` is on, with operator opt-out). Sessions can find and read it; only the operator can change it in Settings > Inbox because enabling it releases eligible written Reply text to the verified original provider and can incur model usage. |
 | `inbox-sessionControl` | 2 | Read/write | UI config `inbox.categories.sessionControl`, offered while the `inbox-title-bar` flag is on |
 | `inbox-parkedMenus` | 2 | Read/write | UI config `inbox.categories.parkedMenus`, offered while the `inbox-title-bar` flag is on |
@@ -133,6 +133,7 @@ follow the dashboard's feature and build gates.
 | `foreman-intent-changes` | 3 | Status | Intent changes applied without the operator's click, behind the `editable-intent` flag. Revert goes through the session's intent edit route |
 | `workflow-live-delivery` | 3 | Protected | Workflow policy `liveEnabled` requires operator arming |
 | `workflow-judge-passes` | 2 | Read/write | Workflow policy `skipPassedJudges` |
+| `workflow-check-concurrency` | 2 | Read/write | Workflow policy `checkConcurrency` (1 to 16, default 2). It applies to a running daemon within a second and never stops a check already running. |
 | `workflow-allowlist` | 3 | Protected | Workflow policy `repoAllowlist` grants execution |
 | `workflow-auto-trust` | 3 | Protected | Workflow policy `autoTrustRepos` grants execution in every repository a Claude Code home session starts in |
 | `workflow-test-evidence` | 3 | Status | Workflow test proof readiness, no preference |
@@ -148,7 +149,7 @@ follow the dashboard's feature and build gates.
 | `conductor-launch-runtime` | 3 | Read/write | `pipelines.launchRuntime` and the dashboard’s runtime PATCH share a field-scoped owner that applies pipeline reconciliation while preserving saved observation and Foreman consent. |
 | `conductor-foreman-triage` | 3 | Protected | Grants automated intervention in the external engine. Withheld by this build. |
 | `task-kind-defaults` | 2 | Read/write | Harnesses `kindDefaults` agent, model and effort per task kind |
-| `llm-jobs` | 2 | Read/write | LLM `runner`, per-job `models`, `runners`, `efforts`, and Claude/Codex/Gemini transport choices with the existing model and transport validation. `geminiTransport` is available only while `gemini-integration` is on |
+| `llm-jobs` | 2 | Read/write | LLM `runner`, per-job `models`, `runners`, `efforts` (including `models.voice-routing` while `voice` is on, with thinking fixed off), and Claude/Codex/Gemini transport choices with the existing model and transport validation. `geminiTransport` is available only while `gemini-integration` is on |
 | `foreman-models` | 2 | Read/write | Foreman provider/model/effort for triage, review, verify and backlog, including runner inheritance |
 | `review-model` | 2 | Read/write | Inspector `runner`, `model` and `effort` |
 | `inspector-enabled` | 3 | Read/write or protected | `inspector.enabled` uses Inspector reconciliation when configured for private operation. Live posting requires the operator. |

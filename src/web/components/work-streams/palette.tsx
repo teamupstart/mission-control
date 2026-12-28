@@ -1,26 +1,17 @@
 import type { CSSProperties } from "react";
-import { WORK_STREAM_COLORS, type WorkStreamColor } from "@shared/work-stream.ts";
+import { WORK_STREAM_COLORS, WORK_STREAM_COLOR_NAMES, workStreamColorLabel, type WorkStreamColor } from "@shared/work-stream.ts";
 
 export interface WorkStreamPaletteOption {
   color: WorkStreamColor;
   name: string;
 }
 
-const PALETTE_NAMES: Record<WorkStreamColor, string> = {
-  "#e0714a": "Coral",
-  "#b9c33a": "Lime",
-  "#19b3b8": "Cyan",
-  "#7b7ef0": "Indigo",
-  "#cc66e0": "Orchid",
-  "#ee6392": "Rose",
-};
-
 export const WORK_STREAM_PALETTE_OPTIONS: readonly WorkStreamPaletteOption[] = WORK_STREAM_COLORS.map(
-  (color) => ({ color, name: PALETTE_NAMES[color] }),
+  (color) => ({ color, name: WORK_STREAM_COLOR_NAMES[color] }),
 );
 
 export function workStreamColorName(color: WorkStreamColor): string {
-  return PALETTE_NAMES[color] ?? color;
+  return workStreamColorLabel(color);
 }
 
 export function workStreamAccentStyle(color: string): CSSProperties {

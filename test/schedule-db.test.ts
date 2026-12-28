@@ -131,6 +131,7 @@ function definition(over: Partial<ScheduleDefinition> = {}): ScheduleDefinition 
       model: null,
       effort: "high",
       workflowId: null,
+      workStreamId: null,
     },
     ...over,
   };

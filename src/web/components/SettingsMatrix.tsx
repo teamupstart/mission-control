@@ -281,7 +281,6 @@ export function modelSlotRow({
   runnerResolved,
   inheritedRunner,
   modelValue,
-  fixedModels,
   originalProviderOnly = false,
   modelResolved,
   disabled,
@@ -321,7 +320,6 @@ export function modelSlotRow({
   inheritedRunner: ResolvedLlmRunner | undefined;
   /** The stored model override, or "" for the ladder. */
   modelValue: string;
-  fixedModels?: Record<LlmRunnerId, string>;
   /** When true, the job always runs on the subject's verified original provider (no provider override dropdown). */
   originalProviderOnly?: boolean;
   modelResolved: (ResolvedModel & { unsupported?: string | null }) | undefined;
@@ -382,7 +380,7 @@ export function modelSlotRow({
           }}
         />
       ),
-      model: fixedModels ? <code>{fixedModels[runnerForCatalog]}</code> : (
+      model: (
         <ModelField
           id={`${key}-model`}
           anchor={null}

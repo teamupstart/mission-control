@@ -38,7 +38,7 @@ function pickItems(targets: readonly OpenTarget[]): PickItem[] {
 export async function resolveOpenTarget(io: CliIo, input: string | undefined): Promise<OpenResolved> {
   const interactive = io.stdinIsTty && io.stdoutIsTty === true && io.pick !== undefined;
   if (input === undefined && !interactive) {
-    io.stderr("mctl open: missing <target>. Name a session, task or resident profile by call sign, name or id\nusage: " + OPEN_USAGE + "\n");
+    io.stderr("mctl open: missing <target>. Name a session, task, resident profile or work stream by call sign, name or id\nusage: " + OPEN_USAGE + "\n");
     return { ok: false, code: 2 };
   }
   const reading = await readDaemon(io, "/dispatch/open-targets", OPEN_TARGET_TIMEOUT_MS);

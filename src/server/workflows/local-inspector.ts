@@ -2,6 +2,8 @@ import { InspectorVerdictSchema, DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalIns
 import { INSPECTOR_RECOVERY_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { approvedPath } from "@shared/repository-policy.ts";
+import { holdsSecretShape } from "@shared/secret-shapes.ts";
+import type { WorkflowCheckEvidence, WorkflowContextSnapshot } from "@shared/workflow.ts";
 import { checkBlockedReason, effectiveWorkflowCommandTimeoutMs, emptyWorkflowCommandView, type WorkflowCheckOutcome } from "@shared/workflow.ts";
 import { resolveMaxDiffBytes } from "../inspector/review-core.ts";
 import { LiveRunDraining } from "../live-run.ts";
@@ -34,6 +36,7 @@ export function localInspectorDenial(grants: InspectorGrants, policy: RunCheckIn
 }
 
 export interface LocalInspectorInput extends InspectorGrants {
+  reviewer?: { evidence: string };
   serial?: (input: import("./local-inspector-serial.ts").SerialReviewInput) =>
     ReturnType<typeof import("./local-inspector-serial.ts").runSerialInspector>;
   automatic?: boolean;
@@ -47,6 +50,41 @@ export interface LocalInspectorInput extends InspectorGrants {
   previous: () => { findings: readonly LocalInspectorFinding[]; incomplete?: boolean };
   /** The model the review will run on; it picks the diff byte cap's default. */
   resolveModel?: () => Promise<string>;
+}
+
+/** Scrub before taking excerpts, including inherited logs and the opening ask. */
+function excerpt(text: string, limit: number) {
+  const clean = scrubSecrets(text);
+  if (holdsSecretShape(clean)) return "[withheld]";
+  if (clean.length <= limit) return clean;
+  return clean.slice(0, limit / 2) + " [...] " + clean.slice(-limit / 2);
+}
+
+export function reviewerEvidence(
+  evidence: Pick<WorkflowContextSnapshot["evidence"], "reviewCommit" | "artifacts" | "images">,
+  checks: readonly WorkflowCheckEvidence[],
+  round: number,
+  reviewedHead = evidence.reviewCommit,
+) {
+  // Prefer current results over inherited logs if the packet fills up.
+  const artifacts = [...evidence.artifacts ?? []].sort((a, b) =>
+    (b.inheritedFrom?.round ?? round) - (a.inheritedFrom?.round ?? round));
+  const images = evidence.images ?? [];
+  const rows = [
+    { round, reviewedHead, capturedCommit: evidence.reviewCommit, checks: checks.length, artifacts: artifacts.length, images: images.length },
+    ...checks.map(c => ({ observed: c.slot, status: c.status, exitCode: c.exitCode, commit: c.headSha, note: excerpt(c.note, 120),
+      command: c.command && excerpt(c.command.join(" "), 240), output: excerpt(c.outputTail, 360), omittedBytes: c.omittedBytes })),
+    ...artifacts.map(a => ({ submitted: excerpt(a.caption, 160), scope: a.repositoryScope, round: a.inheritedFrom?.round ?? round,
+      excerpt: a.availability === "retained" ? excerpt(a.content, 480) : "[unavailable]" })),
+    ...images.map(i => ({ imageCaptionOnly: excerpt(i.caption, 160), scope: i.repositoryScope, round: i.inheritedFrom?.round ?? round })),
+  ];
+  let result = "";
+  for (const row of rows) {
+    const line = JSON.stringify(row).replaceAll("<", "\\u003c") + "\n";
+    if (Buffer.byteLength(result) + Buffer.byteLength(line) > 12_000 - 32) return result + "[further evidence omitted]";
+    result += line;
+  }
+  return result;
 }
 
 export function localInspectorFindingsText(findings: readonly LocalInspectorFinding[], budgetBytes: number) {
@@ -122,6 +160,21 @@ async function submittedDiff(root: string, mergeBase: string, head: string, mode
   return { paths: safe, text: scrubSecrets(patch) };
 }
 
+function capacityRequest(reason: string) {
+  switch (reason) {
+    case "query_budget":
+      return "The repository lookup allowance ran out. Provide focused caller and compatibility checks with paths and line numbers.";
+    case "findings_quota":
+    case "saturation":
+      return "Inspector could not fit all review results. Check for repeated defects across the change and provide targeted regression results.";
+    case "unsplittable":
+    case "capacity":
+    case "synthesis_capacity":
+    case "quota":
+      return "Inspector could not fit the review after planning. Check for unintended generated files or duplicate inputs and supply concise verification of the intended changes and their consumers.";
+  }
+}
+
 export async function runLocalInspector(input: RunCheckInput): Promise<CheckResult> {
   const local = input.localInspector;
   const command = input.command ?? emptyWorkflowCommandView("inspector");
@@ -137,6 +190,11 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
   const block = (reason: string, findingCount = 0, condition: "permission" | "allowance" | "snapshot" = "snapshot"): CheckResult => ({
     kind: "action_required", reason, ...(local?.automatic && { inspectorCondition: condition }),
     localInspector: { ...provenance, status: "blocked", findingCount },
+  });
+  const requestEvidence = (output: string): CheckResult => ({
+    kind: "outcome", outcome: { slot: "inspector", status: "failed", command: null, exitCode: null,
+      artifacts: [], timeoutMs, output, truncatedBytes: 0, note: "Local Inspector needs more evidence from the implementing session.",
+      localInspector: { ...provenance, status: "blocked", findingCount: 0 } },
   });
 
   if (!local) return block("Local Inspector repository review runtime is unavailable.");
@@ -164,28 +222,36 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
       return block(`${note}${blockers}${unfinished} Raise the allowance in Library > Commands and retry.`, previous.length, "allowance");
     }
     if (!input.repoRoot) return block("Local Inspector could not locate the submitted repository.");
-    const comparison = await local.compare();
+    let comparison = await local.compare();
+    if (local.reviewer && comparison.error) comparison = await local.compare();
     provenance.baseRef = comparison.baseRef;
     provenance.mergeBase = comparison.mergeBase;
     const submittedHead = input.headSha && !FULL_SHA.test(input.headSha) && !comparison.error
       ? await resolveCapturedCommit(input.repoRoot, input.headSha)
       : input.headSha;
     if (comparison.error || !comparison.head || comparison.head !== submittedHead || !comparison.mergeBase) {
+      if (local.reviewer)
+        return requestEvidence("Verify the captured head and the local origin/HEAD or stacked base resolve to commits with one merge base. Restore missing comparison inputs before the next capture.");
       return block("Local Inspector could not resolve the submitted comparison. Check the local origin/HEAD or stacked base and retry.");
     }
     if (!provenance.publicationTree || !local.hasArtifact()) {
       return block("Local Inspector requires the submitted checkout. Submit again to capture an active repository artifact.");
     }
-    let review: { plan: ReturnType<typeof planLocalReview>; artifacts: WorkflowCheckOutcome["artifacts"]; canPublish?: () => boolean };
+    let review: { plan: ReturnType<typeof planLocalReview>; artifacts: WorkflowCheckOutcome["artifacts"]; canPublish?: () => boolean; followUp?: string };
     if (local.serial) {
-      const result = await local.serial({ goal: local.goal, previous, comparison, publicationTree: provenance.publicationTree,
-        threshold, timeoutMs });
+      const goal = local.reviewer ? excerpt(local.goal, 6000) : local.goal;
+      const result = await local.serial({ goal, previous, comparison, publicationTree: provenance.publicationTree,
+        threshold, timeoutMs, reviewerEvidence: local.reviewer?.evidence });
       if (result.kind === "inspector_wait_persisted") {
         keepReservation = true;
         return result;
       }
       if (result.kind === "incomplete" && local.automatic) {
         const gapTag = `Gap ${result.gapIds[0]?.slice(0, 12)}.`;
+        if (local.reviewer) {
+          const request = capacityRequest(result.reason);
+          if (request) return requestEvidence(request + " " + gapTag);
+        }
         if (result.reason === "capability" || result.reason === "capability_mismatch"
           || result.reason === "missing_binary" || result.reason === "unverified_build"
           || result.reason === "unsupported_transport") {
@@ -240,15 +306,16 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
       }
       review = { plan, artifacts };
     }
-    const { plan, artifacts, canPublish } = review;
+    const { plan, artifacts, canPublish, followUp } = review;
     const status = plan.blocked ? "failed" : "passed";
     const count = plan.findings.length;
     return { kind: "outcome", ...(canPublish && { canPublish }), outcome: {
       slot: "inspector", status, command: null, exitCode: null, artifacts, timeoutMs,
-      localInspector: { ...provenance, status, findingCount: count },
-      output: localInspectorFindingsText(plan.findings, 3000),
+      localInspector: { ...provenance, status: followUp ? "blocked" : status, findingCount: count },
+      output: followUp ?? localInspectorFindingsText(plan.findings, 3000),
       truncatedBytes: 0,
-      note: plan.blocked ? `Local Inspector found issues at ${threshold} severity or above.`
+      note: followUp ? "Local Inspector needs more evidence from the implementing session."
+        : plan.blocked ? `Local Inspector found issues at ${threshold} severity or above.`
         : count ? `Local Inspector found ${count} advisory ${count === 1 ? "issue" : "issues"}.`
         : "Local Inspector found no unresolved issues.",
     } };

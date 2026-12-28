@@ -18,7 +18,7 @@ the item read. On the
 **Clean up selected** while no question is typed (**Clean up all flagged** is never bound); typing
 a non-empty question illuminates **Respond with question** and binds **Cmd+Enter** to start the
 read-only inspection, and the question box always owns the shortcut, so an empty box does nothing.
-Under [Focused Inbox](attention-and-alerts.md#focused-inbox-preview), a grouped multi-reply summary
+Under [Focused Inbox](attention-and-alerts.md#focused-inbox), a grouped multi-reply summary
 binds **Cmd+Enter** to **Mark N read** until one original reply is selected, which then takes
 **Cmd+Enter** and singular voice commands for that individual item. Which inbox buttons are
 bound and which are kept unbound on purpose is listed in

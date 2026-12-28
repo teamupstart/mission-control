@@ -1,6 +1,6 @@
 import { resolveModelChoice } from "./model-choice.ts";
 import type { ModelChoiceSpec, ResolvedModel } from "./model-choice.ts";
-import { guardProviderModel, providerModelDefault } from "./model.ts";
+import { guardProviderModel, providerModelDefault, voiceRoutingModelDefault, type ProviderModelCatalogIds } from "./model.ts";
 import type { LlmRunnerId } from "./llm.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
 import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID } from "./feature-flag-registry.ts";
@@ -64,8 +64,6 @@ export interface LlmJobSpec extends ModelChoiceSpec {
    * Models draws no row for it, and `PUT /api/llm/config` refuses to set it. See `liveLlmJobIds`.
    */
   previewFlag?: FeatureFlagId;
-  /** Models with measured routing accuracy and latency, pinned per runner. */
-  fixedModels?: Record<LlmRunnerId, string>;
   /** A measured job can require thinking to stay off regardless of saved effort. */
   fixedThinking?: "off";
   /**
@@ -93,28 +91,28 @@ export const LLM_JOB_SPECS: Record<LlmJobId, LlmJobSpec> = {
   "task-title": {
     envKey: "TASK_TITLE_MODEL",
     envVar: "MISSION_TASK_TITLE_MODEL",
-    fallback: "claude-haiku-4-5",
+    fallback: "claude-haiku-5-5",
     label: "Task title",
     blurb: "Names a dispatched task whose Title was left blank, for the card and the branch.",
   },
   goal: {
     envKey: "GOAL_MODEL",
     envVar: "MISSION_GOAL_MODEL",
-    fallback: "claude-haiku-4-5",
+    fallback: "claude-haiku-5-5",
     label: "Goal",
     blurb: "Rewrites each session's raw prompt into the sentence its card shows.",
   },
   "away-digest": {
     envKey: "AWAY_DIGEST_MODEL",
     envVar: "MISSION_AWAY_DIGEST_MODEL",
-    fallback: "claude-haiku-4-5",
+    fallback: "claude-haiku-5-5",
     label: "Away digest",
     blurb: "Narrates what the fleet did while you were away, over the deterministic rollup.",
   },
   "workflow-context": {
     envKey: "WORKFLOW_CONTEXT_MODEL",
     envVar: "MISSION_WORKFLOW_CONTEXT_MODEL",
-    fallback: "claude-haiku-4-5",
+    fallback: "claude-haiku-5-5",
     label: "Workflow context",
     blurb: "Compacts user goals, decisions, and rationale for Persona review.",
   },
@@ -133,7 +131,7 @@ export const LLM_JOB_SPECS: Record<LlmJobId, LlmJobSpec> = {
   "ensemble-comparison": {
     envKey: "ENSEMBLE_COMPARISON_MODEL",
     envVar: "MISSION_ENSEMBLE_COMPARISON_MODEL",
-    fallback: "claude-haiku-4-5",
+    fallback: "claude-haiku-5-5",
     label: "Ensemble evaluation",
     blurb:
       "Ranks Best-of-N candidates, and mines a Consensus run's divergences, in one tool-less call. A judging Persona's own model wins.",
@@ -142,18 +140,17 @@ export const LLM_JOB_SPECS: Record<LlmJobId, LlmJobSpec> = {
   "voice-routing": {
     previewFlag: "voice",
     fixedThinking: "off",
-    fixedModels: { claude: "claude-haiku-4-5", codex: "gpt-6-luna", gemini: "gemini-2.5-flash-lite" },
     envKey: "VOICE_ROUTING_MODEL",
     envVar: "MISSION_VOICE_ROUTING_MODEL",
-    fallback: "claude-haiku-4-5",
+    fallback: "claude-haiku-5-5",
     label: "Voice routing",
-    blurb: "Codex sessions use Luna. Claude sessions show roster choices. This provider applies to mixed rosters.",
+    blurb: "Defaults to latest Haiku, Luna, or Hydrogen per provider. Claude sessions show roster choices; this provider applies to mixed rosters.",
   },
   "worktree-cleanup-qa": {
     previewFlag: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
     envKey: "WORKTREE_CLEANUP_QA_MODEL",
     envVar: "MISSION_WORKTREE_CLEANUP_QA_MODEL",
-    fallback: "claude-haiku-4-5",
+    fallback: "claude-haiku-5-5",
     label: "Worktree cleanup Q&A",
     blurb: "Inspects flagged worktrees read-only to answer your questions from the Attention Inbox.",
   },
@@ -163,7 +160,7 @@ export const LLM_JOB_SPECS: Record<LlmJobId, LlmJobSpec> = {
     originalProviderOnly: true,
     envKey: "INBOX_SUMMARY_MODEL",
     envVar: "MISSION_INBOX_SUMMARY_MODEL",
-    fallback: "claude-haiku-4-5",
+    fallback: "claude-haiku-5-5",
     label: "Inbox summaries",
     blurb: "Combines eligible unread Inbox replies using each conversation's verified original provider. Stays local when that provider cannot be verified.",
   },
@@ -215,6 +212,17 @@ export interface ResolvedLlmJobModel extends ResolvedModel {
   unsupported: string | null;
 }
 
+/** Default model for one background job on a given provider. */
+export function llmJobDefaultModel(
+  job: LlmJobId,
+  runner: LlmRunnerId,
+  providerModels?: readonly string[] | ProviderModelCatalogIds,
+): string {
+  return job === "voice-routing"
+    ? voiceRoutingModelDefault(runner, providerModels)
+    : providerModelDefault(runner, "cheap", providerModels);
+}
+
 /**
  * Resolve one job: config, then env, then the shipped fallback - all against ITS provider.
  *
@@ -230,18 +238,18 @@ export function resolveLlmJobModel(
   models: LlmJobModelConfig | null | undefined,
   envValue: string | null | undefined,
   runner: LlmRunnerId = "claude",
+  providerModels?: readonly string[] | ProviderModelCatalogIds,
 ): ResolvedLlmJobModel {
-  const fixed = LLM_JOB_SPECS[job].fixedModels?.[runner];
-  if (fixed) return { job, id: fixed, source: "default", unsupported: null };
+  const fallback = llmJobDefaultModel(job, runner, providerModels);
   const chosen = resolveModelChoice(
-    { ...LLM_JOB_SPECS[job], fallback: providerModelDefault(runner, "cheap") },
+    { ...LLM_JOB_SPECS[job], fallback },
     models?.[job],
     envValue,
   );
-  const guarded = guardProviderModel(runner, chosen.id);
+  const guarded = guardProviderModel(runner, chosen.id, "cheap", providerModels);
   return {
     job,
-    id: guarded.id,
+    id: guarded.unsupported === null ? guarded.id : fallback,
     // A substituted id came from the shipped provider default, not from the layer that asked
     // for the one that was dropped. Saying `config` here would credit the operator with a
     // choice the app declined to honour.
@@ -266,9 +274,10 @@ export function resolveLlmJobModels(
    * the two forms mean the same thing when no override is set.
    */
   runner: LlmRunnerId | ((job: LlmJobId) => LlmRunnerId) = "claude",
+  providerModels?: readonly string[] | ProviderModelCatalogIds,
 ): Record<LlmJobId, ResolvedLlmJobModel> {
   const runnerFor = typeof runner === "function" ? runner : (): LlmRunnerId => runner;
   return Object.fromEntries(
-    LLM_JOB_IDS.map((job) => [job, resolveLlmJobModel(job, models, envValues[job], runnerFor(job))]),
+    LLM_JOB_IDS.map((job) => [job, resolveLlmJobModel(job, models, envValues[job], runnerFor(job), providerModels)]),
   ) as Record<LlmJobId, ResolvedLlmJobModel>;
 }

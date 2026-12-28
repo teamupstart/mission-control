@@ -1,4 +1,7 @@
 import type { HomeDispatchFix, HomeDispatchFixRequest, HomeDispatchInbox, HomeDispatchInboxItem } from "@shared/home-dispatch.ts";
+import { WORKFLOW_LEDGER_EVIDENCE_LABELS } from "@shared/workflow-stage-ledger.ts";
+import { coverageText, stageLedgerText } from "./inbox-card.ts";
+import { fixAvailability } from "./inbox-fixes.ts";
 
 /**
  * The `workflow_fix` tool for modv2, in two calls. The first proposes: it runs
@@ -18,7 +21,7 @@ export const WORKFLOW_FIX_TOOL_DESCRIPTION = [
   "Act on a Mission Control workflow run that needs attention with one of the fixes Mission Control offers for it, such as granting more repair rounds. It takes two calls.",
   "Call it only when the person asks, in any words, to unblock, fix, retry, cancel or give more rounds to a named Mission Control task. Never offer or run a fix unprompted, including when you notice a blocked run yourself.",
   "First call: pass `task` (the task's title, as the person said it) and what they asked for: `fix` (a fix's name, as they said it) or just `rounds` when they asked for more rounds. With no `fix` and no `rounds` the call only lists the fixes on offer and proposes nothing. Pass `rounds` only for a grant, and only the count the person named; never choose one for them.",
-  "The first call runs nothing. It answers with the task, the fix and the count, and a confirmation code. Tell the person that in one or two lines, ask whether to go ahead, and end your turn to wait for their reply. If the fix asks for a typed phrase, tell them the exact phrase and ask them to type it themselves; you cannot supply it.",
+  "The first call runs nothing. It answers with the task, diagnosis, fix and a confirmation code. Relay the exact target, omitted checks, lifetime and round cost when present, ask whether to go ahead, and end your turn to wait for their reply. If the fix asks for a typed phrase, tell them the exact phrase and ask them to type it themselves; you cannot supply it.",
   "When they approve it, call again with only `confirm` set to the code. When they change anything, make the first call again and ask them again. Never confirm without a message the person typed after the proposal that clearly says yes; if they only discuss it, answer and wait.",
   "Only propose fixes the first call lists as on offer. When a request matches none, or the count is outside the range, or the fix is for the dashboard, tell the person the call's explanation; never try another way.",
   "The confirmed call answers with what happened or why nothing did. Tell the person in plain English. If either call fails, say so; never run the fix another way.",
@@ -174,15 +177,23 @@ function grantWords(grant: NonNullable<HomeDispatchFix["grant"]>): string {
   return grant.max < grant.min ? "no rounds can be added" : `from ${grant.min} to ${grant.max} rounds, ${grant.suggested} suggested`;
 }
 
-function fixWords(fix: HomeDispatchFix): string {
-  if (!fix.runnable) return `${fix.label}: dashboard only. ${fix.reason ?? ""}`.trim();
-  return `${fix.label}${fix.grant ? ` (${grantWords(fix.grant)})` : ""}${fix.explanation ? `: ${fix.explanation}` : ""}`;
+function fixWords(fix: HomeDispatchFix, unavailable = fixAvailability(fix).unavailable): string {
+  if (unavailable?.destination === "dashboard") return `${fix.label}: dashboard only. ${unavailable.reason}`;
+  return [`${fix.label}${fix.grant ? ` (${grantWords(fix.grant)})` : ""}`, fix.explanation, unavailable?.reason].filter(Boolean).join(" · ");
+}
+
+function diagnosisOf(item: HomeDispatchInboxItem): string[] {
+  const run = item.run;
+  const evidence = run?.stageLedger ? stageLedgerText(run.stageLedger).map(({ value }) => value)
+    : run?.stageLedgerState ? [`Stage evidence · ${WORKFLOW_LEDGER_EVIDENCE_LABELS[run.stageLedgerState]}`] : [];
+  return [...evidence, ...coverageText(run)];
 }
 
 /** The listing a first call with no fix answers: what the run offers, for Claude to relay. */
 function listing(item: HomeDispatchInboxItem, fixes: HomeDispatchFix[]): string {
   return [
     `${quoted(item.title)} ${item.run?.attention ? "needs attention (" + item.run.attention.cause + ")" : "is blocked"}. Mission Control offers these fixes. Nothing was proposed or run. Tell the person and ask which, if any, they want:`,
+    ...diagnosisOf(item),
     ...fixes.map((fix) => `- ${fixWords(fix)}`),
   ].join("\n");
 }
@@ -199,12 +210,12 @@ function matchFix(fixes: HomeDispatchFix[], named: string): HomeDispatchFix[] {
  * replaces it: a listing when no fix was asked for, or the reason. A request matching no offered fix,
  * a dashboard-only fix and a count outside the range are each explained, and none is adjusted.
  */
-export function proposeFix(inbox: InboxItems, input: Record<string, unknown>): { offer: FixOffer; fix: HomeDispatchFix } | { answer: string } {
+export function proposeFix(inbox: InboxItems, input: Record<string, unknown>): { offer: FixOffer; fix: HomeDispatchFix; diagnosis: string[] } | { answer: string } {
   const resolved = resolveFixTask(inbox, input.task);
   if ("refusal" in resolved) return { answer: resolved.refusal };
   const { item } = resolved;
   const offered = offeredFixes(item);
-  if (offered === null) return { answer: `${quoted(item.title)} has no blocked workflow run that offers a fix, so there is nothing to run. Nothing was run.` };
+  if (offered === null) return { answer: [...diagnosisOf(item), `${quoted(item.title)} has no blocked workflow run that offers a fix, so there is nothing to run. Nothing was run.`].join("\n") };
   const namedFix = text(input.fix);
   const asked = input.rounds;
   // "Two more rounds" names the grant without naming a fix.
@@ -215,8 +226,10 @@ export function proposeFix(inbox: InboxItems, input: Record<string, unknown>): {
   if (wanted.length === 0) return { answer: `${quoted(item.title)} does not offer ${namedFix === undefined ? "a way to add rounds" : quoted(namedFix)}. ${listing(item, offered.fixes)}` };
   if (wanted.length > 1) return { answer: `More than one fix matches: ${wanted.map((fix) => fix.label).join(", ")}. Ask the person which. Nothing was run.` };
   const fix = wanted[0]!;
-  if (!fix.runnable || fix.requestId === undefined) {
-    return { answer: `${fix.label} is for the dashboard, not for here. ${fix.reason ?? ""} Tell the person to open the run in the Mission Control dashboard. Nothing was run.`.replace(/\s+/g, " ") };
+  const { unavailable, requestId } = fixAvailability(fix);
+  if (unavailable) {
+    const dashboard = unavailable.destination === "dashboard" ? ["Open the run in the Mission Control dashboard."] : [];
+    return { answer: [...diagnosisOf(item), fixWords(fix, unavailable), ...dashboard, "Nothing was run."].join("\n") };
   }
   let rounds: number | undefined;
   if (fix.grant) {
@@ -235,8 +248,9 @@ export function proposeFix(inbox: InboxItems, input: Record<string, unknown>): {
   const phrase = fix.confirmation?.requirePhrase;
   return {
     fix,
+    diagnosis: diagnosisOf(item),
     offer: {
-      taskId: item.taskId, title: item.title, runId: offered.runId, fixId: fix.id, label: fix.label, requestId: fix.requestId,
+      taskId: item.taskId, title: item.title, runId: offered.runId, fixId: fix.id, label: fix.label, requestId,
       ...(rounds === undefined ? {} : { rounds }),
       ...(phrase === undefined ? {} : { phrase }),
     },
@@ -244,11 +258,12 @@ export function proposeFix(inbox: InboxItems, input: Record<string, unknown>): {
 }
 
 /** What a first call answers for a proposal: the fix as it would run, and the code that runs it. */
-export function fixProposalText(offer: FixOffer, fix: Pick<HomeDispatchFix, "explanation">, code: string): string {
+export function fixProposalText(offer: FixOffer, fix: Pick<HomeDispatchFix, "explanation">, code: string, diagnosis: string[] = []): string {
   const what = offer.rounds === undefined ? offer.label : `${offer.label}: add ${offer.rounds} repair round${offer.rounds === 1 ? "" : "s"}`;
   return [
     `${FIX_PROPOSAL_PREFIX} Tell the person this and ask them to go ahead or change it, then wait for their reply:`,
     `Task: ${quoted(offer.title)}`,
+    ...diagnosis,
     `Fix: ${what}`,
     ...(fix.explanation ? [`What it does: ${fix.explanation}`] : []),
     ...(offer.phrase === undefined ? [] : [`This fix asks for a typed phrase. Tell them to type exactly: ${offer.phrase}`]),
@@ -275,7 +290,7 @@ export function confirmedRequest(
   const offered = item ? offeredFixes(item) : null;
   const fix = offered?.fixes.find((candidate) => candidate.id === offer.fixId);
   const moved = { refusal: fixMovedOn(offer.title), movedOn: true as const };
-  if (!offered || offered.runId !== offer.runId || !fix || !fix.runnable || fix.requestId !== offer.requestId) return moved;
+  if (!offered || offered.runId !== offer.runId || !fix || fixAvailability(fix).requestId !== offer.requestId) return moved;
   if (offer.rounds !== undefined && (!fix.grant || offer.rounds < fix.grant.min || offer.rounds > fix.grant.max)) return moved;
   const phrase = fix.confirmation?.requirePhrase;
   if (phrase !== offer.phrase) return moved;
@@ -286,6 +301,7 @@ export function confirmedRequest(
   return {
     request: {
       sessionId: caller.sessionId, cwd: caller.cwd, taskId: offer.taskId, runId: offer.runId, fixId: offer.fixId, requestId: offer.requestId,
+      ...(fix.contract && { contract: fix.contract }),
       ...(offer.rounds === undefined ? {} : { rounds: offer.rounds }),
       ...(phrase === undefined ? {} : { confirmPhrase: phrase }),
     },

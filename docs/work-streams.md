@@ -38,8 +38,32 @@ Open the **Work streams** page from the left rail's **Manage** control, a filter
 - **Default summary**: displays active, backlog, hibernated, and done counts for unassigned work with a quick **Filter** button.
 - **Open work streams**: paged list (manual creation and manual reopening enforce a 50-open-stream cap, while automatic reopening on task resume is exempt so more than 50 open streams remain accessible via pagination and the rail's `+N` overflow) with touched repositories, completion progress bar, attention badges, and **Filter**, **Edit**, **Complete**, and **Delete** actions. **Complete** is disabled with a breakdown tooltip while running, dispatching, or hibernated tasks exist.
 - **Mark complete**: fetches live readiness from `GET /api/work-streams/:id`. Remaining backlog tasks require an explicit, unselected choice (**Move N tasks to Default** or **Cancel N backlog tasks**). Open sessions whose tasks are already finished offer an opt-in **Close N open sessions (Complete & close)** checkbox. Stale snapshots prompt an inline **Refresh state**.
-- **Delete**: never-used streams confirm permanent removal; streams with task history refuse deletion and offer **Mark complete instead**.
+- **Delete**: never-used streams confirm permanent removal; streams with task history refuse deletion and offer **Mark complete instead**; streams still selected by recurring missions (active, paused, or archived) or task sources (active or disabled) refuse deletion atomically with direct **Reassign ->** links so references are never silently redirected to Default. Unreadable saved configurations fail closed.
 - **Completed work streams**: collapsible section below Open with expandable accordion rows that fetch archived task history on demand (`GET /api/work-streams/:id/tasks`) and offer **Reopen**.
+
+## Agents, MCP, and `mission_settings`
+
+- **`create_task` (`workStream`)**: accepts `"inherit"`, `"default"`, or an open work stream id (`ws_...`). When omitted, a task-bound caller inherits its own task's stream (auto-reopening an archived stream on inheritance); unbound callers create in Default. Explicit selection requires the `work-streams` flag and refuses archived, unknown, or malformed ids. Caller identity comes strictly from the session bound to the request, never from a caller-supplied parent task id.
+- **`list_work_streams`**: read-only MCP tool returning Default once on the first page followed by open work streams paged at 50 rows with cursor support beyond the 50-open manual cap.
+- **`list_tasks` and `get_task`**: include `workStreamId` when `work-streams` is enabled and omit it when off. `list_tasks` accepts `workStreamId` (`null` / `"default"` for Default, or `ws_...` for a named stream) and rejects mismatched cursors.
+- **`create_work_stream`**: creates an open stream with a `name` and an optional palette `color` when the preview is enabled. Returns the new stream, including its id. The same name and open-stream limit rules apply as in the dashboard. Duplicate names are refused with the existing stream id, including when that stream is archived. No session-control grant is needed.
+- **`move_tasks_to_work_stream`**: moves 1 to 100 distinct existing `taskIds` to an open `workStream` id or `"default"` with the preview enabled. Like the dashboard move picker, it changes membership for only the selected tasks. Each task keeps its work unit and session binding, and other tasks in the same work unit stay in their current streams. Backlog, dispatching, running, hibernated, and finished tasks are eligible, including finished tasks absent from the live board. Resident tasks stay in Default, and voice practice manages its own tasks. No session-control grant is needed.
+  - Results follow input order. `moved` records a change, `already_there` leaves the task untouched, `not_found` means the task id is unknown, and `refused` includes a reason. An unknown or archived destination refuses each existing task without changing membership. Eligible moves in a batch commit together and appear on open dashboards via their usual live updates. The response has `ok: true` when at least one task moved or was already there.
+- **`update_task`**: edits backlog task fields. Use `move_tasks_to_work_stream` for a stream assignment after creation.
+
+The dashboard remains the operator interface for renaming, archiving, reopening, and deleting work streams.
+- **`mission_settings`**: exposes `taskSources.<targetId>.defaults.workStreamId` while `work-streams` is enabled with live open choices plus Default.
+
+## Recurring missions and task sources
+
+- **Recurring missions**: the mission editor places the shared **Work stream for future runs** combobox beside **Repository**. Changing it invalidates the cadence preview. Mission detail displays the stream chip in `.rm-detail-chips` and under **Configuration**. If the saved stream was archived, the editor and detail retain the reference visibly with an amber warning (keeping it auto-reopens the stream on the next run) and offer **Reassign in Edit** and **View stream** recovery actions. Prior runs are never retargeted.
+- **Task sources (GitHub Issues and Jira)**: both source editors include **Default work stream** under **What a swept task looks like**. The selection is retained while a source is disabled or while the preview flag is off, and auto-reopens an archived target when the source imports a task. Opening a source from a **Delete** refusal highlights that source card with a **Needs reassignment** badge and inline guidance.
+
+## Command palette, command line, and headless launcher
+
+- **Command palette (`⌘K`)**: registers a dynamic `Work stream` provider (Tab-filterable under **Jump to**) over loaded open pages with `Filter to <stream>` rows (swatch diamond, amber needs-you count hoisted first, active count, active-filter check), `Filter to Default`, and `Filter to All streams` when filtered.
+- **`mctl` CLI**: supports listing, filtering, watching, dispatching, opening, and tab-completing work streams when the preview is enabled; see [CLI](cli.md#mctl-ls) for flags, columns, watch behavior, and exit codes.
+- **Headless launcher and home draft approval**: the step launcher inserts a searchable 8-row windowed **Work stream** step after **Repo** (defaulting to Default so one Enter skips it) and appends a chosen stream to the summary line. Home draft summaries and `run_task` previews print an explicit `Work stream:` line directly under `Repo:`, keep the 4-option confirmation dialog, and abort cleanly with recovery choices (**Pick another open stream**, **Switch to Default**, **Cancel**) if the target stream was archived before confirmation.
 
 ## Notices and URL behavior
 

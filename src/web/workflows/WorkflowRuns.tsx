@@ -1,7 +1,8 @@
 import { WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_STAGE_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { ArrowLeft, ArrowRight, X } from "lucide-react";
 import { Icon } from "../components/Icon.tsx";
-import { judgeRepairSkipped } from "@shared/workflow-stage-status.ts";
+import { stageExceptionReceipt, workflowCoverageNotice } from "@shared/workflow-stage-exceptions.ts";
+import { judgeRepairSkipped, queuedCheckFate } from "@shared/workflow-stage-status.ts";
 import { LocalInspectorReviewSchema } from "@shared/inspector-review.ts";
 import { workflowCommandName } from "@shared/workflow.ts";
 import {
@@ -4425,10 +4426,25 @@ export function WorkflowRunView({
         </section>
       )}
 
+      {detail.coverage && (
+        <section aria-label="Review coverage" className="wf-run-notice">
+          {workflowCoverageNotice(detail.coverage, detail.run.status === "completed") && (
+            <p role="status">{workflowCoverageNotice(detail.coverage, detail.run.status === "completed")}</p>
+          )}
+          <p>Round {detail.coverage.round} · {detail.coverage.counts.earned} earned · {detail.coverage.counts.carried} carried
+            {" · "}{detail.coverage.counts.failed} failed · {detail.coverage.counts.skipped} skipped
+            {" · "}{detail.coverage.counts.unrun} unrun</p>
+          {detail.stageExceptions?.map(operation => (
+            <p key={operation.requestId}>{stageExceptionReceipt(operation,
+              detail.submissions.find(submission => submission.id === operation.submissionId)?.status)}</p>
+          ))}
+        </section>
+      )}
       {version ? (
         <RunPipeline
           version={version}
           statuses={statuses}
+          queuedFate={queuedCheckFate(detail, viewed?.id ?? null)}
           session={viewed
             ? submissionStatus(viewed, roundAttempts.some((attempt) => verdictOf(attempt)?.verdict === "fail"))
             : { tone: "waiting", label: "No submission yet" }}

@@ -1,3 +1,5 @@
+import { WORKFLOW_EXECUTION_FAILURE_KINDS } from "@shared/workflow.ts";
+import { stageExceptionSchema, verifiedMemberVerdict, workflowCoverage, type WorkflowStageException } from "@shared/workflow-stage-exceptions.ts";
 import { PullRequestPublicationScopeSchema } from "@shared/pull-request-writing.ts";
 import type { PublishHandoff } from "./publish-handoff.ts";
 import { scrubRunnerError } from "./context-call-failure.ts";
@@ -2327,6 +2329,7 @@ function workflowEvidenceTextArtifactFromRow(
 }
 
 const WorkflowNodeAttemptRowSchema = z.object({
+  failure_kind: z.enum(WORKFLOW_EXECUTION_FAILURE_KINDS).nullable().optional().default(null),
   id: nonempty,
   submission_id: nonempty,
   node_id: nonempty,
@@ -2352,6 +2355,24 @@ const WorkflowNodeAttemptRowSchema = z.object({
   started_at: nullableInteger,
   finished_at: nullableInteger,
 });
+
+const FrozenChecksSchema = z.array(WorkflowCheckEvidenceSchema).max(WORKFLOW_LIMITS.graphNodes);
+
+// The historical array belongs exclusively to Personas. Inspector records identify the
+// recipient verified at insert, so batched reads need no graph or submission context lookups.
+function frozenChecks(row: z.infer<typeof WorkflowNodeAttemptRowSchema>): WorkflowCheckEvidence[] | undefined {
+  if (row.check_evidence_json === null) return undefined;
+  if (row.session_action_snapshot_json !== null) {
+    throw new WorkflowRowError("workflow_node_attempts", row.id, "a session action cannot carry frozen Check evidence");
+  }
+  const schema = row.persona_snapshot_json !== null ? FrozenChecksSchema : z.object({
+    inspectorNodeId: z.literal(row.node_id),
+    submissionId: z.literal(row.submission_id),
+    checks: FrozenChecksSchema,
+  }).transform(record => record.checks);
+  return parseJson("workflow_node_attempts", row.id, "check_evidence_json",
+    row.check_evidence_json, schema, WORKFLOW_EXECUTION_LIMITS.contextJsonBytes);
+}
 
 export function parseWorkflowNodeAttemptRow(value: unknown): WorkflowNodeAttempt {
   const row = parseShape("workflow_node_attempts", WorkflowNodeAttemptRowSchema, value);
@@ -2381,19 +2402,13 @@ export function parseWorkflowNodeAttemptRow(value: unknown): WorkflowNodeAttempt
       "only a Persona attempt may carry an operator directive",
     );
   }
-  if ((row.check_evidence_json ?? null) !== null && row.persona_snapshot_json === null) {
-    throw new WorkflowRowError(
-      "workflow_node_attempts",
-      row.id,
-      "only a Persona attempt may carry frozen Check evidence",
-    );
-  }
   return {
     id: row.id,
     submissionId: row.submission_id,
     nodeId: row.node_id,
     attempt: row.attempt,
     state: row.state,
+    failureKind: row.failure_kind,
     persona: parseNullableJson(
       "workflow_node_attempts",
       row.id,
@@ -2434,14 +2449,7 @@ export function parseWorkflowNodeAttemptRow(value: unknown): WorkflowNodeAttempt
       })).max(2),
       WORKFLOW_EXECUTION_LIMITS.contextJsonBytes) ?? undefined,
     reviewInput: parseNullableJson("workflow_node_attempts", row.id, "review_input_json", row.review_input_json, WorkflowPersonaReviewInputSchema, WORKFLOW_EXECUTION_LIMITS.contextJsonBytes) ?? undefined,
-    checkEvidence: parseNullableJson(
-      "workflow_node_attempts",
-      row.id,
-      "check_evidence_json",
-      row.check_evidence_json ?? null,
-      z.array(WorkflowCheckEvidenceSchema).max(WORKFLOW_LIMITS.graphNodes),
-      WORKFLOW_EXECUTION_LIMITS.contextJsonBytes,
-    ) ?? undefined,
+    checkEvidence: frozenChecks(row),
     runner: row.runner_id ?? null,
     model: row.model_id ?? null,
     ...withEffort(row.effort),
@@ -3223,7 +3231,7 @@ export interface WorkflowAttemptInsert {
   sessionAction?: SessionActionSnapshot | null;
   /** The waiting attempt's initial observation state, written with the row. */
   sessionActionState?: SessionActionAttemptState | null;
-  /** Frozen only for Persona attempts; omitted everywhere else. */
+  /** Frozen for Personas and Local Inspector under the reviewer policy. */
   checkEvidence?: readonly WorkflowCheckEvidence[];
   reviewInput?: WorkflowPersonaReviewInput;
   inputFingerprint: string;
@@ -5429,6 +5437,7 @@ export class WorkflowStore {
           // are looking at.
           ...withExecutionOverride(node.executionOverride),
           ...withRecheckAfterRepair(node.recheckAfterRepair),
+          ...(node.optionalForRecovery === undefined ? {} : { optionalForRecovery: node.optionalForRecovery }),
         };
       }),
       edges: workflow.draft.edges,
@@ -6090,7 +6099,10 @@ export class WorkflowStore {
   }
 
   getRun(id: string): WorkflowRun | null {
-    const row = this.db.prepare(`SELECT * FROM workflow_runs WHERE id = ?`).get(id);
+    return this.parseCurrentRun(this.db.prepare(`SELECT * FROM workflow_runs WHERE id = ?`).get(id));
+  }
+
+  private parseCurrentRun(row: Record<string, unknown> | undefined): WorkflowRun | null {
     if (!row) return null;
     try { return parseWorkflowRunRow(this.withIntentAdoption(row)); } catch (error) { diagnose(error); return null; }
   }
@@ -9629,6 +9641,13 @@ export class WorkflowStore {
           WHERE id = ? AND status NOT IN ('completed', 'cancelled', 'failed')`,
       ).run(nodeIds.length === 0 ? null : JSON.stringify(nodeIds), now, id);
       if (Number(result.changes) !== 1) return null;
+      for (const exception of this.stageExceptions(id)) {
+        if (exception.liftedAt === undefined && !nodeIds.includes(exception.nodeId)) {
+          this.db.prepare(`UPDATE workflow_stage_exceptions SET receipt_json = ?
+            WHERE run_id = ? AND request_id = ?`)
+            .run(JSON.stringify({ ...exception, liftedAt: now }), id, exception.requestId);
+        }
+      }
       for (const event of events) this.appendEvent(id, event.kind, event.payload, now);
       const run = this.mustRun(id);
       const paused = workflowJudgeRepairBlock(run);
@@ -9637,6 +9656,54 @@ export class WorkflowStore {
         return this.setRunState(id, "running", "persona_review", gate ? withInspectorGate({}, gate) : null, now);
       }
       return run;
+    });
+  }
+
+  stageExceptionForRequest(runId: string, requestId: string): WorkflowStageException | null {
+    const row = this.db.prepare("SELECT receipt_json FROM workflow_stage_exceptions WHERE run_id = ? AND request_id = ?")
+      .get(runId, requestId);
+    return row ? stageExceptionSchema.parse(JSON.parse(String(row.receipt_json))) : null;
+  }
+
+  stageExceptionForSubmission(submissionId: string): WorkflowStageException | null {
+    const row = this.db.prepare("SELECT receipt_json FROM workflow_stage_exceptions WHERE submission_id = ?").get(submissionId);
+    return row ? stageExceptionSchema.parse(JSON.parse(String(row.receipt_json))) : null;
+  }
+
+  stageExceptions(runId: string): WorkflowStageException[] {
+    return this.db.prepare("SELECT receipt_json FROM workflow_stage_exceptions WHERE run_id = ? ORDER BY rowid")
+      .all(runId).map(row => stageExceptionSchema.parse(JSON.parse(String(row.receipt_json))));
+  }
+
+  pendingStageExceptions(): string[] {
+    return this.db.prepare(`SELECT x.submission_id FROM workflow_stage_exceptions x
+      JOIN workflow_runs r ON r.id = x.run_id
+      JOIN workflow_submissions s ON s.id = x.submission_id
+      WHERE (r.status = 'capturing' AND s.status = 'capturing')
+         OR (r.status = 'blocked' AND r.current_phase = 'capture_interrupted' AND s.status = 'failed')`)
+      .all().map(row => String(row.submission_id));
+  }
+
+  /** Accept the disclosed exclusion, grant and actual capture reservation under one write lock. */
+  reserveStageException(operation: WorkflowStageException, run: WorkflowRun, triggerKey: string): void {
+    const { runId, requestId, nodeId, submissionId, acceptedAt: now, grant, round } = operation;
+    this.transact(db => {
+      db.prepare(`INSERT INTO workflow_stage_exceptions (run_id, request_id, submission_id, receipt_json)
+        VALUES (?, ?, ?, ?)`).run(runId, requestId, submissionId, JSON.stringify(operation));
+      if (!this.setRunDisabledNodes(runId, [...(run.disabledNodeIds ?? []), nodeId], [
+        { kind: "node_disabled", payload: { nodeId, persona: operation.name, requestId } },
+      ], now)) throw new Error("The workflow run ended before accepting the exception");
+      if (grant && !this.grantRunRepairRounds(runId, run.maxRepairRounds + grant, null, round, {
+        kind: "repair_rounds_granted", payload: { round: operation.failedRound, from: run.maxRepairRounds, to: run.maxRepairRounds + grant, rounds: grant, requestId },
+      }, now)) throw new Error("The workflow run ended before granting the round");
+      const reservation = this.createRepairSubmission({
+        id: submissionId, runId, round, triggerSource: "manual", triggerKey,
+        allowUnchanged: true, context: {}, evidence: {}, now,
+      });
+      if (reservation.submission.id !== submissionId) throw new Error("This request already reserved a different submission");
+      this.appendEvent(runId, "stage_exception_accepted", {
+        nodeId, requestId, submissionId, failedAttemptId: operation.failedAttemptId, grant, round,
+      }, now);
     });
   }
 
@@ -11205,6 +11272,22 @@ export class WorkflowStore {
     });
   }
 
+  private frozenChecksJson(input: WorkflowAttemptInsert): string | null {
+    if (!input.checkEvidence) return null;
+    if (input.persona) return JSON.stringify(input.checkEvidence);
+    // Check the pinned graph, including custom workflows, and the policy at capture.
+    // A queued Check has no execution reservation yet. Live flags cannot identify its role.
+    const submission = this.mustSubmission(input.submissionId);
+    const run = this.getRunMetadata(submission.runId);
+    const node = run && this.getWorkflowVersionById(run.workflowVersionId)?.graph.nodes.find(n => n.id === input.nodeId);
+    if (input.sessionAction || node?.kind !== "check" || node.slot !== "inspector"
+      || WorkflowContextSnapshotSchema.safeParse(submission.context).data?.evidence.localInspectorPolicy !== "reviewer-v1") {
+      throw new WorkflowRowError("workflow_node_attempts", input.id,
+        "only a Persona or reviewer-v1 Local Inspector attempt may carry frozen Check evidence");
+    }
+    return JSON.stringify({ inspectorNodeId: node.id, submissionId: submission.id, checks: input.checkEvidence });
+  }
+
   insertAttempt(input: WorkflowAttemptInsert): WorkflowNodeAttempt {
     return this.mutate(() => {
       if (input.reviewInput && (!input.persona || input.reviewInput.submissionId !== input.submissionId)) {
@@ -11225,7 +11308,7 @@ export class WorkflowStore {
         input.state,
         input.persona === null ? null : JSON.stringify(input.persona),
         input.sessionAction ? JSON.stringify(input.sessionAction) : null,
-        input.checkEvidence ? JSON.stringify(input.checkEvidence) : null,
+        this.frozenChecksJson(input),
         input.reviewInput ? JSON.stringify(WorkflowPersonaReviewInputSchema.parse(input.reviewInput)) : null,
         // The waiting attempt's observation state is written WITH the row, not after it: a
         // daemon that stopped between the two would leave an attempt nothing can tell apart
@@ -11763,26 +11846,26 @@ export class WorkflowStore {
    * the durable fresh-review boundary recorded atomically with its root submission. */
   priorPassedJudge(runId: string, nodeId: string, beforeRound: number): WorkflowNodeAttempt | null {
     const row = this.db.prepare(
-      `SELECT * FROM (
-         SELECT a.* FROM workflow_node_attempts a
-           JOIN workflow_submissions s ON s.id = a.submission_id
-          WHERE s.run_id = ? AND s.round < ? AND a.node_id = ?
-            AND s.round >= COALESCE((
-              SELECT MAX(json_extract(payload_json, '$.round')) FROM workflow_events
-              WHERE run_id = s.run_id AND event_kind = 'submission_created'
-                AND json_extract(payload_json, '$.freshPublishedReview') = 1
-            ), 0)
-            -- An intent the operator applied to the run (editable intent, phase 3) earns every
-            -- judge a fresh run: no pass from the round in progress then, or earlier, stands.
-            AND s.round > COALESCE((
-              SELECT MAX(after_round) FROM workflow_run_intent_adoptions WHERE run_id = s.run_id
-            ), 0)
-            AND a.state = 'completed' AND a.persona_snapshot_json IS NOT NULL
-            AND a.runner_id IS NOT NULL
-          ORDER BY s.round DESC, s.segment DESC, a.attempt DESC LIMIT 1
-       ) WHERE json_extract(verdict_json, '$.verdict') = 'pass'`,
+      `SELECT a.* FROM workflow_node_attempts a
+       JOIN workflow_submissions s ON s.id = a.submission_id
+       WHERE s.run_id = ? AND s.round < ? AND a.node_id = ?
+         AND s.round >= COALESCE((
+           SELECT MAX(json_extract(payload_json, '$.round')) FROM workflow_events
+           WHERE run_id = s.run_id AND event_kind = 'submission_created'
+             AND json_extract(payload_json, '$.freshPublishedReview') = 1
+         ), 0)
+         -- An intent the operator applied to the run (editable intent, phase 3) earns every
+         -- judge a fresh run: no pass from the round in progress then, or earlier, stands.
+         AND s.round > COALESCE((
+           SELECT MAX(after_round) FROM workflow_run_intent_adoptions WHERE run_id = s.run_id
+         ), 0)
+         AND a.state = 'completed' AND a.persona_snapshot_json IS NOT NULL
+         AND a.runner_id IS NOT NULL
+       ORDER BY s.round DESC, s.segment DESC, a.attempt DESC LIMIT 1`,
     ).get(runId, beforeRound, nodeId);
-    return row ? parseWorkflowNodeAttemptRow(row) : null;
+    if (!row) return null;
+    const attempt = parseWorkflowNodeAttemptRow(row);
+    return verifiedMemberVerdict("persona", attempt) === "pass" ? attempt : null;
   }
 
   listAttempts(submissionId: string): WorkflowNodeAttempt[] {
@@ -11974,13 +12057,14 @@ export class WorkflowStore {
       output?: WorkflowJson | null;
       error?: string | null;
       retryAt?: number | null;
+      failureKind?: WorkflowNodeAttempt["failureKind"];
     },
     now = Date.now(),
   ): WorkflowNodeAttempt {
     return this.mutate(() => {
       this.db.prepare(
         `UPDATE workflow_node_attempts
-            SET state = ?, verdict_json = ?, output_json = ?, error = ?, retry_at = ?,
+            SET state = ?, verdict_json = ?, output_json = ?, error = ?, retry_at = ?, failure_kind = ?,
                 updated_at = ?, finished_at = ?
           WHERE id = ?`,
       ).run(
@@ -11989,6 +12073,7 @@ export class WorkflowStore {
         input.output === undefined || input.output === null ? null : JSON.stringify(input.output),
         input.error ?? null,
         input.retryAt ?? null,
+        input.failureKind ?? null,
         now,
         input.state === "retry_wait" ? null : now,
         id,
@@ -15065,14 +15150,23 @@ export class WorkflowStore {
 
   runDetail(id: string): WorkflowRunDetail | null {
     const summary = this.runSummary(id);
-    const run = this.getRun(id);
-    if (!summary || !run) return null;
+    if (!summary) return null;
+    const row = this.db.prepare(`SELECT r.*,
+      (SELECT json_group_array(json(x.receipt_json) ORDER BY x.rowid)
+        FROM workflow_stage_exceptions x WHERE x.run_id = r.id) AS stage_exception_receipts,
+      (SELECT s.repository_probe_json FROM workflow_submissions s WHERE s.run_id = r.id
+        ORDER BY s.round DESC, s.segment DESC LIMIT 1) AS latest_repository_probe
+      FROM workflow_runs r WHERE r.id = ?`).get(id);
+    const run = this.parseCurrentRun(row);
+    if (!row || !run) return null;
     const binding = this.getBinding(run.bindingId);
     const version = this.getWorkflowVersionById(run.workflowVersionId);
     if (!binding) return null;
     const submissions = this.listSubmissions(id);
     const attempts = this.listAttemptsForRun(id);
     const offenders = repeatOffenders(submissions, attempts);
+    const stageExceptions = stageExceptionSchema.array().parse(JSON.parse(String(row.stage_exception_receipts)));
+    const coverage = workflowCoverage({ version, submissions, attempts, stageExceptions });
     const events = this.listEventPage(id);
     const llmCalls = this.listLlmCallPage(id);
     const eventCountRow = this.db.prepare(
@@ -15124,7 +15218,7 @@ export class WorkflowStore {
     }
     return {
       inspectorProgress: submissions.some(({ evidence }) => evidence && typeof evidence === "object"
-        && !Array.isArray(evidence) && evidence.localInspectorPolicy === "automatic-v1")
+        && !Array.isArray(evidence) && (evidence.localInspectorPolicy === "automatic-v1" || evidence.localInspectorPolicy === "reviewer-v1"))
         ? inspectorProgress(this.db, id) : undefined,
       ...(repositoryReview ? { repositoryReview } : {}),
       summary,
@@ -15137,6 +15231,9 @@ export class WorkflowStore {
       evidenceCoverage: this.runSubmissionCoverageGroups(id, submissions),
       readinessOverrides: this.listReadinessOverrides(id),
       attempts,
+      stageExceptions,
+      ...(stageExceptions.length || coverage?.omitted.length ? { coverage } : {}),
+      stageExceptionFreshnessKnown: !!readRepositoryProbeEvidence(row.latest_repository_probe),
       receipts: this.listReceiptsForRun(id),
       deliveries: this.listDeliveries(id),
       events: events.items,

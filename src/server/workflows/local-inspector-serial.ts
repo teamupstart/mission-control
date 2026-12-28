@@ -1,7 +1,7 @@
 import type { InspectorSeverity } from "@shared/types.ts";
 import { canonicalJson } from "@shared/shaping.ts";
 import { INSPECTOR_UNIT_CONFIRMATIONS, type InspectorUnit, type LocalInspectorFinding } from "@shared/inspector-review.ts";
-import { INSPECTOR_UNIT_CAPABILITY, isRepositoryReviewProvider, type InspectorOldRanges } from "@shared/repository-access.ts";
+import { INSPECTOR_UNIT_CAPABILITY, InspectorOldRangesSchema, isRepositoryReviewProvider, type InspectorOldRanges } from "@shared/repository-access.ts";
 import type { WorkflowCommandArtifactService } from "./command-artifacts.ts";
 import {
   formatLocalReviewCapabilityDiagnostic,
@@ -34,6 +34,7 @@ import { assignedSources, inspectorQueryEvidence, MissingConsumerGap, safeText, 
 import { sha256 } from "./repository-artifact/format.ts";
 
 export interface SerialReviewInput {
+  reviewerEvidence?: string;
   goal: string;
   previous: readonly LocalInspectorFinding[];
   comparison: ReviewComparison;
@@ -50,6 +51,8 @@ export interface SerialInspectorOptions {
 interface Runtime extends SerialInspectorOptions {
   automatic?: boolean;
   changed?: () => void;
+  /** The review clock started. Automatic recovery can extend it past the configured timeout. */
+  onReviewStart?: (limitMs: number) => void;
   store: WorkflowStore;
   commandArtifacts?: WorkflowCommandArtifactService;
   review: RepositoryReview;
@@ -145,6 +148,18 @@ function synthesisRanges(items: (Content | Child)[]) {
   return ranges.length ? ranges : undefined;
 }
 
+// Keep the full tree for replay, ownership and retained findings. A parent
+// reasons over immediate assessments, without resending every descendant.
+function reviewerItems(items: (Content | Child)[]) {
+  return items.map(item => {
+    if (!("receipt" in item)) return item;
+    const { id, anchor, summary, searches, sources, findings, resolved } = item;
+    return { id, anchor, searches, summary, findingCount: findings.length, resolvedCount: resolved.length,
+      assessments: sources.map(source => ({ path: source.anchor.path, assessment: source.assessment,
+        summary: "summary" in source ? source.summary : undefined })) };
+  });
+}
+
 const fanIn = 4;
 const maxFindingsBytes = 4 << 20;
 class SettledFailure extends ReviewGap {}
@@ -167,6 +182,7 @@ export type SerialReviewResult =
       plan: ReturnType<typeof planLocalReview>;
       artifacts: import("@shared/workflow.ts").WorkflowCheckOutcome["artifacts"];
       canPublish: () => boolean;
+      followUp?: string;
     }
   | { kind: "inspector_wait_persisted" }
   | { kind: "incomplete"; reason: string; gapIds: string[]; repair?: string; provider?: string };
@@ -230,7 +246,7 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
     const inventory = await planLocalInspector({
       lease, submissionId, artifactDigest: snapshot, comparison, publicationTree, reviewedCommit: comparison.head,
       snapshotCommit: comparison.head === lease.descriptor.head ? undefined : await syntheticCommit(repoRoot, comparison.head),
-      goal, open, round, signal, model: execution.model, context, serial: true, capacity: runtime.capacity,
+      goal, open, round, signal, reviewerEvidence: input.reviewerEvidence, model: execution.model, context, serial: true, capacity: runtime.capacity,
     });
     if (inventory.kind === "refused") throw new ReviewGap(inventory.reason, inventory.entryId);
     plan = inventory;
@@ -239,7 +255,7 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
         if (entry.gap) throw new ReviewGap(entry.gap, entry.id);
       throw new ReviewGap("inventory");
     }
-    const identity = digest({ version: 1, prompt: runtime.automatic ? 13 : 12, repoRoot, runId, nodeId, attemptId, submissionId, round, segment,
+    const identity = digest({ version: 1, prompt: input.reviewerEvidence !== undefined ? 14 : runtime.automatic ? 13 : 12, repoRoot, runId, nodeId, attemptId, submissionId, round, segment,
       snapshot, comparison, publicationTree, inventory: plan.root, policy: lease.descriptor.policyVersion,
       goal: digest(goal), prior: digest(open), execution, threshold, timeoutMs, context });
     ledger = openInspectorLedger(store, {
@@ -248,6 +264,7 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
         recovery: { total: plan.unitCount, bytes: plan.bytes, tokenBound: plan.tokenBound } }),
       authorize,
     });
+    runtime.onReviewStart?.(ledger.deadline - Date.now());
     if (runtime.automatic) timer = setTimeout(() => outer.abort(), ledger.deadline - Date.now()).unref();
     const changed = new Set<string>();
     let pageNumber = 0;
@@ -281,7 +298,7 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
     }
     const canPublish = ledger.publish({ root: root.id, blocked: aggregate.blocked, count: aggregate.findings.length,
       body: retained?.sha256 ?? null, artifact: retained?.id ?? null });
-    return { kind: "accepted" as const, plan: aggregate, artifacts: retained ? [retained] : [], canPublish };
+    return { kind: "accepted" as const, plan: aggregate, followUp: aggregate.followUp, artifacts: retained ? [retained] : [], canPublish };
   } catch (error) {
     if (error instanceof LiveRunDraining) throw error;
     if (error instanceof InspectorWaitPersisted) return { kind: "inspector_wait_persisted" as const };
@@ -319,6 +336,10 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
   changed: Set<string>, signal: AbortSignal, plan: Inventory) {
   const { store, runId, submissionId, attemptId, round } = runtime;
   const { goal, previous: open } = input;
+  const reviewer = input.reviewerEvidence !== undefined;
+  const questions: string[] = [];
+  let omittedQuestions = 0;
+  const display = (items: (Content | Child)[]) => reviewer ? reviewerItems(items) : items;
   const credentials = new ReviewCredentialMemory();
   const callerDeclarations = new Map<string, ReturnType<typeof indexCallerDeclarations>>();
   const dispositions = new Map<string, Edge[]>();
@@ -328,7 +349,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
   }
   function progress(pending = 0) {
     if (!runtime.automatic) return;
-    ledger.progress(reviewed, synthesis, pending);
+    ledger.progress(reviewed, synthesis, pending + questions.length + omittedQuestions);
     runtime.changed?.();
   }
 
@@ -337,18 +358,21 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
     const unit = digest([identity, role, sha256(frame), items]);
     const redirect = runtime.automatic && ledger.step(unit);
     if (redirect) throw new Redirect(redirect);
-    const rendered = plan.assignmentFor(frame, role, items, unit);
+    const rendered = plan.assignmentFor(frame, role, display(items), unit);
     if (rendered.gap) throw new ReviewGap(rendered.gap, unit);
     const prompt = safeText(rendered.prompt);
-    const oldRanges = proof ? items.flatMap(item => !("receipt" in item) ? item.ranges.flatMap(([side, start, end, digest]) =>
+    const ranges = proof ? items.flatMap(item => !("receipt" in item) ? item.ranges.flatMap(([side, start, end, digest]) =>
       side === "old" ? [{ path: item.anchor.path, start, end, digest }] : []) : []) : synthesisRanges(items);
+    // Old-side grants are optional in synthesis. Keep the descriptor
+    // bounded even for a review spanning thousands of deleted ranges.
+    const oldRanges = reviewer && ranges && !InspectorOldRangesSchema.safeParse(ranges).success ? undefined : ranges;
     const hash = sha256(prompt);
     let accepted: Child | undefined;
     let candidate: InspectorUnit | undefined;
     function accept(call: string, raw: string, replay?: string) {
       const audits = store.inspectorAudits(call);
       const { reply, edges, resolutions } = verifyInspectorUnit({
-        unit, call, attempt: attemptId, snapshot, raw, items, audits, changed, prior: open, queryBytes: plan.queryBytes,
+        unit, call, attempt: attemptId, snapshot, raw, items, audits, changed, prior: open, queryBytes: plan.queryBytes, reviewer,
         onParsed: parsed => { candidate = parsed; },
       });
       // Repeating the original assignment cannot discharge an unidentified gap.
@@ -389,6 +413,15 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
         ledger.save(unit, role, hash, call, receipt);
         store.finishLlmCall(call, "succeeded", Buffer.byteLength(raw), null);
       } else if (receipt !== replay) throw new ReviewGap("stale", unit);
+      // Collect only accepted questions, including on replay. A later clean
+      // assessment cannot clear a missing check from a different part.
+      for (const gap of reply.gaps) {
+        const source = items.find(item => item.id === gap.item)!;
+        const label = "receipt" in source ? "Cross-file review" : source.anchor.path;
+        const question = label + " · " + gap.missing + " · " + gap.check;
+        if (questions.length && Buffer.byteLength([...questions, question].join("\n")) > 2850) omittedQuestions++;
+        else questions.push(question);
+      }
       // Replies can reorder assignments. Bind by verified ID and retain the source
       // tree through integration. Interactions, findings and resolutions travel once outside it.
       const assessments = new Map(reply.items.map(item => [item.id, item.assessment]));
@@ -475,9 +508,9 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
             if (transport && ledger.recover(id, gap, { kind: "transport", error: transport }))
               return new InspectorWaitPersisted();
             const missing = gap instanceof MissingConsumerGap ? gap.missing : [];
-            const evidence = inspectorQueryEvidence({ unit, call: id, attempt: attemptId, snapshot, audits: store.inspectorAudits(id), queryBytes: plan.queryBytes });
+            const evidence = inspectorQueryEvidence({ unit, call: id, attempt: attemptId, snapshot, audits: store.inspectorAudits(id), queryBytes: plan.queryBytes, reviewer });
             const step = evidence instanceof ReviewGap ? undefined
-              : nextStep(error, reason, missing, evidence, candidate, Date.now() >= deadline, assignedSources(items));
+              : nextStep(error, reason, missing, reviewer ? [] : evidence, candidate, Date.now() >= deadline, assignedSources(items));
             const stop = step && refusalFor(step);
             if (step && !stop && ledger.recover(id, gap, step)) return new Redirect(step);
             const refusal = stop ? new ReviewGap(stop, unit)
@@ -507,7 +540,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
     return accepted!;
   }
 
-  const synthesisFrame = buildInspectorUnitPrompt({ goal, round, open, diff: "", changedPaths: [] });
+  const synthesisFrame = buildInspectorUnitPrompt({ goal, round, open, diff: "", changedPaths: [], reviewerEvidence: input.reviewerEvidence });
 
   // A failed call records its branch before yielding. Reconstruct the very
   // same branch on replay, including its mandatory searches and evidence.
@@ -687,8 +720,8 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
       });
       const assignments = (part: ReviewUnit) => part.ids.map(id => {
         const entry = entries.find(e => e.id === id)!;
-        const item = contentItem(part, entry);
-        if (runtime.automatic) {
+        const item = contentItem(part, entry, reviewer);
+        if (runtime.automatic && !reviewer) {
           const declarations = indexCallerDeclarations(item, entry);
           if (declarations.size) callerDeclarations.set(item.id, declarations);
         }
@@ -714,7 +747,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
     const role = final ? "integration" : "group";
     // Each child has its own confirmation list. Only a group forwarded to
     // another call needs to fit its combined interactions into one list.
-    if (group.length > 2 && plan.assignmentFor(frame, role, group).gap === "capacity") {
+    if (group.length > 2 && plan.assignmentFor(frame, role, display(group)).gap === "capacity") {
       const mid = Math.ceil(group.length / 2);
       const left = await combine(frame, group.slice(0, mid), false);
       const right = await combine(frame, group.slice(mid), false);
@@ -729,7 +762,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
   }
 
   async function* synthesize(children: AsyncIterable<Child>, final: boolean): AsyncGenerator<Child> {
-    const frame = buildInspectorUnitPrompt({ goal, round, open, diff: "", changedPaths: [] });
+    const frame = synthesisFrame;
     let group: Child[] = [];
     for await (const child of children) {
       group.push(child);
@@ -757,8 +790,11 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
       const resolved = new Set(root.resolved.map(link => link.fingerprint));
       for (const finding of findings)
         if (resolved.has(fingerprint(finding.path, finding.title))) throw new ReviewGap("resolution_conflict");
-      return planLocalReview({ verdict: { summary: root.summary, findings, resolved: [...resolved] },
+      const plan = planLocalReview({ verdict: { summary: root.summary, findings, resolved: [...resolved] },
         previous: open, prompted: new Set(open.map(p => p.fingerprint)), changedPaths: changed, blockingSeverity: input.threshold });
+      if (omittedQuestions) questions.push(omittedQuestions + " more questions omitted. Address these first.");
+      const followUp = questions.length ? questions.join("\n") : undefined;
+      return { ...plan, blocked: plan.blocked || !!followUp, followUp };
     },
   };
 }

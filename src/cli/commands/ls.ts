@@ -1,5 +1,6 @@
 import { AGENT_IDENTITY } from "../../shared/agent.ts";
 import {
+  INVALID_WORK_STREAM_CODE,
   NOT_IN_REPOSITORY_CODE,
   SESSION_ROW_STATES,
   SessionListSchema,
@@ -24,7 +25,7 @@ import type { CliIo, CommandSpec } from "./types.ts";
 /** Long enough for a loaded machine, short enough that a stopped daemon is reported, not waited on. */
 export const LS_TIMEOUT_MS = 5000;
 
-const USAGE = "mctl ls [-w|--watch] [-o wide] [--json] [--tasks] [--residents] [--copilot] [--all] [--here] [--repo <name|path>] [--state <state>] [--provider <provider>] [--no-color]";
+const USAGE = "mctl ls [-w|--watch] [-o wide] [--json] [--tasks] [--residents] [--copilot] [--all] [--here] [--repo <name|path>] [--stream <name|id|default>] [--state <state>] [--provider <provider>] [--no-color]";
 
 const SPECS: readonly FlagSpec[] = [
   { name: "output", short: "o", takesValue: true },
@@ -37,6 +38,7 @@ const SPECS: readonly FlagSpec[] = [
   { name: "here", takesValue: false },
   { name: "no-color", takesValue: false },
   { name: "repo", takesValue: true, repeatable: true },
+  { name: "stream", takesValue: true, repeatable: true },
   { name: "state", takesValue: true, repeatable: true },
   { name: "provider", takesValue: true, repeatable: true },
 ];
@@ -58,6 +60,14 @@ const KIND_FLAGS: readonly { flag: string; kind: SessionRowKind }[] = [
 function isNotInRepository(status: number | null, body: unknown): boolean {
   const code = typeof body === "object" && body !== null ? (body as { code?: unknown }).code : undefined;
   return status === 400 && code === NOT_IN_REPOSITORY_CODE;
+}
+
+/** The daemon refused `--stream` because the selector is invalid, unknown, ambiguous, or disabled (exit 2). */
+function invalidWorkStreamMessage(status: number | null, body: unknown): string | null {
+  if (status !== 400 || typeof body !== "object" || body === null) return null;
+  const record = body as { code?: unknown; error?: unknown };
+  if (record.code !== INVALID_WORK_STREAM_CODE) return null;
+  return typeof record.error === "string" && record.error.trim() !== "" ? record.error : "invalid --stream filter";
 }
 
 const notInRepositoryMessage = (cwd: string): string =>
@@ -114,6 +124,10 @@ export const command: CommandSpec = {
       providers.push(match.slug);
     }
     const repos = values.get("repo") ?? [];
+    const streams = values.get("stream") ?? [];
+    for (const s of streams) {
+      if (s.trim() === "") return usageError(io, "ls", "--stream needs a work stream name, id, or default", USAGE);
+    }
     const all = flags.has("all");
     const named = KIND_FLAGS.filter(({ flag }) => flags.has(flag));
     if (all && named.length > 0) {
@@ -126,6 +140,7 @@ export const command: CommandSpec = {
     for (const { kind } of kinds) query.append("kind", kind);
     if (flags.has("here")) query.set("here", io.cwd);
     for (const repo of repos) query.append("repo", repoFilterValue(repo, io));
+    for (const stream of streams) query.append("stream", stream.trim());
     for (const state of states) query.append("state", state);
     for (const provider of providers) query.append("provider", provider);
     const suffix = query.size > 0 ? `?${query.toString()}` : "";
@@ -134,6 +149,7 @@ export const command: CommandSpec = {
       ...(all ? ["--all"] : named.map(({ flag }) => `--${flag}`)),
       ...(flags.has("here") ? ["--here"] : []),
       ...repos.map((r) => `--repo ${r}`),
+      ...streams.map((s) => `stream=${s.trim()}`),
       ...states.map((s) => `--state ${s}`),
       ...providers.map((p) => `--provider ${p}`),
     ];
@@ -147,13 +163,20 @@ export const command: CommandSpec = {
       }
       return watchSessions(io, {
         path: `/dispatch/sessions/stream${suffix}`, filters: filterWords, wide, json, color,
-        onRefused: (status, body) => (isNotInRepository(status, body) ? () => usageError(io, "ls", notInRepositoryMessage(io.cwd), USAGE) : null),
+        onRefused: (status, body) => {
+          if (isNotInRepository(status, body)) return () => usageError(io, "ls", notInRepositoryMessage(io.cwd), USAGE);
+          const streamErr = invalidWorkStreamMessage(status, body);
+          if (streamErr !== null) return () => usageError(io, "ls", streamErr, USAGE);
+          return null;
+        },
       });
     }
 
     const reading = await readDaemon(io, `/dispatch/sessions${suffix}`, LS_TIMEOUT_MS);
     if (!reading.ok) {
       if (isNotInRepository(reading.status, reading.body)) return usageError(io, "ls", notInRepositoryMessage(io.cwd), USAGE);
+      const streamErr = invalidWorkStreamMessage(reading.status, reading.body);
+      if (streamErr !== null) return usageError(io, "ls", streamErr, USAGE);
       io.stderr(`mctl ls: ${reading.problem}\n`);
       return 1;
     }

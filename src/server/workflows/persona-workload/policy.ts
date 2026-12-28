@@ -1,3 +1,4 @@
+import { PRIVATE_KEY_HEADER } from "@shared/secret-shapes.ts";
 import { scrubSecrets } from "../../util/scrub-secrets.ts";
 export {
   approvedPath,
@@ -8,7 +9,9 @@ export {
 /** Scrubbing must not shift repository line coordinates (notably multi-line PEM blocks). */
 export function scrubRepositoryText(text: string): string {
   const scrubbed = scrubSecrets(text);
-  if (text.split("\n").length === scrubbed.split("\n").length) return scrubbed;
+  // Any private-key header hides every nonempty line, preserving coordinates
+  // even when a missing end delimiter defeats ordinary block scrubbing.
+  if (!PRIVATE_KEY_HEADER.test(text) && text.split("\n").length === scrubbed.split("\n").length) return scrubbed;
   return text
     .split("\n")
     .map((line) => (line.length ? "[redacted]" : ""))

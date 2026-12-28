@@ -397,6 +397,12 @@ Teardown releases the binding without clearing the draft.
 
 ## Listening from the desktop app
 
+With the [background service](background-service.md) installed, open the desktop app for the microphone, hotkey and speech output. The service stays running when you open or quit the app. The app-owned daemon receives the shell verifier through its private Electron parent port. A launchd daemon instead accepts the public key on a private Unix socket after checking the macOS peer identity, executable, signature and launch mode. It pins the key for its lifetime. The HTTP token alone cannot grant supervisor authority.
+
+In an isolated reproduction, both launchd jobs survived a restart with Headless Mode off. The old service daemon lacked the desktop verifier. Dropping a listener start response in the fixture left a shell slot without a PID and a pending signed exit. The original interruption is unknown. The service rejected the exit with HTTP 403, so Electron could not start a replacement listener and logged `pid=none` every five seconds. Push-to-talk had no listener to receive the key press. After `POST /api/service/uninstall` removed both jobs, the app took ownership, verified and cleared that same signed exit, and returned to `waiting-for-key`.
+
+If the listener is unavailable while the microphone, shortcut and model are ready, check Settings > Setup > Background service. Restart the service or turn it off and wait for the app to reconnect. The listener must verify any outstanding signed exit before it can start again. Leave the recovery records in place. A failed verification is logged in daemon.log.
+
 Voice addressing and its spoken-reply flags are on by default. In Setup, download the speech
 model and choose **Ask macOS** to grant the microphone. The app also asks automatically when
 the verified model and listener are available. If the request fails while permission is still
@@ -685,7 +691,7 @@ releases the tap and opens the next hold. Daemon-directed capture rechecks the d
 A second key press can record while the helper
 finishes decoding previous holds in spoken order. The daemon lists up to eight authorized
 released revisions in `x-voice-draining-revisions`, plus withdrawn releases it will refuse into
-Recently heard; `x-voice-stop-listening: 1` (muted or off) tells the listener to discard every released
+Recently heard and [Always-on captures a spoken reply ended](#always-on-listening-and-spoken-replies); `x-voice-stop-listening: 1` (muted or off) tells the listener to discard every released
 capture not listed, direct holds included. A poll that missed an intervening key-up
 also receives the release time for its queried revision. An ordinary capture stop discards unfinished work.
 The native helper dates the samples from the input tap's audio timestamp on the shared host
@@ -1084,9 +1090,12 @@ that was not on the card a confidence of 1.0.
    confidence below 0.98 leaves routing unsure. An error, timeout, malformed reply, or choice
    outside the offered values falls to the next rung with the time remaining.
 2. **The `voice-routing` job**, with thinking off and its own short system prompt, on the time
-   left. It runs on Codex (Luna, `gpt-6-luna`, floor 0.98) when every agent involved is a Codex
-   session, on Claude (Haiku) when every one is a Claude session, and otherwise on the provider
-   chosen for background jobs in **Settings > Models**. The Haiku rung is **off**: its retest
+   left. It runs on Codex (defaulting to latest Luna, `gpt-6-luna`, floor 0.98) when every agent
+   involved is a Codex session, on Claude (defaulting to latest Haiku, `claude-haiku-5-5`) when
+   every one is a Claude session, and otherwise on the provider chosen for **Voice routing** (or
+   background jobs) in **Settings > Models** (defaulting to latest Gemini Hydrogen,
+   `gemini-4-hydrogen`, on Gemini). The model can be overridden in **Settings > Models** or via
+   `MISSION_VOICE_ROUTING_MODEL`. The Haiku rung is **off**: its retest
    passed on accuracy and missed the five-second deadline once in 60 calls (see
    [the spike findings](voice-spike-findings.md#s7-addendum-haiku-retest)), so a sentence to
    Claude sessions skips this rung. Luna is never used in its place.
@@ -2793,7 +2802,7 @@ line played unmuted to its end. One pure function decides this (`replyComplete` 
 `evaluateReplyCoverage` in `src/shared/voice-replies.ts`), evaluated on the full written final
 before the 64 KiB storage limit.
 
-When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is on, the
+When [Focused Inbox](attention-and-alerts.md#focused-inbox) (`focused-inbox`) is on, the
 request marker and Push-to-talk conversation guidance ask for `covers: true` only when the spoken
 version carries every result, exception, remaining action and verification detail the operator
 needs. Coverage evaluation applies the same visual-block veto without spoken-vs-written token
@@ -2846,7 +2855,7 @@ adds "More is in your inbox." after the budget check, the way it adds the call s
 line. With the preview off every line is unchanged.
 
 **Settings.** **Settings > Voice > Spoken replies > Inbox replies** holds three settings, above the **Muted replies** list.
-When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is on, **Settings > Inbox** exposes the same shared Reply filing, scope, retention, and muted-replies editor, warns before shortening retention so older stored Replies are not expired unexpectedly, and keeps **Spoken answer length**, spoken routing consent, and private announcement wording independent of **Written detail** and **Automatic Inbox summaries**.
+When [Focused Inbox](attention-and-alerts.md#focused-inbox) (`focused-inbox`) is on, **Settings > Inbox** exposes the same shared Reply filing, scope, retention, and muted-replies editor, warns before shortening retention so older stored Replies are not expired unexpectedly, and keeps **Spoken answer length**, spoken routing consent, and private announcement wording independent of **Written detail** and **Automatic Inbox summaries**.
 `mission_settings` can find and read them, and only the dashboard changes them, because they
 decide what operator reply text is stored and for how long.
 
@@ -5158,27 +5167,77 @@ Collect them around the time of the hold with
 `grep -E "voice-listener|\[voice\]|Voice push-to-talk" ~/.mission-control/daemon.log`, together with
 the Recently heard rows. None of them contains transcript text.
 
+### Always-on listening and spoken replies
+
+A spoken reply closes the microphone while it plays, so a reply that starts mid-sentence would cost
+the operator that sentence. In Always-on:
+
+- **A reply waits while you speak.** From the moment speech starts until its words are posted or
+  dropped, the listener reports it as open speech (`x-voice-speech-open`, with the same sequence as
+  the push-to-talk count). This covers the first sounds of a sentence, a finished phrase that is
+  still decoding or posting, and a spoken form answer. A quiet open microphone is not counted, so an
+  idle Always-on microphone still pauses for a reply at once.
+- **The wait is at most 30 seconds in total for each reply** (`VOICE_ALWAYS_ON_SPEECH_WAIT_MS`),
+  counted once from when speech first held that reply back, pauses included. Background noise or a
+  long monologue cannot keep a reply from playing. The listener has its own backstop for a daemon
+  that keeps waiting: it stops reporting one unbroken stretch of speech after the capture limit plus
+  30 seconds, and reports again after a quiet moment.
+- **A reply waits for the Cancel window and routing resolution.** While a message is still resolving
+  its recipient or split asynchronously (`resolving`) or counting down in its Cancel window, playback
+  would close the microphone and a spoken Cancel could not be heard. Replies wait seamlessly from
+  `resolving` into the Cancel window (or release as soon as the card moves to `unsure`, cancels, or
+  finishes without a countdown). The 30 seconds stop while resolving or a countdown runs, even if you
+  keep talking, and continue when it ends. During an Always-on conversation the call's own
+  turn-taking applies instead.
+- **A reply that starts anyway keeps the phrases you finished.** Once the 30 seconds are over the
+  microphone closes for the reply. Phrases that ended before that moment are still decoded, posted
+  and routed as usual. The daemon accepts them for up to 60 seconds under the grant the reply ended,
+  and only when the reply was the sole reason it ended: a mute, turning Voice off, or a change of
+  mode, input device, capture length, microphone permission or session still discards them. So does a
+  name passing to another agent, or an agent's run being replaced by a new one.
+- **A sentence the reply cut off is never sent.** Its words are kept in Recently heard under the rule
+  `cut-off` (“cut off by a spoken reply”), marked Not routed, with “Not sent: a spoken reply started
+  before you finished. Say “send that to” and a name to resend it.”
+
+Nothing heard while a reply plays is accepted; that check is unchanged.
+
 ### Push-to-talk and spoken replies
 
 A message spoken with push-to-talk is never silently lost to a spoken reply. Three rules keep it:
 
 - **A reply waits for dictation.** On every directive poll, and with a `POST /voice/listener/dictation`
-  `{ open }` whenever it changes, the listener reports how many captures still hold dictation the
+  `{ open }` whenever it changes (retried with bounded backoff on transient transport errors,
+  confirming the reported state only on success), the listener reports how many captures still hold dictation the
   daemon has not received: a hold whose microphone is open, and each released hold still decoding
   or posting (`x-voice-dictation-open`). Each observation carries a sequence (`x-voice-dictation-seq`,
-  or `seq` in the report), so an older one, such as a poll retried after a 503, never replaces a newer. An Always-on microphone, open between messages, is never
-  counted. While any is open, no spoken line of any purpose is handed
+  or `seq` in the report), so an older one, such as a poll retried after a 503, never replaces a newer. Even if a dictation report is missed, unsettled key-up releases recorded by the daemon also defer spoken replies until they settle, a fresh zero-open report arrives, or `VOICE_DICTATION_HANDOFF_GRACE_MS` elapses. An Always-on microphone, open between messages, is never
+  counted here; its speech is counted separately
+  (see [Always-on listening and spoken replies](#always-on-listening-and-spoken-replies)). While any is open, no spoken line of any purpose is handed
   to the listener. It keeps its place and starts once the count reaches zero. The wait is bounded
   by the hold limit plus 30 seconds (`VOICE_DICTATION_HANDOFF_GRACE_MS`), so a listener that stops
-  reporting cannot silence replies. A line handed over while a hold is still open anyway (once that
+  reporting cannot silence replies. When a spoken line withdraws capture or `localHold` while `speak`
+  is still deferred for the capture pause, the directive carries `x-voice-revoke-reason: speaker`
+  (versus `grant` for non-speaker revocations) so the listener classifies the close as
+  `speech-to-play` instead of `directive-change`. A line handed over while a hold is still open anyway (once that
   wait has expired, or by an older daemon) needs the speaker, so the microphone closes: a hold that
   heard speech ends there and posts its words (`event=hold-ended reason=speech-to-play`), and the
   daemon keeps them in a **Not sent** row that reads “Not sent: a spoken reply started during this
-  hold. Say “send that to” and a name to resend it.” A hold that heard nothing is reported as before. In Push-to-talk a line also waits while a message counts down in its
+  hold. Say “send that to” and a name to resend it.” A hold that heard nothing is reported as before. In Push-to-talk a line also waits while a message is asynchronously resolving (`resolving`) or counting down in its
   cancel window: playback closes the microphone, so a spoken Cancel could not be heard, and handing
-  it over would retire the hold's grant so the countdown could not prove Cancel was not said.
+  it over would retire the hold's grant so the countdown could not prove Cancel was not said. Once
+  push-to-talk dictation settles with no Cancel window or routing resolution active (such as focused-editor
+  dictation), queued spoken replies (`announcement`) wait through a brief 700 ms post-dictation grace
+  (`VOICE_POST_DICTATION_GRACE_MS`) so rapid back-to-back holds are not interrupted; starting another
+  hold cancels the timer cleanly and re-defers the reply, while immediate operator and routing speech
+  (`ask`, `confirmation`, `audition`, and explicit stored-reply playback) is not delayed. Time spent
+  waiting specifically behind active operator dictation (a held talk key or draining dictation) is
+  credited against the 2-minute announcement freshness TTL (`ANNOUNCEMENT_FRESH_MS`) and the
+  `voice_replies` `outcome_deadline` through one shared `DictationFreshness` tracker, strictly bounded
+  by `dictationWaitMs()`, so replies queued during a 2-5 minute hold still play cleanly without
+  expiring at 120 seconds, triggering premature `deadline-expired` filing under `unspoken`, or spilling
+  into the call-hold queue.
 - **Pressing the key interrupts a reply.** A press while a line holds the speaker stops that line
-  through the listener's stop handshake, including every remaining part of a long spoken answer. Lines still waiting keep their place. Once the stop is
+  through the listener's stop handshake, including every remaining part of a long spoken answer. Lines still waiting keep their place. If a direct hold opened over the pipe before its shell key-down report reached the daemon and a speaker revocation closes it before any speech was heard, the listener preserves that held press across the pause and stop handshake without letting capture overlap playback. Once the stop is
   confirmed the daemon arms a grant that serves that same press, the microphone opens and the hold
   is delivered as usual. The microphone opens only after playback stops, about a third of a second
   after the press on an Apple silicon Mac, so start speaking once the reply goes quiet: words spoken
@@ -5198,8 +5257,9 @@ can be traced afterwards from the log alone. None carries transcript text:
 
 | Line | Written by |
 |---|---|
-| `voice-listener pid=…: Voice listener dictation event=… reason=… revision=… holdMs=… phrases=… released=…` | The listener, forwarded by the desktop with every other listener stderr line, at most 30 lines in 10 seconds. `event` is `opened` (`reason=direct` or `directed`, when a hold's microphone opens), `press-ignored` (including `reason=other-session` when the desktop's session is not the grant's), `press-deferred`, `hold-cancelled`, `hold-ended` (`reason=directive-change`: a withdrawn grant or replaced revision ended a direct or daemon-directed hold that heard speech, and its words are posted; `reason=speech-to-play` or `playback-busy`: a spoken reply took the speaker, likewise), `decode-cancelled`, `segment-dropped`, `decoded-empty`, `no-speech`, `clipped` or `posted` (`reason=accepted` or `declined`). |
+| `voice-listener pid=…: Voice listener dictation event=… reason=… revision=… holdMs=… phrases=… released=…` | The listener, forwarded by the desktop with every other listener stderr line, at most 30 lines in 10 seconds. `event` is `opened` (`reason=direct` or `directed`, when a hold's microphone opens), `speech-ended` (an Always-on microphone closed for a spoken reply with speech still open; its finished phrases are posted), `press-ignored` (including `reason=other-session` when the desktop's session is not the grant's), `press-deferred`, `hold-cancelled`, `hold-ended` (`reason=directive-change`: a withdrawn grant or replaced revision ended a direct or daemon-directed hold that heard speech, and its words are posted; `reason=speech-to-play` or `playback-busy`: a spoken reply took the speaker, likewise), `decode-cancelled`, `segment-dropped`, `decoded-empty`, `no-speech`, `clipped` or `posted` (`reason=accepted` or `declined`). |
 | `voice-listener pid=…: Voice listener dictation event=phrase-failed reason=decode-failed revision=… phraseIndex=… phrases=… audioMs=… errorDomain=… errorCode=… errorType=…` | The Mac listener, forwarded by the desktop for each failed final decode. The index starts at one and the duration covers that phrase. Error descriptions and transcript text stay out of the log. A later `posted` event means other phrases survived. |
+| `voice-listener pid=…: Voice listener dictation event=phrase-decoded reason=decoded revision=… phraseIndex=… phrases=… priority=… audioMs=… decodeMs=…` | The Mac listener, forwarded by the desktop for each final decode that succeeds. Previews are not logged. `priority` is the Swift task priority recognition ran at, 33 (user-interactive). `decodeMs` is the wall time of that phrase's recognition call: the model, custom-word and roster correction, any wait for a preview decode already using the recognizer, and, for a phrase that matches an inbox command after correction, the daemon's one-second inbox-rewrite check. `decodeMs` covers only that call. A released hold can first wait behind an earlier hold's decoding and for vocabulary priming, and then the POST and the daemon follow, so small `decodeMs` values on a late message rule out slow recognition and nothing else. Transcript text stays out of the log. A phrase that changes during the hold, such as one cut short by key-up, is decoded and logged again. |
 | `Voice push-to-talk press not forwarded pressUs=… mode=… microphone=…` | The desktop, when a dedicated Push-to-talk press is not sent to the listener's pipe. |
 | `Voice push-to-talk press not delivered to the listener pressUs=… listener=…` | The desktop, when it forwarded a press but no running listener could read it. |
 | `[voice] push-to-talk grant withdrawn changed=… heldPressUs=… grant=… next=… revision=…` (or `replaced`) | The daemon, when a Direct push-to-talk grant it served stops covering the listener. `changed` lists what moved, comma-separated: `session`, `conversation`, `microphone`, `speaker`, `input`, `capture-length`, `mode:<mode>`, `roster-rebound`, `listener`, or `other`. `heldPressUs` is the press down at the time, or `none`; `next` is the grant that follows, or `none`, and `revision` the directive that carries it. |
@@ -5209,9 +5269,11 @@ can be traced afterwards from the log alone. None carries transcript text:
 | `[voice] push-to-talk hold not sent reason=… holdMs=… pressUs=…` | The daemon, when it records the **Not sent** row for such a hold. |
 | `[voice] listener dropped dictation reason=… released=… holdMs=… phrases=… revision=…` | The daemon, for each discarded hold the listener reports. For `reason=directive-change` it adds what withdrew that hold's grant, as above, or `changed=none`. |
 | `[voice] declined a push-to-talk utterance stage=… local=… revision=…` | The daemon, when it refuses a push-to-talk message. `stage` is `classify`, `after-focus`, `while-speaking` or `focus-unconfirmed`. |
-| `[voice] speech handoff waited for dictation purpose=… waitedMs=… dictationOpen=… draining=…` | The daemon, when a spoken line was handed over after waiting for dictation, or with dictation still open once the wait expired (`waitExpired=true`). |
+| `[voice] speech handoff waited for dictation purpose=… waitedMs=… dictationOpen=… draining=…` | The daemon, when a spoken line was handed over after waiting for dictation, Always-on speech or a Cancel window, or with either kind of speech still open once its wait expired (`waitExpired=true`). `speechOpen=…` is added when Always-on speech was still open. |
+| `[voice] kept an Always-on phrase a spoken reply cut off revision=…` | The daemon, when it records the `cut-off` row for an Always-on sentence a reply cut short. |
 | `[voice] talk key interrupted a spoken reply pressUs=…` | The daemon, when a press stopped a reply. |
 
-`e2e/specs/voice-dictation-handoff.spec.ts` drives the production listener, recognizer and
+`e2e/specs/voice-always-on-reply-queue.spec.ts` covers the Always-on waits and the `cut-off` row with a
+fixture listener. `e2e/specs/voice-dictation-handoff.spec.ts` drives the production listener, recognizer and
 playback (`SpeechHandoffTests` in `native/voice-listener`) around a hold with the installed models
 (`MISSION_LONG_VOICE_MODELS`), and checks the notices with a fixture listener on every run.

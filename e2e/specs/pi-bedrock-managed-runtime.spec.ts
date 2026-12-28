@@ -105,7 +105,7 @@ test("a Bedrock model runs on Pi's managed runtime, through every control it off
   await expect(runtime).toHaveValue("terminal");
   await expect(runtime.locator('option[value="sdk"]')).toBeDisabled();
   const piCard = dashboard.locator(".harness-card").filter({ hasText: /^Pi/ });
-  await expect(piCard).toContainText("Install Pi and the Mission Control Pi extension");
+  await expect(piCard).toContainText("The Mission Control Pi extension is not installed.");
   await piCard.scrollIntoViewIfNeeded();
   await shoot(dashboard, "runtime-locked-until-setup");
   await piCard.getByRole("link", { name: "Setup" }).click();
@@ -115,7 +115,7 @@ test("a Bedrock model runs on Pi's managed runtime, through every control it off
   await expect(runtime.locator('option[value="sdk"]')).toBeEnabled();
   await runtime.selectOption("sdk");
   await expect(
-    dashboard.getByText(/They run inside Mission Control on the Agent SDK/).first(),
+    dashboard.getByText(/They run inside Mission Control on the Pi SDK/).first(),
   ).toBeVisible();
   await shoot(dashboard, "runtime-selected");
 

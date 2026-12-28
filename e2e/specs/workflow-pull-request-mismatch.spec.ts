@@ -112,9 +112,13 @@ async function dispatch(page: Page, daemon: DaemonHandle, unchanged = false): Pr
     }, { message: "the dispatched session should settle to idle before evidence capture" })
     .toBe("idle");
 
-  if (unchanged) return session!.id;
+  if (unchanged) {
+    // A task starts on its own branch, so model the checkout a refused branch or a rebase leaves.
+    execFileSync("git", ["-C", session!.cwd, "switch", "-q", "--detach"]);
+    return session!.id;
+  }
 
-  // Native acquisition is detached. Model the branch the working agent creates, then send
+  // Model the branch the working agent creates, then send
   // the same live hook that lets the daemon observe it without enabling host process scans
   // in the isolated browser fixture.
   execFileSync("git", ["-C", session!.cwd, "switch", "-q", "-c", "e2e/pr-mismatch"]);
@@ -497,7 +501,7 @@ for (const scenario of [
       await expect(dashboard.locator("article.wf-run-action")).toContainText(
         scenario === "retry_adoption" || scenario === "tree_retry_adoption"
           ? "reviewed checkout had no changes to publish"
-          : "reviewed repository, source branch, or pushed head",
+          : "reviewed repository or pushed head",
       );
       await shoot(dashboard, scenario === "changed_missing_tree" ? "25-changed-missing-tree-adopted" : scenario === "returned_to_base" ? "24-returned-to-base-adopted" : scenario === "tree_retry_adoption" ? "23-missing-tree-adopted" : scenario === "detached_ahead" ? "21-detached-ahead-adopted" : "19-proof-retry-adopted");
       return;

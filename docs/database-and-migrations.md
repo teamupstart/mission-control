@@ -559,3 +559,9 @@ and archived (`archived_at DESC, id DESC`) pagination. It also adds nullable
 and nullable `ensemble_runs.work_stream_id` launch context with no backfill, so existing tasks
 belong to the Default stream (`NULL`). Unlike `work_unit_id`, `work_stream_id` is mutable and
 stamps `first_task_at` once when a task joins a named stream.
+
+### Scoped workflow stage exceptions
+
+Schema version 183 adds `workflow_stage_exceptions` for run-scoped exception receipts and
+nullable `workflow_node_attempts.failure_kind` for classified execution errors. Earlier
+attempts keep a null classification and existing disabled-member records remain readable.

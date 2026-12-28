@@ -95,7 +95,7 @@ export function runHint(intent: DispatchIntent): string {
   return [
     `This prompt may ask to ${what} in Mission Control.`,
     "If their own words name Mission Control as where the work goes, start the task with the run_task tool and no other way.",
-    `Preview first: call run_task with dryRun true, adding only the settings their words imply (kind, agent, model, effort, repo, and workflowId: null for no After work, or the workflow they name). ${when}`,
+    `Preview first: call run_task with dryRun true, adding only the settings their words imply (kind, agent, model, effort, repo, workStream when they name a work stream, and workflowId: null for no After work, or the workflow they name). ${when}`,
     "Show them the whole preview, including the full prompt verbatim, then end your turn and wait for their typed reply.",
     "If they approve, make the one real call with exactly the previewed values (the ids the preview lists, not natural names); it then files an approval card in their attention inbox and waits for them to answer it there. If they ask for a change, preview again. If they withdraw, stop.",
     "Write the prompt as a standalone brief of the agreed scope and context, because the worker sees nothing else.",

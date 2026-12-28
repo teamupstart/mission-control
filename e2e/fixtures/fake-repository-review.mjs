@@ -55,11 +55,12 @@ export async function review(mcp, prompt) {
         const read = await call("read", { path: anchor.path, start: anchor.byte, unit: "byte", length: 1 });
         verdict.items.push({ id, evidence: read.items[0].evidenceHandleId, assessment: "Checked the source",
           confirmed: (edges ?? []).map(edge => edge.id) });
-        if (prompt.includes("E2E_RECOVERY") && (prompt.includes("Focused review.") || prompt.includes("Fresh independent"))) {
-          for (const [side, start, end] of ranges) if (side === "old") {
-            const original = await call("read", { path: anchor.path, layer: "base", unit: "byte", start, length: end - start });
-            if (original.status !== "ok") throw Error("Could not reread the original declaration");
-          }
+        if (prompt.includes("E2E_RECOVERY")) {
+          if (searches.length) throw Error("Reviewer received mandatory searches");
+          const callers = await call("search", { query: "callerAlias", caseSensitive: true });
+          if (callers.status !== "ok") throw Error("Could not check callers");
+          if (prompt.includes("E2E_RECOVERY_GAP"))
+            verdict.gaps.push({ item: id, missing: "callerAlias", check: "Show the compatibility test for dynamic callers" });
         }
         for (const [index, query] of searches.entries()) {
           const hits = await call("search", { query, caseSensitive: true });
@@ -70,9 +71,6 @@ export async function review(mcp, prompt) {
           }
         }
       }
-      if (prompt.includes("E2E_RECOVERY") && !prompt.includes("Focused review.") && !prompt.includes("Fresh independent")
-          && (!prompt.includes("Repeat synthesis.") || prompt.includes("E2E_RECOVERY_EXHAUST")))
-        verdict.gaps.push({ item: items[0].id, missing: "callerAlias", check: "Find remaining callers" });
       return { result: { kind: "inspector_unit_v1", verdict } };
     }
     if (inspector) {

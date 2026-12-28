@@ -273,8 +273,7 @@ export function typedSettings(
     ...LLM_JOB_IDS.flatMap(job => {
       const spec = LLM_JOB_SPECS[job];
       return ["models", "runners", "efforts"].filter(id =>
-        !(id === "models" && spec.fixedModels)
-        && !(id === "efforts" && spec.fixedThinking)
+        !(id === "efforts" && spec.fixedThinking)
         && !(id === "runners" && spec.originalProviderOnly),
       ).map(id => field("llm", `${id}.${job}`, "llm-jobs", {
         label: `${job} ${id}`,
@@ -391,6 +390,7 @@ export function typedSettings(
       },
     }, [
       field("workflows", "skipPassedJudges", "workflow-judge-passes"),
+      field("workflows", "checkConcurrency", "workflow-check-concurrency"),
       ...(["rawEvidenceDays", "completedRunDays", "maxCompletedRuns"] as const).map(id =>
         field("workflows", `retention.${id}`, "workflow-retention", { label: `Workflow retention ${id}` })),
 

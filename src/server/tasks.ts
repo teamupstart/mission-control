@@ -1,3 +1,8 @@
+import { ArchiveCaptureStore } from "./archives/capture-store.ts";
+import { cleanupOwned } from "./worktrees/cleanup-receipts.ts";
+import { verifiedMissingCheckout } from "./worktrees/cleanup-cases.ts";
+import { absentSlotIdentity } from "./worktrees/marker.ts";
+import { isTerminalTask } from "@shared/task-status.ts";
 import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { type ManagedEpisode, endManagedEpisode, endManagedEpisodeInTransaction, joinEpisodeLauncher, holdManagedShutdown, cancelAbandonedPreparations, activeManagedEpisodes, managedDeparture, episodeForTask, reconcileManagedReceipt, settleAbandonedManagedReceipt, runtimeDeparted, confirmManagedShutdown, managedEpisode, recordProvisionalCompletion, recordEpisodeDelivery } from "./managed-episodes.ts";
 import { underTestRunner } from "./util/test-runner.ts";
@@ -140,6 +145,7 @@ import {
   headBranch,
   headCommit,
   releasedTaskResources,
+  slugify,
   teardownWorktree,
   worktreeSlotPath,
   type TaskDispatchOptions,
@@ -181,6 +187,7 @@ import {
   getTask as getDurableTask,
   getTaskSessionClosure,
   getTaskWorktreeRetention,
+  deleteTaskWorktreeRetention,
   taskOwesWorktreeReturn,
   holdTaskWorktreeRetention,
   listTaskSessionClosures,
@@ -224,6 +231,7 @@ import { collectNativeLocalWork, type NativeReturnRetention, holdsOnlyNativeLeas
 import { preserveDisposableIgnored } from "./worktrees/disposable-ignored.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { gitInfo } from "./util/git.ts";
+import { isTaskStartingBranch, startTaskBranch, taskShortId } from "./git/task-branch.ts";
 import {
   grillFirstMissionMcpTools,
   kindMissionMcpRequirement,
@@ -1211,9 +1219,11 @@ export async function mergedPublicationCoversCheckout(session: Session, url: str
   const parsed = parsePrUrl(url);
   const pr = parsed ? getInspectorPr(parsed.key) : null;
   const merged = pr?.observedState === "MERGED" || pr?.mergedAt != null;
-  const detached = session.gitBranch === null;
+  // A detached checkout, or one still on its task's starting branch, can have published under
+  // another name. The tree is the proof there; a branch the agent chose must also match.
+  const ownBranch = session.gitBranch !== null && !(session.task && isTaskStartingBranch(session.gitBranch, session.task.id));
   if (!session.cwd || !pr?.repoRoot || !merged || !pr.observedHeadSha
-    || (!detached && (!pr.headRefName || pr.headRefName !== session.gitBranch))) return false;
+    || (ownBranch && pr.headRefName !== session.gitBranch)) return false;
   const git = (root: string, args: string[]) => exec("git", ["-C", root, ...args]);
   const [localRepo, adoptedRepo, status, headTree, mergedTree, branch] = await Promise.all([
     git(session.cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
@@ -1225,7 +1235,7 @@ export async function mergedPublicationCoversCheckout(session: Session, url: str
   ]);
   const matches = localRepo.code === 0 && adoptedRepo.code === 0
     && realpathSync(localRepo.stdout.trim()) === realpathSync(adoptedRepo.stdout.trim())
-    && branch.code === 0 && (detached ? branch.stdout.trim() === "" : branch.stdout.trim() === pr.headRefName)
+    && branch.code === 0 && branch.stdout.trim() === (session.gitBranch ?? "")
     && status.code === 0 && !status.stdout.trim()
     && headTree.code === 0 && headTree.stdout.trim() === mergedTree;
   if (!matches) return false;
@@ -2515,7 +2525,8 @@ export class TaskManager {
     return departed ? null : reason + detail;
   }
 
-  async completeManagedEpisode(id: string, expected: EndManagedEpisode, cancelWorkflow?: (runId: string, requestId: string) => void):
+  /** `reason` is kept on the task's outcome after the disposition, for an end no person confirmed. */
+  async completeManagedEpisode(id: string, expected: EndManagedEpisode, cancelWorkflow?: (runId: string, requestId: string) => void, reason?: string):
     Promise<{ok: true} | {ok: false; reason: "missing" | "conflict"; error: string}> {
     const episode = managedEpisode(id);
     if (!episode || episode.refusal) return {ok: false, reason: "missing", error: "Unknown managed episode"};
@@ -2529,7 +2540,7 @@ export class TaskManager {
     if ((current && current.managedEpisode?.id !== id) || transferForSource(episode.sessionId))
       return {ok: false, reason: "conflict", error: "The session binding changed or is transferring"};
 
-    const change = endManagedEpisode(episode.id);
+    const change = endManagedEpisode(episode.id, reason);
     if (episode.taskId) this.autoCompleted.delete(episode.taskId);
     if (change) this.registry.publishPersistedTask(change.updated, change.displaced);
     try {
@@ -3927,6 +3938,29 @@ export class TaskManager {
    * `creationPolicy` carries the pair already resolved for route preflight; other creators
    * resolve it here once, after any durable producer recovery.
    */
+  /**
+   * Narrow creation entry for automated producers (Recurring Missions and Task Sources)
+   * that supply only task input, optional internal occurrence metadata, and optional work
+   * stream targeting without positional dispatch/policy parameters.
+   */
+  createAutomatedTask(
+    input: CreateTaskInput,
+    options?: {
+      internal?: InternalCreateOptions;
+      workStream?: TaskWorkStreamSource;
+    },
+  ): Task {
+    return this.create(
+      input,
+      options?.internal,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      options?.workStream,
+    );
+  }
+
   create(
     input: CreateTaskInput,
     internal?: InternalCreateOptions,
@@ -6498,6 +6532,11 @@ export class TaskManager {
       };
     }
 
+    // The reset put this checkout on the latest default branch, detached. Give the task its own
+    // branch there, as a dispatched one gets. A checkout the reset left on its default branch is
+    // somebody's main checkout, and stays on it.
+    if (done.detached && done.root) await startTaskBranch(done.root, slugify(ready.title), taskShortId(ready.id));
+
     // Type the prompt BEFORE claiming the task: if the pane refuses (it is locked, or
     // the agent died between the drop and here) the task must stay in the backlog,
     // droppable again, rather than sit marked `running` with nothing running it.
@@ -8033,7 +8072,7 @@ export class TaskManager {
   private async rebuildDeletedTaskSlot(slot: WorktreeSlotRow, taskId: string): Promise<void> {
     await this.withCleanupReservation(taskId, undefined, async () => {
       using reservation = reserveWorktreeCleanup([slot.path]);
-      if (!reservation || getDurableTask(taskId)) return;
+      if (!reservation || cleanupOwned([slot.path]) || getDurableTask(taskId)) return;
       const result = await this.worktrees.rebuildSlot(
         slot.id,
         `a task slot quarantine, after its task was deleted: ${slot.quarantineReason ?? "no reason was recorded"}`,
@@ -8071,11 +8110,12 @@ export class TaskManager {
       }
       const settled = (task: Task) => (task.status === "done" && task.completedAt !== null) ||
         ((task.status === "failed" || task.status === "cancelled") && task.sessionId === null);
-      if (!settled(original)) continue;
+      if (!settled(original) || new ArchiveCaptureStore().heldForTask(original.id)) continue;
       const generation = taskResourceGeneration(original);
       const current = () => {
         const task = getDurableTask(owner.taskId);
-        if (worktreeCleanupReportOnly() || !task || !settled(task) || taskOwesWorktreeReturn(task) ||
+        if (worktreeCleanupReportOnly() || !task || !settled(task) || cleanupOwned([slot.path, ...this.cleanupPaths(task)]) ||
+            taskOwesWorktreeReturn(task) ||
             task.status !== original.status || task.completedAt !== original.completedAt ||
             taskResourceGeneration(task) !== generation) return false;
         const db = openDb();
@@ -8136,6 +8176,85 @@ export class TaskManager {
         });
       });
     }
+  }
+
+  async withArchiveRecovery(taskId: string, path: string, publish: () => Promise<boolean>) {
+    const task = getDurableTask(taskId);
+    return this.withCleanupReservation(taskId, false, async () => {
+      using reservation = reserveWorktreeCleanup([path]);
+      if (!reservation || transferForTask(taskId) || (task && (!isTerminalTask(task.status) || task.sessionId ||
+          this.backgroundWorktreeUseBlocker(task, [path])))) return false;
+      return await publish();
+    }, task ?? undefined);
+  }
+
+  async repairMissingSlot(slot: WorktreeSlotRow, repository: string, repositoryIdentity: string,
+    commit: boolean, reviewed: () => boolean): Promise<boolean> {
+    const key = slot.activeOwnerKey;
+    const leaseId = slot.activeLeaseId;
+    const owner = key && taskOwner(key);
+    if (!owner || !key || !leaseId) return false;
+    const original = getDurableTask(owner.taskId);
+    const pool = this.worktrees.store.poolForSlot(slot.id);
+    const marker = pool && absentSlotIdentity(pool.poolPath, pool.id, slot.path);
+    if (!original || !marker || !isTerminalTask(original.status) || original.sessionId ||
+        (original.terminalResourceId && !original.homeName)) return false;
+    const generation = taskResourceGeneration(original);
+    const current = () => {
+      const task = getDurableTask(owner.taskId);
+      if (!task || task.status !== original.status || taskResourceGeneration(task) !== generation ||
+          taskOwesWorktreeReturn(task) || transferForTask(task.id) || !reviewed()) return false;
+      const db = openDb();
+      const [match] = exactTaskSlots(db, task, slot.id);
+      if (!match || match.leaseId !== leaseId || match.position !== owner.position || match.path !== slot.path) return false;
+      const ledger = getTaskWorktreeRetention(task.id);
+      if (ledger && (ledger.generation !== generation || ledger.claimToken || ledger.cleanupState === "claimed")) return false;
+      if (db.prepare("SELECT 1 FROM workflow_check_leases WHERE lease_id=? AND cleanup_state IN ('held','returning')").get(leaseId)) return false;
+      const episode = taskWorkEpisodeForTask(task.id);
+      if (db.prepare(`SELECT 1 FROM workflow_runs r JOIN workflow_bindings b ON b.id = r.binding_id
+          WHERE (b.session_id = ? OR b.session_cwd = ? OR b.note_key = ?)
+            AND r.status NOT IN (${WORKFLOW_RUN_TERMINAL_STATUSES.map(() => "?").join(", ")}) LIMIT 1`)
+        .get(episode?.sessionId ?? null, slot.path, episode?.agentSessionId ?? null, ...WORKFLOW_RUN_TERMINAL_STATUSES)) return false;
+      return !this.backgroundWorktreeUseBlocker(task, [slot.path]);
+    };
+    return this.withCleanupReservation(original.id, false, async () => {
+      using reservation = reserveWorktreeCleanup([slot.path]);
+      if (!reservation || !current()) return false;
+      return await this.worktrees.repairAbsentTaskSlot({
+        slotId: slot.id, path: slot.path, expectedVersion: slot.version, leaseId, ownerKey: key,
+        repository, marker, commit,
+        verifyMissing: async () => {
+          if (original.homeName && await homeAlive(original.homeName, configuredTerminalDeps, original.homeBackend ?? null,
+              original.terminalResourceId) !== false && !await this.terminalHomeProvedAbsent(original)) return false;
+          // A registration can appear while terminal verification is in flight.
+          return verifiedMissingCheckout(slot.path, repository, repositoryIdentity);
+        },
+        handoff: {
+          current,
+          releaseInTransaction: db => {
+            const task = getDurableTask(original.id)!;
+            const now = Date.now();
+            new ArchiveCaptureStore(db).holdRepairedSource(task.id, slot.path);
+            const cleared = releasedTaskResources(task, [slot.path]);
+            const settled = { ...task, ...(owner.position === 0 ? cleared : {}),
+              extraRepos: task.extraRepos.map((entry, index) =>
+                index + 1 === owner.position ? cleared.extraRepos[index]! : entry), updatedAt: now };
+            const result = applyTaskSettlementInTransaction(db, { settled, expectedStatus: original.status,
+              expectedGeneration: generation, now });
+            if (!result.applied || taskRepoRefs(getDurableTask(task.id)!).some(ref =>
+              ref.worktreeLeaseId === leaseId || ref.worktreePath === slot.path)) throw new Error("Lease settlement failed");
+            if (!taskHoldsCleanupResources(settled)) deleteTaskWorktreeRetention(task.id);
+            return () => this.registry.publishPersistedTask(result.task ?? settled, result.displaced);
+          },
+        },
+      });
+    }, original);
+  }
+
+  /** Terminal owners can leave the registry while retention still tracks their checkouts. */
+  cleanupTaskInUse(id: string): boolean {
+    const task = this.registry.getTask(id) ?? this.getDurable(id);
+    return !task || !!this.backgroundWorktreeUseBlocker(task);
   }
 
   /** Account for all tracked users and durable reservations before observing a departure. */

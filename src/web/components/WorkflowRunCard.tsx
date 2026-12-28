@@ -1,13 +1,14 @@
 import { WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_STAGE_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { WORKFLOW_LEDGER_EVIDENCE_LABELS, type WorkflowLedgerEvidenceState, type WorkflowLedgerMember, type WorkflowStageLedger } from "@shared/workflow-stage-ledger.ts";
+import { WORKFLOW_LEDGER_EVIDENCE_LABELS, type WorkflowLedgerEvidenceState, type WorkflowStageLedger } from "@shared/workflow-stage-ledger.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { useMemo, useRef, useState } from "react";
 import { workflowSnoozeId, type WorkflowRunRow } from "@shared/inbox/fold.ts";
 import { canMessage } from "@shared/pane.ts";
-import { WORKFLOW_LIMITS } from "@shared/workflow.ts";
+import { WORKFLOW_LIMITS, workflowRoundFigures } from "@shared/workflow.ts";
 import type { WorkflowAttentionMove } from "@shared/workflow-recovery-moves.ts";
 import { OPERATION_SURFACE_HEADER } from "@shared/telemetry-ingress.ts";
-import { repoLeaf } from "../lib/format.ts";
+import { useDockClearance } from "../lib/dock-clearance.ts";
+import { relativeTime, repoLeaf } from "../lib/format.ts";
 import type { InboxSubject } from "../lib/inbox-subject.ts";
 import { useNow } from "../useNow.ts";
 import { useWorkflowRunDetail } from "../workflows/useWorkflowRunDetail.ts";
@@ -21,6 +22,8 @@ import { InboxHead } from "./InboxHead.tsx";
 import type { BeginInboxSubmission } from "./InboxSplitView.tsx";
 import { RemindLaterPicker } from "./StuckCard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { WorkflowNeedIcon, workflowNeed } from "./WorkflowNeed.tsx";
+import { StageLedger } from "./WorkflowStageLedger.tsx";
 
 type MoveRequest = NonNullable<WorkflowAttentionMove["request"]>;
 
@@ -71,69 +74,25 @@ export function WorkflowRunCard(props: Props): React.JSX.Element {
     loadError={!preview && state.state === "error" ? state.message : undefined} />;
 }
 
-function LedgerMember({ member }: { member: WorkflowLedgerMember }) {
-  const { failure } = member;
-  return <li>
-    <div className="workflow-ledger-state">
-      <span>{member.name}</span><strong>{member.status}</strong>
-    </div>
-    {member.carriedFrom && <p>Passed in {member.carriedFrom}</p>}
-    {member.skipReason && <p>{member.skipReason}</p>}
-    {failure && <div className="workflow-ledger-failure">
-      <p>{failure.description}</p>
-      <p className="dim">{[
-        member.attempt && `Attempt ${member.attempt.number}`,
-        member.slot && `${member.slot} command`,
-        member.workingDirectory && `Directory ${member.workingDirectory}`,
-        failure.timeoutMs && `Limit ${failure.timeoutMs % 60_000 === 0 ? `${failure.timeoutMs / 60_000} min` : `${failure.timeoutMs / 1_000} s`}`,
-        failure.exitCode !== null ? `Exit status ${failure.exitCode}`
-          : failure.verdict === null ? "No verdict" : "Verdict recorded",
-        failure.attribution === "current_attempt" && "Current submission",
-      ].filter(Boolean).join(" · ")}</p>
-      <p>{failure.nextStep}</p>
-      <details>
-        <Tooltip label="Show redacted diagnostics and retained output">
-          <summary>Failure evidence</summary>
-        </Tooltip>
-        {failure.evidence.excerpt ? <pre>{failure.evidence.excerpt}</pre>
-          : <p>Excerpt {WORKFLOW_LEDGER_EVIDENCE_LABELS[failure.evidence.state].toLowerCase()}.</p>}
-        {failure.evidence.truncated && <p>Excerpt truncated.</p>}
-        {failure.artifacts.map((artifact) => <p key={artifact.kind}>
-          {artifact.kind} · {WORKFLOW_LEDGER_EVIDENCE_LABELS[artifact.state]}{artifact.id && " in run history"}
-        </p>)}
-        {failure.artifacts.length === 0 && member.slot && <p>Retained command output unavailable.</p>}
-      </details>
-    </div>}
-  </li>;
-}
+/** Round budgets above this many repairs show figures only, with no marks. */
+const MAX_REPAIR_MARKS = 15;
 
-function StageLedger({ ledger }: { ledger: WorkflowStageLedger }) {
-  const { progress, stages, unplaced } = ledger;
-  return <section className="workflow-ledger" aria-label="Stage progress">
-    <div className="workflow-ledger-state">
-      <strong>{progress ? `${progress.completed} of ${progress.total} stages complete` : "Stage progress unavailable"}</strong>
-      {progress?.current != null && <span>Stage {progress.current + 1} of {progress.total}</span>}
-    </div>
-    {!progress && <p>Recorded phase · {ledger.phase.replaceAll("_", " ")}</p>}
-    {stages.length > 0 && <ol className="workflow-ledger-stages">
-      {stages.map((stage, index) => {
-        const only = stage.members.length === 1 ? stage.members[0] : null;
-        return <li key={index} aria-current={progress?.current === index ? "step" : undefined}>
-          {(!only || only.name !== stage.name) && <div className="workflow-ledger-state">
-            <strong>{stage.name}</strong><span>{stage.status}</span>
-          </div>}
-          <ul>{stage.members.map((member, memberIndex) =>
-            <LedgerMember key={member.nodeId ?? memberIndex} member={member} />)}</ul>
-        </li>;
-      })}
-    </ol>}
-    {unplaced.length > 0 && <ul>{unplaced.map((member) => <LedgerMember key={member.nodeId} member={member} />)}</ul>}
-  </section>;
+function RepairBudget({ run }: { run: WorkflowRunRow["run"] }) {
+  const { allowed, left, spent } = workflowRoundFigures(run, false);
+  const used = allowed - left;
+  return <span className="workflow-budget">
+    <strong>Round {run.round}</strong>
+    {allowed <= MAX_REPAIR_MARKS && <span className={`workflow-budget-marks${spent ? " is-spent" : ""}`} aria-hidden>
+      {Array.from({ length: allowed }, (_, index) => <i key={index} className={index < used ? "is-used" : undefined} />)}
+    </span>}
+    <span>{used} of {allowed} {allowed === 1 ? "repair" : "repairs"} used</span>
+  </span>;
 }
 
 export function WorkflowRunContent({
   item, subject, rules, onOpenRun, onLeave, onDismiss, beginSubmission, moves, loadError, ledger,
 }: Props & { moves: WorkflowAttentionMove[]; loadError?: string; ledger?: WorkflowStageLedger | WorkflowLedgerEvidenceState }): React.JSX.Element {
+  const dock = useDockClearance<HTMLElement>();
   const { run, session, attention } = item;
   const [rounds, setRounds] = useState(String(run.recovery?.grantRounds ?? 1));
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -145,13 +104,15 @@ export function WorkflowRunContent({
   const [error, setError] = useState<string | null>(null);
   const stall = attention.need === "stall";
   const diagnosis = typeof ledger === "object" ? ledger : null;
-  const causeExplained = diagnosis && [...diagnosis.stages.flatMap(stage => stage.members), ...diagnosis.unplaced]
-    .some(member => member.failure?.attribution === "recorded");
-  const now = useNow(stall, 10_000);
+  const now = useNow(true, 10_000);
   const minutes = Math.max(0, Math.floor((now - attention.since) / 60_000));
   const elapsed = minutes === 0 ? "less than a minute" : minutes === 1 ? "1 minute" : `${minutes} minutes`;
   const repo = run.repoRoot && repoLeaf(run.repoRoot);
-  const budget = run.maxRepairRounds === 1 ? "1 repair round" : `${run.maxRepairRounds} repair rounds`;
+  const { label: needLabel, tone } = workflowNeed(attention.need);
+  const offered = moves.filter(move => move !== next && move !== cancellation && !move.skipStage);
+  // One plain move is the way forward, so it is the solid button. Cmd+Enter still belongs to `next` alone.
+  const lone = !next && offered.length === 1 && !offered[0]!.link && offered[0]!.input !== "evidence-packet"
+    && offered[0]!.id !== "cancel-and-publish" ? offered[0] : undefined;
   const capture = moves.find(move => move.input === "evidence-packet" && move.id === expanded);
   const scopes = useMemo(() => workflowEvidenceScopes(session, run.repoRoot), [session, run.repoRoot]);
   const draft = useWorkflowEvidenceDraft(workflowBindingEvidenceOwner(moves.some(move => move.input === "evidence-packet") ? run.bindingId : null), scopes.defaultScope);
@@ -164,11 +125,11 @@ export function WorkflowRunContent({
     const { request } = move;
     if (!request || requestInFlight.current || accepted) return;
     requestInFlight.current = true;
-    const finishSubmission = move.nextRound ? beginSubmission?.() : undefined;
+    const finishSubmission = (move.nextRound || request.action === "skip-stage") ? beginSubmission?.() : undefined;
     setBusy(true);
     setError(null);
     try {
-      await workflowRequest(movePath(request), {
+      const result = await workflowRequest<{ receipt?: string }>(movePath(request), {
         method: "POST",
         headers: { [OPERATION_SURFACE_HEADER]: "inbox" },
         body: JSON.stringify({
@@ -177,9 +138,9 @@ export function WorkflowRunContent({
           ...(move.input === "evidence-packet" ? { evidence: packet.locators } : {}),
         }),
       });
-      if (move.nextRound) {
+      if (move.nextRound || request.action === "skip-stage") {
         setAccepted(true);
-        finishSubmission?.(`${run.workflowName} · Round ${move.nextRound} submitted.`);
+        finishSubmission?.(result.receipt ?? `${run.workflowName} · Round ${move.nextRound} submitted.`);
       }
       if (move.input === "evidence-packet") draft.clear();
       setExpanded(null);
@@ -191,10 +152,14 @@ export function WorkflowRunContent({
       setBusy(false);
     }
   };
+  const later = rules && expanded === "later" && <RemindLaterPicker id={`later-${run.id}`} name={subject} onPick={delay => {
+    setExpanded(null);
+    void rules.onRemindLater(workflowSnoozeId(run.id, attention.stopKey), "workflow-run", delay).then(setError);
+  }} />;
   return (
     <section className="inbox-item inbox-workflow" aria-label={`Workflow run: ${run.workflowName}`}>
       <InboxHead subject={subject}
-        facts={[run.workflowName, ...(repo ? [repo] : []), `Round ${run.round} · ${budget} allowed`]}
+        facts={[run.workflowName, repo]}
         actions={<>
           {ledger && (rules || cancellation) && (
             <Tooltip label="Show workflow reminder and recovery actions">
@@ -222,36 +187,54 @@ export function WorkflowRunContent({
         {cancellation && /open (?:a )?PR/.test(cancellation.label) &&
           <p className="dim">Ends workflow review and hands publication to the session.</p>}
       </div>}
-      {!causeExplained && <p className="inbox-line inbox-stuck-reason">{diagnosis?.cause ?? attention.cause}{stall && ` for ${elapsed}`}</p>}
-      {typeof ledger === "object" ? <StageLedger ledger={ledger} /> : ledger &&
-        <p className="inbox-line" role="status">Stage evidence · {WORKFLOW_LEDGER_EVIDENCE_LABELS[ledger]}</p>}
-      <div className="inbox-actions">
-        {moves.filter(move => move !== next && move !== cancellation).map(move => {
-          if (move.link) return (
-            <Tooltip key={move.id} label="Open Settings to resolve this workflow stop">
-              <a className="btn" href={move.link} onClick={onLeave}>{move.label}</a>
-            </Tooltip>
-          );
-          const grant = move.input === "grant-count";
-          const evidence = move.input === "evidence-packet";
-          const count = Number(rounds);
-          return (
-            <span className="workflow-move" key={move.id}>
-              {grant && <input aria-label="Additional repair rounds" type="number" min={1} max={WORKFLOW_LIMITS.repairRoundsMax}
-                value={rounds} disabled={busy} onChange={event => setRounds(event.target.value)} />}
-              <Tooltip label={grant ? "Add the selected number of repair rounds"
-                : evidence ? "Review and attach evidence before submitting"
-                : move.explanation ?? `${move.label} for ${run.workflowName}`}>
-                <button type="button" className={move.id === "cancel-and-publish" ? "btn btn-ghost" : "btn"}
-                  disabled={busy || (grant && (!Number.isInteger(count) || count < 1 || count > WORKFLOW_LIMITS.repairRoundsMax))}
-                  aria-expanded={evidence ? capture === move : undefined}
-                  onClick={() => evidence ? toggle(move.id) : void execute(move)}>
-                  {grant && count !== run.recovery?.grantRounds ? "Grant rounds" : move.label}
-                </button>
+      {ledger && later}
+      <div className={`workflow-stop is-${tone}`} role="group" aria-label="Why this run stopped">
+        <div className="workflow-stop-head">
+          <WorkflowNeedIcon need={attention.need} />
+          <strong className="workflow-stop-cause">{diagnosis?.cause ?? attention.cause}</strong>
+          <span className="workflow-stop-need">{needLabel}{stall ? ` for ${elapsed}` : ` · ${relativeTime(attention.since, now)}`}</span>
+        </div>
+        <div className="inbox-actions">
+          {offered.map(move => {
+            if (move.link) return (
+              <Tooltip key={move.id} label="Open Settings to resolve this workflow stop">
+                <a className="btn" href={move.link} onClick={onLeave}>{move.label}</a>
               </Tooltip>
-            </span>
-          );
-        })}
+            );
+            const grant = move.input === "grant-count";
+            const evidence = move.input === "evidence-packet";
+            const count = Number(rounds);
+            return (
+              <span className="workflow-move" key={move.id}>
+                {grant && <input className="field-input" aria-label="Additional repair rounds" type="number" min={1} max={WORKFLOW_LIMITS.repairRoundsMax}
+                  value={rounds} disabled={busy} onChange={event => setRounds(event.target.value)} />}
+                <Tooltip label={grant ? "Add the selected number of repair rounds"
+                  : evidence ? "Review and attach evidence before submitting"
+                  : move.explanation ?? `${move.label} for ${run.workflowName}`}>
+                  <button type="button" className={move.id === "cancel-and-publish" ? "btn btn-ghost" : move === lone ? "btn btn-primary" : "btn"}
+                    disabled={busy || (grant && (!Number.isInteger(count) || count < 1 || count > WORKFLOW_LIMITS.repairRoundsMax))}
+                    aria-expanded={evidence ? capture === move : undefined}
+                    onClick={() => evidence ? toggle(move.id) : void execute(move)}>
+                    {grant && count !== run.recovery?.grantRounds ? "Grant rounds" : move.label}
+                  </button>
+                </Tooltip>
+              </span>
+            );
+          })}
+          {next && (
+            <Tooltip label="Submit the current checkout for the next review round">
+              <button className="btn btn-primary" type="button" data-dialog-default
+                data-dialog-default-outside-entry aria-keyshortcuts="Meta+Enter Control+Enter"
+                disabled={busy || accepted} onClick={() => void execute(next)}>Start next round</button>
+            </Tooltip>
+          )}
+        </div>
+        {next ? <p>
+          Round {next.nextRound} · {next.explanation}
+          {typeof ledger === "object" && ledger.exclusions.length > 0 &&
+            ` Disabled for this run: ${ledger.exclusions.join(", ")}.`}
+        </p> : lone?.explanation && <p>{lone.explanation}</p>}
+        {(error || loadError) && <p className="inbox-error" role="alert">{error || loadError}</p>}
       </div>
       {capture && (
         <section className="workflow-inbox-evidence" aria-label="Fresh capture">
@@ -263,22 +246,16 @@ export function WorkflowRunContent({
           </Tooltip>
         </section>
       )}
-      {next && <p className="inbox-line dim">
-        Round {next.nextRound} · {next.explanation}
-        {typeof ledger === "object" && ledger.exclusions.length > 0 &&
-          ` Disabled for this run: ${ledger.exclusions.join(", ")}.`}
-      </p>}
-      <footer className={ledger ? "workflow-ledger-footer" : "inbox-actions"}>
+      {diagnosis ? <StageLedger ledger={diagnosis} budget={<RepairBudget run={run} />}
+        actions={{ moves, disabled: busy || accepted, execute: move => void execute(move) }} />
+        : <div className="workflow-progress-line">
+          {typeof ledger === "string" && <span role="status">Stage evidence · {WORKFLOW_LEDGER_EVIDENCE_LABELS[ledger]}</span>}
+          <RepairBudget run={run} />
+        </div>}
+      <footer className="inbox-card-dock workflow-footer" ref={dock}>
         <Tooltip label="View the full workflow history on the Runs page">
-          <button type="button" className="btn" onClick={() => onOpenRun(run.id)}>Open run</button>
+          <button type="button" className="btn btn-ghost" onClick={() => onOpenRun(run.id)}>Open run</button>
         </Tooltip>
-        {next && (
-          <Tooltip label="Submit the current checkout for the next review round">
-            <button className="btn btn-primary" type="button" data-dialog-default
-              data-dialog-default-outside-entry aria-keyshortcuts="Meta+Enter Control+Enter"
-              disabled={busy || accepted} onClick={() => void execute(next)}>Start next round</button>
-          </Tooltip>
-        )}
         {!ledger && rules && (
           <Tooltip label="Choose when this stop returns to the Inbox">
             <button type="button" className="btn btn-ghost" disabled={busy} aria-expanded={expanded === "later"}
@@ -286,11 +263,7 @@ export function WorkflowRunContent({
           </Tooltip>
         )}
       </footer>
-      {rules && expanded === "later" && <RemindLaterPicker id={`later-${run.id}`} name={subject} onPick={delay => {
-        setExpanded(null);
-        void rules.onRemindLater(workflowSnoozeId(run.id, attention.stopKey), "workflow-run", delay).then(setError);
-      }} />}
-      {(error || loadError) && <p className="inbox-line inbox-error" role="alert">{error || loadError}</p>}
+      {!ledger && later}
     </section>
   );
 }

@@ -4,6 +4,7 @@ import {
   DAEMON_PROTOCOL_CAPABILITIES,
   daemonHealthCompatibility,
   daemonHealthSupports,
+  daemonHealthWorkflowDecisionChannel,
   workflowEvidenceNeedsCriterionMappedCapability,
 } from "../src/shared/daemon-protocol.ts";
 
@@ -76,4 +77,17 @@ test("executable environment adoption is an independent append-only capability",
     ),
     "compatible",
   );
+});
+
+test("only an explicit health answer says whether the daemon can confirm a workflow decision", () => {
+  const service = "mission-control";
+  assert.equal(daemonHealthWorkflowDecisionChannel({ service, workflowDecisionChannel: true }), true);
+  assert.equal(daemonHealthWorkflowDecisionChannel({ service, workflowDecisionChannel: false }), false);
+  // An older daemon, another service, an unreadable body or a non-boolean says nothing, and a
+  // caller that is told nothing keeps trying as it always has.
+  assert.equal(daemonHealthWorkflowDecisionChannel({ service }), null);
+  assert.equal(daemonHealthWorkflowDecisionChannel({ service, workflowDecisionChannel: "false" }), null);
+  assert.equal(daemonHealthWorkflowDecisionChannel({ service: "another-service", workflowDecisionChannel: false }), null);
+  assert.equal(daemonHealthWorkflowDecisionChannel(null), null);
+  assert.equal(daemonHealthWorkflowDecisionChannel("down"), null);
 });

@@ -43,6 +43,14 @@ export const RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID = "resident-standing-instruc
  */
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 
+/**
+ * The one owner of the guidance matching preview's id. Setup review of repository membership,
+ * saved choices and the evidence collector run only while it is on and a selector's manifest has
+ * opted in (`guidanceMatching.enabled`). Saved choices are not applied at launch while it is off.
+ * See `docs/task-shaping.md#guidance-matching`.
+ */
+export const GUIDANCE_MATCHING_FLAG_ID = "guidance-matching" as const;
+
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 export const RESIDENT_LOOP_SETTINGS_FLAG_ID = "resident-loop-settings" as const;
 
@@ -62,6 +70,11 @@ export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
  * `docs/sessions.md#the-intent-tab`.
  */
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
+/**
+ * The one owner of the split Worktrees settings page's flag id: `SettingsPage` picks the panel by
+ * it and the Inbox's Worktrees link picks its anchor. See `docs/worktrees-and-checks.md`.
+ */
+export const WORKTREES_SPLIT_VIEW_FLAG_ID = "worktrees-split-view" as const;
 /**
  * The one owner of the unstarted-workflow safety net's flag id: the daemon's stall projection, the
  * Submit now and Accept intent and start workflow routes, the inbox row and the bind chip all gate
@@ -107,13 +120,6 @@ export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" a
 export const WORKTREE_CLEANUP_RECOVERY_FLAG_ID = "worktree-cleanup-recovery" as const;
 
 /**
- * The one owner of the Background service preview's id: Settings > Setup may register the daemon and Foreman
- * as login-started LaunchAgents. Opt-in. It gates only new installs from Settings; status, restart and
- * removal never depend on it. See `docs/background-service.md`.
- */
-export const BACKGROUND_SERVICE_FLAG_ID = "background-service" as const;
-
-/**
  * The one owner of the title-bar Inbox flag's id. Default-on: an install that never chose gets
  * the Inbox mark and Settings > Inbox, and only a stored off turns it off. See
  * `docs/attention-and-alerts.md#inbox-categories`.
@@ -129,7 +135,7 @@ export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
 export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
 export const INBOX_SCOUT_REPORTS_FLAG_ID = "inbox-scout-reports" as const;
 /**
- * The one owner of the Focused Inbox preview's id. Gates Inbox volume controls, the Inbox
+ * The one owner of the Focused Inbox flag's id (default-on). Gates Inbox volume controls, the Inbox
  * settings link, written detail previews for individual Replies and Reports, and matching Report
  * style guidance for newly started MCP children. See `docs/attention-and-alerts.md`.
  */
@@ -302,17 +308,17 @@ export const FEATURE_FLAGS = [
     id: INBOX_SCOUT_REPORTS_FLAG_ID,
     label: "Scout reports in Inbox",
     description: "Let sessions send archived scouts to Reports. Read scout evidence and attached documents inline or expand them for more space.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can allow sessions to send scout archives to the Inbox.",
-    keywords: ["inbox", "reports", "scouts", "archive", "evidence", "preview"],
+    keywords: ["inbox", "reports", "scouts", "archive", "evidence"],
   },
   {
     id: FOCUSED_INBOX_FLAG_ID,
     label: "Focused Inbox",
     description: "Control Inbox volume and written detail in one place, with concise previews for Replies and Reports and matching Report writing guidance for new sessions.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can enable Focused Inbox because it changes Report writing guidance for future sessions.",
-    keywords: ["inbox", "focused", "written detail", "concise", "detailed", "preview", "reports", "replies", "quiet", "noise"],
+    keywords: ["inbox", "focused", "written detail", "concise", "detailed", "reports", "replies", "quiet", "noise"],
   },
   {
     id: INBOX_DIRECT_ANSWERS_FLAG_ID,
@@ -357,7 +363,7 @@ export const FEATURE_FLAGS = [
   {
     id: WORKFLOW_STAGE_LEDGER_FLAG_ID,
     label: "Workflow Inbox stage ledger",
-    description: "Stage progress and redacted failure evidence. Requires Workflow attention.",
+    description: "Stage progress, redacted errors and scoped reruns. Needs Workflow attention.",
     stage: "preview",
     sessionSetting: "Only the operator can change workflow incident recovery.",
     keywords: ["workflow", "inbox", "stage", "failure", "evidence"],
@@ -445,15 +451,6 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Enabling this policy authorizes unattended cancellation and deletion of workflow history.",
     keywords: ["history", "workflow", "retention", "cleanup", "blocked"],
-  },
-  {
-    id: BACKGROUND_SERVICE_FLAG_ID,
-    label: "Background service",
-    description: "Offer to run the daemon and Foreman as login-started background services, so headless mode works with the app closed.",
-    stage: "preview",
-    optIn: true,
-    sessionSetting: "Only the operator can enable installing the background service from Settings.",
-    keywords: ["service", "launchd", "launchagent", "background", "login", "daemon", "foreman", "headless"],
   },
   {
     id: LEFTOVER_CHECKOUTS_FLAG_ID,
@@ -572,10 +569,10 @@ export const FEATURE_FLAGS = [
   {
     id: HEADLESS_MODE_FLAG_ID,
     label: "Headless mode",
-    description: "Dispatch work to Mission Control from a Claude Code terminal session.",
+    description: "Dispatch from a terminal and optionally install the background service. Turning this off removes both login jobs.",
     stage: "preview",
     sessionSetting: "Enables terminal dispatch authority.",
-    keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
+    keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod", "background service", "launchd", "foreman"],
   },
   {
     id: TASK_SHAPING_FLAG_ID,
@@ -592,6 +589,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Enables credential enrollment for remote shapers.",
     keywords: ["shaping", "shaper", "oauth", "sign-in", "login", "token"],
+  },
+  {
+    id: GUIDANCE_MATCHING_FLAG_ID,
+    label: "Guidance matching",
+    description: "Review in setup which shared guidance a repository matches. Saved choices are not applied while off.",
+    stage: "preview",
+    sessionSetting: "Lets setup read a repository's tracked files to propose matches and save choices in it.",
+    keywords: ["guidance", "matching", "catalog", "setup", "decisions"],
   },
   {
     id: VOICE_FLAG,
@@ -629,7 +634,7 @@ export const FEATURE_FLAGS = [
       "Look for the call sign in the first five words, not only the first: \"Yeah. Sidekick, check the build.\" goes to " +
       "Sidekick and the stray \"Yeah.\" is dropped. A name that only sounds close asks who it is for. A push-to-talk hold " +
       "with no name asks you to pick a recipient instead of dropping your words. Speech that names an agent in its first " +
-      "five words can be sent to it; the cancel countdown still applies. A call sign said as the first word routes as before.",
+      "five words can be sent to it; the cancel countdown still applies.",
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name",
@@ -655,7 +660,7 @@ export const FEATURE_FLAGS = [
     label: "Voice card fill without a name",
     description:
       "With a question or plan card focused in the inbox, say your answer without a call sign: \"first one A, second one B\", " +
-      "\"option two\", \"pick B\" or \"Postgres\" fills that card, and \"submit\" sends a focused plan. A stray leading word such as \"Yeah.\" is skipped. " +
+      "\"option two\", \"pick B\" or \"Postgres\" fills that card, and \"submit\" sends a focused plan. " +
       "Starting with a call sign still sends a message to that agent.",
     stage: "default-on",
     sessionSetting: "read-write",
@@ -702,8 +707,7 @@ export const FEATURE_FLAGS = [
     id: VOICE_INBOX_REPLIES_FLAG,
     label: "Voice replies in the inbox",
     description:
-      "File the written reply to a voice request in a Replies section of the inbox when it was not fully spoken, " +
-      "so \"My reply is in your inbox\" leads somewhere. Each Reply can be played, marked read and muted per agent, " +
+      "File the written reply to a voice request in a Replies section of the inbox when it was not fully spoken. Each Reply can be played, marked read and muted per agent, " +
       "answered with a reply or followed up with a new task as a report is, " +
       "and its stored text is deleted after the retention you choose. Requires Spoken inbox announcements.",
     stage: "default-on",
@@ -768,6 +772,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["setup", "tours", "walkthroughs", "gallery", "help"],
+  },
+  {
+    id: WORKTREES_SPLIT_VIEW_FLAG_ID,
+    label: "Simpler Worktrees settings",
+    description: "Tabs, search and plain-language actions in Settings > Worktrees.",
+    stage: "preview",
+    sessionSetting: "Controls which layout Settings > Worktrees uses. No worktree changes either way.",
+    keywords: ["worktrees", "pool", "repository", "search", "cleanup", "settings", "layout"],
   },
   {
     id: CODE_BLOCK_COPY_FLAG_ID,
@@ -873,4 +885,5 @@ export const RETIRED_FEATURE_FLAG_IDS = [
   "pooled-ignored-sweep",
   "task-proposal-card",
   "workflow-judge-repair-limits",
+  "background-service",
 ] as const;

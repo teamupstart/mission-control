@@ -82,24 +82,26 @@ function sweep(items: TaskCandidate[], error: string | null = null): SweepResult
  * apart, which is exactly the distinction under test.
  */
 function fakeTasks(): TaskManager {
+  const create = (input: CreateTaskInput) => {
+    const task = mkTask({
+      id: `t-${Math.random().toString(36).slice(2, 10)}`,
+      title: input.title ?? "T",
+      intent: input.intent,
+      kind: input.kind,
+      agent: input.agent,
+      priority: input.priority ?? null,
+      labels: input.labels ?? [],
+      enabled: input.enabled ?? true,
+      repoRoot: input.repoRoot,
+      source: input.source ?? null,
+      status: "backlog",
+    });
+    dbMod.upsertTask(task);
+    return task;
+  };
   return {
-    create(input: CreateTaskInput) {
-      const task = mkTask({
-        id: `t-${Math.random().toString(36).slice(2, 10)}`,
-        title: input.title ?? "T",
-        intent: input.intent,
-        kind: input.kind,
-        agent: input.agent,
-        priority: input.priority ?? null,
-        labels: input.labels ?? [],
-        enabled: input.enabled ?? true,
-        repoRoot: input.repoRoot,
-        source: input.source ?? null,
-        status: "backlog",
-      });
-      dbMod.upsertTask(task);
-      return task;
-    },
+    create,
+    createAutomatedTask: create,
   } as unknown as TaskManager;
 }
 
@@ -334,6 +336,9 @@ test("a failed create rolls its seen row back, so the next sweep retries", async
   const src = mkSource();
   const exploding = {
     create() {
+      throw new Error("db is on fire");
+    },
+    createAutomatedTask() {
       throw new Error("db is on fire");
     },
   } as unknown as TaskManager;

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Check, ChevronDown, ChevronLeft, Plus, Search } from "lucide-react";
+import { AlertTriangle, Archive, Check, ChevronDown, ChevronLeft, Plus, Search } from "lucide-react";
 import {
   WORK_STREAM_ARCHIVED_NAME_GUIDANCE,
   WORK_STREAM_COLORS,
@@ -18,6 +18,18 @@ import {
   WorkStreamRing,
 } from "./palette.tsx";
 
+export interface WorkStreamsPickerContext {
+  enabled: boolean;
+  openStreams: readonly WorkStreamSummary[];
+  streamsById: ReadonlyMap<string, WorkStreamSummary>;
+  totals: { open: number; archived: number };
+  hasMoreOpen: boolean;
+  loadingMoreOpen: boolean;
+  openLoadError: string | null;
+  onLoadMoreOpen: () => void;
+  ensureStreamDetail: (streamId: string) => Promise<unknown>;
+}
+
 export interface WorkStreamComboboxBaseProps {
   id?: string;
   ariaLabel?: string;
@@ -29,6 +41,10 @@ export interface WorkStreamComboboxBaseProps {
   loadingMoreOpen: boolean;
   openLoadError?: string | null;
   disabled?: boolean;
+  /** Highlight the trigger with an attention border (e.g. reassignment target or retained archived stream). */
+  attention?: boolean;
+  /** Focus the combobox trigger when mounted (e.g. opened via Reassign in Edit). */
+  focusOnMount?: boolean;
   onLoadMoreOpen: () => void;
 }
 
@@ -71,6 +87,8 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
     loadingMoreOpen,
     openLoadError = null,
     disabled = false,
+    attention = false,
+    focusOnMount = false,
     onLoadMoreOpen,
   } = props;
   const isBulk = props.mode === "bulk";
@@ -112,6 +130,13 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
     if (!props.value) return null;
     return openStreams.find((s) => s.id === props.value) ?? streamsById?.get(props.value) ?? null;
   }, [props.value, openStreams, streamsById]);
+  const isRetainedArchived = selectedStream !== null && selectedStream.archivedAt !== null;
+
+  useEffect(() => {
+    if (!focusOnMount) return;
+    const frame = window.requestAnimationFrame(() => triggerRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [focusOnMount]);
 
   useEffect(() => {
     if (!open) {
@@ -182,7 +207,11 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
 
   const trimmed = query.trim().toLowerCase();
   const displayStreams = useMemo(() => {
-    if (selectedStream && !openStreams.some((s) => s.id === selectedStream.id)) {
+    if (
+      selectedStream &&
+      selectedStream.archivedAt === null &&
+      !openStreams.some((s) => s.id === selectedStream.id)
+    ) {
       return [selectedStream, ...openStreams];
     }
     return openStreams;
@@ -253,7 +282,7 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
           ref={triggerRef}
           id={id}
           type="button"
-          className={`ws-combo-trigger${open ? " is-open" : ""}`}
+          className={`ws-combo-trigger${open ? " is-open" : ""}${attention || isRetainedArchived ? " is-attention" : ""}`}
           aria-label={ariaLabel}
           aria-haspopup="listbox"
           aria-expanded={open}
@@ -264,12 +293,15 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
           }}
         >
           <span className="ws-combo-val">
-            {selectedStream ? (
+            {isRetainedArchived ? (
+              <Icon icon={Archive} size="xs" className="ws-combo-archived-ico" />
+            ) : selectedStream ? (
               <WorkStreamDiamond color={selectedStream.color} size={7} />
             ) : !hasUnresolvedSelection && !(isBulk && props.value === undefined) ? (
               <WorkStreamRing size={8} />
             ) : null}
             <span className="ws-combo-label">{triggerText}</span>
+            {isRetainedArchived && <span className="ws-pill-att">Archived</span>}
           </span>
           <Icon icon={ChevronDown} size="xs" className="ws-combo-chev" />
         </button>

@@ -66,8 +66,9 @@ export type StageMember =
        */
       executionOverride?: WorkflowNodeExecutionOverride;
       recheckAfterRepair?: boolean;
+      optionalForRecovery?: boolean;
     }
-  | { nodeId: string | null; kind: "check"; slot: WorkflowCheckSlot };
+  | { nodeId: string | null; kind: "check"; slot: WorkflowCheckSlot; optionalForRecovery?: boolean };
 
 /**
  * The one thing a SessionAction stage runs.
@@ -94,14 +95,16 @@ const isMemberKind = (kind: StageNode["kind"]): kind is "persona" | "check" =>
 
 /** The member a node IS, which is the projection's half of the round trip. */
 function memberOf(node: StageMemberNode): StageMember {
+  const policy = node.optionalForRecovery === undefined ? {} : { optionalForRecovery: node.optionalForRecovery };
   return node.kind === "check"
-    ? { nodeId: node.id, kind: "check", slot: node.slot }
+    ? { nodeId: node.id, kind: "check", slot: node.slot, ...policy }
     : {
         nodeId: node.id,
         kind: "persona",
         personaId: personaIdOf(node),
         ...withExecutionOverride(node.executionOverride),
         ...withRecheckAfterRepair(node.recheckAfterRepair),
+        ...policy,
       };
 }
 
@@ -716,8 +719,9 @@ export function compileStages(
       // Identical for both kinds apart from what the node carries: a check takes the same
       // routes, the same join and the same column a Persona in its position would, which is
       // what lets the compiler treat a mixed stage as one stage.
+      const policy = member.optionalForRecovery === undefined ? {} : { optionalForRecovery: member.optionalForRecovery };
       nodes.push(member.kind === "check"
-        ? { id, kind: "check", slot: member.slot, position }
+        ? { id, kind: "check", slot: member.slot, position, ...policy }
         : {
             id,
             kind: "persona",
@@ -725,6 +729,7 @@ export function compileStages(
             position,
             ...withExecutionOverride(member.executionOverride),
             ...withRecheckAfterRepair(member.recheckAfterRepair),
+            ...policy,
           });
       return id;
     });

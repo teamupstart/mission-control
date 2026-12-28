@@ -302,7 +302,7 @@ test("the registry lists open once, implemented, and help advertises it with the
   assert.equal(h.text(), `usage: ${command.usage}\n\n${command.summary}\n`);
   const help = harness(FIXTURE);
   await runCli(["help"], help.io);
-  assert.match(help.text(), /^ {2}open +Open a session, task or resident profile in Mission Control$/m);
+  assert.match(help.text(), /^ {2}open +Open a session, task, resident profile or work stream in Mission Control$/m);
 });
 
 test("mctl ls points a needs-you row at mctl open, on a terminal's stderr only", async () => {
@@ -484,4 +484,47 @@ test("the real opener puts the word in the query ahead of the hash", async () =>
   const mac = systemOpener({}, "darwin", exec, exec);
   assert.equal(await mac.openInDesktop(BASE + "/#/fleet?task=t1", "0123456789abcdef0123"), true);
   assert.equal(ran.at(-1)![3], BASE + "/?ack=0123456789abcdef0123#/fleet?task=t1");
+});
+
+test("mctl open resolves a named work stream end-to-end through CLI target resolution and opener handoff", async () => {
+  const streamId = "ws_01JZ6A1B2C3D4E5F6G7H8J9K0M";
+  const expectedLink = `${BASE}/#/fleet?stream=${streamId}`;
+  const fetchWithStream: NonNullable<CliIo["fetch"]> = async (url) => {
+    const path = new URL(url).pathname;
+    if (path === "/dispatch/open-targets") {
+      return Response.json(
+        OpenTargetListSchema.parse({
+          targets: [
+            ...openTargets(registry(FIXTURE)).targets,
+            {
+              kind: "stream",
+              id: streamId,
+              name: "Payments v2",
+              detail: "work stream, 2 active, 1 need you",
+              needsYou: true,
+            },
+          ],
+        }),
+      );
+    }
+    if (path.startsWith("/dispatch/open-acks/")) {
+      return Response.json({ acknowledged: ACKED.has(path.split("/").pop()!) });
+    }
+    return new Response("{}", { status: 404 });
+  };
+
+  const printed = harness(FIXTURE, { fetch: fetchWithStream });
+  assert.equal(await runCli(["open", "Payments v2", "--print"], printed.io), 0);
+  assert.equal(printed.text(), `${expectedLink}\n`);
+
+  const o = opener({ desktopRunning: async () => true });
+  const opened = harness(FIXTURE, { fetch: fetchWithStream, opener: o });
+  assert.equal(await runCli(["open", "Payments v2"], opened.io), 0);
+  assert.deepEqual(o.log.desktop, [expectedLink]);
+  assert.match(opened.errText(), /Opened Payments v2/);
+  assert.deepEqual(parseMissionRoute(openTargetHash("stream", streamId)), {
+    page: "fleet",
+    stream: streamId,
+  });
+  assert.equal(parseOpenLink(expectedLink, BASE)?.hash, `#/fleet?stream=${streamId}`);
 });

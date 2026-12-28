@@ -2806,6 +2806,7 @@ test("VoiceAwayNotificationController preserves live corner picker notifications
       hostNowUs: () => Date.now() * 1000,
       warmForAsk: () => {},
       setCancelWindowOpen: () => {},
+      setResolvingOpen: () => {},
       beginOnsetWindow: () => {},
       callDetected: () => false,
       onHoldNotSent: () => () => {},

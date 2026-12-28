@@ -4,6 +4,7 @@ import { LlmConfigSchema } from "@shared/protocol.ts";
 import type { LlmConfig, LlmConfigPatch } from "@shared/protocol.ts";
 import { LLM_JOB_IDS, LLM_JOB_SPECS, resolveLlmJobModel } from "@shared/llm-jobs.ts";
 import type { LlmJobId, ResolvedLlmJobModel } from "@shared/llm-jobs.ts";
+import type { ProviderModelCatalogIds } from "@shared/model.ts";
 import {
   CLAUDE_TRANSPORT_ENV,
   CODEX_TRANSPORT_ENV,
@@ -226,6 +227,7 @@ export function llmJobModel(
   job: LlmJobId,
   cfg: LlmConfig = getLlmConfig(),
   runnerId: LlmRunnerId = llmJobRunner(job, cfg).id,
+  providerModels?: readonly string[] | ProviderModelCatalogIds,
 ): ResolvedLlmJobModel {
-  return resolveLlmJobModel(job, cfg.models, envVar(LLM_JOB_SPECS[job].envKey), runnerId);
+  return resolveLlmJobModel(job, cfg.models, envVar(LLM_JOB_SPECS[job].envKey), runnerId, providerModels);
 }

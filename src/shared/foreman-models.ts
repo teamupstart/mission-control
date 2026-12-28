@@ -1,6 +1,6 @@
 import { resolveModelChoice } from "./model-choice.ts";
 import type { ModelChoiceSpec, ModelSource, ResolvedModel } from "./model-choice.ts";
-import { guardProviderModel, providerModelDefault } from "./model.ts";
+import { guardProviderModel, providerModelDefault, type ProviderModelCatalogIds } from "./model.ts";
 import { llmRunnerHonoured } from "./llm.ts";
 import type { LlmRunnerAvailability, LlmRunnerId, ResolvedLlmRunner } from "./llm.ts";
 
@@ -75,7 +75,7 @@ export const FOREMAN_MODEL_SPECS: Record<ForemanModelRole, ForemanModelSpec> = {
     configKey: "triageModel",
     runnerKey: "triageRunner",
     envVar: "FOREMAN_TRIAGE_MODEL",
-    fallback: "claude-haiku-4-5",
+    fallback: "claude-haiku-5-5",
     label: "Triage",
     blurb: "The cheap Tier 1 router in front of Review. Buckets the ask; never solves it.",
   },
@@ -185,12 +185,12 @@ export function resolveForemanModel(
   cfg: ForemanModelConfig | null | undefined,
   env: Record<string, string | undefined> = {},
   runner: LlmRunnerId = "claude",
-  codexModels?: readonly string[],
+  providerModels?: readonly string[] | ProviderModelCatalogIds,
 ): ResolvedForemanModel {
   const spec = FOREMAN_MODEL_SPECS[role];
   const tier = role === "review" || role === "verify" ? "deep" : role === "backlog" ? "balanced" : "cheap";
   const chosen = resolveModelChoice(
-    { ...spec, fallback: providerModelDefault(runner, tier, codexModels) },
+    { ...spec, fallback: providerModelDefault(runner, tier, providerModels) },
     cfg?.[spec.configKey],
     env[spec.envVar],
   );
@@ -201,7 +201,7 @@ export function resolveForemanModel(
   // provider change moves this role's effective provider with no Foreman write at all, so
   // there is no patch to intercept and only resolution is left. Same helper as
   // `resolveLlmJobModel`, deliberately.
-  const guarded = guardProviderModel(runner, chosen.id, tier, codexModels);
+  const guarded = guardProviderModel(runner, chosen.id, tier, providerModels);
   return {
     role,
     id: guarded.id,
@@ -223,10 +223,10 @@ export function resolveForemanModels(
    * role has overridden, and because several callers still legitimately have one answer.
    */
   runner: LlmRunnerId | ((role: ForemanModelRole) => LlmRunnerId) = "claude",
-  codexModels?: readonly string[],
+  providerModels?: readonly string[] | ProviderModelCatalogIds,
 ): Record<ForemanModelRole, ResolvedForemanModel> {
   const runnerFor = typeof runner === "function" ? runner : (): LlmRunnerId => runner;
   return Object.fromEntries(
-    FOREMAN_MODEL_ROLES.map((role) => [role, resolveForemanModel(role, cfg, env, runnerFor(role), codexModels)]),
+    FOREMAN_MODEL_ROLES.map((role) => [role, resolveForemanModel(role, cfg, env, runnerFor(role), providerModels)]),
   ) as Record<ForemanModelRole, ResolvedForemanModel>;
 }

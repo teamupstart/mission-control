@@ -9,7 +9,7 @@ import { z } from "zod";
  */
 
 /** The kinds `mctl open` resolves over, in the order a name is looked up and a picker lists them. */
-export const OPEN_TARGET_KINDS = ["session", "task", "profile"] as const;
+export const OPEN_TARGET_KINDS = ["session", "task", "profile", "stream"] as const;
 export type OpenTargetKind = (typeof OPEN_TARGET_KINDS)[number];
 
 /** One item that can be opened. Optional fields are absent, never null, when not known. */
@@ -42,6 +42,7 @@ export function openTargetHash(kind: OpenTargetKind, id: string): string {
   const encoded = encodeURIComponent(id);
   if (kind === "session") return `#/fleet?session=${encoded}`;
   if (kind === "task") return `#/fleet?task=${encoded}`;
+  if (kind === "stream") return `#/fleet?stream=${encoded}`;
   return `#/residents/${encoded}`;
 }
 

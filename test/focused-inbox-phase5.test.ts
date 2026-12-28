@@ -260,6 +260,7 @@ test("inbox.automaticSummaries defaults on, preserves sibling fields, keeps expl
   });
 
   // Flag off -> 404.
+  applyFeatureFlagIntent({ kind: "flag", id: FOCUSED_INBOX_FLAG_ID, enabled: false });
   const offRes = await app.request("/api/ui/config", {
     method: "PUT",
     headers: { ...LOOPBACK, "content-type": "application/json" },

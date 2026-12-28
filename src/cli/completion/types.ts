@@ -21,6 +21,7 @@ export type CompletionSource =
   | "profile-name"
   | "session"
   | "task"
+  | "stream"
   | "file";
 
 /** Where a value comes from: a named source, or words the command itself declares. */

@@ -1,6 +1,7 @@
-import { useState } from "react";
-import { Clock, Moon } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Archive, Clock, Moon } from "lucide-react";
 import type { MissionSchedule } from "@shared/schedules.ts";
+import { WORK_STREAM_DEFAULT_NAME } from "@shared/work-stream.ts";
 import { Icon } from "../Icon.tsx";
 import { scheduleIsRunnable } from "@shared/schedules.ts";
 import type { WorkflowSummary } from "@shared/workflow.ts";
@@ -20,6 +21,8 @@ import {
 } from "../../lib/schedules.ts";
 import { RepositoryName } from "../RepositoryName.tsx";
 import { Tooltip } from "../Tooltip.tsx";
+import { WorkStreamDiamond } from "../work-streams/palette.tsx";
+import type { WorkStreamsPickerContext } from "../work-streams/WorkStreamCombobox.tsx";
 import { ScheduleSpine } from "./ScheduleSpine.tsx";
 
 /**
@@ -46,9 +49,12 @@ import { ScheduleSpine } from "./ScheduleSpine.tsx";
 export function ScheduleDetail({
   schedule,
   workflowSummaries,
+  workStreams,
   initialOccurrenceId,
   initialScheduledFor,
   onEdit,
+  onReassignWorkStream,
+  onViewWorkStream,
   onRequestArchive,
   onRequestDelete,
   onOpenTask,
@@ -63,9 +69,15 @@ export function ScheduleDetail({
    * an absent catalog would be indistinguishable from an archived Workflow.
    */
   workflowSummaries: WorkflowSummary[];
+  /** Shared Work streams lookup when the preview flag is on (View 26). */
+  workStreams?: Pick<WorkStreamsPickerContext, "enabled" | "streamsById" | "ensureStreamDetail">;
   initialOccurrenceId?: string | null;
   initialScheduledFor?: number | null;
   onEdit: () => void;
+  /** Open the editor directly focused on the Work stream field (View 26 recovery action). */
+  onReassignWorkStream?: () => void;
+  /** Open Completed work streams on the Work streams page (View 26 recovery action). */
+  onViewWorkStream?: () => void;
   /** Ask the panel to confirm and archive this mission. */
   onRequestArchive: () => void;
   /** Ask the panel to confirm and permanently delete this mission. */
@@ -79,6 +91,19 @@ export function ScheduleDetail({
 
   const runnable = scheduleIsRunnable(schedule);
   const template = schedule.template;
+  const workStreamsEnabled = workStreams?.enabled === true;
+  const savedWorkStreamId = template?.workStreamId ?? null;
+  const savedWorkStream =
+    workStreamsEnabled && savedWorkStreamId
+      ? workStreams.streamsById.get(savedWorkStreamId) ?? null
+      : null;
+  const isArchivedStream = savedWorkStream !== null && savedWorkStream.archivedAt !== null;
+  const ensureStreamDetail = workStreams?.ensureStreamDetail;
+
+  useEffect(() => {
+    if (!workStreamsEnabled || !savedWorkStreamId || savedWorkStream || !ensureStreamDetail) return;
+    void ensureStreamDetail(savedWorkStreamId);
+  }, [workStreamsEnabled, savedWorkStreamId, savedWorkStream, ensureStreamDetail]);
 
   async function toggleEnabled(): Promise<void> {
     setBusy("enable");
@@ -126,6 +151,21 @@ export function ScheduleDetail({
             )}
             {template && <span className="rm-chip">{template.kind}</span>}
             {template?.model && <span className="rm-chip">{template.model}</span>}
+            {workStreamsEnabled && savedWorkStreamId && (
+              isArchivedStream && savedWorkStream ? (
+                <span className="rm-chip rm-chip-attention">
+                  <Icon icon={Archive} size="xs" />
+                  <span>{savedWorkStream.name} (archived)</span>
+                </span>
+              ) : savedWorkStream ? (
+                <span className="rm-chip rm-chip-ws">
+                  <WorkStreamDiamond color={savedWorkStream.color} size={6} />
+                  <span>{savedWorkStream.name}</span>
+                </span>
+              ) : (
+                <span className="rm-chip">{savedWorkStreamId}</span>
+              )
+            )}
             <span className="rm-chip">revision {schedule.revision}</span>
           </div>
         </div>
@@ -192,6 +232,37 @@ export function ScheduleDetail({
             This schedule was written by a newer build and cannot be run as read:{" "}
             {schedule.unreadable.reason}
           </p>
+        )}
+        {workStreamsEnabled && isArchivedStream && savedWorkStream && (
+          <div className="rm-banner rm-banner-attention rm-ws-archived-banner" role="status">
+            <span>
+              <strong>Retained archived work stream:</strong> “{savedWorkStream.name}” is archived.
+              Next run will reopen it unless reassigned.
+            </span>
+            <span className="rm-ws-banner-actions">
+              <Tooltip label="Open this mission in Edit focused on Work stream">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busy !== null || !runnable}
+                  onClick={onReassignWorkStream ?? onEdit}
+                >
+                  Reassign in Edit
+                </button>
+              </Tooltip>
+              {onViewWorkStream && (
+                <Tooltip label="Open Completed work streams to inspect or reopen this stream">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={onViewWorkStream}
+                  >
+                    View stream
+                  </button>
+                </Tooltip>
+              )}
+            </span>
+          </div>
         )}
         {schedule.health === "attention" && schedule.healthReasons.length > 0 && (
           <ul className="rm-attention-reasons">
@@ -265,6 +336,20 @@ export function ScheduleDetail({
                     that appears only when something is armed makes its absence unreadable. */}
                 <dt>After work</dt>
                 <dd>{afterWorkLabel(template.workflowId, workflowSummaries)}</dd>
+                {workStreamsEnabled && (
+                  <>
+                    <dt>Work stream</dt>
+                    <dd>
+                      {!savedWorkStreamId
+                        ? WORK_STREAM_DEFAULT_NAME
+                        : isArchivedStream && savedWorkStream
+                          ? `${savedWorkStream.name} (archived - next run will reopen)`
+                          : savedWorkStream
+                            ? savedWorkStream.name
+                            : savedWorkStreamId}
+                    </dd>
+                  </>
+                )}
               </>
             )}
           </dl>

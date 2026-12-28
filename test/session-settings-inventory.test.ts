@@ -161,6 +161,7 @@ test("the live owner catalog and explicit dispositions cover every indexed contr
     const expected = [
       ...permitted(source),
       ...permitted(source.defaults, "defaults.").map(leaf => `defaults.${leaf}`),
+      ...(Object.hasOwn(source.defaults, "workStreamId") ? [] : ["defaults.workStreamId"]),
       ...permitted(source.config as object, "config.").map(leaf => `config.${leaf}`),
     ];
     assert.deepEqual(catalog.filter(item => item.access === "read-write" && item.key.startsWith(root))

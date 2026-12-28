@@ -530,6 +530,8 @@ policy and Inspector's secret scrubber. Inspector's historical deny grant remain
 Symlinks expose only their target blob bytes; submodules are metadata, never traversed.
 Binary content is metadata-only in diffs and unavailable as text. Byte reads are refused if
 scrubbing would change the immutable bytes. Multiline scrubbing preserves line coordinates.
+A private key header with no footer also withholds the body. Blame checks the
+complete blob before requesting attributed lines and refuses a scrubbed file.
 Worktree `read` calls can set `verifyAbsence` to confirm that an exact allowed path is
 absent from the captured view. The reader returns an `absent: true` metadata item and
 records its path in the audit. Local Inspector uses this behavior for ordinary worktree
@@ -757,7 +759,7 @@ partial listing as an empty comparison.
 ### Disposition and replay
 
 - `refused` names a failure class and, when known, an opaque entry ID.
-- `incomplete` has a paged inventory and explicit gaps. It releases no units. Unapproved,
+- Under the original policy, `incomplete` has a paged inventory and explicit gaps. It releases no units. Unapproved,
   undecodable, colliding and tag-like names stay opaque. The planner checks whole blobs for
   secrets before slicing. Redacted content, binary or invalid text, gitlinks and LFS payloads
   need separate proof. There is no special-check bypass. Future checks must bind both
@@ -765,7 +767,7 @@ partial listing as an empty comparison.
   text path. No generator, filter, hook or submitted tool runs.
 - `planned` exposes `pages()` and a reproducible async `units()` iterator. The version 1
   root binds the frozen subject, policy, model, capacity, framing, entries and ordered unit
-  digests. Each entry identifies a directory group and obligations for consumers,
+  digests. Under the original policy each entry identifies a directory group and obligations for consumers,
   registrations, schema pairs, tests and, where applicable, removals and surviving callers.
   These require later review against both sides, including unchanged consumers.
   `matchesPlan` compares complete inputs in any order. It cannot establish model coverage.
@@ -815,7 +817,7 @@ inventory before exposing any unit. Replaying a unit verifies its exact digest.
 ## Serial Local Inspector
 
 [Automatic Local Inspector recovery](workflows.md#automatic-local-inspector-recovery)
-selects this contract on capture. The injected test path also supports the original
+pins `reviewer-v1` on new captures. Older `automatic-v1` submissions keep the original evidence contract. The injected test path also supports the original
 shared deadline. A compact or ordinary patch that fits in one request starts with
 one workload. The review can finish in that call if the first response provides
 enough verified evidence. See [Automatic recovery limits](#automatic-recovery-limits)
@@ -828,6 +830,36 @@ separately on the daemon review scheduler. The entire operation shares one outer
 deadline, one execution reservation and at most one copied-login reread.
 
 ### Evidence and limits
+
+For `reviewer-v1`, the daemon verifies the submission, coverage of the assigned
+patch and the origin of cited evidence. Inspector decides which dependencies
+to investigate. The daemon never estimates mandatory work from declaration
+counts or the number of matches for a module name.
+
+- Each call receives up to 16 assignments and a bounded, scrubbed summary of
+  upstream checks and submitted evidence. It includes the command, status, exit
+  code, captured revision, evidence round and any omissions. Image captions
+  provide context only. Inherited evidence and skipped checks cannot establish
+  that a check passed on the current revision.
+- Whole-blob scanning precedes slicing. A modified file with an unchanged
+  sensitive fixture can supply verified edits only when zero-context replay
+  succeeds and the edited lines are identical after scrubbing. Changed or
+  ambiguous sensitive bodies, binary content, LFS pointers, gitlinks and denied
+  paths receive explicit omission markers. Denied names remain opaque. MCP
+  keeps its existing path, redaction and byte-read rules.
+- A verdict names every assignment and cites a successful lookup from the same
+  call and snapshot. Assignments may share a citation. A successful search with
+  no matches can be cited by operation ID. A refusal can explain a request for more
+  evidence, never a pass. Lost audits and mismatched identities still block.
+- Large reviews pass immediate assessments and summaries to the next reviewer.
+  The daemon retains the full source tree, findings and resolution proofs.
+  A clean integration reply cannot erase a child finding or question. Explicit
+  gaps return through the Check's fail edge to the implementing session. Missing
+  permission, failed authentication and unavailable providers still require
+  operational recovery.
+
+The following detailed search, anchor and confirmation rules describe the
+original serial contract, including submissions pinned to `automatic-v1`.
 
 - The supervisor requires both repository evidence and `local_inspector_unit_v1`.
   The strict `inspector_unit_v1` result names the unit, each assignment, evidence,
@@ -968,9 +1000,16 @@ an unresolved gap requires reconciliation before any further work. A retained ar
 the matching digest. The Command sees a verdict only after the aggregate transaction
 checks the ordered receipts, workload and spend records, audits and active authority.
 Only a published aggregate pass qualifies for a Shipping match on the same tree
-and base. An incomplete result uses the existing blocked Command path.
+and base. An incomplete result never qualifies.
 
 ### Automatic recovery limits
+
+Both automatic policies share the outer call and time limits below.
+With [`reviewer-v1`](workflows.md#automatic-local-inspector-recovery), the reviewer
+can finish after an optional query hits its budget. A material gap returns a
+specific evidence request to the implementing session and holds publication.
+The daemon retries a failed Git comparison once before requesting restoration.
+Earlier `automatic-v1` submissions retain the focused checks described below.
 
 Schema 155 adds progress and retry records alongside the existing operation.
 For N admitted units, allow one binary subdivision each. Budget N refused
@@ -985,7 +1024,7 @@ allowance. No child extends it. Each review retains the bounded query, interacti
 and confirmation limits above. A context refusal must yield smaller prompts.
 A lone range under 256 bytes cannot be split again.
 
-A reported gap stays attached to the original assignment. A named caller check
+For `automatic-v1`, a reported gap stays attached to the original assignment. A named caller check
 must match exactly one removed declaration of that name. After packing or
 subdivision, the assigned old range must contain the entire indexed proof
 window. A window that crosses a child boundary keeps the merge on hold.

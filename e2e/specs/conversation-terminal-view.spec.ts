@@ -333,8 +333,8 @@ test("the terminal rendering draws the conversation as one stream", async ({ das
   const statusLine = reopened.getByRole("region", { name: "Session status" });
   await expect(statusLine).toBeVisible();
   await expect(statusLine).toContainText(/claude: (idle|working|running)/);
-  // Native leases launch detached and must not invent the Git fallback's branch name.
-  await expect(statusLine).not.toContainText("harness/");
+  // The task's checkout is on the branch dispatch started it on.
+  await expect(statusLine).toContainText(/harness\/exercise-the-terminal-rendering-[0-9a-f]{6}/);
   // A dispatched SDK session reports no subprocess, so there is no pid to show - and the
   // line shows none rather than `pid 0`, which would name a process that does not exist.
   // The state above is proven present on the same element, so this absence is a real

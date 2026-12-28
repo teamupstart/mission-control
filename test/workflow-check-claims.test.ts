@@ -917,6 +917,7 @@ const policy = () => ({
   checksEnabled: true,
   skipPassedJudges: true,
   autoTrustRepos: false,
+  checkConcurrency: 2,
 });
 
 const catalog = (slot: WorkflowCheckSlot): WorkflowCommandView => ({

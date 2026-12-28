@@ -3,6 +3,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "../db.ts";
 import { AGENT_TYPES, TASK_KINDS, THINKING_LEVELS } from "@shared/types.ts";
 import { TASK_PRIORITIES, normalizeLabels, taskKindAllowsSchedule } from "@shared/task.ts";
+import { isWorkStreamId, type WorkStreamReferenceDescriptor } from "@shared/work-stream.ts";
+import { WorkStreamReferenceCheckError } from "../work-streams/store.ts";
 import {
   SCHEDULE_COMPLETION_POLICIES,
   SCHEDULE_DECISION_KINDS,
@@ -147,6 +149,11 @@ function parseTemplate(raw: string): ScheduleTemplate | null {
   if (priority === UNREADABLE) return null;
   const effort = readOptionalEnum(THINKING_LEVELS, t.effort);
   if (effort === UNREADABLE) return null;
+  let workStreamId: string | null = null;
+  if (t.workStreamId !== undefined && t.workStreamId !== null) {
+    if (typeof t.workStreamId !== "string" || !isWorkStreamId(t.workStreamId)) return null;
+    workStreamId = t.workStreamId;
+  }
 
   return {
     title: t.title,
@@ -164,6 +171,7 @@ function parseTemplate(raw: string): ScheduleTemplate | null {
     model: typeof t.model === "string" ? t.model : null,
     // Absent is "no Workflow", never the dispatch default - see `ScheduleTemplate.workflowId`.
     workflowId: typeof t.workflowId === "string" && t.workflowId !== "" ? t.workflowId : null,
+    workStreamId,
   };
 }
 
@@ -678,12 +686,14 @@ export interface CreateScheduleRow {
   enabled: boolean;
   nextRunAt: number | null;
   at: number;
+  beforeCommit?: (d: DatabaseSync) => void;
 }
 
 /** Insert a schedule and its revision 1 together, or neither. */
 export function createSchedule(input: CreateScheduleRow): MissionSchedule {
   const d = openDb();
   return inTransaction(d, () => {
+    input.beforeCommit?.(d);
     const def = input.definition;
     d.prepare(
       `INSERT INTO mission_schedules (
@@ -721,20 +731,79 @@ export function createSchedule(input: CreateScheduleRow): MissionSchedule {
  * two rows claiming the same number, and the PRIMARY KEY would reject the second - after
  * the schedule row had already been updated, if the two writes were not one unit.
  */
+export type StoredScheduleWorkStreamState =
+  | { ok: true; workStreamId: string | null }
+  | { ok: false };
+
+/**
+ * Extract the persisted `workStreamId` from raw revision JSON even when another field
+ * makes the full template unreadable. Fails closed (`{ ok: false }`) if the JSON is
+ * corrupt or its `workStreamId` value is malformed so edits never silently commit Default.
+ */
+export function extractRawTemplateWorkStream(rawJson: string): StoredScheduleWorkStreamState {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return { ok: false };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { ok: false };
+  const value = (parsed as Record<string, unknown>).workStreamId;
+  if (value === undefined || value === null) return { ok: true, workStreamId: null };
+  if (typeof value === "string" && isWorkStreamId(value)) {
+    return { ok: true, workStreamId: value };
+  }
+  return { ok: false };
+}
+
+/** Read a schedule's current revision work stream state directly from SQLite. */
+export function readCurrentScheduleWorkStream(id: string): StoredScheduleWorkStreamState {
+  const row = openDb()
+    .prepare(
+      `SELECT r.template_json
+         FROM mission_schedules s
+         LEFT JOIN mission_schedule_revisions r
+           ON r.schedule_id = s.id AND r.revision = s.revision
+        WHERE s.id = ?`,
+    )
+    .get(id) as { template_json: string | null } | undefined;
+  if (!row || row.template_json === null) return { ok: false };
+  const parsed = parseTemplate(row.template_json);
+  if (parsed) return { ok: true, workStreamId: parsed.workStreamId ?? null };
+  return extractRawTemplateWorkStream(row.template_json);
+}
+
 export function updateSchedule(
   id: string,
   definition: ScheduleDefinition,
   nextRunAt: number | null,
   at: number,
+  beforeCommit?: (
+    d: DatabaseSync,
+    storedWorkStream: StoredScheduleWorkStreamState,
+  ) => ScheduleDefinition | void,
 ): MissionSchedule | null {
   const d = openDb();
   return inTransaction(d, () => {
-    const current = d.prepare(`SELECT revision FROM mission_schedules WHERE id = ?`).get(id) as
-      | { revision: number }
-      | undefined;
+    const current = d
+      .prepare(
+        `SELECT s.revision, r.template_json
+           FROM mission_schedules s
+           LEFT JOIN mission_schedule_revisions r
+             ON r.schedule_id = s.id AND r.revision = s.revision
+          WHERE s.id = ?`,
+      )
+      .get(id) as { revision: number; template_json: string | null } | undefined;
     if (!current) return null;
+    const currentTemplate = current.template_json !== null ? parseTemplate(current.template_json) : null;
+    const storedWorkStream: StoredScheduleWorkStreamState = currentTemplate
+      ? { ok: true, workStreamId: currentTemplate.workStreamId ?? null }
+      : current.template_json !== null
+        ? extractRawTemplateWorkStream(current.template_json)
+        : { ok: false };
+    const finalDefinition = beforeCommit?.(d, storedWorkStream) ?? definition;
     const revision = current.revision + 1;
-    insertRevision(d, id, revision, definition, at);
+    insertRevision(d, id, revision, finalDefinition, at);
     d.prepare(
       `UPDATE mission_schedules
           SET name = ?, expression = ?, timezone = ?, overlap_policy = ?, missed_policy = ?,
@@ -742,14 +811,14 @@ export function updateSchedule(
               next_run_at = ?, updated_at = ?
         WHERE id = ?`,
     ).run(
-      definition.name,
-      definition.expression,
-      definition.timezone,
-      definition.overlapPolicy,
-      definition.missedPolicy,
-      definition.completionPolicy,
-      definition.executionMode,
-      definition.runnerId,
+      finalDefinition.name,
+      finalDefinition.expression,
+      finalDefinition.timezone,
+      finalDefinition.overlapPolicy,
+      finalDefinition.missedPolicy,
+      finalDefinition.completionPolicy,
+      finalDefinition.executionMode,
+      finalDefinition.runnerId,
       revision,
       nextRunAt,
       at,
@@ -757,6 +826,55 @@ export function updateSchedule(
     );
     return getSchedule(id, at);
   });
+}
+
+/**
+ * Inspect every schedule's CURRENT revision inside the work-stream delete transaction.
+ * Includes active, paused, and archived-but-restorable schedules; ignores superseded
+ * historical revisions. Fails closed on any unreadable current template.
+ */
+export function listScheduleWorkStreamReferences(
+  d: DatabaseSync,
+  streamId: string,
+): WorkStreamReferenceDescriptor[] {
+  const rows = d
+    .prepare(
+      `SELECT s.id, s.name, s.enabled, s.archived_at, r.template_json
+         FROM mission_schedules s
+         LEFT JOIN mission_schedule_revisions r
+           ON r.schedule_id = s.id AND r.revision = s.revision
+        ORDER BY s.updated_at DESC, s.id DESC`,
+    )
+    .all() as Array<{
+      id: string;
+      name: string;
+      enabled: number;
+      archived_at: number | null;
+      template_json: string | null;
+    }>;
+  const refs: WorkStreamReferenceDescriptor[] = [];
+  for (const row of rows) {
+    if (row.template_json === null) {
+      throw new WorkStreamReferenceCheckError(
+        `Recurring mission "${row.name}" is missing its current revision; repair or delete it before deleting this work stream.`,
+      );
+    }
+    const template = parseTemplate(row.template_json);
+    if (!template) {
+      throw new WorkStreamReferenceCheckError(
+        `Recurring mission "${row.name}" has an unreadable configuration; repair or delete it before deleting this work stream.`,
+      );
+    }
+    if (template.workStreamId === streamId) {
+      refs.push({
+        kind: "schedule",
+        id: row.id,
+        name: row.name,
+        state: row.archived_at !== null ? "archived" : row.enabled ? "active" : "paused",
+      });
+    }
+  }
+  return refs;
 }
 
 /**

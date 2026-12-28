@@ -18,8 +18,10 @@ import {
 import { TASK_KIND_INFO, hasReviewableDiff, taskKindAllowsBacklog, taskKindBacklogRefusal } from "@shared/task.ts";
 import type { AgentType, Task, TaskKind } from "@shared/types.ts";
 import { modelLabel } from "@shared/model.ts";
-import { REPOSITORY_CLONE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { REPOSITORY_CLONE_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { WORK_STREAM_DEFAULT_NAME, workStreamColorLabel } from "@shared/work-stream.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
+import { getWorkStreamRow, resolveWorkStreamSelector, validateExplicitWorkStreamSelection } from "../work-streams/store.ts";
 import { grillFirstDispatchBlock } from "../grill-first.ts";
 import { parseBody } from "../http-body.ts";
 import { openDb } from "../db.ts";
@@ -27,7 +29,7 @@ import { PlanStoreError } from "../plans/store.ts";
 import { planDispatchBlock } from "../plans/skills.ts";
 import { listRepos, resolveRepoRoot } from "../repos.ts";
 import { prepareTaskRepositories } from "../task-repository-preparation.ts";
-import { TaskDependencyError, TaskEffortUnsupportedError, TaskHarnessUnavailableError, TaskPersonaError } from "../tasks.ts";
+import { TaskDependencyError, TaskEffortUnsupportedError, TaskHarnessUnavailableError, TaskPersonaError, TaskWorkStreamError } from "../tasks.ts";
 import { getWorkflowPolicy } from "../workflows/config.ts";
 import { launchPick } from "./launch-choices.ts";
 import { defaultPlanStorage, publishedWorkflows } from "./options.ts";
@@ -72,6 +74,8 @@ interface Draft {
   agent: AgentType | undefined;
   /** A model of that agent the person picked; `undefined` follows its default. */
   model: string | undefined;
+  /** The chosen work stream id (`ws_...`), or `null` for Default. */
+  workStreamId: string | null;
   changedAt: number;
   /** Set while a confirm is filing this draft, so a second confirm or an edit cannot race it. */
   confirming: boolean;
@@ -203,6 +207,24 @@ function summarize(deps: HomeDispatchDeps, draft: Draft): HomeDispatchDraftSumma
   const needs: string[] = [];
   if (draft.words.trim() === "") needs.push("description");
   if (!draft.repoRoot) needs.push("repo");
+  const workStreamsEnabled = featureEnabled(WORK_STREAMS_FLAG_ID);
+  let workStreamSummary: { label: string; color?: string | null } | null | undefined;
+  let workStreamName: string | undefined;
+  let workStreamColor: string | null | undefined;
+  if (workStreamsEnabled) {
+    if (draft.workStreamId === null) {
+      workStreamSummary = null;
+      workStreamName = WORK_STREAM_DEFAULT_NAME;
+      workStreamColor = null;
+    } else {
+      const row = getWorkStreamRow(draft.workStreamId);
+      const label = row ? row.name : draft.workStreamId;
+      const color = row ? workStreamColorLabel(row.color).toLowerCase() : null;
+      workStreamSummary = { label, color };
+      workStreamName = label;
+      workStreamColor = color;
+    }
+  }
   return {
     draftId: draft.id,
     repoRoot,
@@ -214,9 +236,19 @@ function summarize(deps: HomeDispatchDeps, draft: Draft): HomeDispatchDraftSumma
     context: draft.context,
     needs,
     brief: briefText({ words: draft.words, context: draft.context }),
-    text: draftSummaryText({ repoRoot, kindLabel, afterWork, words: draft.words, context: draft.context }),
+    text: draftSummaryText({
+      repoRoot,
+      ...(workStreamsEnabled ? { workStream: workStreamSummary } : {}),
+      kindLabel,
+      afterWork,
+      words: draft.words,
+      context: draft.context,
+    }),
     ...(draft.agent === undefined ? {} : { agent: draft.agent }),
     ...(draft.model === undefined ? {} : { model: modelLabel(draft.model) ?? draft.model }),
+    ...(workStreamsEnabled
+      ? { workStreamId: draft.workStreamId, workStreamName, workStreamColor }
+      : {}),
   };
 }
 
@@ -247,6 +279,14 @@ export const createDraftHandler: HomeDispatchHandler = (deps): Handler => async 
     if (!resolved.ok) return c.json(resolved.body, resolved.status);
     repoRoot = resolved.repoRoot;
   }
+  let workStreamId: string | null = null;
+  if (body.workStream !== undefined) {
+    if (!featureEnabled(WORK_STREAMS_FLAG_ID)) return c.json({ error: "Work streams is disabled." }, 400);
+    deps.workStreams?.ensureReady();
+    const resolved = resolveWorkStreamSelector(body.workStream, { allowArchived: false });
+    if (!resolved.ok) return c.json({ error: resolved.error }, resolved.code === "refused" ? 409 : 400);
+    workStreamId = resolved.id;
+  }
   if ((committedCreate.get(body.sessionId)?.ticket ?? 0) > ticket) {
     return c.json({ error: "a newer draft was started for this session" }, 409);
   }
@@ -261,6 +301,7 @@ export const createDraftHandler: HomeDispatchHandler = (deps): Handler => async 
     context: body.context?.trim() || null,
     agent: body.agent,
     model: pick.model,
+    workStreamId,
     changedAt: Date.now(),
     confirming: false,
   };
@@ -309,6 +350,14 @@ export const updateDraftHandler: HomeDispatchHandler = (deps): Handler => async 
     if (!resolved.ok) return c.json(resolved.body, resolved.status);
     repoRoot = resolved.repoRoot;
   }
+  let nextWorkStreamId = draft.workStreamId;
+  if (body.workStream !== undefined) {
+    if (!featureEnabled(WORK_STREAMS_FLAG_ID)) return c.json({ error: "Work streams is disabled." }, 400);
+    deps.workStreams?.ensureReady();
+    const resolved = resolveWorkStreamSelector(body.workStream, { allowArchived: false });
+    if (!resolved.ok) return c.json({ error: resolved.error }, resolved.code === "refused" ? 409 : 400);
+    nextWorkStreamId = resolved.id;
+  }
   if (draft.confirming || drafts.get(body.sessionId) !== draft) {
     return c.json({ error: "this draft is being confirmed" }, 409);
   }
@@ -326,6 +375,7 @@ export const updateDraftHandler: HomeDispatchHandler = (deps): Handler => async 
   if (body.agent !== undefined) draft.agent = body.agent;
   if (writesModel) draft.model = nextModel;
   draft.repoRoot = repoRoot;
+  draft.workStreamId = nextWorkStreamId;
   if (body.words !== undefined) draft.words = body.words;
   if (body.context !== undefined) draft.context = body.context.trim() || null;
   draft.changedAt = Date.now();
@@ -370,6 +420,22 @@ async function fileTask(
       ?? grillFirstDispatchBlock({ kind: draft.kind, agent: prepared.agent, grillFirst: policy.grillFirst });
     if (block) return fail(409, block);
   }
+  if (draft.workStreamId !== null) {
+    const checked = validateExplicitWorkStreamSelection(draft.workStreamId, {
+      ensureReady: () => deps.workStreams?.ensureReady(),
+    });
+    if (!checked.ok) {
+      if (checked.reason === "archived") {
+        const name = checked.streamName ?? draft.workStreamId;
+        return fail(
+          409,
+          `Cannot file task: work stream ${name} was archived after this draft was prepared. Nothing was created (not redirected to Default).`,
+          { code: "work_stream_archived", streamName: name },
+        );
+      }
+      return fail(checked.status, checked.error, { code: `work_stream_${checked.reason}` });
+    }
+  }
   try {
     const task = deps.tasks.create({
       repoRoot: prepared.repoRoot,
@@ -381,11 +447,12 @@ async function fileTask(
       workflowId: policy.workflowId,
       enabled: false,
       backlog: true,
-    }, undefined, undefined, policy);
+    }, undefined, undefined, policy, undefined, true, draft.workStreamId !== null ? { explicit: draft.workStreamId } : undefined);
     stampTaskOrigin(task.id, "home-session", session.repoRoot, session.sessionId);
     return { ok: true, task };
   } catch (error) {
     if (error instanceof TaskDependencyError || error instanceof PlanStoreError) return fail(409, error.message);
+    if (error instanceof TaskWorkStreamError) return fail(error.status, error.message);
     if (
       error instanceof TaskEffortUnsupportedError ||
       error instanceof TaskHarnessUnavailableError ||

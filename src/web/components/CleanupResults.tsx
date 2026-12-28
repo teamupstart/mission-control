@@ -1,22 +1,78 @@
 import { useContext, useEffect, useState } from "react";
 import {
-  cleanupReasons, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, type CleanupReceipt, type WorktreeCleanupAttentionState,
+  cleanupReasons, cleanupRetryProgress, retryStops, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE,
+  type CleanupReceipt, type CleanupTargetResult, type WorktreeCleanupAttentionState,
 } from "@shared/worktree-automatic-cleanup.ts";
-import { checkOrdinaryCleanup, readCleanupHistory, readCleanupReceipt } from "../lib/api.ts";
+import { checkOrdinaryCleanup, controlCleanupRetry, readCleanupHistory, readCleanupReceipt } from "../lib/api.ts";
 import { formatBytes } from "../lib/format.ts";
 import { CleanupContext, presence } from "./CleanupCases.tsx";
-import { ForceCleanup } from "./ForceCleanup.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { useClickToDismiss } from "./VoiceCardView.tsx";
 
 const unknownOutcome = "Outcome unknown. Check Cleanup history in Worktrees.";
-const outcomes = {
+export const cleanupOutcomes = {
+  repaired: "record repaired", recovered: "archive recovered",
   ready: "ready", blocked: "blocked", skipped: "skipped", uncertain: "uncertain", failed: "failed",
   returned: "returned to pool", removed: "removed", absent: "already absent", running: "running", pending: "pending",
 };
 
-function Batch({ receipt }: { receipt: CleanupReceipt }) {
-  const summary = Object.entries(outcomes).flatMap(([key, text]) => {
+function Countdown({ due }: { due: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <span>{now >= due ? "Due" : "In " + Math.ceil((due - now) / 1000) + "s"} · {new Date(due).toLocaleTimeString()}</span>;
+}
+
+function RetryStatus({ requestId, target, onReceipt }: {
+  requestId: string; target: CleanupTargetResult; onReceipt?: (receipt: CleanupReceipt) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const { retry, id, generation } = target;
+  if (!retry) return null;
+  const { slot, running, paused, dueAt, stop } = retry;
+  const { total, remaining } = cleanupRetryProgress(retry);
+  async function control(action: "retry" | "stop") {
+    setBusy(true);
+    setFailed(false);
+    try {
+      const receipt = await controlCleanupRetry({ requestId, id, generation, slot, action });
+      if (receipt) onReceipt?.(receipt);
+      else setFailed(true);
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div className="wt-case-details">
+    {running && <span>Checking again…</span>}
+    {stop ? <strong>{retryStops[stop]}</strong> : <>
+      {!running && <strong>Retry {slot} of {total} · {remaining} remaining · {paused ? "Paused for review" :
+        dueAt !== null && <Countdown due={dueAt} />}</strong>}
+      <div className="wt-slot-actions">
+        <Tooltip label="Use the next scheduled check now">
+          <button type="button" className="btn" disabled={busy || paused || running}
+            onClick={() => void control("retry")}>Retry now</button>
+        </Tooltip>
+        <Tooltip label="Cancel future checks for this worktree">
+          <button type="button" className="btn" disabled={busy}
+            onClick={() => void control("stop")}>Stop retries</button>
+        </Tooltip>
+      </div>
+    </>}
+    {failed && <span role="alert">Couldn’t verify retry status. Refresh Cleanup history.</span>}
+    <details>
+      <Tooltip label="See each check and its result"><summary>{retry.attempts.length} recorded {retry.attempts.length === 1 ? "check" : "checks"}</summary></Tooltip>
+      {retry.attempts.map((attempt, i) => <div key={i}>{new Date(attempt.at).toLocaleTimeString()} · {cleanupReasons[attempt.reason]}</div>)}
+    </details>
+  </div>;
+}
+
+function Batch({ receipt, history }: { receipt: CleanupReceipt; history?: boolean }) {
+  const summary = Object.entries(cleanupOutcomes).flatMap(([key, text]) => {
     const count = receipt.targets.filter(t => t.outcome === key).length;
     return count ? [count + " " + text] : [];
   }).join(", ");
@@ -24,9 +80,13 @@ function Batch({ receipt }: { receipt: CleanupReceipt }) {
     <strong>{receipt.action === "force" && "Force removal · "}{new Date(receipt.startedAt).toLocaleString()} · {summary}</strong>
     {receipt.targets.map(t => <div key={t.id}>
       <code>{t.path || "Path unknown"}</code>
+      {t.record && <div>{t.record}</div>}
+      {t.archiveIds?.map(id => <div key={id}>Archive {id}{t.recoverableArchiveIds?.includes(id) && " · Review archive recovery in Cleanup cases"}</div>)}
       {t.stagingPath && <div>Recovery location <code>{t.stagingPath}</code></div>}
-      <div>{outcomes[t.outcome]} · {presence[t.presence]}{t.freedBytes !== null && " · " + formatBytes(t.freedBytes) + " freed"}</div>
+      <div>{cleanupOutcomes[t.outcome]} · {presence[t.presence]}{t.freedBytes !== null && " · " + formatBytes(t.freedBytes) + " freed"}</div>
       {t.outcome !== "pending" && t.outcome !== "running" && <span>{cleanupReasons[t.reason]}</span>}
+      {t.retry && (history ? <RetryStatus requestId={receipt.requestId} target={t} /> :
+        t.retry.stop && <div>{retryStops[t.retry.stop]}</div>)}
     </div>)}
   </div>;
 }
@@ -45,14 +105,14 @@ function useHistory(revision: number | undefined, offset: number) {
 export function CleanupHistoryPanel() {
   const state = useContext(CleanupContext);
   const [offset, setOffset] = useState(0);
-  const revision = state?.capability && state.revision !== undefined ? state.receiptRevision ?? 0 : undefined;
+  const revision = state?.capability ? state.revision : undefined;
   const page = useHistory(revision, offset);
   if (revision === undefined) return null;
   return <section className="wt-group" aria-label="Cleanup history">
     <h3>Cleanup history</h3>
     {page === null && <p role="alert">Cleanup history unavailable. Outcomes unknown.</p>}
     {page?.items.length === 0 && <p className="wt-group-note">No cleanup attempts on this page.</p>}
-    {page?.items.map(item => <div key={item.requestId} className="wt-case"><Batch receipt={item} /></div>)}
+    {page?.items.map(item => <div key={item.requestId} className="wt-case"><Batch receipt={item} history /></div>)}
     {(offset > 0 || page?.more) && <div className="wt-slot-actions">
       <Tooltip label="Show newer cleanup attempts">
         <button type="button" className="btn" disabled={!offset}
@@ -66,17 +126,25 @@ export function CleanupHistoryPanel() {
   </section>;
 }
 
-export function CleanupResults({ state, selected, available, busy, setBusy }: {
-  state: WorktreeCleanupAttentionState; selected: string[]; available: string[]; busy: boolean;
-  setBusy: (checking: boolean) => void;
-}) {
-  const page = useHistory(state.receiptRevision ?? 0, 0);
+/**
+ * The card's non-destructive checks: running one, following its receipt until it settles, and the
+ * saved history the cases read their last check from. `enabled` is the recovery preview; without it
+ * nothing is fetched.
+ */
+export function useCleanupChecks(
+  state: WorktreeCleanupAttentionState, enabled: boolean, busy: boolean, setBusy: (checking: boolean) => void,
+) {
+  const page = useHistory(enabled ? state.revision ?? state.receiptRevision ?? 0 : undefined, 0);
   const [result, setResult] = useState<CleanupReceipt | string | null>(null);
   const [checking, setChecking] = useState(false);
-  const click = useClickToDismiss();
-  const dismiss = () => setResult(null);
+  // History names the scheduled retries. Without it, the receipt on screen still does.
   const visible = new Set(state.issues.map(i => i.id));
-  const latest = page?.items.find(item => item.targets.some(t => visible.has(t.id)));
+  const active = (page?.active ?? (typeof result === "object" && result ? result.targets.flatMap(target =>
+    target.retry && !target.retry.stop ? [{ requestId: result.requestId, target }] : []) : []))
+    .filter(({ target }) => visible.has(target.id));
+  const waiting = new Set(active.map(({ target }) => target.id));
+  const shown = typeof result === "object" && result?.targets.some(t => t.retry)
+    ? page?.items.find(item => item.requestId === result.requestId) ?? result : result;
   const pending = typeof result === "object" && result?.finishedAt === null ? result : null;
   const pendingId = pending?.requestId;
   const pendingAction = pending?.action;
@@ -116,23 +184,42 @@ export function CleanupResults({ state, selected, available, busy, setBusy }: {
     }
   }
 
-  return <>
-    <div className="wt-inbox-toolbar">
-      <Tooltip label="Recheck selected cases and save the results without removing files">
-        <button className="btn" type="button" disabled={busy || !selected.length}
-          onClick={() => void run(selected)}>Check selected ({selected.length})</button>
-      </Tooltip>
-      <Tooltip label="Check all unlocked cases on this page without removing files">
-        <button className="btn" type="button" disabled={busy || !available.length}
-          onClick={() => void run(available)}>Check all displayed ({available.length})</button>
-      </Tooltip>
-      <span className="dim">Checks keep your files. Local storage cannot safely remove folders or reset Git checkouts. See Worktrees → Cleanup history.</span>
-    </div>
-    <ForceCleanup state={state} busy={busy || !!pendingId} setBusy={setBusy} report={setResult} />
-    {checking ? <p role="status">Checking worktrees…</p> : result ?
-      <div className="wt-case" role="status" {...click(pendingId ? undefined : dismiss)}>
-        {typeof result === "string" ? result : <Batch receipt={result} />}
-        {!pendingId && <Tooltip label="Hide this result and keep its history">
+  /** The newest saved result for one case. History is newest first. */
+  const lastCheck = (id: string): CleanupTargetResult | undefined => {
+    for (const item of page?.items ?? []) {
+      const target = item.targets.find(t => t.id === id);
+      if (target) return target;
+    }
+    return undefined;
+  };
+  /** What a check button says when one of its cases already has a check scheduled, which blocks it. */
+  const waitingTip = (ids: string[]) =>
+    ids.some(id => waiting.has(id)) ? "Use Retry now or stop the scheduled checks first" : null;
+
+  return {
+    run, checking, shown, setResult, page, active, lastCheck, waitingTip, pending: !!pendingId, setChecking: setBusy,
+  };
+}
+
+/** The scheduled retries and what the last check did, beside the buttons that ran it. */
+export function CleanupOutcome({ checks, state }: { checks: ReturnType<typeof useCleanupChecks>; state: WorktreeCleanupAttentionState }) {
+  const { active, checking, shown, setResult, page, pending } = checks;
+  const click = useClickToDismiss();
+  const dismiss = () => setResult(null);
+  const visible = new Set(state.issues.map(i => i.id));
+  const latest = page?.items.find(item => item.targets.some(t => visible.has(t.id)));
+  // One scroller for both: a scroller each would let the dock grow over the cases it acts on.
+  return <div className="wt-dock-scroll">
+    {active.map(({ requestId, target }) => <div className="wt-case wt-case-details" key={target.id}>
+      <code>{target.path}</code>
+      <span>{cleanupReasons[target.reason]}</span>
+      <RetryStatus requestId={requestId} target={target} onReceipt={receipt =>
+        setResult(current => typeof current === "object" && current?.requestId === receipt.requestId ? receipt : current)} />
+    </div>)}
+    {checking ? <p role="status">Checking worktrees…</p> : shown ?
+      <div className="wt-case" role="status" {...click(pending ? undefined : dismiss)}>
+        {typeof shown === "string" ? shown : <Batch receipt={shown} />}
+        {!pending && <Tooltip label="Hide this result and keep its history">
           <button className="btn" type="button" onClick={dismiss}>Dismiss result</button>
         </Tooltip>}
       </div> : latest ? <details>
@@ -141,5 +228,5 @@ export function CleanupResults({ state, selected, available, busy, setBusy }: {
         </Tooltip>
         <Batch receipt={latest} />
       </details> : page === null && <p>Last outcome unknown. Check Cleanup history in Worktrees.</p>}
-  </>;
+  </div>;
 }

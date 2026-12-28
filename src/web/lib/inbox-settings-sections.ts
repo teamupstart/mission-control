@@ -78,7 +78,8 @@ export interface InboxSummaryInput {
   filing: "paused" | null | { replyFiling: ReplyFilingMode; replyRetentionDays: number };
   muted: number;
   writtenDetail: InboxWrittenDetail;
-  automaticSummaries: boolean;
+  /** `unused` while `reply-briefs` is on, whichever way the setting is saved. */
+  automaticSummaries: boolean | "unused";
   workflowRuns: Pick<UiConfig["inbox"]["workflowRuns"], "alerts" | "stallMinutes">;
 }
 
@@ -124,7 +125,10 @@ export function summarizeInboxSections({
       days > 0 && `Kept ${days} ${days === 1 ? "day" : "days"}`,
       muted > 0 && `${muted} muted`,
     ),
-    previews: pills(INBOX_WRITTEN_DETAIL_LABELS[writtenDetail], automaticSummaries ? "AI summaries on" : "AI summaries off"),
+    previews: pills(
+      INBOX_WRITTEN_DETAIL_LABELS[writtenDetail],
+      automaticSummaries === "unused" ? "AI summaries not used" : automaticSummaries ? "AI summaries on" : "AI summaries off",
+    ),
     workflows: pills(
       runsOffered && (categories.workflowRuns ? "Listed" : "Hidden"),
       runsOffered && `Stalled after ${workflowRuns.stallMinutes} min`,

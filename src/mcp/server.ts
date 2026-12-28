@@ -83,7 +83,7 @@ import { TASK_REFERENCE_RULE } from "@shared/task-references.ts";
 import { EXTERNAL_LINK_RULE, WRITTEN_EXTERNAL_LINK_RULE } from "@shared/inbox-link-guidance.ts";
 import { taskShapingRead, type TaskShapingRead } from "@shared/shaping.ts";
 import { DECISION_CONTEXT_MAX_CHARS, DECISION_CONTEXT_RULE } from "@shared/decision-asks.ts";
-import { REPORT_BRIEF_GUIDANCE, REPORT_GUIDANCE, REPORT_GUIDANCE_LIMIT, REPORT_ID_PATTERN, REPORT_LIMITS, postReportGuidance } from "@shared/reports.ts";
+import { REPLY_BRIEF_GUIDANCE, REPORT_BRIEF_GUIDANCE, REPORT_GUIDANCE, REPORT_GUIDANCE_LIMIT, REPORT_ID_PATTERN, REPORT_LIMITS, postReportGuidance } from "@shared/reports.ts";
 import {
   PRODUCT_ISSUE_CLIENT_ENV,
   productIssueClientFromEnvironment,
@@ -108,6 +108,7 @@ import {
   McpUpdateTaskSchema,
   McpWorkStreamChoiceSchema,
   McpWorkUnitChoiceSchema,
+  BriefedSpokenReplyInputSchema,
   ProductIssueDraftSchema,
   ReportBriefSchema,
   WorkflowCommandExitCodeSchema,
@@ -1747,19 +1748,20 @@ server.registerTool(
  * answers anything unexpected. Read once, so a session keeps the
  * guidance it started with and an edit reaches the sessions started after it. `brief` is the
  * `report-briefs` preview: true makes this session's tool require a brief with every report.
+ * `replyBrief` is the `reply-briefs` preview: true makes `spoken_reply` ask for one.
  */
-async function readPostReportGuidance(): Promise<{ text: string; brief: boolean }> {
+async function readPostReportGuidance(): Promise<{ text: string; brief: boolean; replyBrief: boolean }> {
   try {
     const res = await http("/mcp/reports/guidance", "GET", undefined, false, AbortSignal.timeout(1_500));
-    if (!res.ok) return { text: REPORT_GUIDANCE, brief: false };
-    const body = (await res.json()) as { guidance?: unknown; style?: unknown; brief?: unknown };
+    if (!res.ok) return { text: REPORT_GUIDANCE, brief: false, replyBrief: false };
+    const body = (await res.json()) as { guidance?: unknown; style?: unknown; brief?: unknown; replyBrief?: unknown };
     const guidance = typeof body.guidance === "string" ? body.guidance.slice(0, REPORT_GUIDANCE_LIMIT) : null;
     const style = typeof body.style === "string" ? body.style.slice(0, REPORT_GUIDANCE_LIMIT) : null;
     const brief = body.brief === true;
     const text = postReportGuidance(guidance, style);
-    return { text: brief ? `${text} ${REPORT_BRIEF_GUIDANCE}` : text, brief };
+    return { text: brief ? `${text} ${REPORT_BRIEF_GUIDANCE}` : text, brief, replyBrief: body.replyBrief === true };
   } catch {
-    return { text: REPORT_GUIDANCE, brief: false };
+    return { text: REPORT_GUIDANCE, brief: false, replyBrief: false };
   }
 }
 const POST_REPORT_GUIDANCE = await readPostReportGuidance();
@@ -1770,8 +1772,9 @@ server.registerTool(
     title: "Identify the final reply to a delivered operator message",
     description:
       "Before writing a final reply to a Mission Control request, supply its request ID, classification and optional short spoken takeaway, and a spokenAnswer when the request asks for one. Set covers to true only when your spoken version carries every result, exception, remaining action and verification detail the operator needs. Supply the exact writtenAnswer when requested. Write the full final normally. Append a receipt only if this tool asks for one. " +
+      (POST_REPORT_GUIDANCE.replyBrief ? `${REPLY_BRIEF_GUIDANCE} ` : "") +
       EXTERNAL_LINK_RULE,
-    inputSchema: SpokenReplyInputSchema,
+    inputSchema: POST_REPORT_GUIDANCE.replyBrief ? BriefedSpokenReplyInputSchema : SpokenReplyInputSchema,
   },
   async (input, call) => {
     const deadline = AbortSignal.timeout(16_000);

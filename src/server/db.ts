@@ -604,7 +604,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 188: Cost summaries: `usage_ledger.cost_day`, the `cost_*` tables, `spend_shares` and the
 //      triggers that mark them. Created empty; the daemon fills them after startup.
 // 189: the brief an agent wrote with its report, nullable: an older report is shown as written.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 189;
+// 190: the brief an agent wrote with its final voice reply, nullable for the same reason.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 190;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -7626,6 +7627,8 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "voice_replies", "summary_epoch", "INTEGER");
     addColumn(d, "voice_replies", "provider_provenance", "TEXT");
     addColumn(d, "voice_replies", "provider_runner", "TEXT");
+    // Schema 190: the agent's own brief (`ReportBrief`), as JSON. Nullable, no backfill.
+    addColumn(d, "voice_replies", "brief_json", "TEXT");
     addColumn(d, "operator_request_deliveries", "scan_generation_json", "TEXT");
     d.exec("COMMIT;");
   } catch (error) {

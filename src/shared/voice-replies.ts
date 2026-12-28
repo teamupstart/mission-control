@@ -9,7 +9,7 @@
 // dashboard draws with the same answers, so a restart or a second window cannot disagree.
 
 import { z } from "zod";
-import type { ReportAuthor } from "./reports.ts";
+import type { ReportAuthor, ReportBrief } from "./reports.ts";
 import { DIRECT_ANSWER_FALLBACK, directAnswerLine, longAnswerLevel, spokenAnswerLine, type LongAnswerLevel } from "./voice-direct-answers.ts";
 import { SpeakerSourceKeySchema } from "./voice-announcements.ts";
 import { plainLinkText } from "./inbox-links.ts";
@@ -948,6 +948,8 @@ export interface VoiceReplyItem {
   /** How the request was sent. */
   channel: "voice" | "typed";
   text: string;
+  /** The agent's own brief of this reply. Absent when it sent none: the reply shows as written. */
+  brief?: ReportBrief;
   /** The written final was longer than the stored text; the rest is in the conversation. */
   truncated: boolean;
   /** Whether a spoken version was stored, so Play can be offered. */

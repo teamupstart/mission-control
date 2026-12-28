@@ -42,7 +42,7 @@ const PREVIEW_BUDGET: Record<InboxWrittenDetail, { sentences: number; chars: num
 };
 
 /** The list row's own character budget. */
-const LIST_PREVIEW_CHARS: Record<InboxWrittenDetail, number> = { concise: 120, detailed: 180 };
+export const LIST_PREVIEW_CHARS: Record<InboxWrittenDetail, number> = { concise: 120, detailed: 180 };
 
 const MAX_EXCEPTIONS = 4;
 const MAX_URL_REFS = 4;
@@ -426,7 +426,7 @@ function extractBlocks(markdown: string): ExtractedBlocks {
   };
 }
 
-function clampText(text: string, maxChars: number): string {
+export function clampText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   const slice = text.slice(0, maxChars - 1);
   const space = slice.lastIndexOf(" ");

@@ -3069,7 +3069,7 @@ rl.on("line", (line) => {
     if (prompt.startsWith("E2E_SPOKEN_REPLY:")) {
       const requestId = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt)?.[1];
       const payloadLine = prompt.slice("E2E_SPOKEN_REPLY:".length).split(/\r?\n/u, 1)[0]?.trim() ?? "{}";
-      const { writtenAnswer, takeaway, spokenAnswer, covers = false, kind = "work" } = JSON.parse(payloadLine);
+      const { writtenAnswer, takeaway, spokenAnswer, brief, covers = false, kind = "work" } = JSON.parse(payloadLine);
       beginHeldTurn(withMissionMcp(async (request) => {
         if (!requestId) throw new Error("Missing mission-control request id on E2E_SPOKEN_REPLY prompt");
         const called = await request("tools/call", {
@@ -3081,6 +3081,7 @@ rl.on("line", (line) => {
             writtenAnswer,
             ...(takeaway !== undefined && { takeaway }),
             ...(spokenAnswer !== undefined && { spokenAnswer }),
+            ...(brief !== undefined && { brief }),
             covers,
           },
         });

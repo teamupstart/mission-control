@@ -3,13 +3,14 @@ import {
   followUpTitle,
   replyRefusal,
   replyTarget,
+  briefLines,
   reportAgeText,
   reportAuthorLabel,
   type ReplyTarget,
   type ReportAuthor,
 } from "@shared/reports.ts";
 import { STORED_AUTHOR_NAME_FALLBACK } from "@shared/display-name.ts";
-import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, REPLY_BRIEFS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { PendingTurn } from "@shared/types.ts";
 import { VOICE_FLAG, type VoiceConfig } from "@shared/voice.ts";
 import { ANNOUNCEMENT_FRESH_MS, announcementKey, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
@@ -66,7 +67,9 @@ import type { LlmRunnerId } from "@shared/llm.ts";
 import type { Registry } from "./registry.ts";
 import {
   listVisibleVerifiedReportsForRequest,
+  briefOf,
   sessionReportAuthor,
+  storedBrief,
   type PairReplyInspection,
   type ResolvedReportRequest,
   type SubmitOperatorTurn,
@@ -179,6 +182,7 @@ interface Row {
   summary_epoch: number | null;
   provider_provenance: string | null;
   provider_runner: string | null;
+  brief_json: string | null;
 }
 
 interface PendingHeldFiling {
@@ -230,11 +234,12 @@ const NOT_LISTED = "This reply is not in the inbox.";
  * restated, then the operator's words. Self-contained, as a report reply is, so the agent needs no
  * memory of its answer to act on the reply.
  */
-export function voiceReplyText(reply: Pick<VoiceReplyItem, "text" | "truncated" | "filedAt">, words: string, now: number): string {
+export function voiceReplyText(reply: Pick<VoiceReplyItem, "text" | "brief" | "truncated" | "filedAt">, words: string, now: number): string {
   return [
     `Reply to your answer, filed ${reportAgeText(reply.filedAt, now)}.`,
     "",
     "Your answer:",
+    ...briefLines(reply.brief),
     reply.text.trim(),
     ...(reply.truncated ? ["", "(Your answer was longer than the inbox keeps. Only its start is restated here.)"] : []),
     "",
@@ -247,7 +252,7 @@ export function voiceReplyText(reply: Pick<VoiceReplyItem, "text" | "truncated" 
  * A follow-up task's intent from a Reply: the operator's words, then the written reply as context.
  * The session that wrote it has ended, so the new session reads everything it needs here.
  */
-export function voiceReplyFollowUpIntent(reply: Pick<VoiceReplyItem, "text" | "truncated" | "author">, words: string): string {
+export function voiceReplyFollowUpIntent(reply: Pick<VoiceReplyItem, "text" | "brief" | "truncated" | "author">, words: string): string {
   return [
     words.trim(),
     "",
@@ -256,6 +261,7 @@ export function voiceReplyFollowUpIntent(reply: Pick<VoiceReplyItem, "text" | "t
     "",
     "Reply:",
     "",
+    ...briefLines(reply.brief),
     reply.text.trim(),
     ...(reply.truncated ? ["", "(The reply was longer than the inbox keeps. Only its start is here.)"] : []),
   ].join("\n");
@@ -341,9 +347,17 @@ export function focusedInboxEnabled(): boolean {
   return featureEnabled(FOCUSED_INBOX_FLAG_ID);
 }
 
-/** Whether automatic Inbox summaries are currently active (`focused-inbox` ON and opt-out not set). */
+/** Whether the Reply briefs preview is live: it needs Focused Inbox, whose cards it changes. */
+export function replyBriefsEnabled(): boolean {
+  return focusedInboxEnabled() && featureEnabled(REPLY_BRIEFS_FLAG_ID);
+}
+
+/**
+ * Whether automatic Inbox summaries are currently active: `focused-inbox` on, opt-out not set, and
+ * `reply-briefs` off, because its conversation cards never draw one and none should be paid for.
+ */
 export function automaticSummariesActive(): boolean {
-  if (!focusedInboxEnabled()) return false;
+  if (!focusedInboxEnabled() || replyBriefsEnabled()) return false;
   return getUiConfig(false).inbox.automaticSummaries === true;
 }
 
@@ -625,6 +639,7 @@ function author(row: Row): ReportAuthor {
 function item(row: Row, resolvedLegacyKey?: string): VoiceReplyItem {
   const focused = focusedInboxEnabled();
   const deliveryReason = focused ? validDeliveryReason(row.delivery_reason) : null;
+  const brief = briefOf(row);
   return {
     id: row.request_id,
     sessionId: row.session_id,
@@ -634,6 +649,7 @@ function item(row: Row, resolvedLegacyKey?: string): VoiceReplyItem {
     voiceId: row.voice_id ?? "",
     channel: row.channel === "voice" ? "voice" : "typed",
     text: row.written_text ?? "",
+    ...(brief ? { brief } : {}),
     truncated: !!row.truncated,
     // Whether any stored version could be said: the spoken answer counts while answer length is on.
     playable: replyPlaybackVersion(versionsOf(row), { long: answerLengthEnabled() }) !== null,
@@ -811,21 +827,26 @@ export class ReplyManager {
    * The agent's spoken versions for one request, while the flag is on. The first takeaway wins, as
    * it does in memory, and `covers` is the attestation made with it. The longer spoken answer and
    * the level it was asked for (`voice-answer-length`) are kept with the takeaway they came with.
+   * The brief is the other way round: the operator reads it beside the written final, so the last
+   * one sent wins, and a call without one keeps it.
    */
-  stage(sessionId: string, requestId: string, input: { takeaway?: string; covers?: boolean; spokenAnswer?: string; level?: SpokenAnswerLevel | null }): void {
+  stage(sessionId: string, requestId: string, input: { takeaway?: string; covers?: boolean; spokenAnswer?: string; level?: SpokenAnswerLevel | null;
+    brief?: Parameters<typeof storedBrief>[0] }): void {
     if (!this.enabled) return;
     const takeaway = input.takeaway && input.takeaway.length <= SPOKEN_REPLY_TAKEAWAY_CHARS ? input.takeaway : null;
     const level = longAnswerLevel(input.level);
     const spokenAnswer = level && input.spokenAnswer?.trim() && input.spokenAnswer.length <= SPOKEN_REPLY_ANSWER_CHARS ? input.spokenAnswer.trim() : null;
-    this.guard("stage", () => openDb().prepare(`INSERT INTO voice_replies (request_id, session_id, takeaway, spoken_answer, spoken_level, covers, state, staged_at)
-      VALUES (?, ?, ?, ?, ?, ?, 'staged', ?)
+    const brief = storedBrief(input.brief);
+    this.guard("stage", () => openDb().prepare(`INSERT INTO voice_replies (request_id, session_id, takeaway, spoken_answer, spoken_level, covers, brief_json, state, staged_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'staged', ?)
       ON CONFLICT(request_id) DO UPDATE SET
         covers = CASE WHEN voice_replies.takeaway IS NULL AND voice_replies.spoken_answer IS NULL THEN excluded.covers ELSE voice_replies.covers END,
         spoken_level = CASE WHEN voice_replies.spoken_answer IS NULL THEN excluded.spoken_level ELSE voice_replies.spoken_level END,
         spoken_answer = COALESCE(voice_replies.spoken_answer, excluded.spoken_answer),
-        takeaway = COALESCE(voice_replies.takeaway, excluded.takeaway)
+        takeaway = COALESCE(voice_replies.takeaway, excluded.takeaway),
+        brief_json = COALESCE(excluded.brief_json, voice_replies.brief_json)
       WHERE voice_replies.state = 'staged' AND voice_replies.session_id = excluded.session_id`)
-      .run(requestId, sessionId, takeaway, spokenAnswer, spokenAnswer ? level : null, Number(input.covers === true), this.now()));
+      .run(requestId, sessionId, takeaway, spokenAnswer, spokenAnswer ? level : null, Number(input.covers === true), brief ? JSON.stringify(brief) : null, this.now()));
   }
 
   // ---- confirmation and filing ----

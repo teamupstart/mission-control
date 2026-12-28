@@ -108,7 +108,7 @@ const CheckoutResultsContext = createContext<{
   openArchive?: (key: string) => void;
 }>({ showFinal: () => {} });
 
-/** A successful last action withdraws the card before its HTTP response can arrive. */
+/** Any checkout action can outlive the card, including when a peer dismisses the other rows. */
 export function CleanupResults({ children, onOpenArchive }: { children: ReactNode; onOpenArchive: (key: string) => void }) {
   const [result, setResult] = useState<CleanupReceipt | string | null>(null);
   const click = useClickToDismiss();
@@ -233,11 +233,11 @@ export function useCleanupChecks(
       if (target.outcome !== "ready") return setResult(cleanupReasons[target.reason]);
       const receipt = await executeCleanup(review);
       const result = receipt === "rejected" ? cleanupReasons.changed : receipt ?? unknownOutcome;
-      setResult(result);
-      if (state.issues.length === 1 && (result === unknownOutcome || (typeof result !== "string" &&
-          result.targets.some(t => t.outcome === "removed" || t.outcome === "returned" || t.outcome === "uncertain")))) {
+      if (result === unknownOutcome || (typeof result !== "string" &&
+          result.targets.some(t => t.outcome === "removed" || t.outcome === "returned" || t.outcome === "uncertain"))) {
+        setResult(null);
         showFinal(result);
-      }
+      } else setResult(result);
     } catch {
       setResult("Couldn’t prepare this worktree. Refresh and review the current case.");
     } finally {

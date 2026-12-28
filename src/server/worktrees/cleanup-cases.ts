@@ -51,7 +51,7 @@ export function checkoutOffer(task: Task, path: string, slot: SweepFacts["slots"
 /** A stale button must not authorize a different list of local files or commits. */
 export function checkoutRevision(revision: string, issue: WorktreeCleanupIssue) {
   return digest(revision, issue.branch, issue.risks, issue.blockingFilesTotal, issue.blockingFiles,
-    issue.unpushedCommitsTotal, issue.unpushedCommits);
+    issue.unpushedCommitsTotal, issue.unpushedCommits, issue.recovery?.checkout?.ignoredPaths);
 }
 
 function archiveIdentity(job: CaptureObligation, source: ArchiveRepoSlot | null) {
@@ -360,9 +360,7 @@ export async function previewCleanupCases(
   { drafts, cases }: Awaited<ReturnType<typeof classifyCleanupCases>>,
   prior: readonly WorktreeCleanupIssue[], now: number, preview?: CleanupPreviewReader,
 ): Promise<RecoveryIssue[]> {
-  const issues = await finishIssues(drafts, prior, now, preview, (draft, known) => ({
-    ...cases.get(draft.id)!, previewKnown: known,
-  }));
+  const issues = await finishIssues(drafts, prior, now, preview, cases);
   return issues.map(issue => {
     const info = issue.recovery!;
     if (!info.previewKnown) delete info.checkout;

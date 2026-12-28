@@ -276,7 +276,7 @@ export class OrdinaryCleanup {
           this.operations.cleanupRevision(issue) === held.revisions[0];
         let ready = false;
         if (checkout) {
-          ready = !this.archives?.hasUnfinishedCapture(issue.path);
+          ready = !this.archives?.hasUnfinishedCapture(issue.path, issue.ownership.kind === "task" ? issue.ownership.taskId : undefined);
           target.reason = "archive";
         } else if (request.action === "repair") {
           const key = parseCleanupIssueId(issue.recovery.sourceId)?.key;
@@ -494,8 +494,9 @@ export class OrdinaryCleanup {
     if (held.selection.action === "save" || held.selection.action === "delete") {
       const { action, requestId, checkoutRevision } = held.selection;
       const cleanup = this.operations.cleanupTaskCheckout;
+      const taskId = issue.ownership.kind === "task" ? issue.ownership.taskId : undefined;
       const current = () => live() && !this.operations.cleanupPending(issue.path) &&
-        !unresolvedCleanup(issue.path, requestId) && !this.archives?.hasUnfinishedCapture(issue.path) &&
+        !unresolvedCleanup(issue.path, requestId) && !this.archives?.hasUnfinishedCapture(issue.path, taskId) &&
         this.visible().get(issue.id)?.recovery.checkout?.revision === checkoutRevision;
       if (!cleanup || !checkoutRevision || issue.recovery.checkout?.revision !== checkoutRevision ||
           target.outcome !== "ready" || !current()) return skipped;

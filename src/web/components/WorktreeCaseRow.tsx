@@ -119,6 +119,7 @@ export function WorktreeCaseRow({
   const task = issue.ownership.kind === "task" ? issue.ownership : null;
   const { recovery } = issue;
   const checkout = inspect && onCheckout && recovery?.checkout;
+  const ignored = checkout && checkout.ignoredPaths;
   const warning = useId();
   const dismiss = inspect && <Tooltip label="Hide this case until it changes or you reopen it in Worktrees. Automatic cleanup continues.">
     <button type="button" className="btn btn-ghost" disabled={busy}
@@ -192,9 +193,14 @@ export function WorktreeCaseRow({
     {inspect && <tr className="wt-case-open wt-checkout-actions">
       <td colSpan={6}>
         <div role="group" aria-label={`Actions for ${issue.label}`}>
+          {ignored && <div className="wt-inbox-meta" id={warning + "-ignored"}>
+            Save blocked by ignored paths including <code>{ignored.slice(0, 3).join(", ")}</code>.
+            Move them somewhere safe, then recheck.
+          </div>}
           <div className="wt-case-actions">
             {checkout && <Tooltip label="Verify local files in Archives before cleanup. Stop if any files cannot be protected.">
               <button type="button" className="btn btn-primary" disabled={busy}
+                aria-describedby={ignored ? warning + "-ignored" : warning}
                 onClick={() => onCheckout(issue.id, "save")}>
                 {checkout.provider === "mission" ? "Save files & free slot" : "Save files & remove worktree"}
               </button>

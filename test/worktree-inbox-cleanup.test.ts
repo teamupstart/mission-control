@@ -32,7 +32,7 @@ import {
 } from "../src/shared/worktree-automatic-cleanup.ts";
 import { ArchiveCaptureStore } from "../src/server/archives/capture-store.ts";
 import { verifyArchiveBundle } from "../src/server/archives/bundle.ts";
-import { ArchiveManager } from "../src/server/archives/manager.ts";
+import { ArchiveManager, type ArchiveManagerOptions } from "../src/server/archives/manager.ts";
 import { RegistryArchiveTaskGateway } from "../src/server/archives/task-gateway.ts";
 import {
   deleteTaskWorktreeRetention,
@@ -3626,11 +3626,11 @@ test("bounded ordinary Git lock in a mixed batch keeps dirty work and unresolved
   assert.equal(gitIn(writer, "status", "--porcelain"), "");
 });
 
-async function checkoutActionFixture(t: TestContext, provider: "mission" | "git") {
+async function checkoutActionFixture(t: TestContext, provider: "mission" | "git", rename?: ArchiveManagerOptions["rename"]) {
   overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
   const root = realpathSync(tempDir("checkout-action-archive-"));
   const store = new ArchiveCaptureStore(db);
-  const archives = new ArchiveManager({ root, captureStore: store, intervalMs: null });
+  const archives = new ArchiveManager({ root, captureStore: store, intervalMs: null, rename });
   t.after(() => archives.stop());
   const h = createHarness(t, { archives });
   h.registry.sessionsObserved = () => true;
@@ -3742,6 +3742,52 @@ test("checkout action rejects stale slot versions, mixed actions and attached re
   assert.equal((await h.sweep.revalidateAttention()).issues.some(i => i.recovery?.checkout), false);
   assert.equal(existsSync(file), true);
 });
+
+test("checkout action previews ignored dependencies without archiving or deleting them", async t => {
+  const { h, file, path, store, id, run } = await checkoutActionFixture(t, "git");
+  writeFileSync(join(path, ".gitignore"), "node_modules/\n");
+  mkdirSync(join(path, "node_modules"));
+  const local = join(path, "node_modules", "local.js");
+  writeFileSync(local, "local edit");
+  const row = (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
+  assert.deepEqual(row.recovery?.checkout?.ignoredPaths, ["node_modules/"]);
+  assert.equal((await run("save")).reason, "ignored");
+  assert.equal(readFileSync(local, "utf8"), "local edit");
+  assert.ok(existsSync(file));
+  assert.deepEqual(store.forTask(id), []);
+});
+
+for (const action of ["save", "delete"] as const) {
+  test("checkout action retries a failed capture before " + action + " without restarting", async t => {
+    let fail = true;
+    const { run, file, path, store, id, root } = await checkoutActionFixture(t, "git", async (from, to) => {
+      if (fail) throw new Error("archive temporarily unavailable");
+      await files.rename(from, to);
+    });
+    assert.equal((await run("save")).outcome, "blocked");
+    const [failed] = store.forTask(id);
+    assert.equal(failed?.status, "failed");
+    const retry = await run(action);
+    assert.equal(retry.reason, "captureFailed");
+    assert.equal(store.forTask(id)[0]?.attempts, failed!.attempts + 1);
+    assert.equal(readFileSync(file, "utf8"), "r".repeat(36 * 1024));
+    fail = false;
+    // Even with writable storage, another file of the same size cannot satisfy the frozen job.
+    writeFileSync(file, "x".repeat(36 * 1024));
+    assert.equal((await run(action)).reason, "captureFailed");
+    assert.equal(readFileSync(file, "utf8"), "x".repeat(36 * 1024));
+    writeFileSync(file, "r".repeat(36 * 1024));
+    const done = await run(action);
+    assert.equal(done.outcome, "removed");
+    assert.equal(done.reason, action === "save" ? "saved" : "deleted");
+    assert.equal(existsSync(path), false);
+    const jobs = store.forTask(id);
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0]?.operationKey, failed!.operationKey);
+    assert.equal(jobs[0]?.status, "published");
+    assert.equal((await verifyArchiveBundle(root, jobs[0]!)).kind, "verified");
+  });
+}
 
 test("checkout action retains ignored files, failed captures and changes during archive verification", async t => {
   const { run, path, file, archives, id } = await checkoutActionFixture(t, "git");

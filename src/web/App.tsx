@@ -5922,7 +5922,7 @@ export function App(): React.JSX.Element {
         return;
       }
       if ((chord === "Tab" || chord === "shift+Tab") && (
-        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon") ||
+        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon, .wt-checkout-result") ||
         (inIdleSections && !target?.closest(".rail-row"))
       )) return;
 

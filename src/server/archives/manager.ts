@@ -40,6 +40,7 @@ import { archiveContentDigest, captureArchive, publishBundle, type ArchiveCaptur
 import {
   archiveOperationKey,
   captureSourceRepos,
+  retryableCheckoutCapture,
   scoutOperationKey,
   ArchiveCaptureStore,
   type ArchiveCaptureJob,
@@ -769,10 +770,18 @@ export class ArchiveManager {
     return this.captureStore.forTask(taskId);
   }
 
-  /** An unfinished capture still depends on the original checkout. */
-  hasUnfinishedCapture(path: string): boolean {
+  /** An Inbox retry uses the original frozen file digests, just like startup recovery. */
+  async retryCheckoutCapture(operationKey: string, taskId: string, path: string): Promise<boolean> {
+    const job = this.captureStore.get(operationKey);
+    if (!job || !retryableCheckoutCapture(job, taskId, path)) return false;
+    return (await this.captureUnlessDeleted(operationKey))?.ok === true;
+  }
+
+  /** Only the selected checkout action can settle its own failed capture before cleanup. */
+  hasUnfinishedCapture(path: string, retryTaskId?: string): boolean {
     const checkout = canonicalWorktreePath(path);
     return this.captureStore.unfinished().some(job =>
+      !(retryTaskId && retryableCheckoutCapture(job, retryTaskId, path)) &&
       captureSourceRepos(job).some(repo => repo.root && canonicalWorktreePath(repo.root) === checkout));
   }
 

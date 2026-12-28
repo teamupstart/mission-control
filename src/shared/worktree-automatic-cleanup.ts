@@ -309,7 +309,10 @@ export const CleanupCaseSchema = z.object({
   holdingState: z.enum(["moving", "restoring", "purging"]).optional(),
   actionability: z.enum(["inspect", "locked", "repair", "recover"]),
   previewKnown: z.boolean(),
-  checkout: z.object({ provider: z.enum(["git", "mission"]), revision: z.string().length(64) }).strict().optional(),
+  checkout: z.object({
+    provider: z.enum(["git", "mission"]), revision: z.string().length(64),
+    ignoredPaths: z.array(z.string().max(1024)).max(WORKTREE_CLEANUP_FILE_PREVIEW_LIMIT).optional(),
+  }).strict().optional(),
   recoveryAction: z.enum(["repair", "recover"]).optional(),
   submission: z.object({
     archiveId: z.string(), episode: z.string().nullable(), files: z.array(z.string()).max(512),
@@ -612,6 +615,7 @@ export const cleanupReasons = {
   saved: "Local files verified in Archives. The branch was kept.",
   released: "No local files needed archiving. The branch was kept.",
   preservation: "Couldn’t verify a complete copy. Keep the checkout and review its local files in Worktrees.",
+  captureFailed: "Couldn’t publish the checkout archive. Check the original files and Archives access, then choose Save again.",
   ignored: "Some ignored files would be lost. Move them somewhere safe before saving.",
   deleted: "Checkout deleted without a backup. Branches were kept.",
   gitBusy: "Git has locked the index. This check left the lock in place.",

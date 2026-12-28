@@ -1,4 +1,4 @@
-import { ArchiveCaptureStore } from "./archives/capture-store.ts";
+import { ArchiveCaptureStore, retryableCheckoutCapture } from "./archives/capture-store.ts";
 import { cleanupOwned } from "./worktrees/cleanup-receipts.ts";
 import type { CleanupTargetResult, RecoveryIssue } from "@shared/worktree-automatic-cleanup.ts";
 import { cleanupReservedCheckout } from "./worktrees/task-checkout-cleanup.ts";
@@ -1013,6 +1013,7 @@ export interface TaskArchiveGate {
    * that already holds them. Absent means no orphan with local-only files can be removed.
    */
   preserveCheckoutFiles?(input: CheckoutPreservation): Promise<{ ok: true } | { ok: false; error: string }>;
+  retryCheckoutCapture?(operationKey: string, taskId: string, path: string): Promise<boolean>;
   /**
    * Run an orphaned checkout's removal while the archive of its local-only files is held
    * present and re-verified, so an archive delete cannot land between the check and the delete.
@@ -8193,8 +8194,12 @@ export class TaskManager {
           canonicalWorktreePath(worktreeSlotPath(task.id, 0)) !== issue.path)) return { ...blocked, reason: "changed" };
     const generation = taskResourceGeneration(task);
     const path = issue.path;
-    const pending = () => new ArchiveCaptureStore().forTask(task.id).some(job =>
-      job.status !== "published" && job.status !== "deleted");
+    const captures = new ArchiveCaptureStore();
+    const retries = new Set(captures.forTask(task.id).filter(job => retryableCheckoutCapture(job, task.id, path))
+      .map(job => job.operationKey));
+    const pending = () => captures.forTask(task.id).some(job =>
+      job.status !== "published" && job.status !== "deleted" &&
+      !(retries.has(job.operationKey) && retryableCheckoutCapture(job, task.id, path)));
     const current = () => {
       const owner = getDurableTask(task.id);
       if (!owner || owner.status !== "done" || owner.completedAt !== task.completedAt ||
@@ -8213,6 +8218,13 @@ export class TaskManager {
       if (pending()) return { ...blocked, reason: "archive" };
       const occupied = () => this.backgroundWorktreeOccupancyBlocker(task, path);
       if (!reservation || !current() || await occupied()) return blocked;
+      // Retry under both reservations. No outstanding job may pass the handoff below.
+      for (const key of retries) {
+        if (!current()) return { ...blocked, reason: "changed" };
+        if (!await archives.retryCheckoutCapture?.(key, task.id, path)) return { ...blocked, reason: "captureFailed" };
+      }
+      retries.clear();
+      if (pending()) return { ...blocked, reason: "archive" };
       if (!(await this.settleArchivesBeforeTeardown(task.id)).ok) return { ...blocked, reason: "archive" };
       if (!current()) return { ...blocked, reason: "changed" };
       return await cleanupReservedCheckout({

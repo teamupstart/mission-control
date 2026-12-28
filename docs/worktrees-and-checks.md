@@ -1072,6 +1072,14 @@ links the verified copy from the result and Cleanup history. No files means no n
 Save stops on conflicting index and working copies, special files or ignored files that the
 pool cannot guarantee it will keep. It excludes ignored files from Archives and checks
 that a lease-owned environment file still matches its original before discarding the copy.
+On a one-off checkout, the row shows up to three ignored paths that block Save. Even a
+dependency directory can contain local edits. Move ignored files somewhere safe and recheck.
+
+If a checkout archive failed to publish, the next Save or Delete retries that capture
+using its original file list and digests. Cleanup stops if the retry fails or another
+archive is pending. Delete creates no new backup. A successful result stays available
+even if another window dismisses the remaining cases. Tab moves between the archive
+link and Dismiss after you close Inbox.
 
 Close editors and stop other writers before clicking. These actions use the Settings
 safeguards. The daemon reserves the checkout, checks use and registration again and

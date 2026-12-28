@@ -4300,9 +4300,9 @@ export class WorkflowManager {
     const identity = parsePrUrl(url);
     if (!identity) return null;
     // GitHub URLs can spell the same repository differently from the Inspector ledger.
-    // Keep the stored key for receipt comparison, pinning, and subsequent observations.
+    // Keep the stored identity together for receipt comparison, pinning, and retirement.
     const adopted = getInspectorPr(identity.key) ?? getInspectorPrForTarget(`${identity.owner}/${identity.repo}`, identity.number);
-    return { url, key: adopted?.key ?? identity.key, observedAt: at, resolved: observedPrIsResolved(state, at, adopted) };
+    return { url: adopted?.url ?? url, key: adopted?.key ?? identity.key, observedAt: at, resolved: observedPrIsResolved(state, at, adopted) };
   }
 
   /** Choose the PR to check. Only a matching Inspector adoption can establish a pin. */

@@ -808,6 +808,34 @@ for (const [reason, hintRepository, hintPrNumber] of [
   });
 }
 
+test("a mixed-case PR hint for a retired pull request enters the closed-PR block", async () => {
+  const head = "a".repeat(40);
+  const seeded = await seed({
+    head, mixedCaseHint: true, missingPrAction: "prepare_pr", deliveryMode: "live",
+    beforeGate(registry, sessionId) {
+      const session = registry.getSession(sessionId)!;
+      const episode = registry.workEpisodeForSession(sessionId)!;
+      const observedAt = Date.now() - 500;
+      registry.reconcilePrs(new Map([[sessionId, {
+        url: session.prUrl!, number: session.prNumber, state: "open", checks: null, branch: session.gitBranch!,
+        agentSessionId: session.agentSessionId, episodeId: episode.episodeId, createdAt: episode.startedAt,
+        mergedAt: null, headSha: head, worktreeHeadSha: head, observedAt,
+      }]]), new Set());
+      assert.equal(registry.prObservationFor(sessionId)?.observedAt, observedAt);
+      const key = parsePrUrl(session.prUrl!)!.key.toLowerCase();
+      updateInspectorPr(key, { state: "closed", observedState: "CLOSED", observedAt: observedAt + 1 }, observedAt + 1);
+    },
+  });
+  const { ids, key, manager, store, url } = seeded;
+  try {
+    await manager.settleBackgroundWork();
+    assert.equal(store.getRun(ids.run)?.currentPhase, "inspector_pr_closed");
+    assert.equal(store.getRun(ids.run)?.inspectorPrKey, key);
+    assert.equal(gateOf(seeded).prUrl, url);
+    assert.equal(store.listDeliveries(ids.run).some(delivery => delivery.kind === "pr_handoff"), false);
+  } finally { await manager.stop(); }
+});
+
 test("a later Inspector observation wakes the missing-PR gate for the completed action", async () => {
   const head = "a".repeat(40);
   const seeded = await seed({ head, withHint: false, missingPrAction: "wait",

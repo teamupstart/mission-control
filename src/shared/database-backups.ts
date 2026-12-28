@@ -126,6 +126,8 @@ export const DatabaseBackupKindStatusSchema = z.object({
 export type DatabaseBackupKindStatus = z.output<typeof DatabaseBackupKindStatusSchema>;
 
 export const DatabaseBackupStatusSchema = z.object({
+  /** Start of monitoring before the first scheduled success, including across restarts. */
+  scheduledSince: epochMs.optional(),
   scheduled: DatabaseBackupKindStatusSchema.prefault({}),
   manual: DatabaseBackupKindStatusSchema.prefault({}),
 });

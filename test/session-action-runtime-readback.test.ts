@@ -537,8 +537,8 @@ test(`${change} during the publication readback: the claim fails closed`, async 
       title: null, adoptedAt: now, updatedAt: now,
     });
     await finishLegacyPublication(h, runId);
-    assert.ok(h.store.publicationHandoff(runId, h.registry.getSession(h.sessionId)!.workCycle!.generation + 1)
-      ?? h.store.publicationHandoff(runId, h.registry.getSession(h.sessionId)!.workCycle!.generation), "the handoff is due");
+    assert.ok(h.store.publicationHandoffTree(runId, h.registry.getSession(h.sessionId)!.workCycle!.generation + 1)
+      ?? h.store.publicationHandoffTree(runId, h.registry.getSession(h.sessionId)!.workCycle!.generation), "the handoff is due");
     h.runActionTurn();
     const { logicalKey, generation } = h.registry.getSession(h.sessionId)!.workCycle!;
     const claim = {

@@ -310,6 +310,7 @@ import { ResidentsDrawer, ResidentsEdgeTab, defaultResidentSelection, matchesRes
 import type { ResidentLoopFeedback } from "./residents/ResidentLoopControls.tsx";
 import { RESIDENT_LOOP_CONTROLS_LABEL, residentLoopActions, residentLoopSearchFields, residentMarkOnCall } from "./residents/loop-presentation.ts";
 import { RESIDENT_VISITOR_NOTE } from "./residents/ResidentVisitorCard.tsx";
+import { CleanupResults } from "./components/CleanupResults.tsx";
 import { CleanupContext } from "./components/CleanupCases.tsx";
 import { AttentionDismissalsContext, PausedResidentsContext, asQuestionAgent, pausedResidentSessionIds, selectSessionModalReviews } from "./lib/async-questions.ts";
 import { useResidentLaunches } from "./residents/useResidentLaunches.ts";
@@ -5921,7 +5922,7 @@ export function App(): React.JSX.Element {
         return;
       }
       if ((chord === "Tab" || chord === "shift+Tab") && (
-        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon") ||
+        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon, .wt-checkout-result") ||
         (inIdleSections && !target?.closest(".rail-row"))
       )) return;
 
@@ -6776,6 +6777,10 @@ export function App(): React.JSX.Element {
       <UnstartedWorkflowsContext.Provider value={unstartedWorkflows}>
       <PausedResidentsContext.Provider value={pausedResidents}>
       <CleanupContext.Provider value={worktreeCleanupAttention}>
+      <CleanupResults onOpenArchive={archiveKey => {
+        setInbox(null);
+        navigate({ page: "scouts", archiveKey });
+      }}>
       <AttentionDismissalsContext.Provider value={attentionDismissals.dismissed}>
       <ResidentNamesContext.Provider value={residentNames}>
       <LiveSessionsContext.Provider value={sessions}>
@@ -8081,6 +8086,7 @@ export function App(): React.JSX.Element {
       </LiveSessionsContext.Provider>
       </ResidentNamesContext.Provider>
       </AttentionDismissalsContext.Provider>
+      </CleanupResults>
       </CleanupContext.Provider>
       </PausedResidentsContext.Provider>
       </UnstartedWorkflowsContext.Provider>

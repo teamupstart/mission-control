@@ -8,6 +8,7 @@ import { taskHasRepository } from "@shared/task.ts";
 import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { z } from "zod";
+import type { LlmSpendContext } from "@shared/llm-spend.ts";
 import type { ReviewItem, Session, SessionGoal, TranscriptMessage } from "@shared/types.ts";
 import { operatorTurn } from "@shared/types.ts";
 import { inputReviewFullBody } from "@shared/request-input.ts";
@@ -68,6 +69,7 @@ import type { TranscriptWindow } from "../harness/types.ts";
 import { readRange, type TranscriptByteView, type TranscriptSource } from "../util/file-tail.ts";
 import { openVerifiedTranscriptView, prepareInitialTranscriptCut, readFrozenTranscriptPrefix, transcriptFileIdentity, type TranscriptHandoff } from "../transcript-boundary.ts";
 import { attributeTranscript } from "../transcript-attribution.ts";
+import type { DelegatedConversation } from "../delegated-turns.ts";
 import { changedPaths } from "../inspector/diff-lines.ts";
 import { getLlmConfig, llmJobModel, llmRunnerChoice } from "../llm/config.ts";
 import { providerJsonSchema } from "../llm/json-schema.ts";
@@ -154,6 +156,8 @@ export interface WorkflowCompactionDeps {
    */
   onExecution?: (execution: JobExecution) => void;
   onReconciliationExecution?: (execution: JobExecution) => void;
+  /** The run this context belongs to. Each call adds its own purpose as the job. */
+  spendContext?: LlmSpendContext;
 }
 
 export type RawWorkflowContext = WorkflowSteeringContext & {
@@ -1355,8 +1359,11 @@ export function attributeWorkflowContextTranscript(
   messages: TranscriptMessage[],
   deliveredWorkflowTurns: readonly WorkflowTranscriptTurnIdentity[],
   skipLiveRecoveryExclusion = false,
+  conversation?: DelegatedConversation,
 ): TranscriptMessage[] {
-  const liveAttributed = attributeTranscript(sessionId, messages).map((message) => {
+  // A resident's delegated note still belongs to its sender after the live
+  // injection cache disappears. Bind it to the recorded transcript turn.
+  const liveAttributed = attributeTranscript(sessionId, messages, null, undefined, conversation).map((message) => {
     if (message.origin !== "workflow" || (!skipLiveRecoveryExclusion && isRecoveryNoteText(message.text))) return message;
     return { ...message, origin: undefined };
   });
@@ -1568,6 +1575,7 @@ export async function classifyWorkflowCriterionFulfillment(
     execute?: (prompt: string) => Promise<StructuredResult<z.infer<typeof CriterionFulfillmentSchema>>>;
     observer?: StructuredAttemptObserver;
     onExecution?: (execution: JobExecution) => void;
+    spendContext?: LlmSpendContext;
   } = {},
 ): Promise<CriterionFulfillment | null> {
   const criteria = (context.canonicalCriteria ?? []).filter((criterion) => criterion.fulfilledByAction === undefined);
@@ -1588,6 +1596,7 @@ export async function classifyWorkflowCriterionFulfillment(
     result = deps.execute ? await deps.execute(prompt) : await runJobStructured<typeof CriterionFulfillmentSchema>(
       "workflow-context", prompt, (text) => parseModelReply(text, CriterionFulfillmentSchema),
       "Workflow criterion publication timing", {
+        spendContext: { ...deps.spendContext, job: "criterion_fulfillment" },
         timeoutMs: WORKFLOW_CONTEXT_TIMEOUT_MS, observer: deps.observer, onExecution: deps.onExecution,
         schema: CRITERION_FULFILLMENT_JSON_SCHEMA, shapeGuaranteed: true,
       },
@@ -1656,6 +1665,7 @@ export async function reconcileWorkflowCoverage(
     sourceMappings?: readonly WorkflowCriterionMapping[];
     onProgress?: (context: WorkflowContextSnapshot) => void;
     active?: () => boolean;
+    spendContext?: LlmSpendContext;
   } = {},
 ): Promise<WorkflowContextSnapshot> {
   const criteria = context.canonicalCriteria ?? [];
@@ -1705,6 +1715,7 @@ export async function reconcileWorkflowCoverage(
       result = await runJobStructured<typeof CriterionReconciliationSchema>(
         "workflow-context", prompt,
         (text) => parseModelReply(text, CriterionReconciliationSchema), "Workflow criterion reconciliation", {
+          spendContext: { ...deps.spendContext, job: "context_reconciliation" },
           timeoutMs: WORKFLOW_CONTEXT_TIMEOUT_MS, maxAttempts: 1,
           schema: CRITERION_RECONCILIATION_JSON_SCHEMA,
           onExecution: deps.onReconciliationExecution,
@@ -1871,6 +1882,7 @@ export async function compactWorkflowContext(
       (text) => parseModelReply(text, CompactionSchema),
       "Workflow context compaction",
       {
+        spendContext: { ...deps.spendContext, job: "context_compaction" },
         timeoutMs: WORKFLOW_CONTEXT_TIMEOUT_MS,
         observer: deps.observer,
         onExecution: deps.onExecution,
@@ -2467,6 +2479,7 @@ function filterContextTranscript(
     transcriptMessages,
     resolvedDeliveredTurns,
     skipLiveRecoveryExclusion,
+    { key: noteKeyFor(session), transcript: located },
   );
   const nativeReceipts = new Map<string, string>();
   for (const delivery of deliveredWorkflowAnchors) {

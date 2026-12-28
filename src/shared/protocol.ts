@@ -95,7 +95,7 @@ import {
   STANDING_INSTRUCTIONS_MAX_REPOSITORIES,
   STANDING_INSTRUCTIONS_MECHANISMS,
 } from "./standing-instructions.ts";
-import { LLM_SPEND_ROLES, REVIEW_CORRECTION_SPEND_SUFFIX } from "./llm-spend.ts";
+import { LLM_SPEND_ROLES, REVIEW_CORRECTION_SPEND_SUFFIX, type LlmSpendContext } from "./llm-spend.ts";
 import { OPEN_TARGET_IDS } from "./open-targets.ts";
 import { SETUP_DEPENDENCY_IDS, SETUP_SERVICE_IDS } from "./setup-catalog.ts";
 import {
@@ -287,7 +287,7 @@ import {
   cronFieldCount,
 } from "./schedules.ts";
 
-const EffortLevelSchema = z.enum(THINKING_LEVELS);
+export const EffortLevelSchema = z.enum(THINKING_LEVELS);
 const EffortOverrideSchema = EffortLevelSchema.nullable();
 
 function effortOverridesPatch(ids: readonly string[]) {
@@ -6411,6 +6411,28 @@ export const SpendModelUsageSchema = z.object({
   quotaOnly: z.literal(true).optional(),
 });
 
+/**
+ * What a reported run was for. A field this build cannot read is dropped rather than refused:
+ * the run is already paid for, and a 422 over a label would quarantine real spend.
+ */
+const spendLink = z.string().min(1).max(2_000).optional().catch(undefined);
+const SpendContextSchema = z.object({
+  taskId: spendLink,
+  conversationKey: spendLink,
+  prUrl: spendLink,
+  workflowId: spendLink,
+  workflowName: spendLink,
+  workflowRunId: spendLink,
+  round: z.number().int().min(0).max(1_000_000).optional().catch(undefined),
+  attemptId: spendLink,
+  judgeKey: spendLink,
+  judgeName: spendLink,
+  job: spendLink,
+  effort: EffortLevelSchema.optional().catch(undefined),
+  effortModel: spendLink,
+  callId: spendLink,
+} satisfies Record<keyof LlmSpendContext, z.ZodType>);
+
 const ClaudeCorrectionIdentitySchema = z.object({
   runner: z.literal("claude"),
   runId: z.templateLiteral([z.uuid(), REVIEW_CORRECTION_SPEND_SUFFIX]),
@@ -6422,6 +6444,7 @@ export const SpendReportSchema = z.object({
   otelSessionId: z.string().uuid().optional(),
   ts: z.number().int().positive(),
   models: z.array(SpendModelUsageSchema).min(1).max(32),
+  context: SpendContextSchema.optional().catch(undefined),
 }).refine(report => report.otelSessionId === undefined || ClaudeCorrectionIdentitySchema.safeParse(report).success,
   { path: ["otelSessionId"], message: "A separate OTel session ID requires a Claude review correction" });
 export type SpendReportBody = z.infer<typeof SpendReportSchema>;

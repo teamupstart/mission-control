@@ -726,7 +726,9 @@ flag is on, which it is by default. Under **Inbox categories** it has one checkb
 by default, and each is searchable from the palette. A category that is off leaves the inbox list,
 its tabs and its counts without resolving anything. Its Reports checkbox starts from the alert
 popover's old **Agent reports are listed in the inbox** switch. The categories are part of the
-`ui` backup domain. See [Inbox categories](attention-and-alerts.md#inbox-categories).
+`ui` backup domain. See [Inbox categories](attention-and-alerts.md#inbox-categories). The
+`inbox-settings-hub` preview splits this page into
+[an overview and pages](attention-and-alerts.md#focused-inbox).
 
 Display's **Appearance** panel holds the **Skin** picker, a row of preview tiles for Default
 (today's dark look), the light **Daylight**, **Paper** and **Orca Light** skins, and the dark

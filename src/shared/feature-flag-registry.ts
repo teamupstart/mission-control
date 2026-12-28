@@ -224,6 +224,12 @@ export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source"
 export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
 
 /**
+ * The one owner of the Inbox settings hub preview's id. It chooses only how Settings > Inbox is laid
+ * out; every setting key, anchor and saved value is the same either way.
+ */
+export const INBOX_SETTINGS_HUB_FLAG_ID = "inbox-settings-hub" as const;
+
+/**
  * The one owner of the Remote Control preview's id. While on, the operator can turn Remote Control
  * on and off for a running Claude Agent SDK session from its header, and a Claude terminal session
  * offers Send /remote-control. Off, the routes answer 404 and nothing is drawn. See
@@ -471,9 +477,9 @@ export const FEATURE_FLAGS = [
   {
     id: WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
     label: "Worktree cleanup recovery",
-    description: "Inspect and dismiss individual cleanup cases. Reopen them in Worktrees. Disables direct Inbox removal.",
+    description: "Save files or delete a completed task’s checkout from Inbox. Dismiss individual cases and reopen them in Worktrees.",
     stage: "preview",
-    sessionSetting: "Requires automatic worktree cleanup. The Inbox supports inspection only.",
+    sessionSetting: "Requires automatic worktree cleanup. Save and Delete each act on a single verified checkout.",
     keywords: ["worktrees", "cleanup", "dismiss", "recovery", "inbox"],
   },
   {
@@ -823,6 +829,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["display", "settings", "hub", "overview", "sub-panels", "tabs", "layout", "cards"],
+  },
+  {
+    id: INBOX_SETTINGS_HUB_FLAG_ID,
+    label: "Inbox settings hub",
+    description: "Split Settings > Inbox into overview cards and pages.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["inbox", "settings", "hub", "overview", "pages", "tabs", "layout", "cards"],
   },
   {
     id: REMOTE_CONTROL_FLAG_ID,

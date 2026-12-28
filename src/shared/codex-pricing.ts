@@ -1,5 +1,5 @@
 /** Immutable identity of the OpenAI Standard API price snapshot used for new rows. */
-export const CODEX_PRICE_VERSION = "openai-standard-2026-11-23";
+export const CODEX_PRICE_VERSION = "openai-standard-2026-12-27";
 
 export interface StandardTokenPrice {
   inputPerM: number;
@@ -32,6 +32,9 @@ const STANDARD_CONTEXT = {
  * just because their name starts with a known model. Claude/Pi use reported dollars.
  */
 export const STANDARD_TOKEN_PRICES: Readonly<Record<string, StandardTokenPrice>> = {
+  // Verified 2026-12-27: https://developers.openai.com/api/docs/models/gpt-6.3-astra
+  // and https://developers.openai.com/api/docs/pricing (30-minute cache writes).
+  "gpt-6.3-astra": { inputPerM: 8, cachedInputPerM: 0.4, outputPerM: 40, ...LONG_CONTEXT },
   // Verified 2026-11-23: https://developers.openai.com/api/docs/models/gpt-6.2-sol
   // and https://developers.openai.com/api/docs/models/gpt-6.2-astra (30-minute cache writes).
   "gpt-6.2-sol": { inputPerM: 2, cachedInputPerM: 0.1, outputPerM: 10, ...LONG_CONTEXT },

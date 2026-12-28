@@ -4456,6 +4456,7 @@ body {
 .is-desktop .lc-flyout,
 .is-desktop .ws-combo-popover,
 .is-desktop .ws-move-popover,
+.is-desktop .wt-checkout-result,
 .is-desktop .sn-stack {
   -webkit-app-region: no-drag;
 }
@@ -9055,6 +9056,36 @@ a.wt-inbox-pr:hover {
 .wt-case-open > td {
   padding: 2px 6px 14px 33px;
   border-bottom: 1px solid var(--border-soft);
+}
+.wt-case-row:has(+ .wt-checkout-actions),
+.wt-case-row:has(+ .wt-checkout-actions) > td {
+  border-bottom-color: transparent;
+}
+.wt-checkout-actions .wt-case-actions {
+  margin: 0 0 4px;
+}
+.wt-checkout-result {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 100;
+  max-width: min(440px, calc(100vw - 32px));
+  max-height: 60vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  font-size: 13px;
+}
+.wt-checkout-actions .btn-danger-ghost:not(:disabled) {
+  color: var(--danger);
+}
+.wt-checkout-actions .wt-inbox-meta {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .wt-case-open p {
   margin: 0 0 8px;
@@ -51542,6 +51573,36 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   font-size: 12.5px;
 }
 
+/* The gap below the Inbox overview's intro. Settings > Display's overview keeps its own spacing. */
+.inbox-hub-intro { display: block; padding-bottom: 14px; }
+
+/* The `inbox-settings-hub` pages: a gap between rows, and no rule above a page's first group. */
+.inbox-settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.display-subpanel .inbox-replies-block,
+.display-subpanel .inbox-settings-summary { margin: 22px 0 0; }
+.display-subpanel .inbox-replies-block h4 { margin: 0 0 6px; font-size: 13px; }
+.display-subpanel .inbox-settings-group h4 { margin: 0; font-size: 13px; }
+.display-subpanel .inbox-settings-group .settings-hint { margin-top: 4px; }
+.display-subpanel .inbox-settings-group:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.display-subpanel .inbox-prereq-notice .settings-hint { margin: 0; }
+.display-subpanel .inbox-settings-links { font-size: 12px; }
+.display-hub > .settings-error,
+.display-drill > .settings-error { margin: 0 0 14px; }
+.inbox-settings-stack input[type="number"] {
+  width: 64px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-2);
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 12.5px;
+}
+
 .inbox-settings-links {
   display: flex;
   flex-wrap: wrap;
@@ -54161,6 +54222,18 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 }
 .workflow-stage-bar strong {
   color: var(--fg);
+}
+.workflow-final-gate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding-block: 8px;
+  margin-block: 8px;
+  border-top: 1px solid var(--border);
+}
+.workflow-final-gate > span {
+  color: var(--muted);
 }
 .workflow-stage-bar > .is-passed {
   border-top-color: var(--idle);

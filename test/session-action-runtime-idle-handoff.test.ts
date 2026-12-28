@@ -4,12 +4,17 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { resolvedSessionIntent } from "../src/shared/goal.ts";
+import { promptedCompletionClaim } from "../src/server/foreman/workflow-claim.ts";
+import { forgetInjections, recordInjection } from "../src/server/injections.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import {
   home,
   processPromptedWrapup,
+  sessionMessages,
   LocalArtifactChangedError,
   WorkflowInspectorGateStateSchema,
+  WorkflowStore,
   FULL_COMMIT,
   SETTLED,
   discovered,
@@ -23,6 +28,94 @@ import {
 } from "./helpers/session-action-harness.ts";
 import { seedGoal } from "./helpers/goal-seed.ts";
 
+for (const inspector of [false, true]) {
+  test(`resident follow-ups after publication ${inspector ? "with" : "without"} Inspector reuse the review until a repair push`, async t => {
+    const { getInspectorConfig, setInspectorConfig } = await import("../src/server/inspector/config.ts");
+    const { enabled } = getInspectorConfig();
+    setInspectorConfig({ enabled: inspector });
+    t.after(() => setInspectorConfig({ enabled }));
+    let probes = 0;
+    const h = await harness(`resident-publication-${inspector}`, {
+      pullRequest: true, inspector, probeEvidence: true, trackCiFailures: () => true,
+      evidenceReadinessPolicy: "criterion_mapped_v1", afterEvidenceProbe: () => { probes++; },
+    });
+    t.after(() => h.stop());
+    // Match the incident's work cycles. The PR action finishes in generation 8.
+    for (let i = 0; i < 6; i++) h.runActionTurn();
+    const runId = await runToAction(h, true, "intent:1:1");
+    await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "delivered"), "no PR action");
+    h.head.sha = "published";
+    const path = join(home, `resident-${inspector}.jsonl`);
+    writeFileSync(path, "");
+    h.reportWorking();
+    h.reportIdle(path);
+    const number = 2688;
+    h.adoptPr({ key: `owner/repo#${number}`, url: `https://github.com/owner/repo/pull/${number}`, number });
+    await h.manager.sweepSessionActions(SETTLED());
+    if (inspector) {
+      await waitFor(() => h.store.listEvents(runId).some(e => e.kind === "inspector_gate_entered"), "no gate");
+      await observeCleanInspectorReview(h, number, h.full(h.head.sha), Date.now());
+    }
+    await waitFor(() => h.store.getRun(runId)?.status === "completed", "publication did not complete");
+    const submissions = h.store.listSubmissions(runId).map(s => s.id);
+    const deliveries = h.store.listDeliveries(runId).map(d => d.id);
+    const claim = (expectedGeneration: number) => {
+      const { logicalKey, generation } = h.registry.getSession(h.sessionId)!.workCycle!;
+      const intent = resolvedSessionIntent(h.registry.getGoal(h.sessionId));
+      assert.equal(generation, expectedGeneration);
+      assert.equal(intent?.episodeKey, "intent:1:1");
+      return h.manager.claimCompletion(h.sessionId, promptedCompletionClaim({
+        noteKey: logicalKey, workCycle: { logicalKey, generation }, intent: intent!,
+        headSha: h.head.sha, transcriptAnchor: generation * 100, summary: "Checked CI and reported the result",
+      }));
+    };
+    const followUp = async (generation: number) => {
+      const before = probes;
+      const result = await claim(generation);
+      assert.deepEqual(result, { claimed: true, runId, state: "already_claimed", submissionId: null },
+        `generation ${generation} must attach without a new submission`);
+      assert.equal(probes, before + 1, "each claim rechecks the checkout");
+      assert.equal(h.registry.getQueue(h.sessionId)?.promptedConsumedGeneration, generation);
+      assert.deepEqual(h.store.listSubmissions(runId).map(s => s.id), submissions);
+      assert.deepEqual(h.store.listDeliveries(runId).map(d => d.id), deliveries);
+    };
+    await followUp(8);
+    const note = "Shepherd note: CI finished all green. Clear the wait, confirm the PR is ready and report the result.";
+    // A resident sending to another session uses the delegated delivery path.
+    const { reserveDelegatedTurn, forgetDelegatedTurnCache } = await import("../src/server/delegated-turns.ts");
+    const target = h.registry.getSession(h.sessionId)!;
+    reserveDelegatedTurn({ key: target.workCycle!.logicalKey, transcript: sessionMessages(target) }, note,
+      { id: "sdk:resident", name: "Shepherd" });
+    recordInjection(h.sessionId, note, "session");
+    h.reportPrompt(note);
+    appendFileSync(path, JSON.stringify({ type: "user", uuid: "shepherd", timestamp: new Date().toISOString(),
+      message: { role: "user", content: note } }) + "\n");
+    h.reportWorking();
+    h.reportIdle(path); // The transcript gained a non-operator turn, the checkout stayed clean.
+    await followUp(9);
+    h.runActionTurn();
+    await followUp(10);
+    h.runActionTurn(); // No claim for generation 11.
+    forgetInjections(h.sessionId);
+    forgetDelegatedTurnCache();
+    await h.restartDaemon();
+    h.reportWorking();
+    h.reportIdle(path);
+    await followUp(12);
+
+    // Even a new commit with identical content needs its own review.
+    h.head.sha = "repair";
+    h.runActionTurn();
+    const repair = await claim(13);
+    assert.ok(repair.claimed);
+    assert.equal(repair.state, "started");
+    assert.notEqual(repair.runId, runId);
+    const root = h.store.latestSubmission(repair.runId)!;
+    assert.deepEqual([root.mode, root.round, root.segment], ["full_workflow", 1, 0]);
+    assert.equal(root.status, "waiting_for_evidence_readiness");
+  });
+}
+
 // ---- the pull request completion, driven through the real runtime ---------------------------
 //
 // The adapter's own decisions are unit-tested in `session-action-pull-request-adapter.test.ts`.
@@ -30,7 +123,7 @@ import { seedGoal } from "./helpers/goal-seed.ts";
 // right moment, that a decision reaches the continuation, that the captured commit is held to
 // the one the pull request was proven at, and that none of it sends or completes twice.
 
-for (const next of ["unchanged", "edited tree", "tree edited during PR action", "human instruction", "changed sibling", "proof only", "author idle before End", "probe rejection", "missed handoff", "Inspector completion", "different commit with the published tree"] as const) {
+for (const next of ["unchanged", "edited tree", "tree edited during PR action", "human instruction", "changed sibling", "proof only", "author idle before End", "probe rejection", "expired proof", "skipped first claim", "new human decision", "Inspector completion", "different commit with the published tree"] as const) {
   test(`final idle handoff after a completed publication: ${next}`, async (t) => {
     const inspector = next === "Inspector completion";
     if (inspector) {
@@ -126,13 +219,13 @@ for (const next of ["unchanged", "edited tree", "tree edited during PR action", 
         }], Date.now());
         assert.ok(h.store.workflowEvidenceGeneration(noteKey, "/repo") > before);
       }
-      if (next === "missed handoff") {
+      if (next === "expired proof" || next === "skipped first claim") {
         h.runActionTurn();
         assert.ok(!sweepHistory().deletedRunIds.includes(runId), "the last usable generation keeps the publication");
       }
       if (next !== "author idle before End") h.runActionTurn();
-      if (next === "missed handoff") {
-        assert.ok(sweepHistory().deletedRunIds.includes(runId), "a superseded generation releases the publication");
+      if (next === "expired proof") {
+        assert.ok(sweepHistory().deletedRunIds.includes(runId), "expired history can now be deleted");
       }
       const { logicalKey, generation } = h.registry.getSession(h.sessionId)!.workCycle!;
       const claim = {
@@ -143,14 +236,31 @@ for (const next of ["unchanged", "edited tree", "tree edited during PR action", 
       const result = await h.manager.claimCompletion(h.sessionId, claim);
       assert.ok(result.claimed);
       assert.equal(h.registry.getQueue(h.sessionId)?.promptedConsumedGeneration, generation);
-      if (next === "unchanged" || next === "changed sibling" || next === "proof only" || next === "author idle before End" || inspector) {
+      if (next === "unchanged" || next === "changed sibling" || next === "proof only" || next === "author idle before End"
+        || next === "skipped first claim" || next === "new human decision" || inspector) {
         assert.equal(result.runId, runId);
         assert.equal(h.store.latestSubmission(runId)?.id, published.id);
         assert.deepEqual(h.store.listSubmissionTextArtifacts(reviewed.id), retained);
         assert.equal(result.state, "already_claimed");
         assert.deepEqual(await h.manager.claimCompletion(h.sessionId, claim), result);
+        if (next === "new human decision") {
+          // A transcript decision can arrive without a new Goal revision.
+          const path = join(home, "follow-up-instruction.jsonl");
+          writeFileSync(path, JSON.stringify({ type: "user", uuid: "operator", timestamp: new Date().toISOString(),
+            message: { role: "user", content: "Also change the export format." } }) + "\n");
+          h.reportWorking();
+          h.reportIdle(path);
+          const changed = await h.manager.claimCompletion(h.sessionId, {
+            ...claim, marker: "c".repeat(64), expectedWorkCycle: { logicalKey, generation: generation + 1 },
+          });
+          assert.ok(changed.claimed);
+          assert.equal(changed.state, "started");
+          assert.notEqual(changed.runId, runId);
+          assert.equal(h.store.getRun(changed.runId)?.intent?.decisions.at(-1)?.decision, "Also change the export format.");
+          return;
+        }
         if (next === "unchanged") {
-          assert.ok(!sweepHistory().deletedRunIds.includes(runId), "the next claim can still start a duplicate");
+          assert.ok(!sweepHistory().deletedRunIds.includes(runId), "the next claim can still need this proof");
           h.runActionTurn();
           assert.ok(!sweepHistory(finishedRun.completedAt!).compactedRunIds.includes(runId));
           h.runActionTurn();
@@ -165,10 +275,10 @@ for (const next of ["unchanged", "edited tree", "tree edited during PR action", 
             ...claim, marker: "c".repeat(64), expectedWorkCycle: { logicalKey, generation: cycle.generation },
           });
           assert.ok(independent.claimed);
-          assert.notEqual(independent.runId, runId, "a subsequent independent same-intent cycle earns a fresh review");
+          assert.equal(independent.runId, runId, "a new cycle alone does not invalidate a publication");
+          assert.equal(independent.state, "already_claimed");
+          assert.equal(h.store.latestSubmission(runId)?.id, published.id);
           assert.equal(h.registry.getQueue(h.sessionId)?.promptedConsumedGeneration, cycle.generation);
-          await waitFor(() => h.store.latestSubmission(independent.runId)?.status === "waiting_for_evidence_readiness",
-            "the independent cycle requires its own evidence");
           return;
         }
         if (next === "changed sibling") {
@@ -328,7 +438,7 @@ for (const [index, next] of INSPECTOR_REPAIR_CASES.entries()) {
           "a refused proof leaves the completed run's pin unspent");
         return;
       }
-      // The completed run keeps its one witnessed follow-through: no new root, no new capture.
+      // A matching repair needs no new root or capture.
       assert.equal(result.runId, runId, "unchanged Inspector-only follow-through must not start a new root");
       assert.equal(result.state, "already_claimed");
       provedFromRepository();
@@ -350,6 +460,7 @@ for (const [index, next] of INSPECTOR_REPAIR_CASES.entries()) {
       assert.equal(runsForNote().length, 1);
       if (next === "retained report unchanged") return;
       if (next === "independent later cycle") {
+        const readsBefore = checkoutReads.length;
         await h.restartWorkflowManager();
         h.runActionTurn();
         const cycle = h.registry.getSession(h.sessionId)!.workCycle!;
@@ -358,9 +469,10 @@ for (const [index, next] of INSPECTOR_REPAIR_CASES.entries()) {
           ...claim, marker: "c".repeat(64), expectedWorkCycle: { logicalKey, generation: cycle.generation },
         });
         assert.ok(independent.claimed);
-        assert.notEqual(independent.runId, runId, "a later independent same-intent cycle earns a fresh review");
-        await waitFor(() => h.store.latestSubmission(independent.runId)?.status === "waiting_for_evidence_readiness",
-          "the independent cycle requires its own evidence");
+        assert.equal(independent.runId, runId, "the same accepted Inspector repair still owns the checkout");
+        assert.equal(independent.state, "already_claimed");
+        assert.equal(h.store.latestSubmission(runId)?.id, terminal.id);
+        assert.deepEqual(checkoutReads.slice(readsBefore), ["/repo"], "the later claim proves the repair commit again");
         return;
       }
       const again = await h.manager.submit(h.store.getRun(runId)!.bindingId, { requestId: "run-again" });
@@ -422,6 +534,7 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
     const { freezeWorkflowRunIntent } = await import("../src/server/workflows/intent-fingerprint.ts");
     let afterProbe: (() => void) | undefined;
     let historicalMessage: { id: string; text: string } | null = null;
+    let replayLegacyCapture = false;
     const h: Harness = await harness(`ci-publication-${scenario.replaceAll(" ", "-")}`, { pullRequest: true, inspector: true,
       clientMessageIds: legacy,
       resumptionPolicy: acceptedRepairRound ? "auto" : "manual",
@@ -436,7 +549,7 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
       // repeating the exact text has a different message id and must retain the closed hold.
       readIntentSnapshot: (...args) => {
         const intent = readWorkflowIntentSnapshot(...args);
-        if (!intent || !historicalMessage) return intent;
+        if (!replayLegacyCapture || !intent || !historicalMessage) return intent;
         const message = toMessage({ type: "user", uuid: scenario === "legacy human decision" ? "operator-message" : historicalMessage.id,
           message: { role: "user", content: scenario === "legacy message id collision" ? "Also update the export format." : historicalMessage.text } });
         assert.ok(message);
@@ -567,6 +680,7 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
           assert.ok(!swept.deletedRunIds.includes(runId), "keep the consumed handoff until the next claim");
         }
         const evaluate = () => processPromptedWrapup(client, cfg, session, [session], h.registry.getQueue(h.sessionId), new Set());
+        replayLegacyCapture = legacy && checks === "passing";
         if (checks === "passing" && scenario === "legacy recovery after explicit Run again") {
           const again = h.manager.enqueueSubmit(h.store.getRun(runId)!.bindingId, { requestId: "operator-run-again" });
           assert.ok(again.ok);
@@ -580,11 +694,15 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
           // session-action-runtime-readback.test.ts.
           const heldAt = performance.now();
           const clock = t.mock.method(performance, "now", () => heldAt);
+          // Reproduce the old daemon's missing publication lookup only for the duplicate
+          // claim. The original run and its proof must remain intact for Check again.
+          const missing = replayLegacyCapture ? t.mock.method(WorkflowStore.prototype, "acceptedPublication", () => null) : null;
           try {
             const evaluations = checks === "passing" && scenario === "unchanged"
               ? await Promise.all([evaluate(), evaluate()]) : [await evaluate()];
             assert.ok(evaluations.some(Boolean), `Foreman evaluated the ${checks} turn`);
           } finally {
+            missing?.mock.restore();
             clock.mock.restore();
           }
         }
@@ -596,16 +714,16 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
         if (changedBeforeFirstHandoff) {
           const latest = h.store.latestRunForBinding(h.store.getRun(runId)!.bindingId)!;
           assert.notEqual(latest.id, runId, "a different commit must start a fresh review on the first pending turn");
-          assert.ok(h.store.publicationHandoff(runId, claims[0]!.expectedWorkCycle.generation), "the accepted handoff was spent");
+          assert.ok(h.store.publicationHandoffTree(runId, claims[0]!.expectedWorkCycle.generation), "the accepted handoff was spent");
           await waitFor(() => h.store.latestSubmission(latest.id)?.status === "waiting_for_evidence_readiness", "new review needs evidence");
           return;
         }
-        if (observedChecks === "pending" && !stale && !pendingCannotRenew) {
+        if (observedChecks === "pending") {
           const receipt = h.store.listEvents(runId).filter(e => e.kind === "workflow_completion_claimed").at(-1)!;
-          assert.match(JSON.stringify(receipt.payload), /"pendingCi":/);
+          assert.equal(Object.hasOwn(receipt.payload as object, "pendingCi"), !stale && !pendingCannotRenew);
         }
         const latest = h.store.latestRunForBinding(h.store.getRun(runId)!.bindingId)!;
-        if (stale || (checks === "passing" && (pendingCannotRenew || scenario === "changed checkout" || scenario === "same-tree head race" || scenario === "failing CI"))) {
+        if (checks === "passing" && (scenario === "changed checkout" || scenario === "same-tree head race")) {
           assert.notEqual(latest.id, runId);
           await waitFor(() => h.store.latestSubmission(latest.id)?.status === "waiting_for_evidence_readiness", "new review needs evidence");
           return;
@@ -1049,7 +1167,9 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
         h.runActionTurn();
         const session = h.registry.getSession(h.sessionId)!;
         await processPromptedWrapup(client, cfg, session, [session], h.registry.getQueue(h.sessionId), new Set());
-        assert.notEqual(h.store.latestRunForBinding(h.store.getRun(runId)!.bindingId)?.id, runId);
+        assert.equal(h.store.latestRunForBinding(h.store.getRun(runId)!.bindingId)?.id, runId);
+        assert.deepEqual(h.store.listSubmissions(runId).map(s => s.id), submissions);
+        assert.equal(h.registry.getQueue(h.sessionId)?.promptedConsumedGeneration, session.workCycle!.generation);
         return;
       }
       observe("passing", true);

@@ -1,3 +1,4 @@
+import { sessionSpendContext, type LlmSpendContext } from "@shared/llm-spend.ts";
 import "../service-bundle-watch.ts";
 import { isActiveTask } from "@shared/task-status.ts";
 import {
@@ -1530,7 +1531,7 @@ async function fileIntentMismatchCard(
     reason,
     gaps,
     transcript,
-  }, ...roleModelOptions(cfg, "review")));
+  }, ...roleModelOptions(cfg, "review", session)));
   if (drafted.kind === "failed") {
     log(`${session.name}: could not draft a replacement intent (${drafted.reason}); with no new wording to offer, the daemon files no card`);
   }
@@ -1751,7 +1752,7 @@ async function runShipShepherd(
               artifactAggregateBlocked: candidate.artifactAggregateBlocked,
               idleMinutes: (Date.now() - (session.lastActivity ?? session.firstSeen)) / 60_000,
               priorRecoverySummary: queue?.promptedRecovery?.payloadSummary ?? null,
-            }, ...roleModelOptions(cfg, "review")), "ship-recovery");
+            }, ...roleModelOptions(cfg, "review", session)), "ship-recovery");
             if (reviewed.kind === "failed") {
               reviewFailure = reviewed.reason;
             } else if (reviewed.verdict.action === "escalate") {
@@ -2949,7 +2950,7 @@ export async function processPromptedWrapup(
     // out of date, and told when the operator confirmed this version. With it off, neither key is
     // passed and the prompt is exactly today's.
     ...(intentReview ? { intentReview: true, ...(operatorConfirmed ? { operatorConfirmed } : {}) } : {}),
-  }, ...roleModelOptions(cfg, "verify"))), () => client.planPublicationContext(session.id));
+  }, ...roleModelOptions(cfg, "verify", session))), () => client.planPublicationContext(session.id));
   if (!result) {
     log(`${session.name}: prompted wrap-up held - plan publication ownership changed during verification`);
     return false;
@@ -3506,7 +3507,7 @@ async function runVerify(
     standardsTruncated: standards.truncated,
     instructions,
     priorGaps: item.gaps,
-  }, ...roleModelOptions(cfg, "verify")));
+  }, ...roleModelOptions(cfg, "verify", session)));
 
   if (result.kind === "failed") {
     return void (await failVerify(client, session, item, qcfg, result.reason));
@@ -4012,7 +4013,7 @@ async function fullReview(
   };
 
   const result = await observeModel("review", cfg, session,
-    async () => reviewSession(input, ...roleModelOptions(cfg, "review")));
+    async () => reviewSession(input, ...roleModelOptions(cfg, "review", session)));
   if (result.kind === "failed") {
     // A transient reviewer failure (spawn/timeout/parse-miss) must NOT stamp the
     // marker, or the idempotency check would abandon this prompt forever after a
@@ -4090,10 +4091,13 @@ function roleEffort(
   return resolveLlmEffort(runner, model, cfg.efforts?.[role]).level ?? undefined;
 }
 
-function roleModelOptions(cfg: ForemanConfig, role: ForemanModelRole): [string, LlmRunnerId, ThinkingLevel?] {
+/** How a role's call runs, and the session its spend is recorded against. */
+function roleModelOptions(
+  cfg: ForemanConfig, role: ForemanModelRole, session: Session,
+): [string, LlmRunnerId, ThinkingLevel | undefined, LlmSpendContext] {
   const runner = roleRunnerIds[role];
   const model = resolveForemanModel(role, cfg, process.env, runner, providerModelIds).id;
-  return [model, runner, roleEffort(cfg, role, runner, model)];
+  return [model, runner, roleEffort(cfg, role, runner, model), sessionSpendContext(session)];
 }
 
 /**
@@ -4150,6 +4154,7 @@ function triageDeps(client: ForemanClient, cfg: ForemanConfig, session: Session)
         effort: roleEffort(cfg, "triage", runner, model),
         timeoutMs: TRIAGE_TIMEOUT_MS,
         role: "foreman:triage",
+        spendContext: sessionSpendContext(session),
         schema,
       }),
   };

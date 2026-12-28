@@ -2,7 +2,9 @@ import {
   sessionActionWaitsOnOperator, workflowRunIsOpen, workflowRunOwesAction,
   type WorkflowJson, type WorkflowRunSummary,
 } from "./workflow.ts";
-import { blockedPhaseClause, workflowCheckCleanupBlock, workflowResumption } from "./workflow-lifecycle.ts";
+import {
+  WORKFLOW_INSPECTOR_ENTRY_PHASE, blockedPhaseClause, workflowCheckCleanupBlock, workflowResumption,
+} from "./workflow-lifecycle.ts";
 import { recoveryKey } from "./workflow-recovery-moves.ts";
 import type { Session } from "./types.ts";
 
@@ -107,7 +109,9 @@ export function workflowRunAttention(run: WorkflowRunSummary, ctx: AttentionCont
   if (stillProgressing) return null;
   const stall = {
     need: "stall" as const, stopKey: `${id}:stall:${status}:${phase}:${round}`,
-    since, cause: waits[status] ?? "waiting for workflow progress",
+    since, cause: phase === WORKFLOW_INSPECTOR_ENTRY_PHASE.unadopted_pr && status === "waiting_for_pr"
+      ? "waiting for GitHub Inspector to adopt the pull request"
+      : waits[status] ?? "waiting for workflow progress",
   };
   const work = status === "running" ? ctx.work?.() : null;
   if (!work) return stall;

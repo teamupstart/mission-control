@@ -3617,7 +3617,9 @@ Enable **Workflow Inbox stage ledger** (`workflow-inbox-stage-ledger`) with **Wo
 to see the selected stop's stage and member progress. One bar shows every stage and marks the
 current one. Members that failed are listed in full; the rest fold into counts, such as
 **4 passed**, that expand to each member. The ledger reads the pinned graph and
-current submission. It distinguishes a judge's requested changes, an exited command, and an
+current submission. After the run reaches its GitHub Inspector final gate, the card shows that
+gate below the authored stages. A pull request awaiting Inspector adoption is shown separately
+from a missing pull request. The ledger distinguishes a judge's requested changes, an exited command, and an
 execution error. Expand **Failure evidence** for the bounded, redacted excerpt and retained
 output availability. If bytes were dropped from the beginning of command output, the ledger
 uses a readable retained stream from its start to preserve redaction context. When that stream
@@ -3800,18 +3802,22 @@ through the same consent gates, so a run interrupted mid-delivery resumes withou
 action. A write that may have landed before the process exited still becomes **Delivery
 uncertain** and waits for you.
 
-A completed review can continue to own the author's CI turns on the primary checkout. When
-the confirmed Pull Request action includes CI follow-through, a pending check observation
-can extend its handoff by one consecutive generation. Each claim verifies the action's own
-prompt, the current intent, the adopted branch and exact reviewed head, and the accepted
-checkout content. From the first publication handoff onward, the daemon verifies the full
-commit ID before the checkout probe and again when it spends the handoff. A different
-commit starts a fresh review even if it has the same tree. Another pending observation
-can extend the handoff again. A passing observation spends the final handoff. An explicit
-**Run again** starts a separate review.
+After a Pull Request action reaches End, each prompted completion checks the latest run
+on that repository's binding. If the completed publication still matches, Foreman attaches
+the claim to it without capturing evidence, running reviewers or repeating the PR action.
+This includes read-only turns prompted by a resident, repeated reports, skipped generations
+and daemon restarts, with or without Inspector. Each claim consumes its own generation once.
+The daemon checks the full commit ID before probing the checkout and again at the claim.
+A different commit, even with the same tree, changed content or unverifiable proof earns a
+fresh review. **Run again** explicitly starts a separate review.
 
-The author's idle after End belongs to the completed publication while the session's intent is
-still the run's frozen intent, or that intent has advanced only by recorded steering. Steering
+CI tracking has a separate window on the primary checkout. When the confirmed Pull Request
+action includes CI follow-through, a fresh pending observation from Inspector can extend
+that window by one consecutive generation. Each extension requires the action's own prompt,
+the adopted branch and the exact reviewed head. A stale, missing or finished check cannot
+extend the window. Ending CI tracking alone does not invalidate the review.
+
+The current ask and human decisions must still match the run's frozen intent. Steering
 never changes acceptance criteria, so a message such as "I bypassed what was blocking you",
 typed while the run is in flight or after it publishes, does not make unchanged accepted content
 earn a second review. The objective version must still match, and every later revision must be in
@@ -3989,6 +3995,10 @@ but the run does not complete until GitHub Inspector has reviewed the exact PR h
 submission. A PR URL on the session is only a lookup hint. The gate can use it only when the
 durable GitHub Inspector ledger already says the hook saw the pull request created. A URL alone never adopts a
 pull request and never grants permission to comment on it.
+
+The gate matches GitHub owner and repository names case-insensitively and uses the stored
+Inspector key. If casing left a run waiting for PR adoption, the next Inspector observation or
+**Check again** can resume it through the ordinary repository and exact-head checks.
 
 Gate entry records the local committed HEAD, then waits for a normal GitHub Inspector sweep observed
 after entry. It does not start a second GitHub poller. The observed PR must still be open, its
@@ -4314,8 +4324,9 @@ Age-based cleanup starts automatically on upgrade. The first sweep after recover
 
 **Eligible finished runs** counts completed or cancelled runs that have a recorded completion time,
 no uncertain delivery, and no outstanding repository workload cleanup. The count excludes the
-latest run for a Foreman binding while its accepted pull request publication can still serve a handoff.
-After Foreman consumes a handoff, its proof remains available through the next work cycle, when a prompted claim can start a duplicate review.
+latest run for a Foreman binding during its initial publication handoff or an armed CI follow-up.
+After a prompted claim attaches, retention protects its proof through the next work cycle.
+Later claims can still reuse the review while its proof remains available under the retention policy.
 A duplicate review that may need recovery also keeps its preceding accepted publication and raw
 evidence until the duplicate finishes or is superseded. The panel counts eligible runs
 before applying the age cutoff, so the total includes runs still within the selected retention period.

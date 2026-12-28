@@ -201,7 +201,11 @@ Persisted ID tuples are append-only. Never rename, reorder, or reuse values. Thi
   `prompt-prefix`, so a reordered vocabulary would silently re-prefix text that was in fact
   delivered out of band
 - LLM spend roles (`LLM_SPEND_ROLES`) - these are written into `usage_ledger.note_key` and
-  queried back by exact value, so a rename orphans every historical row it wrote
+  queried back by exact value, so a rename orphans every historical row it wrote. A background
+  job's role is `job:<LlmJobId>`; a new job needs one in `LLM_JOB_SPEND_ROLES`
+- Spend context (`spend_context`, keyed by `(role, run_id)`, the run's ledger `note_key` and
+  `window_end_ns`) - its `link` values `exact` and `matched`, and `usage_ledger.effort_source`'s
+  `recorded`, are stored and queried by exact value
 - Usage ledger writer names (`usage_ledger.writer`: `otel`, `driver`, `rollout`, `report`,
   `conductor`) -
   which ingest produced a row, and the only thing that tells Claude's two session writers apart,

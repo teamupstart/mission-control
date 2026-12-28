@@ -3,10 +3,10 @@ import { after, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
 
 process.env.MISSION_HOME = tempDir("mission-binding-upgrade-");
-const { closeDb, openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb, CURRENT_DATABASE_SCHEMA_VERSION } = await import("../src/server/db.ts");
 after(closeDb);
 
-test("schema 185 recovers original launch ownership across slot reuse without relabelling past events", () => {
+test("schema 186 recovers original launch ownership across slot reuse without relabelling past events", () => {
   const db = openDb();
   db.exec(`
     DROP INDEX idx_workflow_binding_owner_task;
@@ -18,6 +18,7 @@ test("schema 185 recovers original launch ownership across slot reuse without re
     ALTER TABLE workflow_runs DROP COLUMN attachment_start_round;
     ALTER TABLE workflow_runs DROP COLUMN review_start_round;
     ALTER TABLE workflow_submissions DROP COLUMN owner_note_key;
+    ALTER TABLE workflow_evidence_staging DROP COLUMN retained_submission_id;
     INSERT INTO sdk_sessions(id,agent,agent_session_id,cwd,task_id,status,created_at,updated_at)
       VALUES ('first','codex','first-note','/repo','original','exited',1,2),
              ('second','codex','next-note','/repo','unrelated','running',3,4),
@@ -37,10 +38,11 @@ test("schema 185 recovers original launch ownership across slot reuse without re
       VALUES ('run','moved','v','waiting_for_session','reattached_resubmit_required',5,'manual','first-round',1,4);
     INSERT INTO workflow_events(run_id,ts,event_kind,payload_json)
       VALUES ('run',4,'binding_reattached','{"priorNoteKey":"first-note","noteKey":"next-note","sessionId":"second"}');
-    PRAGMA user_version=185;
+    PRAGMA user_version=186;
   `);
   closeDb();
   const upgraded = openDb();
+  assert.equal(upgraded.prepare("PRAGMA user_version").get()?.user_version, CURRENT_DATABASE_SCHEMA_VERSION);
   assert.deepEqual(upgraded.prepare(`SELECT id,owner_task_id,owner_work_unit_id,last_session_id
     FROM workflow_bindings ORDER BY id`).all().map(row => Object.values(row)), [
     ["collision", null, null, null],

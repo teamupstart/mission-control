@@ -3,7 +3,7 @@ import { ArrowRight, ChevronDown } from "lucide-react";
 import type { FleetCost, AccountRateLimitWindow, Session } from "@shared/types.ts";
 import { FIVE_HOUR_MS, SEVEN_DAY_MS, costPerPrToday, projectRunway } from "@shared/cost.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
-import { spendRoleLabel } from "@shared/llm-spend.ts";
+import { isBackgroundSpendRole, spendRoleLabel, type AutomationRoleCost } from "@shared/llm-spend.ts";
 import { costChipText } from "../lib/session-text.ts";
 import { Icon } from "./Icon.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -470,8 +470,9 @@ function AutomationRow({ fleet }: { fleet: FleetCost }): React.JSX.Element | nul
   const auto = fleet.automation;
   if (!auto || (auto.tokensToday <= 0 && !auto.roles.length)) return null;
   const cost = auto.estimatedCostToday;
-  const roles = auto.roles
-    .map((r) => `${spendRoleLabel(r.role)} ${r.costUsd === null ? "unpriced" : fmtUsd(r.costUsd)}`)
+  const entries = automationEntries(auto.roles);
+  const roles = entries
+    .map((r) => `${r.label} ${r.costUsd === null ? "unpriced" : fmtUsd(r.costUsd)}`)
     .join(" · ");
   return (
     <>
@@ -481,12 +482,12 @@ function AutomationRow({ fleet }: { fleet: FleetCost }): React.JSX.Element | nul
         automation
         cost={cost !== null}
         tip={
-          `Model calls nobody sat and watched, since midnight - the Foreman's and the GitHub Inspector's own, plus what an external engine spent driving a pipeline for you.\n` +
+          `Model calls nobody sat and watched, since midnight - the Foreman's, the reviewers' and the app's own background jobs, plus what an external engine spent driving a pipeline for you.\n` +
           `Counted separately from the figures beside it: none of it is a session you are looking at, and most of it spends while nothing else is happening.\n\n` +
-          auto.roles
+          entries
             .map((r) => {
               const money = r.costUsd === null ? "unpriced" : fmtUsd(r.costUsd);
-              return `${spendRoleLabel(r.role)}: ${money} · ${compactTokens(r.tokens)} tok · ${r.runs} run${r.runs === 1 ? "" : "s"}`;
+              return `${r.label}: ${money} · ${compactTokens(r.tokens)} tok · ${r.runs} run${r.runs === 1 ? "" : "s"}`;
             })
             .join("\n") || "No headless runs recorded today."
         }
@@ -494,6 +495,36 @@ function AutomationRow({ fleet }: { fleet: FleetCost }): React.JSX.Element | nul
       {roles && <p className="spend-sub">{roles}</p>}
     </>
   );
+}
+
+interface AutomationEntry extends Omit<AutomationRoleCost, "role"> {
+  label: string;
+}
+
+/**
+ * The roles as the popover lists them, with the daemon's own small jobs folded into one entry.
+ *
+ * Titles, goals and summaries are each cheap and there are many of them, so listed one by one
+ * they would bury the reviews that cost real money. The entry sits where its combined cost
+ * puts it, and is unpriced if any part is: a subtotal shown as the total would be wrong.
+ */
+export function automationEntries(roles: readonly AutomationRoleCost[]): AutomationEntry[] {
+  const background = roles.filter((r) => isBackgroundSpendRole(r.role));
+  const entries: AutomationEntry[] = roles
+    .filter((r) => !isBackgroundSpendRole(r.role))
+    .map(({ role, ...figures }) => ({ label: spendRoleLabel(role), ...figures }));
+  if (background.length === 0) return entries;
+  const costUsd = background.some((r) => r.costUsd === null)
+    ? null
+    : background.reduce((sum, r) => sum + (r.costUsd ?? 0), 0);
+  const cheaper = entries.findIndex((entry) => (entry.costUsd ?? 0) < (costUsd ?? 0));
+  entries.splice(cheaper < 0 ? entries.length : cheaper, 0, {
+    label: "Background calls",
+    costUsd,
+    tokens: background.reduce((sum, r) => sum + r.tokens, 0),
+    runs: background.reduce((sum, r) => sum + r.runs, 0),
+  });
+  return entries;
 }
 
 /** The rate-limit half: one runway per window we have been told about. */

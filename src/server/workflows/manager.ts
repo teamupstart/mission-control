@@ -356,6 +356,7 @@ import { findingFingerprintAudit } from "./finding-audit.ts";
 import { repeatOffenders } from "./repeat-offender.ts";
 import {
   getInspectorPr,
+  getInspectorPrForTarget,
   getQueueRow,
   loadInspectorComments,
   upsertInspectorComment,
@@ -376,6 +377,7 @@ import { getInspectorConfig } from "../inspector/config.ts";
 import { type MergedCiWitness, parsePrUrl, readInspectorBranchActivity, recheckInspectorRecoveryTip } from "../inspector/github.ts";
 import { inspectorPosture } from "@shared/inspector.ts";
 import { resolveWorkflowRetention, WORKFLOW_RETENTION_INTERVAL_MS } from "./retention.ts";
+import { matchPastJudgeSpend } from "./past-judge-spend.ts";
 import { RepositoryCaptureSpaceError, WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
 import { RepositoryCaptureChanged } from "./repository-artifact/format.ts";
 import { workflowErrorCode, workflowLog } from "./log.ts";
@@ -4317,7 +4319,10 @@ export class WorkflowManager {
     if (!url) return null;
     const identity = parsePrUrl(url);
     if (!identity) return null;
-    return { url, key: identity.key, observedAt: at, resolved: observedPrIsResolved(state, at, getInspectorPr(identity.key)) };
+    // GitHub URLs can spell the same repository differently from the Inspector ledger.
+    // Keep the stored identity together for receipt comparison, pinning, and retirement.
+    const adopted = getInspectorPr(identity.key) ?? getInspectorPrForTarget(`${identity.owner}/${identity.repo}`, identity.number);
+    return { url: adopted?.url ?? url, key: adopted?.key ?? identity.key, observedAt: at, resolved: observedPrIsResolved(state, at, adopted) };
   }
 
   /** Choose the PR to check. Only a matching Inspector adoption can establish a pin. */
@@ -5916,7 +5921,8 @@ export class WorkflowManager {
   }
 
   /**
-   * The completed run's due publication handoff for this exact claim, or null.
+   * A retained publication can cover any later prompted claim on this binding.
+   * Its CI window may have closed or the author may have skipped a generation.
    *
    * The claim's intent must be the run's frozen intent, or that intent advanced only by recorded
    * steering. Steering never changes acceptance criteria, so it cannot make unchanged accepted
@@ -5929,7 +5935,7 @@ export class WorkflowManager {
       || source?.objectiveVersion !== claim.expectedIntent.objectiveVersion
       || source.resolvedPromptRevision !== source.promptRevision
       || !sessionGoalSteeringCovers(binding.noteKey, source.promptRevision, claim.expectedIntent.promptRevision)) return null;
-    const handoff = this.store.publicationHandoff(run.id, claim.expectedWorkCycle.generation);
+    const handoff = this.store.acceptedPublication(run.id, claim.expectedWorkCycle.generation);
     if (!handoff) return null;
     const terminal = this.store.latestSubmission(run.id);
     return terminal?.status === "completed" ? { run, handoff, terminal } : null;
@@ -5982,7 +5988,7 @@ export class WorkflowManager {
 
   /** The ledger's current published head for the action's own pull request, when it qualifies. */
   private async ledgerPublicationReadback(
-    handoff: NonNullable<ReturnType<WorkflowStore["publicationHandoff"]>>,
+    handoff: NonNullable<ReturnType<WorkflowStore["acceptedPublication"]>>,
     sessionId: string,
     branch: string,
   ): Promise<PublicationReadback | null> {
@@ -6099,7 +6105,7 @@ export class WorkflowManager {
     if (!checkout) return null;
     const retained = publication?.localArtifacts ?? [];
     const revision = this.options.publicationCheckoutRevision ?? publicationCheckoutRevision;
-    const owner = { bindingId: binding.id, runId: run.id };
+    const owner = { bindingId: binding.id, runId: run.id, handoffDue: handoff.handoffDue };
     const noMatch = () => ({ ...owner, stillMatches: () => false });
     // An Inspector repair can supersede the original publication. Without an Inspector
     // head, use the full commit recorded by the completed PR action, or the ledger's readback
@@ -6109,7 +6115,7 @@ export class WorkflowManager {
     if (!reviewedHead) return Promise.resolve(noMatch());
     const before = performance.now() < deadline ? revision(checkout, retained, deadline, reviewedHead) : null;
     const ciAuthorized = !!gate?.targetHeadSha && !!deliveredCiAction(this.store, handoff.actionId);
-    if (!before || (handoff.ciOnly && !ciAuthorized)) return Promise.resolve(noMatch());
+    if (!before) return Promise.resolve(noMatch());
     const checks = () => {
       if (!gate?.prKey || gate.prKey !== handoff.prKey) return null;
       const observation = this.publicationCiChecks(binding, run, handoff.actionId);
@@ -6128,7 +6134,6 @@ export class WorkflowManager {
       ...owner,
       ...(proved ? { readback: { prKey: proved.prKey, headSha: proved.headSha, observedAt: proved.observedAt } } : {}),
       stillMatches: (until: number) => matches && (!ciAuthorized || identified)
-        && (!handoff.ciOnly || ["passing", "pending"].includes(checks()?.checks ?? ""))
         && (!proved || this.publicationReadbackCurrent(proved))
         && revision(checkout, retained, until, reviewedHead) === before,
       pendingCi: () => {
@@ -12545,6 +12550,7 @@ export class WorkflowManager {
       }, Date.now());
       const contextExecutions = new Map<WorkflowLlmPurpose, JobExecution>();
       const contextCallIds = new Map<string, string>();
+      const spendContext = this.store.spendLinks(run, submission.round);
       let attemptDenied: WorkflowRuntimeRefusal | null = null;
       const observerFor = (purpose: WorkflowLlmPurpose): StructuredAttemptObserver => ({
         start: (attempt, prompt) => {
@@ -12734,6 +12740,7 @@ export class WorkflowManager {
             // call itself reports, which is the same one this ledger row is written from.
             context = await this.schedule(() => compactWorkflowContext(captured.raw, {
               deferReconciliation: true,
+              spendContext,
               observer: observerFor("context_compaction"),
               reconciliationObserver: observerFor("context_reconciliation"),
               onExecution: (execution) => {
@@ -12808,6 +12815,7 @@ export class WorkflowManager {
             execute: this.options.classifyCriterionFulfillment
               ?? (this.options.compactContext ? async () => ({ kind: "failed" as const,
                 cause: "transport" as const, reason: "No injected criterion fulfillment classifier" }) : undefined),
+            spendContext,
             observer: observerFor("criterion_fulfillment"),
             onExecution: (execution) => contextExecutions.set("criterion_fulfillment", execution),
           }), "capture");
@@ -12844,6 +12852,7 @@ export class WorkflowManager {
           ...(this.options.compactContext && !this.options.reconcileContext ? { execute: async () => ({
             kind: "failed" as const, cause: "transport" as const, reason: "No injected reconciler",
           }) } : {}),
+          spendContext,
           reconciliationObserver: observerFor("context_reconciliation"),
           onReconciliationExecution: (execution) => contextExecutions.set("context_reconciliation", execution),
           active: () => this.captureIsActive(run.id, submission.id),
@@ -13698,6 +13707,16 @@ export class WorkflowManager {
     if (this.retentionRunning) return;
     this.retentionRunning = true;
     let failed = false;
+    // Before any history goes, since it is all that says which judge a past charge paid for.
+    // A finished pass finds nothing to do. A failed one costs labels, so cleanup still runs.
+    try {
+      const { matched, unmatched } = await matchPastJudgeSpend(this.store);
+      if (matched + unmatched > 0) {
+        console.log(`[spend] linked ${matched} past judge runs to their reviews; ${unmatched} had no clear match`);
+      }
+    } catch (error) {
+      workflowLog("error", { event: "past_judge_spend_failed", error: workflowErrorCode(error) });
+    }
     try {
       const cleanup = this.engine.reconcileTerminalRepositoryWorkloads();
       if (cleanup) await cleanup;

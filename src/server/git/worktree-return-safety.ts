@@ -125,11 +125,12 @@ export interface ReturnBlockerOptions {
    */
   publishedHead?: string | null;
   /**
+   * Explicit Inbox deletion may discard local files.
    * `preserved` means the caller already holds a verified archive of every uncommitted and
    * untracked file, so those no longer block. Unpublished commits then need a named branch, the
    * one ref that outlives the slot's reset; a detached HEAD would leave them unreachable.
    */
-  localWork?: "block" | "preserved";
+  localWork?: "block" | "preserved" | "discard";
 }
 
 /** Every uncertain read retains the checkout. */
@@ -138,6 +139,7 @@ export async function worktreeReturnBlocker(
   options: ReturnBlockerOptions = {},
 ): Promise<string | null> {
   const git = returnGit(path, options.execute ?? run);
+  const allowLocal = options.localWork === "preserved" || options.localWork === "discard";
   try {
     const top = await git(["rev-parse", "--show-toplevel"]);
     if (top.code !== 0 || top.outcomeUnknown || top.overflowed ||
@@ -159,7 +161,7 @@ export async function worktreeReturnBlocker(
       return "commits could not be compared against origin";
     }
     if (commits.stdout.trim() !== "0" && options.publishedHead !== oid) {
-      if (options.localWork !== "preserved") return "checkout has unpublished commits";
+      if (!allowLocal) return "checkout has unpublished commits";
       const branch = await git(["symbolic-ref", "--quiet", "HEAD"]);
       if (branch.code !== 0 || branch.outcomeUnknown || branch.overflowed) {
         return "checkout has unpublished commits on a detached HEAD";
@@ -182,7 +184,7 @@ export async function worktreeReturnBlocker(
       return "working tree could not be read";
     }
     const records = status.stdout.split("\0").filter(Boolean);
-    if (options.localWork !== "preserved" && records.some((record) =>
+    if (!allowLocal && records.some((record) =>
       !record.startsWith("# ") && !(options.captureIgnored && record.startsWith("! ")))) {
       return options.ignoredFiles === "allow" || options.captureIgnored
         ? "checkout has uncommitted or untracked work"

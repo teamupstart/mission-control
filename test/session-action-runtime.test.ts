@@ -1226,6 +1226,31 @@ test("an uncertain write parks the action and is never automatically resent", as
   }
 });
 
+test("marking an uncertain Pull Request packet delivered after reattachment only settles its receipt", async () => {
+  const h = await harness("uncertain-reattached", { pullRequest: true });
+  try {
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some(item => item.state === "delivered"), "no action packet");
+    const delivery = h.store.listDeliveries(runId).find(item => item.kind === "session_action")!;
+    h.store.setDeliveryState(delivery.id, "uncertain", "daemon_restart_after_send_claim");
+    await h.manager.sweepSessionActions(SETTLED());
+    const blocked = h.store.getAttempt(delivery.nodeAttemptId!)!;
+    assert.equal(blocked.state, "error");
+    assert.match(blocked.error ?? "", /delivery_uncertain/);
+    assert.ok(h.manager.reattach(h.store.getRun(runId)!.bindingId, h.sessionId).ok);
+    const waiting = h.store.getRun(runId)!;
+    assert.equal(waiting.currentPhase, "reattached_resubmit_required");
+    const result = await h.manager.resolveDelivery(delivery.id, { resolution: "mark_delivered", requestId: "late-resolution" });
+    assert.ok(result.ok);
+    assert.equal(h.store.getDelivery(delivery.id)?.state, "delivered");
+    assert.deepEqual(h.store.getAttempt(blocked.id), blocked);
+    assert.deepEqual(h.store.getRun(runId), waiting);
+    assert.ok(!h.store.listEvents(runId).some(event => event.kind === "session_action_reopened"));
+  } finally {
+    await h.stop();
+  }
+});
+
 test("marking an uncertain packet delivered reopens the action and lets it finish", async () => {
   const h = await harness("uncertain-resolved", { downstream: true });
   try {

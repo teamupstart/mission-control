@@ -9859,6 +9859,8 @@ export class WorkflowManager {
    */
   private reopenSessionAction(delivery: WorkflowDelivery, now: number): void {
     if (delivery.kind !== "session_action" || !delivery.nodeAttemptId) return;
+    // Resolving a packet from an earlier review settles only its delivery receipt.
+    if (!this.store.deliveryInCurrentReview(delivery)) return;
     const reopened = this.store.reopenSessionActionAttempt(delivery.nodeAttemptId, {
       deliveryId: delivery.id,
       sessionId: delivery.sessionId,

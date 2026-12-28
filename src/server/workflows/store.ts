@@ -9395,28 +9395,33 @@ export class WorkflowStore {
         AND r.current_phase<>'reattached_resubmit_required'`).get(delivery.submissionId, delivery.runId);
   }
 
+  /** Only a delivery applied to the current review may rearm completion. */
   private applyDeliveredRunState(run: WorkflowRun, delivery: WorkflowDelivery,
-    detail: { [key: string]: WorkflowJson } | null, now: number): void {
+    detail: { [key: string]: WorkflowJson } | null, now: number): boolean {
     if (delivery.kind === "session_action"
-        && (!delivery.nodeAttemptId || this.getAttempt(delivery.nodeAttemptId)?.state !== "waiting")) return;
+        && (!delivery.nodeAttemptId || this.getAttempt(delivery.nodeAttemptId)?.state !== "waiting")) return false;
     if (delivery.kind === "persona_feedback") {
       // A delayed packet still gets its delivery receipt. Only the current submission
       // can park the run, and reattachment requires a new round on the current checkout.
       if (delivery.submissionId !== this.latestSubmissionIdentity(run.id)?.id
-          || run.currentPhase === "reattached_resubmit_required") return;
+          || run.currentPhase === "reattached_resubmit_required") return false;
+      // Older daemons could overwrite the phase with persona_feedback. Restore
+      // the durable reattachment requirement before discarding the old receipt.
       const reattachment = this.currentRoundReattachment(run.id);
       if (reattachment) {
         this.setRunState(run.id, "waiting_for_session", "reattached_resubmit_required",
           withInspectorGate(reattachment, inspectorGateState(run)), now);
-        return;
+        return false;
       }
     }
+    if (!this.deliveryInCurrentReview(delivery)) return false;
     const version = delivery.kind === "inspector_feedback" ? this.getWorkflowVersionById(run.workflowVersionId) : null;
     const inspectorOnly = workflowInspectorOnlyRepair(version?.completionPolicy, inspectorGateState(run));
     const status = DELIVERY_RUN_STATUS[delivery.kind]
       ?? (delivery.kind === "inspector_feedback" && inspectorOnly ? "waiting_for_new_head" : "waiting_for_session");
     const phase = DELIVERY_RUN_PHASE[delivery.kind] ?? run.currentPhase;
     this.setRunStateCarryingPhase(run.id, status, phase, this.deliveryCarriedDetail(run, phase, detail), now);
+    return true;
   }
 
   /**
@@ -12881,8 +12886,7 @@ export class WorkflowStore {
       // Split across two writes, a daemon that stopped between them would leave an attempt
       // that knows a packet was sent and nothing about when - and "before the send" is the
       // one fact that separates a finished action turn from the session's ordinary idleness.
-      const current = this.deliveryInCurrentReview(delivery);
-      if (current && delivery.kind === "session_action" && delivery.nodeAttemptId) {
+      if (delivery.kind === "session_action" && delivery.nodeAttemptId && this.deliveryInCurrentReview(delivery)) {
         const attempt = this.getAttempt(delivery.nodeAttemptId);
         const state = attempt ? this.sessionActionState(attempt) : null;
         if (state) {
@@ -12907,7 +12911,7 @@ export class WorkflowStore {
           );
         }
       }
-      if (current) this.applyDeliveredRunState(run, delivery, delivery.kind === "persona_feedback" || delivery.kind === "session_action"
+      const applied = this.applyDeliveredRunState(run, delivery, delivery.kind === "persona_feedback" || delivery.kind === "session_action"
         ? { deliveryId: delivery.id, transcriptAnchor } : null, now);
       this.appendEvent(delivery.runId, "delivery_delivered", {
         deliveryId: delivery.id,
@@ -12927,7 +12931,7 @@ export class WorkflowStore {
         } : {}),
         submitVerified,
       }, now);
-      const rearmed = current ? this.rearmCompletionForDelivery(delivery, now) : null;
+      const rearmed = applied ? this.rearmCompletionForDelivery(delivery, now) : null;
       if (rearmed) {
         this.appendEvent(delivery.runId, "foreman_completion_rearmed", {
           deliveryId: delivery.id,
@@ -13179,16 +13183,16 @@ export class WorkflowStore {
         resolution,
       }, now);
       let rearmed: WorkflowCompletionKind | null = null;
-      if (resolution === "mark_delivered" && !runTerminal && this.deliveryInCurrentReview(delivery)) {
+      if (resolution === "mark_delivered" && !runTerminal) {
         const binding = this.getBinding(run.bindingId);
         if (
           binding?.state === "active"
           && binding.sessionId === delivery.sessionId
           && binding.noteKey === delivery.noteKey
         ) {
-          this.applyDeliveredRunState(run, delivery, delivery.kind === "persona_feedback"
+          const applied = this.applyDeliveredRunState(run, delivery, delivery.kind === "persona_feedback"
             ? { deliveryId: delivery.id, resolvedByOperator: true } : null, now);
-          rearmed = this.rearmCompletionForDelivery(delivery, now);
+          if (applied) rearmed = this.rearmCompletionForDelivery(delivery, now);
           if (rearmed) {
             this.appendEvent(delivery.runId, "foreman_completion_rearmed", {
               deliveryId: delivery.id,

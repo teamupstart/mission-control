@@ -5,6 +5,7 @@ import { useMemo, useRef, useState } from "react";
 import { workflowSnoozeId, type WorkflowRunRow } from "@shared/inbox/fold.ts";
 import { canMessage } from "@shared/pane.ts";
 import { WORKFLOW_LIMITS, workflowRoundFigures } from "@shared/workflow.ts";
+import { WORKFLOW_INSPECTOR_ENTRY_PHASE } from "@shared/workflow-lifecycle.ts";
 import type { WorkflowAttentionMove } from "@shared/workflow-recovery-moves.ts";
 import { OPERATION_SURFACE_HEADER } from "@shared/telemetry-ingress.ts";
 import { useDockClearance } from "../lib/dock-clearance.ts";
@@ -107,7 +108,8 @@ export function WorkflowRunContent({
   const diagnosis = typeof ledger === "object" ? ledger : null;
   const finalGate = run.gate !== "none" && <div className="workflow-final-gate" role="group" aria-label="GitHub Inspector final gate">
     <strong>GitHub Inspector final gate</strong>
-    <span>{run.phase === "inspector_unadopted_pr" ? "Awaiting PR adoption" : gateSummaryStatus(run.gate).label}</span>
+    <span>{run.phase === WORKFLOW_INSPECTOR_ENTRY_PHASE.unadopted_pr
+      ? "Awaiting PR adoption" : gateSummaryStatus(run.gate).label}</span>
   </div>;
   const now = useNow(true, 10_000);
   const minutes = Math.max(0, Math.floor((now - attention.since) / 60_000));

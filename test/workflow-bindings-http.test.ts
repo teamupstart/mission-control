@@ -963,6 +963,55 @@ test("the Ship it review route starts the built-in workflow and never replaces a
   assert.match((await refused.json() as { error: string }).error, /different workflow binding/);
 });
 
+test("a hand-started orphan can recover only its exact session and conversation", async t => {
+  const registry = new Registry();
+  const sessionId = "unassigned-original";
+  registry.applyDiscovery([discovered({ syntheticId: sessionId, tty: "ttys87" })]);
+  const workflows = new WorkflowManager(registry, new PersonaManager(registry).store);
+  workflows.start();
+  t.after(() => workflows.stop());
+  const created = workflows.createBinding({ workflowVersionId: "builtin-workflow:bug-fix-review@4",
+    sessionId, triggerMode: "manual", deliveryMode: "preview" });
+  assert.ok(created.ok);
+  const binding = created.value;
+  assert.ok(!binding.ownerTaskId && !binding.ownerWorkUnitId);
+  registry.emit("event", { type: "session_remove", id: sessionId });
+  const orphan = workflows.store.getBinding(binding.id)!;
+  assert.equal(orphan.sessionId, null);
+  assert.equal(orphan.lastSessionId, sessionId);
+  assert.equal(workflows.store.reattachBinding(binding.id, { ...binding, sessionId: "different" }), null);
+  assert.equal(workflows.store.reattachBinding(binding.id, { ...binding, sessionId, noteKey: "different" }), null);
+  assert.deepEqual(workflows.bindings().find(item => item.id === binding.id)?.reattachSessionIds, [sessionId]);
+  assert.ok(workflows.reattach(binding.id, sessionId).ok);
+});
+
+test("a task linked after binding owns this conversation until completion", async t => {
+  const registry = new Registry();
+  const sessionId = "linked-later";
+  registry.applyDiscovery([discovered({ syntheticId: sessionId, tty: "ttys88" })]);
+  const workflows = new WorkflowManager(registry, new PersonaManager(registry).store);
+  workflows.start();
+  t.after(() => workflows.stop());
+  const created = workflows.createBinding({ workflowVersionId: "builtin-workflow:bug-fix-review@4",
+    sessionId, triggerMode: "manual", deliveryMode: "preview" });
+  assert.ok(created.ok);
+  const binding = created.value;
+  const task = mkTask({ id: "first-linked", sessionId, worktreePath: "/repo", status: "running",
+    workUnitId: "wu_01J00000000000000000000003" });
+  registry.upsertTask(task);
+  const current = () => workflows.store.getBinding(binding.id)!;
+  assert.equal(workflows.store.bindingOwnerRefusal(current(), sessionId, binding.noteKey), null);
+  assert.equal(current().ownerTaskId, task.id);
+  assert.equal(current().ownerWorkUnitId, task.workUnitId);
+  assert.ok(workflows.reattach(binding.id, sessionId).ok);
+  registry.upsertTask({ ...task, id: "later-replacement", workUnitId: "wu_01J00000000000000000000004" });
+  assert.equal(current().ownerTaskId, task.id);
+  assert.ok(workflows.store.bindingOwnerRefusal(current(), sessionId, binding.noteKey));
+  assert.equal(workflows.reattach(binding.id, sessionId).ok, false);
+  registry.upsertTask({ ...task, status: "done", completedAt: Date.now(), sessionId: null });
+  assert.equal(current().state, "archived");
+});
+
 for (const finished of [true, false]) {
   test(`a reused slot cannot inherit a ${finished ? "completed" : "detached"} task's review`, async t => {
     const registry = new Registry();

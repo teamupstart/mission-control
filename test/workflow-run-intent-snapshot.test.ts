@@ -370,7 +370,7 @@ async function repairHarness(
       diffFingerprint: `diff-${rounds.n}`,
       workingTreeStatus: [],
     }),
-    readContextRaw: async (_registry, binding, _feedback, _anchors, frozenIntent) => {
+    readContextRaw: async (_registry, binding, feedback, _anchors, frozenIntent) => {
       await beforeReadContext?.();
       const raw = {
         // What capture does on the real path: the frozen ask where there is one, the live
@@ -382,7 +382,7 @@ async function repairHarness(
           ...(frozenIntent?.intentSource ? { intentSource: frozenIntent.intentSource } : {}),
         },
         humanDecisions: [],
-        priorPersonaFeedback: [],
+        priorPersonaFeedback: feedback ?? [],
         session: { agent: "claude" as const, name: id, cwd: repositoryRoot, branch: "feature" },
         evidence: {
           headSha: `head-${rounds.n}`,
@@ -779,6 +779,8 @@ for (const exhaustion of ["pause", "skip"] as const) {
       assert.ok(result.ok);
       await waitFor(() => h.store.getRun(runId)?.status !== "running", "repair did not settle");
       assert.equal(h.store.reviewStartRound(runId), round);
+      assert.deepEqual(WorkflowContextSnapshotSchema.parse(result.value.submission.context).priorPersonaFeedback, [],
+        "a new checkout must not show prior review feedback to the Persona");
       return h.store.latestAttemptForNode(result.value.submission.id, "persona")!;
     };
 

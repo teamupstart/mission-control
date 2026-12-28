@@ -5476,9 +5476,15 @@ function migrate(d: DatabaseSync): void {
               AND e.event_kind='binding_reattached' AND json_valid(e.payload_json)
             ORDER BY e.id LIMIT 1
           ), b.note_key) AS note FROM workflow_bindings b WHERE b.state <> 'archived'
+        ), session_notes AS (
+          -- Until the agent reports its conversation, noteKeyFor uses the SDK
+          -- session id. Count a session only once if its identifiers coincide.
+          SELECT id AS note, id, task_id FROM sdk_sessions
+          UNION
+          SELECT agent_session_id, id, task_id FROM sdk_sessions WHERE agent_session_id IS NOT NULL
         ), launches AS (
-          SELECT agent_session_id AS note, MIN(id) AS session, MIN(task_id) AS task
-          FROM sdk_sessions WHERE agent_session_id IS NOT NULL GROUP BY agent_session_id HAVING COUNT(*)=1
+          SELECT note, COUNT(*) AS matches, MIN(id) AS session, MIN(task_id) AS task
+          FROM session_notes GROUP BY note
         )
         UPDATE workflow_bindings AS b SET
           last_session_id = CASE WHEN b.session_id IS NULL THEN l.session END,
@@ -5487,7 +5493,7 @@ function migrate(d: DatabaseSync): void {
             (SELECT id FROM tasks WHERE session_id=b.session_id) END)
         FROM original o LEFT JOIN launches l ON l.note=o.note
           LEFT JOIN session_launch_work_units u ON u.note_key=o.note
-        WHERE o.id=b.id;
+        WHERE o.id=b.id AND (l.note IS NULL OR l.matches=1);
         CREATE INDEX IF NOT EXISTS idx_workflow_binding_owner_task ON workflow_bindings(owner_task_id);
       `);
     }

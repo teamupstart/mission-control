@@ -5885,6 +5885,17 @@ export class WorkflowStore {
     };
   }
 
+  /** A hand-started conversation can already have a review when its first task
+   * is linked. Pin that assignment once, including sibling repository bindings. */
+  recordBindingTask(sessionId: string, noteKey: string): void {
+    const owner = this.workflowOwner(sessionId, noteKey);
+    if (!owner.taskId || owner.inactive) return;
+    this.db.prepare(`UPDATE workflow_bindings SET owner_task_id=?, owner_work_unit_id=?
+      WHERE state<>'archived' AND note_key=? AND COALESCE(session_id,last_session_id)=?
+        AND owner_task_id IS NULL AND (owner_work_unit_id IS NULL OR owner_work_unit_id=?)`)
+      .run(owner.taskId, owner.unitId, noteKey, sessionId, owner.unitId);
+  }
+
   completedTaskBindings(taskId?: string): string[] {
     return this.db.prepare(`SELECT b.id FROM workflow_bindings b JOIN tasks t ON t.id=b.owner_task_id
       WHERE b.state <> 'archived' AND t.status='done' ${taskId ? "AND t.id=?" : ""}`)
@@ -5899,10 +5910,10 @@ export class WorkflowStore {
     const target = this.workflowOwner(sessionId, noteKey);
     const sameTask = !!binding.ownerTaskId && target.taskId === binding.ownerTaskId;
     const sameUnit = !!binding.ownerWorkUnitId && target.unitId === binding.ownerWorkUnitId;
-    const sameConversation = binding.noteKey === noteKey && binding.sessionId === sessionId;
+    const sameConversation = binding.noteKey === noteKey && (binding.sessionId ?? binding.lastSessionId) === sessionId;
     if (!target.inactive && (!binding.ownerTaskId || task) && (
       sameTask || (sameUnit && (moving || !binding.ownerTaskId || !target.taskId))
-      || (sameConversation && !binding.ownerTaskId && !binding.ownerWorkUnitId && !target.taskId && !target.unitId)
+      || (sameConversation && !binding.ownerTaskId && !binding.ownerWorkUnitId)
     )) return null;
     return "Reattach requires the same unfinished task or work unit. Start a new review if ownership cannot be verified.";
   }
@@ -5930,9 +5941,7 @@ export class WorkflowStore {
           !CAPTURE_RESUMABLE_PHASES.some(phase => phase === active.currentPhase)
           || latest?.status !== "failed" || latest.round !== 1 || latest.triggerKey !== claim.sourceKey
         ))) return null;
-        if (prior.ownerTaskId || prior.ownerWorkUnitId) {
-          if (this.bindingOwnerRefusal(prior, input.sessionId, input.noteKey)) return null;
-        } else if (input.sessionId !== (prior.sessionId ?? prior.lastSessionId)) return null;
+        if (this.bindingOwnerRefusal(prior, input.sessionId, input.noteKey)) return null;
       } else if (active?.status === "capturing" || active?.status === "running"
         || this.bindingOwnerRefusal(prior, input.sessionId, input.noteKey, true)) return null;
       if (prior.state !== "active" || prior.sessionId !== input.sessionId || prior.noteKey !== input.noteKey) {
@@ -14827,18 +14836,21 @@ export class WorkflowStore {
     for (const [links, staging] of [
       ["workflow_evidence_reservations", "workflow_evidence_staging"],
       ["workflow_submission_evidence_coverage", "workflow_evidence_coverage_staging"],
-    ]) {
+    ] as const) {
       const released = this.db.prepare(`DELETE FROM ${links} WHERE rowid IN (
         SELECT rowid FROM ${links} WHERE submission_id IN (SELECT value FROM json_each(?)) LIMIT ?
       ) RETURNING staging_id`).all(ids, RETENTION_ROWS_PER_STEP);
-      if (released.length) {
-        this.db.prepare(`DELETE FROM ${staging} WHERE state='reserved' AND id IN (SELECT value FROM json_each(?))
-          AND NOT EXISTS (SELECT 1 FROM ${links} WHERE staging_id=${staging}.id)`)
-          .run(JSON.stringify(released.map(row => row.staging_id)));
-      }
+      this.releaseUnusedStaging(links, staging, released);
       if (released.length === RETENTION_ROWS_PER_STEP) return false;
     }
     return true;
+  }
+
+  private releaseUnusedStaging(links: string, staging: string, released: Array<Record<string, unknown>>): void {
+    if (!released.length) return;
+    this.db.prepare(`DELETE FROM ${staging} WHERE state='reserved' AND id IN (SELECT value FROM json_each(?))
+      AND NOT EXISTS (SELECT 1 FROM ${links} WHERE staging_id=${staging}.id)`)
+      .run(JSON.stringify(released.map(row => row.staging_id)));
   }
 
   /**
@@ -15860,21 +15872,43 @@ export class WorkflowStore {
       .get(submissionId, binding.noteKey, binding.id);
   }
 
-  verifyRetainedEvidence(binding: WorkflowBinding, submissionId: string, captured: WorkflowContextSnapshot["evidence"]): void {
-    // A replacement can be attached or files edited between staging and capture.
-    const rows = this.db.prepare(`SELECT g.retained_submission_id FROM workflow_evidence_reservations v
+  /** Recheck "Use in next review" before copying any bytes. Only this capture's
+   * reservation and claims citing the skipped image are invalidated. */
+  excludeStaleRetainedEvidence(binding: WorkflowBinding, submissionId: string, captured: WorkflowContextSnapshot["evidence"]): void {
+    const rows = this.db.prepare(`SELECT v.staging_id, g.retained_submission_id, g.client_item_id, g.display_name
+      FROM workflow_evidence_reservations v
       JOIN workflow_evidence_staging g ON g.id=v.staging_id
-      WHERE v.submission_id=? AND g.source_kind='retained'`).all(submissionId);
-    for (const row of rows) {
+      WHERE v.submission_id=? AND g.source_kind='retained'`).all(submissionId) as Array<{
+        staging_id: string; retained_submission_id: string | null; client_item_id: string; display_name: string;
+      }>;
+    const stale = rows.filter(row => {
       const id = row.retained_submission_id;
       const source = typeof id === "string" && this.ownsRetainedEvidence(binding, id)
         ? this.submissionForRepositoryProbe(id)?.probeEvidence : null;
-      if (!source?.contentTreeOid || source.headOid === undefined || source.headOid !== captured.headOid
-          || source.contentTreeOid !== captured.contentTreeOid) {
-        throw new WorkflowImageEvidenceError("image_ownership",
-          "The retained image belongs to an earlier review or checkout. Register fresh evidence.", 409);
+      return !source?.contentTreeOid || source.headOid === undefined || source.headOid !== captured.headOid
+        || source.contentTreeOid !== captured.contentTreeOid;
+    });
+    if (!stale.length) return;
+    transaction(this.db, () => {
+      const submission = this.getSubmissionMetadata(submissionId);
+      if (submission?.status !== "capturing" || this.listSubmissionImages(submissionId).length) {
+        throw new WorkflowImageEvidenceError("image_ownership", "The frozen checkout changed. Start a fresh review.", 409);
       }
-    }
+      const claims = this.db.prepare(`DELETE FROM workflow_submission_evidence_coverage
+        WHERE submission_id=? AND EXISTS (SELECT 1 FROM json_each(links_json)
+          WHERE json_extract(value, '$.clientItemId') IN (SELECT value FROM json_each(?)))
+        RETURNING staging_id`).all(submissionId, JSON.stringify(stale.map(row => row.client_item_id)));
+      this.releaseUnusedStaging("workflow_submission_evidence_coverage", "workflow_evidence_coverage_staging", claims);
+      const remove = this.db.prepare("DELETE FROM workflow_evidence_reservations WHERE submission_id=? AND staging_id=?");
+      for (const row of stale) {
+        remove.run(submissionId, row.staging_id);
+        this.appendEvent(submission.runId, "retained_image_skipped", {
+          submissionId, image: row.display_name,
+          reason: "The review or checkout changed after staging. Register a fresh image for this checkout.",
+        });
+      }
+      this.releaseUnusedStaging("workflow_evidence_reservations", "workflow_evidence_staging", stale);
+    });
   }
 
   private insertSubmissionInTransaction(input: WorkflowSubmissionInsert): void {

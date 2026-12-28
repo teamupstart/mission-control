@@ -1026,6 +1026,9 @@ or work unit. **Reattach only** opens the run at `reattached_resubmit_required`.
 evidence and explicitly resubmit, even if nothing changed. Automatic resumption and Foreman
 completion wait for this step. If the original owner cannot be verified, cancel the old run and
 start a new review. Completing a task cancels any unfinished run and archives its binding.
+For a hand-started session without a task or work unit, recovery requires both the original
+session ID and the original conversation key. Linking the first task to that conversation
+records it as the owner. Reassigning the session does not transfer the review.
 
 The timeline records the session name and identifier at the time of each event, including the
 last owner when a session disappears. Reattachment records both endpoints and the request
@@ -2667,7 +2670,9 @@ opens it full size, wherever it is drawn - the strip card and each small copy al
 with its caption, item id, repository scope, MIME type, byte size, availability and full sha256
 digest, plus **Use in next review**, which stages a fresh immutable copy in the binding's composer.
 The server refuses an image from a previous attachment or review, another binding or an
-unverifiable conversation. Register fresh evidence in that case.
+unverifiable conversation. If the checkout or review changes after staging, capture skips the
+retained image and any coverage claim that relies on it. The timeline records **Retained image
+skipped** and explains how to replace it. Other fresh evidence still reaches the review.
 A body that was refused or pruned still opens, because that dialog is where the record says why
 there is no picture.
 Image bodies load lazily through the authenticated dashboard route - one request per image whatever

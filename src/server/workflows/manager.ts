@@ -1384,6 +1384,8 @@ export class WorkflowManager {
         if (event.type === "workflow_run_remove") this.attention.forget(event.id);
         if (event.type === "session_remove") this.attention.sessionChanged(event.id);
         if (event.type === "task_upsert") {
+          const session = event.task.sessionId && this.registry.getSession(event.task.sessionId);
+          if (session && isActiveTask(event.task.status)) this.store.recordBindingTask(session.id, noteKeyFor(session));
           if (event.task.status === "done") this.settleCompletedTaskBindings(event.task.id);
           this.bindDispatchedTaskWorkflow(event.task);
           return;
@@ -1426,7 +1428,10 @@ export class WorkflowManager {
         this.noteSessionActionActivity(event.session);
         for (const binding of this.store.listBindings(false, event.session.id)) {
           if (binding.state !== "active") continue;
-          if (binding.noteKey === noteKeyFor(event.session)) continue;
+          if (binding.noteKey === noteKeyFor(event.session)) {
+            if (!binding.ownerTaskId) this.store.recordBindingTask(event.session.id, binding.noteKey);
+            continue;
+          }
           // A hibernated task's binding waits for its own conversation: a woken driver that
           // reported another one is refused and put back to sleep (`HibernationManager`), and
           // delivery refuses a mismatched conversation anyway, so it is not paused for that.
@@ -12112,8 +12117,10 @@ export class WorkflowManager {
         };
       }
       const checkCaptureOwner = () => {
-        if (!binding.sessionId || (!binding.ownerTaskId && !binding.ownerWorkUnitId)) return;
-        const refusal = this.store.bindingOwnerRefusal(binding, binding.sessionId, binding.noteKey);
+        if (!binding.sessionId) return;
+        const current = this.store.getBinding(binding.id) ?? binding;
+        if (!current.ownerTaskId && !current.ownerWorkUnitId) return;
+        const refusal = this.store.bindingOwnerRefusal(current, binding.sessionId, binding.noteKey);
         if (refusal) throw new Error(refusal);
       };
       checkCaptureOwner();
@@ -12401,9 +12408,13 @@ export class WorkflowManager {
           || prior.contentTreeOid !== capturedEvidence.contentTreeOid
           || (!prior.contentTreeOid && prior.diffFingerprint !== capturedEvidence.diffFingerprint)) {
           this.store.beginFreshReview(run.id, submission.round);
+          // The context reader ran before the new checkout was known. Rebuild
+          // both inputs so neither compaction nor its fallback sees old findings.
+          captured.raw.priorPersonaFeedback = this.priorFeedback(run.id);
+          captured.context.priorPersonaFeedback = captured.raw.priorPersonaFeedback;
         }
       }
-      this.store.verifyRetainedEvidence(binding, submission.id, capturedEvidence);
+      this.store.excludeStaleRetainedEvidence(binding, submission.id, capturedEvidence);
       const reservedSubmission = this.store.getSubmission(submission.id) ?? submission;
       const exception = this.store.stageExceptionForSubmission(submission.id);
       if (exception) {
@@ -13218,7 +13229,10 @@ export class WorkflowManager {
         : binding.noteKey !== noteKeyFor(session)
           ? this.store.pauseBinding(binding.id, "conversation_changed")
           : null;
-      if (!updated) continue;
+      if (!updated) {
+        if (session && !binding.ownerTaskId) this.store.recordBindingTask(session.id, binding.noteKey);
+        continue;
+      }
       this.publishBinding(updated.id);
       const run = this.store.activeRunForBinding(updated.id);
       if (run) this.publishRun(run.id);

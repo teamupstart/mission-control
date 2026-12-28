@@ -649,6 +649,7 @@ export function WorkflowBindingDialog({
       const binding = await create();
       if (!binding) throw new Error("Choose a published version and live session");
       if (existing?.reattachRunId) {
+        onClose();
         onRun(existing.reattachRunId);
         return;
       }

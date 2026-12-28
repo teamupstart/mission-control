@@ -20,10 +20,17 @@ test("schema 185 recovers original launch ownership across slot reuse without re
     ALTER TABLE workflow_submissions DROP COLUMN owner_note_key;
     INSERT INTO sdk_sessions(id,agent,agent_session_id,cwd,task_id,status,created_at,updated_at)
       VALUES ('first','codex','first-note','/repo','original','exited',1,2),
-             ('second','codex','next-note','/repo','unrelated','running',3,4);
+             ('second','codex','next-note','/repo','unrelated','running',3,4),
+             ('sdk:early','codex',NULL,'/repo','early-task','exited',1,4),
+             ('sdk:later','codex','eventual-note','/repo','later-task','exited',1,4),
+             ('ambiguous','codex',NULL,'/repo','one','exited',1,4),
+             ('third','codex','ambiguous','/repo','two','exited',1,4);
     INSERT INTO session_launch_work_units VALUES ('first-note','original-unit',1), ('next-note','other-unit',3);
     INSERT INTO workflow_bindings(id,workflow_version_id,note_key,session_id,session_cwd,trigger_mode,delivery_mode,state,max_repair_rounds,created_at,updated_at)
       VALUES ('lost','v','first-note',NULL,'/repo','manual','preview','orphaned',5,1,2),
+             ('early','v','sdk:early',NULL,'/repo','manual','preview','orphaned',5,1,2),
+             ('later','v','sdk:later',NULL,'/repo','manual','preview','orphaned',5,1,2),
+             ('collision','v','ambiguous',NULL,'/repo','manual','preview','orphaned',5,1,2),
              ('unknown','v','unknown-note',NULL,'/repo','manual','preview','orphaned',5,1,2),
              ('moved','v','next-note','second','/repo','manual','preview','active',5,1,4);
     INSERT INTO workflow_runs(id,binding_id,workflow_version_id,status,current_phase,max_repair_rounds,trigger_source,trigger_key,started_at,updated_at)
@@ -36,6 +43,9 @@ test("schema 185 recovers original launch ownership across slot reuse without re
   const upgraded = openDb();
   assert.deepEqual(upgraded.prepare(`SELECT id,owner_task_id,owner_work_unit_id,last_session_id
     FROM workflow_bindings ORDER BY id`).all().map(row => Object.values(row)), [
+    ["collision", null, null, null],
+    ["early", "early-task", null, "sdk:early"],
+    ["later", "later-task", null, "sdk:later"],
     ["lost", "original", "original-unit", "first"],
     ["moved", "original", "original-unit", null],
     ["unknown", null, null, null],

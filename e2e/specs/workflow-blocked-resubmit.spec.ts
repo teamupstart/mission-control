@@ -284,7 +284,9 @@ test("Bind workflow excludes a reused slot and opens only a verified recovery fo
   await expect(recovery).toContainText("Submit fresh evidence");
   await shoot(recovery, "05-reattach-only");
   await recovery.getByRole("button", { name: "Reattach only" }).click();
+  await expect(recovery).toBeHidden();
   await expect(dashboard.locator("header.wf-run-head")).toContainText("will not restart automatically");
   await expect(dashboard.locator(".wf-run-timeline")).toContainText("via dashboard");
+  await shoot(dashboard.locator("header.wf-run-head"), "06-reattached-run");
   expect((await api<{ submissions: unknown[] }>(daemon, path)).submissions).toHaveLength(1);
 });

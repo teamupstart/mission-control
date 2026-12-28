@@ -16,7 +16,7 @@ const home = tempDir("mission-judge-spend-");
 process.env.MISSION_HOME = home;
 
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
-const { closeDb, deleteAppConfig, openDb, recordAutomationUsage } = await import("../src/server/db.ts");
+const { closeDb, deleteAppConfig, openDb, recordAutomationUsage, replaceSessionWorkEpisode } = await import("../src/server/db.ts");
 const { reportLlmSpend, setLlmSpendSink } = await import("../src/server/llm/spend.ts");
 const { recordSpendReport } = await import("../src/server/spend-ledger.ts");
 const { WorkflowEngine } = await import("../src/server/workflows/engine.ts");
@@ -118,6 +118,27 @@ test(`a judge that retries once and says ${verdict} records two runs and one ver
     workflow_run_id: `run-${id}`, round: 1, attempt_id: attempt.id, judge_key: "persona-1",
     judge_name: "Careful judge", job: null, verdict: index === 1 ? verdict : null, call_id: call.id,
   })));
+});
+
+test("a judge of a session with no task still records the session's pull request", async () => {
+  const id = "no-task";
+  const prUrl = "https://github.com/example/repo/pull/7";
+  const store = seed(id, "/repo", graph());
+  replaceSessionWorkEpisode({
+    episodeId: "episode-1", sessionId: `session-${id}`, agentSessionId: "agent-1", branch: "work", prUrl,
+    prHeadSha: null, mergedAt: null, promptedAt: null, awaitingAgentRebind: false, rebindFromTranscriptPath: null,
+    startedAt: 1, updatedAt: 1,
+  });
+  const engine = new WorkflowEngine(store, () => {}, { runnerFor: () => reportingRunner([pass]), resolveExecution: execution });
+  engine.start();
+  engine.activateSubmission(`submission-${id}`);
+  await finished(id, store);
+  await engine.stop();
+  assert.deepEqual(contexts().map((row) => [row.task_id, row.pr_url, row.verdict]), [[null, prUrl, "pass"]]);
+
+  // Another checkout's review must not claim the pull request of the session's own.
+  openDb().prepare("UPDATE workflow_bindings SET repo_root = '/other' WHERE id = ?").run(`binding-${id}`);
+  assert.equal(store.spendLinks(store.getRun(`run-${id}`)!, 1).prUrl, undefined);
 });
 
 test("a correction that continues the judge's conversation is charged to its own call, with the verdict", async () => {

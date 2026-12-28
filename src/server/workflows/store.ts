@@ -246,7 +246,7 @@ import type { SessionIntentGuard, ThinkingLevel } from "@shared/types.ts";
 import { LLM_RUNNER_IDS } from "@shared/llm.ts";
 import {
   consumePromptedGeneration, getInspectorPr, openDb, primaryRepoPrForTask, readCodeRabbit,
-  retainWorkflowOperatorAnswers, setSpendVerdict, taskIdForSession, workEpisodeRepoPrsForTask,
+  retainWorkflowOperatorAnswers, sessionWorkEpisodeFor, setSpendVerdict, taskIdForSession, workEpisodeRepoPrsForTask,
   workflowDecisionRecordingOrder,
 } from "../db.ts";
 import { BUILTIN_PERSONAS } from "./builtin-personas.ts";
@@ -5650,9 +5650,11 @@ export class WorkflowStore {
     const binding = this.getBinding(run.bindingId);
     const taskId = binding?.sessionId ? taskIdForSession(binding.sessionId) : null;
     const pinned = run.inspectorPrKey ? getInspectorPr(run.inspectorPrKey)?.url : undefined;
-    const observed = !taskId ? undefined : binding?.repoRoot
-      ? workEpisodeRepoPrsForTask(taskId).find((pr) => pr.repoRoot === binding.repoRoot)?.prUrl
-      : primaryRepoPrForTask(taskId).prUrl;
+    // Only a task records pull requests for a second checkout. The session's own is on its episode.
+    const observed = binding?.repoRoot
+      ? taskId && workEpisodeRepoPrsForTask(taskId).find((pr) => pr.repoRoot === binding.repoRoot)?.prUrl
+      : taskId ? primaryRepoPrForTask(taskId).prUrl
+        : binding?.sessionId && sessionWorkEpisodeFor(binding.sessionId)?.prUrl;
     const prUrl = pinned ?? observed;
     const workflowId = this.resolvePinnedVersion(run.workflowVersionId, "workflow_id",
       (row) => String(row.workflow_id), (version) => version.workflowId);

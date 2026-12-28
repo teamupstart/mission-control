@@ -272,7 +272,7 @@ export type PostReviewRepairVerdict =
     };
 
 /**
- * Whether a workflow's Pull Request action may publish a repair pushed after its review.
+ * Whether downstream workflow stages can consume a repair pushed after review.
  *
  * `restart_workflow` asks for every repair to be reviewed again, so it never may.
  */
@@ -707,8 +707,9 @@ function selectInitialPushIndex(
   return firstAtOrAfter;
 }
 
-/** Establish publication independently of whether any subsequent change was reviewed. */
-export function verifyInitialPublication(input: Omit<PostReviewRepairProofInput, "inspectorTriggers" | "expectedPublishedTreeOid">) {
+type PublicationProofInput = Omit<PostReviewRepairProofInput, "inspectorTriggers" | "expectedPublishedTreeOid">;
+
+function verifyPublicationTarget(input: PublicationProofInput) {
   if (!Number.isFinite(input.observedAt) || input.observedAt < input.minimumObservedAt) {
     return reject("stale_or_missing_proof", "Post-review repair proof is older than the current gate observation.");
   }
@@ -746,6 +747,14 @@ export function verifyInitialPublication(input: Omit<PostReviewRepairProofInput,
   if (input.expectedBaseSha && pr.baseSha !== input.expectedBaseSha) {
     return reject("base_changed", "Pull request base commit does not match the reviewed base.");
   }
+  return null;
+}
+
+/** Establish publication independently of whether any subsequent change was reviewed. */
+export function verifyInitialPublication(input: PublicationProofInput) {
+  const error = verifyPublicationTarget(input);
+  if (error) return error;
+  const { pr } = input;
   if (pr.createdAt === null || !Number.isFinite(pr.createdAt)) {
     return reject("stale_or_missing_proof", "Pull request creation time could not be verified.");
   }
@@ -782,7 +791,28 @@ export function verifyInitialPublication(input: Omit<PostReviewRepairProofInput,
   return { kind: "published" as const, chain, startIdx, initialHeadSha, baseSha: pr.baseSha ?? null, observedAt: input.observedAt };
 }
 
-/** Only a gate that needs the later head should attribute the pushes after publication. */
+/**
+ * A completed final action already proved the opening. The gate still needs fresh
+ * proof of the current head, base, checks and review threads on that same PR.
+ */
+export function verifyInspectorHead(input: Omit<PostReviewRepairProofInput, "inspectorTriggers">,
+  openingHeadSha: string): PostReviewRepairVerdict {
+  const error = verifyPublicationTarget(input);
+  if (error) return error;
+  const { pr } = input;
+  if (!pr.baseSha || !pr.headTreeOid || !FULL_SHA.test(pr.headTreeOid)) {
+    return reject("stale_or_missing_proof", "The current pull request base or tree is unavailable.");
+  }
+  if (input.expectedPublishedTreeOid && pr.headTreeOid !== input.expectedPublishedTreeOid) {
+    return reject("head_changed", "Pull request head tree does not match the captured continuation tree.");
+  }
+  if (pr.headSha === openingHeadSha && pr.headTreeOid !== input.reviewedTreeOid) {
+    return reject("head_changed", "The opening commit no longer matches its verified tree.");
+  }
+  return verifiedHead(input, openingHeadSha, pr.headTreeOid, []);
+}
+
+/** A downstream consumer without a verified final publication still needs attribution. */
 export function verifyPostReviewRepairProof(input: PostReviewRepairProofInput): PostReviewRepairVerdict {
   const initial = verifyInitialPublication(input);
   if (initial.kind === "rejected") return initial;
@@ -991,6 +1021,12 @@ export function verifyPostReviewRepairProof(input: PostReviewRepairProofInput): 
     return reject("unproven_initial_match", "Published head differs from the reviewed tree without any subsequent repair push.");
   }
 
+  return verifiedHead(input, initialHeadSha, headTreeOid, repairChain);
+}
+
+function verifiedHead(input: PublicationProofInput, initialHeadSha: string, headTreeOid: string,
+  repairChain: Extract<PostReviewRepairVerdict, { kind: "accepted" }>["repairChain"]): PostReviewRepairVerdict {
+  const { pr } = input;
   const inspectorStatus: PostReviewRepairRemoteInspectorStatus = input.remoteInspectorStatus ?? {
     threadsVerified: false,
     openThreadCount: null,
@@ -1309,6 +1345,8 @@ async function readCommitEvidenceBatch(
 export interface ReadPostReviewRepairEvidenceInput {
   /** A final publication needs only the tree originally pushed, never later checks or comments. */
   initialOnly?: boolean;
+  /** A verified publication receipt already covers the opening and its history. */
+  currentOnly?: boolean;
   cwd: string | null;
   prUrl: string;
   expectedHeadSha: string;
@@ -1468,11 +1506,8 @@ function sameRefUpdates(
 }
 
 /**
- * Read fresh GitHub PR metadata, branch push activity, and per-commit trees/CI failures
- * for Option 2 post-review repair verification. Re-reads live PR metadata and CI after
- * branch activity and commit evidence finish so retargets, new pushes, closures, or
- * restarted CI checks cannot slip past an earlier snapshot. Returns null on unavailable
- * or unreadable remote proof so callers fail closed.
+ * Read the opening tree, the current Inspector head, or the full attribution chain.
+ * Confirm PR identity after async reads. Unavailable evidence stays retryable.
  */
 export async function readPostReviewRepairEvidence(
   input: ReadPostReviewRepairEvidenceInput,
@@ -1489,50 +1524,52 @@ export async function readPostReviewRepairEvidence(
     return { observedAt: initialObservedAt, pr, refUpdates: [], commits: new Map() };
   }
 
-  const activity = await readBranchRefActivity(input.cwd, snapshot.headRepository, `refs/heads/${snapshot.headRefName}`);
-  if (!activity) return null;
-
-  const deliverySec = Math.floor(input.actionDeliveredAt / 1_000) * 1_000;
-  const isNewPr = snapshot.createdAt !== null && snapshot.createdAt >= deliverySec;
-  const walked = walkContiguousPushChain(
-    activity.updates,
-    `refs/heads/${snapshot.headRefName}`,
-    input.expectedHeadSha,
-    deliverySec,
-    snapshot.createdAt ?? deliverySec,
-    isNewPr,
-    activity.truncated,
-  );
-  if (!walked.ok) {
-    return {
-      observedAt: initialObservedAt,
-      pr,
-      refUpdates: activity.updates,
-      refUpdatesTruncated: activity.truncated,
-      commits: new Map(),
-    };
-  }
-  if (input.initialOnly) {
-    const index = selectInitialPushIndex(walked.chain, snapshot.createdAt ?? deliverySec, input.actionDeliveredAt);
-    const sha = walked.chain[index]?.after;
-    const commits = new Map<string, PostReviewRepairCommitEvidence>();
-    if (sha) {
-      const result = await run(ghBin(), ["api", "--hostname", "github.com", `repos/${owner}/${repo}/git/commits/${sha}`],
-        { cwd: input.cwd ?? undefined, timeoutMs: GH_TIMEOUT_MS });
-      if (result.code !== 0 || result.overflowed || result.outcomeUnknown) return null;
-      try {
-        const commit = z.object({ sha: z.literal(sha), tree: z.object({ sha: z.string().regex(FULL_SHA) }) })
-          .parse(JSON.parse(result.stdout));
-        commits.set(sha, { oid: sha, treeOid: commit.tree.sha, ciFailures: [] });
-      } catch { return null; }
+  const activity = input.currentOnly ? null : await readBranchRefActivity(input.cwd, snapshot.headRepository, `refs/heads/${snapshot.headRefName}`);
+  if (!input.currentOnly && !activity) return null;
+  let shas = [snapshot.headSha];
+  if (activity) {
+    const deliverySec = Math.floor(input.actionDeliveredAt / 1_000) * 1_000;
+    const isNewPr = snapshot.createdAt !== null && snapshot.createdAt >= deliverySec;
+    const walked = walkContiguousPushChain(
+      activity.updates,
+      `refs/heads/${snapshot.headRefName}`,
+      input.expectedHeadSha,
+      deliverySec,
+      snapshot.createdAt ?? deliverySec,
+      isNewPr,
+      activity.truncated,
+    );
+    if (!walked.ok) {
+      return {
+        observedAt: initialObservedAt,
+        pr,
+        refUpdates: activity.updates,
+        refUpdatesTruncated: activity.truncated,
+        commits: new Map(),
+      };
     }
-    const confirmation = await fetchPr(input.cwd, owner, repo, number);
-    if (!confirmation.ok || !confirmation.value) return null;
-    const confirmed = toRemotePr(parsed.key, confirmation.value);
-    if (sameRemotePrIdentity(pr, confirmed).changed) return null;
-    return { observedAt: Date.now(), pr: confirmed, refUpdates: activity.updates, refUpdatesTruncated: activity.truncated, commits };
+    if (input.initialOnly) {
+      const index = selectInitialPushIndex(walked.chain, snapshot.createdAt ?? deliverySec, input.actionDeliveredAt);
+      const sha = walked.chain[index]?.after;
+      const commits = new Map<string, PostReviewRepairCommitEvidence>();
+      if (sha) {
+        const result = await run(ghBin(), ["api", "--hostname", "github.com", `repos/${owner}/${repo}/git/commits/${sha}`],
+          { cwd: input.cwd ?? undefined, timeoutMs: GH_TIMEOUT_MS });
+        if (result.code !== 0 || result.overflowed || result.outcomeUnknown) return null;
+        try {
+          const commit = z.object({ sha: z.literal(sha), tree: z.object({ sha: z.string().regex(FULL_SHA) }) })
+            .parse(JSON.parse(result.stdout));
+          commits.set(sha, { oid: sha, treeOid: commit.tree.sha, ciFailures: [] });
+        } catch { return null; }
+      }
+      const confirmation = await fetchPr(input.cwd, owner, repo, number);
+      if (!confirmation.ok || !confirmation.value) return null;
+      const confirmed = toRemotePr(parsed.key, confirmation.value);
+      if (sameRemotePrIdentity(pr, confirmed).changed) return null;
+      return { observedAt: Date.now(), pr: confirmed, refUpdates: activity.updates, refUpdatesTruncated: activity.truncated, commits };
+    }
+    shas = walked.chain.map((update) => update.after);
   }
-  const shas = walked.chain.map((update) => update.after);
   const batch = await readCommitEvidenceBatch(input.cwd, owner, repo, number, shas);
   if (!batch) return null;
   await hydrateOriginatingWorkflowRunPrs(input.cwd, `${owner}/${repo}`, number, shas.slice(0, -1), batch.commits);
@@ -1604,9 +1641,11 @@ export async function readPostReviewRepairEvidence(
     observedAt = threadReadObservedAt;
   }
   // Confirm branch ref activity did not advance and revert to the same tip during verification.
-  const confirmActivity = await readBranchRefActivity(input.cwd, snapshot.headRepository, `refs/heads/${snapshot.headRefName}`);
-  if (!confirmActivity || confirmActivity.truncated !== activity.truncated || !sameRefUpdates(activity.updates, confirmActivity.updates)) {
-    return null;
+  if (activity) {
+    const confirmActivity = await readBranchRefActivity(input.cwd, snapshot.headRepository, `refs/heads/${snapshot.headRefName}`);
+    if (!confirmActivity || confirmActivity.truncated !== activity.truncated || !sameRefUpdates(activity.updates, confirmActivity.updates)) {
+      return null;
+    }
   }
   const threadsVerified = threadRead !== null && batch.viewerLogin !== null;
   const allThreads = threadRead?.threads ?? [];
@@ -1650,8 +1689,8 @@ export async function readPostReviewRepairEvidence(
   return {
     observedAt,
     pr: freshPr,
-    refUpdates: activity.updates,
-    refUpdatesTruncated: activity.truncated,
+    refUpdates: activity?.updates ?? [],
+    refUpdatesTruncated: activity?.truncated,
     commits: batch.commits,
     remoteInspectorTriggers,
     remoteCleanReviewTimes: batch.remoteCleanReviewTimes,

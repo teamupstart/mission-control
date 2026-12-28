@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { isArchiveRepoSlot } from "./archives.ts";
 
+/** One description of the review boundary for Runs and the publisher's PR note. */
+export function unreviewedPushNote(opening: string, latest: string): string {
+  const through = opening === latest ? "" : ` through ${latest.slice(0, 12)}`;
+  return `Changes after ${opening.slice(0, 12)}${through} are unreviewed by Personas.`;
+}
+
 export const PULL_REQUEST_WRITING_VERSION = 1;
 export const PULL_REQUEST_WRITING_MAX_BYTES = 16 * 1024;
 const encoder = new TextEncoder();

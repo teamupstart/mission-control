@@ -28,6 +28,7 @@ const {
   "POST /api/worktrees/inbox-cleanup/preview": cleanupPreview,
   "POST /api/worktrees/inbox-cleanup/recheck": cleanupRecheck,
   "POST /api/worktrees/inbox-cleanup/retry": cleanupRetry,
+  "POST /api/worktrees/inbox-cleanup/snooze": cleanupSnooze,
   "POST /api/worktrees/inbox-cleanup/execute": cleanupExecute,
   "POST /api/task-sources/:id/sync/resolve": bulkSyncResolve,
   "POST /mcp/work-streams/create": createWorkStream,
@@ -88,6 +89,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   assert.equal(cleanupPreview, '403 {"error":"forbidden"}');
   assert.equal(cleanupRecheck, '403 {"error":"forbidden"}');
   assert.equal(cleanupRetry, '403 {"error":"forbidden"}');
+  assert.equal(cleanupSnooze, '403 {"error":"forbidden"}');
   assert.equal(cleanupExecute, '403 {"error":"forbidden"}');
   assert.equal(bulkSyncResolve, '404 {"error":"This feature is disabled.","feature":"task-source-sync-review"}');
   assert.equal(createWorkStream, '401 {"error":"unauthorized"}');
@@ -360,6 +362,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Inbox worktree cleanup Q&A (Phase 3) adds POST /api/worktrees/inbox-cleanup/question (403 off-loopback)
   // and registers `worktree-cleanup-qa` in GET /api/llm/status under `automatic-worktree-cleanup`.
   // Workflow cards add workflowRuns to GET /api/ui/config and workflow-run to POST /api/attention/snoozes.
+  // Dismissing worktree cleanup for a period adds `worktree-cleanup` to the rules POST /api/attention/snoozes lists.
   // Actionable worktree cleanup Phase 4 adds `inbox.categories.worktreeCleanup` (default true) to GET /api/ui/config.
   // The Remote Control phone inbox adds POST /mcp/remote-inbox/list and /answer (401 without the token).
   // Focused Inbox Phase 5 adds `inbox.automaticSummaries: true` to GET /api/ui/config.
@@ -386,7 +389,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // lists in its 400 body (no new route).
   // Resizing the session rail adds `sessionRailWidth: null` to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "c2feadc927b032aa2bfaf032f3cbe38c2d1637470c9a99b1da4f3f9c515eb681");
+    "199a6758df16b7c21a99f86b3f23c3b8d8255d25e2ab348590a457f8f65df521");
 });
 
 function sourceFiles(dir: string): string[] {

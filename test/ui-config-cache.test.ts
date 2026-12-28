@@ -89,8 +89,9 @@ test("nothing stored anywhere reads as the shipped defaults", () => {
   // The drawer, floating: residents leave the fleet for an install that never chose.
   assert.equal(config.residentPlacement, "drawer");
   assert.equal(config.residentDrawerPinned, false);
-  // The rail every earlier build drew: open.
+  // The rail every earlier build drew: open, at the layout's default width.
   assert.equal(config.sessionRailFolded, false);
+  assert.equal(config.sessionRailWidth, null);
   assert.equal(config.blockedPlacement, "needs-you");
   assert.equal(config.blockedFrameCollapsed, false);
   // NOT empty. `worktree` is a card item no card drew before; `workflowDetails` and
@@ -193,6 +194,8 @@ test("a written cache round-trips", () => {
     collapsedBoardColumns: ["backlog", "attention"],
     // Folded, the non-default, so only a copied field round-trips it.
     sessionRailFolded: true,
+    // Custom dragged width, off its null default.
+    sessionRailWidth: 420,
     // Non-empty, both: the shipped bar hides and minimizes nothing.
     hiddenTopbarItems: ["cost", "feedback"],
     compactTopbarItems: ["fleet", "foreman"],
@@ -255,6 +258,7 @@ test("a written cache round-trips", () => {
   assert.equal(config.conversationRailCollapsed, true);
   assert.deepEqual(config.collapsedBoardColumns, ["backlog", "attention"]);
   assert.equal(config.sessionRailFolded, true);
+  assert.equal(config.sessionRailWidth, 420);
   assert.deepEqual(config.voice, { confirmation: "toast", indicators: ["topbar", "edge"] });
   assert.deepEqual(config.hiddenTopbarItems, ["cost", "feedback"]);
   assert.deepEqual(config.compactTopbarItems, ["fleet", "foreman"]);

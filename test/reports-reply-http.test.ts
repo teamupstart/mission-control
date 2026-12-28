@@ -1,9 +1,11 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
-import type { ReportItem } from "../src/shared/reports.ts";
+import { CONVERSATION_TEXT_MAX_LENGTH } from "../src/shared/protocol.ts";
+import { REPORT_LIMITS, type ReportItem } from "../src/shared/reports.ts";
 import type { PendingTurn } from "../src/shared/types.ts";
 import { unexpectedActiveSdkDelivery } from "./helpers/pending-turn-sender.ts";
+import { mkLargestReport } from "./helpers/report-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // `POST /api/reports/:id/reply`, as the report card reaches it.
@@ -106,6 +108,19 @@ test("a reply to a live session is queued as the operator's message naming the r
   assert.equal(read.readBy, "reply");
   assert.ok(read.readAt !== null);
   assert.equal(f.registry.reportsToRead().some((r) => r.id === report.id), false, "it left to read");
+});
+
+test("the largest report, brief and reply together are queued whole", async () => {
+  const f = setup();
+  const largest = mkLargestReport();
+  const report = await f.reports.post(f.registry.getSession(f.session.id)!, largest);
+  const words = "r".repeat(REPORT_LIMITS.body);
+  const answered = await f.reply(report.id, words);
+  assert.equal(answered.status, 200, JSON.stringify(answered.body));
+  const { text } = answered.body.pendingTurn as PendingTurn;
+  for (const part of [...Object.values(largest.brief), largest.body, words]) assert.ok(text.includes(part!));
+  // The composer route's own limit, far above what a report can restate.
+  assert.ok(text.length < CONVERSATION_TEXT_MAX_LENGTH / 5, `${text.length} characters`);
 });
 
 test("a reply to a busy session is queued behind its turn, and the report is read all the same", async () => {

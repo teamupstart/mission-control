@@ -1,3 +1,4 @@
+import { unreviewedPushNote } from "@shared/pull-request-writing.ts";
 import { WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_STAGE_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { ArrowLeft, ArrowRight, X } from "lucide-react";
 import { Icon } from "../components/Icon.tsx";
@@ -27,6 +28,7 @@ import type {
   WorkflowDelivery,
   WorkflowHumanDecision,
   WorkflowCheckOutcome,
+  WorkflowCheckSlot,
   WorkflowCommandArtifactDescriptor,
   WorkflowCommandOutputPage,
   WorkflowExternalSource,
@@ -366,7 +368,12 @@ function EvidenceList({ evidence }: { evidence: EvidenceRef[] }): React.JSX.Elem
  * entitled to, and the four labels are unchanged.
  */
 const checkChip = (outcome: WorkflowCheckOutcome): PipelineStatus =>
-  checkStatus(outcome.status === "failed" ? "fail" : "pass", outcome.status, hasUnverifiedWarning(outcome));
+  checkStatus(
+    outcome.status === "failed" ? "fail" : "pass",
+    outcome.status,
+    hasUnverifiedWarning(outcome),
+    outcome.slot,
+  );
 
 interface RetainedOutputState {
   text: string;
@@ -654,6 +661,11 @@ function SessionActionCard({
                 : "The turn finished, and the fresh evidence the stages below it review was captured."
               : attemptStateLabel(attempt.state)}
       </p>
+      {proven?.expectedHeadOid && proven.unreviewedHeadOid && (
+        <p className="wf-run-notice" role="status">
+          {unreviewedPushNote(proven.expectedHeadOid, proven.unreviewedHeadOid)}
+        </p>
+      )}
       {blocked && <ErrorLine raw={blocked.detail} />}
       {warnings.map((warning) => (
         <p
@@ -862,7 +874,7 @@ export type WorklistItem =
   | { kind: "change"; key: string; row: ChangeWorklistRow }
   | { kind: "check"; key: string; attempt: WorkflowNodeAttempt; outcome: WorkflowCheckOutcome }
   | { kind: "verdict"; key: string; attempt: WorkflowNodeAttempt; verdict: PersonaVerdict }
-  | { kind: "attempt"; key: string; attempt: WorkflowNodeAttempt; name: string };
+  | { kind: "attempt"; key: string; attempt: WorkflowNodeAttempt; name: string; checkSlot?: WorkflowCheckSlot | null };
 
 export type WorklistSegment = "blocking" | "passed" | "archive";
 
@@ -1116,7 +1128,9 @@ function WorklistRailRow({
           lines: [item.verdict.summary],
         };
       case "attempt": {
-        const status = reviewerStatus(item.attempt.state);
+        const status = item.checkSlot
+          ? checkStatus(item.attempt.state, null, false, item.checkSlot)
+          : reviewerStatus(item.attempt.state);
         return {
           chip: { label: status.label, tone: status.tone },
           title: item.name,
@@ -1252,6 +1266,12 @@ export function runWorklistSegments(
   const unmodelledFailures = verdicts.filter(({ attempt, verdict }) =>
     verdict.verdict === "fail" && !raisedInViewedRound.has(attempt.nodeId));
 
+  const checkSlots = new Map<string, WorkflowCheckSlot>(
+    (detail.version?.graph.nodes ?? [])
+      .filter((node): node is Extract<typeof node, { kind: "check" }> => node.kind === "check")
+      .map((node) => [node.id, node.slot]),
+  );
+
   const blocking: WorklistItem[] = [
     ...checks
       .filter(({ outcome }) => outcome.status === "failed")
@@ -1275,6 +1295,7 @@ export function runWorklistSegments(
         key: attemptKey(attempt),
         attempt,
         name: attempt.persona?.name ?? nameOfNode(attempt.nodeId) ?? "Reviewer",
+        checkSlot: checkSlots.get(attempt.nodeId) ?? null,
       })),
     ...open.map((row): WorklistItem => ({ kind: "change", key: changeKey(row), row })),
     ...unmodelledFailures.map(({ attempt, verdict }): WorklistItem => ({
@@ -1318,6 +1339,7 @@ export function runWorklistSegments(
       key: attemptKey(attempt),
       attempt,
       name: attempt.persona?.name ?? nameOfNode(attempt.nodeId) ?? "Reviewer",
+      checkSlot: checkSlots.get(attempt.nodeId) ?? null,
     }));
   const archive: WorklistItem[] = [
     ...archived.map((row): WorklistItem => ({ kind: "change", key: changeKey(row), row })),
@@ -3488,6 +3510,11 @@ function CompletionPane({
       {gate && (
         <>
           <p className="wf-run-sentence">{inspectorGateSentence(detail)}</p>
+          {gate.state.postReviewRepair && (
+            <p className="wf-run-notice" role="status">
+              {unreviewedPushNote(gate.state.postReviewRepair.initialPushHeadSha, gate.state.postReviewRepair.verifiedHeadSha)}
+            </p>
+          )}
           {local && (
             <section aria-label="Local Inspector review">
               <h5 className="wf-run-subhead">Local Inspector findings</h5>

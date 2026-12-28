@@ -247,6 +247,13 @@ export const WORK_STREAMS_FLAG_ID = "work-streams" as const;
 
 /** Settings > Cost gains a Dashboard tab. The cost summary behind it is kept whatever this says. */
 export const COST_DASHBOARD_FLAG_ID = "cost-dashboard" as const;
+/**
+ * The one owner of the Report briefs preview's id. While it and `focused-inbox` are on, new
+ * sessions' `post_report` requires a `brief` the agent writes (what happened, what the operator
+ * needs to do, one warning), and the inbox shows that brief, or the text as written, in place of
+ * the extracted Caveats and References boxes. Off, a stored brief is kept and never drawn.
+ */
+export const REPORT_BRIEFS_FLAG_ID = "report-briefs" as const;
 
 export const FEATURE_FLAGS = [
   {
@@ -324,7 +331,7 @@ export const FEATURE_FLAGS = [
   {
     id: FOCUSED_INBOX_FLAG_ID,
     label: "Focused Inbox",
-    description: "Control Inbox volume and written detail in one place, with concise previews for Replies and Reports and matching Report writing guidance for new sessions.",
+    description: "Inbox volume and written detail in one place, with previews of Replies and Reports and matching Report guidance.",
     stage: "default-on",
     sessionSetting: "Only the operator can enable Focused Inbox because it changes Report writing guidance for future sessions.",
     keywords: ["inbox", "focused", "written detail", "concise", "detailed", "reports", "replies", "quiet", "noise"],
@@ -480,9 +487,9 @@ export const FEATURE_FLAGS = [
   {
     id: WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
     label: "Worktree cleanup recovery",
-    description: "Save files or delete a completed task’s checkout from Inbox. Dismiss individual cases and reopen them in Worktrees.",
+    description: "Save or delete completed tasks’ checkouts from Inbox. Dismiss cases for a set time and reopen them in Worktrees.",
     stage: "preview",
-    sessionSetting: "Requires automatic worktree cleanup. Save and Delete each act on a single verified checkout.",
+    sessionSetting: "Requires automatic worktree cleanup. Delete can cover every selected or listed checkout that is verified.",
     keywords: ["worktrees", "cleanup", "dismiss", "recovery", "inbox"],
   },
   {
@@ -716,9 +723,8 @@ export const FEATURE_FLAGS = [
     id: VOICE_INBOX_REPLIES_FLAG,
     label: "Voice replies in the inbox",
     description:
-      "File the written reply to a voice request in a Replies section of the inbox when it was not fully spoken. Each Reply can be played, marked read and muted per agent, " +
-      "answered with a reply or followed up with a new task as a report is, " +
-      "and its stored text is deleted after the retention you choose. Requires Spoken inbox announcements.",
+      "File a voice request's written reply in the inbox when it was not fully spoken. Play it, mark it read, mute its agent, " +
+      "answer it or start a follow-up task. Its text is deleted after the retention you choose. Requires Spoken inbox announcements.",
     stage: "default-on",
     sessionSetting: "Controls whether written replies to voice requests are stored and filed in the inbox on this workstation.",
     keywords: ["voice", "replies", "inbox", "retention", "spoken", "reply", "written reply", "mark read", "play", "follow-up"],
@@ -872,6 +878,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["cost", "spend", "dashboard", "pull request", "pr", "model", "effort", "judge", "workflow", "breakdown", "usage"],
+  },
+  {
+    id: REPORT_BRIEFS_FLAG_ID,
+    label: "Report briefs",
+    description: "Reports open on a brief their agent writes; Replies show as written. Needs Focused Inbox.",
+    stage: "preview",
+    sessionSetting: "Operator only: it changes what new sessions must send with a report.",
+    keywords: ["inbox", "report", "reports", "brief", "summary", "caveats", "references", "preview", "replies"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

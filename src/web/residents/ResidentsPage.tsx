@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import {
   isSystemResident,
+  residentModelDisplay,
   type ResidentProfile,
   type ResidentProfileRevision,
   type ResidentRunSummary,
@@ -39,7 +40,7 @@ export function residentProfileFact(profile: ResidentProfile, personas: readonly
   return [
     personaId === "" ? "no Persona" : persona?.name ?? "missing Persona",
     AGENT_IDENTITY[profile.settings.execution.agent].label,
-    profile.settings.execution.model ?? "default model",
+    residentModelDisplay(profile.settings.execution.model) ?? "default model",
   ].join(" · ");
 }
 

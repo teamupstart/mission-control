@@ -7,8 +7,10 @@ import { withOverlayHost } from "./helpers/overlay-host.ts";
 import { DispatchLayer } from "../src/web/components/DispatchModal.tsx";
 import { dispatchOpeningProblem, resolveDispatchOpening } from "../src/web/lib/dispatch-mode.ts";
 import { blankResidentDraft, residentDraftProblem } from "../src/web/residents/ResidentProfileEditor.tsx";
+import { residentFallbackSummary } from "../src/web/residents/ResidentFallbackFields.tsx";
 import { residentProfileFact } from "../src/web/residents/ResidentsPage.tsx";
 import { RESIDENT_EDITOR_SECTIONS } from "../src/web/residents/editor-sections.tsx";
+import { resolveResidentModelCatalog, shippedModelCatalogs } from "../src/web/model-catalog.tsx";
 import { BUILTIN_PERSONAS } from "../src/server/workflows/builtin-personas.ts";
 import { personaView } from "../src/server/workflows/personas.ts";
 import {
@@ -323,4 +325,58 @@ test("the Persona field keeps a built-in that an operator Persona of the same na
   assert.doesNotMatch(render("gone"), /in the Library/);
   assert.doesNotMatch(render(""), /in the Library/);
   assert.match(render("gone"), /<option value="gone" disabled="" selected="">A Persona that no longer exists<\/option>/);
+});
+
+test("Resident model pickers and summaries show that Claude family choices follow the latest", () => {
+  const shipped = shippedModelCatalogs();
+  const resolved = resolveResidentModelCatalog(shipped.claude, "claude", "sonnet");
+  assert.equal(resolved.retained, null, "family alias is a first-class option, not retained");
+  assert.deepEqual(
+    resolved.choices.slice(0, 4).map(({ id, label, hint, contextWindow }) => ({ id, label, hint, contextWindow })),
+    [
+      { id: "fable", label: "Fable (latest)", hint: "follows latest Fable (currently Fable 5.1)", contextWindow: null },
+      { id: "opus", label: "Opus (latest)", hint: "follows latest Opus (currently Opus 5.6)", contextWindow: 1_000_000 },
+      { id: "sonnet", label: "Sonnet (latest)", hint: "follows latest Sonnet (currently Sonnet 5.6)", contextWindow: 1_000_000 },
+      { id: "haiku", label: "Haiku (latest)", hint: "follows latest Haiku (currently Haiku 5.5)", contextWindow: null },
+    ],
+  );
+  // When live discovery reports a newer model, the family choice's hint updates automatically.
+  const withNewer = resolveResidentModelCatalog(
+    {
+      ...shipped.claude,
+      choices: [
+        { id: "claude-sonnet-5-7", label: "Sonnet 5.7", hint: "newest Sonnet", provider: null, contextWindow: 1_000_000, reasoning: true, inputModes: ["text", "image"] },
+        ...shipped.claude.choices,
+      ],
+    },
+    "claude",
+    "sonnet",
+  );
+  assert.equal(withNewer.choices.find((c) => c.id === "sonnet")?.hint, "follows latest Sonnet (currently Sonnet 5.7)");
+
+  // Profile rail, launch summary, fallback summary, and editor all label family aliases as latest.
+  const familyProfile = profile("sonnet", null);
+  familyProfile.settings = { ...familyProfile.settings, execution: { ...familyProfile.settings.execution, model: "sonnet" } };
+  assert.match(residentProfileFact(familyProfile, []), /Claude Code · Sonnet \(latest\)$/);
+  assert.match(residentLaunchSummary(familyProfile.settings, "Reviewer", "Claude Code"), /Claude Code · Sonnet \(latest\)/);
+  assert.equal(
+    residentFallbackSummary({ agent: "claude", model: "opus", effort: "high", triggers: ["provider-exhausted"], returnPolicy: "next-wake" }),
+    "Claude Code · Opus (latest)",
+  );
+  const pinnedProfile = profile("pinned", null);
+  pinnedProfile.settings = { ...pinnedProfile.settings, execution: { ...pinnedProfile.settings.execution, model: "claude-sonnet-5-5" } };
+  assert.match(residentProfileFact(pinnedProfile, []), /Claude Code · claude-sonnet-5-5$/);
+
+  const execution = RESIDENT_EDITOR_SECTIONS.find((entry) => entry.id === "execution")!;
+  const html = renderToStaticMarkup(createElement(execution.Body, {
+    draft: familyProfile.settings,
+    update: () => {},
+    changeHarness: () => {},
+    personas: [],
+    disabled: false,
+  }));
+  assert.match(html, /<option value="sonnet" selected="">Sonnet \(latest\) - follows latest Sonnet \(currently Sonnet 5\.6\)<\/option>/);
+  assert.match(html, /<option value="opus">Opus \(latest\) - follows latest Opus \(currently Opus 5\.6\)<\/option>/);
+  assert.match(html, /<option value="haiku">Haiku \(latest\) - follows latest Haiku \(currently Haiku 5\.5\)<\/option>/);
+  assert.match(html, /<option value="fable">Fable \(latest\) - follows latest Fable \(currently Fable 5\.1\)<\/option>/);
 });

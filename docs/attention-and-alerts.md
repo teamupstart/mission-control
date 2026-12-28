@@ -53,22 +53,23 @@ obligation:
    [category](#inbox-categories), because the session cannot take another turn until someone
    changes what it sends. See [When a launch would not fit](residents.md#when-a-launch-would-not-fit).
 10. **Stuck finalizations** - a promotion that stopped on an error.
-11. **Worktree cleanup** - one live table, grouped by next step, covering every worktree [automatic worktree cleanup](worktrees-and-checks.md#operator-attention)
+11. **Worktree cleanup** - one live table covering every worktree [automatic worktree cleanup](worktrees-and-checks.md#operator-attention)
    skipped because only you can decide (dirty checkouts, unpushed commits, quarantined slots,
    ownerless leftovers, unknown-repository folders, or stuck holding entries). Counts `1` in
    **to answer** while issues remain and no read-only Q&A investigation is in flight, and
    auto-withdraws as soon as the last item is resolved.
    With [Worktree cleanup recovery](worktrees-and-checks.md#cleanup-recovery-preview) enabled,
-   **Dismiss** hides just the displayed cases. Choose **Dismiss for now** on a row or use
-   **Dismiss selected** for a subset. The Inbox and desktop count one ask while any case is visible and zero when
-   all are hidden. **Show in Inbox** in Settings > Worktrees reverses a dismissal. The Inbox
+   each worktree is one line that says what deleting it would cost. **Select all** ticks them.
+   **Check selected** looks again and changes nothing. **Delete all** and **Delete selected**
+   delete the finished tasks' worktrees at once, ignored files included, without a backup or undo.
+   They skip the rest and say why. **Dismiss** hides the whole card and **Dismiss selected** a subset, for 1 day,
+   3 days, 1 week or 1 month whatever changes, or until something changes. The Inbox and desktop count one ask while any case is visible and zero when
+   all are hidden. Settings > Worktrees > Cleanup cases reverses a dismissal. The Inbox
    category can still hide the whole group.
-   A completed task with one verified checkout can offer **Save files & free slot**
+   Open a line for **Save files & free slot**
    (or **Save files & remove worktree** for one-off Git) and **Delete worktree**.
-   Both act immediately on that row. Delete discards ignored files too, without a backup.
-   Other cases can show **Force remove selected…** separately from the ordinary check, including on its
-   first failure. On current shared storage it stays disabled. Review each path and its
-   blocker in Worktrees. A restart or a lost response never triggers a force retry.
+   **Force remove selected…** appears only where the storage can guarantee a safe removal, which
+   no current storage does. A restart or a lost response never triggers a force retry.
    Temporary checks show the next time, remaining attempts, **Retry now** and
    **Stop retries**. Receipt changes refresh the existing case across windows.
    Countdown ticks create no events. Dismissal stops future checks and keeps
@@ -244,7 +245,7 @@ runs:
   busy turn, echoed and captured the same way, and it counts toward the agent's Goal. It names the
   report it answers and restates it, then gives your words:
   "Reply to your report 'Build failure diagnosed' (r-42), posted 12 minutes ago", the report's
-  title and body, then what you wrote. The outbox accepting it marks the report read. If the
+  title, its brief if it has one, and its body, then what you wrote. The outbox accepting it marks the report read. If the
   agent replaces the report while you are writing, the new version takes its place on screen
   and keeps your words; a reply to a version that was replaced or already read is refused. A
   session that cannot take the message refuses it, and the report stays in **to read**. A
@@ -657,7 +658,7 @@ back only when it reports something new, and what counts as new depends on the r
 | Stuck | a different rule fires, what it found changes (another open task, a different number of open queue items, a new round or status of the parked run, a different number of unpushed commits), or the session moved and then stalled again, or Foreman escalated again, even with the same words; minutes passing do not count |
 | Did not fit | the provider refuses another turn as too long |
 | Stuck finalizations | the finalization stops on a different error |
-| Worktree cleanup | In the recovery preview, a new case appears, you reopen a case, or a dismissed case meets the [rules for a new occurrence](worktrees-and-checks.md#when-a-dismissed-cleanup-case-returns). With the preview off, a new flagged worktree arrives, a skip reason or cleanable state changes, or a read-only Q&A answer returns |
+| Worktree cleanup | Dismissed for a period in the recovery preview, only when that period ends. Dismissed until something changes, a new case appears, you reopen a case, or a dismissed case meets the [rules for a new occurrence](worktrees-and-checks.md#when-a-dismissed-cleanup-case-returns). With the preview off, a new flagged worktree arrives, a skip reason or cleanable state changes, or a read-only Q&A answer returns |
 
 A question's own **Dismiss**, on its card, is a different button: it resolves the question and
 tells the agent it was dismissed. The row's **Dismiss** hides the questions from the inbox and
@@ -848,6 +849,19 @@ To turn it off, use **Settings > Feature flags > Advanced**.
   (omitting either section when empty), and labels the overflow behind **Show full text** /
   **Show preview** for that reading only. Originals are never rewritten and expanding or collapsing
   never marks an item read.
+- **Report briefs (preview).** With **Report briefs** (`report-briefs`) on in **Settings > Feature
+  flags**, the cards stop picking sentences out of the text, and the **Caveats** and
+  **References** boxes are gone. A report opens on the brief its agent wrote: what happened, then
+  **For you** (what you have to do, or **Nothing needed.**), then **Watch out** when something
+  would change what you do next. Links sit in the line they belong to. **Full report** opens the
+  whole report under the brief. A report without a brief (an older one, a Mission Control notice,
+  or one from a session started before you turned this on) and a single Reply show their own text
+  in order, clipped at about 14 lines with **Show the rest**. The list row leads with **For you**,
+  then what happened, then the opening of the text. Conversation cards that combine several
+  Replies are unchanged, and none of this marks anything read. **Written detail** then sets only
+  the length of list rows, the grouped conversation summaries and the writing guidance. Turn it off to
+  get the previous previews back at once; briefs already posted are kept. How an agent
+  supplies one is in [Agent reports](sessions.md#agent-reports).
 - **Future Report guidance.** Written detail also supplies matching writing-style guidance for
   future Reports while preserving your custom posting instructions; see
   [Agent reports](sessions.md#agent-reports) for the precedence, budget, and startup timing

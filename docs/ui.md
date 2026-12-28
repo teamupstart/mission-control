@@ -992,6 +992,22 @@ again, to unfold.
 - A folded strip counts sessions but does not list them. When a session starts waiting on
   you, the **Needs you** count appears or goes up and pulses, so the fold never hides it.
 
+### Resizing the session rail
+
+Drag the boundary between the open session rail and the detail pane left or right to give the
+rail or the conversation more room.
+
+- It works on every rail beside a detail: the **Console** rail and the **Board** drill-in rail
+  (both the focused column and **Show all sessions in sidebar**). Because they are one rail,
+  they share one persisted width (`app_config.ui.sessionRailWidth`), which survives reloads and
+  folding/unfolding.
+- Width clamps between 200px and 720px while preserving at least 440px for the detail pane.
+  If a saved width no longer fits after shrinking the window, it yields to keep the detail
+  readable without discarding the saved preference for when space returns.
+- Focus the divider and press <kbd>←</kbd> or <kbd>→</kbd> to step by 16px (hold
+  <kbd>⇧</kbd> for 48px), <kbd>Home</kbd> or <kbd>End</kbd> for the bounds, or double-click the
+  divider to return to each layout's default width.
+
 **Settings → Display → Residents → Where residents live** sits beside it. **Drawer**, the
 default, keeps residents off the Board columns and the Console rail, in a drawer on the right
 edge; **Board and Console** draws them in the fleet with every other session. It applies live and

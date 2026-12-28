@@ -39,6 +39,7 @@ import { formatChord } from "../src/shared/keyboard-chords.ts";
 import { FEATURE_FLAGS } from "../src/shared/feature-flag-registry.ts";
 import { SETTINGS_CATEGORIES, SETTINGS_GROUPS, settingsCategoryFlag, settingsCategoryInBuild } from "../src/shared/settings-registry.ts";
 import { BUILTIN_RESIDENTS } from "../src/server/residents/builtin-residents.ts";
+import { isClaudeModelFamily } from "../src/shared/model.ts";
 import { residentProfileFlag } from "../src/shared/residents.ts";
 import { missionRouteHash, type MissionRoute } from "../src/web/workflows/useWorkflowRoute.ts";
 
@@ -330,7 +331,9 @@ function renderResidents(): string {
     const control = settings.authority.controlOtherSessions ? " Can control other sessions once your desktop Launch click grants it." : "";
     const flag = residentProfileFlag(id);
     const gate = flag ? ` Offered only with the \`${flag}\` flag on.` : "";
-    return `- **${settings.identity.name}** (\`${id}\`): ${cell(settings.identity.description)}${call} Runs ${settings.execution.agent} \`${settings.execution.model}\`. ${loop}${control}${gate}`;
+    const model = settings.execution.model;
+    const modelText = isClaudeModelFamily(model) ? `\`${model}\` (latest)` : `\`${model}\``;
+    return `- **${settings.identity.name}** (\`${id}\`): ${cell(settings.identity.description)}${call} Runs ${settings.execution.agent} ${modelText}. ${loop}${control}${gate}`;
   });
   return [
     "Mission Control ships these resident profiles. Launch one from Residents (`#/residents`); edit a copy with **Duplicate to edit**, because built-ins cannot be edited.",

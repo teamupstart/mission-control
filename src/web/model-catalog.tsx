@@ -11,7 +11,13 @@ import { FACTORY_DROID_PREVIEW_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID } from "@shar
 import { useFeatureFlag } from "./useFeatureFlag.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
-import { HARNESS_MODEL_CATALOG, modelLabel } from "@shared/model.ts";
+import {
+  HARNESS_FAMILY_MODEL_CHOICES,
+  HARNESS_MODEL_CATALOG,
+  isClaudeModelFamily,
+  modelLabel,
+  newestClaudeFamilyModel,
+} from "@shared/model.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
 import type {
   HarnessModelCatalog,
@@ -207,6 +213,35 @@ export function resolveHarnessModelCatalog(
     ungrouped,
     retained,
   };
+}
+
+/**
+ * Merge a harness's family-latest choices ahead of its pinned versions for Resident model pickers.
+ * Each family choice states that it follows the latest release and names the newest version in the
+ * current catalog when one is known.
+ */
+export function resolveResidentModelCatalog(
+  catalog: HarnessModelCatalog,
+  agent: AgentType,
+  current?: string | null,
+): ResolvedHarnessModelCatalog {
+  const families = HARNESS_FAMILY_MODEL_CHOICES[agent];
+  if (!families || families.length === 0) return resolveHarnessModelCatalog(catalog, current);
+  const catalogIds = catalog.choices.map((choice) => choice.id);
+  const byId = new Map(catalog.choices.map((choice) => [choice.id, choice]));
+  const familyChoices: HarnessModelCatalogChoice[] = families.map((choice) => {
+    const newest = isClaudeModelFamily(choice.id) ? newestClaudeFamilyModel(catalogIds, choice.id) : undefined;
+    const newestChoice = newest ? byId.get(newest) : undefined;
+    const newestLabel = newest ? modelLabel(newest) : null;
+    return {
+      ...choice,
+      hint: newestLabel ? `${choice.hint} (currently ${newestLabel})` : choice.hint,
+      contextWindow: newestChoice?.contextWindow ?? choice.contextWindow,
+      reasoning: newestChoice?.reasoning ?? choice.reasoning,
+      inputModes: newestChoice?.inputModes ?? choice.inputModes,
+    };
+  });
+  return resolveHarnessModelCatalog({ ...catalog, choices: [...familyChoices, ...catalog.choices] }, current);
 }
 
 interface ModelCatalogContextValue {

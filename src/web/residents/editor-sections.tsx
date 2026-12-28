@@ -25,6 +25,7 @@ import {
   residentLoops,
   residentMarkerColor,
   residentMcpRefKey,
+  residentModelDisplay,
   residentRemoteControlOffered,
   residentRemoteControlOn,
   type ResidentAgent,
@@ -40,7 +41,7 @@ import { missionRouteHash } from "../workflows/useWorkflowRoute.ts";
 import { AttachedRepoChips } from "../components/AttachedRepoChips.tsx";
 import { RepoCombobox } from "../components/RepoCombobox.tsx";
 import { fetchRepos } from "../lib/api.ts";
-import { ModelCatalogNotice, ModelCatalogOptions, useHarnessModelCatalogs } from "../model-catalog.tsx";
+import { ModelCatalogNotice, ModelCatalogOptions, resolveResidentModelCatalog, useHarnessModelCatalogs } from "../model-catalog.tsx";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { REMOTE_CONTROL_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { SpokenNameField } from "../components/SpokenNameField.tsx";
@@ -301,7 +302,7 @@ function InstructionsSection({ draft, update, disabled }: ResidentEditorSectionP
 
 function ExecutionSection({ draft, update, changeHarness, useMcpDefault, disabled, spendUnavailable }: ResidentEditorSectionProps): React.JSX.Element {
   const { agent, model, effort } = draft.execution;
-  const { resolve: resolveModels } = useHarnessModelCatalogs();
+  const { snapshot: modelCatalogSnapshot } = useHarnessModelCatalogs();
   const levels = capabilitiesFor(agent).effort?.levels ?? [];
   const [pendingHarness, setPendingHarness] = useState<ResidentAgent | null>(null);
   // A preview harness is offered only while its flag is on, but a saved choice stays listed.
@@ -339,7 +340,7 @@ function ExecutionSection({ draft, update, changeHarness, useMcpDefault, disable
       </label>
       <label className="field">
         <span className="field-label">Model</span>
-        <Tooltip label="The model this resident launches with; the harness default when unset">
+        <Tooltip label="The model this resident launches with; a family choice follows the latest release, and unset uses the harness default">
           <select
             className="field-input"
             id="resident-model"
@@ -350,7 +351,7 @@ function ExecutionSection({ draft, update, changeHarness, useMcpDefault, disable
             onChange={(event) => update("execution", { ...draft.execution, model: event.target.value || null })}
           >
             <option value="">harness default</option>
-            <ModelCatalogOptions catalog={resolveModels(agent, model ?? "")}
+            <ModelCatalogOptions catalog={resolveResidentModelCatalog(modelCatalogSnapshot.catalogs[agent], agent, model ?? "")}
               optionSuffix={(choice) => !residentLoops(draft.loop) || residentModelSpendAvailable(agent, choice.id) ? null : "spend cap unavailable"} />
           </select>
         </Tooltip>
@@ -469,7 +470,7 @@ function ResidentBoardPreview({ draft }: { draft: ResidentProfileRevision }): Re
         </span>
         <strong className="resident-board-preview-name">{draft.identity.name.trim() || "New resident"}</strong>
         <span className="resident-board-preview-meta">
-          {AGENT_IDENTITY[execution.agent].label} · {execution.model ?? "harness default"}
+          {AGENT_IDENTITY[execution.agent].label} · {residentModelDisplay(execution.model) ?? "harness default"}
         </span>
       </div>
       {neighbour}

@@ -60,7 +60,7 @@ test("Sidekick ships out of the box, read-only, answering to Sidekick, and its c
   // No flag was switched on: Sidekick is listed under Built-in on a fresh install.
   const builtinRow = rail.getByRole("button").filter({ hasText: BUILTIN }).filter({ hasText: "built-in" });
   await expect(builtinRow).toHaveCount(1);
-  await expect(builtinRow).toContainText(`${BUILTIN} · Claude Code · claude-sonnet-5-5`);
+  await expect(builtinRow).toContainText(`${BUILTIN} · Claude Code · Sonnet (latest)`);
 
   await builtinRow.click();
   const shipped = page.getByRole("region", { name: `Resident profile ${BUILTIN}` });
@@ -253,7 +253,7 @@ test("an operator Persona that already held the name Sidekick leaves the built-i
   await page.goto(`${daemon.baseURL}/#/residents`);
   const rail = page.getByRole("complementary", { name: "Resident profiles" });
   const builtinRow = rail.getByRole("button").filter({ hasText: BUILTIN }).filter({ hasText: "built-in" });
-  await expect(builtinRow).toContainText(`${BUILTIN} · Claude Code · claude-sonnet-5-5`);
+  await expect(builtinRow).toContainText(`${BUILTIN} · Claude Code · Sonnet (latest)`);
   await builtinRow.click();
   const shipped = page.getByRole("region", { name: `Resident profile ${BUILTIN}` });
   const persona = shipped.getByRole("combobox", { name: "Persona" });

@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44957 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44953 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -745,10 +745,10 @@ the picker is waiting for the reply to its play request.
 
 Mission Control ships these resident profiles. Launch one from Residents (\`#/residents\`); edit a copy with **Duplicate to edit**, because built-ins cannot be edited.
 
-- **Agent Shepherd** (\`builtin:agent-shepherd\`): Keeps your agents moving along and passes critical decisions through to you. Reference name "Shepherd". Runs claude \`claude-sonnet-5-5\`. Loops on its own schedule, with a $40 spend cap per rolling 24 hours. Can control other sessions once your desktop Launch click grants it.
-- **Bug Fix Inspector** (\`builtin:bug-fix-inspector\`): An optional resident that helps improve Mission Control over time. It checks logs, sessions, and workflows for bugs affecting users. Launching this resident asks it to prepare GitHub issue drafts for confirmed defects on its first and scheduled passes. You approve each issue before publication. Reference name "Bugfix". Runs claude \`claude-sonnet-5-5\`. Loops on its own schedule, with a $20 spend cap per rolling 24 hours. Offered only with the \`bug-fix-inspector\` flag on.
-- **Copilot** (\`builtin:copilot\`): Mission Control's built-in guide. Answers "how do I" questions about Mission Control, cites the docs it answers from, and teaches rather than manages. Reference name "Copilot". Runs claude \`claude-sonnet-5-5\`. Loops on its own schedule, with a $10 spend cap per rolling 24 hours.
-- **Sidekick** (\`builtin:sidekick\`): The project manager on call. Knows what work is in progress and what is in the backlog, and helps the operator plan and schedule new work. Reference name "Sidekick". Runs claude \`claude-sonnet-5-5\`. On call: acts only when you talk to it after its opening turn, so no iteration or spend cap applies. A copy you put on a loop keeps its $40 spend cap per rolling 24 hours. Can control other sessions once your desktop Launch click grants it.
+- **Agent Shepherd** (\`builtin:agent-shepherd\`): Keeps your agents moving along and passes critical decisions through to you. Reference name "Shepherd". Runs claude \`sonnet\` (latest). Loops on its own schedule, with a $40 spend cap per rolling 24 hours. Can control other sessions once your desktop Launch click grants it.
+- **Bug Fix Inspector** (\`builtin:bug-fix-inspector\`): An optional resident that helps improve Mission Control over time. It checks logs, sessions, and workflows for bugs affecting users. Launching this resident asks it to prepare GitHub issue drafts for confirmed defects on its first and scheduled passes. You approve each issue before publication. Reference name "Bugfix". Runs claude \`sonnet\` (latest). Loops on its own schedule, with a $20 spend cap per rolling 24 hours. Offered only with the \`bug-fix-inspector\` flag on.
+- **Copilot** (\`builtin:copilot\`): Mission Control's built-in guide. Answers "how do I" questions about Mission Control, cites the docs it answers from, and teaches rather than manages. Reference name "Copilot". Runs claude \`sonnet\` (latest). Loops on its own schedule, with a $10 spend cap per rolling 24 hours.
+- **Sidekick** (\`builtin:sidekick\`): The project manager on call. Knows what work is in progress and what is in the backlog, and helps the operator plan and schedule new work. Reference name "Sidekick". Runs claude \`sonnet\` (latest). On call: acts only when you talk to it after its opening turn, so no iteration or spend cap applies. A copy you put on a loop keeps its $40 spend cap per rolling 24 hours. Can control other sessions once your desktop Launch click grants it.
 
 ## Running residents
 
@@ -1433,7 +1433,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`ensemble-live-review\`|Live review for ensemble winners|default-on|Start a Live workflow on the winning session after you confirm the winner in Ensemble.|
 |\`enterprise-packages\`|Enterprise package recommendations|preview|Show your organization’s recommended packages and installation guides under each coding agent in Setup.|
 |\`factory-droid-preview\`|Factory Droid preview|opt-in preview|Show local CLI and API key readiness in Settings > Setup. Does not enable dispatch.|
-|\`focused-inbox\`|Focused Inbox|default-on|Control Inbox volume and written detail in one place, with concise previews for Replies and Reports and matching Report writing guidance for new sessions.|
+|\`focused-inbox\`|Focused Inbox|default-on|Inbox volume and written detail in one place, with previews of Replies and Reports and matching Report guidance.|
 |\`foreman-workflow-auto-submit\`|Unstarted workflow notices|preview|When a session's Foreman Complete workflow has not started after its work finished, show a Stuck row in the inbox and the same state on the bind chip, naming the workflow and the cause, with Submit now (or Accept intent and start workflow) to start it in one click.|
 |\`gemini-integration\`|Gemini via Antigravity CLI|default-on|Enable Gemini sessions, run on Google's Antigravity CLI (agy), across Setup, Harnesses, Dispatch, and backlog pickers.|
 |\`github-kind-mapping-editor\`|GitHub task kind mapping editor|preview|Show the Advanced editor for GitHub issue label rules in Task sources. Each source keeps using its saved mapping when the editor is hidden.|
@@ -1457,6 +1457,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`relayed-goal-amendments\`|Relayed Goal amendments|default-on|Confirm a change to an implementation session's Goal from the attention inbox.|
 |\`remote-control\`|Remote Control|preview|Turn Remote Control on for a running Claude Agent SDK session, so you can open and steer it from claude.ai/code and the Claude phone app. Each switch-on asks you to confirm. Claude terminal sessions get a Send /remote-control button.|
 |\`repo-setup\`|Agent setup prompts|preview|Turn on agent setup prompts: a check for each repository's AGENTS.md and memory index, offered in the new-task form and above the Claude Code prompt, with Start (which files the setup task), Not now and Never.|
+|\`report-briefs\`|Report briefs|preview|Reports open on a brief their agent writes; Replies show as written. Needs Focused Inbox.|
 |\`repository-clone\`|Clone repositories from GitHub|default-on|Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry.|
 |\`resident-card-names\`|Resident names on cards|default-on|Offer a Display setting that shows a resident's profile name on its board card beside the call sign it answers to.|
 |\`resident-loop-settings\`|Resident loop settings|default-on|Expose resident active hours and wake cadence to session settings. Apply saved schedule edits to live residents.|
@@ -1477,7 +1478,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`voice-custom-words\`|Voice custom words|default-on|Teach voice the words it mishears. In Settings > Voice > Names & routing, add a word and what voice wrote instead, such as "MySQL: my sequel", and voice writes the word in dictation, routed messages and the live preview. Only whole words you list are replaced, never sound-alikes. The list stays on this machine.|
 |\`voice-first-preview-hold\`|Voice first-preview hold|default-on|In Always-on listening, wait until a phrase holds 300 ms of voiced audio before showing its first live words, so room noise and typing stop flashing words like "Okay" or "Mm-hmm". What is sent, and to whom, is unchanged. Applies to the macOS listener.|
 |\`voice-form-fill\`|Voice form fill|opt-in preview|Requires Voice addressing. Say “Dispatch”, “Inbox” or “Settings” outside an editor. You can also open visible pages by voice. On pauses, model providers can receive your speech, task description, labels, kind, repository choices, selected model and effort, selected questions, options, draft answers and visible setting names. Navigation never sends setting values or submits a form. Voice recognizes the opening keyword and complete standalone send commands locally. If you pause before finishing a send command, a provider may receive the partial speech. Inferred sends show a two-second countdown you can stop.|
-|\`voice-inbox-replies\`|Voice replies in the inbox|default-on|File the written reply to a voice request in a Replies section of the inbox when it was not fully spoken. Each Reply can be played, marked read and muted per agent, answered with a reply or followed up with a new task as a report is, and its stored text is deleted after the retention you choose. Requires Spoken inbox announcements.|
+|\`voice-inbox-replies\`|Voice replies in the inbox|default-on|File a voice request's written reply in the inbox when it was not fully spoken. Play it, mark it read, mute its agent, answer it or start a follow-up task. Its text is deleted after the retention you choose. Requires Spoken inbox announcements.|
 |\`voice-local-holds\`|Direct push-to-talk|default-on|Open and close the macOS microphone directly from the desktop shortcut while Push-to-talk is armed.|
 |\`voice-prefix-recovery\`|Voice prefix recovery|default-on|Look for the call sign in the first five words, not only the first: "Yeah. Sidekick, check the build." goes to Sidekick and the stray "Yeah." is dropped. A name that only sounds close asks who it is for. A push-to-talk hold with no name asks you to pick a recipient instead of dropping your words. Speech that names an agent in its first five words can be sent to it; the cancel countdown still applies.|
 |\`voice-speaker-overlay\`|Speaker overlay|default-on|Show who is speaking in the top right of the dashboard. Turn on live captions in Voice settings to see the spoken words. Requires Spoken inbox announcements.|
@@ -1492,7 +1493,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`workflow-mcp-authoring\`|Workflow authoring through MCP|preview|Let sessions read and write the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, dry-run validation, and direct edits to workflow drafts, Personas nothing uses and custom Session Actions, each audited on the session. The workflow builder also shows non-blocking warnings and a read-only Repair resumption setting.|
 |\`workflow-persona-model-fallback\`|Workflow Persona model fallback|default-on|Continue a Persona review on Codex when Claude reaches its account usage limit.|
 |\`workflow-session-recovery\`|Workflow recovery from sessions|default-on|When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.|
-|\`worktree-cleanup-recovery\`|Worktree cleanup recovery|preview|Save files or delete a completed task’s checkout from Inbox. Dismiss individual cases and reopen them in Worktrees.|
+|\`worktree-cleanup-recovery\`|Worktree cleanup recovery|preview|Save or delete completed tasks’ checkouts from Inbox. Dismiss cases for a set time and reopen them in Worktrees.|
 |\`worktrees-split-view\`|Simpler Worktrees settings|preview|Tabs, search and plain-language actions in Settings > Worktrees.|
 
 ## How do I: recipes
@@ -1906,4 +1907,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "355702e2fb7a2323f9b03ae1356f11f83d20d1d59205061140e8aef283dfc073";
+export const COPILOT_DIGEST_HASH = "cf53225416f95d61b833e45914599f156b99192fba54dc7de56116c424581236";

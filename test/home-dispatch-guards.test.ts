@@ -27,6 +27,7 @@ const {
   "POST /api/worktrees/inbox-cleanup/preview": cleanupPreview,
   "POST /api/worktrees/inbox-cleanup/recheck": cleanupRecheck,
   "POST /api/worktrees/inbox-cleanup/retry": cleanupRetry,
+  "POST /api/worktrees/inbox-cleanup/snooze": cleanupSnooze,
   "POST /api/worktrees/inbox-cleanup/execute": cleanupExecute,
   "POST /api/task-sources/:id/sync/resolve": bulkSyncResolve,
   "POST /mcp/work-streams/create": createWorkStream,
@@ -85,6 +86,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   assert.equal(cleanupPreview, '403 {"error":"forbidden"}');
   assert.equal(cleanupRecheck, '403 {"error":"forbidden"}');
   assert.equal(cleanupRetry, '403 {"error":"forbidden"}');
+  assert.equal(cleanupSnooze, '403 {"error":"forbidden"}');
   assert.equal(cleanupExecute, '403 {"error":"forbidden"}');
   assert.equal(bulkSyncResolve, '404 {"error":"This feature is disabled.","feature":"task-source-sync-review"}');
   assert.equal(createWorkStream, '401 {"error":"unauthorized"}');
@@ -359,6 +361,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Inbox worktree cleanup Q&A (Phase 3) adds POST /api/worktrees/inbox-cleanup/question (403 off-loopback)
   // and registers `worktree-cleanup-qa` in GET /api/llm/status under `automatic-worktree-cleanup`.
   // Workflow cards add workflowRuns to GET /api/ui/config and workflow-run to POST /api/attention/snoozes.
+  // Dismissing worktree cleanup for a period adds `worktree-cleanup` to the rules POST /api/attention/snoozes lists.
   // Actionable worktree cleanup Phase 4 adds `inbox.categories.worktreeCleanup` (default true) to GET /api/ui/config.
   // The Remote Control phone inbox adds POST /mcp/remote-inbox/list and /answer (401 without the token).
   // Focused Inbox Phase 5 adds `inbox.automaticSummaries: true` to GET /api/ui/config.
@@ -383,9 +386,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // default model reported in GET /api/foreman/status (triage) and GET /api/llm/status.
   // Recording background jobs adds the eight `job:*` roles to the accepted roles POST /api/usage/automation
   // lists in its 400 body (no new route).
-  // The cost dashboard's seven routes answer 404 with their preview off.
+  // The cost dashboard's seven routes answer 404 with their preview off, and resizing the
+  // session rail adds `sessionRailWidth: null` to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "f79ceba1242f364dd50799c155ed6995630bd1420ee9b59829730be6f3cb5c6f");
+    "34ae7ebad78f63fa968a4eb635f3b10e9abe67fe93e480775f503671d713c119");
 });
 
 function sourceFiles(dir: string): string[] {

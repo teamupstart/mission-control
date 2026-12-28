@@ -26,7 +26,9 @@ import { reportAuthorLabel, reportToRead, type ReportItem } from "../reports.ts"
 import type { VoiceReplyItem } from "../voice-replies.ts";
 import { legacyStallFingerprint, type ObservedStall, type Stall } from "../stall.ts";
 import { openLaunchFailureGroups, type LaunchFailureGroup } from "../launch-failure.ts";
-import { caseDismissed, cleanupCaseKey, type WorktreeCleanupAttentionState } from "../worktree-automatic-cleanup.ts";
+import {
+  caseDismissed, CLEANUP_CARD_ITEM_ID, cleanupCaseKey, cleanupSnoozedUntil, type WorktreeCleanupAttentionState,
+} from "../worktree-automatic-cleanup.ts";
 import { stateDisplay, type StateDisplay } from "./tone.ts";
 import { asQuestionAgent, pausedResidentSessionIds, stoppedOnQuestions } from "./questions.ts";
 import { inboxCategoryOn, type InboxCategories, type InboxCategory } from "./categories.ts";
@@ -544,7 +546,8 @@ export interface AttentionInput {
   /**
    * Active Stuck snoozes by item id (`stuck:<sessionId>`), read under `inboxRules` only. A Stuck
    * row is held back while its stall's rule equals the snoozed `rule` and `now < until`; a stall
-   * under any other rule shows the row at once.
+   * under any other rule shows the row at once. Worktree cleanup dismissed for a period is held
+   * back here too (`cleanupSnoozedUntil`), with or without `inboxRules`.
    */
   snoozes?: ReadonlyMap<string, { rule: string; until: number }>;
   /**
@@ -1168,12 +1171,16 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   // consolidated row while at least one issue is flagged and no Q&A investigation is in flight.
   const cleanup = input.worktreeCleanupAttention;
   const worktreeCleanup = cleanup?.capability === "inspect"
-    ? { ...cleanup, issues: cleanup.issues.filter(issue => issue.recovery && !caseDismissed(issue.recovery, dismissed)) }
+    ? { ...cleanup, issues: cleanup.issues.filter(issue => issue.recovery && !caseDismissed(issue.recovery, dismissed) &&
+        cleanupSnoozedUntil(cleanupCaseKey(issue.recovery).itemId, input.snoozes, input.now) === null) }
     : cleanup;
-  if (worktreeCleanup && worktreeCleanup.issues.length > 0 && worktreeCleanup.pendingQuestion === null) {
+  // Dismissed for a period, the card stays away for all of it, whatever is flagged meanwhile.
+  const cardSnoozed = cleanup?.capability === "inspect" &&
+    cleanupSnoozedUntil(CLEANUP_CARD_ITEM_ID, input.snoozes, input.now) !== null;
+  if (!cardSnoozed && worktreeCleanup && worktreeCleanup.issues.length > 0 && worktreeCleanup.pendingQuestion === null) {
     items.push({
       kind: "worktree_cleanup",
-      id: "worktree-cleanup",
+      id: CLEANUP_CARD_ITEM_ID,
       state: worktreeCleanup,
     });
   }

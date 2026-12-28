@@ -641,7 +641,8 @@ export function ReplyGroupCard({
     );
   }
 
-  const summary = buildReplyGroupLocalSummary(replies, writtenDetail);
+  // Two or more replies here, and only a lone reply's list row depends on `asWritten`.
+  const summary = buildReplyGroupLocalSummary(replies, writtenDetail, false);
   const snapshotToken = replyBatchSnapshotToken(groupKey, replies);
   const aiSummary = automaticSummaries
     ? (controls.aiSummaryFor?.(groupKey, snapshotToken, writtenDetail) ?? null)

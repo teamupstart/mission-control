@@ -35,7 +35,7 @@ test("a usage limit moves Copilot to GPT-6.1 Terra and an operator request creat
   await page.reload();
   await page.getByRole("button", { name: "Open Copilot", exact: true }).click();
   const console = copilotRegion(page);
-  await expect(console.getByText("Sonnet 5.5", { exact: true })).toBeVisible();
+  await expect(console.getByText("Sonnet 5.6", { exact: true })).toBeVisible();
 
   // Claude reports its usage limit: the run ends, and a new one starts on the fallback, launched
   // only because Codex opened its thread read-only with no network.

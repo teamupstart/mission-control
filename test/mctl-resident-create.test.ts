@@ -297,6 +297,20 @@ test("6. a model of the chosen provider, with an effort, is sent by its stable v
   assert.deepEqual(d.sent[0]!.execution, { agent: "codex", model: model.slug, effort: provider.efforts[0] });
 });
 
+test("6b. a Claude family alias is accepted for Claude residents and refused for another provider", async () => {
+  const d = daemon();
+  const ok = await run(d, ["Doc Gardener", "--persona", "architect", "--agent", "claude", "--model", "sonnet"]);
+  assert.equal(ok.code, 0, ok.err);
+  assert.deepEqual(d.sent[0]!.execution, { agent: "claude", model: "sonnet" });
+  assert.match(ok.out, /Model\s+Sonnet \(latest\)/);
+
+  const bad = daemon();
+  const refused = await run(bad, ["Doc Gardener", "--persona", "architect", "--agent", "codex", "--model", "sonnet"]);
+  assert.equal(refused.code, 2);
+  assert.match(refused.err, /belongs to .*claude.*not/i);
+  assert.deepEqual(bad.sent, []);
+});
+
 test("7. --json prints only the created profile, which validates against the shared schema", async () => {
   const d = daemon();
   const r = await run(d, ["Doc Gardener", "--persona", "architect", "--json"]);

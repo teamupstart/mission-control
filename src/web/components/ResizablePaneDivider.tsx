@@ -19,28 +19,54 @@ export function ResizablePaneDivider({
   leadingPaneRef,
   label,
   widthProperty,
+  className,
   minLeadingWidth = 140,
   minLeadingWidthProperty,
+  maxLeadingWidth,
   minTrailingWidth = 320,
+  overlay = false,
+  value,
+  onCommit,
 }: {
   containerRef: React.RefObject<HTMLElement | null>;
   leadingPaneRef: React.RefObject<HTMLElement | null>;
   label: string;
   widthProperty: `--${string}`;
+  className?: string;
   minLeadingWidth?: number;
   /** A responsive CSS length on the container that overrides the numeric fallback. */
   minLeadingWidthProperty?: `--${string}`;
+  /** Optional upper bound on the leading pane width, in addition to the trailing floor. */
+  maxLeadingWidth?: number;
   minTrailingWidth?: number;
+  /** True when the divider overlays the existing border and occupies zero layout width. */
+  overlay?: boolean;
+  /** Optional persisted width (`null` = layout default). Omit for local-only state. */
+  value?: number | null;
+  /** Called when a drag, keyboard adjustment, or double-click reset commits a width. */
+  onCommit?: (width: number | null) => void;
 }): React.JSX.Element {
   const dividerRef = useRef<HTMLDivElement>(null);
-  const appliedWidth = useRef<number | null>(null);
-  const drag = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
+  const desiredWidth = useRef<number | null>(value ?? null);
+  const drag = useRef<{
+    pointerId: number;
+    startX: number;
+    startWidth: number;
+    moved: boolean;
+    lastWidth: number | null;
+  } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [metrics, setMetrics] = useState<DividerMetrics>({
     width: minLeadingWidth,
     min: minLeadingWidth,
     max: minLeadingWidth,
   });
+
+  const updateMetrics = useCallback((next: DividerMetrics): void => {
+    setMetrics((prev) =>
+      prev.width === next.width && prev.min === next.min && prev.max === next.max ? prev : next,
+    );
+  }, []);
 
   const normalMinimum = useCallback((): number => {
     const container = containerRef.current;
@@ -53,57 +79,101 @@ export function ResizablePaneDivider({
 
   const bounds = useCallback((): { min: number; max: number } => {
     const containerWidth = containerRef.current?.getBoundingClientRect().width ?? 0;
-    const dividerWidth = dividerRef.current?.getBoundingClientRect().width ?? 0;
-    const max = Math.max(0, containerWidth - minTrailingWidth - dividerWidth);
+    const dividerFootprint = overlay ? 0 : (dividerRef.current?.getBoundingClientRect().width ?? 0);
+    const availableMax = Math.max(0, containerWidth - minTrailingWidth - dividerFootprint);
+    const max = maxLeadingWidth !== undefined ? Math.min(maxLeadingWidth, availableMax) : availableMax;
     return { min: Math.min(normalMinimum(), max), max };
-  }, [containerRef, minTrailingWidth, normalMinimum]);
+  }, [containerRef, maxLeadingWidth, minTrailingWidth, normalMinimum, overlay]);
 
-  const applyWidth = useCallback((requested: number): void => {
+  const applyWidth = useCallback((requested: number): number | null => {
     const container = containerRef.current;
-    if (!container) return;
+    if (!container || container.getBoundingClientRect().width <= 0) return null;
     const { min, max } = bounds();
     const width = Math.round(Math.min(max, Math.max(min, requested)));
-    container.style.setProperty(widthProperty, `${width}px`);
-    appliedWidth.current = width;
-    setMetrics({ width, min: Math.round(min), max: Math.round(max) });
-  }, [bounds, containerRef, widthProperty]);
+    const cssValue = `${width}px`;
+    if (container.style.getPropertyValue(widthProperty) !== cssValue) {
+      container.style.setProperty(widthProperty, cssValue);
+    }
+    updateMetrics({ width, min: Math.round(min), max: Math.round(max) });
+    return width;
+  }, [bounds, containerRef, updateMetrics, widthProperty]);
+
+  const measureDefault = useCallback((): void => {
+    const container = containerRef.current;
+    const leadingPane = leadingPaneRef.current;
+    if (!container || !leadingPane || container.getBoundingClientRect().width <= 0) return;
+    const { min, max } = bounds();
+    updateMetrics({
+      width: Math.round(leadingPane.getBoundingClientRect().width),
+      min: Math.round(min),
+      max: Math.round(max),
+    });
+  }, [bounds, containerRef, leadingPaneRef, updateMetrics]);
+
+  const syncControlledValue = useCallback((): void => {
+    if (value === undefined) return;
+    desiredWidth.current = value;
+    const container = containerRef.current;
+    if (!container) return;
+    if (value === null) {
+      container.style.removeProperty(widthProperty);
+      measureDefault();
+    } else {
+      applyWidth(value);
+    }
+  }, [applyWidth, containerRef, measureDefault, value, widthProperty]);
+
+  // Sync controlled/persisted value into the container's CSS custom property after commit
+  // (when parent container refs are guaranteed attached), without clobbering an active drag.
+  useEffect(() => {
+    if (drag.current) return;
+    syncControlledValue();
+  }, [syncControlledValue]);
 
   useEffect(() => {
     const container = containerRef.current;
     const leadingPane = leadingPaneRef.current;
-    if (!container || !leadingPane) return;
+    if (!container) return;
     const measure = (): void => {
-      if (appliedWidth.current !== null) {
-        applyWidth(appliedWidth.current);
+      if (desiredWidth.current !== null) {
+        applyWidth(desiredWidth.current);
         return;
       }
-      const { min, max } = bounds();
-      setMetrics({
-        width: Math.round(leadingPane.getBoundingClientRect().width),
-        min: Math.round(min),
-        max: Math.round(max),
-      });
+      measureDefault();
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(container);
+    if (leadingPane) observer.observe(leadingPane);
     return () => observer.disconnect();
-  }, [applyWidth, bounds, containerRef, leadingPaneRef]);
+  }, [applyWidth, containerRef, leadingPaneRef, measureDefault]);
 
-  useEffect(() => () => document.body.classList.remove("is-pane-resizing"), []);
+  useEffect(() => {
+    const container = containerRef.current;
+    return () => {
+      document.body.classList.remove("is-pane-resizing");
+      container?.style.removeProperty(widthProperty);
+    };
+  }, [containerRef, widthProperty]);
 
   const finishDrag = useCallback((pointerId: number): void => {
-    if (drag.current?.pointerId !== pointerId) return;
+    const active = drag.current;
+    if (active?.pointerId !== pointerId) return;
     drag.current = null;
     setDragging(false);
     document.body.classList.remove("is-pane-resizing");
-  }, []);
+    if (active.moved && active.lastWidth !== null && active.lastWidth !== active.startWidth) {
+      onCommit?.(active.lastWidth);
+    } else {
+      syncControlledValue();
+    }
+  }, [onCommit, syncControlledValue]);
 
   return (
     <Tooltip label="Drag to resize. Use Left and Right arrows for precise adjustments. Double-click to reset.">
       <div
         ref={dividerRef}
-        className={`pane-divider${dragging ? " is-dragging" : ""}`}
+        className={`pane-divider${className ? ` ${className}` : ""}${dragging ? " is-dragging" : ""}`}
         role="separator"
         aria-label={label}
         aria-orientation="vertical"
@@ -118,38 +188,44 @@ export function ResizablePaneDivider({
           drag.current = {
             pointerId: event.pointerId,
             startX: event.clientX,
-            startWidth: leadingPaneRef.current?.getBoundingClientRect().width ?? metrics.width,
+            startWidth: Math.round(leadingPaneRef.current?.getBoundingClientRect().width ?? metrics.width),
+            moved: false,
+            lastWidth: null,
           };
           setDragging(true);
           document.body.classList.add("is-pane-resizing");
         }}
         onPointerMove={(event) => {
-          if (drag.current?.pointerId !== event.pointerId) return;
-          applyWidth(drag.current.startWidth + event.clientX - drag.current.startX);
+          const active = drag.current;
+          if (active?.pointerId !== event.pointerId) return;
+          const delta = event.clientX - active.startX;
+          if (!active.moved && Math.abs(delta) < 1) return;
+          active.moved = true;
+          const width = applyWidth(active.startWidth + delta);
+          if (width !== null && (width !== active.startWidth || active.lastWidth !== null)) {
+            desiredWidth.current = width;
+            active.lastWidth = width;
+          }
         }}
         onPointerUp={(event) => finishDrag(event.pointerId)}
         onPointerCancel={(event) => finishDrag(event.pointerId)}
         onLostPointerCapture={(event) => finishDrag(event.pointerId)}
         onDoubleClick={() => {
           containerRef.current?.style.removeProperty(widthProperty);
-          appliedWidth.current = null;
-          const leadingPane = leadingPaneRef.current;
-          const { min, max } = bounds();
-          if (leadingPane) {
-            requestAnimationFrame(() => setMetrics({
-              width: Math.round(leadingPane.getBoundingClientRect().width),
-              min: Math.round(min),
-              max: Math.round(max),
-            }));
-          }
+          desiredWidth.current = null;
+          onCommit?.(null);
+          requestAnimationFrame(() => measureDefault());
         }}
         onKeyDown={(event) => {
           const step = event.shiftKey ? 48 : 16;
           const { min, max } = bounds();
+          const currentWidth = leadingPaneRef.current
+            ? Math.round(leadingPaneRef.current.getBoundingClientRect().width)
+            : metrics.width;
           const next = event.key === "ArrowLeft"
-            ? metrics.width - step
+            ? currentWidth - step
             : event.key === "ArrowRight"
-              ? metrics.width + step
+              ? currentWidth + step
               : event.key === "Home"
                 ? min
                 : event.key === "End"
@@ -158,7 +234,11 @@ export function ResizablePaneDivider({
           if (next === null) return;
           event.preventDefault();
           event.stopPropagation();
-          applyWidth(next);
+          const width = applyWidth(next);
+          if (width !== null && width !== currentWidth) {
+            desiredWidth.current = width;
+            onCommit?.(width);
+          }
         }}
       />
     </Tooltip>

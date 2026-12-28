@@ -514,6 +514,7 @@ export function validateExtractiveSummary(input: {
   const localCheck = buildReplyGroupLocalSummary(
     invocation.sources.map((s) => s.reply),
     invocation.detail,
+    false,
   );
   const allEntries = [...localCheck.earlier, localCheck.latest];
   const hasAnyPositive = allEntries.some((entry) => entry.tone === "positive");

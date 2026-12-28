@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44954 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44959 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1490,7 +1490,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`workflow-mcp-authoring\`|Workflow authoring through MCP|preview|Let sessions read and write the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, dry-run validation, and direct edits to workflow drafts, Personas nothing uses and custom Session Actions, each audited on the session. The workflow builder also shows non-blocking warnings and a read-only Repair resumption setting.|
 |\`workflow-persona-model-fallback\`|Workflow Persona model fallback|default-on|Continue a Persona review on Codex when Claude reaches its account usage limit.|
 |\`workflow-session-recovery\`|Workflow recovery from sessions|default-on|When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.|
-|\`worktree-cleanup-recovery\`|Worktree cleanup recovery|preview|Inspect and dismiss individual cleanup cases. Reopen them in Worktrees. Disables direct Inbox removal.|
+|\`worktree-cleanup-recovery\`|Worktree cleanup recovery|preview|Save files or delete a completed task’s checkout from Inbox. Dismiss individual cases and reopen them in Worktrees.|
 |\`worktrees-split-view\`|Simpler Worktrees settings|preview|Tabs, search and plain-language actions in Settings > Worktrees.|
 
 ## How do I: recipes
@@ -1904,4 +1904,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "35accdedd385c3868e6a5a46462bb60bceb3458afba0d299f96305a46a5ab351";
+export const COPILOT_DIGEST_HASH = "1d2f091a006b43e5a31ee7eb5c8a9dad9f1cfc8c4a5aa2914fa9ec75545bcaa6";

@@ -1842,6 +1842,8 @@ test("one-click pool save returns capacity and links the verified local report a
   expect(existsSync(report)).toBe(false);
   expect(withDaemonDb(daemon, db => db.prepare("SELECT state, active_lease_id FROM worktree_slots WHERE path=?").get(path)))
     .toEqual({ state: "available", active_lease_id: null });
+  await link.hover();
+  await expect(dashboard.locator(".tooltip", { hasText: "Open the saved files in Archives" })).toBeVisible();
   await link.click();
   await expect(dashboard).toHaveURL(/#\/scouts\//);
   await expect(dashboard.getByRole("dialog", { name: "Attention inbox" })).toHaveCount(0);

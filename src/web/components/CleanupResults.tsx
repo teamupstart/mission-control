@@ -84,12 +84,14 @@ function Batch({ receipt, history }: { receipt: CleanupReceipt; history?: boolea
     {receipt.targets.map(t => <div key={t.id}>
       <code>{t.path || "Path unknown"}</code>
       {t.record && <div>{t.savedArchiveKey
-        ? <a href={missionRouteHash({ page: "scouts", archiveKey: t.savedArchiveKey })}
-            onClick={event => {
-              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !openArchive) return;
-              event.preventDefault();
-              openArchive(t.savedArchiveKey!);
-            }}>{t.record}</a>
+        ? <Tooltip label="Open the saved files in Archives">
+            <a href={missionRouteHash({ page: "scouts", archiveKey: t.savedArchiveKey })}
+              onClick={event => {
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !openArchive) return;
+                event.preventDefault();
+                openArchive(t.savedArchiveKey!);
+              }}>{t.record}</a>
+          </Tooltip>
         : t.record}</div>}
       {t.archiveIds?.map(id => <div key={id}>Archive {id}{t.recoverableArchiveIds?.includes(id) && " · Review archive recovery in Cleanup cases"}</div>)}
       {t.stagingPath && <div>Recovery location <code>{t.stagingPath}</code></div>}

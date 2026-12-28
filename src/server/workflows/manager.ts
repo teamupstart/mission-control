@@ -375,6 +375,7 @@ import { getInspectorConfig } from "../inspector/config.ts";
 import { type MergedCiWitness, parsePrUrl, readInspectorBranchActivity, recheckInspectorRecoveryTip } from "../inspector/github.ts";
 import { inspectorPosture } from "@shared/inspector.ts";
 import { resolveWorkflowRetention, WORKFLOW_RETENTION_INTERVAL_MS } from "./retention.ts";
+import { matchPastJudgeSpend } from "./past-judge-spend.ts";
 import { RepositoryCaptureSpaceError, WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
 import { RepositoryCaptureChanged } from "./repository-artifact/format.ts";
 import { workflowErrorCode, workflowLog } from "./log.ts";
@@ -13619,6 +13620,16 @@ export class WorkflowManager {
     if (this.retentionRunning) return;
     this.retentionRunning = true;
     let failed = false;
+    // Before any history goes, since it is all that says which judge a past charge paid for.
+    // A finished pass finds nothing to do. A failed one costs labels, so cleanup still runs.
+    try {
+      const { matched, unmatched } = await matchPastJudgeSpend(this.store);
+      if (matched + unmatched > 0) {
+        console.log(`[spend] linked ${matched} past judge runs to their reviews; ${unmatched} had no clear match`);
+      }
+    } catch (error) {
+      workflowLog("error", { event: "past_judge_spend_failed", error: workflowErrorCode(error) });
+    }
     try {
       const cleanup = this.engine.reconcileTerminalRepositoryWorkloads();
       if (cleanup) await cleanup;

@@ -8,8 +8,8 @@ import type { WorkflowStore } from "./store.ts";
 // Judge runs recorded before a charge said what it was for.
 //
 // The ledger kept only "a judge ran, at this time, on this provider". The workflow history
-// still knows which judge that was, but only until workflow retention deletes it, so this runs
-// at startup rather than waiting for something to read the answer.
+// still knows which judge that was, but only until workflow retention deletes it, so each
+// retention sweep runs this first.
 //
 // The two records meet in time: a runner reports its spend, then the engine closes the call,
 // a few milliseconds later. On one real history of 6,412 judge runs, 99.8% had exactly one

@@ -20,6 +20,8 @@ const { closeDb, deleteAppConfig, openDb, recordAutomationUsage } = await import
 const { reportLlmSpend, setLlmSpendSink } = await import("../src/server/llm/spend.ts");
 const { recordSpendReport } = await import("../src/server/spend-ledger.ts");
 const { WorkflowEngine } = await import("../src/server/workflows/engine.ts");
+const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
+const { Registry } = await import("../src/server/registry.ts");
 const { matchPastJudgeSpend } = await import("../src/server/workflows/past-judge-spend.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { DEFAULT_WORKFLOW_POLICY } = await import("../src/shared/workflow.ts");
@@ -262,6 +264,28 @@ test("a past run with one possible call is matched to its judge, round and verdi
     workflow_run_id: "run-past-one", round: 1, attempt_id: attemptId, judge_key: "persona-1",
     judge_name: "Careful judge", job: null, verdict: "fail", call_id: callId,
   }]);
+});
+
+test("a restart matches past runs before retention deletes the history that names them", async () => {
+  const id = "past-expired";
+  const past = pastWorkflow(id);
+  // Older than workflow history is kept, and newer than the ledger's own limit.
+  const at = Date.now() - 31 * 86_400_000;
+  past.review(at + 5);
+  pastCharge("expired", at);
+  openDb().prepare("UPDATE workflow_runs SET status = 'completed', completed_at = ?, updated_at = ? WHERE id = ?")
+    .run(at + 10, at + 10, `run-${id}`);
+  const registry = new Registry();
+  registry.applyDiscovery([]);
+  const manager = new WorkflowManager(registry, past.store);
+  try {
+    manager.start();
+    await manager.settleBackgroundWork();
+  } finally { await manager.stop(); }
+  assert.equal(past.store.getRun(`run-${id}`), null, "the run was old enough to be cleaned up");
+  assert.partialDeepStrictEqual(contexts(), [
+    { run_id: "expired", link: "matched", workflow_id: `workflow-${id}`, judge_name: "Careful judge", verdict: "pass" },
+  ]);
 });
 
 test("a past run with no possible call keeps no judge", async () => {

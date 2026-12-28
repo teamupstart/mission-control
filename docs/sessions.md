@@ -2858,8 +2858,8 @@ judge's own verdict on the one call that gave it, so a review that needed a retr
 one review. A field the caller does not know stays empty. It is never guessed. No screen shows
 these links yet.
 
-Judge calls made before this was recorded are matched once, after an upgrade, while the workflow
-history that identifies them still exists. A charge is matched only when exactly one judge call
+Judge calls made before this was recorded are matched once, after an upgrade, before the first
+cleanup of the workflow history that identifies them. A charge is matched only when exactly one judge call
 by the same provider finished within the 50 ms after it, with the model telling apart several. A
 failed call counts too, because it was also paid for, but only the accepted call of a finished
 review carries a verdict. If two charges fit the same call, neither is matched. Matched rows are

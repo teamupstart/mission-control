@@ -4553,6 +4553,13 @@ check goes to the implementing session through the normal return-for-changes edg
 For example, Inspector can ask for a compatibility test for an old function signature.
 An unresolved question keeps the merge on hold.
 
+Before each reviewer starts, Local Inspector reads earlier findings' locations
+from the captured worktree. It supplies audited line or file-absence evidence
+where available. A reviewer who cannot verify a fix leaves the finding open.
+If a reviewer cites invalid proof to close a finding, Inspector retries just
+that reviewer once with fresh evidence. A second rejection keeps the merge
+on hold. Only Inspector can provide the required audit from its own review call.
+
 An ordinary review can finish in one call.
 Larger changes use serial calls and a final cross-file review. The Command timeout
 applies to each workload. The first response spends one execution for the

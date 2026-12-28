@@ -495,6 +495,27 @@ for (const provider of ["claude", "codex"] as const) {
 const recoveryFlag = (daemon: DaemonHandle, enabled: boolean) =>
   api(daemon, "/api/feature-flags", { kind: "flag", id: "local-inspector-recovery", enabled }, "PUT");
 
+test("Local Inspector owns a rejected closure after one reviewer retry", async ({ dashboard, daemon }) => {
+  test.setTimeout(120_000);
+  await recoveryFlag(daemon, true);
+  const run = await start(dashboard, daemon, { marker: "E2E_RECOVERY_RESOLUTION", maxRuns: 2 });
+  writeFileSync(join(daemon.home, "repository-review-ready"), "ready");
+  await expect.poll(async () => (await run.detail()).run.status, { timeout: 30_000 }).toBe("waiting_for_session");
+  writeFileSync(run.file, "callerAlias();\n");
+  await dashboard.goto(daemon.baseURL + "/#/runs/" + run.run.id);
+  await dashboard.locator("header.wf-run-head").getByRole("button", { name: "Preview fresh evidence" }).click();
+  const confirm = dashboard.getByRole("dialog", { name: "Preview fresh evidence" });
+  await expectContentClearsBorder(confirm);
+  await confirm.getByRole("button", { name: "Preview fresh evidence" }).click();
+  const progress = dashboard.getByRole("region", { name: "Local Inspector progress" });
+  await expect(progress).toContainText("Local Inspector must verify", { timeout: 60_000 });
+  await expect(progress).toContainText("The implementing session cannot supply");
+  await expect(progress).not.toContainText("submit a fresh snapshot");
+  expect((await run.detail()).inspectorProgress).toMatchObject({ calls: 2, retries: 1, complete: false });
+  await run.assertUnpublished();
+  await screenshot(progress, "rejected-closure");
+});
+
 test("a rejected Inspector insert shows a blocked run and a fresh review can reach Inspector", async ({ dashboard, daemon }) => {
   test.setTimeout(120_000);
   await recoveryFlag(daemon, true);

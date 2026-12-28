@@ -22,7 +22,7 @@ import {
   workflowRunIsOpen, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector,
   workflowNodeReadsRepository, workflowRequiresRepositoryCapture,
 } from "@shared/workflow.ts";
-import { RepositoryEvidenceHandleSchema, RepositoryQueryAuditMetadataSchema } from "@shared/repository-access.ts";
+import { RepositoryEvidenceHandleSchema, RepositoryQueryAuditMetadataSchema, type RepositoryQueryAuditMetadata } from "@shared/repository-access.ts";
 import { packetDigest } from "./continuation-evidence.ts";
 import { workflowGraphFingerprint } from "./graph-fingerprint.ts";
 import type { InspectorBranchActivity } from "../inspector/github.ts";
@@ -10351,13 +10351,29 @@ export class WorkflowStore {
     });
   }
 
-  startRepositoryWorkload(request: PersonaWorkloadRequest, local: boolean) {
+  startRepositoryWorkload(request: PersonaWorkloadRequest, local: boolean, priorReads: readonly RepositoryQueryAuditMetadata[] = []) {
     this.transact(db => {
       assertInspectorDispatch(db, request);
       db.prepare(`INSERT INTO workflow_repository_workloads (id,attempt_id,digest,state,deadline)
         VALUES(?,?,?,'running',?)`).run(request.workloadId, request.attemptId, request.artifact.digest, request.deadline);
       if (local) db.prepare("INSERT INTO workflow_repository_local_owners(workload_id) VALUES(?)").run(request.workloadId);
+      // The daemon owns this prefix. Commit it before the provider sees any
+      // handles. The provider's sequenced, sealed MCP journal follows it.
+      for (const read of priorReads) {
+        if (!request.inspectorUnit || read.operation !== "read" || read.readLayer !== "worktree")
+          throw new Error("Invalid Inspector prior read");
+        this.recordRepositoryQuery(request, RepositoryQueryAuditMetadataSchema.parse(read));
+      }
     });
+  }
+
+  private recordRepositoryQuery(request: PersonaWorkloadRequest, audit: RepositoryQueryAuditMetadata) {
+    if (audit.workloadId !== request.workloadId || audit.attemptId !== request.attemptId || audit.snapshotDigest !== request.artifact.digest)
+      throw new Error("Repository query ownership mismatch");
+    this.db.prepare("INSERT INTO workflow_repository_queries(workload_id,operation_id,audit_json) VALUES(?,?,?)")
+      .run(request.workloadId, audit.operationId, JSON.stringify(audit));
+    const insert = this.db.prepare("INSERT INTO workflow_repository_handles(id,operation_id,audit_index) VALUES(?,?,?)");
+    for (const [index, handle] of audit.handles.entries()) insert.run(handle.evidenceHandleId, audit.operationId, index);
   }
 
   markRepositoryCancellationPending(id: string, generation: number) {
@@ -10382,15 +10398,7 @@ export class WorkflowStore {
         VALUES(?,?,?,?,?,?)`).run(id, event.sequence, event.eventId, hash, event.type, Date.now());
       if (event.type === "terminal" && event.result.usage) this.recordRepositoryUsage(id, event.result.usage);
       if (event.type === "persona_returned" && event.usage) this.recordRepositoryUsage(id, event.usage);
-      if (event.type === "repository_query") {
-        const audit = event.audit;
-        if (audit.workloadId !== id || audit.attemptId !== request.attemptId || audit.snapshotDigest !== request.artifact.digest)
-          throw new Error("Repository query ownership mismatch");
-        db.prepare(`INSERT INTO workflow_repository_queries(workload_id,operation_id,audit_json) VALUES(?,?,?)`)
-          .run(id, audit.operationId, JSON.stringify(audit));
-        const insert = db.prepare("INSERT INTO workflow_repository_handles(id,operation_id,audit_index) VALUES(?,?,?)");
-        for (const [index, handle] of audit.handles.entries()) insert.run(handle.evidenceHandleId, audit.operationId, index);
-      }
+      if (event.type === "repository_query") this.recordRepositoryQuery(request, event.audit);
     });
   }
 

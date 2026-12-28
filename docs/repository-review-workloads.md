@@ -851,6 +851,22 @@ counts or the number of matches for a module name.
   call and snapshot. Assignments may share a citation. A successful search with
   no matches can be cited by operation ID. A refusal can explain a request for more
   evidence, never a pass. Lost audits and mismatched identities still block.
+- For single, content, group and integration calls the daemon uses the repository
+  reader on the sealed worktree before provider dispatch. It requests one line
+  at each distinct prior location (line one for a file-level finding), with
+  absence verification. The daemon stores those queries and handles with the
+  workload before sharing scrubbed results. They precede the sealed MCP journal
+  in the receipt's audit digest. The reads and rendered evidence draw on the
+  unit's tool allowance, reserving at least one call and 4 KiB for MCP.
+  Missing, denied, redacted and over-budget lines provide no closure proof.
+  If escaping a line makes it too large for the prompt, the lookup still
+  counts against the budget and the audit retains no citable handle.
+- To close an issue the reviewer must name its prior fingerprint and cite a
+  successful direct worktree read in this call. The line handle must cover the
+  earlier line on the exact path. For a file-level issue any line on that path
+  qualifies. For an absent file only the exact absence operation ID qualifies.
+  A search hit, a diff, a byte handle or a previous call's ID cannot close it.
+  Omitted findings carry forward even when the pre-read succeeded.
 - Large reviews pass immediate assessments and summaries to the next reviewer.
   The daemon retains the full source tree, findings and resolution proofs.
   A clean integration reply cannot erase a child finding or question. Explicit
@@ -1009,6 +1025,10 @@ With [`reviewer-v1`](workflows.md#automatic-local-inspector-recovery), the revie
 can finish after an optional query hits its budget. A material gap returns a
 specific evidence request to the implementing session and holds publication.
 The daemon retries a failed Git comparison once before requesting restoration.
+An invalid closure uses the affected reviewer's one correction. Its replacement
+gets fresh reads and handles. Completed units stay accepted, and the correction
+retains new findings and questions from the rejected reply. Another invalid
+closure stops with `resolution` and keeps the merge on hold for Inspector.
 Earlier `automatic-v1` submissions retain the focused checks described below.
 
 Schema 155 adds progress and retry records alongside the existing operation.

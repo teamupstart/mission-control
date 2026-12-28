@@ -61,6 +61,13 @@ export async function review(mcp, prompt) {
           if (callers.status !== "ok") throw Error("Could not check callers");
           if (prompt.includes("E2E_RECOVERY_GAP"))
             verdict.gaps.push({ item: id, missing: "callerAlias", check: "Show the compatibility test for dynamic callers" });
+          if (prompt.includes("E2E_RECOVERY_RESOLUTION")) {
+            const prior = /"fingerprint":"([a-f0-9]+)"/.exec(prompt)?.[1];
+            // A byte anchor is valid for the assignment but cannot close a finding.
+            if (prior) verdict.resolved.push({ fingerprint: prior, evidence: read.items[0].evidenceHandleId });
+            else verdict.findings.push({ path: anchor.path, line: 1, severity: "major",
+              title: "Missing caller", body: "Restore the caller." });
+          }
         }
         for (const [index, query] of searches.entries()) {
           const hits = await call("search", { query, caseSensitive: true });

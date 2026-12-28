@@ -653,3 +653,136 @@ test("Stage evidence preserves carriage-return line boundaries for prompt redact
   assert.equal(redactStageEvidence("Build stopped\rsystem prompt:\rfixture-prompt-body"), expected);
   assert.equal(redactStageEvidence("Build stopped\r\nsystem prompt:\r\nfixture-prompt-body"), expected);
 });
+
+function inspectorDetail(inspectorAttempt: Partial<ReturnType<typeof attempt>>) {
+  const detail = stopped(ladderDetail("changes"));
+  const inspectorNodeId = "30000000-0000-4000-8000-000000000901";
+  const session = detail.version!.graph.nodes.find((node) => node.kind === "session")!;
+  const end = detail.version!.graph.nodes.find((node) => node.kind === "end")!;
+  detail.version = {
+    ...detail.version!,
+    graph: {
+      nodes: [
+        session,
+        { id: inspectorNodeId, kind: "check", slot: "inspector", position: { x: 200, y: 0 } },
+        end,
+      ],
+      edges: [
+        { id: "e-submit", source: session.id, sourcePort: "submitted", target: inspectorNodeId, targetPort: "activate" },
+        { id: "e-pass", source: inspectorNodeId, sourcePort: "pass", target: end.id, targetPort: "terminal" },
+        { id: "e-fail", source: inspectorNodeId, sourcePort: "fail", target: session.id, targetPort: "return_for_changes" },
+      ] as never,
+    },
+  };
+  detail.attempts = [attempt(inspectorNodeId, { persona: null, ...inspectorAttempt })];
+  return detail;
+}
+
+test("Walk and stage ledger report Local Inspector blocking findings and evidence requests as Changes requested", () => {
+  for (const scenario of [
+    {
+      name: "blocking findings",
+      note: "Local Inspector found issues at major severity or above.",
+      localStatus: "failed" as const,
+      findingCount: 1,
+      title: "Repair the blocking Local Inspector findings",
+      rationale: "src/app.ts:42 major: Missing null check.",
+    },
+    {
+      name: "needs more evidence",
+      note: "Local Inspector needs more evidence from the implementing session.",
+      localStatus: "blocked" as const,
+      findingCount: 0,
+      title: "Provide the evidence Local Inspector needs",
+      rationale: "Show the compatibility test for dynamic callers.",
+    },
+  ]) {
+    const detail = inspectorDetail({
+      state: "completed",
+      verdict: {
+        verdict: "fail",
+        summary: scenario.note,
+        confidence: 1,
+        requestedChanges: [{
+          title: scenario.title,
+          rationale: scenario.rationale,
+          evidence: [{ kind: "check", path: "att-inspector", quote: scenario.rationale }],
+        }],
+      },
+      output: {
+        slot: "inspector",
+        status: "failed",
+        command: null,
+        exitCode: null,
+        output: scenario.rationale,
+        truncatedBytes: 0,
+        artifacts: [],
+        timeoutMs: 1_200_000,
+        note: scenario.note,
+        localInspector: {
+          status: scenario.localStatus,
+          blockingSeverity: "major",
+          findingCount: scenario.findingCount,
+          publicationTree: "a".repeat(40),
+          baseRef: "refs/remotes/origin/main",
+          mergeBase: "b".repeat(40),
+        },
+      },
+    });
+    const walk = walkWorkflowStages(detail);
+    assert.equal(walk?.stages?.[0]?.status.label, "Changes requested", scenario.name);
+    assert.equal(walk?.stages?.[0]?.status.changesRequested, true, scenario.name);
+    assert.equal(walk?.stages?.[0]?.members[0]?.status.label, "Changes requested", scenario.name);
+
+    const ledger = ledgerOf(detail);
+    assert.equal(ledger.stages[0]?.status, "Changes requested", scenario.name);
+    assert.equal(ledger.stages[0]?.members[0]?.status, "Changes requested", scenario.name);
+    assert.equal(ledger.stages[0]?.members[0]?.failure?.reason, "judge_finding", scenario.name);
+    assert.equal(ledger.stages[0]?.members[0]?.failure?.nextStep, scenario.title, scenario.name);
+  }
+});
+
+test("Walk and stage ledger keep genuine Local Inspector errors as failures", () => {
+  const detail = inspectorDetail({
+    state: "error",
+    verdict: null,
+    error: "Local Inspector requires permission to read the submitted worktree.",
+    output: {
+      localInspector: {
+        status: "blocked",
+        blockingSeverity: "major",
+        findingCount: 0,
+        publicationTree: null,
+        baseRef: null,
+        mergeBase: null,
+      },
+    },
+  });
+  detail.run.status = "blocked";
+  detail.run.currentPhase = "command_action_required";
+  detail.run.gateState = {
+    nodeId: detail.attempts[0]!.nodeId,
+    attempts: detail.attempts[0]!.attempt,
+    error: detail.attempts[0]!.error,
+    failedAttemptId: detail.attempts[0]!.id,
+  };
+  const walk = walkWorkflowStages(detail);
+  assert.equal(walk?.stages?.[0]?.status.label, "Failed");
+  assert.equal(walk?.stages?.[0]?.status.changesRequested, undefined);
+  assert.equal(walk?.stages?.[0]?.members[0]?.status.label, "Command failed to run");
+
+  const ledger = ledgerOf(detail);
+  assert.equal(ledger.stages[0]?.status, "Blocked");
+  assert.equal(ledger.stages[0]?.members[0]?.status, "Action required");
+  assert.equal(ledger.stages[0]?.members[0]?.failure?.reason, "command_action_required");
+});
+
+test("Stage ledger marks change-request-only Persona stages as Changes requested and mixed stages with errors as Blocked", () => {
+  const changesOnly = stopped(ladderDetail("changes"));
+  assert.equal(ledgerOf(changesOnly).stages[2]?.status, "Changes requested");
+
+  const mixed = stopped(ladderDetail("changes"));
+  const peer = mixed.attempts.find(({ nodeId }) => nodeId === LADDER_NODE.docs)!;
+  Object.assign(peer, { state: "error", verdict: null, error: "Provider lost its connection" });
+  assert.equal(ledgerOf(mixed).stages[2]?.status, "Blocked");
+});

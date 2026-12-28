@@ -2985,7 +2985,11 @@ scoped to that one run - the published version, other runs of the same workflow,
 workflow editor are untouched - and it is how you force a phase to pass on the next
 resubmission when a reviewer keeps blocking for reasons outside the work. A **Disabled**
 chip never folds its stage to **Failed**; the stage counts it with the not-run gates
-("Passed, 1 not run"), and the session tile's compact ladder shows the same boundary.
+("Passed, 1 not run"), and the session tile's compact ladder shows the same boundary. An
+evaluation stage header folds to **Changes requested** when change requests from Personas or
+Local Inspector are the only thing blocking the stage, and to **Failed** whenever any member
+actually broke (a failing deterministic Command, a provider error, or a command that failed to
+run).
 
 Verdicts are cards: the outcome, the reviewer, its summary, its approval rationale or
 requested changes with evidence references, and the runner, model, duration and cost that
@@ -4551,7 +4555,15 @@ The defaults in **Library > Commands > Local Inspector** are **Major and above**
 per reviewed checkout**, a **20-minute timeout** and **Block for operator action** on exhaustion.
 A repair that changes HEAD or the working tree gets a fresh allowance. The reviewer still
 checks unresolved findings from the same attachment, including findings outside the new diff.
-Lower-severity findings are advisory. Blocking findings return a repair packet to the session. The session can
+Lower-severity findings are advisory. Blocking findings and requests for additional evidence
+return a repair packet to the session and read **Changes requested** across the pipeline,
+worklist, ladder, board peek, headless band and stage ledger - matching Persona judges -
+while genuine review errors (such as missing permission, provider auth failures or execution
+errors) read **Command failed to run** and fold the stage to **Failed** on the pipeline,
+worklist, ladder, board peek and headless band (and **Action required**, **Timed out** or
+**Execution error**, with the stage **Blocked**, in the stage ledger). Deterministic
+Commands (`typecheck`, `lint`, `test`, `build`, `documentation`, `coderabbit`) keep **Failed**.
+The session can
 repair and resubmit before the workflow opens a pull request or runs CI. The workflow's repair
 limit applies to those rounds. A repository review spends an execution once its provider
 returns a response, even if the stage then rejects that response: a malformed verdict, a verdict

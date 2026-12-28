@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
+import { withoutCostSummary } from "./helpers/without-cost-summary.ts";
 
 // Phase 1 run rows open safely with the new loop columns and delivery tables.
 
@@ -91,6 +92,7 @@ test("Phase 1 rows upgrade with null workspace markers and keep their pinned rev
   closeDb();
   // Exact Phase 1 table shapes, with real existing rows rather than an empty upgrade.
   const phase1 = new DatabaseSync(join(home, "harness.db"));
+  withoutCostSummary(phase1);
   phase1.exec("ALTER TABLE tasks DROP COLUMN workspace_kind; ALTER TABLE resident_runs DROP COLUMN workspace_dir; PRAGMA user_version = 9;");
   phase1.close();
   const backupRoot = join(home, "backups", "database");

@@ -16,6 +16,7 @@ import {
   workStreamCompletionReadiness,
 } from "../src/shared/work-stream.ts";
 import { tempDir } from "./temp-root.mjs";
+import { withoutCostSummary } from "./helpers/without-cost-summary.ts";
 
 const home = tempDir("mission-work-stream-db-");
 process.env.MISSION_HOME = join(home, "state");
@@ -215,6 +216,7 @@ test("fresh schema and upgrades from schema 170 and immediate predecessor 180 ru
     const d = freshDb();
     try {
       db.upgradeDatabaseToCurrentSchema(d);
+      withoutCostSummary(d);
       d.exec(`
         DROP INDEX IF EXISTS idx_tasks_work_stream_status;
         DROP TABLE IF EXISTS work_streams;

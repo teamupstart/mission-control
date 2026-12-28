@@ -42,6 +42,13 @@ test("judge, delivery, settings, grant and evidence moves carry the dashboard in
   const grant = ladderDetail("spent-clean");
   grant.summary.attention = { need: "hard", since: 1, cause: "spent", stopKey: recoveryChoicesFor(grant)!.key };
   assert.equal(workflowAttentionMoves(grant, ready)[0]!.input, "grant-count");
+  // What a move does is said whether or not the stage ledger preview is on.
+  for (const stageLedger of [false, true]) {
+    for (const detail of [stopped("blocked", "command_action_required", "hard"), grant]) {
+      const { label, explanation } = workflowAttentionMoves(detail, { ...ready, stageLedger })[0]!;
+      assert.ok(explanation, `${label}, stage ledger ${stageLedger}`);
+    }
+  }
 });
 
 test("owed, stalled and failed stops use one ordered list, with no moves without a verdict", () => {

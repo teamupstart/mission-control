@@ -1090,10 +1090,8 @@ export function workflowAttentionMoves(detail: WorkflowRunDetail, facts: Workflo
     const input = move.confirm?.captureEvidence ? "evidence-packet" : move.kind === "grant-rounds" ? "grant-count" : null;
     add(move.id, move.kind === "run-again" ? "Run again" : move.label, request, input,
       input === "evidence-packet" ? "dashboard-only" : "session");
-    if (facts.stageLedger) {
-      const offered = moves.find((candidate) => candidate.id === move.id);
-      if (offered) offered.explanation = move.tooltip;
-    }
+    const offered = moves.find((candidate) => candidate.id === move.id);
+    if (offered) offered.explanation = move.tooltip;
   }
   function message(kind: keyof typeof MESSAGE_MOVES) {
     if (!sessionId || !facts.canMessage) return;

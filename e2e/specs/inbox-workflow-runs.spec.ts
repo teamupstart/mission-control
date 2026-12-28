@@ -151,7 +151,9 @@ test("a cooling Persona stays out of the Inbox, then an exhausted retry offers r
   await publish(daemon, runId, "inbox-infrastructure-exhausted");
   await expect(card(page)).toContainText("Never satisfied timed out");
   const retry = card(page).getByRole("button", { name: "Retry the failed call" });
-  await expect(retry).toBeVisible();
+  await expect(retry).toHaveClass(/btn-primary/);
+  // The stage ledger preview is off here, and the solid button still says what it does.
+  await expect(card(page).getByRole("group", { name: "Why this run stopped" })).toContainText("Retry the execution that failed.");
   await capture(page, "infrastructure-retry");
   const response = page.waitForResponse(r => r.url().endsWith(`/api/workflow-runs/${runId}/retry`));
   await retry.click();

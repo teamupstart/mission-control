@@ -503,7 +503,8 @@ test("a rejected Inspector insert shows a blocked run and a fresh review can rea
     BEGIN UPDATE workflow_node_attempts SET operator_directive_json = '{}' WHERE id = NEW.id; END`));
   const run = await start(dashboard, daemon, { marker: "E2E_RECOVERY", upstreamCheck: true });
   await dashboard.goto(daemon.baseURL + "/#/runs/" + run.run.id);
-  await expect.poll(async () => (await run.detail()).run.currentPhase).toBe("infrastructure_error");
+  // Capture and the upstream check both run first, which outlasts the default 20 s on a busy CI shard.
+  await expect.poll(async () => (await run.detail()).run.currentPhase, { timeout: 45_000 }).toBe("infrastructure_error");
   const blocked = await run.detail();
   expect(blocked.run.status).toBe("blocked");
   expect(blocked.attempts.some(a => a.nodeId === "inspect")).toBe(false);

@@ -15,7 +15,7 @@ import {
   type SweepRecord, type SweepState, type WorktreeCleanupAttentionState, type WorktreeCleanupIssue,
 } from "../src/shared/worktree-automatic-cleanup.ts";
 import { TASK_STATUSES } from "../src/shared/types.ts";
-import { attentionMoved, finishIssues, sameAttention, taskIssueDraft, NO_PULL_REQUEST, type CleanupPreviewReader } from "../src/server/worktrees/cleanup-attention.ts";
+import { attentionMoved, DEFAULT_CLEANUP_PREVIEW, finishIssues, sameAttention, taskIssueDraft, NO_PULL_REQUEST, type CleanupPreviewReader } from "../src/server/worktrees/cleanup-attention.ts";
 import { inspectUnpushedCommits, inspectWorktreeStatus, parsePorcelainZ } from "../src/server/worktrees/cleanup-preview-facts.ts";
 import { subscribeCleanupAttention } from "../src/server/worktrees/automatic-cleanup-daemon.ts";
 import { Registry } from "../src/server/registry.ts";
@@ -2743,6 +2743,75 @@ test("recovery pages all observations, promotes undismissed peers and keeps Q&A 
   assert.equal(answer.totalCases, 130);
   assert.equal(answer.visibleCases, 2);
   assert.ok((answer.revision ?? 0) > (first.revision ?? 0));
+});
+
+test("recovery never ticks a case for the operator, not even one the older card had ticked", async t => {
+  const { taskResourceGeneration } = await import("../src/server/task-resource-generation.ts");
+  const dir = root(t, "unticked-");
+  const repoRoot = join(dir, "repo");
+  // Only a finished task's checkout in the app's own folder can be deleted from the card.
+  const { WORKTREES_DIR } = await import("../src/server/config.ts");
+  mkdirSync(WORKTREES_DIR, { recursive: true });
+  const path = join(realpathSync(WORKTREES_DIR), "done");
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  seedGitRepo(repoRoot);
+  gitIn(repoRoot, "worktree", "add", "-b", "done", path);
+  writeFileSync(join(path, "notes.txt"), "only here");
+  const done = task("done", { repoRoot, worktreePath: path, branch: "done", completedAt: 1 });
+  const lease = slot("q", { path: join(dir, "slot"), state: "quarantined",
+    quarantineCategory: "state", quarantineReason: "unknown occupancy" });
+  let recovery = false;
+  let slots: ReturnType<typeof slot>[] = [];
+  const w = sweepWorld(t, "dry-run", {
+    recovery: () => recovery, preview: DEFAULT_CLEANUP_PREVIEW,
+    facts: () => ({ tasks: [done], slots, retention: [row(done.id, {
+      generation: taskResourceGeneration(done), lastError: "checkout has untracked files" })], liveSessions: [], reportOnlyEligible: "x" }),
+  });
+  await w.sweep.run("manual");
+  assert.deepEqual(w.sweep.attentionState().issues.map(issue => [issue.id, issue.defaultSelected]), [["task:done", true]], "the older card ticks it");
+  w.sweep.beginQuestion({ id: "q", selectedIds: ["task:done"], question: "Safe?", now: 5 });
+  assert.deepEqual(w.sweep.attentionState().savedSelectedIds, ["task:done"]);
+
+  recovery = true;
+  await w.sweep.refreshCapability();
+  const first = w.sweep.attentionState();
+  assert.equal(first.capability, "inspect");
+  assert.equal(first.savedSelectedIds, null);
+  assert.ok(first.issues.some(issue => issue.recovery?.checkout), "the case can be deleted from the card");
+  slots = [lease];
+  const arrived = await w.sweep.revalidateAttention();
+  assert.equal(arrived.issues.length, 2);
+  for (const issue of arrived.issues) assert.deepEqual([issue.defaultSelected, issue.cleanable], [false, false], issue.id);
+});
+
+test("ticks stored by a build that copied the older card's are cleared once, and later ones survive a restart", async t => {
+  const { readCleanupProjection, writeCleanupProjection } = await import("../src/server/worktrees/cleanup-projection.ts");
+  const clear = () => db.exec("DELETE FROM worktree_cleanup_projection");
+  clear();
+  t.after(clear);
+  const lease = slot("q", { path: join(root(t, "ticks-"), "slot"), state: "quarantined",
+    quarantineCategory: "state", quarantineReason: "unknown occupancy" });
+  const start = () => sweepWorld(t, "dry-run", {
+    recovery: () => true, preview: noPreview, readProjection: readCleanupProjection, saveProjection: writeCleanupProjection,
+    facts: () => ({ tasks: [], slots: [lease], retention: [], liveSessions: [], reportOnlyEligible: "x" }),
+  }).sweep;
+  const first = start();
+  const id = (await first.revalidateAttention()).issues[0]!.id;
+  first.beginQuestion({ id: "q", selectedIds: [id], question: "Safe?", now: 5 });
+  assert.deepEqual((await start().revalidateAttention()).savedSelectedIds, [id], "the operator's ticks survive a restart");
+
+  // The same row as an earlier build wrote it.
+  const stored = () => JSON.parse(String(db.prepare("SELECT observations FROM worktree_cleanup_projection").get()!.observations));
+  const { operatorTicks, ...earlier } = stored();
+  assert.equal(operatorTicks, true);
+  assert.deepEqual(earlier.state.savedSelectedIds, [id]);
+  db.prepare("UPDATE worktree_cleanup_projection SET observations = ?").run(JSON.stringify(earlier));
+  const upgraded = start();
+  const state = await upgraded.revalidateAttention();
+  assert.equal(state.savedSelectedIds, null);
+  assert.deepEqual(state.issues.map(issue => issue.id), [id], "only the ticks are dropped");
+  upgraded.beginQuestion({ id: "q2", selectedIds: [id], question: "Safe?", now: 6 });
+  assert.deepEqual((await start().revalidateAttention()).savedSelectedIds, [id], "cleared once, not on every start");
 });
 
 // Legacy archive failures have no presence evidence. Exercise the positive

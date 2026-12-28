@@ -11,11 +11,14 @@ export function SessionToolbarIcon({ kind }: { kind: "chat" | "terminal" | "cont
 }
 
 /** Compact session controls share focus, dismissal and viewport-safe menu placement. */
-export function SessionToolbarMenu({ label, title, icon, className = "", bare = false, children }: {
+export function SessionToolbarMenu({ label, title, icon, className = "", menuClassName = "", bare = false, disabled = false, children }: {
   label: string;
   title: string;
   icon: React.ReactNode;
   className?: string;
+  /** Added to the menu itself, for one opened inside a dialog, which must sit above it. */
+  menuClassName?: string;
+  disabled?: boolean;
   /**
    * Draw the trigger as `className` alone, without the toolbar button's chrome and caret - for
    * a menu opened from something that is not a toolbar button (a card's chip or ⋯).
@@ -81,13 +84,13 @@ export function SessionToolbarMenu({ label, title, icon, className = "", bare = 
 
   return <>
     <Tooltip label={label}>
-      <button ref={button} type="button" className={bare ? className : `launch-btn session-toolbar-btn ${className}`} aria-label={label}
+      <button ref={button} type="button" className={bare ? className : `launch-btn session-toolbar-btn ${className}`} aria-label={label} disabled={disabled}
         aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)}>
         {icon}{!bare && <span className="session-toolbar-caret" aria-hidden="true">⌄</span>}
       </button>
     </Tooltip>
     {open && createPortal(<div ref={menu} role="menu" aria-label={title} tabIndex={-1}
-      className="session-toolbar-menu" style={anchor}>
+      className={`session-toolbar-menu ${menuClassName}`.trimEnd()} style={anchor}>
       <span className="session-toolbar-heading">{title}</span>
       {children(close)}
     </div>, document.body)}

@@ -313,6 +313,8 @@ export const CleanupCaseSchema = z.object({
     provider: z.enum(["git", "mission"]), revision: z.string().length(64),
     ignoredPaths: z.array(z.string().max(1024)).max(WORKTREE_CLEANUP_FILE_PREVIEW_LIMIT).optional(),
   }).strict().optional(),
+  /** Why a one-off checkout lost its offer: it is no longer on its task's branch. */
+  offBranch: z.literal(true).optional(),
   recoveryAction: z.enum(["repair", "recover"]).optional(),
   submission: z.object({
     archiveId: z.string(), episode: z.string().nullable(), files: z.array(z.string()).max(512),
@@ -420,9 +422,41 @@ export const CleanupCasePageSchema = z.object({
 }).strict();
 export type CleanupCasePage = z.infer<typeof CleanupCasePageSchema>;
 
+/** The item id a case's dismissals are stored under, timed or not. */
+export const cleanupCaseItemId = (caseId: string) => "cleanup-case:" + caseId;
 export const cleanupCaseKey = (c: CleanupCase) => ({
-  itemId: "cleanup-case:" + c.caseId, occurrence: c.occurrence,
+  itemId: cleanupCaseItemId(c.caseId), occurrence: c.occurrence,
 });
+
+/** The whole card's row in the Inbox, and the item id a timed dismissal of it is stored under. */
+export const CLEANUP_CARD_ITEM_ID = "worktree-cleanup";
+
+const DAY = 24 * 60 * 60_000;
+/** How long Dismiss can hide the card or a case. Only the id crosses the wire; the daemon owns the clock. */
+export const CLEANUP_SNOOZE_DELAYS = [
+  { id: "1d", label: "1 day", ms: DAY },
+  { id: "3d", label: "3 days", ms: 3 * DAY },
+  { id: "1w", label: "1 week", ms: 7 * DAY },
+  { id: "1mo", label: "1 month", ms: 30 * DAY },
+] as const;
+export type CleanupSnoozeDelayId = (typeof CLEANUP_SNOOZE_DELAYS)[number]["id"];
+
+/** `POST /api/worktrees/inbox-cleanup/snooze`: hide the card (`card`) or these cases for `delay`,
+ * or bring them back now with a null `delay`. */
+export const SnoozeCleanupRequest = z.object({
+  target: z.union([z.literal("card"), z.array(IssueKey).min(1).max(WORKTREE_CLEANUP_ISSUE_LIMIT)]),
+  delay: z.enum(CLEANUP_SNOOZE_DELAYS.map(d => d.id) as [CleanupSnoozeDelayId, ...CleanupSnoozeDelayId[]]).nullable(),
+}).strict();
+export type SnoozeCleanupRequest = z.infer<typeof SnoozeCleanupRequest>;
+
+export type AttentionSnoozeTimes = ReadonlyMap<string, { rule: string; until: number }>;
+
+/** When a timed dismissal of this row ends, or null when none holds it. Unlike `caseDismissed`, a
+ * change to the checkout never ends one early. */
+export function cleanupSnoozedUntil(itemId: string, snoozes: AttentionSnoozeTimes | null | undefined, now?: number): number | null {
+  const snooze = snoozes?.get(itemId);
+  return snooze?.rule === "worktree-cleanup" && (now === undefined || now < snooze.until) ? snooze.until : null;
+}
 
 export function caseDismissed(c: CleanupCase, dismissed: ReadonlyMap<string, string>): boolean {
   return dismissed.get(cleanupCaseKey(c).itemId) === c.occurrence;
@@ -643,6 +677,7 @@ export const cleanupReasons = {
   inspection: "Ownership or contents unverified. Inspect the checkout in Worktrees.",
   occupied: "Checkout may be in use. Check sessions and grants first.",
   local: "Local work or unpublished commits need review. Preserve them first.",
+  branch: "Not on its task’s branch. Switch the checkout back to that branch, then check again.",
   deletion: "Deletion unavailable. Concurrent edits cannot be excluded during removal.",
   capture: "Removal unavailable. This storage cannot guarantee that only the reviewed folder moves.",
   reset: "Pool return unavailable. Concurrent edits cannot be excluded during reset.",
@@ -665,6 +700,8 @@ export function ordinaryCleanupBlocker(issue: WorktreeCleanupIssue): CleanupReas
   if (issue.targetKind === "holding-entry") return "holding";
   if (info.presence.startsWith("missing")) return "missing";
   if (info.blocker === "occupancy") return "occupied";
+  // Before local work, which alone never withdraws the offer.
+  if (info.offBranch) return "branch";
   if (issue.blockingFilesTotal || issue.unpushedCommitsTotal ||
       issue.risks.some(r => r === "local-changes" || r === "unpushed-commits")) return "local";
   if (!info.previewKnown || info.presence === "unknown" || issue.targetKind === "unknown-repository") return "inspection";

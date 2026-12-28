@@ -240,7 +240,7 @@ export function findRolloutForSession(
 }
 
 /** Map a Codex reasoning-effort string onto our shared ThinkingLevel, or null. */
-function normalizeEffort(effort: unknown): ThinkingLevel | null {
+export function normalizeEffort(effort: unknown): ThinkingLevel | null {
   if (typeof effort !== "string") return null;
   switch (effort.toLowerCase()) {
     case "low":

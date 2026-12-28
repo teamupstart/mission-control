@@ -379,8 +379,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // default build instead of 404.
   // Updating Claude's cheap-tier default from claude-haiku-4-5 to claude-haiku-5-5 updates the
   // default model reported in GET /api/foreman/status (triage) and GET /api/llm/status.
+  // Recording background jobs adds the eight `job:*` roles to the accepted roles POST /api/usage/automation
+  // lists in its 400 body (no new route).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "17ef381b49867329008fe157ae8c860837b2289e161de92b8437975a33ae4b80");
+    "85974a3b8229b9efdad6aab57815eab7464e87f98069a2bad29de9a4ac7b7a2b");
 });
 
 function sourceFiles(dir: string): string[] {

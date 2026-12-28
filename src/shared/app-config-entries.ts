@@ -649,6 +649,13 @@ export const APP_CONFIG_ENTRIES = {
   /** Incomplete native slot observations on this machine, retried after restart. */
   storagePoolSlotRetries: wholeEntry("storage.poolSlotRetries", z.array(z.string()), "operational", null),
   /**
+   * How far past judge runs have been matched to their workflow calls. A position in this
+   * machine's own ledger, so it is never restored onto another installation.
+   */
+  pastJudgeSpendCursor: wholeEntry(
+    "spend.pastJudgeCursor", z.object({ ts: z.number().int(), runId: z.string() }), "operational", null,
+  ),
+  /**
    * General telemetry collection and export.
    *
    * `operational` with NO backup domain, and that classification is the privacy contract

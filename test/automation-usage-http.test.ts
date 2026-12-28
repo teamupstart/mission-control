@@ -1,6 +1,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
+import { z } from "zod";
 import type { Registry } from "../src/server/registry.ts";
 import type { ReviewManager } from "../src/server/reviews.ts";
 import type { TaskManager } from "../src/server/tasks.ts";
@@ -22,7 +23,8 @@ const home = tempDir("mission-automation-http-");
 process.env.HARNESS_HOME = home;
 const { buildApp } = await import("../src/server/routes.ts");
 
-const { closeDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
+const { SpendReportSchema } = await import("../src/shared/protocol.ts");
 after(() => {
   closeDb();
   rmSync(home, { recursive: true, force: true });
@@ -115,4 +117,36 @@ test("a malformed body is rejected at the boundary", async () => {
   // validates must not reach the ledger writer at all.
   const res = await post({ role: "not-a-role", runner: "codex", runId: "x", ts: 1, models: [] });
   assert.equal(res.status, 400);
+});
+
+test("a report carries its context through, and one without it is still accepted", async () => {
+  const context = { taskId: "task", conversationKey: "conversation", effort: "high" };
+  assert.equal((await post(report({ runId: "with-context", context }))).status, 204);
+  assert.equal((await post(report({ runId: "older-worker" }))).status, 204);
+  const rows = openDb().prepare("SELECT run_id, link, task_id, conversation_key FROM spend_context").all();
+  assert.deepEqual(rows.map((row) => ({ ...row })), [
+    { run_id: "with-context", link: "exact", task_id: "task", conversation_key: "conversation" },
+  ]);
+});
+
+test("a context this daemon cannot read costs the label, never the spend", async () => {
+  // A newer worker may know an effort level or a shape this build does not.
+  const context = { taskId: "task", round: "two", effort: "beyond", later: true };
+  assert.equal((await post(report({ runId: "newer-worker", context }))).status, 204);
+  assert.equal((await post(report({ runId: "garbled", context: "nope" }))).status, 204);
+  const stored = openDb().prepare(`SELECT window_end_ns AS runId, effort, task_id, round FROM usage_ledger
+    LEFT JOIN spend_context ON run_id = window_end_ns WHERE window_end_ns IN ('newer-worker', 'garbled')
+    ORDER BY window_end_ns`).all();
+  assert.deepEqual(stored.map((row) => ({ ...row })), [
+    { runId: "garbled", effort: null, task_id: null, round: null },
+    { runId: "newer-worker", effort: null, task_id: "task", round: null },
+  ]);
+});
+
+test("the schema from before contexts ignores the extra field", () => {
+  // An older daemon parses with this shape, so a newer worker's spend must pass it.
+  const { context: _context, ...shape } = SpendReportSchema.shape;
+  const parsed = z.object(shape).safeParse(report({ context: { taskId: "task" } }));
+  assert.equal(parsed.success, true);
+  assert.equal(parsed.data && "context" in parsed.data, false);
 });

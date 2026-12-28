@@ -375,6 +375,7 @@ import { getInspectorConfig } from "../inspector/config.ts";
 import { type MergedCiWitness, parsePrUrl, readInspectorBranchActivity, recheckInspectorRecoveryTip } from "../inspector/github.ts";
 import { inspectorPosture } from "@shared/inspector.ts";
 import { resolveWorkflowRetention, WORKFLOW_RETENTION_INTERVAL_MS } from "./retention.ts";
+import { matchPastJudgeSpend } from "./past-judge-spend.ts";
 import { RepositoryCaptureSpaceError, WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
 import { RepositoryCaptureChanged } from "./repository-artifact/format.ts";
 import { workflowErrorCode, workflowLog } from "./log.ts";
@@ -12466,6 +12467,7 @@ export class WorkflowManager {
       }, Date.now());
       const contextExecutions = new Map<WorkflowLlmPurpose, JobExecution>();
       const contextCallIds = new Map<string, string>();
+      const spendContext = this.store.spendLinks(run, submission.round);
       let attemptDenied: WorkflowRuntimeRefusal | null = null;
       const observerFor = (purpose: WorkflowLlmPurpose): StructuredAttemptObserver => ({
         start: (attempt, prompt) => {
@@ -12655,6 +12657,7 @@ export class WorkflowManager {
             // call itself reports, which is the same one this ledger row is written from.
             context = await this.schedule(() => compactWorkflowContext(captured.raw, {
               deferReconciliation: true,
+              spendContext,
               observer: observerFor("context_compaction"),
               reconciliationObserver: observerFor("context_reconciliation"),
               onExecution: (execution) => {
@@ -12729,6 +12732,7 @@ export class WorkflowManager {
             execute: this.options.classifyCriterionFulfillment
               ?? (this.options.compactContext ? async () => ({ kind: "failed" as const,
                 cause: "transport" as const, reason: "No injected criterion fulfillment classifier" }) : undefined),
+            spendContext,
             observer: observerFor("criterion_fulfillment"),
             onExecution: (execution) => contextExecutions.set("criterion_fulfillment", execution),
           }), "capture");
@@ -12765,6 +12769,7 @@ export class WorkflowManager {
           ...(this.options.compactContext && !this.options.reconcileContext ? { execute: async () => ({
             kind: "failed" as const, cause: "transport" as const, reason: "No injected reconciler",
           }) } : {}),
+          spendContext,
           reconciliationObserver: observerFor("context_reconciliation"),
           onReconciliationExecution: (execution) => contextExecutions.set("context_reconciliation", execution),
           active: () => this.captureIsActive(run.id, submission.id),
@@ -13615,6 +13620,16 @@ export class WorkflowManager {
     if (this.retentionRunning) return;
     this.retentionRunning = true;
     let failed = false;
+    // Before any history goes, since it is all that says which judge a past charge paid for.
+    // A finished pass finds nothing to do. A failed one costs labels, so cleanup still runs.
+    try {
+      const { matched, unmatched } = await matchPastJudgeSpend(this.store);
+      if (matched + unmatched > 0) {
+        console.log(`[spend] linked ${matched} past judge runs to their reviews; ${unmatched} had no clear match`);
+      }
+    } catch (error) {
+      workflowLog("error", { event: "past_judge_spend_failed", error: workflowErrorCode(error) });
+    }
     try {
       const cleanup = this.engine.reconcileTerminalRepositoryWorkloads();
       if (cleanup) await cleanup;

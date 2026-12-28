@@ -1,3 +1,4 @@
+import { sessionSpendContext, type LlmSpendContext } from "@shared/llm-spend.ts";
 import { z } from "zod";
 import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { INTENT_MAX } from "@shared/protocol.ts";
@@ -51,7 +52,8 @@ export function parseIntentSummaryReply(raw: string, sourceTexts?: readonly stri
   return null;
 }
 
-export async function summarizeIntentChange(current: string, proposed: string, signal: AbortSignal): Promise<string | null> {
+export async function summarizeIntentChange(current: string, proposed: string, signal: AbortSignal,
+  spendContext?: LlmSpendContext): Promise<string | null> {
   // The Goal can be longer than the editor permits. Never summarize a partial comparison.
   if (current.length > INTENT_MAX || proposed.length > INTENT_MAX) return null;
   const prompt = [
@@ -67,7 +69,7 @@ export async function summarizeIntentChange(current: string, proposed: string, s
 
   const first = await runJobStructured<z.ZodTypeAny, SummaryReplyOutcome>(
     "goal", prompt, classify, "Intent change summary",
-    { signal, timeoutMs: 30_000, maxAttempts: 1 },
+    { signal, timeoutMs: 30_000, maxAttempts: 1, spendContext },
   );
   if (first.kind !== "ok") {
     return null;
@@ -92,7 +94,7 @@ export async function summarizeIntentChange(current: string, proposed: string, s
   ].join("\n");
   const retry = await runJobStructured<z.ZodTypeAny, SummaryReplyOutcome>(
     "goal", retryPrompt, classify, "Intent change summary (English retry)",
-    { signal, timeoutMs: 30_000, maxAttempts: 1 },
+    { signal, timeoutMs: 30_000, maxAttempts: 1, spendContext },
   );
   if (retry.kind === "ok" && retry.value.kind === "english") return retry.value.summary;
   if (signal.aborted) return null;
@@ -133,7 +135,9 @@ export function startIntentSummaries(registry: Registry, summarize = summarizeIn
       return limit(async () => {
         const latest = registry.getReview(id);
         if (signal.aborted || !latest || !registry.refreshIntentProposalApplicability(latest, pair)) return;
-        const summary = await summarize(currentIntent, proposed, signal).catch(() => null);
+        const session = registry.getSession(latest.sessionId);
+        const summary = await summarize(currentIntent, proposed, signal,
+          session ? sessionSpendContext(session) : undefined).catch(() => null);
         if (!signal.aborted) registry.setIntentSummary(id, pair, { summary });
       });
     }).catch(() => console.warn("[intent] Could not publish the summary for review", id))

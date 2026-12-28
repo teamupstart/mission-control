@@ -51,7 +51,7 @@ const { GEMINI_SDK_NO_CREDENTIAL } = await import("../src/server/llm/gemini-sdk.
 const { setLlmSpendSink } = await import("../src/server/llm/spend.ts");
 const { recordSpendReport } = await import("../src/server/spend-ledger.ts");
 const { ProviderFailure } = await import("../src/server/llm/provider-failure.ts");
-const { reportInspectorSpend } = await import("../src/server/workflows/repository-review.ts");
+const { reportRepositorySpend } = await import("../src/server/workflows/repository-review.ts");
 const {
   GEMINI_LOCAL_INSPECTOR_READY,
   isGeminiLocalInspectorActive,
@@ -423,7 +423,7 @@ test("ProviderFailure telemetry propagates through repositoryProviderError, work
   }
 });
 
-test("reportInspectorSpend maps canonical 5-field GeminiWorkloadUsage and applies fail-closed D8 billing across completed and failed runs", () => {
+test("reportRepositorySpend maps canonical 5-field GeminiWorkloadUsage and applies fail-closed D8 billing across completed and failed runs", () => {
   const usage: GeminiWorkloadUsage = {
     input_tokens: 10_000,
     output_tokens: 2_000,
@@ -443,7 +443,7 @@ test("reportInspectorSpend maps canonical 5-field GeminiWorkloadUsage and applie
 
   // 1. Confirmed metered API run (completed) -> priced at Standard API rates, using actualModel.
   const apiId = `gem-api-${randomUUID()}`;
-  reportInspectorSpend(execution, {
+  reportRepositorySpend(execution, {
     status: "completed",
     providerRunId: apiId,
     actualModel: "gemini-2.5-pro",
@@ -467,7 +467,7 @@ test("reportInspectorSpend maps canonical 5-field GeminiWorkloadUsage and applie
 
   // 2. Failed multi-turn API run (with fallbackRunId when providerRunId absent) -> still recorded and priced.
   const failedApiId = `gem-failed-api-${randomUUID()}`;
-  reportInspectorSpend(
+  reportRepositorySpend(
     { provider: "gemini", model: "gemini-3.1-pro-preview", transport: "sdk" },
     {
       status: "failed",
@@ -490,7 +490,7 @@ test("reportInspectorSpend maps canonical 5-field GeminiWorkloadUsage and applie
   // 3. All three non-"api" billing states fail closed to unpriced USD while recording full tokens.
   for (const billing of ["quota-only", "unknown", undefined] as const) {
     const id = `gem-${billing ?? "omitted"}-${randomUUID()}`;
-    reportInspectorSpend(execution, {
+    reportRepositorySpend(execution, {
       status: "completed",
       providerRunId: id,
       actualModel: "gemini-4-neon",

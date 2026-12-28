@@ -1,10 +1,13 @@
 import { ChevronRight, File, GitCommitHorizontal } from "lucide-react";
 import { useId, useState } from "react";
-import { cleanupReasons, ordinaryCleanupBlocker, type CleanupTargetResult, type WorktreeCleanupIssue } from "@shared/worktree-automatic-cleanup.ts";
-import { isIssueSelectable } from "../lib/cleanup-groups.ts";
+import {
+  cleanupReasons, ordinaryCleanupBlocker, type CleanupSnoozeDelayId, type CleanupTargetResult, type WorktreeCleanupIssue,
+} from "@shared/worktree-automatic-cleanup.ts";
+import { cleanupCost, isIssueSelectable } from "../lib/cleanup-groups.ts";
 import { useCopyFeedback } from "../lib/clipboard.ts";
 import { formatBytes, relativeTime } from "../lib/format.ts";
 import { presence } from "./CleanupCases.tsx";
+import { CleanupDismissMenu } from "./CleanupDismissMenu.tsx";
 import { cleanupOutcomes } from "./CleanupResults.tsx";
 import { Icon } from "./Icon.tsx";
 import { RecordRecovery } from "./RecordRecovery.tsx";
@@ -70,15 +73,6 @@ function prStateLabel(state: "open" | "merged" | "closed" | null): string {
   return "Open";
 }
 
-/** The checkout's state in a few words, for a case with no files or commits to count. */
-const SHORT_PRESENCE = {
-  "missing": "Checkout missing",
-  "missing-registered": "Checkout missing",
-  "registered": "No local work found",
-  "unregistered": "Unregistered",
-  "unknown": "Unverified",
-} satisfies Record<keyof typeof presence, string>;
-
 function count(total: number, one: string, many: string): string {
   return `${total} ${total === 1 ? one : many}`;
 }
@@ -99,16 +93,19 @@ export interface WorktreeCaseRowProps {
   onToggle: (id: string, checked: boolean) => void;
   onCheckout?: (id: string, action: "save" | "delete") => void;
   onDismiss?: (ids: string[]) => void;
+  /** Hide the case for a period instead. */
+  onSnooze?: (ids: string[], delay: CleanupSnoozeDelayId) => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenWorktreeSettings?: () => void;
 }
 
 /**
  * One cleanup case: a line to scan and select, and under it the files, paths and recovery for that
- * case. The details stay mounted while closed, so a recovery message or review outlives a toggle.
+ * case. Under the recovery preview the line says what deleting the case costs, and everything else,
+ * its own actions included, waits in the details. The details stay mounted while closed, so a recovery message or review outlives a toggle.
  */
 export function WorktreeCaseRow({
-  issue, inspect, checked, busy, lastCheck, now, onToggle, onCheckout, onDismiss, onOpenSession, onOpenWorktreeSettings,
+  issue, inspect, checked, busy, lastCheck, now, onToggle, onCheckout, onDismiss, onSnooze, onOpenSession, onOpenWorktreeSettings,
 }: WorktreeCaseRowProps): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
@@ -121,10 +118,8 @@ export function WorktreeCaseRow({
   const checkout = inspect && onCheckout && recovery?.checkout;
   const ignored = checkout && checkout.ignoredPaths;
   const warning = useId();
-  const dismiss = inspect && <Tooltip label="Hide this case until it changes or you reopen it in Worktrees. Automatic cleanup continues.">
-    <button type="button" className="btn btn-ghost" disabled={busy}
-      onClick={() => onDismiss?.([issue.id])}>Dismiss for now</button>
-  </Tooltip>;
+  const cost = cleanupCost(issue);
+  const columns = inspect ? 5 : 6;
   const purpose = inspect ? "inspection or dismissal" : "cleanup";
   const meta = [
     issue.repoName,
@@ -132,7 +127,29 @@ export function WorktreeCaseRow({
     issue.slotOrdinal !== null ? `slot #${issue.slotOrdinal}` : null,
     issue.checkoutCount > 1 ? `${issue.checkoutCount} checkouts` : null,
   ].filter(Boolean).join(" · ");
-  const local = issue.blockingFilesTotal > 0 || issue.unpushedCommitsTotal > 0;
+  const taskStatus = <>
+    <span className={`wt-inbox-status is-${status.tone}`}>{status.label}</span>
+    {task && (task.prState || task.prNumber !== null) && (
+      task.prUrl ? (
+        <Tooltip label="Open pull request on GitHub">
+          <a
+            className={`wt-inbox-pr is-${task.prState ?? "open"}`}
+            href={task.prUrl}
+            target="_blank"
+            rel="noreferrer noopener"
+          >
+            PR {task.prNumber !== null ? `#${task.prNumber} ` : ""}
+            {prStateLabel(task.prState)}
+          </a>
+        </Tooltip>
+      ) : (
+        <span className={`wt-inbox-pr is-${task.prState ?? "open"}`}>
+          PR {task.prNumber !== null ? `#${task.prNumber} ` : ""}
+          {prStateLabel(task.prState)}
+        </span>
+      )
+    )}
+  </>;
 
   return <>
     <tr className={`wt-case-row${checked ? " is-selected" : ""}`}>
@@ -153,73 +170,21 @@ export function WorktreeCaseRow({
           <button type="button" className="wt-case-toggle" aria-expanded={open} aria-controls={detailsId}
             onClick={() => setOpen(!open)}>{issue.label}</button>
         </Tooltip>
-        {meta && <div className="wt-inbox-meta">{meta}</div>}
+        {!inspect && meta && <div className="wt-inbox-meta">{meta}</div>}
         {riskNote && <div className="wt-inbox-risk-callout">{riskNote}</div>}
       </td>
-      <td className="wt-case-status">
-        <span className={`wt-inbox-status is-${status.tone}`}>{status.label}</span>
-        {task && (task.prState || task.prNumber !== null) && (
-          task.prUrl ? (
-            <Tooltip label="Open pull request on GitHub">
-              <a
-                className={`wt-inbox-pr is-${task.prState ?? "open"}`}
-                href={task.prUrl}
-                target="_blank"
-                rel="noreferrer noopener"
-              >
-                PR {task.prNumber !== null ? `#${task.prNumber} ` : ""}
-                {prStateLabel(task.prState)}
-              </a>
-            </Tooltip>
-          ) : (
-            <span className={`wt-inbox-pr is-${task.prState ?? "open"}`}>
-              PR {task.prNumber !== null ? `#${task.prNumber} ` : ""}
-              {prStateLabel(task.prState)}
-            </span>
-          )
-        )}
-      </td>
-      <td className="wt-case-work">
-        {issue.blockingFilesTotal > 0 && <span><Icon icon={File} size="sm" />{count(issue.blockingFilesTotal, "file", "files")}</span>}
-        {issue.unpushedCommitsTotal > 0 && <span><Icon icon={GitCommitHorizontal} size="sm" />{issue.unpushedCommitsTotal} unpushed</span>}
-        {!local && recovery && <span className="dim">
-          {/* A failed read also counts no files, and says nothing about local work. */}
-          {SHORT_PRESENCE[recovery.presence === "registered" && !recovery.previewKnown ? "unknown" : recovery.presence]}
-        </span>}
-      </td>
-      <td className="wt-case-size">{issue.diskBytes !== null ? formatBytes(issue.diskBytes) : "Unknown"}</td>
+      {inspect ? <td className={`wt-case-cost${cost.loss ? " is-loss" : ""}`}>{cost.text}</td> : <>
+        <td className="wt-case-status">{taskStatus}</td>
+        <td className="wt-case-work">
+          {issue.blockingFilesTotal > 0 && <span><Icon icon={File} size="sm" />{count(issue.blockingFilesTotal, "file", "files")}</span>}
+          {issue.unpushedCommitsTotal > 0 && <span><Icon icon={GitCommitHorizontal} size="sm" />{issue.unpushedCommitsTotal} unpushed</span>}
+        </td>
+      </>}
+      <td className="wt-case-size">{issue.diskBytes !== null ? formatBytes(issue.diskBytes) : inspect ? "Size unknown" : "Unknown"}</td>
       <td className="wt-case-chevron"><Icon icon={ChevronRight} size="sm" /></td>
     </tr>
-    {inspect && <tr className="wt-case-open wt-checkout-actions">
-      <td colSpan={6}>
-        <div role="group" aria-label={`Actions for ${issue.label}`}>
-          {ignored && <div className="wt-inbox-meta" id={warning + "-ignored"}>
-            Save blocked by ignored paths including <code>{ignored.slice(0, 3).join(", ")}</code>.
-            Move them somewhere safe, then recheck.
-          </div>}
-          <div className="wt-case-actions">
-            {checkout && <Tooltip label="Verify local files in Archives before cleanup. Stop if any files cannot be protected.">
-              <button type="button" className="btn btn-primary" disabled={busy}
-                aria-describedby={ignored ? warning + "-ignored" : warning}
-                onClick={() => onCheckout(issue.id, "save")}>
-                {checkout.provider === "mission" ? "Save files & free slot" : "Save files & remove worktree"}
-              </button>
-            </Tooltip>}
-            {dismiss}
-            {checkout && <Tooltip label="Permanently discard this checkout and its local files">
-              <button type="button" className="btn btn-danger-ghost" disabled={busy} aria-describedby={warning}
-                onClick={() => onCheckout(issue.id, "delete")}>Delete worktree</button>
-            </Tooltip>}
-          </div>
-          {checkout && <div className="wt-inbox-meta" id={warning}>
-            Save puts local files in Archives. Delete discards all local files, including ignored files. No backup or undo.
-            Both keep branches.
-          </div>}
-        </div>
-      </td>
-    </tr>}
     <tr id={detailsId} className="wt-case-open" hidden={!open}>
-      <td colSpan={6}>
+      <td colSpan={columns}>
         <p>{sentence(issue.reason)}</p>
         {issue.blockingFiles.length > 0 && (
           <div className="wt-inbox-detail-group">
@@ -265,6 +230,8 @@ export function WorktreeCaseRow({
           </div>
         )}
         <dl className="wt-case-facts">
+          {inspect && <><dt>Task</dt><dd className="wt-case-task">{taskStatus}</dd></>}
+          {inspect && meta && <><dt>Worktree</dt><dd>{meta}</dd></>}
           {recovery && <><dt>Checkout</dt><dd>{presence[recovery.presence]}</dd>
             <dt>Blocked by</dt><dd>{cleanupReasons[ordinaryCleanupBlocker(issue)]}</dd></>}
           <dt>Path</dt>
@@ -280,6 +247,32 @@ export function WorktreeCaseRow({
           {recovery?.submission && <><dt>Archive</dt><dd><code>{recovery.submission.archiveId}</code></dd></>}
           {recovery && !recovery.previewKnown && <><dt>Contents</dt><dd>Couldn’t check files or commits</dd></>}
         </dl>
+        {inspect && <div className="wt-checkout-actions" role="group" aria-label={`Actions for ${issue.label}`}>
+          {ignored && <div className="wt-inbox-meta" id={warning + "-ignored"}>
+            Save blocked by ignored paths including <code>{ignored.slice(0, 3).join(", ")}</code>.
+            Move them somewhere safe, then recheck.
+          </div>}
+          <div className="wt-case-actions">
+            {checkout && <Tooltip label="Verify local files in Archives before cleanup. Stop if any files cannot be protected.">
+              <button type="button" className="btn btn-primary" disabled={busy}
+                aria-describedby={ignored ? warning + "-ignored" : warning}
+                onClick={() => onCheckout(issue.id, "save")}>
+                {checkout.provider === "mission" ? "Save files & free slot" : "Save files & remove worktree"}
+              </button>
+            </Tooltip>}
+            <CleanupDismissMenu className="btn" text="Dismiss" label={`Dismiss ${issue.label}`} title="Hide this worktree for"
+              change="Comes back when this worktree changes" disabled={busy}
+              onTimed={(delay) => onSnooze?.([issue.id], delay)} onUntilChange={() => onDismiss?.([issue.id])} />
+            {checkout && <Tooltip label="Permanently discard this checkout and its local files">
+              <button type="button" className="btn btn-danger-outline" disabled={busy} aria-describedby={warning}
+                onClick={() => onCheckout(issue.id, "delete")}>Delete worktree</button>
+            </Tooltip>}
+          </div>
+          {checkout && <div className="wt-inbox-meta" id={warning}>
+            Save puts local files in Archives. Delete discards all local files, including ignored files. No backup or undo.
+            Both keep branches.
+          </div>}
+        </div>}
         <div className="wt-case-actions">
           <RecordRecovery issue={issue} />
           {task?.sessionId && onOpenSession ? (!selectable || inspect) && (

@@ -1686,6 +1686,12 @@ if (args[0] === "api" && args.some((a) => a.startsWith("repos/owner/repo/activit
   process.stdout.write(JSON.stringify(st.activity));
   process.exit(0);
 }
+const commitArg = args.find(a => a.startsWith("repos/owner/repo/git/commits/"));
+if (commitArg) {
+  const sha = commitArg.split("/").at(-1);
+  process.stdout.write(JSON.stringify({ sha, tree: { sha: st.commits[sha].treeOid } }));
+  process.exit(0);
+}
 const runArg = args.find((a) => /^repos\\/owner\\/repo\\/actions\\/runs\\/(\\d+)$/.test(a));
 if (args[0] === "api" && runArg) {
   const runId = Number(/\\/actions\\/runs\\/(\\d+)$/.exec(runArg)[1]);
@@ -1977,9 +1983,9 @@ process.exit(1);
     await h.manager.sweepSessionActions(SETTLED());
     await waitFor(() => h.store.getRun(runId)?.gateState != null, "Inspector gate never entered after moved-head publication");
 
-    const pubVerifiedEvent = h.store.listEvents(runId).find((e) => e.kind === "pull_request_repair_verified");
-    assert.ok(pubVerifiedEvent, "publication handoff must record pull_request_repair_verified");
-    assert.equal((pubVerifiedEvent.payload as { headSha?: string; baseSha?: string }).headSha, fix3Head);
+    const pubVerifiedEvent = h.store.listEvents(runId).find((e) => e.kind === "pull_request_adoption_verified");
+    assert.ok(pubVerifiedEvent, "publication handoff must pin the original publication");
+    assert.equal((pubVerifiedEvent.payload as { headSha?: string; baseSha?: string }).headSha, a96Head);
     assert.equal((pubVerifiedEvent.payload as { headSha?: string; baseSha?: string }).baseSha, BASE_SHA);
 
     // Inspector reviewed fix3 and left 2 unresolved posted findings on GitHub.
@@ -2027,6 +2033,7 @@ process.exit(1);
       "Inspector feedback was not delivered",
     );
     const feedbackPacket = h.store.listDeliveries(runId).find((d) => d.kind === "inspector_feedback")!;
+    assert.ok(feedbackPacket.payload.includes("Changes after " + a96Head.slice(0, 12) + " through " + fix3Head.slice(0, 12) + " are unreviewed by Personas."));
     assert.match(feedbackPacket.payload, /First Inspector thread/);
     assert.match(feedbackPacket.payload, /Second Inspector thread/);
     assert.match(feedbackPacket.payload, /permits bypassing Personas/);
@@ -2855,7 +2862,7 @@ test("an older open Inspector finding cannot attribute an unexplained push after
   }
 });
 
-test("publication adoption verifier accepts attributable moved-head PRs and refuses unattributed ones", async (t) => {
+test("publication adoption retries missing opening proof and accepts later pushes without attribution", async (t) => {
   const { getInspectorPr } = await import("../src/server/db.ts");
   const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
   setInspectorConfig({ enabled: true });
@@ -2902,7 +2909,7 @@ process.exit(1);
     else process.env.MISSION_GH_BIN = previousGh;
   });
 
-  let allowAttribution = false;
+  let openingAvailable = false;
   let deliveryTime = 0;
   let repairedHead = "";
   let repairedTree = "";
@@ -2915,6 +2922,7 @@ process.exit(1);
     realLedger: true,
     repositoryHeadOid: reviewedHead,
     readPostReviewRepairEvidence: async ({ expectedHeadSha, actionDeliveredAt }) => {
+      if (!openingAvailable) return null;
       const baseAt = deliveryTime || actionDeliveredAt;
       return {
         observedAt: Date.now(),
@@ -2936,7 +2944,7 @@ process.exit(1);
           { id: 1, ref: "refs/heads/feature", before: ZERO_SHA, after: reviewedHead, changedAt: baseAt + 4_000, activityType: "branch_creation" },
         ],
         commits: new Map([
-          [reviewedHead, { oid: reviewedHead, treeOid: reviewedTree, ciFailures: allowAttribution ? [{ startedAt: baseAt + 10_000, completedAt: baseAt + 15_000, branchName: BRANCH, repository: "owner/repo", pullRequestNumbers: [number] }] : [] }],
+          [reviewedHead, { oid: reviewedHead, treeOid: reviewedTree, ciFailures: [] }],
           [repairedHead, { oid: repairedHead, treeOid: repairedTree, ciFailures: [] }],
         ]),
       };
@@ -3000,18 +3008,17 @@ process.exit(1);
   assert.equal(getInspectorPr(key), null);
   assert.equal(h.store.runSummary(runId)?.actionWait, "awaiting_pull_request");
 
-  // 1. Missing attribution refuses adoption through the production adoption verifier.
-  allowAttribution = false;
-  assert.equal(h.manager.retry(runId, { requestId: "recheck-unattributed", nodeAttemptId: attemptId }, SETTLED()).ok, true);
+  // The original tree is not available yet.
+  assert.equal(h.manager.retry(runId, { requestId: "recheck-missing", nodeAttemptId: attemptId }, SETTLED()).ok, true);
   await h.settle();
   assert.equal(getInspectorPr(key), null);
   assert.equal(h.store.getRun(runId)?.status, "waiting_for_action");
   assert.equal(h.store.runSummary(runId)?.actionWait, "awaiting_pull_request");
 
-  // 2. Valid CI repair attribution permits adoption through the production adoption verifier.
-  allowAttribution = true;
-  assert.equal(h.manager.retry(runId, { requestId: "recheck-attributed", nodeAttemptId: attemptId }, SETTLED()).ok, true);
-  await waitFor(() => getInspectorPr(key) !== null, "attributable moved-head PR was not adopted");
+  // Only the opening proof becomes available. No failed CI check justifies the push.
+  openingAvailable = true;
+  assert.equal(h.manager.retry(runId, { requestId: "recheck-opening", nodeAttemptId: attemptId }, SETTLED()).ok, true);
+  await waitFor(() => getInspectorPr(key) !== null, "moved-head PR was not adopted");
   assert.equal(getInspectorPr(key)?.observedHeadSha, repairedHead);
   await waitFor(() => h.store.getRun(runId)?.gateState != null, "PR action did not advance to Inspector gate");
 });
@@ -3046,7 +3053,7 @@ test("a repair pushed to a pull request published from another branch is still a
   assert.equal(verifyPostReviewRepairProof({ ...base, pr: { ...base.pr, headRefName: "fix/published" } }).kind, "rejected");
 });
 
-test("late PR discovery proves the original publication, while Inspector requires attribution for the moved head", async (t) => {
+test("late PR discovery pins the opening across a merge of main or review fix, rejects wrong identity or tree and retries missing proof", async (t) => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { updateInspectorPr } = await import("../src/server/db.ts");
   const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
@@ -3057,9 +3064,9 @@ test("late PR discovery proves the original publication, while Inspector require
   t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "pull-request-writing", enabled: false }); });
 
   const validBaseSha = "bb".repeat(20);
-  for (const scenario of ["fail", "ok", "missing-live-base", "stale-proof", "after-ci-failure", "post-green", "wrong-opening", "restart-policy"] as const) {
-    const allowAttribution = scenario !== "fail" && scenario !== "post-green";
-    const noPolicy = scenario === "after-ci-failure" || scenario === "post-green" || scenario === "wrong-opening";
+  for (const scenario of ["merge-main", "review-fix", "ok", "wrong-pr", "wrong-repo", "missing-live-base", "stale-proof", "after-ci-failure", "post-green", "wrong-opening", "restart-policy"] as const) {
+    const allowAttribution = scenario === "ok" || scenario === "after-ci-failure";
+    const noPolicy = scenario === "after-ci-failure" || scenario === "post-green";
     const checkout = tempDir(`post-review-readback-${scenario}-`);
     const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
     const author = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"];
@@ -3080,7 +3087,7 @@ test("late PR discovery proves the original publication, while Inspector require
       const prFile = join(ghDir, "pr.json");
       const callsFile = join(ghDir, "calls.txt");
       writeFileSync(callsFile, "");
-      const numberByScenario = { fail: 2420, ok: 2421, "missing-live-base": 2422, "stale-proof": 2423,
+      const numberByScenario = { "merge-main": 2420, "review-fix": 2473, "wrong-pr": 2471, "wrong-repo": 2472, ok: 2421, "missing-live-base": 2422, "stale-proof": 2423,
         "after-ci-failure": 2424, "post-green": 2425, "restart-policy": 2426, "wrong-opening": 2427 };
       const number = numberByScenario[scenario];
       const key = `owner/repo#${number}`;
@@ -3114,13 +3121,14 @@ process.exit(1);
         const baseAt = deliveryTime || actionDeliveredAt;
         return {
           observedAt: Date.now(),
+          remoteInspectorStatus: CLEAN_REMOTE_INSPECTOR_STATUS,
           pr: {
-            key,
+            key: scenario === "wrong-pr" ? "owner/repo#99" : key,
             state: "OPEN",
             headSha: expectedHeadSha,
             headTreeOid: repairedTree,
             headRefName: "feature",
-            headRepository: "owner/repo",
+            headRepository: scenario === "wrong-repo" ? "other/fork" : "owner/repo",
             baseRefName: "main",
             baseSha: scenario === "missing-live-base" ? "" : validBaseSha,
             defaultBranch: "main",
@@ -3149,9 +3157,18 @@ process.exit(1);
     deliveryTime = h.store.listDeliveries(runId).find((d) => d.state === "delivered")!.deliveredAt!;
 
     // Move the checkout and live PR to repairedHead while the adopted ledger row still expects reviewedHead.
-    writeFileSync(join(checkout, "app.ts"), "export const v = 2;\n");
-    git("add", "app.ts");
-    git(...author, "commit", "--quiet", "-m", "CI repair commit");
+    if (scenario === "merge-main") {
+      git("checkout", "-q", "-b", "main");
+      writeFileSync(join(checkout, "main.ts"), "export const base = 1;");
+      git("add", "main.ts");
+      git(...author, "commit", "-qm", "Advance main");
+      git("checkout", "-q", "feature");
+      git(...author, "merge", "--quiet", "--no-ff", "main", "-m", "Merge main");
+    } else {
+      writeFileSync(join(checkout, "app.ts"), "export const v = 2;\n");
+      git("add", "app.ts");
+      git(...author, "commit", "--quiet", "-m", "Address review feedback");
+    }
     repairedHead = git("rev-parse", "HEAD");
     repairedTree = git("rev-parse", "HEAD^{tree}");
     h.head.sha = repairedHead;
@@ -3196,44 +3213,42 @@ process.exit(1);
 
     // The final action needs no second read accepting the updated head.
     const graphqlCalls = readFileSync(callsFile, "utf8").split("\n").filter((line) => line.includes("api graphql"));
-    if (noPolicy) assert.equal(graphqlCalls.length, 1);
-    else assert.ok(graphqlCalls.length >= (scenario === "restart-policy" ? 1 : 2));
-
-    if (noPolicy && scenario !== "wrong-opening") {
-      // Nothing follows the action in a workflow without a completion policy, so the run is done.
-      assert.equal(h.store.getRun(runId)?.status, "completed", JSON.stringify(h.store.getRun(runId)?.gateState));
-      const delivery = h.store.listDeliveries(runId).find((d) => d.state === "delivered");
-      const completed = SessionActionCompletedOutputSchema.parse(h.store.getAttempt(delivery!.nodeAttemptId!)?.output);
+    assert.equal(graphqlCalls.length, 1);
+    const run = h.store.getRun(runId)!;
+    if (scenario === "wrong-opening" || scenario === "wrong-pr" || scenario === "wrong-repo") {
+      if (scenario === "wrong-opening") assert.match(JSON.stringify(run.gateState), /first pull request push did not match/);
+      assert.equal(run.status, "blocked");
+      assert.equal((run.gateState as { code?: string })?.code, "capture_failed");
+      assert.equal(h.store.listSubmissions(runId).length, 1);
+    } else if (scenario === "stale-proof" || scenario === "missing-live-base") {
+      assert.equal(run.status, "waiting_for_action");
+      assert.equal(h.store.runSummary(runId)?.actionWait, "awaiting_pull_request");
+      assert.equal(h.store.listSubmissions(runId).length, 1);
+    } else {
+      const delivery = h.store.listDeliveries(runId).find(d => d.state === "delivered")!;
+      const attempt = h.store.getAttempt(delivery.nodeAttemptId!)!;
+      assert.equal(attempt.state, "completed", JSON.stringify(run.gateState));
+      const completed = SessionActionCompletedOutputSchema.parse(attempt.output);
       assert.ok(completed.expectation?.kind === "pull_request");
       assert.equal(completed.expectation.expectedHeadOid, reviewedHead);
       assert.equal(completed.expectation.acceptedContentTreeOid, reviewedTree);
+      assert.equal(completed.expectation.unreviewedHeadOid, repairedHead);
       assert.equal(h.store.listEvents(runId).some(e => e.kind === "pull_request_repair_verified"), false);
-    } else if (scenario === "fail" || scenario === "missing-live-base" || scenario === "wrong-opening" || scenario === "restart-policy") {
-      if (scenario === "wrong-opening") {
-        assert.match(JSON.stringify(h.store.getRun(runId)?.gateState), /first pull request push did not match/);
+      if (noPolicy) {
+        assert.equal(run.status, "completed");
+      } else {
+        assert.notEqual(run.status, "completed");
+        assert.ok(h.store.listEvents(runId).some(e => e.kind === "inspector_gate_entered"));
+        if (scenario !== "restart-policy") {
+          const at = deliveryTime + 60_000;
+          await observeCleanInspectorReview(h, number, repairedHead, at);
+          await waitFor(() => h.store.getRun(runId)?.status === "completed", scenario + " did not clear after Inspector reviewed the current head");
+          const gate = WorkflowInspectorGateStateSchema.parse(h.store.getRun(runId)?.gateState);
+          assert.equal(gate.postReviewRepair?.initialPushHeadSha, reviewedHead);
+          assert.equal(gate.postReviewRepair?.verifiedHeadSha, repairedHead);
+          assert.equal(gate.postReviewRepair?.reviewedTreeOid, reviewedTree);
+        }
       }
-      assert.equal(h.store.getRun(runId)?.status, "blocked");
-      assert.equal((h.store.getRun(runId)?.gateState as { code?: string } | null)?.code, "capture_failed");
-      assert.equal(h.store.listSubmissions(runId).length, 1);
-    } else if (scenario === "stale-proof") {
-      assert.equal(h.store.getRun(runId)?.status, "waiting_for_action");
-      const delivery = h.store.listDeliveries(runId).find((d) => d.state === "delivered");
-      const attempt = delivery?.nodeAttemptId ? h.store.getAttempt(delivery.nodeAttemptId) : null;
-      assert.equal(attempt ? h.store.sessionActionState(attempt)?.wait : null, "awaiting_pull_request");
-      assert.equal(h.store.listSubmissions(runId).length, 1);
-    } else {
-      await waitFor(
-        () => WorkflowInspectorGateStateSchema.safeParse(h.store.getRun(runId)?.gateState).success,
-        "retried readback with valid attribution did not enter Inspector gate",
-      );
-      const continuation = h.store.listSubmissions(runId).find((s) => s.parentSubmissionId !== null);
-      assert.ok(continuation, "expected continuation submission after retried readback");
-      const actionAttempt = continuation.continuationNodeAttemptId
-        ? h.store.getAttempt(continuation.continuationNodeAttemptId)
-        : null;
-      const completed = SessionActionCompletedOutputSchema.parse(actionAttempt?.output);
-      assert.ok(completed.expectation?.kind === "pull_request");
-      assert.equal(completed.expectation.expectedHeadOid, repairedHead);
     }
       } finally {
         await h.stop();
@@ -5504,7 +5519,7 @@ test("worker-to-gate regression: human resolution on GitHub after an attributabl
   }
 });
 
-test("publication handoff carries verifiedBaseSha into the final gate and holds if only baseRefOid advances before final verification", async (t) => {
+test("Inspector accepts a fresh review on the advanced main commit while retaining the opening", async (t) => {
   const { getInspectorPr, updateInspectorPr } = await import("../src/server/db.ts");
   const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
   setInspectorConfig({ enabled: true });
@@ -5654,7 +5669,7 @@ process.exit(1);
   await waitFor(() => h.store.listEvents(runId).some(e => e.kind === "inspector_gate_entered"), "PR action did not enter Inspector gate");
 
   // Step 2: Before the final gate's first verification, main advances to BASE_B and Inspector
-  // reviews repairedHead against BASE_B. The final gate must hold because publication verified BASE_A.
+  // reviews repairedHead against BASE_B. The gate must use the current reviewed base.
   currentRemoteBaseSha = BASE_B;
   const advanced = JSON.parse(readFileSync(prFile, "utf8"));
   advanced.data.repository.pullRequest.baseRefOid = BASE_B;
@@ -5663,12 +5678,11 @@ process.exit(1);
   await observeCleanInspectorReview(h, number, repairedHead, tFinal);
   updateInspectorPr(key, { baseRefName: "main", reviewedBaseSha: BASE_B, observedAt: tFinal }, tFinal);
   h.registry.inspectionUpdated(key, repairedHead, "OPEN", tFinal);
-  await waitFor(
-    () => h.store.listEvents(runId).some((e) => e.kind === "pull_request_readback_unverified"),
-    "final gate did not hold when base SHA advanced from publication BASE_A to BASE_B",
-  );
-  assert.notEqual(h.store.getRun(runId)?.status, "completed");
-  assert.equal(h.store.getRun(runId)?.status, "waiting_for_inspector");
+  await waitFor(() => h.store.getRun(runId)?.status === "completed", "fresh review against BASE_B did not complete");
+  const gate = WorkflowInspectorGateStateSchema.parse(h.store.getRun(runId)?.gateState);
+  assert.equal(gate.postReviewRepair?.verifiedBaseSha, BASE_B);
+  assert.equal(gate.postReviewRepair?.initialPushHeadSha, reviewedHead);
+  assert.equal(gate.postReviewRepair?.verifiedHeadSha, repairedHead);
 });
 
 test("temporary proof outage on the original publication continuation preserves verified repair provenance while Inspector findings remain open", async () => {
@@ -6174,8 +6188,10 @@ test("earlier pull_request_repair_verified event on the same PR does not leak it
   }
 });
 
-test("unchanged reviewed-head publication pins verifiedBaseSha and holds if base advances before the first post-handback CI repair", async (t) => {
-  const { updateInspectorPr } = await import("../src/server/db.ts");
+for (const repairRound of [true, false]) test(repairRound
+  ? "a test-only push during an Inspector repair round completes on fresh proof after main advances"
+  : "a test-only push during Inspector review needs a clean review of the new head and green CI", async (t) => {
+  const { updateInspectorPr, upsertInspectorComment } = await import("../src/server/db.ts");
   const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
   const { SessionActionCompletedOutputSchema } = await import("../src/shared/protocol.ts");
   setInspectorConfig({ enabled: true });
@@ -6200,7 +6216,7 @@ test("unchanged reviewed-head publication pins verifiedBaseSha and holds if base
   const ghDir = tempDir("unchanged-pub-base-pin-gh-");
   const fakeGh = join(ghDir, "gh");
   const prFile = join(ghDir, "pr.json");
-  const number = 2463;
+  const number = repairRound ? 2463 : 2474;
   const key = `owner/repo#${number}`;
   const url = `https://github.com/owner/repo/pull/${number}`;
   writeFileSync(fakeGh, `#!${process.execPath}
@@ -6227,15 +6243,17 @@ process.exit(1);
   let deliveryTime = 0;
   let repairedHead = "";
   let repairedTree = "";
+  let checks: "pending" | "passing" = "pending";
 
-  const h = await harness("unchanged-pub-base-pin", {
+  const h = await harness(`unchanged-pub-base-pin-${number}`, {
     checkout,
     pullRequest: true,
     inspector: true,
     inspectorFindingsPolicy: "inspector_only",
     realLedger: true,
     repositoryHeadOid: reviewedHead,
-    readPostReviewRepairEvidence: async ({ expectedHeadSha, actionDeliveredAt }) => {
+    readPostReviewRepairEvidence: async ({ expectedHeadSha, actionDeliveredAt, currentOnly }) => {
+      assert.ok(currentOnly, "the repair round must reuse the verified opening");
       const baseAt = deliveryTime || actionDeliveredAt;
       return {
         observedAt: Date.now(),
@@ -6243,16 +6261,11 @@ process.exit(1);
           key, state: "OPEN", headSha: expectedHeadSha, headTreeOid: repairedTree,
           headRefName: "feature", headRepository: "owner/repo",
           baseRefName: "main", baseSha: BASE_B, defaultBranch: "main",
-          createdAt: baseAt + 5_000, checks: "passing",
+          createdAt: baseAt + 5_000, checks,
         },
-        refUpdates: [
-          { id: 2, ref: "refs/heads/feature", before: reviewedHead, after: repairedHead, changedAt: baseAt + 40_000, activityType: "push" },
-          { id: 1, ref: "refs/heads/feature", before: ZERO_SHA, after: reviewedHead, changedAt: baseAt + 4_000, activityType: "branch_creation" },
-        ],
-        commits: new Map([
-          [reviewedHead, { oid: reviewedHead, treeOid: reviewedTree, ciFailures: [{ startedAt: baseAt + 10_000, completedAt: baseAt + 20_000, branchName: "feature", repository: "owner/repo", pullRequestNumbers: [number] }] }],
-          [repairedHead, { oid: repairedHead, treeOid: repairedTree, ciFailures: [] }],
-        ]),
+        // Earlier push history is no longer needed once this delivery proved its opening.
+        refUpdates: [],
+        commits: new Map(),
         remoteInspectorStatus: CLEAN_REMOTE_INSPECTOR_STATUS,
       };
     },
@@ -6308,11 +6321,25 @@ process.exit(1);
     assert.equal(completedOutput.expectation.verifiedBaseSha, BASE_A);
   }
 
-  // Now main advances from BASE_A to BASE_B BEFORE the first post-handback CI repair push arrives,
+  const postedAt = deliveryTime + 10_000;
+  const finding = {
+    id: "needs-test", prKey: key, fingerprint: "needs-test", path: "app.ts", line: 1,
+    title: "Missing test", body: "Cover the return value.", severity: "major" as const, round: 1,
+    replies: 0, answeredCommentId: null, createdAt: postedAt, updatedAt: postedAt, postedAt,
+    githubUrl: url + "#discussion_r42",
+  };
+  if (repairRound) {
+    upsertInspectorComment({ ...finding, status: "open" });
+    await observeCleanInspectorReview(h, number, reviewedHead, postedAt, false);
+    await waitFor(() => h.store.getRun(runId)?.status === "waiting_for_new_head", "unresolved finding did not block");
+    assert.equal(h.store.getRun(runId)?.currentPhase, "inspector_findings");
+  }
+
+  // Now main advances from BASE_A to BASE_B BEFORE the test-only push arrives,
   // and Inspector reviews the repaired head cleanly against BASE_B with green CI.
-  writeFileSync(join(checkout, "app.ts"), "export const v = 2;\n");
-  git("add", "app.ts");
-  git(...author, "commit", "--quiet", "-m", "Post-handback CI repair");
+  writeFileSync(join(checkout, "app.test.ts"), "import { v } from './app';\nif (v !== 1) throw Error();\n");
+  git("add", "app.test.ts");
+  git(...author, "commit", "--quiet", "-m", "Add a test");
   repairedHead = git("rev-parse", "HEAD");
   repairedTree = git("rev-parse", "HEAD^{tree}");
   h.head.sha = repairedHead;
@@ -6327,17 +6354,32 @@ process.exit(1);
   pull.commits.nodes[0].commit.tree.oid = repairedTree;
   writeFileSync(prFile, JSON.stringify(updated));
   const tRepaired = deliveryTime + 50_000;
+  if (repairRound) {
+    upsertInspectorComment({ ...finding, status: "resolved", updatedAt: tRepaired });
+  } else {
+    // The push is visible but the only clean review belongs to the previous head.
+    updateInspectorPr(key, {
+      observedHeadSha: repairedHead, observedAt: tRepaired - 1, observedState: "OPEN",
+      headSha: reviewedHead, reviewComplete: true, cleanReviewHeadSha: reviewedHead, reviewedBaseSha: BASE_A,
+    }, tRepaired - 1);
+    h.registry.inspectionUpdated(key, repairedHead, "OPEN", tRepaired - 1);
+    await waitFor(() => h.store.latestSubmission(runId)?.prHeadSha === repairedHead, "the new head was not picked up");
+    await h.settle();
+    assert.equal(h.store.getRun(runId)?.status, "waiting_for_inspector");
+  }
   await observeCleanInspectorReview(h, number, repairedHead, tRepaired);
   updateInspectorPr(key, { baseRefName: "main", reviewedBaseSha: BASE_B }, tRepaired);
   h.registry.inspectionUpdated(key, repairedHead, "OPEN", tRepaired);
-  await waitFor(
-    () => h.store.getRun(runId)?.currentPhase === "inspector_head_mismatch",
-    "gate accepted moved base BASE_B instead of holding against original publication BASE_A",
-  );
-  const heldRun = h.store.getRun(runId)!;
-  assert.notEqual(heldRun.status, "completed");
-  const heldGate = WorkflowInspectorGateStateSchema.parse(heldRun.gateState);
-  assert.equal(heldGate.postReviewRepair, undefined);
+  await waitFor(() => h.store.listEvents(runId).some(event => event.kind === "pull_request_readback_unverified"
+    && JSON.stringify(event.payload).includes("still pending")), "the current head must wait for CI");
+  assert.equal(h.store.getRun(runId)?.status, "waiting_for_inspector");
+  checks = "passing";
+  await observeCleanInspectorReview(h, number, repairedHead, tRepaired + 1);
+  await waitFor(() => h.store.getRun(runId)?.status === "completed", "Inspector did not clear the test-only change");
+  const gate = WorkflowInspectorGateStateSchema.parse(h.store.getRun(runId)?.gateState);
+  assert.equal(gate.postReviewRepair?.initialPushHeadSha, reviewedHead);
+  assert.equal(gate.postReviewRepair?.verifiedHeadSha, repairedHead);
+  assert.equal(gate.postReviewRepair?.verifiedBaseSha, BASE_B);
 });
 
 test("unchanged-head findings wait reconciles human-resolved GitHub threads individually and completes once remaining threads resolve and Live clean review arrives", async () => {
@@ -6490,7 +6532,7 @@ test("unchanged-head findings wait reconciles human-resolved GitHub threads indi
   }
 });
 
-test("moved-head publication holds when base commit changes between publication snapshot/readback and repair proof reads", async () => {
+test("a moving base during adoption or readback keeps the verified publication and waits for fresh Inspector proof", async () => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { getInspectorPr, updateInspectorPr } = await import("../src/server/db.ts");
   const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
@@ -6499,7 +6541,7 @@ test("moved-head publication holds when base commit changes between publication 
   const BASE_A = "aa".repeat(20);
   const BASE_B = "bb".repeat(20);
 
-  for (const mode of ["adoption", "readback-retry", "first-readback-to-retry"] as const) {
+  for (const mode of ["adoption", "readback-retry", "receipt"] as const) {
     const policyBefore = getWorkflowPolicy();
     const previousGh = process.env.MISSION_GH_BIN;
     try {
@@ -6522,9 +6564,7 @@ test("moved-head publication holds when base commit changes between publication 
       const ghDir = tempDir(`moved-head-base-drift-gh-${mode}-`);
       const fakeGh = join(ghDir, "gh");
       const prFile = join(ghDir, "pr.json");
-      const prRetryFile = join(ghDir, "pr-retry.json");
-      const graphqlCountFile = join(ghDir, "graphql-count.txt");
-      writeFileSync(graphqlCountFile, "0");
+
       const number = mode === "adoption" ? 2465 : mode === "readback-retry" ? 2466 : 2467;
       const key = `owner/repo#${number}`;
       const url = `https://github.com/owner/repo/pull/${number}`;
@@ -6536,10 +6576,7 @@ if (args[0] === "pr" && args[1] === "list") {
   process.exit(0);
 }
 if (args[0] === "api" && args[1] === "graphql") {
-  const count = Number(fs.readFileSync(${JSON.stringify(graphqlCountFile)}, "utf8") || "0") + 1;
-  fs.writeFileSync(${JSON.stringify(graphqlCountFile)}, String(count));
-  const useRetry = ${JSON.stringify(mode === "first-readback-to-retry")} && count >= 2;
-  process.stdout.write(fs.readFileSync(useRetry ? ${JSON.stringify(prRetryFile)} : ${JSON.stringify(prFile)}, "utf8"));
+  process.stdout.write(fs.readFileSync(${JSON.stringify(prFile)}, "utf8"));
   process.exit(0);
 }
 process.exit(1);
@@ -6550,7 +6587,8 @@ process.exit(1);
       let deliveryTime = 0;
       let repairedHead = "";
       let repairedTree = "";
-      let repairProofReads = 0;
+      let openingReads = 0;
+      let staleBase = true;
       const candidate = { title: "fix(workflow): hold on base commit drift", body: "## Summary\n\nChecks base commit consistency." };
 
       const h = await harness(`moved-head-base-drift-${mode}`, {
@@ -6560,22 +6598,24 @@ process.exit(1);
       inspectorFindingsPolicy: "inspector_only",
       realLedger: true,
       repositoryHeadOid: reviewedHead,
-      readPostReviewRepairEvidence: async ({ expectedHeadSha, actionDeliveredAt }) => {
-        repairProofReads++;
+      readPostReviewRepairEvidence: async ({ expectedHeadSha, actionDeliveredAt, initialOnly }) => {
+        if (initialOnly) openingReads++;
         const baseAt = deliveryTime || actionDeliveredAt;
-        // Both repair-proof reads see BASE_B after the publication snapshot/readback saw BASE_A,
-        // while the PR number, head SHA, and base branch name ("main") stay identical.
+        // For an existing PR the opening predates delivery. Replaying the history
+        // would misidentify the later fix as the publication for this delivery.
+        const openedAt = baseAt + (mode === "receipt" ? -60_000 : 5_000);
         return {
           observedAt: Date.now(),
+          baseShaChangedDuringRead: !initialOnly && staleBase,
           pr: {
             key, state: "OPEN", headSha: expectedHeadSha, headTreeOid: repairedTree,
             headRefName: "feature", headRepository: "owner/repo",
             baseRefName: "main", baseSha: BASE_B, defaultBranch: "main",
-            createdAt: baseAt + 5_000, checks: "passing",
+            createdAt: openedAt, checks: "passing",
           },
           refUpdates: [
             { id: 2, ref: "refs/heads/feature", before: reviewedHead, after: repairedHead, changedAt: baseAt + 25_000, activityType: "push" },
-            { id: 1, ref: "refs/heads/feature", before: ZERO_SHA, after: reviewedHead, changedAt: baseAt + 4_000, activityType: "branch_creation" },
+            { id: 1, ref: "refs/heads/feature", before: ZERO_SHA, after: reviewedHead, changedAt: openedAt - 1_000, activityType: "branch_creation" },
           ],
           commits: new Map([
             [reviewedHead, { oid: reviewedHead, treeOid: reviewedTree, ciFailures: [{ startedAt: baseAt + 10_000, completedAt: baseAt + 15_000, branchName: "feature", repository: "owner/repo", pullRequestNumbers: [number] }] }],
@@ -6614,7 +6654,7 @@ process.exit(1);
             state: "OPEN", headRefOid: repairedHead, headRefName: "feature",
             headRepository: { nameWithOwner: "owner/repo" }, isDraft: false,
             title: candidate.title, body: candidate.body,
-            createdAt: new Date(deliveryTime + 5_000).toISOString(),
+            createdAt: new Date(deliveryTime + (mode === "receipt" ? -60_000 : 5_000)).toISOString(),
             mergeable: "MERGEABLE", reviewDecision: null,
             baseRefName: "main", baseRefOid: baseSha, mergeCommit: null, mergedAt: null,
             repository: { defaultBranchRef: { name: "main" } },
@@ -6634,46 +6674,46 @@ process.exit(1);
       },
     });
     writeFileSync(prFile, makePrPayload(BASE_A));
-    writeFileSync(prRetryFile, makePrPayload(BASE_B));
 
     if (mode === "adoption") {
       h.runActionTurn();
       h.registry.reconcilePrs(new Map(), new Set());
       await h.manager.sweepSessionActions(SETTLED());
       assert.equal(h.manager.retry(runId, { requestId: "adopt-base-drift", nodeAttemptId: attemptId }, SETTLED()).ok, true);
-      await waitFor(() => repairProofReads >= 1, "adoption did not invoke repair proof verifier");
-      await h.manager.sweepSessionActions(SETTLED());
-      assert.equal(getInspectorPr(key), null, "moved-head adoption must refuse PR when snapshot base BASE_A != repair proof base BASE_B");
-      assert.equal(h.store.listEvents(runId).some((e) => e.kind === "pull_request_repair_verified"), false);
-      assert.equal(h.store.listEvents(runId).some((e) => e.kind === "inspector_gate_entered"), false);
-    } else if (mode === "readback-retry") {
-      const adoptedAt = deliveryTime;
-      await observeCleanInspectorReview(h, number, reviewedHead, adoptedAt, false);
-      updateInspectorPr(key, {
-        observedHeadSha: reviewedHead, observedState: "OPEN", observedAt: adoptedAt, baseRefName: "main",
-      }, adoptedAt);
-      h.runActionTurn();
-      await h.manager.sweepSessionActions(SETTLED());
-      await waitFor(() => repairProofReads >= 1, "readback retry did not invoke repair proof verifier");
-      await waitFor(() => h.store.getRun(runId)?.status === "blocked", "readback retry did not block on base commit drift");
-      assert.equal(h.store.listEvents(runId).some((e) => e.kind === "pull_request_repair_verified"), false);
-      assert.equal(h.store.listEvents(runId).some((e) => e.kind === "inspector_gate_entered"), false);
     } else {
-      // First readback fails on moved head while observing BASE_A (with no prior verifiedBaseSha);
-      // base advances to BASE_B before the retry readback AND repair proof both observe BASE_B.
-      // Preserving BASE_A from the first readback observation must catch the drift and block.
-      const adoptedAt = deliveryTime;
-      await observeCleanInspectorReview(h, number, reviewedHead, adoptedAt, false);
-      updateInspectorPr(key, {
-        observedHeadSha: reviewedHead, observedState: "OPEN", observedAt: adoptedAt, baseRefName: "main",
-      }, adoptedAt);
+      await observeCleanInspectorReview(h, number, reviewedHead, deliveryTime, false);
+      if (mode === "receipt") {
+        const delivery = h.store.listDeliveries(runId).find(d => d.nodeAttemptId === attemptId)!;
+        h.manager.pullRequestWriting.recordAdoption(runId, delivery.id, key, BASE_A, reviewedHead);
+        updateInspectorPr(key, { observedHeadSha: repairedHead, baseRefName: "main" }, deliveryTime);
+        writeFileSync(prFile, makePrPayload(BASE_B));
+      }
       h.runActionTurn();
       await h.manager.sweepSessionActions(SETTLED());
-      await waitFor(() => h.store.getRun(runId)?.status === "blocked", "first-readback-to-retry did not block on base commit drift");
-      assert.equal(repairProofReads, 0, "base drift between first readback and retry must fail before accepting BASE_B");
-      assert.equal(h.store.listEvents(runId).some((e) => e.kind === "pull_request_repair_verified"), false);
-      assert.equal(h.store.listEvents(runId).some((e) => e.kind === "inspector_gate_entered"), false);
     }
+    await waitFor(() => h.store.listEvents(runId).some(e => e.kind === "inspector_gate_entered"), "publication failed on moving main");
+    assert.ok(getInspectorPr(key));
+    assert.equal(openingReads, mode === "receipt" ? 0 : 1);
+    const action = SessionActionCompletedOutputSchema.parse(h.store.getAttempt(attemptId)?.output);
+    assert.ok(action.expectation?.kind === "pull_request");
+    assert.equal(action.expectation.expectedHeadOid, reviewedHead);
+    assert.equal(action.expectation.unreviewedHeadOid, repairedHead);
+    assert.equal(action.expectation.verifiedBaseSha, mode === "receipt" ? BASE_A : BASE_B);
+
+    writeFileSync(prFile, makePrPayload(BASE_B));
+    const at = deliveryTime + 60_000;
+    await observeCleanInspectorReview(h, number, repairedHead, at);
+    updateInspectorPr(key, { baseRefName: "main", reviewedBaseSha: BASE_B }, at);
+    h.registry.inspectionUpdated(key, repairedHead, "OPEN", at);
+    await waitFor(() => h.store.listEvents(runId).some(e => e.kind === "pull_request_readback_unverified"),
+      "a base that moved mid-read was accepted without fresh proof");
+    assert.equal(h.store.getRun(runId)?.status, "waiting_for_inspector");
+    staleBase = false;
+    await observeCleanInspectorReview(h, number, repairedHead, at + 1);
+    await waitFor(() => h.store.getRun(runId)?.status === "completed", "fresh review against main did not clear the run");
+    const gate = WorkflowInspectorGateStateSchema.parse(h.store.getRun(runId)?.gateState);
+    assert.equal(gate.postReviewRepair?.verifiedBaseSha, BASE_B);
+    assert.equal(gate.postReviewRepair?.verifiedHeadSha, repairedHead);
       } finally {
         await h.stop();
       }

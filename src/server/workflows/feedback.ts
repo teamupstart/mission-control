@@ -80,6 +80,7 @@ export interface InspectorFeedbackInput {
   reviewPosture: InspectorPosture | null;
   policy: InspectorFindingsPolicy;
   freshPublishedReview?: boolean;
+  reviewNote?: string;
   findings: InspectorComment[];
   /** The pinned immutable workflow version contains at least one Persona. */
   workflowEvidence: boolean;
@@ -581,6 +582,7 @@ export function renderInspectorFeedback(input: InspectorFeedbackInput): Rendered
     : `This published policy permits bypassing Personas only for this GitHub Inspector repair. ${REVIEW_ESCALATION_REINFORCEMENT} ${INSPECTOR_DEFERRAL_INSTRUCTION} For findings that require code changes, fix the findings, verify the work, commit and push a new head, then wait for GitHub Inspector to review that new head.`;
   let header = sanitizeWorkflowFeedback([
     "GitHub Inspector reviewed the pinned pull request head and found changes that are required.",
+    ...(input.reviewNote ? [input.reviewNote, "After a push, update the PR note with the new head and verify it on GitHub."] : []),
     "",
     "Original user goal:",
     bounded(input.originalGoal),

@@ -1,10 +1,11 @@
 import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
 import {
-  cleanupReasons, cleanupRetryProgress, retryStops, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE,
+  cleanupReasons, cleanupRetryProgress, ordinaryCleanupBlocker, retryStops, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE,
   type CleanupReceipt, type CleanupTargetResult, type WorktreeCleanupAttentionState,
 } from "@shared/worktree-automatic-cleanup.ts";
 import { executeCleanup, prepareCleanup, checkOrdinaryCleanup, controlCleanupRetry, readCleanupHistory, readCleanupReceipt } from "../lib/api.ts";
 import { missionRouteHash } from "../workflows/useWorkflowRoute.ts";
+import { isIssueDeletable } from "../lib/cleanup-groups.ts";
 import { formatBytes } from "../lib/format.ts";
 import { CleanupContext, presence } from "./CleanupCases.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -73,7 +74,6 @@ function RetryStatus({ requestId, target, onReceipt }: {
 }
 
 function Batch({ receipt, history }: { receipt: CleanupReceipt; history?: boolean }) {
-  const { openArchive } = useContext(CheckoutResultsContext);
   const summary = Object.entries(cleanupOutcomes).flatMap(([key, text]) => {
     const count = receipt.targets.filter(t => t.outcome === key).length;
     return count ? [count + " " + text] : [];
@@ -81,7 +81,13 @@ function Batch({ receipt, history }: { receipt: CleanupReceipt; history?: boolea
   return <div className="wt-case-details">
     <strong>{receipt.action === "save" && "Save files · "}{receipt.action === "delete" && "Delete worktree · "}
       {receipt.action === "force" && "Force removal · "}{new Date(receipt.startedAt).toLocaleString()} · {summary}</strong>
-    {receipt.targets.map(t => <div key={t.id}>
+    {receipt.targets.map(t => <Target key={t.id} target={t} requestId={receipt.requestId} history={history} />)}
+  </div>;
+}
+
+function Target({ target: t, requestId, history }: { target: CleanupTargetResult; requestId?: string; history?: boolean }) {
+  const { openArchive } = useContext(CheckoutResultsContext);
+  return <div>
       <code>{t.path || "Path unknown"}</code>
       {t.record && <div>{t.savedArchiveKey
         ? <Tooltip label="Open the saved files in Archives">
@@ -97,31 +103,65 @@ function Batch({ receipt, history }: { receipt: CleanupReceipt; history?: boolea
       {t.stagingPath && <div>Recovery location <code>{t.stagingPath}</code></div>}
       <div>{cleanupOutcomes[t.outcome]} · {presence[t.presence]}{t.freedBytes !== null && " · " + formatBytes(t.freedBytes) + " freed"}</div>
       {t.outcome !== "pending" && t.outcome !== "running" && <span>{cleanupReasons[t.reason]}</span>}
-      {t.retry && (history ? <RetryStatus requestId={receipt.requestId} target={t} /> :
+      {t.retry && (history && requestId ? <RetryStatus requestId={requestId} target={t} /> :
         t.retry.stop && <div>{retryStops[t.retry.stop]}</div>)}
-    </div>)}
+  </div>;
+}
+
+/** What one click on Delete selected or Delete all did, over every worktree it covered. */
+export interface DeletionSummary {
+  deleted: number;
+  freedBytes: number;
+  /** Started, but not known to have finished: it may be partly removed, so it is never called kept. */
+  uncertain: { id: string; label: string; target?: CleanupTargetResult }[];
+  /** Everything else that was selected or listed, with why it is still there. */
+  kept: { id: string; label: string; reason: string }[];
+}
+type FinalResult = CleanupReceipt | DeletionSummary | string;
+
+const worktrees = (count: number) => `${count} ${count === 1 ? "worktree" : "worktrees"}`;
+
+export function Deletion({ result: { deleted, freedBytes, uncertain, kept } }: { result: DeletionSummary }) {
+  return <div className="wt-case-details">
+    <strong>{deleted ? `Deleted ${worktrees(deleted)}` : uncertain.length ? "No deletion was confirmed" : "No worktree was deleted"}
+      {freedBytes > 0 && ` · ${formatBytes(freedBytes)} freed`}</strong>
+    {deleted > 0 && <span>Branches were kept.</span>}
+    {uncertain.length > 0 && <>
+      <strong>{worktrees(uncertain.length)} may be partly deleted</strong>
+      {uncertain.map(({ id, label, target }) => <div key={id}>{label}: {target
+        ? <Target target={target} /> : unknownOutcome}</div>)}
+    </>}
+    {kept.length > 0 && <>
+      <strong>{worktrees(kept.length)} not deleted</strong>
+      {kept.map(({ id, label, reason }) => <div key={id}>{label}: {reason}</div>)}
+    </>}
   </div>;
 }
 
 const CheckoutResultsContext = createContext<{
-  showFinal: (receipt: CleanupReceipt | string) => void;
+  showFinal: (result: FinalResult) => void;
   openArchive?: (key: string) => void;
-}>({ showFinal: () => {} });
+  /** How far a bulk delete is. Held here because the delete goes on after its card closes. */
+  deleting: string | null;
+  setDeleting: (progress: string | null) => void;
+}>({ showFinal: () => {}, deleting: null, setDeleting: () => {} });
 
 /** Any checkout action can outlive the card, including when a peer dismisses the other rows. */
 export function CleanupResults({ children, onOpenArchive }: { children: ReactNode; onOpenArchive: (key: string) => void }) {
-  const [result, setResult] = useState<CleanupReceipt | string | null>(null);
+  const [result, setResult] = useState<FinalResult | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
   const click = useClickToDismiss();
   const dismiss = () => setResult(null);
   const openArchive = (key: string) => {
     dismiss();
     onOpenArchive(key);
   };
-  return <CheckoutResultsContext.Provider value={{ showFinal: setResult, openArchive }}>
+  return <CheckoutResultsContext.Provider value={{ showFinal: setResult, openArchive, deleting, setDeleting }}>
     {children}
     {result && <div className="wt-checkout-result" role="status" {...click(dismiss)}>
-      {typeof result === "string" ? result : <Batch receipt={result} />}
-      <Tooltip label="Dismiss this notice and keep the result in Cleanup history">
+      {typeof result === "string" ? result : "deleted" in result ? <Deletion result={result} /> : <Batch receipt={result} />}
+      <Tooltip label={typeof result === "object" && "deleted" in result ? "Dismiss this notice. Cleanup history keeps each attempt, not the skipped worktrees"
+        : "Dismiss this notice and keep the result in Cleanup history"}>
         <button type="button" className="btn btn-ghost" onClick={dismiss}>Dismiss</button>
       </Tooltip>
     </div>}
@@ -171,10 +211,11 @@ export function CleanupHistoryPanel() {
 export function useCleanupChecks(
   state: WorktreeCleanupAttentionState, enabled: boolean, busy: boolean, setBusy: (checking: boolean) => void,
 ) {
-  const { showFinal } = useContext(CheckoutResultsContext);
+  const { showFinal, deleting, setDeleting } = useContext(CheckoutResultsContext);
   const page = useHistory(enabled ? state.revision ?? state.receiptRevision ?? 0 : undefined, 0);
   const [result, setResult] = useState<CleanupReceipt | string | null>(null);
-  const [checking, setChecking] = useState(false);
+  // What is running right now. Unlike a result, it cannot be dismissed.
+  const [progress, setProgress] = useState<string | null>(null);
   // History names the scheduled retries. Without it, the receipt on screen still does.
   const visible = new Set(state.issues.map(i => i.id));
   const active = (page?.active ?? (typeof result === "object" && result ? result.targets.flatMap(target =>
@@ -206,8 +247,8 @@ export function useCleanupChecks(
   async function run(ids: string[]) {
     const targets = state.issues.flatMap(issue => ids.includes(issue.id) && issue.recovery
       ? [{ id: issue.id, generation: issue.recovery.generation }] : []);
-    if (busy || !targets.length) return;
-    setChecking(true);
+    if (busy || deleting || !targets.length) return;
+    setProgress("Checking worktrees…");
     setBusy(true);
     setResult(null);
     try {
@@ -217,16 +258,17 @@ export function useCleanupChecks(
     } catch {
       setResult("Couldn’t prepare cleanup. Refresh and review the current cases.");
     } finally {
-      setChecking(false);
+      setProgress(null);
       setBusy(false);
     }
   }
 
   async function cleanupCheckout(id: string, action: "save" | "delete") {
     const info = state.issues.find(issue => issue.id === id)?.recovery;
-    if (busy || pending || !info?.checkout) return;
+    if (busy || deleting || pending || !info?.checkout) return;
     setBusy(true);
-    setResult(action === "save" ? "Checking and saving local files…" : "Checking the worktree before deletion…");
+    setResult(null);
+    setProgress(action === "save" ? "Checking and saving local files…" : "Checking the worktree before deletion…");
     try {
       const review = await prepareCleanup(action, [{ id, generation: info.generation }], undefined, info.checkout.revision);
       const target = review.targets[0]!;
@@ -241,8 +283,56 @@ export function useCleanupChecks(
     } catch {
       setResult("Couldn’t prepare this worktree. Refresh and review the current case.");
     } finally {
+      setProgress(null);
       setBusy(false);
     }
+  }
+
+  /**
+   * Delete the cases among these that the button counted (`isIssueDeletable`), one at a time and through
+   * the same reviewed request as Delete worktree, so each still passes the daemon's own checks. The list is frozen at the
+   * click: a case flagged meanwhile is never included, and one that changed is refused and named.
+   */
+  async function deleteCheckouts(ids: readonly string[]) {
+    const cases = state.issues.filter(issue => ids.includes(issue.id));
+    const targets = cases.filter(isIssueDeletable).flatMap(({ id, label, recovery }) =>
+      recovery?.checkout ? [{ id, label, generation: recovery.generation, revision: recovery.checkout.revision }] : []);
+    if (busy || deleting || pending || !targets.length) return;
+    setBusy(true);
+    setResult(null);
+    const summary: DeletionSummary = { deleted: 0, freedBytes: 0, uncertain: [], kept: [] };
+    for (const [index, { id, label, generation, revision }] of targets.entries()) {
+      setDeleting(`Deleting ${index + 1} of ${worktrees(targets.length)}…`);
+      const keep = (reason: string) => summary.kept.push({ id, label, reason });
+      try {
+        const review = await prepareCleanup("delete", [{ id, generation }], undefined, revision);
+        const target = review.targets[0]!;
+        if (target.outcome !== "ready") {
+          keep(cleanupReasons[target.reason]);
+          continue;
+        }
+        const receipt = await executeCleanup(review);
+        const done = typeof receipt === "object" ? receipt?.targets[0] : undefined;
+        if (done && (done.outcome === "removed" || done.outcome === "returned" || done.outcome === "absent")) {
+          summary.deleted++;
+          summary.freedBytes += done.freedBytes ?? 0;
+        } else if (receipt === "rejected") {
+          keep(cleanupReasons.changed);
+        } else if (!done || done.outcome === "pending" || done.outcome === "running" || done.outcome === "uncertain") {
+          summary.uncertain.push({ id, label, target: done });
+        } else {
+          keep(cleanupReasons[done.reason]);
+        }
+      } catch {
+        keep("Couldn’t prepare this worktree. Refresh and review the current case.");
+      }
+    }
+    for (const issue of cases) {
+      if (!isIssueDeletable(issue)) summary.kept.push({ id: issue.id, label: issue.label, reason: cleanupReasons[ordinaryCleanupBlocker(issue)] });
+    }
+    setDeleting(null);
+    setBusy(false);
+    showFinal(summary);
   }
 
   /** The newest saved result for one case. History is newest first. */
@@ -258,13 +348,13 @@ export function useCleanupChecks(
     ids.some(id => waiting.has(id)) ? "Use Retry now or stop the scheduled checks first" : null;
 
   return {
-    run, cleanupCheckout, checking, shown, setResult, page, active, lastCheck, waitingTip, pending: !!pendingId, setChecking: setBusy,
+    run, cleanupCheckout, deleteCheckouts, progress: deleting ?? progress, deleting: deleting !== null, shown, setResult, page, active, lastCheck, waitingTip, pending: !!pendingId, setChecking: setBusy,
   };
 }
 
 /** The scheduled retries and what the last check did, beside the buttons that ran it. */
 export function CleanupOutcome({ checks, state }: { checks: ReturnType<typeof useCleanupChecks>; state: WorktreeCleanupAttentionState }) {
-  const { active, checking, shown, setResult, page, pending } = checks;
+  const { active, progress, shown, setResult, page, pending } = checks;
   const click = useClickToDismiss();
   const dismiss = () => setResult(null);
   const visible = new Set(state.issues.map(i => i.id));
@@ -277,7 +367,7 @@ export function CleanupOutcome({ checks, state }: { checks: ReturnType<typeof us
       <RetryStatus requestId={requestId} target={target} onReceipt={receipt =>
         setResult(current => typeof current === "object" && current?.requestId === receipt.requestId ? receipt : current)} />
     </div>)}
-    {checking ? <p role="status">Checking worktrees…</p> : shown ?
+    {progress ? <p role="status">{progress}</p> : shown ?
       <div className="wt-case" role="status" {...click(pending ? undefined : dismiss)}>
         {typeof shown === "string" ? shown : <Batch receipt={shown} />}
         {!pending && <Tooltip label="Hide this result and keep its history">

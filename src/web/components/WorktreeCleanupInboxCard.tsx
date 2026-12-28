@@ -1,10 +1,12 @@
 import { File, Lock, Search, Wrench, type LucideIcon } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import type { WorktreeCleanupAttentionState } from "@shared/worktree-automatic-cleanup.ts";
+import { useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import type { CleanupSnoozeDelayId, WorktreeCleanupAttentionState } from "@shared/worktree-automatic-cleanup.ts";
 import { askInboxWorktreeQuestion, cleanupInboxWorktrees } from "../lib/api.ts";
-import { cleanupGroups, diskSize, isIssueCleanable, isIssueSelectable, type CleanupGroupId } from "../lib/cleanup-groups.ts";
+import { cleanupGroups, diskSize, isIssueCleanable, isIssueDeletable, isIssueSelectable, type CleanupGroupId } from "../lib/cleanup-groups.ts";
 import { useDockClearance } from "../lib/dock-clearance.ts";
 import { relativeTime } from "../lib/format.ts";
+import { CleanupSnoozesContext } from "./CleanupCases.tsx";
+import { CleanupDismissMenu } from "./CleanupDismissMenu.tsx";
 import { CleanupOutcome, useCleanupChecks } from "./CleanupResults.tsx";
 import { ForceCleanup } from "./ForceCleanup.tsx";
 import { Icon } from "./Icon.tsx";
@@ -15,6 +17,10 @@ import { WorktreeCaseRow } from "./WorktreeCaseRow.tsx";
 
 const GROUP_ICONS: Record<CleanupGroupId, LucideIcon> = { repair: Wrench, keep: File, inspect: Search, locked: Lock };
 
+/** Only the older card ticks anything by itself. Under recovery a tick is one click from a delete. */
+const isPreChecked = (issue: WorktreeCleanupAttentionState["issues"][number]): boolean =>
+  !issue.recovery && isIssueCleanable(issue) && issue.defaultSelected;
+
 export function initialWorktreeSelection(state: WorktreeCleanupAttentionState): Set<string> {
   const cleanableIds = new Set(state.issues.filter(isIssueSelectable).map((issue) => issue.id));
   if (state.savedSelectedIds !== null) {
@@ -22,7 +28,7 @@ export function initialWorktreeSelection(state: WorktreeCleanupAttentionState): 
   }
   return new Set(
     state.issues
-      .filter((issue) => isIssueCleanable(issue) && issue.defaultSelected)
+      .filter(isPreChecked)
       .map((issue) => issue.id),
   );
 }
@@ -32,7 +38,8 @@ export function initialWorktreeSelection(state: WorktreeCleanupAttentionState): 
  * - When `resurfaceRevision` advances after a Q&A inquiry and `savedSelectedIds` is present,
  *   restore the saved selection intersected with still-cleanable issues.
  * - Otherwise preserve manual operator toggles for surviving cleanable issues, drop removed or
- *   no-longer-cleanable IDs, and pre-check newly arriving completed-task issues.
+ *   no-longer-cleanable IDs, and pre-check newly arriving completed-task issues. A recovery case
+ *   always arrives unticked.
  */
 export function reconcileWorktreeSelection(
   previous: ReadonlySet<string>,
@@ -49,7 +56,7 @@ export function reconcileWorktreeSelection(
     if (cleanableIds.has(id)) next.add(id);
   }
   for (const issue of nextState.issues) {
-    if (!previousKnownIds.has(issue.id) && isIssueCleanable(issue) && issue.defaultSelected) {
+    if (!previousKnownIds.has(issue.id) && isPreChecked(issue)) {
       next.add(issue.id);
     }
   }
@@ -64,7 +71,9 @@ interface CleanupFeedback {
 
 export interface WorktreeCleanupInboxCardProps {
   state: WorktreeCleanupAttentionState;
-  onDismissCases?: (ids: string[]) => void;
+  /** Hide these cases until each changes, or every visible case, listed here or not, without ids. */
+  onDismissCases?: (ids?: string[]) => void;
+  /** The row's plain Dismiss, for the card without the recovery preview. */
   dismissButton?: ReactNode;
   onOpenSession?: (sessionId: string) => void;
   onOpenWorktreeSettings?: () => void;
@@ -153,13 +162,19 @@ export function WorktreeCleanupInboxCard({
   const reclaimableSize = diskSize(cleanableIssues);
   const selectedSize = diskSize(cleanableIssues.filter((issue) => selected.has(issue.id)));
   const visibleCases = Math.max(state.visibleCases ?? 0, state.issues.length);
-  const caseCount = visibleCases > state.issues.length ? `${state.issues.length} of ${visibleCases} cases`
-    : `${visibleCases} ${visibleCases === 1 ? "case" : "cases"}`;
+  const noun = inspect ? ["worktree", "worktrees"] : ["case", "cases"];
+  const caseCount = visibleCases > state.issues.length ? `${state.issues.length} of ${visibleCases} ${noun[1]}`
+    : `${visibleCases} ${noun[visibleCases === 1 ? 0 : 1]}`;
   const checks = useCleanupChecks(state, inspect, busy !== null, checking => setBusy(checking ? "cleaning" : null));
-  const allWaiting = checks.waitingTip(cleanableIds);
+  const { snoozeCleanup } = useContext(CleanupSnoozesContext);
+  const locked = busy !== null || checks.pending || checks.deleting;
+  const deletable = state.issues.filter(isIssueDeletable);
+  const selectedDeletable = deletable.filter((issue) => selected.has(issue.id));
+  const allSelected = cleanableIds.length > 0 && selectedCleanableIds.length === cleanableIds.length;
+  const skips = (count: number) => (count > 0 ? ` Skips ${count} that can’t be deleted here.` : "");
   const selectedWaiting = checks.waitingTip(selectedCleanableIds);
 
-  const canAsk = question.trim().length > 0 && busy === null && state.issues.length > 0;
+  const canAsk = question.trim().length > 0 && !locked && state.issues.length > 0;
   const latestQa = state.qaHistory.at(-1) ?? null;
   const priorQa = state.qaHistory.length > 1 ? state.qaHistory.slice(0, -1).reverse() : [];
 
@@ -170,6 +185,15 @@ export function WorktreeCleanupInboxCard({
       else next.delete(id);
       return next;
     });
+  };
+
+  /** Hide the card, or these cases, for a period. A refusal stays on the card it did not hide. */
+  const snooze = async (target: "card" | readonly string[], delay: CleanupSnoozeDelayId) => {
+    setFeedback(null);
+    const caseIds = target === "card" ? target
+      : state.issues.flatMap((issue) => (issue.recovery && target.includes(issue.id) ? [issue.recovery.caseId] : []));
+    const error = await snoozeCleanup(caseIds, delay);
+    if (error) setFeedback({ cleanedCount: 0, failed: [], error });
   };
 
   const runCleanup = async (ids: readonly string[], mode: "selected" | "all") => {
@@ -208,7 +232,7 @@ export function WorktreeCleanupInboxCard({
 
   const submitQuestion = async () => {
     const trimmed = question.trim();
-    if (!trimmed || busy !== null || state.issues.length === 0) return;
+    if (!trimmed || locked || state.issues.length === 0) return;
     setBusy("asking");
     setFeedback(null);
     try {
@@ -248,11 +272,24 @@ export function WorktreeCleanupInboxCard({
           ) : null,
         ]}
         actions={<>
-          {inspect && <Tooltip label={allWaiting ?? "Check all unlocked cases on this page without removing files"}>
-            <button className="btn btn-ghost" type="button" disabled={busy !== null || !cleanableIds.length || allWaiting !== null}
-              onClick={() => void checks.run(cleanableIds)}>Check all displayed ({cleanableIds.length})</button>
-          </Tooltip>}
-          {dismissButton}
+          {inspect ? <>
+            <Tooltip label={allSelected ? "Untick every worktree" : "Tick every worktree here that is not in use"}>
+              <button className="btn" type="button" disabled={locked || !cleanableIds.length}
+                onClick={() => setSelected(new Set(allSelected ? [] : cleanableIds))}>
+                {allSelected ? "Clear selection" : `Select all (${cleanableIds.length})`}
+              </button>
+            </Tooltip>
+            <Tooltip label={deletable.length
+              ? `Delete every finished worktree listed here, with its local files, right away. No undo.${skips(state.issues.length - deletable.length)}`
+              : "None of these worktrees can be deleted here"}>
+              <button className="btn btn-danger-outline" type="button" disabled={locked || !deletable.length}
+                onClick={() => void checks.deleteCheckouts(state.issues.map((issue) => issue.id))}>Delete all ({deletable.length})</button>
+            </Tooltip>
+            <CleanupDismissMenu className="btn btn-ghost" text="Dismiss" label="Dismiss Worktree cleanup from the inbox"
+              title="Hide this whole card for" change="Comes back when a worktree changes or a new one is flagged"
+              onTimed={(delay) => void snooze("card", delay)}
+              onUntilChange={() => onDismissCases?.()} />
+          </> : dismissButton}
         </>}
       />
 
@@ -345,7 +382,7 @@ export function WorktreeCleanupInboxCard({
           <tr>
             <th scope="col">Select</th>
             <th scope="col">Task or worktree</th>
-            <th scope="col">Task status</th>
+            {!inspect && <th scope="col">Task status</th>}
             <th scope="col">Local work</th>
             <th scope="col">Size</th>
             <th scope="col">Details</th>
@@ -354,7 +391,7 @@ export function WorktreeCleanupInboxCard({
         {/* One body: a case that changes group moves as a sibling and keeps its open details. */}
         <tbody>
           {groups.flatMap((group) => [
-            <tr key={`group:${group.id}`} className={`wt-group-row is-${group.id}`}>
+            !inspect && <tr key={`group:${group.id}`} className={`wt-group-row is-${group.id}`}>
               <th scope="row" colSpan={6}>
                 <div>
                   <Icon icon={GROUP_ICONS[group.id]} />
@@ -370,12 +407,13 @@ export function WorktreeCleanupInboxCard({
                 issue={issue}
                 inspect={inspect}
                 checked={isIssueSelectable(issue) && selected.has(issue.id)}
-                busy={busy !== null || checks.pending}
+                busy={locked}
                 onCheckout={checks.cleanupCheckout}
                 lastCheck={checks.lastCheck(issue.id)}
                 now={now}
                 onToggle={toggleIssue}
                 onDismiss={onDismissCases}
+                onSnooze={(ids, delay) => void snooze(ids, delay)}
                 onOpenSession={onOpenSession}
                 onOpenWorktreeSettings={onOpenWorktreeSettings}
               />
@@ -431,23 +469,31 @@ export function WorktreeCleanupInboxCard({
         )}
         {inspect && <CleanupOutcome checks={checks} state={state} />}
         {inspect ? (
-          <ForceCleanup state={state} busy={busy !== null || checks.pending} setBusy={checks.setChecking} report={checks.setResult}
-            summary={<>
+          <ForceCleanup state={state} busy={locked} setBusy={checks.setChecking} report={checks.setResult}
+            summary={selectedCleanableIds.length > 0 && <>
               <strong>{selectedCleanableIds.length} selected</strong>
               {selectedSize && <span className="dim">{selectedSize}</span>}
             </>}
-            note={state.issues.some(issue => issue.recovery?.checkout)
-              ? "Checking and dismissing keep files and records. Save and Delete apply only to the named checkout."
-              : "Checking or dismissing keeps files and records. Local storage cannot safely remove folders or reset Git checkouts."}>
-            <Tooltip label="Hide the selected cases from Inbox and keep their files">
-              <button className="btn" type="button" disabled={busy !== null || !selectedCleanableIds.length}
-                onClick={() => onDismissCases?.(selectedCleanableIds)}>Dismiss selected ({selectedCleanableIds.length})</button>
-            </Tooltip>
-            <Tooltip label={selectedWaiting ?? "Recheck selected cases and save the results without removing files"}>
-              <button className={canAsk ? "btn" : "btn btn-primary"} type="button"
-                disabled={busy !== null || !selectedCleanableIds.length || selectedWaiting !== null}
-                onClick={() => void checks.run(selectedCleanableIds)}>Check selected ({selectedCleanableIds.length})</button>
-            </Tooltip>
+            notes={<>
+              {selectedCleanableIds.length > 0 && <p><b>Check</b> looks again for local files, unpushed commits and running tasks. It changes nothing.</p>}
+              {deletable.length > 0 && <p><b>Delete</b> removes the worktree and its local files right away, ignored files included, with no undo. Branches stay.</p>}
+            </>}>
+            {selectedCleanableIds.length > 0 && <>
+              <Tooltip label={selectedWaiting ?? "Look again at the selected worktrees and save what is found. No files change"}>
+                <button className="btn" type="button" disabled={locked || selectedWaiting !== null}
+                  onClick={() => void checks.run(selectedCleanableIds)}>Check selected ({selectedCleanableIds.length})</button>
+              </Tooltip>
+              <CleanupDismissMenu className="btn" text="Dismiss selected" label={`Dismiss selected (${selectedCleanableIds.length})`}
+                title={`Hide the ${selectedCleanableIds.length} selected for`} change="Each comes back when it changes" disabled={locked}
+                onTimed={(delay) => void snooze(selectedCleanableIds, delay)}
+                onUntilChange={() => onDismissCases?.(selectedCleanableIds)} />
+              <Tooltip label={selectedDeletable.length
+                ? `Delete the selected worktrees with their local files, right away. No undo.${skips(selectedCleanableIds.length - selectedDeletable.length)}`
+                : "None of the selected worktrees can be deleted here"}>
+                <button className="btn btn-danger" type="button" disabled={locked || !selectedDeletable.length}
+                  onClick={() => void checks.deleteCheckouts(selectedCleanableIds)}>Delete selected ({selectedDeletable.length})</button>
+              </Tooltip>
+            </>}
           </ForceCleanup>
         ) : <>
           <div className="wt-dock-row">
@@ -512,7 +558,7 @@ export function WorktreeCleanupInboxCard({
             data-dialog-default-button={askButtonId}
             rows={1}
             value={question}
-            disabled={busy !== null}
+            disabled={locked}
             placeholder="Ask what an untracked file holds or whether a case is safe to delete"
             onChange={(event) => setQuestion(event.target.value)}
           />

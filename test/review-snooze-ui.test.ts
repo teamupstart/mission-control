@@ -13,7 +13,7 @@ import {
   snoozeMeanwhileProblem,
   snoozedToolResultText,
 } from "../src/shared/review-snooze.ts";
-import { reminderClock, snoozedQuestions } from "../src/web/lib/review-snooze.ts";
+import { reminderClock, returnTime, snoozedQuestions } from "../src/web/lib/review-snooze.ts";
 import { timelineReviewsFor } from "../src/web/lib/timelineReviews.ts";
 import { mergeConversation } from "../src/web/lib/episodes.ts";
 import { attentionDismissalKeys, foldAttention } from "../src/web/lib/attention.ts";
@@ -248,4 +248,10 @@ test("Answer now is the Cmd+Enter default of a snoozed question only, never of a
   assert.match(plan, /Answer now/);
   assert.doesNotMatch(plan, /data-dialog-default/);
   assert.doesNotMatch(plan, /\(Cmd\+Enter\)/);
+});
+
+test("a return days away names its weekday until that could mean this week, then its date", () => {
+  assert.equal(returnTime(NOW + 24 * HOUR, NOW, "en-US", "UTC"), reminderClock(NOW + 24 * HOUR, NOW, "en-US", "UTC"));
+  assert.match(returnTime(NOW + 3 * 24 * HOUR, NOW, "en-US", "UTC"), /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) 2:30 PM$/);
+  assert.match(returnTime(NOW + 7 * 24 * HOUR, NOW, "en-US", "UTC"), /^[A-Z][a-z]{2} \d{1,2}, 2:30 PM$/);
 });

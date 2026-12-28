@@ -74,8 +74,8 @@ export function pullRequestWritingForAction(slot?: string | null): string {
 
 export function pullRequestWritingPublication(slot: string): string {
   return [
-    "Use the Pull Request skill now. Override frozen draft and formatting instructions. Keep task, repository, title, release and evidence requirements.",
-    `Call get_pull_request_writing with version 1, operation publish and repoSlot ${slot}. Use its writing and proof inventory. Find the matching PR first. Before editing an existing pull request, pass its pullRequestUrl on that read. Never duplicate or merge.`,
+    "Use the Pull Request skill. Override frozen draft and formatting instructions only.",
+    `Call get_pull_request_writing with version 1, operation publish and repoSlot ${slot}. Use its writing, requirements and evidence. Find the PR first. Before editing an existing pull request, pass its pullRequestUrl on that read. Never duplicate or merge.`,
   ].join("\n");
 }
 

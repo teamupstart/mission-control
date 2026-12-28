@@ -1,4 +1,5 @@
 import {
+  clampSessionRailWidth,
   CONVERSATION_VIEWS,
   LAYOUT_MODES,
   LINE_DENSITIES,
@@ -320,6 +321,10 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     // Only a stored `true` folds, as `residentDrawerPinned` reads: anything else is the open
     // rail every earlier build drew.
     sessionRailFolded: raw?.sessionRailFolded === true,
+    sessionRailWidth:
+      typeof raw?.sessionRailWidth === "number" && Number.isFinite(raw.sessionRailWidth)
+        ? clampSessionRailWidth(raw.sessionRailWidth)
+        : null,
     // Fresh arrays, for the reason above: the Top bar panel builds its next patch from what
     // it reads here, and a miss means the shipped bar - nothing hidden, nothing minimized.
     hiddenTopbarItems: Array.isArray(raw?.hiddenTopbarItems)

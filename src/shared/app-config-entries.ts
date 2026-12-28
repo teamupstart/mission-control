@@ -343,6 +343,7 @@ const uiFields = {
   blockedFrameCollapsed: "setting",
   collapsedBoardColumns: "setting",
   sessionRailFolded: "setting",
+  sessionRailWidth: "setting",
   hiddenTopbarItems: "setting",
   compactTopbarItems: "setting",
   pauseCardControls: "setting",

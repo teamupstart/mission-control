@@ -89,6 +89,10 @@ test("work stream id encoding, validation, 18-color palette, and name rules", ()
   }
   assert.equal(isWorkStreamColor("#000000"), false);
   assert.equal(workStreamColorId("#000000"), null);
+  for (const inherited of ["toString", "valueOf", "constructor", "__proto__"]) {
+    assert.equal(workStreamColorId(inherited), null, `inherited key ${inherited} must return null`);
+    assert.equal(workStreamColorLabel(inherited), inherited, `inherited key ${inherited} must fall back to input`);
+  }
 
   const deterministic = encodeWorkStreamId(1_700_000_000_000, new Uint8Array(10).fill(0x5a));
   assert.ok(isWorkStreamId(deterministic));
@@ -410,6 +414,95 @@ test("fresh schema and upgrades from schema 170 and immediate predecessor 180 ru
       assert.ok(idx2);
     } finally {
       legacy6.close();
+    }
+  }
+
+  // Verify the v190 palette rebuild is atomic: if the row copy fails mid-rebuild, the entire
+  // rename + table creation rolls back so existing rows are never stranded or hidden behind an
+  // empty replacement table, and retrying after clearing the failure upgrades cleanly.
+  {
+    const rollbackDb = freshDb();
+    try {
+      db.upgradeDatabaseToCurrentSchema(rollbackDb);
+      rollbackDb.exec(`
+        DROP INDEX IF EXISTS idx_work_streams_status_id;
+        DROP INDEX IF EXISTS idx_work_streams_archived_order;
+        DROP TABLE work_streams;
+        CREATE TABLE work_streams (
+          id            TEXT NOT NULL PRIMARY KEY,
+          name          TEXT NOT NULL,
+          name_key      TEXT NOT NULL UNIQUE,
+          color         TEXT NOT NULL CHECK(color IN ('#e0714a','#b9c33a','#19b3b8','#7b7ef0','#cc66e0','#ee6392')),
+          status        TEXT NOT NULL CHECK(status IN ('open','archived')),
+          first_task_at INTEGER,
+          created_at    INTEGER NOT NULL,
+          archived_at   INTEGER,
+          updated_at    INTEGER NOT NULL
+        );
+        CREATE INDEX idx_work_streams_status_id ON work_streams(status, id);
+        CREATE INDEX idx_work_streams_archived_order ON work_streams(archived_at DESC, id DESC) WHERE status = 'archived';
+        PRAGMA user_version = 189;
+      `);
+      const validId = mintWorkStreamId(1_700_000_010_001);
+      const invalidId = mintWorkStreamId(1_700_000_010_002);
+      insertWorkStreamRow(rollbackDb, {
+        id: validId,
+        name: "Valid Legacy",
+        nameKey: "valid legacy",
+        color: REPO_PALETTE[0],
+        status: "open",
+        firstTaskAt: 500,
+        createdAt: 500,
+        archivedAt: null,
+        updatedAt: 500,
+      });
+      // Inject a row that fails the replacement table's CHECK constraint during INSERT...SELECT.
+      rollbackDb.exec("PRAGMA ignore_check_constraints = ON;");
+      rollbackDb
+        .prepare(
+          `INSERT INTO work_streams (id, name, name_key, color, status, first_task_at, created_at, archived_at, updated_at)
+           VALUES (?, 'Corrupt Row', 'corrupt row', '#000000', 'open', NULL, 600, NULL, 600)`,
+        )
+        .run(invalidId);
+      rollbackDb.exec("PRAGMA ignore_check_constraints = OFF;");
+
+      assert.throws(() => db.upgradeDatabaseToCurrentSchema(rollbackDb));
+
+      // The rename and replacement table must be completely rolled back.
+      assert.equal(
+        rollbackDb
+          .prepare(`SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'work_streams_before_palette_v190'`)
+          .get(),
+        undefined,
+        "backup table must not remain after rolled-back rebuild",
+      );
+      const ddlAfterRollback = rollbackDb
+        .prepare(`SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'work_streams'`)
+        .get() as { sql: string };
+      assert.equal(
+        ddlAfterRollback.sql.includes("#22cc64"),
+        false,
+        "original legacy DDL must remain intact after rollback",
+      );
+      assert.equal(getWorkStreamRow(validId, rollbackDb)?.name, "Valid Legacy");
+      assert.ok(
+        rollbackDb.prepare(`SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'idx_work_streams_status_id'`).get(),
+      );
+      assert.ok(
+        rollbackDb.prepare(`SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'idx_work_streams_archived_order'`).get(),
+      );
+
+      // Once the corrupt row is removed, re-running the upgrade completes and preserves valid rows.
+      rollbackDb.prepare("DELETE FROM work_streams WHERE id = ?").run(invalidId);
+      db.upgradeDatabaseToCurrentSchema(rollbackDb);
+      assert.equal(getWorkStreamRow(validId, rollbackDb)?.name, "Valid Legacy");
+      assert.equal(getWorkStreamRow(validId, rollbackDb)?.color, REPO_PALETTE[0]);
+      assert.equal(
+        (rollbackDb.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+        db.CURRENT_DATABASE_SCHEMA_VERSION,
+      );
+    } finally {
+      rollbackDb.close();
     }
   }
 });

@@ -158,6 +158,18 @@ test("18 work stream colors: modal 3x6 and inline 6x3 pickers, 2D keyboard navig
   await page.keyboard.press("ArrowDown");
   await expect(createDialog.getByRole("radio", { name: "Emerald", exact: true })).toHaveAttribute("aria-checked", "true");
 
+  // At <=380px the modal swatch grid switches to 2 columns; ArrowDown/ArrowUp must step by 2.
+  const originalViewport = page.viewportSize() ?? { width: 1280, height: 800 };
+  await page.setViewportSize({ width: 360, height: 720 });
+  await createDialog.getByRole("radio", { name: "Coral", exact: true }).click();
+  await createDialog.getByRole("radio", { name: "Coral", exact: true }).focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(createDialog.getByRole("radio", { name: "Amber", exact: true })).toHaveAttribute("aria-checked", "true");
+  await page.keyboard.press("ArrowUp");
+  await expect(createDialog.getByRole("radio", { name: "Coral", exact: true })).toHaveAttribute("aria-checked", "true");
+  await page.setViewportSize(originalViewport);
+  await createDialog.getByRole("radio", { name: "Emerald", exact: true }).click();
+
   await createDialog.getByLabel("Name").fill("Modal Emerald Pick");
   await capture(page, "modal-picker-orca-dark.png");
   await switchSkin(page, "orca-light", "light");

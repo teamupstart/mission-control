@@ -8392,17 +8392,28 @@ function migrateWorkStreams(d: DatabaseSync): void {
     typeof ddlRow?.sql === "string" &&
     WORK_STREAM_COLORS.some((color) => !ddlRow.sql!.includes(`'${color}'`));
   if (needsPaletteRebuild) {
-    d.exec(`
-      DROP INDEX IF EXISTS idx_work_streams_status_id;
-      DROP INDEX IF EXISTS idx_work_streams_archived_order;
-      ALTER TABLE work_streams RENAME TO work_streams_before_palette_v190;
-      ${workStreamsTableSql()}
-      INSERT INTO work_streams
-        (id, name, name_key, color, status, first_task_at, created_at, archived_at, updated_at)
-      SELECT id, name, name_key, color, status, first_task_at, created_at, archived_at, updated_at
-      FROM work_streams_before_palette_v190;
-      DROP TABLE work_streams_before_palette_v190;
-    `);
+    d.exec("BEGIN IMMEDIATE;");
+    try {
+      d.exec(`
+        DROP INDEX IF EXISTS idx_work_streams_status_id;
+        DROP INDEX IF EXISTS idx_work_streams_archived_order;
+        ALTER TABLE work_streams RENAME TO work_streams_before_palette_v190;
+        ${workStreamsTableSql()}
+        INSERT INTO work_streams
+          (id, name, name_key, color, status, first_task_at, created_at, archived_at, updated_at)
+        SELECT id, name, name_key, color, status, first_task_at, created_at, archived_at, updated_at
+        FROM work_streams_before_palette_v190;
+        DROP TABLE work_streams_before_palette_v190;
+      `);
+      d.exec("COMMIT;");
+    } catch (error) {
+      try {
+        d.exec("ROLLBACK;");
+      } catch {
+        /* A failed ROLLBACK must not bury the real error. */
+      }
+      throw error;
+    }
   }
 }
 

@@ -17,6 +17,16 @@ import { WORK_STREAM_PALETTE_OPTIONS, WorkStreamTag, workStreamColorCss } from "
 
 const FORM_SWATCH_COLS = 3;
 
+function renderedGridColumns(grid: HTMLElement | null, fallback: number): number {
+  if (!grid || typeof window === "undefined" || typeof window.getComputedStyle !== "function") {
+    return fallback;
+  }
+  const tracks = window.getComputedStyle(grid).gridTemplateColumns.trim();
+  if (!tracks || tracks === "none") return fallback;
+  const cols = tracks.split(/\s+/).filter((token) => /^\d+(?:\.\d+)?px$/.test(token)).length;
+  return cols > 0 ? cols : fallback;
+}
+
 export interface WorkStreamFormModalProps {
   /** Null when creating a new stream; existing summary when editing. */
   stream: WorkStreamSummary | null;
@@ -35,6 +45,7 @@ export function WorkStreamFormModal({ stream, onSaved, onClose }: WorkStreamForm
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
   const swatchRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
@@ -137,6 +148,7 @@ export function WorkStreamFormModal({ stream, onSaved, onClose }: WorkStreamForm
               <span className="ws-color-selected">{workStreamColorLabel(color)}</span>
             </div>
             <div
+              ref={gridRef}
               className="sw-pill-grid"
               role="radiogroup"
               aria-label="Work stream colour"
@@ -160,15 +172,16 @@ export function WorkStreamFormModal({ stream, onSaved, onClose }: WorkStreamForm
                         onClick={() => setColor(opt.color)}
                         onKeyDown={(e) => {
                           const count = WORK_STREAM_PALETTE_OPTIONS.length;
+                          const cols = renderedGridColumns(gridRef.current, FORM_SWATCH_COLS);
                           let nextIdx = -1;
                           if (e.key === "ArrowRight") {
                             nextIdx = (idx + 1) % count;
                           } else if (e.key === "ArrowLeft") {
                             nextIdx = (idx - 1 + count) % count;
                           } else if (e.key === "ArrowDown") {
-                            nextIdx = (idx + FORM_SWATCH_COLS) % count;
+                            nextIdx = (idx + cols) % count;
                           } else if (e.key === "ArrowUp") {
-                            nextIdx = (idx - FORM_SWATCH_COLS + count) % count;
+                            nextIdx = (idx - cols + count) % count;
                           } else if (e.key === "Home") {
                             nextIdx = 0;
                           } else if (e.key === "End") {

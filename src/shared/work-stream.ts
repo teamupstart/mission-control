@@ -118,11 +118,11 @@ export const WORK_STREAM_COLOR_IDS: Readonly<Record<WorkStreamColor, WorkStreamC
 ) as Record<WorkStreamColor, WorkStreamColorId>;
 
 export function workStreamColorLabel(color: string): string {
-  return WORK_STREAM_COLOR_NAMES[color as WorkStreamColor] ?? color;
+  return isWorkStreamColor(color) ? WORK_STREAM_COLOR_NAMES[color] : color;
 }
 
 export function workStreamColorId(color: string): WorkStreamColorId | null {
-  return WORK_STREAM_COLOR_IDS[color as WorkStreamColor] ?? null;
+  return isWorkStreamColor(color) ? WORK_STREAM_COLOR_IDS[color] : null;
 }
 
 export function isWorkStreamColor(value: unknown): value is WorkStreamColor {

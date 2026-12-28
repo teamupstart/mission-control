@@ -5299,6 +5299,8 @@ export const UI_CONFIG_DEFAULTS = {
   collapsedBoardColumns: [],
   /** The session rail starts open, as every build before the fold drew it. */
   sessionRailFolded: false,
+  /** Custom dragged width of the session rail in pixels, or null to use the layout's responsive default. */
+  sessionRailWidth: null as number | null,
   /**
    * Empty, both of them: the bar ships the way its predecessor drew it - every item present
    * and every control at full size, with the measured ladder still shedding labels when the
@@ -5335,6 +5337,20 @@ export const UI_CONFIG_DEFAULTS = {
    */
   copilot: COPILOT_CONSOLE_DEFAULTS,
 } as const;
+
+/**
+ * The session rail's dragged width bounds and detail floor, in pixels.
+ * Shared by the schema, the cache reader, and the divider so every layout and persisted write
+ * agrees on the same bounds.
+ */
+export const SESSION_RAIL_WIDTH_MIN = 200;
+export const SESSION_RAIL_WIDTH_MAX = 720;
+export const SESSION_RAIL_MIN_DETAIL_WIDTH = 440;
+
+/** Clamp a finite width into the session rail's bounds, rounded to a whole pixel. */
+export function clampSessionRailWidth(width: number): number {
+  return Math.round(Math.min(SESSION_RAIL_WIDTH_MAX, Math.max(SESSION_RAIL_WIDTH_MIN, width)));
+}
 
 /**
  * The bound on every list and map a UI config carries - keybindings, staged trust, hidden and
@@ -5632,6 +5648,19 @@ export const UiConfigSchema = z.object({
    */
   sessionRailFolded: z.boolean().default(UI_CONFIG_DEFAULTS.sessionRailFolded),
   /**
+   * Custom width of the session rail in pixels, shared by the Console rail and the Board drill-in
+   * rail (in both shapes), or `null` for the layout's default width. Reads leniently on load so
+   * values from newer or older builds still open cleanly; writes are validated strictly in
+   * `UiConfigPatchSchema`. See `src/web/lib/session-rail.ts`.
+   */
+  sessionRailWidth: z
+    .number()
+    .finite()
+    .transform(clampSessionRailWidth)
+    .nullable()
+    .default(UI_CONFIG_DEFAULTS.sessionRailWidth)
+    .catch(UI_CONFIG_DEFAULTS.sessionRailWidth),
+  /**
    * The topbar's optional items the operator has hidden - the session counts, search, the cost
    * estimate, product feedback, and alerts and away mode.
    *
@@ -5743,6 +5772,14 @@ export const UiConfigPatchSchema = z.preprocess(
     voice: VoiceUiConfigPatchSchema.optional(),
     // Strict for the same reason: an unknown size or side is a 400, never a stored default.
     copilot: CopilotConsoleConfigPatchSchema.optional(),
+    // Strict for the same reason: an out-of-range or non-integer rail width is a 400, never silently clamped.
+    sessionRailWidth: z
+      .number()
+      .int()
+      .min(SESSION_RAIL_WIDTH_MIN)
+      .max(SESSION_RAIL_WIDTH_MAX)
+      .nullable()
+      .optional(),
     // Partial inbox update: preserves untouched sibling categories, `writtenDetail`, and
     // `automaticSummaries`, while rejecting invalid values instead of silently defaulting them.
     inbox: z

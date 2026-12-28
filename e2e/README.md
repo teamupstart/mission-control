@@ -453,6 +453,27 @@ env -u NO_COLOR FORCE_COLOR=0 MC_E2E_EVIDENCE=1 npx playwright test \
   | tee e2e/.artifacts/session-rail-fold/focused-playwright-transcript.txt
 ```
 
+### Resizing the session rail
+
+`e2e/.artifacts/session-rail-resize/` carries frames of the Console rail and Board drill-in rail
+resized wider and narrower by mouse drag. The spec drives dragging the shared `Resize session rail`
+divider in Console and Board drill-in (both column rail and all-sessions rail), checks that the
+detail pane changes by the opposite pixels without clipping, verifies the dragged width persists
+through reload and fold/unfold, checks keyboard adjustments without switching sessions, verifies
+bounds clamping on wide and narrow viewports, and confirms double-click resets to the default split.
+
+Regenerate them with:
+
+```sh
+mkdir -p e2e/.artifacts/session-rail-resize
+set -o pipefail
+env -u NO_COLOR FORCE_COLOR=0 MC_E2E_EVIDENCE=1 npx playwright test \
+  --config e2e/playwright.config.ts \
+  e2e/specs/session-rail-resize.spec.ts \
+  --workers=1 --reporter=list \
+  | tee e2e/.artifacts/session-rail-resize/focused-playwright-transcript.txt
+```
+
 ### The Board card panel and its preview
 
 `e2e/.artifacts/board-card-preview/` carries the **Settings → Display → Session display**

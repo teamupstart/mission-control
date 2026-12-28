@@ -61,10 +61,13 @@ test("the Board peek keeps the exact first objection visible", () => {
   const view = workflowLadderPeekView(detail.summary, detail);
   assert.equal(view?.name, "Stage 3");
   assert.equal(view?.status.tone, "failed");
+  assert.equal(view?.status.label, "Changes requested");
   assert.equal(view?.sentence, `Test Evidence Auditor: ${OBJECTION}`);
 
   const html = render("changes");
   assert.match(html, /Test Evidence Auditor:/);
+  assert.match(html, />Changes requested</);
+  assert.doesNotMatch(html, />Failed</);
   assert.match(html, new RegExp(OBJECTION));
 });
 

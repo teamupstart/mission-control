@@ -124,7 +124,7 @@ test("a database from before briefs gains the column with its reports intact and
   const db = openDb();
   db.prepare(`INSERT INTO reports (id, session_id, author_key, author_name, title, body, root_id, version, created_at, root_created_at)
     VALUES ('r-old', 's-old', 'session:s-old', 'Old', 'Before briefs', ?, 'r-old', 1, 5, 5)`).run(BODY);
-  db.exec("ALTER TABLE reports DROP COLUMN brief_json; PRAGMA user_version = 187;");
+  db.exec("ALTER TABLE reports DROP COLUMN brief_json; PRAGMA user_version = 188;");
   closeDb();
   const reports = new ReportManager(new Registry());
   after(() => reports.stop());

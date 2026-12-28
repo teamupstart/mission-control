@@ -2951,8 +2951,10 @@ are left byte-for-byte intact, and switching it off removes only the keys it add
 has to be a settings-level `env` rather than a per-spawn variable because Mission Control
 sees sessions it didn't start.
 
-Ledger rows are kept for **180 days** and pruned by age alone - a finished session's cost
-is exactly when the record starts being interesting.
+Ledger rows are kept for **180 days**. Older rows are deleted a whole day at a time, once that
+day's totals are final in the [cost summaries](database-and-migrations.md#cost-summaries), which are
+kept. Nothing depends on whether the session is still open, because a finished session's cost is
+exactly when the record starts being interesting.
 
 Codex ingestion covers the main rollout only. Separate subagent rollouts are not assigned
 to a parent by cwd or timing because that relationship is not proven. The standard-price

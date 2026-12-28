@@ -1101,9 +1101,11 @@ test("signed publication adopts a remote-only PR head with the reviewed tree des
   assert.equal(git(checkout, "rev-parse", "HEAD"), reviewedHead);
 });
 
-for (const legacy of [false, true]) test(legacy
-  ? "a parked publisher with a base-only publication receipt recovers after restart without crediting a new head"
-  : "signed final publication survives a post-green session push and a parked publisher without another review", async t => {
+for (const { name, number, legacy, replacement } of [
+  { name: "signed final publication survives a post-green session push and a parked publisher without another review", number: 2691 },
+  { name: "a parked publisher with a base-only publication receipt recovers after restart without crediting a new head", number: 2693, legacy: true },
+  { name: "signed final publication follows a verified replacement after the first PR closes unmerged", number: 2695, replacement: true },
+]) test(name, async t => {
   const checkout = tempDir("signed-followup-");
   const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
   const commit = (text: string) => {
@@ -1121,7 +1123,7 @@ for (const legacy of [false, true]) test(legacy
   t.after(() => preview(false));
   const github = fakeGithubReadback(t);
   let repairReads = 0;
-  const h = await harness(`signed-post-green-push-${legacy}`, {
+  const h = await harness(`signed-post-green-push-${number}`, {
     checkout, pullRequest: true, realLedger: true, repositoryHeadOid: head,
     readPostReviewRepairEvidence: async () => { repairReads++; return null; },
   });
@@ -1136,7 +1138,7 @@ for (const legacy of [false, true]) test(legacy
   h.reportWorking();
   await h.manager.sweepSessionActions(SETTLED());
   const client = await fixture.connect(signedWorkflowLocator(t, h));
-  const url = `https://github.com/owner/repo/pull/${legacy ? 2693 : 2691}`;
+  const url = `https://github.com/owner/repo/pull/${number}`;
   const publish = (pullRequestUrl = url) => client.callTool({ name: "get_pull_request_writing", arguments: {
     ...scope, operation: "publish", pullRequestUrl,
   } });
@@ -1146,6 +1148,13 @@ for (const legacy of [false, true]) test(legacy
     repository: { defaultBranchRef: { name: "main" } },
     commits: { nodes: [{ commit: { oid: sha, tree: { oid: h.contentTree.oid }, statusCheckRollup: { state: "SUCCESS" } } }] },
   });
+  if (replacement) {
+    const firstHead = git("-c", "user.name=Fixture", "-c", "user.email=test@example.com", "commit-tree", tree, "-m", "First publication");
+    write(firstHead);
+    assert.notEqual((await publish("https://github.com/owner/repo/pull/2694")).isError, true);
+    const observedAt = Date.now();
+    updateInspectorPr("owner/repo#2694", { state: "closed", observedState: "CLOSED", observedAt }, observedAt);
+  }
   write(head);
   assert.notEqual((await publish()).isError, true);
   const pushed = commit("Address review comments");
@@ -1162,7 +1171,7 @@ for (const legacy of [false, true]) test(legacy
   assert.notEqual((await publish()).isError, true);
   assert.equal(repairReads, 0, "later pushes need no CI or comment attribution");
   assert.equal((await publish("https://github.com/owner/repo/pull/2692")).isError, true, "another PR cannot use this receipt");
-  assert.equal(h.store.listEvents(runId).filter(e => e.kind === "pull_request_adoption_verified").length, 1);
+  assert.equal(h.store.listEvents(runId).filter(e => e.kind === "pull_request_adoption_verified").length, replacement ? 2 : 1);
   assert.equal(h.store.listEvents(runId).some(e => e.kind === "pull_request_repair_verified"), false);
   assert.ok(h.registry.reportBlocker(h.sessionId, { kind: "dependency", reason: "Cannot verify review repair",
     waitingOn: "Mission Control", resumeWhen: "Proof restored", referenceUrl: null, details: null }).ok);

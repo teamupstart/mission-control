@@ -1526,7 +1526,11 @@ export async function readPostReviewRepairEvidence(
         commits.set(sha, { oid: sha, treeOid: commit.tree.sha, ciFailures: [] });
       } catch { return null; }
     }
-    return { observedAt: initialObservedAt, pr, refUpdates: activity.updates, refUpdatesTruncated: activity.truncated, commits };
+    const confirmation = await fetchPr(input.cwd, owner, repo, number);
+    if (!confirmation.ok || !confirmation.value) return null;
+    const confirmed = toRemotePr(parsed.key, confirmation.value);
+    if (sameRemotePrIdentity(pr, confirmed).changed) return null;
+    return { observedAt: Date.now(), pr: confirmed, refUpdates: activity.updates, refUpdatesTruncated: activity.truncated, commits };
   }
   const shas = walked.chain.map((update) => update.after);
   const batch = await readCommitEvidenceBatch(input.cwd, owner, repo, number, shas);

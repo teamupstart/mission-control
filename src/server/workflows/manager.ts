@@ -10028,9 +10028,9 @@ export class WorkflowManager {
     // A verified final publication survives a session parking on follow-up work. A
     // poll hint or an unverified adoption cannot release a blocked publication.
     const finalPublication = snapshot.completion.kind === "pull_request" && publicationEndsWorkflow(resolved.version, attempt.nodeId);
-    const receipt = finalPublication ? this.pullRequestWriting.verifiedAdoption(run.id, delivery.id) : null;
+    const publicationReceipts = () => finalPublication ? [...this.pullRequestWriting.verifiedAdoptions(run.id, delivery.id)] : [];
     const publicationHeld = (live: Session) => snapshot.completion.kind === "pull_request"
-      && !receipt && (hasBlocker(live) || isAwaiting(live, now));
+      && (hasBlocker(live) || isAwaiting(live, now)) && !publicationReceipts().length;
     if (publicationHeld(session) || !settledIdle(session, now, this.options.resumptionSettleMs ?? WORKFLOW_RESUMPTION_SETTLE_MS)) {
       this.setSessionActionWait(attempt.id, "working", { pickedUpAt }, now);
       return;
@@ -10114,6 +10114,20 @@ export class WorkflowManager {
     const proofRetryStartedAt = snapshot.completion.kind === "pull_request"
       ? state.wait === "awaiting_proof" ? state.settledAt ?? now : now
       : undefined;
+    // A PR closed without merging can be superseded by a separately verified
+    // replacement. Its own publication still counts when there is no replacement.
+    const publicationCandidates = () => {
+      const receipts = publicationReceipts();
+      if (!receipts.length) return adoptedPullRequests;
+      let closed: SessionActionAdoptedPullRequest | undefined;
+      for (const { prKey } of receipts) {
+        const pr = adoptedPullRequests.find(candidate => candidate.key.toLowerCase() === prKey.toLowerCase());
+        if (!pr) continue;
+        if (pr.observedState !== "CLOSED") return [pr];
+        closed ??= pr;
+      }
+      return closed ? [closed] : [];
+    };
     const decide = () => sessionActionAdapter(snapshot.completion.kind).decide({
       snapshot,
       session,
@@ -10124,9 +10138,7 @@ export class WorkflowManager {
       proofRetryStartedAt,
       now,
       repository,
-      adoptedPullRequests: receipt
-        ? adoptedPullRequests.filter(pr => pr.key.toLowerCase() === receipt.prKey.toLowerCase())
-        : adoptedPullRequests,
+      adoptedPullRequests: publicationCandidates(),
       capturedHeadOid,
       acceptedContentTreeOid,
       unchangedRepository: publicationProbe?.proof ?? null,

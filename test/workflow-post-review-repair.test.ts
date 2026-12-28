@@ -1062,6 +1062,10 @@ const fs = require("node:fs");
 const args = process.argv.slice(2);
 const mode = fs.existsSync(${JSON.stringify(modeFile)}) ? fs.readFileSync(${JSON.stringify(modeFile)}, "utf8").trim() : "ok";
 if (mode === "error") process.exit(1);
+if (args.includes("repos/teamupstart/mission-control/git/commits/${A96_HEAD}")) {
+  process.stdout.write(JSON.stringify({ sha: "${A96_HEAD}", tree: { sha: "${TREE_R22}" } }));
+  process.exit(0);
+}
 const activityArg = args.find((a) => a.includes("/activity?"));
 if (activityArg) {
   process.stdout.write(${JSON.stringify(JSON.stringify(activityPayload))});
@@ -1156,6 +1160,7 @@ if (queryArg.includes("pullRequest(number:$number)")) {
     : 0;
   const count = prevCount + 1;
   fs.writeFileSync(${JSON.stringify(prReadCountFile)}, String(count));
+  if (count >= 2 && mode === "confirmation-unavailable") process.exit(1);
   const payload = JSON.parse(${JSON.stringify(JSON.stringify(prPayload))});
   if (mode === "inspector" || mode === "inspector-resolved" || mode === "inspector-threads-truncated" || mode === "inspector-thread-error") {
     const validThread = {
@@ -1526,6 +1531,23 @@ process.exit(1);
     assert.equal(incompleteVerdict.kind, "rejected");
     assert.equal(incompleteVerdict.reason, "stale_or_missing_proof");
   }
+
+  await t.test("initial publication requires the same PR identity after reading the opening commit", async () => {
+    const readOpening = (mode: string) => {
+      writeFileSync(prReadCountFile, "0");
+      writeFileSync(modeFile, mode);
+      return readPostReviewRepairEvidence({
+        cwd: dir, prUrl: "https://github.com/teamupstart/mission-control/pull/2369",
+        expectedHeadSha: FIX3_HEAD, actionDeliveredAt: deliveryMs, initialOnly: true,
+      });
+    };
+    const stable = await readOpening("ok");
+    assert.equal(stable?.commits.get(A96_HEAD)?.treeOid, TREE_R22);
+    assert.equal(stable?.commits.size, 1);
+    for (const mode of ["retarget-mid-read", "base-oid-moved-mid-read", "confirmation-unavailable"]) {
+      assert.equal(await readOpening(mode), null, mode);
+    }
+  });
 
   // Mid-read base commit movement (only baseRefOid changes while PR, head, and baseRefName stay
   // fixed) is caught across the two PR reads and rejected as base_changed.

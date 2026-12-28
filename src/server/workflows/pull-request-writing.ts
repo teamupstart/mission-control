@@ -152,15 +152,21 @@ export class WorkflowPullRequestWriting {
     private readonly verifyPostReviewRepair?: PostReviewRepairAdoptionVerifier,
     private readonly readPublicationEvidence = readPostReviewRepairEvidence) {}
 
-  /** The first verified adoption belongs to one delivery and one PR. Older receipts only pinned the base. */
-  verifiedAdoption(runId: string, deliveryId: string, prKey?: string) {
+  /** Receipts in publication order for this delivery. Older receipts only pinned the base. */
+  *verifiedAdoptions(runId: string, deliveryId: string) {
     for (const event of this.store.runEventsOfKind(runId, "pull_request_adoption_verified")) {
       const data = event.payload;
       if (!data || typeof data !== "object" || Array.isArray(data) || data.deliveryId !== deliveryId
-        || typeof data.prKey !== "string" || (prKey && data.prKey.toLowerCase() !== prKey.toLowerCase())) continue;
+        || typeof data.prKey !== "string") continue;
       const baseSha = typeof data.baseSha === "string" && FULL_SHA.test(data.baseSha) ? data.baseSha : null;
       const headSha = typeof data.headSha === "string" && FULL_SHA.test(data.headSha) ? data.headSha : null;
-      if (headSha || baseSha) return { prKey: data.prKey, headSha, baseSha, observedAt: event.timestamp };
+      if (headSha || baseSha) yield { prKey: data.prKey, headSha, baseSha, observedAt: event.timestamp };
+    }
+  }
+
+  verifiedAdoption(runId: string, deliveryId: string, prKey: string) {
+    for (const receipt of this.verifiedAdoptions(runId, deliveryId)) {
+      if (receipt.prKey.toLowerCase() === prKey.toLowerCase()) return receipt;
     }
     return null;
   }

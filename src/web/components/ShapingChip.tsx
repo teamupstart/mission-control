@@ -21,6 +21,7 @@ import type { FileSelectOptions } from "../lib/sessionFiles.ts";
 import { currentRepositoryFiles, definitionMatch } from "../lib/shaping-settings.ts";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import {
+  DEFINITIONS_UNREADABLE_WORDS,
   DeliveredText,
   offersOpen,
   ShaperFiles,
@@ -347,6 +348,12 @@ export function ShapingViewer({
               <p className="task-context-empty">No context was added to turn one.</p>
             )
           ) : shown === "shapers" ? (
+            <>
+            {sources === null && (
+              // The read that says whether each shaper's definition is still the one that ran failed,
+              // so no row can show a file list or say why it has none: say so once, for the tab.
+              <p className="task-context-note" role="note">{DEFINITIONS_UNREADABLE_WORDS}</p>
+            )}
             <ul className="task-context-shapers" aria-label="Shapers">
               {record.shapers.map((shaper, at) => (
                 <li key={shaper.id} className={`task-context-shaper is-${shaper.outcome}`} aria-label={`${shaper.label}: ${SHAPER_OUTCOME_WORDS[shaper.outcome]}`}>
@@ -400,6 +407,7 @@ export function ShapingViewer({
                 </li>
               ))}
             </ul>
+            </>
           ) : (
             <RoutedSkills
               skills={record.skills ?? []}

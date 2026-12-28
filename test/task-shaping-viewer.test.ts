@@ -395,3 +395,14 @@ test("a file named like an inherited property is never read as a read-only reque
     assert.equal(applyFileLoadSuccess(ended, name, doc(name), true).buffers[name]!.saveState, "saved", `${name}: ended`);
   }
 });
+
+test("find highlights thousands of matches, one mark each, with exactly one current", () => {
+  const stored = "e".repeat(20_000);
+  const hits = deliveredHits(stored, "e", false);
+  assert.equal(hits.length, 20_000);
+  const html = renderToStaticMarkup(createElement(Highlighted, { text: stored, hits, currentKey: hits[12_345]!.key }));
+  assert.equal((html.match(/<mark /g) ?? []).length, 20_000);
+  assert.equal((html.match(/is-current/g) ?? []).length, 1);
+  assert.ok(html.includes(`data-find-key="${hits[12_345]!.key}"`));
+  assert.equal(html.replace(/<[^>]+>/g, ""), stored, "the drawn text is the stored text");
+});

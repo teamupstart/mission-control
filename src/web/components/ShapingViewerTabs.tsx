@@ -222,6 +222,7 @@ export function useWorktreeStatus(sessionId: string | undefined, needed: boolean
 
 export const WORKTREE_GONE_WORDS = "This session's worktree is gone.";
 export const FILES_CHANGED_WORDS = "This shaper changed since this launch. It reads these files now.";
+export const DEFINITIONS_UNREADABLE_WORDS = "Mission Control could not read the current shaper definitions, so it cannot confirm which definition each shaper ran.";
 export const FILES_UNCONFIRMED_WORDS = "Mission Control cannot confirm this is the definition that ran.";
 export const PRIMARY_COPY_WORDS = "Open shows the primary repository's copy.";
 

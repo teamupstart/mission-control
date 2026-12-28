@@ -690,8 +690,10 @@ that follows a match starts an asynchronous file load of its own, and the defini
 any point from the daemon's answer until that load completes. The dialog makes no claim about how
 long that window lasts. The file opens read only (see below for the one exception). Closing the
 window would need the session files routes to verify the hash where the file is read, which this
-change does not do. If the read fails, nothing opens and the dialog says it cannot
-confirm the definition. A review closed while the check is pending opens nothing.
+change does not do. If the read at a click fails, nothing opens and the dialog says it cannot
+confirm the definition. If the first read, made when the dialog opens, fails, the Shapers tab says
+it could not read the current shaper definitions and lists no files and no Open, since without the
+definitions no row can tell what its shaper reads. A review closed while the check is pending opens nothing.
 
 Open uses the exact-path opener the session detail already has (`onOpenFilePath`), never the prose
 link handler, so a file named `notes:12.md` opens as written. It opens the file in the session's

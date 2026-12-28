@@ -278,11 +278,31 @@ test("an Open still checking its definition when the dialog is closed opens noth
   await expect.poll(() => reads).toBeGreaterThan(0);
   await viewer.getByRole("button", { name: "Close" }).click();
   await expect(viewer).toBeHidden();
+  // The check comes back with a match once released; wait for that response itself rather than for
+  // a fixed time, so the assertion below runs after the page has had the answer to act on.
+  const answered = dashboard.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/api/shaping" && response.request().method() === "GET");
   answer();
-  // The check comes back with a match, and still nothing opens: no Files tab, no file.
-  await dashboard.waitForTimeout(1500);
+  expect((await answered).ok()).toBe(true);
+  // Two frames after the response: its handler has run, and would have opened the file by now.
+  await dashboard.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  // Nothing opens: no Files tab, no file.
   await expect(detail.getByRole("tab", { name: /Conversation/ })).toHaveAttribute("aria-selected", "true");
   await expect(detail.locator(".file-save-state")).toHaveCount(0);
+});
+
+test("when the shaper definitions cannot be read at all, the Shapers tab says so and offers no Open", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  const { detail, viewer } = await launch(dashboard, daemon, "Definitions unreadable", "Open the review with no shaper definitions.");
+  await dashboard.route("**/api/shaping", (route) =>
+    route.request().method() === "GET" ? route.fulfill({ status: 500, json: { error: "unavailable" } }) : route.continue());
+  await openDialog(detail, viewer);
+  await viewer.getByRole("tab", { name: "Shapers" }).click();
+  await expect(viewer.getByRole("note").filter({ hasText: "could not read the current shaper definitions" })).toBeVisible();
+  await expect(viewer.getByRole("listitem", { name: "Runbook reader: Answered" })).toBeVisible();
+  await expect(viewer.getByRole("button", { name: /^Open / })).toHaveCount(0);
+  await expectContentClearsBorder(viewer);
+  await shoot(dashboard, "definitions-unreadable", viewer);
 });
 
 test("a failed Copy text says so and never claims it copied", async ({ dashboard, daemon }) => {

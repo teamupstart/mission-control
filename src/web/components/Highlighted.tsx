@@ -34,11 +34,15 @@ export function Highlighted({
     text,
     hits.map((h) => ({ start: h.start, end: h.end })),
   );
+  // By start offset, once: a long text can hold tens of thousands of matches, and a lookup per
+  // segment through the array would be quadratic. The first hit at an offset wins, as a scan would.
+  const byStart = new Map<number, HighlightHit>();
+  for (const hit of hits) if (!byStart.has(hit.start)) byStart.set(hit.start, hit);
   return (
     <>
       {segments.map((seg, i) => {
         if (!seg.isMatch) return <span key={i}>{seg.text}</span>;
-        const hit = hits.find((h) => h.start === seg.start);
+        const hit = byStart.get(seg.start);
         const isCurrent = hit != null && hit.key === currentKey;
         return (
           <mark

@@ -5,6 +5,7 @@ import {
   WORK_STREAM_COLORS,
   WORK_STREAM_NAME_MAX,
   validateWorkStreamName,
+  workStreamColorLabel,
   type WorkStreamColor,
   type WorkStreamSummary,
 } from "@shared/work-stream.ts";
@@ -12,7 +13,9 @@ import { api } from "../../lib/api.ts";
 import { Icon } from "../Icon.tsx";
 import { OVERLAY_IDS, Overlay } from "../Overlay.tsx";
 import { Tooltip } from "../Tooltip.tsx";
-import { WORK_STREAM_PALETTE_OPTIONS, WorkStreamTag } from "./palette.tsx";
+import { WORK_STREAM_PALETTE_OPTIONS, WorkStreamTag, workStreamColorCss } from "./palette.tsx";
+
+const FORM_SWATCH_COLS = 3;
 
 export interface WorkStreamFormModalProps {
   /** Null when creating a new stream; existing summary when editing. */
@@ -22,8 +25,8 @@ export interface WorkStreamFormModalProps {
 }
 
 /**
- * View 16 Option A: compact 440px Orca modal for creating or editing a work stream,
- * featuring a live chip preview strip and labelled 6-swatch REPO_PALETTE radiogroup.
+ * View 16 Option A: compact 460px Orca modal for creating or editing a work stream,
+ * featuring a live chip preview strip and a 3x6 labelled 18-color radiogroup.
  */
 export function WorkStreamFormModal({ stream, onSaved, onClose }: WorkStreamFormModalProps) {
   const isEdit = stream !== null;
@@ -129,7 +132,10 @@ export function WorkStreamFormModal({ stream, onSaved, onClose }: WorkStreamForm
           </div>
 
           <div className="ws-field">
-            <span className="ws-field-label">Colour</span>
+            <div className="ws-field-head">
+              <span className="ws-field-label">Colour</span>
+              <span className="ws-color-selected">{workStreamColorLabel(color)}</span>
+            </div>
             <div
               className="sw-pill-grid"
               role="radiogroup"
@@ -137,6 +143,7 @@ export function WorkStreamFormModal({ stream, onSaved, onClose }: WorkStreamForm
             >
               {WORK_STREAM_PALETTE_OPTIONS.map((opt, idx) => {
                 const selected = color === opt.color;
+                const cssColor = workStreamColorCss(opt.color);
                 return (
                   <Tooltip key={opt.color} label={`Select ${opt.name}`}>
                       <button
@@ -148,16 +155,20 @@ export function WorkStreamFormModal({ stream, onSaved, onClose }: WorkStreamForm
                         aria-checked={selected}
                         tabIndex={selected ? 0 : -1}
                         className={`sw-pill${selected ? " is-selected" : ""}`}
-                        style={{ "--ws-c": opt.color } as React.CSSProperties}
+                        style={{ "--ws-c": cssColor } as React.CSSProperties}
                         disabled={saving}
                         onClick={() => setColor(opt.color)}
                         onKeyDown={(e) => {
                           const count = WORK_STREAM_PALETTE_OPTIONS.length;
                           let nextIdx = -1;
-                          if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+                          if (e.key === "ArrowRight") {
                             nextIdx = (idx + 1) % count;
-                          } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+                          } else if (e.key === "ArrowLeft") {
                             nextIdx = (idx - 1 + count) % count;
+                          } else if (e.key === "ArrowDown") {
+                            nextIdx = (idx + FORM_SWATCH_COLS) % count;
+                          } else if (e.key === "ArrowUp") {
+                            nextIdx = (idx - FORM_SWATCH_COLS + count) % count;
                           } else if (e.key === "Home") {
                             nextIdx = 0;
                           } else if (e.key === "End") {
@@ -172,7 +183,7 @@ export function WorkStreamFormModal({ stream, onSaved, onClose }: WorkStreamForm
                       >
                         <span
                           className="sw-pill-dot"
-                          style={{ backgroundColor: opt.color }}
+                          style={{ backgroundColor: cssColor }}
                           aria-hidden="true"
                         />
                         <span className="sw-pill-name">{opt.name}</span>

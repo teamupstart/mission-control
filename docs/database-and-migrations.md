@@ -560,6 +560,11 @@ and nullable `ensemble_runs.work_stream_id` launch context with no backfill, so 
 belong to the Default stream (`NULL`). Unlike `work_unit_id`, `work_stream_id` is mutable and
 stamps `first_task_at` once when a task joins a named stream.
 
+Schema version 190 widens the `work_streams.color` `CHECK` constraint from the original six
+`REPO_PALETTE` colors to the 18-color `WORK_STREAM_COLORS` palette by rebuilding the table in
+place inside the migration transaction, preserving all existing work streams and their stored
+colors.
+
 ### Scoped workflow stage exceptions
 
 Schema version 183 adds `workflow_stage_exceptions` for run-scoped exception receipts and

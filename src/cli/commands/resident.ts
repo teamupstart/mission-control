@@ -13,7 +13,7 @@ import {
   type ResidentRosterEntry,
   type ResidentRosterStatus,
 } from "../../shared/home-dispatch-resident-profiles.ts";
-import { residentCadenceLabel, residentLoops, type ResidentProfile } from "../../shared/residents.ts";
+import { residentCadenceLabel, residentLoops, residentModelDisplay, type ResidentProfile } from "../../shared/residents.ts";
 import { parseArgs, type FlagSpec } from "../args.ts";
 import type { CompletionSpec } from "../completion/types.ts";
 import { postDaemon, readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
@@ -308,7 +308,7 @@ async function create(argv: readonly string[], io: CliIo): Promise<number> {
   }
   let model: string | undefined;
   if (first("model") !== undefined) {
-    const found = await resolveModel(io, first("model")!, providerSlug);
+    const found = await resolveModel(io, first("model")!, providerSlug, { allowFamilyAliases: true });
     if (!found.ok) return fail(io, found).code;
     model = found.value.slug;
   }
@@ -568,7 +568,7 @@ function privileged(profile: ResidentProfile, defaults: ResidentProfileDefaultsA
 function summary(profile: ResidentProfile, defaults: ResidentProfileDefaultsAnswer["defaults"], context: SummaryContext): string {
   const { settings } = profile;
   const agent = AGENT_IDENTITY[settings.execution.agent as keyof typeof AGENT_IDENTITY]?.label ?? settings.execution.agent;
-  const model = settings.execution.model ?? "the provider's default";
+  const model = residentModelDisplay(settings.execution.model) ?? "the provider's default";
   const rows: Array<[string, string]> = [
     ["Name", profile.name],
     ["Mode", residentLoops(settings.loop) ? "loop (keeps working on a cadence)" : "on call (wakes only when you talk to it)"],

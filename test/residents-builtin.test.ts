@@ -23,6 +23,7 @@ const { SettingsBackupService } = await import("../src/server/settings-backups/s
 const { SettingsBackupStore } = await import("../src/server/settings-backups/store.ts");
 const { ResidentManager } = await import("../src/server/residents/manager.ts");
 const store = await import("../src/server/residents/store.ts");
+const { BUILTIN_PERSONAS } = await import("../src/server/workflows/builtin-personas.ts");
 const { BUILTIN_RESIDENTS, builtinResidentProfileId, builtinResidentsFrom } =
   await import("../src/server/residents/builtin-residents.ts");
 const { BUILTIN_RESIDENT_SOURCES } = await import("../src/server/residents/builtin-residents.generated.ts");
@@ -109,7 +110,7 @@ test("Bug Fix Inspector ships with a fixed 45-minute cadence and rolling $20 gua
   assert.equal(inspector.name, "Bug Fix Inspector");
   assert.equal(inspector.settings.identity.referenceName, "Bugfix");
   const { execution: { fallback: _fallback, ...execution }, loop, authority } = inspector.settings;
-  assert.deepEqual(execution, { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" });
+  assert.deepEqual(execution, { agent: "claude", model: "sonnet", effort: "xhigh" });
   assert.deepEqual([loop.delaySeconds, loop.minDelaySeconds, loop.maxDelaySeconds], [2700, 2700, 2700]);
   assert.equal(loop.spendCapUsd, 20);
   assert.match(inspector.settings.identity.description, /Launching this resident asks it to prepare GitHub issue drafts.*first and scheduled passes/);
@@ -510,4 +511,92 @@ test("an upgrade that adds the loop switch leaves the looping built-ins on their
 
   // A second start with nothing changed writes nothing.
   assert.deepEqual(store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 3), []);
+});
+
+test("fresh installs ship every Claude built-in on the sonnet family alias with its effort and Codex fallback intact", () => {
+  store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 1);
+  const residents = new ResidentManager({
+    registry: new Registry(),
+    createTask: () => { throw new Error("no launches here"); },
+    persona: (id) => BUILTIN_PERSONAS.find((p) => p.id === id) ?? null,
+  });
+  for (const id of CLAUDE_BUILTINS) {
+    const profile = store.getResidentProfile(id)!;
+    assert.equal(profile.settings.execution.agent, "claude", id);
+    assert.equal(profile.settings.execution.model, "sonnet", id);
+    assert.equal(profile.settings.execution.effort, id === COPILOT ? "medium" : "xhigh", id);
+    assert.equal(profile.settings.execution.fallback?.agent, "codex", id);
+    assert.equal(profile.settings.execution.fallback?.model, "gpt-6.1-terra", id);
+    assert.equal(profile.settings.execution.fallback?.effort, "xhigh", id);
+    assert.equal(residents.settingsProblem(profile.settings), null, id);
+  }
+});
+
+test("upgrading an existing install moves built-ins from claude-sonnet-5-5 to sonnet while preserving pinned operator choices", () => {
+  // Simulate an existing install where all built-ins were saved with pinned claude-sonnet-5-5.
+  const legacyBuiltins = BUILTIN_RESIDENTS.map((entry) => ({
+    ...entry,
+    settings: {
+      ...entry.settings,
+      execution: { ...entry.settings.execution, model: "claude-sonnet-5-5" },
+    },
+  }));
+  store.reconcileBuiltinResidentProfiles(legacyBuiltins, 1);
+  // Operator duplicate and ordinary profile with pinned versions must stay pinned.
+  const legacySidekick = store.getResidentProfile(SIDEKICK)!;
+  store.createResidentProfile({
+    id: "sidekick-copy",
+    settings: { ...legacySidekick.settings, identity: { ...legacySidekick.settings.identity, name: "Sidekick copy" } },
+    at: 2,
+  });
+  store.createResidentProfile({
+    id: "pinned-opus",
+    settings: ResidentProfileRevisionSchema.parse({
+      identity: { name: "Pinned Opus" },
+      instructions: { markdown: "Stay on Opus 5.5." },
+      execution: { agent: "claude", model: "claude-opus-5-5", effort: "high" },
+    }),
+    at: 2,
+  });
+  // Copilot with an unrelated override (spend cap) still follows the upgraded model default.
+  const legacyCopilot = legacyBuiltins.find((entry) => entry.id === COPILOT)!;
+  assert.equal(
+    store.writeResidentProfileOverrides({
+      id: COPILOT,
+      expectedRevision: 1,
+      defaults: legacyCopilot.settings,
+      overrides: { loop: { spendCapUsd: 5 } },
+      at: 3,
+    }).status,
+    "ok",
+  );
+
+  const upgraded = store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 4);
+  assert.deepEqual(upgraded.map((profile) => profile.id).sort(), CLAUDE_BUILTINS);
+  for (const id of CLAUDE_BUILTINS) {
+    const profile = store.getResidentProfile(id)!;
+    assert.equal(profile.settings.execution.model, "sonnet", `${id} follows latest Sonnet after upgrade`);
+    assert.equal(store.residentProfileRevision(id, 1)?.execution.model, "claude-sonnet-5-5", `${id} keeps pinned revision 1`);
+  }
+  assert.equal(store.getResidentProfile(COPILOT)!.settings.loop.spendCapUsd, 5, "unrelated Copilot override survives");
+  assert.equal(store.getResidentProfile("sidekick-copy")!.settings.execution.model, "claude-sonnet-5-5", "duplicate stays pinned");
+  assert.equal(store.getResidentProfile("pinned-opus")!.settings.execution.model, "claude-opus-5-5", "operator profile stays pinned");
+  assert.deepEqual(store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 5), [], "upgrade is idempotent");
+
+  // If the operator explicitly pinned Copilot's model to an exact version, subsequent reconciles keep it pinned.
+  const currentCopilot = store.getResidentProfile(COPILOT)!;
+  const shippedCopilot = BUILTIN_RESIDENTS.find((entry) => entry.id === COPILOT)!;
+  assert.equal(
+    store.writeResidentProfileOverrides({
+      id: COPILOT,
+      expectedRevision: currentCopilot.revision,
+      defaults: shippedCopilot.settings,
+      overrides: { execution: { agent: "claude", model: "claude-opus-5-5" } },
+      at: 6,
+    }).status,
+    "ok",
+  );
+  assert.equal(store.getResidentProfile(COPILOT)!.settings.execution.model, "claude-opus-5-5");
+  assert.deepEqual(store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 7), []);
+  assert.equal(store.getResidentProfile(COPILOT)!.settings.execution.model, "claude-opus-5-5", "explicit Copilot pin survives reconcile");
 });

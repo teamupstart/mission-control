@@ -19,6 +19,7 @@ import { HARNESS_CAPABILITIES } from "./harness-capabilities.ts";
 
 import { z } from "zod";
 import { offersSdkRemoteControl, supportsEffort } from "./harness-capabilities.ts";
+import { isClaudeModelFamily, modelLabel } from "./model.ts";
 import { ModelIdSchema } from "./model-id.ts";
 import { STANDING_INSTRUCTIONS_MAX_LENGTH } from "./standing-instructions.ts";
 import { MAX_TASK_EXTRA_REPOS } from "./task.ts";
@@ -1274,6 +1275,16 @@ export function residentMcpSummary(mcp: ResidentMcpSection, labels?: readonly st
 }
 
 /**
+ * How a resident profile's stored model choice reads in summaries and previews: a Claude family
+ * alias is shown as following the latest (`Sonnet (latest)`), while a pinned model id stays
+ * verbatim. Null stays null so each surface keeps its own default wording.
+ */
+export function residentModelDisplay(model: string | null): string | null {
+  if (model === null) return null;
+  return isClaudeModelFamily(model) ? modelLabel(model) : model;
+}
+
+/**
  * A short, human summary of what a launch will carry, for Dispatch's read-only line.
  * `personaName` is null when the profile's Persona cannot be found; a profile naming none says so.
  */
@@ -1288,7 +1299,7 @@ export function residentLaunchSummary(
     settings.instructions.markdown.trim() ? "profile instructions" : "no profile instructions",
     residentLoops(settings.loop) ? `loop every ${residentCadenceLabel(settings.loop.delaySeconds)}` : "on call: acts only when you message it",
     agentLabel,
-    settings.execution.model ?? "default model",
+    residentModelDisplay(settings.execution.model) ?? "default model",
     settings.execution.effort ? `${settings.execution.effort} effort` : "default effort",
     residentMcpSummary(settings.mcp, mcpLabels, settings.execution.agent),
     settings.authority.inspectOtherSessions ? "inspection: read-only" : settings.authority.controlOtherSessions ? "control: on" : "control: off",

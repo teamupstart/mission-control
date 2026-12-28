@@ -533,7 +533,7 @@ What an untouched installation sees and spends:
 
 With the `copilot` flag on, the daemon starts Copilot when it starts. Copilot is a **system
 resident**: a built-in resident profile, `builtin:copilot`, that Mission Control runs for you. It
-runs Claude Code with Sonnet 5.5 at medium effort, with no repository, and stays out of the
+runs Claude Code on the latest Sonnet (`sonnet`) at medium effort, with no repository, and stays out of the
 Residents drawer, the dock, Dispatch and the Board. It appears in its own **Copilot** section at
 the top of the Residents page. See [Copilot, the system resident](residents.md#copilot-the-system-resident).
 

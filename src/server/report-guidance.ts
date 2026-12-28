@@ -1,7 +1,7 @@
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { FOCUSED_INBOX_FLAG_ID, REPORT_BRIEFS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { ReportsSettingsSchema, type ReportGuidanceView } from "@shared/protocol.ts";
-import { DEFAULT_REPORT_GUIDANCE, REPORT_GUIDANCE_LIMIT, effectiveReportGuidance, effectiveReportStyle } from "@shared/reports.ts";
+import { DEFAULT_REPORT_GUIDANCE, REPORT_BRIEF_GUIDANCE, REPORT_GUIDANCE_LIMIT, effectiveReportGuidance, effectiveReportStyle } from "@shared/reports.ts";
 import { getAppConfig, setAppConfig } from "./db.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { getUiConfig } from "./ui-config.ts";
@@ -26,6 +26,7 @@ function view(guidance: string | null): ReportGuidanceView {
     ...base,
     writtenDetail,
     style: effectiveReportStyle(writtenDetail),
+    ...(featureEnabled(REPORT_BRIEFS_FLAG_ID) ? { brief: REPORT_BRIEF_GUIDANCE } : {}),
   };
 }
 

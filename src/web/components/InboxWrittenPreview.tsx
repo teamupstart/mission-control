@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
-import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { FOCUSED_INBOX_FLAG_ID, REPORT_BRIEFS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { buildInboxWrittenPreview } from "@shared/inbox/preview.ts";
+import type { ReportBrief } from "@shared/reports.ts";
 import type { SpokenNameIdentity } from "@shared/voice-names.ts";
 import { useInboxWrittenDetail } from "../lib/inbox-categories.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { InboxActionButton } from "./AgentName.tsx";
+import { AsWritten, BriefedReport } from "./InboxReading.tsx";
 import { PlanView } from "./PlanView.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -17,20 +19,27 @@ import { Tooltip } from "./Tooltip.tsx";
  * reachable Show full text / Show preview toggle for this reading only. Never mutates the original
  * text and never marks an item read.
  *
+ * With `report-briefs` on as well, a report with a `brief` leads with it and everything else is
+ * shown as written (`InboxReading.tsx`); the extracted preview below is not used.
+ *
  * Optional `reason` reserves an accessible status/reason slot for Phase 2 delivery reasons.
  */
 export function InboxWrittenPreview({
   id,
   markdown,
+  brief,
   author,
   reason = null,
 }: {
   id: string;
   markdown: string;
+  /** The posting agent's own brief. Drawn only under `report-briefs`. */
+  brief?: ReportBrief;
   author: SpokenNameIdentity;
   reason?: string | null;
 }): React.JSX.Element {
   const focusedInbox = useFeatureFlag(FOCUSED_INBOX_FLAG_ID);
+  const reportBriefs = useFeatureFlag(REPORT_BRIEFS_FLAG_ID);
   const [detail] = useInboxWrittenDetail();
   const [expanded, setExpanded] = useState(false);
 
@@ -43,8 +52,20 @@ export function InboxWrittenPreview({
     return <PlanView markdown={markdown} />;
   }
 
-  const preview = buildInboxWrittenPreview(markdown, detail);
   const fullId = `inbox-full-text-${id}`;
+
+  if (reportBriefs) {
+    return (
+      <div className="inbox-reading">
+        {reason && <p className="inbox-written-preview-reason dim">{reason}</p>}
+        {brief
+          ? <BriefedReport key={id} id={fullId} brief={brief} markdown={markdown} author={author} />
+          : <AsWritten key={id} id={fullId} markdown={markdown} author={author} />}
+      </div>
+    );
+  }
+
+  const preview = buildInboxWrittenPreview(markdown, detail);
 
   if (!preview.hasOverflow) {
     return (

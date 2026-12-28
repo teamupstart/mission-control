@@ -1040,6 +1040,8 @@ A new round after reattachment starts with fresh checks, judges and evidence. Th
 applies when a manual or automatic repair captures a different HEAD or working tree. Earlier
 rounds remain in history. Their passes, spent check allowances, images, logs and coverage
 cannot satisfy the new review. A previous Pull Request action cannot resume on a replacement.
+If the old session answers an in-flight delivery after reattachment, the delivery keeps its
+receipt. That answer cannot change the new review's state or restart the action.
 The daemon checks the reviewed head and tree again before sending a publication prompt.
 
 An instruction the session positively **refused** was never typed: its driver or pane turned the

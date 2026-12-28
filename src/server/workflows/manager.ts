@@ -274,6 +274,7 @@ import {
   inspectSdkWorkflowTurnAsync,
   type InspectSdkWorkflowTurnOptions,
   terminalSubmissionBoundary,
+  boundedFeedback,
   readWorkflowContextRaw,
   readWorkflowIntentSnapshot,
   readWorkflowEvidenceProbe,
@@ -10782,6 +10783,9 @@ export class WorkflowManager {
       return false;
     }
     const holdCompletion = (): boolean => {
+      // Validation awaited Git. Reattachment can cancel this attempt before
+      // either this check or the final continuation commit.
+      if (this.store.getAttempt(attempt.id)?.state !== "waiting") return true;
       const live = binding.sessionId ? this.registry.getSession(binding.sessionId) : undefined;
       if (!live) return false;
       const needsOperator = reportBucket(live, this.registry.sessionList()) === "needs-you"
@@ -11769,7 +11773,7 @@ export class WorkflowManager {
           return;
         }
         if (!refused) return;
-        this.store.setRunState(
+        if (this.store.deliveryInCurrentReview(sending)) this.store.setRunState(
           sending.runId,
           "blocked",
           "delivery_refused",
@@ -11954,7 +11958,7 @@ export class WorkflowManager {
   private markDeliveryUncertain(delivery: WorkflowDelivery, reason: string): void {
     const uncertain = this.store.finishDeliverySend(delivery.id, "uncertain", reason);
     if (!uncertain) return;
-    this.store.setRunState(
+    if (this.store.deliveryInCurrentReview(delivery)) this.store.setRunState(
       delivery.runId,
       "blocked",
       "delivery_uncertain",
@@ -12410,7 +12414,7 @@ export class WorkflowManager {
           this.store.beginFreshReview(run.id, submission.round);
           // The context reader ran before the new checkout was known. Rebuild
           // both inputs so neither compaction nor its fallback sees old findings.
-          captured.raw.priorPersonaFeedback = this.priorFeedback(run.id);
+          captured.raw.priorPersonaFeedback = boundedFeedback(this.priorFeedback(run.id));
           captured.context.priorPersonaFeedback = captured.raw.priorPersonaFeedback;
         }
       }

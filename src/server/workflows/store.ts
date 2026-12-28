@@ -9387,8 +9387,18 @@ export class WorkflowStore {
     return (gate as unknown as WorkflowJson | null);
   }
 
+  /** A driver can finish after reattachment, even to the very same session.
+   * Keep its receipt without changing the new review or rearming Foreman. */
+  deliveryInCurrentReview(delivery: WorkflowDelivery): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM workflow_submissions s JOIN workflow_runs r ON r.id=s.run_id
+      WHERE s.id=? AND r.id=? AND s.round>=r.review_start_round
+        AND r.current_phase<>'reattached_resubmit_required'`).get(delivery.submissionId, delivery.runId);
+  }
+
   private applyDeliveredRunState(run: WorkflowRun, delivery: WorkflowDelivery,
     detail: { [key: string]: WorkflowJson } | null, now: number): void {
+    if (delivery.kind === "session_action"
+        && (!delivery.nodeAttemptId || this.getAttempt(delivery.nodeAttemptId)?.state !== "waiting")) return;
     if (delivery.kind === "persona_feedback") {
       // A delayed packet still gets its delivery receipt. Only the current submission
       // can park the run, and reattachment requires a new round on the current checkout.
@@ -12871,7 +12881,8 @@ export class WorkflowStore {
       // Split across two writes, a daemon that stopped between them would leave an attempt
       // that knows a packet was sent and nothing about when - and "before the send" is the
       // one fact that separates a finished action turn from the session's ordinary idleness.
-      if (delivery.kind === "session_action" && delivery.nodeAttemptId) {
+      const current = this.deliveryInCurrentReview(delivery);
+      if (current && delivery.kind === "session_action" && delivery.nodeAttemptId) {
         const attempt = this.getAttempt(delivery.nodeAttemptId);
         const state = attempt ? this.sessionActionState(attempt) : null;
         if (state) {
@@ -12896,7 +12907,7 @@ export class WorkflowStore {
           );
         }
       }
-      this.applyDeliveredRunState(run, delivery, delivery.kind === "persona_feedback" || delivery.kind === "session_action"
+      if (current) this.applyDeliveredRunState(run, delivery, delivery.kind === "persona_feedback" || delivery.kind === "session_action"
         ? { deliveryId: delivery.id, transcriptAnchor } : null, now);
       this.appendEvent(delivery.runId, "delivery_delivered", {
         deliveryId: delivery.id,
@@ -12916,7 +12927,7 @@ export class WorkflowStore {
         } : {}),
         submitVerified,
       }, now);
-      const rearmed = this.rearmCompletionForDelivery(delivery, now);
+      const rearmed = current ? this.rearmCompletionForDelivery(delivery, now) : null;
       if (rearmed) {
         this.appendEvent(delivery.runId, "foreman_completion_rearmed", {
           deliveryId: delivery.id,
@@ -13028,7 +13039,7 @@ export class WorkflowStore {
         // third door, and "both doors enforce both contracts" stops being true the first time
         // somebody adds a field here.
         assertRunLifecycle(delivery.runId, "blocked", "delivery_uncertain", detail);
-        this.db.prepare(
+        if (this.deliveryInCurrentReview(delivery)) this.db.prepare(
           `UPDATE workflow_runs
               SET status = 'blocked', current_phase = 'delivery_uncertain',
                   gate_state_json = ?, updated_at = ?
@@ -13065,7 +13076,7 @@ export class WorkflowStore {
           blocked ? inspectorGateState(blocked) : null,
         );
         assertRunLifecycle(delivery.runId, "blocked", "delivery_uncertain", detail);
-        this.db.prepare(
+        if (this.deliveryInCurrentReview(delivery)) this.db.prepare(
           `UPDATE workflow_runs
               SET status = 'blocked', current_phase = 'delivery_uncertain',
                   gate_state_json = ?, updated_at = ?
@@ -13168,7 +13179,7 @@ export class WorkflowStore {
         resolution,
       }, now);
       let rearmed: WorkflowCompletionKind | null = null;
-      if (resolution === "mark_delivered" && !runTerminal) {
+      if (resolution === "mark_delivered" && !runTerminal && this.deliveryInCurrentReview(delivery)) {
         const binding = this.getBinding(run.bindingId);
         if (
           binding?.state === "active"

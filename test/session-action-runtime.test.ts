@@ -1335,7 +1335,7 @@ test("a refused packet blocks the action, and no restart quietly prepares anothe
 
 /** Hold the first write open, as a driver being torn down holds a send it never accepts; `release`
  * answers it with `answer`, and every later write lands normally. */
-function shutdownMidSend(answer: { ok: false; error: string; pasted: boolean; submitVerified: false; paneBlocked?: boolean }) {
+function shutdownMidSend(answer: { ok: false; error: string; pasted: boolean; submitVerified: false; paneBlocked?: boolean } | null) {
   let release: () => void = () => {};
   let held = false;
   return {
@@ -1351,6 +1351,41 @@ function shutdownMidSend(answer: { ok: false; error: string; pasted: boolean; su
 }
 
 const DRIVER_STOPPED = { ok: false as const, error: "no live driver for session shutdown", pasted: false, submitVerified: false as const };
+
+for (const outcome of ["delivered", "refused", "uncertain", "restart", "disconnect"] as const) {
+  test(`reattachment survives a delayed Pull Request send outcome: ${outcome}`, async () => {
+    const send = shutdownMidSend(outcome === "delivered" ? null : { ...DRIVER_STOPPED, pasted: outcome === "uncertain" });
+    const h = await harness(`late-pr-${outcome}`, { pullRequest: true, interceptInject: send.interceptInject });
+    try {
+      const runId = await runToAction(h);
+      await waitFor(() => send.held, "the action never reached the driver");
+      const attempt = waitingAttempt(h, runId)!;
+      const packet = h.store.listDeliveriesForAttempt(attempt.id)[0]!;
+      assert.equal(packet.state, "sending");
+      assert.ok(h.manager.reattach(h.store.getRun(runId)!.bindingId, h.sessionId).ok);
+      assert.equal(h.store.getAttempt(attempt.id)?.state, "cancelled");
+      const waiting = h.store.getRun(runId)!;
+      assert.equal(waiting.currentPhase, "reattached_resubmit_required");
+      if (outcome === "restart") h.store.recoverSendingDeliveries();
+      if (outcome === "disconnect") h.store.markSendingUncertainForSession(h.sessionId, "session_disappeared");
+      send.release();
+      const receipt = outcome === "restart" || outcome === "disconnect" ? "uncertain" : outcome;
+      await waitFor(() => h.store.getDelivery(packet.id)?.state === receipt,
+        "the original delivery must keep its receipt");
+      assert.deepEqual(h.store.getRun(runId), waiting);
+      if (receipt === "uncertain") {
+        assert.equal(h.store.resolveUncertainDelivery(packet.id, "mark_delivered", "inspected")?.delivery.state, "delivered");
+        assert.deepEqual(h.store.getRun(runId), waiting);
+      }
+      await h.manager.sweepSessionActions(SETTLED());
+      assert.equal(h.store.runSummary(runId)?.recovery?.primary, "resubmit");
+      assert.equal(h.store.listDeliveries(runId).length, 1);
+    } finally {
+      send.release();
+      await h.stop();
+    }
+  });
+}
 
 test("a daemon stopping mid-send leaves the action's packet for the restart, which sends it exactly once", async () => {
   const send = shutdownMidSend(DRIVER_STOPPED);

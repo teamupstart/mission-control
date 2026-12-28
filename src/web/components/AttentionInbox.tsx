@@ -12,6 +12,9 @@ import { InboxActionButton } from "./AgentName.tsx";
 import { LiveSessionsContext, authorSubject, sessionSubject, type InboxSubject } from "../lib/inbox-subject.ts";
 import { InboxHead, InboxSubjectName } from "./InboxHead.tsx";
 import { relativeTime } from "../lib/format.ts";
+import { api } from "../lib/api.ts";
+import { visibleCaseKeys } from "../lib/cleanup-groups.ts";
+import { CleanupSnoozesContext } from "./CleanupCases.tsx";
 import { ensembleStageWord } from "@shared/ensemble.ts";
 import {
   PIPELINE_HALT_ACTIONS,
@@ -414,6 +417,22 @@ export function AttentionInbox({
     });
   };
 
+  // The cleanup card lists one page of cases. Dismissing the card covers the pages it does not list
+  // too, or the next page would bring it straight back.
+  const { snoozes: cleanupSnoozes } = useContext(CleanupSnoozesContext);
+  const dismissEveryCase = (item: AttentionItem) => () => {
+    const said = new Set(rowSays(item));
+    void visibleCaseKeys(api.cleanupCases, cleanupSnoozes).then((keys) => keys ? onDismiss(keys)
+      : "Could not read every worktree, so none was dismissed. Try again.").then((error) => {
+      setRefused((current) => {
+        const next = new Map(current);
+        if (error) next.set(item.id, { error, said });
+        else next.delete(item.id);
+        return next;
+      });
+    });
+  };
+
   // Under the preview, a report's Dismiss: its root, so later versions that replace it stay gone.
   // A refusal shares the card's error line with a refused Mark read.
   const dismissReport = rules
@@ -498,7 +517,7 @@ export function AttentionInbox({
         files={files}
         onOpenPath={openInboxPath}
         onDismiss={dismiss(item)}
-        onDismissCases={ids => dismiss(item, ids)()}
+        onDismissCases={ids => (ids ? dismiss(item, ids) : dismissEveryCase(item))()}
         onLeave={onClose}
         rules={item.kind === "workflow_run" ? workflowRules : rules}
         onDismissReport={dismissReport}
@@ -1048,7 +1067,7 @@ function InboxItem({
   onComplete?: (sessionId: string) => void;
   /** Dismiss this row, for a card that draws its own Dismiss from the action registry. */
   onDismiss: () => void;
-  onDismissCases: (ids: string[]) => void;
+  onDismissCases: (ids?: string[]) => void;
   onReplyBox?: (sessionId: string, present: boolean) => void;
   files?: SessionFilesController;
   onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;

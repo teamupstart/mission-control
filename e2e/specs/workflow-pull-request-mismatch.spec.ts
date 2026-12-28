@@ -190,9 +190,10 @@ async function queueSiblingFeedback(daemon: DaemonHandle, runId: string): Promis
 for (const scenario of [
   "unobserved", "merged", "operator", "no_change", "missing_base", "missing_tree", "retry_adoption",
   "detached_ahead", "tree_retry_adoption", "returned_to_base", "changed_missing_tree", "no_change_inspector",
-  "existing_pr_inspector", "external_pr", "external_pr_other_checkout", "external_pr_manual", "external_pr_followup",
+  "existing_pr_inspector", "external_pr", "external_pr_other_checkout", "external_pr_manual", "external_pr_followup", "gated_followup",
 ]) test(
-  scenario === "external_pr_followup" ? "Runs completes on the reviewed publication when another checkout pushes before discovery"
+  scenario === "gated_followup" ? "Runs shows the reviewed publication and unreviewed push while GitHub Inspector is pending"
+  : scenario === "external_pr_followup" ? "Runs completes on the reviewed publication when another checkout pushes before discovery"
   : scenario === "external_pr_manual" ? "Recheck pull request in Runs completes the original attempt in round 1 without a poller candidate"
   : scenario === "external_pr_other_checkout" ? "automatically binds a PR from another checkout on the reviewed tree without a poller candidate"
   : scenario === "external_pr" ? "rechecks and binds an externally opened pull request on its reviewed tree"
@@ -215,6 +216,7 @@ for (const scenario of [
   test.setTimeout(360_000);
   const alreadyMerged = scenario === "merged";
   const noChange = scenario === "no_change" || scenario === "no_change_inspector";
+  const gated = scenario === "gated_followup";
   const existingPrInspector = scenario === "existing_pr_inspector";
   await api(daemon, "/api/workflows/config", { liveEnabled: true, repoAllowlist: [daemon.repo] }, "PUT");
   await dashboard.goto(`${daemon.baseURL}/#/fleet`);
@@ -255,8 +257,8 @@ for (const scenario of [
   });
   const workflow = await api<{ workflow: { id: string } }>(daemon, "/api/workflows", {
     name: "E2E pull request run",
-    ...(scenario === "no_change_inspector" || existingPrInspector
-      ? { completionPolicy: { kind: "inspector", onFindings: "restart_workflow", missingPrAction: "wait" } } : {}),
+    ...(gated || scenario === "no_change_inspector" || existingPrInspector
+      ? { completionPolicy: { kind: "inspector", onFindings: gated ? "inspector_only" : "restart_workflow", missingPrAction: "wait" } } : {}),
     draft: {
       nodes: [
         { id: NODE.session, kind: "session", position: { x: 0, y: 0 } },
@@ -317,9 +319,9 @@ for (const scenario of [
   );
   const runId = submitted.run.id;
 
-  if (scenario === "external_pr" || scenario === "external_pr_other_checkout" || scenario === "external_pr_manual" || scenario === "external_pr_followup") {
+  if (gated || scenario === "external_pr" || scenario === "external_pr_other_checkout" || scenario === "external_pr_manual" || scenario === "external_pr_followup") {
     const otherCheckout = scenario === "external_pr_other_checkout";
-    const followup = scenario === "external_pr_followup";
+    const followup = gated || scenario === "external_pr_followup";
     const manualRecheck = scenario === "external_pr_manual" || followup;
     const detail = () => api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`);
     const session = (await api<Array<{ id: string; cwd: string; prUrl: string | null }>>(daemon, "/api/sessions"))
@@ -366,6 +368,7 @@ for (const scenario of [
       await expect.poll(async () => (await detail()).events.filter(event => event.kind === "pull_request_recheck_requested"))
         .toMatchObject([{ payload: { attemptId: attempt!.id } }]);
     };
+    let laterHead = "";
     let lookupsBeforeClick = 0;
     if (manualRecheck) {
       await expect(recheck).toBeInViewport();
@@ -384,9 +387,10 @@ for (const scenario of [
         writeFileSync(join(remote, "reply.txt"), "Follow-up after CI passed");
         git("-C", remote, "add", "reply.txt");
         git("-C", remote, "-c", "user.name=Other", "-c", "user.email=other@example.com", "commit", "-m", "Address review");
+        laterHead = git("-C", remote, "rev-parse", "HEAD");
         writeGhPullRequests(daemon.home, [{ ...pr, openListOnly: true, checkRollupState: "SUCCESS",
-          openingCommit: { sha: head, tree: reviewedTree },
-          headRefOid: git("-C", remote, "rev-parse", "HEAD"), headTreeOid: git("-C", remote, "rev-parse", "HEAD^{tree}") }]);
+          openingCommit: { sha: head, tree: reviewedTree, ...(gated ? { baseSha: "a".repeat(40) } : {}) },
+          headRefOid: laterHead, headTreeOid: git("-C", remote, "rev-parse", "HEAD^{tree}") }]);
       } else {
         writeGhPullRequests(daemon.home, [{ ...pr, openListOnly: true }]);
       }
@@ -407,9 +411,18 @@ for (const scenario of [
       // GitHub recovers. The existing observer picks up the PR without another click or a hook.
       writeGhPullRequests(daemon.home, [pr]);
     }
-    await expect.poll(async () => (await detail()).run.status, { timeout: 45_000 }).toBe("completed");
+    await expect.poll(async () => (await detail()).run.status, { timeout: 45_000 })
+      .toBe(gated ? "waiting_for_inspector" : "completed");
+    if (gated) {
+      await expect(dashboard.locator("header.wf-run-head").getByText("Waiting for GitHub Inspector", { exact: true })).toBeVisible();
+      expect((await detail()).events.some(e => e.kind === "inspector_gate_entered")).toBe(true);
+    }
     await expect(card.getByRole("link", { name: "#2126" })).toHaveAttribute("href", pr.url);
-    if (followup) await expect(card).toContainText("Mission Control verified that the pull request published the reviewed content.");
+    if (followup) {
+      await expect(card).toContainText("Mission Control verified that the pull request published the reviewed content.");
+      await expect(card).toContainText(`Changes after ${head.slice(0, 12)} through ${laterHead.slice(0, 12)} are unreviewed by Personas.`);
+      await card.scrollIntoViewIfNeeded();
+    }
     if (otherCheckout) {
       expect(git("rev-parse", "HEAD")).toBe(reviewedHead);
       await expect(card).toContainText("PR opened with warning");
@@ -421,7 +434,9 @@ for (const scenario of [
     expect(final.summary.round).toBe(waiting.summary.round);
     expect(final.attempts.filter(item => item.sessionAction)).toMatchObject([{
       id: attempt!.id, submissionId: attempt!.submissionId, state: "completed", output: {
-        expectation: { pullRequestUrl: pr.url, expectedHeadOid: head, acceptedContentTreeOid: reviewedTree },
+        expectation: { pullRequestUrl: pr.url, expectedHeadOid: head, acceptedContentTreeOid: reviewedTree,
+          ...(followup ? { unreviewedHeadOid: laterHead } : {}),
+          ...(gated ? { verifiedBaseSha: "ba5e".repeat(10) } : {}) },
         ...(!otherCheckout ? { warnings: [] } : {}),
       },
     }]);
@@ -429,7 +444,7 @@ for (const scenario of [
     if (manualRecheck || otherCheckout) expect(await sessionPrUrl()).toBeNull();
     if (manualRecheck) {
       expect(branchLookups("open").slice(lookupsBeforeClick).map(({ argv }) => argvValue(argv, "--json"))).toEqual(["url,state"]);
-      await shoot(dashboard, followup ? "33-completed-after-followup" : "32-manual-recheck-completed", true);
+      await shoot(dashboard, gated ? "34-gated-followup" : followup ? "33-completed-after-followup" : "32-manual-recheck-completed", true);
     } else {
       if (otherCheckout) {
         expect(branchLookups("open").some(({ argv }) => argvValue(argv, "--repo") === repository)).toBe(true);

@@ -62,6 +62,8 @@ export interface WorktreeUnpushedPreview {
   commits: Array<WorktreeUnpushedCommit & { stat?: string }>;
   /** Every commit on HEAD that origin does not have, of which `commits` is the first `limit`. */
   total: number;
+  /** The branch HEAD is on, the one ref that keeps those commits. Null when detached or unreadable. */
+  branch?: string | null;
 }
 
 const NOTHING: WorktreeStatusPreview = { source: "none", files: [], total: 0 };
@@ -113,12 +115,16 @@ export async function inspectUnpushedCommits(
   const root = await lstat(path).catch(() => null);
   if (!root || root.isSymbolicLink() || !root.isDirectory()) return empty;
   if (!(await lstat(join(path, ".git")).then(() => true, () => false))) return empty;
-  const count = await runReadOnlyWorktreeGit(path, ["rev-list", "--count", "HEAD", "--not", "--remotes=origin"], { timeoutMs: options.timeoutMs });
+  const [count, head] = await Promise.all([
+    runReadOnlyWorktreeGit(path, ["rev-list", "--count", "HEAD", "--not", "--remotes=origin"], { timeoutMs: options.timeoutMs }),
+    runReadOnlyWorktreeGit(path, ["symbolic-ref", "--quiet", "HEAD"], { timeoutMs: options.timeoutMs }),
+  ]);
+  const branch = (head.ok && /^refs\/heads\/(.+)$/.exec(head.stdout.trim())?.[1]?.slice(0, 500)) || null;
   const total = Number.parseInt(count.stdout.trim(), 10);
   if (!count.ok || !Number.isSafeInteger(total)) return { ...empty, unavailable: true };
-  if (total <= 0) return empty;
+  if (total <= 0) return { ...empty, branch };
   const limit = Math.max(0, Math.floor(options.limit));
-  if (limit === 0) return { commits: [], total };
+  if (limit === 0) return { commits: [], total, branch };
   const log = await runReadOnlyWorktreeGit(path, [
     "log", "--no-decorate", `-n${limit}`, "--format=%x00%h%x09%s", ...(options.includeStat ? ["--stat"] : []),
     "HEAD", "--not", "--remotes=origin",
@@ -133,7 +139,7 @@ export async function inspectUnpushedCommits(
     const stat = newline === -1 ? "" : chunk.slice(newline + 1).trim();
     return options.includeStat ? { sha, subject, stat } : { sha, subject };
   }).filter((commit) => /^[0-9a-f]{4,64}$/.test(commit.sha));
-  return { commits: commits.slice(0, limit), total };
+  return { commits: commits.slice(0, limit), total, branch };
 }
 
 /** `XY path\0`, with a rename or copy followed by its source path, which is skipped. */

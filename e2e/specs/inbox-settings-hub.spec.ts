@@ -137,9 +137,8 @@ test("a link to one control and a search result each open the page that holds it
   // From another page of the hub, and then from the overview.
   for (const from of ["page", "overview"] as const) {
     if (from === "overview") await page.getByRole("button", { name: "All Inbox" }).click();
-    await page.keyboard.press("ControlOrMeta+k");
-    const search = page.getByRole("combobox").last();
-    await search.fill("workflow stall threshold");
+    await page.keyboard.press("Meta+k");
+    await page.getByRole("combobox", { name: "Search everything" }).fill("workflow stall threshold");
     await page.getByRole("option", { name: /stall threshold/i }).first().click();
     await expect(tab(page, "Workflow runs")).toHaveAttribute("aria-selected", "true");
     await expect(page.locator('.settings-flash[data-anchor="inbox/workflow-stall"]')).toBeInViewport();

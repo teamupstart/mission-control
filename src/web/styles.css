@@ -25600,8 +25600,7 @@ button.wf-carried.is-link:focus-visible {
 .settings-pane > .display-drill {
   max-width: 900px;
 }
-/* Two classes, because `.settings-hint` is declared later and would zero this gap. */
-.display-hub .display-hub-intro {
+.display-hub-intro {
   margin: 0 0 14px;
 }
 .display-hub-grid {
@@ -51542,6 +51541,9 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   margin: 0 0 8px;
   font-size: 12.5px;
 }
+
+/* The gap below the Inbox overview's intro. Settings > Display's overview keeps its own spacing. */
+.inbox-hub-intro { display: block; padding-bottom: 14px; }
 
 /* The `inbox-settings-hub` pages: a gap between rows, and no rule above a page's first group. */
 .inbox-settings-stack {

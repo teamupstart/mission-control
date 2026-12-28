@@ -541,7 +541,11 @@ export function InboxSettingsPanel({
         <SettingsHub
           name="Inbox"
           idPrefix="inbox"
-          intro="Choose what to configure. Each card shows what is in effect right now. Stored for this machine."
+          intro={
+            <span className="inbox-hub-intro">
+              Choose what to configure. Each card shows what is in effect right now. Stored for this machine.
+            </span>
+          }
           sections={INBOX_SETTINGS_SECTIONS.filter((section) => available[section.id])
             .map((section) => ({ ...section, icon: SECTION_ICONS[section.id] }))}
           summaries={summarizeInboxSections({

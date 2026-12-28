@@ -82,6 +82,13 @@ let residentCardNameWriteTail = Promise.resolve();
  */
 let inboxWriteTail = Promise.resolve();
 /**
+ * Session rail width writes, serialized in order so rapid keyboard steps persist the final width
+ * rather than letting an earlier request finish last.
+ */
+let sessionRailWidthWriteTail = Promise.resolve();
+/** How long one session rail width write may hold the queue before timing out as refused. */
+const SESSION_RAIL_WIDTH_REQUEST_TIMEOUT_MS = 5_000;
+/**
  * How long one inbox write may hold the queue. A request the daemon never answers is aborted and
  * reported as refused, which rolls back the fields it still owns and releases the next write.
  */
@@ -307,17 +314,33 @@ export async function updateUiConfig(patch: UiConfigPatch, signal?: AbortSignal)
   }
   commit(optimistic);
   // Serialize skin writes from this window so rapid clicks save in the order they were made, and
-  // resident name style and inbox writes for the same reason. A failed resident name or inbox
-  // write still releases the next one.
+  // resident name style, inbox, and session rail width writes for the same reason. A failed write
+  // still releases the next one.
   const residentCardNames = skin === undefined && patch.residentCardNameStyles !== undefined;
   const inbox = skin === undefined && !residentCardNames && patch.inbox !== undefined;
-  const tail = skin !== undefined ? skinWriteTail : residentCardNames ? residentCardNameWriteTail : inbox ? inboxWriteTail : null;
-  const timeout = skin !== undefined ? SKIN_REQUEST_TIMEOUT_MS : inbox ? INBOX_REQUEST_TIMEOUT_MS : undefined;
+  const sessionRailWidth = skin === undefined && !residentCardNames && !inbox && patch.sessionRailWidth !== undefined;
+  const tail = skin !== undefined
+    ? skinWriteTail
+    : residentCardNames
+      ? residentCardNameWriteTail
+      : inbox
+        ? inboxWriteTail
+        : sessionRailWidth
+          ? sessionRailWidthWriteTail
+          : null;
+  const timeout = skin !== undefined
+    ? SKIN_REQUEST_TIMEOUT_MS
+    : inbox
+      ? INBOX_REQUEST_TIMEOUT_MS
+      : sessionRailWidth
+        ? SESSION_RAIL_WIDTH_REQUEST_TIMEOUT_MS
+        : undefined;
   const write = () => api.setUiConfig(patch, signal ?? (timeout === undefined ? undefined : AbortSignal.timeout(timeout)));
   const request = tail ? tail.then(write) : write();
   if (skin !== undefined) skinWriteTail = request.then(() => {});
   if (residentCardNames) residentCardNameWriteTail = request.then(() => {}, () => {});
   if (inbox) inboxWriteTail = request.then(() => {}, () => {});
+  if (sessionRailWidth) sessionRailWidthWriteTail = request.then(() => {}, () => {});
   const res = await request;
   if (skin !== undefined) {
     pendingSkinWrites--;

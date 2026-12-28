@@ -151,3 +151,40 @@ test("a late placement acknowledgement cannot undo a peer's newer placement with
   assert.equal(await write, true);
   assert.equal(uiConfig().voice.confirmation, "popover");
 });
+
+test("rapid sessionRailWidth saves serialize in order and release the queue on failure", async (t) => {
+  const sent: Array<number | null> = [];
+  let resolveFirst!: (response: Response) => void;
+  let resolveSecond!: (response: Response) => void;
+  let count = 0;
+  t.mock.method(globalThis, "fetch", async (_path: string, init?: RequestInit) => {
+    if (init?.method !== "PUT") return Response.json({ configured: true, config: uiConfig() });
+    assert.ok(init.signal instanceof AbortSignal, "sessionRailWidth writes are bounded by a timeout signal");
+    const body = JSON.parse(String(init.body)) as { sessionRailWidth: number | null };
+    sent.push(body.sessionRailWidth);
+    count += 1;
+    if (count === 1) return new Promise<Response>((resolve) => { resolveFirst = resolve; });
+    if (count === 2) return new Promise<Response>((resolve) => { resolveSecond = resolve; });
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  });
+
+  const first = updateUiConfig({ sessionRailWidth: 420 });
+  const second = updateUiConfig({ sessionRailWidth: 436 });
+  const third = updateUiConfig({ sessionRailWidth: 452 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent, [420], "second write waits for first write to finish");
+
+  resolveFirst(new Response(JSON.stringify({ error: "temporary failure" }), {
+    status: 503,
+    headers: { "x-mission-error-id": "test" },
+  }));
+  assert.equal(await first, false);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent, [420, 436], "a failed write still releases the queue for the next width");
+
+  resolveSecond(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+  assert.equal(await second, true);
+  assert.equal(await third, true);
+  assert.deepEqual(sent, [420, 436, 452]);
+  assert.equal(uiConfig().sessionRailWidth, 452);
+});

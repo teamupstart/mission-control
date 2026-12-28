@@ -224,6 +224,9 @@ interface SeedOptions {
   deliveryMode?: "preview" | "live";
   adopted?: boolean;
   withHint?: boolean;
+  mixedCaseHint?: boolean;
+  hintRepository?: string;
+  hintPrNumber?: number;
   dirty?: boolean;
   evidence?: Partial<WorkflowContextSnapshot["evidence"]>;
   resolveCommitTree?: (root: string, commit: string) => Promise<string>;
@@ -347,6 +350,7 @@ async function seed(over: SeedOptions = {}) {
     startedAt: 1,
   } as DiscoveredSession]);
   if (over.withHint ?? true) {
+    const hintRepository = over.hintRepository ?? (over.mixedCaseHint ? "Owner/Repo" : "owner/repo");
     registry.applyHook({
       agent: "claude",
       event: "PostToolUse",
@@ -354,7 +358,7 @@ async function seed(over: SeedOptions = {}) {
       cwd: checkout,
       transcriptPath: null,
       env: { tmuxPane: `%${serial}` },
-      prUrl: url,
+      prUrl: `https://github.com/${hintRepository}/pull/${over.hintPrNumber ?? 100 + serial}`,
       prCreated: true,
     });
   } else if (over.deliveryMode === "live") {
@@ -740,6 +744,96 @@ test("recheck recovers an unpinned gate from the action and still needs a fresh 
     const gate = run.gateState as unknown as WorkflowInspectorGateState;
     assert.equal(gate.lastObservedAt, null);
   } finally { await seeded.manager.stop(); }
+});
+
+for (const recover of [false, true]) {
+  test(`mixed-case PR hint ${recover ? "recovers a stranded" : "pins a new"} Inspector gate`, async () => {
+    const head = "a".repeat(40);
+    const seeded = await seed({ head, mixedCaseHint: true, skipGateEntry: recover, missingPrAction: "wait",
+      completedPublication: { observedHead: head, observedBranch: "feature" } });
+    const { ids, key, manager, now, registry, store } = seeded;
+    try {
+      const prUrl = registry.getSession(ids.session)?.prUrl;
+      assert.equal(prUrl, seeded.url.replace("/owner/repo/", "/Owner/Repo/"));
+      if (recover) {
+        assert.ok(store.enterInspectorGate({ runId: ids.run, submissionId: ids.submission, headSha: head, now,
+          status: "waiting_for_pr", phase: "inspector_unadopted_pr", state: {
+            prKey: null, prUrl: prUrl!, targetHeadSha: null, failedHeadSha: null, enteredAt: now,
+            lastObservedAt: null, observedHeadSha: null, reviewPosture: null,
+            waitReason: "unadopted_pr", findingFingerprints: [],
+          } }));
+        assert.equal(manager.recheckInspector(ids.run, "recheck-mixed-case-pr").ok, true);
+      }
+      await waitFor(() => store.getRun(ids.run)?.inspectorPrKey === key, "the gate did not pin the existing ledger key");
+      assert.equal(store.getRun(ids.run)?.status, "waiting_for_inspector");
+      assert.equal(gateOf(seeded).lastObservedAt, null);
+      const at = Date.now();
+      updateInspectorPr(key, { headSha: head, observedHeadSha: head, observedAt: at,
+        reviewPosture: "live", round: 1, lastAttemptSha: head,
+        reviewComplete: true, cleanReviewHeadSha: head }, at);
+      signal(seeded, head, at);
+      await waitFor(() => store.getRun(ids.run)?.status === "completed", "the verified head did not complete the gate");
+      assert.equal(store.listDeliveries(ids.run).some(delivery => delivery.kind === "pr_handoff"), false);
+    } finally { await manager.stop(); }
+  });
+}
+
+for (const [reason, hintRepository, hintPrNumber] of [
+  ["a different number", "Owner/Repo", 999],
+  ["the same number in a different repository", "Owner/OtherRepo", undefined],
+  ["the same number and repository name under a different owner", "OtherOwner/Repo", undefined],
+] as const) {
+  test(`a mixed-case PR recheck evaluates and rejects an unrelated Inspector record with ${reason}`, async t => {
+    const head = "a".repeat(40);
+    const seeded = await seed({ head, hintRepository, hintPrNumber, missingPrAction: "wait",
+      completedPublication: { observedHead: head } });
+    const { ids, key, manager, store } = seeded;
+    try {
+      const unrelated = getInspectorPr(key);
+      assert.ok(unrelated);
+      assert.equal(unrelated.observedHeadSha, head, "an unrelated Inspector record exists for the same head");
+      const hintUrl = `https://github.com/${hintRepository}/pull/${hintPrNumber ?? unrelated.number}`;
+      await manager.settleBackgroundWork();
+      const updates = t.mock.method(store, "updateInspectorGate");
+      assert.equal(manager.recheckInspector(ids.run, "recheck-unrelated-pr").ok, true);
+      await manager.settleBackgroundWork();
+      const decision = updates.mock.calls.find(call => call.arguments[0].runId === ids.run);
+      assert.ok(decision?.result, "recheck must evaluate and persist its matching decision before shutdown");
+      assert.equal(decision.result.currentPhase, "inspector_unadopted_pr");
+      assert.equal(store.getRun(ids.run)?.status, "waiting_for_pr");
+      assert.equal(store.getRun(ids.run)?.inspectorPrKey, null);
+      assert.equal(gateOf(seeded).waitReason, "unadopted_pr");
+      assert.equal(gateOf(seeded).prUrl, hintUrl);
+    } finally { await manager.stop(); }
+  });
+}
+
+test("a mixed-case PR hint for a retired pull request enters the closed-PR block", async () => {
+  const head = "a".repeat(40);
+  const seeded = await seed({
+    head, mixedCaseHint: true, missingPrAction: "prepare_pr", deliveryMode: "live",
+    beforeGate(registry, sessionId) {
+      const session = registry.getSession(sessionId)!;
+      const episode = registry.workEpisodeForSession(sessionId)!;
+      const observedAt = Date.now() - 500;
+      registry.reconcilePrs(new Map([[sessionId, {
+        url: session.prUrl!, number: session.prNumber, state: "open", checks: null, branch: session.gitBranch!,
+        agentSessionId: session.agentSessionId, episodeId: episode.episodeId, createdAt: episode.startedAt,
+        mergedAt: null, headSha: head, worktreeHeadSha: head, observedAt,
+      }]]), new Set());
+      assert.equal(registry.prObservationFor(sessionId)?.observedAt, observedAt);
+      const key = parsePrUrl(session.prUrl!)!.key.toLowerCase();
+      updateInspectorPr(key, { state: "closed", observedState: "CLOSED", observedAt: observedAt + 1 }, observedAt + 1);
+    },
+  });
+  const { ids, key, manager, store, url } = seeded;
+  try {
+    await manager.settleBackgroundWork();
+    assert.equal(store.getRun(ids.run)?.currentPhase, "inspector_pr_closed");
+    assert.equal(store.getRun(ids.run)?.inspectorPrKey, key);
+    assert.equal(gateOf(seeded).prUrl, url);
+    assert.equal(store.listDeliveries(ids.run).some(delivery => delivery.kind === "pr_handoff"), false);
+  } finally { await manager.stop(); }
 });
 
 test("a later Inspector observation wakes the missing-PR gate for the completed action", async () => {

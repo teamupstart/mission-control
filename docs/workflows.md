@@ -3589,7 +3589,9 @@ Enable **Workflow Inbox stage ledger** (`workflow-inbox-stage-ledger`) with **Wo
 to see the selected stop's stage and member progress. One bar shows every stage and marks the
 current one. Members that failed are listed in full; the rest fold into counts, such as
 **4 passed**, that expand to each member. The ledger reads the pinned graph and
-current submission. It distinguishes a judge's requested changes, an exited command, and an
+current submission. After the run reaches its GitHub Inspector final gate, the card shows that
+gate below the authored stages. A pull request awaiting Inspector adoption is shown separately
+from a missing pull request. The ledger distinguishes a judge's requested changes, an exited command, and an
 execution error. Expand **Failure evidence** for the bounded, redacted excerpt and retained
 output availability. If bytes were dropped from the beginning of command output, the ledger
 uses a readable retained stream from its start to preserve redaction context. When that stream
@@ -3965,6 +3967,10 @@ but the run does not complete until GitHub Inspector has reviewed the exact PR h
 submission. A PR URL on the session is only a lookup hint. The gate can use it only when the
 durable GitHub Inspector ledger already says the hook saw the pull request created. A URL alone never adopts a
 pull request and never grants permission to comment on it.
+
+The gate matches GitHub owner and repository names case-insensitively and uses the stored
+Inspector key. If casing left a run waiting for PR adoption, the next Inspector observation or
+**Check again** can resume it through the ordinary repository and exact-head checks.
 
 Gate entry records the local committed HEAD, then waits for a normal GitHub Inspector sweep observed
 after entry. It does not start a second GitHub poller. The observed PR must still be open, its

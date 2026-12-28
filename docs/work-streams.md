@@ -6,7 +6,9 @@ Work streams is a preview feature behind the **Work streams** (`work-streams`) f
 
 ## Fleet switcher and filtering
 
-When **Work streams** is enabled, Fleet displays an always-on 44px left-column swatch rail on the left edge of the workspace. Hovering or focusing the rail opens a 228px flyout overlay over the canvas edge with zero layout shift:
+When **Work streams** is enabled, Fleet displays an always-on 44px left-column swatch rail on the left edge of the workspace. Hovering or focusing the rail opens a 228px flyout overlay over the canvas edge with zero layout shift. **New stream** and **Manage** sit at the bottom of both. While the closed Copilot console's tab shows on the window's bottom edge, they rise above it, and drop back when the tab is gone. In a short window the swatches scroll so these two controls stay in view.
+
+The rail and its flyout offer:
 
 - **All streams**: shows the entire Fleet. Non-Default Board session cards display a neutral hairline tag with a coloured stream dot controlled by **Settings -> Display -> Board cards -> Work stream**; non-Default queued Backlog and Hibernated cards also display this footer stream tag under All streams.
 - **Default**: shows tasks created without a named stream and ad-hoc sessions.
@@ -46,7 +48,12 @@ Open the **Work streams** page from the left rail's **Manage** control, a filter
 - **`create_task` (`workStream`)**: accepts `"inherit"`, `"default"`, or an open work stream id (`ws_...`). When omitted, a task-bound caller inherits its own task's stream (auto-reopening an archived stream on inheritance); unbound callers create in Default. Explicit selection requires the `work-streams` flag and refuses archived, unknown, or malformed ids. Caller identity comes strictly from the session bound to the request, never from a caller-supplied parent task id.
 - **`list_work_streams`**: read-only MCP tool returning Default once on the first page followed by open work streams paged at 50 rows with cursor support beyond the 50-open manual cap.
 - **`list_tasks` and `get_task`**: include `workStreamId` when `work-streams` is enabled and omit it when off. `list_tasks` accepts `workStreamId` (`null` / `"default"` for Default, or `ws_...` for a named stream) and rejects mismatched cursors.
-- **`update_task`**: never moves a task between work streams; moving tasks remains an operator action.
+- **`create_work_stream`**: creates an open stream with a `name` and an optional palette `color` when the preview is enabled. Returns the new stream, including its id. The same name and open-stream limit rules apply as in the dashboard. Duplicate names are refused with the existing stream id, including when that stream is archived. No session-control grant is needed.
+- **`move_tasks_to_work_stream`**: moves 1 to 100 distinct existing `taskIds` to an open `workStream` id or `"default"` with the preview enabled. Like the dashboard move picker, it changes membership for only the selected tasks. Each task keeps its work unit and session binding, and other tasks in the same work unit stay in their current streams. Backlog, dispatching, running, hibernated, and finished tasks are eligible, including finished tasks absent from the live board. Resident tasks stay in Default, and voice practice manages its own tasks. No session-control grant is needed.
+  - Results follow input order. `moved` records a change, `already_there` leaves the task untouched, `not_found` means the task id is unknown, and `refused` includes a reason. An unknown or archived destination refuses each existing task without changing membership. Eligible moves in a batch commit together and appear on open dashboards via their usual live updates. The response has `ok: true` when at least one task moved or was already there.
+- **`update_task`**: edits backlog task fields. Use `move_tasks_to_work_stream` for a stream assignment after creation.
+
+The dashboard remains the operator interface for renaming, archiving, reopening, and deleting work streams.
 - **`mission_settings`**: exposes `taskSources.<targetId>.defaults.workStreamId` while `work-streams` is enabled with live open choices plus Default.
 
 ## Recurring missions and task sources

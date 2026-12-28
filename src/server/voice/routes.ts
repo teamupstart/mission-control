@@ -42,9 +42,12 @@ import {
   VOICE_CAPTURE_END_HEADER,
   VOICE_CAPTURE_START_HEADER,
   VOICE_DICTATION_OPEN_HEADER,
+  VOICE_CUT_OFF_HEADER,
   VOICE_DICTATION_SEQ_HEADER,
+  VOICE_SPEECH_OPEN_HEADER,
   VOICE_DRAINING_REVISIONS_HEADER,
   VOICE_STOP_LISTENING_HEADER,
+  VOICE_REVOKE_REASON_HEADER,
   VOICE_FOCUS_UNCONFIRMED_HEADER,
   VOICE_FORM_CAPTURE_HEADER,
   VOICE_FORM_CAPTURE_VERSION,
@@ -252,7 +255,10 @@ export function registerVoiceRoutes(
     const speak = store.speech.speak(c.req.header(VOICE_INSTANCE_HEADER));
     if (speak && "stop" in speak) return;
     const pause = store.formerOwnerPause(c.req.header(VOICE_LISTENER_ID_HEADER));
-    if (pause) return c.json(pause);
+    if (pause) {
+      c.header(VOICE_REVOKE_REASON_HEADER, "speaker");
+      return c.json(pause);
+    }
     if (speak) return;
     const disabled = disabledFeatureResponse(c, VOICE_FLAG);
     if (disabled) return disabled;
@@ -649,7 +655,7 @@ export function registerVoiceRoutes(
     if (refusal) return refusal;
     // Before the long poll: a spoken reply waits for the dictation this reports.
     store.noteDictation(c.req.header(VOICE_LISTENER_ID_HEADER), c.req.header(VOICE_DICTATION_OPEN_HEADER),
-      c.req.header(VOICE_DICTATION_SEQ_HEADER));
+      c.req.header(VOICE_DICTATION_SEQ_HEADER), c.req.header(VOICE_SPEECH_OPEN_HEADER));
     const instance = c.req.header(VOICE_INSTANCE_HEADER);
     const current = store.directiveFor(instance);
     const signal = c.req.raw.signal;
@@ -679,6 +685,8 @@ export function registerVoiceRoutes(
     if (draining.length) c.header(VOICE_DRAINING_REVISIONS_HEADER, draining.join(","));
     // Muted or off is a request to stop listening: nothing it has not been told to keep posts any more.
     if (state.mode === "muted" || state.mode === "off") c.header(VOICE_STOP_LISTENING_HEADER, "1");
+    const revokeReason = store.revokeReason(next, state);
+    if (revokeReason) c.header(VOICE_REVOKE_REASON_HEADER, revokeReason);
     // The poll may have missed capture-off between key-up and the following press.
     // A release withdrawn before this poll still ends at its key-up, though its words will be refused.
     const release = store.releasedCapture(c.req.query("revision")) ?? store.withdrawnReleaseBoundary(c.req.query("revision")) ??
@@ -711,7 +719,7 @@ export function registerVoiceRoutes(
       seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional() }).strict(), { strict: true });
     if (!parsed.ok) return parsed.res;
     store.noteDictation(c.req.header(VOICE_LISTENER_ID_HEADER), String(parsed.data.open),
-      parsed.data.seq === undefined ? undefined : String(parsed.data.seq));
+      parsed.data.seq === undefined ? undefined : String(parsed.data.seq), c.req.header(VOICE_SPEECH_OPEN_HEADER));
     return c.json({ accepted: true });
   });
   app.post("/voice/listener/onset-check", gate, limitBody, async c => {
@@ -803,6 +811,7 @@ type ListenerDropReason = z.infer<typeof ListenerDropSchema>["reason"];
 const NOT_SENT_WHILE_SPEAKING = `Not sent: this was heard while a spoken reply played. ${VOICE_RESEND_INSTRUCTION}`;
 // A declined push-to-talk message always keeps its words in Recently heard, so it points to resend.
 const NOT_SENT_DECLINED: string = VOICE_HOLD_KEPT_TEXT.released;
+const NOT_SENT_CUT_OFF = `Not sent: a spoken reply started before you finished. ${VOICE_RESEND_INSTRUCTION}`;
 const NOT_SENT_FOCUS_UNCONFIRMED = `Not sent: Mission Control could not confirm which field to type this into. ${VOICE_RESEND_INSTRUCTION}`;
 
 /** The Recently heard sentence for a hold the listener discarded. */
@@ -880,7 +889,8 @@ export function registerVoiceUtteranceRoutes(
         lastFocusLine = index;
         voiceStateStore.speech.open("confirmation", line, null);
       },
-    }, open => voiceStateStore.setCancelWindowOpen(open), deadlineUs => voiceStateStore.beginOnsetWindow(deadlineUs));
+    }, (open, ms) => voiceStateStore.setCancelWindowOpen(open, ms), deadlineUs => voiceStateStore.beginOnsetWindow(deadlineUs),
+    open => voiceStateStore.setResolvingOpen(open));
   // The subscriber runs synchronously inside finishFormCapture. The fresh
   // dictation probe wins even if the DOM focus report has not arrived yet.
   let finalHasEditor = false;
@@ -1181,6 +1191,7 @@ export function registerVoiceUtteranceRoutes(
     const { reason, released, holdMs, phrases } = parsed.data;
     const revision = c.req.query("revision");
     voiceStateStore.noteListenerOutcome(revision);
+    voiceStateStore.settlePendingRelease(revision);
     voiceStateStore.invalidateFormCapture(revision);
     console.warn(`[voice] listener dropped dictation reason=${reason} released=${released} holdMs=${holdMs} ` +
       `phrases=${phrases} revision=${logToken(revision)}` +
@@ -1211,8 +1222,10 @@ export function registerVoiceUtteranceRoutes(
     const end = endHeader ? Number(endHeader) : NaN;
     const onsetHeader = c.req.header(VOICE_SPEECH_START_HEADER);
     const onsetUs = onsetHeader === undefined ? undefined : Number(onsetHeader.trim() || NaN);
+    const hadPendingRelease = voiceStateStore.hasPendingRelease(submitted);
     const classify = (revision: string | undefined) =>
-      voiceStateStore.classifyUtterance(revision, releaseUs, receivedUtterance.capturedAt, { owner, startUs, onsetUs, endMs: end }, receivedUtterance.id);
+      voiceStateStore.classifyUtterance(revision, releaseUs, receivedUtterance.capturedAt, { owner, startUs, onsetUs, endMs: end,
+        cutOff: c.req.header(VOICE_CUT_OFF_HEADER) === "1" }, receivedUtterance.id);
     let disposition = classify(submitted);
     if (disposition.kind === "held") {
       await waitForDirective(voiceStateStore, disposition.revision, c.req.raw.signal);
@@ -1236,6 +1249,17 @@ export function registerVoiceUtteranceRoutes(
       } else {
         router.heard.record({ id, time: capturedAt, text, outcome: "ignored", matchedName: null,
           pauseMs: null, rule: "while-speaking", detail: "Heard while speaking" });
+      }
+    }
+    // An Always-on phrase the reply cut short, or one that ran past the handoff. Its words may be half a
+    // sentence, so they are kept for the operator to resend and never routed.
+    if (disposition.kind === "cut-off") {
+      voiceStateStore.invalidateFormCapture(submitted, Number(c.req.header(VOICE_FORM_ONSET_HEADER) ?? NaN) || onsetUs);
+      const { id, capturedAt, text } = corrected();
+      if (!voiceStateStore.spokenBeforeListeningStopped(capturedAt) && !router.heard.has(id)) {
+        console.warn(`[voice] kept an Always-on phrase a spoken reply cut off revision=${logToken(submitted)}`);
+        router.heard.record({ id, time: capturedAt, text, outcome: "ignored", matchedName: null,
+          pauseMs: null, rule: "cut-off", detail: NOT_SENT_CUT_OFF });
       }
     }
     if (disposition.kind === "rejected") {
@@ -1276,17 +1300,22 @@ export function registerVoiceUtteranceRoutes(
         unpin();
       }
     }
-    if (disposition.kind !== "current" && disposition.kind !== "released") return c.json({ accepted: false });
+    if (disposition.kind !== "current" && disposition.kind !== "released") {
+      if (disposition.kind !== "held" && disposition.kind !== "cutoff") voiceStateStore.settlePendingRelease(submitted);
+      return c.json({ accepted: false });
+    }
     admit(receivedUtterance.id);
     const release = disposition.kind === "released" ? disposition.release : undefined;
     const heldBeforeRelease = release !== undefined;
     // Match the revision the listener used for this segment's onset, even after a timing edit.
     const captureKey = onsetUs === undefined ? undefined : speechCaptureKey(owner, submitted, onsetUs);
     const allowRetry = disposition.kind === "released" ? disposition.allowRetry : undefined;
+    let retryingRelease = false;
+    const retryRelease = allowRetry ? () => { retryingRelease = true; allowRetry(); } : undefined;
     const signal = c.req.raw.signal;
     try {
       if (signal.aborted) {
-        allowRetry?.();
+        retryRelease?.();
         return c.json({ accepted: false });
       }
       // The release has passed the existing capture grant, key-up and playback guards.
@@ -1328,14 +1357,14 @@ export function registerVoiceUtteranceRoutes(
       }
       if (call?.current) return c.json({ accepted: false });
       // A timed-out upload can retry while this request is still waiting for focus.
-      if (allowRetry) signal.addEventListener("abort", allowRetry, { once: true });
+      if (retryRelease) signal.addEventListener("abort", retryRelease, { once: true });
       const dictation = await router.resolveDictation().finally(() => {
-        if (allowRetry) signal.removeEventListener("abort", allowRetry);
+        if (retryRelease) signal.removeEventListener("abort", retryRelease);
       });
       const disabled = disabledFeatureResponse(c, VOICE_FLAG);
       if (disabled) return disabled;
       if (signal.aborted || !voiceStateStore.ownsCapture(owner)) {
-        allowRetry?.();
+        retryRelease?.();
         return c.json({ accepted: false });
       }
       if (epoch !== call?.epoch) return c.json({ accepted: false });
@@ -1346,9 +1375,8 @@ export function registerVoiceUtteranceRoutes(
         c.header(VOICE_FOCUS_UNCONFIRMED_HEADER, "1");
         return c.json({ accepted: false });
       }
-      const current = voiceStateStore.directive();
       const authorized = heldBeforeRelease ? voiceStateStore.releasedCapture(release.revision)?.at === release.at
-        : current.capture && voiceStateStore.resolveCaptureRevision(submitted, current) === current.revision;
+        : voiceStateStore.acceptsAutomaticSpeech(owner, submitted, end);
       if (!authorized) {
         declined(corrected(), releaseUs, submitted, true);
         return c.json({ accepted: false });
@@ -1376,9 +1404,10 @@ export function registerVoiceUtteranceRoutes(
       // A local hold is speech captured under a verified direct push-to-talk grant and released by its key.
       const localHold = heldBeforeRelease && releaseUs !== undefined;
       return c.json({ accepted: await router.accept(utterance, { heldBeforeRelease, localHold, startHostUs: startUs, speechStartHostUs: onsetUs,
-        captureKey, dictation: dictation ?? null, onCapacity: allowRetry }, state) });
+        captureKey, dictation: dictation ?? null, onCapacity: retryRelease }, state) });
     } finally {
       if (captureKey) router.speechFinished(captureKey);
+      if (!retryingRelease) voiceStateStore.settlePendingRelease(release?.revision ?? submitted, hadPendingRelease);
       if (voiceStateStore.conversation?.current?.mode === "always-on") voiceStateStore.publish();
     }
   });

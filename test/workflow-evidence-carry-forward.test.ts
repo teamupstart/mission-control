@@ -1,3 +1,4 @@
+import { shareWorkflowUnit } from "./helpers/workflow-ownership.ts";
 import { execFileSync } from "node:child_process";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
@@ -3268,6 +3269,39 @@ for (const operation of ["withdraw", "supersedes"] as const) {
   });
 }
 
+test("a verified reattachment preserves history but cannot inherit images, logs or their coverage", async () => {
+  const checkout = realpathSync(tempDir("mission-fresh-review-"));
+  const { store, noteKey, binding, runId } = fixture(checkout);
+  writeFileSync(join(checkout, "old.png"), PNG);
+  writeFileSync(join(checkout, "old.log"), "passed");
+  store.stageWorkflowEvidence(noteKey, [
+    imageWrite({ id: "previous-screen", clientItemId: "screen", root: checkout, locator: "old.png", caption: "Panel", bytes: PNG }),
+    logWrite({ id: "previous-log", clientItemId: "log", root: checkout, locator: "old.log", caption: "Test", body: "passed" }),
+  ], 2, null, [{
+    id: "previous-claim", clientCriterionId: "panel", criterion: "Panel renders", proofClass: "visual",
+    repositoryScope: "all", sourceRoot: checkout, links: [{ clientItemId: "screen", role: "rendered_output" }],
+  }]);
+  const trigger = { triggerSource: "manual" as const, triggerKey: runId, now: 3 };
+  const { submission } = store.createInitialSubmission({ id: runId, binding, intent: FIXTURE_RUN_INTENT, ...trigger },
+    { id: runId + "-before", ...trigger, context: {}, evidence: {} });
+  await captureSubmissionImages(store, submission.id, 3);
+  await captureSubmissionTextArtifacts(store, submission.id, 3);
+  store.orphanBinding(binding.id, "session_disappeared", 4);
+  const replacement = noteKey + "-replacement";
+  shareWorkflowUnit(store, binding.id, replacement);
+  assert.ok(store.reattachBinding(binding.id, { ...binding, sessionId: replacement, noteKey: replacement }, 5));
+  const fresh = store.createRepairSubmission({ id: runId + "-after", runId, round: 2,
+    triggerSource: "manual", triggerKey: runId + "-after", context: {}, evidence: {}, now: 6 });
+  const restarted = new WorkflowStore();
+  assert.equal(await inheritSubmissionEvidence(restarted, fresh.submission, 7), 0);
+  assert.equal(restarted.inheritSubmissionEvidence({ submissionId: fresh.submission.id, sourceSubmissionId: submission.id,
+    stagingIds: ["previous-screen", "previous-log"], now: 8 }), 0);
+  const counts = (id: string) => [restarted.listSubmissionImages(id).length,
+    restarted.listSubmissionTextArtifacts(id).length, restarted.listSubmissionCoverage(id).length];
+  assert.deepEqual(counts(submission.id), [1, 1, 1]);
+  assert.deepEqual(counts(fresh.submission.id), [0, 0, 0]);
+});
+
 test("retired claim versions stay retired after reattachment to another conversation", async () => {
   const { store, noteKey, binding, runId } = fixture(home);
   const old = { id: `${runId}-old`, clientCriterionId: "claim", criterion: "The result works",
@@ -3278,8 +3312,10 @@ test("retired claim versions stay retired after reattachment to another conversa
     { id: `${runId}-parent`, triggerSource: "manual", triggerKey: runId, context: {}, evidence: {}, now: 3 });
   store.stageWorkflowEvidence(noteKey, [], 4, null, [], ["claim"]);
   const newNote = `${noteKey}-reattached`;
-  store.reattachBinding(binding.id, { noteKey: newNote, sessionId: "reattached-session", sessionAgent: "codex",
-    sessionName: "reattached", sessionCwd: home, sessionRepoRoot: home }, 5);
+  shareWorkflowUnit(store, binding.id, newNote);
+  store.orphanBinding(binding.id, "session_disappeared", 4);
+  assert.ok(store.reattachBinding(binding.id, { noteKey: newNote, sessionId: "reattached-session", sessionAgent: "codex",
+    sessionName: "reattached", sessionCwd: home, sessionRepoRoot: home }, 5));
   store.resetForNoteKey(noteKey);
   const child = store.createRepairSubmission({ id: `${runId}-child`, runId, round: 2,
     triggerSource: "manual", triggerKey: `${runId}-child`, context: {}, evidence: {}, now: 6 });

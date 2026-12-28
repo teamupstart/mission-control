@@ -1110,7 +1110,8 @@ test("the voice preview gates the routing controls and background job live", asy
   await voice.selectOption("codex");
   const routingRow = page.locator('[data-anchor="models/job-voice-routing"]');
   await expect(routingRow).toContainText("gpt-6-luna");
-  await expect(routingRow.getByRole("combobox")).toHaveCount(1);
+  await expect(routingRow.getByRole("combobox", { name: "Voice routing model", exact: true })).toBeVisible();
+  await expect(routingRow.getByRole("combobox")).toHaveCount(2);
   await capture(page.locator('[data-anchor="models/job-voice-routing"]'), "05-models-row");
   await openVoiceSettings(page, daemon);
   await expect(providerMenu(page)).toBeVisible();

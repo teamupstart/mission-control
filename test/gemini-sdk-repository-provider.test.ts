@@ -65,7 +65,7 @@ const {
   RepositoryCapabilityError,
   repositoryProviderError,
 } = await import("../src/server/workflows/persona-workload/providers.ts");
-const { RepositoryReview, reportInspectorSpend } = await import("../src/server/workflows/repository-review.ts");
+const { RepositoryReview, reportRepositorySpend } = await import("../src/server/workflows/repository-review.ts");
 const { runSerialInspector } = await import("../src/server/workflows/local-inspector-serial.ts");
 const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
 const { InspectorConfigPatchSchema, LlmConfigPatchSchema } = await import("../src/shared/protocol.ts");
@@ -721,7 +721,7 @@ test("ordinary Gemini SDK review runs two-stage finalization against real reposi
   };
   assert.deepEqual(terminal.result.usage, expectedUsage);
 
-  reportInspectorSpend(req.execution, terminal.result, req.workloadId);
+  reportRepositorySpend(req.execution, terminal.result, req.workloadId);
   const row = openDb()
     .prepare(
       `SELECT agent, model_id, input, output, reasoning_output, cache_read, cache_write, cost_known, cost_basis, pricing_version, cost_usd
@@ -949,7 +949,7 @@ test("multi-turn failures after a billable turn preserve canonical 5-field usage
       );
     }
 
-    reportInspectorSpend(req.execution, terminal.result, req.workloadId);
+    reportRepositorySpend(req.execution, terminal.result, req.workloadId);
     const spendRow = openDb()
       .prepare(
         `SELECT input, output, reasoning_output, cache_read, cache_write, cost_known, cost_basis
@@ -1123,7 +1123,7 @@ test("Stage 2 malformed or schema-invalid JSON emits spent persona_returned befo
     cache_creation_input_tokens: 0,
   });
 
-  reportInspectorSpend(schemaInvalidReq.execution, schemaInvalidTerminal.result, schemaInvalidReq.workloadId);
+  reportRepositorySpend(schemaInvalidReq.execution, schemaInvalidTerminal.result, schemaInvalidReq.workloadId);
   const schemaSpendRow = openDb()
     .prepare(
       `SELECT agent, model_id, input, output, reasoning_output, cache_read, cache_write, cost_known, cost_basis, pricing_version, cost_usd
@@ -2961,7 +2961,7 @@ test("non-retryable failure telemetry survives worker -> LocalRepositoryWorkload
     assert.equal(terminal.result.billing, "api", scenario.label);
     assert.deepEqual(terminal.result.usage, expectedUsage, scenario.label);
 
-    reportInspectorSpend(req.execution, terminal.result, req.workloadId);
+    reportRepositorySpend(req.execution, terminal.result, req.workloadId);
     const spendRow = openDb()
       .prepare(
         `SELECT agent, model_id, input, output, reasoning_output, cache_read, cache_write, cost_known, cost_basis, cost_usd
@@ -3007,7 +3007,7 @@ test("incomplete or missing usageMetadata preserves known tokens with unknown bi
     });
 
   // 1. Every turn omits usageMetadata (or fails normalization): usage is {} (no 5-zero fabrication),
-  // billing is "unknown", and reportInspectorSpend writes no usage_ledger row.
+  // billing is "unknown", and reportRepositorySpend writes no usage_ledger row.
   const allMissingReq = createInspectorRequest({
     workloadId: "wl-usage-all-missing",
     execution: { provider: "gemini", model: "gemini-2.5-pro", transport: "sdk" },
@@ -3026,7 +3026,7 @@ test("incomplete or missing usageMetadata preserves known tokens with unknown bi
   assert.equal(allMissingTerminal.result.status, "completed");
   assert.deepEqual(allMissingTerminal.result.usage, {});
   assert.equal(allMissingTerminal.result.billing, "unknown");
-  reportInspectorSpend(allMissingReq.execution, allMissingTerminal.result, allMissingReq.workloadId);
+  reportRepositorySpend(allMissingReq.execution, allMissingTerminal.result, allMissingReq.workloadId);
   const allMissingRow = openDb()
     .prepare(`SELECT 1 FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
     .get("all-miss-3");
@@ -3066,7 +3066,7 @@ test("incomplete or missing usageMetadata preserves known tokens with unknown bi
     cache_read_input_tokens: 300,
     cache_creation_input_tokens: 0,
   });
-  reportInspectorSpend(midMissingReq.execution, midMissingTerminal.result, midMissingReq.workloadId);
+  reportRepositorySpend(midMissingReq.execution, midMissingTerminal.result, midMissingReq.workloadId);
   const midMissingRow = openDb()
     .prepare(
       `SELECT input, output, reasoning_output, cache_read, cache_write, cost_known, cost_basis, cost_usd, pricing_version
@@ -3118,7 +3118,7 @@ test("incomplete or missing usageMetadata preserves known tokens with unknown bi
     cache_read_input_tokens: 100,
     cache_creation_input_tokens: 0,
   });
-  reportInspectorSpend(finalMissingReq.execution, finalMissingTerminal.result, finalMissingReq.workloadId);
+  reportRepositorySpend(finalMissingReq.execution, finalMissingTerminal.result, finalMissingReq.workloadId);
   const finalMissingRow = openDb()
     .prepare(
       `SELECT input, output, reasoning_output, cache_read, cost_known, cost_basis, cost_usd
@@ -3180,7 +3180,7 @@ test("incomplete or missing usageMetadata preserves known tokens with unknown bi
     cache_read_input_tokens: 100,
     cache_creation_input_tokens: 0,
   });
-  reportInspectorSpend(partialFailReq.execution, partialFailTerminal.result, partialFailReq.workloadId);
+  reportRepositorySpend(partialFailReq.execution, partialFailTerminal.result, partialFailReq.workloadId);
   const partialFailRow = openDb()
     .prepare(`SELECT input, output, cost_known, cost_basis, cost_usd FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
     .get(partialFailReq.workloadId) as Record<string, unknown> | undefined;
@@ -3248,7 +3248,7 @@ test("returned modelVersion drives actualModel and pricing on completed and fail
     const terminal = events.at(-1)!;
     assert.equal(terminal.type, "terminal");
     if (terminal.type !== "terminal") throw new Error("expected terminal");
-    reportInspectorSpend(req.execution, terminal.result, req.workloadId);
+    reportRepositorySpend(req.execution, terminal.result, req.workloadId);
     const ledgerKey = terminal.result.providerRunId ?? req.workloadId;
     const row = openDb()
       .prepare(
@@ -3388,7 +3388,7 @@ test("returned modelVersion drives actualModel and pricing on completed and fail
       },
       conflict.name,
     );
-    reportInspectorSpend(conflictReq.execution, conflictTerminal.result, conflictReq.workloadId);
+    reportRepositorySpend(conflictReq.execution, conflictTerminal.result, conflictReq.workloadId);
     const conflictRow = openDb()
       .prepare(`SELECT input, output, cost_known, cost_basis, cost_usd FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
       .get(conflict.responseId) as Record<string, unknown> | undefined;
@@ -3499,7 +3499,7 @@ test("abnormal candidate termination or empty Stage 1 content fails before final
       scenario.name,
     );
 
-    reportInspectorSpend(req.execution, terminal.result, req.workloadId);
+    reportRepositorySpend(req.execution, terminal.result, req.workloadId);
     const spendRow = openDb()
       .prepare(`SELECT input, output, reasoning_output, cache_read, cost_known, cost_basis FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
       .get(req.workloadId) as Record<string, unknown> | undefined;
@@ -3724,7 +3724,7 @@ test("bundled dist/repository-mcp/provider.mjs completes an ordinary Gemini SDK 
     cache_creation_input_tokens: 0,
   });
 
-  reportInspectorSpend(req.execution, terminal.result, req.workloadId);
+  reportRepositorySpend(req.execution, terminal.result, req.workloadId);
   const spendRow = openDb()
     .prepare(
       `SELECT agent, model_id, input, output, reasoning_output, cache_read, cost_known, cost_basis, cost_usd
@@ -3898,7 +3898,7 @@ test("multi-turn Gemini Pro reviews preserve per-request 200k pricing tiers acro
   assert.equal(stdTerminal.result.usage.long_context_input_tokens, 0);
   assert.equal(stdTerminal.result.usage.long_context_output_tokens, 0);
 
-  reportInspectorSpend(stdReq.execution, stdTerminal.result, stdReq.workloadId);
+  reportRepositorySpend(stdReq.execution, stdTerminal.result, stdReq.workloadId);
   const stdRow = openDb()
     .prepare(`SELECT input, output, cache_read, cost_known, cost_basis, cost_usd FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
     .get("tier-std-3") as Record<string, unknown> | undefined;
@@ -3959,7 +3959,7 @@ test("multi-turn Gemini Pro reviews preserve per-request 200k pricing tiers acro
   assert.equal(mixTerminal.result.usage.long_context_cache_read_input_tokens, 50_000);
   assert.equal(mixTerminal.result.usage.long_context_output_tokens, 2_000);
 
-  reportInspectorSpend(mixReq.execution, mixTerminal.result, mixReq.workloadId);
+  reportRepositorySpend(mixReq.execution, mixTerminal.result, mixReq.workloadId);
   const mixRow = openDb()
     .prepare(`SELECT cost_known, cost_basis, cost_usd FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
     .get("tier-mix-3") as Record<string, unknown> | undefined;
@@ -4007,7 +4007,7 @@ test("multi-turn Gemini Pro reviews preserve per-request 200k pricing tiers acro
   assert.equal(failTierTerminal.result.status, "failed");
   assert.equal(failTierTerminal.result.billing, "api");
   assert.equal(failTierTerminal.result.usage?.long_context_input_tokens, 0);
-  reportInspectorSpend(failTierReq.execution, failTierTerminal.result, failTierReq.workloadId);
+  reportRepositorySpend(failTierReq.execution, failTierTerminal.result, failTierReq.workloadId);
   const failTierRow = openDb()
     .prepare(`SELECT cost_known, cost_basis, cost_usd FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
     .get(failTierReq.workloadId) as Record<string, unknown> | undefined;

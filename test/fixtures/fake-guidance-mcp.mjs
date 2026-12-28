@@ -22,6 +22,9 @@
 //   echo-header <name> An entry whose body repeats the request header `name`.
 //   error-header <name> A tool error whose text repeats the request header `name`.
 //   echo-env <NAME>    An entry whose body repeats the server's environment variable `NAME`.
+//   catalog            A guidance catalog for the setup review, over `list_versions` and
+//                      `list_guidance_nodes`: two releases, the second with a renamed folder, in pages
+//                      of four. Any other tool answers as `ok`.
 //   helper <pidfile>   Over stdio only: starts a helper in its own process group that runs until
 //                      killed, writes the helper's pid to `pidfile`, then answers as `ok`.
 import { spawn } from "node:child_process";
@@ -36,6 +39,47 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const structured = (value) => ({ structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] });
 
+const crypto = await import("node:crypto");
+const CATALOG = "fixture-catalog";
+const CATALOG_ROWS = {
+  "v1.0.0": ["business-domain/payments", "technology/frontend/legacy-ui", "technology/frontend/react-native", "technology/service/grpc", "technology/service/legacy-soap", "technology/service/rest/go"],
+  "v1.1.0": ["business-domain/billing", "business-domain/cross-cutting/core-engineering", "technology/frontend/legacy-ui", "technology/frontend/react-native", "technology/service/grpc", "technology/service/rest/go"],
+};
+// What each node's repository condition says. Deliberately not what its folder name suggests: a
+// folder named for one thing can carry a condition about another, so a review that reads names fails.
+const CATALOG_CRITERIA = {
+  "business-domain/payments": "This repository handles payments, invoicing or billing for customers.",
+  "business-domain/billing": "This repository handles payments, invoicing or billing for customers.",
+  "business-domain/cross-cutting/core-engineering": "This repository is maintained by an engineering team.",
+  "technology/frontend/legacy-ui": "This repository is a web front end built with React.",
+  "technology/frontend/react-native": "This repository is a mobile app built with Expo.",
+  "technology/service/grpc": "This repository serves a gRPC interface from a protobuf service definition.",
+  "technology/service/legacy-soap": "This repository serves a SOAP interface.",
+  "technology/service/rest/go": "This repository is a service written in Go.",
+};
+const catalogDigest = (version) => crypto.createHash("sha256").update(version).digest("hex");
+const catalogRow = (id, ordinal) => ({
+  ordinal, id, display_name: `Guidance for ${id.split("/").at(-1)}`, tree: id.split("/")[0], parent: null, kind: "node", selection: "tree",
+  repository_criteria: CATALOG_CRITERIA[id], task_criteria: null, repository_threshold: null, task_threshold: null,
+});
+function catalogReply(name, callArgs) {
+  if (name === "list_versions") {
+    return { default: null, versions: {}, guidance: {
+      catalog: CATALOG, schema_version: 2, default: "v1.1.0",
+      versions: Object.fromEntries(Object.keys(CATALOG_ROWS).map((version) => [version, catalogDigest(version)])),
+      capabilities: { catalog: true, selector: false },
+    } };
+  }
+  const ids = CATALOG_ROWS[callArgs.version];
+  if (!ids || callArgs.catalog !== CATALOG) return null;
+  const start = callArgs.cursor === undefined ? 0 : Number(callArgs.cursor);
+  const end = Math.min(start + 4, ids.length);
+  return {
+    catalog: CATALOG, schema_version: 2, version: callArgs.version, index_sha256: catalogDigest(callArgs.version), total: ids.length,
+    nodes: ids.slice(start, end).map((id, index) => catalogRow(id, start + index)), next_cursor: end < ids.length ? String(end) : null,
+  };
+}
+
 function okReply(args) {
   const name = args?.repo?.name ?? "unknown";
   return { version: "v1.4.0", guidance: [{ id: `guide/${name}`, title: "Guide", body: `guidance for ${name}` }] };
@@ -45,13 +89,17 @@ function okReply(args) {
 export function createGuidanceServer(mode = "ok", args = []) {
   const server = new Server({ name: "fake-guidance", version: "1.0.0" }, { capabilities: { tools: {}, logging: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: ["get_guidance", "route_skills"].map((name) => ({
+    tools: ["get_guidance", "route_skills", ...(mode === "catalog" ? ["list_versions", "list_guidance_nodes"] : [])].map((name) => ({
       name,
       description: name === "get_guidance" ? "Guidance for a task in a repository." : "Skills for a task in a repository.",
       inputSchema: { type: "object", properties: { task: { type: "string" }, repo: { type: "object" }, version: { type: "string" } }, required: ["task", "repo"] },
     })),
   }));
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+    if (mode === "catalog" && (request.params.name === "list_versions" || request.params.name === "list_guidance_nodes")) {
+      const reply = catalogReply(request.params.name, request.params.arguments ?? {});
+      return reply ? structured(reply) : { isError: true, content: [{ type: "text", text: "unknown catalog or release" }] };
+    }
     if (request.params.name !== "get_guidance" && request.params.name !== "route_skills") {
       return { isError: true, content: [{ type: "text", text: `no tool named ${request.params.name}` }] };
     }
@@ -66,6 +114,7 @@ export function createGuidanceServer(mode = "ok", args = []) {
     };
     switch (mode) {
       case "ok":
+      case "catalog":
         return structured(okReply(callArgs));
       case "text":
         return { content: [{ type: "text", text: JSON.stringify(okReply(callArgs)) }] };

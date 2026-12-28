@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import type { Session, Task } from "../../src/shared/types.ts";
-import { test, expect } from "../fixtures/test.ts";
+import { test, expect, waitForSeededFlags } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
@@ -113,6 +113,10 @@ async function dispatchGemini(page: Page, daemon: DaemonHandle, intent: string, 
   expect(uiRes.ok(), await uiRes.text()).toBe(true);
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await page.reload();
+  // The reload drops the fixture's own wait. The first snapshot moves this button sideways, so a
+  // press that starts before it and ends after it is not a click.
+  await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible();
+  await waitForSeededFlags(page);
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);

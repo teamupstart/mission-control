@@ -106,7 +106,12 @@ The gate records `postReviewRepair` provenance separately from the Persona-revie
 claims later edits received Persona review (and Local Inspector never matches a changed tree). This
 intentionally accepts the Persona coverage gap on attributable CI and Inspector repairs.
 
-When a changed tree has no verified post-review repair provenance, unproven initial matches,
+When Pull Request ends a workflow with no completion policy (such as Bug Fix Review), the
+run finishes on the verified publication. Later pushes and PR discussions are separate from
+that workflow result. Shipping and any independent Inspector review still use the current head. See
+[repairs pushed after review](workflows.md#repairs-pushed-after-review).
+
+At an Inspector gate, when a changed tree has no verified post-review repair provenance, unproven initial matches,
 unexplained edits, `restart_workflow` policies, and missing or stale attribution proof hold as
 `reviewed_tree_changed`. Once a repair head has already been verified (`postReviewRepair` is
 recorded), a proof outage (`stale_or_missing_proof`) or transient base, CI, thread, or readback
@@ -627,6 +632,15 @@ session chip shows a check mark and says the head was reviewed locally. Existing
 threads on the pull request are left as they are. See
 [Local review replaces the GitHub round](workflows.md#local-review-replaces-the-github-round)
 for the fallbacks.
+
+When the publishing turn announces a new pull request before its workflow can verify
+publication, the Inspector keeps observing it. If that active Pull Request action's
+Local Inspector pass matches the observed tree and base, the worker waits for the
+action's verification before starting a GitHub review. For an attached repository,
+this uses the workflow binding's checkout and branch. If the adoption still names
+the primary checkout, the attached checkout must confirm the pull request's origin.
+If the action stops waiting
+without taking ownership, the next sweep can review the pull request on GitHub.
 
 Shipping accepts a matched head recorded `local` as merge provenance, in a repository holding the
 **merge grant** as anywhere else. See

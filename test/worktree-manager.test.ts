@@ -559,7 +559,8 @@ test("task acquisition uses native identity, degrades at capacity, and reuses a 
   const first = await provisionWorktree(clone, "task-native-1", "native", "native", sha, 0, m);
   assert.equal(first.provider, "mission");
   assert.ok(first.leaseId);
-  assert.equal(first.branch, null, "a detached native checkout must not invent a harness branch");
+  assert.equal(first.branch, "harness/native-native");
+  assert.equal(gitIn(first.path, "symbolic-ref", "--short", "HEAD"), first.branch, "a task starts on its own named branch");
   assert.equal(gitIn(first.path, "rev-parse", "HEAD"), sha);
   m.settleDomainLease(first.leaseId!);
 
@@ -615,6 +616,42 @@ test("task acquisition uses native identity, degrades at capacity, and reuses a 
   const ordinal = dirname(first.path);
   assert.deepEqual(events, [[ordinal, "created"], [fallback.path, "created"], [ordinal, "released"],
     [fallback.path, "removed"], [ordinal, "reset"], [ordinal, "released"], [ordinal, "removed"]]);
+});
+
+test("a returned task's starting branch is deleted when unused and kept when it holds commits", async () => {
+  const { clone, sha } = repository("mission-native-task-branch-");
+  const m = manager({
+    ownerReferenced: async () => false,
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null }),
+  });
+  const branches = () => gitIn(clone, "for-each-ref", "--format=%(refname:short)", "refs/heads/harness").split("\n").filter(Boolean);
+  const start = async (taskId: string) => {
+    const wt = await provisionWorktree(clone, taskId, "slug", "abc123", sha, 0, m);
+    assert.equal(wt.provider, "mission");
+    m.settleDomainLease(wt.leaseId!);
+    return wt;
+  };
+  const finish = (taskId: string, wt: Awaited<ReturnType<typeof start>>) => teardownWorktree({
+    taskId, repoRoot: clone, worktreePath: wt.path, branch: wt.branch, baseSha: wt.baseSha,
+    provider: wt.provider, worktreeLeaseId: wt.leaseId, homeName: null,
+  }, undefined, undefined, m);
+
+  const unused = await start("task-branch-1");
+  assert.deepEqual(branches(), ["harness/slug-abc123"]);
+  await finish("task-branch-1", unused);
+  assert.deepEqual(branches(), [], "an unused starting branch must not outlive its task");
+
+  const worked = await start("task-branch-2");
+  gitIn(worked.path, "commit", "-q", "--allow-empty", "-m", "work");
+  const tip = gitIn(worked.path, "rev-parse", "HEAD");
+  await finish("task-branch-2", worked);
+  assert.equal(gitIn(clone, "rev-parse", "harness/slug-abc123"), tip, "a branch holding commits is somebody's work");
+
+  // The kept name is taken, so the next attempt gets a numbered one and never those commits.
+  const retried = await start("task-branch-3");
+  assert.equal(retried.branch, "harness/slug-abc123-2");
+  assert.equal(gitIn(retried.path, "rev-parse", "HEAD"), sha);
+  assert.equal(gitIn(clone, "rev-parse", "harness/slug-abc123"), tip);
 });
 
 test("a manual release revalidates cleanliness inside the conditional return", async () => {
@@ -1228,7 +1265,7 @@ class PreDetachGit extends NativeWorktreeGit {
   }
 }
 
-test("a reused slot attached to the previous occupant's branch is leased detached", async () => {
+test("a reused slot attached to the previous occupant's branch is leased without it", async () => {
   const { clone } = mkOriginAndClone("mission-native-detach-");
   const sha = gitIn(clone, "rev-parse", "HEAD");
   const m = manager({ resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null }) });
@@ -1251,15 +1288,14 @@ test("a reused slot attached to the previous occupant's branch is leased detache
   // checkout is not licence to move or delete the ref.
   assert.equal(gitIn(clone, "rev-parse", "codex/settings-status-hermetic-path"), branchSha);
 
-  // The next task takes the same physical slot and starts with no branch, which is what
-  // makes its first real branch the SAME work episode rather than a takeover of somebody
-  // else's.
+  // The next task takes the same physical slot and starts on its own branch, never the previous
+  // occupant's: that name already has a pull request, and leaving it would read as a takeover.
   const wt = await provisionWorktree(clone, "task-attached-2", "slug", "abc123", sha, 0, m);
   assert.equal(wt.path, first.path);
   assert.equal(wt.provider, "mission");
-  assert.equal(wt.branch, null);
+  assert.equal(wt.branch, "harness/slug-abc123");
   assert.equal(gitIn(wt.path, "rev-parse", "HEAD"), sha);
-  assert.equal(detachedOnDisk(wt.path), true);
+  assert.equal(gitIn(wt.path, "symbolic-ref", "--short", "HEAD"), wt.branch);
   assert.equal(gitIn(clone, "rev-parse", "codex/settings-status-hermetic-path"), branchSha);
 });
 

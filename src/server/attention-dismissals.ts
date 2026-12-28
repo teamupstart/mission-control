@@ -1,3 +1,4 @@
+import { stopRetries } from "./worktrees/cleanup-receipts.ts";
 import { CLEANUP_CASE_CLEARED, type AttentionDismissal, type AttentionDismissalWrite } from "@shared/protocol.ts";
 import { inTransaction, openDb } from "./db.ts";
 
@@ -102,6 +103,9 @@ export function dismissAttentionItems(
       const written = insert.run(item.itemId, item.occurrence, now);
       return { itemId: item.itemId, revision: Number(written.lastInsertRowid) };
     });
+    const cases = new Map(items.filter(item => item.itemId.startsWith("cleanup-case:") && !item.reopen)
+      .map(item => [item.itemId, item.occurrence]));
+    if (cases.size) stopRetries(row => cases.get("cleanup-case:" + row.target.caseId) === row.occurrence, "dismissed");
     return { stored: true, accepted };
   };
   // The initial cleanup projection and the decisions it imports share one commit.

@@ -208,6 +208,44 @@ test("a detached-HEAD session keeps its task when the agent cuts its own branch"
   assert.equal(registry.workEpisodeForTask(TASK)?.episodeId, after.episodeId, "the task did not stay on its episode");
 });
 
+test("a session on the branch its task started on keeps the task when the agent cuts its own", () => {
+  const start = `harness/workflow-builder-${`live-task-${seq + 1}`.slice(0, 6)}`;
+  const { registry, switchesBranch, SID, TASK } = dispatched(FIRST_ID, { startBranch: start });
+  const before = registry.workEpisodeForTask(TASK)!;
+  assert.equal(before.branch, start, "the fixture did not start on its task's branch");
+
+  switchesBranch("codex/fix-the-thing");
+  const adopted = registry.workEpisodeForSession(SID)!;
+  assert.equal(registry.getTask(TASK)?.status, "running", "naming its own branch cancelled a live agent's task");
+  assert.equal(adopted.episodeId, before.episodeId, "a new episode rolled instead of adopting the branch");
+  assert.equal(adopted.branch, "codex/fix-the-thing");
+
+  // Going back to where the task started is still the same work.
+  switchesBranch(start);
+  assert.equal(registry.getTask(TASK)?.status, "running");
+  assert.equal(registry.workEpisodeForTask(TASK)?.episodeId, before.episodeId);
+});
+
+test("another task's starting branch is a branch change like any other", () => {
+  const { registry, switchesBranch, TASK } = dispatched(FIRST_ID, { startBranch: "harness/somebody-else-abc123" });
+  switchesBranch("codex/fix-the-thing");
+  assert.equal(registry.getTask(TASK)?.status, "cancelled");
+});
+
+test("once a pull request was opened from the starting branch, leaving it ends the work", () => {
+  const start = `harness/workflow-builder-${`live-task-${seq + 1}`.slice(0, 6)}`;
+  const { registry, switchesBranch, SID, TASK } = dispatched(FIRST_ID, { startBranch: start });
+  const episode = registry.workEpisodeForSession(SID)!;
+  const observedAt = Date.now();
+  registry.reconcilePrs(new Map([[SID, {
+    number: 7, url: "https://github.com/owner/repo/pull/7", state: "open", headSha: "a".repeat(40), worktreeHeadSha: "a".repeat(40),
+    observedAt, branch: start, agentSessionId: FIRST_ID, episodeId: episode.episodeId, createdAt: observedAt, mergedAt: null, checks: null,
+  }]]), new Set());
+  assert.equal(registry.workEpisodeForSession(SID)?.prUrl, "https://github.com/owner/repo/pull/7");
+  switchesBranch("codex/unrelated");
+  assert.equal(registry.getTask(TASK)?.status, "cancelled");
+});
+
 test("the barrier still blocks a session sitting in a genuinely cancelled task's tree", async () => {
   const { registry, writes, deps, guard, session, SID, TASK } = dispatched(FIRST_ID);
   // The operator cancelled the task and its teardown failed, so the resources remain

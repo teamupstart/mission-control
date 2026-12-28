@@ -124,6 +124,8 @@ voice status line when that line is shown. Press **Shift+C** (rebindable in Sett
 click the tab, choose **Ask Copilot** in the palette, or say "focus Copilot" to open the console.
 Opening it puts the caret in its message box; **Esc** closes it and puts focus back where it was.
 The tab counts the replies that arrived while the console was closed.
+On Fleet, the [Work streams rail](work-streams.md#fleet-switcher-and-filtering) keeps its bottom controls
+above the tab.
 
 The console is mounted once, outside the page you are on, so moving between pages keeps it open
 with its conversation where you left it. It is a region named **Copilot** with:
@@ -146,9 +148,10 @@ with its conversation where you left it. It is a region named **Copilot** with:
   the turn finishes. The console does not queue the request.
 
 **Sizes.** Docked at the bottom, the console is **Peek** (a 44px bar with the first line of
-Copilot's latest reply and a message box, which the page makes room for), **Half** (40% of the
-window, over the page) or **Tall** (85%). Drag the grab handle, or focus it and use the arrow
-keys, to set any height in 5% steps; below 20% it folds to Peek. Docked on the left it runs the
+Copilot's latest reply and a message box), **Half** (40% of the window) or **Tall** (85%). Drag
+the grab handle, or focus it and use the arrow keys, to set any height in 5% steps; below 20% it
+folds to Peek. At every bottom-docked size the page makes room: it ends at the console's top edge
+and scrolls within what is left, so at Tall only a thin strip of page remains. Docked on the left it runs the
 window's height beside the page, 380px wide by default and resizable from 300 to 600px. A window
 narrower than 900px draws the left dock at the bottom, and one narrower than 760px draws a
 full-width sheet with Peek and Tall only, with the model and spend in the menu. Size, side, width
@@ -313,7 +316,8 @@ act, and when no tip is waiting it ends at once.
 ## Acting for you
 
 When you ask, Copilot does it, with no confirmation step: it can create, update, dispatch, cancel
-and delete tasks, create, edit, pause, resume and archive recurring missions, change settings with
+and delete tasks, create [work streams](work-streams.md#agents-mcp-and-mission_settings) and move tasks between them,
+create, edit, pause, resume and archive recurring missions, change settings with
 `mission_settings` set, file questions to your inbox with `request_input`, withdraw its own filed
 questions with `withdraw_question`, post reports and report a product issue. It edits a mission
 with `update_schedule`, the Missions page's own edit, and

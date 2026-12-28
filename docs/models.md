@@ -88,7 +88,7 @@ Codex deep and balanced calls inherit the highest-versioned visible Sol in the s
 account's model catalog. When discovery fails or the catalog offers no visible Sol, they
 use the highest-versioned Sol in the built-in catalog. Saved models and environment
 overrides retain precedence. Cheap jobs use `gpt-6-luna`.
-Claude's deep, balanced, and cheap fallbacks use Opus 5.5, Sonnet 5, and Haiku 4.5. Gemini's use
+Claude's deep, balanced, and cheap fallbacks use Opus 5.5, Sonnet 5, and Haiku 5.5. Gemini's use
 `gemini-2.5-pro`, `gemini-2.5-flash`, and `gemini-2.5-flash-lite`. Saved
 model choices remain pinned to the exact id the operator selected.
 
@@ -131,13 +131,13 @@ control Workflow reviews.
 
 | Job | Default | Env | What it does |
 |---|---|---|---|
-| Task title | `claude-haiku-4-5` | `MISSION_TASK_TITLE_MODEL` | Names a dispatched task whose Title was left blank, for the card and the branch |
-| Goal | `claude-haiku-4-5` | `MISSION_GOAL_MODEL` | Reconciles instructions with the objective, derives the card sentence and tactical focus, and summarizes [proposed intent changes](sessions.md#intent-cards) |
-| Away digest | `claude-haiku-4-5` | `MISSION_AWAY_DIGEST_MODEL` | Narrates what the fleet did while you were away, over the deterministic rollup |
-| Workflow context | `claude-haiku-4-5` | `MISSION_WORKFLOW_CONTEXT_MODEL` | Compacts Preview evidence, canonically reconciles authored criterion ids, and suggests proof classes without replacing the preserved goal, human decisions, author declarations, or deterministic readiness rules |
-| Ensemble evaluation | `claude-haiku-4-5` | `MISSION_ENSEMBLE_COMPARISON_MODEL` | Ranks Best-of-N candidates, mines a Consensus run's divergences, or scores one Panel-vote ballot per judge, all tool-less. A judging Persona's own model wins over this |
-| Voice routing | Haiku (disabled) or `gpt-6-luna` | Fixed per provider | Settles a spoken sentence the names alone could not: who was meant, or a split across two agents. Behind the `voice` preview; see below |
-| Inbox summaries | `claude-haiku-4-5` (or provider cheap default) | `MISSION_INBOX_SUMMARY_MODEL` | Combines 2 to 12 eligible unread Replies per verified conversation using its verified original provider only. Behind the `focused-inbox` preview; see below |
+| Task title | `claude-haiku-5-5` | `MISSION_TASK_TITLE_MODEL` | Names a dispatched task whose Title was left blank, for the card and the branch |
+| Goal | `claude-haiku-5-5` | `MISSION_GOAL_MODEL` | Reconciles instructions with the objective, derives the card sentence and tactical focus, and summarizes [proposed intent changes](sessions.md#intent-cards) |
+| Away digest | `claude-haiku-5-5` | `MISSION_AWAY_DIGEST_MODEL` | Narrates what the fleet did while you were away, over the deterministic rollup |
+| Workflow context | `claude-haiku-5-5` | `MISSION_WORKFLOW_CONTEXT_MODEL` | Compacts Preview evidence, canonically reconciles authored criterion ids, and suggests proof classes without replacing the preserved goal, human decisions, author declarations, or deterministic readiness rules |
+| Ensemble evaluation | `claude-haiku-5-5` | `MISSION_ENSEMBLE_COMPARISON_MODEL` | Ranks Best-of-N candidates, mines a Consensus run's divergences, or scores one Panel-vote ballot per judge, all tool-less. A judging Persona's own model wins over this |
+| Voice routing | Latest Haiku (`claude-haiku-5-5`), latest Luna (`gpt-6-luna`), or latest Hydrogen (`gemini-4-hydrogen`) per provider | `MISSION_VOICE_ROUTING_MODEL` | Settles a spoken sentence the names alone could not: who was meant, or a split across two agents. Behind the `voice` preview; see below |
+| Inbox summaries | `claude-haiku-5-5` (or provider cheap default) | `MISSION_INBOX_SUMMARY_MODEL` | Combines 2 to 12 eligible unread Replies per verified conversation using its verified original provider only. Behind the `focused-inbox` flag, on by default; see below |
 
 The configurable models resolve the same way [Foreman's four](foreman.md#which-model-foreman-runs-as) and the
 [GitHub Inspector's one](inspector-and-shipping.md#the-review-model) do: **your setting, then the environment variable, then the
@@ -155,9 +155,12 @@ failure cannot rewrite the configured model.
 
 **Voice routing** is the one job whose provider follows its subject rather than this panel: a
 sentence to Claude sessions runs on Claude, one to Codex sessions on Codex, and only a mixed or
-other set of agents takes the job's own provider. The job uses the measured model for its provider, with thinking off and one attempt inside the
-shared five-second budget. The Claude rung ships off after its retest missed that budget. Codex
-runs Luna, including for mixed candidates when Codex is the selected background provider.
+other set of agents takes the job's own provider. Its model is configurable in **Settings > Models**
+(or via `MISSION_VOICE_ROUTING_MODEL`), defaulting per provider to the latest Haiku (`claude-haiku-5-5`),
+latest GPT Luna (`gpt-6-luna`), or latest Gemini Hydrogen (`gemini-4-hydrogen`), with thinking fixed off
+and one attempt inside the shared five-second budget. The Claude rung ships off after its retest missed
+that budget. Codex runs its configured or default Luna model, including for mixed candidates when Codex
+is the selected background provider.
 See [Voice addressing](voice.md#the-model-step). A decision model with a key, when one
 is in use, answers before this job is asked.
 

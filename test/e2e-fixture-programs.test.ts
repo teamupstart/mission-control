@@ -132,3 +132,48 @@ test("fake acli absorbs write verbs, records argv and models refusals, confirmat
   assert.ok(records.some((r) => JSON.stringify(r.argv) === JSON.stringify(transition)));
   state({});
 });
+
+test("the fake serial Inspector retries the same timed-out read once", () => {
+  writeFileSync(join(home, "agents", "repository-review-ready"), "");
+  const server = join(home, "serial-read-timeout.mjs");
+  writeFileSync(server, `
+    import assert from "node:assert/strict";
+    import { createInterface } from "node:readline";
+    let reads = 0;
+    for await (const line of createInterface({ input: process.stdin })) {
+      const message = JSON.parse(line);
+      if (message.id === undefined) continue;
+      let result = {};
+      if (message.method !== "initialize") {
+        assert.equal(message.method, "tools/call");
+        assert.equal(message.params.name, "read");
+        assert.deepEqual(message.params.arguments, { path: "submitted.txt", start: 0, unit: "byte", length: 1 });
+        assert.ok(++reads <= 2);
+        const response = reads === 1 || process.argv[2] === "persistent"
+          ? { status: "failed", code: "timeout", items: [] }
+          : { status: "ok", items: [{ evidenceHandleId: "second-read" }] };
+        result = { content: [{ type: "text", text: JSON.stringify(response) }] };
+      }
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }) + "\\n");
+    }
+  `);
+  const assignment = { unitId: "unit", items: [{ id: "input", anchor: { path: "submitted.txt", byte: 0 }, searches: [] }] };
+  const runReview = (mode: string) => spawnSync(agents.bins.codex, [
+    "exec", `mcp_servers.repository.args=${JSON.stringify([process.execPath, server, mode])}`,
+  ], {
+    cwd: home, encoding: "utf8", timeout: 30_000,
+    env: { ...process.env, CODEX_HOME: join(home, "mission-repository-workload-fixture", "credentials") },
+    input: `Return result.kind inspector_unit_v1\n<assignment>\n${JSON.stringify(assignment)}\n`,
+  });
+
+  const recovered = runReview("transient");
+  assert.equal(recovered.status, 0, recovered.stderr);
+  const events = recovered.stdout.trim().split("\n").map(line => JSON.parse(line));
+  const verdict = JSON.parse(events.find(event => event.type === "item.completed").item.text);
+  assert.equal(verdict.result.verdict.items[0].evidence, "second-read");
+
+  const refused = runReview("persistent");
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /Repository MCP could not read submitted\.txt: timeout/);
+  assert.doesNotMatch(refused.stdout, /item\.completed/);
+});

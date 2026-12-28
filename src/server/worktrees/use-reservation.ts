@@ -85,16 +85,19 @@ export function reserveWorktreeCleanup(paths: readonly string[]): Disposable | n
 }
 
 /** A live marker prevents competing force reviews of the same worktree generation.
- * Ordinary retry scheduling does not yet use it. The marker neither locks files
- * nor prevents a new session from taking ownership. */
-const reviews = new Map<string, () => boolean>();
+ * The marker neither locks files nor prevents a new session from taking ownership. */
+const reviews = new Map<string, { live: () => boolean; path?: string }>();
 
-export function pauseCleanupRetries(generation: string, live: () => boolean): Disposable | null {
+export function pauseCleanupRetries(generation: string, live: () => boolean, path?: string): Disposable | null {
   if (cleanupRetryPaused(generation)) return null;
-  reviews.set(generation, live);
-  return { [Symbol.dispose]() { if (reviews.get(generation) === live) reviews.delete(generation); } };
+  reviews.set(generation, { live, path });
+  return { [Symbol.dispose]() { if (reviews.get(generation)?.live === live) reviews.delete(generation); } };
 }
 
 export function cleanupRetryPaused(generation: string): boolean {
-  return reviews.get(generation)?.() ?? false;
+  return reviews.get(generation)?.live() ?? false;
+}
+
+export function cleanupReviewOverlaps(paths: readonly string[]) {
+  return [...reviews.values()].some(review => review.path && review.live() && worktreePathsOverlap(paths, [review.path]));
 }

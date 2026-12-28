@@ -32,7 +32,7 @@ import {
 } from "../src/shared/worktree-automatic-cleanup.ts";
 import { ArchiveCaptureStore } from "../src/server/archives/capture-store.ts";
 import { verifyArchiveBundle } from "../src/server/archives/bundle.ts";
-import { ArchiveManager } from "../src/server/archives/manager.ts";
+import { ArchiveManager, type ArchiveManagerOptions } from "../src/server/archives/manager.ts";
 import { RegistryArchiveTaskGateway } from "../src/server/archives/task-gateway.ts";
 import {
   deleteTaskWorktreeRetention,
@@ -250,7 +250,7 @@ function createHarness(
   const initialPools = new Set(manager.store.pools().map(pool => pool.id));
   const legacy = new LegacyTreehouseService(db);
   const tasks = new TaskManager(registry, undefined, undefined, undefined, opts.archives,
-    { homeAbsent: opts.homeAbsent }, manager, legacy);
+    { homeAbsent: opts.homeAbsent, occupancy }, manager, legacy);
   const checks = new CheckLeaseManager(db, { manager, legacy });
   const captures = opts.archives ?? new ArchiveManager({ root: join(dir, "archives"), captureStore: new ArchiveCaptureStore(db) });
   const leftovers = new WorktreeLeftovers({
@@ -269,6 +269,7 @@ function createHarness(
     diskBytes: async () => 2048,
   });
   const operations = new WorktreeOperationsService(manager, {
+    retryUseBlocker: issue => issue.ownership.kind === "task" && tasks.cleanupTaskInUse(issue.ownership.taskId),
     legacy,
     tasks: {
       get: (id) => {
@@ -297,6 +298,7 @@ function createHarness(
           ],
         };
       },
+      cleanupTaskCheckout: tasks.cleanupTaskCheckout.bind(tasks),
       repairMissingSlot: tasks.repairMissingSlot.bind(tasks),
       withArchiveRecovery: tasks.withArchiveRecovery.bind(tasks),
       reclaim: (id) => tasks.reclaim(id),
@@ -3285,4 +3287,586 @@ test("interrupted repair stays fenced across restart while reviewed recovery pub
   assert.deepEqual(h.manager.store.slot(slotId), slot);
   assert.equal(getTask(task.id)?.worktreePath, path);
   assert.equal(existsSync(path), false);
+});
+
+async function retryFixture(t: TestContext) {
+  const gate = overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const h = createHarness(t);
+  const { clone } = mkOriginAndClone("bounded-ordinary-");
+  const path = mkLinkedWorktree(clone, "clean", join(h.taskRoot, "clean"));
+  h.setIssues([makeIssue({ id: registeredCleanupIssueId("task/clean"), targetKind: "registered-leftover",
+    path, repoRoot: clone, risks: [] })]);
+  const issue = (await h.sweep.revalidateAttention()).issues.find(i => i.path === path)!;
+  const selection = { id: issue.id, generation: issue.recovery!.generation };
+  const started = Date.now();
+  let now = started;
+  const create = () => new OrdinaryCleanup(h.sweep, h.operations, () => true, () => now);
+  const service = create();
+  const requestId = crypto.randomUUID();
+  const request = { requestId, action: "ordinary" as const, targets: [selection] };
+  const { token } = service.preview(request, "local");
+  const { reserveWorktreeCleanup } = await import("../src/server/worktrees/use-reservation.ts");
+  const reservation = reserveWorktreeCleanup([path])!;
+  t.after(() => reservation[Symbol.dispose]());
+  await service.execute({ requestId, token, action: "ordinary" }, "local");
+  const read = () => cleanupReceipt(requestId)!.targets[0]!;
+  assert.equal(read().retry?.dueAt, started + 30_000);
+  return { h, gate, started, path, requestId, service, create, selection, read, reservation, issue,
+    advance: (ms: number) => { now = started + ms; } };
+}
+
+test("bounded ordinary checks keep the Git blocker for a durable-only task and refuse an absent owner", async t => {
+  const { h, id, path } = await quarantinedTaskSlot(t);
+  insertRetentionRow(id, "checkout requires review");
+  (h.registry as unknown as { tasks: Map<string, Task> }).tasks.delete(id);
+  assert.equal(h.registry.getTask(id), undefined);
+  assert.equal(h.tasks.cleanupTaskInUse(id), false);
+  assert.equal(h.tasks.cleanupTaskInUse(crypto.randomUUID()), true);
+  const lock = gitIn(path, "rev-parse", "--path-format=absolute", "--git-path", "index.lock");
+  writeFileSync(lock, "writer", { flag: "wx" });
+  const issue = (await h.sweep.revalidateAttention()).issues.find(i => i.path === path && i.targetKind === "pool-slot")!;
+  assert.equal(issue.ownership.kind, "task");
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true);
+  const selection = { id: issue.id, generation: issue.recovery!.generation };
+  const requestId = crypto.randomUUID();
+  const review = service.preview({ requestId, action: "ordinary", targets: [selection] }, "local");
+  const result = await service.execute(review, "local");
+  assert.equal(result.targets[0]?.reason, "gitBusy");
+  assert.equal(result.targets[0]?.retry?.slot, 1);
+  await service.control({ requestId, ...selection, slot: 1, action: "stop" });
+});
+
+test("bounded ordinary deadline sleeps during repair review and rearms on cancellation", async t => {
+  const { acceptCleanup, finishCleanup, recordOrdinaryFailure } = await import("../src/server/worktrees/cleanup-receipts.ts");
+  const { h, clone, path } = await quarantinedTaskSlot(t);
+  gitIn(clone, "worktree", "remove", "--force", "--force", path);
+  const row = (await h.sweep.revalidateAttention()).issues.find(i => i.path === path)!;
+  assert.equal(row.recovery?.recoveryAction, "repair");
+  const selection = { id: row.id, generation: row.recovery.generation };
+  let now = Date.now();
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true, () => now);
+  // Model an outstanding retry from before this generation's directory went missing.
+  const request = { requestId: crypto.randomUUID(), action: "ordinary" as const, targets: [selection] };
+  const target = { ...service.preview(request, "local").targets[0]!, outcome: "failed" as const, reason: "contention" as const };
+  acceptCleanup(request, "selection", "consent", [target], now);
+  recordOrdinaryFailure(request.requestId, target, { ...row.recovery, physical: path }, "prior");
+  finishCleanup(request.requestId, now);
+  const due = now + 30_000;
+  const wakes: (number | null)[] = [];
+  service.connectRetries(() => wakes.push(service.nextRetry()));
+  assert.equal(wakes.at(-1), due);
+  const review = await service.prepare({ action: "repair", requestId: crypto.randomUUID(), targets: [selection] }, "local");
+  assert.equal(review.targets[0]?.outcome, "ready");
+  now = due;
+  await service.runDueRetries();
+  assert.equal(service.nextRetry(), null);
+  assert.equal(cleanupReceipt(request.requestId)?.targets[0]?.retry?.attempts.length, 1);
+  service.cancel(review, "local");
+  assert.equal(wakes.at(-1), due);
+  await service.runDueRetries();
+  assert.equal(cleanupReceipt(request.requestId)?.targets[0]?.retry?.attempts.length, 2);
+  assert.equal(service.nextRetry(), null);
+});
+
+for (const failure of ["notification", "target write", "receipt write"]) {
+  test("bounded ordinary retry reconciles after failed " + failure + " without replay or restart", async t => {
+    const { service, requestId, selection, read, h, advance, started, path, gate } = await retryFixture(t);
+    const { cleanupOwned } = await import("../src/server/worktrees/cleanup-receipts.ts");
+    const wakes: (number | null)[] = [];
+    service.connectRetries(() => wakes.push(service.nextRetry()));
+    let inspections = 0;
+    h.setOccupancy(async paths => {
+      inspections++;
+      return new Map(paths.map(p => [p, { status: "known", occupants: [] }]));
+    });
+    if (failure === "notification") {
+      t.mock.method(h.sweep, "receiptsChanged", () => { throw new Error("notification failed"); }, { times: 1 });
+    } else {
+      const update = failure === "target write"
+        ? "worktree_cleanup_targets WHEN json_extract(OLD.result, '$.retry.running') = 1"
+        : "worktree_cleanup_requests WHEN NEW.finished_at IS NOT NULL";
+      db.exec(`CREATE TEMP TRIGGER refuse_retry_settlement BEFORE UPDATE ON ${update}
+        BEGIN SELECT RAISE(ABORT, 'settlement failed'); END`);
+      t.after(() => db.exec("DROP TRIGGER IF EXISTS refuse_retry_settlement"));
+    }
+    await assert.rejects(service.control({ requestId, ...selection, slot: 1, action: "retry" }), /failed/);
+    assert.equal(read().retry?.running, true);
+    assert.equal(cleanupOwned([path]), true);
+    const due = wakes.at(-1);
+    assert.ok(due && due > started, "reconciliation must have a future wake even without another check");
+    if (failure === "notification") {
+      gate(false);
+      await h.sweep.refreshCapability();
+    }
+    advance(due - started);
+    if (failure !== "notification") {
+      await assert.rejects(service.runDueRetries(), /settlement failed/);
+      assert.equal(read().retry?.running, true);
+      const later = service.nextRetry();
+      assert.ok(later && later > due, "another failed write must not cause a tight loop");
+      db.exec("DROP TRIGGER refuse_retry_settlement");
+      advance(later - started);
+    }
+    await service.runDueRetries();
+    await service.runDueRetries();
+    assert.equal(read().retry?.stop, "interrupted");
+    assert.equal(read().retry?.running, false);
+    assert.equal(read().outcome, "uncertain");
+    assert.ok(cleanupReceipt(requestId)?.finishedAt);
+    assert.equal(cleanupOwned([path]), false);
+    assert.ok(unresolvedCleanup(path));
+    assert.equal(service.nextRetry(), null);
+    assert.equal(inspections, failure === "notification" ? 0 : 1);
+  });
+}
+
+test("bounded ordinary final retry returns its receipt even when history immediately trims it", async t => {
+  const { h, requestId, selection, started, reservation } = await retryFixture(t);
+  const newer = db.prepare(`INSERT INTO worktree_cleanup_requests
+    (request_id, operator, action, selection_digest, consent_digest, started_at, finished_at, unresolved)
+    VALUES (?, 'local', 'ordinary', 'selection', 'consent', ?, ?, 0)`);
+  for (let i = 0; i < 100; i++) newer.run(crypto.randomUUID(), started + 1, started + 1);
+  reservation[Symbol.dispose]();
+  const response = await h.app.request("/api/worktrees/inbox-cleanup/retry", {
+    method: "POST", headers: LOOPBACK_HEADERS,
+    body: JSON.stringify({ requestId, ...selection, slot: 1, action: "retry" }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(CleanupReceipt.parse(await response.json()).targets[0]?.retry?.stop, "settled");
+  assert.equal(cleanupReceipt(requestId), null);
+});
+
+test("bounded ordinary retries use the two original deadlines across restart and never force", async t => {
+  const { service, create, advance, started, read, path } = await retryFixture(t);
+  advance(29_999);
+  await service.runDueRetries();
+  assert.equal(read().retry?.attempts.length, 1);
+  advance(30_000);
+  await service.runDueRetries();
+  assert.equal(read().retry?.dueAt, started + 120_000);
+  advance(120_000);
+  const restarted = create();
+  await restarted.runDueRetries();
+  await restarted.runDueRetries();
+  assert.equal(read().retry?.stop, "exhausted");
+  assert.deepEqual(read().retry?.attempts.map(a => a.at - started), [0, 30_000, 120_000]);
+  assert.equal(gitIn(path, "status", "--porcelain"), "");
+});
+
+test("bounded ordinary retry now races a timer and another window, with strict scoped stop and no duplicate", async t => {
+  const { h, requestId, selection, read, service, advance } = await retryFixture(t);
+  const post = (data: object, origin = LOOPBACK_HEADERS.origin) => h.app.request("/api/worktrees/inbox-cleanup/retry", {
+    method: "POST", headers: { ...LOOPBACK_HEADERS, origin }, body: JSON.stringify(data),
+  });
+  const retry = { requestId, ...selection, slot: 1, action: "retry" };
+  assert.equal((await post(retry, "https://example.org")).status, 403);
+  assert.equal((await post({ ...retry, path: "/" })).status, 400);
+  assert.equal((await post({ ...retry, generation: "0".repeat(64) })).status, 200);
+  assert.equal(read().retry?.attempts.length, 1);
+  advance(30_000);
+  await Promise.all([post(retry), service.runDueRetries(), post(retry)]);
+  assert.equal(read().retry?.attempts.length, 2);
+  assert.equal(read().retry?.slot, 2);
+  const stop = { ...retry, slot: 2, action: "stop" };
+  for (const request of [stop, stop, retry]) {
+    assert.equal(CleanupReceipt.parse(await (await post(request)).json()).targets[0]?.retry?.stop, "stopped");
+  }
+  advance(180_000);
+  await service.runDueRetries();
+  assert.equal(read().retry?.attempts.length, 2);
+});
+
+test("bounded ordinary overdue wake expires a slot and a later explicit check can start a fresh budget", async t => {
+  const { service, selection, read, advance } = await retryFixture(t);
+  advance(240_000);
+  await service.runDueRetries();
+  assert.equal(read().retry?.stop, "exhausted");
+  assert.equal(read().retry?.attempts.length, 2);
+  const next = service.preview({ requestId: crypto.randomUUID(), action: "ordinary", targets: [selection] }, "local");
+  const receipt = await service.execute(next, "local");
+  assert.equal(receipt.targets[0]?.retry?.slot, 1);
+  await service.control({ ...selection, requestId: receipt.requestId, slot: 1, action: "stop" });
+});
+
+test("bounded ordinary dismissal during an attempt survives reopening and preserves the result", async t => {
+  const { service, requestId, issue, selection, read, h, advance } = await retryFixture(t);
+  const { dismissAttentionItems } = await import("../src/server/attention-dismissals.ts");
+  const key = cleanupCaseKey(issue.recovery!);
+  const seen = deferred();
+  const resume = deferred();
+  h.setOccupancy(async paths => {
+    seen.resolve();
+    await resume.promise;
+    return new Map(paths.map(path => [path, { status: "known", occupants: [] }]));
+  });
+  const running = service.control({ requestId, ...selection, slot: 1, action: "retry" });
+  await seen.promise;
+  const current = () => key.occurrence;
+  const dismissed = dismissAttentionItems([{ ...key, basis: 0 }], Date.now(), current);
+  resume.resolve();
+  assert.ok(dismissed.stored);
+  assert.ok(dismissAttentionItems([{ itemId: key.itemId, occurrence: CLEANUP_CASE_CLEARED,
+    reopen: key.occurrence, basis: dismissed.accepted[0]!.revision }], Date.now(), current).stored);
+  await running;
+  advance(200_000);
+  await service.runDueRetries();
+  assert.equal(read().retry?.stop, "dismissed");
+  assert.equal(read().retry?.attempts.length, 2);
+  assert.equal(read().reason, "contention");
+  assert.equal(read().retry?.running, false);
+});
+
+test("bounded ordinary pause, stale cancel, confirmation and changed selection never replay force", async t => {
+  const { h, selection, read, reservation, advance, service, path } = await retryFixture(t);
+  reservation[Symbol.dispose]();
+  let removals = 0;
+  let reviewTime = Date.now();
+  const reviewer = new OrdinaryCleanup(h.sweep, h.operations, () => true, () => reviewTime, {
+    "registered-leftover": {
+      supports: issue => issue.path === path,
+      pin: () => ({
+        fingerprint: "clean", inspect: async () => "clean", stagingPath: join(h.dir, "stage"),
+        loss: { branch: "clean", files: 0, ignored: 0, unpublished: 0, unlock: false, heldCopy: false },
+        [Symbol.dispose]() {},
+        async remove() { removals++; return "changed"; },
+      }),
+    },
+  });
+  const prepare = () => reviewer.prepare({ requestId: crypto.randomUUID(), action: "force", targets: [selection] }, "local");
+  const first = await prepare();
+  assert.equal(read().retry?.paused, true);
+  advance(31_000);
+  await service.runDueRetries();
+  assert.equal(read().retry?.attempts.length, 1);
+  reviewer.cancel(first, "local");
+  assert.equal(read().retry?.paused, false);
+  const expiring = await prepare();
+  reviewTime = expiring.expiresAt;
+  const second = await prepare();
+  assert.throws(() => reviewer.cancel(expiring, "local"), /expired/);
+  assert.throws(() => reviewer.cancel(first, "local"), /expired/);
+  assert.equal(read().retry?.paused, true);
+  writeFileSync(join(path, "draft"), "keep");
+  const receipt = await reviewer.execute(second, "local");
+  assert.equal(receipt.targets[0]?.outcome, "skipped");
+  assert.equal(read().retry?.stop, "reviewed");
+  advance(240_000);
+  await service.runDueRetries();
+  assert.equal(removals, 0);
+  assert.equal(readFileSync(join(path, "draft"), "utf8"), "keep");
+});
+
+for (const reason of ["rollback", "replacement", "unknown use", "interrupted claim", "permanent refusal"]) {
+  test("bounded ordinary stops on " + reason, async t => {
+    const { h, service, read, gate, advance, path, requestId, reservation } = await retryFixture(t);
+    const { activeRetries, claimRetry, recoverCleanupReceipts, cleanupOwned } = await import("../src/server/worktrees/cleanup-receipts.ts");
+    assert.ok(cleanupOwned([join(h.dir, "other"), path]));
+    assert.equal(cleanupOwned([path + "-other"]), false);
+    if (reason === "rollback") {
+      gate(false);
+      await h.sweep.refreshCapability();
+      gate(true);
+    } else if (reason === "replacement") {
+      renameSync(path, path + "-prior");
+      mkdirSync(path);
+      writeFileSync(join(path, "draft"), "replacement");
+    } else if (reason === "unknown use") h.setOccupancy(async () => new Map());
+    else if (reason === "interrupted claim") {
+      assert.ok(claimRetry(activeRetries().find(row => row.requestId === requestId)!, Date.now()));
+      recoverCleanupReceipts();
+      recoverCleanupReceipts();
+      assert.equal(read().outcome, "uncertain");
+      assert.ok(unresolvedCleanup(path));
+    } else reservation[Symbol.dispose]();
+    advance(30_000);
+    await service.runDueRetries();
+    assert.ok(read().retry?.stop);
+    assert.equal(read().retry?.dueAt, null);
+    assert.equal(cleanupOwned([path]), false);
+    if (reason === "unknown use") assert.equal(read().reason, "occupied");
+    if (reason === "permanent refusal") assert.equal(read().reason, "deletion");
+    if (reason === "replacement") assert.equal(readFileSync(join(path, "draft"), "utf8"), "replacement");
+  });
+}
+
+test("bounded ordinary Git lock in a mixed batch keeps dirty work and unresolved archives outside the retry", async t => {
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const h = createHarness(t);
+  const { clone } = mkOriginAndClone("retry-mixed-");
+  const checkout = (name: string) => mkLinkedWorktree(clone, name, join(h.taskRoot, name));
+  const paths = [checkout("writer"), checkout("edits"), checkout("protected")];
+  const [writer, edits, protectedPath] = paths;
+  assert.ok(writer && edits && protectedPath);
+  const lock = gitIn(writer, "rev-parse", "--path-format=absolute", "--git-path", "index.lock");
+  writeFileSync(lock, "other writer", { flag: "wx" });
+  writeFileSync(join(edits, "notes"), "untracked");
+  h.setIssues(paths.map(path => makeIssue({ path, repoRoot: clone, targetKind: "registered-leftover",
+    reason: path === protectedPath ? "archive incomplete" : "needs review", risks: path === edits ? ["local-changes"] : [],
+    id: registeredCleanupIssueId("task/" + basename(path)) })));
+  const rows = (await h.sweep.revalidateAttention()).issues;
+  const targets = paths.map(path => {
+    const issue = rows.find(row => row.path === path)!;
+    return { id: issue.id, generation: issue.recovery!.generation };
+  });
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true);
+  const review = service.preview({ requestId: crypto.randomUUID(), action: "ordinary", targets }, "local");
+  const receipt = await service.execute(review, "local");
+  assert.deepEqual(receipt.targets.map(row => row.reason), ["gitBusy", "local", "archive"]);
+  assert.deepEqual(receipt.targets.map(row => !!row.retry), [true, false, false]);
+  const { cleanupHistory } = await import("../src/server/worktrees/cleanup-receipts.ts");
+  cleanupHistory(0, Date.now() + 31 * DAY);
+  assert.ok(cleanupReceipt(review.requestId), "pending series survives history trimming");
+  assert.equal(readFileSync(lock, "utf8"), "other writer");
+  rmSync(lock);
+  const checked = await service.control({ requestId: review.requestId, ...targets[0]!, slot: 1, action: "retry" });
+  assert.equal(checked?.targets[0]?.reason, "deletion");
+  assert.equal(checked?.targets[0]?.retry?.stop, "settled");
+  assert.deepEqual(checked?.targets.slice(1), receipt.targets.slice(1));
+  assert.equal(readFileSync(join(edits, "notes"), "utf8"), "untracked");
+  assert.equal(gitIn(writer, "status", "--porcelain"), "");
+});
+
+async function checkoutActionFixture(t: TestContext, provider: "mission" | "git", rename?: ArchiveManagerOptions["rename"]) {
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const root = realpathSync(tempDir("checkout-action-archive-"));
+  const store = new ArchiveCaptureStore(db);
+  const archives = new ArchiveManager({ root, captureStore: store, intervalMs: null, rename });
+  t.after(() => archives.stop());
+  const h = createHarness(t, { archives });
+  h.registry.sessionsObserved = () => true;
+  const { clone } = mkOriginAndClone("checkout-action-");
+  const id = "inbox-cleanup-" + crypto.randomUUID();
+  let path: string;
+  let leaseId: string | null = null;
+  if (provider === "mission") {
+    const grant = await h.manager.acquire({ repositoryPath: clone, baseSha: gitIn(clone, "rev-parse", "HEAD"),
+      owner: { kind: "task", key: id + ":0" } });
+    assert.equal(grant.outcome, "acquired");
+    path = grant.lease.path;
+    leaseId = grant.lease.leaseId;
+    gitIn(path, "switch", "-c", id);
+  } else {
+    const { worktreeSlotPath } = await import("../src/server/dispatcher.ts");
+    path = mkLinkedWorktree(clone, id, worktreeSlotPath(id, 0));
+  }
+  const task = makeTask({ id, repoRoot: clone, worktreePath: path, provider, branch: id, worktreeLeaseId: leaseId,
+    outcome: "completed" });
+  h.registry.upsertTask(task);
+  insertRetentionRow(id, "checkout has untracked files");
+  db.prepare("UPDATE task_worktree_retention SET generation=? WHERE task_id=?").run(taskResourceGeneration(task), id);
+  const file = join(path, "report.html");
+  writeFileSync(file, "r".repeat(36 * 1024));
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true, Date.now, undefined, archives);
+  const row = (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
+  assert.equal(row?.recovery?.checkout?.provider, provider, JSON.stringify(row));
+  const request = (action: "save" | "delete") => ({
+    action, requestId: crypto.randomUUID(), checkoutRevision: row.recovery!.checkout!.revision,
+    targets: [{ id: row.id, generation: row.recovery!.generation }],
+  });
+  const run = async (action: "save" | "delete") => {
+    const fresh = (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
+    const review = await service.prepare({ ...request(action), checkoutRevision: fresh.recovery!.checkout!.revision }, "local");
+    assert.equal(review.targets[0]?.outcome, "ready");
+    const execution = { action, requestId: review.requestId, token: review.token };
+    const receipt = await service.execute(execution, "local");
+    assert.deepEqual(await service.execute(execution, "local"), receipt);
+    return receipt.targets[0]!;
+  };
+  return { h, root, file, store, archives, service, run, request, task, id, path, clone };
+}
+
+for (const provider of ["mission", "git"] as const) {
+  test("checkout action saves the only untracked report before releasing " + provider, async t => {
+    const { h, root, store, run, path, file, id, clone } = await checkoutActionFixture(t, provider);
+    const head = gitIn(clone, "rev-parse", id);
+    const result = await run("save");
+    assert.equal(result.outcome, provider === "git" ? "removed" : "returned", JSON.stringify(result));
+    assert.equal(result.reason, "saved");
+    assert.match(result.record!, /Local files left in/);
+    assert.ok(result.savedArchiveKey);
+    const [job] = store.forTask(id);
+    assert.equal(job?.status, "published");
+    assert.equal((await verifyArchiveBundle(root, job!)).kind, "verified");
+    assert.equal(job?.scope?.files?.[0]?.bytes, 36 * 1024);
+    assert.equal(gitIn(clone, "rev-parse", id), head);
+    assert.equal(existsSync(file), false);
+    assert.equal(existsSync(path), provider === "mission");
+    if (provider === "mission") assert.equal(h.manager.store.slotByPath(path)?.state, "available");
+    assert.equal(getTask(id)?.worktreePath, null);
+    assert.equal(getTaskWorktreeRetention(id), null);
+    assert.ok(!(await h.sweep.revalidateAttention()).issues.some(i => i.path === path));
+  });
+
+  test("checkout action Save releases a clean " + provider + " checkout without archiving", async t => {
+    const { h, store, run, path, file, id } = await checkoutActionFixture(t, provider);
+    rmSync(file);
+    assert.equal(gitIn(path, "status", "--porcelain", "--untracked-files=all"), "");
+
+    const result = await run("save");
+    assert.equal(result.outcome, provider === "mission" ? "returned" : "removed", JSON.stringify(result));
+    assert.equal(result.reason, "released");
+    assert.equal(result.savedArchiveKey, undefined);
+    assert.deepEqual(store.forTask(id), []);
+    assert.equal(existsSync(path), provider === "mission");
+    if (provider === "mission") assert.equal(h.manager.store.slotByPath(path)?.state, "available");
+  });
+
+  test("checkout action deletes just the selected " + provider + " checkout without archiving", async t => {
+    const { h, store, run, path, id, clone } = await checkoutActionFixture(t, provider);
+    const sibling = mkLinkedWorktree(clone, "keep", join(h.dir, "keep"));
+    writeFileSync(join(sibling, "keep.txt"), "keep");
+    writeFileSync(join(path, ".gitignore"), "ignored\n");
+    writeFileSync(join(path, "ignored"), "discard");
+    const result = await run("delete");
+    assert.equal(result.outcome, "removed", JSON.stringify(result));
+    assert.equal(existsSync(path), false);
+    assert.equal(h.manager.store.slotByPath(path), null);
+    assert.equal(getTask(id)?.worktreePath, null);
+    assert.deepEqual(store.forTask(id), []);
+    assert.equal(readFileSync(join(sibling, "keep.txt"), "utf8"), "keep");
+    assert.ok(gitIn(clone, "rev-parse", id));
+  });
+}
+
+test("checkout action rejects stale slot versions, mixed actions and attached repositories", async t => {
+  const { h, file, task, path, request, service, clone } = await checkoutActionFixture(t, "mission");
+  const review = await service.prepare(request("save"), "local");
+  await assert.rejects(service.execute({ requestId: review.requestId, action: "delete", token: review.token }, "local"), /changed/);
+  db.prepare("UPDATE worktree_slots SET version=version+1 WHERE path=?").run(path);
+  const receipt = await service.execute({ requestId: review.requestId, action: "save", token: review.token }, "local");
+  assert.equal(receipt.targets[0]?.outcome, "skipped");
+  await assert.rejects(service.prepare(request("delete"), "local"), /changed/);
+  h.registry.upsertTask({ ...task, extraRepos: [{ repoRoot: clone, provider: "git", branch: "other",
+    worktreePath: mkLinkedWorktree(clone, "other", join(h.dir, "other")), worktreeLeaseId: null,
+    baseSha: null, prUrl: null, prState: null, mergedAt: null }] });
+  assert.equal((await h.sweep.revalidateAttention()).issues.some(i => i.recovery?.checkout), false);
+  assert.equal(existsSync(file), true);
+});
+
+test("checkout action previews ignored dependencies without archiving or deleting them", async t => {
+  const { h, file, path, store, id, run } = await checkoutActionFixture(t, "git");
+  writeFileSync(join(path, ".gitignore"), "node_modules/\n");
+  mkdirSync(join(path, "node_modules"));
+  const local = join(path, "node_modules", "local.js");
+  writeFileSync(local, "local edit");
+  const row = (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
+  assert.deepEqual(row.recovery?.checkout?.ignoredPaths, ["node_modules/"]);
+  assert.equal((await run("save")).reason, "ignored");
+  assert.equal(readFileSync(local, "utf8"), "local edit");
+  assert.ok(existsSync(file));
+  assert.deepEqual(store.forTask(id), []);
+});
+
+for (const action of ["save", "delete"] as const) {
+  test("checkout action retries a failed capture before " + action + " without restarting", async t => {
+    let fail = true;
+    const { run, file, path, store, id, root } = await checkoutActionFixture(t, "git", async (from, to) => {
+      if (fail) throw new Error("archive temporarily unavailable");
+      await files.rename(from, to);
+    });
+    assert.equal((await run("save")).outcome, "blocked");
+    const [failed] = store.forTask(id);
+    assert.equal(failed?.status, "failed");
+    const retry = await run(action);
+    assert.equal(retry.reason, "captureFailed");
+    assert.equal(store.forTask(id)[0]?.attempts, failed!.attempts + 1);
+    assert.equal(readFileSync(file, "utf8"), "r".repeat(36 * 1024));
+    fail = false;
+    // Even with writable storage, another file of the same size cannot satisfy the frozen job.
+    writeFileSync(file, "x".repeat(36 * 1024));
+    assert.equal((await run(action)).reason, "captureFailed");
+    assert.equal(readFileSync(file, "utf8"), "x".repeat(36 * 1024));
+    writeFileSync(file, "r".repeat(36 * 1024));
+    const done = await run(action);
+    assert.equal(done.outcome, "removed");
+    assert.equal(done.reason, action === "save" ? "saved" : "deleted");
+    assert.equal(existsSync(path), false);
+    const jobs = store.forTask(id);
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0]?.operationKey, failed!.operationKey);
+    assert.equal(jobs[0]?.status, "published");
+    assert.equal((await verifyArchiveBundle(root, jobs[0]!)).kind, "verified");
+  });
+}
+
+test("checkout action retains ignored files, failed captures and changes during archive verification", async t => {
+  const { run, path, file, archives, id } = await checkoutActionFixture(t, "git");
+  writeFileSync(join(path, ".gitignore"), "ignored\n");
+  writeFileSync(join(path, "ignored"), "secret");
+  assert.equal((await run("save")).reason, "ignored");
+  assert.equal(readFileSync(join(path, "ignored"), "utf8"), "secret");
+  renameSync(join(path, "ignored"), join(path, "ordinary"));
+  const preserve = archives.preserveCheckoutFiles.bind(archives);
+  archives.preserveCheckoutFiles = async () => ({ ok: false, error: "unavailable" });
+  assert.equal((await run("save")).reason, "preservation");
+  archives.preserveCheckoutFiles = async input => {
+    const result = await preserve(input);
+    writeFileSync(file, "edited while saving");
+    return result;
+  };
+  assert.equal((await run("save")).reason, "changed");
+  assert.equal(readFileSync(file, "utf8"), "edited while saving");
+  assert.equal(getTask(id)?.worktreePath, path);
+});
+
+test("checkout action refuses changed previews, unknown use and an unfinished submission", async t => {
+  const { h, task, store, path, file, request, service, run } = await checkoutActionFixture(t, "git");
+  writeFileSync(file, "new work after this row was shown");
+  await assert.rejects(service.prepare(request("delete"), "local"), /changed/);
+  h.setOccupancy(async paths => new Map(paths.map(p => [p, { status: "unknown" as const, reason: "no answer" }])));
+  assert.equal((await run("delete")).reason, "occupied");
+  h.setOccupancy(async paths => new Map(paths.map(p => [p, { status: "known" as const, occupants: [] }])));
+  const fresh = (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
+  const review = await service.prepare({ ...request("delete"), checkoutRevision: fresh.recovery!.checkout!.revision }, "local");
+  const { job } = submittedReport(t, store, task, path);
+  const result = await service.execute({ action: "delete", requestId: review.requestId, token: review.token }, "local");
+  assert.equal(result.targets[0]?.outcome, "skipped");
+  assert.equal(store.get(job.operationKey)?.status, "submitted");
+  assert.equal(readFileSync(file, "utf8"), "new work after this row was shown");
+  assert.equal(getTask(task.id)?.worktreePath, path);
+});
+
+test("checkout action refuses an active task and preserves a protected pool lease on save failure", async t => {
+  const { h, task, path, run, file, store } = await checkoutActionFixture(t, "mission");
+  const slot = h.manager.store.slotByPath(path);
+  writeFileSync(join(path, ".gitignore"), "secret.txt\n");
+  writeFileSync(join(path, "secret.txt"), "private");
+  assert.equal((await run("save")).reason, "ignored");
+  assert.deepEqual(h.manager.store.slotByPath(path), slot);
+  assert.deepEqual(store.forTask(task.id), []);
+  h.registry.upsertTask({ ...task, status: "running", completedAt: null });
+  const state = await h.sweep.revalidateAttention();
+  assert.ok(!state.issues.some(issue => issue.path === path && issue.recovery?.checkout));
+  assert.equal(existsSync(file), true);
+  assert.equal(readFileSync(join(path, "secret.txt"), "utf8"), "private");
+});
+
+test("checkout action never archives or drops an edited lease env copy", async t => {
+  const { path, clone } = await checkoutActionFixture(t, "mission");
+  const { collectNativeLocalWork, IGNORED_LOCAL_WORK } = await import("../src/server/worktrees/native-lease-return.ts");
+  writeFileSync(join(path, ".gitignore"), ".env\n");
+  writeFileSync(join(clone, ".env"), "source");
+  writeFileSync(join(path, ".env"), "local edit");
+  const target = { sha: gitIn(path, "rev-parse", "HEAD"), envCopies: [".env"] };
+  const collect = () => collectNativeLocalWork(path, async () => target, { mainCheckout: clone });
+  assert.deepEqual(await collect(), { kind: "held", reason: IGNORED_LOCAL_WORK });
+  writeFileSync(join(path, ".env"), "source");
+  const verified = await collect();
+  assert.equal(verified.kind, "files");
+  assert.deepEqual(verified.retainedUnder?.omittedEnvCopies, [".env"]);
+  assert.ok(!verified.files.some(file => file.path === ".env"));
+});
+
+test("checkout action accepts only a single displayed revision and cannot upgrade a check", async t => {
+  const { request, service, file } = await checkoutActionFixture(t, "git");
+  const { CleanupPreviewRequest } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const selection = request("delete");
+  assert.ok(CleanupPreviewRequest.safeParse(selection).success);
+  assert.ok(!CleanupPreviewRequest.safeParse({ ...selection, checkoutRevision: undefined }).success);
+  assert.ok(!CleanupPreviewRequest.safeParse({ ...selection, action: "ordinary" }).success);
+  assert.ok(!CleanupPreviewRequest.safeParse({ ...selection, targets: [...selection.targets,
+    { id: "a".repeat(64), generation: "b".repeat(64) }] }).success);
+  const check = await service.prepare({ targets: selection.targets, requestId: selection.requestId, action: "ordinary" }, "local");
+  await assert.rejects(service.execute({ action: "delete", token: check.token, requestId: check.requestId }, "local"), /changed/);
+  assert.ok(existsSync(file));
 });

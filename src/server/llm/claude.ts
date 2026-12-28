@@ -14,7 +14,7 @@ import { SpendReportSchema } from "@shared/protocol.ts";
 import { cumulativeModelUsageDelta, cumulativeModelUsageReset } from "../sdk/cumulative-usage.ts";
 import { claudeEnvelopeModels } from "../harness/claude/envelope.ts";
 import type { ClaudeTransport, LlmRunOptions, LlmRunner } from "@shared/llm.ts";
-import { reviewCorrectionSpendId, type LlmSpendModelUsage, type LlmSpendReport, type LlmSpendRole } from "@shared/llm-spend.ts";
+import { reviewCorrectionSpendId, spendContextOf, type LlmSpendContext, type LlmSpendModelUsage, type LlmSpendReport, type LlmSpendRole } from "@shared/llm-spend.ts";
 import type { ClaudeSdkOneShotDeps } from "../harness/claude/sdk-types.ts";
 
 // Claude's `LlmRunner`: one provider identity with print and SDK wire transports.
@@ -65,6 +65,7 @@ export function claudeSpendReport(
   ts: number,
   turn?: LlmRunOptions["reviewConversation"],
   cliVersion?: string,
+  context?: LlmSpendContext,
 ): LlmSpendReport | null {
   const envelope = typeof reply === "string" ? parseReplyObject(reply) : reply;
   if (!envelope) return null;
@@ -79,6 +80,7 @@ export function claudeSpendReport(
     role, runner: "claude", ts, models,
     runId: resumeId ? reviewCorrectionSpendId(resumeId) : sessionId,
     ...(otelSessionId && { otelSessionId }),
+    ...(context && { context }),
   };
   return spendReportIsRecordable(report) ? report : null;
 }
@@ -122,7 +124,7 @@ function claudeCorrectionModels(
 }
 
 function finishClaudeTurn(opts: LlmRunOptions, envelope: Record<string, unknown> | null, sessionId: unknown, cliVersion?: string): void {
-  const report = opts.role ? claudeSpendReport(envelope, opts.role, opts.model ?? "", Date.now(), opts.reviewConversation, cliVersion) : null;
+  const report = opts.role ? claudeSpendReport(envelope, opts.role, opts.model ?? "", Date.now(), opts.reviewConversation, cliVersion, spendContextOf(opts).context) : null;
   if (report) reportLlmSpend(report);
   const opening = opts.reviewConversation?.capture && report
     ? SpendReportSchema.shape.models.safeParse(report.models).data : undefined;

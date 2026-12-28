@@ -8,9 +8,9 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 
 /**
- * What is at stake: the three inbox flags are default-on. An install that never chose gets the
+ * What is at stake: the five inbox flags are default-on. An install that never chose gets the
  * title-bar Inbox mark, its `i` key and Settings > Inbox with nothing stored and Enable all off;
- * Settings lists the three under Advanced, on; and an operator's off brings the old title bar back
+ * Settings lists the five under Advanced, on, and Settings > Inbox has the Focused Inbox controls; and an operator's off brings the old title bar back
  * in every window without a reload. An upgraded install that had turned reports out of the inbox
  * keeps them out, because the daemon copies that switch into the Reports category at its first
  * start with the flag on.
@@ -88,15 +88,19 @@ test("an untouched install has the Inbox mark, i and Settings > Inbox, lists the
   // Settings > Inbox is in the rail.
   await page.goto(`${daemon.baseURL}/#/settings/inbox`);
   await expect(page.getByRole("region", { name: "Inbox", exact: true }).getByRole("checkbox", { name: "Reports" })).toBeChecked();
+  // Focused Inbox is on: the page says what appears now and offers Written detail, Concise first.
+  await expect(page.getByRole("region", { name: "Effective Inbox rules" })).toBeVisible();
+  await expect(page.getByRole("radio", { name: "Concise" })).toBeChecked();
+  await capture(page.getByRole("region", { name: "Inbox", exact: true }), "01c-focused-inbox-settings", page);
 
-  // Settings > Feature flags: the three are on by default, under Advanced, with nothing turned off.
+  // Settings > Feature flags: the five are on by default, under Advanced, with nothing turned off.
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   const flags = page.getByRole("region", { name: "Feature flags", exact: true });
   const advanced = flags.getByRole("button", { name: /Advanced/ });
   await expect(advanced).toContainText("0 turned off");
   await advanced.click();
   const list = flags.locator("#feature-flags-advanced");
-  for (const label of ["Inbox in the title bar", "Inbox file previews", "Did not start in the inbox"]) {
+  for (const label of ["Inbox in the title bar", "Inbox file previews", "Did not start in the inbox", "Focused Inbox", "Scout reports in Inbox"]) {
     await expect(list.getByRole("button", { name: `${label}: on` })).toHaveAttribute("aria-pressed", "true");
   }
   for (const id of LEGACY_INBOX_FLAGS) await expect(list.locator(`[data-anchor="feature-flags/${id}"]`)).toHaveCount(1);

@@ -1,3 +1,4 @@
+import { cleanupOwned } from "./cleanup-receipts.ts";
 import { absentSlotIdentity } from "./marker.ts";
 import { ArchiveCaptureStore } from "../archives/capture-store.ts";
 import { getTask, getTaskWorktreeRetention, taskWorkEpisodeForTask } from "../db.ts";
@@ -117,6 +118,7 @@ export class WorktreeOperationError extends Error {
 
 export interface WorktreeTaskOwner {
   withArchiveRecovery?: import("../tasks.ts").TaskManager["withArchiveRecovery"];
+  cleanupTaskCheckout?: import("../tasks.ts").TaskManager["cleanupTaskCheckout"];
   repairMissingSlot?: import("../tasks.ts").TaskManager["repairMissingSlot"];
   get(id: string): WorktreeTaskView | null;
   reclaim(id: string): Promise<{ ok: boolean; error?: string }>;
@@ -138,6 +140,7 @@ export interface WorktreeTaskView {
 }
 
 export interface WorktreeOperationsDeps {
+  retryUseBlocker?: (issue: RecoveryIssue) => boolean;
   legacy: LegacyTreehouseService;
   tasks: WorktreeTaskOwner;
   checks: CheckLeaseManager;
@@ -509,12 +512,21 @@ export class WorktreeOperationsService {
     return this.deps.leftovers;
   }
 
+  async cleanupOccupied(issue: RecoveryIssue) {
+    return !!await worktreeOccupancyBlocker(this.deps.occupancy, [issue.path]) ||
+      !!this.deps.retryUseBlocker?.(issue);
+  }
+
   cleanupPending(path: string): boolean {
     return worktreePathsOverlap([path], [...this.pendingPaths(null)]);
   }
 
   async withArchiveRecovery(taskId: string, path: string, publish: () => Promise<boolean>) {
     return this.deps.tasks.withArchiveRecovery?.(taskId, path, publish) ?? false;
+  }
+
+  get cleanupTaskCheckout() {
+    return this.deps.tasks.cleanupTaskCheckout;
   }
 
   async repairRecord(issue: RecoveryIssue, commit: boolean, current: () => boolean) {
@@ -732,6 +744,9 @@ export class WorktreeOperationsService {
       if (!leftovers) return { kind: "skipped", reasons: ["leftover checkouts are not available"], targets: [] };
       const part = await leftovers.preview(request, this.pendingPaths(null));
       const targets = part.affected.map(({ id, path }) => ({ id, path }));
+      if (cleanupOwned(targets.map(target => target.path))) {
+        return { kind: "skipped", reasons: ["Inbox cleanup is pending"], targets: [], inconclusive: true };
+      }
       if (part.blockers.length > 0) {
         const inconclusive = part.risks.some((risk) => risk.key === "unknown-occupancy");
         return { kind: "skipped", reasons: part.blockers, targets: [], ...(inconclusive ? { inconclusive } : {}) };
@@ -1879,6 +1894,9 @@ export class WorktreeOperationsService {
     removed: (target: WorktreeActionAffected) => void = () => {},
   ): Promise<WorktreeActionExecuteResult> {
     const prepared = await this.prepare(held.preview.request, operationId);
+    if (cleanupOwned(held.preview.affected.map(target => target.path))) {
+      throw new WorktreeOperationError(409, "Stop retries or close the Inbox review first.", "changed");
+    }
     if (previewFingerprint(prepared.built) !== held.fingerprint) {
       throw new WorktreeOperationError(409, "worktree state changed after preview; refresh before executing", "changed");
     }

@@ -53,19 +53,26 @@ obligation:
    [category](#inbox-categories), because the session cannot take another turn until someone
    changes what it sends. See [When a launch would not fit](residents.md#when-a-launch-would-not-fit).
 10. **Stuck finalizations** - a promotion that stopped on an error.
-11. **Worktree cleanup** - one live triage table covering every worktree [automatic worktree cleanup](worktrees-and-checks.md#operator-attention)
+11. **Worktree cleanup** - one live table, grouped by next step, covering every worktree [automatic worktree cleanup](worktrees-and-checks.md#operator-attention)
    skipped because only you can decide (dirty checkouts, unpushed commits, quarantined slots,
    ownerless leftovers, unknown-repository folders, or stuck holding entries). Counts `1` in
    **to answer** while issues remain and no read-only Q&A investigation is in flight, and
    auto-withdraws as soon as the last item is resolved.
    With [Worktree cleanup recovery](worktrees-and-checks.md#cleanup-recovery-preview) enabled,
-   **Dismiss** hides just the displayed cases. Use a row's **Dismiss** or **Dismiss selected**
-   for a subset. The Inbox and desktop count one ask while any case is visible and zero when
+   **Dismiss** hides just the displayed cases. Choose **Dismiss for now** on a row or use
+   **Dismiss selected** for a subset. The Inbox and desktop count one ask while any case is visible and zero when
    all are hidden. **Show in Inbox** in Settings > Worktrees reverses a dismissal. The Inbox
    category can still hide the whole group.
-   **Force remove selected…** appears separately from the ordinary check, including on its
+   A completed task with one verified checkout can offer **Save files & free slot**
+   (or **Save files & remove worktree** for one-off Git) and **Delete worktree**.
+   Both act immediately on that row. Delete discards ignored files too, without a backup.
+   Other cases can show **Force remove selected…** separately from the ordinary check, including on its
    first failure. On current shared storage it stays disabled. Review each path and its
    blocker in Worktrees. A restart or a lost response never triggers a force retry.
+   Temporary checks show the next time, remaining attempts, **Retry now** and
+   **Stop retries**. Receipt changes refresh the existing case across windows.
+   Countdown ticks create no events. Dismissal stops future checks and keeps
+   results in Cleanup history. Reopening never replenishes the budget.
 12. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
    See [Did not start](#did-not-start). These rows are counted by the top bar's
    **did not start**, never in **to answer**.
@@ -200,8 +207,8 @@ The tool returns at once so the agent can carry on.
   [send a scout to Reports](archives.md#send-a-scout-to-inbox). Select it under **To read**
   to see the sandboxed page inline. Follow a captured link or use **Report and evidence**
   to switch files, including Markdown companions. **Expand report** opens a larger reader.
-  The preview also shows attached HTML and Markdown documents inline. Turning it off hides
-  the previews and preserves read state. **Open archive** still takes you to the saved scout.
+  The flag, on by default, also shows attached HTML and Markdown documents inline. Turning it off
+  under **Advanced** hides the previews and preserves read state. **Open archive** still takes you to the saved scout.
 - A report stays in **to read** until you press **Mark read**, reply to it, or start a follow-up
   task from it that is dispatched. Opening it, opening its document, publishing it, or opening
   the inbox does not clear it; Mission
@@ -683,6 +690,15 @@ then stalled runs, oldest first within each group. A run whose session has gone 
 The Inbox, Need you, tray and dock count each visible run once, even when several repositories
 share one session. If the session was already in Needs you, its first run takes that place.
 
+The list names each run's session, then the cause of its stop. The selected card opens with why
+the run stopped and whether it needs a decision, failed, is your turn or stalled. Every action on
+the card sits in that same panel. Moves that change the run come first, ending with
+**Cancel and open PR**. **Open run**, **Remind me later ▾** and **Dismiss** follow. When one move
+is the way forward, it is the solid button, it comes first, and a sentence above the buttons says
+what it does. When several moves are equal choices, none is solid. What a skip costs, and that
+**Cancel and open PR** ends the review, is printed above the buttons too. Below the panel, the round and
+the repairs used so far show how much budget is left.
+
 Choose a recovery move directly. Adjust the extra rounds before granting them, or expand
 a fresh capture to supply evidence. **Open run** goes to Runs. **Cancel and open PR** detaches
 this repository's workflow and asks the session to publish. On a failed run, this action reads
@@ -797,11 +813,11 @@ tab and in the Inbox mark's neutral unread-reports badge; use the Reports catego
 inbox. So on the first open after the upgrade that made the flag default-on, the unread reports of
 agents you had muted are listed again; dismiss them, or turn the Reports category off.
 
-### Focused Inbox (preview)
+### Focused Inbox
 
-Turn on **Focused Inbox** (`focused-inbox`) in **Settings > Feature flags** to manage Inbox volume
-and written detail from one place while keeping ordinary conversation answers and spoken answer
-length independent.
+**Focused Inbox** (`focused-inbox`) is on by default. It manages Inbox volume and written detail
+from one place while keeping ordinary conversation answers and spoken answer length independent.
+To turn it off, use **Settings > Feature flags > Advanced**.
 
 - **Quick access and return.** The Inbox header shows an **Inbox settings** button in both the
   title-bar and legacy Inbox layouts. Clicking it opens **Settings > Inbox** and offers **Return
@@ -813,6 +829,15 @@ length independent.
   hides reports when off), Reply mute (hides that speaker's Replies while filing continues), and
   spoken source mute (controls speech independently). Blocked Voice prerequisites are shown
   without turning them on; Reports and written detail continue to work without Voice.
+- **Overview and pages (preview).** With **Inbox settings hub** (`inbox-settings-hub`) on in
+  **Settings > Feature flags**, **Settings > Inbox** opens on cards that show the values in
+  effect: **Rows to answer**, **Replies & reports**, **Previews & summaries** and, while
+  `workflow-inbox-cards` is on, **Workflow runs**. A card opens its page. **All Inbox** goes back,
+  and the tabs at the top move between pages. Search results and links to one control open the
+  page that holds it. A save that fails after you leave its page is still named on the page you
+  moved to. Without `inbox-title-bar` there are no row categories, so **Rows to answer** is not
+  offered. With the flag off, or with Focused Inbox off, the settings stay on one page. Nothing
+  saved changes either way.
 - **Written detail (`ui.inbox.writtenDetail`).** Stored per machine as **Concise** (default) or
   **Detailed**. Applies immediately to safe deterministic previews for individual Replies and
   Reports: Concise targets two short sentences and Detailed targets five sentences. When an item

@@ -47,6 +47,9 @@ function railDetail(archive: ArchiveSummary): string {
   }
   const files = `${archive.artifactCount} file${archive.artifactCount === 1 ? "" : "s"}`;
   const size = formatBytes(archive.bytes);
+  if (archive.kind === "checkout" && !archive.hasPrimaryReport && archive.missingCount === 1) {
+    return `Local files · ${files} · ${size}`;
+  }
   if (archive.status === "partial") {
     return `partial · ${archive.hasPrimaryReport ? "evidence missing" : "report missing"}`;
   }

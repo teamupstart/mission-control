@@ -1,3 +1,4 @@
+import { replaceFixtureAddress } from "./helpers/workflow-ownership.ts";
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
@@ -231,7 +232,7 @@ test("author context freezes at submission and does not adopt later pending effo
     if (node.kind !== "persona") throw new Error("missing persona");
     store.insertAttempt({ id: "attributed", submissionId: submission.id, nodeId: node.id, attempt: 1,
       state: "queued", persona: node.persona, inputFingerprint: "input", now: Date.now() });
-    store.reattachBinding("b-author", { noteKey: "reattached", sessionId: "replacement-session", sessionAgent: "claude",
+    replaceFixtureAddress(store, "b-author", { noteKey: "reattached", sessionId: "replacement-session", sessionAgent: "claude",
       sessionName: "replacement", sessionCwd: "/tmp", sessionRepoRoot: "/tmp" });
     closeDb(); openDb();
     const { WorkflowStore } = await import("../src/server/workflows/store.ts");

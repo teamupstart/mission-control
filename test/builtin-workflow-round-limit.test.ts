@@ -1,3 +1,4 @@
+import { shareWorkflowUnit } from "./helpers/workflow-ownership.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
@@ -451,6 +452,7 @@ for (const legacy of [false, true]) {
 
       assert.ok(workflows.setBuiltinRoundLimit(workflowId, 15, undefined, laterPolicy).ok);
       assert.deepEqual(store.getWorkflowVersionById(versionId)?.bindingDefaults.judgeRepairPolicy, laterPolicy);
+      shareWorkflowUnit(store, anchorBindingId, replacementId);
       const reattached = workflows.reattach(anchorBindingId, replacementId);
       assert.ok(reattached.ok);
       assert.equal(reattached.value.sessionId, replacementId);

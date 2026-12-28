@@ -514,6 +514,7 @@ export class VoiceRouter {
 
   // The model step of each utterance still resolving, so a caller can wait for it.
   private readonly resolutions = new Map<string, Promise<void>>();
+  private resolvingOpen = false;
 
   constructor(
     private readonly state: () => Pick<VoiceState, "mode" | "roster" | "holdLimitMs"> & {
@@ -536,8 +537,10 @@ export class VoiceRouter {
     private readonly speech?: { resolving?(): void; unsure(card: VoiceCard): void; stop(cardId: string): void;
       /** A voice focus moved the view: say who, when that is on. */
       focused?(target: SpokenName, background: boolean): void },
-    private readonly onCancelWindowChange?: (open: boolean) => void,
+    /** `ms` is how long a countdown that just started has left, with its transit allowance. */
+    private readonly onCancelWindowChange?: (open: boolean, ms?: number) => void,
     private readonly beginOnsetWindow?: (deadlineUs: number) => () => Promise<boolean> | undefined,
+    private readonly onResolvingChange?: (open: boolean) => void,
   ) {
     // A window that has gone cannot claim. Its request settles now, not at its timer.
     this.openCards.closed.add(windowId => {
@@ -832,7 +835,7 @@ export class VoiceRouter {
       this.sendAfterSpeech(id);
     }, duration + transit);
     item.timer.unref();
-    this.onCancelWindowChange?.(true);
+    this.onCancelWindowChange?.(true, duration + transit);
   }
 
   private cancelLatestAt(time: ActionTime, captureKey?: string, practice?: ReadonlySet<string>): string | undefined {
@@ -1982,12 +1985,20 @@ export class VoiceRouter {
     this.publish({ ...item.card, state: "cancelled", reason: "question-notice", detail, deadline: null });
   }
 
+  private syncResolving(): void {
+    const next = [...this.open.values()].some(({ card }) => card.state === "resolving");
+    if (next === this.resolvingOpen) return;
+    this.resolvingOpen = next;
+    this.onResolvingChange?.(next);
+  }
+
   private reserveAnswer(item: OpenCard): void {
     const id = item.card.id;
     item.card = { ...item.card, state: "resolving", candidates: [] };
     item.modelStep = new AbortController();
     this.open.set(id, item);
     this.pendingVoiceActions.push({ id, kind: "card", ...item.time, cancel: () => this.cancel(id) });
+    this.syncResolving();
   }
 
   private async routeAnswerContent(item: OpenCard, candidates: ReviewItem[], words: string, choiceCommand: boolean,
@@ -2111,6 +2122,8 @@ export class VoiceRouter {
     item.entry.outcome = "pending";
     this.heard.save(item.entry);
     if (windowMs) this.armCountdown(item, Math.max(0, Math.ceil(expiresAt - performance.now())));
+    // Sync resolving after armCountdown opens the Cancel window so queued replies see zero gap.
+    this.syncResolving();
     this.questions!.publish(review.id, item.answer);
     if (!item.answer.footerWindowId) this.publish(item.card);
     if (!windowMs) {
@@ -2154,6 +2167,7 @@ export class VoiceRouter {
     this.open.set(id, item);
     this.speech?.resolving?.();
     this.pendingVoiceActions.push({ id, kind: "card", ...time, cancel: () => this.cancel(id) });
+    this.syncResolving();
     item.timer = setTimeout(() => {
       if (this.open.get(id) !== item) return;
       item.resolvingVisible = true;
@@ -2252,12 +2266,19 @@ export class VoiceRouter {
       if (item.heldSends && this.activeHolds.has(item.heldSends) && (actsNow || item.heldSends.size > 0)) {
         item.heldSends.add(card.id);
         this.publish(card);
+        this.syncResolving();
         return;
       }
-      if (this.releasePending(item, window)) return;
+      if (this.releasePending(item, window)) {
+        this.syncResolving();
+        return;
+      }
     }
     this.publish(card);
+    // Queue the routing question ("ask") before releasing `resolving` so it takes priority ahead of
+    // queued background announcements, and clear resolving after armCountdown so Cancel window has no gap.
     if (card.state === "unsure" && !item.questionPick && this.open.get(card.id) === item) this.speech?.unsure(card);
+    this.syncResolving();
   }
 
   /**
@@ -2304,6 +2325,7 @@ export class VoiceRouter {
     if (item.card.deadline !== null) {
       this.onCancelWindowChange?.([...this.open.values()].some(({ card }) => card.state === "pending" && !!card.windowMs));
     }
+    this.syncResolving();
   }
 
   cancelEditedAnswer(reviewId: string, originId: string): boolean {
@@ -2703,6 +2725,7 @@ export class VoiceRouter {
     this.priorChoices.length = 0;
     this.picksLostThrough = undefined;
     this.onCancelWindowChange?.(false);
+    this.syncResolving();
   }
 
   reset(): void {

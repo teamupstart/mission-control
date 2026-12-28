@@ -151,5 +151,5 @@ and archive/reopen lifecycle behind the `work-streams` preview flag.
 
 ## [Worktree](worktrees-and-checks.md#isolated-worktrees)
 
-A worktree is the isolated Git checkout assigned to a task, check, or manual session. Mission
-Control owns native, durable pools and can fall back to disposable Git worktrees.
+A worktree is the isolated Git checkout of a task, check, or manual session. Mission Control
+reuses them through native pools, or falls back to disposable ones.

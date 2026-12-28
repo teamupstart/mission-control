@@ -234,6 +234,7 @@ export function RepliesInInboxEditor({
   anchor,
   focusedInbox = false,
   saveError = null,
+  errorState,
 }: {
   config: Config;
   update: Update;
@@ -242,9 +243,12 @@ export function RepliesInInboxEditor({
   anchor?: string;
   focusedInbox?: boolean;
   saveError?: string | null;
+  /** The editor's own error, held by a caller that has to show it after closing the editor. */
+  errorState?: readonly [string | null, (error: string | null) => void];
 }): React.JSX.Element {
   const replies = config?.spokenReplies ?? VOICE_CONFIG_DEFAULTS.spokenReplies;
-  const [error, setError] = useState<string | null>(null);
+  const ownErrorState = useState<string | null>(null);
+  const [error, setError] = errorState ?? ownErrorState;
   const [days, setDays] = useState<string | null>(null);
   const [pendingShorten, setPendingShorten] = useState<number | null>(null);
   // A pending shortening target is only valid while it remains strictly below the live daemon value.

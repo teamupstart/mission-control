@@ -144,6 +144,7 @@ import {
   resolvePipelineWorkspace,
   type PipelineWorkspaceResolution,
 } from "./pipelines/workspace.ts";
+import { EffortLevelSchema } from "@shared/protocol.ts";
 import type {
   HookIngest,
   OtlpMetrics,
@@ -252,6 +253,7 @@ import { clampPrompt } from "./util/prompt-text.ts";
 // living inside `.worktrees/add`.
 import { withinRoot } from "./util/repo-doc.ts";
 import { gitInfo, gitRemoteUrls, headContainsBranch } from "./util/git.ts";
+import { isTaskStartingBranch } from "./git/task-branch.ts";
 import {
   clearPendingTurns as clearPendingTurnsDb,
   clearQueue as clearQueueDb,
@@ -5042,15 +5044,15 @@ export class Registry extends EventEmitter {
     if (!taskHasRepository(s.task ?? {})) return;
     const url = urls[0];
     if (!url) return;
-    // Native leases are detached at registration. The driver observed `gh pr create`, so
-    // read the branch from the checkout now and adopt it in place before the poller confirms
-    // the PR. The ordinary discovery refresh remains authoritative for later branch moves.
-    const gitBranch = s.gitBranch ?? (s.cwd ? gitInfo(s.cwd).branch : null);
+    // The stored branch can still be the one the task started on, or none. The driver observed
+    // `gh pr create`, so read the branch from the checkout now and adopt it in place before the
+    // poller confirms the PR. The ordinary discovery refresh remains authoritative for later moves.
+    const gitBranch = this.settledBranch(s) ?? (s.cwd ? gitInfo(s.cwd).branch : null) ?? s.gitBranch;
     const createdAt = Date.now();
     const next: Session = {
       ...s,
       gitBranch,
-      ...(gitBranch !== null && s.gitBranch === null ? { lastSeen: Math.max(s.lastSeen, createdAt) } : {}),
+      ...(gitBranch !== s.gitBranch ? { lastSeen: Math.max(s.lastSeen, createdAt) } : {}),
     };
     const episode = sessionWorkEpisodeFor(s.id);
     const recorded = this.applyCreatedPrimaryPr(next, episode, url);
@@ -5241,14 +5243,14 @@ export class Registry extends EventEmitter {
       const transcriptPath = agentRebound && evt.transcriptPath === target.transcriptPath
         ? null
         : evt.transcriptPath ?? (agentRebound ? null : target.transcriptPath);
-      // A native lease starts detached. A live SDK hook after the agent creates its branch
-      // is a better moment to observe that branch than a later passive sweep. Keep a known
-      // branch untouched, but let the first real branch replace the acquisition-time null
-      // so the existing PR and workflow lifecycles can use it immediately.
-      const gitBranch = target.gitBranch ??
+      // A task starts on a branch Mission Control named, or detached. A live SDK hook after the
+      // agent creates its own is a better moment to observe that branch than a later passive
+      // sweep. Keep a known branch untouched, but let the agent's first one replace the starting
+      // point so the existing PR and workflow lifecycles can use it immediately.
+      const gitBranch = this.settledBranch(target) ??
         (target.runtime === "sdk" && target.cwd && taskHasRepository(target.task ?? {})
           ? gitInfo(target.cwd).branch
-          : null);
+          : null) ?? target.gitBranch;
       let next: Session = {
         ...target,
         instrumented: true,
@@ -5261,7 +5263,7 @@ export class Registry extends EventEmitter {
         agentSessionId,
         transcriptPath,
         gitBranch,
-        ...(gitBranch !== null && target.gitBranch === null ? { lastSeen: Math.max(target.lastSeen, now) } : {}),
+        ...(gitBranch !== target.gitBranch ? { lastSeen: Math.max(target.lastSeen, now) } : {}),
       };
       if (noteKeyFor(next) !== noteKeyFor(target)) {
         next.workCycle = workCycleForBoundSession(next.id, noteKeyFor(next)) ?? undefined;
@@ -6726,10 +6728,15 @@ export class Registry extends EventEmitter {
         };
       }
     }
+    const taskId = existing.branch !== session.gitBranch ? dbTaskIdForSession(session.id) : null;
+    // Nothing has been published from here yet, so the first other branch is this work's own.
+    const unsettled =
+      existing.branch === null ||
+      DEFAULT_WORK_BRANCHES.has(existing.branch) ||
+      this.onUnusedStartingBranch(existing, taskId);
     const branchChanged =
-      existing.branch !== null &&
+      !unsettled &&
       session.gitBranch !== null &&
-      !DEFAULT_WORK_BRANCHES.has(existing.branch) &&
       existing.branch !== session.gitBranch;
     if (branchChanged) {
       // Leaving a stacked pull request that merged into its parent's branch is the recovery
@@ -6746,6 +6753,8 @@ export class Registry extends EventEmitter {
       // there would cancel the task and orphan every pull request it already opened (#1955),
       // so while it is continuing that stack the episode, and with it the task, stays.
       if (this.keepsStackedWorkAcrossBranches(existing, session)) return existing;
+      // Going back to the branch its task started on is not leaving the task.
+      if (taskId && isTaskStartingBranch(session.gitBranch, taskId)) return existing;
       return this.startWorkEpisode(
         session.id,
         session.agentSessionId,
@@ -6761,7 +6770,7 @@ export class Registry extends EventEmitter {
       session.gitBranch !== null &&
       existing.branch !== session.gitBranch &&
       session.lastSeen >= existing.startedAt &&
-      (existing.branch === null || DEFAULT_WORK_BRANCHES.has(existing.branch))
+      unsettled
     ) {
       const next = { ...existing, branch: session.gitBranch, updatedAt: now };
       replaceSessionWorkEpisode(next);
@@ -6771,6 +6780,27 @@ export class Registry extends EventEmitter {
     }
     this.bindActiveSessionTaskToEpisode(session.id, existing, now);
     return existing;
+  }
+
+  /**
+   * Whether an episode still sits on the branch its task started on with no pull request opened
+   * from it. Mission Control chose that name, not the agent, so it says where the work began and
+   * nothing about whose work it is: moving off it is the agent naming its branch, exactly as
+   * leaving a detached checkout or the default branch is.
+   */
+  private onUnusedStartingBranch(episode: SessionWorkEpisode, taskId: string | null): boolean {
+    return taskId !== null && episode.prUrl === null && isTaskStartingBranch(episode.branch, taskId)
+      && openStackCreationsForEpisode(episode.episodeId, taskId, null).length === 0;
+  }
+
+  /** Whether a session is detached or still on the branch its task started on, so its branch need not name its PR's. */
+  private onNoBranchOfItsOwn(s: Session): boolean {
+    return s.gitBranch === null || (!!s.task && isTaskStartingBranch(s.gitBranch, s.task.id));
+  }
+
+  /** The session's branch once its work has settled on one, or null while the agent may yet pick it. */
+  private settledBranch(s: Session): string | null {
+    return s.prUrl === null && s.task && isTaskStartingBranch(s.gitBranch, s.task.id) ? null : s.gitBranch;
   }
 
   /**
@@ -7192,7 +7222,7 @@ export class Registry extends EventEmitter {
     // record reads it; the session's branch, and the branch-change rule, stay discovery's.
     const branch = gitInfo(session.cwd).branch ?? session.gitBranch;
     const needsDecision = episode.branch !== null && branch !== null &&
-      branch !== episode.branch && headContainsBranch(session.cwd, episode.branch) !== true;
+      branch !== episode.branch && !this.onUnusedStartingBranch(episode, binding.taskId) && headContainsBranch(session.cwd, episode.branch) !== true;
     const repoKeys = remotes === null ? null : gitHubRepoKeys(remotes);
     for (const url of urls) {
       recordWorkEpisodeCreatedPr({
@@ -7280,12 +7310,12 @@ export class Registry extends EventEmitter {
       if (!task || task.extraRepos.length === 0) continue;
       const episode = sessionWorkEpisodeFor(s.id);
       for (const entry of task.extraRepos) {
-        // Native acquisition records the detached checkout honestly as `branch: null`.
-        // Agents create their branches later, so use the recorded provision-time branch
-        // when one exists and otherwise observe the checkout now. Do not write it back to
-        // the task: its resource record remains the exact acquisition result.
+        // The record holds the branch the checkout was provisioned on. Agents often publish
+        // from one they named later, so observe the checkout now and use the record only while
+        // it is detached, as a rebase leaves it. Do not write it back to the task: its resource
+        // record remains the exact acquisition result.
         if (!entry.worktreePath) continue;
-        const branch = entry.branch ?? gitInfo(entry.worktreePath).branch;
+        const branch = gitInfo(entry.worktreePath).branch ?? entry.branch;
         if (!branch) continue;
         out.push({
           key: repoPrTargetKey(s.id, entry.repoRoot),
@@ -7663,11 +7693,12 @@ export class Registry extends EventEmitter {
       if (!taskHasRepository(s.task ?? {})) continue;
       let match = found.get(id) ?? null;
       const currentEpisode = sessionWorkEpisodeFor(id);
-      // A detached checkout has no branch for the branch poller to query. Preserve a link
+      // A detached checkout has no branch for the branch poller to query, and one still on its
+      // task's starting branch may have published from a branch it only named remotely. Preserve a link
       // that this session's current episode itself created or owns while by-URL polling tracks it.
       if (
         match === null &&
-        s.gitBranch === null &&
+        this.onNoBranchOfItsOwn(s) &&
         s.prUrl !== null &&
         currentEpisode !== null &&
         !currentEpisode.awaitingAgentRebind &&
@@ -8261,12 +8292,12 @@ export class Registry extends EventEmitter {
         target.taskIds,
         mergeCommitFor(target.episode.prUrl),
       );
-      // Keep a live detached session's card chip in step when the by-URL path lands its merge.
+      // Keep the card chip of a live session with no branch of its own in step when the by-URL path lands its merge.
       const live = this.sessions.get(target.episode.sessionId);
       const liveEpisode = live ? sessionWorkEpisodeFor(live.id) : null;
       if (
         live &&
-        live.gitBranch === null &&
+        this.onNoBranchOfItsOwn(live) &&
         liveEpisode?.episodeId === target.episode.episodeId &&
         liveEpisode.agentSessionId === target.episode.agentSessionId &&
         (live.prUrl !== target.episode.prUrl || live.prState !== "merged")
@@ -8563,8 +8594,8 @@ export class Registry extends EventEmitter {
   /**
    * Ingest one OTLP/HTTP JSON metrics export from Claude Code.
    *
-   * Reads exactly four attributes off each datapoint - `session.id`, `model`,
-   * `query_source`, `type` - and discards the rest AT PARSE TIME. That is not tidiness:
+   * Reads exactly five attributes off each datapoint - `session.id`, `model`,
+   * `query_source`, `type`, `effort` - and discards the rest AT PARSE TIME. That is not tidiness:
    * the datapoints carry `user.email`, `user.account_uuid`, `user.account_id` and
    * `organization.id`, and the ledger is a durable file in the user's home directory.
    * PII that is never read cannot be written by a later change to a row mapper.
@@ -8645,6 +8676,7 @@ export class Registry extends EventEmitter {
                 querySource: attrs["query_source"] ?? "",
                 windowEndNs,
                 ts,
+                effort: EffortLevelSchema.safeParse(attrs["effort"]).data ?? null,
               },
               col,
               value,
@@ -8683,6 +8715,8 @@ export class Registry extends EventEmitter {
       ts: now,
       models: usage.models,
       quotaOnly: usage.quotaOnly,
+      effort: s.meta?.thinkingLevel ?? null,
+      effortModel: s.meta?.modelId ?? null,
       snapshot,
     });
     // The third canonical writer, observed on the same terms as the other two: AFTER the
@@ -14992,7 +15026,7 @@ export function noteKeyFor(s: Pick<Session, "id" | "agentSessionId">): string {
 }
 
 /**
- * OTLP attribute list -> lookup, keeping ONLY the four keys the ledger stores.
+ * OTLP attribute list -> lookup, keeping ONLY the five keys the ledger stores.
  *
  * The allowlist is the PII boundary, and it is here rather than at the write so nothing
  * downstream can reach a value it was never meant to see. Datapoints carry `user.email`,
@@ -15012,7 +15046,7 @@ export function attrMap(
 }
 
 /** The only datapoint attributes that ever leave `attrMap`. Everything else is PII or noise. */
-const OTEL_KEPT_ATTRS = new Set(["session.id", "model", "query_source", "type"]);
+const OTEL_KEPT_ATTRS = new Set(["session.id", "model", "query_source", "type", "effort"]);
 
 /**
  * `claude_code.token.usage`'s `type` attribute -> the ledger column it belongs in.

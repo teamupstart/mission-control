@@ -30,6 +30,7 @@ import type {
 } from "./file-comments.ts";
 import type { InspectorPosture, ResolvedInspectorModel } from "./inspector.ts";
 import type { LlmJobId, ResolvedLlmJobModel } from "./llm-jobs.ts";
+import type { ProviderModelCatalogIds } from "./model.ts";
 import type { AutomationRoleCost } from "./llm-spend.ts";
 import type { LineSummary } from "./line.ts";
 import type { ClaudeTransport, CodexTransport, GeminiTransport, LlmRunnerId, ResolvedLlmRunner } from "./llm.ts";
@@ -729,6 +730,11 @@ export interface ManagedEpisodeView {
   deliveryOutcome: string | null;
   observedPrState: PrState | "observed" | null;
   checkouts: string[];
+  /**
+   * A resident's episode, which the daemon recovers or ends by itself (`ResidentRecovery`): never
+   * offered to a person to resume or complete. Present only on session history reads.
+   */
+  resident?: true;
   /** Per owned checkout recovery-diff state. Present only on session history reads. */
   recovery?: RecoveryCheckoutView[];
 }
@@ -4178,6 +4184,8 @@ export interface LlmStatus {
   runner: ResolvedLlmRunner;
   /** Visible ids from the daemon's successful Codex catalog probe. */
   codexModelIds?: string[];
+  /** Visible ids from each daemon provider catalog whose latest probe succeeded. */
+  providerModelIds?: ProviderModelCatalogIds;
   /** The resolved wire transport for tool-less Claude calls in every process. */
   claudeTransport: ClaudeTransport;
   /** The same, for Codex. `exec` spawns the CLI; `sdk` drives it through the typed SDK. */

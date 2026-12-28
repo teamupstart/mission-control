@@ -98,14 +98,16 @@ function guidanceReads(items: Assignment[]) {
   return guidanceReadsForPaths(items.filter(item => !item.sources).map(item => item.anchor.path));
 }
 
-export function renderAssignment(promptBytes: number, reviewer: boolean, frame: string, role: Role, items: Assignment[], unitId = sizingDigest) {
-  const prompt = frame + "\n<assignment>\n" + inspectorPromptJson({ unitId, role, items }) + "\n</assignment>";
+export function renderAssignment(promptBytes: number, reviewer: boolean, frame: string, role: Role, items: Assignment[], unitId = sizingDigest,
+  toolOutput = "") {
+  const prompt = frame + toolOutput + "\n<assignment>\n" + inspectorPromptJson({ unitId, role, items }) + "\n</assignment>";
   const sizing = { promptChars: prompt.length, transportBytes: Buffer.byteLength(JSON.stringify({ prompt })),
     tokenBound: Buffer.byteLength(prompt) };
   const calls = reviewer ? 1 : items.reduce((n, item) => n + item.searches.length + 1, guidanceReads(items));
   const transportLimit = Math.max(256 * 1024, Math.min(PERSONA_WORKLOAD_PROMPT_CHARS, promptBytes * 2));
+  // Already delivered tool output is debited from the remaining MCP allowance.
   const gap = calls > REPOSITORY_DEFAULT_BUDGETS.attemptCalls ? "query_budget"
-    : sizing.tokenBound > promptBytes || sizing.promptChars > PERSONA_WORKLOAD_PROMPT_CHARS ||
+    : sizing.tokenBound > promptBytes + Buffer.byteLength(toolOutput) || sizing.promptChars > PERSONA_WORKLOAD_PROMPT_CHARS ||
       sizing.transportBytes > transportLimit ? "capacity" : null;
   return { prompt, sizing, gap };
 }

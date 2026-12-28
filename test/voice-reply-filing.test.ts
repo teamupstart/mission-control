@@ -624,6 +624,9 @@ test("an unstaged single-input final files with no spoken version (R7)", async t
 
 test("a report bound to the open request replaces its Reply, before or after filing; two open requests bind nothing (R6)", async t => {
   const f = await fixture(t);
+  // A report standing in for its Reply is the Focused Inbox off path; on, both are kept and paired.
+  applyFeatureFlagIntent({ kind: "flag", id: "focused-inbox", enabled: false });
+  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "focused-inbox", enabled: true }));
   const reports = new ReportManager(f.registry, { replies: f.replies });
   t.after(() => reports.stop());
   const session = f.registry.getSession(f.sessionId)!;

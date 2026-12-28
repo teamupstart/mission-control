@@ -246,6 +246,11 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
         keepReservation = true;
         return result;
       }
+      if (result.kind === "incomplete" && result.reason === "resolution") {
+        return block("Local Inspector must verify the earlier finding with an audited worktree line or proof that the file is absent. " +
+          "The implementing session cannot supply this proof. Merge remains on hold. " +
+          `Gap ${result.gapIds[0]?.slice(0, 12)}.`, previous.length);
+      }
       if (result.kind === "incomplete" && local.automatic) {
         const gapTag = `Gap ${result.gapIds[0]?.slice(0, 12)}.`;
         if (local.reviewer) {

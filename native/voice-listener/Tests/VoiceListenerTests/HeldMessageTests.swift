@@ -219,7 +219,70 @@ final class HeldMessageTests: XCTestCase {
             XCTFail("Cancelled hold returned a transcript")
         } catch is CancellationError {}
         XCTAssertEqual(calls, [0, 1])
-        XCTAssertTrue(logs.isEmpty)
+        // Only the phrase that finished logs its timing. The cancelled one logs neither timing nor failure.
+        XCTAssertEqual(logs.count, 1)
+        XCTAssertTrue(logs[0].hasPrefix("Voice listener dictation event=phrase-decoded reason=decoded revision=hold phraseIndex=1 phrases=3 priority=33 audioMs=500 decodeMs="))
+    }
+
+    /// Native inference can ignore cancellation and return words anyway; that phrase still logs nothing.
+    @MainActor func testCancelledPhraseDecodeThatReturnsNormallyLogsNothing() async throws {
+        let phrases = (0..<3).map {
+            Segment(samples: Array(repeating: 0, count: 8000), startNs: Int64($0) * 1_000_000_000,
+                    capturedAt: Int64($0) * 1000, firstVoicedSample: 0)
+        }
+        let suspended = expectation(description: "second phrase is decoding")
+        var resume: CheckedContinuation<Void, Never>?
+        var calls: [Int] = []
+        var logs: [String] = []
+        let hold = Task { @MainActor in
+            var cache = PhraseDecodes<Utterance>()
+            return try await cache.message(phrases, revision: "hold", log: { logs.append($0) }) { i, phrase in
+                calls.append(i)
+                if i == 1 {
+                    await withCheckedContinuation {
+                        resume = $0
+                        suspended.fulfill()
+                    }
+                }
+                return Utterance(text: "private\(i)", words: [], capturedAt: phrase.capturedAt)
+            }
+        }
+        await fulfillment(of: [suspended], timeout: 2)
+        hold.cancel()
+        resume?.resume()
+        do {
+            _ = try await hold.value
+            XCTFail("Cancelled hold returned a transcript")
+        } catch is CancellationError {}
+        XCTAssertEqual(calls, [0, 1])
+        XCTAssertEqual(logs.count, 1)
+        XCTAssertTrue(logs[0].contains(" phraseIndex=1 "))
+        XCTAssertFalse(logs.joined().contains("private"))
+    }
+
+    /// The decode runs in a detached task, which does not inherit cancellation, so the helper must forward it.
+    func testCancellingTheCallerCancelsTheDetachedSpeechDecode() async throws {
+        let started = expectation(description: "decode started")
+        let stopped = expectation(description: "decode saw cancellation")
+        let caller = Task {
+            try await atSpeechDecodePriority { () async throws -> Int in
+                started.fulfill()
+                do {
+                    try await Task.sleep(for: .seconds(30))
+                } catch {
+                    stopped.fulfill()
+                    throw error
+                }
+                return 1
+            }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        caller.cancel()
+        await fulfillment(of: [stopped], timeout: 2)
+        do {
+            _ = try await caller.value
+            XCTFail("Cancelled decode returned a result")
+        } catch is CancellationError {}
     }
 
     @MainActor func testPhraseFailuresPreserveOrderOffsetsAndRedactUnsafeDomains() async throws {
@@ -239,13 +302,19 @@ final class HeldMessageTests: XCTestCase {
                 return Utterance(text: word.text, words: [word], capturedAt: phrase.capturedAt)
             }
             XCTAssertTrue(cache.hadFailure)
-            XCTAssertEqual(logs, failed.map { i in
+            let kept = phrases.indices.filter { !failed.contains($0) }
+            // Each surviving phrase logs its timing, never its words.
+            let decoded = logs.filter { $0.contains("event=phrase-decoded") }
+            XCTAssertEqual(decoded.map { $0.replacing(#/ decodeMs=\d+$/#, with: "") }, kept.map { i in
+                "Voice listener dictation event=phrase-decoded reason=decoded revision=hold" +
+                " phraseIndex=\(i + 1) phrases=4 priority=33 audioMs=\(i == 3 ? 5 : 500)"
+            })
+            XCTAssertEqual(logs.filter { !$0.contains("event=phrase-decoded") }, failed.map { i in
                 "Voice listener dictation event=phrase-failed reason=decode-failed revision=hold" +
                 " phraseIndex=\(i + 1) phrases=4 audioMs=\(i == 3 ? 5 : 500)" +
                 " errorDomain=\(i == 3 ? "unknown" : "Decoder.Test") errorCode=-3 errorType=NSError"
             })
-            XCTAssertFalse(logs.joined().contains("private-marker"))
-            let kept = phrases.indices.filter { !failed.contains($0) }
+            XCTAssertFalse(logs.joined().contains("private"))
             if kept.isEmpty { XCTAssertNil(message); continue }
             XCTAssertEqual(message?.capturedAt, phrases[0].capturedAt)
             XCTAssertEqual(message?.text, kept.map { "private\($0)" }.joined(separator: " "))
@@ -267,7 +336,7 @@ final class HeldMessageTests: XCTestCase {
             return Utterance(text: i == 0 ? "first" : "full tail", words: [], capturedAt: phrase.capturedAt)
         }
         XCTAssertEqual(first?.text, "first full tail")
-        XCTAssertEqual(logs.count, 1)
+        XCTAssertEqual(logs.filter { $0.contains("event=phrase-failed") }.count, 1)
         XCTAssertTrue(cache.hadFailure)
         let clipped = try await cache.message(phrases.compactMap { $0.through(2200) }, revision: "hold",
                                               log: { logs.append($0) }) { i, phrase in
@@ -276,7 +345,7 @@ final class HeldMessageTests: XCTestCase {
             return Utterance(text: "short tail", words: [], capturedAt: phrase.capturedAt)
         }
         XCTAssertEqual(calls, [0, 1, 2, 2])
-        XCTAssertEqual(logs.count, 1)
+        XCTAssertEqual(logs.filter { $0.contains("event=phrase-failed") }.count, 1)
         XCTAssertTrue(cache.hadFailure)
         XCTAssertEqual(clipped?.text, "first short tail")
     }
@@ -292,7 +361,7 @@ final class HeldMessageTests: XCTestCase {
         }
         XCTAssertNil(first)
         XCTAssertTrue(cache.hadFailure)
-        XCTAssertEqual(logs.count, 1)
+        XCTAssertEqual(logs.filter { $0.contains("event=phrase-failed") }.count, 1)
 
         let prefix = phrases.compactMap { $0.through(1000) }
         XCTAssertEqual(prefix.count, 1)
@@ -302,7 +371,7 @@ final class HeldMessageTests: XCTestCase {
         }
         XCTAssertNil(clipped)
         XCTAssertFalse(cache.hadFailure)
-        XCTAssertEqual(logs.count, 1)
+        XCTAssertEqual(logs.filter { $0.contains("event=phrase-failed") }.count, 1)
     }
 
     @MainActor func testClippingReplacesOnlyTheFailedTailAndClearsItsFailure() async throws {

@@ -4,7 +4,7 @@ import {
 } from "./persona-workload/credentials.ts";
 import { codexTokenSplit } from "../harness/codex/usage.ts";
 import { reportLlmSpend, spendReportIsRecordable } from "../llm/spend.ts";
-import type { LlmSpendReport } from "@shared/llm-spend.ts";
+import { spendContextOf, type LlmSpendContext, type LlmSpendReport, type LlmSpendRole } from "@shared/llm-spend.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -18,7 +18,7 @@ import {
   PersonaWorkloadEventSchema, PersonaWorkloadRequestSchema, REPOSITORY_DEFAULT_BUDGETS, repositoryResultContract,
   REPOSITORY_EVIDENCE_CAPABILITY, REPOSITORY_OPERATION_IDS, INSPECTOR_UNIT_QUERY_BYTES, INSPECTOR_UNIT_CAPABILITY,
   type PersonaWorkloadEvent, type PersonaWorkloadRequest, type PersonaWorkloadResult,
-  type RepositoryCapabilityReason,
+  type RepositoryCapabilityReason, type RepositoryQueryAuditMetadata,
 } from "@shared/repository-access.ts";
 import type { WorkflowStore } from "./store.ts";
 import { WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
@@ -109,6 +109,9 @@ type ReviewInput = Pick<PersonaWorkloadRequest, "attemptId" | "submissionId" | "
     persona?: import("@shared/workflow.ts").PersonaSnapshot;
     offDiffFindings?: ReadonlyMap<string, string>;
     queryBytes?: number;
+    priorReads?: readonly RepositoryQueryAuditMetadata[];
+    /** What the workload's spend is recorded against. Never part of the workload itself. */
+    spendContext?: LlmSpendContext;
   };
 
 export class RepositoryReview {
@@ -247,7 +250,7 @@ export class RepositoryReview {
   }
 
   private async dispatch(input: ReviewInput, shutdown: AbortSignal, credentials?: ReviewCredentials): Promise<string> {
-    const { offDiffFindings, commitUnit, rejectUnit, authorized, queryBytes, ...workload } = input;
+    const { offDiffFindings, commitUnit, rejectUnit, authorized, queryBytes, priorReads, spendContext, ...workload } = input;
     const service = WorkflowRepositoryArtifactService.forRoot(this.store);
     const snapshot = service.activeSnapshot(input.submissionId);
     if (!snapshot) throw new Error("The submitted repository artifact is unavailable");
@@ -260,7 +263,8 @@ export class RepositoryReview {
       policy: { version: 1, operations: REPOSITORY_OPERATION_IDS },
       budgets: input.accounting.purpose === "inspector_review"
         ? { ...REPOSITORY_DEFAULT_BUDGETS, attemptMs: Math.max(1, input.deadline - Date.now()),
-            ...(input.inspectorUnit ? { callBytes: unitBytes, attemptBytes: unitBytes } : {}) }
+            ...(input.inspectorUnit ? { callBytes: unitBytes, attemptBytes: unitBytes,
+              attemptCalls: REPOSITORY_DEFAULT_BUDGETS.attemptCalls - (priorReads?.length ?? 0) } : {}) }
         : REPOSITORY_DEFAULT_BUDGETS,
     });
     this.bindReaders(service);
@@ -277,7 +281,7 @@ export class RepositoryReview {
       if (denied) throw new Error(`Local Inspector requires permission to read the submitted worktree. ${denied}`);
     }
     if (authorized && !authorized()) throw new Error("Local Inspector authorization expired");
-    this.store.startRepositoryWorkload(request, !this.injected);
+    this.store.startRepositoryWorkload(request, !this.injected, priorReads);
     const cancel = new AbortController();
     const signal = AbortSignal.any([shutdown, cancel.signal, AbortSignal.timeout(Math.max(1, input.deadline - Date.now()))]);
     const timer = setInterval(() => {
@@ -368,9 +372,8 @@ export class RepositoryReview {
       }
       signal.throwIfAborted();
       if (!terminal || !this.current(id)) throw new Error("No current terminal repository verdict");
-      if (request.accounting.purpose === "inspector_review") {
-        reportInspectorSpend(request.execution, terminal.result, request.workloadId);
-      }
+      reportRepositorySpend(request.execution, terminal.result, request.workloadId,
+        request.accounting.purpose === "inspector_review" ? "inspector:review" : "workflow:persona", spendContext);
       if (terminal.result.status === "failed") {
         errorCode = terminal.result.code;
         if (errorCode === "live_run_draining") throw new LiveRunDraining();
@@ -607,11 +610,15 @@ function repositoryReviewFlag(purpose: string) {
   return purpose === "inspector_review" ? LOCAL_INSPECTOR_FLAG_ID : PERSONA_REPOSITORY_ACCESS_FLAG_ID;
 }
 
-export function reportInspectorSpend(
+/** Report what one finished repository workload spent, for a judge or Local Inspector. */
+export function reportRepositorySpend(
   execution: PersonaWorkloadRequest["execution"],
   result: Extract<PersonaWorkloadEvent, { type: "terminal" }>["result"],
   fallbackRunId?: string,
+  role: LlmSpendRole = "inspector:review",
+  spendContext?: LlmSpendContext,
 ) {
+  const context = spendContextOf({ spendContext, effort: execution.effort, model: execution.model });
   const { usage, providerRunId } = result;
   if (!usage) return;
   if (execution.provider === "gemini") {
@@ -631,10 +638,11 @@ export function reportInspectorSpend(
       usage.long_context_cache_creation_input_tokens !== undefined;
     const actualModel = result.actualModel?.trim();
     const report: LlmSpendReport = {
-      role: "inspector:review",
+      role,
       runner: "gemini",
       runId,
       ts: Date.now(),
+      ...context,
       models: [{
         // Preserve unidentified executed models as "unknown" rather than attributing usage
         // to an unavailable configured model that never ran.
@@ -666,7 +674,7 @@ export function reportInspectorSpend(
   };
   if (!tokens) return;
   const report: LlmSpendReport = {
-    role: "inspector:review", runner: execution.provider, runId: providerRunId, ts: Date.now(),
+    role, runner: execution.provider, runId: providerRunId, ts: Date.now(), ...context,
     models: [{
       modelId: execution.model,
       ...tokens,

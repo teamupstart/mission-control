@@ -474,7 +474,8 @@ export function setSdkSessionConversation(id: string, agentSessionId: string, no
 
 /**
  * Record that this session's runtime went away without anybody asking: a driver that ended
- * with no stop, hibernation, handoff or shutdown in progress, or a live row a dead daemon left.
+ * with no stop, hibernation, handoff or shutdown in progress, a live row a dead daemon left, or a
+ * restore that was refused.
  * Durable, so a resident a previous daemon run left recoverable is still recognised. The first
  * mark is kept. Adoption clears it (`upsertSdkSession`), and so does `clearSdkSessionUnexpectedEnd`.
  */

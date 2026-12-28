@@ -281,6 +281,23 @@ test("a native attached checkout is polled on the branch the agent later created
   );
 });
 
+test("an attached checkout is polled on the branch it is on, not the one it was provisioned on", () => {
+  const f = fixture("renamed-live-branch");
+  const checkout = join(home, "renamed-secondary");
+  execFileSync("git", ["init", "-q", "-b", "feat/renamed", checkout]);
+  const task = f.registry.getTask(f.taskId)!;
+  const branchOf = () => f.registry.extraRepoPrPollTargets().find((item) => item.taskId === f.taskId)?.branch;
+  f.registry.upsertTask({
+    ...task,
+    extraRepos: [entry({ worktreePath: checkout, branch: "harness/rename-abc123", provider: "mission", worktreeLeaseId: "lease-renamed" })],
+  });
+  assert.equal(branchOf(), "feat/renamed");
+
+  execFileSync("git", ["-C", checkout, "-c", "user.name=F", "-c", "user.email=f@example.com", "commit", "-q", "--allow-empty", "-m", "x"]);
+  execFileSync("git", ["-C", checkout, "checkout", "-q", "--detach"]);
+  assert.equal(branchOf(), "harness/rename-abc123", "a rebase detaches the checkout and leaves the recorded branch to ask about");
+});
+
 test("a single-repo session contributes no attached-repo targets at all", () => {
   const f = fixture("single", []);
   assert.deepEqual(

@@ -12,6 +12,9 @@ import { WorkflowRunContent } from "../src/web/components/WorkflowRunCard.tsx";
 import { LADDER_NODE, attempt, ladderDetail } from "./helpers/workflow-ladder.ts";
 import { withWorkflowRecovery } from "./helpers/workflow-recovery.ts";
 import { mkSession } from "./helpers/session-fixture.ts";
+import { StageLedger, stageTone } from "../src/web/components/WorkflowStageLedger.tsx";
+import type { WorkflowAttentionMove } from "../src/shared/workflow-recovery-moves.ts";
+import type { WorkflowLedgerMember, WorkflowStageLedger } from "../src/shared/workflow-stage-ledger.ts";
 
 for (const [need, status, phase, labels] of [
   ["hard", "blocked", "delivery_uncertain", ["Mark delivered", "Discard and send new round"]],
@@ -68,9 +71,10 @@ test("Stage ledger shows the failed judge and removes the legacy skip from dashb
   const html = renderToStaticMarkup(<WorkflowRunContent item={item} subject={{ name: "Review session", colorId: null }}
     moves={moves} ledger={ledger} onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
   assert.match(html, /Stage progress.*Test Evidence Auditor.*Changes requested.*Failure evidence/s);
-  assert.match(html, /More/);
+  assert.doesNotMatch(html, />More</);
   assert.doesNotMatch(html, /Skip judge|data-dialog-default/);
-  assert.doesNotMatch(html, /Judge needs a repair decision/);
+  assert.match(html, /Why this run stopped.*Judge needs a repair decision.*Needs a decision.*Stage progress/s, "the stop leads the card");
+  assert.match(html, /aria-current="step"/);
 });
 
 test("Stage evidence keeps a separate delivery stop cause when detail is ready or unavailable", () => {
@@ -141,7 +145,7 @@ test("The selected ledger default starts the next round and carries the shown st
   const ledger = workflowStageLedger(detail, { redact: String, readArtifact: () => ({ state: "unavailable" }) })!;
   const html = renderToStaticMarkup(<WorkflowRunContent item={item} subject={{ name: "Review session", colorId: null }}
     moves={moves} ledger={ledger} onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
-  assert.match(html, /<footer[^>]*>.*Open run.*aria-keyshortcuts="Meta\+Enter Control\+Enter"[^>]*>Start next round<\/button>.*<\/footer>/s);
+  assert.match(html, /Why this run stopped.*aria-keyshortcuts="Meta\+Enter Control\+Enter"[^>]*>Start next round.*Open run.*Dismiss.*Stage progress/s);
   assert.equal(html.match(/btn-primary/g)?.length, 1);
 });
 
@@ -237,3 +241,176 @@ for (const { reason, scenario, change } of unavailabilityCases) {
     assert.ok(stageLedgerText(headless).some(line => line.value === message));
   });
 }
+
+test("the repair budget counts repairs, not rounds, and marks a spent budget", () => {
+  const detail = ladderDetail("changes");
+  detail.summary.attention = { need: "hard", since: 1, cause: "out of rounds", stopKey: "budget" };
+  const session = mkSession({ state: "idle" });
+  detail.summary.sessionId = session.id;
+  const render = (round: number, maxRepairRounds: number) => {
+    Object.assign(detail.summary, { round, maxRepairRounds });
+    const [item] = foldAttention({ sessions: [session], ensembles: [], reviews: [], workflowRuns: [detail.summary] }).items;
+    assert.ok(item?.kind === "workflow_run");
+    return renderToStaticMarkup(<WorkflowRunContent item={item} subject={{ name: session.name, colorId: null }}
+      moves={[]} onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
+  };
+  for (const [round, max, words, marks, spent] of [
+    [1, 5, "0 of 5 repairs used", 0, false],
+    [4, 3, "3 of 3 repairs used", 3, true],
+    [2, 1, "1 of 1 repair used", 1, true],
+  ] as const) {
+    const html = render(round, max);
+    assert.ok(html.includes(`<strong>Round ${round}</strong>`) && html.includes(words), words);
+    assert.equal(html.match(/class="is-used"/g)?.length ?? 0, marks);
+    assert.equal(html.includes("is-spent"), spent);
+  }
+});
+
+test("a stage bar takes the tone of what still needs attention in it", () => {
+  const tone = (...tones: Parameters<typeof stageTone>[0][number]["tone"][]) => stageTone(tones.map(value => ({ tone: value })));
+  assert.equal(tone("passed", "failed", "waiting"), "failed");
+  assert.equal(tone("passed", "running"), "running");
+  assert.equal(tone("passed", "waiting"), "waiting");
+  assert.equal(tone("passed", "skipped"), "passed");
+  assert.equal(tone("skipped"), "skipped");
+  assert.equal(tone(), "waiting");
+});
+
+test("only a single plain recovery move is the solid button, and it takes no shortcut", () => {
+  const detail = ladderDetail("changes");
+  detail.summary.attention = { need: "hard", since: 1, cause: "Stopped", stopKey: "lone" };
+  const session = mkSession({ state: "idle" });
+  detail.summary.sessionId = session.id;
+  const [item] = foldAttention({ sessions: [session], ensembles: [], reviews: [], workflowRuns: [detail.summary] }).items;
+  assert.ok(item?.kind === "workflow_run");
+  const ledger = workflowStageLedger(detail, { redact: String, readArtifact: () => ({ state: "unavailable" }) })!;
+  const move = (id: string, over: Partial<WorkflowAttentionMove> = {}): WorkflowAttentionMove =>
+    ({ id, label: `Move ${id}`, request: null, input: null, link: null, mode: "session", ...over });
+  const retry = move("retry");
+  const link = move("trust", { link: "#/settings/trust" });
+  const evidence = move("fresh", { input: "evidence-packet" });
+  const publish = move("cancel-and-publish");
+  const next = move("next", { label: "Start next round", nextRound: 2 });
+  for (const [name, moves, solid] of [
+    ["one plain move", [retry], ["Move retry"]],
+    ["one grant", [move("grant", { input: "grant-count" })], ["Move grant"]],
+    ["one link", [link], []],
+    ["one evidence packet", [evidence], []],
+    ["cancel and publish alone", [publish], []],
+    ["one plain move beside cancel and publish", [publish, retry], ["Move retry"]],
+    ["two plain moves", [retry, move("continue")], []],
+    ["a plain move beside a link", [retry, link], []],
+    ["a next round alone", [next], ["Start next round"]],
+    ["a next round beside one plain move", [retry, next], ["Start next round"]],
+  ] satisfies [string, WorkflowAttentionMove[], string[]][]) {
+    const html = renderToStaticMarkup(<WorkflowRunContent item={item} subject={{ name: session.name, colorId: null }}
+      moves={moves} ledger={ledger} onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
+    const primary = [...html.matchAll(/<(?:button|a)[^>]*class="[^"]*btn-primary[^"]*"[^>]*>([^<]*)</g)].map(match => match[1]!.trim());
+    assert.deepEqual(primary, solid, name);
+    // Cmd+Enter belongs to the next round, never to a move that only looks like the way forward.
+    assert.equal(html.includes("aria-keyshortcuts"), moves.includes(next), name);
+  }
+  // Cancel and publish sits among the moves, with or without the ledger, and never becomes the solid one.
+  const plain = renderToStaticMarkup(<WorkflowRunContent item={item} subject={{ name: session.name, colorId: null }}
+    moves={[publish]} onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
+  assert.match(plain, /class="btn"[^>]*>Move cancel-and-publish</);
+  assert.doesNotMatch(plain, /btn-primary/);
+});
+
+test("every action sits in the stop panel, in one order, with the default first", () => {
+  const detail = ladderDetail("changes");
+  detail.summary.attention = { need: "hard", since: 1, cause: "Stopped", stopKey: "order" };
+  const session = mkSession({ state: "idle" });
+  detail.summary.sessionId = session.id;
+  const [item] = foldAttention({ sessions: [session], ensembles: [], reviews: [], workflowRuns: [detail.summary] }).items;
+  assert.ok(item?.kind === "workflow_run");
+  const ledger = workflowStageLedger(detail, { redact: String, readArtifact: () => ({ state: "unavailable" }) })!;
+  const move = (id: string, label: string, over: Partial<WorkflowAttentionMove> = {}): WorkflowAttentionMove =>
+    ({ id, label, request: null, input: null, link: null, mode: "session", ...over });
+  const retry = move("retry", "Retry the failed call");
+  const skip = move("skip", "Skip Lint and rerun", { skipStage: { nodeId: LADDER_NODE.evidence, round: 2 }, explanation: "Reduced coverage." });
+  const cancel = move("cancel-and-publish", "Cancel and open PR");
+  const next = move("next", "Start next round", { nextRound: 2, explanation: "Spends one repair round." });
+  const message = (kind: "continue" | "push", label: string) => move(kind, label, { explanation: `Asks for ${kind}.` });
+  const render = (moves: WorkflowAttentionMove[], evidence: typeof ledger | "loading" | undefined) => renderToStaticMarkup(
+    <WorkflowRunContent item={item} subject={{ name: session.name, colorId: null }} moves={moves} ledger={evidence}
+      onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}}
+      rules={{ onRemindLater: async () => null, onShowNow: async () => null }} />);
+  const buttons = (html: string) => [...html.matchAll(/<button[^>]*>([^<]*)/g)].map(match => match[1]!.trim());
+  const aside = ["Open run", "Remind me later ▾", "Dismiss"];
+
+  // The daemon's order does not matter: the default leads and ending the review comes last.
+  const busy = render([cancel, skip, retry, next], ledger);
+  assert.deepEqual(buttons(busy), ["Start next round", "Retry the failed call", "Skip Lint and rerun", "Cancel and open PR", ...aside]);
+  const [panel, below] = busy.split('aria-label="Stage progress"');
+  assert.equal(buttons(panel!).length, 7);
+  assert.deepEqual(buttons(below!), []);
+  // The cost of a one-click skip is printed, not left to a tooltip.
+  assert.match(panel!, /<strong>Skip Lint and rerun:<\/strong> Reduced coverage\./);
+
+  // So is ending the review, whatever its label sounds like and with or without the ledger.
+  for (const label of ["Cancel and open PR", "Tell it to open a PR"]) {
+    for (const evidence of [ledger, undefined]) {
+      const html = render([retry, { ...cancel, label }], evidence);
+      assert.ok(html.includes(`<strong>${label}:</strong> Ends workflow review and hands publication to the session.</p>`), label);
+    }
+  }
+  assert.doesNotMatch(render([{ ...cancel, label: "Cancel run" }], ledger), /hands publication/);
+
+  assert.deepEqual(buttons(render([cancel, retry], undefined)), ["Retry the failed call", "Cancel and open PR", ...aside]);
+  // While details load, what does not depend on them stays in reach.
+  assert.deepEqual(buttons(render([], "loading")), aside);
+
+  // A lone message to the session says what it will do; two equal choices have no default to explain.
+  assert.match(render([message("continue", "Continue")], ledger), /<p>Asks for continue\.<\/p>/);
+  assert.doesNotMatch(render([message("continue", "Continue"), message("push", "Tell it to push")], ledger), /<p>Asks for/);
+});
+
+test("the ledger lists failures and offered skips in full and folds the rest by tone, in a fixed order", () => {
+  const member = (name: string, tone: WorkflowLedgerMember["tone"], over: Partial<WorkflowLedgerMember> = {}): WorkflowLedgerMember => ({
+    nodeId: name, name, status: `${name} status`, tone, attempt: null, slot: null, workingDirectory: null,
+    carriedFrom: null, sourceSubmissionId: null, skipReason: null, failure: null, ...over,
+  });
+  const ledger: WorkflowStageLedger = {
+    stopKey: "folds", revision: 1, phase: "persona_review", cause: "Stopped", repository: null, exclusions: [],
+    progress: { completed: 1, total: 2, current: 1 },
+    stages: [
+      { name: "Checks", status: "All passed", members: [member("Lint", "passed"), member("Types", "passed")] },
+      { name: "Judges", status: "Blocked", members: [
+        member("Later", "waiting"), member("Off", "skipped"), member("Held", "stopped"), member("Active", "running"),
+        member("Broken", "failed", { failure: {
+          reason: "judge_finding", description: "Broken found a gap", nextStep: "Close the gap", timeoutMs: null, exitCode: null, verdict: "fail",
+          attribution: "current_attempt", evidence: { state: "unavailable", excerpt: null, truncated: false }, artifacts: [],
+        } }),
+        // No failure of its own: only the offered skip keeps it out of a fold.
+        member("Optional", "stopped"),
+      ] },
+    ],
+    unplaced: [member("Detached", "passed")],
+  };
+  const skip: WorkflowAttentionMove = { id: "skip", label: "Skip Optional and rerun", request: null, input: null, link: null,
+    mode: "session", skipStage: { nodeId: "Optional", round: 2 }, explanation: "Skips Optional" };
+  const render = (moves: WorkflowAttentionMove[]) => {
+    const html = renderToStaticMarkup(<StageLedger ledger={ledger} budget={null} skips={moves} />);
+    assert.doesNotMatch(html, /<button/, "the stage ledger offers no action of its own");
+    const text = (part: string) => part.replace(/<span[^>]*class="tt-desc"[^>]*>[^<]*<\/span>/g, "").replace(/<[^>]+>/g, "");
+    const folds = [...html.matchAll(/<details class="workflow-fold"><summary[^>]*>(.*?)<\/summary>.*?<ul>(.*?)<\/ul><\/details>/gs)];
+    return {
+      findings: [.../<ul class="workflow-findings">.*?(?=<details class="workflow-fold")/s.exec(html)![0]
+        .matchAll(/<div class="workflow-finding-head">.*?<strong>([^<]+)<\/strong>/gs)].map(match => match[1]),
+      folds: folds.map(([, summary]) => text(summary!)),
+      folded: folds.map(([, , list]) => [...list!.matchAll(/<li>/g)].length),
+      open: /<details[^>]* open/.test(html),
+    };
+  };
+  assert.deepEqual(render([skip]), {
+    findings: ["Broken", "Optional"],
+    folds: ["1 runningActive", "1 stoppedHeld", "3 passedLint, Types, Detached", "1 skippedOff", "1 waitingLater"],
+    folded: [1, 1, 3, 1, 1],
+    open: false,
+  });
+  // Without the offer, the same member folds with its tone.
+  const without = render([]);
+  assert.deepEqual(without.findings, ["Broken"]);
+  assert.equal(without.folds[1], "2 stoppedHeld, Optional");
+});

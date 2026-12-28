@@ -1180,6 +1180,12 @@ export const VOICE_DRAINING_REVISIONS_HEADER = "x-voice-draining-revisions";
  * discards every released capture not in `x-voice-draining-revisions`, direct holds included.
  */
 export const VOICE_STOP_LISTENING_HEADER = "x-voice-stop-listening";
+/**
+ * Directive response header (`speaker` or `grant`) when capture or `localHold` is withheld outside
+ * muted/off: `speaker` when a pending or active spoken reply holds the speaker (even while `speak`
+ * is deferred for `capturePausePending`), and `grant` otherwise.
+ */
+export const VOICE_REVOKE_REASON_HEADER = "x-voice-revoke-reason";
 /** Directive request header: how many captures still hold dictation the daemon has not received. */
 export const VOICE_DICTATION_OPEN_HEADER = "x-voice-dictation-open";
 /** Directive request header: the sequence of that observation, so an older one never replaces a newer. */
@@ -1189,6 +1195,24 @@ export const VOICE_DICTATION_SEQ_HEADER = "x-voice-dictation-seq";
  * listener that stops reporting cannot hold speech back for longer.
  */
 export const VOICE_DICTATION_HANDOFF_GRACE_MS = 30_000;
+/**
+ * Brief grace window after push-to-talk dictation settles (when no Cancel window or routing
+ * resolution is active) before queued spoken replies hand off, so rapid back-to-back holds
+ * are not interrupted by queued speech.
+ */
+export const VOICE_POST_DICTATION_GRACE_MS = 700;
+/**
+ * Request header beside the two above: how many Always-on phrases the operator has begun that the
+ * daemon has not received. It shares their sequence. Absent from a listener that does not report it.
+ */
+export const VOICE_SPEECH_OPEN_HEADER = "x-voice-speech-open";
+/**
+ * The longest one spoken reply waits, in total, for Always-on speech to settle. Counted once from
+ * when speech first held that reply back, so background noise cannot keep a reply from playing.
+ */
+export const VOICE_ALWAYS_ON_SPEECH_WAIT_MS = 30_000;
+/** Utterance request header, `1` on a phrase the listener ended because a reply took the speaker. */
+export const VOICE_CUT_OFF_HEADER = "x-voice-cut-off";
 export const VoiceListenerIdSchema = z.uuid();
 
 /** The values macOS reports for a media permission, which a Linux listener can also name. */

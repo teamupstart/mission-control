@@ -24,7 +24,7 @@ import { Hono } from "hono";
 import { act, app, applyFeatureFlagIntent, capture, cards, home, listenerId, post, readHeard, registry, token, utterancePath, voiceStateStore as store } from "./helpers/voice-http.ts";
 import { VoiceStateStore } from "../src/server/voice/state.ts";
 import { registerVoiceRoutes } from "../src/server/voice/routes.ts";
-import { VOICE_CONFIG_DEFAULTS, VOICE_HELLO_LAPSE_MS, VOICE_LISTENER_PROTOCOL_VERSION, VOICE_LOCAL_HOLDS_FLAG, VOICE_MODEL_STATE_NONE, VoiceShellReportSchema } from "../src/shared/voice.ts";
+import { VOICE_CONFIG_DEFAULTS, VOICE_HELLO_LAPSE_MS, VOICE_LISTENER_PROTOCOL_VERSION, VOICE_LOCAL_HOLDS_FLAG, VOICE_MODEL_STATE_NONE, VOICE_REVOKE_REASON_HEADER, VoiceShellReportSchema } from "../src/shared/voice.ts";
 import {
   VOICE_INSTANCE_HEADER, VOICE_SPEECH_CONFIRM_LIMIT_MS, VOICE_SPEECH_DEFAULT_NEURAL,
   VOICE_SPEECH_START_LIMIT_MS, VOICE_SPEECH_SYSTEM_LIMIT_MS,
@@ -50,8 +50,7 @@ const audition = async () => (await (await post("/api/voice/speech/audition")).j
 const toggle = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled });
 
 /** A fake process owns capture and speech through separate headers. Its successor may own neither. */
-function player(owner: string = listenerId, server = app) {
-  const supervisor = fixtureVoiceSupervisor(owner === listenerId ? "shell" : "dev");
+function player(owner: string = listenerId, server = app, supervisor = fixtureVoiceSupervisor(owner === listenerId ? "shell" : "dev")) {
   const { instance } = supervisor;
   const base = { host: "localhost", "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": owner };
   const urls: string[] = [];
@@ -91,17 +90,16 @@ async function expectReplacementCapture(server = app) {
   assert.equal((await replacement.poll()).capture, true);
 }
 
-function deferredVerifierServer(t: TestContext) {
+function deferredVerifierServer(t: TestContext, restoreEnv = process.env) {
   const { port1: daemonPort, port2: shellPort } = new MessageChannel();
   const server = new Hono();
   // Route registration captures the private port that Electron supplies in a utility process.
   Object.assign(process, { parentPort: daemonPort });
   try { registerVoiceRoutes(server, store); }
   finally { Reflect.deleteProperty(process, "parentPort"); }
-  const originalEnv = process.env;
-  process.env = { ...originalEnv, MISSION_VOICE_DESKTOP_VERIFIER: "1" };
+  process.env = { ...process.env, MISSION_VOICE_DESKTOP_VERIFIER: "1" };
   delete process.env.MISSION_VOICE_SHELL_PUBLIC_KEY;
-  t.after(() => { process.env = originalEnv; shellPort.close(); daemonPort.close(); });
+  t.after(() => { process.env = restoreEnv; shellPort.close(); daemonPort.close(); });
   return { server, shellPort };
 }
 
@@ -678,6 +676,61 @@ test("delayed utterances are logged within the playback history window and disca
   assert.equal((await (await send(Date.now(), "Steve fresh capture")).json()).accepted, true);
 });
 
+test("an Always-on phrase finished before a reply is routed once, and one the reply cut off waits in Recently heard", async t => {
+  let now = Date.now();
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
+  t.mock.method(performance, "now", Date.now);
+  t.mock.method(store, "hostNowUs", () => Date.now() * 1000);
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { warnings.push(line); });
+  const tick = (ms: number) => { t.mock.timers.tick(ms); now += ms; };
+  const holder = player();
+  await holder.announce(); await holder.hello();
+  const grant = (await holder.poll()).captureRevision as string;
+  tick(5000);
+  const finished = { start: now - 3000, end: now - 500 };
+  const running = { start: now - 400, end: now };
+  const report = (open: number, seq: number) => app.request("/voice/listener/dictation", { method: "POST",
+    headers: { host: "localhost", "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": listenerId, "x-voice-speech-open": String(open) },
+    body: JSON.stringify({ open: 0, seq }) });
+  assert.equal((await report(2, 1)).status, 200);
+  const response = await post("/api/voice/speech/audition");
+  assert.equal(response.status, 200);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(store.speech.live?.state, "preparing", "the reply waits for both phrases");
+  assert.equal((await holder.poll()).capture, true);
+  for (let i = 0; i < 6; i++) {
+    tick(5000);
+    await holder.hello(); // The listener's heartbeat.
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(store.speech.live?.state, "ready", "and starts at its bound");
+  const paused = await holder.request("/voice/listener/directive");
+  assert.equal(paused.headers.get("x-voice-draining-revisions"), grant, "the listener is told to finish what it holds");
+  assert.equal((await paused.json()).capture, false);
+
+  // Speech longer than the wait: one phrase ended before the handoff, the other had not.
+  finished.start += 20_000; finished.end += 20_000; running.start += 20_000; running.end = now;
+  const send = (text: string, phrase: { start: number; end: number }, cutOff = false, id: string = crypto.randomUUID()) => app.request(
+    "/voice/utterances?revision=" + grant, { method: "POST", headers: { host: "localhost", "content-type": "application/json",
+      "x-harness-token": token, "x-voice-listener-id": listenerId, "x-voice-capture-start-host-us": String(phrase.start * 1000),
+      "x-voice-speech-start-host-us": String(phrase.start * 1000), "x-voice-capture-end-host-ms": String(phrase.end),
+      ...(cutOff && { "x-voice-cut-off": "1" }) }, body: JSON.stringify({ ...capture(text, id), capturedAt: phrase.start }) });
+  assert.deepEqual(await (await send("Steve check the build", finished)).json(), { accepted: true });
+  const [routed] = await readHeard();
+  assert.deepEqual([routed?.text, routed?.outcome, routed?.matchedName], ["Steve check the build", "pending", "Steve"]);
+  const id = crypto.randomUUID();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual(await (await send("Steve delete the", running, true, id)).json(), { accepted: false });
+  }
+  const heard = await readHeard();
+  assert.deepEqual(heard.filter(entry => entry.id === id).map(entry => [entry.text, entry.outcome, entry.rule, entry.matchedName, entry.detail]),
+    [["Steve delete the", "ignored", "cut-off", null, "Not sent: a spoken reply started before you finished. Say “send that to” and a name to resend it."]]);
+  assert.equal(cards.filter(card => card.id === id).length, 0, "half a sentence never becomes a message");
+  assert.equal(warnings.filter(line => line === `[voice] kept an Always-on phrase a spoken reply cut off revision=${grant}`).length, 1);
+  assert.doesNotMatch(warnings.join("\n"), /check the build|delete the/u);
+});
+
 test("a fresh capture grant accepts the release millisecond while a delayed playback revision is ignored", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
   t.mock.method(performance, "now", Date.now);
@@ -752,6 +805,7 @@ test("after restart a surviving player regains eligibility by replaying its sign
 
 test("restart rejects buffered playback frames under a missing, old, or freshly supplied revision", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  t.mock.method(performance, "now", Date.now);
   const holder = player();
   await holder.announce(); await holder.hello();
   const id = await audition();
@@ -775,6 +829,7 @@ test("restart rejects buffered playback frames under a missing, old, or freshly 
 
 test("after recovered silence the first authorized capture response sets the restart cutoff at its delayed poll", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  t.mock.method(performance, "now", Date.now);
   const holder = player(), other = player(crypto.randomUUID());
   await holder.announce(); await holder.hello();
   const id = await audition();
@@ -2401,6 +2456,8 @@ test("a late start or a stop before pickup waits for the holder; muting stops As
     assert.deepEqual((await p.poll()).speak, { id: ask.id, stop: true });
     await p.event(ask.id, "ended");
     assert.equal(ask.state, "stopped");
+    // The picked message counts down, and no line is spoken while it can still be cancelled by voice.
+    if (action === "pick") assert.equal((await act(words.id, "cancel")).status, 200);
   }
   assert.equal(resolving.mock.callCount(), 3, "each card considered warm-up upon entering resolving");
   assert.equal(store.speech.open("ask", "Muted?", "muted")?.state, "failed");
@@ -2814,4 +2871,320 @@ test("recovery remains closed when neither ledger repair nor supervisor enumerat
   assert.equal((await peer.report("exited")).status, 200);
   assert.equal((await p.poll()).capture, true);
   rmSync(supervised, { recursive: true }); rmSync(ledger, { recursive: true });
+});
+
+for (const takeover of [false, true]) test(takeover
+  ? "uninstall hands a pending PID-less signed exit to the app and restores push-to-talk and playback"
+  : "a service recovers a PID-less signed exit before allowing push-to-talk and supervised playback", {
+  skip: process.platform !== "darwin", timeout: 15_000,
+}, async t => {
+  const { MacListenerSupervisor } = await import("../src/server/voice/macos-supervisor.ts");
+  const { serveServiceVerifier } = await import("../src/server/voice/service-verifier.ts");
+  const { sendServiceVerifier } = await import("../src/main/voice-connection.ts");
+  const key = generateKeyPairSync("ed25519").privateKey;
+  const signer = createVoiceSupervisor("shell", key);
+  const original = process.env;
+  process.env = { ...original };
+  delete process.env.MISSION_VOICE_SHELL_PUBLIC_KEY;
+  t.after(() => { process.env = original; });
+  let trusted = false;
+  const channel = await serveServiceVerifier(() => trusted);
+  t.after(() => channel.close());
+  const issuer = newFixtureSupervisor("shell", key);
+  const instance = issuer.newInstance();
+  const peer = player(listenerId, app, { ...fixtureVoiceSupervisor(), instance,
+    proof: (state, subject = instance) => issuer.proof(subject, state) });
+  const slot = join(supervised, "shell.json");
+  const helper = join(home, "missing-" + crypto.randomUUID());
+  const first = new MacListenerSupervisor(home, "shell", signer, helper, async (instance, state, proof) => {
+    assert.equal((await peer.report(state, instance, proof)).status, 403);
+    throw new Error("lost start response");
+  });
+  try { await assert.rejects(first.start({}), /lost start response/); }
+  finally { await first.close(); }
+  const record = JSON.parse(readFileSync(slot, "utf8"));
+  assert.equal(record.pid, undefined);
+  assert.equal(readdirSync(retirementDirectory(home)).length, 1);
+  const verifier = signer.daemonEnv.MISSION_VOICE_SHELL_PUBLIC_KEY!;
+  assert.equal(await sendServiceVerifier(channel.path, verifier), false);
+  assert.equal(process.env.MISSION_VOICE_SHELL_PUBLIC_KEY, undefined);
+  const [pending] = readdirSync(retirementDirectory(home));
+  const exit = JSON.parse(readFileSync(join(retirementDirectory(home), pending!), "utf8"));
+  assert.equal(exit.instance, record.instance);
+  assert.equal((await peer.report("exited", exit.instance, exit.proof)).status, 403);
+  let server = app;
+  if (takeover) {
+    const { installService, launchd, serviceStatus } = await import("../scripts/launchd-service.mjs");
+    const { registerBackgroundServiceRoutes } = await import("../src/server/background-service-routes.ts");
+    const { watchServiceRemoval, serviceRegistered } = await import("../src/main/background-service.ts");
+    const loaded = new Set<string>();
+    const ld = launchd({ run: async ([verb, target, path]) => {
+      const label = (path ?? target)!.split("/").pop()!.replace(/\.plist$/, "");
+      if (verb === "bootstrap") loaded.add(label);
+      if (verb === "bootout") loaded.delete(label);
+      return { code: verb === "print" && !loaded.has(label) ? 113 : 0, stdout: "pid = 4242", stderr: "" };
+    } });
+    assert.ok((await installService({ home, ld, executable: process.execPath, appRoot: home, stateDir: home })).ok);
+    const service = new Hono();
+    const queue: Array<() => Promise<unknown>> = [];
+    registerBackgroundServiceRoutes(service, { home, ld, env: { HOME: home, MISSION_HOME: home }, defer: work => queue.push(work) });
+    let owned: Hono | undefined;
+    const stop = watchServiceRemoval({ registered: () => serviceRegistered(home), intervalMs: 5,
+      takeOver: async () => {
+        if ((await serviceStatus({ home, ld })).state !== "not-installed") return false;
+        store.reset();
+        // Both teardown hooks must restore the pre-service verifier.
+        const { server, shellPort } = deferredVerifierServer(t, original);
+        shellPort.on("message", ask => shellPort.postMessage({ data: { ...ask, key: verifier } }));
+        owned = server;
+        return true;
+      } });
+    t.after(stop);
+    const response = await service.request("/api/service/uninstall", { method: "POST",
+      headers: { "content-type": "application/json" }, body: "{}" });
+    assert.equal(response.status, 200);
+    assert.equal(loaded.size, 2);
+    assert.deepEqual(readdirSync(retirementDirectory(home)), [pending]);
+    await queue.shift()!();
+    await t.waitFor(() => assert.ok(owned));
+    server = owned!;
+    assert.equal(loaded.size, 0);
+    assert.deepEqual(readdirSync(retirementDirectory(home)), [pending]);
+  } else {
+    trusted = true;
+    assert.equal(await sendServiceVerifier(channel.path, verifier), true);
+  }
+  const recipient = player(listenerId, server);
+  assert.equal((await recipient.report("exited", record.instance, "0".repeat(128))).status, 403);
+  const restarted = new MacListenerSupervisor(home, "shell", createVoiceSupervisor("shell", key), helper,
+    async (instance, state, proof) => {
+      assert.equal(instance, record.instance);
+      assert.equal(state, "exited");
+      assert.equal(proof, exit.proof);
+      assert.equal((await recipient.report(state, instance, proof)).status, 200);
+    });
+  try {
+    await restarted.recoverPrevious();
+    await t.waitFor(() => assert.deepEqual(readdirSync(retirementDirectory(home)), []));
+    assert.equal(fs.existsSync(slot), false);
+    assert.equal(store.speech.launchExited(record.instance), true);
+  } finally { await restarted.close(); }
+
+  const { checkVoiceHandoff } = await import("./helpers/voice-handoff.ts");
+  assert.equal((await server.request("/api/voice/config", { method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
+    body: JSON.stringify({ listeningMode: "push-to-talk" }) })).status, 200);
+  await checkVoiceHandoff(server, token, listenerId, instance, issuer.proof(instance, "started"));
+});
+
+test("directive emits x-voice-revoke-reason: speaker while capturePausePending withholds speak, and grant for non-speaker revocation", async t => {
+  const putConfig = async (patch: Record<string, unknown>) => {
+    const res = await app.request("/api/voice/config", {
+      method: "PUT",
+      headers: { host: "localhost", "content-type": "application/json", "sec-fetch-site": "same-origin" },
+      body: JSON.stringify(patch),
+    });
+    assert.equal(res.status, 200);
+  };
+  t.after(() => putConfig({ listeningMode: "always-on", muted: false }));
+  const holder = player();
+  await holder.announce();
+  await holder.hello();
+
+  // While capturing normally, no revoke-reason header is sent.
+  const activeRes = await holder.request("/voice/listener/directive");
+  assert.equal(activeRes.status, 200);
+  assert.equal(activeRes.headers.get(VOICE_REVOKE_REASON_HEADER), null);
+  const active = await activeRes.json() as { revision: string; capture: boolean; speak: unknown };
+  assert.equal(active.capture, true);
+  assert.equal(active.speak, null);
+
+  // Opening a spoken reply holds the speaker while captureGrants keeps capturePausePending=true.
+  const id = await audition();
+  assert.equal(store.capturePausePending, true, "capture pause is still pending before listener acknowledges");
+  const pauseRes = await holder.request("/voice/listener/directive");
+  assert.equal(pauseRes.status, 200);
+  assert.equal(pauseRes.headers.get(VOICE_REVOKE_REASON_HEADER), "speaker",
+    "speaker revoke reason must be explicit even while capturePausePending withholds speak");
+  const paused = await pauseRes.json() as { revision: string; capture: boolean; speak: unknown };
+  assert.equal(paused.capture, false);
+  assert.equal(paused.speak, null, "speak is still withheld until capture pause is acknowledged");
+
+  // After acknowledging the pause revision, speak is delivered and speaker revoke reason stays explicit.
+  const speakRes = await holder.request("/voice/listener/directive?revision=" + encodeURIComponent(paused.revision));
+  assert.equal(speakRes.status, 200);
+  assert.equal(speakRes.headers.get(VOICE_REVOKE_REASON_HEADER), "speaker");
+  const speaking = await speakRes.json() as { revision: string; capture: boolean; speak: { id: string } | null };
+  assert.equal(speaking.capture, false);
+  assert.equal(speaking.speak?.id, id);
+
+  // Finish playback and verify capture resumes with no revoke-reason header.
+  assert.equal((await holder.event(id, "ended")).status, 200);
+  const resumedRes = await holder.request("/voice/listener/directive");
+  assert.equal(resumedRes.headers.get(VOICE_REVOKE_REASON_HEADER), null);
+  assert.equal((await resumedRes.json() as { capture: boolean }).capture, true);
+
+  // Non-speaker revocation (push-to-talk with no registered hotkey / grant) emits grant, not speaker.
+  await putConfig({ listeningMode: "push-to-talk" });
+  const grantRes = await holder.request("/voice/listener/directive");
+  assert.equal(grantRes.status, 200);
+  assert.equal(grantRes.headers.get(VOICE_REVOKE_REASON_HEADER), "grant");
+  assert.equal((await grantRes.json() as { capture: boolean }).capture, false);
+
+  // Muted Always-on emits x-voice-stop-listening: 1 and omits x-voice-revoke-reason.
+  await putConfig({ listeningMode: "always-on", muted: true });
+  const mutedRes = await holder.request("/voice/listener/directive");
+  assert.equal(mutedRes.status, 200);
+  assert.equal(mutedRes.headers.get("x-voice-stop-listening"), "1");
+  assert.equal(mutedRes.headers.get(VOICE_REVOKE_REASON_HEADER), null);
+});
+
+test("HTTP dropped and utterance routes settle unsettled pending releases and preserve pending state across aborted retries", async t => {
+  const putConfig = async (patch: Record<string, unknown>) => {
+    const res = await app.request("/api/voice/config", {
+      method: "PUT",
+      headers: { host: "localhost", "content-type": "application/json", "sec-fetch-site": "same-origin" },
+      body: JSON.stringify(patch),
+    });
+    assert.equal(res.status, 200);
+  };
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_LOCAL_HOLDS_FLAG, enabled: true });
+  await putConfig({ listeningMode: "push-to-talk", muted: false, cancelWindow: { enabled: false } });
+  t.after(async () => {
+    applyFeatureFlagIntent({ kind: "flag", id: VOICE_LOCAL_HOLDS_FLAG, enabled: false });
+    await putConfig({ listeningMode: "always-on", muted: false, cancelWindow: { enabled: true } });
+  });
+
+  const holder = player();
+  await holder.announce();
+  let hostUs = Math.floor(store.hostNowUs());
+  t.mock.method(store, "hostNowUs", () => hostUs);
+  const nextUs = (step = 5_000) => (hostUs += step);
+  const helloRes = await holder.request("/voice/listener/hello", {
+    version: "4.3",
+    backend: "fluidaudio",
+    devices: [],
+    modelLoaded: true,
+    microphone: "granted",
+    speech: { audio: true, systemVoices: [{ id: "sample", name: "Sample", language: "en", quality: "default" }] },
+  });
+  assert.equal(helloRes.status, 200);
+  const shellReport = async (patch: Record<string, unknown> = {}) => {
+    const res = await app.request("/voice/shell-report", {
+      method: "POST",
+      headers: { host: "localhost", "content-type": "application/json", "x-harness-token": token },
+      body: JSON.stringify({
+        reportedAtHostUs: nextUs(1000),
+        callActive: false,
+        pushToTalk: false,
+        pushToTalkSession: store.state().pushToTalkSession,
+        registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
+        capabilities: { hotkey: { available: true, reason: null } },
+        ...patch,
+      }),
+    });
+    assert.equal(res.status, 200);
+  };
+  const armGrant = async () => {
+    const dir = await holder.poll() as { localHold?: { grant: string } };
+    assert.ok(dir.localHold?.grant, "expected an armed direct push-to-talk grant");
+    return dir.localHold.grant;
+  };
+  const finishAudition = async (id: string) => {
+    await holder.pickup();
+    assert.equal((await holder.event(id, "ended")).status, 200);
+  };
+  const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
+
+  await shellReport();
+
+  // 1) POST /voice/listener/dropped settles an unsettled key-up release and resumes a deferred reply.
+  const grant1 = await armGrant();
+  const press1 = nextUs();
+  await shellReport({ pushToTalk: true, pushToTalkPressedAtHostUs: press1 });
+  const release1 = nextUs(10_000);
+  await shellReport({ pushToTalk: false, pushToTalkReleasedAtHostUs: release1 });
+  assert.equal(store.pendingReleaseOpen(), true);
+  const job1 = await audition();
+  await flush();
+  assert.equal(store.speech.live?.state, "preparing", "reply defers while release is unsettled");
+
+  const dropRes = await holder.request(`/voice/listener/dropped?revision=${encodeURIComponent(`${grant1}:${press1}`)}`,
+    { reason: "no-speech", released: true, holdMs: 600, phrases: 0 });
+  assert.equal(dropRes.status, 200);
+  await flush();
+  assert.equal(store.pendingReleaseOpen(), false, "/voice/listener/dropped settles the pending release");
+  assert.equal(store.speech.live?.state, "ready", "deferred reply resumes after /voice/listener/dropped");
+  await finishAudition(job1);
+
+  // 2) POST /voice/utterances settles an unsettled key-up release and resumes a deferred reply.
+  const grant2 = await armGrant();
+  const press2 = nextUs();
+  await shellReport({ pushToTalk: true, pushToTalkPressedAtHostUs: press2 });
+  const release2 = nextUs(10_000);
+  await shellReport({ pushToTalk: false, pushToTalkReleasedAtHostUs: release2 });
+  assert.equal(store.pendingReleaseOpen(), true);
+  const job2 = await audition();
+  await flush();
+  assert.equal(store.speech.live?.state, "preparing");
+
+  const postDirect = (revision: string, pressUs: number, releaseUs: number, body: ReturnType<typeof capture>, signal?: AbortSignal) =>
+    app.request(`/voice/utterances?revision=${encodeURIComponent(revision)}`, {
+      method: "POST",
+      headers: {
+        host: "localhost",
+        "content-type": "application/json",
+        "x-harness-token": token,
+        "x-voice-listener-id": listenerId,
+        "x-voice-local-release-us": String(releaseUs),
+        "x-voice-capture-start-host-us": String(pressUs),
+        "x-voice-capture-end-host-ms": String(Math.floor(releaseUs / 1000)),
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+
+  const utt2Res = await postDirect(`${grant2}:${press2}`, press2, release2, capture("Steve check the build"));
+  assert.equal(utt2Res.status, 200);
+  await flush();
+  assert.equal(store.pendingReleaseOpen(), false, "/voice/utterances settles the pending release");
+  assert.equal(store.speech.live?.state, "ready", "deferred reply resumes after /voice/utterances completes");
+  await finishAudition(job2);
+
+  // 3) An aborted /voice/utterances request triggers allowRetry/retryingRelease, keeping the release
+  //    pending until the retried identical utterance finishes.
+  const grant3 = await armGrant();
+  const press3 = nextUs();
+  await shellReport({ pushToTalk: true, pushToTalkPressedAtHostUs: press3 });
+  const release3 = nextUs(10_000);
+  await shellReport({ pushToTalk: false, pushToTalkReleasedAtHostUs: release3 });
+  assert.equal(store.pendingReleaseOpen(), true);
+  const job3 = await audition();
+  await flush();
+  assert.equal(store.speech.live?.state, "preparing");
+
+  const payload3 = capture("Steve check the build again");
+  const abortController = new AbortController();
+  const resolveMock = t.mock.method(registry.voiceRouter!, "resolveDictation", async () => {
+    // classifyUtterance has returned `released`, but routing has not finished yet: a publish
+    // during focus resolution must not hand off the deferred reply before settlement.
+    assert.equal(store.pendingReleaseOpen(), true, "release stays pending while awaiting focus resolution");
+    store.publish();
+    assert.equal(store.speech.live?.state, "preparing", "publish during focus wait must not hand off deferred reply");
+    abortController.abort();
+    return undefined;
+  }, { times: 1 });
+  const abortedRes = await postDirect(`${grant3}:${press3}`, press3, release3, payload3, abortController.signal);
+  assert.equal(resolveMock.mock.callCount(), 1);
+  assert.deepEqual(await abortedRes.json(), { accepted: false });
+  await flush();
+  assert.equal(store.pendingReleaseOpen(), true, "aborted upload must keep the release pending for its retry");
+  assert.equal(store.speech.live?.state, "preparing", "deferred reply stays deferred while retry is pending");
+
+  // Retrying the identical utterance settles the release and resumes the deferred reply.
+  const retryRes = await postDirect(`${grant3}:${press3}`, press3, release3, payload3);
+  assert.equal(retryRes.status, 200);
+  await flush();
+  assert.equal(store.pendingReleaseOpen(), false, "retried utterance settles the pending release");
+  assert.equal(store.speech.live?.state, "ready", "deferred reply resumes once retried utterance settles");
+  await finishAudition(job3);
 });

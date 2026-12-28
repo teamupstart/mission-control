@@ -76,6 +76,7 @@ import { piManagedRuntimeReady } from "@shared/pi-managed-runtime.ts";
 import { deriveTitle as deriveTaskTitle } from "@shared/title.ts";
 import { isVoicePracticeTask } from "@shared/voice-practice.ts";
 import { WORKTREES_DIR, envVar, voicePracticeAgentPath } from "./config.ts";
+import { deleteUnusedTaskBranch, startTaskBranch, taskBranchName, taskShortId } from "./git/task-branch.ts";
 import { isolatedGitEnvironment } from "./git/worktree-tree.ts";
 import { resolveAgentBin } from "./harness/index.ts";
 import { askChannelContribution, systemPromptAppendArgs } from "./ask-channel.ts";
@@ -138,6 +139,7 @@ import {
   type MissionMcpDescriptor,
   type MissionMcpRequirement,
 } from "./mission-mcp.ts";
+import { guidanceSetupLaunchTools, withGuidanceSetupTools } from "./shaping/guidance/launch-tools.ts";
 import { isSystemResidentTask } from "./residents/store.ts";
 import { PLAN_HTML_SKILL_ID, PLAN_PHASED_SKILL_ID, isPlanTask } from "./plans/prompt.ts";
 import { planSkillsForAgent } from "./plans/skills.ts";
@@ -693,7 +695,7 @@ export class Dispatcher {
       // A system resident's requirement is its own tool list alone (C2), last so nothing is added after it.
       const missionMcp = withSystemResidentTools(
         withOperatorInputTools(
-          kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence, editableIntent),
+          withGuidanceSetupTools(kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence, editableIntent), task.id),
           capabilitiesFor(task.agent).missionTools?.mechanism,
         ),
         task.kind === "resident" && isSystemResidentTask(task.id),
@@ -739,7 +741,7 @@ export class Dispatcher {
 
       // The branch and worktree take the git-safe slug.
       const slug = slugify(task.title);
-      const shortId = taskId.slice(0, 6);
+      const shortId = taskShortId(taskId);
 
       // Resolved BEFORE anything is provisioned, so a caller that named a commit this
       // repository does not have costs nothing but an error - rather than a worktree, a
@@ -2602,7 +2604,11 @@ export class Dispatcher {
       // The intent tools a judged task's launch pre-approves while the preview is on, as the
       // terminal launch's `--allowed-tools` does (`kindMissionMcpRequirement`).
       // Decided with the requirement this launch already carries, so they cannot disagree.
-      preapprovedMissionTools: intentMissionMcpTools(task, missionMcp?.tools.includes("propose_intent_change") === true),
+      // A setup task also pre-approves its guidance setup tools, decided with the same requirement.
+      preapprovedMissionTools: [
+        ...intentMissionMcpTools(task, missionMcp?.tools.includes("propose_intent_change") === true),
+        ...(missionMcp?.tools ?? []).filter((tool) => guidanceSetupLaunchTools(task.id).includes(tool)),
+      ],
       residentMcp,
       extraDirs,
       requiredSkills,
@@ -3559,7 +3565,8 @@ export async function verifyPinnedBase(repoRoot: string, baseSha: string): Promi
 /**
  * Give a task its own isolated tree. Native pooling is the default; a repository whose
  * native policy is disabled or positively refuses an acquisition gets a disposable Git
- * worktree on a fresh `harness/<slug>` branch. An ambiguous native outcome fails closed.
+ * worktree. Either way the tree starts on a fresh `harness/<slug>` branch. An ambiguous native
+ * outcome fails closed.
  *
  * `baseSha` pins the tree's starting point. Absent, the current exact HEAD is captured before
  * either provider runs. Both providers start from that immutable commit, because a member
@@ -3616,7 +3623,9 @@ export async function provisionWorktree(
     if (acquired.outcome === "acquired") {
       return {
         path: acquired.lease.path,
-        branch: await currentBranch(acquired.lease.path),
+        // The allocator grants every slot detached, which is its proof that no earlier task's
+        // branch came with it. The task's own branch is therefore cut here, after the grant.
+        branch: await startTaskBranch(acquired.lease.path, slug, shortId),
         provider: "mission",
         leaseId: acquired.lease.leaseId,
         baseSha: acquired.lease.baseSha,
@@ -3642,10 +3651,9 @@ export async function provisionWorktree(
   // different repositories, so they cannot collide, and one name across the set is what
   // makes the resulting pull requests legible as one piece of work.
   //
-  // This arm is the only one that creates a branch. Native leases are detached, so a set
-  // mixing the two can hold a branch only for its Git fallback repos. The manifest reads the
-  // provisioned branches rather than assuming a shared name.
-  const branch = `harness/${slug}-${shortId}`;
+  // A native lease can land on a numbered name, or stay detached, when this one is taken or
+  // refused there. The manifest reads the provisioned branches rather than assuming one name.
+  const branch = taskBranchName(slug, shortId);
   // A managed return that may still be removing an earlier generation at this exact path owns
   // it until that removal is settled; a new registration here could be mistaken for it. The
   // intent records the canonical path this function returns, so compare that spelling too.
@@ -4044,7 +4052,12 @@ async function teardownOneWorktree(
       beforeReset: beforeReturn ? () => beforeReturn(worktreePath) : undefined,
       beforeLeaseCleanup: beforeLeaseCleanup && (() => beforeLeaseCleanup(worktreePath)),
     });
-    if (released.outcome === "released" || released.outcome === "alreadyReleased") return;
+    if (released.outcome === "released" || released.outcome === "alreadyReleased") {
+      // The return detaches the slot and leaves every branch behind. Drop the starting branch
+      // when the work never used it, so finished tasks do not leave an empty name each.
+      if (task.branch) await deleteUnusedTaskBranch(task.repoRoot, task.branch, task.baseSha);
+      return;
+    }
     throw new Error(`native worktree release ${released.outcome}: ${released.reason}`);
   }
 
@@ -4106,19 +4119,7 @@ async function teardownOneWorktree(
     if (task.provider !== "git" || !task.baseSha || !FULL_SHA.test(task.baseSha)) return;
     const branchBlocked = await beforeReturn?.(worktreePath);
     if (branchBlocked) throw new Error(branchBlocked);
-    const ref = `refs/heads/${task.branch}`;
-    const opts = { env: isolatedGitEnvironment(), timeoutMs: GIT_PREFLIGHT_TIMEOUT_MS };
-    const observed = await run("git", ["-C", task.repoRoot, "for-each-ref",
-      "--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)", ref], opts);
-    if (observed.code !== 0 || observed.outcomeUnknown || observed.overflowed || observed.stderr ||
-        observed.stdout !== `${ref}\0${task.baseSha}\0\0\n`) return;
-    // Compare under Git's ref lock: a tip observed above is not authority to delete a
-    // commit which arrived after that observation. Never follow a substituted symref.
-    // As with `git branch -D`, the worktree check is a snapshot, not a checkout lock.
-    const deleted = await run("git", ["-C", task.repoRoot, "update-ref", "--no-deref", "-d", ref, task.baseSha], opts);
-    if (deleted.code !== 0 || deleted.outcomeUnknown || deleted.overflowed) {
-      console.warn(`[dispatch] could not delete deferred fallback branch ${task.branch}: ${deleted.stderr.trim() || `exit ${deleted.code}`}`);
-    }
+    await deleteUnusedTaskBranch(task.repoRoot, task.branch, task.baseSha);
     return;
   }
   if (!beforeReturn) {
@@ -4352,12 +4353,6 @@ export async function spawnWrappedUniquely(
       launchProcess: retry.backend.axis === "emulator" ? await readLaunchProcess(stateHome) : null };
   }
   throw new TerminalLaunchError(retry.error, retry.outcomeUnknown ?? false);
-}
-
-async function currentBranch(dir: string): Promise<string | null> {
-  const r = await run("git", ["-C", dir, "rev-parse", "--abbrev-ref", "HEAD"]);
-  const b = r.stdout.trim();
-  return r.code === 0 && b && b !== "HEAD" ? b : null;
 }
 
 /**

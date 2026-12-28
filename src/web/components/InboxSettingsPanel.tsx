@@ -188,6 +188,7 @@ export function InboxSettingsPanel({
   const [workflowAlertsError, setWorkflowAlertsError] = useState<string | null>(null);
   const [stallDraft, setStallDraft] = useState<string | null>(null);
   const [stallError, setStallError] = useState<string | null>(null);
+  const replyErrorState = useState<string | null>(null);
   const uiConfig = useUiConfig();
   const flags = useContext(FeatureFlagsContext);
 
@@ -438,6 +439,7 @@ export function InboxSettingsPanel({
           idPrefix="inbox-"
           focusedInbox
           saveError={voiceConfig.error}
+          errorState={replyErrorState}
         />
       ) : (
         <div className="inbox-prereq-notice" role="note">
@@ -491,7 +493,7 @@ export function InboxSettingsPanel({
   if (inboxSettingsHubDrawn(flags)) {
     const failures: { section: InboxSettingsSectionId; error: string | null | undefined }[] = [
       ...visibleCategories.map((category) => ({ section: inboxCategorySection(category), error: categoryErrors[category] })),
-      { section: "read", error: repliesReady ? voiceConfig?.error : null },
+      { section: "read", error: repliesReady ? replyErrorState[0] ?? voiceConfig?.error : null },
       { section: "previews", error: detailError },
       { section: "previews", error: automaticError },
       { section: "workflows", error: stallError },
@@ -558,7 +560,7 @@ export function InboxSettingsPanel({
             automaticSummaries,
             workflowRuns: uiConfig.inbox.workflowRuns,
           })}
-          sectionForAnchor={inboxSectionForAnchor}
+          sectionForAnchor={(anchor) => inboxSectionForAnchor(anchor, flags)}
           jumpAnchor={jumpAnchor}
           jumpRequestId={jumpRequestId}
           // A page draws its own failures beside the control. Everywhere else they are named here, so

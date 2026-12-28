@@ -3,6 +3,7 @@ import { resolveFeatureFlag, type FeatureFlagsConfig } from "@shared/feature-fla
 import { INBOX_CATEGORIES, type InboxCategory } from "@shared/inbox/categories.ts";
 import { INBOX_WRITTEN_DETAIL_LABELS, type InboxWrittenDetail } from "@shared/inbox/written-detail.ts";
 import type { UiConfig } from "@shared/protocol.ts";
+import { settingsControls } from "@shared/settings-controls.ts";
 import type { ReplyFilingMode } from "@shared/voice-replies.ts";
 
 // Settings > Inbox as an overview and four pages (the `inbox-settings-hub` preview): which page
@@ -50,8 +51,12 @@ export const INBOX_SETTINGS_SECTIONS = [
 
 export type InboxSettingsSectionId = (typeof INBOX_SETTINGS_SECTIONS)[number]["id"];
 
-/** The page a deep link must open before its control can be found, or null when no page owns it. */
-export function inboxSectionForAnchor(anchor: string): InboxSettingsSectionId | null {
+/**
+ * The page a deep link must open before its control can be found. Null when no page owns the anchor,
+ * or when these flags do not offer its control, by the same rule Settings search uses.
+ */
+export function inboxSectionForAnchor(anchor: string, flags: FeatureFlagsConfig): InboxSettingsSectionId | null {
+  if (!settingsControls(flags).some((control) => control.anchor === anchor)) return null;
   return INBOX_SETTINGS_SECTIONS.find((section) => (section.anchors as readonly string[]).includes(anchor))?.id ?? null;
 }
 

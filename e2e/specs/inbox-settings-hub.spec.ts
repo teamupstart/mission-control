@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { expect, test } from "../fixtures/test.ts";
 
@@ -211,6 +212,56 @@ test("a save that fails after its page is left is still named, and a bad stall v
   await minutes.press("Tab");
   await expect(page.getByRole("alert").filter({ hasText: "Enter a whole number from 5 to 240." })).toBeVisible();
   expect((await savedInbox(daemon.baseURL)).workflowRuns.stallMinutes).toBe(15);
+});
+
+test("a reply unmute or retention value refused on its page is still named after leaving it", async ({ dashboard: page, daemon }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  for (const flag of ["voice", "voice-spoken-replies", "voice-inbox-replies"]) await setFeatureFlag(daemon.baseURL, flag, true);
+  // The daemon reads its muted speakers when it starts.
+  withDaemonDb(daemon, (db) => db.prepare("INSERT INTO reply_mutes (source_key, author_name, muted_at) VALUES (?, ?, ?)")
+    .run("fixture-finch", "Finch", Date.now()));
+  await daemon.crash();
+  await daemon.restart();
+  await openHub(page, daemon.baseURL);
+  await card(page, "Replies & reports").click();
+
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/voice/replies/mutes/**", async (route) => {
+    await held;
+    await route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"Could not unmute Finch."}' });
+  });
+  await page.getByRole("button", { name: "Unmute Finch's replies" }).click();
+  await tab(page, "Previews & summaries").click();
+  release();
+  const elsewhere = page.getByRole("alert").filter({ hasText: "Replies & reports: Could not unmute Finch." });
+  await expect(elsewhere).toBeVisible();
+  await shoot(page, "12-failed-unmute");
+  await tab(page, "Replies & reports").click();
+  await expect(elsewhere).toHaveCount(0);
+  await expect(page.getByRole("alert").filter({ hasText: /^Could not unmute Finch\.$/ })).toHaveCount(1);
+
+  // Clicking away commits the field, so the refusal arrives as its page closes.
+  await page.getByLabel("Keep replies for (days)").fill("99");
+  await tab(page, "Previews & summaries").click();
+  await expect(page.getByRole("alert").filter({ hasText: "Replies & reports: Keep replies for a whole number of days" })).toBeVisible();
+});
+
+test("a link to a control that is not offered stays on the overview", async ({ dashboard: page, daemon }) => {
+  await setFeatureFlag(daemon.baseURL, "inbox-title-bar", false);
+  await openHub(page, daemon.baseURL);
+  // Both pages exist, but with the title bar off neither draws the control the link names.
+  for (const anchor of ["inbox/replies", "inbox/workflow-stall"]) {
+    await page.goto(`${daemon.baseURL}/#/settings/inbox?anchor=${anchor}`);
+    await expect(page).toHaveURL(/#\/settings\/inbox$/);
+    await expect(overview(page).getByRole("button")).toHaveCount(3);
+  }
+  // A control that is offered still opens its page, and the page still explains the missing filters.
+  await page.goto(`${daemon.baseURL}/#/settings/inbox?anchor=inbox/workflow-alerts`);
+  await expect(tab(page, "Workflow runs")).toHaveAttribute("aria-selected", "true");
+  await tab(page, "Replies & reports").click();
+  await expect(page.getByRole("checkbox", { name: "Agent reports are listed in the inbox" })).toBeVisible();
+  await expect(page.getByText("silences notifications and hides that author's reports from the Inbox.")).toBeVisible();
 });
 
 test("the overview and pages fit a narrow window", async ({ dashboard: page, daemon }) => {

@@ -20,6 +20,7 @@ import {
 import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 
 const HUB = { "inbox-settings-hub": true, "workflow-inbox-cards": true };
+const ALL_ON: FeatureFlagsConfig = { enableAll: true, overrides: {} };
 const flags = (overrides: Record<string, boolean> = {}): FeatureFlagsConfig =>
   ({ enableAll: false, overrides: { ...HUB, ...overrides } });
 
@@ -56,12 +57,12 @@ test("every Inbox control anchor lives on exactly one page", () => {
   assert.equal(new Set(owned).size, owned.length, "no anchor is on two pages");
   const indexed = ALL_SETTINGS_CONTROLS.filter((control) => control.category === "inbox").map((control) => control.anchor);
   assert.deepEqual([...owned].sort(), [...indexed].sort());
-  assert.equal(inboxSectionForAnchor("inbox/stuck"), "answer");
-  assert.equal(inboxSectionForAnchor("inbox/reports"), "read");
-  assert.equal(inboxSectionForAnchor("inbox/written-detail"), "previews");
-  assert.equal(inboxSectionForAnchor("inbox/workflowRuns"), "workflows");
-  assert.equal(inboxSectionForAnchor("inbox/nonexistent"), null);
-  assert.equal(inboxSectionForAnchor("reports/guidance"), null);
+  assert.equal(inboxSectionForAnchor("inbox/stuck", ALL_ON), "answer");
+  assert.equal(inboxSectionForAnchor("inbox/reports", ALL_ON), "read");
+  assert.equal(inboxSectionForAnchor("inbox/written-detail", ALL_ON), "previews");
+  assert.equal(inboxSectionForAnchor("inbox/workflowRuns", ALL_ON), "workflows");
+  assert.equal(inboxSectionForAnchor("inbox/nonexistent", ALL_ON), null);
+  assert.equal(inboxSectionForAnchor("reports/guidance", ALL_ON), null);
 });
 
 test("the cards say what is in effect", () => {
@@ -121,10 +122,21 @@ test("a deep link opens the page holding its control, and only that page", () =>
       assert.deepEqual(cards(html), [], `${anchor} opens a page`);
       assert.ok(html.includes(`data-anchor="${anchor}"`), `${anchor} is drawn`);
       const drawn = Array.from(html.matchAll(/data-anchor="([^"]+)"/g), (m) => m[1]!);
-      assert.ok(drawn.every((other) => inboxSectionForAnchor(other) === section.id), `${anchor} draws one page`);
+      assert.ok(drawn.every((other) => inboxSectionForAnchor(other, flags()) === section.id), `${anchor} draws one page`);
       assert.match(html, new RegExp(`id="inbox-tab-${section.id}"[^>]*aria-selected="true"`));
     }
   }
+});
+
+test("an anchor whose control is not offered opens no page", () => {
+  const noTitleBar = flags({ "inbox-title-bar": false });
+  for (const anchor of ["inbox/replies", "inbox/reports", "inbox/stuck", "inbox/workflowRuns", "inbox/workflow-stall"]) {
+    assert.equal(inboxSectionForAnchor(anchor, noTitleBar), null, anchor);
+    assert.equal(cards(render(noTitleBar, { jumpAnchor: anchor, jumpRequestId: 1 })).length, 3, `${anchor} stays on the overview`);
+  }
+  assert.equal(inboxSectionForAnchor("inbox/workflow-alerts", noTitleBar), "workflows");
+  assert.equal(inboxSectionForAnchor("inbox/written-detail", noTitleBar), "previews");
+  assert.equal(inboxSectionForAnchor("inbox/replies", flags({ "voice-inbox-replies": false })), null);
 });
 
 test("the hub keeps Return to Inbox, the voice prerequisites and the mute rules", () => {
@@ -133,9 +145,6 @@ test("the hub keeps Return to Inbox, the voice prerequisites and the mute rules"
   assert.match(read, /← Return to Inbox/);
   assert.match(read, /Reply filing is inactive because Voice addressing/);
   assert.match(read, /<strong>Report mute<\/strong> silences notifications and spoken announcements while keeping reports listed\./);
-  const legacy = render(flags({ "inbox-title-bar": false }), { jumpAnchor: "inbox/reports", jumpRequestId: 1 });
-  assert.match(legacy, /Agent reports are listed in the inbox/);
-  assert.match(legacy, /<strong>Report mute<\/strong> silences notifications and hides that author&#x27;s reports/);
 });
 
 test("a failure is named on the other pages and the overview, and drawn beside its control on its own", () => {

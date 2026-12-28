@@ -7,6 +7,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { tempDir } from "./temp-root.mjs";
+import { withoutCostSummary } from "./helpers/without-cost-summary.ts";
 
 const home = tempDir("mission-spend-context-migration-");
 process.env.MISSION_HOME = home;
@@ -28,6 +29,7 @@ test("a schema 185 database gains the context table and effort columns, and keep
     sourceKey: "source", noteKey: "conversation", sessionId: null, agent: "codex", updatedAt: 1,
     cursor: { offset: 7, modelId: "gpt-5.6-sol", discardPartial: false, fileId: "f" }, events: [],
   });
+  withoutCostSummary(old);
   old.exec(`
     DROP TABLE spend_context;
     ALTER TABLE usage_ledger DROP COLUMN effort;

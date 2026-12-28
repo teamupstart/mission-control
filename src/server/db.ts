@@ -68,6 +68,8 @@ import { readConfigRow } from "./app-config-reader.ts";
 import { DB_PATH, envVar } from "./config.ts";
 import { startWalCheckpointer, type WalCheckpointer, type WalCheckpointMode } from "./wal-checkpointer.ts";
 import { fleetRowContribution } from "./fleet-ledger-contribution.ts";
+import { copyTask } from "./cost-summary/copies.ts";
+import { installCostSummaries } from "./cost-summary/schema.ts";
 import { adoptedPrCount, automationRoles, automationWindow, installFleetUsageTotals, installPrAdoptionTotals, sessionWindow } from "./fleet-usage-totals.ts";
 import { restoreMismatchedSessionSpend, sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
 import { installSessionUsageTotals } from "./session-usage-totals.ts";
@@ -601,8 +603,10 @@ let checkpointer: WalCheckpointer | undefined;
 // 185: Active ownership of bounded ordinary cleanup retries.
 // 186: What each charge was for: ledger effort and the headless run's `spend_context`.
 // 187: Frozen workflow task attribution, event owners and separate attachment and review rounds.
-// 188: Screenshots on queued messages (`pending_turns.images_json`).
-export const CURRENT_DATABASE_SCHEMA_VERSION = 188;
+// 188: Cost summaries: `usage_ledger.cost_day`, the `cost_*` tables, `spend_shares` and the
+//      triggers that mark them. Created empty; the daemon fills them after startup.
+// 189: Screenshots on queued messages (`pending_turns.images_json`).
+export const CURRENT_DATABASE_SCHEMA_VERSION = 189;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -875,6 +879,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   if (version < 90 || legacySpendIndex) restoreMismatchedSessionSpend(d);
   if (legacySpendIndex) d.exec("DROP INDEX idx_ledger_automation_window");
   installPrAdoptionTotals(d);
+  installCostSummaries(d);
   migrateMockupsSkill(d);
   migrateCodeRabbitFollowUp(d);
   migrateVoiceOnScreenDefaults(d);
@@ -2944,6 +2949,9 @@ function createSchemaObjects(d: DatabaseSync): void {
       -- we know: 'recorded' when the harness or the run said so. APPEND-ONLY values.
       effort        TEXT,
       effort_source TEXT,
+      -- The local calendar day of ts, fixed when the row is written so that a change of time
+      -- zone moves no past cost. Set by triggers (cost-summary/schema.ts), so no writer names it.
+      cost_day      TEXT,
       UNIQUE(note_key, model_id, query_source, window_end_ns)
     );
     CREATE INDEX IF NOT EXISTS idx_ledger_key ON usage_ledger(note_key, ts);
@@ -6330,6 +6338,7 @@ function migrate(d: DatabaseSync): void {
   // to make under its own `effort_source`.
   addColumn(d, "usage_ledger", "effort", "TEXT");
   addColumn(d, "usage_ledger", "effort_source", "TEXT");
+  addColumn(d, "usage_ledger", "cost_day", "TEXT");
   // Look up the OTel session even when the correction has a distinct per-turn spend key.
   d.exec(`CREATE INDEX IF NOT EXISTS idx_ledger_automation_twin
     ON usage_ledger(COALESCE(otel_session_id, window_end_ns)) WHERE spend_kind = 'automation'`);
@@ -13150,6 +13159,8 @@ export function deleteTask(
     // First, before its bindings go: a setup task's unmerged pull request URLs stay findable
     // (schema 171), so the setup task's previous-run check still sees them once it is deleted.
     saveRepoSetupPrUrls(d, id);
+    // Its cost stays, so the summary copies what the task was linked to while it still can.
+    copyTask(d, id);
     d.prepare(
       `DELETE FROM pipeline_commission_events
        WHERE commission_id IN (SELECT id FROM pipeline_commissions WHERE task_id = ?)`,
@@ -20417,25 +20428,28 @@ export function reportedUsageLedgerHasRows(): boolean {
  * started to matter.
  *
  * A headless run's `spend_context` goes with the last of its ledger rows, whatever their `ts`,
- * so a batch that splits a run leaves the context for a later one.
+ * so a batch that splits a run leaves the context for a later one. Its `spend_shares` go too.
+ *
+ * `sealedBefore` limits this to days the cost summary has finished with. The daemon always
+ * passes it, through `pruneSummarizedUsage`.
  */
-export async function pruneUsageLedger(cutoff: number): Promise<number> {
+export async function pruneUsageLedger(cutoff: number, sealedBefore?: string): Promise<number> {
   const db = openDb();
   const batchSize = 32;
   const expire = db.prepare(`DELETE FROM usage_ledger WHERE id IN (
-    SELECT id FROM usage_ledger INDEXED BY idx_ledger_ts WHERE ts < ? ORDER BY ts LIMIT ?
+    SELECT id FROM usage_ledger INDEXED BY idx_ledger_ts WHERE ts < ?${sealedBefore ? " AND cost_day < ?" : ""} ORDER BY ts LIMIT ?
   ) RETURNING note_key, window_end_ns, spend_kind`);
-  const forget = db.prepare(`DELETE FROM spend_context WHERE role = ?1 AND run_id = ?2
+  const forget = ["spend_context", "spend_shares"].map((table) => db.prepare(`DELETE FROM ${table} WHERE role = ?1 AND run_id = ?2
     AND NOT EXISTS (SELECT 1 FROM usage_ledger INDEXED BY idx_automation_run_latest
-      WHERE spend_kind = 'automation' AND note_key = ?1 AND window_end_ns = ?2)`);
+      WHERE spend_kind = 'automation' AND note_key = ?1 AND window_end_ns = ?2)`));
   let removed = 0;
   while (db.isOpen) {
     const count = inTransaction(() => {
-      const rows = expire.all(cutoff, batchSize) as unknown as Array<{
+      const rows = expire.all(cutoff, ...(sealedBefore ? [sealedBefore] : []), batchSize) as unknown as Array<{
         note_key: string; window_end_ns: string; spend_kind: string;
       }>;
       for (const row of rows) {
-        if (row.spend_kind === "automation") forget.run(row.note_key, row.window_end_ns);
+        if (row.spend_kind === "automation") for (const table of forget) table.run(row.note_key, row.window_end_ns);
       }
       return rows.length;
     });

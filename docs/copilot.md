@@ -124,6 +124,8 @@ voice status line when that line is shown. Press **Shift+C** (rebindable in Sett
 click the tab, choose **Ask Copilot** in the palette, or say "focus Copilot" to open the console.
 Opening it puts the caret in its message box; **Esc** closes it and puts focus back where it was.
 The tab counts the replies that arrived while the console was closed.
+On Fleet, the [Work streams rail](work-streams.md#fleet-switcher-and-filtering) keeps its bottom controls
+above the tab.
 
 The console is mounted once, outside the page you are on, so moving between pages keeps it open
 with its conversation where you left it. It is a region named **Copilot** with:

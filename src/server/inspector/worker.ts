@@ -252,7 +252,7 @@ function prSpendContext(pr: InspectorPr): LlmSpendContext {
  */
 const BACKOFF_CEILING_MS = 6 * 60 * 60 * 1000;
 
-function backoffMs(failCount: number): number {
+export function backoffMs(failCount: number): number {
   return Math.min(POLL_MS * 2 ** Math.max(0, failCount - 1), BACKOFF_CEILING_MS);
 }
 
@@ -1973,6 +1973,8 @@ export interface InspectorStartOptions {
   workflowGate?: WorkflowGateReader;
   /** The workflow manager's local review match; absent means no head is ever matched. */
   localReview?: LocalReviewMatcher;
+  /** More GitHub reads for this loop to make once each sweep, so they need no poller of their own. */
+  afterSweep?: (mayContinue: () => boolean) => Promise<void>;
 }
 
 export function startInspector(registry: Registry, options: InspectorStartOptions = {}): () => void {
@@ -2092,6 +2094,11 @@ export function startInspector(registry: Registry, options: InspectorStartOption
       }
     } catch (err) {
       console.error("[inspector] tick failed:", err);
+    }
+    try {
+      await options.afterSweep?.(() => !stopped && liveRun.allowsStart());
+    } catch (err) {
+      console.error("[inspector] the reads after a sweep failed:", err);
     }
     if (stopped || !liveRun.allowsStart()) return;
     timer = unref(setTimeout(tick, POLL_MS));

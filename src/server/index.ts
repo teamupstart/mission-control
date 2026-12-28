@@ -49,6 +49,8 @@ import { maintainScoutSessionCredentials } from "./scouts/session-credentials.ts
 import { getRequestListener, serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type { Server } from "node:http";
+import { sizeSettledPrs } from "./cost-summary/pr-lines.ts";
+import { startCostSummaries } from "./cost-summary/service.ts";
 import { closeHttpServer, HTTP_CLOSE_GRACE_MS } from "./http-shutdown.ts";
 import { abortAllRepoClones } from "./repo-clone/jobs.ts";
 import type { Context } from "hono";
@@ -1122,7 +1124,9 @@ const stopPrPoller = startPrPoller(registry);
 const stopInspector = startInspector(registry, {
   workflowGate: (prKey) => workflows.mergeGate(prKey),
   localReview: (prKey, head) => workflows.localReviewMatch(prKey, head),
+  afterSweep: sizeSettledPrs,
 });
+const stopCostSummaries = startCostSummaries();
 const stopRuntimeMeta = startRuntimeMetaPoller(registry);
 // Whether each live session has been corrected by its human, which is half of whether the
 // dashboard offers it a retrospective. Its own loop rather than a sixth reader on the meta
@@ -1749,6 +1753,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   stopAgentsShadow();
   stopPrPoller();
   stopInspector();
+  stopCostSummaries();
   stopRuntimeMeta();
   stopRetroWorthiness();
   stopAgyQuota();

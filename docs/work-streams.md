@@ -30,6 +30,7 @@ When **Work streams** is enabled, Fleet displays an always-on 44px left-column s
 
 - **Move picker**: anchored searchable popover (`Move task to…`) reachable from the session toolbar overflow menu, session card or rail context menu, and Backlog's sticky selection bar (**Move to stream…**). Tasks can be moved in any status, and Backlog bulk moves apply atomically.
 - **Bulk edit**: **Edit N tasks…** includes a **Work stream** row under **Triage** with a searchable combobox (`Leave as is`, `Default (clear stream)`, or any open stream) and a live mixed-values summary.
+- **Cost**: a task's recorded cost follows it to its new stream, including what was spent before the move. Deleting the task leaves the cost with the stream it was last in. See [Cost summaries](database-and-migrations.md#cost-summaries).
 
 ## Managing Work streams (`#/work-streams`)
 

@@ -589,3 +589,49 @@ restart matches past runs while the history that names them still exists. The sw
 sessions have been found after a start, then hourly. Matching works through older
 `workflow:persona` runs in batches of 100. Each batch commits its rows together with the
 `spend.pastJudgeCursor` entry in `app_config`, so a restart continues where the last batch ended.
+
+### Cost summaries
+
+Schema version 187 adds small tables that hold cost by day, task and pull request. The raw ledger
+keeps 180 days, and these keep everything. They are created empty and filled after startup, so an
+upgrade does not wait for them. Nothing reads them in the dashboard yet.
+
+| Table | Holds |
+| --- | --- |
+| `cost_daily` | One row per day, source, owner and description, with cost, runs, tokens and verdict counts. Cost is in whole billionths of a dollar |
+| `cost_dims` | Each distinct description once: part, provider, model, effort, workflow, judge, round and how the charge was linked |
+| `cost_tasks`, `cost_links`, `cost_prs`, `cost_names` | Copies of tasks, their conversations and pull requests, and display names. Deleting the original keeps the copy |
+| `cost_pr_files` | What each settled pull request changed, file by file |
+| `cost_allocations` | Each pull request's share of a task's or plan's cost. One task's shares add up to 1, or there are none |
+| `spend_shares` | For Inspector and Foreman runs from before `spend_context`, the pull requests or conversations each is split across |
+| `cost_dirty`, `cost_state` | What is waiting to be recalculated, and how far that has got |
+
+**Who pays.** A `cost_daily` row with a `pr_key` belongs to that pull request. Any other row is
+split by its task's `cost_allocations`, and is unassigned when there are none. Read it either way,
+never both. A conversation given a second task pays for each from the time it was given, even within
+one day.
+
+**Keeping current.** Triggers in `src/server/cost-summary/schema.ts` add what changed to
+`cost_dirty`. They also set the new `usage_ledger.cost_day`, the local day of the charge, so no
+ledger writer has to. Within about two seconds the refresher replaces each marked day from its raw
+rows, in transactions of about 5 ms. Repeats, late charges and repricing need no special case. Each
+commit adds one to `cost_state.generation`, which tells a reader that its cached answer is old.
+
+**Past charges.** The refresher reads charges written before the upgrade in batches. It sets their
+day, and fills in the session's last known effort with `effort_source` set to `estimated`. It then
+writes `spend_shares`. Cursors commit with each batch, so a restart continues. On one real ledger of
+272,000 rows this took 7 seconds.
+
+**Pruning.** The hourly prune goes through `pruneSummarizedUsage`. It finishes waiting work, seals
+the days before the cutoff in `cost_state.sealed_before`, and only then deletes their raw rows. A
+sealed day is never recalculated. If anything is still waiting, nothing is deleted and the next
+sweep tries again.
+
+**Pull request sizes.** The GitHub Inspector's loop ends each sweep by asking GitHub what up to 20
+merged or closed pull requests changed. This runs even when the Inspector is off. A size GitHub has not
+given stays `NULL`, which means unknown and not small.
+
+**Speed.** `node --import tsx scripts/bench-cost-summaries.mjs` measures reads over three years of
+synthetic data, the refresher and the cost of the triggers. It fails when a budget is missed. Its
+queries show how to read the tables: add up `cost_daily` by `dim_id` first, join `cost_dims` after,
+and give the reading connection a 64 MB cache.

@@ -15,6 +15,7 @@ import type { OurThread } from "./verdict.ts";
 import type { PlannedComment } from "./verdict.ts";
 import type { ChecksState, MergeableState, ReviewDecision } from "@shared/shipping.ts";
 import type { InspectorComment } from "@shared/types.ts";
+import type { PrFileLines } from "@shared/cost-parts.ts";
 import { scrubSecrets } from "../util/scrub-secrets.ts";
 import { CHECK_CONTEXTS, rollUpChecks } from "../github/check-rollup.ts";
 import { classifyGitHubSsoRefusal, ssoRefusalMessage } from "@shared/github-sso.mjs";
@@ -928,6 +929,74 @@ export async function fetchPrRefs(
     };
   } catch (err) {
     return { ok: false, error: `could not parse gh output: ${String(err)}` };
+  }
+}
+
+/** What a pull request changed, file by file, and how it ended. */
+export interface PrFiles {
+  state: PrSnapshot["state"];
+  title: string;
+  /** When it merged or closed, in epoch milliseconds. Null while it is open. */
+  settledAt: number | null;
+  files: PrFileLines[];
+}
+
+/** GitHub lists at most 3,000 files of a pull request, so this is all of them. */
+const PR_FILE_PAGES = 30;
+
+const PR_FILES_QUERY = `query($owner:String!,$name:String!,$number:Int!,$after:String){
+  repository(owner:$owner,name:$name){
+    pullRequest(number:$number){
+      state title mergedAt closedAt
+      files(first:100,after:$after){ pageInfo{ hasNextPage endCursor } nodes{ path additions deletions } }
+    }
+  }
+}`;
+
+const PrFilesAnswerSchema = z.object({
+  data: z.object({
+    repository: z.object({
+      pullRequest: z.object({
+        state: z.enum(["OPEN", "CLOSED", "MERGED"]),
+        title: z.string(),
+        mergedAt: z.string().nullable(),
+        closedAt: z.string().nullable(),
+        files: z.object({
+          pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }),
+          nodes: z.array(z.object({ path: z.string(), additions: z.number(), deletions: z.number() })),
+        }).nullable(),
+      }),
+    }),
+  }),
+});
+
+/** Every file a pull request changed. A page that cannot be read fails the whole answer. */
+export async function fetchPrFiles(owner: string, repo: string, number: number): Promise<GhResult<PrFiles>> {
+  const files: PrFileLines[] = [];
+  let after: string | null = null;
+  for (let page = 1; ; page++) {
+    const res = await run(
+      ghBin(),
+      ["api", "graphql", "-f", `query=${PR_FILES_QUERY}`, "-F", `owner=${owner}`, "-F", `name=${repo}`, "-F", `number=${number}`,
+        ...(after ? ["-f", `after=${after}`] : [])],
+      { timeoutMs: GH_TIMEOUT_MS },
+    );
+    if (res.code !== 0 || res.overflowed) return fail("gh api graphql (pull request files)", res, `${owner}/${repo}`);
+    let answer: z.infer<typeof PrFilesAnswerSchema>;
+    try {
+      answer = PrFilesAnswerSchema.parse(JSON.parse(res.stdout));
+    } catch (err) {
+      return { ok: false, error: `could not read the pull request's files: ${String(err)}` };
+    }
+    const pr = answer.data.repository.pullRequest;
+    for (const file of pr.files?.nodes ?? []) files.push({ path: file.path, added: file.additions, removed: file.deletions });
+    after = pr.files?.pageInfo.hasNextPage ? pr.files.pageInfo.endCursor : null;
+    if (after && page < PR_FILE_PAGES) continue;
+    const settled = Date.parse(pr.mergedAt ?? pr.closedAt ?? "");
+    return { ok: true, value: {
+      state: pr.state, title: pr.title, files,
+      settledAt: pr.state === "OPEN" || Number.isNaN(settled) ? null : settled,
+    } };
   }
 }
 

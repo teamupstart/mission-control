@@ -205,7 +205,14 @@ Persisted ID tuples are append-only. Never rename, reorder, or reuse values. Thi
   job's role is `job:<LlmJobId>`; a new job needs one in `LLM_JOB_SPEND_ROLES`
 - Spend context (`spend_context`, keyed by `(role, run_id)`, the run's ledger `note_key` and
   `window_end_ns`) - its `link` values `exact` and `matched`, and `usage_ledger.effort_source`'s
-  `recorded`, are stored and queried by exact value
+  `recorded` and `estimated`, are stored and queried by exact value
+- Cost summary values (`COST_PARTS`, `cost_dims.link`'s `exact`, `matched` and `shared`, and the
+  `kind` columns of `cost_names`, `cost_dirty` and `spend_shares`) - kept forever, long after the
+  raw charge they describe can be read again. A new spend role must choose its part in
+  `src/shared/cost-parts.ts`. The ledger is pruned only through `pruneSummarizedUsage`, because a
+  day deleted before it is sealed is lost from the summary. A trigger that marks a ledger row must
+  name its index: without one, storing a charge took twenty times as long. See
+  [Cost summaries](../database-and-migrations.md#cost-summaries)
 - Usage ledger writer names (`usage_ledger.writer`: `otel`, `driver`, `rollout`, `report`,
   `conductor`) -
   which ingest produced a row, and the only thing that tells Claude's two session writers apart,

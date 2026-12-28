@@ -16,7 +16,8 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Remote Control](sessions.md#remote-control) (`remote-control`),
 [Work streams](#work-streams) (`work-streams`),
 [Simpler Worktrees settings](worktrees-and-checks.md#simpler-worktrees-settings-preview) (`worktrees-split-view`),
-[Inbox settings hub](attention-and-alerts.md#focused-inbox) (`inbox-settings-hub`) and
+[Inbox settings hub](attention-and-alerts.md#focused-inbox) (`inbox-settings-hub`),
+[Report briefs](#report-briefs) (`report-briefs`) and
 [Copy button on code blocks](ui.md#copy-button-on-code-blocks-preview) (`code-block-copy`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Relayed Goal amendments](sessions.md#confirming-a-relayed-goal-amendment) (`relayed-goal-amendments`),
@@ -777,6 +778,7 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `worktrees-split-view` | preview | Splits **Settings > Worktrees** into Repositories, Cleanup and Settings tabs, with repository search and plain-language actions. What each action does is unchanged. Off, the page is the single scroll it was | [Simpler Worktrees settings](worktrees-and-checks.md#simpler-worktrees-settings-preview) |
 | `display-settings-hub` | default-on | Organizes **Settings > Display** into a six-card overview hub with drill-in sub-panels | [Layout (console or board in Settings)](ui.md#layout-console-or-board-in-settings) |
 | `inbox-settings-hub` | preview | Splits **Settings > Inbox** into an overview of cards that show current values and up to four pages. Setting keys, saved values, search and links are unchanged. Needs `focused-inbox`. Off, the page is the single scroll it was | [Focused Inbox](attention-and-alerts.md#focused-inbox) |
+| `report-briefs` | preview | The required `brief` on new sessions' `post_report`, and the Inbox cards and list rows that show it, or the text as written, in place of the extracted Caveats and References. Needs `focused-inbox`. Off, new sessions get the earlier tool and the cards draw the earlier preview. Not gated: storing a brief a running session still sends, and restating it in replies and follow-ups | [Report briefs](#report-briefs) |
 
 Before making the stage ledger default-on, compare the same command timeout and judge provider
 error across the dashboard, registered pane and session tool. Inspect the redacted receipts,
@@ -974,3 +976,17 @@ preferences. Re-enabling **Focused Inbox** starts a fresh activation epoch so pr
 are never sent retroactively. See
 [Agent reports](sessions.md#agent-reports) for when Report guidance changes take effect for MCP
 sessions.
+
+## Report briefs
+
+[Report briefs](attention-and-alerts.md#focused-inbox) (`report-briefs`) is a preview, off until
+you switch it on under **Settings > Feature flags**. It needs **Focused Inbox**. Only the operator
+can toggle it, because it changes what new sessions must send with a report.
+
+The dashboard follows the switch at once, in both directions. The `post_report` tool does not: a
+session reads whether to ask for a brief as it starts, so running sessions keep the tool they have.
+Until they are replaced, their reports arrive without a brief and are shown as written. Turning the
+preview off deletes nothing, and a brief that was posted is drawn again if you turn it back on.
+
+`e2e/specs/report-briefs.spec.ts` covers the cards, the list rows, the settings text and turning
+the preview off live; `test/report-briefs.test.ts` covers the limits, storage and the tool.

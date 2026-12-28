@@ -213,7 +213,7 @@ async function start(page: Page, daemon: DaemonHandle, options: {
 
 test("Codex reads outside the diff, returns a repair packet, then releases the Pull Request action", async ({ dashboard, daemon }) => {
   test.setTimeout(120_000);
-  const run = await start(dashboard, daemon, { marker: "E2E_LOCAL_INSPECTOR_OPTIONAL_GUIDANCE" });
+  const run = await start(dashboard, daemon, { marker: "E2E_LOCAL_INSPECTOR_OPTIONAL_GUIDANCE", maxRuns: 1 });
   // Mutating the session checkout after capture must not change either the diff or the MCP view.
   await expect.poll(async () => (await run.detail()).events.some(event => event.kind === "submission_captured")).toBe(true);
   writeFileSync(run.file, "fixed after capture\n");
@@ -358,7 +358,7 @@ test("an enabled Local Inspector blocks before review when the repository is den
   await screenshot(card, "permission-denied-round1");
 });
 
-test("after a restart, Claude reopens the captured worktree and a spent allowance blocks the next round", async ({ dashboard, daemon }) => {
+test("after a restart, Claude reopens the captured worktree and a spent allowance blocks the same checkout", async ({ dashboard, daemon }) => {
   test.setTimeout(120_000);
   const run = await start(dashboard, daemon, { provider: "claude", maxRuns: 1, exhaustion: "skip", marker: "E2E_LOCAL_INSPECTOR_RESTART" });
   const started = join(daemon.home, "repository-provider-started");
@@ -372,8 +372,7 @@ test("after a restart, Claude reopens the captured worktree and a spent allowanc
   await expect.poll(async () => (await run.detail()).run.status, { timeout: 30_000 }).toBe("waiting_for_session");
   expect((await run.detail()).llmCalls.filter(call => call.purpose === "inspector_review").map(call => call.state))
     .toEqual(["interrupted", "succeeded"]);
-  writeFileSync(run.file, "fixed but allowance exhausted\n");
-  await run.resubmit(2);
+  await api(daemon, run.url + "/resubmit", { requestId: "same-checkout", resubmitUnchanged: true });
   await expect.poll(async () => (await run.detail()).run.currentPhase).toBe("command_action_required");
   await run.assertUnpublished();
   const blocked = await run.detail();

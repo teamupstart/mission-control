@@ -133,7 +133,7 @@ import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
 import { isRecoveryRequestOfRun, resubmitMoveName } from "@shared/workflow-recovery-moves.ts";
 import { SkipWorkflowStageSchema } from "@shared/protocol.ts";
-import { postRecovery, workflowAuthorization } from "./workflows/recovery-move.ts";
+import { postRecovery, reattachmentOrigin, workflowAuthorization } from "./workflows/recovery-move.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
 import { registerWorkflowLibraryMcpRoute } from "./workflows/library-mcp.ts";
 import { PullRequestPublicationError } from "./workflows/pull-request-writing.ts";
@@ -3920,7 +3920,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, ReattachWorkflowBindingSchema);
     if (!parsed.ok) return parsed.res;
-    const result = manager.reattach(c.req.param("id"), parsed.data.sessionId);
+    if (workflowAuthorization(c)?.() === false) return c.json({ error: "Workflow authority changed" }, 403);
+    const origin = reattachmentOrigin(c, isOperatorDashboardRequest(c));
+    const result = manager.reattach(c.req.param("id"), parsed.data.sessionId, Date.now(), origin);
     return result.ok ? c.json(result.value) : workflowRuntimeFailure(c, result);
   });
   // Findings CodeRabbit could not verify are the operator's alone. Only a request that is demonstrably the

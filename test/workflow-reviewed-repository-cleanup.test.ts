@@ -1,3 +1,4 @@
+import { shareWorkflowUnit } from "./helpers/workflow-ownership.ts";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { after, test, type TestContext } from "node:test";
@@ -516,6 +517,7 @@ async function prepareReattachment(t: TestContext, name: string, delivery: "conf
   assert.equal(before.detail.evidenceRecovery?.kind, recovery);
   assert.equal(await readClaimedFile(service, id, t.signal), "submitted");
 
+  shareWorkflowUnit(store, `binding-${name}`, `session-${name}-replacement`);
   const packetId = `feedback-${name}`;
   if (delivery !== "none") {
     store.prepareDelivery({ id: packetId, runId, submissionId: id, kind: "persona_feedback",

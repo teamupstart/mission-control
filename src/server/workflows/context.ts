@@ -217,7 +217,7 @@ function boundedDecisions(items: WorkflowHumanDecision[]): WorkflowHumanDecision
   return out;
 }
 
-function boundedFeedback(items: PersonaFeedbackSummary[]): PersonaFeedbackSummary[] {
+export function boundedFeedback(items: PersonaFeedbackSummary[]): PersonaFeedbackSummary[] {
   const out: PersonaFeedbackSummary[] = [];
   let remaining = MAX_FEEDBACK_BYTES;
   for (const item of items.slice(-100).reverse()) {

@@ -1,4 +1,5 @@
 // Exercise the agent-facing stdio protocol through HTTP to the real workflow owner and SQLite.
+import { replaceFixtureAddress, shareWorkflowUnit } from "./helpers/workflow-ownership.ts";
 import assert from "node:assert/strict";
 import { after, test, type TestContext } from "node:test";
 import { readFileSync, rmSync, writeFileSync, existsSync, realpathSync } from "node:fs";
@@ -982,7 +983,7 @@ test("MCP self-control covers bindings, submissions, deliveries and session targ
   // A binding move cannot turn a packet addressed to another conversation into a self action.
   await f.act("cancel", { runId: own.run.id });
   f.store.updateBinding(ownBinding.id, { state: "archived" });
-  f.store.reattachBinding(otherBinding.id, { noteKey: ownBinding.noteKey, sessionId: f.caller.id,
+  replaceFixtureAddress(f.store, otherBinding.id, { noteKey: ownBinding.noteKey, sessionId: f.caller.id,
     sessionAgent: "claude", sessionName: f.caller.name, sessionCwd: home, sessionRepoRoot: null });
   await f.act("resolve-delivery", { deliveryId: foreign.id }, { resolution: "mark_delivered" }, /Control other sessions/i);
   await f.act("start-review", { sessionId: otherBinding.sessionId! }, {}, /Control other sessions/i);
@@ -1211,7 +1212,12 @@ test("MCP submits and repeats bindings, reattaches them, and starts a session re
 
   f.store.orphanBinding(binding.id, "session_disappeared");
   const sessionId = f.session();
+  await f.act("reattach", { bindingId: binding.id }, { sessionId }, /same unfinished task or work unit/);
+  assert.equal(f.store.getBinding(binding.id)?.state, "orphaned");
+  shareWorkflowUnit(f.store, binding.id, sessionId);
   const attached = await f.act("reattach", { bindingId: binding.id }, { sessionId });
+  const change = f.store.listEvents(again.run.id).find(event => event.kind === "binding_reattached");
+  assert.partialDeepStrictEqual(change?.payload, { surface: "mcp", priorSessionId: binding.sessionId, sessionId });
   assert.equal(attached.sessionId, sessionId);
   assert.equal(f.store.getBinding(binding.id)?.state, "active");
   assert.equal(f.store.getBinding(binding.id)?.sessionId, sessionId);

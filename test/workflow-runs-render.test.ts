@@ -1817,7 +1817,7 @@ test("a blocked run whose binding was orphaned says why in prose, with no dead s
     /<p class="wf-run-why"><b>The session this run was reviewing is gone,<\/b> so it cannot take another round here\./,
   );
   // And it names both ways out: reattaching resumes the run, cancelling clears it.
-  assert.match(header, /To resume it, open Bind workflow on a live session in the same checkout and choose Reattach only; the run then offers its next round\./);
+  assert.match(header, /same unfinished task or work unit.*Reattach only.*fresh review/);
   assert.match(header, /Cancelling clears it from your queue/);
   assert.doesNotMatch(header, /btn-primary/);
   assert.doesNotMatch(header, /Preview fresh evidence/);
@@ -3104,6 +3104,7 @@ test("binding selection reuses only the requested immutable version", () => {
   const pausedOther = {
     ...active,
     id: "paused-other",
+    reattachSessionIds: ["session"],
     workflowVersionId: "version-two",
     state: "paused",
     sessionId: null,
@@ -3116,6 +3117,10 @@ test("binding selection reuses only the requested immutable version", () => {
     id: "paused-exact",
     workflowVersionId: "version-one",
   } as WorkflowBinding;
+  assert.equal(
+    workflowBindingSelection([{ ...pausedExact, reattachSessionIds: [] }], session, "version-one").existing,
+    undefined, "a reused checkout is not evidence of ownership",
+  );
   assert.equal(
     workflowBindingSelection([pausedOther, pausedExact], session, "version-one").existing?.id,
     "paused-exact",

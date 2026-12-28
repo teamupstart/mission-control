@@ -1,4 +1,5 @@
 // The workflow harness and evidence refinement cases shared by the split workflow-evidence-preflight test files.
+import { replaceFixtureAddress } from "./workflow-ownership.ts";
 import { after, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -255,6 +256,7 @@ export async function harness(
         session: { agent: "claude" as const, name: id, cwd: repositoryRoot, branch: "feature" },
         evidence: {
           headSha: syntheticHead(),
+          contentTreeOid: "a".repeat(40),
           diffFingerprint: "diff",
           diff: "patch",
           diffTruncated: false,
@@ -690,17 +692,17 @@ export async function sealsDuringActivity(t: TestContext, activity: RefinementAc
       const current = await stillCurrent(...args);
       assert.equal(current, true, "the original checkout must still match its seal");
       if (activity === "late session checkout switch") h.registry.getSession(id)!.cwd = alternate;
-      else h.store.reattachBinding(h.binding.id, { ...h.binding, sessionId: id, sessionCwd: alternate });
+      else replaceFixtureAddress(h.store, h.binding.id, { ...h.binding, sessionId: id, sessionCwd: alternate });
       return current;
     });
   }
   if (activity === "late ownership change") t.mock.method(service, "stillCurrent", async (...args: Parameters<typeof stillCurrent>) => {
     const current = await stillCurrent(...args);
-    h.store.reattachBinding(h.binding.id, { ...h.binding, sessionId: id, noteKey: "another owner" });
+    replaceFixtureAddress(h.store, h.binding.id, { ...h.binding, sessionId: id, noteKey: "another owner" });
     return current;
   });
   if (activity === "late session reassignment") {
-    reassignSession = () => h.store.reattachBinding(h.binding.id, { ...h.binding, sessionId: "replacement-session" });
+    reassignSession = () => replaceFixtureAddress(h.store, h.binding.id, { ...h.binding, sessionId: "replacement-session" });
   }
   refining = true;
   const refined = await h.manager.retryEvidenceReadiness(run.id, submission.id, id + "-retry");

@@ -1938,6 +1938,9 @@ export function runPosture(detail: WorkflowRunDetail): RunPosture | null {
     case "waiting_for_pr":
       return yoursPosture("This review needs a pull request before it can complete.");
     case "waiting_for_session": {
+      if (detail.run.currentPhase === "reattached_resubmit_required") {
+        return yoursPosture("The replacement session needs a fresh review.");
+      }
       const parked = runParkedSentence(detail);
       const reason = detail.resumption?.reason ?? null;
       // The binding's delivery mode, not the summary's: the summary field is optional wire
@@ -3040,6 +3043,14 @@ export function eventLine(
   const payload = eventPayload(event);
   const title = sentence(event.kind.replaceAll("_", " ")).replace(/\.$/, "");
   if (!payload) return { title, detail: "" };
+  if (event.kind === "binding_reattached" || event.kind === "binding_transferred" || event.kind === "handoff_resumed") {
+    const from = typeof payload.priorSessionId === "string" ? payload.priorSessionId.slice(0, 12) : null;
+    const to = typeof payload.sessionId === "string" ? payload.sessionId.slice(0, 12) : null;
+    const change = from && to ? `${from} → ${to}` : to ? `To ${to}` : "";
+    const actor = typeof payload.actor === "string" ? payload.actor : "";
+    const via = typeof payload.surface === "string" ? `${actor} via ${payload.surface}`.trim() : "";
+    return { title, detail: [change, via, event.kind === "binding_reattached" && "Fresh review required"].filter(Boolean).join(" · ") };
+  }
   if (event.kind === "recovery_move" && typeof payload.actor === "string" && typeof payload.move === "string"
       && typeof payload.surface === "string") {
     const surface = payload.surface === "runs" ? "Runs page" : payload.surface === "session-tab" ? "session Workflows tab"

@@ -89,7 +89,7 @@ function sentence(text: string): string {
 
 export interface WorktreeCaseRowProps {
   issue: WorktreeCleanupIssue;
-  /** The recovery preview: cases are inspected and dismissed here, never removed. */
+  /** The recovery preview keeps destructive actions separate from checkbox selection. */
   inspect: boolean;
   checked: boolean;
   busy: boolean;
@@ -97,6 +97,7 @@ export interface WorktreeCaseRowProps {
   lastCheck?: CleanupTargetResult;
   now: number;
   onToggle: (id: string, checked: boolean) => void;
+  onCheckout?: (id: string, action: "save" | "delete") => void;
   onDismiss?: (ids: string[]) => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenWorktreeSettings?: () => void;
@@ -107,7 +108,7 @@ export interface WorktreeCaseRowProps {
  * case. The details stay mounted while closed, so a recovery message or review outlives a toggle.
  */
 export function WorktreeCaseRow({
-  issue, inspect, checked, busy, lastCheck, now, onToggle, onDismiss, onOpenSession, onOpenWorktreeSettings,
+  issue, inspect, checked, busy, lastCheck, now, onToggle, onCheckout, onDismiss, onOpenSession, onOpenWorktreeSettings,
 }: WorktreeCaseRowProps): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
@@ -117,6 +118,12 @@ export function WorktreeCaseRow({
   const riskNote = inspect ? null : inlineRiskCallout(issue);
   const task = issue.ownership.kind === "task" ? issue.ownership : null;
   const { recovery } = issue;
+  const checkout = inspect && onCheckout && recovery?.checkout;
+  const warning = useId();
+  const dismiss = inspect && <Tooltip label="Hide this case until it changes or you reopen it in Worktrees. Automatic cleanup continues.">
+    <button type="button" className="btn btn-ghost" disabled={busy}
+      onClick={() => onDismiss?.([issue.id])}>Dismiss for now</button>
+  </Tooltip>;
   const purpose = inspect ? "inspection or dismissal" : "cleanup";
   const meta = [
     issue.repoName,
@@ -182,6 +189,29 @@ export function WorktreeCaseRow({
       <td className="wt-case-size">{issue.diskBytes !== null ? formatBytes(issue.diskBytes) : "Unknown"}</td>
       <td className="wt-case-chevron"><Icon icon={ChevronRight} size="sm" /></td>
     </tr>
+    {inspect && <tr className="wt-case-open wt-checkout-actions">
+      <td colSpan={6}>
+        <div role="group" aria-label={`Actions for ${issue.label}`}>
+          <div className="wt-case-actions">
+            {checkout && <Tooltip label="Verify local files in Archives before cleanup. Stop if any files cannot be protected.">
+              <button type="button" className="btn btn-primary" disabled={busy}
+                onClick={() => onCheckout(issue.id, "save")}>
+                {checkout.provider === "mission" ? "Save files & free slot" : "Save files & remove worktree"}
+              </button>
+            </Tooltip>}
+            {dismiss}
+            {checkout && <Tooltip label="Permanently discard this checkout and its local files">
+              <button type="button" className="btn btn-danger-ghost" disabled={busy} aria-describedby={warning}
+                onClick={() => onCheckout(issue.id, "delete")}>Delete worktree</button>
+            </Tooltip>}
+          </div>
+          {checkout && <div className="wt-inbox-meta" id={warning}>
+            Save puts local files in Archives. Delete discards all local files, including ignored files. No backup or undo.
+            Both keep branches.
+          </div>}
+        </div>
+      </td>
+    </tr>}
     <tr id={detailsId} className="wt-case-open" hidden={!open}>
       <td colSpan={6}>
         <p>{sentence(issue.reason)}</p>
@@ -255,10 +285,6 @@ export function WorktreeCaseRow({
               <button type="button" className="btn btn-ghost" onClick={onOpenWorktreeSettings}>Settings &gt; Worktrees</button>
             </Tooltip>
           )}
-          {inspect && <Tooltip label="Hide only this case from Inbox and keep its files">
-            <button type="button" className="btn btn-ghost" disabled={busy}
-              aria-label={`Dismiss ${issue.label}`} onClick={() => onDismiss?.([issue.id])}>Dismiss</button>
-          </Tooltip>}
         </div>
       </td>
     </tr>

@@ -553,7 +553,7 @@ export class ArchiveManager {
    * every file is in its manifest with the digest the removal decision saw. Throws, without
    * calling `removal`, if any of that is not so.
    */
-  async withCheckoutFilesHeld<T>(input: CheckoutPreservation, removal: () => Promise<T>): Promise<T> {
+  async withCheckoutFilesHeld<T>(input: CheckoutPreservation, removal: (key?: string) => Promise<T>): Promise<T> {
     const { files, operationKey } = checkoutPreservationKey(input);
     const job = this.captureStore.get(operationKey);
     if (!job || job.status !== "published") {
@@ -573,7 +573,7 @@ export class ArchiveManager {
       if (files.some((file) => archived.get(file.path) !== formatArchiveDigest(file.sha256))) {
         throw new Error("the archive of this checkout's local-only files does not hold them");
       }
-      return removal();
+      return removal(archiveKey(identity.producerId, identity.archiveId));
     });
   }
 

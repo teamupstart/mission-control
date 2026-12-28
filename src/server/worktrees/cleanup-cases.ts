@@ -2,7 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { submissionDetails } from "../archives/submission-recovery.ts";
+import { worktreeRepositoryIdentity } from "../util/git.ts";
+import { taskOwnerKey } from "./owners.ts";
+import { checkoutRegistration } from "./registration.ts";
 import { absentSlotIdentity } from "./marker.ts";
+import { WORKTREES_DIR } from "../config.ts";
+import { canonicalWorktreePath } from "./path.ts";
 import { taskRepoRefs } from "@shared/task-repos.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
 import type { Task } from "@shared/types.ts";
@@ -23,6 +28,30 @@ export type CaptureObligation = Pick<ArchiveCaptureJob, "operationKey" | "taskId
 
 function digest(...parts: unknown[]): string {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+}
+
+/** Bind a row action to the observed owner, lease version and both Git pointers.
+ * The dismissal occurrence deliberately does not depend on allocator bookkeeping. */
+export function checkoutOffer(task: Task, path: string, slot: SweepFacts["slots"][number] | undefined, occurrence: string) {
+  if (task.status !== "done" || task.completedAt === null || task.sessionId || task.extraRepos.length ||
+      !path || task.worktreePath !== path || (task.provider !== "mission" && task.provider !== "git")) return;
+  if (task.provider === "mission") {
+    if (!task.worktreeLeaseId || !slot || slot.state !== "leased" || slot.path !== path ||
+        slot.activeOwnerKind !== "task" || slot.activeOwnerKey !== taskOwnerKey(task.id, 0) ||
+        slot.activeLeaseId !== task.worktreeLeaseId || slot.heldReason) return;
+  } else if (slot || task.worktreeLeaseId || !task.branch || basename(path) !== task.id ||
+      dirname(path) !== canonicalWorktreePath(WORKTREES_DIR)) return;
+  const repo = worktreeRepositoryIdentity(task.repoRoot);
+  const registration = repo && checkoutRegistration(path, repo.gitCommonDirectory);
+  if (!registration) return;
+  return { provider: task.provider, revision: digest(occurrence, taskResourceGeneration(task), task.completedAt,
+    registration, slot && [slot.id, slot.poolId, slot.version]) } as const;
+}
+
+/** A stale button must not authorize a different list of local files or commits. */
+export function checkoutRevision(revision: string, issue: WorktreeCleanupIssue) {
+  return digest(revision, issue.branch, issue.risks, issue.blockingFilesTotal, issue.blockingFiles,
+    issue.unpushedCommitsTotal, issue.unpushedCommits);
 }
 
 function archiveIdentity(job: CaptureObligation, source: ArchiveRepoSlot | null) {
@@ -282,7 +311,12 @@ export async function classifyCleanupCases(
         ? old.occurrence : digest(old.occurrence, materialFingerprint);
     }
     const id = digest(caseId, generation);
+    const candidate = draft.ownership.kind === "task" && draft.targetKind === "task-checkout" &&
+      observation.presence === "registered" && !archive && blocker !== "occupancy" && tasks.get(draft.ownership.taskId);
+    const checkout = candidate && candidate.repoRoot === root && !captures.some(job => job.taskId === candidate.id) &&
+      checkoutOffer(candidate, path, nativeSlot, occurrence);
     cases.set(id, {
+      ...(checkout && { checkout }),
       ...(!locked && repair && { recoveryAction: "repair" as const }),
       ...(!locked && submission && { submission, recoveryAction: "recover" as const }),
       caseId, generation, incident, occurrence, sourceId: draft.id, presence: observation.presence,
@@ -330,6 +364,9 @@ export async function previewCleanupCases(
     ...cases.get(draft.id)!, previewKnown: known,
   }));
   return issues.map(issue => {
+    const info = issue.recovery!;
+    if (!info.previewKnown) delete info.checkout;
+    else if (info.checkout) info.checkout = { ...info.checkout, revision: checkoutRevision(info.checkout.revision, issue) };
     const old = prior.find(item => !item.recovery && item.id === issue.recovery?.sourceId &&
       item.path === issue.path && item.repoRoot === issue.repoRoot);
     return RecoveryIssueSchema.parse({ ...issue, cleanable: false, defaultSelected: false, detectedAt: old?.detectedAt ?? issue.detectedAt,

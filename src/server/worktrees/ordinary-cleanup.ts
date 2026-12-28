@@ -261,8 +261,12 @@ export class OrdinaryCleanup {
       try {
         const issue = this.selectionPage(request).get(request.targets[0]!.id)!;
         const target = review.targets[0]!;
-        if (issue.recovery.recoveryAction !== request.action ||
-            unresolvedCleanup(issue.path, "", request.action, issue.recovery)) changed();
+        const checkout = request.action === "save" || request.action === "delete";
+        if (unresolvedCleanup(issue.path, "", request.action, issue.recovery)) changed();
+        if (checkout) {
+          if (request.targets.length !== 1 || !request.checkoutRevision || !issue.recovery.previewKnown ||
+              issue.recovery.checkout?.revision !== request.checkoutRevision || !this.operations.cleanupTaskCheckout) changed();
+        } else if (issue.recovery.recoveryAction !== request.action) changed();
         const pause = pauseCleanupRetries(target.generation, () => this.prepared.get(request.requestId) === held, target.path);
         if (!pause) changed();
         held.resources.use(pause);
@@ -271,7 +275,10 @@ export class OrdinaryCleanup {
           this.enabled() && this.sweep.recoveryEnabled() && !this.operations.cleanupPending(issue.path) &&
           this.operations.cleanupRevision(issue) === held.revisions[0];
         let ready = false;
-        if (request.action === "repair") {
+        if (checkout) {
+          ready = !this.archives?.hasUnfinishedCapture(issue.path);
+          target.reason = "archive";
+        } else if (request.action === "repair") {
           const key = parseCleanupIssueId(issue.recovery.sourceId)?.key;
           const slot = key && this.operations.manager.store.slot(key);
           const owner = slot && slot.activeOwnerKey && taskOwner(slot.activeOwnerKey);
@@ -484,6 +491,21 @@ export class OrdinaryCleanup {
     if (!page || !live()) return failed;
     const issue = page.get(target.id);
     if (!issue || this.operations.cleanupRevision(issue) !== held.revisions[position]) return skipped;
+    if (held.selection.action === "save" || held.selection.action === "delete") {
+      const { action, requestId, checkoutRevision } = held.selection;
+      const cleanup = this.operations.cleanupTaskCheckout;
+      const current = () => live() && !this.operations.cleanupPending(issue.path) &&
+        !unresolvedCleanup(issue.path, requestId) && !this.archives?.hasUnfinishedCapture(issue.path) &&
+        this.visible().get(issue.id)?.recovery.checkout?.revision === checkoutRevision;
+      if (!cleanup || !checkoutRevision || issue.recovery.checkout?.revision !== checkoutRevision ||
+          target.outcome !== "ready" || !current()) return skipped;
+      recordCleanupTarget(requestId, { ...target, outcome: "running", updatedAt: this.now() });
+      try {
+        return await cleanup(issue, target, action, current);
+      } catch {
+        return { ...target, outcome: "uncertain", reason: "uncertain" };
+      }
+    }
     if (held.selection.action === "repair" || held.selection.action === "recover") {
       const { action, requestId, copy } = held.selection;
       const current = () => live() && !this.operations.cleanupPending(issue.path) &&

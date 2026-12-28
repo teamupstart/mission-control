@@ -1,9 +1,10 @@
-import { useContext, useEffect, useState } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
 import {
   cleanupReasons, cleanupRetryProgress, retryStops, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE,
   type CleanupReceipt, type CleanupTargetResult, type WorktreeCleanupAttentionState,
 } from "@shared/worktree-automatic-cleanup.ts";
-import { checkOrdinaryCleanup, controlCleanupRetry, readCleanupHistory, readCleanupReceipt } from "../lib/api.ts";
+import { executeCleanup, prepareCleanup, checkOrdinaryCleanup, controlCleanupRetry, readCleanupHistory, readCleanupReceipt } from "../lib/api.ts";
+import { missionRouteHash } from "../workflows/useWorkflowRoute.ts";
 import { formatBytes } from "../lib/format.ts";
 import { CleanupContext, presence } from "./CleanupCases.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -72,15 +73,24 @@ function RetryStatus({ requestId, target, onReceipt }: {
 }
 
 function Batch({ receipt, history }: { receipt: CleanupReceipt; history?: boolean }) {
+  const { openArchive } = useContext(CheckoutResultsContext);
   const summary = Object.entries(cleanupOutcomes).flatMap(([key, text]) => {
     const count = receipt.targets.filter(t => t.outcome === key).length;
     return count ? [count + " " + text] : [];
   }).join(", ");
   return <div className="wt-case-details">
-    <strong>{receipt.action === "force" && "Force removal · "}{new Date(receipt.startedAt).toLocaleString()} · {summary}</strong>
+    <strong>{receipt.action === "save" && "Save files · "}{receipt.action === "delete" && "Delete worktree · "}
+      {receipt.action === "force" && "Force removal · "}{new Date(receipt.startedAt).toLocaleString()} · {summary}</strong>
     {receipt.targets.map(t => <div key={t.id}>
       <code>{t.path || "Path unknown"}</code>
-      {t.record && <div>{t.record}</div>}
+      {t.record && <div>{t.savedArchiveKey
+        ? <a href={missionRouteHash({ page: "scouts", archiveKey: t.savedArchiveKey })}
+            onClick={event => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !openArchive) return;
+              event.preventDefault();
+              openArchive(t.savedArchiveKey!);
+            }}>{t.record}</a>
+        : t.record}</div>}
       {t.archiveIds?.map(id => <div key={id}>Archive {id}{t.recoverableArchiveIds?.includes(id) && " · Review archive recovery in Cleanup cases"}</div>)}
       {t.stagingPath && <div>Recovery location <code>{t.stagingPath}</code></div>}
       <div>{cleanupOutcomes[t.outcome]} · {presence[t.presence]}{t.freedBytes !== null && " · " + formatBytes(t.freedBytes) + " freed"}</div>
@@ -89,6 +99,31 @@ function Batch({ receipt, history }: { receipt: CleanupReceipt; history?: boolea
         t.retry.stop && <div>{retryStops[t.retry.stop]}</div>)}
     </div>)}
   </div>;
+}
+
+const CheckoutResultsContext = createContext<{
+  showFinal: (receipt: CleanupReceipt | string) => void;
+  openArchive?: (key: string) => void;
+}>({ showFinal: () => {} });
+
+/** A successful last action withdraws the card before its HTTP response can arrive. */
+export function CleanupResults({ children, onOpenArchive }: { children: ReactNode; onOpenArchive: (key: string) => void }) {
+  const [result, setResult] = useState<CleanupReceipt | string | null>(null);
+  const click = useClickToDismiss();
+  const dismiss = () => setResult(null);
+  const openArchive = (key: string) => {
+    dismiss();
+    onOpenArchive(key);
+  };
+  return <CheckoutResultsContext.Provider value={{ showFinal: setResult, openArchive }}>
+    {children}
+    {result && <div className="wt-checkout-result" role="status" {...click(dismiss)}>
+      {typeof result === "string" ? result : <Batch receipt={result} />}
+      <Tooltip label="Dismiss this notice and keep the result in Cleanup history">
+        <button type="button" className="btn btn-ghost" onClick={dismiss}>Dismiss</button>
+      </Tooltip>
+    </div>}
+  </CheckoutResultsContext.Provider>;
 }
 
 function useHistory(revision: number | undefined, offset: number) {
@@ -134,6 +169,7 @@ export function CleanupHistoryPanel() {
 export function useCleanupChecks(
   state: WorktreeCleanupAttentionState, enabled: boolean, busy: boolean, setBusy: (checking: boolean) => void,
 ) {
+  const { showFinal } = useContext(CheckoutResultsContext);
   const page = useHistory(enabled ? state.revision ?? state.receiptRevision ?? 0 : undefined, 0);
   const [result, setResult] = useState<CleanupReceipt | string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -184,6 +220,29 @@ export function useCleanupChecks(
     }
   }
 
+  async function cleanupCheckout(id: string, action: "save" | "delete") {
+    const info = state.issues.find(issue => issue.id === id)?.recovery;
+    if (busy || pending || !info?.checkout) return;
+    setBusy(true);
+    setResult(action === "save" ? "Checking and saving local files…" : "Checking the worktree before deletion…");
+    try {
+      const review = await prepareCleanup(action, [{ id, generation: info.generation }], undefined, info.checkout.revision);
+      const target = review.targets[0]!;
+      if (target.outcome !== "ready") return setResult(cleanupReasons[target.reason]);
+      const receipt = await executeCleanup(review);
+      const result = receipt === "rejected" ? cleanupReasons.changed : receipt ?? unknownOutcome;
+      setResult(result);
+      if (state.issues.length === 1 && (result === unknownOutcome || (typeof result !== "string" &&
+          result.targets.some(t => t.outcome === "removed" || t.outcome === "returned" || t.outcome === "uncertain")))) {
+        showFinal(result);
+      }
+    } catch {
+      setResult("Couldn’t prepare this worktree. Refresh and review the current case.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   /** The newest saved result for one case. History is newest first. */
   const lastCheck = (id: string): CleanupTargetResult | undefined => {
     for (const item of page?.items ?? []) {
@@ -197,7 +256,7 @@ export function useCleanupChecks(
     ids.some(id => waiting.has(id)) ? "Use Retry now or stop the scheduled checks first" : null;
 
   return {
-    run, checking, shown, setResult, page, active, lastCheck, waitingTip, pending: !!pendingId, setChecking: setBusy,
+    run, cleanupCheckout, checking, shown, setResult, page, active, lastCheck, waitingTip, pending: !!pendingId, setChecking: setBusy,
   };
 }
 

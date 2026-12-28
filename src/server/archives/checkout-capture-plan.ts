@@ -59,7 +59,7 @@ export async function planCheckoutCapture(
   return {
     ok: true,
     files,
-    missing: [{ kind: "primary_report", expectedSource: null, reason: "an orphaned checkout's local-only files have no report" }],
+    missing: [{ kind: "primary_report", expectedSource: null, reason: "a checkout file bundle has no designated primary report" }],
     captureStatus: "partial",
   };
 }

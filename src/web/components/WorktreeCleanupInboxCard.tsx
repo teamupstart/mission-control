@@ -370,7 +370,8 @@ export function WorktreeCleanupInboxCard({
                 issue={issue}
                 inspect={inspect}
                 checked={isIssueSelectable(issue) && selected.has(issue.id)}
-                busy={busy !== null}
+                busy={busy !== null || checks.pending}
+                onCheckout={checks.cleanupCheckout}
                 lastCheck={checks.lastCheck(issue.id)}
                 now={now}
                 onToggle={toggleIssue}
@@ -435,7 +436,9 @@ export function WorktreeCleanupInboxCard({
               <strong>{selectedCleanableIds.length} selected</strong>
               {selectedSize && <span className="dim">{selectedSize}</span>}
             </>}
-            note="Checking or dismissing keeps files and records. Local storage cannot safely remove folders or reset Git checkouts.">
+            note={state.issues.some(issue => issue.recovery?.checkout)
+              ? "Checking and dismissing keep files and records. Save and Delete apply only to the named checkout."
+              : "Checking or dismissing keeps files and records. Local storage cannot safely remove folders or reset Git checkouts."}>
             <Tooltip label="Hide the selected cases from Inbox and keep their files">
               <button className="btn" type="button" disabled={busy !== null || !selectedCleanableIds.length}
                 onClick={() => onDismissCases?.(selectedCleanableIds)}>Dismiss selected ({selectedCleanableIds.length})</button>

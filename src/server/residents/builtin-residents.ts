@@ -81,7 +81,7 @@ const TERRA_EXTRA_HIGH_FALLBACK = {
 
 const SONNET_EXTRA_HIGH_EXECUTION: ResidentProfileRevision["execution"] = {
   agent: "claude",
-  model: "claude-sonnet-5-5",
+  model: "sonnet",
   effort: "xhigh",
   fallback: TERRA_EXTRA_HIGH_FALLBACK,
 };
@@ -94,12 +94,12 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     identity: { referenceName: "Copilot" },
     system: true,
     copilot: true,
-    // Sonnet 5.5 at medium effort, falling back to GPT-6.1 Terra at extra-high effort when Claude Code is
+    // Latest Sonnet at medium effort, falling back to GPT-6.1 Terra at extra-high effort when Claude Code is
     // missing, signed out or out of usage (R1.3). The fallback is read only while the
     // `resident-model-fallback` flag is on, as it is by default (`docs/residents.md#model-fallback`).
     execution: {
       agent: "claude",
-      model: "claude-sonnet-5-5",
+      model: "sonnet",
       effort: "medium",
       fallback: {
         ...TERRA_EXTRA_HIGH_FALLBACK,

@@ -25,6 +25,7 @@ import { checkoutGitHubOrigin } from "../github/repository.ts";
 import { publicationRepositoryMatches, type PullRequestReadbackResult } from "./pull-request-readback.ts";
 import type { LocalReviewMatcher } from "../inspector/worker.ts";
 import { repositoryProbeEvidence, workingTreeStatusDigest, type RepositoryProbeEvidence } from "./repository-probe-evidence.ts";
+import { gitInfo } from "../util/git.ts";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { openCheckoutWatch } from "./checkout-watch.ts";
 import { captureCheckoutRevision, confirmCaptureHandoff, publicationCheckoutRevision, PUBLICATION_REVISION_BUDGET_MS,
@@ -4651,10 +4652,10 @@ export class WorkflowManager {
     const adopted = getInspectorPr(prKey);
     if (!adopted || !getInspectorConfig().localReview) return null;
     const session = adopted.sessionId ? this.registry.getSession(adopted.sessionId) : null;
-    if (session?.cwd && adopted.cwd === session.cwd && adopted.noteKey === noteKeyFor(session)
-      && session.gitBranch && adopted.headRefName === session.gitBranch
+    const repository = `${adopted.owner}/${adopted.repo}`;
+    if (session?.cwd && adopted.noteKey === noteKeyFor(session) && adopted.headRefName
       && adopted.observedHeadSha === head.headSha
-      && publicationRepositoryMatches(`${adopted.owner}/${adopted.repo}`, { headRepository: adopted.observedHeadRepository })) {
+      && publicationRepositoryMatches(repository, { headRepository: adopted.observedHeadRepository })) {
       for (const attempt of this.store.waitingActionAttemptsForSession(session.id)) {
         if (attempt.sessionAction?.completion.kind !== "pull_request") continue;
         const state = this.store.sessionActionState(attempt);
@@ -4665,8 +4666,18 @@ export class WorkflowManager {
         const binding = run && this.store.getBinding(run.bindingId);
         const version = run && this.store.getWorkflowVersionById(run.workflowVersionId);
         if (run?.status !== "waiting_for_action" || binding?.sessionId !== session.id || binding.state !== "active"
-          || !binding.sessionRepoRoot || binding.sessionRepoRoot !== adopted.repoRoot
-          || workflowCheckoutPath(binding, session) !== adopted.cwd || version?.completionPolicy.kind !== "inspector") continue;
+          || !binding.sessionRepoRoot || version?.completionPolicy.kind !== "inspector") continue;
+        const checkout = workflowCheckoutPath(binding, session);
+        if (!checkout) continue;
+        const adoptionMatches = binding.sessionRepoRoot === adopted.repoRoot && checkout === adopted.cwd;
+        if (binding.repoRoot) {
+          const scoped = gitInfo(checkout);
+          if (scoped.repoRoot !== canonicalWorktreePath(binding.sessionRepoRoot) || scoped.branch !== adopted.headRefName) continue;
+          // The creation hook initially records the session's primary checkout. Until the
+          // branch poller retargets it, the attached checkout must prove the PR's origin.
+          if (!adoptionMatches && (adopted.source !== "hook" || adopted.cwd !== session.cwd || adopted.repoRoot !== session.repoRoot
+            || await (this.options.resolveGitHubOrigin ?? checkoutGitHubOrigin)(checkout).catch(() => null) !== repository.toLowerCase())) continue;
+        } else if (!adoptionMatches || adopted.cwd !== session.cwd || adopted.headRefName !== session.gitBranch) continue;
         if (await this.matchLocalReview(run, version, head, binding.sessionRepoRoot)) {
           // The tree lookup yielded. If the action established ownership in the
           // meantime, the ordinary match below can use it on this sweep.

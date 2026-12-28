@@ -113,6 +113,7 @@ const {
   recordCodeRabbit,
   claimCodeRabbit,
   openDb,
+  retargetInspectorPrCheckout,
   updateInspectorPr,
   upsertInspectorComment,
 } = await import("../src/server/db.ts");
@@ -6373,9 +6374,7 @@ function bindPublicationSessionInAnotherSlot({ store, binding, ids, now }: Pendi
 }
 
 const publicationMismatches: Array<[string, (fixture: PendingPublication) => void]> = [
-  ["the checkout of the adopting session changed", ({ key, binding }) => {
-    // The binding still names the adopted checkout, but its session has moved.
-    db.prepare("UPDATE workflow_bindings SET repo_root = '/repo', session_cwd = '/old-checkout' WHERE id = ?").run(binding.id);
+  ["the checkout of the adopting session changed", ({ key }) => {
     db.prepare("UPDATE inspector_prs SET cwd = '/old-checkout' WHERE key = ?").run(key);
   }],
   ["the adopted note belongs to another conversation", ({ key, store, attempt, actionState, now }) => {
@@ -6443,6 +6442,37 @@ for (const [reason, change] of publicationMismatches) {
     change(fixture);
     assert.equal(await fixture.ask(), null);
     assert.equal(resolveCommitTree.mock.callCount(), 1, "the mismatched action does not trigger another tree lookup");
+  });
+}
+
+for (const retargeted of [false, true]) {
+  test(`the Inspector defers an attached checkout ${retargeted ? "after" : "before"} adoption is retargeted`, async t => {
+    const { execFileSync } = await import("node:child_process");
+    const checkout = tempDir("mission-inspector-attached-");
+    t.after(() => rmSync(checkout, { recursive: true, force: true }));
+    const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { stdio: "pipe" });
+    git("init", "--initial-branch=attached");
+    git("remote", "add", "origin", "https://github.com/owner/repo.git");
+    const resolveCommitTree = t.mock.fn(async (root: string) => {
+      assert.equal(root, checkout);
+      return REVIEWED_TREE;
+    });
+    const { ask, key, binding, now } = await seedPendingPublication(t, { resolveCommitTree });
+    db.prepare("UPDATE workflow_bindings SET repo_root = ?, session_repo_root = ?, session_cwd = ? WHERE id = ?")
+      .run(checkout, checkout, checkout, binding.id);
+    updateInspectorPr(key, { headRefName: "attached" }, now);
+    if (retargeted) assert.ok(retargetInspectorPrCheckout(key, checkout, checkout, now));
+
+    assert.equal(await ask(), "publication_pending", "the attached branch has the matching local pass");
+    assert.equal(resolveCommitTree.mock.callCount(), 1);
+    if (!retargeted) {
+      git("remote", "set-url", "origin", "https://github.com/other/repo.git");
+      assert.equal(await ask(), null, "the primary adoption cannot vouch for an unrelated origin");
+      git("remote", "set-url", "origin", "https://github.com/owner/repo.git");
+    }
+    git("symbolic-ref", "HEAD", "refs/heads/other-branch");
+    assert.equal(await ask(), null, "a different branch in the attached checkout cannot defer review");
+    assert.equal(resolveCommitTree.mock.callCount(), 1);
   });
 }
 

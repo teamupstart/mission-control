@@ -2064,10 +2064,15 @@ test("Delete selected removes only what the operator ticked, and a closed Inbox 
   await inboxMark(dashboard, 1).click();
   await expect(card.getByRole("status").filter({ hasText: "Deleting 1 of 1 worktree…" })).toBeVisible();
   await expect(card.getByRole("button", { name: /^Delete all/ })).toBeDisabled();
+  // A question would inspect the worktrees being removed, so it waits for the batch too.
+  const ask = card.getByRole("textbox", { name: "Ask a question about these worktrees (optional)" });
+  await expect(ask).toBeDisabled();
+  await expect(card.getByRole("button", { name: "Respond with question" })).toBeDisabled();
   await shoot(dashboard, "delete-reopened");
   release();
   await expect(dashboard.getByRole("status").filter({ hasText: "Branches were kept." })).toContainText("Deleted 1 worktree", { timeout: 30_000 });
   await expect(card.getByRole("button", { name: /^Delete all/ })).toBeEnabled();
+  await expect(ask).toBeEnabled();
   expect(["alpha-notes", "beta-notes", "late-notes"].map(id => existsSync(join(root, id)))).toEqual([false, true, true]);
 });
 
@@ -2097,6 +2102,23 @@ test("Delete all skips a finished worktree whose unpushed commit is on no branch
   expect(existsSync(join(root, "alpha-notes"))).toBe(false);
   expect(git(daemon.repo, "rev-parse", "alpha-notes").trim()).toBe(kept.trim());
   expect(git(join(root, "beta-notes"), "rev-parse", "HEAD").trim()).toBe(loose.trim());
+});
+
+test("a worktree off its task's branch says so, and can be deleted once it is back", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  const { root, recheck } = await seedFinishedCheckouts(dashboard, daemon, ["alpha-notes", "beta-notes"]);
+  git(join(root, "beta-notes"), "switch", "--detach");
+  await recheck();
+  await inboxMark(dashboard, 1).click();
+  const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  await card.getByRole("button", { name: "Delete all (1)" }).click();
+  const notice = dashboard.getByRole("status").filter({ hasText: "Branches were kept." });
+  await expect(notice).toContainText("beta-notes: Not on its task’s branch. Switch the checkout back to that branch, then check again.", { timeout: 30_000 });
+  await shoot(dashboard, "off-branch-result");
+  expect(existsSync(join(root, "beta-notes"))).toBe(true);
+  git(join(root, "beta-notes"), "switch", "beta-notes");
+  await recheck();
+  await expect(card.getByRole("button", { name: "Delete all (1)" })).toBeEnabled();
 });
 
 test("Until something changes hides every worktree the card counts, not only the page it lists", async ({ dashboard, daemon }) => {

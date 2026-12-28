@@ -30,6 +30,7 @@ import {
   type SweepState,
   type WorktreeCleanupAttentionState,
   type WorktreeCleanupIssue,
+  ordinaryCleanupBlocker,
 } from "../src/shared/worktree-automatic-cleanup.ts";
 import { ArchiveCaptureStore } from "../src/server/archives/capture-store.ts";
 import { verifyArchiveBundle } from "../src/server/archives/bundle.ts";
@@ -3882,6 +3883,27 @@ for (const provider of ["mission", "git"] as const) {
     if (provider === "mission") assert.equal((await run("delete")).outcome, "removed");
     assert.equal(existsSync(path), provider === "git");
     assert.equal(gitIn(clone, "rev-parse", "side-work"), commit);
+  });
+}
+
+for (const away of [["switch", "--detach"], ["switch", "-c", "side-work"]]) {
+  test("a one-off checkout off its task's branch names the branch as the reason: " + away.join(" "), async t => {
+    const { h, path, file, service, id } = await checkoutActionFixture(t, "git");
+    const reason = async () => {
+      const row = (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
+      return isIssueDeletable(row) ? null : ordinaryCleanupBlocker(row);
+    };
+    gitIn(path, ...away);
+    assert.equal(await reason(), "branch", "local files alone never stop a delete, so they are not the reason");
+    rmSync(file);
+    assert.equal(await reason(), "branch");
+    const row = (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
+    const check = await service.prepare({ action: "ordinary", requestId: crypto.randomUUID(),
+      targets: [{ id: row.id, generation: row.recovery!.generation }] }, "local");
+    const receipt = await service.execute({ requestId: check.requestId, action: "ordinary", token: check.token }, "local");
+    assert.equal(receipt.targets[0]?.reason, "branch");
+    gitIn(path, "switch", id);
+    assert.equal(await reason(), null, "back on its branch, Delete is offered again");
   });
 }
 

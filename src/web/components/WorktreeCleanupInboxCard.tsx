@@ -174,7 +174,7 @@ export function WorktreeCleanupInboxCard({
   const skips = (count: number) => (count > 0 ? ` Skips ${count} that can’t be deleted here.` : "");
   const selectedWaiting = checks.waitingTip(selectedCleanableIds);
 
-  const canAsk = question.trim().length > 0 && busy === null && state.issues.length > 0;
+  const canAsk = question.trim().length > 0 && !locked && state.issues.length > 0;
   const latestQa = state.qaHistory.at(-1) ?? null;
   const priorQa = state.qaHistory.length > 1 ? state.qaHistory.slice(0, -1).reverse() : [];
 
@@ -232,7 +232,7 @@ export function WorktreeCleanupInboxCard({
 
   const submitQuestion = async () => {
     const trimmed = question.trim();
-    if (!trimmed || busy !== null || state.issues.length === 0) return;
+    if (!trimmed || locked || state.issues.length === 0) return;
     setBusy("asking");
     setFeedback(null);
     try {
@@ -558,7 +558,7 @@ export function WorktreeCleanupInboxCard({
             data-dialog-default-button={askButtonId}
             rows={1}
             value={question}
-            disabled={busy !== null}
+            disabled={locked}
             placeholder="Ask what an untracked file holds or whether a case is safe to delete"
             onChange={(event) => setQuestion(event.target.value)}
           />

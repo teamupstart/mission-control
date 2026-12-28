@@ -1071,7 +1071,8 @@ The actions for a selection appear once something is ticked. **Delete all** and
 **Delete selected** start on one click, with no confirmation, backup or undo. Their counts
 include only finished tasks with a single verified checkout. Unpushed commits must be on a branch,
 which keeps them. A worktree with unpushed commits and no branch checked out is skipped, and its line
-says those commits are only there. So is a one-off Git worktree that is not on its task's branch. The rest are skipped too. The list is
+says those commits are only there. So is a one-off Git worktree that is not on its task's branch. The reason shown tells you to switch
+it back. The rest are skipped too. The list is
 fixed at the click, so a worktree flagged later is never included. Each one goes through the
 same reviewed request as **Delete worktree** below, one at a time, and one that changed since
 it was listed is refused. A notice then says how many were deleted and names each one that

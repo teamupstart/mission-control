@@ -313,6 +313,8 @@ export const CleanupCaseSchema = z.object({
     provider: z.enum(["git", "mission"]), revision: z.string().length(64),
     ignoredPaths: z.array(z.string().max(1024)).max(WORKTREE_CLEANUP_FILE_PREVIEW_LIMIT).optional(),
   }).strict().optional(),
+  /** Why a one-off checkout lost its offer: it is no longer on its task's branch. */
+  offBranch: z.literal(true).optional(),
   recoveryAction: z.enum(["repair", "recover"]).optional(),
   submission: z.object({
     archiveId: z.string(), episode: z.string().nullable(), files: z.array(z.string()).max(512),
@@ -675,6 +677,7 @@ export const cleanupReasons = {
   inspection: "Ownership or contents unverified. Inspect the checkout in Worktrees.",
   occupied: "Checkout may be in use. Check sessions and grants first.",
   local: "Local work or unpublished commits need review. Preserve them first.",
+  branch: "Not on its task’s branch. Switch the checkout back to that branch, then check again.",
   deletion: "Deletion unavailable. Concurrent edits cannot be excluded during removal.",
   capture: "Removal unavailable. This storage cannot guarantee that only the reviewed folder moves.",
   reset: "Pool return unavailable. Concurrent edits cannot be excluded during reset.",
@@ -697,6 +700,8 @@ export function ordinaryCleanupBlocker(issue: WorktreeCleanupIssue): CleanupReas
   if (issue.targetKind === "holding-entry") return "holding";
   if (info.presence.startsWith("missing")) return "missing";
   if (info.blocker === "occupancy") return "occupied";
+  // Before local work, which alone never withdraws the offer.
+  if (info.offBranch) return "branch";
   if (issue.blockingFilesTotal || issue.unpushedCommitsTotal ||
       issue.risks.some(r => r === "local-changes" || r === "unpushed-commits")) return "local";
   if (!info.previewKnown || info.presence === "unknown" || issue.targetKind === "unknown-repository") return "inspection";

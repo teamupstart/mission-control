@@ -7,6 +7,7 @@ import type {
   CleanupTargetResult,
   WorktreeCleanupAttentionState,
   WorktreeCleanupIssue,
+  RecoveryIssue,
 } from "../src/shared/worktree-automatic-cleanup.ts";
 import {
   initialWorktreeSelection,
@@ -430,6 +431,9 @@ test("the cost line says what only the checkout holds, and marks nothing that su
   assert.deepEqual(cost({}, recoveryOf({ presence: "missing" })), { text: "Checkout missing", loss: false });
   assert.deepEqual(cost({ blockingFilesTotal: 4 }, recoveryOf({ actionability: "locked" })),
     { text: "In use, so it is skipped", loss: false });
+  // The commits were read and the files were not, so the line cannot call the delete free.
+  assert.deepEqual(cost({ unpushedCommitsTotal: 1 }, recoveryOf({ previewKnown: false })),
+    { text: "1 unpushed commit stays on its branch. Couldn’t check for local work", loss: true });
 });
 
 test("a recovery case is never ticked for the operator, on open or on live arrival", () => {
@@ -449,6 +453,24 @@ test("dismissing the whole card covers the pages it does not list, and leaves a 
   assert.deepEqual((await visibleCaseKeys(read, snoozes, NOW))?.map(key => key.itemId),
     ["cleanup-case:a", "cleanup-case:c", "cleanup-case:e"]);
   assert.equal(await visibleCaseKeys(async offset => offset ? null : read(0), null, NOW), null, "a missing page dismisses nothing");
+});
+
+test("dismissing the whole card starts over when the cases change between pages, and gives up on constant change", async () => {
+  const issue = (id: string) => makeIssue({ id, recovery: recoveryOf({ caseId: id }) }) as RecoveryIssue;
+  const page = (ids: string[], offset: number, revision: number) =>
+    ({ issues: ids.slice(offset, offset + 2).map(issue), total: ids.length, revision, dismissed: {} });
+  // "a" resolves after the first page, which would slide "c" out of the next one.
+  const offsets: number[] = [];
+  const shifting = async (offset: number) => {
+    offsets.push(offset);
+    return offsets.length === 1 ? page(["a", "b", "c", "d"], offset, 1) : page(["b", "c", "d"], offset, 2);
+  };
+  assert.deepEqual((await visibleCaseKeys(shifting, null, NOW))?.map(key => key.itemId),
+    ["cleanup-case:b", "cleanup-case:c", "cleanup-case:d"]);
+  assert.deepEqual(offsets, [0, 2, 0, 2]);
+  let reads = 0;
+  assert.equal(await visibleCaseKeys(async offset => page(["a", "b", "c"], offset, ++reads), null, NOW), null);
+  assert.equal(reads, 8, "the first read and three restarts, two pages each");
 });
 
 test("a bulk delete reports an unconfirmed removal apart from the worktrees it kept", () => {

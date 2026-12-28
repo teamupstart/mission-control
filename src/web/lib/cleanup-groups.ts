@@ -44,17 +44,30 @@ export function isIssueSelectable(issue: WorktreeCleanupIssue): boolean {
   return issue.recovery ? canSelectCleanupCase(issue.recovery) : isIssueCleanable(issue);
 }
 
+/** A list that keeps changing is given up on, and nothing is dismissed. */
+const MAX_PAGE_RESTARTS = 3;
+
 /**
  * The dismissal keys of every case the Inbox still shows, over all pages, or null when a page cannot
  * be read. A case already hidden for a period is left to it, so its return time still holds.
+ * Pages are read by offset, so a list that changes between them is read again from the start.
  */
 export async function visibleCaseKeys(
   read: (offset: number) => Promise<CleanupCasePage | null>, snoozes: AttentionSnoozeTimes | null, now = Date.now(),
 ) {
   const keys = new Map<string, ReturnType<typeof cleanupCaseKey>>();
+  let revision: number | null = null;
+  let restarts = 0;
   for (let offset = 0, total = 1; offset < total;) {
     const page = await read(offset);
     if (!page) return null;
+    if (offset > 0 && page.revision !== revision) {
+      if (++restarts > MAX_PAGE_RESTARTS) return null;
+      keys.clear();
+      offset = 0;
+      continue;
+    }
+    revision = page.revision;
     for (const { recovery } of page.issues) {
       const key = cleanupCaseKey(recovery);
       if (!(recovery.caseId in page.dismissed) && cleanupSnoozedUntil(key.itemId, snoozes, now) === null) keys.set(key.itemId, key);
@@ -98,11 +111,11 @@ export function cleanupCost(issue: WorktreeCleanupIssue): { text: string; loss: 
     const one = only.length === 1 && (files || commits) === 1;
     return { text: [`${only.join(" and ")} ${one ? "is" : "are"} only here`, kept].filter(Boolean).join(". "), loss: true };
   }
-  if (kept) return { text: kept, loss: false };
-  const ignored = recovery.checkout?.ignoredPaths?.[0];
-  if (ignored) return { text: `Only ignored files, like ${ignored}`, loss: false };
   // A failed read also counts no files, and says nothing about local work.
   const unread = !recovery.presence.startsWith("missing") && !recovery.previewKnown;
+  if (kept) return unread ? { text: `${kept}. ${SHORT_PRESENCE.unknown}`, loss: true } : { text: kept, loss: false };
+  const ignored = recovery.checkout?.ignoredPaths?.[0];
+  if (ignored) return { text: `Only ignored files, like ${ignored}`, loss: false };
   return unread ? { text: SHORT_PRESENCE.unknown, loss: true }
     : { text: SHORT_PRESENCE[recovery.presence], loss: recovery.presence === "unknown" };
 }

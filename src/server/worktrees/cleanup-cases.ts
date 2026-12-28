@@ -367,8 +367,11 @@ export async function previewCleanupCases(
     // unpushed commits only where a branch keeps them.
     const recorded = drafts.find(draft => draft.id === issue.id)?.branch;
     const kept = issue.branch !== null || issue.unpushedCommitsTotal === 0;
-    if (!info.previewKnown || !kept || (info.checkout?.provider === "git" && issue.branch !== recorded)) delete info.checkout;
+    const offBranch = info.checkout?.provider === "git" && issue.branch !== recorded;
+    if (!info.previewKnown || !kept || offBranch) delete info.checkout;
     else if (info.checkout) info.checkout = { ...info.checkout, revision: checkoutRevision(info.checkout.revision, issue) };
+    // Commits no branch keeps come first: switching back would leave them behind.
+    if (info.previewKnown && kept && offBranch) info.offBranch = true;
     const old = prior.find(item => !item.recovery && item.id === issue.recovery?.sourceId &&
       item.path === issue.path && item.repoRoot === issue.repoRoot);
     return RecoveryIssueSchema.parse({ ...issue, cleanable: false, defaultSelected: false, detectedAt: old?.detectedAt ?? issue.detectedAt,

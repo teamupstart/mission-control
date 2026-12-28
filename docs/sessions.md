@@ -2718,7 +2718,8 @@ accessible name rather than leaving the alarm to colour alone. It does **not** e
 the dollars - those thresholds are per session, and a fleet clears them most afternoons, so
 a chip wired to them would be red by lunchtime every day. A fleet with no usage and no quota
 reading at all renders no chip, rather than a confident `$0.00`. `Esc` or a click outside
-closes the popover; `Cost settings →` in its footer opens **Settings · Cost**.
+closes the popover; `Cost settings →` in its footer opens **Settings · Cost**. With the
+[cost dashboard](#cost-dashboard-preview) on, `Open cost dashboard →` sits beside it.
 
 Seven transports feed these figures, each kept to the facts it actually reports:
 
@@ -2979,6 +2980,38 @@ including dated ids and long-context variants, use Claude Code's reported cost w
 model allowlist; a missing reported cost is never guessed.
 Claude's estimate can include provider-priced server tools such as web search; Codex
 rollouts do not currently expose every separately billed hosted-tool fee.
+
+#### Cost dashboard (preview)
+
+Switch on **Cost dashboard** in **Settings > Feature flags** and **Settings > Cost** opens on a
+Dashboard tab. The page's own settings move to the **Settings** tab beside it.
+
+The headline is what a merged pull request costs: everything ever spent on the pull requests that
+merged in the period, on any day, over how many merged. Coding, Reviews and Foreman count. Tick
+**Planning** to add each pull request's share of the plan it carried out.
+
+| Section | Answers |
+|---|---|
+| **Cost per merged pull request** | The average, the median, the cost per changed line, each part, and the trend by week or month |
+| **Breakdown** | Cost by any one or two of provider, model, effort, judge, workflow, work stream, repository, task type, size and part. Select a row to filter the page by it. **All spending** counts everything spent in the period, merged or not |
+| **Reviews** | What each workflow and judge cost, how often a review failed, and what each failed review cost. Expand a judge to compare the models it ran on |
+| **Pull requests** | Each merged or closed pull request with its cost, size and review rounds. Open one to see its cost by part and model. An **Outlier** costs more than three times the median for its size, once 20 of that size have a cost in view |
+| **Where the money went** | Every dollar spent in the period, once, including work that led to no merged pull request |
+| **Data quality** | How much has no known price, was matched to its pull request afterwards, or could not be linked |
+
+The headline goes by the day a pull request merged, and **Where the money went** by the day of the
+charge, so the two totals differ. **≈** marks a figure that includes charges matched to their owner
+afterwards, and **Hide estimates** leaves those out. **+** marks a figure that leaves out charges
+with no known price. Every filter is in the address, so a view can be bookmarked or shared between
+windows.
+
+**Pull request sizes** at the foot of the page sets how many changed lines make a low or a medium
+pull request (300 and 1,200 to start with), and which files do not count, such as lock files and
+generated code. Documentation never counts. New limits apply at once. A new file list is worked in
+within seconds, without asking GitHub again. Both are also available to sessions as
+`costDashboard.sizeBands` and `costDashboard.ignoredPaths`.
+
+After an upgrade the page fills in as past charges are read, and says how far it has got.
 
 ### Remote Control
 

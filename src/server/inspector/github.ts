@@ -975,9 +975,10 @@ export async function fetchPrFiles(owner: string, repo: string, number: number):
   const files: PrFileLines[] = [];
   let after: string | null = null;
   for (let page = 1; ; page++) {
+    // `-F` would send a repository named 2048 as a number, which GitHub refuses.
     const res = await run(
       ghBin(),
-      ["api", "graphql", "-f", `query=${PR_FILES_QUERY}`, "-F", `owner=${owner}`, "-F", `name=${repo}`, "-F", `number=${number}`,
+      ["api", "graphql", "-f", `query=${PR_FILES_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${repo}`, "-F", `number=${number}`,
         ...(after ? ["-f", `after=${after}`] : [])],
       { timeoutMs: GH_TIMEOUT_MS },
     );

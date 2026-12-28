@@ -86,7 +86,8 @@ export interface PrPathRules {
  * - `*.lock`, with no slash, is a file name anywhere.
  * - `docs/archive/*.svg` is a path from the repository root.
  *
- * `*` stops at a slash and `**` does not. Matching ignores case.
+ * `*` stops at a slash and `**` does not. With a slash after it, `**` is any number of
+ * folders, or none. Matching ignores case.
  */
 export const DEFAULT_PR_PATH_RULES: PrPathRules = {
   ignored: [
@@ -101,8 +102,8 @@ export const DEFAULT_PR_PATH_RULES: PrPathRules = {
 };
 
 function globSource(glob: string): string {
-  return glob.split(/(\*+)/)
-    .map((piece) => piece.startsWith("**") ? ".*" : piece === "*" ? "[^/]*" : piece.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+  return glob.split(/((?<=^|\/)\*\*\/(?=.)|\*+)/)
+    .map((piece) => piece === "**/" ? "(?:.*/)?" : piece.startsWith("**") ? ".*" : piece === "*" ? "[^/]*" : piece.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
     .join("");
 }
 

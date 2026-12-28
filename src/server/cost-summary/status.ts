@@ -1,20 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { CostSummaryStatus } from "@shared/cost-query.ts";
 import { costState, historyDone } from "./state.ts";
 import { prepared } from "./statements.ts";
-
-export interface CostSummaryStatus {
-  /** Goes up with every change, so an answer computed at one generation can be kept until the next. */
-  generation: number;
-  /** Tasks, pull requests and days still to recalculate. */
-  waiting: number;
-  /** The first day with any cost, or null for none. */
-  firstDay: string | null;
-  /** Days before this are final and their raw charges may be gone. Null when none are. */
-  sealedBefore: string | null;
-  history: { done: boolean; /** Past charges read so far, from 0 to 1. */ progress: number };
-  /** Merged and closed pull requests whose size GitHub has, and has not yet, given. */
-  sizes: { known: number; waiting: number };
-}
 
 /** How complete the summary is. Takes a connection, so a read-only worker can ask too. */
 export function costSummaryStatus(db: DatabaseSync): CostSummaryStatus {

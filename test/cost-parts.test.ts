@@ -42,6 +42,13 @@ test("patterns match a name anywhere, or a path from the root when they contain 
   assert.equal(matches("docs/archive/*.svg", "docs/archive/a.svg"), true);
   assert.equal(matches("docs/archive/*.svg", "docs/archive/old/a.svg"), false);
   assert.equal(matches("docs/**/*.svg", "docs/archive/old/a.svg"), true);
+  assert.equal(matches("docs/**/*.svg", "docs/a.svg"), true, "no folder at all is one of the ways");
+  assert.equal(matches("**/*.pb.go", "api.pb.go"), true);
+  assert.equal(matches("**/*.pb.go", "src/rpc/api.pb.go"), true);
+  assert.equal(matches("**/gen/**/*.go", "gen/a.go"), true);
+  assert.equal(matches("**/api.go", "src/other-api.go"), false, "a folder ends at its slash");
+  assert.equal(matches("src/**", "src/a/b.ts"), true);
+  assert.equal(matches("**/", "a.ts"), false);
   assert.equal(matches("docs/archive/*.svg", "web/docs/archive/a.svg"), false);
   assert.equal(matches("a.b", "axb"), false);
   assert.equal(pathMatcher(["", "  "])("anything"), false);

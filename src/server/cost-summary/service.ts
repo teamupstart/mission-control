@@ -1,10 +1,14 @@
 import { openDb } from "../db.ts";
+import { CostReader } from "./reader.ts";
 import { drainCostSummaries, hasCostWork } from "./refresher.ts";
 
 const WAKE_MS = 2_000;
 const RETRY_MS = 60_000;
 
-/** Keep the cost summary current until the returned function is called. */
+/** The daemon's one reader of the summary. */
+export const costReader = new CostReader(openDb);
+
+/** Keep the cost summary current until the returned function is called, which also stops its reader. */
 export function startCostSummaries(): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout>;
@@ -28,5 +32,6 @@ export function startCostSummaries(): () => void {
   return () => {
     stopped = true;
     clearTimeout(timer);
+    costReader.close();
   };
 }

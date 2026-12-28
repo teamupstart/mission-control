@@ -21,6 +21,7 @@ import {
 import { pipelineRepoKey, type PipelineProviderId } from "@shared/pipeline.ts";
 import { isKnownUnlockKey } from "@shared/achievements.ts";
 import { openTargetHash } from "@shared/home-dispatch-open.ts";
+import { costViewParams, parseCostView, type CostView } from "../lib/cost-view.ts";
 
 // The one mission router, despite the name it was born with: every full-screen page the
 // dashboard has - fleet, Library, Runs, Ensembles, Settings - is a variant of `MissionRoute`
@@ -278,6 +279,12 @@ export type MissionRoute =
        * belongs to the category (`<category>/<name>`).
        */
       anchor?: string;
+      /**
+       * What Settings > Cost shows, `#/settings/cost?period=90d&model=<id>`, so a view of the cost
+       * dashboard can be linked. Kept whatever its `cost-dashboard` flag says, because the flags are
+       * not known until the first snapshot. Absent for the default view.
+       */
+      cost?: CostView;
     }
   | {
       /**
@@ -341,6 +348,12 @@ export function pageShortcutRoute(state: {
 }): MissionRoute | null {
   if (!state.target || state.typing || state.renaming || state.overlayOpen) return null;
   return { page: state.target };
+}
+
+/** The cost dashboard's view, or nothing when the address asks for the default one. */
+function costViewOf(params: URLSearchParams): { cost?: CostView } {
+  const cost = parseCostView(params);
+  return costViewParams(cost) ? { cost } : {};
 }
 
 /**
@@ -586,6 +599,7 @@ export function parseMissionRoute(hash: string): MissionRoute {
       page: "settings",
       category,
       ...(anchor && anchor.startsWith(`${category}/`) ? { anchor } : {}),
+      ...(category === "cost" ? costViewOf(params) : {}),
     };
   }
   return { page: "fleet" };
@@ -613,6 +627,8 @@ export function missionRouteHash(route: MissionRoute): string {
   // Always spelled out with its category, so every settings link is a deep link and
   // back/forward steps between categories rather than collapsing them into one entry.
   if (route.page === "settings") {
+    const cost = route.cost && !route.anchor ? costViewParams(route.cost) : "";
+    if (cost) return `#/settings/${route.category}?${cost}`;
     return route.anchor
       ? `#/settings/${route.category}?anchor=${encodeURIComponent(route.anchor)}`
       : `#/settings/${route.category}`;

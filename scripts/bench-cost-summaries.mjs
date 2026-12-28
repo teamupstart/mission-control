@@ -3,7 +3,8 @@
 //   node --import tsx scripts/bench-cost-summaries.mjs
 //
 // - Reads: three years of summary (427,000 rows), asked the questions the dashboard asks.
-//   Budget at the 95th percentile: 50 ms for 90 days, 300 ms for three years.
+//   Budget at the 95th percentile: 50 ms for 90 days, 300 ms for three years. The first read on
+//   a new connection has nothing in memory yet, so it is also given by itself.
 // - Refresher: a month of raw charges, first as history and then arriving live.
 //   Budget: 10 ms for an average transaction.
 // - What the triggers add to storing one charge, and the summary's size on disk.
@@ -20,6 +21,9 @@ process.env.MISSION_HOME = home;
 const { closeDb, openDb } = await import("../src/server/db.ts");
 const { refreshSlice } = await import("../src/server/cost-summary/refresher.ts");
 const { atomically } = await import("../src/server/cost-summary/statements.ts");
+const { answerCost } = await import("../src/server/cost-summary/questions.ts");
+const { DEFAULT_PR_SIZE_LIMITS } = await import("../src/shared/cost-parts.ts");
+const { CostBreakdownQuerySchema, CostPrsQuerySchema, CostQuerySchema, costRange } = await import("../src/shared/cost-query.ts");
 
 const DAYS = 1096;
 const ROWS_PER_DAY = 390;
@@ -116,67 +120,46 @@ try {
   db.exec("ANALYZE cost_daily; PRAGMA wal_checkpoint(TRUNCATE)");
   const size = (pages() - emptyPages) * pageSize;
 
-  // Everything ever spent on each pull request merged in the period.
-  const PER_PR = `(SELECT p.pr_key, p.settled_day, d.dim_id, d.cost_nanos AS nanos FROM cost_prs p
-        CROSS JOIN cost_daily d INDEXED BY idx_cost_daily_pr ON d.pr_key = p.pr_key AND d.pr_key <> ''
-        WHERE p.state = 'merged' AND p.settled_day >= ?1
-      UNION ALL SELECT p.pr_key, p.settled_day, d.dim_id, d.cost_nanos * a.share FROM cost_prs p
-        CROSS JOIN cost_allocations a ON a.pr_key = p.pr_key
-        CROSS JOIN cost_daily d INDEXED BY idx_cost_daily_task ON d.task_id = a.task_id AND d.pr_key = ''
-        WHERE p.state = 'merged' AND p.settled_day >= ?1) d CROSS JOIN cost_dims k ON k.id = d.dim_id`;
-  // What was spent in the period, added up by description in the order of the index.
-  const BY_DIM = `(SELECT dim_id, SUM(cost_nanos) AS nanos, SUM(input + output + cache_read + cache_write) AS tokens,
-      SUM(runs) AS runs, SUM(passes) AS passes, SUM(fails) AS fails
-    FROM cost_daily INDEXED BY idx_cost_daily_dim WHERE day >= ?1 GROUP BY dim_id) d CROSS JOIN cost_dims k ON k.id = d.dim_id`;
-  // What was spent in the period, with one value of the task or pull request that pays. Each
-  // owner is looked up once, and then its days are read. A short period is quicker when the
-  // owners active in it are found first, and a long one when they are all visited.
-  const active = (id, days) => days > 180 ? "" : `WHERE ${id} IN (SELECT ${id.slice(2)} FROM cost_daily WHERE day >= ?1)`;
-  const byOwner = (ofTask, ofPr) => `(SELECT owner.value, owner.share, d.dim_id, d.cost_nanos AS nanos
-        FROM (${ofTask}) owner CROSS JOIN cost_daily d INDEXED BY idx_cost_daily_task ON d.task_id = owner.id AND d.pr_key = '' AND d.day >= ?1
-      UNION ALL SELECT owner.value, 1, d.dim_id, d.cost_nanos
-        FROM (${ofPr}) owner CROSS JOIN cost_daily d INDEXED BY idx_cost_daily_pr ON d.pr_key = owner.id AND d.pr_key <> '' AND d.day >= ?1
-      UNION ALL SELECT '', 1, dim_id, cost_nanos FROM cost_daily INDEXED BY idx_cost_daily_task WHERE task_id = '' AND pr_key = '' AND day >= ?1)`;
-  const QUERIES = {
-    "cost per merged PR, weekly, by part": `SELECT strftime('%Y-%W', day) AS week, part, SUM(nanos) FROM (
-      SELECT d.settled_day AS day, k.part, SUM(d.nanos) AS nanos FROM ${PER_PR} GROUP BY 1, 2) GROUP BY 1, 2`,
-    "pull requests, the 50 that cost most": `SELECT d.pr_key, SUM(d.nanos) AS nanos FROM ${PER_PR}
-      WHERE k.part IN ('coding', 'reviews', 'foreman') GROUP BY 1 ORDER BY 2 DESC LIMIT 50`,
-    "breakdown by model and effort": `SELECT k.model, k.effort, SUM(d.nanos) AS nanos, SUM(d.tokens), SUM(d.runs) FROM ${BY_DIM}
-      GROUP BY 1, 2 ORDER BY nanos DESC LIMIT 200`,
-    "reviews by workflow and judge": `SELECT k.workflow_id, k.judge_key, k.model, SUM(d.nanos), SUM(d.passes), SUM(d.fails) FROM ${BY_DIM}
-      WHERE k.part = 'reviews' GROUP BY 1, 2, 3`,
-    "breakdown by work stream and model": (days) => `SELECT d.value, k.model, SUM(d.nanos) FROM (SELECT value, dim_id, SUM(nanos) AS nanos FROM ${byOwner(
-      `SELECT t.task_id AS id, t.work_stream_id AS value, 1 AS share FROM cost_tasks t ${active("t.task_id", days)}`,
-      `SELECT p.pr_key AS id, COALESCE((SELECT t.work_stream_id FROM cost_links l JOIN cost_tasks t ON t.task_id = l.task_id
-        WHERE l.pr_key = p.pr_key AND l.pr_key <> '' ORDER BY l.linked_at LIMIT 1), '') AS value FROM cost_prs p ${active("p.pr_key", days)}`)} GROUP BY 1, 2) d
-      CROSS JOIN cost_dims k ON k.id = d.dim_id GROUP BY 1, 2`,
-    "where the money went": (days) => `SELECT CASE WHEN k.part IN ('planning', 'overhead', 'pipelines') THEN k.part ELSE d.value END AS line,
-      SUM(d.nanos) FROM (SELECT value, dim_id, SUM(nanos * share) AS nanos FROM ${byOwner(
-      `SELECT t.task_id AS id, COALESCE(p.state, 'none') AS value, COALESCE(a.share, 1) AS share FROM cost_tasks t
-        LEFT JOIN cost_allocations a ON a.task_id = t.task_id LEFT JOIN cost_prs p ON p.pr_key = a.pr_key ${active("t.task_id", days)}`,
-      `SELECT p.pr_key AS id, p.state AS value FROM cost_prs p ${active("p.pr_key", days)}`)} GROUP BY 1, 2) d
-      CROSS JOIN cost_dims k ON k.id = d.dim_id GROUP BY 1`,
+  // The dashboard's own reads. Each breakdown is a table a person can ask for.
+  const today = dayOf(0), sizes = DEFAULT_PR_SIZE_LIMITS;
+  const breakdown = (by, basis) => (period) => ["breakdown", CostBreakdownQuerySchema.parse({ period, by, basis })];
+  const QUESTIONS = {
+    "headline and trend": (period) => ["overview", CostQuerySchema.parse({ period })],
+    "spending, reviews and quality": (period) => ["spending", CostQuerySchema.parse({ period })],
+    "pull requests, most expensive": (period) => ["prs", CostPrsQuerySchema.parse({ period })],
+    "merged, by model and effort": breakdown(["model", "effort"], "merged"),
+    "merged, by judge and model": breakdown(["judge", "model"], "merged"),
+    "spent, by model and effort": breakdown(["model", "effort"], "spent"),
+    "spent, by work stream and model": breakdown(["workStream", "model"], "spent"),
+    "status and filter values": (period) => ["status", { period }],
   };
   // The dashboard reads on a connection of its own, in a worker that closes when idle. The cache
   // holds the indexes of a long period, so that each read does not fetch them again.
-  const reader = new DatabaseSync(join(home, "harness.db"), { readOnly: true });
-  reader.exec("PRAGMA cache_size = -65536");
+  let reader;
+  const open = () => {
+    reader?.close();
+    const opened = new DatabaseSync(join(home, "harness.db"), { readOnly: true });
+    opened.exec("PRAGMA cache_size = -65536");
+    return opened;
+  };
   console.log(`Summary: ${(DAYS * ROWS_PER_DAY).toLocaleString("en-US")} rows over ${DAYS} days, ${number.toLocaleString("en-US")} pull requests, ${dims.size.toLocaleString("en-US")} descriptions, ${(size / 1e6).toFixed(0)} MB on disk\n`);
   console.log(`95th percentile of ${REPEATS} reads`);
-  for (const [period, days, budget] of [["90 days", 90, 50], ["three years", DAYS, 300]]) {
-    for (const [name, sql] of Object.entries(QUERIES)) {
-      const statement = reader.prepare(typeof sql === "function" ? sql(days) : sql), times = [];
+  for (const [name, period, budget] of [["90 days", "90d", 50], ["three years", "all", 300]]) {
+    for (const [asked, ask] of Object.entries(QUESTIONS)) {
+      const [kind, query] = ask(period), scope = { range: costRange(query, today), sizes }, times = [];
       for (let repeat = 0; repeat < REPEATS; repeat++) {
+        if (repeat === 0) reader = open();
         const start = performance.now();
-        if (statement.all(dayOf(days - 1)).length === 0) throw new Error(`"${name}" found nothing`);
+        answerCost(reader, { kind, query, scope });
         times.push(performance.now() - start);
       }
-      report(`  ${period}: ${name}`, percentile(times.sort((a, b) => a - b), 0.95), budget);
+      const [first] = times;
+      report(`  ${name}: ${asked}`, percentile(times.sort((a, b) => a - b), 0.95), budget);
+      report("    the first, on a new connection", first);
     }
   }
 
-  reader.close();
+  reader?.close();
 
   // ---- The refresher ---------------------------------------------------------------------
   const conversations = Array.from({ length: 60 * RAW_DAYS }, () => randomUUID());

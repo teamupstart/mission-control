@@ -16,6 +16,7 @@ import {
   visibleSettingsCategories,
   type SettingsCategoryId,
 } from "../src/web/lib/settings-registry.ts";
+import { costView } from "../src/web/lib/cost-view.ts";
 import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 import type { FeatureFlagsConfig } from "../src/shared/feature-flags.ts";
 import { SHAPING_CONFIG_DEFAULTS, type ShapingConfigView } from "../src/shared/shaping.ts";
@@ -121,6 +122,8 @@ function render(
       onLeave: () => {},
       foreman: opts.foreman ?? FOREMAN,
       cost: COST,
+      // The Cost panel sits on this tab while the cost dashboard is on.
+      costView: costView({ tab: "settings" }),
       llm: LLM,
       setup: SETUP,
       layout: "console",

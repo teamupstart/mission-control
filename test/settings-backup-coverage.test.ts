@@ -110,6 +110,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
       // restored: another installation's outcomes describe captures that never ran here.
       "backups.status",
       "cost",
+      "costDashboard",
       "costOtelLastSeen",
       "costTelemetryEnabledAt",
       // The slugs `GET /dispatch/catalog/:name` has handed out (`mctl get`), by item identity.
@@ -210,6 +211,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
     APP_CONFIG_ENTRIES.terminals,
     APP_CONFIG_ENTRIES.backups,
     APP_CONFIG_ENTRIES.storageLimits,
+    APP_CONFIG_ENTRIES.costDashboard,
     APP_CONFIG_ENTRIES.reports,
   ]) {
     assert.equal(entry.classification.kind, "fields");

@@ -87,6 +87,7 @@ import type { KindWorkflowDefaults } from "@shared/task.ts";
 import type { DatabaseBackupsSaveRequest } from "@shared/database-backups.ts";
 import type { IdleCachePlan, StorageView } from "@shared/storage-health.ts";
 import type { StorageLimitsConfigPatch } from "@shared/storage-limits.ts";
+import type { CostDashboardConfigPatch } from "@shared/cost-dashboard.ts";
 import type { ReviewSnoozeDelayId, ReviewSnoozeMeanwhile } from "@shared/review-snooze.ts";
 import type {
   AgentType,
@@ -685,6 +686,18 @@ export const fetchUiConfig = (signal?: AbortSignal) => fetchJsonWithSignal<UiCon
  * another checkout) and a panel showing only the intent would be confidently wrong.
  */
 export const fetchCostConfig = () => fetchJson<CostTelemetryStatus>("/api/cost/config");
+
+/** One of the cost dashboard's reads, with the reason when it fails so the page can say it beside Retry. */
+export async function fetchCostRead<T>(path: string, signal: AbortSignal): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
+  try {
+    const res = await actionFetch(path, { signal });
+    const body = await res.json().catch(() => null) as (T & { error?: string }) | null;
+    if (res.ok && body !== null) return { ok: true, value: body };
+    return { ok: false, error: body?.error ?? `HTTP ${res.status}` };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
 export const fetchInspectorConfig = () => fetchJson<InspectorConfig>("/api/inspector/config");
 /**
  * The adoption ledger, in one of its two readings.
@@ -3979,6 +3992,7 @@ export const api = {
   answerNamePrompt: (answer: NamePromptAnswer, signal: AbortSignal) =>
     put<ActionResult & Partial<UiConfigView>>("/api/ui/name-prompt", answer, { signal }),
   setCostConfig: (cfg: CostConfigPatch) => put(`/api/cost/config`, cfg),
+  setCostDashboardConfig: (patch: CostDashboardConfigPatch) => put(`/api/cost/dashboard`, patch),
 
   acknowledgeWhatsNew: (id: string) =>
     post<ActionResult & Partial<WhatsNewAcknowledgment>>(`/api/whats-new/${encodeURIComponent(id)}/ack`,

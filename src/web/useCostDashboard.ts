@@ -1,0 +1,111 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { CostDashboardConfig, CostDashboardConfigPatch } from "@shared/cost-dashboard.ts";
+import type { CostBreakdown, CostOverview, CostPrs, CostSpending, CostStatus } from "@shared/cost-query.ts";
+import { api, fetchCostRead } from "./lib/api.ts";
+import { costRequests, type CostView } from "./lib/cost-view.ts";
+import { useSettingsConfigRevision } from "./lib/settings-config-refresh.ts";
+
+/** One answer, and whether a newer one is on its way. */
+export interface CostRead<T> {
+  /** The last answer, which stays on screen while the next one loads. */
+  data: T | null;
+  /** Why the newest read failed, or null. */
+  error: string | null;
+  loading: boolean;
+  retry: () => void;
+}
+
+/** Read `path` now, and again whenever it or `revision` changes. Null waits. */
+function useCostRead<T>(path: string | null, revision: string | number): CostRead<T> {
+  const [state, setState] = useState<{ data: T | null; error: string | null; answered: string }>({ data: null, error: null, answered: "" });
+  const [attempt, setAttempt] = useState(0);
+  const request = `${path} ${revision} ${attempt}`;
+  useEffect(() => {
+    if (path === null) return;
+    const abort = new AbortController();
+    void fetchCostRead<T>(path, abort.signal).then((result) => {
+      if (abort.signal.aborted) return;
+      setState((before) => ({ data: result.ok ? result.value : before.data, error: result.ok ? null : result.error, answered: request }));
+    });
+    return () => abort.abort();
+  }, [path, request]);
+  const retry = useCallback(() => setAttempt((count) => count + 1), []);
+  return { data: state.data, error: state.answered === request ? state.error : null, loading: state.answered !== request, retry };
+}
+
+const POLL_MS = 60_000;
+/** While past charges are read, or a change is worked in. */
+const BUSY_POLL_MS = 5_000;
+
+/** The number of the next check, which waits while nobody can see the page. */
+function usePoll(ms: number): number {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const check = () => { if (document.visibilityState === "visible") setTick((count) => count + 1); };
+    const timer = setInterval(check, ms);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [ms]);
+  return tick;
+}
+
+export interface CostDashboardReads {
+  status: CostRead<CostStatus>;
+  overview: CostRead<CostOverview>;
+  spending: CostRead<CostSpending>;
+  breakdown: CostRead<CostBreakdown>;
+  prs: CostRead<CostPrs>;
+}
+
+/** The dashboard's answers. The summary's generation decides when to ask again, so a quiet hour asks for nothing.
+ *  `settings` is the settings' own revision, because new sizes change the figures at once. */
+export function useCostDashboard(view: CostView, settings: string): CostDashboardReads {
+  const [busy, setBusy] = useState(false);
+  const poll = usePoll(busy ? BUSY_POLL_MS : POLL_MS);
+  const status = useCostRead<CostStatus>("/api/cost/status", `${poll} ${settings}`);
+  const working = status.data !== null && (status.data.waiting > 0 || !status.data.history.done);
+  useEffect(() => setBusy(working), [working]);
+  const revision = `${status.data?.generation ?? ""} ${settings}`;
+  const requests = costRequests(view);
+  // The generation comes first, so that the figures are not asked for twice.
+  const path = (route: keyof typeof requests) => status.data || status.error ? requests[route] : null;
+  return {
+    status,
+    overview: useCostRead(path("overview"), revision),
+    spending: useCostRead(path("spending"), revision),
+    breakdown: useCostRead(path("breakdown"), revision),
+    prs: useCostRead(path("prs"), revision),
+  };
+}
+
+export interface CostDashboardSettings {
+  config: CostDashboardConfig | null;
+  /** Changes with every save, here or in a session. */
+  revision: string;
+  loadError: string | null;
+  retry: () => void;
+  /** Null when it was saved, else why not. */
+  save: (patch: CostDashboardConfigPatch) => Promise<string | null>;
+}
+
+export function useCostDashboardSettings(): CostDashboardSettings {
+  const changes = useSettingsConfigRevision("costDashboard");
+  const [saves, setSaves] = useState(0);
+  const revision = `${changes} ${saves}`;
+  const read = useCostRead<CostDashboardConfig>("/api/cost/dashboard", revision);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+  const save = useCallback(async (patch: CostDashboardConfigPatch): Promise<string | null> => {
+    const result = await api.setCostDashboardConfig(patch);
+    if (!result.ok) return result.error ?? "The daemon refused the change.";
+    if (alive.current) setSaves((count) => count + 1);
+    return null;
+  }, []);
+  return { config: read.data, revision, loadError: read.error, retry: read.retry, save };
+}

@@ -232,11 +232,14 @@ export function SpendChip({
   selectedUsage,
   view,
   onOpenCostSettings,
+  onOpenCostDashboard,
 }: {
   fleet: FleetCost | null;
   selectedUsage?: Pick<Session, "agent" | "cost"> | null;
   view: "usd" | "plan";
   onOpenCostSettings: () => void;
+  /** Absent while the cost dashboard is off. */
+  onOpenCostDashboard?: () => void;
 }): React.JSX.Element | null {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -302,6 +305,7 @@ export function SpendChip({
           selectedUsage={selectedUsage}
           view={view}
           onOpenCostSettings={onOpenCostSettings}
+          onOpenCostDashboard={onOpenCostDashboard}
           onDismiss={() => setOpen(false)}
         />
       )}
@@ -324,12 +328,14 @@ export function SpendPanel({
   selectedUsage,
   view,
   onOpenCostSettings,
+  onOpenCostDashboard,
   onDismiss,
 }: {
   fleet: FleetCost | null;
   selectedUsage?: Pick<Session, "agent" | "cost"> | null;
   view: "usd" | "plan";
   onOpenCostSettings: () => void;
+  onOpenCostDashboard?: () => void;
   /** Close the popover. Optional so the panel can be rendered on its own in a test. */
   onDismiss?: () => void;
 }): React.JSX.Element | null {
@@ -358,6 +364,13 @@ export function SpendPanel({
         {/* The disclaimer the strip kept in five separate tooltips. It is one sentence
             and it applies to every figure above, so it is said once, in the open. */}
         <span>API-equivalent estimates, not an invoice</span>
+        {onOpenCostDashboard && (
+          <Tooltip label="Settings · Cost - see what a merged pull request costs, and break it down">
+            <button type="button" className="spend-config-link" onClick={() => { onDismiss?.(); onOpenCostDashboard(); }}>
+              Open cost dashboard <Icon icon={ArrowRight} size="xs" />
+            </button>
+          </Tooltip>
+        )}
         <Tooltip label="Settings · Cost - switch Claude's telemetry on or off, and choose whether this popover leads with the dollars or the plan windows">
           <button type="button" className="spend-config-link" onClick={onOpenSettings}>
             Cost settings <Icon icon={ArrowRight} size="xs" />

@@ -17,6 +17,7 @@ import {
   type SettingsRestorePreviewResult,
   type SettingsRestoreResult,
 } from "@shared/settings-backups.ts";
+import { recountPrLines } from "../cost-dashboard.ts";
 import { getCostConfig, preflightCostReconcile, reconcileCostTelemetry } from "../cost.ts";
 import type { Registry } from "../registry.ts";
 import { publishSettingsStatus } from "../settings-status.ts";
@@ -42,7 +43,7 @@ import {
   restoreResidentProfilesInTransaction,
 } from "../residents/store.ts";
 import { restoreResidentMcpSecretsInTransaction } from "../residents/mcp-store.ts";
-import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
+import { APP_CONFIG_ENTRIES, type AppConfigEntry } from "@shared/app-config-entries.ts";
 import { withWorktreeCleanupLock } from "../worktrees/cleanup-lock.ts";
 
 export interface SettingsBackupErrorStatus {
@@ -299,8 +300,8 @@ export class SettingsBackupService {
       });
     }
 
-    const restoredInspector = stage.staged.config.some(item => item.changed && item.entry.key === APP_CONFIG_ENTRIES.inspector.key);
-    const warnings = this.reconcileAfterCommit(restoredInspector);
+    const restored = (entry: AppConfigEntry) => stage.staged.config.some(item => item.changed && item.entry.key === entry.key);
+    const warnings = this.reconcileAfterCommit(restored(APP_CONFIG_ENTRIES.inspector), restored(APP_CONFIG_ENTRIES.costDashboard));
     return SettingsRestoreResultSchema.parse({
       status: "restored",
       snapshotId: stage.staged.snapshot.id,
@@ -311,7 +312,7 @@ export class SettingsBackupService {
     });
   }
 
-  private reconcileAfterCommit(restoredInspector: boolean): string[] {
+  private reconcileAfterCommit(restoredInspector: boolean, restoredCostDashboard: boolean): string[] {
     const warnings: string[] = [];
     const attempt = (label: string, operation: () => unknown): void => {
       try {
@@ -348,6 +349,7 @@ export class SettingsBackupService {
       "Cost reconciliation failed",
       () => (this.runtime.reconcileCost ?? reconcileCostTelemetry)(getCostConfig()),
     );
+    if (restoredCostDashboard) attempt("Cost dashboard reconciliation failed", recountPrLines);
     return warnings.slice(0, SETTINGS_BACKUP_LIMITS.previewItems);
   }
 }

@@ -2099,6 +2099,15 @@ that go out while the Files tab is open. A comment that was already out when you
 does not pull you off the file you opened it on, whether you came from a link, **Open in Files**
 or the Diff tab's review queue.
 
+**A file can be opened read only.** One door asks for it: **Open** on a file a repository-files
+shaper reads, in the task context review dialog (see [Task shaping](task-shaping.md#on-the-session)).
+The file opens in Files as any other does, but its header reads **Read only** and the editor takes
+no edits, even though the file is editable on disk. The request is the window's own and lasts for
+that file until you open the same path another way - the Files list, a conversation link or a diff -
+which is a normal open and makes it editable again. A file that already holds unsaved edits is never
+switched to read only: it opens as it is, so no edit is hidden. Nothing about the session files
+routes changes, and the file's own editability on the server is untouched.
+
 Markdown in the Files **Preview** has one additional capability: a fenced block tagged exactly
 `mermaid` renders automatically as a local diagram. Each diagram runs in its own opaque,
 no-network sandbox and exposes a numbered accessible name. A malformed block reports its error

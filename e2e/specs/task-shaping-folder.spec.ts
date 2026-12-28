@@ -136,6 +136,7 @@ test("a folder dropped into the running daemon's shapers/ shapes the next dispat
   await expect(chip).toBeVisible({ timeout: 30_000 });
   await chip.click();
   const viewer = dashboard.getByRole("dialog", { name: "Context this session received" });
+  await viewer.getByRole("tab", { name: "Shapers" }).click();
   const entry = viewer.getByRole("listitem", { name: "Folder notes: Answered" });
   await expect(entry).toContainText("found on disk");
   await expect(entry).toContainText(`sha256 ${manifestHash!.sha256.slice(0, 12)}`);

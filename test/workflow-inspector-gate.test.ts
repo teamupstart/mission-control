@@ -150,6 +150,18 @@ class WorkflowManager extends RuntimeWorkflowManager {
   }
 }
 
+/** The gate fixture uses symbolic commit names and a synthetic clean checkout. */
+function publicationCheckout(head: string) {
+  const tree = "a".repeat(40);
+  return {
+    resolveCommit: async (_root: string, value: string) => value,
+    resolveCommitTree: async () => tree,
+    readPublishedCheckout: async () => ({
+      treeOid: tree, headOid: head, publicationTreeOid: tree, unpublishedPaths: [],
+    }),
+  };
+}
+
 function context(
   headSha: string,
   workingTreeDirty = false,
@@ -503,10 +515,12 @@ async function seed(over: SeedOptions = {}) {
       boundaryChanged: async () => false,
       compactContext: async () => context(over.captureHead!()),
     } : {}),
+    readPublishedCheckout: publicationCheckout(head).readPublishedCheckout,
     resolveCommit: over.resolveCommit ?? (async (_root, head) => head),
     ...(over.completedPublication ? { readRepositoryId: async (root: string | null) =>
       root ? `${root}/.git` : null } : {}),
-    resolveCommitTree: over.resolveCommitTree,
+    resolveCommitTree: over.resolveCommitTree ?? (over.withHint === false && over.adopted === false
+      ? publicationCheckout(head).resolveCommitTree : undefined),
     reobservePullRequest: over.reobservePullRequest
       ?? ((prKey) => reobserveInspectorPr(registry, prKey)),
     inject: async (_session, payload) => {
@@ -1295,6 +1309,7 @@ test("restart recovers an automatic PR handoff that was still parked at its gate
   setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
   const injected: string[] = [];
   const recovered = new WorkflowManager(parked.registry, parked.store, {
+    ...publicationCheckout(parked.head),
     inject: async (_session, payload) => {
       injected.push(payload);
       return { ok: true, pasted: true, submitVerified: true };

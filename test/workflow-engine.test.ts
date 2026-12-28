@@ -4285,10 +4285,12 @@ test("stop() cancels a live check group instead of waiting out its command", {
 });
 
 // A pass is earned per node and run, and survives later evidence and daemon instances.
-for (const [skipPassedJudges, recheckAfterRepair] of [[true, false], [false, false], [true, true]] as const) {
-  const reuse = skipPassedJudges && !recheckAfterRepair;
-  test(`repair rounds ${reuse ? "reuse" : "repeat"} judges with machine reuse=${skipPassedJudges}, node recheck=${recheckAfterRepair}`, async () => {
-    const id = `judge-passes-${skipPassedJudges}-${recheckAfterRepair}`;
+for (const [skipPassedJudges, recheckAfterRepair, reattach] of [
+  [true, false, false], [false, false, false], [true, true, false], [true, false, true],
+] as const) {
+  const reuse = skipPassedJudges && !recheckAfterRepair && !reattach;
+  test(`repair rounds ${reuse ? "reuse" : "repeat"} judges with machine reuse=${skipPassedJudges}, node recheck=${recheckAfterRepair}, reattach=${reattach}`, async () => {
+    const id = `judge-passes-${skipPassedJudges}-${recheckAfterRepair}-${reattach}`;
     const graph = disableGraph();
     if (recheckAfterRepair) {
       graph.nodes = graph.nodes.map(node => node.kind === "persona" ? { ...node, recheckAfterRepair: true } : node);
@@ -4317,6 +4319,11 @@ for (const [skipPassedJudges, recheckAfterRepair] of [[true, false], [false, fal
       await waitFor(() => store.getRun(`run-${id}`)?.status === "waiting_for_session");
       const earned = store.latestAttemptForNode(`submission-${id}`, "p1")!;
       assert.equal(earned.state, "completed");
+      if (reattach) {
+        const binding = store.getBinding(`binding-${id}`)!;
+        assert.ok(store.reattachBinding(binding.id, { ...binding, sessionId: binding.sessionId! }));
+        assert.equal(store.priorPassedJudge(`run-${id}`, "p1", 2), null);
+      }
       for (const round of [2, 3]) {
         // Recovery starts with a fresh engine and uses only durable attempts.
         await engine.stop();

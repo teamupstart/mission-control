@@ -172,10 +172,12 @@ test("audited legacy snapshots resolve only their exact verified ids", () => {
   }
 });
 
-// Verified 2026-11-23 against the GPT-6.2 Sol and Astra model references.
+// Verified 2026-11-23 against the GPT-6.2 Sol and Astra model references, and 2026-12-27
+// against the GPT-6.3 Astra one.
 for (const [model, shortCost, boundaryCost, longCost] of [
   ["gpt-6.2-sol", 0.0137, 0.49, 0.930004],
   ["gpt-6.2-astra", 0.0548, 1.96, 3.720016],
+  ["gpt-6.3-astra", 0.0548, 1.96, 3.720016],
 ] as const) {
   test(`${model} prices cache tiers and the full-input long-context boundary`, () => {
     assert.equal(estimateStandardApiUsage(usage(model))?.costUsd, shortCost);

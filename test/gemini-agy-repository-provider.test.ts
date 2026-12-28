@@ -68,7 +68,7 @@ const {
 const {
   RepositoryReview,
   RepositoryWorkloadFailure,
-  reportInspectorSpend,
+  reportRepositorySpend,
 } = await import("../src/server/workflows/repository-review.ts");
 const { runSerialInspector } = await import("../src/server/workflows/local-inspector-serial.ts");
 const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
@@ -1158,7 +1158,7 @@ test("D5 account-default model fallback records actualModel and attributes spend
     assert.equal(setModel, undefined, `${tc.label}: must skip set_model on fallback`);
 
     const runKey = `${req.workloadId}-ledger`;
-    reportInspectorSpend(req.execution, { ...terminal.result, providerRunId: runKey }, req.workloadId);
+    reportRepositorySpend(req.execution, { ...terminal.result, providerRunId: runKey }, req.workloadId);
     const row = openDb()
       .prepare(
         `SELECT agent, model_id, input, output, reasoning_output, cache_read, cache_write, cost_known, cost_basis, pricing_version, cost_usd
@@ -1410,7 +1410,7 @@ test("D8 failed-turn spend accounting propagates canonical 5-field usage, actual
     assert.equal(terminal.result.billing, mode.expectedBilling, mode.name);
     assert.deepEqual(terminal.result.usage, mode.expectedUsage, mode.name);
 
-    reportInspectorSpend(req.execution, terminal.result, req.workloadId);
+    reportRepositorySpend(req.execution, terminal.result, req.workloadId);
     const row = openDb()
       .prepare(
         `SELECT model_id, input, output, reasoning_output, cache_read, cache_write, cost_known, cost_basis, cost_usd
@@ -2615,7 +2615,7 @@ test("multi-turn repair preserves per-turn long-context pricing tiers for metere
   assert.equal(stdTerm.result.usage.output_tokens, 2_000);
   assert.equal(stdTerm.result.usage.long_context_input_tokens, 0);
   assert.equal(stdTerm.result.usage.long_context_output_tokens, 0);
-  reportInspectorSpend(stdReq.execution, stdTerm.result, stdReq.workloadId);
+  reportRepositorySpend(stdReq.execution, stdTerm.result, stdReq.workloadId);
   const stdRow = openDb()
     .prepare(`SELECT cost_known, cost_basis, cost_usd FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
     .get(stdTerm.result.providerRunId ?? "") as { cost_known: number; cost_basis: string; cost_usd: number } | undefined;
@@ -2653,7 +2653,7 @@ test("multi-turn repair preserves per-turn long-context pricing tiers for metere
   assert.equal(mixTerm.result.status, "completed", JSON.stringify(mixTerm.result));
   assert.equal(mixTerm.result.usage.long_context_input_tokens, 210_000);
   assert.equal(mixTerm.result.usage.long_context_output_tokens, 1_000);
-  reportInspectorSpend(mixReq.execution, mixTerm.result, mixReq.workloadId);
+  reportRepositorySpend(mixReq.execution, mixTerm.result, mixReq.workloadId);
   const mixRow = openDb()
     .prepare(`SELECT cost_known, cost_basis, cost_usd FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
     .get(mixTerm.result.providerRunId ?? "") as { cost_known: number; cost_basis: string; cost_usd: number } | undefined;
@@ -2811,7 +2811,7 @@ test("model fallback resolves configOptions active model and fails closed unpric
   assert.equal(cfgTerm.result.status, "completed");
   assert.equal(cfgTerm.result.actualModel, "gemini-2.5-flash");
   assert.equal(cfgTerm.result.billing, "api");
-  reportInspectorSpend(cfgReq.execution, cfgTerm.result, cfgReq.workloadId);
+  reportRepositorySpend(cfgReq.execution, cfgTerm.result, cfgReq.workloadId);
   const cfgRow = openDb()
     .prepare(`SELECT model_id, cost_known, cost_basis FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
     .get(cfgTerm.result.providerRunId ?? "") as { model_id: string; cost_known: number; cost_basis: string } | undefined;
@@ -2846,7 +2846,7 @@ test("model fallback resolves configOptions active model and fails closed unpric
   assert.equal(unknownTerm.result.status, "completed");
   assert.equal(unknownTerm.result.actualModel, undefined, "must not fabricate unavailable configured model as actualModel");
   assert.equal(unknownTerm.result.billing, "unknown", "metered billing must fail closed when effective model is unknown");
-  reportInspectorSpend(unknownReq.execution, unknownTerm.result, unknownReq.workloadId);
+  reportRepositorySpend(unknownReq.execution, unknownTerm.result, unknownReq.workloadId);
   const unknownRow = openDb()
     .prepare(`SELECT model_id, cost_known, cost_basis, cost_usd FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
     .get(unknownTerm.result.providerRunId ?? "") as { model_id: string; cost_known: number; cost_basis: string; cost_usd: number } | undefined;
@@ -3013,7 +3013,7 @@ test("missing ACP usage metadata marks metered API runs unknown across single-tu
     cache_read_input_tokens: 0,
     cache_creation_input_tokens: 0,
   });
-  reportInspectorSpend(singleReq.execution, singleTerm.result, singleReq.workloadId);
+  reportRepositorySpend(singleReq.execution, singleTerm.result, singleReq.workloadId);
   const singleRow = openDb()
     .prepare(`SELECT cost_known, cost_basis, cost_usd FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
     .get(singleTerm.result.providerRunId ?? "");
@@ -3047,7 +3047,7 @@ test("missing ACP usage metadata marks metered API runs unknown across single-tu
   assert.equal(t2Term.result.billing, "unknown", "missing Turn 2 usage must fail closed to unknown");
   assert.equal(t2Term.result.usage.input_tokens, 120);
   assert.equal(t2Term.result.usage.output_tokens, 40);
-  reportInspectorSpend(t2Req.execution, t2Term.result, t2Req.workloadId);
+  reportRepositorySpend(t2Req.execution, t2Term.result, t2Req.workloadId);
   const t2Row = openDb()
     .prepare(`SELECT input, output, cost_known, cost_basis, cost_usd FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
     .get(t2Term.result.providerRunId ?? "") as { input: number; output: number; cost_known: number; cost_basis: string; cost_usd: number } | undefined;
@@ -3086,7 +3086,7 @@ test("missing ACP usage metadata marks metered API runs unknown across single-tu
   assert.equal(t1Term.result.billing, "unknown", "missing Turn 1 usage must fail closed to unknown");
   assert.equal(t1Term.result.usage.input_tokens, 60);
   assert.equal(t1Term.result.usage.output_tokens, 25);
-  reportInspectorSpend(t1Req.execution, t1Term.result, t1Req.workloadId);
+  reportRepositorySpend(t1Req.execution, t1Term.result, t1Req.workloadId);
   const t1Row = openDb()
     .prepare(`SELECT input, output, cost_known, cost_basis, cost_usd FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
     .get(t1Term.result.providerRunId ?? "") as { input: number; output: number; cost_known: number; cost_basis: string; cost_usd: number } | undefined;
@@ -3264,7 +3264,7 @@ test("metered repair turn streaming output before RPC error downgrades billing t
   assert.equal(rpcErrTerm.result.billing, "unknown", "RPC error after streamed repair output must downgrade metered billing to unknown");
   assert.equal(rpcErrTerm.result.usage?.input_tokens, 120);
   assert.equal(rpcErrTerm.result.usage?.output_tokens, 40);
-  reportInspectorSpend(rpcErrReq.execution, rpcErrTerm.result, rpcErrReq.workloadId);
+  reportRepositorySpend(rpcErrReq.execution, rpcErrTerm.result, rpcErrReq.workloadId);
   const rpcErrRow = openDb()
     .prepare(`SELECT input, output, cost_known, cost_basis, cost_usd FROM usage_ledger WHERE note_key = 'inspector:review' AND window_end_ns = ?`)
     .get(rpcErrReq.workloadId) as { input: number; output: number; cost_known: number; cost_basis: string; cost_usd: number } | undefined;

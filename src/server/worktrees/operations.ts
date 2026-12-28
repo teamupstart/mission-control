@@ -118,6 +118,7 @@ export class WorktreeOperationError extends Error {
 
 export interface WorktreeTaskOwner {
   withArchiveRecovery?: import("../tasks.ts").TaskManager["withArchiveRecovery"];
+  cleanupTaskCheckout?: import("../tasks.ts").TaskManager["cleanupTaskCheckout"];
   repairMissingSlot?: import("../tasks.ts").TaskManager["repairMissingSlot"];
   get(id: string): WorktreeTaskView | null;
   reclaim(id: string): Promise<{ ok: boolean; error?: string }>;
@@ -522,6 +523,10 @@ export class WorktreeOperationsService {
 
   async withArchiveRecovery(taskId: string, path: string, publish: () => Promise<boolean>) {
     return this.deps.tasks.withArchiveRecovery?.(taskId, path, publish) ?? false;
+  }
+
+  get cleanupTaskCheckout() {
+    return this.deps.tasks.cleanupTaskCheckout;
   }
 
   async repairRecord(issue: RecoveryIssue, commit: boolean, current: () => boolean) {

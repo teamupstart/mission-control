@@ -122,7 +122,7 @@ const limit = createLimiter(TITLE_CONCURRENCY);
  * Never throws and never reports why to the caller beyond null: there is nothing a caller
  * can do about it except keep the heuristic title, which is exactly what null means.
  */
-export async function summariseTaskTitle(intent: string): Promise<string | null> {
+export async function summariseTaskTitle(intent: string, taskId?: string): Promise<string | null> {
   try {
     return await limit(async () => {
       // Runner and model come from the `task-title` job (`@shared/llm-jobs.ts`), resolved
@@ -133,7 +133,7 @@ export async function summariseTaskTitle(intent: string): Promise<string | null>
         buildTitlePrompt(intent),
         (raw) => parseModelJson(raw, TitleSchema),
         "Title",
-        { timeoutMs: TITLE_TIMEOUT_MS },
+        { timeoutMs: TITLE_TIMEOUT_MS, ...(taskId ? { spendContext: { taskId } } : {}) },
       );
       if (r.kind === "failed") {
         // Silent to the operator by design: the card keeps its first-line title and the

@@ -8,7 +8,7 @@ import {
   registeredCleanupIssueId, slotCleanupIssueId, taskCleanupIssueId, unknownRepoCleanupIssueId,
   WORKTREE_CLEANUP_COMMIT_PREVIEW_LIMIT, WORKTREE_CLEANUP_FILE_PREVIEW_LIMIT, WORKTREE_CLEANUP_ISSUE_LIMIT,
   WORKTREE_CLEANUP_RISK_FLAGS, WORKTREE_CLEANUP_TARGET_KINDS,
-  type SweepClass, type WorktreeBlockingFile, type WorktreeCleanupAttentionState, type WorktreeCleanupIssue,
+  type CleanupCase, type SweepClass, type WorktreeBlockingFile, type WorktreeCleanupAttentionState, type WorktreeCleanupIssue,
   type WorktreeCleanupOwnership, type WorktreeCleanupRiskFlag, type WorktreeCleanupTargetKind, type WorktreeUnpushedCommit,
 } from "@shared/worktree-automatic-cleanup.ts";
 import { inspectUnpushedCommits, inspectWorktreeStatus, type WorktreeStatusPreview, type WorktreeUnpushedPreview } from "./cleanup-preview-facts.ts";
@@ -57,12 +57,14 @@ export const NO_PULL_REQUEST: TaskPullRequest = { prUrl: null, prNumber: null, p
 
 /** The read-only previews, injectable so a test can answer without Git. */
 export interface CleanupPreviewReader {
-  status: (path: string) => Promise<WorktreeStatusPreview>;
+  status: (path: string, includeIgnored?: boolean) => Promise<WorktreeStatusPreview>;
   unpushed: (path: string) => Promise<WorktreeUnpushedPreview>;
 }
 
 export const DEFAULT_CLEANUP_PREVIEW: CleanupPreviewReader = {
-  status: (path) => inspectWorktreeStatus(path, { limit: WORKTREE_CLEANUP_FILE_PREVIEW_LIMIT, timeoutMs: CLEANUP_PREVIEW_TIMEOUT_MS }),
+  status: (path, includeIgnored) => inspectWorktreeStatus(path, {
+    limit: WORKTREE_CLEANUP_FILE_PREVIEW_LIMIT, timeoutMs: CLEANUP_PREVIEW_TIMEOUT_MS, includeIgnored,
+  }),
   unpushed: (path) => inspectUnpushedCommits(path, {
     limit: WORKTREE_CLEANUP_COMMIT_PREVIEW_LIMIT, includeStat: false, timeoutMs: CLEANUP_PREVIEW_TIMEOUT_MS,
   }),
@@ -269,7 +271,7 @@ export function deriveIssueFlags(issue: Omit<WorktreeCleanupIssue, "cleanable" |
 export async function finishIssues(
   drafts: readonly CleanupIssueDraft[], prior: readonly WorktreeCleanupIssue[], now: number,
   preview: CleanupPreviewReader = DEFAULT_CLEANUP_PREVIEW,
-  recovery?: (draft: CleanupIssueDraft, known: boolean) => WorktreeCleanupIssue["recovery"],
+  recovery?: ReadonlyMap<string, CleanupCase>,
 ): Promise<WorktreeCleanupIssue[]> {
   const before = new Map(prior.map((issue) => [issue.id, issue]));
   const unique: CleanupIssueDraft[] = [];
@@ -280,10 +282,14 @@ export async function finishIssues(
     unique.push(draft);
   }
   return mapLimit(recovery ? unique : capIssues(unique), PREVIEW_CONCURRENCY, async (draft) => {
-    const { files, filesTotal, commits, commitsTotal, known } = await previewDraft(draft, preview);
+    const entry = recovery?.get(draft.id);
+    const { files, filesTotal, commits, commitsTotal, known, ignoredPaths } =
+      await previewDraft(draft, preview, entry?.checkout?.provider === "git");
+    const info = entry && { ...entry, previewKnown: known };
+    if (info?.checkout && ignoredPaths) info.checkout = { ...info.checkout, ignoredPaths };
     const earlier = before.get(draft.id);
     return deriveIssueFlags({
-      ...(recovery && { recovery: recovery(draft, known) }),
+      ...(info && { recovery: info }),
       id: draft.id, targetKind: draft.targetKind, sweepClass: draft.sweepClass, ownership: draft.ownership, label: draft.label,
       repoName: draft.repoName, repoRoot: draft.repoRoot, branch: draft.branch, path: draft.path, slotOrdinal: draft.slotOrdinal,
       checkoutCount: Math.max(draft.previews.length, draft.path ? 1 : 0),
@@ -295,9 +301,11 @@ export async function finishIssues(
   });
 }
 
-async function previewDraft(draft: CleanupIssueDraft, preview: CleanupPreviewReader): Promise<{
+async function previewDraft(draft: CleanupIssueDraft, preview: CleanupPreviewReader, includeIgnored: boolean): Promise<{
   known: boolean; files: WorktreeBlockingFile[]; filesTotal: number; commits: WorktreeUnpushedCommit[]; commitsTotal: number;
+  ignoredPaths?: string[];
 }> {
+  let ignoredPaths: string[] | undefined;
   const files: WorktreeBlockingFile[] = [];
   const commits: WorktreeUnpushedCommit[] = [];
   let known = draft.previews.length > 0;
@@ -307,11 +315,12 @@ async function previewDraft(draft: CleanupIssueDraft, preview: CleanupPreviewRea
   const prefixed = draft.previews.length > 1;
   for (const target of draft.previews) {
     const [status, unpushed] = await Promise.all([
-      preview.status(target.path).catch(() => null),
+      preview.status(target.path, includeIgnored).catch(() => null),
       preview.unpushed(target.path).catch(() => null),
     ]);
     if (!status || status.source !== "git" || !unpushed || unpushed.unavailable) known = false;
     if (status) {
+      if (includeIgnored) ignoredPaths = status.ignoredPaths;
       filesTotal += status.total;
       for (const file of status.files) {
         if (files.length >= WORKTREE_CLEANUP_FILE_PREVIEW_LIMIT) break;
@@ -326,7 +335,7 @@ async function previewDraft(draft: CleanupIssueDraft, preview: CleanupPreviewRea
       }
     }
   }
-  return { files, filesTotal, commits, commitsTotal, known };
+  return { files, filesTotal, commits, commitsTotal, known, ignoredPaths };
 }
 
 export async function mapLimit<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {

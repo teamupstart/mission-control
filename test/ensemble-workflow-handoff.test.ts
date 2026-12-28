@@ -312,6 +312,9 @@ async function lostResponseFixture(t: TestContext, scenario: string, deliveryMod
   const registry = new Registry();
   registry.applyDiscovery([discovered({ syntheticId: sessionId, cwd, gitRoot: cwd, repoRoot: cwd, agentSessionId: `winner-${scenario}` })]);
   registry.upsertGoal(sessionId, { prompt: "Keep the winner", text: "Keep the winner", source: "heuristic" });
+  if (scenario === "reserved-reconnect") {
+    registry.upsertTask(mkTask({ id: winnerTask, status: "running", sessionId, worktreePath: cwd }));
+  }
   const reviews = new PersonaManager(registry).store;
   const draft = join(cwd, "in-progress.txt");
   const drift = join(cwd, "original.txt");
@@ -865,6 +868,10 @@ test("a detached Live reservation resumes on the original conversation only by e
   await h.engine.resolveFinalization(h.runId, false);
   assert.equal(h.reviews.getBinding(h.bindingId)?.state, "orphaned");
   h.gateway.running(h.winnerTask, h.gateway.worktreePath(h.winnerTask)!, reconnected);
+  const binding = h.reviews.getBinding(h.bindingId)!;
+  assert.equal(h.reviews.reattachBinding(h.bindingId, { ...binding, sessionId: reconnected },
+    Date.now(), "resume_handoff"), null, "the original note alone is insufficient");
+  h.registry.upsertTask(mkTask({ id: h.winnerTask, status: "running", sessionId: reconnected, worktreePath: h.cwd }));
   await h.engine.wake(h.runId);
   assert.equal(h.readContextRaw.mock.callCount(), 0);
   assert.equal(h.restore.mock.callCount(), 0);

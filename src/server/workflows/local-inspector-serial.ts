@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { LlmSpendContext } from "@shared/llm-spend.ts";
 import type { InspectorSeverity } from "@shared/types.ts";
 import { canonicalJson } from "@shared/shaping.ts";
 import { INSPECTOR_UNIT_CONFIRMATIONS, type InspectorUnit, type LocalInspectorFinding } from "@shared/inspector-review.ts";
@@ -66,6 +67,8 @@ interface Runtime extends SerialInspectorOptions {
   nodeId: string;
   attemptId: string;
   submissionId: string;
+  /** Read per call: a review can outlive the moment its pull request opens. */
+  spendContext?: () => LlmSpendContext;
   repoRoot: string;
   round: number;
   segment: number;
@@ -546,6 +549,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
             await runtime.review.run({
               attemptId, submissionId, execution, prompt, images: [], deadline, authorized: runtime.authorized,
               accounting: { runId, callId: id, attempt: number, purpose },
+              ...(runtime.spendContext && { spendContext: { ...runtime.spendContext(), callId: id } }),
               priorReads: reads?.audits, queryBytes: reads?.remaining ?? plan.queryBytes,
               inspectorUnit: { capability: INSPECTOR_UNIT_CAPABILITY, operation: identity, generation: ledger.generation, unitId: unit, role, oldRanges: oldRanges?.length ? oldRanges : undefined },
               commitUnit: raw => accept(id, raw),

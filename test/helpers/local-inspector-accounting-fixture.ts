@@ -184,4 +184,4 @@ export function localExecutor(
 export const clean = { summary: "Reviewed the submitted change", findings: [], resolved: [] };
 export const usage = { input_tokens: 120, output_tokens: 40 };
 
-export type Provider = (launch: ProviderLaunch, call: number) => Promise<{ verdict: unknown; usage: Record<string, number> }>;
+export type Provider = (launch: ProviderLaunch, call: number) => Promise<{ verdict: unknown; usage: Record<string, number>; providerRunId?: string }>;

@@ -319,7 +319,8 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
     resolveCommitTree: options.resolveCommitTree ?? (async (_root, oid) => commitTrees.get(oid) ?? contentTree.oid),
     // The checkout as a clean publication of HEAD: what it would publish is its whole tree.
     readPublishedCheckout: options.readPublishedCheckout ?? (async () => ({
-      treeOid: contentTree.oid, headOid: full(head.sha), publicationTreeOid: contentTree.oid, unpublishedPaths: [],
+      treeOid: options.localReport ? full("tree-with-report") : contentTree.oid,
+      headOid: full(head.sha), publicationTreeOid: contentTree.oid, unpublishedPaths: [],
     })),
     requireSkill: options.requireSkill
       ?? (() => ({ ok: true, command: "/mission-pull-request" })),

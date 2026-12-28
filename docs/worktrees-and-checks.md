@@ -1051,8 +1051,44 @@ report history intact.
 ##### Cleanup recovery preview
 
 Enable **Worktree cleanup recovery** in Settings > Feature flags while automatic worktree
-cleanup is enabled. Inbox then offers inspection, read-only questions, path copying and
-dismissal. Select individual paths and choose **Check selected**, or use **Check all
+cleanup is enabled. Each row offers **Dismiss for now**. This hides the current occurrence
+across sweeps and restarts without changing retention. A new checkout or a material change
+can bring the case back. To bring it back yourself, use **Show in Inbox** in Settings >
+Worktrees > Cleanup cases.
+
+A completed task with a single verified registered checkout can also offer these actions.
+One click starts the selected operation without another confirmation. Checkboxes never
+extend the operation to another row.
+
+| Row action | Result |
+| --- | --- |
+| **Save files & free slot** | Verify a copy of supported local files in [Archives](archives.md), then reset the pool slot for reuse. |
+| **Save files & remove worktree** | Verify the local files, then remove the one-off Git checkout and its registration. |
+| **Delete worktree** | Permanently delete the entire checkout, including ignored and untracked files. A pooled checkout loses its slot. There is no backup or undo. |
+
+All three leave the main checkout, branches and remotes alone. Save keeps commits on their
+branches. It archives regular changed and untracked files, including a local report, and
+links the verified copy from the result and Cleanup history. No files means no new archive.
+Save stops on conflicting index and working copies, special files or ignored files that the
+pool cannot guarantee it will keep. It excludes ignored files from Archives and checks
+that a lease-owned environment file still matches its original before discarding the copy.
+On a one-off checkout, the row shows up to three ignored paths that block Save. Even a
+dependency directory can contain local edits. Move ignored files somewhere safe and recheck.
+
+If a checkout archive failed to publish, the next Save or Delete retries that capture
+using its original file list and digests. Cleanup stops if the retry fails or another
+archive is pending. Delete creates no new backup. A successful result stays available
+even if another window dismisses the remaining cases. Tab moves between the archive
+link and Dismiss after you close Inbox.
+
+Close editors and stop other writers before clicking. These actions use the Settings
+safeguards. The daemon reserves the checkout, checks use and registration again and
+holds the verified archive through cleanup. An outside writer can still change a file
+after the final check. Active sessions, unverified ownership, outstanding required
+archives, changed leases and attached repositories prevent cleanup. Neither operation
+falls back to a wider removal or retries automatically. Check history after an interruption.
+
+For a read-only check, select individual paths and choose **Check selected**, or use **Check all
 displayed** for the unlocked cases on this page. An active task stays locked. Old clients
 that post cleanup IDs receive HTTP 409 and must refresh.
 
@@ -1106,8 +1142,8 @@ Otherwise the check reports the applicable general refusal. Holding the
 directory open cannot prevent another process from replacing it or changing
 a Git registration.
 
-**Safety limits.** Populated folders, Git checkouts, pool resets and unverified
-filesystems stay blocked. An open writer can change files after a private move or
+**Limits of ordinary checks.** These checks cannot remove populated folders or Git
+checkouts, reset pools or act on unverified filesystems. An open writer can change files after a private move or
 after Git detaches in a pinned directory. Settings and retention keep their separate
 authority. Turning off recovery restores the older direct Inbox action. Unresolved
 ordinary removals still block conflicting leftover removal.
@@ -1121,6 +1157,11 @@ A changed position is skipped.
 GET `operations/:id` uses the request ID to retrieve an accepted attempt after a lost
 response. GET `history?offset=0` returns up to ten batches. Both preview gates must
 be on. The Inbox category controls visibility only.
+
+The row actions use separate `save` and `delete` previews with one target and its
+`checkoutRevision`. The revision binds the displayed evidence, task generation,
+Git pointers and any lease version. The token only executes the chosen action.
+A repeated request reads the original receipt. A changed target requires another click.
 
 **Force removal has a separate safety gate.** No shipped provider currently qualifies.
 Enabling both previews cannot override these limits. When several reasons block

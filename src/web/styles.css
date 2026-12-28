@@ -51510,8 +51510,8 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 .inbox-as-written.is-clipped {
   max-height: var(--clip-height);
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(#000 78%, transparent);
-  mask-image: linear-gradient(#000 78%, transparent);
+  /* A mask reads only alpha, so any opaque token draws the same fade. */
+  mask-image: linear-gradient(var(--fg) 78%, transparent);
 }
 .inbox-reading .inbox-reading-toggle {
   margin-left: -10px;

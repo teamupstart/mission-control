@@ -181,9 +181,11 @@ test("a report opens on its agent's brief, one without a brief is shown as writt
   const rest = long.getByRole("button", { name: "Show the rest" });
   await expect(rest).toHaveAttribute("aria-expanded", "false");
   await expect(last).not.toBeInViewport();
+  await expect(long.locator(".inbox-as-written")).toHaveCSS("mask-image", /linear-gradient/);
   await capture(inbox, "as-written-clipped");
   await rest.click();
   await expect(long.getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
+  await expect(long.locator(".inbox-as-written")).toHaveCSS("mask-image", "none");
   await last.scrollIntoViewIfNeeded();
   await expect(last).toBeInViewport();
   await capture(inbox, "as-written-open");

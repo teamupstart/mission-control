@@ -266,9 +266,11 @@ test("hovering any collapsed work stream rail item aligns its expanded flyout ro
   }
   await captureRailFrame(page, "after-hover-stream9-overcap.png");
 
-  // Click Stream 9 at its collapsed slot-7 coordinates without moving the mouse: keeps Stream 9.
+  // Click Stream 9 at its collapsed slot-7 coordinates without moving the mouse: keeps Stream 9
+  // and dismisses the flyout.
   await page.mouse.click(stream9Rail.cx, stream9Rail.cy);
   await expect(page).toHaveURL(new RegExp(`stream=${streams[8]!.id}$`));
+  await expect(rail.locator(".lc-flyout")).toHaveCSS("opacity", "0");
 
   // 4. Short scrolled viewport: scrolling the collapsed rail syncs flyout scrollTop on hover.
   await page.setViewportSize({ width: 1024, height: 420 });

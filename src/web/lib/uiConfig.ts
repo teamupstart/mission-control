@@ -86,6 +86,8 @@ let inboxWriteTail = Promise.resolve();
  * rather than letting an earlier request finish last.
  */
 let sessionRailWidthWriteTail = Promise.resolve();
+/** How long one session rail width write may hold the queue before timing out as refused. */
+const SESSION_RAIL_WIDTH_REQUEST_TIMEOUT_MS = 5_000;
 /**
  * How long one inbox write may hold the queue. A request the daemon never answers is aborted and
  * reported as refused, which rolls back the fields it still owns and releases the next write.
@@ -326,7 +328,13 @@ export async function updateUiConfig(patch: UiConfigPatch, signal?: AbortSignal)
         : sessionRailWidth
           ? sessionRailWidthWriteTail
           : null;
-  const timeout = skin !== undefined ? SKIN_REQUEST_TIMEOUT_MS : inbox ? INBOX_REQUEST_TIMEOUT_MS : undefined;
+  const timeout = skin !== undefined
+    ? SKIN_REQUEST_TIMEOUT_MS
+    : inbox
+      ? INBOX_REQUEST_TIMEOUT_MS
+      : sessionRailWidth
+        ? SESSION_RAIL_WIDTH_REQUEST_TIMEOUT_MS
+        : undefined;
   const write = () => api.setUiConfig(patch, signal ?? (timeout === undefined ? undefined : AbortSignal.timeout(timeout)));
   const request = tail ? tail.then(write) : write();
   if (skin !== undefined) skinWriteTail = request.then(() => {});

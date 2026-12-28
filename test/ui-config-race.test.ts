@@ -159,6 +159,7 @@ test("rapid sessionRailWidth saves serialize in order and release the queue on f
   let count = 0;
   t.mock.method(globalThis, "fetch", async (_path: string, init?: RequestInit) => {
     if (init?.method !== "PUT") return Response.json({ configured: true, config: uiConfig() });
+    assert.ok(init.signal instanceof AbortSignal, "sessionRailWidth writes are bounded by a timeout signal");
     const body = JSON.parse(String(init.body)) as { sessionRailWidth: number | null };
     sent.push(body.sessionRailWidth);
     count += 1;

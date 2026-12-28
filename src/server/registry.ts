@@ -11,6 +11,7 @@ import type { WorkStreamManager } from "./work-streams/manager.ts";
 import { getSessionBoundTask } from "./work-streams/store.ts";
 import { EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE, type WorktreeCleanupAttentionState } from "@shared/worktree-automatic-cleanup.ts";
 import { whatsNewSnapshot } from "./whats-new.ts";
+import { pruneSummarizedUsage } from "./cost-summary/retention.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
 import { recordSessionRetroCorrection } from "./outcome-ledger/store.ts";
@@ -310,7 +311,6 @@ import {
   episodesFor,
   firstWorkEpisodePromptAfter,
   prsOpenedSince,
-  pruneUsageLedger,
   pruneUsageSources,
   noteOtelExportSeen,
   recordDriverSessionUsage,
@@ -4137,7 +4137,7 @@ export class Registry extends EventEmitter {
     // a throw here must not be able to take the sweep or the other prunes down.
     if (!this.pruningUsageLedger) {
       this.pruningUsageLedger = true;
-      void pruneUsageLedger(now - USAGE_RETENTION_MS)
+      void pruneSummarizedUsage(now - USAGE_RETENTION_MS)
         .catch(err => console.error("[registry] usage ledger prune failed:", err))
         .finally(() => { this.pruningUsageLedger = false; });
     }

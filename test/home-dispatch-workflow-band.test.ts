@@ -310,3 +310,56 @@ test("with Headless mode off, both routes answer the flag-off reply that names i
   assert.equal(res.status, 404);
   assert.equal(((await res.json()) as { feature?: string }).feature, "headless-mode");
 });
+
+test("Local Inspector change requests read Changes requested in the workflow band while errors keep Command failed to run", () => {
+  const base = ladderDetail("reviewing");
+  const session = base.version!.graph.nodes.find((node) => node.kind === "session")!;
+  const end = base.version!.graph.nodes.find((node) => node.kind === "end")!;
+  const inspectorNodeId = "30000000-0000-4000-8000-000000000909";
+  base.version = {
+    ...base.version!,
+    graph: {
+      nodes: [
+        session,
+        { id: inspectorNodeId, kind: "check", slot: "inspector", position: { x: 200, y: 0 } },
+        end,
+      ],
+      edges: [
+        { id: "e-submit", source: session.id, sourcePort: "submitted", target: inspectorNodeId, targetPort: "activate" },
+        { id: "e-pass", source: inspectorNodeId, sourcePort: "pass", target: end.id, targetPort: "terminal" },
+        { id: "e-fail", source: inspectorNodeId, sourcePort: "fail", target: session.id, targetPort: "return_for_changes" },
+      ] as never,
+    },
+  };
+  base.attempts = [attempt(inspectorNodeId, {
+    persona: null,
+    verdict: { verdict: "fail" },
+    startedAt: 0,
+    finishedAt: 12_000,
+    output: {
+      status: "failed",
+      slot: "inspector",
+      command: null,
+      exitCode: null,
+      output: "src/app.ts:10 major: Replace placeholder",
+      truncatedBytes: 0,
+      note: "Local Inspector found issues at major severity or above.",
+    },
+  })];
+  const changesRow = workflowBandView(base, undefined, 0).stages![0]!.rows[0]!;
+  assert.equal(changesRow.tone, "failed");
+  assert.equal(changesRow.meta, "Changes requested · 12s");
+
+  base.attempts = [attempt(inspectorNodeId, {
+    persona: null,
+    state: "error",
+    verdict: null,
+    startedAt: 0,
+    finishedAt: 5_000,
+    output: null,
+    error: "Local Inspector requires permission.",
+  })];
+  const errorRow = workflowBandView(base, undefined, 0).stages![0]!.rows[0]!;
+  assert.equal(errorRow.tone, "failed");
+  assert.equal(errorRow.meta, "Command failed to run · 5s");
+});

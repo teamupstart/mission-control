@@ -187,6 +187,7 @@ const uiFields = [
   uiField("conversationRailCollapsed", "dashboard-chrome", { label: "Collapse the conversation rail" }),
   uiField("blockedFrameCollapsed", "dashboard-chrome", { label: "Collapse the blocked frame" }),
   uiField("sessionRailFolded", "dashboard-chrome", { label: "Fold the session rail" }),
+  uiField("sessionRailWidth", "dashboard-chrome", { label: "Session rail width" }),
   ...boardColumns.map(id => membership("collapsedBoardColumns", id, "dashboard-chrome", `Collapse the ${id} column`)),
   ...(["notifications", "sound", "reportsInInbox"] as const).map(id =>
     uiField(`alerts.${id}`, "alert-preferences", {

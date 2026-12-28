@@ -1143,8 +1143,15 @@ test("a report that retention has to remove fails the capture and points at no f
   });
   try {
     await settle(600);
-    // The snapshot must land inside the stall to grow the report past the budget.
-    blockTheMainThreadSynchronously(CAPTURE_BLOCK_MS);
+    // The snapshot must land inside the stall to grow the report past the budget. On a loaded
+    // machine the inspector can answer later than any fixed block, so block until it has: the
+    // report is there from detection, and only the snapshot makes retention remove it.
+    let reported = false;
+    assert.ok(blockUntil(() => {
+      const present = existsSync(reportDir) && readdirSync(reportDir).some((name) => name.endsWith(".json"));
+      reported ||= present;
+      return reported && !present;
+    }), "retention removed the report inside the stall");
     const stall = await nextStall(stalls, 1);
     assert.equal(stall.capture, "failed", "nothing durable holds the stack");
     assert.equal(stall.reportPath, null);

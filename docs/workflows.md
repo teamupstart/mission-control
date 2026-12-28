@@ -4559,7 +4559,9 @@ Lower-severity findings are advisory. Blocking findings and requests for additio
 return a repair packet to the session and read **Changes requested** across the pipeline,
 worklist, ladder, board peek, headless band and stage ledger - matching Persona judges -
 while genuine review errors (such as missing permission, provider auth failures or execution
-errors) read **Command failed to run** and fold the stage to **Failed**. Deterministic
+errors) read **Command failed to run** and fold the stage to **Failed** on the pipeline,
+worklist, ladder, board peek and headless band (and **Action required**, **Timed out** or
+**Execution error**, with the stage **Blocked**, in the stage ledger). Deterministic
 Commands (`typecheck`, `lint`, `test`, `build`, `documentation`, `coderabbit`) keep **Failed**.
 The session can
 repair and resubmit before the workflow opens a pull request or runs CI. The workflow's repair

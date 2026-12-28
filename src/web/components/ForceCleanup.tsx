@@ -82,7 +82,7 @@ export function ForceCleanup({ state, busy, setBusy, report, summary, note, chil
     });
     return () => { stale = true; };
   }, [state.revision]);
-  const rows = state.issues.map(issue => ({
+  const rows = state.issues.filter(issue => !issue.recovery?.checkout).map(issue => ({
     issue, blocker: choices.find(c => c.id === issue.id && c.generation === issue.recovery?.generation)?.blocker,
   }));
   const eligible = rows.filter(row => row.blocker === null);
@@ -135,15 +135,15 @@ export function ForceCleanup({ state, busy, setBusy, report, summary, note, chil
     <div className="wt-dock-row">
       {summary}
       <span className="inbox-spacer" />
-      <Tooltip label="Review the selected paths and what will be lost">
+      {rows.length > 0 && <Tooltip label="Review the selected paths and what will be lost">
         <button className="btn btn-danger-ghost" type="button" ref={opener} disabled={busy || !targets.length}
           onClick={() => void prepare()}>Force remove selected…</button>
-      </Tooltip>
+      </Tooltip>}
       {children}
     </div>
     <div className="wt-dock-notes">
       <span>{note}</span>
-      {!eligible.length && (reasons.length > 1 ? <details className="wt-dock-scroll">
+      {rows.length > 0 && !eligible.length && (reasons.length > 1 ? <details className="wt-dock-scroll">
         <Tooltip label="Show each reason and the paths it affects">
           <summary>Force removal unavailable: {reasons.length} reasons</summary>
         </Tooltip>

@@ -1,5 +1,7 @@
-import { ArchiveCaptureStore } from "./archives/capture-store.ts";
+import { ArchiveCaptureStore, retryableCheckoutCapture } from "./archives/capture-store.ts";
 import { cleanupOwned } from "./worktrees/cleanup-receipts.ts";
+import type { CleanupTargetResult, RecoveryIssue } from "@shared/worktree-automatic-cleanup.ts";
+import { cleanupReservedCheckout } from "./worktrees/task-checkout-cleanup.ts";
 import { verifiedMissingCheckout } from "./worktrees/cleanup-cases.ts";
 import { absentSlotIdentity } from "./worktrees/marker.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
@@ -1011,11 +1013,12 @@ export interface TaskArchiveGate {
    * that already holds them. Absent means no orphan with local-only files can be removed.
    */
   preserveCheckoutFiles?(input: CheckoutPreservation): Promise<{ ok: true } | { ok: false; error: string }>;
+  retryCheckoutCapture?(operationKey: string, taskId: string, path: string): Promise<boolean>;
   /**
    * Run an orphaned checkout's removal while the archive of its local-only files is held
    * present and re-verified, so an archive delete cannot land between the check and the delete.
    */
-  withCheckoutFilesHeld?<T>(input: CheckoutPreservation, removal: () => Promise<T>): Promise<T>;
+  withCheckoutFilesHeld?<T>(input: CheckoutPreservation, removal: (key?: string) => Promise<T>): Promise<T>;
 }
 
 /**
@@ -8176,6 +8179,70 @@ export class TaskManager {
         });
       });
     }
+  }
+
+  /** The Inbox names one completed checkout. Do not shut down a session, reclaim
+   * an attached repository or drop a branch to satisfy that selection. */
+  async cleanupTaskCheckout(issue: RecoveryIssue, target: CleanupTargetResult, action: "save" | "delete",
+    reviewed: () => boolean): Promise<CleanupTargetResult> {
+    const task = issue.ownership.kind === "task" && getDurableTask(issue.ownership.taskId);
+    const blocked = { ...target, outcome: "blocked", reason: "occupied" } as const;
+    const archives = this.archives;
+    if (!task || !archives || task.status !== "done" || task.sessionId || task.extraRepos.length ||
+        task.worktreePath !== issue.path || task.repoRoot !== issue.repoRoot || task.provider !== issue.recovery.checkout?.provider ||
+        (task.terminalResourceId && !task.homeName) || (task.provider === "git" &&
+          canonicalWorktreePath(worktreeSlotPath(task.id, 0)) !== issue.path)) return { ...blocked, reason: "changed" };
+    const generation = taskResourceGeneration(task);
+    const path = issue.path;
+    const captures = new ArchiveCaptureStore();
+    const retries = new Set(captures.forTask(task.id).filter(job => retryableCheckoutCapture(job, task.id, path))
+      .map(job => job.operationKey));
+    const pending = () => captures.forTask(task.id).some(job =>
+      job.status !== "published" && job.status !== "deleted" &&
+      !(retries.has(job.operationKey) && retryableCheckoutCapture(job, task.id, path)));
+    const current = () => {
+      const owner = getDurableTask(task.id);
+      if (!owner || owner.status !== "done" || owner.completedAt !== task.completedAt ||
+          taskResourceGeneration(owner) !== generation || transferForTask(task.id) || taskOwesWorktreeReturn(owner) ||
+          pending() || !reviewed() || this.backgroundWorktreeUseBlocker(owner, [path])) return false;
+      const ledger = getTaskWorktreeRetention(task.id);
+      if (ledger && (ledger.generation !== generation || ledger.claimToken || ledger.cleanupState === "claimed")) return false;
+      const episode = taskWorkEpisodeForTask(task.id);
+      return !openDb().prepare(`SELECT 1 FROM workflow_runs r JOIN workflow_bindings b ON b.id = r.binding_id
+          WHERE (b.session_id = ? OR b.session_cwd = ? OR b.note_key = ?)
+            AND r.status NOT IN (${WORKFLOW_RUN_TERMINAL_STATUSES.map(() => "?").join(", ")}) LIMIT 1`)
+        .get(episode?.sessionId ?? null, path, episode?.agentSessionId ?? null, ...WORKFLOW_RUN_TERMINAL_STATUSES);
+    };
+    return this.withCleanupReservation<CleanupTargetResult>(task.id, blocked, async () => {
+      using reservation = reserveWorktreeCleanup([path]);
+      if (pending()) return { ...blocked, reason: "archive" };
+      const occupied = () => this.backgroundWorktreeOccupancyBlocker(task, path);
+      if (!reservation || !current() || await occupied()) return blocked;
+      // Retry under both reservations. No outstanding job may pass the handoff below.
+      for (const key of retries) {
+        if (!current()) return { ...blocked, reason: "changed" };
+        if (!await archives.retryCheckoutCapture?.(key, task.id, path)) return { ...blocked, reason: "captureFailed" };
+      }
+      retries.clear();
+      if (pending()) return { ...blocked, reason: "archive" };
+      if (!(await this.settleArchivesBeforeTeardown(task.id)).ok) return { ...blocked, reason: "archive" };
+      if (!current()) return { ...blocked, reason: "changed" };
+      return await cleanupReservedCheckout({
+        task, issue, target, action, manager: this.worktrees, archives, occupied,
+        handoff: {
+          current,
+          releaseInTransaction: db => {
+            const owner = getDurableTask(task.id)!;
+            const now = Date.now();
+            const settled = { ...owner, ...releasedTaskResources(owner, [path]), updatedAt: now };
+            const result = applyTaskSettlementInTransaction(db, { settled, expectedStatus: "done", expectedGeneration: generation, now });
+            if (!result.applied) throw new Error("Task changed before checkout release");
+            if (!owner.homeName && !owner.terminalResourceId) deleteTaskWorktreeRetention(task.id);
+            return () => this.registry.publishPersistedTask(result.task ?? settled, result.displaced);
+          },
+        },
+      });
+    }, task);
   }
 
   async withArchiveRecovery(taskId: string, path: string, publish: () => Promise<boolean>) {

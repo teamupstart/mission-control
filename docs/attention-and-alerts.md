@@ -59,11 +59,14 @@ obligation:
    **to answer** while issues remain and no read-only Q&A investigation is in flight, and
    auto-withdraws as soon as the last item is resolved.
    With [Worktree cleanup recovery](worktrees-and-checks.md#cleanup-recovery-preview) enabled,
-   **Dismiss** hides just the displayed cases. Open a case to use its own **Dismiss**, or use
+   **Dismiss** hides just the displayed cases. Choose **Dismiss for now** on a row or use
    **Dismiss selected** for a subset. The Inbox and desktop count one ask while any case is visible and zero when
    all are hidden. **Show in Inbox** in Settings > Worktrees reverses a dismissal. The Inbox
    category can still hide the whole group.
-   **Force remove selected…** appears separately from the ordinary check, including on its
+   A completed task with one verified checkout can offer **Save files & free slot**
+   (or **Save files & remove worktree** for one-off Git) and **Delete worktree**.
+   Both act immediately on that row. Delete discards ignored files too, without a backup.
+   Other cases can show **Force remove selected…** separately from the ordinary check, including on its
    first failure. On current shared storage it stays disabled. Review each path and its
    blocker in Worktrees. A restart or a lost response never triggers a force retry.
    Temporary checks show the next time, remaining attempts, **Retry now** and

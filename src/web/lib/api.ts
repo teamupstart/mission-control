@@ -574,9 +574,9 @@ export class CleanupPreviewError extends Error {
 }
 
 export async function prepareCleanup(action: CleanupPreviewRequest["action"], targets: CleanupPreviewRequest["targets"],
-  copy?: CleanupPreviewRequest["copy"]) {
+  copy?: CleanupPreviewRequest["copy"], checkoutRevision?: string) {
   const requestId = newRequestId();
-  const preview = await postCleanup("preview", { requestId, action, targets, copy });
+  const preview = await postCleanup("preview", { requestId, action, targets, copy, checkoutRevision });
   if (!preview.ok) throw new CleanupPreviewError(preview.status);
   const review = CleanupReview.parse(await preview.json());
   if (review.action !== action || review.requestId !== requestId || review.targets.length !== targets.length ||

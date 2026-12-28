@@ -584,6 +584,8 @@ rows and pruned with the last of them. `call_id` names the workflow call that ma
 which is how a verdict reaches its row; the partial index `idx_spend_context_call` serves that
 lookup.
 
-After the daemon starts listening, `matchPastJudgeSpend` works through older `workflow:persona`
-runs in batches of 100. Each batch commits its rows together with the
+Each workflow retention sweep starts with `matchPastJudgeSpend`, before it deletes any history, so a
+restart matches past runs while the history that names them still exists. The sweep runs once
+sessions have been found after a start, then hourly. Matching works through older
+`workflow:persona` runs in batches of 100. Each batch commits its rows together with the
 `spend.pastJudgeCursor` entry in `app_config`, so a restart continues where the last batch ended.

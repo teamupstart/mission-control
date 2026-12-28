@@ -628,7 +628,9 @@ function KindStatus({ label, status, guidance }: {
       {guidance && <small className="storage-failure">{guidance}</small>}
       {status.lastFailure && (guidance ? (
         <details>
-          <summary>Last failure: {when(status.lastFailure.at)}</summary>
+          <Tooltip label="Show or hide the last scheduled backup error">
+            <summary>Last failure: {when(status.lastFailure.at)}</summary>
+          </Tooltip>
           <small>{status.lastFailure.message}</small>
         </details>
       ) : (

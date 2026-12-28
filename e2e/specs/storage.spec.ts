@@ -144,7 +144,9 @@ test("scheduled backup guidance follows Open backups and stays overdue after a m
   await expect(scheduled).toContainText("100 MiB");
   await scheduled.scrollIntoViewIfNeeded();
   await shoot(dashboard, "scheduled-space-backups");
-  await scheduled.getByText(/^Last failure:/).click();
+  const failureDetails = scheduled.getByText(/^Last failure:/);
+  await expect(failureDetails).toHaveAccessibleDescription("Show or hide the last scheduled backup error");
+  await failureDetails.click();
   await expect(scheduled.getByText(message)).toBeVisible();
   await dashboard.getByRole("button", { name: "Back up now" }).click();
   await expect(dashboard.getByText("Backup taken.", { exact: false })).toBeVisible();

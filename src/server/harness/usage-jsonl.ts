@@ -1,10 +1,17 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import type { ThinkingLevel } from "@shared/types.ts";
 import type { HarnessUsageEvent, UsageCursor, UsageRead } from "./types.ts";
+
+/** What a source says once and later records rely on. */
+export interface UsageJsonlState {
+  modelId: string | null;
+  effort?: ThinkingLevel;
+}
 
 interface UsageJsonlFormat {
   headBytes: number;
   header(raw: string, complete: boolean): { sourceId: string | null; supported: boolean };
-  record(raw: string, modelId: string | null): { modelId: string | null; event: HarnessUsageEvent | null };
+  record(raw: string, state: UsageJsonlState): UsageJsonlState & { event: HarnessUsageEvent | null };
 }
 
 function empty(cursor: UsageCursor, reset = false, sourceId: string | null = null): UsageRead {
@@ -114,18 +121,21 @@ export function readJsonlUsage(
   const consumed = complete.subarray(0, lastNewline + 1);
   const lines = consumed.toString("utf8").split("\n");
   lines.pop();
-  let modelId = cursor.modelId;
+  let state: UsageJsonlState = { modelId: cursor.modelId, effort: cursor.effort };
   const events: HarnessUsageEvent[] = [];
   for (const raw of lines) {
     if (!raw.trim()) continue;
-    const parsed = format.record(raw, modelId);
-    modelId = parsed.modelId;
-    if (parsed.event) events.push(parsed.event);
+    const { event, ...next } = format.record(raw, state);
+    state = next;
+    if (event) events.push(event);
   }
   const offset = cursor.offset + from + consumed.length;
   return {
     events,
-    cursor: { offset, modelId, discardPartial: false, fileId },
+    cursor: {
+      offset, modelId: state.modelId, discardPartial: false, fileId,
+      ...(state.effort ? { effort: state.effort } : {}),
+    },
     sourceId,
     more: offset < size,
     reset: false,

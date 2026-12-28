@@ -170,6 +170,22 @@ test("a driver's attributed turn is spent, and spent exactly once", () => {
   assert.equal(cost.output, 800);
 });
 
+test("a driver's turn is recorded with the effort it ran at", () => {
+  const registry = new Registry();
+  const id = `${SDK_SESSION_ID_PREFIX}77777777-7777-4777-8777-777777777777`;
+  registry.registerSdkSession({ id, agent: "claude", name: "embedded", cwd: "/repo" });
+  registry.applyDriverEvent(id, {
+    kind: "bound", agentSessionId: "agent-effort", transcriptPath: null,
+    modelId: "claude-opus-4-8[1m]", pid: null, effort: "high",
+  });
+  registry.applyDriverEvent(id, {
+    ...TURN_DONE,
+    usage: { ...TURN_DONE.usage!, turnId: "77777777-7777-4777-8777-777777777778" },
+  });
+  const row = openDb().prepare("SELECT effort, effort_source FROM usage_ledger WHERE note_key = ?").get("agent-effort");
+  assert.deepEqual({ ...row }, { effort: "high", effort_source: "recorded" });
+});
+
 test("the turn's cost is denormalized onto the card, not just into the ledger", () => {
   // A regression with a very specific shape, caught first by the browser spec and pinned here
   // because it costs milliseconds to hold. `turn_done` does two things - the idle transition

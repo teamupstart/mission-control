@@ -15,6 +15,11 @@
 // Pure, and in `shared`, for the reason `llm.ts` is: the daemon WRITES these keys, the
 // Foreman worker REPORTS them over a route, and the cost strip RENDERS them. Three readers
 // of one tuple; a fourth spelling would be a fourth answer.
+//
+// A CONTEXT says what the run was for: the task, pull request, workflow and judge behind it.
+// The role is the ledger key and stays small; the context sits beside it in `spend_context`.
+
+import type { Session, ThinkingLevel } from "./types.ts";
 
 /**
  * Every headless spender, as the note key its usage lands under.
@@ -48,6 +53,16 @@ export const LLM_SPEND_ROLES = [
   "workflow:persona",
   "foreman:intent-draft",
   "voice:form-fill",
+  // The daemon's background jobs, one per `LlmJobId` and spelled `job:<id>`.
+  // `LLM_JOB_SPEND_ROLES` in `llm-jobs.ts` stops a new job shipping without one.
+  "job:task-title",
+  "job:goal",
+  "job:away-digest",
+  "job:workflow-context",
+  "job:ensemble-comparison",
+  "job:voice-routing",
+  "job:worktree-cleanup-qa",
+  "job:inbox-summary",
 ] as const;
 
 export type LlmSpendRole = (typeof LLM_SPEND_ROLES)[number];
@@ -76,7 +91,20 @@ export const LLM_SPEND_ROLE_LABELS: Record<LlmSpendRole, string> = {
   "workflow:persona": "Workflow Persona review",
   "foreman:intent-draft": "Foreman intent draft",
   "voice:form-fill": "Voice form fill",
+  "job:task-title": "Task titles",
+  "job:goal": "Session goals",
+  "job:away-digest": "Away digest",
+  "job:workflow-context": "Workflow context",
+  "job:ensemble-comparison": "Ensemble comparison",
+  "job:voice-routing": "Voice routing",
+  "job:worktree-cleanup-qa": "Worktree cleanup check",
+  "job:inbox-summary": "Inbox summary",
 };
+
+/** One of the daemon's own background jobs. Reads the prefix, so a retired job still folds. */
+export function isBackgroundSpendRole(role: string): boolean {
+  return role.startsWith("job:");
+}
 
 /**
  * What to show for a role, including one this build has never heard of.
@@ -164,6 +192,51 @@ export interface LlmSpendModelUsage {
   quotaOnly?: true;
 }
 
+/**
+ * What a headless run was for. Every field is optional: a caller sends what it knows, and a
+ * missing field means "not recorded", never "none".
+ *
+ * Stored in `spend_context` beside the run's ledger rows, except `effort`, which belongs to
+ * the ledger row itself so sessions and headless runs carry it the same way.
+ */
+export interface LlmSpendContext {
+  taskId?: string;
+  /** The conversation's ledger key: its agent session id, or a note key when it has none. */
+  conversationKey?: string;
+  prUrl?: string;
+  /** The workflow's own id, not its version's, so a new version stays in the same group. */
+  workflowId?: string;
+  /** Its name when the call was made. Kept because workflow history is deleted first. */
+  workflowName?: string;
+  workflowRunId?: string;
+  round?: number;
+  /** The workflow node attempt that paid for the run. */
+  attemptId?: string;
+  /** The stable library id of the judge. Its display name can change or repeat; this cannot. */
+  judgeKey?: string;
+  judgeName?: string;
+  /** Which background job, or which of a job's purposes when one role covers several. */
+  job?: string;
+  effort?: ThinkingLevel;
+  /**
+   * The `workflow_llm_calls` row this run answered. An attempt can make several calls, and
+   * this is what lets a verdict land on the accepted one alone.
+   */
+  callId?: string;
+}
+
+/** The links of a call made about one session, for the daemon and the Foreman worker alike. */
+export function sessionSpendContext(
+  session: Pick<Session, "id" | "agentSessionId" | "prUrl" | "task">,
+): LlmSpendContext {
+  return {
+    conversationKey: session.agentSessionId ?? session.id,
+    // A task that only mentions this session did not cause the call.
+    ...(session.task?.boundToSession ? { taskId: session.task.id } : {}),
+    ...(session.prUrl ? { prUrl: session.prUrl } : {}),
+  };
+}
+
 export const REVIEW_CORRECTION_SPEND_SUFFIX = ":correction";
 
 /** Each frozen review has at most one correction on its provider's session or thread. */
@@ -198,6 +271,25 @@ export interface LlmSpendReport {
   /** Epoch ms the run finished. The ledger's `ts`, so range queries work. */
   ts: number;
   models: LlmSpendModelUsage[];
+  /** What the run was for. Absent from an older worker, and stored as not linked. */
+  context?: LlmSpendContext;
+}
+
+/**
+ * The context a runner reports: the caller's links plus the effort the call asked for.
+ *
+ * Merged here so a call site cannot record one effort and run at another. Returns nothing
+ * to spread when there is nothing to say.
+ */
+export function spendContextOf(opts: {
+  spendContext?: LlmSpendContext;
+  effort?: ThinkingLevel | null;
+}): { context?: LlmSpendContext } {
+  const context: LlmSpendContext = {
+    ...opts.spendContext,
+    ...(opts.effort ? { effort: opts.effort } : {}),
+  };
+  return Object.values(context).some((value) => value !== undefined) ? { context } : {};
 }
 
 /**

@@ -17,7 +17,8 @@ import type {
   ClaudeSdkMessage,
   ClaudeSdkOneShotDeps,
 } from "../src/server/harness/claude/sdk-types.ts";
-import type { LlmSpendReport } from "../src/shared/llm-spend.ts";
+import { sessionSpendContext, type LlmSpendReport } from "../src/shared/llm-spend.ts";
+import type { Session } from "../src/shared/types.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: a headless run's cost exists exactly once, and only for as long as it
@@ -394,6 +395,11 @@ test("an SDK Foreman run keeps its identity and usage through the HTTP outbox", 
       await claudeRunner.run("route this prompt", {
         model: "claude-haiku-4-5",
         role: "foreman:triage",
+        effort: "low",
+        spendContext: sessionSpendContext({
+          id: "session", agentSessionId: "conversation", prUrl: null,
+          task: { id: "task", title: "Task", boundToSession: true },
+        } as Session),
       }),
       "routed",
     );
@@ -412,6 +418,7 @@ test("an SDK Foreman run keeps its identity and usage through the HTTP outbox", 
     assert.equal(delivered.role, "foreman:triage");
     assert.equal(delivered.runner, "claude");
     assert.equal(delivered.runId, runId);
+    assert.deepEqual(delivered.context, { conversationKey: "conversation", taskId: "task", effort: "low" });
     assert.deepEqual(delivered.models, [{
       modelId,
       input: 9,
@@ -448,6 +455,10 @@ test("an SDK Foreman run keeps its identity and usage through the HTTP outbox", 
       cost_basis: "reported",
       spend_kind: "automation",
     });
+    assert.deepEqual(
+      { ...openDb().prepare("SELECT role, link, task_id, conversation_key FROM spend_context WHERE run_id = ?").get(runId) },
+      { role: "foreman:triage", link: "exact", task_id: "task", conversation_key: "conversation" },
+    );
   } finally {
     setLlmSpendSink(previousSink);
     restoreTransport();

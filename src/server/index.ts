@@ -126,6 +126,8 @@ import { pruneSessionRetroCorrections } from "./outcome-ledger/store.ts";
 import { startLessonPublication } from "./outcome-ledger/publish.ts";
 import { startUsagePoller } from "./usage.ts";
 import { setLlmSpendSink } from "./llm/spend.ts";
+import { jobSpend } from "./llm/jobs.ts";
+import { matchPastJudgeSpend } from "./workflows/past-judge-spend.ts";
 import { recordSpendReport } from "./spend-ledger.ts";
 import { startGoalRefiner } from "./goal/refiner.ts";
 import { refinerIntentHooks } from "./intent/proposals.ts";
@@ -1020,6 +1022,7 @@ ensembles = new EnsembleManager(registry, undefined, {
         effort: opts.effort,
         timeoutMs: opts.timeoutMs,
         schema: opts.schema,
+        ...jobSpend("ensemble-comparison"),
       }),
     guaranteesSchema: (runnerId) =>
       llmRunner(runnerId).structuredOutput?.guaranteesInputShape === true,
@@ -1608,6 +1611,15 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
     registry.onSessionsObserved(() => archives.reconcilePromptContexts(new Set(registry.liveSessions().map((session) => session.id))));
   }).catch((error: unknown) => {
     console.warn("[mission-control] could not resume archive captures:", error);
+  });
+  // Say which judge each past review charge paid for, while the workflow history that knows is
+  // still here. A finished pass finds nothing to do on the next start.
+  void matchPastJudgeSpend(workflows.store).then(({ matched, unmatched }) => {
+    if (matched + unmatched > 0) {
+      console.log(`[spend] linked ${matched} past judge runs to their reviews; ${unmatched} had no clear match`);
+    }
+  }).catch((error: unknown) => {
+    console.warn("[spend] could not match past judge runs:", error);
   });
   // Say at BOOT whether the MCP bundle this daemon would hand a dispatched agent still serves
   // the tools this build knows about. The dispatch guards refuse a launch that needs a missing

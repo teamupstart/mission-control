@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { readJsonlUsage } from "../usage-jsonl.ts";
-import { CODEX_HEAD_BYTES, parseSessionMeta } from "./rollout.ts";
+import { readJsonlUsage, type UsageJsonlState } from "../usage-jsonl.ts";
+import { CODEX_HEAD_BYTES, normalizeEffort, parseSessionMeta } from "./rollout.ts";
 import type {
   HarnessUsageEvent,
   UsageCursor,
@@ -69,40 +69,46 @@ export function codexTokenSplit(usage: Record<string, unknown>): CodexTokenSplit
   };
 }
 
-/** Parse a complete rollout record and carry its active model forward. */
+/** Parse a complete rollout record and carry its active model and effort forward. */
 function parseRecord(
   raw: string,
-  modelId: string | null,
-): { modelId: string | null; event: HarnessUsageEvent | null } {
+  state: UsageJsonlState,
+): UsageJsonlState & { event: HarnessUsageEvent | null } {
+  const { modelId, effort } = state;
   let record: Record<string, unknown>;
   try {
     record = JSON.parse(raw) as Record<string, unknown>;
   } catch {
-    return { modelId, event: null };
+    return { ...state, event: null };
   }
   const payload = (record.payload ?? {}) as Record<string, unknown>;
   if (record.type === "turn_context") {
     return {
       modelId: typeof payload.model === "string" && payload.model ? payload.model : modelId,
+      // Each turn states its own effort, so one that states none is unknown rather than the last.
+      effort: normalizeEffort(payload.effort) ?? undefined,
       event: null,
     };
   }
   if (record.type !== "event_msg" || payload.type !== "token_count") {
-    return { modelId, event: null };
+    return { ...state, event: null };
   }
   const info = (payload.info ?? {}) as Record<string, unknown>;
   if (!info.last_token_usage || typeof info.last_token_usage !== "object") {
-    return { modelId, event: null };
+    return { ...state, event: null };
   }
   const split = codexTokenSplit(info.last_token_usage as Record<string, unknown>);
-  if (!split) return { modelId, event: null };
+  if (!split) return { ...state, event: null };
   const timestamp = typeof record.timestamp === "string" ? record.timestamp : "";
   const ts = Date.parse(timestamp);
-  if (!Number.isFinite(ts)) return { modelId, event: null };
+  if (!Number.isFinite(ts)) return { ...state, event: null };
   const identity = createHash("sha256").update(timestamp).update("\0").update(raw).digest("hex");
   return {
-    modelId,
-    event: { identity, ts, modelId, querySource: "main", vendorCostUsd: null, ...split },
+    ...state,
+    event: {
+      identity, ts, modelId, querySource: "main", vendorCostUsd: null, ...split,
+      ...(effort ? { effort } : {}),
+    },
   };
 }
 

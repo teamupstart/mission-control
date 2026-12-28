@@ -26,11 +26,13 @@ const { closeDb, openDb } = await import("../src/server/db.ts");
 const { setLlmConfig } = await import("../src/server/llm/config.ts");
 const { LLM_RUNNERS } = await import("../src/server/llm/index.ts");
 const { runJob, runJobStructured } = await import("../src/server/llm/jobs.ts");
-const { LLM_JOB_SPECS } = await import("../src/shared/llm-jobs.ts");
+const { LLM_JOB_SPECS, LLM_JOB_SPEND_ROLES } = await import("../src/shared/llm-jobs.ts");
+const { isBackgroundSpendRole, LLM_SPEND_ROLE_LABELS } = await import("../src/shared/llm-spend.ts");
 const { LLM_RUNNER_IDS } = await import("../src/shared/llm.ts");
 const { compactWorkflowContext } = await import("../src/server/workflows/context.ts");
 import type { ThinkingLevel } from "../src/shared/types.ts";
-import type { LlmRunnerId } from "../src/shared/llm.ts";
+import type { LlmRunnerId, LlmRunOptions } from "../src/shared/llm.ts";
+import type { LlmJobId } from "../src/shared/llm-jobs.ts";
 import type { RawWorkflowContext } from "../src/server/workflows/context.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -39,6 +41,8 @@ import { tempDir } from "./temp-root.mjs";
 let spawned: { runner: LlmRunnerId; model: string | undefined }[] = [];
 let timeouts: (number | undefined)[] = [];
 let efforts: (ThinkingLevel | undefined)[] = [];
+/** What each call told its runner to record the spend against. */
+let spend: Pick<LlmRunOptions, "role" | "spendContext">[] = [];
 /** What the next `run` on any runner replies with. */
 let reply = "";
 
@@ -51,6 +55,7 @@ beforeEach(() => {
   spawned = [];
   timeouts = [];
   efforts = [];
+  spend = [];
   reply = "";
   // Stubbed per runner rather than through one shared fake, because the whole question here
   // is WHICH runner was reached, and a single fake standing in for both cannot answer it.
@@ -59,6 +64,7 @@ beforeEach(() => {
       spawned.push({ runner: id, model: opts?.model });
       timeouts.push(opts?.timeoutMs);
       efforts.push(opts?.effort);
+      spend.push({ role: opts?.role, spendContext: opts?.spendContext });
       return reply;
     };
   }
@@ -125,6 +131,25 @@ test("structured-job retries reuse the effort chosen on the first attempt", asyn
 
   await runJob("task-title", "new call");
   assert.equal(efforts.at(-1), "high");
+});
+
+test("every background job's calls are recorded under that job, by both entry points", async () => {
+  for (const job of Object.keys(LLM_JOB_SPECS) as LlmJobId[]) {
+    const role = LLM_JOB_SPEND_ROLES[job];
+    assert.equal(role, `job:${job}`);
+    assert.ok(isBackgroundSpendRole(role) && LLM_SPEND_ROLE_LABELS[role], role);
+    spend = [];
+    // One job runs only on a provider its caller names, which the plain entry point cannot take.
+    const plain = !LLM_JOB_SPECS[job].originalProviderOnly;
+    if (plain) await runJob(job, "prompt");
+    await runJobStructured(job, "prompt", () => null, "Reply", { runner: "claude", spendContext: { taskId: "task-1" } });
+    assert.deepEqual(spend, [
+      ...(plain ? [{ role, spendContext: { job } }] : []),
+      // The parse retry is a second provider call, and a second charge for the same work.
+      { role, spendContext: { job, taskId: "task-1" } },
+      { role, spendContext: { job, taskId: "task-1" } },
+    ]);
+  }
 });
 
 const TitleSchema = z.object({ title: z.string() });

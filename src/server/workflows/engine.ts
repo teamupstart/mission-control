@@ -1,7 +1,7 @@
 import { disabledWorkflowMembers } from "@shared/workflow.ts";
 import { workflowCoverage, workflowCoverageNotice } from "@shared/workflow-stage-exceptions.ts";
 import { liveRun, LiveRunDraining } from "../live-run.ts";
-import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
+import type { LlmSpendContext, LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { isRepositoryReviewProvider, PERSONA_WORKLOAD_PROMPT_CHARS } from "@shared/repository-access.ts";
 import { usageFallbackRunner, isUsageExhaustion, ProviderFailure, type ProviderFailureKind } from "../llm/provider-failure.ts";
 import { LocalInspectorReviewSchema, type LocalInspectorReview } from "@shared/inspector-review.ts";
@@ -1629,6 +1629,15 @@ export class WorkflowEngine {
       return;
     }
     const callIds = new Map<number, string>();
+    // The newest call. When a verdict is accepted, it is the call that gave it.
+    let latestCallId: string | undefined;
+    const judgeSpend = (): LlmSpendContext => ({
+      ...this.store.spendLinks(run, submission.round),
+      attemptId: claimed.id,
+      judgeKey: node.persona.sourcePersonaId,
+      judgeName: node.persona.name,
+      ...(latestCallId ? { callId: latestCallId } : {}),
+    });
     const callMarks = new Map<number, HostSuspendMark>();
     // Set when the call that just failed overlapped a host suspension. Read once per
     // execution, right after `runStructured` returns.
@@ -1652,6 +1661,7 @@ export class WorkflowEngine {
         }
         const id = randomUUID();
         callIds.set(attempt, id);
+        latestCallId = id;
         callMarks.set(attempt, this.hostSuspend.mark());
         this.store.insertLlmCall({
           id,
@@ -1832,8 +1842,10 @@ export class WorkflowEngine {
               accounting: { runId: run.id, purpose: "persona_review", attempt: index + 1, callId: callIds.get(index + 1)! },
               execution: { provider: repositoryProvider!, model: execution.model.id, ...(effort ? { effort } : {}) },
               images: [...images], deadline: Date.now() + Math.min(PERSONA_TIMEOUT_MS, remainingMs),
+              spendContext: judgeSpend(),
             }, this.checkShutdown.signal) : runDirect!(request, {
               role: "workflow:persona",
+              spendContext: judgeSpend(),
               model: execution.model.id,
               ...(effort ? { effort } : {}),
               timeoutMs: Math.min(PERSONA_TIMEOUT_MS, remainingMs),
@@ -2005,6 +2017,7 @@ export class WorkflowEngine {
       outcome: routedVerdict.verdict, persona: node.persona.name, verdict: routedVerdict,
     });
     this.store.finishAttemptWithReceipts(claimed.id, {
+      ...(latestCallId ? { judged: { callId: latestCallId, verdict: verdict.verdict } } : {}),
       verdict: jsonValue(routedVerdict),
       output: jsonValue(repairLimit
         ? paused
@@ -2362,6 +2375,7 @@ export class WorkflowEngine {
             changed: automatic ? () => this.onRunChanged(run.id) : undefined,
             onReviewStart: limitMs => this.startStepLimit(claimed.id, limitMs),
             runId: run.id, nodeId: node.id, attemptId: claimed.id, submissionId: submission.id,
+            spendContext: () => this.localInspectorSpend(run, submission, claimed),
             repoRoot: binding.sessionRepoRoot!, round: submission.round, segment: submission.segment,
             authorized: serialAuthorized, commandArtifacts: this.commandArtifacts,
           }, input),
@@ -2608,6 +2622,12 @@ export class WorkflowEngine {
     return { findings: [], incomplete };
   }
 
+  private localInspectorSpend(
+    run: WorkflowRun, submission: WorkflowSubmission, attempt: WorkflowNodeAttempt,
+  ): LlmSpendContext {
+    return { ...this.store.spendLinks(this.store.getRun(run.id) ?? run, submission.round), attemptId: attempt.id };
+  }
+
   private async reviewLocally(
     attempt: WorkflowNodeAttempt, submission: WorkflowSubmission, run: WorkflowRun,
     execution: Awaited<ReturnType<typeof liveInspectorExecution>>, prompt: string, timeoutMs: number,
@@ -2649,6 +2669,7 @@ export class WorkflowEngine {
             ...(transport ? { transport } : {}),
           },
           images: [], deadline,
+          spendContext: { ...this.localInspectorSpend(run, submission, attempt), callId },
         }, signal, credentials);
         this.store.finishLlmCall(callId, "succeeded", Buffer.byteLength(raw), null, this.now());
         if (call > 1) this.noteRefreshedLogin(run.id, attempt, provider, callId, call);

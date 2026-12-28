@@ -240,11 +240,13 @@ import {
 } from "./intent-fingerprint.ts";
 import { classifyWorkflowGoalProvenance } from "./goal-provenance.ts";
 import type { LlmRunnerId } from "@shared/llm.ts";
+import type { LlmSpendContext } from "@shared/llm-spend.ts";
 import { THINKING_LEVELS } from "@shared/types.ts";
 import type { SessionIntentGuard, ThinkingLevel } from "@shared/types.ts";
 import { LLM_RUNNER_IDS } from "@shared/llm.ts";
 import {
-  consumePromptedGeneration, getInspectorPr, openDb, readCodeRabbit, retainWorkflowOperatorAnswers,
+  consumePromptedGeneration, getInspectorPr, openDb, primaryRepoPrForTask, readCodeRabbit,
+  retainWorkflowOperatorAnswers, setSpendVerdict, taskIdForSession, workEpisodeRepoPrsForTask,
   workflowDecisionRecordingOrder,
 } from "../db.ts";
 import { BUILTIN_PERSONAS } from "./builtin-personas.ts";
@@ -5601,7 +5603,7 @@ export class WorkflowStore {
     };
   }
 
-  private resolvePinnedVersion<T>(id: string, columns: "*" | "resumption_policy" | "completion_policy_json",
+  private resolvePinnedVersion<T>(id: string, columns: "*" | "resumption_policy" | "completion_policy_json" | "workflow_id",
     stored: (row: Record<string, unknown>) => T, builtin: (version: WorkflowVersion) => T): T | null {
     const row = this.db.prepare(`SELECT ${columns} FROM workflow_versions WHERE id = ?`).get(id);
     if (row) {
@@ -5637,6 +5639,33 @@ export class WorkflowStore {
     return rows.flatMap((row) => {
       try { return [parseWorkflowBindingRow(row)]; } catch (error) { diagnose(error); return []; }
     });
+  }
+
+  /**
+   * What a model call made for this run is recorded against: the workflow, its round, and the
+   * conversation, task and pull request under review. Read when the call is made, because the
+   * session can lose its task, or gain its pull request, later.
+   */
+  spendLinks(run: WorkflowRun, round: number): LlmSpendContext {
+    const binding = this.getBinding(run.bindingId);
+    const taskId = binding?.sessionId ? taskIdForSession(binding.sessionId) : null;
+    const pinned = run.inspectorPrKey ? getInspectorPr(run.inspectorPrKey)?.url : undefined;
+    const observed = !taskId ? undefined : binding?.repoRoot
+      ? workEpisodeRepoPrsForTask(taskId).find((pr) => pr.repoRoot === binding.repoRoot)?.prUrl
+      : primaryRepoPrForTask(taskId).prUrl;
+    const prUrl = pinned ?? observed;
+    const workflowId = this.resolvePinnedVersion(run.workflowVersionId, "workflow_id",
+      (row) => String(row.workflow_id), (version) => version.workflowId);
+    const workflowName = workflowId ? this.getWorkflow(workflowId)?.name : undefined;
+    return {
+      workflowRunId: run.id,
+      round,
+      ...(workflowId ? { workflowId } : {}),
+      ...(workflowName ? { workflowName } : {}),
+      ...(binding ? { conversationKey: binding.noteKey } : {}),
+      ...(taskId ? { taskId } : {}),
+      ...(prUrl ? { prUrl } : {}),
+    };
   }
 
   getBinding(id: string): WorkflowBinding | null {
@@ -12100,10 +12129,13 @@ export class WorkflowStore {
       output: WorkflowJson;
       error?: string;
       receipts: Array<{ edgeId: string; payload: WorkflowJson }>;
+      /** The judge's own verdict and the call that gave it, for that call's spend. */
+      judged?: { callId: string; verdict: PersonaVerdict["verdict"] };
     },
     now = Date.now(),
   ): WorkflowNodeAttempt {
     return transaction(this.db, () => {
+      if (input.judged) setSpendVerdict(input.judged.callId, input.judged.verdict);
       const attempt = this.finishAttempt(id, {
         state: "completed",
         verdict: input.verdict,

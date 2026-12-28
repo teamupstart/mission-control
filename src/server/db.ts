@@ -243,7 +243,8 @@ import { isWorkUnitId } from "@shared/work-unit.ts";
 import { parseLaunchFailure, PendingTerminalLaunchSchema, type PendingTerminalLaunch } from "@shared/launch-failure.ts";
 import { parseTaskHibernation } from "@shared/hibernation.ts";
 import { TASK_AUTOMATIC_CLEANUP_DETAIL_LIMIT } from "@shared/types.ts";
-import type { GoalRecentPrompt } from "@shared/types.ts";
+import type { GoalRecentPrompt, ThinkingLevel } from "@shared/types.ts";
+import type { LlmSpendContext } from "@shared/llm-spend.ts";
 import { parseStackObservation, type StackObservation } from "@shared/stacking.ts";
 import { noteAchievementActivity } from "./achievements/activity.ts";
 import { noteWorkEpisodeMerged } from "./outcome-ledger/merge-signal.ts";
@@ -595,7 +596,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 183: Run-scoped stage exception receipts and nullable execution failure classification.
 // 184: Missing-source holds and revision-bound submission digests on archive capture jobs.
 // 185: Active ownership of bounded ordinary cleanup retries.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 185;
+// 186: What each charge was for: ledger effort and the headless run's `spend_context`.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 186;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -2933,10 +2935,48 @@ function createSchemaObjects(d: DatabaseSync): void {
       reasoning_output INTEGER NOT NULL DEFAULT 0,
       cache_read    INTEGER NOT NULL DEFAULT 0,
       cache_write   INTEGER NOT NULL DEFAULT 0,
+      -- Reasoning effort behind the row, NULL when nothing recorded it. effort_source says how
+      -- we know: 'recorded' when the harness or the run said so. APPEND-ONLY values.
+      effort        TEXT,
+      effort_source TEXT,
       UNIQUE(note_key, model_id, query_source, window_end_ns)
     );
     CREATE INDEX IF NOT EXISTS idx_ledger_key ON usage_ledger(note_key, ts);
     CREATE INDEX IF NOT EXISTS idx_ledger_ts  ON usage_ledger(ts);
+
+    -- What one headless run was for. Keyed like its ledger rows: role is note_key and run_id is
+    -- window_end_ns, so a run that used several models still has one row here.
+    --
+    -- link is 'exact' when the run reported its own context, and 'matched' when a past judge
+    -- run was paired with its workflow call afterwards. APPEND-ONLY values. A run with no row
+    -- is "not linked", which is what every reader must show for it.
+    --
+    -- No foreign keys: a workflow, task or attempt can be deleted long before its spend ages out.
+    CREATE TABLE IF NOT EXISTS spend_context (
+      role             TEXT NOT NULL,
+      run_id           TEXT NOT NULL,
+      link             TEXT NOT NULL,
+      task_id          TEXT,
+      conversation_key TEXT,
+      pr_url           TEXT,
+      workflow_id      TEXT,
+      workflow_name    TEXT,
+      workflow_run_id  TEXT,
+      round            INTEGER,
+      attempt_id       TEXT,
+      judge_key        TEXT,
+      judge_name       TEXT,
+      job              TEXT,
+      -- The verdict this call produced. Only the accepted call of a finished review has one,
+      -- so counting them counts reviews rather than retries.
+      verdict          TEXT,
+      -- workflow_llm_calls.id. Places the verdict, and stops two runs claiming one call.
+      call_id          TEXT,
+      PRIMARY KEY (role, run_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_spend_context_call
+      ON spend_context(call_id) WHERE call_id IS NOT NULL;
+
     -- The index on spend_kind is NOT here: this block runs before migrate() adds that
     -- column, so an existing database would fail to open on a CREATE naming it. See the
     -- addColumn beside it.
@@ -2960,6 +3000,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       model_id     TEXT NOT NULL DEFAULT '',
       discard_partial INTEGER NOT NULL DEFAULT 0,
       file_id      TEXT NOT NULL DEFAULT '',
+      -- The effort in force at offset. A turn names it once, before the usage it applies to.
+      effort       TEXT,
       updated_at   INTEGER NOT NULL
     );
 
@@ -6225,6 +6267,10 @@ function migrate(d: DatabaseSync): void {
   // guessing which uuid was a headless run from the shape of its rows.
   addColumn(d, "usage_ledger", "spend_kind", "TEXT NOT NULL DEFAULT 'session'");
   addColumn(d, "usage_ledger", "otel_session_id", "TEXT");
+  // NULL for every historical row: nothing recorded its effort, and a guess is a later phase's
+  // to make under its own `effort_source`.
+  addColumn(d, "usage_ledger", "effort", "TEXT");
+  addColumn(d, "usage_ledger", "effort_source", "TEXT");
   // Look up the OTel session even when the correction has a distinct per-turn spend key.
   d.exec(`CREATE INDEX IF NOT EXISTS idx_ledger_automation_twin
     ON usage_ledger(COALESCE(otel_session_id, window_end_ns)) WHERE spend_kind = 'automation'`);
@@ -6292,6 +6338,7 @@ function migrate(d: DatabaseSync): void {
   }
   addColumn(d, "usage_sources", "discard_partial", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "usage_sources", "file_id", "TEXT NOT NULL DEFAULT ''");
+  addColumn(d, "usage_sources", "effort", "TEXT");
 
   // `proposed_payload`: what a drafted item would actually type. CREATE TABLE IF
   // NOT EXISTS won't add a column to a table that already exists, so an ALTER is
@@ -19414,7 +19461,12 @@ export interface UsageCell {
   windowEndNs: string;
   /** Window end in epoch ms, derived with BigInt division. */
   ts: number;
+  /** Reasoning effort, when the datapoint named one this build knows. */
+  effort?: ThinkingLevel | null;
 }
+
+/** How a ledger row's effort is known. Written beside it, so neither is ever set alone. */
+const RECORDED_EFFORT = "recorded";
 
 /**
  * Record one metric's value for one export window.
@@ -19440,15 +19492,19 @@ export function upsertUsageCell(k: UsageCell, col: UsageCol, value: number): voi
   openDb()
     .prepare(
       `INSERT INTO usage_ledger
-         (note_key, session_id, agent, model_id, query_source, window_end_ns, ts, writer, ${c})
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'otel', ?)
+         (note_key, session_id, agent, model_id, query_source, window_end_ns, ts, effort,
+          effort_source, writer, ${c})
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'otel', ?)
        ON CONFLICT(note_key, model_id, query_source, window_end_ns)
          DO UPDATE SET ${c} = excluded.${c},
                        ts = MAX(usage_ledger.ts, excluded.ts),
                        writer = excluded.writer,
+                       effort = COALESCE(excluded.effort, usage_ledger.effort),
+                       effort_source = COALESCE(excluded.effort_source, usage_ledger.effort_source),
                        session_id = COALESCE(excluded.session_id, usage_ledger.session_id)`,
     )
-    .run(k.noteKey, k.sessionId, k.agent, k.modelId, k.querySource, k.windowEndNs, k.ts, value);
+    .run(k.noteKey, k.sessionId, k.agent, k.modelId, k.querySource, k.windowEndNs, k.ts,
+      k.effort ?? null, k.effort ? RECORDED_EFFORT : null, value);
 }
 
 export interface UsageSourceCursor {
@@ -19456,6 +19512,7 @@ export interface UsageSourceCursor {
   modelId: string | null;
   discardPartial: boolean;
   fileId: string | null;
+  effort?: ThinkingLevel;
 }
 
 export interface DurableUsageEvent {
@@ -19470,6 +19527,7 @@ export interface DurableUsageEvent {
   cacheWrite: number;
   costUsd: number | null;
   pricingVersion: string;
+  effort?: ThinkingLevel | null;
 }
 
 /**
@@ -19517,14 +19575,17 @@ export function priceUnpricedUsage(
 /** Last committed byte position for a harness-owned usage stream. */
 export function usageCursorFor(sourceKey: string): UsageSourceCursor {
   const row = openDb()
-    .prepare(`SELECT offset, model_id, discard_partial, file_id FROM usage_sources WHERE source_key = ?`)
-    .get(sourceKey) as { offset: number; model_id: string; discard_partial: number; file_id: string } | undefined;
+    .prepare(`SELECT offset, model_id, discard_partial, file_id, effort FROM usage_sources WHERE source_key = ?`)
+    .get(sourceKey) as {
+      offset: number; model_id: string; discard_partial: number; file_id: string; effort: ThinkingLevel | null;
+    } | undefined;
   return row
     ? {
       offset: row.offset,
       modelId: row.model_id || null,
       discardPartial: row.discard_partial === 1,
       fileId: row.file_id || null,
+      ...(row.effort ? { effort: row.effort } : {}),
     }
     : { offset: 0, modelId: null, discardPartial: false, fileId: null };
 }
@@ -19539,8 +19600,8 @@ export function touchUsageSource(sourceKey: string, observedAt: number): boolean
 /**
  * Commit request events and their new cursor atomically.
  *
- * Event identity is immutable economic history: a replay may fill missing live-session
- * provenance, but never recalculates tokens or dollars with a newer price snapshot.
+ * Event identity is immutable economic history: a replay may fill a missing live session or
+ * effort, but never recalculates tokens or dollars with a newer price snapshot.
  */
 export function commitUsageRead(input: {
   sourceKey: string;
@@ -19556,10 +19617,12 @@ export function commitUsageRead(input: {
     `INSERT INTO usage_ledger
        (note_key, session_id, agent, model_id, query_source, window_end_ns, ts,
         cost_usd, cost_basis, cost_known, pricing_version, input, output,
-        reasoning_output, cache_read, cache_write, writer)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'rollout')
+        reasoning_output, cache_read, cache_write, effort, effort_source, writer)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'rollout')
      ON CONFLICT(note_key, model_id, query_source, window_end_ns)
-       DO UPDATE SET session_id = COALESCE(usage_ledger.session_id, excluded.session_id)`,
+       DO UPDATE SET session_id = COALESCE(usage_ledger.session_id, excluded.session_id),
+                     effort = COALESCE(usage_ledger.effort, excluded.effort),
+                     effort_source = COALESCE(usage_ledger.effort_source, excluded.effort_source)`,
   );
   try {
     d.exec("BEGIN IMMEDIATE;");
@@ -19581,17 +19644,20 @@ export function commitUsageRead(input: {
         event.reasoningOutput,
         event.cacheRead,
         event.cacheWrite,
+        event.effort ?? null,
+        event.effort ? RECORDED_EFFORT : null,
       );
     }
     d.prepare(
       `INSERT INTO usage_sources
-         (source_key, agent, offset, model_id, discard_partial, file_id, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
+         (source_key, agent, offset, model_id, discard_partial, file_id, effort, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(source_key) DO UPDATE SET
          offset = excluded.offset,
          model_id = excluded.model_id,
          discard_partial = excluded.discard_partial,
          file_id = excluded.file_id,
+         effort = excluded.effort,
          updated_at = excluded.updated_at`,
     ).run(
       input.sourceKey,
@@ -19600,6 +19666,7 @@ export function commitUsageRead(input: {
       input.cursor.modelId ?? "",
       input.cursor.discardPartial ? 1 : 0,
       input.cursor.fileId ?? "",
+      input.cursor.effort ?? null,
       input.updatedAt,
     );
     d.exec("COMMIT;");
@@ -19643,6 +19710,9 @@ export interface AutomationUsageRow {
  * was already recorded" - which happens when the Foreman worker retries a POST it never saw
  * the response to. The row is immutable economic history and the retry carries identical
  * numbers, so the correct action is to keep the first and add nothing.
+ *
+ * The run's context commits with its rows and follows the same rule. A run that says nothing
+ * beyond its effort gets no context row, which reads as "not linked".
  */
 export function recordAutomationUsage(input: {
   role: string;
@@ -19651,16 +19721,18 @@ export function recordAutomationUsage(input: {
   otelSessionId?: string;
   ts: number;
   models: AutomationUsageRow[];
+  context?: LlmSpendContext;
 }): void {
   const d = openDb();
   const insert = d.prepare(
     `INSERT INTO usage_ledger
        (note_key, session_id, agent, model_id, query_source, window_end_ns, otel_session_id, ts,
         cost_usd, cost_basis, cost_known, pricing_version, input, output,
-        reasoning_output, cache_read, cache_write, spend_kind, writer)
-     VALUES (?, NULL, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'automation', 'report')
+        reasoning_output, cache_read, cache_write, effort, effort_source, spend_kind, writer)
+     VALUES (?, NULL, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'automation', 'report')
      ON CONFLICT(note_key, model_id, query_source, window_end_ns) DO NOTHING`,
   );
+  const { effort = null, ...links } = input.context ?? {};
   try {
     d.exec("BEGIN IMMEDIATE;");
     for (const m of input.models) {
@@ -19680,13 +19752,53 @@ export function recordAutomationUsage(input: {
         m.reasoningOutput,
         m.cacheRead,
         m.cacheWrite,
+        effort,
+        effort ? RECORDED_EFFORT : null,
       );
     }
+    insertSpendContext({ role: input.role, runId: input.runId, link: "exact", ...links });
     d.exec("COMMIT;");
   } catch (err) {
     try { d.exec("ROLLBACK;"); } catch {}
     throw err;
   }
+}
+
+/** How a run came to be linked to its work. Persisted and append-only. */
+export type SpendContextLink = "exact" | "matched";
+
+/**
+ * Store what a headless run was for, inside the caller's transaction. First write wins.
+ * Returns false when the run already had a context or there was nothing to say.
+ */
+export function insertSpendContext(input: Omit<LlmSpendContext, "effort"> & {
+  role: string;
+  runId: string;
+  link: SpendContextLink;
+  verdict?: string | null;
+}): boolean {
+  const { role, runId, link, ...said } = input;
+  if (!Object.values(said).some((value) => value !== undefined && value !== null)) return false;
+  return openDb()
+    .prepare(
+      `INSERT INTO spend_context
+         (role, run_id, link, task_id, conversation_key, pr_url, workflow_id, workflow_name,
+          workflow_run_id, round, attempt_id, judge_key, judge_name, job, verdict, call_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(role, run_id) DO NOTHING`,
+    )
+    .run(role, runId, link, said.taskId ?? null, said.conversationKey ?? null, said.prUrl ?? null,
+      said.workflowId ?? null, said.workflowName ?? null, said.workflowRunId ?? null, said.round ?? null,
+      said.attemptId ?? null, said.judgeKey ?? null, said.judgeName ?? null, said.job ?? null,
+      said.verdict ?? null, said.callId ?? null).changes > 0;
+}
+
+/**
+ * Put a finished review's verdict on the one call whose answer was accepted. Runs inside the
+ * transaction that finishes the attempt, so passes plus fails always equals finished reviews.
+ */
+export function setSpendVerdict(callId: string, verdict: string): void {
+  openDb().prepare(`UPDATE spend_context SET verdict = ? WHERE call_id = ?`).run(verdict, callId);
 }
 
 /**
@@ -19716,6 +19828,8 @@ export function recordDriverSessionUsage(input: {
   turnId: string;
   ts: number;
   quotaOnly?: boolean;
+  /** The session's effort when the turn reported. */
+  effort?: ThinkingLevel | null;
   snapshot?: { usage: SdkUsage; resumed: boolean };
   models: readonly {
     modelId: string;
@@ -19734,8 +19848,8 @@ export function recordDriverSessionUsage(input: {
     `INSERT INTO usage_ledger
        (note_key, session_id, agent, model_id, query_source, window_end_ns, ts,
         cost_usd, cost_basis, cost_known, pricing_version, input, output,
-        reasoning_output, cache_read, cache_write, spend_kind, writer)
-     VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'session', 'driver')
+        reasoning_output, cache_read, cache_write, effort, effort_source, spend_kind, writer)
+     VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'session', 'driver')
      ON CONFLICT(note_key, model_id, query_source, window_end_ns) DO NOTHING`,
   );
   try {
@@ -19799,6 +19913,8 @@ export function recordDriverSessionUsage(input: {
         m.reasoningOutput,
         m.cacheRead,
         m.cacheWrite,
+        input.effort ?? null,
+        input.effort ? RECORDED_EFFORT : null,
       );
     }
     if (input.snapshot) {
@@ -20236,16 +20352,30 @@ export function reportedUsageLedgerHasRows(): boolean {
  * interesting PRECISELY once it is - "what did last week cost?" is a question you ask
  * about finished work. Session-scoped pruning would delete the answer at the moment it
  * started to matter.
+ *
+ * A headless run's `spend_context` goes with the last of its ledger rows. Every row of a run
+ * shares one `ts`, so a batch that splits a run leaves the context for the next batch.
  */
 export async function pruneUsageLedger(cutoff: number): Promise<number> {
   const db = openDb();
   const batchSize = 32;
   const expire = db.prepare(`DELETE FROM usage_ledger WHERE id IN (
     SELECT id FROM usage_ledger INDEXED BY idx_ledger_ts WHERE ts < ? ORDER BY ts LIMIT ?
-  )`);
+  ) RETURNING note_key, window_end_ns, ts, spend_kind`);
+  const forget = db.prepare(`DELETE FROM spend_context WHERE role = ?1 AND run_id = ?2
+    AND NOT EXISTS (SELECT 1 FROM usage_ledger INDEXED BY idx_ledger_key
+      WHERE note_key = ?1 AND ts = ?3 AND window_end_ns = ?2)`);
   let removed = 0;
   while (db.isOpen) {
-    const count = Number(expire.run(cutoff, batchSize).changes);
+    const count = inTransaction(() => {
+      const rows = expire.all(cutoff, batchSize) as unknown as Array<{
+        note_key: string; window_end_ns: string; ts: number; spend_kind: string;
+      }>;
+      for (const row of rows) {
+        if (row.spend_kind === "automation") forget.run(row.note_key, row.window_end_ns, row.ts);
+      }
+      return rows.length;
+    });
     removed += count;
     if (count < batchSize) break;
     // Each statement commits its ledger and bucket changes before serving other work.

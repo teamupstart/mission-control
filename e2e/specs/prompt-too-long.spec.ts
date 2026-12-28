@@ -112,7 +112,7 @@ test("an ordinary resident whose first request would not fit does not start, and
   const reason = body.error ?? body.run?.launchError ?? "";
   // Refused before a turn, whether the daemon answers before or after the task exists.
   // About 1,357,000: the start's own 1,357,000, plus Sidekick's opening message its first request carries.
-  const REFUSED = /Sidekick did not start: its first request would not fit in the context window \(about 1,357,\d{3} tokens against Sonnet 5\.5's limit of 1,000,000\)\. Its connectors' tool definitions take about 1,350,000 tokens: claude\.ai Datadog, claude\.ai Vercel and claude\.ai Slack are the largest\. Under the Sidekick profile's MCP servers card, choose Pinned at launch and select only the servers it needs, or turn off alwaysLoad in those servers' own configuration so their tools load on demand, then launch it again\./;
+  const REFUSED = /Sidekick did not start: its first request would not fit in the context window \(about 1,357,\d{3} tokens against Sonnet 5\.6's limit of 1,000,000\)\. Its connectors' tool definitions take about 1,350,000 tokens: claude\.ai Datadog, claude\.ai Vercel and claude\.ai Slack are the largest\. Under the Sidekick profile's MCP servers card, choose Pinned at launch and select only the servers it needs, or turn off alwaysLoad in those servers' own configuration so their tools load on demand, then launch it again\./;
   if (reason) expect(reason).toMatch(REFUSED);
 
   await page.setViewportSize({ width: 1280, height: 800 });

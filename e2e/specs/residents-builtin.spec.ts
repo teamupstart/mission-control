@@ -38,7 +38,7 @@ test("Agent Shepherd ships read-only, duplicates into an editable profile, and l
   // The tag, not the name: the copy saved below starts with the same words.
   const builtinRow = rail.getByRole("button").filter({ hasText: BUILTIN }).filter({ hasText: "built-in" });
   await expect(builtinRow).toHaveCount(1);
-  await expect(builtinRow).toContainText("no Persona · Claude Code · claude-sonnet-5-5");
+  await expect(builtinRow).toContainText("no Persona · Claude Code · Sonnet (latest)");
   await expect(rail).toContainText("No profiles of your own yet. Duplicate a built-in, or choose New to author one.");
 
   await builtinRow.click();

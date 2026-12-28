@@ -2066,7 +2066,7 @@ function contextUsage() {
   const used = 7_000 + connectors;
   const normalized = (name) => name.replace(/[^a-zA-Z0-9_-]/g, "_");
   return {
-    model: argvValue("--model") ?? "claude-sonnet-5-5",
+    model: argvValue("--model") ? MODEL : "claude-sonnet-5-5",
     maxTokens: CONTEXT_LIMIT_TOKENS,
     rawMaxTokens: CONTEXT_LIMIT_TOKENS,
     totalTokens: used,

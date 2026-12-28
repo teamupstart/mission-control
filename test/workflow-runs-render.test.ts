@@ -3319,15 +3319,16 @@ test("an outcome the viewed round already reached keeps its real chip under the 
   assert.match(latest, /Reviewing/);
   assert.doesNotMatch(latest, />Disabled</);
 
-  // Round 1: the recorded failure stands - chip "Changes requested", stage folds Failed -
-  // which is exactly what the round scrubber promises about history.
+  // Round 1: the recorded change request stands - chip "Changes requested", stage folds
+  // "Changes requested" (not "Disabled" and not "Failed") - which is what the round scrubber
+  // promises about history.
   const earlier = render(detail, {
     onToggleNodesDisabled: () => {},
     roundId: "submission-1",
   });
   assert.match(earlier, /is-disabled/);
   assert.match(earlier, /Changes requested/);
-  assert.match(earlier, />Failed</);
+  assert.doesNotMatch(earlier, />Failed</);
   assert.doesNotMatch(earlier, />Disabled</);
 });
 
@@ -4780,4 +4781,112 @@ test("the Intent pane shows the version each round was judged against and offers
   assert.match(off, /Intent v2 applied after round 1/);
   const offPlain = renderIntent(false, judged);
   assert.doesNotMatch(offPlain, /Judged against intent|Intent versions/);
+});
+
+test("Local Inspector change requests render Changes requested across pipeline, worklist, and CheckCard, while errors stay Failed", () => {
+  const inspectorVersion: WorkflowVersion = {
+    ...version,
+    id: "local-inspector-version",
+    graph: {
+      nodes: [
+        { id: "li-session", kind: "session", position: { x: 0, y: 0 } },
+        { id: "li-check", kind: "check", slot: "inspector", position: { x: 200, y: 0 } },
+        { id: "li-end", kind: "end", outcome: "Complete", position: { x: 400, y: 0 } },
+      ],
+      edges: [
+        { id: "li-submit", source: "li-session", sourcePort: "submitted", target: "li-check", targetPort: "activate" },
+        { id: "li-pass", source: "li-check", sourcePort: "pass", target: "li-end", targetPort: "terminal" },
+        { id: "li-fail", source: "li-check", sourcePort: "fail", target: "li-session", targetPort: "return_for_changes" },
+      ],
+    },
+  };
+  const base = runningDetail();
+  const sub = submission("sub-li", 1, { status: "waiting_for_session", completedAt: null });
+
+  for (const scenario of [
+    {
+      name: "blocking findings",
+      note: "Local Inspector found issues at major severity or above.",
+      localStatus: "failed" as const,
+      findingCount: 1,
+      output: "src/app.ts:10 major: Replace placeholder",
+    },
+    {
+      name: "needs more evidence",
+      note: "Local Inspector needs more evidence from the implementing session.",
+      localStatus: "blocked" as const,
+      findingCount: 0,
+      output: "Show compatibility test for dynamic callers.",
+    },
+  ]) {
+    const html = render({
+      ...base,
+      summary: { ...base.summary, workflowVersion: inspectorVersion.version, status: "waiting_for_session", round: 1, activePersonaNames: [] },
+      version: inspectorVersion,
+      run: { ...base.run, workflowVersionId: inspectorVersion.id, status: "waiting_for_session", completedAt: null },
+      submissions: [sub],
+      attempts: [attempt("att-li", sub.id, "li-check", snapshot("unused", "unused"), {
+        state: "completed",
+        persona: null,
+        runner: null,
+        model: null,
+        verdict: {
+          verdict: "fail",
+          summary: scenario.note,
+          confidence: 1,
+          requestedChanges: [{ title: "Address Local Inspector feedback", rationale: scenario.output, evidence: [] }],
+        } as unknown as WorkflowJson,
+        output: {
+          slot: "inspector",
+          status: "failed",
+          command: null,
+          exitCode: null,
+          output: scenario.output,
+          truncatedBytes: 0,
+          artifacts: [],
+          timeoutMs: 1_200_000,
+          note: scenario.note,
+          localInspector: {
+            status: scenario.localStatus,
+            blockingSeverity: "major",
+            findingCount: scenario.findingCount,
+            publicationTree: "a".repeat(40),
+            baseRef: "refs/remotes/origin/main",
+            mergeBase: "b".repeat(40),
+          },
+        } as unknown as WorkflowJson,
+      })],
+      receipts: [],
+      deliveries: [],
+    } as WorkflowRunDetail);
+
+    // Stage header, pipeline member chip, worklist rail row, and CheckCard all read Changes requested.
+    assert.doesNotMatch(html, />Failed</, scenario.name);
+    assert.ok((html.match(/>Changes requested</g)?.length ?? 0) >= 4, scenario.name);
+  }
+
+  // Genuine review error: pipeline stage header reads Failed, member chip and worklist rail read Command failed to run.
+  const erroredSub = submission("sub-li-err", 1, { status: "failed", completedAt: null });
+  const erroredHtml = render({
+    ...base,
+    summary: { ...base.summary, workflowVersion: inspectorVersion.version, status: "blocked", phase: "command_action_required", round: 1, activePersonaNames: [] },
+    version: inspectorVersion,
+    run: { ...base.run, workflowVersionId: inspectorVersion.id, status: "blocked", currentPhase: "command_action_required", completedAt: null },
+    submissions: [erroredSub],
+    attempts: [attempt("att-li-err", erroredSub.id, "li-check", snapshot("unused", "unused"), {
+      state: "error",
+      persona: null,
+      runner: null,
+      model: null,
+      verdict: null,
+      output: { localInspector: { status: "blocked", blockingSeverity: "major", findingCount: 0 } } as unknown as WorkflowJson,
+      error: "Local Inspector requires permission to read the submitted worktree.",
+    })],
+    receipts: [],
+    deliveries: [],
+  } as WorkflowRunDetail);
+  assert.match(erroredHtml, />Failed</);
+  assert.ok((erroredHtml.match(/>Command failed to run</g)?.length ?? 0) >= 2, "pipeline member and worklist row both read Command failed to run");
+  assert.doesNotMatch(erroredHtml, />Provider error</);
+  assert.doesNotMatch(erroredHtml, />Changes requested</);
 });

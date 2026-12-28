@@ -6,6 +6,7 @@ import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import test from "node:test";
 import { serve } from "@hono/node-server";
+import { costSummaryStatus } from "../src/server/cost-summary/status.ts";
 import { openDb, walCheckpointMode } from "../src/server/db.ts";
 import { Registry, SDK_SESSION_ID_PREFIX } from "../src/server/registry.ts";
 import { ReviewManager } from "../src/server/reviews.ts";
@@ -118,6 +119,7 @@ test("Settings and the dashboard respond during fleet ticks, workflow sweeps and
     await Promise.all([settings(), dashboardUsage(base)]);
     durations.push(performance.now() - started);
   };
+  const expiredRows = () => Number(db.prepare("SELECT COUNT(*) AS n FROM usage_ledger WHERE note_key = 'expired-session'").get()!.n);
   let turns = 0;
   let peerDriverTurns = 0;
   const adopt = db.prepare(`INSERT INTO usage_ledger(note_key,window_end_ns,ts,spend_kind,input,cost_usd)
@@ -149,8 +151,10 @@ test("Settings and the dashboard respond during fleet ticks, workflow sweeps and
       registry.applyAutomationUsage();
       registry.applyDiscovery([]);
       if (tick === 0) {
-        const oldest = Number(db.prepare("SELECT MIN(ts) AS ts FROM usage_ledger").get()!.ts);
-        assert.ok(oldest > 1 && oldest <= expiredUsageRows, "discovery must commit a slice and leave work for later turns");
+        // Expired charges go once the cost summary holds them, so its work is the prune's first slice.
+        const summary = costSummaryStatus(db);
+        assert.ok(summary.generation > 0 && summary.waiting > 0, "discovery must commit a slice and leave work for later turns");
+        assert.equal(expiredRows(), expiredUsageRows, "nothing goes before it is summarized");
       }
       await workflows.sweepResumptions();
       for (const session of reviewers.slice(1)) {
@@ -172,6 +176,9 @@ test("Settings and the dashboard respond during fleet ticks, workflow sweeps and
       automationTokens: attributed ? notes.length : 0 });
   }
   assert.equal(peakPending, notes.length);
+  for (let wait = 0; wait < 600 && expiredRows() > 0; wait++) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(expiredRows(), 0, "the prune finishes once the summary has caught up");
+  assert.equal(db.prepare("SELECT SUM(input) AS n FROM cost_daily WHERE source = 'expired-session'").get()!.n, expiredUsageRows);
   loopDelay.disable();
   const p99 = loopDelay.percentile(99) / 1e6;
   const worst = Math.max(...durations);

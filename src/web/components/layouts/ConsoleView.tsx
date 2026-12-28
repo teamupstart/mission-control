@@ -1,4 +1,10 @@
+import { useRef } from "react";
 import { ChevronLeft, X } from "lucide-react";
+import {
+  SESSION_RAIL_MIN_DETAIL_WIDTH,
+  SESSION_RAIL_WIDTH_MAX,
+  SESSION_RAIL_WIDTH_MIN,
+} from "@shared/protocol.ts";
 import { useTourTargetRef } from "../../tour/target-context.tsx";
 import { Icon } from "../Icon.tsx";
 import {
@@ -33,7 +39,8 @@ import { pinnedResidentSessions } from "../../residents/marker.ts";
 import { repoColor } from "../../lib/repo-color.ts";
 import { toggleRepoCollapsed, useRepoCollapsed } from "../../lib/repo-collapse.ts";
 import { useUiConfig } from "../../lib/uiConfig.ts";
-import { useSessionRailFolded } from "../../lib/session-rail.ts";
+import { useSessionRailFolded, useSessionRailWidth } from "../../lib/session-rail.ts";
+import { ResizablePaneDivider } from "../ResizablePaneDivider.tsx";
 import { PendingList } from "../PendingDispatch.tsx";
 import { ConsoleDetail } from "./ConsoleDetail.tsx";
 import { RailRow } from "./RailRow.tsx";
@@ -140,8 +147,11 @@ export function ConsoleView(props: SessionViewProps & {
   // fold states meant one repository could be open on one side of the morph and folded on the
   // other - and `App` needs the same set to keep the arrow keys off folded rows.
   const repoCollapsed = useRepoCollapsed();
-  // The one rail fold, from the store the Board's drill-in and App's shortcut read too.
+  // The one rail fold and width, from the store the Board's drill-in and App's shortcut read too.
   const [railFolded, setRailFolded] = useSessionRailFolded();
+  const [railWidth, setRailWidth] = useSessionRailWidth();
+  const consoleRef = useRef<HTMLDivElement>(null);
+  const railRef = useRef<HTMLElement>(null);
 
   // The zone only reads on screen once a session is open beside the rail; with an empty
   // pane there is no reader to hand focus to, so it always presents as the rail.
@@ -336,9 +346,20 @@ export function ConsoleView(props: SessionViewProps & {
         ? { name: ws.stream.name, color: ws.stream.color }
         : null;
 
+  const savedWidthStyle = !railFolded && railWidth !== null
+    ? ({ "--session-rail-saved-width": `${railWidth}px` } as React.CSSProperties)
+    : undefined;
+
   return (
-    <div className="console" data-zone={zone} data-rail={railFolded ? "folded" : undefined}>
+    <div
+      ref={consoleRef}
+      className="console"
+      data-zone={zone}
+      data-rail={railFolded ? "folded" : undefined}
+      style={savedWidthStyle}
+    >
       <nav
+        ref={railRef}
         className={`console-rail${railFolded ? " is-folded" : ""}`}
         aria-label="Sessions"
         onFocusCapture={() => props.onConsoleZoneChange("rail")}
@@ -440,6 +461,22 @@ export function ConsoleView(props: SessionViewProps & {
           </>
         )}
       </nav>
+
+      {!railFolded && (
+        <ResizablePaneDivider
+          containerRef={consoleRef}
+          leadingPaneRef={railRef}
+          className="session-rail-divider"
+          label="Resize session rail"
+          widthProperty="--session-rail-width"
+          minLeadingWidth={SESSION_RAIL_WIDTH_MIN}
+          maxLeadingWidth={SESSION_RAIL_WIDTH_MAX}
+          minTrailingWidth={SESSION_RAIL_MIN_DETAIL_WIDTH}
+          overlay
+          value={railWidth}
+          onCommit={setRailWidth}
+        />
+      )}
 
       <section
         ref={active && props.onBackToBoard ? detailTourRef : undefined}

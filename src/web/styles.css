@@ -51085,7 +51085,9 @@ button.vi { cursor: pointer; }
 
 /* The closed console's tab, on the bottom edge 16px from the left, above the status line. The
    Work streams rail reads its height to end above it. */
-.app:has(> .copilot-tab) { --copilot-tab-height: 26px; }
+.app:has(> .copilot-tab) {
+  --copilot-tab-height: 26px;
+}
 .app > .copilot-tab {
   position: fixed;
   left: 16px;

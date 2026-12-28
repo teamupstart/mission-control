@@ -51542,6 +51542,36 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   font-size: 12.5px;
 }
 
+/* The gap below the Inbox overview's intro. Settings > Display's overview keeps its own spacing. */
+.inbox-hub-intro { display: block; padding-bottom: 14px; }
+
+/* The `inbox-settings-hub` pages: a gap between rows, and no rule above a page's first group. */
+.inbox-settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.display-subpanel .inbox-replies-block,
+.display-subpanel .inbox-settings-summary { margin: 22px 0 0; }
+.display-subpanel .inbox-replies-block h4 { margin: 0 0 6px; font-size: 13px; }
+.display-subpanel .inbox-settings-group h4 { margin: 0; font-size: 13px; }
+.display-subpanel .inbox-settings-group .settings-hint { margin-top: 4px; }
+.display-subpanel .inbox-settings-group:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.display-subpanel .inbox-prereq-notice .settings-hint { margin: 0; }
+.display-subpanel .inbox-settings-links { font-size: 12px; }
+.display-hub > .settings-error,
+.display-drill > .settings-error { margin: 0 0 14px; }
+.inbox-settings-stack input[type="number"] {
+  width: 64px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-2);
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 12.5px;
+}
+
 .inbox-settings-links {
   display: flex;
   flex-wrap: wrap;

@@ -152,7 +152,7 @@ export interface FakePullRequest {
   headRefOid: string;
   headTreeOid?: string;
   /** The reviewed commit at PR creation, before a follow-up push. */
-  openingCommit?: { sha: string; tree: string };
+  openingCommit?: { sha: string; tree: string; baseSha?: string };
   /**
    * The head commit's checks, in the shape `gh pr list --json statusCheckRollup` prints: one
    * entry per check RUN, so a check that ran twice on one commit appears twice. Omitted means
@@ -1017,12 +1017,14 @@ if (argv[0] === "--version") {
   // GitHub's CI trigger for a pull request: one run when it opens and one per new head
   // (pull_request opened / synchronize). The ledger keys a run by pull request and head, so
   // reading the same head again starts nothing. See \`readGhCiRuns\`.
+  let firstObservation = false;
   if (pr && pr.state === "OPEN" && !pr.reviewError) {
     const fs = require("node:fs");
     const ledger = process.env.MC_E2E_GH_PRS.slice(0, -".json".length) + "-ci-runs.json";
     let runs = [];
     try { runs = JSON.parse(fs.readFileSync(ledger, "utf8")); } catch {}
     if (!runs.some((run) => run.number === pr.number && run.headSha === pr.headRefOid)) {
+      firstObservation = true;
       runs.push({ number: pr.number, headSha: pr.headRefOid, event: runs.some((run) => run.number === pr.number) ? "synchronize" : "opened" });
       fs.writeFileSync(ledger + ".tmp", JSON.stringify(runs));
       fs.renameSync(ledger + ".tmp", ledger);
@@ -1032,7 +1034,8 @@ if (argv[0] === "--version") {
   else process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: pr ? {
     state: pr.state, headRefOid: pr.headRefOid, headRefName: pr.headRefName ?? "fix",
     headRepository: pr.headRepository ? { nameWithOwner: pr.headRepository } : null,
-    baseRefName: pr.baseRefName ?? "main", baseRefOid: pr.baseRefOid ?? "ba5e".repeat(10),
+    baseRefName: pr.baseRefName ?? "main",
+    baseRefOid: (firstObservation ? pr.openingCommit?.baseSha : null) ?? pr.baseRefOid ?? "ba5e".repeat(10),
     mergeCommit: pr.mergeCommit ? { oid: pr.mergeCommit } : null, mergedAt: pr.mergedAt ?? null,
     repository: { defaultBranchRef: { name: pr.defaultBranch ?? "main" } },
     ...(pr.checkRollupState || pr.headTreeOid ? { reviewDecision: null, commits: { nodes: [{ commit: {

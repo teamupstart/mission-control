@@ -88,6 +88,7 @@ test("a maximum authored prompt still fits with authorization and CI instruction
     actionName: "界".repeat(WORKFLOW_LIMITS.sessionActionName),
     origin: {
       ...packet.origin,
+      runId: "00000000-0000-4000-8000-000000000001",
       workflowName: "界".repeat(WORKFLOW_LIMITS.workflowName),
       repoRoot: `/${"界".repeat(WORKFLOW_LIMITS.checkRepoRoot - 1)}`,
     },

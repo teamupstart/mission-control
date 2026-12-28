@@ -1176,27 +1176,32 @@ While verification is pending, a temporary read failure or conflicting observati
 the action waiting. A confirmed mismatch with the intended repository or base blocks the action.
 
 <a id="repairs-pushed-after-review"></a>
-**Repairs pushed after review.** When Pull Request is the final action and no Inspector gate
-follows, the workflow finishes on the verified publication. This applies to built-in and custom
-workflows. If the session, another agent or a contributor pushes more changes, the run keeps
-its original result. A reply to review comments after green CI needs no new workflow round.
-The result covers only the reviewed content.
+**Repairs pushed after review.** When Pull Request leads directly to End, the action finishes
+once Mission Control verifies the original publication. This includes workflows with a GitHub
+Inspector gate, such as No-Mistakes Review. Merging main, addressing review comments or adding
+tests can change the head before discovery, during verification or while Inspector is reviewing.
+These pushes do not need a failed check or an Inspector finding to explain them.
+
+Mission Control saves the PR and opening commit for this delivery. Late discovery checks GitHub
+branch history and the original commit's tree. A different repository, another PR or a proven
+mismatch with the reviewed content cannot satisfy that publication. Missing proof leaves the
+action waiting. The intended base branch must still match. Advancing the tip of that branch
+does not invalidate the verified opening.
+
+**Runs** shows the opening commit and the latest observed push on the Pull Request action.
+The Inspector details show the range as it advances during review. The publishing session is
+asked to put the same review boundary in the PR note, update the latest commit after a push
+and verify the note on GitHub. For example, “Changes after `abc123456789` through `def123456789`
+are unreviewed by Personas.” That distinction remains visible after Inspector clears the PR.
 
 | What follows Pull Request | How later pushes affect the run |
 |---|---|
-| End, with no completion policy, as in Bug Fix Review | Later pushes are outside the run. The original publication is sufficient. |
-| GitHub Inspector with `inspector_only` | The gate verifies repairs of failed CI checks or posted Inspector findings and waits for all Inspector findings to be addressed and a clean review of the current head. |
-| GitHub Inspector with `restart_workflow` | Changed content needs a fresh review. The Inspector gate still has to pass. |
+| End with no completion policy, as in Bug Fix Review | The run finishes on the verified publication. |
+| GitHub Inspector with `inspector_only` | Inspector reviews the latest head. Open findings, missing review proof or required checks that have yet to pass keep the gate open. |
+| GitHub Inspector with `restart_workflow` | The action retains its publication. The gate still requires fresh workflow review for changed content. |
+| Further workflow stages | The action verifies the head those stages consume. Without Inspector, only a proven failed-CI repair can replace the reviewed tree there. |
 
-Mission Control saves the verified PR and original commit for the action. If it first discovers
-the PR after a push, it checks GitHub's branch history and the original commit's tree. An
-unrelated PR or an unreviewed initial publication cannot satisfy the action. A later push
-doesn't need a failed check or review comment to explain it.
-
-A Pull Request action with more workflow nodes downstream still verifies the head those nodes
-will consume. Without Inspector, only a proven failed-CI repair can replace the reviewed tree
-there. For Inspector's attribution rules see
-[Completion and status](inspector-and-shipping.md#completion-and-status).
+See [Completion and status](inspector-and-shipping.md#completion-and-status) for gate checks.
 
 **Downgrade compatibility:** the no-change result stores a `no_change` expectation that older
 builds cannot read. Keep a build that supports this result when inspecting or resuming those
@@ -1223,8 +1228,8 @@ actions receive no CI policy. The existing legacy missing-PR handoff is unchange
 
 The instruction is not a new CI completion gate. Sessions report absent or unavailable checks
 and concrete external blockers accurately. A rebase can preserve the reviewed tree.
-A different published tree requires authorized repair proof or fresh review. Inspector comments and merge authority remain
-with their existing owners.
+For pushes after verified publication, the [rules above](#repairs-pushed-after-review) apply.
+Inspector comments and merge authority remain with their existing owners.
 
 The creation hook durably adopts the pull request. Branch discovery and publication read-back
 query GitHub directly. The PR action can proceed without the optional comparison metadata that

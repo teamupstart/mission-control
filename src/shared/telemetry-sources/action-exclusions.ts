@@ -96,6 +96,7 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/api/achievements/batches/:id/ack", "Achievements are private to the operator and never reach telemetry: a dashboard acknowledging the celebration it showed."],
   ["POST", "/api/achievements/digest/ack", "Achievements are private to the operator and never reach telemetry: a dashboard's receipt for the achievement lines its Away digest card showed."],
   ["POST", "/api/worktrees/inbox-cleanup/recheck", "Refreshes local cleanup cases without executing cleanup or publishing an archive. Keep checkout and submission details private."],
+  ["POST", "/api/worktrees/inbox-cleanup/snooze", "Hides or shows cleanup cases in Inbox for a period and touches no checkout. Keep case IDs private."],
   ["POST", "/api/worktrees/inbox-cleanup/retry", "Runs or stops a scheduled ordinary check. Keep receipt IDs and checkout generations private."],
   ["POST", "/api/worktrees/inbox-cleanup/preview", "Read-only worktree review. Keep selection and token private."],
   ["POST", "/api/worktrees/inbox-cleanup/cancel", "Releases a pending review without executing cleanup. Keep the review token private."],

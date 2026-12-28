@@ -548,13 +548,13 @@ export class OrdinaryCleanup {
     using check = !held?.selection.removeEmpty ? candidate?.pin() : null;
     const pin = candidate && (held?.pin ?? check);
     const blocked = { ...target, outcome: "blocked", reason } as const;
-    if (!pin && reason !== "reset" && reason !== "deletion") return blocked;
+    const inspectable = reason === "reset" || reason === "deletion" || reason === "branch";
+    if (!pin && !inspectable) return blocked;
     if (unresolvedCleanup(issue.path, requestId)) return { ...blocked, reason: "uncertain" };
     const paths = [issue.path];
     const competing = () => worktreeCleanupReserved(paths) || this.operations.cleanupPending(issue.path);
     if (worktreeUseReserved(paths)) return { ...blocked, reason: "occupied" };
-    if (!held?.selection.removeEmpty && issue.recovery.physical && issue.recovery.previewKnown &&
-        (reason === "reset" || reason === "deletion")) {
+    if (!held?.selection.removeEmpty && issue.recovery.physical && issue.recovery.previewKnown && inspectable) {
       if (this.archives?.hasUnfinishedCapture(issue.path)) return { ...blocked, reason: "archive" };
       const git = issue.recovery.presence === "registered" ? await ordinaryGitBlocker(issue.path) : null;
       if (git === "inspection") return failed;

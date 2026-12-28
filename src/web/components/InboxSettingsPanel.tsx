@@ -50,7 +50,7 @@ const ALL_BRIEFS_WRITTEN_DETAIL_DESCRIPTIONS: Record<InboxWrittenDetail, string>
 function writtenDetailText(reportBriefs: boolean, replyBriefs: boolean): { applies: string; descriptions: Record<InboxWrittenDetail, string> } {
   if (reportBriefs && replyBriefs) {
     return {
-      applies: "Applies immediately to list rows, and to new sessions' Report writing guidance. Reports and long Replies open on the agent's brief, and everything else shows as written, whichever you choose. ",
+      applies: "Applies immediately to list rows, and to new sessions' Report writing guidance. Reports and long single Replies open on the agent's brief, a conversation of several Replies opens on the newest one's brief, and everything else shows as written, whichever you choose. ",
       descriptions: ALL_BRIEFS_WRITTEN_DETAIL_DESCRIPTIONS,
     };
   }
@@ -62,7 +62,7 @@ function writtenDetailText(reportBriefs: boolean, replyBriefs: boolean): { appli
   }
   return {
     applies: replyBriefs
-      ? "Applies immediately to list rows and to Inbox previews for Reports, and to new sessions' Report writing guidance. Long Replies open on the agent's brief, and other Replies show as written, whichever you choose. "
+      ? "Applies immediately to list rows and to Inbox previews for Reports, and to new sessions' Report writing guidance. Long single Replies open on the agent's brief, a conversation of several opens on the newest one's brief, and other Replies show as written, whichever you choose. "
       : "Applies immediately to Inbox previews for Replies and Reports, and to new sessions' Report writing guidance. ",
     descriptions: WRITTEN_DETAIL_DESCRIPTIONS,
   };

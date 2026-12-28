@@ -81,10 +81,10 @@ test("the preview is turned on in Settings, which says what it changes", async (
   await page.getByRole("button", { name: "Reply briefs: off" }).click();
   await expect(page.getByRole("button", { name: "Reply briefs: on" })).toBeVisible();
   await page.goto(`${daemon.baseURL}/#/settings/inbox`);
-  await expect(page.getByText(/Long Replies open on the agent's brief, and other Replies show as written/)).toBeVisible();
+  await expect(page.getByText(/Long single Replies open on the agent's brief, a conversation of several opens on the newest one's brief, and other Replies show as written/)).toBeVisible();
   await expect(page.getByText(/^Not used while Reply briefs is on: conversations open on the newest reply/)).toBeVisible();
   await setFlag(daemon, "report-briefs", true);
-  await expect(page.getByText(/Reports and long Replies open on the agent's brief, and everything else shows as written/)).toBeVisible();
+  await expect(page.getByText(/Reports and long single Replies open on the agent's brief, a conversation of several Replies opens on the newest one's brief, and everything else shows as written/)).toBeVisible();
   await expect(page.getByRole("radio", { name: "Concise" })).toHaveAccessibleDescription(/^Shorter list rows\. /);
   await capture("reply-briefs", page.locator(".settings-pane"), "8-settings-focused-on");
 

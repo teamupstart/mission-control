@@ -17,6 +17,7 @@ import { isQuitting } from "./lifecycle.ts";
 import { daemonHealthy } from "./daemon.ts";
 import { WindowStartup, WINDOW_STARTUP_TIMEOUT_MS } from "./window-startup.ts";
 import { startupPage, STARTUP_RETRY_URL } from "./startup-page.ts";
+import { readDatabaseStartupProblem } from "./database-startup-problem.ts";
 import { stateDir } from "@shared/harness-runtime.mjs";
 import { readWindowBackground, windowBackgroundPath } from "../server/window-background.ts";
 
@@ -164,6 +165,7 @@ export function createWindow(preloadPath: string, launchWarning: string | null =
     now: () => Date.now(),
     show: (state, signal) => navigate(`data:text/html;charset=utf-8,${encodeURIComponent(startupPage(state, launchWarning, launchBackground))}`, signal),
     ready: (signal) => dashboardReady(url, signal),
+    problem: (since) => readDatabaseStartupProblem(stateDir(), since),
     load: (signal) => navigate(url, signal),
     pause: (signal) => delay(1000, undefined, { signal }),
     loaded: () => { for (const listener of loadedListeners) listener(); },

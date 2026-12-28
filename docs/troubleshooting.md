@@ -536,6 +536,11 @@ version after an interrupted update. It will reopen on its own.** and quits so t
 restored. Wait for it to reopen. `update-outcome.json` and the dialog then say why the update did
 not commit.
 
+- **The message says there is not enough free disk space.** Mission Control backs up its database
+  before upgrading it, which takes twice the database's size plus 10% while the backup is made. The
+  message gives the space needed and available. Free up that much, then install the update again.
+  The previous version and your data are unchanged. If the startup screen says this instead, free
+  the space and leave the app open: it continues on its own.
 - **The outcome says Mission Control could not reopen it automatically.** The previous version
   was restored and verified; only the reopen failed. Open Mission Control from Finder or the Dock.
 - **The update error says LaunchServices still lists an old instance that is still running (pid

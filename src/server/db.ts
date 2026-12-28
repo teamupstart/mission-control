@@ -34,7 +34,7 @@ import { TaskShapingSchema, TaskSkillPromptSchema, type TaskShaping, type TaskSk
 import type { PlanPublicationContext } from "@shared/plan-publication.ts";
 import type { TaskSourceRef } from "@shared/task-source.ts";
 import { createHash } from "node:crypto";
-import { mkdirSync, statSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { WORKFLOW_PUBLISH_OUTCOMES, WORKFLOW_PUBLISH_REASONS, WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
 import { RELEASED_CARDS } from "./whats-new-release.ts";
@@ -64,7 +64,11 @@ import {
   type AppConfigValue,
 } from "@shared/app-config-entries.ts";
 import { readConfigRow } from "./app-config-reader.ts";
-import { DB_PATH, envVar } from "./config.ts";
+import { DATABASE_BACKUPS_DIR, DB_PATH, envVar } from "./config.ts";
+import { CURRENT_DATABASE_SCHEMA_VERSION, databaseHasPendingMigration, databaseSchemaVersion } from "./database-schema-version.ts";
+import { existingDatabaseFile } from "./database-upgrade.ts";
+import { clearPreparedBackup, readPreparedBackup } from "./database-backups/prepared.ts";
+import { clearDatabaseStartupFailure, recordDatabaseStartupFailure } from "./database-startup-failure.ts";
 import { startWalCheckpointer, type WalCheckpointer, type WalCheckpointMode } from "./wal-checkpointer.ts";
 import { fleetRowContribution } from "./fleet-ledger-contribution.ts";
 import { copyTask } from "./cost-summary/copies.ts";
@@ -604,20 +608,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 188: Cost summaries: `usage_ledger.cost_day`, the `cost_*` tables, `spend_shares` and the
 //      triggers that mark them. Created empty; the daemon fills them after startup.
 // 189: the brief an agent wrote with its report, nullable: an older report is shown as written.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 189;
-
-function databaseSchemaVersion(d: DatabaseSync): number {
-  const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
-  const version = Number(row.user_version);
-  if (!Number.isSafeInteger(version)) {
-    throw new TypeError(`Database user_version is not an integer: ${String(row.user_version)}`);
-  }
-  return version;
-}
-
-function databaseHasPendingMigration(d: DatabaseSync): boolean {
-  return databaseSchemaVersion(d) < CURRENT_DATABASE_SCHEMA_VERSION;
-}
+// The number itself lives in `database-schema-version.ts`.
+export { CURRENT_DATABASE_SCHEMA_VERSION };
 
 function markDatabaseSchemaCurrent(d: DatabaseSync): void {
   if (!databaseHasPendingMigration(d)) return;
@@ -630,19 +622,29 @@ export function openDb(): DatabaseSync {
   // believes it redirected itself, and every statement still lands in the previous one.
   assertTestStateIsolation(DB_PATH);
   if (db) return db;
-  let existingDatabase = false;
   try {
-    existingDatabase = statSync(DB_PATH).size > 0;
+    const opened = openAndUpgrade();
+    clearDatabaseStartupFailure(DB_PATH);
+    clearPreparedBackup(DB_PATH);
+    return opened;
   } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    recordDatabaseStartupFailure(DB_PATH, error);
+    throw error;
   }
+}
+
+function openAndUpgrade(): DatabaseSync {
+  const existingDatabase = existingDatabaseFile();
   mkdirSync(dirname(DB_PATH), { recursive: true });
   const opened = new DatabaseSync(DB_PATH);
   let recoveryPoint: DatabaseBackupRecord | undefined;
   const pendingMigration = existingDatabase && databaseHasPendingMigration(opened);
   if (pendingMigration) {
     try {
-      recoveryPoint = new DatabaseBackupService(opened).capturePreMigration();
+      // An update already took this copy before it committed, if nothing has written since.
+      recoveryPoint = readPreparedBackup(DB_PATH, DATABASE_BACKUPS_DIR, databaseSchemaVersion(opened)) ??
+        new DatabaseBackupService(opened).capturePreMigration(() => clearDatabaseStartupFailure(DB_PATH));
+      clearDatabaseStartupFailure(DB_PATH);
     } catch (error) {
       try {
         opened.close();

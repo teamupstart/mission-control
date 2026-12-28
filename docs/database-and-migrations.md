@@ -219,6 +219,33 @@ and size limits, the copies that are always kept, Back up now, the last success 
 each kind, and the kept copies with their total size. The Overview tab's Problems list names a failing
 capture until a capture of either kind succeeds. See [Storage](storage.md).
 
+### The backup an update takes
+
+A build cannot be rolled back once it has migrated the database, because the previous build refuses
+the newer schema. So the backup, the step that depends on free disk space, runs before the update
+commits:
+
+1. **Before the app quits**, the updater asks the downloaded build whether its backup would fit
+   (`dist/server/prepare-database.mjs --check`, read-only). A shortage stops the update with the
+   space needed and available, and the current version keeps running.
+2. **After the app and its daemon exit, before the installed app is replaced**, the update helper
+   runs the same program with `--prepare`. It holds the state lock, takes the pre-migration backup
+   with the usual redaction and validation, and does not migrate. Any failure restores the previous
+   version, which finds its database untouched. There is no time limit: the helper waits for the
+   process to exit, so a slow backup of a large database is never taken for a failure.
+3. **After the commit**, the new daemon migrates. It reuses the backup named in
+   `database-prepared.json` only while the database file is exactly the one that was copied. After
+   any later write it takes its own backup first.
+
+The backup needs twice the database's size plus 10%. An update driven by a build from before this
+order does not run step 2. For that one update, the new build makes the check itself before it
+confirms readiness, and a shortage makes the old helper roll back.
+
+If a daemon still cannot back up or open its database, it writes the reason to
+`database-startup-failure.json` in the state home and removes it once the database opens. The app's
+startup screen shows that reason in place of "Getting your workspace ready". The daemon is retried,
+so the app continues on its own once there is room.
+
 ## Recovering the product database
 
 Use the supported recovery command from a current Mission Control checkout. Pass the absolute
@@ -237,7 +264,8 @@ to quit. It does not inspect or infer a launchd configuration.
 
 Recovery waits for the daemon to close SQLite and release the kernel-held state lock, then holds
 that same lock while it snapshots and replaces the database. This is the only supported offline
-exception to the daemon-only writer boundary. A bounded operation lock serializes complete
+exception to the daemon-only writer boundary. (The update's backup step above holds the same lock
+but writes no database content.) A bounded operation lock serializes complete
 recovery invocations through relaunch health, while a separate kernel-held ledger lock serializes
 every ledger mutation, including health and retention bookkeeping after the daemon lock is
 released for the relaunched app. A bounded ledger under

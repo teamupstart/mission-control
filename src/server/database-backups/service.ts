@@ -12,7 +12,15 @@ import { Worker } from "node:worker_threads";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { publishDatabaseBackup, syncFile, type PublicationOptions } from "./publication.ts";
-import { availableBackupBytes, databaseImageBytes, requireBackupSpace } from "./space.ts";
+import {
+  availableBackupBytes,
+  backupMargin,
+  backupSpaceShortage,
+  backupWorkspaceBytes,
+  databaseImageBytes,
+  InsufficientBackupSpaceError,
+  requireBackupSpace,
+} from "./space.ts";
 import { onlineDatabaseBackup } from "./online.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import {
@@ -306,11 +314,36 @@ export class DatabaseBackupService {
     }
   }
 
-  private checkCaptureSpace(): void {
-    // Staging image, compacted output, and one image of scratch for SQLite journals
-    // and index sorting. Size the live database through SQLite to include WAL pages.
-    const available = this.publication.availableBytes ?? availableBackupBytes;
-    requireBackupSpace(available(this.root), databaseImageBytes(this.source) * 3n, "snapshot");
+  private availableBytes(path = this.root): bigint {
+    return (this.publication.availableBytes ?? availableBackupBytes)(path);
+  }
+
+  private checkCaptureSpace(path?: string): void {
+    // `backupWorkspaceBytes` says why this is two images. Size the live database through
+    // SQLite to include WAL pages.
+    const image = databaseImageBytes(this.source);
+    requireBackupSpace(this.availableBytes(path), image * 2n, image, "snapshot");
+  }
+
+  /**
+   * Refuse now if a pre-migration capture would be refused, writing nothing. The backup root may
+   * not exist yet, so its nearest existing ancestor answers for the volume.
+   */
+  checkPreMigrationSpace(): void {
+    let path = this.root;
+    while (!existsSync(path) && dirname(path) !== path) path = dirname(path);
+    this.checkCaptureSpace(path);
+  }
+
+  /**
+   * A volume that fills mid-capture reaches SQLite as "disk is full" or a bare "disk I/O error"
+   * depending on which write lost, so the free space decides. Asked before the partial copies are
+   * removed: afterwards the evidence is gone. The figures are for the whole capture, measured
+   * after that removal, because that is what the next attempt has to find.
+   */
+  private filledVolume(): boolean {
+    try { return this.availableBytes() < backupMargin(databaseImageBytes(this.source)) / 2n; }
+    catch { return false; }
   }
 
   private async publishOnline(temporary: string, destination: string): Promise<void> {
@@ -660,16 +693,19 @@ export class DatabaseBackupService {
     return this.captureSingleFlight("manual");
   }
 
-  capturePreMigration(): DatabaseBackupRecord {
+  /** `admitted` runs once there is room and the copy is about to be written. */
+  capturePreMigration(admitted: () => void = () => {}): DatabaseBackupRecord {
     const { temporary, ...record } = this.paths("preMigration");
+    let failure: unknown;
+    let filled = false;
     try {
       this.checkCaptureSpace();
+      admitted();
       this.source.prepare("VACUUM INTO ?").run(temporary);
       publishDatabaseBackup(temporary, record.path, this.publication);
     } catch (error) {
-      throw new Error(`Pre-migration database backup failed: ${errorMessage(error)}`, {
-        cause: error,
-      });
+      failure = error;
+      filled = !backupSpaceShortage(error) && this.filledVolume();
     } finally {
       for (const path of temporaryFiles(temporary)) {
         try {
@@ -678,6 +714,12 @@ export class DatabaseBackupService {
           reportRemovalFailure(path, error);
         }
       }
+    }
+    if (failure !== undefined) {
+      const cause = filled
+        ? new InsufficientBackupSpaceError(this.availableBytes(), backupWorkspaceBytes(databaseImageBytes(this.source)), "snapshot", { cause: failure })
+        : failure;
+      throw new Error(`Pre-migration database backup failed: ${errorMessage(failure)}`, { cause });
     }
     this.pruneAfterPublish();
     return record;

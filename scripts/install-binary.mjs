@@ -101,6 +101,13 @@ export async function installBinary(options, ports = {}) {
   // service starts: the replacement's, or the restored app's.
   const resumeService = async (...args) => { releaseProbe(); return runtime.resumeService?.(...args); };
   const transactionPorts = {...runtime, waitForParent: askToQuit, waitForBundle, resumeService,
+    // The database step takes the state lock itself. The probe takes it back before anything is replaced.
+    prepareDatabase: async plan => {
+      if (!runtime.prepareDatabase) return;
+      releaseProbe();
+      await runtime.prepareDatabase(plan);
+      releaseState = (ports.acquireState ?? acquireInstallerState)(stateDirectory, bundle);
+    },
     // The transaction retains its receipt/journal ownership. Only the daemon
     // probe must yield before either the replacement or restored app can start.
     launchTarget: async plan => { releaseProbe(); return runtime.launchTarget(plan); },

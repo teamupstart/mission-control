@@ -13082,7 +13082,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   app.post("/api/tasks/:id/cancel", async (c) => {
     const r = await tasks.cancel(c.req.param("id"));
-    return c.json(r, r.ok ? 200 : 404);
+    return c.json(r, r.ok ? 200 : r.error === "no such task" ? 404 : 409);
   });
 
   // Put a cancelled/failed task back into the backlog so it can run again. A refusal is a

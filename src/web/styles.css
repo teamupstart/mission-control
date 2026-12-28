@@ -51083,7 +51083,11 @@ button.vi { cursor: pointer; }
   resize: none;
 }
 
-/* The closed console's tab, on the bottom edge 16px from the left, above the status line. */
+/* The closed console's tab, on the bottom edge 16px from the left, above the status line. The
+   Work streams rail reads its height to end above it. */
+.app:has(> .copilot-tab) {
+  --copilot-tab-height: 26px;
+}
 .app > .copilot-tab {
   position: fixed;
   left: 16px;
@@ -51092,7 +51096,7 @@ button.vi { cursor: pointer; }
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
+  height: var(--copilot-tab-height);
   padding: 0 12px;
   border: 1px solid var(--dialog-border);
   border-bottom: 0;
@@ -52573,9 +52577,14 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   flex-direction: column;
   height: 100%;
   justify-content: space-between;
-  padding: 8px 0;
+  padding-bottom: 8px;
   width: 44px;
 }
+
+/* The closed Copilot console's tab sits on the window's bottom edge, over the foot of the rail
+   and of its flyout. While it shows, both end above it, so New and Manage stay clear of it. */
+.app:has(> .copilot-tab) .lc-rail { padding-bottom: calc(8px + var(--copilot-tab-height)); }
+.app:has(> .copilot-tab) .lc-flyout { padding-bottom: var(--copilot-tab-height); }
 
 .lc-rail-main,
 .lc-rail-foot {
@@ -52586,8 +52595,20 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   width: 100%;
 }
 
+/* In a short window the swatches scroll, so the foot is never pushed off the rail. The padding
+   leaves the first and last buttons' focus rings unclipped. */
+.lc-rail-main {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 0 4px;
+  scrollbar-width: none;
+}
+
+.lc-rail-main > * { flex-shrink: 0; }
+
 .lc-rail-foot {
   border-top: 1px solid var(--border-soft);
+  flex-shrink: 0;
   padding-top: 6px;
 }
 

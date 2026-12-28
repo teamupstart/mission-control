@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44993 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44990 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -745,10 +745,10 @@ the picker is waiting for the reply to its play request.
 
 Mission Control ships these resident profiles. Launch one from Residents (\`#/residents\`); edit a copy with **Duplicate to edit**, because built-ins cannot be edited.
 
-- **Agent Shepherd** (\`builtin:agent-shepherd\`): Keeps your agents moving along and passes critical decisions through to you. Reference name "Shepherd". Runs claude \`claude-sonnet-5-5\`. Loops on its own schedule, with a $40 spend cap per rolling 24 hours. Can control other sessions once your desktop Launch click grants it.
-- **Bug Fix Inspector** (\`builtin:bug-fix-inspector\`): An optional resident that helps improve Mission Control over time. It checks logs, sessions, and workflows for bugs affecting users. Launching this resident asks it to prepare GitHub issue drafts for confirmed defects on its first and scheduled passes. You approve each issue before publication. Reference name "Bugfix". Runs claude \`claude-sonnet-5-5\`. Loops on its own schedule, with a $20 spend cap per rolling 24 hours. Offered only with the \`bug-fix-inspector\` flag on.
-- **Copilot** (\`builtin:copilot\`): Mission Control's built-in guide. Answers "how do I" questions about Mission Control, cites the docs it answers from, and teaches rather than manages. Reference name "Copilot". Runs claude \`claude-sonnet-5-5\`. Loops on its own schedule, with a $10 spend cap per rolling 24 hours.
-- **Sidekick** (\`builtin:sidekick\`): The project manager on call. Knows what work is in progress and what is in the backlog, and helps the operator plan and schedule new work. Reference name "Sidekick". Runs claude \`claude-sonnet-5-5\`. On call: acts only when you talk to it after its opening turn, so no iteration or spend cap applies. A copy you put on a loop keeps its $40 spend cap per rolling 24 hours. Can control other sessions once your desktop Launch click grants it.
+- **Agent Shepherd** (\`builtin:agent-shepherd\`): Keeps your agents moving along and passes critical decisions through to you. Reference name "Shepherd". Runs claude \`sonnet\` (latest). Loops on its own schedule, with a $40 spend cap per rolling 24 hours. Can control other sessions once your desktop Launch click grants it.
+- **Bug Fix Inspector** (\`builtin:bug-fix-inspector\`): An optional resident that helps improve Mission Control over time. It checks logs, sessions, and workflows for bugs affecting users. Launching this resident asks it to prepare GitHub issue drafts for confirmed defects on its first and scheduled passes. You approve each issue before publication. Reference name "Bugfix". Runs claude \`sonnet\` (latest). Loops on its own schedule, with a $20 spend cap per rolling 24 hours. Offered only with the \`bug-fix-inspector\` flag on.
+- **Copilot** (\`builtin:copilot\`): Mission Control's built-in guide. Answers "how do I" questions about Mission Control, cites the docs it answers from, and teaches rather than manages. Reference name "Copilot". Runs claude \`sonnet\` (latest). Loops on its own schedule, with a $10 spend cap per rolling 24 hours.
+- **Sidekick** (\`builtin:sidekick\`): The project manager on call. Knows what work is in progress and what is in the backlog, and helps the operator plan and schedule new work. Reference name "Sidekick". Runs claude \`sonnet\` (latest). On call: acts only when you talk to it after its opening turn, so no iteration or spend cap applies. A copy you put on a loop keeps its $40 spend cap per rolling 24 hours. Can control other sessions once your desktop Launch click grants it.
 
 ## Running residents
 
@@ -1906,4 +1906,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "394f167984e2999659e1de2cb6fe2362ff79e9c285203d014f601748942a1695";
+export const COPILOT_DIGEST_HASH = "59123ac70e6cc5e3370c3ecf1962a94bf821348c949dc30a4de635efb022b00f";

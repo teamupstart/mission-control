@@ -90,7 +90,7 @@ test("Sidekick ships as a launchable built-in that names the Sidekick Persona an
   assert.equal(persona.personaId, SIDEKICK_PERSONA, "the role is the Persona");
   assert.equal(instructions.markdown, "", "operators add their own instructions after the Persona");
   const { fallback: _fallback, ...primary } = execution;
-  assert.deepEqual(primary, { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" });
+  assert.deepEqual(primary, { agent: "claude", model: "sonnet", effort: "xhigh" });
   assert.equal(authority.controlOtherSessions, true, "the same desktop-Launch grant as Agent Shepherd");
   assert.notEqual(authority.inspectOtherSessions, true, "control, not the inspector's read-only grant");
   assert.equal(loop.spendCapUsd, 40, "a rolling 24-hour cap, as Agent Shepherd");

@@ -1,4 +1,4 @@
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -22,6 +22,7 @@ import {
   workflowRunIsOpen,
 } from "../src/shared/workflow.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
+import { deferred } from "./helpers/deferred.ts";
 import { settleRepositoryArtifacts } from "./helpers/repository-artifacts.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -235,6 +236,7 @@ interface SeedOptions {
   skillAvailable?: boolean;
   agent?: AgentType;
   startBeforeGate?: boolean;
+  startManager?: boolean;
   skipGateEntry?: boolean;
   beforeGate?: (registry: InstanceType<typeof Registry>, sessionId: string, now: number) => void;
   resolveCommit?: (root: string, head: string) => Promise<string>;
@@ -530,7 +532,7 @@ async function seed(over: SeedOptions = {}) {
     enterInspectorGate(id: string, at: number, isCurrent: () => boolean): boolean | Promise<boolean>;
   }).enterInspectorGate(ids.submission, now, () => true);
   const claimed = typeof claim === "boolean" ? claim : await claim;
-  if (!over.startBeforeGate) manager.start();
+  if (!over.startBeforeGate && over.startManager !== false) manager.start();
   return { ids, head, key, url, manager, registry, store, claimed, now, injected, snapshotPath };
 }
 
@@ -6305,6 +6307,169 @@ function localTeardown(seeded: Awaited<ReturnType<typeof seed>>) {
     setShippingConfig({ repoAllowlist: [] });
     applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: false });
   };
+}
+
+async function seedPendingPublication(t: TestContext, over: SeedOptions = {}) {
+  // Leave the action observer stopped. The test owns when the publication receipt arrives.
+  const seeded = await seedLocal({ adopted: false, skipGateEntry: true, startManager: false, ...over });
+  t.after(localTeardown(seeded));
+  const { ids, store, key, url, head, manager, now } = seeded;
+  const binding = store.getBinding(ids.binding)!;
+  const deliveryId = `pr-delivery-${serial}`;
+  const actionState = {
+    wait: "working" as const, deliveryId,
+    anchor: { deliveryId, sessionId: ids.session, noteKey: binding.noteKey, deliveredAt: now, transcriptBytes: null },
+    pickedUpAt: now, settledAt: null, expectation: null, continuationSubmissionId: null, blocked: null,
+  };
+  const attempt = store.insertAttempt({
+    id: `pr-action-${serial}`, submissionId: ids.submission, nodeId: "pull-request",
+    attempt: 1, state: "waiting", persona: null, inputFingerprint: "publication", now,
+    sessionAction: { sourceSessionActionId: "pr", sourceRevision: 1, name: "Pull Request",
+      description: "Publish the reviewed change", promptMarkdown: "Open or update the pull request",
+      requiredSkillId: null, completion: { kind: "pull_request" } },
+    sessionActionState: actionState,
+  });
+  const payload = "Publish the reviewed change";
+  store.prepareDelivery({ id: deliveryId, runId: ids.run, submissionId: ids.submission, kind: "session_action",
+    nodeAttemptId: attempt.id, sessionId: ids.session, noteKey: binding.noteKey, payload,
+    payloadSha256: createHash("sha256").update(payload).digest("hex") }, now);
+  store.setDeliveryState(deliveryId, "delivered", null, now);
+  store.setRunState(ids.run, "waiting_for_action", "session_action", null, now);
+  assert.ok(adoptInspectorPr({
+    ...inspectorPr(key, url, ids.session, now), noteKey: binding.noteKey, observedHeadSha: head, headRefName: "feature",
+  }));
+  updateInspectorPr(key, { observedHeadRepository: "owner/repo" }, now);
+  const expectation = {
+    kind: "pull_request" as const, pullRequestKey: key, pullRequestUrl: url,
+    pullRequestNumber: Number(key.split("#")[1]), repositoryRoot: "/repo", branch: "feature",
+    expectedHeadOid: null, acceptedContentTreeOid: REVIEWED_TREE, observedAt: now,
+  };
+  return {
+    ...seeded, binding, attempt, actionState, expectation,
+    ask: () => manager.inspectorLocalReview(key, { headSha: head, baseRefName: "main" }),
+  };
+}
+
+type PendingPublication = Awaited<ReturnType<typeof seedPendingPublication>>;
+
+function bindPublicationSessionInAnotherSlot({ store, binding, ids, now }: PendingPublication): void {
+  // The delivery's note still has an active binding even if this run's binding changed.
+  store.insertBinding({ ...binding, id: `${binding.id}-sibling`, sessionId: ids.session, repoRoot: "/another-slot", now });
+}
+
+const publicationMismatches: Array<[string, (fixture: PendingPublication) => void]> = [
+  ["the checkout of the adopting session changed", ({ key, binding }) => {
+    // The binding still names the adopted checkout, but its session has moved.
+    db.prepare("UPDATE workflow_bindings SET repo_root = '/repo', session_cwd = '/old-checkout' WHERE id = ?").run(binding.id);
+    db.prepare("UPDATE inspector_prs SET cwd = '/old-checkout' WHERE key = ?").run(key);
+  }],
+  ["the adopted note belongs to another conversation", ({ key, store, attempt, actionState, now }) => {
+    const noteKey = "other-conversation";
+    db.prepare("UPDATE inspector_prs SET note_key = ? WHERE key = ?").run(noteKey, key);
+    store.updateSessionActionState(attempt.id, { ...actionState, anchor: { ...actionState.anchor, noteKey } }, now);
+  }],
+  ["the PR head is on a different branch", ({ key, now }) => {
+    updateInspectorPr(key, { headRefName: "other-branch" }, now);
+  }],
+  ["a later push changed the observed head, even on the same tree", ({ key, now }) => {
+    updateInspectorPr(key, { observedHeadSha: "later-head" }, now);
+  }],
+  ["the PR head belongs to a different repository", ({ key, now }) => {
+    updateInspectorPr(key, { observedHeadRepository: "other/repo" }, now);
+  }],
+  ["the waiting action is not a Pull Request action", ({ attempt }) => {
+    db.prepare("UPDATE workflow_node_attempts SET session_action_snapshot_json = ? WHERE id = ?")
+      .run(JSON.stringify({ ...attempt.sessionAction, completion: { kind: "session_turn" } }), attempt.id);
+  }],
+  ["the action has no delivery anchor", ({ store, attempt, actionState, now }) => {
+    store.updateSessionActionState(attempt.id, { ...actionState, anchor: null }, now);
+  }],
+  ["the action delivery belongs to another conversation", ({ store, attempt, actionState, now }) => {
+    store.updateSessionActionState(attempt.id,
+      { ...actionState, anchor: { ...actionState.anchor, noteKey: "other-conversation" } }, now);
+  }],
+  ["the action already expects another PR", ({ store, attempt, actionState, expectation, now }) => {
+    store.updateSessionActionState(attempt.id, { ...actionState, expectation: {
+      ...expectation, pullRequestKey: "owner/repo#9", pullRequestUrl: "https://github.com/owner/repo/pull/9", pullRequestNumber: 9,
+    } }, now);
+  }],
+  ["the PR was adopted before the action was delivered", ({ key, now }) => {
+    db.prepare("UPDATE inspector_prs SET adopted_at = ? WHERE key = ?").run(now - 1, key);
+  }],
+  ["the run is no longer waiting for the action", ({ store, ids, now }) => {
+    store.setRunState(ids.run, "running", "persona_review", null, now);
+  }],
+  ["the run is bound to a different session", fixture => {
+    bindPublicationSessionInAnotherSlot(fixture);
+    db.prepare("UPDATE workflow_bindings SET session_id = 'other-session' WHERE id = ?").run(fixture.binding.id);
+  }],
+  ["the run's binding is archived", fixture => {
+    bindPublicationSessionInAnotherSlot(fixture);
+    db.prepare("UPDATE workflow_bindings SET state = 'archived' WHERE id = ?").run(fixture.binding.id);
+  }],
+  ["the binding's repository root differs from the adopted root", ({ binding }) => {
+    db.prepare("UPDATE workflow_bindings SET session_repo_root = '/other-repo' WHERE id = ?").run(binding.id);
+  }],
+  ["the binding's scoped checkout differs from the adopted checkout", ({ binding }) => {
+    db.prepare("UPDATE workflow_bindings SET repo_root = '/other-repo', session_cwd = '/other-checkout' WHERE id = ?").run(binding.id);
+  }],
+  ["the workflow's completion policy is not Inspector", ({ ids }) => {
+    db.prepare("UPDATE workflow_versions SET completion_policy_json = ? WHERE id = ?")
+      .run(JSON.stringify({ kind: "none" }), ids.version);
+  }],
+];
+
+for (const [reason, change] of publicationMismatches) {
+  test(`the Inspector does not defer publication when ${reason}`, async t => {
+    const resolveCommitTree = t.mock.fn(async () => REVIEWED_TREE);
+    const fixture = await seedPendingPublication(t, { resolveCommitTree });
+    assert.equal(await fixture.ask(), "publication_pending", "control: the same reviewed publication qualifies before the change");
+    assert.equal(resolveCommitTree.mock.callCount(), 1);
+    change(fixture);
+    assert.equal(await fixture.ask(), null);
+    assert.equal(resolveCommitTree.mock.callCount(), 1, "the mismatched action does not trigger another tree lookup");
+  });
+}
+
+test("the Inspector does not look for a pending publication with Local review switched off", async t => {
+  const fixture = await seedPendingPublication(t);
+  assert.equal(await fixture.ask(), "publication_pending");
+  const waiting = t.mock.method(fixture.store, "waitingActionAttemptsForSession");
+  setInspectorConfig({ localReview: false });
+  assert.equal(await fixture.ask(), null);
+  assert.equal(waiting.mock.callCount(), 0);
+});
+
+for (const transition of ["records ownership", "becomes blocked"] as const) {
+  test(`the Inspector re-evaluates an action that ${transition} during the tree lookup`, async t => {
+    const treeRequested = deferred();
+    const releaseTree = deferred();
+    const fixture = await seedPendingPublication(t, { resolveCommitTree: async () => {
+      treeRequested.resolve();
+      await releaseTree.promise;
+      return REVIEWED_TREE;
+    } });
+    const { store, key, ids, head, attempt, actionState, expectation, now } = fixture;
+    assert.deepEqual(store.localReviewOwners(key), [], "adoption alone did not establish ownership");
+    const match = fixture.ask();
+    await Promise.race([treeRequested.promise, match.then(() => assert.fail("publication never reached the tree lookup"))]);
+    try {
+      if (transition === "records ownership") {
+        assert.ok(store.updateSessionActionState(attempt.id, { ...actionState, expectation }, now));
+        assert.deepEqual(store.localReviewOwners(key).map(run => run.id), [ids.run]);
+      } else {
+        assert.ok(store.blockSessionActionAttempt({ attemptId: attempt.id, code: "capture_failed",
+          detail: "Publication could not be verified", now }));
+      }
+    } finally {
+      releaseTree.resolve();
+    }
+    if (transition === "records ownership") {
+      assert.partialDeepStrictEqual(await match, { submissionId: ids.submission, headSha: head, treeOid: REVIEWED_TREE });
+    } else {
+      assert.equal(await match, null);
+    }
+  });
 }
 
 function gateOf(seeded: Awaited<ReturnType<typeof seed>>): WorkflowInspectorGateState {

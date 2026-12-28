@@ -691,8 +691,13 @@ The Inbox, Need you, tray and dock count each visible run once, even when severa
 share one session. If the session was already in Needs you, its first run takes that place.
 
 The list names each run's session, then the cause of its stop. The selected card opens with why
-the run stopped, whether it needs a decision, failed, is your turn or stalled, and the moves that
-clear it. Below that, the round and the repairs used so far show how much budget is left.
+the run stopped and whether it needs a decision, failed, is your turn or stalled. Every action on
+the card sits in that same panel. Moves that change the run come first, ending with
+**Cancel and open PR**. **Open run**, **Remind me later ▾** and **Dismiss** follow. When one move
+is the way forward, it is the solid button, it comes first, and a sentence above the buttons says
+what it does. When several moves are equal choices, none is solid. What a skip costs, and that
+**Cancel and open PR** ends the review, is printed above the buttons too. Below the panel, the round and
+the repairs used so far show how much budget is left.
 
 Choose a recovery move directly. Adjust the extra rounds before granting them, or expand
 a fresh capture to supply evidence. **Open run** goes to Runs. **Cancel and open PR** detaches

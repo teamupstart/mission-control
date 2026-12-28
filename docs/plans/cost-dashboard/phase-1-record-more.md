@@ -27,13 +27,13 @@ Not in: summary tables, `cost_day`, past effort, PR sizes, any dashboard page, o
 ## Steps
 
 1. **Roles.** Append one role per `LlmJobId`, spelled `job:<id>`, with labels. Add an exhaustive `Record<LlmJobId, LlmSpendRole>`. Pass the role in `runJob`, `runJobStructured` and the ensemble evaluator in `src/server/index.ts`.
-2. **Context type.** Add `LlmSpendContext` beside the roles: `taskId`, `conversationKey`, `prUrl`, `workflowId`, `workflowRunId`, `round`, `attemptId`, `judgeKey`, `judgeName`, `job` and `effort`, all optional. Add it to `LlmRunOptions`, `LlmSpendReport` and, as an optional field, `SpendReportSchema`.
+2. **Context type.** Add `LlmSpendContext` beside the roles: `taskId`, `conversationKey`, `prUrl`, `workflowId`, `workflowName`, `workflowRunId`, `round`, `attemptId`, `judgeKey`, `judgeName`, `job` and `effort`, all optional. Add it to `LlmRunOptions`, `LlmSpendReport` and, as an optional field, `SpendReportSchema`.
 3. **Schema.** Bump the version from whatever `main` has. Add `usage_ledger.effort` and `effort_source` with `addColumn`. Create `spend_context` keyed by `(role, run_id)`, with a `link` column (`exact` or `matched`) and a `verdict` column. Create any index on a new column after `addColumn`.
 4. **Writers.** Write context in the same transaction as the run, first write wins. Store effort from the Codex rollout turn, from the Claude session when the driver reports a turn, and from the `effort` attribute on Claude OpenTelemetry metrics when it is present. Leave it empty when unknown.
-5. **Judges.** Pass judge key (`sourcePersonaId`), name, workflow, run, round and attempt from `engine.ts`. Report `persona_review` spend from `repository-review.ts` by generalizing `reportInspectorSpend`, once per workload. When the attempt finishes, store its verdict on the accepted call only, so passes plus fails equals finished reviews.
+5. **Judges.** Pass judge key (`sourcePersonaId`) and name, workflow id and name, run, round and attempt from `engine.ts`. The workflow id is the workflow's own id, not its version id, so a new version stays in the same group. Report `persona_review` spend from `repository-review.ts` by generalizing `reportInspectorSpend`, once per workload. When the attempt finishes, store its verdict on the accepted call only, so passes plus fails equals finished reviews.
 6. **Inspector and Foreman.** Pass the PR from `inspectorRunOptions` and its callers, and from Local Inspector. Pass conversation and task from the Foreman verify, triage, review, ship recovery and intent draft callers in `src/server/foreman/`. The worker sends them over the route and never touches SQLite.
 7. **Price.** Add `gpt-6.3-astra` to `src/shared/codex-pricing.ts` under a new snapshot version, using the figures in `plan.md`. Check the pricing page again first. `priceUnpricedUsage` then reprices the old rows.
-8. **Past judge runs.** In small batches after startup, match `workflow:persona` runs that have no context to `workflow_llm_calls` by finish time and provider, then by model when several fit. Write a single candidate as `matched`, with the attempt's judge, workflow, round and verdict. Leave the rest without a judge. Keep a stored cursor so a restart resumes and a second pass writes nothing.
+8. **Past judge runs.** In small batches after startup, match `workflow:persona` runs that have no context to `workflow_llm_calls` by finish time and provider, then by model when several fit. Write a single candidate as `matched`, with the attempt's judge and workflow (key or id, and name), round and verdict. Leave the rest without a judge. Keep a stored cursor so a restart resumes and a second pass writes nothing.
 9. **Popover.** In `SpendChip.tsx`, fold `job:*` roles into one Background calls entry in the role list and tooltip.
 10. **Pruning.** Delete `spend_context` rows whose ledger rows were pruned.
 
@@ -62,3 +62,4 @@ Later phases may rely on the role list, `LlmSpendContext`, `spend_context` and t
 
 - 2026-12-27: `cost_day` moved to phase 2, its only reader. `shared` links stay out of this phase, since only phase 2 creates them.
 - 2026-12-27: one role covers the three workflow context calls, with the purpose in `job`.
+- 2026-12-27: added `workflowName`, so phase 2 can keep names after workflow history is deleted.

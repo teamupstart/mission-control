@@ -216,11 +216,10 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
           WHERE attempt_id=?`).run(reviewed, synthesis, pending, attempt);
       });
     },
-    claim(unit: string, insert: (id: string, number: number) => void, stepDeadline = deadline) {
+    claim(unit: string, insert: (id: string, number: number) => void, stepDeadline = deadline, id: string = randomUUID()) {
       return store.transact(db => {
         const row = current();
         if (row.active_call || row.calls >= workLimit || row.state !== "running") throw new ReviewGap("work_limit", unit);
-        const id = randomUUID();
         db.prepare("UPDATE workflow_inspector_operations SET active_call=?,active_unit=?,calls=calls+1 WHERE attempt_id=?")
           .run(id, unit, attempt);
         db.prepare("UPDATE workflow_inspector_recovery SET step_deadline=? WHERE attempt_id=?").run(stepDeadline, attempt);

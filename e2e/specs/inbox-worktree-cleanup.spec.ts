@@ -1782,6 +1782,8 @@ test("one-click task checkout actions save, dismiss or delete just one linked wo
   await expect(card).toHaveCount(0);
   const notice = dashboard.getByRole("status").filter({ hasText: "Checkout deleted without a backup" });
   await expect(notice).toBeVisible();
+  await dashboard.evaluate(() => document.documentElement.classList.add("is-desktop"));
+  await expect(notice).toHaveCSS("app-region", "no-drag");
   await notice.getByRole("button", { name: "Dismiss" }).click();
   await expect(notice).toHaveCount(0);
   expect(readFileSync(join(root, "defer-notes", "report.html"), "utf8")).toBe(report);

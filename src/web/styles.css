@@ -4456,6 +4456,7 @@ body {
 .is-desktop .lc-flyout,
 .is-desktop .ws-combo-popover,
 .is-desktop .ws-move-popover,
+.is-desktop .wt-checkout-result,
 .is-desktop .sn-stack {
   -webkit-app-region: no-drag;
 }

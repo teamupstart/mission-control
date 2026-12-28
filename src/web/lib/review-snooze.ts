@@ -38,6 +38,16 @@ export function reminderClock(
   return `${weekday.format(at)} ${clock}`;
 }
 
+/**
+ * When something set aside for days comes back: `reminderClock` while the weekday alone names the
+ * day, and the date with the clock from the sixth day on, where a weekday would read as this week.
+ */
+export function returnTime(at: number, now = Date.now(), locales?: Intl.LocalesArgument, timeZone?: string): string {
+  if (at - now < 6 * 24 * 60 * 60_000) return reminderClock(at, now, locales, timeZone);
+  const date = new Intl.DateTimeFormat(locales, { month: "short", day: "numeric", ...(timeZone ? { timeZone } : {}) });
+  return `${date.format(at)}, ${formatConversationTimestamp(at, locales, timeZone)}`;
+}
+
 /** One parked question and the live session it belongs to, as the inbox lists it. */
 export interface SnoozedQuestion {
   review: ReviewItem;

@@ -1,3 +1,4 @@
+import { unreviewedPushNote } from "@shared/pull-request-writing.ts";
 import { stageExceptionOffer, stageExceptionReceipt, stageExceptionReplay, workflowCoverageNotice, type WorkflowStageException } from "@shared/workflow-stage-exceptions.ts";
 import type { SkipWorkflowStage } from "@shared/protocol.ts";
 import { workflowStageLedgerEnabled } from "./stage-ledger.ts";
@@ -16,6 +17,7 @@ import {
   readPostReviewRepairEvidence,
   remoteThreadStateKey,
   verifyPostReviewRepairProof,
+  verifyInspectorHead,
   type PostReviewRepairInspectorTrigger,
   type PostReviewRepairProofInput,
   type PostReviewRepairRemoteThread,
@@ -4375,6 +4377,20 @@ export class WorkflowManager {
     return publication?.kind === "pull_request" ? publication.pullRequestKey : null;
   }
 
+  /** Only a receipt for this delivery and PR proves a final action's original tree.
+   * Old gated receipts recorded a base alone, sometimes after an attributed repair. */
+  private verifiedOpening(submission: WorkflowSubmission, prKey: string) {
+    const publication = this.completedPullRequestAction(submission);
+    if (publication?.kind !== "pull_request" || publication.pullRequestKey !== prKey
+      || !publication.expectedHeadOid || !publication.acceptedContentTreeOid
+      || !submission.continuationNodeAttemptId) return null;
+    const delivery = this.store.listDeliveriesForAttempt(submission.continuationNodeAttemptId)
+      .find(item => item.state === "delivered" && item.deliveredAt !== null);
+    if (!delivery) return null;
+    const receipt = this.pullRequestWriting.verifiedAdoption(submission.runId, delivery.id, prKey, true);
+    return receipt?.headSha === publication.expectedHeadOid ? publication : null;
+  }
+
   /** Recover a head to locate the completed action's own PR before gate verification. */
   private async completedPublicationHead(
     binding: WorkflowBinding,
@@ -4390,9 +4406,11 @@ export class WorkflowManager {
     const context = WorkflowContextSnapshotSchema.safeParse(submission.context).data;
     // A reviewed tree can point to a remote-only commit. This selects its existing
     // adoption as a candidate; the gate still verifies the current publication and tree.
-    const expectedRemoteHead = observedHead && observedHead !== submission.prHeadSha && observedHead === expectation.expectedHeadOid
+    const opening = this.verifiedOpening(submission, expectation.pullRequestKey);
+    const matchesCapturedTree = observedHead !== submission.prHeadSha && observedHead === expectation.expectedHeadOid
       && context && expectation.acceptedContentTreeOid
-      && workflowPublicationTree(context.evidence) === expectation.acceptedContentTreeOid ? observedHead : null;
+      && workflowPublicationTree(context.evidence) === expectation.acceptedContentTreeOid;
+    const expectedRemoteHead = opening || matchesCapturedTree ? observedHead : null;
     const [repository, adoptedRepository, head] = await Promise.all([
       identify(root).catch(() => null),
       identify(adoptedRepoRoot).catch(() => null),
@@ -4443,7 +4461,8 @@ export class WorkflowManager {
     // A sealed no-change continuation has no publication for Inspector to review. Its
     // completed action already verified this exact child's clean HEAD and content tree.
     if (!candidate && publication?.kind === "no_change") return false;
-    const adopted = candidate ? getInspectorPr(candidate.key) : null;
+    const adopted = candidate && (publication?.kind !== "pull_request" || candidate.key === publication.pullRequestKey)
+      ? getInspectorPr(candidate.key) : null;
     const cfg = getInspectorConfig();
     const waitReason: WorkflowInspectorGateState["waitReason"] = !candidate
       ? "missing_pr"
@@ -7285,8 +7304,8 @@ export class WorkflowManager {
   }
 
   /**
-   * Shared Option 2 post-review repair proof orchestration for PR adoption, moved-head
-   * publication readback retry, and the final Inspector gate.
+   * A verified opening lets Inspector check only the current head. Other consumers
+   * still need proof of the pushes that changed the reviewed content.
    */
   private async verifyPostReviewRepairProofForRun(input: {
     runId: string;
@@ -7302,6 +7321,7 @@ export class WorkflowManager {
     reviewedTreeOid: string;
     actionDeliveredAt: number;
     minimumObservedAt: number;
+    openingHeadSha?: string | null;
   }): Promise<PostReviewRepairVerdict | null> {
     const reader = this.options.readPostReviewRepairEvidence ?? readPostReviewRepairEvidence;
     const remote = await reader({
@@ -7309,8 +7329,12 @@ export class WorkflowManager {
       prUrl: input.prUrl,
       expectedHeadSha: input.expectedHeadSha,
       actionDeliveredAt: input.actionDeliveredAt,
+      ...(input.openingHeadSha ? { currentOnly: true } : {}),
     }).catch(() => null);
     if (!remote) return null;
+    if (input.openingHeadSha) {
+      return verifyInspectorHead({ ...remote, ...input, expectedPrKey: input.prKey }, input.openingHeadSha);
+    }
     const { triggers, cleanEventTimesByHead } = this.postReviewInspectorTriggers(
       input.runId,
       input.prKey,
@@ -7403,7 +7427,7 @@ export class WorkflowManager {
       publishedTreeOid: publishedTreeOid ?? prior?.publishedTreeOid ?? verdict.headTreeOid,
       verifiedHeadSha: verdict.headSha,
       verifiedBaseRef: verdict.baseRefName,
-      verifiedBaseSha: prior?.verifiedBaseSha ?? verdict.baseSha ?? null,
+      verifiedBaseSha: verdict.baseSha ?? prior?.verifiedBaseSha ?? null,
       verifiedAt: verdict.observedAt,
       ciChecks: verdict.ciChecks,
     };
@@ -7643,7 +7667,11 @@ export class WorkflowManager {
     const checkoutPath = binding.sessionCwd ?? binding.sessionRepoRoot ?? ledger.cwd ?? ledger.repoRoot ?? null;
     const resolveOrigin = this.options.resolveGitHubOrigin ?? checkoutGitHubOrigin;
     const originRepo = checkoutPath ? await resolveOrigin(checkoutPath).catch(() => null) : null;
-    const publicationBaseSha = this.publicationVerifiedBaseSha(run.id, origin.publishedSubmission, state.prKey);
+    const opening = this.verifiedOpening(origin.publishedSubmission, state.prKey);
+    if (opening && (opening.acceptedContentTreeOid !== origin.reviewedTreeOid || opening.pullRequestUrl !== state.prUrl)) {
+      return { origin, verdict: null };
+    }
+    const reviewedBase = ledger.headSha === expectedHeadSha ? ledger.reviewedBaseSha ?? null : null;
     const verdict = await this.verifyPostReviewRepairProofForRun({
       runId: run.id,
       cwd: checkoutPath,
@@ -7653,9 +7681,9 @@ export class WorkflowManager {
       expectedHeadSha,
       expectedBase,
       expectedBaseRefName: state.postReviewRepair?.verifiedBaseRef ?? ledger.baseRefName ?? null,
-      expectedBaseSha: state.postReviewRepair?.verifiedBaseSha
-        ?? publicationBaseSha
-        ?? (ledger.headSha === expectedHeadSha ? (ledger.reviewedBaseSha ?? null) : null),
+      openingHeadSha: opening?.expectedHeadOid,
+      expectedBaseSha: opening ? reviewedBase : state.postReviewRepair?.verifiedBaseSha
+        ?? this.publicationVerifiedBaseSha(run.id, origin.publishedSubmission, state.prKey) ?? reviewedBase,
       expectedPublishedTreeOid,
       reviewedTreeOid: origin.reviewedTreeOid,
       actionDeliveredAt: origin.actionDeliveredAt,
@@ -7836,7 +7864,9 @@ export class WorkflowManager {
         );
         return;
       }
-      const adopted = getInspectorPr(candidate.key);
+      // An unrelated session hint cannot pin a different PR, even if it also has a ledger row.
+      const publicationKey = this.pendingPublicationKey(run.id);
+      const adopted = !publicationKey || candidate.key === publicationKey ? getInspectorPr(candidate.key) : null;
       if (!adopted || (adopted.key !== recoveredAdoption?.key && !this.matchesUnpinnedGate(binding, state, adopted))) {
         this.transitionInspectorGate(
           run,
@@ -8169,7 +8199,7 @@ export class WorkflowManager {
         }
         let nextRepairProvenance = state.postReviewRepair;
         if (
-          state.postReviewRepair
+          (state.postReviewRepair || (state.prKey && this.verifiedOpening(submission, state.prKey)))
           && version.completionPolicy.onFindings === "inspector_only"
           && !workflowInspectorGateNeedsFreshReview(state)
           && state.prKey && state.prUrl && newHead
@@ -8205,7 +8235,7 @@ export class WorkflowManager {
             if (check.verdict.reason === "unexplained_edit" || check.verdict.reason === "unproven_initial_match") {
               const observedTree = (repositoryRoot
                 ? await (this.options.resolveCommitTree ?? resolveCommitTree)(repositoryRoot, newHead).catch(() => null)
-                : null) ?? state.postReviewRepair.publishedTreeOid;
+                : null) ?? state.postReviewRepair?.publishedTreeOid ?? check.origin.reviewedTreeOid;
               await this.holdInspectorGateForReviewedTreeChange({
                 run, binding, version, submission, state, ledger,
                 findingsHeadSha: newHead,
@@ -8431,7 +8461,9 @@ export class WorkflowManager {
             newHeadSha: observedHead,
             failedHeadSha: submittedHead,
             priorFindingFingerprints: state.findingFingerprints,
-            bypassReason: "Attributable post-review CI or GitHub Inspector repair",
+            bypassReason: check.verdict.repairChain.length
+              ? "Attributable post-review CI or GitHub Inspector repair"
+              : "GitHub Inspector review of changes after verified publication",
             expectedState: state,
             state: nextState,
             allowedStatuses: ["waiting_for_inspector", "waiting_for_session", "waiting_for_new_head"],
@@ -8446,8 +8478,9 @@ export class WorkflowManager {
           submittedHead = observedHead;
           verifiedPostReviewRepair = check.verdict;
           this.publishRun(run.id);
-        } else if (check?.verdict?.kind === "rejected" && check.verdict.reason === "stale_or_missing_proof") {
-          waitForReadback(run, state, check.verdict.detail);
+        } else if (check?.verdict?.reason === "stale_or_missing_proof"
+          || (check && this.verifiedOpening(check.origin.publishedSubmission, state.prKey))) {
+          waitForReadback(run, state, check?.verdict?.detail ?? "Fresh proof of the current pull request head is unavailable.");
           return;
         } else if (check?.verdict?.kind === "rejected"
           && (check.verdict.reason === "unexplained_edit" || check.verdict.reason === "unproven_initial_match")) {
@@ -8574,7 +8607,8 @@ export class WorkflowManager {
           }
           verifiedPostReviewRepair = acceptedRepair;
         } else if (
-          (state.postReviewRepair && (!rejectedRepair || rejectedRepair.reason === "stale_or_missing_proof"))
+          ((state.postReviewRepair || (version.completionPolicy.onFindings === "inspector_only" && state.prKey && this.verifiedOpening(submission, state.prKey)))
+            && (!rejectedRepair || rejectedRepair.reason === "stale_or_missing_proof"))
           || (rejectedRepair && (rejectedRepair.reason === "base_changed"
             || rejectedRepair.reason === "head_changed"
             || rejectedRepair.reason === "pr_not_open"
@@ -8931,6 +8965,8 @@ export class WorkflowManager {
     if (!state.prUrl || !state.targetHeadSha) return;
     const summary = this.store.runSummary(run.id);
     if (!summary) return;
+    const opening = state.postReviewRepair?.initialPushHeadSha
+      ?? (state.prKey && this.verifiedOpening(submission, state.prKey)?.expectedHeadOid);
     const rendered = renderInspectorFeedback({
       workflowName: summary.workflowName,
       workflowVersion: version.version,
@@ -8944,6 +8980,7 @@ export class WorkflowManager {
       policy,
       findings,
       freshPublishedReview: workflowInspectorGateNeedsFreshReview(state),
+      reviewNote: opening ? unreviewedPushNote(opening, state.targetHeadSha) : undefined,
       workflowEvidence: versionSupportsWorkflowEvidence(version),
     });
     const deliveryId = randomUUID();
@@ -10100,7 +10137,10 @@ export class WorkflowManager {
     // A verified final publication survives a session parking on follow-up work. A
     // poll hint or an unverified adoption cannot release a blocked publication.
     const finalPublication = snapshot.completion.kind === "pull_request" && publicationEndsWorkflow(resolved.version, attempt.nodeId);
-    const publicationReceipts = () => finalPublication ? [...this.pullRequestWriting.verifiedAdoptions(run.id, delivery.id)] : [];
+    const inspector = resolved.version.completionPolicy.kind === "inspector";
+    const publicationReceipts = () => finalPublication
+      ? [...this.pullRequestWriting.verifiedAdoptions(run.id, delivery.id, inspector)]
+      : [];
     const adoptedForReceipt = (rows: readonly SessionActionAdoptedPullRequest[], key: string) =>
       rows.find(pr => pr.key.toLowerCase() === key.toLowerCase());
     // Before reading the ledger a receipt only warrants a lookup. Once loaded,
@@ -10337,7 +10377,7 @@ export class WorkflowManager {
     if (publication.kind === "pull_request") {
       let readback: PullRequestReadbackResult | null;
       // Branch discovery above can itself have verified this delivery since the sweep began.
-      const adoption = this.pullRequestWriting.verifiedAdoption(run.id, delivery.id, publication.pullRequestKey);
+      const adoption = this.pullRequestWriting.verifiedAdoption(run.id, delivery.id, publication.pullRequestKey, inspector && finalPublication);
       const earliestAdoptionBaseSha = adoption?.baseSha;
       if (!finalPublication && earliestAdoptionBaseSha && publication.verifiedBaseSha && publication.verifiedBaseSha !== earliestAdoptionBaseSha) {
         this.blockSessionAction(attempt.id, "capture_failed", "The pull request base commit changed during publication verification.", now);
@@ -10355,13 +10395,18 @@ export class WorkflowManager {
           // live head for a historical receipt which only recorded the base.
           expectation = { ...publication, expectedHeadOid: adoption.headSha, observedAt: adoption.observedAt,
             verifiedBaseSha: adoption.baseSha };
-          if (publication.expectedHeadOid !== adoption.headSha) warnings = [];
+          if (publication.expectedHeadOid !== adoption.headSha) {
+            warnings = [];
+            if (adoption.headSha && publication.expectedHeadOid && FULL_SHA.test(publication.expectedHeadOid)) {
+              expectation.unreviewedHeadOid = publication.expectedHeadOid;
+            }
+          }
           readback = null;
         } else {
           readback = reviewed.kind === "reviewed"
             ? await this.pullRequestWriting.readback(binding, submission, reviewed.scope,
               publication.pullRequestUrl, publication.expectedHeadOid, publication.acceptedContentTreeOid,
-              finalPublication ? anchor.deliveredAt : undefined) : null;
+              finalPublication ? { deliveredAt: anchor.deliveredAt, inspector } : undefined) : null;
         }
         if (
           !finalPublication && readback?.kind === "failed"
@@ -10454,11 +10499,11 @@ export class WorkflowManager {
         return;
       }
       if (readback?.kind === "verified" && readback.baseSha && FULL_SHA.test(readback.baseSha)) {
-        if (readbackVerifiedBaseSha && readback.baseSha !== readbackVerifiedBaseSha) {
+        if (!finalPublication && readbackVerifiedBaseSha && readback.baseSha !== readbackVerifiedBaseSha) {
           this.blockSessionAction(attempt.id, "capture_failed", "The pull request base commit changed during publication verification.", now);
           return;
         }
-        readbackVerifiedBaseSha = readbackVerifiedBaseSha ?? readback.baseSha;
+        readbackVerifiedBaseSha = readback.baseSha;
       } else if (!readbackVerifiedBaseSha) {
         const prBaseSha = getInspectorPr(publication.pullRequestKey)?.reviewedBaseSha ?? null;
         if (prBaseSha && FULL_SHA.test(prBaseSha)) readbackVerifiedBaseSha = prBaseSha;
@@ -10469,12 +10514,13 @@ export class WorkflowManager {
         && readback.headTreeOid === publication.acceptedContentTreeOid && !publication.mergedContentTreeOid) {
         this.pullRequestWriting.recordAdoption(run.id, delivery.id, publication.pullRequestKey,
           readbackVerifiedBaseSha, readback.headOid);
-        if (publication.expectedHeadOid && repository?.headOid === readback.headOid) warnings = [];
+        if (readback.unreviewedHeadOid || (publication.expectedHeadOid && repository?.headOid === readback.headOid)) warnings = [];
       }
-      if (readback?.kind === "verified" && readback.headOid !== publication.expectedHeadOid) {
+      if (readback?.kind === "verified" && (readback.headOid !== publication.expectedHeadOid || readback.unreviewedHeadOid)) {
         expectation = {
           ...publication,
           expectedHeadOid: readback.headOid,
+          ...(readback.unreviewedHeadOid ? { unreviewedHeadOid: readback.unreviewedHeadOid } : {}),
           ...(readbackVerifiedBaseSha ? { verifiedBaseSha: readbackVerifiedBaseSha } : {}),
           observedAt: readback.observedAt,
         };
@@ -10863,7 +10909,7 @@ export class WorkflowManager {
     }
     const completedPublication = expectation.kind === "pull_request" && state.deliveryId
       && publicationEndsWorkflow(version, node.id)
-      && this.pullRequestWriting.verifiedAdoption(child.runId, state.deliveryId, expectation.pullRequestKey);
+      && this.pullRequestWriting.verifiedAdoption(child.runId, state.deliveryId, expectation.pullRequestKey, version.completionPolicy.kind === "inspector");
     const holdCompletion = (): boolean => {
       // Validation awaited Git. Reattachment can cancel this attempt before
       // either this check or the final continuation commit.

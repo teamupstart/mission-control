@@ -399,6 +399,7 @@ test("a cleanup case dismissed in the Inbox is reopened from Cleanup, where the 
   // Dismissing hides it from the Inbox only. Cleanup still lists it and puts it back.
   await inboxButton(1).click();
   await card.getByRole("button", { name: /Dismiss Worktree cleanup/i }).click();
+  await dashboard.getByRole("menuitem", { name: "Until something changes" }).click();
   await expect(card).toHaveCount(0);
   await dashboard.getByRole("dialog", { name: "Attention inbox" }).getByRole("button", { name: "Close (esc)" }).click();
   await expect(inboxButton(0)).toBeVisible();

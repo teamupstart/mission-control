@@ -103,7 +103,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORK_STREAMS_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORK_STREAMS_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WORKTREE_CLEANUP_ANCHOR } from "./lib/worktree-view.ts";
 import { WORK_STREAM_COLORS, type WorkStreamSummary } from "@shared/work-stream.ts";
 import {
@@ -311,7 +311,7 @@ import type { ResidentLoopFeedback } from "./residents/ResidentLoopControls.tsx"
 import { RESIDENT_LOOP_CONTROLS_LABEL, residentLoopActions, residentLoopSearchFields, residentMarkOnCall } from "./residents/loop-presentation.ts";
 import { RESIDENT_VISITOR_NOTE } from "./residents/ResidentVisitorCard.tsx";
 import { CleanupResults } from "./components/CleanupResults.tsx";
-import { CleanupContext } from "./components/CleanupCases.tsx";
+import { CleanupContext, CleanupSnoozesContext } from "./components/CleanupCases.tsx";
 import { AttentionDismissalsContext, PausedResidentsContext, asQuestionAgent, pausedResidentSessionIds, selectSessionModalReviews } from "./lib/async-questions.ts";
 import { useResidentLaunches } from "./residents/useResidentLaunches.ts";
 import { detailSessionLookup, residentPlacement as placeResidents, unnumberedResidents } from "./lib/resident-placement.ts";
@@ -4152,7 +4152,9 @@ export function App(): React.JSX.Element {
   // Read only once the daemon's flag snapshot is applied. Before it, `inboxRules` is the registry
   // stage (default-on), which a stored off contradicts; the daemon answers a read it gates with a
   // 404, so asking early logs a console error on every load of an install with the flag off.
-  const reminders = inboxRules || workflowInbox;
+  const cleanupRecovery = resolveFeatureFlag(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, featureFlags)
+    && resolveFeatureFlag(WORKTREE_CLEANUP_RECOVERY_FLAG_ID, featureFlags);
+  const reminders = inboxRules || workflowInbox || cleanupRecovery;
   const attentionSnoozes = useAttentionSnoozes(attentionDismissalsRevision, reminders && hasSnapshot);
   // Snoozes are set-aside rows like dismissals, so while they are unknown under the preview the
   // inbox holds back as it does for unknown dismissals.
@@ -6782,6 +6784,7 @@ export function App(): React.JSX.Element {
       <UnstartedWorkflowsContext.Provider value={unstartedWorkflows}>
       <PausedResidentsContext.Provider value={pausedResidents}>
       <CleanupContext.Provider value={worktreeCleanupAttention}>
+      <CleanupSnoozesContext.Provider value={attentionSnoozes}>
       <CleanupResults onOpenArchive={archiveKey => {
         setInbox(null);
         navigate({ page: "scouts", archiveKey });
@@ -8092,6 +8095,7 @@ export function App(): React.JSX.Element {
       </ResidentNamesContext.Provider>
       </AttentionDismissalsContext.Provider>
       </CleanupResults>
+      </CleanupSnoozesContext.Provider>
       </CleanupContext.Provider>
       </PausedResidentsContext.Provider>
       </UnstartedWorkflowsContext.Provider>

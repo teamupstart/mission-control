@@ -283,7 +283,7 @@ export async function finishIssues(
   }
   return mapLimit(recovery ? unique : capIssues(unique), PREVIEW_CONCURRENCY, async (draft) => {
     const entry = recovery?.get(draft.id);
-    const { files, filesTotal, commits, commitsTotal, known, ignoredPaths } =
+    const { files, filesTotal, commits, commitsTotal, known, ignoredPaths, branch } =
       await previewDraft(draft, preview, entry?.checkout?.provider === "git");
     const info = entry && { ...entry, previewKnown: known };
     if (info?.checkout && ignoredPaths) info.checkout = { ...info.checkout, ignoredPaths };
@@ -291,7 +291,9 @@ export async function finishIssues(
     return deriveIssueFlags({
       ...(info && { recovery: info }),
       id: draft.id, targetKind: draft.targetKind, sweepClass: draft.sweepClass, ownership: draft.ownership, label: draft.label,
-      repoName: draft.repoName, repoRoot: draft.repoRoot, branch: draft.branch, path: draft.path, slotOrdinal: draft.slotOrdinal,
+      repoName: draft.repoName, repoRoot: draft.repoRoot,
+      // The recovery card promises what a delete keeps, so it names the branch HEAD is on, not the recorded one.
+      branch: entry && branch !== undefined ? branch : draft.branch, path: draft.path, slotOrdinal: draft.slotOrdinal,
       checkoutCount: Math.max(draft.previews.length, draft.path ? 1 : 0),
       diskBytes: draft.diskBytes ?? earlier?.diskBytes ?? null,
       reason: draft.reason, risks: draft.risks,
@@ -303,9 +305,10 @@ export async function finishIssues(
 
 async function previewDraft(draft: CleanupIssueDraft, preview: CleanupPreviewReader, includeIgnored: boolean): Promise<{
   known: boolean; files: WorktreeBlockingFile[]; filesTotal: number; commits: WorktreeUnpushedCommit[]; commitsTotal: number;
-  ignoredPaths?: string[];
+  ignoredPaths?: string[]; branch?: string | null;
 }> {
   let ignoredPaths: string[] | undefined;
+  let branch: string | null | undefined;
   const files: WorktreeBlockingFile[] = [];
   const commits: WorktreeUnpushedCommit[] = [];
   let known = draft.previews.length > 0;
@@ -328,6 +331,7 @@ async function previewDraft(draft: CleanupIssueDraft, preview: CleanupPreviewRea
       }
     }
     if (unpushed) {
+      if (!prefixed) branch = unpushed.branch;
       commitsTotal += unpushed.total;
       for (const commit of unpushed.commits) {
         if (commits.length >= WORKTREE_CLEANUP_COMMIT_PREVIEW_LIMIT) break;
@@ -335,7 +339,7 @@ async function previewDraft(draft: CleanupIssueDraft, preview: CleanupPreviewRea
       }
     }
   }
-  return { files, filesTotal, commits, commitsTotal, known, ignoredPaths };
+  return { files, filesTotal, commits, commitsTotal, known, ignoredPaths, branch };
 }
 
 export async function mapLimit<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {

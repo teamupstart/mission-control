@@ -11,6 +11,7 @@ import {
   cleanupCaseKey, emptyClassTally, emptyWorktreeCleanupAttention, HELD_PAGE_SIZE, parseCleanupIssueId, recordSweep, RESTORED_BY_OPERATOR, RESTORED_PATH_LIMIT, sweepDay, totalReclaimed,
   WORKTREE_CLEANUP_ISSUE_LIMIT, WORKTREE_CLEANUP_QA_HISTORY_LIMIT,
   type AutomaticCleanupConfig, type AutomaticCleanupView, type HeldCheckoutView, type HeldPage, type SweepClass, type SweepSkip, type SweepState,
+  CLEANUP_CARD_ITEM_ID,
   type SweepSummary, type SweepTally, type SweepTrigger, type WorktreeCleanupAttentionState, type WorktreeCleanupIssue,
   type CleanupCase, type RecoveryIssue, type WorktreeCleanupQaExchange,
 } from "@shared/worktree-automatic-cleanup.ts";
@@ -328,6 +329,8 @@ export interface WorktreeSweepDeps {
     { projection: CleanupProjection; migrated: boolean };
   dismissalsChanged?: () => void;
   dismissals?: () => ReadonlyMap<string, string>;
+  /** Item ids a timed dismissal holds back (`cleanupSnoozed`). */
+  snoozed?: () => ReadonlySet<string>;
   enabled: () => boolean;
   config: () => AutomaticCleanupConfig;
   now: () => number;
@@ -475,7 +478,9 @@ export class WorktreeSweep {
 
   cleanupDismissed(issue: RecoveryIssue) {
     const key = cleanupCaseKey(issue.recovery);
-    return this.deps.dismissals?.().get(key.itemId) === key.occurrence;
+    const snoozed = this.deps.snoozed?.();
+    return this.deps.dismissals?.().get(key.itemId) === key.occurrence ||
+      !!snoozed && (snoozed.has(key.itemId) || snoozed.has(CLEANUP_CARD_ITEM_ID));
   }
 
   recoveryTarget(id: string) {
@@ -509,7 +514,7 @@ export class WorktreeSweep {
   ): WorktreeCleanupAttentionState {
     const previous = this.projection;
     const revision = previous?.state.revision ?? state.revision ?? 0;
-    const front = cleanupFrontPage(cases, this.deps.dismissals?.() ?? new Map());
+    const front = cleanupFrontPage(cases, this.deps.dismissals?.() ?? new Map(), this.deps.snoozed?.());
     const next = { ...state, ...front, capability: "inspect" as const, revision };
     const changed = !previous || attentionMoved(previous.state, next) ||
       (cases !== previous.cases && !sameAttention({ ...next, issues: cases }, { ...next, issues: previous.cases }));
@@ -628,15 +633,10 @@ export class WorktreeSweep {
     this.pendingObservations = classified.observations;
     const cases = await previewCleanupCases(classified, prior, facts.now, this.deps.preview);
     if (ticket !== this.observation || !this.recoveryEnabled()) return this.attentionState();
-    const current = this.projection?.state ?? { ...(stored?.state ?? legacy), pendingQuestion: null };
-    if (!stored && current.savedSelectedIds) {
-      const selected = new Set(current.savedSelectedIds);
-      current.savedSelectedIds = cases.filter(issue => {
-        const sourceId = issue.recovery.sourceId;
-        return selected.has(sourceId) && legacy.issues.some(old => old.id === sourceId &&
-          old.checkoutCount === 1 && old.path === issue.path && old.repoRoot === issue.repoRoot);
-      }).map(issue => issue.id).slice(0, WORKTREE_CLEANUP_ISSUE_LIMIT);
-    }
+    // The older card ticks finished tasks by itself, and here a tick is one click from a delete.
+    // So its saved selection is never carried over: only the operator ticks a case.
+    const current = this.projection?.state ?? (stored ? { ...stored.state, pendingQuestion: null }
+      : { ...legacy, pendingQuestion: null, savedSelectedIds: null });
     const state = withIssues(current, cases, pending?.finishedAt ?? (newerLegacy ? legacy.lastSweepAt : current.lastSweepAt));
     if (retry && !this.retryInspection && cases.some(issue => issue.recovery.presence === "unknown" && issue.repoRoot)) {
       this.retryInspection = this.deps.schedule(() => {

@@ -25,8 +25,8 @@ import type { WorktreeCleanupQaService } from "./worktrees/inbox-cleanup-qa.ts";
 import { HoldingRefusal } from "./worktrees/holding.ts";
 import { createDaemonWorktreeInboxCleanup, type WorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
 import { OrdinaryCleanup } from "./worktrees/ordinary-cleanup.ts";
-import { cleanupHistory, cleanupReceipt } from "./worktrees/cleanup-receipts.ts";
-import { CleanupExecutionRequest, CleanupPreviewRequest, CleanupRequestId, cleanupCaseKey, HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
+import { activeRetries, cleanupHistory, cleanupReceipt } from "./worktrees/cleanup-receipts.ts";
+import { CleanupRetryControl, CleanupExecutionRequest, CleanupPreviewRequest, CleanupRequestId, cleanupCaseKey, HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
 import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
 import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } from "./session-settings-specialized.ts";
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
@@ -61,6 +61,7 @@ import { copilotCaller, missionMcpCredential, systemResidentCredential } from ".
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
+import { registerGuidanceSetupRoutes } from "./shaping/guidance/routes.ts";
 import type { SpokenChoice } from "./voice/conversation-questions.ts";
 import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/routes.ts";
 import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
@@ -132,13 +133,13 @@ import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
 import { isRecoveryRequestOfRun, resubmitMoveName } from "@shared/workflow-recovery-moves.ts";
 import { SkipWorkflowStageSchema } from "@shared/protocol.ts";
-import { postRecovery, workflowAuthorization } from "./workflows/recovery-move.ts";
+import { postRecovery, reattachmentOrigin, workflowAuthorization } from "./workflows/recovery-move.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
 import { registerWorkflowLibraryMcpRoute } from "./workflows/library-mcp.ts";
 import { PullRequestPublicationError } from "./workflows/pull-request-writing.ts";
 import { amendmentDeliveryCurrent, fileAmendment, proposeGoalAmendment } from "./goal/relayed-amendment.ts";
 import { sessionControlAuthorization, workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
-import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
+import { WORKFLOW_DECISION_CHANNEL_UNAVAILABLE, WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { hostIsLoopback, trustedLoopbackJsonRequest } from "./loopback.ts";
 import { parseBody } from "./http-body.ts";
 import { openAckPostHandler } from "./home-dispatch/open-acks.ts";
@@ -296,7 +297,9 @@ import {
   McpDeleteTaskSchema,
   McpCancelTaskSchema,
   McpListTasksSchema,
+  McpCreateWorkStreamSchema,
   McpListWorkStreamsSchema,
+  McpMoveTasksToWorkStreamSchema,
   McpGetTaskSchema,
   type UpdateTask,
   McpAdoptPipelineRunSchema,
@@ -1654,6 +1657,7 @@ export interface RouteDeps {
   worktreeOperations?: WorktreeOperationsService;
   /** Automatic worktree cleanup. Its status and actions answer 503 without it. */
   worktreeSweep?: WorktreeSweep;
+  ordinaryCleanup?: OrdinaryCleanup;
   /** Snapshot-bound direct cleanup for the Attention Inbox. */
   worktreeInboxCleanup?: WorktreeInboxCleanup;
   /** Read-only Q&A inspector for flagged worktrees in the Attention Inbox. */
@@ -1762,6 +1766,7 @@ export const ROUTE_DEP_NAMES = [
   "worktrees",
   "worktreeOperations",
   "worktreeSweep",
+  "ordinaryCleanup",
   "worktreeInboxCleanup",
   "worktreeCleanupQa",
   "modelCatalogs",
@@ -2116,6 +2121,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     worktrees,
     worktreeOperations,
     worktreeSweep,
+    ordinaryCleanup,
     worktreeInboxCleanup,
     worktreeCleanupQa,
     modelCatalogs,
@@ -2261,6 +2267,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // The desktop app's window says it followed a link from `mctl open` (`home-dispatch/open-acks.ts`).
   app.post("/api/open-ack", openAckPostHandler);
 
+  // Whether this daemon can ask the desktop shell to confirm a workflow decision. Only a daemon the
+  // app started has that private channel, so a background-service daemon cannot. One answer for the
+  // refusal on the resolve route and for the dashboard, which reads it here to say so before the
+  // operator submits instead of after the daemon refuses.
+  const workflowDecisionChannel = !!deps.authorizeWorkflowDecision || !!process.parentPort;
+
   app.get("/api/health", (c) =>
     c.json({
       ok: true,
@@ -2269,6 +2281,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       version: SERVICE_VERSION,
       pid: process.pid,
       capabilities: advertisedDaemonCapabilities({ headlessMode: featureEnabled(HEADLESS_MODE_FLAG_ID) }),
+      workflowDecisionChannel,
     }),
   );
 
@@ -2536,8 +2549,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   const cleanupEnabled = () => featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID)
     && featureEnabled(WORKTREE_CLEANUP_RECOVERY_FLAG_ID);
-  const ordinary = worktreeOperations && worktreeSweep
-    ? new OrdinaryCleanup(worktreeSweep, worktreeOperations, cleanupEnabled, Date.now, undefined, archives) : null;
+  const ordinary = ordinaryCleanup ?? (worktreeOperations && worktreeSweep
+    ? new OrdinaryCleanup(worktreeSweep, worktreeOperations, cleanupEnabled, Date.now, undefined, archives) : null);
   const operatorContext = (c: Context) => JSON.stringify([c.req.header("host"), c.req.header("origin")]);
   app.get("/api/worktrees/inbox-cleanup/force-choices", c => {
     if (!ordinary || !cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
@@ -2561,6 +2574,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const failure = worktreeFailure(error);
       return c.json(failure.body, failure.status);
     }
+  });
+  app.post("/api/worktrees/inbox-cleanup/retry", async c => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    if (!ordinary || !cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
+    const parsed = await parseBody(c, CleanupRetryControl);
+    if (!parsed.ok) return parsed.res;
+    const receipt = await ordinary.control(parsed.data);
+    return receipt ? c.json(receipt) : c.json({ error: "Unknown receipt" }, 404);
   });
   app.post("/api/worktrees/inbox-cleanup/recheck", async c => {
     if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
@@ -2613,7 +2634,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         }
       }
     }
-    return c.json(history);
+    const visible = new Set(worktreeSweep?.attentionState().issues.map(issue => issue.id));
+    const active = offset === 0 ? activeRetries().filter(row => visible.has(row.target.id))
+      .map(({ requestId, target }) => ({ requestId, target })) : undefined;
+    return c.json({ ...history, active });
   });
 
   app.get("/api/worktrees/inbox-cleanup/cases", (c) => {
@@ -3896,7 +3920,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, ReattachWorkflowBindingSchema);
     if (!parsed.ok) return parsed.res;
-    const result = manager.reattach(c.req.param("id"), parsed.data.sessionId);
+    if (workflowAuthorization(c)?.() === false) return c.json({ error: "Workflow authority changed" }, 403);
+    const origin = reattachmentOrigin(c, isOperatorDashboardRequest(c));
+    const result = manager.reattach(c.req.param("id"), parsed.data.sessionId, Date.now(), origin);
     return result.ok ? c.json(result.value) : workflowRuntimeFailure(c, result);
   });
   // Findings CodeRabbit could not verify are the operator's alone. Only a request that is demonstrably the
@@ -6360,6 +6386,32 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     });
   });
 
+  app.post("/mcp/work-streams/create", async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const disabled = disabledFeatureResponse(c, WORK_STREAMS_FLAG_ID);
+    if (disabled) return disabled;
+    if (!workStreams) return c.json({ error: "Work streams manager unavailable" }, 503);
+    const parsed = await parseBody(c, McpCreateWorkStreamSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = workStreams.create(parsed.data);
+    if (result.ok) return c.json(result, 201);
+    const { status, ...refusal } = result;
+    return c.json(refusal, status);
+  });
+
+  app.post("/mcp/work-streams/move-tasks", async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const disabled = disabledFeatureResponse(c, WORK_STREAMS_FLAG_ID);
+    if (disabled) return disabled;
+    if (!workStreams) return c.json({ error: "Work streams manager unavailable" }, 503);
+    const parsed = await parseBody(c, McpMoveTasksToWorkStreamSchema);
+    if (!parsed.ok) return parsed.res;
+    const { taskIds, workStream } = parsed.data;
+    const results = workStreams.moveTasks(taskIds, workStream === "default" ? null : workStream);
+    const ok = results.some(({ status }) => status === "moved" || status === "already_there");
+    return c.json({ ok, results });
+  });
+
   app.post("/mcp/tasks/:id/update", async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, McpUpdateTaskSchema);
@@ -7230,9 +7282,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const { response, action } = parsed.data;
     const review = registry.getReview(id);
     const decisionRequestId = parsed.data.workflowDecisionRequestId;
-    if (decisionRequestId && !deps.authorizeWorkflowDecision && !process.parentPort) {
+    if (decisionRequestId && !workflowDecisionChannel) {
       return c.json({ code: "workflow_decision_channel_unavailable",
-        error: "This daemon cannot verify a workflow decision. You can still send the answer to the session." }, 409);
+        error: WORKFLOW_DECISION_CHANNEL_UNAVAILABLE }, 409);
     }
     const workflowDecisionVerified = !!(decisionRequestId && response && action === "answer"
       && review?.kind === "input" && (review.workflowDecisionEligible ?? review.snoozable)
@@ -9900,9 +9952,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (LLM_JOB_SPECS[job].fixedThinking && parsed.data.efforts?.[job]) {
         return c.json({ error: "Thinking is fixed for this job." }, 400);
       }
-      if (LLM_JOB_SPECS[job].fixedModels && parsed.data.models?.[job]) {
-        return c.json({ error: "This job uses a fixed model for each provider." }, 400);
-      }
       if (LLM_JOB_SPECS[job].originalProviderOnly && parsed.data.runners?.[job]) {
         return c.json({ error: "This job always uses each conversation's verified original provider." }, 400);
       }
@@ -11031,6 +11080,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // Task shaping, behind its preview flag. See docs/task-shaping.md.
   registerShapingRoutes(app, { taskById: (id) => tasks.get(id) ?? tasks.getDurable(id) });
+  // The setup skill's guidance tools, behind the guidance matching preview flag. See docs/task-shaping.md.
+  registerGuidanceSetupRoutes(app, { registry, authed });
 
   // Voice addressing, behind its preview flag. See docs/voice.md.
   // An intent card is answered in a dashboard text box by the operator, never by voice.
@@ -13031,7 +13082,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   app.post("/api/tasks/:id/cancel", async (c) => {
     const r = await tasks.cancel(c.req.param("id"));
-    return c.json(r, r.ok ? 200 : 404);
+    return c.json(r, r.ok ? 200 : r.error === "no such task" ? 404 : 409);
   });
 
   // Put a cancelled/failed task back into the backlog so it can run again. A refusal is a

@@ -3,6 +3,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { CompleteWorkStream, CreateWorkStream, UpdateWorkStream } from "@shared/protocol.ts";
 import { reportBucket } from "@shared/session.ts";
+import { taskKindCreator } from "@shared/task.ts";
+import { isVoicePracticeTask } from "@shared/voice-practice.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
 import type { ServerEvent, Session, Task, TaskStatus } from "@shared/types.ts";
 import {
@@ -80,6 +82,11 @@ import {
   type DetailedTaskCounts,
   type OpenStreamCursor,
 } from "./store.ts";
+
+type WorkStreamMoveResult = { taskId: string } & (
+  | { status: "moved" | "already_there" | "not_found" }
+  | { status: "refused"; reason: string }
+);
 
 export type WorkStreamEventEmitter = (event: ServerEvent) => void;
 
@@ -912,6 +919,43 @@ export class WorkStreamManager {
         this.registry.refreshSessionWorkStream?.(sessionId, movedTaskId, streamId);
       },
     });
+  }
+
+  /**
+   * Move exactly the selected tasks, including durable history off the board. A stream
+   * assignment changes no work unit or session binding. Commit the eligible moves together
+   * and use the same task and session projections as the dashboard.
+   */
+  moveTasks(taskIds: readonly string[], target: string | null): WorkStreamMoveResult[] {
+    this.ensureReady();
+    const now = this.now();
+    const moved: Array<{ taskId: string; sessionId: string | null }> = [];
+    const results = inTransaction(() => {
+      const d = openDb();
+      const selection = validateExplicitWorkStreamSelection(target, { db: d, isEnabled: this.isEnabled });
+      return taskIds.map((taskId): WorkStreamMoveResult => {
+        const task = getTask(taskId);
+        if (!task) return { taskId, status: "not_found" };
+        if (!selection.ok) return { taskId, status: "refused", reason: selection.error };
+        if (taskKindCreator(task.kind) === "resident-launch") {
+          return { taskId, status: "refused", reason: "Resident tasks stay in Default and cannot be moved." };
+        }
+        if (isVoicePracticeTask(task)) {
+          return { taskId, status: "refused", reason: "Voice practice manages this task." };
+        }
+        if (task.workStreamId === target) return { taskId, status: "already_there" };
+        const updated = mutateTaskWorkStreamInTx(d, { taskId, newWorkStreamId: target, now });
+        if (!updated) return { taskId, status: "not_found" };
+        moved.push({ taskId, sessionId: updated.sessionId });
+        return { taskId, status: "moved" };
+      });
+    });
+    for (const { taskId, sessionId } of moved) {
+      const task = this.registry.getTask(taskId);
+      if (task) this.registry.publishPersistedTask({ ...task, workStreamId: target, updatedAt: now }, []);
+      else if (sessionId) this.registry.refreshSessionWorkStream?.(sessionId, taskId, target);
+    }
+    return results;
   }
 
   // ---- operator reads ----

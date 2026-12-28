@@ -720,6 +720,7 @@ export function stageRetainedWorkflowEvidence(input: {
     id: randomUUID(),
     clientItemId: input.locator.clientItemId,
     sourceKind: "retained",
+    retainedSubmissionId: record.submissionId,
     sourceRoot: selected.realRoot,
     sourceLocator: record.storageRelativePath,
     displayName: record.displayName,

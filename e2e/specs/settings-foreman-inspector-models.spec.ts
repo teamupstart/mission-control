@@ -172,7 +172,7 @@ test("two Foreman roles run on different providers, and only those roles move", 
   expect(status.roleRunners.review.id).toBe("codex");
   expect(status.roleRunners.triage.id).toBe("claude");
   expect(status.models.review.id).toBe("gpt-6-sol");
-  expect(status.models.triage.id).toBe("claude-haiku-4-5");
+  expect(status.models.triage.id).toBe("claude-haiku-5-5");
   await shoot(dashboard, "02-roles-split-across-providers", "models/foreman");
 });
 

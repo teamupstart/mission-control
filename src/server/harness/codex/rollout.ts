@@ -147,7 +147,35 @@ export function rolloutBelongsToSession(path: string, session: Pick<Session, "ag
 }
 
 /**
- * Locate the rollout file for a Codex session by matching cwd, choosing the one
+ * The rollout Codex named after this conversation (`rollout-<timestamp>-<conversation id>.jsonl`).
+ * Reads directory names only, so unlike the content scan below it needs no cap: an idle resident's
+ * conversation stays findable however many newer ones a busy machine has written.
+ */
+function findRolloutNamedFor(session: Pick<Session, "agentSessionId" | "cwd">, sessionsDir: string): string | null {
+  const suffix = `-${session.agentSessionId}.jsonl`;
+  for (const year of numericDirsDesc(sessionsDir, /^\d{4}$/)) {
+    for (const month of numericDirsDesc(join(sessionsDir, year), /^\d{2}$/)) {
+      for (const day of numericDirsDesc(join(sessionsDir, year, month), /^\d{2}$/)) {
+        const dDir = join(sessionsDir, year, month, day);
+        let files: string[];
+        try {
+          files = readdirSync(dDir).filter((f) => f.startsWith("rollout-") && f.endsWith(suffix));
+        } catch {
+          continue;
+        }
+        for (const f of files.sort((a, b) => b.localeCompare(a))) {
+          const path = join(dDir, f);
+          if (rolloutBelongsToSession(path, session)) return path;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Locate the rollout file for a Codex session. A known conversation id is looked up by file name
+ * first. Otherwise, or when no file is named for it, match by cwd, choosing the one
  * whose start time is closest to the session's (two Codex sessions in the same
  * cwd can't be told apart more precisely than this). Scans newest-first and is
  * bounded by SCAN_CAP; `transcript.ts` beside this caches the result, so a walk
@@ -163,6 +191,10 @@ export function findRolloutForSession(
   sessionsDir: string = codexSessionsDir(),
 ): string | null {
   if (!session.cwd) return null;
+  if (session.agentSessionId) {
+    const named = findRolloutNamedFor(session, sessionsDir);
+    if (named) return named;
+  }
   const target = session.cwd;
   const startedAt = session.startedAt;
 
@@ -208,7 +240,7 @@ export function findRolloutForSession(
 }
 
 /** Map a Codex reasoning-effort string onto our shared ThinkingLevel, or null. */
-function normalizeEffort(effort: unknown): ThinkingLevel | null {
+export function normalizeEffort(effort: unknown): ThinkingLevel | null {
   if (typeof effort !== "string") return null;
   switch (effort.toLowerCase()) {
     case "low":

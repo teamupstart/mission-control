@@ -309,6 +309,10 @@ export const CleanupCaseSchema = z.object({
   holdingState: z.enum(["moving", "restoring", "purging"]).optional(),
   actionability: z.enum(["inspect", "locked", "repair", "recover"]),
   previewKnown: z.boolean(),
+  checkout: z.object({
+    provider: z.enum(["git", "mission"]), revision: z.string().length(64),
+    ignoredPaths: z.array(z.string().max(1024)).max(WORKTREE_CLEANUP_FILE_PREVIEW_LIMIT).optional(),
+  }).strict().optional(),
   recoveryAction: z.enum(["repair", "recover"]).optional(),
   submission: z.object({
     archiveId: z.string(), episode: z.string().nullable(), files: z.array(z.string()).max(512),
@@ -586,8 +590,9 @@ export function sweepDay(recent: readonly SweepRecord[], now: number): SweepDay 
 const CleanupDigest = z.string().regex(/^[0-9a-f]{64}$/);
 export const CleanupRequestId = z.string().uuid();
 const CleanupSelection = z.object({ id: CleanupDigest, generation: CleanupDigest }).strict();
-const CleanupAction = z.object({ requestId: CleanupRequestId, action: z.enum(["ordinary", "force", "repair", "recover"]) }).strict();
+const CleanupAction = z.object({ requestId: CleanupRequestId, action: z.enum(["ordinary", "force", "repair", "recover", "save", "delete"]) }).strict();
 export const CleanupPreviewRequest = CleanupAction.extend({
+  checkoutRevision: CleanupDigest.optional(),
   removeEmpty: z.literal(true).optional(),
   copy: z.object({
     fingerprint: CleanupDigest, originalConfirmed: z.literal(true),
@@ -599,12 +604,23 @@ export const CleanupPreviewRequest = CleanupAction.extend({
     .refine(rows => new Set(rows.map(r => r.id)).size === rows.length, "Duplicate checkout"),
 }).refine(r => (r.action === "recover") === !!r.copy &&
   (!(r.action === "recover" || r.action === "repair") || r.targets.length === 1), "Review one obligation at a time")
+  .refine(r => (r.action === "save" || r.action === "delete")
+    ? !!r.checkoutRevision && r.targets.length === 1 : !r.checkoutRevision, "Select one current task checkout")
   .refine(r => !r.removeEmpty || (r.action === "ordinary" && r.targets.length === 1), "Remove one reviewed empty folder at a time");
 export const CleanupExecutionRequest = CleanupAction.extend({ token: CleanupDigest });
 export type CleanupPreviewRequest = z.infer<typeof CleanupPreviewRequest>;
 export type CleanupExecutionRequest = z.infer<typeof CleanupExecutionRequest>;
 
 export const cleanupReasons = {
+  saved: "Local files verified in Archives. The branch was kept.",
+  released: "No local files needed archiving. The branch was kept.",
+  preservation: "Couldn’t verify a complete copy. Keep the checkout and review its local files in Worktrees.",
+  captureFailed: "Couldn’t publish the checkout archive. Check the original files and Archives access, then choose Save again.",
+  ignored: "Some ignored files would be lost. Move them somewhere safe before saving.",
+  deleted: "Checkout deleted without a backup. Branches were kept.",
+  gitBusy: "Git has locked the index. This check left the lock in place.",
+  checkTimeout: "The read-only Git check timed out. No files changed.",
+  contention: "Another cleanup is busy. This check changed no files.",
   repaired: "Record repaired. No files deleted.",
   recovered: "Original submission published and verified.",
   invalidCopy: "Copy could not be verified. Check the original names, contents and supporting files. The submission remains on hold.",
@@ -670,9 +686,49 @@ export const ForceLoss = z.object({
 }).strict();
 export type ForceLoss = z.infer<typeof ForceLoss>;
 
+export const CLEANUP_RETRY_SLOTS = [1, 2] as const;
+const CleanupRetrySlot = z.literal(CLEANUP_RETRY_SLOTS);
+export const CleanupRetryControl = CleanupSelection.extend({
+  requestId: CleanupRequestId, slot: CleanupRetrySlot,
+  action: z.enum(["retry", "stop"]),
+});
+export type CleanupRetryControl = z.infer<typeof CleanupRetryControl>;
+
+export const retryStops = {
+  exhausted: "No retries left. Check again with a new selection.",
+  stopped: "Retries stopped.",
+  dismissed: "Case dismissed. Retries stopped.",
+  disabled: "Cleanup preview disabled. Retries stopped.",
+  reviewed: "Review confirmed. Retries stopped.",
+  changed: "Selection changed. Review the current case.",
+  settled: "No further automatic retries.",
+  interrupted: "Interrupted attempt. Reconcile before continuing.",
+};
+const CleanupRetry = z.object({
+  attempts: z.array(z.object({ at: When, reason: CleanupReasonSchema })).min(1).max(1 + CLEANUP_RETRY_SLOTS.length),
+  slot: CleanupRetrySlot,
+  dueAt: When.nullable(),
+  running: z.boolean(), paused: z.boolean(),
+  stop: z.enum(Object.keys(retryStops) as [keyof typeof retryStops, ...(keyof typeof retryStops)[]]).nullable(),
+}).refine(({ running, stop, paused, dueAt }) => {
+  // Stop cancels future checks, including while the current check finishes.
+  // Only a scheduled check can be paused, and a pause retains its deadline.
+  if (running || stop) return dueAt === null && !paused;
+  return dueAt !== null;
+}).readonly();
+export type CleanupRetry = z.infer<typeof CleanupRetry>;
+
+export function cleanupRetryProgress(retry: CleanupRetry) {
+  const total = CLEANUP_RETRY_SLOTS.length;
+  const remaining = retry.stop ? 0 : total - retry.slot + (retry.running ? 0 : 1);
+  return { total, remaining };
+}
+
 export const CleanupTargetResult = CleanupSelection.extend({
+  retry: CleanupRetry.optional(),
   loss: ForceLoss.optional(),
   record: z.string().optional(),
+  savedArchiveKey: z.string().optional(),
   archiveIds: z.array(z.string()).optional(),
   // History adds this from current cases. The saved receipt keeps the original obligations.
   recoverableArchiveIds: z.array(z.string()).optional(),
@@ -695,6 +751,8 @@ export type CleanupReceipt = z.infer<typeof CleanupReceipt>;
 export const CleanupReview = CleanupExecutionRequest.extend({ expiresAt: When, targets: CleanupResults });
 export type CleanupReview = z.infer<typeof CleanupReview>;
 export const CleanupHistory = z.object({
+  active: z.array(z.object({ requestId: CleanupRequestId, target: CleanupTargetResult }))
+    .max(WORKTREE_CLEANUP_ISSUE_LIMIT).optional(),
   items: z.array(CleanupReceipt).max(WORKTREE_CLEANUP_HISTORY_PAGE_SIZE),
   more: z.boolean(),
 });

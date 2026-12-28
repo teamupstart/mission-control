@@ -478,10 +478,19 @@ test("a report card offers Open report and Publish as scout only for a report wi
   const { ReportCard } = await import("../src/web/components/ReportCard.tsx");
   const { mkReport, reportCardProps } = await import("./helpers/report-fixture.ts");
   const author = { key: "resident:steve", name: "Steve", residentProfileId: "steve" };
-  const draw = (over: Partial<import("../src/shared/reports.ts").ReportItem>) =>
-    renderToStaticMarkup(voice(true, createElement(ReportCard, {
+  const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
+  const card = (over: Partial<import("../src/shared/reports.ts").ReportItem>) =>
+    voice(true, createElement(ReportCard, {
       report: mkReport({ id: "r-7", author, ...over }), open: true, ...reportCardProps(), now: 1,
-    })));
+    }));
+  // Scout reports in Inbox is on by default: the document previews inline and the button expands it.
+  const inline = renderToStaticMarkup(card({ document: { name: "findings.html", kind: "html" } }));
+  assert.match(inline, /data-inbox-action="open-report"[^>]*>Expand report<\/button>/);
+  assert.match(inline, /class="report-inline"/);
+
+  const draw = (over: Partial<import("../src/shared/reports.ts").ReportItem>) =>
+    renderToStaticMarkup(createElement(FeatureFlagsContext.Provider,
+      { value: { enableAll: false, overrides: { "inbox-scout-reports": false } } }, card(over)));
   const bare = draw({});
   assert.doesNotMatch(bare, /data-inbox-action="open-report"/);
   assert.doesNotMatch(bare, /data-inbox-action="publish-scout"/);

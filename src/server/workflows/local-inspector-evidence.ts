@@ -2,9 +2,12 @@ import { INSPECTOR_UNIT_SATURATION, InspectorUnitSchema, type InspectorUnit, typ
 import { INSPECTOR_UNIT_QUERY_BYTES, REPOSITORY_DEFAULT_BUDGETS, RepositoryOperationSchemas, repositoryAuditPolicy, type RepositoryQueryAuditMetadata as Audit } from "@shared/repository-access.ts";
 import { approvedPath } from "@shared/repository-policy.ts";
 import { holdsSecretShape } from "@shared/secret-shapes.ts";
+import { locateExecutable } from "../executables/locator.ts";
 import { scrubSecrets } from "../util/scrub-secrets.ts";
-import type { Anchor, Assignment, Source } from "./local-inspector-assignment.ts";
+import { inspectorPromptJson, type Anchor, type Assignment, type Source } from "./local-inspector-assignment.ts";
 import { digest, ReviewGap } from "./local-inspector-ledger.ts";
+import type { RepositoryViewLease } from "./persona-workload/contracts.ts";
+import { createRepositoryReader } from "./persona-workload/reader.ts";
 
 export interface MissingConsumer {
   handle: string;
@@ -22,6 +25,60 @@ export class MissingConsumerGap extends ReviewGap {
 export function safeText(raw: string) {
   if (holdsSecretShape(raw) || scrubSecrets(raw) !== raw) throw new ReviewGap("redaction");
   return raw;
+}
+
+// Reserve at least half of both limits for the reviewer's own investigation.
+// Actual usage, including the rendered rows, determines what remains for MCP.
+export async function readPriorLocations(lease: RepositoryViewLease, call: string,
+  prior: readonly LocalInspectorFinding[], queryBytes: number, deadline: number, signal: AbortSignal) {
+  const git = await locateExecutable("git");
+  if (!git) throw new ReviewGap("workload");
+  const audits: Audit[] = [];
+  const attemptCalls = Math.floor(REPOSITORY_DEFAULT_BUDGETS.attemptCalls / 2);
+  const attemptBytes = Math.floor(queryBytes / 2);
+  const reader = createRepositoryReader({
+    view: lease.descriptor, objectDirectory: lease.objectDirectory, gitBinary: git.path,
+    workloadId: call, attemptId: lease.identity.attemptId, signal, requireUnredactedLines: true,
+    budgets: { attemptCalls, attemptBytes, callBytes: attemptBytes, attemptMs: Math.max(1, deadline - Date.now()) },
+    audit: async audit => { audits.push(audit); },
+  });
+  const rows: string[] = [];
+  let bytes = 0, rendered = 0;
+  const start = "\n<untrusted-prior-reads>\n[", end = "]\n</untrusted-prior-reads>";
+  const seen = new Set<string>();
+  for (const { path, line, fingerprint } of prior) {
+    signal.throwIfAborted();
+    if (audits.length >= attemptCalls || bytes + 2048 > attemptBytes || Date.now() >= deadline) break;
+    const location = JSON.stringify([path, line ?? 1]);
+    if (seen.has(location)) continue;
+    seen.add(location);
+    const result = await reader.query("read", { path, layer: "worktree", unit: "line",
+      start: (line ?? 1) - 1, length: 1, verifyAbsence: true });
+    if (result.code === "audit_unavailable") throw new ReviewGap("audit");
+    bytes += result.bytes;
+    const item = result.items[0];
+    if (result.status !== "ok" || !item) continue;
+    const row = inspectorPromptJson({ fingerprint, path, line: line ?? 1, ...(
+      item.metadata?.absent === true ? { absent: true, operationId: result.operationId }
+        : { text: item.text, evidenceHandleId: item.evidenceHandleId }) });
+    const size = Buffer.byteLength(row) + 1;
+    const overBudget = result.truncated || rendered + size + start.length + end.length > attemptBytes;
+    if (overBudget || holdsSecretShape(row) || scrubSecrets(row) !== row) {
+      // The reader succeeded but the prompt cannot deliver this result. Charge
+      // the read and record the refusal without a citable handle or absence.
+      const audit = audits.at(-1)!;
+      audit.status = overBudget ? "failed" : "denied";
+      audit.code = overBudget ? "budget_exhausted" : "denied_path";
+      audit.items = 0;
+      audit.handles = [];
+      delete audit.absentWorktreePath;
+      continue;
+    }
+    rendered += size;
+    rows.push(row);
+  }
+  const text = start + rows.join(",") + end;
+  return { audits, text, remaining: queryBytes - Math.max(bytes, Buffer.byteLength(text)) };
 }
 
 function matchesAnchor(audits: Audit[], anchor: Anchor, ref: string) {

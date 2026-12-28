@@ -37,8 +37,37 @@ run.
 
 A repository needs setup when its default branch has no `AGENTS.md` or no
 `.agents/memory/MEMORY.md` (the [memory index](repository-memory.md#the-convention)). The facts
-file, `.agents/repo-facts.json`, is not read: checking facts and their age belongs to an
-organization's own override.
+file, `.agents/repo-facts.json`, is not read: the check never looks at facts or their age.
+
+**Setup no longer proposes flat facts.** The setup skill used to ask the person to confirm a flat
+facts file and write `.agents/repo-facts.json`. That step is retired, with no flag, and the
+removal takes effect for every user when it merges. Setup now writes `AGENTS.md` files, the
+patterns the person chooses and the memory index, and, only when [the guidance
+review](#the-setup-check) runs, `.agents/guidance-decisions.json`. It writes nothing else. A file it does not write,
+such as an existing `.agents/repo-facts.json`, is left byte for byte and never reported as a
+conflict. What stays and what goes:
+
+- The `repository-files` gatherer's `facts` option and `parseFacts` still read an existing flat
+  facts file, and the gatherer can supply those facts to `route_skills`, so a repository whose
+  gatherer is configured for it keeps the routing input it had.
+- Setup no longer creates the file. Whether flat facts reach skill routing for a repository
+  depends on configuration, not on setup: a registered `repository-files` gatherer whose `facts`
+  option names a file that exists in the worktree and parses as flat facts (the conventional name
+  is `.agents/repo-facts.json`), and a router that is switched on. Setup does not change that
+  configuration, and a repository set up from now on has the conventional file only if someone
+  else adds it. That is the one routing-input change of the retirement.
+- The 45-day `verified_at` expiry that an earlier plan gave the facts file is retired. A timestamp
+  in an existing file expires nothing and seeds nothing.
+- The `facts-stale`, `no-repo-facts` and `repo-facts-invalid` reasons stay declared in
+  `REPO_SETUP_REASONS`, which is append-only, and are not produced.
+
+**The guidance review.** When the `guidance-matching` preview flag is on and a selector's manifest
+opts in, the setup skill adds one step: it reviews which shared guidance the repository belongs
+to and saves the answers in `.agents/guidance-decisions.json`, a file of its own beside the flat
+facts file. With either switch off, or outside Mission Control, setup runs only its generic steps
+and never mentions the review. The setup check above and its previous-run pull request detection are unchanged: the new file is
+not part of "needs setup" and is not one of the files that mark a pull request as a setup run. See
+[Guidance matching](task-shaping.md#guidance-matching).
 
 1. **A checkout?** A plain directory and a bare repository are `not-applicable` with
    `not-a-checkout`; a git that never answers is `not-applicable` with `unknown`. Neither ever
@@ -290,8 +319,8 @@ removal, emits `repo_setup_changed` for its repository (`src/server/repo-setup/t
 `src/shared/repo-setup.ts` is browser safe and changes only additively, each change in its own
 `contract:` commit:
 
-- `REPO_SETUP_FLAG_ID`, `REPO_SETUP_REASONS` (append-only; the three facts reasons are declared
-  but never produced here), `REPO_SETUP_CHOICES`, `REPO_SETUP_QUIET_MS`, `REPO_SETUP_PR_MARKER`
+- `REPO_SETUP_FLAG_ID`, `REPO_SETUP_REASONS` (append-only; the three facts reasons `facts-stale`, `no-repo-facts` and
+  `repo-facts-invalid` stay declared and are not produced), `REPO_SETUP_CHOICES`, `REPO_SETUP_QUIET_MS`, `REPO_SETUP_PR_MARKER`
   and `REPO_SETUP_TASK_LABEL`.
 - The schemas: the check, the view, the choice request and answer, the refusal shape for 409 and
   503 (`not-applicable`, `set-up`, `open-pr`, `no-commits`, `unavailable`), the never list, the

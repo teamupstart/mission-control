@@ -4,18 +4,19 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Bug Fix Inspector](residents.md#built-in-residents),
 **Headless mode** (`headless-mode`), [Task shaping](task-shaping.md),
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
+[Guidance matching](task-shaping.md#guidance-matching) (`guidance-matching`),
 [Resident standing instructions](skills-and-settings.md#standing-instructions) (`resident-standing-instructions`),
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
 [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview) (`voice-conversation`),
 [Independent voice surface placement](voice.md#independent-voice-surface-placement-preview) (`voice-surface-placement`, opt-in),
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`),
 [Workflow attention](workflows.md#workflow-attention-preview) (`workflow-inbox-cards`),
-[Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`),
 [Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
-[Background service](background-service.md#the-preview-flag) (`background-service`),
 [Herdr Desktop](harnesses-and-terminals.md#herdr-desktop) (`herdr-desktop`, opt-in),
 [Remote Control](sessions.md#remote-control) (`remote-control`),
-[Work streams](#work-streams) (`work-streams`) and
+[Work streams](#work-streams) (`work-streams`),
+[Simpler Worktrees settings](worktrees-and-checks.md#simpler-worktrees-settings-preview) (`worktrees-split-view`),
+[Inbox settings hub](attention-and-alerts.md#focused-inbox) (`inbox-settings-hub`) and
 [Copy button on code blocks](ui.md#copy-button-on-code-blocks-preview) (`code-block-copy`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Relayed Goal amendments](sessions.md#confirming-a-relayed-goal-amendment) (`relayed-goal-amendments`),
@@ -49,6 +50,9 @@ The inbox flags [Inbox in the title bar](attention-and-alerts.md#inbox-in-the-ti
 [Inbox file previews](attention-and-alerts.md) (`inbox-file-previews`),
 [Did not start in the inbox](attention-and-alerts.md#did-not-start) (`inbox-launch-failures`) and
 **Direct decision answers** (`inbox-direct-answers`) are on by default.
+So are [Focused Inbox](attention-and-alerts.md#focused-inbox) (`focused-inbox`) and
+[Scout reports in Inbox](archives.md#send-a-scout-to-inbox) (`inbox-scout-reports`). See
+[Focused Inbox and Scout reports on by default](#focused-inbox-and-scout-reports-on-by-default).
 The workflow flags [Live review for ensemble winners](ensembles.md#the-workflow-handoff) (`ensemble-live-review`),
 [Workflow decision recording](workflows.md#operator-decision-cutoff) (`workflow-decision-recording`),
 [Workflow recovery from sessions](workflows.md#recovery-from-a-session) (`workflow-session-recovery`),
@@ -205,10 +209,23 @@ section.
 [Worktree cleanup recovery](worktrees-and-checks.md#cleanup-recovery-preview)
 (`worktree-cleanup-recovery`) starts off. It requires **Automatic worktree cleanup**.
 Turn it on to inspect outstanding cases, dismiss them individually and reopen them in
-Worktrees. The daemon disables direct Inbox cleanup while this preview is active.
+Worktrees. A completed task with a single verified pool slot or one-off Git worktree
+can offer one-click Save and Delete. The older bulk cleanup route stays disabled.
 It also enables reviewed record repair and [archive recovery](archives.md#recovering-a-missing-submission).
 Turning it off restores the earlier Inbox controls and keeps case decisions, history
-and holds for missing submissions. Unused review tokens expire immediately.
+and holds for missing submissions. Turning off either gate invalidates unused
+review tokens and stops pending ordinary retries. Turning it back on preserves
+the old outcomes without scheduling new checks.
+
+Before wider rollout, count refusals of the original Inbox cleanup route in
+`mission.action.result` events with action `worktree.inbox_cleanup` and outcome
+`refused` where telemetry is enabled. Retry controls are excluded. In
+**Worktrees → Cleanup history**, count targets marked uncertain or out of retries
+in the retained receipts. Check **Cleanup cases** for outstanding repairs.
+There is no aggregate repeat-alert metric. Verify that a dismissed case stays
+quiet through a recheck and restart. Roll back on an unexpected target, repeated
+force, false success or renewed alert for an unchanged dismissed case.
+Keep the receipt and uncertainty guards.
 
 ## Automatic worktree cleanup
 
@@ -273,7 +290,7 @@ in every open window, with no Save button or restart. A refused write rolls back
 inline error. Preview features are off until enabled individually or through the master switch.
 With no preview declared the panel shows its empty state instead of a list.
 
-**Headless mode** (`headless-mode`) enables the Claude Code session control preview. It ships off
+**Headless mode** (`headless-mode`) enables Claude Code session control and lets you install the [background service](background-service.md#the-preview-flag) with separate consent. Disabling the flag stops and unregisters both service jobs. It ships off
 until chosen. [Setup and doctor](headless-mode.md) enable the flag, install the mod, and report
 problems. `mctl setup --off` disables the flag without uninstalling the mod. With it off, every
 `/dispatch/*` route answers 404 and the `home-dispatch-v1` health capability is absent. While it is on, its row
@@ -511,6 +528,21 @@ no migration: resolution reads the new stage.
   recording** only make a control available. Nothing runs until the operator uses it, and a Live
   handoff still needs Live delivery and **Workflows act** trust.
 
+### Focused Inbox and Scout reports on by default
+
+In December 2026 the operator moved [Focused Inbox](#focused-inbox) (`focused-inbox`) and
+**Scout reports in Inbox** (`inbox-scout-reports`) to `default-on`. Each keeps its flag and its off
+switch under **Settings > Feature flags > Advanced**, and only the operator can change either one.
+There is no migration: resolution reads the new stage. An install that never chose gets both on the
+first start after the upgrade. An explicit off stays off.
+
+- **Automatic summaries can spend model usage.** Focused Inbox defaults
+  `ui.inbox.automaticSummaries` to on, so eligible unread Replies in one conversation are sent to
+  that conversation's verified original provider to be summarized. Only Replies filed after the
+  activation are eligible. Opt out in **Settings > Inbox**, or switch Focused Inbox off.
+- **New sessions** receive Report writing guidance that matches **Written detail**.
+- **Scout sessions** can pass `sendToInbox: true`. Nothing is posted unless a session asks.
+
 ### Recorded exception: 23 previews retired without a default-on release
 
 In December 2026 the operator retired 23 previews straight from `preview`, without a
@@ -687,10 +719,12 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `session-scoped-skills` | default-on | The private per-session skill folder for Claude, Codex, Pi and Gemini sessions Mission Control launches or resumes: Claude's `--add-dir` on terminal launch and resume and `additionalDirectories` on SDK launch, relaunch and restore, with the one-time Claude folder-trust record for the folder root; Codex's `skills/extraRoots/set` call on SDK launch and restore, and its private `CODEX_HOME` on terminal launch and resume; Pi's `--skill` on terminal launch and resume and `additionalSkillPaths` on SDK launch; Antigravity's private `--gemini-dir` with a real `skills` folder; the required-skill gate's per-session answer; the removal of Mission Control's links from the global skills folders of every harness with per-session delivery, with the one-time attention-inbox notice; and the Settings > Skills switch that writes them back. Off, no folder is made, the global links are written as before, and launches and gates are unchanged; a running session keeps the folder it started with. Not gated: updating and sweeping folders that already exist | [Session-scoped skills](skills-and-settings.md#session-scoped-skills) |
 | `leftover-checkouts` | default-on | The Leftover checkouts group in Settings > Worktrees, `leftovers` in `GET /api/worktrees` and `GET /api/worktrees/leftovers`, the `removeLeftovers`, `pruneRegistrations` and `removeEmptyOrdinals` previews and their execution, a pool's **Remove N empty folders**, and Storage's link to the group. Listing reads only. Manual removal requires Preview and then Execute, which rechecks owners, occupancy and Git state. Off, the group, the pool control and the link are hidden, the route answers 404, and the server refuses manual previews and executions. Automatic worktree cleanup is unchanged | [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts) |
 | `managed-session-completion` | default-on | Enrolling new and observed sessions in managed work episodes, the Board's Session history with Resume and Complete, Complete in place of Kill for an enrolled session, recovery diffs and guarded checkout return for ended episodes. Off, no new episode is enrolled and Kill is offered as before; enrolled episodes and their return obligations are kept and still processed | [Managed session completion](#managed-session-completion) |
+| `focused-inbox` | default-on | Inbox volume controls and **Written detail** in Settings > Inbox, the Inbox header's settings button, written previews for Replies and Reports, verified speech delivery and held replay, conversation grouping and linked Reports, automatic summaries, and Report writing guidance for new sessions. Off, the Inbox, its settings and new-session guidance are as they were, and saved preferences and filed Replies are kept | [Focused Inbox](attention-and-alerts.md#focused-inbox) |
+| `inbox-scout-reports` | default-on | `sendToInbox` on `submit_scout_artifacts`, and the inline and expanded document and evidence readers on Inbox reports. Off, an opted-in submission is refused, the previews are hidden and read state is kept | [Send a scout to Inbox](archives.md#send-a-scout-to-inbox) |
 | `inbox-direct-answers` | default-on | Multiline direct free-form answer/context textarea on every `request_input` choice and individual plan decision, plus stacked actions on free-text `request_input` cards. Off, choice questions keep their option-only controls and draft text stays intact | [Feature flags](#feature-flags) |
 | `storage-ledger` | default-on | Persists allocated storage usage and full-check schedules across daemon restarts. Off, measurement runs walk-only without reading or updating the ledger | [Saved usage and walk history](storage.md#saved-usage-and-walk-history) |
 | `relayed-goal-amendments` | default-on | Exposes a running implementation session's resolved Goal to verified controllers and lets them propose Goal amendments confirmed in the attention inbox. Off, `read_sessions` omits `goal` and `propose_goal_amendment` is refused | [Confirming a relayed Goal amendment](sessions.md#confirming-a-relayed-goal-amendment) |
-| `worktree-cleanup-recovery` | preview | Per-case inspection and dismissal in Inbox and reopening in Worktrees. Requires automatic worktree cleanup. | [Cleanup recovery preview](worktrees-and-checks.md#cleanup-recovery-preview) |
+| `worktree-cleanup-recovery` | preview | Inspect, dismiss, save or delete eligible checkouts in Inbox. Reopen cases in Worktrees. Requires automatic worktree cleanup. | [Cleanup recovery preview](worktrees-and-checks.md#cleanup-recovery-preview) |
 | `automatic-worktree-cleanup` | default-on | The background sweep that runs after every task worktree retention pass and when a task ends, over finished task checkouts, pool slot leases, check worktrees and leftover folders and registrations; moving leftovers into the holding area and purging it after **Keep removed leftovers**; Settings > Worktrees > **Automatic cleanup** with **Run now** and **Restore**; `automaticCleanup` in `GET /api/worktrees`, `POST /api/worktrees/automatic-cleanup/run` and `POST /api/worktrees/automatic-cleanup/held/:id/restore`; the independent retention pause under **Task worktree retention**, the settings keys `worktrees.automaticCleanup.mode`, `.holdDays`, `.pauseRetention` and the read-only `.summary`; the inbox notice; retention's removal of a disposable checkout going to the holding area instead; and a running task whose session is provably gone being settled so retention can return its slot. Off, no sweep runs, the group, keys and routes are gone (404), retention removes checkouts as it always has, and held items stay restorable once it is on again. Not gated: the [checkout use rule](worktrees-and-checks.md#task-worktree-retention) that stopped ancestor folders holding every checkout | [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup) |
 | `pull-request-writing` | default-on | Personal pull request writing instructions editor in Settings > Skills, `/api/skills/pull-request-writing`, and writing selection at publication. Off, new drafts use shipped instructions while keeping any saved personal copy intact | [Edit the Pull Request skill](skills-and-settings.md#edit-the-pull-request-skill) |
 | `resident-loop-settings` | default-on | Exposes `residents.<profile-id>.loopSchedule` in `mission_settings` and applies saved schedule edits to running residents live. Off, schedule keys are hidden and running residents adopt edited hours on restart | [Resident loop settings](residents.md#resident-loop-settings) |
@@ -707,6 +741,7 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `github-kind-mapping-editor` | preview | The **Advanced** GitHub label mapping editor in Settings > Task sources. Sources continue using their saved mappings when the editor is hidden. | [GitHub label mapping](dispatch-and-backlog.md#task-kind-from-a-github-label) |
 | `task-shaping` | preview | `/api/shaping` and `/api/shaping/test`, the shaping engine, the Settings > Task shaping category, and the `shaping_config` event and snapshot field | [Task shaping](task-shaping.md) |
 | `shaper-sign-in` | preview | Whether a remote shaper whose server carries the `auth` marker may be called, the sign-in routes (`/api/shaping/sign-in`, its callback and `/api/shaping/sign-out`), `signIns` in `GET /api/shaping`, and the `shaping_sign_ins` event and snapshot field. Together with `task-shaping` it also gates Setup's Sign-ins family and the sign-in lapse banner. While it is off such a shaper is `unavailable` and is not called; while it is on it is still `unavailable` until calls use the sign-in in a later release. The schema accepts the marker either way, so a marked shaper is always a known shaper | [A shaper that signs in](task-shaping.md#a-shaper-that-signs-in) |
+| `guidance-matching` | preview | Setup's review of which shared guidance a repository matches: the `guidance_setup_read` and `guidance_setup_save` tools and their routes, and the evidence collector's Gather entry. Needs `task-shaping` and a selector whose manifest sets `guidanceMatching.enabled`; with either switch off the tools answer one plain sentence and nothing is read. Saved choices are not applied at launch while it is off, and `.agents/guidance-decisions.json` is kept either way | [Guidance matching](task-shaping.md#guidance-matching) |
 | `resident-card-names` | default-on | The Resident name with call sign checkboxes in Settings > Display and the profile name they add to a resident's Board card beside its call sign. Off, the card shows the call sign alone and the stored styles are kept | [Residents](residents.md#finding-a-resident) |
 | `workflow-persona-model-fallback` | default-on | Continue a workflow Persona review on Codex after Claude account usage exhaustion, including eligible blocked submissions | [Workflows](workflows.md) |
 | `resident-model-fallback` | default-on | The fallback harness, model and effort in the resident profile editor, the launch-time move to the fallback when the primary harness is missing or signed out, and the mid-run move when the primary reports usage exhaustion. Off, a stored fallback is kept but ignored at launch and turn end; a run already on its fallback keeps its chip and still returns to its primary | [Residents](residents.md#model-fallback) |
@@ -726,7 +761,9 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `foreman-workflow-auto-submit` | preview | The inbox **Stuck** row for a session whose bound Foreman Complete workflow has not started after finished work, with **Submit now** or **Accept intent and start workflow**, the same cause on the binding chip, one `stuck` alert per intent episode, Foreman's one continuation and automatic start after a countdown with **Hold** (under the **Auto-submit idle bound workflows** setting), and `GET /api/workflow-unstarted` and `POST /api/sessions/:id/workflow-unstarted/submit`, `/accept-and-start`, `/hold` and `/claim`. Off, no row, chip cause, continuation or automatic start happens and the routes answer 404. Not gated: the `workflow_auto_submit` column, and the `bindingPending` mark Foreman records on an artifact-only retire | [When a bound workflow has not started](workflows.md#when-a-bound-workflow-has-not-started) |
 | `remote-control` | preview | Remote Control for running Claude sessions: the Agent SDK session header's **Remote Control** switch, its confirmation and band, the board card's **Remote** mark, the terminal session's **Send /remote-control**, `POST /api/sessions/:id/remote-control` and `/remote-control/terminal`, and re-enabling on every relaunch. For residents it also gates the profile editor's **Remote Control on while running** checkbox and its save confirmation, the enable as a resident run starts (and the replacement run's reattach on a restart), and the read-only `residents.remoteControl.onWhileRunning` setting key. Off, no control is drawn, both routes answer 404, a stored Remote Control is inert on relaunch, the checkbox is not drawn, the setting key is not offered, and a profile stored with it on launches its runs without Remote Control. Not gated: the four `sdk_sessions.remote_control_*` columns, and the `ResidentProfileRevision.remoteControl.onWhileRunning` profile field with its save checks (Claude Code residents only; only the dashboard may turn it on) | [Remote Control](sessions.md#remote-control), [resident Remote Control](residents.md#remote-control) |
 | `code-block-copy` | preview | The Copy button in the top-right corner of every fenced code block in the conversation, plans and reports. Files preview never draws it. Off, the blocks are exactly what they were | [UI](ui.md#copy-button-on-code-blocks-preview) |
+| `worktrees-split-view` | preview | Splits **Settings > Worktrees** into Repositories, Cleanup and Settings tabs, with repository search and plain-language actions. What each action does is unchanged. Off, the page is the single scroll it was | [Simpler Worktrees settings](worktrees-and-checks.md#simpler-worktrees-settings-preview) |
 | `display-settings-hub` | default-on | Organizes **Settings > Display** into a six-card overview hub with drill-in sub-panels | [Layout (console or board in Settings)](ui.md#layout-console-or-board-in-settings) |
+| `inbox-settings-hub` | preview | Splits **Settings > Inbox** into an overview of cards that show current values and up to four pages. Setting keys, saved values, search and links are unchanged. Needs `focused-inbox`. Off, the page is the single scroll it was | [Focused Inbox](attention-and-alerts.md#focused-inbox) |
 
 Before making the stage ledger default-on, compare the same command timeout and judge provider
 error across the dashboard, registered pane and session tool. Inspect the redacted receipts,
@@ -755,11 +792,12 @@ the tabs, and the list and pane stacking below 800 px.
 **to answer**, Continue reaching the agent, Mark done opening the Complete dialog, the row leaving when the session works,
 Dismiss holding across a reload, and a queue-only row without Mark done.
 `e2e/specs/inbox-default-on.spec.ts` checks the inbox flags' shipped default: an untouched install
-has the Inbox mark, <kbd>i</kbd> and Settings > Inbox, Advanced lists the three on, an off reaches a
+has the Inbox mark, <kbd>i</kbd> and Settings > Inbox with the Focused Inbox controls, Advanced lists
+the five on (including Focused Inbox and Scout reports in Inbox), an off reaches a
 second window without a reload, and an upgraded install keeps reports out of the inbox.
 `test/inbox-flags-default-on.test.ts` and `test/workflow-flags-default-on.test.ts` check that an
-untouched install resolves each of the nine flags on and an explicit off resolves off, with or
-without Enable all. The e2e `daemon` fixture seeds an off for the three inbox flags so older
+untouched install resolves each of those flags, Focused Inbox and Scout reports on and an explicit
+off resolves off, with or without Enable all. The e2e `daemon` fixture seeds an off for five inbox flags so older
 specs keep the title bar they were written against; see [e2e/README.md](../e2e/README.md).
 `e2e/specs/inbox-rules.spec.ts` checks the `inbox-title-bar` flag: a category turned off leaving the list and its counts, a Stuck row snoozed onto Snoozed, coming back on its own and through **Show now**, a Stuck rule dismissed for good, and a report dismissed with its replacements. `e2e/specs/inbox-title-bar.spec.ts` checks the Inbox mark, its figures and held state, the bubbles against the Board's columns, the <kbd>i</kbd> key and its stand-downs, focus on open and close, and every route into an ask.
 `e2e/specs/task-shaping-settings.spec.ts` covers its Settings category, which follows the flag
@@ -819,8 +857,8 @@ stays off. Enable all and Alpha updates no longer decide it; as for every flag u
 only Enable all's **Turn them on too** clears a stored off. A session that is already
 running enrolls the next time the daemon observes it, with no restart, and an enrolled session
 offers Complete in place of Kill. Turn it off under **Settings > Feature flags > Advanced**.
-Residents are the exception: they ship nothing, so Mission Control reopens or relaunches them itself
-([after an unexpected exit](residents.md#after-an-unexpected-exit)) rather than leaving them in Session history.
+Residents are the exception: they ship nothing, so Mission Control reopens, relaunches or ends them itself
+([after an unexpected exit](residents.md#after-an-unexpected-exit)) and never offers Resume or Complete. Session history lists a resident only while it owns a checkout.
 The history API includes every recoverable episode and pending shutdown, plus the 50 most recent verified shutdowns.
 The Board shows an episode while it can be resumed or completed, shutdown or launch confirmation is pending, a checkout still needs to be returned, or an unexpired recovery diff still needs to be restored. The column disappears when the last item resolves. A history read error stays visible while the Board retries.
 The original conversation and directory grants, including directories attached when a standalone session gains a task, must still be verifiable before Resume.
@@ -906,10 +944,9 @@ Coverage lives in the storage ledger and usage unit tests and the Storage browse
 
 ## Focused Inbox
 
-[Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is an ordinary
-preview that starts off. Turn it on in **Settings > Feature flags** with **Focused Inbox** or
-**Enable all feature flags** (unless switched off individually). Only the operator can toggle it
-because enabling it appends writing-style guidance to new sessions' `post_report` tool
+[Focused Inbox](attention-and-alerts.md#focused-inbox) (`focused-inbox`) is on by default.
+Switch it off under **Settings > Feature flags > Advanced**. Only the operator can toggle it
+because having it on appends writing-style guidance to new sessions' `post_report` tool
 description. Turning it off restores legacy request markers and legacy Report substitution for new
 work (while the shared `spoken_reply` tool description and `covers` field guidance stay updated),
 fences in-flight held-playback callbacks, and clears persisted held proofs without deleting

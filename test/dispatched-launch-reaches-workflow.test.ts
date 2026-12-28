@@ -39,6 +39,8 @@ const home = tempDir("mission-dispatched-launch-workflow-");
 process.env.MISSION_HOME = home;
 process.env.MISSION_GOAL_POLL_MS = "10";
 process.env.MISSION_GOAL_REFRESH_MS = "0";
+// The final checkout check before a handoff has a 500 ms budget, which a busy machine can spend on Git alone.
+process.env.MISSION_PUBLICATION_REVISION_BUDGET_MS = "30000";
 after(() => {
   closeDb();
   rmSync(home, { recursive: true, force: true });
@@ -1899,6 +1901,10 @@ for (const boundary of [
   ...receiptExcludedCheckouts,
 ] as const) {
   test(`registered 18-item packet at the 1:3 to 1:4 continuation: ${boundary}`, async (t) => {
+    // The checkout digest gives up after 5 s of wall clock, and the packet then reads as unverifiable.
+    // These cases are about what Foreman does with the packet, not how fast a loaded machine hashes it.
+    const abortAfter = AbortSignal.timeout.bind(AbortSignal);
+    t.mock.method(AbortSignal, "timeout", (ms: number) => abortAfter(ms === 5_000 ? 60_000 : ms));
     const repo = mkdtempSync(join(home, "packet-"));
     const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args]);
     git("init", "-q");
@@ -1972,7 +1978,7 @@ for (const boundary of [
     const stop = startGoalRefiner(d.registry);
     t.after(stop);
     async function waitForRevision(n: number) {
-      const deadline = Date.now() + 5000;
+      const deadline = Date.now() + 60_000;
       while (d.registry.getGoal(d.sessionId)?.resolvedPromptRevision !== n && Date.now() < deadline) await delay(10);
       assert.equal(d.registry.getGoal(d.sessionId)?.resolvedPromptRevision, n);
     }

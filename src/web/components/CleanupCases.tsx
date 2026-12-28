@@ -37,7 +37,7 @@ export function CleanupDetails({ issue }: { issue: WorktreeCleanupIssue }) {
   </div>;
 }
 
-export function CleanupCases() {
+export function CleanupCases({ note = "Dismissal only hides a case from Inbox. Files, leases and archive obligations stay unchanged." }: { note?: string }) {
   const state = useContext(CleanupContext);
   const [offset, setOffset] = useState(0);
   const [page, setPage] = useState<Awaited<ReturnType<typeof api.cleanupCases>>>();
@@ -70,7 +70,7 @@ export function CleanupCases() {
   }
   return <section className="wt-group" aria-label="Cleanup cases">
     <h3>Cleanup cases ({state.totalCases})</h3>
-    <p className="wt-group-note">Dismissal only hides a case from Inbox. Files, leases and archive obligations stay unchanged.</p>
+    <p className="wt-group-note">{note}</p>
     {error && <p role="alert">{error}</p>}
     {page === null && <p role="alert">Couldn’t load cleanup cases.</p>}
     {page?.issues.map(issue => {

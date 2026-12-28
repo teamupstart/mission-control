@@ -66,6 +66,7 @@ const { CheckLeaseManager } = await import("../src/server/workflows/check-lease.
 const { getHarnessesConfig, setHarnessesConfig } = await import("../src/server/harnesses.ts");
 const { getForemanConfig, setForemanConfig } = await import("../src/server/foreman/config.ts");
 const { getInspectorConfig } = await import("../src/server/inspector/config.ts");
+const { getLlmConfig } = await import("../src/server/llm/config.ts");
 const { getShippingConfig, setShippingConfig } = await import("../src/server/shipping/config.ts");
 const { getCostConfig, setCostConfig } = await import("../src/server/cost.ts");
 const { launcherPromptSetting, shouldOfferLauncher } = await import("../src/server/home-dispatch/launcher.ts");
@@ -368,9 +369,9 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       const names = small.map(tool => tool.name);
       // Preserve the original stdio surface alongside the settings and spoken reply operations.
       const existing = names.filter(name => name !== "mission_settings" && name !== "spoken_reply").sort();
-      // Changes only when a tool is added to or removed from the stdio surface (last added list_work_streams).
+      // Update the fingerprint when the stdio tool inventory changes.
       assert.equal(createHash("sha256").update(existing.join("\n")).digest("hex"),
-        "c32c4add99962f70683e0cda6fa3c68841e47d80b4c3cb517dcc0216629fbde2");
+        "ec116721106c619e4d2e4ea7ddb987b982cd10b40fdf2369a5e3d3a2435f6687");
       assert.equal(names.length, existing.length + 2);
       assert.deepEqual(await call(claude, { operation: "find", query: "synthetic preference" }), {
         ok: true, operation: "find", matches: [{ key: "fixture.synthetic", access: "read-write", label: "Synthetic preference" }],
@@ -1388,6 +1389,26 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     });
     assert.deepEqual(worktrees.store.pool(pool.id), pool);
     assert.equal(invalidations, 1);
+  });
+
+  await t.test("voice routing model is offered while voice is on and can be saved and cleared", async () => {
+    const key = "llm.models.voice-routing";
+    applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: false });
+    try {
+      await call(claude, { ...get, key }, "unknown_key");
+      applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+      assert.deepEqual(await call(claude, { ...get, key }), { ok: true, operation: "get", key, value: null, type: "null" });
+      assert.deepEqual(await call(claude, { ...set, key, value: "claude-sonnet-5" }), {
+        ok: true, operation: "set", key, value: "claude-sonnet-5",
+      });
+      assert.equal(getLlmConfig().models["voice-routing"], "claude-sonnet-5");
+      assert.deepEqual(await call(claude, { ...set, key, value: "" }), {
+        ok: true, operation: "set", key, value: "",
+      });
+      assert.equal(getLlmConfig().models["voice-routing"], "");
+    } finally {
+      applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+    }
   });
 
   await t.test("an advisor model override can be saved and cleared without changing its neighbors", async () => {

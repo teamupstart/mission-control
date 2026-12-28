@@ -40,6 +40,19 @@ test("/api/health reports ok, service, the package.json version, and pid", async
   assert.equal(body.pid, process.pid);
 });
 
+test("/api/health says a daemon the desktop app did not start cannot confirm a workflow decision", async () => {
+  // This process has no `process.parentPort`, as the background service's daemon has none.
+  assert.equal(process.parentPort, undefined);
+  const res = await app.request("/api/health", { headers: { host: "127.0.0.1:7317" } });
+  assert.equal(((await res.json()) as { workflowDecisionChannel: boolean }).workflowDecisionChannel, false);
+});
+
+test("/api/health says a daemon with a desktop authorizer can confirm a workflow decision", async () => {
+  const linked = buildApp({ registry, reviews, tasks, queues, authorizeWorkflowDecision: async () => true });
+  const res = await linked.request("/api/health", { headers: { host: "127.0.0.1:7317" } });
+  assert.equal(((await res.json()) as { workflowDecisionChannel: boolean }).workflowDecisionChannel, true);
+});
+
 test("the loopback guard rejects a non-loopback Host (DNS-rebinding defense)", async () => {
   const res = await app.request("/api/health", { headers: { host: "evil.example.com" } });
   assert.equal(res.status, 403);

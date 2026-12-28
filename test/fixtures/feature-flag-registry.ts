@@ -33,13 +33,13 @@ export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
 export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
 export const GEMINI_INTEGRATION_FLAG_ID = "gemini-integration" as const;
 export const GITHUB_KIND_MAPPING_EDITOR_FLAG_ID = "github-kind-mapping-editor" as const;
+export const GUIDANCE_MATCHING_FLAG_ID = "guidance-matching" as const;
 export const TASK_SOURCE_SYNC_REVIEW_FLAG_ID = "task-source-sync-review" as const;
 export const HERDR_DESKTOP_FLAG_ID = "herdr-desktop" as const;
 export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" as const;
 export const WORKTREE_CLEANUP_RECOVERY_FLAG_ID = "worktree-cleanup-recovery" as const;
-export const BACKGROUND_SERVICE_FLAG_ID = "background-service" as const;
 export const PULL_REQUEST_WRITING_FLAG_ID = "pull-request-writing" as const;
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const COPILOT_FLAG_ID = "copilot" as const;
@@ -49,13 +49,15 @@ export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
 export const REPOSITORY_CLONE_FLAG_ID = "repository-clone" as const;
 export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source" as const;
 export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
+export const INBOX_SETTINGS_HUB_FLAG_ID = "inbox-settings-hub" as const;
 export const REMOTE_CONTROL_FLAG_ID = "remote-control" as const;
 export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_MCP_AUTHORING_FLAG_ID = "workflow-mcp-authoring" as const;
 export const WORK_STREAMS_FLAG_ID = "work-streams" as const;
+export const WORKTREES_SPLIT_VIEW_FLAG_ID = "worktrees-split-view" as const;
 
 // Replaces only the registry module in reader tests.
 export const FEATURE_FLAGS = [
   { id: "fixture-preview", label: "Fixture preview", description: "Reader test fixture", stage: "preview", keywords: [] },
 ] as const satisfies readonly FeatureFlagDefinition[];
-export const RETIRED_FEATURE_FLAG_IDS = [] as const;
+export const RETIRED_FEATURE_FLAG_IDS = ["background-service"] as const;

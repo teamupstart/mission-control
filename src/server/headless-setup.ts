@@ -135,7 +135,7 @@ export const APP_KNOWN_CHECKS: ReadonlySet<string> = new Set(["daemon", "flag", 
 
 function checkRow(check: DoctorCheck): HeadlessReadinessRow {
   // The LaunchAgent is optional, so its check only warns, but "not installed" is a settled fact, not an unconfirmed one: the row is missing.
-  const state = check.status === "ok" ? "ok" : check.status === "warn" && check.name !== "foreman-launch-agent" ? "unknown" : "missing";
+  const state = check.status === "ok" ? "ok" : check.status === "warn" && (check.unverified || check.name !== "foreman-launch-agent") ? "unknown" : "missing";
   const label = CHECK_LABELS[check.name] ?? check.name;
   if (state === "ok") return { id: check.name, label, state, detail: oneLine(check.message), fix: { kind: "none" } };
   // A check that could not run says to fix another one first; running the mod step would not help.

@@ -839,6 +839,28 @@ test("a clean agent is reset onto origin's default branch and released from its 
   assert.equal(r.getTask("t1")?.status, "backlog");
 });
 
+test("a handed-over task starts on its own branch, and a main checkout stays on its default one", async () => {
+  for (const detached of [true, false]) {
+    const { r, tasks, sessionId, clone } = setupInRepo(`mission-assign-branch-${detached}-`);
+    r.upsertTask(mkTask({ repoRoot: clone, title: "Fix the thing" }));
+    let typedOn = "";
+    const res = await tasks.assign("t1", sessionId, {
+      paneReady,
+      reset: async () => {
+        if (detached) gitIn(clone, "checkout", "-q", "--detach");
+        return { ...(await cleanReset()), root: clone, detached };
+      },
+      inject: async () => {
+        typedOn = gitIn(clone, "rev-parse", "--abbrev-ref", "HEAD");
+        return { ok: true, pasted: true, submitVerified: true };
+      },
+    });
+    assert.equal(res.ok, true, res.ok ? "" : res.error);
+    assert.equal(typedOn, detached ? "harness/fix-the-thing-t1" : "main", "the branch exists before the agent reads its prompt");
+    assert.equal(gitIn(clone, "rev-parse", "HEAD"), gitIn(clone, "rev-parse", "origin/main"));
+  }
+});
+
 test("assignment does not type before reset identity proof arrives", async () => {
   const { r, tasks, sessionId, clone } = setupInRepo("mission-assign-identity-proof-");
   r.upsertTask(mkTask({ repoRoot: clone }));
@@ -983,6 +1005,25 @@ test("a clean, queue-less agent takes the drop with no confirmation at all", asy
   assert.equal(res.ok, true, res.error);
   assert.equal(res.resetConfirm, undefined);
   assert.equal(r.getTask("t1")?.status, "running");
+});
+
+test("an unused starting branch is nothing to lose, and one holding commits is asked about", async () => {
+  for (const worked of [false, true]) {
+    const { r, tasks, sessionId, clone } = setupInRepo(`mission-assign-starting-${worked}-`);
+    gitIn(clone, "checkout", "-qb", "harness/earlier-task-abc123");
+    if (worked) {
+      gitIn(clone, "commit", "-q", "--allow-empty", "-m", "shipped");
+      gitIn(clone, "push", "-q", "origin", "HEAD");
+    }
+    r.upsertTask(mkTask({ repoRoot: clone }));
+    const res = await tasks.assign("t1", sessionId, {
+      paneReady,
+      reset: cleanReset,
+      inject: async () => ({ ok: true, pasted: true, submitVerified: true }),
+    });
+    assert.equal(res.ok, !worked, res.error ?? "");
+    assert.equal(res.resetConfirm?.branch, worked ? "harness/earlier-task-abc123" : undefined);
+  }
 });
 
 const PLAN_DECISIONS = [{ id: "q", question: "Which linter?", options: [{ id: "a", label: "biome" }, { id: "b", label: "eslint" }] }];

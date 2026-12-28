@@ -19,6 +19,19 @@ import { refuseCheckoutDestination, stageMod } from "../src/server/mod-stage.ts"
 import { createFakeClaude, createFakeDaemon, type FakeClaude, type FakeDaemon } from "./helpers/home-dispatch-fakes.ts";
 import { tempDir } from "./temp-root.mjs";
 
+// The setup --off fixtures model a Mac without installed jobs. An unavailable
+// launchctl would instead exercise the unverified-removal path.
+if (process.platform === "darwin") {
+  const previous = process.env.MISSION_LAUNCHCTL_BIN;
+  const fake = join(tempDir("setup-launchd-"), "launchctl");
+  writeFileSync(fake, '#!/bin/sh\n[ "$1" = print ] && exit 113\nexit 1\n', { mode: 0o700 });
+  process.env.MISSION_LAUNCHCTL_BIN = fake;
+  test.after(() => {
+    if (previous === undefined) delete process.env.MISSION_LAUNCHCTL_BIN;
+    else process.env.MISSION_LAUNCHCTL_BIN = previous;
+  });
+}
+
 /** What setup installs by default: v2. */
 const MOD_ID = "mission-controller@mission-control";
 const V1_ID = "mission-control@mission-control";

@@ -260,6 +260,6 @@ test("choosing Inherit judges the model against the app-wide provider, not the o
   ).toHaveValue("");
   await expect(
     dashboard.getByRole("combobox", { name: "Goal model" }).getByRole("option").first(),
-  ).toHaveText(/Default - claude-haiku-4-5/);
+  ).toHaveText(/Default - claude-haiku-5-5/);
   await shoot(dashboard, "05-inherit-judged-against-app-wide");
 });

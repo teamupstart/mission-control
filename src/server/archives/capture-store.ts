@@ -184,6 +184,12 @@ export function captureSourceRepos({ repos, scope }: Pick<ArchiveCaptureJob, "re
   return scope ? repos.filter(repo => repo.slot === scope.slot) : repos;
 }
 
+/** Only a failed capture of this task's exact checkout can be retried by a row action. */
+export function retryableCheckoutCapture(job: ArchiveCaptureJob, taskId: string, path: string): boolean {
+  return job.kind === "checkout" && job.status === "failed" && !job.sourceUnavailable &&
+    job.taskId === taskId && !!job.scope?.files?.length && captureSourceRepos(job)[0]?.root === path;
+}
+
 /**
  * The operation key for one task work episode, and optionally for one unit of work inside it.
  *

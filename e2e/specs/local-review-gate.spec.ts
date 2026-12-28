@@ -31,9 +31,8 @@ import { expect, test } from "../fixtures/test.ts";
  * Stood in for: GitHub itself, by the scripted fake `gh`; the push goes to the fixture's local
  * origin.
  *
- * The action must read GitHub to seal the publication. Schedule the first Inspector review
- * after that capture, so the worker can see the completed action's ownership of this PR.
- * The worker still observes the head during backoff.
+ * The live case also lets an Inspector sweep run while the publishing turn is still open.
+ * The worker must observe the head and defer review while the action verifies publication.
  */
 test.use({ daemonEnv: { OPENAI_API_KEY: "fixture", MISSION_INSPECTOR_POLL_MS: "5000", MISSION_PR_POLL_MS: "3600000" } });
 
@@ -75,7 +74,8 @@ const prReads = (daemon: DaemonHandle) => ghCalls(daemon)
   .filter((argv) => argv.includes("graphql") && argv.some((arg) => arg === `number=${PR_NUMBER}`));
 
 const diffReads = (daemon: DaemonHandle) => ghCalls(daemon)
-  .filter((argv) => argv.some((arg) => arg === `repos/owner/repo/pulls/${PR_NUMBER}`));
+  .filter((argv) => argv.includes(`repos/owner/repo/pulls/${PR_NUMBER}`)
+    && argv.includes("Accept: application/vnd.github.v3.diff"));
 
 interface Ledger {
   key: string; headSha: string | null; reviewPosture: string | null; localReviewHeadSha?: string | null;
@@ -85,11 +85,13 @@ const ledger = async (daemon: DaemonHandle) =>
   (await api<Ledger[]>(daemon, "/api/inspector/prs")).find((row) => row.key === PR_KEY);
 
 /** Let the daemon observe the source branch before review and the PR after the push. */
-async function observeCheckout(daemon: DaemonHandle, sessionId: string, published = false): Promise<void> {
+async function observeCheckout(
+  daemon: DaemonHandle, sessionId: string, published = false, event: "Stop" | "PostToolUse" = "Stop",
+): Promise<void> {
   const token = readFileSync(join(daemon.home, "token"), "utf8").trim();
   const session = (await api<Array<{ id: string; agent: string; cwd: string; agentSessionId: string | null }>>(
     daemon, "/api/sessions")).find((item) => item.id === sessionId)!;
-  const response = await fetch(`${daemon.baseURL}/hooks/Stop`, {
+  const response = await fetch(`${daemon.baseURL}/hooks/${event}`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-harness-token": token },
     body: JSON.stringify({ agent: session.agent, sessionId: session.agentSessionId ?? sessionId, cwd: session.cwd,
@@ -104,6 +106,7 @@ async function observeCheckout(daemon: DaemonHandle, sessionId: string, publishe
  */
 async function reviewLocallyAndPublish(page: Page, daemon: DaemonHandle, options: {
   automatic?: boolean; mode: "live" | "dry-run"; mergeGrant?: boolean; localReview?: boolean;
+  reviewDuringPublishingTurn?: "deferred" | "github";
   /**
    * Arm YOLO mode in this repository (the merge grant, no soak) and report the head's CI as
    * `checks` to the merge gate.
@@ -209,9 +212,21 @@ async function reviewLocallyAndPublish(page: Page, daemon: DaemonHandle, options
 
   // The Local Inspector passes with repository access (or skips with Local review off), and
   // only then is the action reached.
-  await expect.poll(async () => (await detail()).attempts.find((a) => a.nodeId === "pull-request")?.state,
-    { timeout: 60_000 }).toBe("waiting");
-  const inspected = (await detail()).attempts.find((a) => a.nodeId === "inspect");
+  await expect.poll(async () => (await detail()).attempts.some((a) =>
+    (a.nodeId === "pull-request" && a.state === "waiting") || (a.nodeId === "inspect" && a.state === "error")),
+    { message: "the Pull Request action is reached or Local Inspector reports a failure", timeout: 60_000 }).toBe(true);
+  const setup = await detail();
+  const inspected = setup.attempts.find((a) => a.nodeId === "inspect");
+  if (inspected?.state === "error") {
+    const failures = withDaemonDb(daemon, db => db.prepare(`
+      SELECT w.error_code AS workload_error, q.audit_json ->> '$.code' AS query_error
+      FROM workflow_repository_workloads w
+      LEFT JOIN workflow_repository_queries q ON q.workload_id = w.id
+      WHERE w.attempt_id = ?
+    `).all(inspected.id));
+    throw new Error(`Local Inspector setup failed: ${inspected.error}. Workload and query errors: ${JSON.stringify(failures)}`);
+  }
+  expect(setup.attempts.find((a) => a.nodeId === "pull-request")?.state).toBe("waiting");
   expect(Boolean(inspected), "the version runs a Local Inspector stage exactly when it has one").toBe(stage);
   const reviewed = (inspected?.output ?? { status: "absent", localInspector: { status: "absent", publicationTree: "", baseRef: "" } }) as {
     status: string; localInspector: { status: string; publicationTree: string; baseRef: string };
@@ -239,26 +254,36 @@ async function reviewLocallyAndPublish(page: Page, daemon: DaemonHandle, options
   expect(pushed, "one push").toEqual([`refs/heads/${BRANCH} ${head}`]);
 
   // Publication verifies the adopted head before sealing the continuation.
-  // The capture refuses when the session's transcript moves between its two samples,
-  // and the agent is still answering the delivered Pull Request action. Announce only once its
-  // turn has ended, as the real Stop hook does, so a slow runner cannot overlap the two.
+  // Wait for the fake agent's transcript writes to settle before driving the publication
+  // hooks. A slow write otherwise overlaps the action's continuation capture.
   await expect.poll(async () => (await api<Array<{ id: string; state: string }>>(daemon, "/api/sessions"))
     .find((item) => item.id === session!.id)?.state, { timeout: 60_000 }).toBe("idle");
-  writeGhPullRequests(daemon.home, []);
-  await observeCheckout(daemon, session!.id, true);
-  const scheduleReview = (at: number | null) => withDaemonDb(daemon, db => {
-    const result = db.prepare("UPDATE inspector_prs SET next_attempt_at = ? WHERE key = ?").run(at, PR_KEY);
-    expect(result.changes).toBe(1);
-  });
-  scheduleReview(Date.now() + 180_000);
   writeGhPullRequests(daemon.home, [{
     cwd: realpathSync(checkout), number: PR_NUMBER, url: PR_URL, state: "OPEN", createdAt: new Date().toISOString(),
     headTreeOid: git(checkout, "rev-parse", "HEAD^{tree}"), mergedAt: null, headRefOid: head, headRefName: BRANCH, headRepository: "owner/repo", baseRefName: "main",
     ...(options.yolo ? { mergeGate: { checks: options.yolo.checks } } : {}),
   }]);
+  if (options.reviewDuringPublishingTurn) {
+    // The create hook can adopt the PR before the publishing turn ends. The next sweep
+    // only starts after the first one finishes, including its decision to read the diff.
+    await observeCheckout(daemon, session!.id, true, "PostToolUse");
+    await expect.poll(async () => (await ledger(daemon))?.observedHeadSha, { timeout: 60_000 }).toBe(head);
+    const reads = prReads(daemon).length;
+    await expect.poll(() => prReads(daemon).length, { timeout: 60_000 }).toBeGreaterThan(reads);
+    const publishing = await detail();
+    expect(publishing.attempts.find(attempt => attempt.nodeId === "pull-request")?.output)
+      .toMatchObject({ wait: "working", expectation: null });
+    if (options.reviewDuringPublishingTurn === "deferred") {
+      expect(diffReads(daemon), "no diff read while the reviewed publication is still being verified").toEqual([]);
+    } else {
+      expect(diffReads(daemon), "GitHub review can start during publication without a local pass").not.toEqual([]);
+    }
+    await observeCheckout(daemon, session!.id);
+  } else {
+    await observeCheckout(daemon, session!.id, true);
+  }
   await expect.poll(async () => (await detail()).events.some(event => event.kind === "inspector_gate_entered"),
     { timeout: 120_000 }).toBe(true);
-  scheduleReview(null);
   return { runId: run.id, detail, head, checkout, origin, publicationTree: reviewed.localInspector.publicationTree, remoteRefs };
 }
 
@@ -306,7 +331,9 @@ test("Settings explains which heads skip the GitHub review", async ({ dashboard,
 for (const mode of ["live", "dry-run"] as const) {
   test(`${mode}: a pushed head matching the passed local review completes with no GitHub review`, async ({ dashboard, daemon }) => {
     test.setTimeout(180_000);
-    const run = await reviewLocallyAndPublish(dashboard, daemon, { mode, automatic: mode === "live" });
+    const run = await reviewLocallyAndPublish(dashboard, daemon, {
+      mode, automatic: mode === "live", ...(mode === "live" ? { reviewDuringPublishingTurn: "deferred" } : {}),
+    });
     if (mode === "live") expect((await run.detail()).inspectorProgress).toMatchObject({ complete: true, calls: 1 });
 
     await settles(daemon, run.detail, "completed");
@@ -337,6 +364,7 @@ for (const mode of ["live", "dry-run"] as const) {
     expect(settled.run.status).toBe("completed");
     expect(settled.deliveries.filter((delivery) => delivery.kind === "inspector_feedback")).toEqual([]);
     expect(githubWrites(daemon)).toEqual([]);
+    expect(diffReads(daemon), "continued observation still did not fetch the diff").toEqual([]);
     console.log(`CI RUNS (${mode}): ${JSON.stringify(readGhCiRuns(daemon.home))}; Inspector reads of #${PR_NUMBER}: `
       + `${sweeps} at completion, ${prReads(daemon).length} after two more sweeps; inspector_feedback deliveries: 0; GitHub writes: 0`);
 
@@ -372,7 +400,7 @@ for (const fallback of ["skipped-stage", "no-stage"] as const) test(fallback ===
     // Captured with Local review off, so the stage skips; then switched on, so the skipped
     // attempt itself is what keeps the GitHub review.
     ? { mode: "live", localReview: false, enableLocalReviewAfterStage: true }
-    : { mode: "live", stage: false });
+    : { mode: "live", stage: false, reviewDuringPublishingTurn: "github" });
 
   // The gate reaches the point where it waits for the GitHub Inspector, and the worker reviews.
   await expect.poll(async () => (await run.detail()).run.currentPhase, { timeout: 120_000 })

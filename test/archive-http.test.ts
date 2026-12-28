@@ -1011,7 +1011,7 @@ test("the shared harness token cannot select another scout session", async () =>
   assert.equal(attributed, false, "caller-selected identity never reaches the task gateway");
 });
 
-test("Inbox delivery is opt-in and disabled before capture on an untouched installation", async (t) => {
+test("Inbox delivery is opt-in per submission and disabled before capture while the flag is off", async (t) => {
   const { ReportManager } = await import("../src/server/reports.ts");
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const reports = new ReportManager(new Registry());
@@ -1031,6 +1031,8 @@ test("Inbox delivery is opt-in and disabled before capture on an untouched insta
   } });
   const submit = t.mock.method(manager, "submit");
   const headers = submissionHeaders(subject.taskId!, checkout);
+  const { applyFeatureFlagIntent: setFlag } = await import("../src/server/feature-flags/index.ts");
+  assert(setFlag({ kind: "flag", id: "inbox-scout-reports", enabled: false }).ok);
   const off = await app.request(SUBMIT, { method: "POST", headers, body: submitBody({ sendToInbox: true }) });
   assert.equal(off.status, 404);
   assert.equal((await off.json()).feature, "inbox-scout-reports");

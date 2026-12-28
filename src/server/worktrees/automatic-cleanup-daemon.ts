@@ -1,3 +1,4 @@
+import { cleanupOwned } from "./cleanup-receipts.ts";
 import { join } from "node:path";
 import { canHoldMissingSource, observeCaptureSource } from "./cleanup-cases.ts";
 import { ArchiveCaptureStore, captureSourceRepos, type ArchiveCaptureJob } from "../archives/capture-store.ts";
@@ -112,7 +113,9 @@ export function createDaemonWorktreeSweep(input: {
     setAsideRoots: [WORKTREES_DIR, CHECK_WORKTREES_DIR],
     leftovers: () => input.operations.leftoverInventoryForSweep(),
     runLeftover: (request, disposal, beforeRemove) => input.operations.automaticLeftover(request, disposal, beforeRemove),
-    runRegistered: (entry, hold) => input.operations.exclusive(() => automaticRegisteredLeftover({
+    runRegistered: (entry, hold) => input.operations.exclusive(async () => cleanupOwned([entry.path])
+      ? { kind: "skipped", reasons: ["Inbox cleanup is pending"], targets: [], inconclusive: true }
+      : automaticRegisteredLeftover({
       entry, hold,
       inventory: () => input.operations.leftoverInventoryForSweep(),
       deps: {

@@ -261,3 +261,44 @@ test("reopened database reads persisted choices instead of retaining cached stat
   assert.equal(calls, 0);
   off();
 });
+
+test("split service settings migrate without granting or revoking terminal authority", () => {
+  for (const enabled of [true, false]) {
+    setAppConfig(APP_CONFIG_ENTRIES.featureFlags, { enableAll: false, overrides: {
+      "headless-mode": enabled, "background-service": !enabled, "future-feature": true,
+    } });
+    const expected = { enableAll: false, overrides: { "headless-mode": enabled, "future-feature": true } };
+    const stored = getAppConfig(APP_CONFIG_ENTRIES.featureFlags);
+    flags.reloadFeatureFlags();
+    assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.featureFlags), stored, "reading does not rewrite config");
+    assert.equal(flags.getFeatureFlagsConfig().overrides["headless-mode"], enabled);
+    assert.ok(flags.applyFeatureFlagIntent({ kind: "master", enabled: false }).ok);
+    assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.featureFlags), expected);
+  }
+});
+
+test("offline feature flags read the daemon's own openDb schema without accepting corrupt JSON", async () => {
+  const { readOfflineFeatureFlags } = await import("../src/server/app-config-reader.ts");
+  const entry = APP_CONFIG_ENTRIES.featureFlags;
+  const config = { enableAll: false, overrides: { "headless-mode": true } };
+  setAppConfig(entry, config);
+  assert.deepEqual(readOfflineFeatureFlags(home), config);
+  openDb().prepare("UPDATE app_config SET value = ? WHERE key = ?").run("{", entry.key);
+  assert.throws(() => readOfflineFeatureFlags(home), SyntaxError);
+});
+
+test("disable hooks compose and a failing hook rolls back the flag", () => {
+  const id = "fixture-preview" as FeatureFlagId;
+  flags.applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  let calls = 0;
+  const first = flags.beforeFeatureDisable(id, () => { calls++; });
+  const second = flags.beforeFeatureDisable(id, () => { throw new Error("cannot record removal"); });
+  try {
+    assert.throws(() => flags.applyFeatureFlagIntent({ kind: "flag", id, enabled: false }), /cannot record removal/);
+    assert.equal(calls, 1);
+    assert.equal(getAppConfig(APP_CONFIG_ENTRIES.featureFlags)?.overrides[id], true);
+  } finally {
+    first();
+    second();
+  }
+});

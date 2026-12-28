@@ -354,6 +354,10 @@ function harness(
     boundaryChanged: async () => false,
     // This harness supplies synthetic commit IDs instead of a real repository.
     resolveCommit: async (_root, capturedHead) => capturedHead,
+    resolveCommitTree: async () => "a".repeat(40),
+    readPublishedCheckout: async () => ({
+      treeOid: "a".repeat(40), headOid: head.sha, publicationTreeOid: "a".repeat(40), unpublishedPaths: [],
+    }),
     compactContext: async (raw) => fallbackWorkflowContext(raw, null),
     engine: {
       runnerFor: () => failingRunner,
@@ -791,12 +795,30 @@ test("auto: a parked persona_feedback round resumes itself once the agent settle
   assert.equal(submissions.length, 2, "the observer did not open round 2");
   assert.equal(submissions[1]!.round, 2);
   assert.equal(submissions[1]!.triggerSource, "session");
+  assert.equal(h.store.reviewStartRound(h.runId), 2, "a changed head opens a fresh review");
+  assert.equal(h.store.evidenceInheritanceSource(submissions[1]!), null);
   assert.equal(submissions[1]!.triggerKey, `resume:${h.runId}:${submissions[0]!.evidenceFingerprint}`);
   assert.equal(
     h.store.listEvents(h.runId).some((event) => event.kind === "resumption_started"),
     true,
   );
   await h.manager.stop();
+});
+
+test("auto: a changed tree after reattachment waits for explicit fresh review", async t => {
+  const id = "reattach-idle";
+  const h = await personaFeedbackRun(id, "v-reattach-idle", "auto");
+  t.after(() => h.manager.stop());
+  assert.ok(h.manager.reattach(h.bindingId, id).ok);
+  h.head.sha = "head-2";
+  reportIdle(h, id, h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.listSubmissions(h.runId).length, 1);
+  assert.equal(h.store.getRun(h.runId)?.currentPhase, "reattached_resubmit_required");
+  const result = await h.manager.resubmit(h.runId, { requestId: "explicit-fresh" });
+  assert.ok(result.ok);
+  assert.equal(h.store.getRun(h.runId)?.checkBudgetEpochRound, 2);
+  assert.equal(h.store.evidenceInheritanceSource(result.value.submission), null);
 });
 
 test("auto: an answer after delivered Persona feedback resumes the unchanged checkout", async t => {

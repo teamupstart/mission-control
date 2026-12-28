@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { monitorEventLoopDelay, type IntervalHistogram } from "node:perf_hooks";
 import { conversationLine } from "./conversation-answer.ts";
-import { VOICE_SPEECH_STOP_UNCONFIRMED, type VoiceCapability } from "@shared/voice.ts";
+import { VOICE_ALWAYS_ON_SPEECH_WAIT_MS, VOICE_DICTATION_HANDOFF_GRACE_MS, VOICE_MAX_HOLD_MS, VOICE_SPEECH_STOP_UNCONFIRMED, type VoiceCapability } from "@shared/voice.ts";
+import type { DictationFreshness } from "./dictation-freshness.ts";
 import {
   VOICE_SPEECH_CONFIRM_LIMIT_MS, VOICE_SPEECH_END_MARGIN_MS, VOICE_SPEECH_PART_SYNTHESIS_ATTEMPTS, VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS,
   VOICE_SPEECH_PREPARE_LIMIT_MS, VOICE_SPEECH_STALL_GRACE_MS, VOICE_SPEECH_STALL_THRESHOLD_MS, VOICE_SPEECH_START_LIMIT_MS,
@@ -73,7 +74,15 @@ interface SpeechDeps {
    * accepts. Every spoken line waits while `open` holds and starts at `resume()`, so playback can
    * never cut off a message being dictated.
    */
-  dictation?(): { open: boolean; openCount: number; draining: number; countdown?: boolean };
+  dictation?(): { open: boolean; openCount: number; draining: number; countdown?: boolean;
+    /** Always-on phrases begun and not yet received. They hold one line back for a bounded total time. */
+    speechCount?: number;
+    /** Brief post-dictation grace holding queued announcements (not operator/routing speech). */
+    postDictationGrace?: boolean;
+    /** Whether active operator dictation (talk-key hold or draining dictation) is pausing TTL credit. */
+    activeDictation?: boolean;
+    /** Maximum active-dictation credit for freshness TTL (`dictationWaitMs()`). */
+    maxCreditMs?: number };
   /**
    * The call sign to say before a speaker's line, or null for none: null unless the operator
    * turned on "Always say the agent's call sign" and the speaker has a name on the roster.
@@ -122,6 +131,8 @@ export interface AnnouncementJob {
   kind: HeldLineKind;
   /** This job plays a line the held list keeps. A call that starts retires it unread, never holds it again. */
   heldLineId?: string;
+  /** Optional shared dictation-wait freshness tracker credited while active dictation defers playback. */
+  freshness?: DictationFreshness;
   /** Apply live opt-outs to the producer's queued decision before evaluating it. */
   refreshPolicy?(): void;
   /** Whether it may still be heard. A superseded start may finish once its audio reached the listener. */
@@ -252,6 +263,13 @@ interface Playback {
   callSign?: string | null;
   /** When this line first waited for open dictation, for the handoff log line. */
   dictationWaitFrom?: number;
+  /**
+   * When Always-on speech first held this line back, moved on by each Cancel countdown since. Never
+   * restarted: the bound is per line.
+   */
+  speechWaitFrom?: number;
+  /** When a Cancel countdown last stopped this line's speech clock. */
+  countdownFrom?: number;
   /** A call already offered this announcement to the held list (`holdAnnouncementsForCall`). */
   callHeld?: boolean;
   /** Why the manager ended it, for the playback log line. The first cause wins. */
@@ -723,6 +741,7 @@ export class VoiceSpeechManager {
     // long answer holds: the answer ends after the part playing now, then this line plays.
     if (!announcement) for (const item of this.items()) if (item.parts && item.hold) this.endAfterPart(item);
     this.jobs.set(job.id, { job, announcement });
+    this.syncDictation();
     // Routing questions, samples and focus lines take no claim and leave no row: say that one opened.
     if (!announcement) console.warn(`[voice] speech opened purpose=${purpose} textChars=${text.length} call=${this.deps.callDetected?.() ? "yes" : "no"} job=${job.id}`);
     this.order();
@@ -747,8 +766,25 @@ export class VoiceSpeechManager {
     return this.deps.callSign?.(announcement.speaker) ?? null;
   }
 
+  /** Synchronize bounded active-dictation freshness credit across all queued announcements. */
+  syncDictation() {
+    const dictation = this.deps.dictation?.();
+    const active = dictation?.activeDictation !== undefined
+      ? dictation.activeDictation
+      : Boolean((dictation?.open && !dictation.countdown) || this.deps.holdAnnouncements?.());
+    const maxCreditMs = dictation?.maxCreditMs ?? VOICE_MAX_HOLD_MS + VOICE_DICTATION_HANDOFF_GRACE_MS;
+    const now = this.deps.now();
+    for (const item of this.items()) {
+      const freshness = item.announcement?.freshness;
+      if (!freshness) continue;
+      freshness.attachClock(this.deps.now);
+      freshness.sync(!item.hold && active, now, maxCreditMs);
+    }
+  }
+
   /** Recheck every announcement after a policy change: drop what is no longer eligible. */
   revalidate() {
+    this.syncDictation();
     for (const item of this.items()) {
       const announcement = item.announcement;
       if (!announcement || item.job.state === "stopping") continue;
@@ -770,6 +806,7 @@ export class VoiceSpeechManager {
    * through the listener's stop handshake when one did. A line cut off mid-word is held whole.
    */
   holdAnnouncementsForCall(hold: (announcement: AnnouncementJob, alreadyDelivered: boolean) => void) {
+    this.syncDictation();
     for (const item of this.items()) {
       const announcement = item.announcement;
       // A stop below can publish, and that publication holds lines too: each is offered once.
@@ -798,20 +835,48 @@ export class VoiceSpeechManager {
     return true;
   }
 
-  /** Whether open dictation holds this line back, noting when it first did. */
+  /** Whether open dictation or Always-on speech holds this line back, noting when it first did. */
   private awaitDictation(item: Playback): boolean {
-    if (!this.deps.dictation?.().open) return false;
-    item.dictationWaitFrom ??= this.deps.now();
+    const dictation = this.deps.dictation?.();
+    if (!dictation) return false;
+    const now = this.deps.now();
+    // A countdown holds the line under its own limit, so its time is not taken from the speech wait.
+    if (item.countdownFrom !== undefined && item.speechWaitFrom !== undefined) item.speechWaitFrom += now - item.countdownFrom;
+    item.countdownFrom = dictation.countdown ? now : undefined;
+    if (dictation.speechCount && !dictation.countdown) item.speechWaitFrom ??= now;
+    if (!dictation.open && !(dictation.speechCount && this.speechWaitLeft(item) > 0)) {
+      if (item.job.purpose === "announcement" && dictation.postDictationGrace) {
+        item.dictationWaitFrom ??= now;
+        return true;
+      }
+      return false;
+    }
+    item.dictationWaitFrom ??= now;
     return true;
+  }
+
+  private speechWaitLeft(item: Playback): number {
+    return item.speechWaitFrom === undefined ? 0 : item.speechWaitFrom + VOICE_ALWAYS_ON_SPEECH_WAIT_MS - this.deps.now();
+  }
+
+  /** Put a line that must wait back in its place. `resume` prepares it again. */
+  private defer(item: Playback) {
+    this.clear(item);
+    item.started = false;
+    // Speech that never settles publishes nothing at the bound, so the line wakes itself.
+    const left = this.speechWaitLeft(item);
+    if (left > 0) this.arm(item, left, () => this.resume());
   }
 
   /** Start the first waiting line once nothing holds playback back (a released talk key). */
   resume() {
+    this.syncDictation();
     const first = this.jobs.values().next().value;
     if (this.enabled && !this.held && first && !first.started && first.job.state === "preparing") void this.prepare(first);
   }
 
   private async prepare(item: Playback) {
+    this.syncDictation();
     const job = item.job;
     item.started = true;
     const announcement = item.announcement;
@@ -819,8 +884,7 @@ export class VoiceSpeechManager {
     if (announcement && !announcement.valid()) { item.cause ??= "invalid-before-start"; return this.finish(item, "stopped"); }
     if ((announcement && this.deps.holdAnnouncements?.()) || this.awaitDictation(item)) {
       // Not started: it keeps its claim and its place, and `resume` tries again on release.
-      item.started = false;
-      return;
+      return this.defer(item);
     }
     const target = this.deps.target(job.purpose, announcement?.voice);
     if (!target || (announcement && !announcement.valid())) {
@@ -898,16 +962,15 @@ export class VoiceSpeechManager {
   }
 
   private handOff(item: Playback, deadline: number) {
+    this.syncDictation();
     const { job, announcement } = item;
     if (this.deps.now() >= deadline) return this.finish(item, "failed");
     if ((announcement && this.deps.holdAnnouncements?.()) || this.awaitDictation(item)) {
       // The talk key went down, or dictation opened, during synthesis. Nothing was handed off: wait
       // for `resume`, which prepares again (the synthesizer's cache makes that cheap) and rechecks every policy.
-      this.clear(item);
       delete item.wav;
       job.durationMs = null;
-      item.started = false;
-      return;
+      return this.defer(item);
     }
     const current = this.deps.target(job.purpose, announcement?.voice);
     if (!current || !this.announced.has(current.instance) || current.voice.engine !== job.voice?.engine ||
@@ -938,15 +1001,17 @@ export class VoiceSpeechManager {
       delete item.hold;
       return this.finish(item, "failed");
     }
+    this.syncDictation();
     job.holder = current.instance;
     const dictation = this.deps.dictation?.();
-    if (item.dictationWaitFrom !== undefined || dictation?.openCount) {
+    if (item.dictationWaitFrom !== undefined || dictation?.openCount || dictation?.speechCount) {
       // Never the words: only how long the line waited and what dictation was still open.
       console.warn(`[voice] speech handoff waited for dictation purpose=${job.purpose} ` +
         `waitedMs=${item.dictationWaitFrom === undefined ? 0 : this.deps.now() - item.dictationWaitFrom} ` +
         `dictationOpen=${dictation?.openCount ?? 0} draining=${dictation?.draining ?? 0}` +
         (dictation?.countdown ? " countdown=true" : "") +
-        (dictation?.openCount ? " waitExpired=true" : ""));
+        (dictation?.speechCount ? ` speechOpen=${dictation.speechCount}` : "") +
+        (dictation?.openCount || dictation?.speechCount ? " waitExpired=true" : ""));
     }
     item.handoff = this.handoffClock(false);
     job.state = "ready";

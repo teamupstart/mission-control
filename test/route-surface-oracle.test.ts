@@ -42,6 +42,9 @@ process.env.MISSION_WORKSPACE_DIRS = repos;
 // The same for Claude's user settings, which `GET /api/harnesses/advisor` reads: a path that
 // does not exist, so the fixture records "no advisor configured" on every machine.
 process.env.CLAUDE_SETTINGS_PATH = join(repos, "no-claude-settings.json");
+// That route also reads the daemon's environment, which a shell inside a Claude session or on a
+// Bedrock or Vertex machine can set, so drop the variables that would record it as blocked.
+for (const name of ["CLAUDE_CODE_DISABLE_ADVISOR_TOOL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]) delete process.env[name];
 // Cloning from GitHub is on by default, so `GET /api/github/repositories` would otherwise run the
 // operator's real `gh` and record their account in a committed fixture. A signed-out fake `gh`
 // answers the same on every machine.

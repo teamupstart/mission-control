@@ -88,6 +88,18 @@ paths still share Git registration metadata, and a concurrent creation can see a
 before its `commondir` file exists. Slot reservations remain short; resets and setup commands
 do not hold this creation lock.
 
+#### The starting branch
+
+After the pool grants a slot, dispatch creates the task's branch in it, at the task's base commit:
+`harness/<title>-<task id>`. If that name is taken by an earlier attempt, the branch gets a number,
+such as `-2`. If Git refuses the branch, the task starts detached and the daemon logs the reason. A
+workflow check's slot stays detached.
+
+The agent can keep this branch, rename it, or create its own. Moving to its own branch before it opens
+a pull request does not end the task. The task records the branch it started on, so anything that needs
+the current branch reads the checkout. When the slot is returned, the branch is deleted only if it still
+points at the base commit and no checkout uses it. A branch that holds commits is kept.
+
 A slot never crosses a task boundary holding a branch. Reset detaches the checkout at the exact
 requested commit before it hard-resets and cleans, and both state transitions that hand a slot on
 - finalizing a lease and marking a returned slot available - independently prove path, repository,
@@ -680,6 +692,47 @@ Inventory is an observation, not a second owner database. Open dashboards receiv
 content-free change signal and fetch the bounded view again. They do not receive raw process
 commands, Git diffs, environment values, or unbounded errors.
 
+#### Simpler Worktrees settings (preview)
+
+With **Simpler Worktrees settings** (`worktrees-split-view`) on in **Settings > Feature flags**, the
+same page is split into three tabs. The daemon does exactly what the rest of this section says
+either way: the previews, acknowledgements, background queue and policies are shared, and turning
+the flag off brings the layout above back.
+
+- **Repositories** lists every repository on the left with a search box and three filters: **All**,
+  **Can clean up** and **Needs attention**. Repositories that need a decision come first, including
+  any holding a worktree the last automatic cleanup left for you. Search
+  matches each typed word against the name or path. Down Arrow moves from the box into the list, and
+  Enter opens a repository. The chosen repository opens on the right with its counts, its worktrees
+  and its own **Repository settings**. A row says what a worktree holds in words. Its folder, commit
+  and process details open from its number. Ticked worktrees stay ticked as you move between
+  repositories, and one bar deletes them together.
+- **Cleanup** shows what automatic cleanup last did, what it left alone and why, leftover folders and
+  folders that can still be restored. Its tab counts what needs you.
+- **Settings** holds the defaults for every repository, how long finished work is kept and the
+  automatic cleanup mode.
+
+A setting found with **Command+K**, **Storage**'s link to leftovers and the Inbox's Worktrees link
+each open the tab that holds their target.
+
+The labels name the result instead of the mechanism:
+
+| Label | Operation described below |
+|---|---|
+| **Stop task and free**, **Stop check and free**, **Release**, **Free** | Return, named for what holds the worktree |
+| **Delete**, **Delete all N worktrees** | Destroy, for one worktree, a selection or every worktree of a repository |
+| **Delete N unused** | Safe prune |
+| **Delete N to get under it** | Right-size prune |
+| **Recheck status** | Reconcile |
+| **Check and reuse** | Recover |
+| **Reinstall dependencies** | Rebuild layer |
+| **Preview only** | The Dry run cleanup mode |
+
+The confirmation says what is deleted, what is kept and which tasks stop, using the exact set the
+server previewed. The server's own statements stay under **Technical details**.
+
+`test/worktrees-split-view.test.ts` and `e2e/specs/worktrees-split-view.spec.ts` cover it.
+
 ### Leftover checkouts
 
 Deleting a task, re-cloning a main checkout or stopping a check before it records its lease can
@@ -998,8 +1051,44 @@ report history intact.
 ##### Cleanup recovery preview
 
 Enable **Worktree cleanup recovery** in Settings > Feature flags while automatic worktree
-cleanup is enabled. Inbox then offers inspection, read-only questions, path copying and
-dismissal. Select individual paths and choose **Check selected**, or use **Check all
+cleanup is enabled. Each row offers **Dismiss for now**. This hides the current occurrence
+across sweeps and restarts without changing retention. A new checkout or a material change
+can bring the case back. To bring it back yourself, use **Show in Inbox** in Settings >
+Worktrees > Cleanup cases.
+
+A completed task with a single verified registered checkout can also offer these actions.
+One click starts the selected operation without another confirmation. Checkboxes never
+extend the operation to another row.
+
+| Row action | Result |
+| --- | --- |
+| **Save files & free slot** | Verify a copy of supported local files in [Archives](archives.md), then reset the pool slot for reuse. |
+| **Save files & remove worktree** | Verify the local files, then remove the one-off Git checkout and its registration. |
+| **Delete worktree** | Permanently delete the entire checkout, including ignored and untracked files. A pooled checkout loses its slot. There is no backup or undo. |
+
+All three leave the main checkout, branches and remotes alone. Save keeps commits on their
+branches. It archives regular changed and untracked files, including a local report, and
+links the verified copy from the result and Cleanup history. No files means no new archive.
+Save stops on conflicting index and working copies, special files or ignored files that the
+pool cannot guarantee it will keep. It excludes ignored files from Archives and checks
+that a lease-owned environment file still matches its original before discarding the copy.
+On a one-off checkout, the row shows up to three ignored paths that block Save. Even a
+dependency directory can contain local edits. Move ignored files somewhere safe and recheck.
+
+If a checkout archive failed to publish, the next Save or Delete retries that capture
+using its original file list and digests. Cleanup stops if the retry fails or another
+archive is pending. Delete creates no new backup. A successful result stays available
+even if another window dismisses the remaining cases. Tab moves between the archive
+link and Dismiss after you close Inbox.
+
+Close editors and stop other writers before clicking. These actions use the Settings
+safeguards. The daemon reserves the checkout, checks use and registration again and
+holds the verified archive through cleanup. An outside writer can still change a file
+after the final check. Active sessions, unverified ownership, outstanding required
+archives, changed leases and attached repositories prevent cleanup. Neither operation
+falls back to a wider removal or retries automatically. Check history after an interruption.
+
+For a read-only check, select individual paths and choose **Check selected**, or use **Check all
 displayed** for the unlocked cases on this page. An active task stays locked. Old clients
 that post cleanup IDs receive HTTP 409 and must refresh.
 
@@ -1007,7 +1096,28 @@ that post cleanup IDs receive HTTP 409 and must refresh.
 including the observed registration and a next step. History survives dismissal, Inbox
 advancement, and daemon restarts. An unknown result means the daemon could not verify
 the outcome. Consult history before trying again. A check never estimates freed space,
-stops a session, clears a sibling checkout or lease, or schedules a retry.
+stops a session or clears a sibling checkout or lease.
+
+**Temporary failures.** A competing cleanup, a Git index lock or a timeout reading
+the index location can delay an otherwise verified check. The daemon never removes
+a lock. The same receipt records up to two more ordinary checks, due 30 seconds
+and two minutes after the first failure. **Retry now** uses the next one early.
+**Stop retries** and dismissal cancel future checks. A check already running
+still reports its result. The countdown runs locally. **Check again** refreshes
+evidence only. After exhaustion, choose **Check selected** to start a new sequence.
+
+The daemon persists ownership by physical directory and generation. Retention
+wakes its existing queue at the earliest deadline. A restart keeps the original
+deadlines. If both are past, only the second slot remains. Each check takes the
+Settings cleanup queue and repeats the owner and selection proofs. A changed
+checkout, local work, uncertain use, incomplete archive, failed inspection or
+permanent refusal ends the sequence. Interrupted claims require reconciliation.
+No retry can return a lease, remove a checkout, repair a record or publish a report.
+The history records individual checks, including those made before a stop.
+
+POST `retry` under the cleanup route takes the ordinary receipt's `requestId`,
+target `id`, `generation`, scheduled `slot` and action `retry` or `stop`.
+A duplicate or stale request reads the current receipt without using another slot.
 
 Both checks are read-only. **Local storage blocks removal even for empty
 folders.** Another process can replace the reviewed directory between the
@@ -1032,8 +1142,8 @@ Otherwise the check reports the applicable general refusal. Holding the
 directory open cannot prevent another process from replacing it or changing
 a Git registration.
 
-**Safety limits.** Populated folders, Git checkouts, pool resets and unverified
-filesystems stay blocked. An open writer can change files after a private move or
+**Limits of ordinary checks.** These checks cannot remove populated folders or Git
+checkouts, reset pools or act on unverified filesystems. An open writer can change files after a private move or
 after Git detaches in a pinned directory. Settings and retention keep their separate
 authority. Turning off recovery restores the older direct Inbox action. Unresolved
 ordinary removals still block conflicting leftover removal.
@@ -1048,9 +1158,14 @@ GET `operations/:id` uses the request ID to retrieve an accepted attempt after a
 response. GET `history?offset=0` returns up to ten batches. Both preview gates must
 be on. The Inbox category controls visibility only.
 
+The row actions use separate `save` and `delete` previews with one target and its
+`checkoutRevision`. The revision binds the displayed evidence, task generation,
+Git pointers and any lease version. The token only executes the chosen action.
+A repeated request reads the original receipt. A changed target requires another click.
+
 **Force removal has a separate safety gate.** No shipped provider currently qualifies.
 Enabling both previews cannot override these limits. When several reasons block
-removal, expand a reason in Inbox to see the paths it affects.
+removal, expand **Force removal unavailable** in Inbox to see each reason and the paths it affects.
 
 | Storage and layout | Test result | Force removal |
 | --- | --- | --- |
@@ -1088,7 +1203,10 @@ An ordinary token cannot confirm force. A review with no eligible paths cannot e
 The daemon sets an in-memory retry pause marker for each eligible worktree generation
 in a force review. The marker expires after two minutes or ends sooner on cancellation,
 invalidation or completion. It prevents a second force review of the same generation.
-Ordinary retry scheduling does not yet use this marker.
+A review waits for a running check, then pauses scheduled retries before returning
+the review token. Cancel or expiry releases the pause without resetting the
+deadlines. Confirmation stops retries even for selected paths later skipped.
+A restart invalidates the review and never replays force.
 
 POST `execute` rechecks each approved position. Changes skip that path. A blocked path
 cannot join the batch later. For incomplete removal, Cleanup history shows what the
@@ -1109,7 +1227,7 @@ A capture covering multiple repositories keeps a case for each original source. 
 capture tracks only its selected repository. Each case shows whether Git still lists the
 checkout. If the parent or repository cannot be verified, the case says so. An unreadable
 preview cannot establish a clean checkout. Dismissal
-changes no files, leases, archive jobs or retry schedules. Use **Show in Inbox** under
+stops future Inbox retries for that occurrence and leaves files, leases, archive jobs and unrelated retention schedules alone. Use **Show in Inbox** under
 **Cleanup cases** in Worktrees to bring a case back. Worktrees pages through all cases,
 including dismissed ones. Inbox shows up to 128 at once and advances as cases leave.
 
@@ -1231,16 +1349,26 @@ and the daemon's desktop inbox figures fold the same state under the **Worktree 
 in **Settings > Inbox** (`inbox.categories.worktreeCleanup`, on by default while
 `automatic-worktree-cleanup` is on).
 
-In the Attention Inbox, the live card renders as a compact 5-column triage table (**Sel**,
-**Task / Worktree**, **Task Status**, **Why Automatic Cleanup Skipped**, and **Size**):
+In the Attention Inbox, the live card groups its cases by next step. Each case shows its task or
+worktree, task status, local files and unpushed commits, and size. The selection count, the
+actions and the question box stay at the bottom of the pane while the cases scroll. In a narrow
+pane they follow the last case.
+
+| Mode | Groups |
+| --- | --- |
+| **Worktree cleanup recovery** on | **Can be repaired**, **Has work to keep**, **Inspect first**, **In use** |
+| **Worktree cleanup recovery** off | **Would lose work**, **No local work listed**, **Skipped** |
+
+With recovery off, the card works as follows:
 
 - **Defaults and active-task lock:** Only completed (`done`) tasks are pre-checked by default;
   incomplete terminal (`failed` / `cancelled`) tasks and unowned/edge leftovers stay unchecked, and
   non-terminal (`running`, `dispatching`, `hibernated`, `backlog`) tasks render with a disabled
   checkbox, an **Open session** (or **Settings > Worktrees**) link, and are excluded from bulk
   cleanup.
-- **Expandable details (zero LLM tokens):** Expanding any row reveals bounded blocking files,
-  unpushed commit SHAs and subjects, and the worktree path inline.
+- **Expandable details (zero LLM tokens):** Choosing a case opens it in place, in either mode, to
+  show bounded blocking files, unpushed commit SHAs and subjects, the reason it was skipped and
+  the worktree path. In recovery mode it also holds that case's repair, check and **Dismiss**.
 - **Single-click direct cleanup:** **Clean up selected** and **Clean up all flagged (N)** call
   `POST /api/worktrees/inbox-cleanup` with the exact snapshot-bound list of rendered cleanable IDs
   (never a wildcard, and never touching newly flagged worktrees or active tasks). Removal executes

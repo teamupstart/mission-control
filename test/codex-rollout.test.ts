@@ -307,6 +307,24 @@ test("fallback refuses a same-cwd rollout minted long after process start by cle
 // now, so a rollout scan is unreachable for a Claude session and a guard restating it
 // inside this function would be the agent hardcode the migration removed. What is left is
 // what this function actually decides - whether a rollout matches.
+test("findRolloutForSession finds a conversation by its id behind more newer rollouts than a scan reads", () => {
+  const root = tempDir("codex-rollouts-busy-");
+  const id = "01a2988c-d8b1-7710-aea0-29b3f2f4cc72";
+  const write = (day: string, name: string, payload: Record<string, unknown>) => {
+    const dir = join(root, "2026", "12", day);
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, name);
+    writeFileSync(path, JSON.stringify({ type: "session_meta", payload: { timestamp: "2026-12-21T12:00:00Z", ...payload } }) + "\n");
+    return path;
+  };
+  const mine = write("21", `rollout-2026-12-21T07-21-37-${id}.jsonl`, { id, cwd: "/resident" });
+  for (let i = 0; i < 450; i += 1) write("22", `rollout-2026-12-22T00-00-00-other-${i}.jsonl`, { id: `other-${i}`, cwd: "/elsewhere" });
+  const session = codexSession({ agentSessionId: id, cwd: "/resident", startedAt: null });
+  assert.equal(findRolloutForSession(session, root), mine);
+  // The name only nominates a file: its own header still has to match this session.
+  assert.equal(findRolloutForSession({ ...session, cwd: "/another" }, root), null);
+});
+
 test("findRolloutForSession returns null when no rollout matches the cwd", () => {
   const root = seedRollouts();
   assert.equal(findRolloutForSession(codexSession({ cwd: "/nowhere", startedAt: 0 }), root), null);

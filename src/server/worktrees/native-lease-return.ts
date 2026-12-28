@@ -1,6 +1,6 @@
 import { leaseResetPreservation, pathsCoveredByPreservation, verifyResetKeepsPaths } from "./lease-output.ts";
 import { cleanupEnvCopies, isLeaseEnvPath } from "./lease-env.ts";
-import { lstat } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { taskRepoRefs } from "@shared/task-repos.ts";
 import type { Task } from "@shared/types.ts";
@@ -47,6 +47,8 @@ export interface NativeReturnRetention extends NativeReturnTarget {
   omittedEnvCopies: readonly string[];
 }
 
+export const IGNORED_LOCAL_WORK = "ignored files are not protected by this return";
+
 export type NativeLocalWork =
   /** Something about the slot's content cannot be archived faithfully, so it is held. */
   | { kind: "held"; reason: string }
@@ -66,20 +68,24 @@ async function retainedDependencies(path: string, target: NativeReturnTarget, or
  * Hash local work for archive. Skip verified lease env copies and untracked dependencies
  * verified to survive the specified return target.
  *
- * Ignored files are not read: the pool manager owns their preservation at reset. A file Git reports as deleted needs no
+ * The pool manager normally handles ignored files. Explicit Save checks their names
+ * against its preservation plan without archiving their contents. A file Git reports as deleted needs no
  * entry, because the commit still holds its content. Everything that cannot be copied as an
  * ordinary file holds the slot instead of being approximated: an unresolved conflict, a nested
  * repository, a symbolic link or special file, a path that is not valid text, and a file past
  * the read limit.
  */
-export async function collectNativeLocalWork(path: string, returnTarget?: () => Promise<NativeReturnTarget | null>): Promise<NativeLocalWork> {
+export async function collectNativeLocalWork(path: string, returnTarget?: () => Promise<NativeReturnTarget | null>,
+  save?: { mainCheckout: string }): Promise<NativeLocalWork> {
   const held = (reason: string): NativeLocalWork => ({ kind: "held", reason });
   const status = await isolatedGit(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames",
-    "--ignore-submodules=none"], path);
+    "--ignore-submodules=none", ...(save ? ["--ignored=matching"] : [])], path);
   if (!answered(status) || status.stderr || (status.stdout && !status.stdout.endsWith("\0"))) return held("the slot's working tree could not be read");
   const files: LocalOnlyFile[] = [];
   const records = status.stdout.split("\0").filter(Boolean);
-  const ordinary = records.filter(record => record.startsWith("?? ")).map(record => record.slice(3));
+  // Explicit Save may only omit ignored files when the return plan protects them.
+  // Never send ignored secrets to Archives, even on a disposable checkout.
+  const ordinary = records.filter(record => record.startsWith("?? ") || record.startsWith("!! ")).map(record => record.slice(3));
   let retained = new Set<string>();
   let recordedCopies = new Set<string>();
   let retainedUnder: NativeReturnRetention | undefined;
@@ -97,6 +103,16 @@ export async function collectNativeLocalWork(path: string, returnTarget?: () => 
           const verified = await cleanupEnvCopies(path, candidates, "observe");
           if (verified.failed.length || verified.copies.length !== candidates.length) {
             return held("the pool could not verify the lease's untracked env copies");
+          }
+          // Lease ownership authorizes cleanup but says nothing about a later edit.
+          // Explicit Save must find the same bytes outside the slot before omitting an env copy.
+          if (save) {
+            for (const relative of verified.copies) {
+              const source = join(save.mainCheckout, relative);
+              const copy = join(path, relative);
+              if (await realpath(source) !== source || !(await lstat(source)).isFile() || !(await lstat(copy)).isFile() ||
+                  (await hashFile(source)).sha256 !== (await hashFile(copy)).sha256) return held(IGNORED_LOCAL_WORK);
+            }
           }
           // Ownership authorizes guarded removal, never replacement by forced checkout.
           await verifyResetKeepsPaths(path, target.sha, verified.copies, "a recorded env copy omitted from the archive");
@@ -117,7 +133,8 @@ export async function collectNativeLocalWork(path: string, returnTarget?: () => 
     // `run` decodes stdout as UTF-8. A name that did not survive carries U+FFFD, and a lossy name
     // could name a different file, so it is refused rather than approximated.
     if (relative.includes("�")) return held("the slot holds a path that is not representable as text");
-    if (code === "??" && (retained.has(relative) || recordedCopies.has(relative))) continue;
+    if ((code === "??" || code === "!!") && (retained.has(relative) || recordedCopies.has(relative))) continue;
+    if (code === "!!") return held(IGNORED_LOCAL_WORK);
     if (code.includes("U") || code === "AA" || code === "DD") return held("the slot has unresolved merge conflicts");
     const [index, tree] = [code[0], code[1]];
     // Staged for removal, or deleted on disk only: the commit still holds the content.

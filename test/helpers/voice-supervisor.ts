@@ -1,9 +1,8 @@
 import { createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { VOICE_SUPERVISOR_PROOF_HEADER, type SupervisorReportState } from "../../src/server/voice/supervisor-auth.ts";
 
-export function newFixtureSupervisor(name: "shell" | "dev") {
+export function newFixtureSupervisor(name: "shell" | "dev", privateKey = generateKeyPairSync("ed25519").privateKey) {
   // HTTP fixtures stand in for both the protected launcher and the listener, without OS audio or a child.
-  const { privateKey } = generateKeyPairSync("ed25519");
   const issuer = createPublicKey(privateKey).export({ type: "spki", format: "der" });
   return {
     daemonEnv: { [name === "shell" ? "MISSION_VOICE_SHELL_PUBLIC_KEY" : "MISSION_VOICE_DEV_PUBLIC_KEY"]: issuer.toString("base64") },

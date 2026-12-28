@@ -34,6 +34,8 @@ export interface FollowUp {
   kind: "focus" | "clarify" | "correct" | "split";
   code: string;
   gaps: InspectorUnit["gaps"];
+  // A citation correction can discard the invalid closure, never a new issue.
+  findings?: InspectorUnit["findings"];
   // A caller check needs the frozen declaration as well as a fresh
   // search. These coordinates are supplied exclusively by the inventory.
   declarations?: CallerDeclaration[];
@@ -42,11 +44,14 @@ export interface FollowUp {
 }
 
 export function nextStep(error: unknown, code: string, missing: readonly MissingConsumer[], audits: RepositoryQueryAuditMetadata[],
-  raw: InspectorUnit | undefined, expired: boolean, sources: ReturnType<typeof assignedSources>): FollowUp | undefined {
+  raw: InspectorUnit | undefined, expired: boolean, sources: ReturnType<typeof assignedSources>, reviewer = false): FollowUp | undefined {
   let kind: FollowUp["kind"];
   const gaps = raw?.gaps ?? [];
+  // Resolution is checked last, after assignment, queries, gaps and links.
+  // Recheck only this reviewer. No evidence handle can cross to its replacement.
+  const resolution = reviewer && code === "resolution" && raw?.resolved.length && !expired;
   if (expired || (error instanceof ProviderFailure && isContextExhaustion(error.message)) || code === "saturation") kind = "split";
-  else if (code === "invalid_verdict" || code === "assignment") kind = "correct";
+  else if (code === "invalid_verdict" || code === "assignment" || resolution) kind = "correct";
   else if (["missing_consumer", "uncertain", "conflict", "anchor", "disagreement", "requested", "unclarified", "search"].includes(code)) {
     // The driver resolves exact names in the cited source tree before
     // deciding whether this request needs a clarification.
@@ -54,13 +59,13 @@ export function nextStep(error: unknown, code: string, missing: readonly Missing
   } else return;
   // A refused answer must never silently lose a finding, a failed query or
   // a discovered interaction on the way to a later clean answer.
-  if (raw?.findings.length || raw?.resolved.length) return;
-  if (raw?.interactions.some(i => i.disposition === "defect") || missing.length >= INSPECTOR_UNIT_SATURATION) return;
+  if (!resolution && (raw?.findings.length || raw?.resolved.length || raw?.interactions.some(i => i.disposition === "defect"))) return;
+  if (missing.length >= INSPECTOR_UNIT_SATURATION) return;
   const targets: FollowUp["targets"] = [];
-  for (const audit of audits) for (const handle of audit.handles) {
+  for (const audit of reviewer && !resolution ? [] : audits) for (const handle of audit.handles) {
     const links = raw?.interactions.filter(i => i.consumer === handle.evidenceHandleId) ?? [];
     const owed = missing.filter(m => m.handle === handle.evidenceHandleId);
-    const preserveUntruncatedSearch = audit.operation === "search" && !audit.truncated && !audit.hasNextPage
+    const preserveUntruncatedSearch = !reviewer && audit.operation === "search" && !audit.truncated && !audit.hasNextPage
       && !audit.continued && audit.handles.length < INSPECTOR_UNIT_SATURATION && (kind === "correct" || !raw);
     if (!links.length && !owed.length && !preserveUntruncatedSearch) continue;
     // A hit may already have a disposition for another edit. Preserve that
@@ -75,6 +80,7 @@ export function nextStep(error: unknown, code: string, missing: readonly Missing
     }
     if (targets.length >= INSPECTOR_UNIT_SATURATION || kind === "split") return;
   }
+  if (resolution) return { kind, code, gaps, targets, findings: raw.findings };
   if ((kind === "correct" || kind === "split") && gaps.length) return;
   return { kind, code, gaps, targets };
 }

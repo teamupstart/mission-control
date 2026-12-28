@@ -261,6 +261,12 @@ export async function readWorktreeFile(
   cap: number,
   files: RepositoryFilesFs = NODE_REPOSITORY_FILES_FS,
   signal?: AbortSignal,
+  /**
+   * `noLinks`: follow no link at all. The real path must be the configured path itself, so a link
+   * in the final component or in any directory above it is skipped as `outside-worktree`, even one
+   * that stays inside the worktree. Without it, links that stay inside the worktree are followed.
+   */
+  options: { noLinks?: boolean } = {},
 ): Promise<FileRead> {
   if (!pathIsConfinable(configured)) return { ok: false, skip: "outside-worktree" };
   // A path whose last segment is empty or `.` (`docs/`, `AGENTS.md/.`, `.`) names a directory, as
@@ -283,6 +289,7 @@ export async function readWorktreeFile(
   try { real = await fs.realpath(path.join(root, configured)); }
   catch (error) { return failed(error, lookupSkip(error)); }
   if (!inside(root, real)) return { ok: false, skip: "outside-worktree" };
+  if (options.noLinks && real.normalize("NFC") !== path.join(root, configured).normalize("NFC")) return { ok: false, skip: "outside-worktree" };
   if (stopped()) return { ok: false, stopped: true };
   try {
     const info = await fs.lstat(real);

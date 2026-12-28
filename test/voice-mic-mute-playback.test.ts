@@ -496,7 +496,7 @@ test("switching between muted Always-on and Push-to-talk keeps playing and queue
 });
 
 test("push-to-talk hotkey still interrupts active playback even when saved voice.muted=true, and queued lines resume on release", async t => {
-  const { synthesized, player, reportShortcut, deliverDirectAnswer } = setupRig(t);
+  const { synthesized, player, request, reportShortcut, deliverDirectAnswer } = setupRig(t);
   setVoiceConfig({ listeningMode: "push-to-talk", muted: true, speech: { playback: true } });
   await player.start();
   reportShortcut(false);
@@ -521,12 +521,14 @@ test("push-to-talk hotkey still interrupts active playback even when saved voice
   assert.equal(heldDir.capture, true, "capture opens for the interrupting talk-key hold");
   assert.equal(heldDir.speak, null, "queued reply waits while talk key stays held");
 
-  // Releasing the talk key resumes the queued reply once the listener acknowledges capture pause.
+  // Releasing the talk key resumes the queued reply once the listener drains dictation and acknowledges capture pause.
   reportShortcut(false);
   assert.equal(voiceStateStore.state().mode, "waiting-for-key");
   await flush();
   const pauseDir = await player.poll();
   assert.equal(pauseDir.capture, false, "capture closes before queued reply plays");
+  assert.equal((await request("/voice/listener/dictation", { open: 0 })).status, 200);
+  await flush();
   const resumed = pauseDir.speak ? pauseDir : await player.poll(pauseDir.revision);
   assert.equal(resumed.capture, false);
   assert.equal(resumed.speak.kind, "audio", "queued reply plays after talk key release");

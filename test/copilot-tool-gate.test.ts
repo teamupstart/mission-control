@@ -69,7 +69,7 @@ const NEVER = [
 // The plan's Act group, plus the schedule edit and cancel its goal names ("edits tasks and
 // schedules"): change a mission's definition, pause or resume it, or archive it.
 const ACT = [
-  "create_task", "update_task", "dispatch_task", "cancel_task", "delete_task", "create_schedule",
+  "create_task", "update_task", "create_work_stream", "move_tasks_to_work_stream", "dispatch_task", "cancel_task", "delete_task", "create_schedule",
   "mission_settings:set", "request_input", "post_report", "report_product_issue",
   "update_schedule", "set_schedule_enabled", "archive_schedule", "withdraw_question",
 ];

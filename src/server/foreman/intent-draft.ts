@@ -1,3 +1,4 @@
+import type { LlmSpendContext } from "@shared/llm-spend.ts";
 import { z } from "zod";
 import type { LlmRunnerId } from "@shared/llm.ts";
 import type { ThinkingLevel, TranscriptMessage } from "@shared/types.ts";
@@ -105,10 +106,11 @@ export async function draftProposedIntent(
   model: string,
   runnerId: LlmRunnerId = DEFAULT_LLM_RUNNER_ID,
   effort?: ThinkingLevel,
+  spendContext?: LlmSpendContext,
 ): Promise<IntentDraftResult> {
   const schema = providerJsonSchema(IntentDraftSchema);
   const result = await runStructured<typeof IntentDraftSchema>(
-    (prompt) => llmRunner(runnerId).run(prompt, { model, effort, role: "foreman:intent-draft", schema }),
+    (prompt) => llmRunner(runnerId).run(prompt, { model, effort, role: "foreman:intent-draft", spendContext, schema }),
     buildIntentDraftPrompt(input),
     (raw) => parseModelReply(raw, IntentDraftSchema),
     "Foreman intent draft",

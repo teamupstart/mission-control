@@ -989,8 +989,10 @@ export async function fetchPrFiles(owner: string, repo: string, number: number):
       return { ok: false, error: `could not read the pull request's files: ${String(err)}` };
     }
     const pr = answer.data.repository.pullRequest;
-    for (const file of pr.files?.nodes ?? []) files.push({ path: file.path, added: file.additions, removed: file.deletions });
-    after = pr.files?.pageInfo.hasNextPage ? pr.files.pageInfo.endCursor : null;
+    // No list is not an empty list. Taken as one, it would be stored as a size of zero.
+    if (!pr.files) return { ok: false, error: "GitHub gave no list of the pull request's files" };
+    for (const file of pr.files.nodes) files.push({ path: file.path, added: file.additions, removed: file.deletions });
+    after = pr.files.pageInfo.hasNextPage ? pr.files.pageInfo.endCursor : null;
     if (after && page < PR_FILE_PAGES) continue;
     const settled = Date.parse(pr.mergedAt ?? pr.closedAt ?? "");
     return { ok: true, value: {

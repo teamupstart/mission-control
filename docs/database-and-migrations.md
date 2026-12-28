@@ -617,7 +617,8 @@ upgrade does not wait for them. Nothing reads them in the dashboard yet.
 **Who pays.** A `cost_daily` row with a `pr_key` belongs to that pull request. Any other row is
 split by its task's `cost_allocations`, and is unassigned when there are none. Read it either way,
 never both. A conversation given a second task pays for each from the time it was given, even within
-one day.
+one day. If it then returns to the first task, the later work is still charged to the second, because
+a link keeps its original time.
 
 **Keeping current.** Triggers in `src/server/cost-summary/schema.ts` add what changed to
 `cost_dirty`. They also set the new `usage_ledger.cost_day`, the local day of the charge, so no
@@ -633,7 +634,8 @@ writes `spend_shares`. Cursors commit with each batch, so a restart continues. O
 **Pruning.** The hourly prune goes through `pruneSummarizedUsage`. It finishes waiting work, seals
 the days before the cutoff in `cost_state.sealed_before`, and only then deletes their raw rows. A
 sealed day is never recalculated. If anything is still waiting, nothing is deleted and the next
-sweep tries again.
+sweep tries again. A charge that first arrives, or is corrected, after its day is sealed is not in the
+summary, and its raw row goes in the next prune. That takes a report more than 180 days late.
 
 **Pull request sizes.** The GitHub Inspector's loop ends each sweep by asking GitHub what up to 20
 merged or closed pull requests changed. This runs even when the Inspector is off. A size GitHub has not

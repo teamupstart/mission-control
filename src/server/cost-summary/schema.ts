@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { automationTwinKey } from "../fleet-session-attribution.ts";
+import { atomically } from "./statements.ts";
 
 // The cost summary's tables, and the triggers that say which part of it is out of date.
 //
@@ -263,25 +264,39 @@ function triggers(): string {
 }
 
 /**
+ * Replace the triggers when any is missing or differs from this build's, so a changed one reaches
+ * existing databases and a rebuilt table gets back the ones it lost.
+ */
+function installTriggers(db: DatabaseSync): void {
+  const wanted = triggers();
+  const installed = db.prepare(`SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'cost\\_%' ESCAPE '\\'`)
+    .all() as unknown as { name: string; sql: string }[];
+  // SQLite keeps the text of a trigger exactly as it was given.
+  if (installed.length === wanted.split("CREATE TRIGGER ").length - 1 && installed.every(({ sql }) => wanted.includes(sql))) return;
+  atomically(db, () => {
+    for (const { name } of installed) db.exec(`DROP TRIGGER ${name}`);
+    db.exec(wanted);
+  });
+}
+
+/**
  * Create the summary, empty. The refresher fills it after startup, so an upgrade is not slowed
  * by the size of the ledger. Runs after every table it watches exists with its current columns.
  */
 export function installCostSummaries(db: DatabaseSync): void {
-  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'cost_state'").get()) return;
-  db.exec("BEGIN IMMEDIATE");
-  try {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'cost_state'").get()) createTables(db);
+  installTriggers(db);
+}
+
+function createTables(db: DatabaseSync): void {
+  atomically(db, () => {
     db.exec(TABLES);
     db.exec(STATE_TABLE);
-    db.exec(triggers());
     db.exec(`
       -- For finding the runs a new link changes.
       CREATE INDEX IF NOT EXISTS idx_spend_context_pr ON spend_context(lower(pr_url)) WHERE pr_url IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_spend_context_conversation
         ON spend_context(conversation_key) WHERE conversation_key IS NOT NULL;
       INSERT INTO cost_names (kind, key, name, named_at) SELECT 'work_stream', id, name, updated_at FROM work_streams;`);
-    db.exec("COMMIT");
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
+  });
 }

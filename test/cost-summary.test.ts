@@ -131,6 +131,28 @@ test("a repeat changes nothing, and every commit moves the generation on", async
   assert.ok(costSummaryStatus(db).generation > generation);
 });
 
+test("finding the next mark, or what is linked to it, never reads everything that is waiting or linked", async () => {
+  addTask(db, "t");
+  bind(db, "t", "a", 1);
+  followPr(db, 1);
+  charge(db, { conversation: "a", usd: 1, ts: NOON });
+  const used = new Set<string>();
+  const prepare = db.prepare.bind(db);
+  db.prepare = (sql: string) => {
+    used.add(sql);
+    return prepare(sql);
+  };
+  await settle(db);
+  db.prepare = prepare;
+  const lookups = [...used].filter((sql) => /^\s*SELECT kind, day, key FROM cost_dirty|FROM cost_links/.test(sql));
+  assert.ok(lookups.length >= 6);
+  for (const sql of lookups) {
+    const plan = rows(`EXPLAIN QUERY PLAN ${sql}`).map((row) => String(row.detail));
+    assert.deepEqual(plan.filter((step) => /^SCAN (cost_|l\b)/.test(step)), [], sql);
+    if (sql.includes("FROM cost_dirty")) assert.deepEqual(plan.filter((step) => step.includes("TEMP B-TREE")), [], sql);
+  }
+});
+
 // ---- Allocation --------------------------------------------------------------------------
 
 test("one pull request pays for its task's coding, its reviews and Foreman's checks", async () => {
@@ -181,6 +203,19 @@ test("a task's cost goes to its merged pull requests, else its open ones, else i
   followPr(db, 1, { state: "closed", observed_state: "CLOSED" });
   charge(db, { conversation: "a", usd: 6, ts: NOON });
   assert.deepEqual(await payers(), [[prKey(1), 6]], "closed work was still paid for");
+});
+
+test("a merge seen through one task moves the cost of another task that shares the pull request", async () => {
+  for (const id of ["one", "two"]) addTask(db, id);
+  bind(db, "one", "a", 1);
+  bind(db, "two", "b", 1);
+  bind(db, "two", "c", 2, 2);
+  charge(db, { conversation: "b", usd: 6, ts: NOON });
+  await settle(db);
+  assert.deepEqual(paid(db).map(({ pr, usd }) => [pr, usd]), [[prKey(1), 3], [prKey(2), 3]], "both are open");
+  db.prepare("UPDATE historical_task_work_episode_bindings SET merged_at = ? WHERE task_id = 'one'").run(NOON);
+  await settle(db);
+  assert.deepEqual(paid(db).map(({ pr, usd }) => [pr, usd]), [[prKey(1), 6]]);
 });
 
 test("a plan's cost, with the reviews of its own pull request, goes to the work that merged under it", async () => {
@@ -483,6 +518,50 @@ test("an upgrade fills in the past, and opening the database again changes nothi
   db = live.openDb();
   await settle(db);
   assert.deepEqual(rows(SUMMARY), summary);
+});
+
+test("a past charge takes its effort from a task its conversation has since left", async () => {
+  addTask(db, "t", { model: "claude-opus-5-6", effort: "high" });
+  bind(db, "t", "left");
+  charge(db, { conversation: "left", usd: 1, ts: NOON });
+  withoutCostSummary(db);
+  live.closeDb();
+  db = live.openDb();
+  await settle(db);
+  assert.deepEqual(rows(`SELECT effort, effort_source FROM ${DAILY}`), [{ effort: "high", effort_source: "estimated" }]);
+});
+
+test("a charge made today is summarized before the past has filled in", () => {
+  pastDatabase();
+  db = live.openDb();
+  charge(db, { conversation: "today", usd: 2, ts: Date.now() });
+  let slices = 0;
+  while (rows("SELECT 1 FROM cost_daily WHERE source = 'today'").length === 0 && ++slices < 1_000) refreshSlice(db, 0);
+  assert.equal(rows("SELECT SUM(cost_nanos) AS n FROM cost_daily WHERE source = 'today'")[0]!.n, 2e9);
+  assert.equal(costSummaryStatus(db).history.done, false);
+});
+
+test("an existing database gets this build's triggers, and one that has them is left alone", async () => {
+  const installed = () => rows("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'cost\\_%' ESCAPE '\\' ORDER BY name");
+  const reopen = () => {
+    live.closeDb();
+    db = live.openDb();
+  };
+  const current = installed();
+  assert.ok(current.length > 10);
+  // An older build's trigger that watched fewer columns, one lost with a rebuilt table, and one since retired.
+  db.exec(`DROP TRIGGER cost_tasks_changed; DROP TRIGGER cost_inspector_prs_changed;
+    CREATE TRIGGER cost_tasks_changed AFTER UPDATE OF title ON tasks BEGIN SELECT 1; END;
+    CREATE TRIGGER cost_retired AFTER INSERT ON tasks BEGIN SELECT 1; END`);
+  reopen();
+  assert.deepEqual(installed(), current);
+  const version = () => db.prepare("PRAGMA schema_version").get()!.schema_version;
+  const before = version();
+  reopen();
+  assert.equal(version(), before, "opening it again writes no schema");
+  addTask(db, "t");
+  await settle(db);
+  assert.deepEqual(rows("SELECT task_id FROM cost_tasks"), [{ task_id: "t" }]);
 });
 
 test("history that is interrupted continues where it stopped, to the same answer", async () => {

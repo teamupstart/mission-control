@@ -18,16 +18,23 @@ interface Mark {
 }
 
 /**
- * The next mark. Copies come first, because a day is worked out from them, then history, because
- * it marks days. Days are taken newest first, so today is right while the past fills in.
+ * The next mark. Copies come first, because a day is worked out from them. Today is next, so it
+ * stays right while the past fills in. History goes before the other days, because it marks them
+ * many times over, and those are then taken newest first.
  */
-const NEXT_COPY = "SELECT kind, day, key FROM cost_dirty WHERE kind IN ('task', 'pr') ORDER BY kind DESC, key LIMIT 1";
-const NEXT_DAY = "SELECT kind, day, key FROM cost_dirty WHERE kind = 'day' ORDER BY day DESC, key LIMIT 1";
+// Each reads one row by the primary key. In any other order SQLite sorts everything that is
+// waiting to find it, for every mark, and a first run can have tens of thousands waiting.
+const NEXT_TASK = "SELECT kind, day, key FROM cost_dirty WHERE kind = 'task' ORDER BY day, key LIMIT 1";
+const NEXT_PR = "SELECT kind, day, key FROM cost_dirty WHERE kind = 'pr' ORDER BY day, key LIMIT 1";
+const NEXT_TODAY = `SELECT kind, day, key FROM cost_dirty WHERE kind = 'day' AND day >= date('now', 'localtime')
+  ORDER BY day DESC, key DESC LIMIT 1`;
+const NEXT_DAY = "SELECT kind, day, key FROM cost_dirty WHERE kind = 'day' ORDER BY day DESC, key DESC LIMIT 1";
 
 function step(db: DatabaseSync): boolean {
-  const copy = prepared(db, NEXT_COPY).get() as unknown as Mark | undefined;
-  if (!copy && historyStep(db)) return true;
-  const mark = copy ?? prepared(db, NEXT_DAY).get() as unknown as Mark | undefined;
+  const urgent = (prepared(db, NEXT_TASK).get() ?? prepared(db, NEXT_PR).get()
+    ?? prepared(db, NEXT_TODAY).get()) as unknown as Mark | undefined;
+  if (!urgent && historyStep(db)) return true;
+  const mark = urgent ?? prepared(db, NEXT_DAY).get() as unknown as Mark | undefined;
   if (!mark) return false;
   // Cleared first, so a change made while recalculating is marked again.
   prepared(db, "DELETE FROM cost_dirty WHERE kind = ? AND day = ? AND key = ?").run(mark.kind, mark.day, mark.key);

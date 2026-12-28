@@ -82,12 +82,14 @@ function fillLedger(db: DatabaseSync, after: number, through: number): void {
   prepared(db, "UPDATE cost_state SET ledger_cursor = ? WHERE id = 1").run(reached);
 }
 
-/** The session's own setting first, then the setting of the task it was bound to. */
+/** The session's own setting first, then the setting of the last task it was bound to. */
 function lastSettings(db: DatabaseSync, conversation: string, sessionId: string | null): Setting[] {
   const session = prepared(db, `SELECT model, effort FROM sdk_sessions WHERE id = ?1 OR agent_session_id = ?2
     ORDER BY id = ?1 DESC, updated_at DESC LIMIT 1`).get(sessionId, conversation);
-  const task = prepared(db, `SELECT t.model, t.effort FROM task_work_episode_bindings b JOIN tasks t ON t.id = b.task_id
-    WHERE b.agent_session_id = ? ORDER BY b.bound_at DESC LIMIT 1`).get(conversation);
+  const task = prepared(db, `SELECT t.model, t.effort FROM (
+      SELECT task_id, bound_at FROM task_work_episode_bindings WHERE agent_session_id = ?1
+      UNION ALL SELECT task_id, bound_at FROM historical_task_work_episode_bindings WHERE agent_session_id = ?1
+    ) b JOIN tasks t ON t.id = b.task_id ORDER BY b.bound_at DESC LIMIT 1`).get(conversation);
   return [session, task].filter((row) => row?.effort) as unknown as Setting[];
 }
 

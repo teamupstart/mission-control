@@ -74,8 +74,8 @@ interface PrRow {
   title: string;
 }
 
-/** Add what one source knows about a pull request. A merged one stays merged. */
-function recordPr(db: DatabaseSync, prKey: string, facts: PrFacts): void {
+/** Add what one source knows about a pull request. A merged one stays merged. True when its state changed. */
+function recordPr(db: DatabaseSync, prKey: string, facts: PrFacts): boolean {
   const current = prepared(db, "SELECT state, settled_at, title FROM cost_prs WHERE pr_key = ?")
     .get(prKey) as unknown as PrRow | undefined;
   if (!current) {
@@ -84,7 +84,7 @@ function recordPr(db: DatabaseSync, prKey: string, facts: PrFacts): void {
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ${costDaySql("?7")})`)
       .run(prKey, prUrlOf(prKey), repository!, Number(number), facts.title ?? "", facts.state ?? "open", facts.settledAt ?? null);
     markPrRuns(db, prKey);
-    return;
+    return false;
   }
   const next = current.state === "merged" || !facts.state
     || (facts.state === "open" && !facts.canReopen) ? current.state : facts.state;
@@ -100,6 +100,7 @@ function recordPr(db: DatabaseSync, prKey: string, facts: PrFacts): void {
   if (facts.title && facts.title !== current.title) {
     prepared(db, "UPDATE cost_prs SET title = ? WHERE pr_key = ?").run(facts.title, prKey);
   }
+  return next !== current.state;
 }
 
 interface LiveTask {
@@ -202,18 +203,22 @@ export function copyTask(db: DatabaseSync, taskId: string): void {
     }
     if (before && isPlanningTask(before.kind) !== isPlanningTask(task.kind)) markTaskDays(db, taskId);
   }
+  const changedPrs = new Set<string>();
   for (const row of links) {
     if (row.conversation) link(db, { taskId, conversation: row.conversation, at: row.at });
     const prKey = costPrKey(row.prUrl);
     if (!prKey) continue;
-    recordPr(db, prKey, {
+    const stateChanged = recordPr(db, prKey, {
       state: row.mergedAt ? "merged" : row.closedAt ? "closed" : "open",
       settledAt: row.mergedAt ?? row.closedAt,
     });
+    if (stateChanged) changedPrs.add(prKey);
     link(db, { taskId, prKey, at: row.at });
   }
   const after = costTask(db, taskId);
   for (const owner of new Set([taskId, before?.plan_id, after?.plan_id])) if (owner) allocate(db, owner);
+  // Another task can have the same pull request, and its split depends on that state too.
+  for (const prKey of changedPrs) allocateForPr(db, prKey);
 }
 
 /** Its charges change part, so every day it has any has to be worked out again. */
@@ -292,7 +297,7 @@ export function recordPrAnswer(db: DatabaseSync, prKey: string, answer: SettledP
 
 function allocateForPr(db: DatabaseSync, prKey: string): void {
   const tasks = prepared(db, `SELECT l.task_id AS id, COALESCE(t.plan_id, '') AS plan FROM cost_links l
-    LEFT JOIN cost_tasks t ON t.task_id = l.task_id WHERE l.pr_key = ? AND l.task_id <> ''`)
+    LEFT JOIN cost_tasks t ON t.task_id = l.task_id WHERE l.pr_key = ? AND l.pr_key <> '' AND l.task_id <> ''`)
     .all(prKey) as unknown as { id: string; plan: string }[];
   for (const owner of new Set(tasks.flatMap((task) => [task.id, task.plan]))) if (owner) allocate(db, owner);
 }

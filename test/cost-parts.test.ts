@@ -66,9 +66,10 @@ const number = process.argv.find((arg) => arg.startsWith("number=")).slice(7);
 appendFileSync(${JSON.stringify(log)}, after + "\\n");
 if (number === "2" && after === 100) { console.error("gh: server error (HTTP 502)"); process.exit(1); }
 if (number === "3") { console.log(JSON.stringify({ data: { repository: { pullRequest: null } }, errors: [{ message: "Could not resolve" }] })); process.exit(0); }
+const noList = number === "4" || (number === "5" && after === 100);
 const nodes = Array.from({ length: Math.min(100, 250 - after) }, (_, i) => ({ path: "src/" + (after + i) + ".ts", additions: 1, deletions: 1 }));
 console.log(JSON.stringify({ data: { repository: { pullRequest: { state: "MERGED", title: "Large", mergedAt: "2026-06-10T00:00:00Z",
-  closedAt: "2026-06-11T00:00:00Z", files: { nodes, pageInfo: { hasNextPage: after + 100 < 250, endCursor: String(after + 100) } } } } } }));
+  closedAt: "2026-06-11T00:00:00Z", files: noList ? null : { nodes, pageInfo: { hasNextPage: after + 100 < 250, endCursor: String(after + 100) } } } } } }));
 `);
   chmodSync(gh, 0o755);
   process.env.MISSION_GH_BIN = gh;
@@ -79,7 +80,7 @@ console.log(JSON.stringify({ data: { repository: { pullRequest: { state: "MERGED
   assert.equal(new Set(answer.value?.files.map((file) => file.path)).size, 250);
   assert.equal(classifyPrLines(answer.value!.files).code, 500);
   assert.equal(readFileSync(log, "utf8"), "0\n100\n200\n");
-  for (const number of [2, 3]) {
+  for (const number of [2, 3, 4, 5]) { // 4 and 5 answer with no list at all, which is not an empty one.
     const failed = await fetchPrFiles("acme", "widgets", number);
     assert.equal(failed.ok, false);
     assert.equal(failed.value, undefined);

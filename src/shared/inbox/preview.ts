@@ -66,6 +66,9 @@ const NEGATION_REVERSAL_SOURCE =
 const SOFT_QUALIFICATION_SOURCE =
   "\\b(?:skipped|skip|todo|fixme|remaining|still running|not run|not tested|manual|manually|action required|needs? (?:review|approval|confirmation|follow[\\s-]up|attention|restart)|requires? (?:review|approval|confirmation|sign[\\s-]off|restart|migration)|retry|retries|unverified|untested|unfinished|incomplete|inactive|disabled|only|partial|partially|limited to|scoped to|restricted to|deferred|postponed|delayed|paused|pending|awaiting|awaits|waiting (?:for|on)|held|gated|behind a (?:feature )?flag|queued|omitted|excluded|ignored|bypassed|degraded|stale|deprecated)\\b|\\b(?:stays?|remains?|kept|keeps?|left|still)\\s+(?:on|off|disabled|paused|unchanged|untouched|unapplied|unmerged|inactive|pending|open|active|using|serving|pointing|at|awaiting|needs?|requires?)\\b|\\b(?:previous|prior|old(?:er)?)\\s+(?:build|release|version|cluster|revision|image|binary|schema|state|behavior|config|configuration|deployment)\\b";
 
+/** What a headline or list row says when the text is only code or a table. */
+const STRUCTURED_ONLY_LABEL = "Formatted code or table";
+
 /** Contrastive or qualifying discourse markers (for example "However,", "But", "Note:"). */
 const DISCOURSE_CAVEAT_SOURCE =
   "\\b(?:warn|warning|warnings|caveat|caveats|exception|exceptions|however|caution|but|yet|although|though|except|unless|instead|nevertheless|nonetheless|limitation|limitations|restriction|restrictions|note that|important:)\\b|(?:^|\\s)note:";
@@ -661,7 +664,7 @@ export function buildInboxWrittenPreview(markdown: string, detail: InboxWrittenD
   const headline = proseUnits[0]
     ? clampText(proseUnits[0], 140)
     : hasStructuredContent
-      ? "Formatted code or table"
+      ? STRUCTURED_ONLY_LABEL
       : "";
 
   return {
@@ -686,10 +689,11 @@ export function buildInboxWrittenPreview(markdown: string, detail: InboxWrittenD
 export function inboxListSnippet(markdown: string, detail: InboxWrittenDetail, title?: string, brief?: ReportBrief): string | null {
   const maxLen = LIST_PREVIEW_CHARS[detail];
   if (brief) return clampText(plainLinkText(brief.needsYou ? `For you: ${brief.needsYou}` : brief.outcome), maxLen);
-  const { proseUnits } = extractBlocks(markdown);
+  const { proseUnits, hasStructuredContent } = extractBlocks(markdown);
   const normalizedTitle = title?.replace(/\s+/g, " ").trim().toLowerCase();
   const units = proseUnits[0]?.toLowerCase() === normalizedTitle ? proseUnits.slice(1) : proseUnits;
-  return units.length > 0 ? clampText(units.join(" "), maxLen) : null;
+  if (units.length > 0) return clampText(units.join(" "), maxLen);
+  return hasStructuredContent && normalizedTitle !== STRUCTURED_ONLY_LABEL.toLowerCase() ? STRUCTURED_ONLY_LABEL : null;
 }
 
 /**
@@ -701,7 +705,7 @@ export function inboxListPreview(markdown: string, detail: InboxWrittenDetail, t
   const { proseUnits, hasStructuredContent } = extractBlocks(markdown);
   const maxLen = LIST_PREVIEW_CHARS[detail];
   const { chosen, omittedCaveats } = selectLeadAndOmittedCaveats(proseUnits, proseUnits.length, maxLen);
-  const candidate = chosen.join(" ") || (hasStructuredContent ? "Formatted code or table" : "");
+  const candidate = chosen.join(" ") || (hasStructuredContent ? STRUCTURED_ONLY_LABEL : "");
   if (!candidate) return null;
 
   const normalizedTitle = title?.replace(/\s+/g, " ").trim().toLowerCase() ?? "";

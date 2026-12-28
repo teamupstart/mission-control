@@ -279,6 +279,11 @@ test("a list row leads with what the operator has to do, then what happened, the
   assert.ok(opening!.length <= 120);
   assert.equal(inboxListSnippet("Import fixed.", "concise", "Import fixed."), null, "never only the title again");
   assert.equal(inboxListSnippet("Import fixed. Rows are back.", "concise", "Import fixed."), "Rows are back.");
+  for (const structured of ["```\nimported 40 rows\n```", "| Row | State |\n| --- | --- |\n| 1 | back |"]) {
+    assert.equal(inboxListSnippet(structured, "concise", "Import fixed"), "Formatted code or table");
+    assert.equal(inboxListSnippet(structured, "concise", "Import fixed"), inboxListPreview(structured, "concise", "Import fixed"));
+    assert.equal(inboxListSnippet(structured, "concise", "Formatted code or table"), null, "never only the title again");
+  }
 });
 
 test("the list rows follow the preview, and a change of the preview reaches a report already drawn", () => {

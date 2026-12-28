@@ -10029,8 +10029,13 @@ export class WorkflowManager {
     // poll hint or an unverified adoption cannot release a blocked publication.
     const finalPublication = snapshot.completion.kind === "pull_request" && publicationEndsWorkflow(resolved.version, attempt.nodeId);
     const publicationReceipts = () => finalPublication ? [...this.pullRequestWriting.verifiedAdoptions(run.id, delivery.id)] : [];
-    const publicationHeld = (live: Session) => snapshot.completion.kind === "pull_request"
-      && (hasBlocker(live) || isAwaiting(live, now)) && !publicationReceipts().length;
+    const adoptedForReceipt = (rows: readonly SessionActionAdoptedPullRequest[], key: string) =>
+      rows.find(pr => pr.key.toLowerCase() === key.toLowerCase());
+    // Before reading the ledger a receipt only warrants a lookup. Once loaded,
+    // the matching PR must be present to release a blocker or pending wait.
+    const publicationHeld = (live: Session, rows?: readonly SessionActionAdoptedPullRequest[]) =>
+      snapshot.completion.kind === "pull_request" && (hasBlocker(live) || isAwaiting(live, now))
+      && !publicationReceipts().some(({ prKey }) => !rows || adoptedForReceipt(rows, prKey));
     if (publicationHeld(session) || !settledIdle(session, now, this.options.resumptionSettleMs ?? WORKFLOW_RESUMPTION_SETTLE_MS)) {
       this.setSessionActionWait(attempt.id, "working", { pickedUpAt }, now);
       return;
@@ -10080,7 +10085,7 @@ export class WorkflowManager {
       return current && current.binding.state === "active" && current.binding.sessionId === session.id
         && JSON.stringify(current.state) === JSON.stringify(state)
         && live && live.lastActivity === session.lastActivity
-        && !publicationHeld(live) && live.state === session.state && noteKeyFor(live) === anchor.noteKey
+        && !publicationHeld(live, adoptedPullRequests) && live.state === session.state && noteKeyFor(live) === anchor.noteKey
         ? { binding: current.binding, session: live } : null;
     };
     const current = currentObservation();
@@ -10121,7 +10126,7 @@ export class WorkflowManager {
       if (!receipts.length) return adoptedPullRequests;
       let closed: SessionActionAdoptedPullRequest | undefined;
       for (const { prKey } of receipts) {
-        const pr = adoptedPullRequests.find(candidate => candidate.key.toLowerCase() === prKey.toLowerCase());
+        const pr = adoptedForReceipt(adoptedPullRequests, prKey);
         if (!pr) continue;
         if (pr.observedState !== "CLOSED") return [pr];
         closed ??= pr;

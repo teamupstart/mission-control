@@ -1278,6 +1278,38 @@ test("legacy Inspector blocks a changed reviewed base before preparing a handoff
     { kind: "branch", name: "release/2.x" });
 });
 
+test("a blocked final publication needs a receipt matching an adopted PR even with a no-change proof", async t => {
+  const options = { pullRequest: true, unchangedRepository: false };
+  const h = await harness("held-publication-missing-adoption", options);
+  t.after(() => h.stop());
+  h.captureHead.sha = h.full(h.head.sha);
+  const runId = await runToAction(h);
+  const attemptId = waitingActionAttemptId(h, runId);
+  const delivery = () => h.store.listDeliveries(runId).find(d => d.kind === "session_action" && d.state === "delivered");
+  await waitFor(() => !!delivery(), "no PR action");
+  h.reportWorking();
+  h.manager.pullRequestWriting.recordAdoption(runId, delivery()!.id, "owner/repo#7", null, h.full(h.head.sha));
+  h.adoptPr({ key: "owner/repo#8", url: "https://github.com/owner/repo/pull/8", number: 8 });
+  options.unchangedRepository = true;
+  assert.ok(h.registry.reportBlocker(h.sessionId, { kind: "dependency", reason: "Missing PR",
+    waitingOn: "GitHub", resumeWhen: "PR available", referenceUrl: null, details: null }).ok);
+  h.reportIdle();
+  await h.manager.sweepSessionActions(SETTLED());
+  await h.settle();
+  assert.equal(h.store.getRun(runId)?.status, "waiting_for_action");
+  assert.equal(h.store.getAttempt(attemptId)?.state, "waiting");
+  assert.equal(h.store.listEvents(runId).some(e => e.kind === "session_action_continuation_reserved"), false,
+    "an unrelated receipt must not start a no-change continuation while blocked");
+
+  h.adoptPr();
+  await h.manager.sweepSessionActions(SETTLED());
+  await h.settle();
+  assert.equal(h.store.getRun(runId)?.status, "completed");
+  assert.partialDeepStrictEqual(h.store.getAttempt(attemptId)?.output, {
+    expectation: { kind: "pull_request", pullRequestKey: "owner/repo#7" },
+  });
+});
+
 test("a verified unchanged checkout settles the ordinary Pull Request action without a draft or GitHub write", async t => {
   const github = fakeGithubReadback(t);
   const prompt = BUILTIN_SESSION_ACTION_SOURCES.find(source => source.slug === "pull-request")!.promptMarkdown;

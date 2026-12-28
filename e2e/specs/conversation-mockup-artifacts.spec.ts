@@ -172,16 +172,17 @@ test("mock-ups written while the conversation is open are linked and previewed i
   expect(gitStatus(live.cwd), "git sees no mock-up to commit").toBe("");
   await inject(daemon, live.id, MOCKUP_TURN);
 
-  const turn = page.getByRole("article", { name: "claude" })
-    .filter({ hasText: "Both mock-ups are in the checkout." })
-    .last();
+  const turn = page.getByRole("article", { name: "claude", exact: true })
+    .filter({ has: page.getByText(`Mock reply to: ${MOCKUP_TURN}`, { exact: true }) });
 
   // Linked in the prose, so a click opens the file in Files...
   await expect(turn.getByRole("link", { name: PAGE, exact: true })).toBeVisible();
   await expect(turn.getByRole("link", { name: IMAGE, exact: true })).toBeVisible();
 
-  // ...and rendered at the foot of the turn without a click at all.
+  // The injected message and its echo both have cards. Bring the assistant's card into
+  // view so its lazy preview can load; the heading assertion alone does not scroll.
   const pageCard = turn.getByRole("region", { name: `Preview of ${PAGE}` });
+  await pageCard.scrollIntoViewIfNeeded();
   await expect(pageCard.frameLocator(`iframe[title="Preview of ${PAGE}"]`)
     .getByRole("heading", { name: "Settings panel mockup" })).toBeVisible();
   await expect(pageCard.getByRole("button", { name: `Comment on ${PAGE} in Files` })).toBeVisible();

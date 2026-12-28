@@ -702,7 +702,11 @@ export class WorkflowPullRequestWriting {
         }));
       const publicationRequirements = handoff.submission.readiness?.criteria
         .filter(item => item.deferredToAction === "pull_request").map(item => item.criterion) ?? [];
-      if (reviewNote) publicationRequirements.push("Include this note on the pull request and verify it on GitHub. " + reviewNote);
+      if (handoff.finalPublication) {
+        const note = reviewNote ? "Include this note on the pull request. " + reviewNote
+          : "In the PR note, name the commit that published the reviewed content. Label later changes unreviewed by Personas.";
+        publicationRequirements.push(note + " After each push, update the latest commit in the note and verify it on GitHub.");
+      }
       return { ...result(resolvePullRequestWriting(), true), evidence,
         ...(publicationRequirements?.length ? { publicationRequirements } : {}) };
     }

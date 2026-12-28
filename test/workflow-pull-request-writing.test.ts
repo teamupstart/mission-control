@@ -335,6 +335,7 @@ test("review accepts mapped evidence without PR writing and the publisher receiv
   } });
   const result = PullRequestWritingReadResultSchema.parse(JSON.parse((published.content as { text: string }[])[0]!.text));
   assert.equal(result.writing.markdown, "Use new wording at publication.");
+  assert.match(result.publicationRequirements?.join("\n") ?? "", /unreviewed by Personas.*After each push/);
   assert.partialDeepStrictEqual(result.evidence, [{ kind: "text", caption: "The response is unchanged" }]);
   assert.doesNotMatch(h.injected[0]!, /stage_pull_request_draft|exact candidate/);
 });
@@ -944,7 +945,10 @@ for (const kind of ["stacked", "non-stacked"] as const) {
     }
     const verified = await verify();
     assert.notEqual(verified.isError, true, JSON.stringify(verified));
-    assert.deepEqual(PullRequestWritingReadResultSchema.parse(JSON.parse((verified.content as { text: string }[])[0]!.text)), {
+    const { publicationRequirements, ...publication } = PullRequestWritingReadResultSchema.parse(
+      JSON.parse((verified.content as { text: string }[])[0]!.text));
+    assert.match(publicationRequirements?.join("\n") ?? "", /unreviewed by Personas/);
+    assert.deepEqual(publication, {
       repoSlot: scope.repoSlot, workflow: true, writing: resolvePullRequestWriting(), evidence: [],
     });
     assert.partialDeepStrictEqual(getInspectorPr(`owner/repo#${correctNumber}`), {
@@ -1077,7 +1081,9 @@ test("signed publication adopts a remote-only PR head with the reviewed tree des
   const verified = await verify();
   assert.notEqual(verified.isError, true, JSON.stringify(verified));
   const response = JSON.parse((verified.content as { text: string }[])[0]!.text);
-  assert.deepEqual(PullRequestWritingReadResultSchema.parse(response), {
+  const { publicationRequirements, ...publication } = PullRequestWritingReadResultSchema.parse(response);
+  assert.match(publicationRequirements?.join("\n") ?? "", /unreviewed by Personas/);
+  assert.deepEqual(publication, {
     repoSlot: scope.repoSlot, workflow: true, writing: resolvePullRequestWriting(), evidence: [],
   });
   assert.partialDeepStrictEqual(getInspectorPr(key), { source: "workflow", observedHeadSha: publishedHead });

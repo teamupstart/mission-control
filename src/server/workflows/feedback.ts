@@ -863,8 +863,7 @@ function publicationPacketInstructions(review?: ReviewedPullRequest,
   bindingSlot?: string | null, stackInstruction?: string | null): string[] {
   if (review?.kind === "unchanged") return [NO_CHANGE_PUBLICATION];
   const slot = review?.kind === "reviewed" ? review.scope.repoSlot : bindingSlot;
-  const sections = [pullRequestPolicyContract(slot),
-    "Include a review note on the PR identifying the commit that published the reviewed content. State that changes after it are unreviewed by Personas. After any later push, name the latest pushed commit in the note and verify it on GitHub."];
+  const sections = [pullRequestPolicyContract(slot)];
   if (review && slot) sections.push(pullRequestWritingPublication(slot));
   if (stackInstruction) sections.push(stackInstruction);
   return sections;

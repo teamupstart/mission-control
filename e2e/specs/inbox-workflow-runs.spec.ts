@@ -3,7 +3,10 @@ import type { Session } from "../../src/shared/types.ts";
 import { connect } from "../fixtures/session-control.ts";
 import type { HomeDispatchInbox } from "../../src/shared/home-dispatch.ts";
 import type { WorkflowRunDetail } from "../../src/shared/workflow.ts";
+import { WORKFLOW_INSPECTOR_ENTRY_PHASE } from "../../src/shared/workflow-lifecycle.ts";
+import { WorkflowInspectorGateStateSchema } from "../../src/shared/protocol.ts";
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
@@ -15,6 +18,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import { tempDir } from "../../test/temp-root.mjs";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { api, seedOwedRun, seedRoundLimitedRun, seedScopedCommandStop } from "../fixtures/round-limited-run.ts";
+import { configureFixtureGitHubOrigin, writeGhPullRequests } from "../fixtures/fake-agents.ts";
 
 test.use({ legacyInbox: false });
 test.beforeEach(() => test.setTimeout(180_000));
@@ -345,21 +349,145 @@ test("Cancel and open PR sends only requestId and archives this binding", async 
 
 test.describe("overdue waits", () => {
   test.use({ daemonEnv: { MISSION_WORKFLOW_STALL_MS: "3000" } });
+  function seedInspectorWait(daemon: DaemonHandle, runId: string, prUrl: string | null, prKey: string | null = null) {
+    const now = Date.now();
+    const waitReason = prKey ? "awaiting_fresh_observation" : prUrl ? "unadopted_pr" : "missing_pr";
+    // The authored graph already passed when the Inspector gate opened.
+    withDaemonDb(daemon, db => {
+      const { id } = db.prepare("SELECT id FROM workflow_submissions WHERE run_id = ?").get(runId)!;
+      db.prepare("UPDATE workflow_submissions SET status = 'completed', completed_at = ? WHERE id = ?").run(now, id);
+      db.prepare(`UPDATE workflow_node_attempts SET verdict_json = json_set(verdict_json, '$.verdict', 'pass')
+        WHERE submission_id = ? AND node_id = 'reviewer'`).run(id);
+      db.prepare(`UPDATE workflow_runs SET status = ?,
+        current_phase = ?, inspector_pr_key = ?, gate_state_json = ?, updated_at = ? WHERE id = ?`)
+        .run(prKey ? "waiting_for_inspector" : "waiting_for_pr", WORKFLOW_INSPECTOR_ENTRY_PHASE[waitReason], prKey, JSON.stringify(WorkflowInspectorGateStateSchema.parse({
+          prKey, prUrl, enteredAt: now,
+          targetHeadSha: null, failedHeadSha: null, lastObservedAt: null, observedHeadSha: null,
+          reviewPosture: null, waitReason, findingFingerprints: [],
+        })), now, runId);
+    });
+  }
+
   test("an idle wait for a PR reaches the Inbox on the daemon clock", async ({ dashboard: page, daemon }) => {
+    const { runId } = await seedOwedRun(page, daemon);
     await preview(daemon);
-    const { runId } = await seedRoundLimitedRun(page, daemon);
-    withDaemonDb(daemon, db => db.prepare(`UPDATE workflow_runs SET status = 'waiting_for_pr',
-      current_phase = 'inspector_missing_pr', gate_state_json = NULL WHERE id = ?`).run(runId));
+    await ledgerPreview(daemon);
+    seedInspectorWait(daemon, runId, null);
     await publish(daemon, runId);
     await expect(mark(page, 0)).toBeVisible();
     await mark(page, 1).click({ timeout: 45_000 });
     const stop = card(page).getByRole("group", { name: "Why this run stopped" });
     await expect(stop).toContainText("waiting for the pull request");
     await expect(stop).toContainText("Stalled for less than a minute");
+    const progress = card(page).getByRole("region", { name: "Stage progress" });
+    await expect(progress.getByRole("group", { name: "GitHub Inspector final gate" })).toContainText("Waiting for a PR");
     await expect(page.getByRole("group", { name: "Workflow runs · Stalled" }).getByRole("option")).toHaveCount(1);
     await capture(page, "stall");
     await card(page).getByRole("button", { name: "Open run" }).click();
     await expect(page).toHaveURL(daemon.baseURL + "/#/runs/" + runId);
+  });
+
+  test("an existing pull request awaiting adoption shows a separate final gate", async ({ dashboard: page, daemon }) => {
+    const { runId } = await seedOwedRun(page, daemon);
+    seedInspectorWait(daemon, runId, "https://github.com/owner/Repo/pull/123");
+    await preview(daemon);
+    await ledgerPreview(daemon);
+    await publish(daemon, runId);
+    await mark(page, 1).click({ timeout: 45_000 });
+    const stop = card(page).getByRole("group", { name: "Why this run stopped" });
+    await expect(stop).toContainText("waiting for GitHub Inspector to adopt the pull request");
+    const progress = card(page).getByRole("region", { name: "Stage progress" });
+    await expect(progress).toContainText("1 of 1 stages complete");
+    await expect(progress.getByRole("group", { name: "GitHub Inspector final gate" })).toContainText("Awaiting PR adoption");
+    await capture(page, "inspector-adoption");
+  });
+
+  test("an adopted pull request shows the final gate waiting for GitHub Inspector", async ({ dashboard: page, daemon }) => {
+    const { runId } = await seedOwedRun(page, daemon);
+    await preview(daemon);
+    await ledgerPreview(daemon);
+    seedInspectorWait(daemon, runId, "https://github.com/owner/repo/pull/123", "owner/repo#123");
+    await publish(daemon, runId);
+    await mark(page, 1).click({ timeout: 45_000 });
+    const progress = card(page).getByRole("region", { name: "Stage progress" });
+    await expect(progress).toContainText("1 of 1 stages complete");
+    await expect(progress.getByRole("group", { name: "GitHub Inspector final gate" }))
+      .toContainText("Waiting for GitHub Inspector");
+    await capture(page, "inspector-review-pending");
+  });
+
+  test.describe("Inspector recovery", () => {
+    test.use({ daemonEnv: {
+      MISSION_WORKFLOW_STALL_MS: "3000", MISSION_INSPECTOR_POLL_MS: "1000", MISSION_PR_POLL_MS: "3600000",
+    } });
+
+    test("a recovered mixed-case PR run completes and leaves the stalled Inbox", async ({ dashboard: page, daemon }) => {
+      const { runId, sessionId } = await seedOwedRun(page, daemon);
+      const session = (await api<Session[]>(daemon, "/api/sessions")).find(item => item.id === sessionId)!;
+      const { cwd } = session;
+      const git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+      const head = git("rev-parse", "HEAD");
+      const branch = git("branch", "--show-current");
+      const number = 123;
+      const key = "owner/repo#123";
+      const url = "https://github.com/owner/repo/pull/123";
+      const hint = "https://github.com/Owner/Repo/pull/123";
+      configureFixtureGitHubOrigin(daemon.repo, cwd, "owner/repo");
+      const hook = await page.request.post(daemon.baseURL + "/hooks/Stop", {
+        headers: { "x-harness-token": readFileSync(join(daemon.home, "token"), "utf8").trim() },
+        data: { agent: session.agent, sessionId: session.agentSessionId ?? session.id, cwd, prCreated: true, prUrl: hint },
+      });
+      expect(hook.ok()).toBe(true);
+      expect((await api<Session[]>(daemon, "/api/sessions")).find(item => item.id === sessionId)?.prUrl).toBe(hint);
+      // Hold the Inspector poller until the stalled card is visible.
+      await api(daemon, "/api/inspector/config", { enabled: false, mode: "live", repoAllowlist: [daemon.repo] }, "PUT");
+      withDaemonDb(daemon, db => db.prepare("DELETE FROM inspector_prs WHERE key = ?").run("Owner/Repo#123"));
+      await preview(daemon);
+      await ledgerPreview(daemon);
+      seedInspectorWait(daemon, runId, hint);
+      await publish(daemon, runId);
+      await mark(page, 1).click({ timeout: 45_000 });
+      await expect(card(page)).toContainText("waiting for GitHub Inspector to adopt the pull request");
+      await expect(page.getByRole("group", { name: "Workflow runs · Stalled" }).getByRole("option")).toHaveCount(1);
+
+      const adoptedAt = Date.now();
+      withDaemonDb(daemon, db => {
+        db.prepare(`UPDATE workflow_versions SET completion_policy_json = ? WHERE id =
+          (SELECT workflow_version_id FROM workflow_runs WHERE id = ?)`)
+          .run(JSON.stringify({ kind: "inspector", onFindings: "inspector_only", missingPrAction: "wait" }), runId);
+        db.prepare("UPDATE workflow_submissions SET pr_head_sha = ? WHERE run_id = ?").run(head, runId);
+        db.prepare(`INSERT INTO inspector_prs
+          (key, url, owner, repo, number, repo_root, cwd, session_id, source, state, head_sha,
+            review_posture, review_complete, clean_review_head_sha, round, last_reviewed_at, next_attempt_at,
+            head_ref_name, adopted_at, updated_at)
+          VALUES (?, ?, 'owner', 'repo', ?, ?, ?, ?, 'workflow', 'open', ?,
+            'live', 1, ?, 1, ?, ?, ?, ?, ?)`)
+          .run(key, url, number, daemon.repo, cwd, sessionId, head, head, adoptedAt, adoptedAt + 120_000,
+            branch, adoptedAt, adoptedAt);
+      });
+      const detail = () => api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`);
+      await card(page).getByRole("button", { name: "Check again" }).click();
+      await expect.poll(async () => {
+        const { run } = await detail();
+        return { phase: run.currentPhase, key: run.inspectorPrKey };
+      }, { timeout: 10_000 }).toEqual({ phase: "inspector_disabled", key });
+      const freshAfter = Date.now();
+      writeGhPullRequests(daemon.home, [{ cwd, number, url, state: "OPEN", createdAt: new Date(adoptedAt).toISOString(),
+        mergedAt: null, headRefName: branch, headRefOid: head, headRepository: "owner/repo" }]);
+      await api(daemon, "/api/inspector/config", { enabled: true }, "PUT");
+      await expect.poll(async () => {
+        const { run } = await detail();
+        return { status: run.status, phase: run.currentPhase, key: run.inspectorPrKey, head: run.inspectorHeadSha };
+      }, { timeout: 45_000 }).toEqual({ status: "completed", phase: "complete", key, head });
+      const completed = await detail();
+      expect((completed.run.gateState as { lastObservedAt: number }).lastObservedAt).toBeGreaterThanOrEqual(freshAfter);
+      expect(completed.events.some(event => event.kind === "inspector_gate_clean")).toBe(true);
+      await expect(card(page)).toBeHidden();
+      await expect(page.getByRole("group", { name: "Workflow runs · Stalled" })).toHaveCount(0);
+      await expect(mark(page, 0)).toBeVisible();
+      await expect(page.getByRole("dialog", { name: "Attention inbox" })).toContainText("Nothing to answer");
+      await capture(page, "inspector-recovered-inbox");
+    });
   });
 
   test("a command still running past the threshold stays out of the Inbox until its work is lost", async ({ dashboard: page, daemon }) => {
@@ -470,6 +598,7 @@ test("stage ledger shows redacted command timeout evidence, waiting work and hea
   await mark(page, 1).click();
   const progress = card(page).getByRole("region", { name: "Stage progress" });
   await expect(progress).toContainText("0 of 2 stages complete");
+  await expect(progress.getByRole("group", { name: "GitHub Inspector final gate" })).toHaveCount(0);
   await expect(progress).toContainText(/Command · build.*Timed out/s);
   await expect(progress).toContainText(/Never satisfied.*Queued/s);
   await expect(progress).toContainText("No verdict");

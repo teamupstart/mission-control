@@ -12,6 +12,7 @@ import { relativeTime, repoLeaf } from "../lib/format.ts";
 import type { InboxSubject } from "../lib/inbox-subject.ts";
 import { useNow } from "../useNow.ts";
 import { useWorkflowRunDetail } from "../workflows/useWorkflowRunDetail.ts";
+import { gateSummaryStatus } from "../workflows/run-model.ts";
 import { workflowRequest } from "../workflows/workflowApi.ts";
 import {
   WorkflowEvidenceComposer, useWorkflowEvidenceDraft, workflowBindingEvidenceOwner,
@@ -104,6 +105,10 @@ export function WorkflowRunContent({
   const [error, setError] = useState<string | null>(null);
   const stall = attention.need === "stall";
   const diagnosis = typeof ledger === "object" ? ledger : null;
+  const finalGate = run.gate !== "none" && <div className="workflow-final-gate" role="group" aria-label="GitHub Inspector final gate">
+    <strong>GitHub Inspector final gate</strong>
+    <span>{run.phase === "inspector_unadopted_pr" ? "Awaiting PR adoption" : gateSummaryStatus(run.gate).label}</span>
+  </div>;
   const now = useNow(true, 10_000);
   const minutes = Math.max(0, Math.floor((now - attention.since) / 60_000));
   const elapsed = minutes === 0 ? "less than a minute" : minutes === 1 ? "1 minute" : `${minutes} minutes`;
@@ -246,7 +251,7 @@ export function WorkflowRunContent({
           </Tooltip>
         </section>
       )}
-      {diagnosis ? <StageLedger ledger={diagnosis} budget={<RepairBudget run={run} />}
+      {diagnosis ? <StageLedger ledger={diagnosis} budget={<RepairBudget run={run} />} finalGate={finalGate}
         actions={{ moves, disabled: busy || accepted, execute: move => void execute(move) }} />
         : <div className="workflow-progress-line">
           {typeof ledger === "string" && <span role="status">Stage evidence · {WORKFLOW_LEDGER_EVIDENCE_LABELS[ledger]}</span>}

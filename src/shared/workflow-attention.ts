@@ -107,7 +107,9 @@ export function workflowRunAttention(run: WorkflowRunSummary, ctx: AttentionCont
   if (stillProgressing) return null;
   const stall = {
     need: "stall" as const, stopKey: `${id}:stall:${status}:${phase}:${round}`,
-    since, cause: waits[status] ?? "waiting for workflow progress",
+    since, cause: phase === "inspector_unadopted_pr" && status === "waiting_for_pr"
+      ? "waiting for GitHub Inspector to adopt the pull request"
+      : waits[status] ?? "waiting for workflow progress",
   };
   const work = status === "running" ? ctx.work?.() : null;
   if (!work) return stall;

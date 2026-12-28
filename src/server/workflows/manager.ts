@@ -355,6 +355,7 @@ import { findingFingerprintAudit } from "./finding-audit.ts";
 import { repeatOffenders } from "./repeat-offender.ts";
 import {
   getInspectorPr,
+  getInspectorPrForTarget,
   getQueueRow,
   loadInspectorComments,
   upsertInspectorComment,
@@ -4298,7 +4299,10 @@ export class WorkflowManager {
     if (!url) return null;
     const identity = parsePrUrl(url);
     if (!identity) return null;
-    return { url, key: identity.key, observedAt: at, resolved: observedPrIsResolved(state, at, getInspectorPr(identity.key)) };
+    // GitHub URLs can spell the same repository differently from the Inspector ledger.
+    // Keep the stored key for receipt comparison, pinning, and subsequent observations.
+    const adopted = getInspectorPr(identity.key) ?? getInspectorPrForTarget(`${identity.owner}/${identity.repo}`, identity.number);
+    return { url, key: adopted?.key ?? identity.key, observedAt: at, resolved: observedPrIsResolved(state, at, adopted) };
   }
 
   /** Choose the PR to check. Only a matching Inspector adoption can establish a pin. */

@@ -633,6 +633,15 @@ threads on the pull request are left as they are. See
 [Local review replaces the GitHub round](workflows.md#local-review-replaces-the-github-round)
 for the fallbacks.
 
+When the publishing turn announces a new pull request before its workflow can verify
+publication, the Inspector keeps observing it. If that active Pull Request action's
+Local Inspector pass matches the observed tree and base, the worker waits for the
+action's verification before starting a GitHub review. For an attached repository,
+this uses the workflow binding's checkout and branch. If the adoption still names
+the primary checkout, the attached checkout must confirm the pull request's origin.
+If the action stops waiting
+without taking ownership, the next sweep can review the pull request on GitHub.
+
 Shipping accepts a matched head recorded `local` as merge provenance, in a repository holding the
 **merge grant** as anywhere else. See
 [It needs the GitHub Inspector, fully on](#it-needs-the-github-inspector-fully-on) for the rules.

@@ -52,8 +52,14 @@ export async function review(mcp, prompt) {
       const verdict = { version: 1, unitId, summary: "Verified", saturated: false, items: [], gaps: [],
         findings: [], resolved: [], interactions: [] };
       for (const { id, anchor, searches, searchEdits, edges, ranges } of items) {
-        const read = await call("read", { path: anchor.path, start: anchor.byte, unit: "byte", length: 1 });
-        verdict.items.push({ id, evidence: read.items[0].evidenceHandleId, assessment: "Checked the source",
+        const input = { path: anchor.path, start: anchor.byte, unit: "byte", length: 1 };
+        let read = await call("read", input);
+        // The serial verifier can discharge a timed-out query with a complete read
+        // of the same range. Keep both real audit records for it to reconcile.
+        if (read.code === "timeout") read = await call("read", input);
+        const evidence = read.items[0]?.evidenceHandleId;
+        if (read.status !== "ok" || !evidence) throw Error(`Repository MCP could not read ${anchor.path}: ${read.code ?? "no evidence"}`);
+        verdict.items.push({ id, evidence, assessment: "Checked the source",
           confirmed: (edges ?? []).map(edge => edge.id) });
         if (prompt.includes("E2E_RECOVERY")) {
           if (searches.length) throw Error("Reviewer received mandatory searches");

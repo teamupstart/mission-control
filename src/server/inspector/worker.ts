@@ -922,12 +922,16 @@ async function processPr(
   // the one owner of that answer; a failure to get it is no match, which keeps the GitHub
   // review. A matched head gets no review, no reply and no post below - observation, the
   // CodeRabbit follow-up, the stack lifecycle and the merge check above and below still run.
+  const checkLocalReview = () => localReview(pr.key, { headSha: snapshot.headSha, baseRefName: snapshot.baseRefName || null });
   const localMatch = snapshot.headSha
-    ? await localReview(pr.key, { headSha: snapshot.headSha, baseRefName: snapshot.baseRefName || null }).catch((error: unknown) => {
+    ? await checkLocalReview().catch((error: unknown) => {
       console.error("[inspector] local review match failed:", pr.key, error);
       return null;
     })
     : null;
+  // Observation above still lets the workflow verify publication. Wait for that
+  // verdict before doing any GitHub review work or relying on the review to merge.
+  if (localMatch === "publication_pending") return false;
   const readDiff = diffOncePerTick(dir, pr, cfg);
   let acted = false;
   const resolvedThreadIds = new Set<string>();
@@ -1050,7 +1054,10 @@ async function processPr(
     baseReview === "current" &&
     gated.reviewComplete !== false &&
     await maybeMerge(cfg, gated, dir, snapshot, rows, now, workflowGate, localMatch,
-      () => localReview(pr.key, { headSha: snapshot.headSha, baseRefName: snapshot.baseRefName || null }))
+      async () => {
+        const current = await checkLocalReview();
+        return current === "publication_pending" ? null : current;
+      })
   ) return true;
 
   if (localMatch) return recordLocalReview(pr, snapshot, posture, now) || acted;
@@ -1105,11 +1112,11 @@ async function processPr(
   return acted || reviewed;
 }
 
-/** The workflow manager's answer to "does this head match a passed local review". */
+/** The workflow manager can also defer the review while a matching publication is in progress. */
 export type LocalReviewMatcher = (
   prKey: string,
   head: { headSha: string; baseRefName: string | null },
-) => Promise<WorkflowLocalReviewMatch | null>;
+) => Promise<WorkflowLocalReviewMatch | "publication_pending" | null>;
 
 const noLocalReview: LocalReviewMatcher = async () => null;
 

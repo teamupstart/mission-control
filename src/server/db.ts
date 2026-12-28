@@ -244,7 +244,8 @@ import { parseLaunchFailure, PendingTerminalLaunchSchema, type PendingTerminalLa
 import { parseTaskHibernation } from "@shared/hibernation.ts";
 import { TASK_AUTOMATIC_CLEANUP_DETAIL_LIMIT } from "@shared/types.ts";
 import type { GoalRecentPrompt, ThinkingLevel } from "@shared/types.ts";
-import { isAskedModel, type LlmSpendContext } from "@shared/llm-spend.ts";
+import type { LlmSpendContext } from "@shared/llm-spend.ts";
+import { isAskedModel } from "@shared/model.ts";
 import { parseStackObservation, type StackObservation } from "@shared/stacking.ts";
 import { noteAchievementActivity } from "./achievements/activity.ts";
 import { noteWorkEpisodeMerged } from "./outcome-ledger/merge-signal.ts";

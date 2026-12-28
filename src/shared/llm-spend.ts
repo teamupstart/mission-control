@@ -19,7 +19,8 @@
 // A CONTEXT says what the run was for: the task, pull request, workflow and judge behind it.
 // The role is the ledger key and stays small; the context sits beside it in `spend_context`.
 
-import { coreModelId } from "./model.ts";
+// Type imports only. `fleet-ledger-reader.ts` starts a fresh worker while several sessions'
+// totals are pending, and it loads this file, so a runtime import here slows dashboard reads.
 import type { Session, ThinkingLevel } from "./types.ts";
 
 /**
@@ -294,19 +295,6 @@ export function spendContextOf(opts: {
     ...(opts.effort ? { effort: opts.effort, ...(opts.model ? { effortModel: opts.model } : {}) } : {}),
   };
   return Object.values(context).some((value) => value !== undefined) ? { context } : {};
-}
-
-/**
- * Whether a billed model is the one that was asked for, and so ran at the requested effort.
- *
- * Claude also bills utility calls and subagents on other models, and nothing reports a level
- * for those. Ignores the long-context marker and build date, and accepts a bare family alias.
- */
-export function isAskedModel(billed: string, asked: string | null | undefined): boolean {
-  if (!asked) return false;
-  const model = coreModelId(billed).toLowerCase();
-  const wanted = coreModelId(asked).toLowerCase();
-  return model === wanted || model.split("-").includes(wanted);
 }
 
 /**

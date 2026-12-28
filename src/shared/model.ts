@@ -38,6 +38,19 @@ export function coreModelId(id: string): string {
 }
 
 /**
+ * Whether a billed model is the one that was asked for, and so ran at the requested effort.
+ *
+ * Claude also bills utility calls and subagents on other models, and nothing reports a level
+ * for those. Ignores the long-context marker and build date, and accepts a bare family alias.
+ */
+export function isAskedModel(billed: string, asked: string | null | undefined): boolean {
+  if (!asked) return false;
+  const model = coreModelId(billed).toLowerCase();
+  const wanted = coreModelId(asked).toLowerCase();
+  return model === wanted || model.split("-").includes(wanted);
+}
+
+/**
  * The model a live session runs, by the name its card shows: the model the session last reported,
  * else the one it was launched with. Null until either is known.
  */

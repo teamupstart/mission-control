@@ -2,7 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { tempDir } from "./temp-root.mjs";
-import { isAskedModel } from "../src/shared/llm-spend.ts";
+import { isAskedModel } from "../src/shared/model.ts";
 
 // What is at stake: the two subsystems that spend tokens with nobody asking them to were
 // the two whose cost nothing could see.

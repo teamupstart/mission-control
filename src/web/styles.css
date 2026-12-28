@@ -6202,6 +6202,16 @@ body {
   width: 3px;
   background: var(--working);
 }
+/* Overlaid on the rail's existing 1px right border so resting chrome stays unchanged, while
+   hover, focus and drag highlight the exact seam without shifting either pane. */
+.session-rail-divider::before {
+  background: transparent;
+}
+.session-rail-divider:hover::before,
+.session-rail-divider:focus-visible::before,
+.session-rail-divider.is-dragging::before {
+  background: var(--working);
+}
 body.is-pane-resizing {
   cursor: col-resize;
   user-select: none;
@@ -33694,9 +33704,28 @@ span.line-run-prov {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(260px, 340px) 1fr;
+  grid-template-columns: var(--session-rail-width, var(--session-rail-saved-width, minmax(260px, 340px))) minmax(0, 1fr);
   overflow: hidden;
   background: var(--shell-frame);
+}
+.console > .console-rail {
+  grid-column: 1;
+  grid-row: 1;
+}
+.console > .console-detail {
+  grid-column: 2;
+  grid-row: 1;
+}
+/* Overlaid on the seam between the rail and the detail, taking zero grid width so the
+   two-column contract (and existing fixtures without a divider) stays intact. */
+.console > .session-rail-divider {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: end;
+  width: 9px;
+  min-width: 0;
+  margin-right: -4px;
+  z-index: 4;
 }
 .board-all-sessions > .console {
   min-width: 0;
@@ -33705,13 +33734,14 @@ span.line-run-prov {
    pixel goes to the detail - the conversation, its terminal and the composer all widen with it,
    because each sizes itself to `.console-detail`. */
 .console[data-rail="folded"] {
-  grid-template-columns: var(--board-col-collapsed) 1fr;
+  grid-template-columns: var(--board-col-collapsed) minmax(0, 1fr);
 }
 /* A head that stays put over rows that scroll: the fold control (and, drilled in from the
    Board, the way back) is never scrolled out of reach. */
 .console-rail {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
   /* The containing block for every absolutely positioned descendant, above all Tooltip's 1px
@@ -35620,7 +35650,7 @@ span.line-run-prov {
    flex-grow / min-width / opacity move (all numbers or px), so it interpolates cleanly
    both ways with no measuring - see `.board:not([data-focus="none"])` below. */
 .board {
-  --board-rail-width: 320px;
+  --board-rail-width: var(--session-rail-width, var(--session-rail-saved-width, 320px));
   container-type: inline-size;
   flex: 1;
   min-height: 0;
@@ -35691,6 +35721,17 @@ span.line-run-prov {
 .board-col.is-rail .board-col-body {
   gap: 0;
   padding: 0;
+}
+/* Overlaid on the seam between the drilled-in rail and the detail pane: 9px hit box with
+   negative inline margins totalling 0px of flex space, so `--board-rail-width` plus the
+   detail's `calc(100cqw - var(--board-rail-width))` stays exact to the pixel. */
+.board > .session-rail-divider {
+  flex: 0 0 9px;
+  width: 9px;
+  min-width: 0;
+  margin-left: -5px;
+  margin-right: -4px;
+  z-index: 4;
 }
 /* Back to the overview - the rail's counterpart to the console having no "close". */
 .board-back {
@@ -35970,7 +36011,7 @@ span.line-run-prov {
 @container (max-width: 759.98px) {
   .board-col,
   .board-detail {
-    --board-rail-width: max(200px, calc(100cqw - 440px));
+    --board-rail-width: var(--session-rail-width, var(--session-rail-saved-width, max(200px, calc(100cqw - 440px))));
   }
   .board:not([data-focus="none"]) .board-detail {
     min-width: calc(100cqw - var(--board-rail-width));
@@ -36009,6 +36050,13 @@ span.line-run-prov {
       opacity 0.26s ease,
       border-width 0.34s ease,
       margin-left 0.34s ease;
+  }
+  /* Follow the pointer and keyboard adjustments 1:1 while resizing the drill-in rail. */
+  body.is-pane-resizing .board-col,
+  body.is-pane-resizing .board-detail,
+  .board:has(> .session-rail-divider:focus-visible) .board-col,
+  .board:has(> .session-rail-divider:focus-visible) .board-detail {
+    transition: none;
   }
 }
 .board-col.tone-attention {
@@ -41230,6 +41278,14 @@ span.line-run-prov {
   .console,
   .console[data-rail="folded"] {
     grid-template-columns: 1fr;
+  }
+  .console > .console-rail,
+  .console > .console-detail {
+    grid-column: auto;
+    grid-row: auto;
+  }
+  .console > .session-rail-divider {
+    display: none;
   }
   .console-rail {
     display: none;

@@ -271,7 +271,7 @@ import {
 } from "./components/Overlay.tsx";
 import { FileWindow } from "./components/FileWindow.tsx";
 import { FilePicker } from "./components/FilePicker.tsx";
-import { useSessionFilesStore } from "./lib/sessionFiles.ts";
+import { useSessionFilesStore, type FileSelectOptions } from "./lib/sessionFiles.ts";
 import { workspaceFileTarget } from "./lib/workspaceLinks.ts";
 import { WorkflowRuns } from "./workflows/WorkflowRuns.tsx";
 import { EnsembleRuns } from "./workflows/EnsembleRuns.tsx";
@@ -310,6 +310,7 @@ import { ResidentsDrawer, ResidentsEdgeTab, defaultResidentSelection, matchesRes
 import type { ResidentLoopFeedback } from "./residents/ResidentLoopControls.tsx";
 import { RESIDENT_LOOP_CONTROLS_LABEL, residentLoopActions, residentLoopSearchFields, residentMarkOnCall } from "./residents/loop-presentation.ts";
 import { RESIDENT_VISITOR_NOTE } from "./residents/ResidentVisitorCard.tsx";
+import { CleanupResults } from "./components/CleanupResults.tsx";
 import { CleanupContext } from "./components/CleanupCases.tsx";
 import { AttentionDismissalsContext, PausedResidentsContext, asQuestionAgent, pausedResidentSessionIds, selectSessionModalReviews } from "./lib/async-questions.ts";
 import { useResidentLaunches } from "./residents/useResidentLaunches.ts";
@@ -3898,14 +3899,19 @@ export function App(): React.JSX.Element {
    * through `workspaceFileTarget` would apply that function's `:line[:column]` rule to
    * it - correct for a path a human typed in a sentence, wrong for a file genuinely
    * named `notes:12`, which would silently open `notes` instead.
+   *
+   * `options.readOnly` opens the file without letting this window edit it, until the same path
+   * is opened another way, except that a file already holding unsaved edits opens as it is, so no
+   * edit is hidden (`applyReadOnlyRequest`). Its one caller is the task context review's Open file.
    */
   const openSessionPath = useCallback((
     sessionId: string,
     path: string,
     line?: number | null,
+    options?: FileSelectOptions,
   ): void => {
     ensureFiles(sessionId);
-    selectFile(sessionId, path);
+    selectFile(sessionId, path, options);
     setSelectedId(sessionId);
     if (layout === "board") setBoardOpen(true);
     requestFilesTab(sessionId);
@@ -5921,7 +5927,7 @@ export function App(): React.JSX.Element {
         return;
       }
       if ((chord === "Tab" || chord === "shift+Tab") && (
-        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon") ||
+        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon, .wt-checkout-result") ||
         (inIdleSections && !target?.closest(".rail-row"))
       )) return;
 
@@ -6776,6 +6782,10 @@ export function App(): React.JSX.Element {
       <UnstartedWorkflowsContext.Provider value={unstartedWorkflows}>
       <PausedResidentsContext.Provider value={pausedResidents}>
       <CleanupContext.Provider value={worktreeCleanupAttention}>
+      <CleanupResults onOpenArchive={archiveKey => {
+        setInbox(null);
+        navigate({ page: "scouts", archiveKey });
+      }}>
       <AttentionDismissalsContext.Provider value={attentionDismissals.dismissed}>
       <ResidentNamesContext.Provider value={residentNames}>
       <LiveSessionsContext.Provider value={sessions}>
@@ -8081,6 +8091,7 @@ export function App(): React.JSX.Element {
       </LiveSessionsContext.Provider>
       </ResidentNamesContext.Provider>
       </AttentionDismissalsContext.Provider>
+      </CleanupResults>
       </CleanupContext.Provider>
       </PausedResidentsContext.Provider>
       </UnstartedWorkflowsContext.Provider>

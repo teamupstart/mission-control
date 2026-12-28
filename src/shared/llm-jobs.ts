@@ -2,6 +2,7 @@ import { resolveModelChoice } from "./model-choice.ts";
 import type { ModelChoiceSpec, ResolvedModel } from "./model-choice.ts";
 import { guardProviderModel, providerModelDefault, voiceRoutingModelDefault, type ProviderModelCatalogIds } from "./model.ts";
 import type { LlmRunnerId } from "./llm.ts";
+import type { LlmSpendRole } from "./llm-spend.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
 import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID } from "./feature-flag-registry.ts";
 
@@ -49,6 +50,21 @@ export const LLM_JOB_IDS = [
 ] as const;
 
 export type LlmJobId = (typeof LLM_JOB_IDS)[number];
+
+/**
+ * The spend role each job's calls are recorded under. Exhaustive, so a job appended above
+ * does not compile until its spend has somewhere to land.
+ */
+export const LLM_JOB_SPEND_ROLES: Record<LlmJobId, LlmSpendRole> = {
+  "task-title": "job:task-title",
+  goal: "job:goal",
+  "away-digest": "job:away-digest",
+  "workflow-context": "job:workflow-context",
+  "ensemble-comparison": "job:ensemble-comparison",
+  "voice-routing": "job:voice-routing",
+  "worktree-cleanup-qa": "job:worktree-cleanup-qa",
+  "inbox-summary": "job:inbox-summary",
+};
 
 export interface LlmJobSpec extends ModelChoiceSpec {
   /**

@@ -52,6 +52,7 @@ export interface WorktreeStatusPreview {
   /** `git` when Git answered, `folder` for a plain listing, `none` when nothing could be read. */
   source: "git" | "folder" | "none";
   files: WorktreeBlockingFile[];
+  ignoredPaths?: string[];
   /** Every entry found, of which `files` is the first `limit`. */
   total: number;
 }
@@ -70,18 +71,29 @@ const NOTHING: WorktreeStatusPreview = { source: "none", files: [], total: 0 };
  * checkout, or the top-level entries of a folder Git does not track. Paths are relative to the
  * worktree. Symlinks are listed, never followed.
  */
-export async function inspectWorktreeStatus(path: string, options: { limit: number; timeoutMs: number }): Promise<WorktreeStatusPreview> {
+export async function inspectWorktreeStatus(path: string, options: { limit: number; timeoutMs: number; includeIgnored?: boolean }): Promise<WorktreeStatusPreview> {
   const root = await lstat(path).catch(() => null);
   if (!root || root.isSymbolicLink() || !root.isDirectory()) return NOTHING;
   if (await lstat(join(path, ".git")).then(() => true, () => false)) {
-    const status = await runReadOnlyWorktreeGit(path, ["status", "--porcelain=v1", "-z", "-uall"], { timeoutMs: options.timeoutMs });
+    const status = await runReadOnlyWorktreeGit(path, ["status", "--porcelain=v1", "-z", "-uall",
+      ...(options.includeIgnored ? ["--ignored=matching"] : [])], { timeoutMs: options.timeoutMs });
     if (status.ok) {
       const entries = parsePorcelainZ(status.stdout);
+      // Ignored names explain Save refusals. Never count them as files to archive.
+      const ignoredPaths: string[] = [];
       const files: WorktreeBlockingFile[] = [];
-      for (const entry of entries.slice(0, options.limit)) {
-        files.push({ status: entry.status, path: entry.path, bytes: await regularFileBytes(path, entry.path) });
+      let total = 0;
+      for (const entry of entries) {
+        if (entry.status === "!!") {
+          if (ignoredPaths.length < options.limit) ignoredPaths.push(entry.path.slice(0, 1024));
+          continue;
+        }
+        total++;
+        if (files.length < options.limit) {
+          files.push({ status: entry.status, path: entry.path, bytes: await regularFileBytes(path, entry.path) });
+        }
       }
-      return { source: "git", files, total: entries.length };
+      return { source: "git", files, total, ...(ignoredPaths.length && { ignoredPaths }) };
     }
     // A checkout whose status failed or timed out reads as nothing found. Its top-level entries
     // are not what blocks it, and listing them would flag local changes it may not have.

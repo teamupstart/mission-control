@@ -43,3 +43,49 @@ test("a revision cannot be recomputed from the entry without the daemon's key", 
   assert.match(elsewhere, /^[0-9a-f]{16}$/);
   assert.notEqual(elsewhere, revision);
 });
+
+// ---------------------------------------------------------------------------------------------
+// Definition hashes: the review dialog compares them with a launch's record.
+
+const filesShaper = (id: string, label = "Repo files") => StoredShaperSchema.parse({
+  id, label, stage: "gather", transport: { type: "builtin", builtin: "repository-files", options: { include: [{ path: "docs/guide.md" }] } },
+});
+
+test("the view's definition hash for a known shaper is the hash a launch records for it", async () => {
+  const { shaperSha256 } = await import("../src/server/shaping/engine.ts");
+  const { storedDefinitionSha256 } = await import("../src/server/shaping/definition-hash.ts");
+  const stored = filesShaper("files");
+  const view = daemonShapingView(ShapingConfigSchema.parse({ shapers: [stored] }));
+  assert.match(view.definitions!.files!, /^[0-9a-f]{64}$/);
+  assert.equal(view.definitions!.files, shaperSha256({ stored, sha256: null }), "the record's hash and the view's are one derivation");
+  assert.equal(view.definitions!.files, storedDefinitionSha256(stored));
+  assert.equal(
+    view.definitions!.files,
+    createHash("sha256").update(canonicalJson(stored)).digest("hex"),
+    "the hash of the stored entry's canonical JSON",
+  );
+  assert.notEqual(
+    daemonShapingView(ShapingConfigSchema.parse({ shapers: [filesShaper("files", "Renamed")] })).definitions!.files,
+    view.definitions!.files,
+    "a change to the stored entry changes it",
+  );
+});
+
+test("an unsupported entry and a repeat of an id have no definition hash", () => {
+  const view = daemonShapingView(ShapingConfigSchema.parse({
+    shapers: [filesShaper("files"), hidden("secret"), filesShaper("files", "Repeat")],
+  }));
+  assert.deepEqual(Object.keys(view.definitions!), ["files"], "only the known owner of an id has one");
+  assert.equal(view.definitions!.files, daemonShapingView(ShapingConfigSchema.parse({ shapers: [filesShaper("files")] })).definitions!.files, "and a repeat never changes the owner's");
+  assert.equal(JSON.stringify(view.definitions).includes("secret"), false);
+});
+
+test("an inherited property name is never read as a definition hash", async () => {
+  const { shapingViewDefinition } = await import("../src/shared/shaping.ts");
+  const view = daemonShapingView(ShapingConfigSchema.parse({ shapers: [filesShaper("files")] }));
+  assert.equal(shapingViewDefinition(view, "constructor"), null);
+  assert.equal(shapingViewDefinition(view, "files"), view.definitions!.files);
+  assert.equal(shapingViewDefinition({}, "files"), null, "a view from an older daemon has no map");
+  assert.equal(shapingViewDefinition({ definitions: ["x"] }, "0"), null, "an array is not a map");
+  assert.equal(shapingViewDefinition({ definitions: { files: 3 } }, "files"), null, "only a string counts");
+});

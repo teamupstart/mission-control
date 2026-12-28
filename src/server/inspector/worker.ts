@@ -17,13 +17,14 @@ import {
   recordInspectorCommentUrl,
   recordInspectorCommentWitness,
   revokeInspectorPrStack,
+  taskIdForSession,
   updateInspectorPr,
   upsertInspectorComment,
 } from "../db.ts";
 import { createLimiter, runStructured, parseModelReply } from "../llm/structured.ts";
 import { llmRunner } from "../llm/index.ts";
 import { providerJsonSchema } from "../llm/json-schema.ts";
-import type { LlmSpendRole } from "@shared/llm-spend.ts";
+import type { LlmSpendContext, LlmSpendRole } from "@shared/llm-spend.ts";
 import type { WorkflowLocalReviewMatch } from "@shared/workflow.ts";
 import { unref } from "../util/timers.ts";
 import {
@@ -204,6 +205,7 @@ async function inspectorRunOptions(
   timeoutMs: number,
   cwd: string,
   role: LlmSpendRole,
+  spendContext: LlmSpendContext,
   schema?: Record<string, unknown>,
 ) {
   // A full review and a follow-up reply default to different efforts, so the role decides.
@@ -216,6 +218,7 @@ async function inspectorRunOptions(
       effort: execution.effort,
       timeoutMs,
       role,
+      spendContext,
       ...(schema ? { schema } : {}),
       // Claude can enforce Inspector's exact read-tool deny list. Codex currently
       // cannot, so it reviews the supplied diff without repository tools instead of
@@ -225,6 +228,16 @@ async function inspectorRunOptions(
         : {}),
     },
   } as const;
+}
+
+/** The pull request a call is about, and the conversation that opened it when we know. */
+function prSpendContext(pr: InspectorPr): LlmSpendContext {
+  const taskId = pr.sessionId ? taskIdForSession(pr.sessionId) : null;
+  return {
+    prUrl: pr.url,
+    ...(pr.noteKey ? { conversationKey: pr.noteKey } : {}),
+    ...(taskId ? { taskId } : {}),
+  };
 }
 
 /**
@@ -1182,6 +1195,7 @@ async function answerFollowUp(
     REPLY_TIMEOUT_MS,
     dir,
     "inspector:reply",
+    prSpendContext(pr),
     INSPECTOR_REPLY_JSON_SCHEMA,
   );
   const result = await runStructured<typeof InspectorReplySchema>(
@@ -1375,7 +1389,7 @@ async function reviewRound(
     repoRoot: pr.repoRoot, prTitle: s.title, prBody: s.body,
     diff, diffTruncated: truncated, changedPaths: paths, open, round: pr.round + 1,
   }, async (prompt) => {
-    const run = await (invocation ??= inspectorRunOptions(cfg, TIMEOUT_MS, dir, "inspector:review", INSPECTOR_VERDICT_JSON_SCHEMA));
+    const run = await (invocation ??= inspectorRunOptions(cfg, TIMEOUT_MS, dir, "inspector:review", prSpendContext(pr), INSPECTOR_VERDICT_JSON_SCHEMA));
     return run.runner.run(prompt, run.options);
   }).catch((error: unknown) => {
     if (error instanceof LiveRunDraining) return null;

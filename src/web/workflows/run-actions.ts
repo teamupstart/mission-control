@@ -153,9 +153,9 @@ export interface RunNoMoveReason {
 const NO_MOVE_SENTENCES: Record<string, RunNoMoveReason> = {
   session_disappeared: {
     cause: "The session this run was reviewing is gone,",
-    consequence: "so it cannot take another round here. To resume it, open Bind workflow on a live"
-      + " session in the same checkout and choose Reattach only; the run then offers its next round."
-      + " Cancelling clears it from your queue; its evidence and verdicts stay in history.",
+    consequence: "so it cannot take another round here. For the same unfinished task or work unit,"
+      + " open Bind workflow in the same checkout, choose Reattach only, then submit evidence for a fresh review."
+      + " Cancelling clears it from your queue and keeps its history.",
   },
   /*
    * Reached only when something ELSE also refuses - an inactive binding, an external
@@ -294,7 +294,8 @@ export function runNoMoveReason(detail: WorkflowRunDetail): RunNoMoveReason | nu
     };
   }
 
-  const mapped = NO_MOVE_SENTENCES[currentPhase];
+  const mapped = NO_MOVE_SENTENCES[detail.binding.state === "orphaned" && currentPhase === "session_action_blocked"
+    ? "session_disappeared" : currentPhase];
   if (mapped) {
     /*
      * The merge-block clause is EARNED, not assumed - and the same predicate the two cancel

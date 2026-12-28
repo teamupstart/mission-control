@@ -6,10 +6,12 @@ ordinary files on your machine, not as rows.
 
 Every archive declares its **kind**: what the bundle preserves. Three kinds are produced -
 `scout`, an answer to a question, `plan`, a plan a task wrote, and `checkout`, the local-only
-files of an [orphaned task checkout](worktrees-and-checks.md#orphaned-task-checkouts) captured
-just before automatic retention removes it - and the container itself knows nothing about any
-of them, which is the point: another kind of durable artifact reuses this library rather than
-growing a second one beside it. A `checkout` bundle has no report, so it is always `partial`,
+files saved from a checkout. Automatic retention can save an
+[orphaned task checkout](worktrees-and-checks.md#orphaned-task-checkouts) or a pool slot.
+The [Inbox Save actions](worktrees-and-checks.md#cleanup-recovery-preview) also use this
+format for registered pool slots and one-off Git worktrees. Open the link in Cleanup
+history or look for **Local files left in** followed by the task title in Archives.
+The reader labels these bundles **Local files**. A `checkout` manifest has no designated primary report, so it is always `partial`,
 names the missing report in `missing`, and stores every file as a supporting artifact under
 `artifacts/repo-01/` at its checkout-relative path. Each path segment is escaped (`%` as `%25`,
 then a leading `.` as `%2E`) because bundle paths refuse dot-prefixed segments; the manifest's
@@ -17,9 +19,7 @@ then a leading `.` as `%2E`) because bundle paths refuse dot-prefixed segments; 
 
 This page describes the local library: where it lives, what a bundle contains, how one is
 produced, how Mission Control discovers one, and what deleting one does. It is the storage,
-capture, and API reference. The Archives page that reads the library arrives in a later
-change; today the library is reachable through the daemon's HTTP API and through your own file
-manager.
+capture, and API reference. Use Archives, the daemon’s HTTP API or a file manager to read the library.
 
 ## Where it lives
 

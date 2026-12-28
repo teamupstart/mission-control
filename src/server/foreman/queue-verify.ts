@@ -1,3 +1,4 @@
+import type { LlmSpendContext } from "@shared/llm-spend.ts";
 import { z } from "zod";
 import { LLM_REPLY_COLLECTION_MAX } from "@shared/llm.ts";
 import { buildVerifyPrompt } from "./queue-prompt.ts";
@@ -199,6 +200,7 @@ export async function verifyItem(
   model: string,
   runnerId: LlmRunnerId = DEFAULT_LLM_RUNNER_ID,
   effort?: ThinkingLevel,
+  spendContext?: LlmSpendContext,
 ): Promise<QueueVerifyResult> {
   const runner = llmRunner(runnerId);
   const schema = input.intentReview ? IntentReviewVerdictSchema : QueueVerdictSchema;
@@ -208,6 +210,7 @@ export async function verifyItem(
         model,
         effort,
         role: "foreman:verify",
+        spendContext,
         schema: input.intentReview ? INTENT_REVIEW_VERDICT_JSON_SCHEMA : QUEUE_VERDICT_JSON_SCHEMA,
       }),
     buildVerifyPrompt(input),

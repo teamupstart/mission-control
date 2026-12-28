@@ -1,5 +1,5 @@
 import type { HarnessUsageEvent, UsageSpec } from "../types.ts";
-import { readJsonlUsage } from "../usage-jsonl.ts";
+import { readJsonlUsage, type UsageJsonlState } from "../usage-jsonl.ts";
 
 /** Immutable provenance for Pi's own pricing, not a Mission Control rate snapshot. */
 export const PI_PRICE_VERSION = "pi-reported-v3";
@@ -25,7 +25,7 @@ function nonNegative(value: unknown, optional = false): number | null {
 
 function parseRecord(
   raw: string,
-  modelId: string | null,
+  { modelId }: UsageJsonlState,
 ): { modelId: string | null; event: HarnessUsageEvent | null } {
   const record = parse(raw);
   if (record?.type === "model_change") {

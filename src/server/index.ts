@@ -126,6 +126,7 @@ import { pruneSessionRetroCorrections } from "./outcome-ledger/store.ts";
 import { startLessonPublication } from "./outcome-ledger/publish.ts";
 import { startUsagePoller } from "./usage.ts";
 import { setLlmSpendSink } from "./llm/spend.ts";
+import { jobSpend } from "./llm/jobs.ts";
 import { recordSpendReport } from "./spend-ledger.ts";
 import { startGoalRefiner } from "./goal/refiner.ts";
 import { refinerIntentHooks } from "./intent/proposals.ts";
@@ -751,6 +752,7 @@ const worktreeOperations = new WorktreeOperationsService(worktrees, {
       };
     },
     withArchiveRecovery: tasks.withArchiveRecovery.bind(tasks),
+    cleanupTaskCheckout: tasks.cleanupTaskCheckout.bind(tasks),
     repairMissingSlot: tasks.repairMissingSlot.bind(tasks),
     reclaim: (id) => tasks.reclaim(id),
   },
@@ -1020,6 +1022,7 @@ ensembles = new EnsembleManager(registry, undefined, {
         effort: opts.effort,
         timeoutMs: opts.timeoutMs,
         schema: opts.schema,
+        ...jobSpend("ensemble-comparison"),
       }),
     guaranteesSchema: (runnerId) =>
       llmRunner(runnerId).structuredOutput?.guaranteesInputShape === true,

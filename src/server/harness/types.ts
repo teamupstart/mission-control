@@ -132,6 +132,8 @@ export interface UsageCursor {
   discardPartial: boolean;
   /** Device/inode generation of the file this byte position belongs to. */
   fileId: string | null;
+  /** The effort in force at `offset`. Absent when the source has not named one. */
+  effort?: ThinkingLevel;
 }
 
 /** One billable request observed in a harness-owned local record. */
@@ -150,6 +152,8 @@ export interface HarnessUsageEvent {
   cacheWrite: number;
   output: number;
   reasoningOutput: number;
+  /** The reasoning effort of the turn that made the request, when the source says. */
+  effort?: ThinkingLevel;
 }
 
 export interface UsageRead {

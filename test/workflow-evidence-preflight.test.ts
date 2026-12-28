@@ -1347,12 +1347,19 @@ test("each explicit mapping recovery gets a fresh bounded operation without spen
 
 // A new operator intent must not inherit the provider budget of a failed earlier round.
 // Automatic capture without a grant still preserves that budget.
+// Trigger a new capture without changing the reviewed checkout or the mapping inputs.
+async function stageSupplementalProof(h: Awaited<ReturnType<typeof harness>>, id: string, attempt: number) {
+  const result = await h.manager.stageAgentEvidence(id, {
+    images: [], commandOutputs: [{ kind: "command", clientItemId: `supplement-${attempt}`, command: "verify supplement",
+      exitCode: 0, output: `ok ${attempt}`, caption: "Supplemental proof", repositoryScope: "all" }],
+  });
+  assert.equal(result.artifacts.length, 1);
+}
+
 for (const action of ["resubmit", "grant", "automatic"] as const) test(`mapping budget follows the ${action} operation boundary`, async (t) => {
   let calls = 0;
-  const head = { sha: "abc" };
   const id = `mapping-operation-${action}`;
   const h = await harness(t, id, undefined, {
-    head,
     compactContext: async (raw) => compactWorkflowContext(raw, {
       deferReconciliation: true, execute: async () => ({ kind: "ok", value: {
         constraints: [], acceptanceCriteria: ["Rendered workflow state is inspectable"],
@@ -1379,7 +1386,7 @@ for (const action of ["resubmit", "grant", "automatic"] as const) test(`mapping 
     assert.equal(fresh.ok, true); assert.equal(replay.ok, true);
     if (fresh.ok && replay.ok) assert.equal(fresh.value.submission.id, replay.value.submission.id);
   } else {
-    // Recreate an automatic repair about to capture unchanged mapping inputs on a new tree.
+    // A changed checkout would start a fresh review with no previous mapping.
     h.store.setRunState(run.id, "waiting_for_session", "persona_feedback", null, Date.now());
     if (action === "grant") {
       openDb().prepare("UPDATE workflow_runs SET max_repair_rounds = 1 WHERE id = ?").run(run.id);
@@ -1387,7 +1394,7 @@ for (const action of ["resubmit", "grant", "automatic"] as const) test(`mapping 
       const grant = h.manager.grantRepairRounds(run.id, { requestId: "explicit-grant", rounds: 2 });
       assert.equal(grant.ok, true);
     }
-    head.sha = "changed-tree";
+    await stageSupplementalProof(h, id, 1);
     h.registry.getSession(id)!.state = "idle";
     await h.manager.sweepResumptions(Date.now() + 60_000);
   }
@@ -1411,7 +1418,7 @@ for (const action of ["resubmit", "grant", "automatic"] as const) test(`mapping 
     assert.equal(replay.idempotent, true);
     // The same grant must not keep resetting every later automatic round.
     h.store.setRunState(run.id, "waiting_for_session", "persona_feedback", null, Date.now());
-    head.sha = "another-tree";
+    await stageSupplementalProof(h, id, 2);
     await h.manager.sweepResumptions(Date.now() + 120_000);
     assert.equal(h.store.latestSubmission(run.id)?.round, initialRound + 2);
     assert.equal(calls, 4);
@@ -1424,10 +1431,8 @@ for (const action of ["resubmit", "grant"] as const) {
     let release!: () => void;
     const interrupted = new Promise<void>((resolve) => { release = resolve; });
     t.after(() => release());
-    const head = { sha: "abc" };
     const id = `mapping-restart-${action}-${interruptedAttempt}`;
     const h = await harness(t, id, undefined, {
-      head,
       compactContext: async (raw) => compactWorkflowContext(raw, {
         deferReconciliation: true, execute: async () => ({ kind: "ok", value: {
           constraints: [], acceptanceCriteria: ["Rendered workflow state is inspectable"],
@@ -1453,7 +1458,7 @@ for (const action of ["resubmit", "grant"] as const) {
       openDb().prepare("UPDATE workflow_runs SET max_repair_rounds = 1 WHERE id = ?").run(run.id);
       h.store.blockForRoundLimit(h.store.getRun(run.id)!);
       assert.equal(h.manager.grantRepairRounds(run.id, { requestId: "grant", rounds: 2 }).ok, true);
-      head.sha = "changed-tree";
+      await stageSupplementalProof(h, id, 1);
       h.registry.getSession(id)!.state = "idle";
     }
     const capture = action === "resubmit"
@@ -1524,6 +1529,8 @@ async function interruptReportRepair(t: TestContext, id: string) {
   const path = "docs/reports/result/report.html";
   mkdirSync(join(repo, "docs/reports/result"), { recursive: true });
   writeFileSync(join(repo, path), "<!doctype html><title>Original</title>");
+  // Adding the report changed the captured tree. Supply proof for the new checkout.
+  await stageRecoveryProof(h, id, "The user can inspect the rendered result");
   const repair = h.manager.resubmit(runId, { requestId: "repair", resubmitUnchanged: true });
   // A real git capture, then two reconciliation calls that fail as transport and are retried,
   // before the third: 2 to 6 s on a quiet machine, so the default 5 s budget flaked under load.

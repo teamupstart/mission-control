@@ -32,7 +32,7 @@ import {
 } from "../src/shared/worktree-automatic-cleanup.ts";
 import { ArchiveCaptureStore } from "../src/server/archives/capture-store.ts";
 import { verifyArchiveBundle } from "../src/server/archives/bundle.ts";
-import { ArchiveManager } from "../src/server/archives/manager.ts";
+import { ArchiveManager, type ArchiveManagerOptions } from "../src/server/archives/manager.ts";
 import { RegistryArchiveTaskGateway } from "../src/server/archives/task-gateway.ts";
 import {
   deleteTaskWorktreeRetention,
@@ -250,7 +250,7 @@ function createHarness(
   const initialPools = new Set(manager.store.pools().map(pool => pool.id));
   const legacy = new LegacyTreehouseService(db);
   const tasks = new TaskManager(registry, undefined, undefined, undefined, opts.archives,
-    { homeAbsent: opts.homeAbsent }, manager, legacy);
+    { homeAbsent: opts.homeAbsent, occupancy }, manager, legacy);
   const checks = new CheckLeaseManager(db, { manager, legacy });
   const captures = opts.archives ?? new ArchiveManager({ root: join(dir, "archives"), captureStore: new ArchiveCaptureStore(db) });
   const leftovers = new WorktreeLeftovers({
@@ -298,6 +298,7 @@ function createHarness(
           ],
         };
       },
+      cleanupTaskCheckout: tasks.cleanupTaskCheckout.bind(tasks),
       repairMissingSlot: tasks.repairMissingSlot.bind(tasks),
       withArchiveRecovery: tasks.withArchiveRecovery.bind(tasks),
       reclaim: (id) => tasks.reclaim(id),
@@ -3623,4 +3624,249 @@ test("bounded ordinary Git lock in a mixed batch keeps dirty work and unresolved
   assert.deepEqual(checked?.targets.slice(1), receipt.targets.slice(1));
   assert.equal(readFileSync(join(edits, "notes"), "utf8"), "untracked");
   assert.equal(gitIn(writer, "status", "--porcelain"), "");
+});
+
+async function checkoutActionFixture(t: TestContext, provider: "mission" | "git", rename?: ArchiveManagerOptions["rename"]) {
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const root = realpathSync(tempDir("checkout-action-archive-"));
+  const store = new ArchiveCaptureStore(db);
+  const archives = new ArchiveManager({ root, captureStore: store, intervalMs: null, rename });
+  t.after(() => archives.stop());
+  const h = createHarness(t, { archives });
+  h.registry.sessionsObserved = () => true;
+  const { clone } = mkOriginAndClone("checkout-action-");
+  const id = "inbox-cleanup-" + crypto.randomUUID();
+  let path: string;
+  let leaseId: string | null = null;
+  if (provider === "mission") {
+    const grant = await h.manager.acquire({ repositoryPath: clone, baseSha: gitIn(clone, "rev-parse", "HEAD"),
+      owner: { kind: "task", key: id + ":0" } });
+    assert.equal(grant.outcome, "acquired");
+    path = grant.lease.path;
+    leaseId = grant.lease.leaseId;
+    gitIn(path, "switch", "-c", id);
+  } else {
+    const { worktreeSlotPath } = await import("../src/server/dispatcher.ts");
+    path = mkLinkedWorktree(clone, id, worktreeSlotPath(id, 0));
+  }
+  const task = makeTask({ id, repoRoot: clone, worktreePath: path, provider, branch: id, worktreeLeaseId: leaseId,
+    outcome: "completed" });
+  h.registry.upsertTask(task);
+  insertRetentionRow(id, "checkout has untracked files");
+  db.prepare("UPDATE task_worktree_retention SET generation=? WHERE task_id=?").run(taskResourceGeneration(task), id);
+  const file = join(path, "report.html");
+  writeFileSync(file, "r".repeat(36 * 1024));
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true, Date.now, undefined, archives);
+  const row = (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
+  assert.equal(row?.recovery?.checkout?.provider, provider, JSON.stringify(row));
+  const request = (action: "save" | "delete") => ({
+    action, requestId: crypto.randomUUID(), checkoutRevision: row.recovery!.checkout!.revision,
+    targets: [{ id: row.id, generation: row.recovery!.generation }],
+  });
+  const run = async (action: "save" | "delete") => {
+    const fresh = (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
+    const review = await service.prepare({ ...request(action), checkoutRevision: fresh.recovery!.checkout!.revision }, "local");
+    assert.equal(review.targets[0]?.outcome, "ready");
+    const execution = { action, requestId: review.requestId, token: review.token };
+    const receipt = await service.execute(execution, "local");
+    assert.deepEqual(await service.execute(execution, "local"), receipt);
+    return receipt.targets[0]!;
+  };
+  return { h, root, file, store, archives, service, run, request, task, id, path, clone };
+}
+
+for (const provider of ["mission", "git"] as const) {
+  test("checkout action saves the only untracked report before releasing " + provider, async t => {
+    const { h, root, store, run, path, file, id, clone } = await checkoutActionFixture(t, provider);
+    const head = gitIn(clone, "rev-parse", id);
+    const result = await run("save");
+    assert.equal(result.outcome, provider === "git" ? "removed" : "returned", JSON.stringify(result));
+    assert.equal(result.reason, "saved");
+    assert.match(result.record!, /Local files left in/);
+    assert.ok(result.savedArchiveKey);
+    const [job] = store.forTask(id);
+    assert.equal(job?.status, "published");
+    assert.equal((await verifyArchiveBundle(root, job!)).kind, "verified");
+    assert.equal(job?.scope?.files?.[0]?.bytes, 36 * 1024);
+    assert.equal(gitIn(clone, "rev-parse", id), head);
+    assert.equal(existsSync(file), false);
+    assert.equal(existsSync(path), provider === "mission");
+    if (provider === "mission") assert.equal(h.manager.store.slotByPath(path)?.state, "available");
+    assert.equal(getTask(id)?.worktreePath, null);
+    assert.equal(getTaskWorktreeRetention(id), null);
+    assert.ok(!(await h.sweep.revalidateAttention()).issues.some(i => i.path === path));
+  });
+
+  test("checkout action Save releases a clean " + provider + " checkout without archiving", async t => {
+    const { h, store, run, path, file, id } = await checkoutActionFixture(t, provider);
+    rmSync(file);
+    assert.equal(gitIn(path, "status", "--porcelain", "--untracked-files=all"), "");
+
+    const result = await run("save");
+    assert.equal(result.outcome, provider === "mission" ? "returned" : "removed", JSON.stringify(result));
+    assert.equal(result.reason, "released");
+    assert.equal(result.savedArchiveKey, undefined);
+    assert.deepEqual(store.forTask(id), []);
+    assert.equal(existsSync(path), provider === "mission");
+    if (provider === "mission") assert.equal(h.manager.store.slotByPath(path)?.state, "available");
+  });
+
+  test("checkout action deletes just the selected " + provider + " checkout without archiving", async t => {
+    const { h, store, run, path, id, clone } = await checkoutActionFixture(t, provider);
+    const sibling = mkLinkedWorktree(clone, "keep", join(h.dir, "keep"));
+    writeFileSync(join(sibling, "keep.txt"), "keep");
+    writeFileSync(join(path, ".gitignore"), "ignored\n");
+    writeFileSync(join(path, "ignored"), "discard");
+    const result = await run("delete");
+    assert.equal(result.outcome, "removed", JSON.stringify(result));
+    assert.equal(existsSync(path), false);
+    assert.equal(h.manager.store.slotByPath(path), null);
+    assert.equal(getTask(id)?.worktreePath, null);
+    assert.deepEqual(store.forTask(id), []);
+    assert.equal(readFileSync(join(sibling, "keep.txt"), "utf8"), "keep");
+    assert.ok(gitIn(clone, "rev-parse", id));
+  });
+}
+
+test("checkout action rejects stale slot versions, mixed actions and attached repositories", async t => {
+  const { h, file, task, path, request, service, clone } = await checkoutActionFixture(t, "mission");
+  const review = await service.prepare(request("save"), "local");
+  await assert.rejects(service.execute({ requestId: review.requestId, action: "delete", token: review.token }, "local"), /changed/);
+  db.prepare("UPDATE worktree_slots SET version=version+1 WHERE path=?").run(path);
+  const receipt = await service.execute({ requestId: review.requestId, action: "save", token: review.token }, "local");
+  assert.equal(receipt.targets[0]?.outcome, "skipped");
+  await assert.rejects(service.prepare(request("delete"), "local"), /changed/);
+  h.registry.upsertTask({ ...task, extraRepos: [{ repoRoot: clone, provider: "git", branch: "other",
+    worktreePath: mkLinkedWorktree(clone, "other", join(h.dir, "other")), worktreeLeaseId: null,
+    baseSha: null, prUrl: null, prState: null, mergedAt: null }] });
+  assert.equal((await h.sweep.revalidateAttention()).issues.some(i => i.recovery?.checkout), false);
+  assert.equal(existsSync(file), true);
+});
+
+test("checkout action previews ignored dependencies without archiving or deleting them", async t => {
+  const { h, file, path, store, id, run } = await checkoutActionFixture(t, "git");
+  writeFileSync(join(path, ".gitignore"), "node_modules/\n");
+  mkdirSync(join(path, "node_modules"));
+  const local = join(path, "node_modules", "local.js");
+  writeFileSync(local, "local edit");
+  const row = (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
+  assert.deepEqual(row.recovery?.checkout?.ignoredPaths, ["node_modules/"]);
+  assert.equal((await run("save")).reason, "ignored");
+  assert.equal(readFileSync(local, "utf8"), "local edit");
+  assert.ok(existsSync(file));
+  assert.deepEqual(store.forTask(id), []);
+});
+
+for (const action of ["save", "delete"] as const) {
+  test("checkout action retries a failed capture before " + action + " without restarting", async t => {
+    let fail = true;
+    const { run, file, path, store, id, root } = await checkoutActionFixture(t, "git", async (from, to) => {
+      if (fail) throw new Error("archive temporarily unavailable");
+      await files.rename(from, to);
+    });
+    assert.equal((await run("save")).outcome, "blocked");
+    const [failed] = store.forTask(id);
+    assert.equal(failed?.status, "failed");
+    const retry = await run(action);
+    assert.equal(retry.reason, "captureFailed");
+    assert.equal(store.forTask(id)[0]?.attempts, failed!.attempts + 1);
+    assert.equal(readFileSync(file, "utf8"), "r".repeat(36 * 1024));
+    fail = false;
+    // Even with writable storage, another file of the same size cannot satisfy the frozen job.
+    writeFileSync(file, "x".repeat(36 * 1024));
+    assert.equal((await run(action)).reason, "captureFailed");
+    assert.equal(readFileSync(file, "utf8"), "x".repeat(36 * 1024));
+    writeFileSync(file, "r".repeat(36 * 1024));
+    const done = await run(action);
+    assert.equal(done.outcome, "removed");
+    assert.equal(done.reason, action === "save" ? "saved" : "deleted");
+    assert.equal(existsSync(path), false);
+    const jobs = store.forTask(id);
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0]?.operationKey, failed!.operationKey);
+    assert.equal(jobs[0]?.status, "published");
+    assert.equal((await verifyArchiveBundle(root, jobs[0]!)).kind, "verified");
+  });
+}
+
+test("checkout action retains ignored files, failed captures and changes during archive verification", async t => {
+  const { run, path, file, archives, id } = await checkoutActionFixture(t, "git");
+  writeFileSync(join(path, ".gitignore"), "ignored\n");
+  writeFileSync(join(path, "ignored"), "secret");
+  assert.equal((await run("save")).reason, "ignored");
+  assert.equal(readFileSync(join(path, "ignored"), "utf8"), "secret");
+  renameSync(join(path, "ignored"), join(path, "ordinary"));
+  const preserve = archives.preserveCheckoutFiles.bind(archives);
+  archives.preserveCheckoutFiles = async () => ({ ok: false, error: "unavailable" });
+  assert.equal((await run("save")).reason, "preservation");
+  archives.preserveCheckoutFiles = async input => {
+    const result = await preserve(input);
+    writeFileSync(file, "edited while saving");
+    return result;
+  };
+  assert.equal((await run("save")).reason, "changed");
+  assert.equal(readFileSync(file, "utf8"), "edited while saving");
+  assert.equal(getTask(id)?.worktreePath, path);
+});
+
+test("checkout action refuses changed previews, unknown use and an unfinished submission", async t => {
+  const { h, task, store, path, file, request, service, run } = await checkoutActionFixture(t, "git");
+  writeFileSync(file, "new work after this row was shown");
+  await assert.rejects(service.prepare(request("delete"), "local"), /changed/);
+  h.setOccupancy(async paths => new Map(paths.map(p => [p, { status: "unknown" as const, reason: "no answer" }])));
+  assert.equal((await run("delete")).reason, "occupied");
+  h.setOccupancy(async paths => new Map(paths.map(p => [p, { status: "known" as const, occupants: [] }])));
+  const fresh = (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
+  const review = await service.prepare({ ...request("delete"), checkoutRevision: fresh.recovery!.checkout!.revision }, "local");
+  const { job } = submittedReport(t, store, task, path);
+  const result = await service.execute({ action: "delete", requestId: review.requestId, token: review.token }, "local");
+  assert.equal(result.targets[0]?.outcome, "skipped");
+  assert.equal(store.get(job.operationKey)?.status, "submitted");
+  assert.equal(readFileSync(file, "utf8"), "new work after this row was shown");
+  assert.equal(getTask(task.id)?.worktreePath, path);
+});
+
+test("checkout action refuses an active task and preserves a protected pool lease on save failure", async t => {
+  const { h, task, path, run, file, store } = await checkoutActionFixture(t, "mission");
+  const slot = h.manager.store.slotByPath(path);
+  writeFileSync(join(path, ".gitignore"), "secret.txt\n");
+  writeFileSync(join(path, "secret.txt"), "private");
+  assert.equal((await run("save")).reason, "ignored");
+  assert.deepEqual(h.manager.store.slotByPath(path), slot);
+  assert.deepEqual(store.forTask(task.id), []);
+  h.registry.upsertTask({ ...task, status: "running", completedAt: null });
+  const state = await h.sweep.revalidateAttention();
+  assert.ok(!state.issues.some(issue => issue.path === path && issue.recovery?.checkout));
+  assert.equal(existsSync(file), true);
+  assert.equal(readFileSync(join(path, "secret.txt"), "utf8"), "private");
+});
+
+test("checkout action never archives or drops an edited lease env copy", async t => {
+  const { path, clone } = await checkoutActionFixture(t, "mission");
+  const { collectNativeLocalWork, IGNORED_LOCAL_WORK } = await import("../src/server/worktrees/native-lease-return.ts");
+  writeFileSync(join(path, ".gitignore"), ".env\n");
+  writeFileSync(join(clone, ".env"), "source");
+  writeFileSync(join(path, ".env"), "local edit");
+  const target = { sha: gitIn(path, "rev-parse", "HEAD"), envCopies: [".env"] };
+  const collect = () => collectNativeLocalWork(path, async () => target, { mainCheckout: clone });
+  assert.deepEqual(await collect(), { kind: "held", reason: IGNORED_LOCAL_WORK });
+  writeFileSync(join(path, ".env"), "source");
+  const verified = await collect();
+  assert.equal(verified.kind, "files");
+  assert.deepEqual(verified.retainedUnder?.omittedEnvCopies, [".env"]);
+  assert.ok(!verified.files.some(file => file.path === ".env"));
+});
+
+test("checkout action accepts only a single displayed revision and cannot upgrade a check", async t => {
+  const { request, service, file } = await checkoutActionFixture(t, "git");
+  const { CleanupPreviewRequest } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const selection = request("delete");
+  assert.ok(CleanupPreviewRequest.safeParse(selection).success);
+  assert.ok(!CleanupPreviewRequest.safeParse({ ...selection, checkoutRevision: undefined }).success);
+  assert.ok(!CleanupPreviewRequest.safeParse({ ...selection, action: "ordinary" }).success);
+  assert.ok(!CleanupPreviewRequest.safeParse({ ...selection, targets: [...selection.targets,
+    { id: "a".repeat(64), generation: "b".repeat(64) }] }).success);
+  const check = await service.prepare({ targets: selection.targets, requestId: selection.requestId, action: "ordinary" }, "local");
+  await assert.rejects(service.execute({ action: "delete", token: check.token, requestId: check.requestId }, "local"), /changed/);
+  assert.ok(existsSync(file));
 });

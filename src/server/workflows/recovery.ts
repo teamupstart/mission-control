@@ -267,7 +267,7 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
     && c.latest?.status === "failed" && c.latest.triggerSource === "manual"
     ? manualWorkflowTriggerRequestId(c.bindingId, c.latest.triggerKey) : null;
   const refusal = !active ? "The bound session is gone. Reattach the workflow to a live session in the same"
-      + " checkout to resume this run"
+      + " checkout for the same unfinished task or work unit, then submit evidence for a fresh review. Otherwise cancel the run."
     : c.external && !decisionRefresh ? "An externally sourced run cannot take a manual round"
     : !withinBudget && !unchangedRequestId ? "This run has used every repair round its binding allows"
     : !c.latest || !c.completionPolicy ? "The run's submission or immutable workflow version is unavailable"

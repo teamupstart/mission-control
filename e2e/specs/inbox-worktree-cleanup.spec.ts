@@ -10,6 +10,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { dispatch } from "../fixtures/session-control.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 const EVIDENCE = artifactsDir("inbox-worktree-cleanup");
@@ -778,15 +779,16 @@ test("recovery keeps missing cases dismissed across windows and reopens one in W
   await expect(mark(peer, 1)).toBeVisible();
   await dashboard.setViewportSize({ width: 440, height: 850 });
   const compare = card.getByRole("button", { name: /^Compare storage/ });
-  await expect(card.getByRole("button", { name: /Dismiss Compare storage/ })).toHaveCount(0);
+  const defer = card.getByRole("group", { name: /Actions for Compare storage/ }).getByRole("button", { name: "Dismiss for now" });
+  await expect(defer).toBeVisible();
   await compare.click();
-  await expect(card.getByRole("button", { name: /Dismiss Compare storage/ })).toBeVisible();
+  await expect(defer).toBeVisible();
   expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   // This narrow, the actions follow the cases, and nothing hides them once scrolled to.
   await card.getByRole("button", { name: /Check selected/ }).scrollIntoViewIfNeeded();
   await expect(card.getByRole("button", { name: /Check selected/ })).toBeInViewport();
   await shoot(dashboard, "recovery-narrow");
-  await card.getByRole("button", { name: /Dismiss Compare storage/ }).click();
+  await defer.click();
   await expect(mark(peer, 0)).toBeVisible();
   await expect(card).toHaveCount(0);
   await shoot(dashboard, "recovery-cleared");
@@ -1720,4 +1722,167 @@ test("bounded ordinary Git retries stay on one ask across windows, dismissal and
   await saved.getByText("2 recorded checks").click();
   await expect(saved.getByText(/Git has locked the index/).last()).toBeVisible();
   await shoot(dashboard, "retry-history");
+});
+
+test("one-click task checkout actions save, dismiss or delete just one linked worktree", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  const api = daemon.baseURL + "/api";
+  for (const id of ["inbox-title-bar", "worktree-cleanup-recovery"]) {
+    expect((await dashboard.request.put(api + "/feature-flags", { data: { kind: "flag", id, enabled: true } })).ok()).toBe(true);
+  }
+  await daemon.shutdown();
+  const root = join(daemon.home, "worktrees");
+  mkdirSync(root, { recursive: true });
+  const past = Date.now() - 40 * 86_400_000;
+  const report = "a".repeat(36 * 1024);
+  withDaemonDb(daemon, db => {
+    for (const id of ["save-notes", "defer-notes", "discard-notes"]) {
+      const path = join(root, id);
+      git(daemon.repo, "worktree", "add", "-b", id, path);
+      writeFileSync(join(path, "report.html"), report);
+      if (id === "discard-notes") {
+        writeFileSync(join(path, ".gitignore"), "ignored.txt\nnode_modules/\n");
+        mkdirSync(join(path, "node_modules"));
+        writeFileSync(join(path, "node_modules", "installed.js"), "installed");
+        writeFileSync(join(path, "ignored.txt"), "discard");
+      }
+      settle(path);
+      db.prepare(`INSERT INTO tasks (id, title, intent, kind, agent, repo_root, worktree_path, branch, provider,
+        status, created_at, updated_at, completed_at) VALUES (?, ?, ?, 'ship', 'claude', ?, ?, ?, 'git', 'done', ?, ?, ?)`)
+        .run(id, id, id, daemon.repo, path, id, past, past, past);
+    }
+  });
+  await daemon.restart();
+  await expect.poll(() => withDaemonDb(daemon, db =>
+    db.prepare("SELECT task_id FROM task_worktree_retention WHERE task_id LIKE '%-notes'").all().length),
+  { timeout: 60_000 }).toBe(3);
+  await expect.poll(async () => {
+    const view = await (await dashboard.request.get(api + "/worktrees")).json();
+    return !view.automaticCleanup.running && !!view.automaticCleanup.last;
+  }).toBe(true);
+  withDaemonDb(daemon, db => db.prepare(`UPDATE task_worktree_retention SET cleanup_state = 'blocked',
+    last_error = 'checkout has untracked files', cleanup_due_at = ? WHERE task_id LIKE '%-notes'`).run(past));
+  expect((await dashboard.request.post(api + "/worktrees/inbox-cleanup/recheck", { data: {} })).ok()).toBe(true);
+  await dashboard.goto(daemon.baseURL + "/#/fleet");
+  await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+  const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  const actions = (id: string) => card.getByRole("group", { name: "Actions for " + id });
+  await expect(card).toContainText("save-notes");
+  await expect(actions("discard-notes")).toContainText("No backup or undo");
+  await expect(actions("discard-notes")).toContainText("Save blocked");
+  await expect(actions("discard-notes")).toContainText("node_modules/");
+  await expect(actions("discard-notes")).toContainText("ignored.txt");
+  expect(readFileSync(join(root, "discard-notes", "ignored.txt"), "utf8")).toBe("discard");
+  await dashboard.setViewportSize({ width: 440, height: 850 });
+  expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await actions("discard-notes").scrollIntoViewIfNeeded();
+  await shoot(dashboard, "checkout-ignored");
+  await actions("discard-notes").getByRole("button", { name: "Delete worktree" }).click();
+  await expect.poll(() => existsSync(join(root, "discard-notes")), { timeout: 30_000 }).toBe(false);
+  await expect(actions("discard-notes")).toHaveCount(0);
+  const notice = dashboard.getByRole("status").filter({ hasText: "Checkout deleted without a backup" });
+  await expect(notice).toBeVisible();
+  await dashboard.evaluate(() => document.documentElement.classList.add("is-desktop"));
+  await expect(notice).toHaveCSS("app-region", "no-drag");
+  await notice.getByRole("button", { name: "Dismiss" }).click();
+  await expect(notice).toHaveCount(0);
+
+  // Save starts with two cases. A peer clears the other before this window gets its receipt.
+  const peer = await dashboard.context().newPage();
+  await peer.goto(daemon.baseURL + "/#/fleet");
+  await peer.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+  const defer = peer.getByRole("group", { name: "Actions for defer-notes" }).getByRole("button", { name: "Dismiss for now" });
+  await expect(defer).toBeVisible();
+  await dashboard.route("**/inbox-cleanup/execute", async route => {
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    await defer.click();
+    await expect(card).toHaveCount(0);
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await actions("save-notes").getByRole("button", { name: "Save files & remove worktree" }).click();
+  const archived = dashboard.getByRole("link", { name: /Local files left in save-notes/ });
+  await expect(archived).toHaveAttribute("href", /^#\/scouts\//, { timeout: 30_000 });
+  await expect(archived).toBeVisible();
+  await shoot(dashboard, "checkout-peer-result");
+  await peer.close();
+  expect(existsSync(join(root, "save-notes"))).toBe(false);
+  expect(readFileSync(join(root, "defer-notes", "report.html"), "utf8")).toBe(report);
+  for (const id of ["discard-notes", "save-notes"]) expect(git(daemon.repo, "rev-parse", id)).toBeTruthy();
+  expect(withDaemonDb(daemon, db => db.prepare("SELECT task_id, status FROM archive_capture_jobs WHERE kind='checkout'").all()))
+    .toEqual([{ task_id: "save-notes", status: "published" }]);
+});
+
+test("one-click pool save returns capacity and links the verified local report after Inbox closes", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  const { checkoutRegistration } = await import("../../src/server/worktrees/registration.ts");
+  const api = daemon.baseURL + "/api";
+  for (const id of ["inbox-title-bar", "worktree-cleanup-recovery"]) {
+    expect((await dashboard.request.put(api + "/feature-flags", { data: { kind: "flag", id, enabled: true } })).ok()).toBe(true);
+  }
+  const acquired = await dashboard.request.post(api + "/worktrees/manual/acquire", {
+    data: { repositoryPath: daemon.repo, label: "return fixture" },
+  });
+  expect(acquired.status()).toBe(201);
+  const { path, leaseId } = await acquired.json();
+  expect(path.startsWith(daemon.home + "/")).toBe(true);
+  await daemon.shutdown();
+  git(path, "switch", "-c", "pool-notes");
+  const registration = checkoutRegistration(path, git(daemon.repo, "rev-parse", "--absolute-git-dir"));
+  expect(registration).toBeTruthy();
+  const now = Date.now();
+  const report = join(path, "report.html");
+  writeFileSync(report, "a".repeat(36 * 1024));
+  withDaemonDb(daemon, db => {
+    db.prepare(`INSERT INTO tasks (id,title,intent,kind,agent,repo_root,worktree_path,provider,branch,
+      worktree_lease_id,status,created_at,updated_at,dispatched_at,completed_at,outcome)
+      VALUES ('pool-notes','Pool notes','notes','ship','claude',?,?,'mission','pool-notes',?,'done',?,?,?,?,'done')`)
+      .run(daemon.repo, path, leaseId, now, now, now, now);
+    db.prepare(`UPDATE worktree_slots SET active_owner_kind='task',active_owner_key='pool-notes:0',
+      task_claim_lease_id=active_lease_id,task_claim_dispatch=?,terminal_registration=? WHERE active_lease_id=?`)
+      .run(now, registration, leaseId);
+  });
+  await daemon.restart();
+  await expect.poll(async () => {
+    const view = await (await dashboard.request.get(api + "/worktrees")).json();
+    return !view.automaticCleanup.running && !!view.automaticCleanup.last &&
+      !!withDaemonDb(daemon, db => db.prepare("SELECT 1 FROM task_worktree_retention WHERE task_id='pool-notes'").get());
+  }, { timeout: 60_000 }).toBe(true);
+  withDaemonDb(daemon, db => db.prepare(`UPDATE task_worktree_retention SET cleanup_state='blocked',
+    last_error='checkout has untracked files',cleanup_due_at=? WHERE task_id='pool-notes'`).run(now - 1));
+  await dispatch(daemon, "Keyboard fixture");
+  expect((await dashboard.request.post(api + "/worktrees/inbox-cleanup/recheck", { data: {} })).ok()).toBe(true);
+  await dashboard.goto(daemon.baseURL + "/#/fleet");
+  await dashboard.locator("button.rail-row", { hasText: "Keyboard fixture" }).first().click();
+  await expect(dashboard.locator(".cdetail")).toBeVisible();
+  await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+  const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  const save = card.getByRole("button", { name: "Save files & free slot" });
+  await expect(save).toBeVisible();
+  await expect(card.getByRole("button", { name: /Force remove selected/ })).toHaveCount(0);
+  await shoot(dashboard, "checkout-pool");
+  await save.click();
+  const link = dashboard.getByRole("link", { name: /Local files left in Pool notes/ });
+  await expect(link).toBeVisible({ timeout: 30_000 });
+  await expect(card).toHaveCount(0);
+  expect(existsSync(report)).toBe(false);
+  expect(withDaemonDb(daemon, db => db.prepare("SELECT state, active_lease_id FROM worktree_slots WHERE path=?").get(path)))
+    .toEqual({ state: "available", active_lease_id: null });
+  await dashboard.getByRole("dialog", { name: "Attention inbox" }).getByRole("button", { name: "Close (esc)" }).click();
+  await link.focus();
+  await dashboard.keyboard.press("Tab");
+  await expect(dashboard.getByRole("status").filter({ has: link }).getByRole("button", { name: "Dismiss" })).toBeFocused();
+  await shoot(dashboard, "checkout-keyboard");
+  await dashboard.keyboard.press("Shift+Tab");
+  await expect(link).toBeFocused();
+  await link.hover();
+  await expect(dashboard.locator(".tooltip", { hasText: "Open the saved files in Archives" })).toBeVisible();
+  await link.click();
+  await expect(dashboard).toHaveURL(/#\/scouts\//);
+  await expect(dashboard.getByRole("dialog", { name: "Attention inbox" })).toHaveCount(0);
+  await expect(dashboard.getByText("Local files", { exact: true })).toBeVisible();
+  await expect(dashboard.getByText(/report missing/)).toHaveCount(0);
+  await expect(dashboard.getByRole("button", { name: /report.html.*36 KiB/ })).toBeVisible();
+  const download = await dashboard.getByRole("link", { name: "Download" }).getAttribute("href");
+  expect((await (await dashboard.request.get(daemon.baseURL + download)).body()).toString()).toBe("a".repeat(36 * 1024));
 });

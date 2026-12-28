@@ -350,6 +350,33 @@ test("the default budget of one runs the command in round 1 and records budget_s
   assert.equal(store.getRun("run-default")?.currentPhase, "complete");
 });
 
+test("a reattached review executes an exhausted check again on the same tree", async t => {
+  const store = seedSubmission("reattach");
+  let executions = 0;
+  const engine = new WorkflowEngine(store, () => {}, {
+    runnerFor: scriptedRunner(() => "fail"), resolveExecution: passingExecution,
+    workflowPolicy: () => checkPolicy(), workflowCommand: catalogFor(1),
+    checkDeps: () => ({ execute: async () => {
+      executions++;
+      return { kind: "exited" as const, exitCode: 0, output: "OK", truncatedBytes: 0 };
+    } }),
+  });
+  engine.start();
+  t.after(() => engine.stop());
+  engine.activateSubmission("submission-reattach");
+  await waitFor(() => store.getRun("run-reattach")?.status === "waiting_for_session");
+  assert.equal(store.checkRunsSpent("run-reattach", "test", null), 1);
+  const binding = store.getBinding("binding-reattach")!;
+  assert.ok(store.reattachBinding(binding.id, { ...binding, sessionId: binding.sessionId! }));
+  assert.equal(store.checkRunsSpent("run-reattach", "test", null), 0);
+  assert.deepEqual(store.listCheckAttemptsWithExecutionClaim("run-reattach", "gate", "test"), []);
+  const next = repairRound(store, "reattach", 2);
+  engine.activateSubmission(next);
+  await waitFor(() => store.getRun("run-reattach")?.status === "waiting_for_session");
+  assert.equal(executions, 2);
+  assert.equal(gateOutcome(store, next).status, "passed");
+});
+
 test("a repair-round gate with a spent budget bypasses occupied command capacity", async () => {
   // The dashboard symptom this pins: a repair round showed test as Queued behind unrelated
   // Commands for several minutes, then changed to budget_spent without ever executing. Once

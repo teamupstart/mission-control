@@ -203,7 +203,7 @@ export class WorkflowPullRequestWriting {
   private handoffForContext(session: Session, { scope, run, binding }: ReturnType<typeof this.context>): PublicationHandoff | null {
     if (!run || !binding) return null;
     const latest = this.store.latestSubmissionIdentity(run.id);
-    if (!latest) return null;
+    if (!latest || latest.round < this.store.reviewStartRound(run.id)) return null;
     const delivery = this.store.listDeliveries(run.id).findLast(item => item.sessionId === session.id
       && item.submissionId === latest.id && item.state === "delivered" && this.isPublicationDelivery(item)
       && (item.kind !== "session_action" || (item.nodeAttemptId && this.store.getAttempt(item.nodeAttemptId)?.state === "waiting")));

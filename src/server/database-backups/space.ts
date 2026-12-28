@@ -62,3 +62,18 @@ export function requireBackupSpace(available: bigint, remaining: bigint, imageBy
   const needed = remaining + backupMargin(imageBytes);
   if (available < needed) throw new InsufficientBackupSpaceError(available, needed, stage);
 }
+
+const SQLITE_IOERR = 10;
+const SQLITE_FULL = 13;
+
+/** Whether a write failed because the disk is full, or for an I/O reason SQLite does not name. */
+export function storageFailure(error: unknown): "full" | "io" | null {
+  for (let current = error; current instanceof Error; current = current.cause) {
+    if ("code" in current && current.code === "ENOSPC") return "full";
+    if (!("errcode" in current) || typeof current.errcode !== "number") continue;
+    const primary = current.errcode & 0xff; // The high bits say which operation failed.
+    if (primary === SQLITE_FULL) return "full";
+    if (primary === SQLITE_IOERR) return "io";
+  }
+  return null;
+}

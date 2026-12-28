@@ -237,7 +237,8 @@ commits:
    `database-prepared.json` only while the database file is exactly the one that was copied. After
    any later write it takes its own backup first.
 
-The backup needs twice the database's size plus 10%. An update driven by a build from before this
+The backup needs twice the database's size plus a margin: 10% of that size or 64 MiB, whichever is
+larger. An update driven by a build from before this
 order does not run step 2. For that one update, the new build makes the check itself before it
 confirms readiness, and a shortage makes the old helper roll back.
 

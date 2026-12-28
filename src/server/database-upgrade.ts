@@ -52,5 +52,9 @@ export function prepareDatabaseUpgrade(): void {
   } finally {
     opened.close();
   }
-  recordPreparedBackup(DB_PATH, version, record);
+  // Without the record the daemon would back up again after the commit, when a shortage can no
+  // longer be rolled back. The state lock is held, so this is another program inside the database.
+  if (!recordPreparedBackup(DB_PATH, version, record)) {
+    throw new Error("Another program is still using the database. Quit it, then install the update again.");
+  }
 }

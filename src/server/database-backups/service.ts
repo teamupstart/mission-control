@@ -12,15 +12,13 @@ import { Worker } from "node:worker_threads";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { publishDatabaseBackup, syncFile, type PublicationOptions } from "./publication.ts";
-import {
-  availableBackupBytes,
+import { availableBackupBytes,
   backupMargin,
   backupSpaceShortage,
   backupWorkspaceBytes,
   databaseImageBytes,
   InsufficientBackupSpaceError,
-  requireBackupSpace,
-} from "./space.ts";
+  requireBackupSpace, storageFailure } from "./space.ts";
 import { onlineDatabaseBackup } from "./online.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import {
@@ -337,11 +335,14 @@ export class DatabaseBackupService {
 
   /**
    * A volume that fills mid-capture reaches SQLite as "disk is full" or a bare "disk I/O error"
-   * depending on which write lost, so the free space decides. Asked before the partial copies are
+   * depending on which write lost, so for the second the free space decides. Any other failure
+   * keeps its own reason, however full the volume is. Asked before the partial copies are
    * removed: afterwards the evidence is gone. The figures are for the whole capture, measured
    * after that removal, because that is what the next attempt has to find.
    */
-  private filledVolume(): boolean {
+  private filledVolume(error: unknown): boolean {
+    const kind = storageFailure(error);
+    if (kind !== "io") return kind === "full";
     try { return this.availableBytes() < backupMargin(databaseImageBytes(this.source)) / 2n; }
     catch { return false; }
   }
@@ -705,7 +706,7 @@ export class DatabaseBackupService {
       publishDatabaseBackup(temporary, record.path, this.publication);
     } catch (error) {
       failure = error;
-      filled = !backupSpaceShortage(error) && this.filledVolume();
+      filled = !backupSpaceShortage(error) && this.filledVolume(error);
     } finally {
       for (const path of temporaryFiles(temporary)) {
         try {

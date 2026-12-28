@@ -625,7 +625,8 @@ export function openDb(): DatabaseSync {
   try {
     const opened = openAndUpgrade();
     clearDatabaseStartupFailure(DB_PATH);
-    clearPreparedBackup(DB_PATH);
+    // Only the migration it was taken for uses it up. Another build may open this database first.
+    if (ranMigrationOnOpen) clearPreparedBackup(DB_PATH);
     return opened;
   } catch (error) {
     recordDatabaseStartupFailure(DB_PATH, error);

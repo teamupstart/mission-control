@@ -190,6 +190,30 @@ test("a daemon's own reason replaces the waiting screens once, follows new figur
   assert.equal(f.loaded(), 1);
 });
 
+test("a daemon's reason is drawn again when the reconnecting page replaced it, and that page stays without one", async () => {
+  const f = fixture();
+  const reason = { title: "Mission Control could not open its database", description: "disk I/O error" };
+  f.problem(reason);
+  const done = f.startup.start();
+  await flush();
+  f.failLoad(true);
+  f.ready(true);
+  await f.tick(1_000);
+  assert.deepEqual(f.screens, ["starting", reason, "error"]);
+  f.ready(false);
+  await f.tick(2_000);
+  await f.tick(3_000);
+  assert.deepEqual(f.screens, ["starting", reason, "error", reason], "the same reason replaces the generic page, once");
+  f.ready(true);
+  await f.tick(4_000);
+  f.ready(false);
+  f.problem(null);
+  await f.tick(5_000);
+  assert.deepEqual(f.screens.slice(4), ["error"], "with no reason the reconnecting page is still the right one");
+  f.startup.stop();
+  await done;
+});
+
 for (const boundary of ["health", "navigation"] as const) {
   test(`closing the window during ${boundary} prevents stale startup work`, async () => {
     let release!: () => void;

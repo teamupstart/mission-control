@@ -80,15 +80,24 @@ test("a volume that fills during the copy is reported as a shortage; any other f
   const root = home(t);
   const db = new DatabaseSync(writeOldDatabase(root));
   t.after(() => db.close());
-  const capture = (free: bigint) => {
+  const failWith = (message: string, errcode?: number) => Object.assign(new Error(message), errcode === undefined ? {} : { errcode });
+  const capture = (free: bigint, failure: Error) => {
     let failed = false;
     // Enough at admission; then what is left once the copy has failed.
     return () => new DatabaseBackupService(db, { root: join(root, "backups"),
       availableBytes: () => failed ? free : 2n ** 40n,
-      validate: () => { failed = true; throw new Error("disk I/O error"); } }).capturePreMigration();
+      validate: () => { failed = true; throw failure; } }).capturePreMigration();
   };
-  assert.throws(capture(0n), (error) => backupSpaceShortage(error) !== null);
-  assert.throws(capture(2n ** 40n), (error: Error) => backupSpaceShortage(error) === null && /disk I\/O error/.test(error.message));
+  const io = failWith("disk I/O error", 10 | (3 << 8)); // SQLITE_IOERR_WRITE
+  assert.throws(capture(0n, io), (error) => backupSpaceShortage(error) !== null);
+  assert.throws(capture(2n ** 40n, io), (error: Error) => backupSpaceShortage(error) === null && /disk I\/O error/.test(error.message));
+  // The space can be back by the time anyone looks, but SQLite and the system name a full disk.
+  assert.throws(capture(2n ** 40n, failWith("database or disk is full", 13)), (error) => backupSpaceShortage(error) !== null);
+  assert.throws(capture(2n ** 40n, Object.assign(new Error("no space"), { code: "ENOSPC" })), (error) => backupSpaceShortage(error) !== null);
+  for (const other of [failWith("database disk image is malformed", 11), failWith("EACCES: permission denied")]) {
+    assert.throws(capture(0n, other), (error: Error) => backupSpaceShortage(error) === null && error.message.includes(other.message),
+      "a nearly full volume does not turn another failure into a shortage");
+  }
   assert.deepEqual(backupsIn(root), []);
 });
 
@@ -146,6 +155,33 @@ test("a write after the step makes the daemon take its own backup", async (t) =>
   const recovery = new DatabaseSync(join(state, "backups", "database", fresh), { readOnly: true });
   t.after(() => recovery.close());
   assert.equal(recovery.prepare("SELECT COUNT(*) AS n FROM kept").get()!.n, 2);
+});
+
+test("a backup that cannot be handed to the daemon is refused while the update can still roll back", async (t) => {
+  const state = home(t);
+  const bundle = join(home(t), "New.app");
+  installDatabaseStep(bundle);
+  const path = writeOldDatabase(state);
+  const other = new DatabaseSync(path);
+  t.after(() => other.close());
+  other.exec("PRAGMA journal_mode=WAL; INSERT INTO kept VALUES ('not checkpointed'); BEGIN; SELECT * FROM kept;");
+  other.prepare("SELECT COUNT(*) FROM kept").get(); // Holds a read of the write-ahead log.
+  const answer = await onNode({ bundle, stateDirectory: state, mode: "prepare" });
+  assert.equal(answer.result, "refused");
+  assert.match(answer.message!, /Another program is still using the database\. Quit it, then install the update again\./);
+  assert.equal(existsSync(join(state, "database-prepared.json")), false);
+});
+
+test("only the migration a prepared backup was taken for uses up its record", (t) => {
+  const state = home(t);
+  writeOldDatabase(state);
+  const record = join(state, "database-prepared.json");
+  writeFileSync(record, "{}");
+  assert.equal(openInDaemon(state).status, 0);
+  assert.equal(existsSync(record), false, "a migrating open clears it");
+  writeFileSync(record, "{}");
+  assert.equal(openInDaemon(state).status, 0);
+  assert.equal(existsSync(record), true, "an open with nothing to migrate leaves it for the build it belongs to");
 });
 
 test("an update without room for the backup rolls back before the new build is installed", async (t) => {

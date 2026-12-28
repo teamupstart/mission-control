@@ -82,6 +82,8 @@ export class WindowStartup {
           if (signal.aborted) return;
           this.port.log(error);
           await this.show("error", signal);
+          // The reason is no longer on screen, so the same one reported again must be drawn again.
+          shown = null;
           explained = true;
           if (!signal.aborted) await this.port.pause(signal);
           continue;

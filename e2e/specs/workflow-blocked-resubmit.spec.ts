@@ -2,6 +2,8 @@ import { mkdirSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
@@ -181,8 +183,11 @@ test("a run whose session disappeared explains itself in prose, with no dead con
   await expect(why).toContainText("The session this run was reviewing is gone,");
   await expect(why).toContainText("so it cannot take another round here.");
   // And it names both ways out: reattaching resumes the run, cancelling clears it.
-  await expect(why).toContainText("To resume it, open Bind workflow on a live session in the same checkout"
-    + " and choose Reattach only; the run then offers its next round.");
+  await expect(why).toContainText("same unfinished task or work unit");
+  await expect(why).toContainText("Reattach only");
+  await expect(why).toContainText("fresh review");
+  await expect(dashboard.locator(".wf-run-timeline").getByRole("listitem")
+    .filter({ hasText: "Binding orphaned" })).toContainText(sessionId.slice(0, 12));
   await expect(why).toContainText("Cancelling clears it from your queue");
 
   // No primary, and no disabled stand-in for one. Absence is the claim, so it is asserted as a
@@ -218,6 +223,14 @@ test("the Line resubmits a reattached review on the same head", async ({ dashboa
   const { binding } = await api<{ binding: { id: string } }>(daemon, path);
   await api(daemon, `/api/workflow-bindings/${binding.id}/reattach`, { sessionId });
 
+  await dashboard.goto(daemon.baseURL + "/#/runs/" + runId);
+  const change = dashboard.locator(".wf-run-timeline").getByRole("listitem").filter({ hasText: "Binding reattached" });
+  await expect(change).toContainText("via API");
+  await expect(change).toContainText("Fresh review required");
+  await shoot(dashboard.locator(".wf-run-timeline"), "04-ownership");
+
+  await expect(dashboard.locator("header.wf-run-head")).toContainText("will not restart automatically");
+  await dashboard.goto(daemon.baseURL + "/#/fleet");
   const line = dashboard.getByRole("navigation", { name: "The Line" });
   await line.getByRole("button", { name: /^Review,/ }).click();
   const drawer = dashboard.getByRole("region", { name: "Review drawer" });
@@ -228,4 +241,48 @@ test("the Line resubmits a reattached review on the same head", async ({ dashboa
   expect(detail.submissions.map(submission => submission.round)).toEqual([1, 2]);
   await expect(drawer.getByRole("button", { name: "Resubmit", exact: true })).toHaveCount(0);
   await shoot(drawer, "03-line-review-resubmitted");
+});
+
+test("Bind workflow excludes a reused slot and opens only a verified recovery for fresh review", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1440, height: 1120 });
+  const { runId, sessionId } = await seedFailedRun(dashboard, daemon);
+  const path = `/api/workflow-runs/${runId}`;
+  const { binding } = await api<{ binding: { id: string; workflowVersionId: string } }>(daemon, path);
+  // Preserve every path and the version while varying the original owner's identity.
+  const original = withDaemonDb(daemon, db => {
+    const row = db.prepare("SELECT owner_task_id, owner_work_unit_id FROM workflow_bindings WHERE id=?").get(binding.id)!;
+    db.prepare(`UPDATE workflow_bindings SET state='orphaned', last_session_id=session_id, session_id=NULL,
+      owner_task_id='other-task', owner_work_unit_id=NULL WHERE id=?`).run(binding.id);
+    return row;
+  });
+  const open = async () => {
+    await dashboard.goto(daemon.baseURL + "/#/fleet");
+    await dashboard.keyboard.press("Meta+k");
+    await dashboard.getByRole("combobox", { name: "Search everything" }).fill("bind a workflow");
+    const loaded = dashboard.waitForResponse("**/api/workflow-bindings");
+    await dashboard.getByRole("option", { name: /Bind a workflow to a session…, command/ }).click();
+    await loaded;
+    const dialog = dashboard.getByRole("dialog", { name: "Bind workflow" });
+    await dialog.getByRole("combobox", { name: "Session", exact: true }).selectOption(sessionId);
+    await dialog.getByRole("combobox", { name: "Published workflow" }).selectOption(binding.workflowVersionId);
+    await expectContentClearsBorder(dialog);
+    return dialog;
+  };
+  const unrelated = await open();
+  await expect(unrelated.getByRole("button", { name: "Bind only" })).toBeVisible();
+  await expect(unrelated.getByRole("button", { name: /Reattach/ })).toHaveCount(0);
+  await dashboard.keyboard.press("Escape");
+  await expect(unrelated).toBeHidden();
+  withDaemonDb(daemon, db => db.prepare("UPDATE workflow_bindings SET owner_task_id=?, owner_work_unit_id=? WHERE id=?")
+    .run(original.owner_task_id!, original.owner_work_unit_id ?? null, binding.id));
+  const recovery = await open();
+  await expect(recovery.getByRole("button", { name: "Reattach only" })).toBeVisible();
+  await expect(recovery.getByRole("button", { name: "Reattach and submit" })).toHaveCount(0);
+  await expect(recovery).not.toContainText("Submit bound version");
+  await expect(recovery).toContainText("Submit fresh evidence");
+  await shoot(recovery, "05-reattach-only");
+  await recovery.getByRole("button", { name: "Reattach only" }).click();
+  await expect(dashboard.locator("header.wf-run-head")).toContainText("will not restart automatically");
+  await expect(dashboard.locator(".wf-run-timeline")).toContainText("via dashboard");
+  expect((await api<{ submissions: unknown[] }>(daemon, path)).submissions).toHaveLength(1);
 });

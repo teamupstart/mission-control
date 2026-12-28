@@ -23,7 +23,7 @@ import {
 } from "./post-review-repair.ts";
 import { checkoutGitHubOrigin } from "../github/repository.ts";
 import type { PullRequestReadbackResult } from "./pull-request-readback.ts";
-import { repositoryProbeEvidence, type RepositoryProbeEvidence } from "./repository-probe-evidence.ts";
+import { repositoryProbeEvidence, workingTreeStatusDigest, type RepositoryProbeEvidence } from "./repository-probe-evidence.ts";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { openCheckoutWatch } from "./checkout-watch.ts";
 import { captureCheckoutRevision, confirmCaptureHandoff, publicationCheckoutRevision, PUBLICATION_REVISION_BUDGET_MS,
@@ -757,7 +757,7 @@ const WORKFLOW_RUNTIME_STOPPING = "workflow_runtime_stopping";
 const SESSION_LOST_RECOVERY = "No repair round was spent. While the workflow is still bound to "
   + "this session, the action is checked again automatically when the session is running, and "
   + "Retry checks it again by hand. If the workflow has been detached from the session, reattach "
-  + "it or cancel the run.";
+  + "it for the same unfinished task or work unit and submit a fresh review, or cancel the run.";
 
 /**
  * How long a repair round may sit parked, packet delivered and repository untouched, before
@@ -1368,6 +1368,7 @@ export class WorkflowManager {
         this.scheduleSessionActionProofCheck();
       });
     }
+    this.settleCompletedTaskBindings();
     this.resetRecoveredGateObservations();
     for (const delivery of this.store.recoverSendingDeliveries()) {
       this.publishRun(delivery.runId);
@@ -1383,6 +1384,7 @@ export class WorkflowManager {
         if (event.type === "workflow_run_remove") this.attention.forget(event.id);
         if (event.type === "session_remove") this.attention.sessionChanged(event.id);
         if (event.type === "task_upsert") {
+          if (event.task.status === "done") this.settleCompletedTaskBindings(event.task.id);
           this.bindDispatchedTaskWorkflow(event.task);
           return;
         }
@@ -1777,8 +1779,27 @@ export class WorkflowManager {
     return this.store.validateDraft(workflow).diagnostics;
   }
 
+  private settleCompletedTaskBindings(taskId?: string): void {
+    for (const id of this.store.completedTaskBindings(taskId)) {
+      const run = this.store.activeRunForBinding(id);
+      if (run) this.store.appendEvent(run.id, "task_completed", { reason: "The owning task finished" });
+      this.archiveBinding(id);
+    }
+  }
+
   bindings(): WorkflowBinding[] {
-    return this.store.listBindings();
+    const sessions = this.registry.sessionList();
+    return this.store.listBindings().map(binding => {
+      if (binding.state === "active") return binding;
+      const reattachSessionIds = sessions.filter(session =>
+        session.state !== "exited" && session.state !== "stopping"
+        && (!binding.sessionAgent || binding.sessionAgent === session.agent)
+        && binding.sessionCwd === session.cwd && binding.sessionRepoRoot === session.repoRoot
+        && !this.store.bindingOwnerRefusal(binding, session.id, noteKeyFor(session), true)
+        && !this.pendingLiveHandoff(binding)).map(session => session.id);
+      const run = reattachSessionIds.length ? this.store.activeRunForBinding(binding.id) : null;
+      return { ...binding, reattachSessionIds, ...(run && { reattachRunId: run.id }) };
+    });
   }
 
   /** The armed-workflow projections the fleet stream is seeded from at boot. */
@@ -2854,9 +2875,6 @@ export class WorkflowManager {
     const session = binding?.sessionId ? this.registry.getSession(binding.sessionId) : undefined;
     const activeTask = session ? this.registry.taskForSession(session.id, session.cwd) : undefined;
     const image = this.store.submissionImageRecord(locator.imageId);
-    const sourceSubmission = image ? this.store.getSubmission(image.submissionId) : null;
-    const sourceRun = sourceSubmission ? this.store.getRun(sourceSubmission.runId) : null;
-    const sourceBinding = sourceRun ? this.store.getBinding(sourceRun.bindingId) : null;
     const version = binding ? this.store.getWorkflowVersionById(binding.workflowVersionId) : null;
     if (
       !binding
@@ -2864,12 +2882,14 @@ export class WorkflowManager {
       || !session
       || session.state === "exited"
       || !image
-      || sourceBinding?.noteKey !== binding.noteKey
+      || binding.noteKey !== noteKeyFor(session)
+      || !this.store.ownsRetainedEvidence(binding, image.submissionId)
+      || this.store.bindingOwnerRefusal(binding, session.id, binding.noteKey)
       || !version?.graph.nodes.some((node) => node.kind === "persona")
     ) {
       throw new WorkflowImageEvidenceError(
         "image_ownership",
-        "Historical evidence does not belong to this workflow conversation",
+        "This image belongs to a different conversation or an earlier review. Register fresh evidence.",
         403,
       );
     }
@@ -3169,6 +3189,7 @@ export class WorkflowManager {
     now: number,
     explicitRetry = false,
   ): PreparedWorkflowRun | null {
+    if (submission.round < this.store.reviewStartRound(run.id)) return null;
     const retryReserved = repositoryCaptureRetryAvailable(run, explicitRetry) && binding.state === "active"
       && supportsRepositoryCaptureRetry(binding.id, submission)
       && this.store.latestSubmission(run.id)?.id === submission.id;
@@ -3380,6 +3401,10 @@ export class WorkflowManager {
     if (this.pendingLiveHandoff(binding)) {
       return { ok: false, reason: "unsupported_mode", message: EXTERNAL_MANUAL_ROUND_REFUSAL };
     }
+    if (binding.state === "active" && binding.sessionId) {
+      const refusal = this.store.bindingOwnerRefusal(binding, binding.sessionId, binding.noteKey);
+      if (refusal) return { ok: false, reason: "incompatible_session", message: refusal };
+    }
     const external = externallySourced(run) && externalOwnsReview(
       binding.deliveryMode, run.currentPhase, this.store.latestSubmissionMetadata(run.id)?.triggerSource === run.triggerSource,
     );
@@ -3423,6 +3448,9 @@ export class WorkflowManager {
     if (existing) {
       if (existing.runId !== run.id) {
         return { ok: false, reason: "conflict", message: "This request belongs to another workflow run" };
+      }
+      if (existing.round < this.store.reviewStartRound(run.id)) {
+        return { ok: false, reason: "conflict", message: "This request predates the current review. Submit a fresh review." };
       }
       const resumed = this.resumeReservedCapture(binding, run, existing, now, input.captureSubmissionId !== undefined);
       if (resumed) {
@@ -3545,7 +3573,8 @@ export class WorkflowManager {
     // repository probe for callers that still require fresh work before spending a round.
     this.stageSubmitEvidence(binding.id, input.evidence ?? [], now);
     const needsFreshReview = workflowInspectorGateNeedsFreshReview(activeGate);
-    const reviewUnchanged = run.currentPhase === "pull_request_draft_preflight" || needsFreshReview || workflowResubmitRerunsWithheldChecks(run)
+    const reviewUnchanged = run.currentPhase === "reattached_resubmit_required" || !!this.store.currentRoundReattachment(run.id)
+      || run.currentPhase === "pull_request_draft_preflight" || needsFreshReview || workflowResubmitRerunsWithheldChecks(run)
       || this.pullRequestWriting.needsFreshBaseReview(binding, latest);
     if (!input.resubmitUnchanged && !reviewUnchanged && !decisionRefresh) {
       const evidence = repositoryProbeEvidence(latest.context);
@@ -3553,6 +3582,9 @@ export class WorkflowManager {
       // A click or observer can reserve the next submission while Git is being read.
       const replay = this.store.submissionByTrigger(key);
       const current = this.store.getRun(run.id);
+      const liveBinding = this.store.getBinding(binding.id);
+      if (liveBinding?.sessionId !== binding.sessionId || liveBinding.noteKey !== binding.noteKey
+        || !binding.sessionId || this.store.bindingOwnerRefusal(binding, binding.sessionId, binding.noteKey)) return staleReview;
       if (replay?.runId === run.id && current) {
         return { ok: true, value: { run: current, submission: replay }, idempotent: true };
       }
@@ -3802,13 +3834,14 @@ export class WorkflowManager {
     bindingId: string,
     sessionId: string,
     now = Date.now(),
+    origin: { surface: string; actor?: string } = { surface: "API" },
   ): WorkflowRuntimeMutation<WorkflowBinding> {
     const binding = this.store.getBinding(bindingId);
     if (!binding) return { ok: false, reason: "not_found", message: "No such workflow binding" };
     if (this.pendingLiveHandoff(binding)) {
       return { ok: false, reason: "conflict", message: "Retry or skip the pending workflow handoff before reattaching." };
     }
-    return this.attachBinding(binding, sessionId, now, "reattach");
+    return this.attachBinding(binding, sessionId, now, "reattach", origin);
   }
 
   private attachBinding(
@@ -3816,6 +3849,7 @@ export class WorkflowManager {
     sessionId: string,
     now: number,
     intent: "reattach" | "resume_handoff",
+    origin: { surface: string; actor?: string } = { surface: "ensemble" },
   ): WorkflowRuntimeMutation<WorkflowBinding> {
     const version = this.store.getWorkflowVersionById(binding.workflowVersionId);
     if (!version) {
@@ -3824,7 +3858,7 @@ export class WorkflowManager {
     const workflowBlock = this.bindingWorkflowBlock(version, "reattached");
     if (workflowBlock) return workflowBlock;
     const session = this.registry.getSession(sessionId);
-    if (!session || session.state === "exited") {
+    if (!session || session.state === "exited" || session.state === "stopping") {
       return { ok: false, reason: "session_unavailable", message: "The selected session is not live" };
     }
     const compatible =
@@ -3839,6 +3873,14 @@ export class WorkflowManager {
       };
     }
     const noteKey = noteKeyFor(session);
+    if (intent === "reattach") {
+      const refusal = this.store.bindingOwnerRefusal(binding, session.id, noteKey, true);
+      if (refusal) return { ok: false, reason: "incompatible_session", message: refusal };
+      const active = this.store.activeRunForBinding(binding.id);
+      if (active?.status === "running" || active?.status === "capturing") {
+        return { ok: false, reason: "conflict", message: "Wait for the current review to stop before reattaching." };
+      }
+    }
     const conflict = this.store.activeBindingForNote(noteKey);
     if (conflict && conflict.id !== binding.id) {
       return {
@@ -3848,47 +3890,16 @@ export class WorkflowManager {
         current: conflict,
       };
     }
-    const committed = this.store.transact(() => {
-      const updated = this.store.reattachBinding(binding.id, {
-        noteKey,
-        sessionId: session.id,
-        sessionAgent: session.agent,
-        sessionName: session.name,
-        sessionCwd: session.cwd,
-        sessionRepoRoot: session.repoRoot,
-      }, now);
-      if (!updated) return null;
-      const active = this.store.activeRunForBinding(binding.id);
-      if (active && intent === "reattach") {
-        for (const delivery of this.store.listDeliveries(active.id)) {
-          if (delivery.state !== "prepared" && delivery.state !== "refused") continue;
-          const held = this.store.requireDeliveryRetryConfirmation(delivery.id, now);
-          if (held) {
-            this.store.appendEvent(active.id, "delivery_retry_confirmation_required", {
-              deliveryId: delivery.id,
-              priorSessionId: delivery.sessionId,
-              priorNoteKey: delivery.noteKey,
-              sessionId: session.id,
-              noteKey,
-            }, now);
-          }
-        }
-        this.store.setRunState(active.id, "waiting_for_session", "reattached_resubmit_required", {
-          priorNoteKey: binding.noteKey,
-          noteKey,
-        }, now);
-        this.store.appendEvent(active.id, "binding_reattached", {
-          priorNoteKey: binding.noteKey,
-          noteKey,
-          sessionId: session.id,
-        }, now);
-      }
-      return { updated, runId: active?.id };
-    });
-    if (!committed) return { ok: false, reason: "not_found", message: "No such workflow binding" };
-    this.publishBinding(committed.updated.id);
-    if (committed.runId) this.publishRun(committed.runId);
-    return { ok: true, value: committed.updated };
+    const updated = this.store.reattachBinding(binding.id, {
+      noteKey, sessionId: session.id, sessionAgent: session.agent, sessionName: session.name,
+      sessionCwd: session.cwd, sessionRepoRoot: session.repoRoot,
+    }, now, intent, origin);
+    if (!updated) return { ok: false, reason: "incompatible_session",
+      message: "The binding or its task changed. Refresh the workflow before retrying." };
+    this.publishBinding(updated.id);
+    const active = this.store.activeRunForBinding(updated.id);
+    if (active) this.publishRun(active.id);
+    return { ok: true, value: updated };
   }
 
   retry(
@@ -4830,6 +4841,7 @@ export class WorkflowManager {
     const version = this.store.getWorkflowVersionById(run.workflowVersionId);
     if (!binding || !version) return null;
     if (!workflowRunResumesItself({
+      phase: parkedPhase,
       resumptionPolicy: version.resumptionPolicy,
       deliveryMode: binding.deliveryMode,
     })) {
@@ -9611,7 +9623,7 @@ export class WorkflowManager {
     }
     const submission = this.store.getSubmission(attempt.submissionId);
     const run = submission ? this.store.getRun(submission.runId) : null;
-    if (!submission || !run || runIsTerminal(run)) return null;
+    if (!submission || !run || runIsTerminal(run) || submission.round < this.store.reviewStartRound(run.id)) return null;
     const binding = this.store.getBinding(run.bindingId);
     const version = this.store.getWorkflowVersionById(run.workflowVersionId);
     const node = version?.graph.nodes.find(
@@ -9992,7 +10004,7 @@ export class WorkflowManager {
 
     if (binding.state !== "active" || !runtimeTransferConnects(anchor.sessionId, binding.sessionId, anchor.noteKey)) {
       this.blockSessionAction(attempt.id, "session_lost",
-        "The workflow binding no longer names the session this action was sent to.", now);
+        `The workflow binding no longer names the session this action was sent to. ${SESSION_LOST_RECOVERY}`, now);
       return;
     }
     const session = binding.sessionId ? this.registry.getSession(binding.sessionId) : undefined;
@@ -10829,7 +10841,8 @@ export class WorkflowManager {
     const binding = run ? this.store.getBinding(run.bindingId) : null;
     if (!binding || binding.state !== "active") return "binding_not_active";
     if (binding.noteKey !== delivery.noteKey) return "conversation_changed";
-    if (binding.sessionId !== delivery.sessionId) return "session_retargeted";
+    if (binding.sessionId !== delivery.sessionId
+      || this.store.bindingOwnerRefusal(binding, delivery.sessionId, delivery.noteKey)) return "session_retargeted";
     const session = this.registry.getSession(delivery.sessionId);
     if (!session || session.state === "exited") return "session_unavailable";
     if (noteKeyFor(session) !== delivery.noteKey) return "conversation_changed";
@@ -10863,7 +10876,7 @@ export class WorkflowManager {
     let invokesSkill = true;
     if (this.pullRequestWriting.isPublicationDelivery(delivery)) {
       const submission = this.store.getSubmission(delivery.submissionId);
-      if (!submission) return "pull_request_review_missing";
+      if (!submission || submission.round < this.store.reviewStartRound(run.id)) return "pull_request_review_missing";
       try {
         const review = this.pullRequestWriting.reviewed(run, binding, submission);
         const completionKind = attempt?.sessionAction?.completion.kind;
@@ -11046,7 +11059,35 @@ export class WorkflowManager {
       return;
     }
     this.pausedDeliveries.delete(delivery.id);
-    const initialBlock = this.deliveryBlock(delivery);
+    let initialBlock = this.deliveryBlock(delivery);
+    if (!initialBlock && this.pullRequestWriting.isPublicationDelivery(delivery)) {
+      // A prepared packet can survive a restart or wait behind another review. Verify
+      // the actual checkout again before authorizing a prompt that can publish it.
+      const snapshot = this.store.submissionForRepositoryProbe(delivery.submissionId)?.probeEvidence;
+      const run = this.store.getRun(delivery.runId);
+      const binding = run && this.store.getBinding(run.bindingId);
+      const session = this.registry.getSession(delivery.sessionId);
+      const checkout = session && binding && workflowCheckoutPath(binding, session);
+      if (!snapshot || !checkout) {
+        initialBlock = "The reviewed checkout could not be verified. Submit a fresh review before publishing.";
+      } else {
+        const head = snapshot.headOid === undefined && snapshot.headSha
+          ? await (this.options.resolveCommit ?? resolveCapturedCommit)(checkout, snapshot.headSha).catch(() => null)
+          : snapshot.headOid;
+        // A legacy clean review may have recorded only a commit. Resolve its tree
+        // from Git, never from whatever files are in the checkout now.
+        const tree = snapshot.contentTreeOid ?? (head && snapshot.headOid === undefined
+          && snapshot.workingTreeStatusDigest === workingTreeStatusDigest([])
+          ? await (this.options.resolveCommitTree ?? resolveCommitTree)(checkout, head).catch(() => null) : null);
+        const current = await (this.options.readPublishedCheckout ?? captureWorktreeTree)(checkout).catch(() => null);
+        const still = this.store.getDelivery(delivery.id);
+        if (!still || still.state !== delivery.state || this.stopping || this.store.currentRoundReattachment(delivery.runId)) return;
+        initialBlock = this.deliveryBlock(still);
+        if (!initialBlock && (!current || !head || current.headOid !== head || current.treeOid !== tree)) {
+          initialBlock = "The checkout changed after review. Submit a fresh review before publishing.";
+        }
+      }
+    }
     if (initialBlock) {
       const retainPrepared = [
         "binding_not_active",
@@ -12313,6 +12354,10 @@ export class WorkflowManager {
       // Git and compaction both yield. A denial must survive a lost response before
       // either a restore checkpoint or an accepted capture can become durable.
       const recheckLiveCapture = () => {
+        if (binding.sessionId && (binding.ownerTaskId || binding.ownerWorkUnitId)) {
+          const refusal = this.store.bindingOwnerRefusal(binding, binding.sessionId, binding.noteKey);
+          if (refusal) throw new Error(refusal);
+        }
         if (!expectation || binding.deliveryMode !== "live") return null;
         const denied = this.externalCaptureBlock(binding);
         if (!denied) return null;
@@ -12342,6 +12387,18 @@ export class WorkflowManager {
         return { ...EXTERNAL_ARTIFACT_MISMATCH, current: mismatch };
       }
       const capturedEvidence = captured.context.evidence;
+      // A changed checkout starts a new review even when the same session resumed it.
+      // Do this before inheriting evidence, selecting coverage or scheduling a node.
+      if (submission.segment === 0 && submission.round > this.store.reviewStartRound(run.id)) {
+        const source = previousCapturedEvidenceSubmission(this.store, submission);
+        const prior = source && repositoryProbeEvidence(source.context);
+        if (!prior || !matchesCapturedHead(prior, capturedEvidence)
+          || prior.contentTreeOid !== capturedEvidence.contentTreeOid
+          || (!prior.contentTreeOid && prior.diffFingerprint !== capturedEvidence.diffFingerprint)) {
+          this.store.beginFreshReview(run.id, submission.round);
+        }
+      }
+      this.store.verifyRetainedEvidence(binding, submission.id, capturedEvidence);
       const reservedSubmission = this.store.getSubmission(submission.id) ?? submission;
       const exception = this.store.stageExceptionForSubmission(submission.id);
       if (exception) {
@@ -13098,7 +13155,8 @@ export class WorkflowManager {
     const nodes = new Map(
       (version?.graph.nodes ?? []).filter(isVerdictNode).map((node) => [node.id, node]),
     );
-    const submissions = this.store.listSubmissions(runId);
+    const firstRound = this.store.reviewStartRound(runId);
+    const submissions = this.store.listSubmissions(runId).filter(submission => submission.round >= firstRound);
     return submissions.flatMap((submission) => {
       const staleDecisions = this.store.submissionRequiresOperatorDecisionRefresh(runId, submission.id);
       return this.store.listAttempts(submission.id).flatMap((attempt) => {
@@ -13207,7 +13265,7 @@ export class WorkflowManager {
         sessionName: session.name,
         sessionCwd: secondary ? binding.sessionCwd : session.cwd,
         sessionRepoRoot: secondary ? binding.sessionRepoRoot : session.repoRoot,
-      }, now);
+      }, now, "hibernate");
       if (updated) moved.push(updated.id);
     }
     return moved;
@@ -14221,12 +14279,14 @@ export class WorkflowManager {
     const run = this.store.getRunMetadata(runId);
     // Not a withholding at all: the sweep pre-filters on this status, so reaching it here
     // means the run moved out from under the tick. There is nothing to explain to anyone.
-    if (!run || run.status !== "waiting_for_session") return { run, latest: null, withheld: null };
+    if (!run || run.status !== "waiting_for_session" || run.currentPhase === "reattached_resubmit_required"
+      || this.store.currentRoundReattachment(run.id)) return { run, latest: null, withheld: null };
     const latest = this.store.latestSubmissionIdentity(run.id);
     const held = (reason: WorkflowResumptionWithheldReason) => ({ run, latest, withheld: reason });
     if (this.store.resumptionPolicy(run.workflowVersionId) !== "auto") return held("policy_manual");
     const binding = this.store.getBinding(run.bindingId);
-    if (!binding || binding.state !== "active" || !binding.sessionId) return held("binding_inactive");
+    if (!binding || binding.state !== "active" || !binding.sessionId
+      || this.store.bindingOwnerRefusal(binding, binding.sessionId, binding.noteKey)) return held("binding_inactive");
     const session = this.registry.getSession(binding.sessionId);
     // The same compatibility the capture path insists on: a session that vanished, exited, or
     // whose conversation was replaced is not the one this packet was typed into.

@@ -13,6 +13,7 @@
  * frozen, that nothing later moves it, and that the criteria distilled from it are compacted
  * exactly once - plus the compatibility path a run created before the freeze existed keeps.
  */
+import { shareWorkflowUnit } from "./helpers/workflow-ownership.ts";
 import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
@@ -27,7 +28,7 @@ import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { LlmRunner } from "../src/shared/llm.ts";
 import type { Session } from "../src/shared/types.ts";
 import type { InjectDeps, PromptWriteGuard } from "../src/server/actions.ts";
-import type { WorkflowBinding, WorkflowOperatorAnswer } from "../src/shared/workflow.ts";
+import type { WorkflowBinding, WorkflowJudgeRepairPolicy, WorkflowOperatorAnswer } from "../src/shared/workflow.ts";
 import { emptyWorkflowCommandView, WORKFLOW_LIMITS, WORKFLOW_OPERATOR_ANSWERS_BYTES } from "../src/shared/workflow.ts";
 import { WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE } from "../src/shared/workflow-lifecycle.ts";
 import { EDITABLE_INTENT_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG } from "../src/shared/feature-flag-registry.ts";
@@ -252,6 +253,7 @@ async function repairHarness(
   beforeReadContext?: () => Promise<void>,
   evaluation?: {
     check?: "upstream" | "parallel"; autoResume?: boolean; dirtySnapshot?: boolean; liveFeedback?: boolean;
+    judgeRepairPolicy?: WorkflowJudgeRepairPolicy;
     engine: WorkflowEngineOptions;
   },
 ) {
@@ -310,7 +312,8 @@ async function repairHarness(
     completionPolicy: { kind: "none" },
     resumptionPolicy: evaluation?.autoResume ? "auto" : "manual",
     evidenceReadinessPolicy: "off",
-    bindingDefaults: { triggerMode: "manual", deliveryMode: evaluation?.liveFeedback ? "live" : "preview", maxRepairRounds: 5 },
+    bindingDefaults: { triggerMode: "manual", deliveryMode: evaluation?.liveFeedback ? "live" : "preview", maxRepairRounds: 5,
+      judgeRepairPolicy: evaluation?.judgeRepairPolicy },
     createdAt: 1,
     updatedAt: 1,
   });
@@ -746,9 +749,65 @@ test("queued Persona feedback is retired after a late decision and Check feedbac
   assert.equal(h.store.submissionRequiresOperatorDecisionRefresh(run.id, initial.value.submission.id), true);
 });
 
+for (const exhaustion of ["pause", "skip"] as const) {
+  test(`manager capture preserves the judge repair limit across changed checkouts (${exhaustion})`, async t => {
+    let checks = 0;
+    const h = await repairHarness(t, `judge-limit-${exhaustion}`, async raw => fallbackWorkflowContext(raw, null),
+      undefined, {
+        dirtySnapshot: true,
+        judgeRepairPolicy: { maxRounds: 1, exhaustion },
+        // A separate failing check keeps requesting repairs after the judge is skipped.
+        check: exhaustion === "skip" ? "parallel" : undefined,
+        engine: {
+          workflowPolicy: () => ({ ...getWorkflowPolicy(), checksEnabled: true }),
+          workflowCommand: slot => ({ ...emptyWorkflowCommandView(slot), defaultCommand: ["node", "--version"], maxRuns: 1 }),
+          checkDeps: () => ({
+            execute: async () => {
+              checks++;
+              return { kind: "exited", exitCode: 1, output: "Still failing", truncatedBytes: 0 };
+            },
+          }),
+        },
+      });
+    const initial = await h.manager.submit(h.binding.id, { requestId: "initial" });
+    assert.ok(initial.ok);
+    const runId = initial.value.run.id;
+    await waitFor(() => h.store.getRun(runId)?.status === "waiting_for_session", "initial failure did not request a repair");
+    const repair = async (round: number) => {
+      h.rounds.n = round;
+      const result = await h.manager.resubmit(runId, { requestId: `repair-${round}` });
+      assert.ok(result.ok);
+      await waitFor(() => h.store.getRun(runId)?.status !== "running", "repair did not settle");
+      assert.equal(h.store.reviewStartRound(runId), round);
+      return h.store.latestAttemptForNode(result.value.submission.id, "persona")!;
+    };
+
+    const second = await repair(2);
+    assert.equal(second.runner, "claude");
+    if (exhaustion === "pause") {
+      assert.equal(h.store.getRun(runId)?.currentPhase, "judge_repair_limit");
+      assert.partialDeepStrictEqual(second.output, { judgeRepairPause: 1 });
+      return;
+    }
+    assert.partialDeepStrictEqual(second.output, { judgeRepairSkip: 1, originalVerdict: { verdict: "fail" } });
+    const third = await repair(3);
+    assert.equal(third.runner, null, "the exhausted judge should stay skipped on the next fix");
+    assert.partialDeepStrictEqual(third.output, { judgeRepairSkip: 1 });
+    assert.equal(checks, 3, "each changed checkout must still get a fresh check");
+
+    // Recovery must run the judge again, even when the previous attachment exhausted it.
+    assert.ok(h.manager.reattach(h.binding.id, h.binding.sessionId!).ok);
+    const fresh = await repair(4);
+    assert.equal(fresh.runner, "claude");
+    assert.partialDeepStrictEqual(fresh.verdict, { verdict: "fail" });
+    assert.equal(h.store.failedJudgeRoundsBefore(runId, "persona", 4), 0);
+    assert.equal(h.store.skippedJudgeRepairLimit(runId, "persona"), null);
+  });
+}
+
 for (const returnToEarlierCheckout of [false, true]) {
   test(returnToEarlierCheckout
-    ? "a decision preserves an earlier checkout's Check failure after a different checkout spent the last execution"
+    ? "returning to a previous tree starts fresh checks and preserves the operator decision"
     : "a decision after ordinary Check feedback preserves the same-checkout failure at an exhausted allowance", async (t) => {
     const maxRuns = returnToEarlierCheckout ? 2 : 1;
     let executions = 0;
@@ -824,13 +883,20 @@ for (const returnToEarlierCheckout of [false, true]) {
     assert.notEqual(after.evidence.reviewCommit, before.evidence.reviewCommit);
 
     await waitFor(() => h.store.getRun(run.id)?.status !== "running", "the refreshed evaluation did not settle");
-    assert.equal(h.store.getRun(run.id)?.currentPhase, "command_action_required");
     const freshId = repaired.value.submission.id;
-    assert.match(h.store.latestAttemptForNode(freshId, "check")?.error ?? "", /failed on this checkout in round 1/);
+    if (returnToEarlierCheckout) {
+      assert.equal(h.store.getRun(run.id)?.currentPhase, "persona_feedback");
+      assert.partialDeepStrictEqual(h.store.latestAttemptForNode(freshId, "check")?.output, { status: "failed", exitCode: 1 });
+      assert.equal(h.store.reviewStartRound(run.id), 3);
+      assert.equal(executions, 3);
+    } else {
+      assert.equal(h.store.getRun(run.id)?.currentPhase, "command_action_required");
+      assert.match(h.store.latestAttemptForNode(freshId, "check")?.error ?? "", /failed on this checkout in round 1/);
+      assert.equal(executions, 1);
+    }
     assert.equal(h.store.latestAttemptForNode(freshId, "end"), null);
     assert.deepEqual(h.store.latestAttemptForNode(submission.id, "check"), originalCheck);
-    assert.equal(executions, maxRuns);
-    assert.equal(h.store.checkRunsSpent(run.id, "test", null), maxRuns);
+    assert.equal(h.store.checkRunsSpent(run.id, "test", null), 1);
   });
 }
 
@@ -1272,6 +1338,7 @@ for (const orphanFirst of [false, true]) {
       queues: new QueueManager(h.registry), workflows: h.manager,
     });
     const headers = { host: "127.0.0.1:7317" };
+    shareWorkflowUnit(h.store, h.binding.id, replacementId, h.binding.noteKey);
     const reattached = await app.request(`/api/workflow-bindings/${h.binding.id}/reattach`, {
       method: "POST", headers: { ...headers, "content-type": "application/json" },
       body: JSON.stringify({ sessionId: replacementId }),

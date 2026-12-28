@@ -1,3 +1,4 @@
+import { shareWorkflowUnit } from "./helpers/workflow-ownership.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -962,6 +963,54 @@ test("the Ship it review route starts the built-in workflow and never replaces a
   assert.match((await refused.json() as { error: string }).error, /different workflow binding/);
 });
 
+for (const finished of [true, false]) {
+  test(`a reused slot cannot inherit a ${finished ? "completed" : "detached"} task's review`, async t => {
+    const registry = new Registry();
+    const prefix = finished ? "done-slot" : "open-slot";
+    const source = prefix + "-original", target = prefix + "-replacement";
+    registry.applyDiscovery([discovered({ syntheticId: source, tty: "ttys29" })]);
+    const workflows = new WorkflowManager(registry, new PersonaManager(registry).store);
+    workflows.start();
+    t.after(() => workflows.stop());
+    const app = buildApp({ registry, workflows, reviews: new ReviewManager(registry),
+      tasks: new TaskManager(registry), queues: new QueueManager(registry) });
+    const task = mkTask({ id: prefix, sessionId: source, worktreePath: "/repo", status: "running",
+      workUnitId: "wu_01J00000000000000000000001" });
+    registry.upsertTask(task);
+    const bound = workflows.createBinding({ workflowVersionId: "builtin-workflow:bug-fix-review@4",
+      sessionId: source, triggerMode: "manual", deliveryMode: "preview" });
+    assert.ok(bound.ok);
+    const binding = bound.value;
+    const store = workflows.store;
+    const trigger = { triggerSource: "manual" as const, triggerKey: prefix, now: Date.now() };
+    store.createInitialSubmission({ id: prefix, binding, intent: { ...FIXTURE_RUN_INTENT, sourceNoteKey: binding.noteKey }, ...trigger },
+      { id: prefix, context: {}, evidence: {}, ...trigger });
+    store.updateSubmissionCapture(prefix, { context: {}, evidence: {}, fingerprint: prefix, status: "running" });
+    store.setRunState(prefix, "waiting_for_action", "session_action", {});
+    if (finished) registry.upsertTask({ ...task, sessionId: null, status: "done", completedAt: Date.now() });
+    registry.emit("event", { type: "session_remove", id: source });
+    registry.applyDiscovery([discovered({ syntheticId: target, tty: "ttys30" })]);
+    registry.upsertTask({ ...task, id: prefix + "-other", sessionId: target, workUnitId: "wu_01J00000000000000000000002" });
+    assert.equal(store.getRun(prefix)?.status, finished ? "cancelled" : "blocked");
+    const response = await request(app, `/api/workflow-bindings/${binding.id}/reattach`, { sessionId: target });
+    assert.equal(response.status, 409);
+    assert.match((await response.json() as { error: string }).error, /task|work unit/i);
+    assert.equal(store.reattachBinding(binding.id, { ...binding, sessionId: target, noteKey: target }), null);
+    assert.equal(store.listEvents(prefix).some(event => event.kind === "binding_reattached"), false);
+    if (finished) return;
+    const prior = store.listEvents(prefix).find(event => event.kind === "binding_orphaned");
+    assert.equal(prior?.owner?.sessionId, source);
+    registry.upsertTask({ ...task, sessionId: target });
+    const recovered = await request(app, `/api/workflow-bindings/${binding.id}/reattach`, { sessionId: target });
+    assert.equal(recovered.status, 200, await recovered.clone().text());
+    const event = store.listEvents(prefix).find(item => item.kind === "binding_reattached");
+    assert.equal(event?.owner?.sessionId, target);
+    assert.equal(store.getRun(prefix)?.currentPhase, "reattached_resubmit_required");
+    registry.upsertTask({ ...task, status: "done", completedAt: Date.now(), sessionId: null });
+    assert.equal(store.getRun(prefix)?.status, "cancelled");
+  });
+}
+
 test("positive disappearance orphans, compatible reattach is explicit, and conversation changes pause", async () => {
   const registry = new Registry();
   registry.applyDiscovery([discovered({ syntheticId: "session-old", tty: "ttys2" })]);
@@ -992,6 +1041,7 @@ test("positive disappearance orphans, compatible reattach is explicit, and conve
     discovered({ syntheticId: "session-new", tty: "ttys3" }),
     discovered({ syntheticId: "wrong-checkout", tty: "ttys4", cwd: "/other", gitRoot: "/other", repoRoot: "/other" }),
   ]);
+  shareWorkflowUnit(workflows.store, binding.id, noteKeyFor(registry.getSession("session-new")!));
   const incompatible = await request(app, `/api/workflow-bindings/${binding.id}/reattach`, {
     sessionId: "wrong-checkout",
   });
@@ -1051,6 +1101,7 @@ test("an orphaned binding cannot reattach until its workflow is restored", async
   const archivedBody = await archived.json() as { workflow: { draftRevision: number } };
   registry.applyDiscovery([discovered({ syntheticId: "reattach-new", tty: "ttys15" })]);
 
+  shareWorkflowUnit(workflows.store, binding.id, noteKeyFor(registry.getSession("reattach-new")!));
   const refused = await request(app, `/api/workflow-bindings/${binding.id}/reattach`, {
     sessionId: "reattach-new",
   });
@@ -1156,6 +1207,7 @@ test("a hibernated task's armed binding survives its session leaving and a resta
   const second = await request(app, "/api/workflow-bindings", { workflowVersionId: "v", sessionId: "session-hib" });
   assert.equal(second.status, 201);
   const other = await second.json() as { id: string; sessionAgent: string; sessionName: string; sessionCwd: string | null; sessionRepoRoot: string | null };
+  shareWorkflowUnit(workflows.store, other.id, "conv-other");
   workflows.store.reattachBinding(other.id, {
     noteKey: "conv-other",
     sessionId: "session-hib",

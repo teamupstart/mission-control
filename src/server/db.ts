@@ -595,7 +595,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 183: Run-scoped stage exception receipts and nullable execution failure classification.
 // 184: Missing-source holds and revision-bound submission digests on archive capture jobs.
 // 185: Active ownership of bounded ordinary cleanup retries.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 185;
+// 186: frozen workflow task attribution, event owners and separate attachment and review rounds.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 186;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -5450,6 +5451,41 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_bindings", "session_repo_root", "TEXT");
   addColumn(d, "workflow_bindings", "has_run", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "workflow_bindings", "judge_repair_policy_json", "TEXT");
+  addColumn(d, "workflow_submissions", "owner_note_key", "TEXT");
+  addColumn(d, "workflow_events", "owner_session_id", "TEXT");
+  addColumn(d, "workflow_events", "owner_session_name", "TEXT");
+  addColumn(d, "workflow_runs", "attachment_start_round", "INTEGER NOT NULL DEFAULT 1");
+  addColumn(d, "workflow_runs", "review_start_round", "INTEGER NOT NULL DEFAULT 1");
+  addColumn(d, "workflow_bindings", "last_session_id", "TEXT");
+  addColumn(d, "workflow_bindings", "owner_work_unit_id", "TEXT");
+  if (addColumn(d, "workflow_bindings", "owner_task_id", "TEXT")) {
+    // An orphan lost its address. Prefer the original conversation on an open
+    // run even if an older daemon subsequently moved the binding to another task.
+    // Do not guess historical event owners or evidence provenance from today's binding.
+    d.exec(`
+      WITH original AS MATERIALIZED (
+        SELECT b.id, COALESCE((
+          SELECT json_extract(e.payload_json, '$.priorNoteKey')
+          FROM workflow_runs r JOIN workflow_events e ON e.run_id=r.id
+          WHERE r.binding_id=b.id AND r.status NOT IN ('completed','failed','cancelled')
+            AND e.event_kind='binding_reattached' AND json_valid(e.payload_json)
+          ORDER BY e.id LIMIT 1
+        ), b.note_key) AS note FROM workflow_bindings b WHERE b.state <> 'archived'
+      ), launches AS (
+        SELECT agent_session_id AS note, MIN(id) AS session, MIN(task_id) AS task
+        FROM sdk_sessions WHERE agent_session_id IS NOT NULL GROUP BY agent_session_id HAVING COUNT(*)=1
+      )
+      UPDATE workflow_bindings AS b SET
+        last_session_id = CASE WHEN b.session_id IS NULL THEN l.session END,
+        owner_work_unit_id = u.work_unit_id,
+        owner_task_id = COALESCE(l.task, CASE WHEN o.note=b.note_key THEN
+          (SELECT id FROM tasks WHERE session_id=b.session_id) END)
+      FROM original o LEFT JOIN launches l ON l.note=o.note
+        LEFT JOIN session_launch_work_units u ON u.note_key=o.note
+      WHERE o.id=b.id;
+      CREATE INDEX IF NOT EXISTS idx_workflow_binding_owner_task ON workflow_bindings(owner_task_id);
+    `);
+  }
   addColumn(d, "workflow_builtin_round_limits", "judge_repair_policy_json", "TEXT");
   addColumn(d, "workflow_binding_claims", "pre_reservation_refusal", "TEXT NOT NULL DEFAULT ''");
   // Older receipts also cover cancelled captures. A key alone cannot prove acceptance.
@@ -5741,6 +5777,7 @@ function migrate(d: DatabaseSync): void {
   // Evidence belongs to the resolved human-intent episode current at registration.
   // NULL preserves legacy rows and unresolved intent without inventing provenance.
   addColumn(d, "workflow_evidence_staging", "episode_key", "TEXT");
+  addColumn(d, "workflow_evidence_staging", "retained_submission_id", "TEXT");
   // Only explicit agent replacements may move failed proof to another path.
   addColumn(d, "workflow_evidence_staging", "replaces_staging_id", "TEXT");
   for (const column of ["client_item_id", "repository_scope", "source_root"]) {

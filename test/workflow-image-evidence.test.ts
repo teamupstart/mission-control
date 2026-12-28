@@ -1387,6 +1387,7 @@ test("reservation freezes immutable bytes, supports all-scope fan-out, and prune
     const registry = new Registry();
     registry.applyDiscovery([{
       syntheticId: "image-session",
+      agentSessionId: "image-note",
       agent: "codex",
       name: "images",
       nameSource: "process",
@@ -1471,6 +1472,8 @@ test("reservation freezes immutable bytes, supports all-scope fan-out, and prune
     );
 
     const captured = WorkflowContextSnapshotSchema.parse(context(leadImages));
+    captured.evidence.headOid = "a".repeat(40);
+    captured.evidence.contentTreeOid = "b".repeat(40);
     store.updateSubmissionCapture(lead.submission.id, {
       context: workflowJson(captured),
       evidence: workflowJson(captured.evidence),
@@ -1478,6 +1481,29 @@ test("reservation freezes immutable bytes, supports all-scope fan-out, and prune
       status: "running",
     }, 6);
     store.setSubmissionState(lead.submission.id, "completed", 7);
+    const next = store.createRepairSubmission({ id: "image-next", runId: lead.run.id, round: 2,
+      triggerSource: "manual", triggerKey: "image-next", context: {}, evidence: {}, now: 7 });
+    const verify = (evidence: typeof captured.evidence) =>
+      store.verifyRetainedEvidence(leadBinding, next.submission.id, evidence);
+    assert.doesNotThrow(() => verify(captured.evidence));
+    assert.throws(() => verify({ ...captured.evidence, headOid: "c".repeat(40) }), /earlier review or checkout/);
+    assert.throws(() => verify({ ...captured.evidence, contentTreeOid: "c".repeat(40) }), /earlier review or checkout/);
+    const nextSnapshot = WorkflowContextSnapshotSchema.parse(context([]));
+    store.updateSubmissionCapture(next.submission.id, {
+      context: workflowJson(nextSnapshot), evidence: workflowJson(nextSnapshot.evidence),
+      fingerprint: "next-image-fingerprint", status: "running",
+    }, 7);
+    store.setSubmissionState(next.submission.id, "completed", 7);
+    store.beginFreshReview(lead.run.id, 2);
+    assert.throws(() => verify(captured.evidence), /earlier review or checkout/);
+    const refused = await app.request(`/api/workflow-bindings/${leadBinding.id}/evidence/reattach`, {
+      method: "POST", headers: { "content-type": "application/json", host: "127.0.0.1:7317", origin: "http://127.0.0.1:7317" },
+      body: JSON.stringify({ imageId: leadImages[0]!.id, clientItemId: "previous-owner",
+        caption: "Old review", repositoryScope: "repo-01" }),
+    });
+    assert.equal(refused.status, 403, await refused.clone().text());
+    assert.partialDeepStrictEqual(await refused.json(), { code: "image_ownership" });
+
     store.setRunState(lead.run.id, "completed", "complete", {}, 7);
     const retention = store.runRetention({
       mode: "legacy",

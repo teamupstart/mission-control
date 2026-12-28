@@ -2,7 +2,7 @@ import { WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
 import { selectWorkflowCoverageClaims, type WorkflowCoverageSelection, type WorkflowSubmission } from "@shared/workflow.ts";
 import type { WorkflowStore } from "./store.ts";
 
-type SubmissionHistory = Pick<WorkflowStore, "getSubmission" | "listSubmissions">;
+type SubmissionHistory = Pick<WorkflowStore, "getSubmission" | "listSubmissions" | "reviewStartRound">;
 export type CoverageHistory = SubmissionHistory & Pick<WorkflowStore, "listSubmissionCoverage" | "retiredSubmissionCoverageIds">;
 
 export function previousEvidenceSubmission(store: SubmissionHistory, submission: WorkflowSubmission): WorkflowSubmission | null {
@@ -10,7 +10,7 @@ export function previousEvidenceSubmission(store: SubmissionHistory, submission:
     ? store.getSubmission(submission.parentSubmissionId)
     : store.listSubmissions(submission.runId).filter((row) => row.round < submission.round
       || (row.round === submission.round && row.segment < submission.segment)).at(-1) ?? null;
-  return previous?.runId === submission.runId
+  return previous?.runId === submission.runId && previous.round >= store.reviewStartRound(submission.runId)
       && (previous.round < submission.round || (previous.round === submission.round && previous.segment < submission.segment))
     ? previous : null;
 }

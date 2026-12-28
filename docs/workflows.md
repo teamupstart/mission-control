@@ -1189,10 +1189,12 @@ action waiting. The intended base branch must still match. Advancing the tip of 
 does not invalidate the verified opening.
 
 **Runs** shows the opening commit and the latest observed push on the Pull Request action.
-The Inspector details show the range as it advances during review. The publishing session is
-asked to put the same review boundary in the PR note, update the latest commit after a push
-and verify the note on GitHub. For example, “Changes after `abc123456789` through `def123456789`
-are unreviewed by Personas.” That distinction remains visible after Inspector clears the PR.
+The Inspector details show the range as it advances during review. When Pull Request is the
+final action and the workflow ends without a gate or uses `inspector_only`, the publishing
+session puts the same review boundary in the PR note, updates the latest commit after a push
+and verifies the note on GitHub. For example, “Changes after `abc123456789` through `def123456789`
+are unreviewed by Personas.” With `restart_workflow` or downstream stages, Mission Control
+omits this instruction because Personas may review the later changes.
 
 | What follows Pull Request | How later pushes affect the run |
 |---|---|

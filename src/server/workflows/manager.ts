@@ -7373,6 +7373,12 @@ export class WorkflowManager {
     });
   }
 
+  private fullWorkflowSubmission(run: WorkflowRun, submission: WorkflowSubmission) {
+    return submission.mode === "inspector_only"
+      ? this.store.listSubmissions(run.id).findLast((item) => item.mode === "full_workflow") ?? null
+      : submission;
+  }
+
   private postReviewOrigin(run: WorkflowRun, version: WorkflowVersion, submission: WorkflowSubmission): {
     reviewedSubmission: WorkflowSubmission;
     publishedSubmission: WorkflowSubmission;
@@ -7380,9 +7386,7 @@ export class WorkflowManager {
     reviewedTreeOid: string;
     actionDeliveredAt: number;
   } | null {
-    const published = submission.mode === "inspector_only"
-      ? this.store.listSubmissions(run.id).findLast((item) => item.mode === "full_workflow") ?? null
-      : submission;
+    const published = this.fullWorkflowSubmission(run, submission);
     if (!published) return null;
     const shippingOnly = published.refinementReason === "session_action"
       && published.continuationNodeId !== null
@@ -8965,8 +8969,11 @@ export class WorkflowManager {
     if (!state.prUrl || !state.targetHeadSha) return;
     const summary = this.store.runSummary(run.id);
     if (!summary) return;
-    const opening = state.postReviewRepair?.initialPushHeadSha
-      ?? (state.prKey && this.verifiedOpening(submission, state.prKey)?.expectedHeadOid);
+    const published = inspectorOnly ? this.fullWorkflowSubmission(run, submission) : null;
+    const opening = published?.continuationNodeId && publicationEndsWorkflow(version, published.continuationNodeId)
+      && this.completedPullRequestAction(published)?.kind === "pull_request"
+      ? state.postReviewRepair?.initialPushHeadSha ?? (state.prKey && this.verifiedOpening(published, state.prKey)?.expectedHeadOid)
+      : null;
     const rendered = renderInspectorFeedback({
       workflowName: summary.workflowName,
       workflowVersion: version.version,

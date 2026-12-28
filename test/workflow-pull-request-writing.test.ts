@@ -1100,8 +1100,9 @@ test("signed publication adopts a remote-only PR head with the reviewed tree des
   assert.equal(git(checkout, "rev-parse", "HEAD"), reviewedHead);
 });
 
-for (const { name, number, legacy, replacement, gated } of [
+for (const { name, number, legacy, replacement, gated, restart } of [
   { name: "signed gated handoff reuses the opening of an existing PR and returns the unreviewed range for its note", number: 2696, gated: true },
+  { name: "signed restart_workflow handoff keeps the opening without requesting an unreviewed range", number: 2698, gated: true, restart: true },
   { name: "signed final publication survives a post-green session push and a parked publisher without another review", number: 2691 },
   { name: "a parked publisher with a base-only publication receipt recovers after restart without crediting a new head", number: 2693, legacy: true },
   { name: "signed final publication follows a verified replacement after the first PR closes unmerged", number: 2695, replacement: true },
@@ -1125,7 +1126,7 @@ for (const { name, number, legacy, replacement, gated } of [
   let repairReads = 0;
   const h = await harness(`signed-post-green-push-${number}`, {
     checkout, pullRequest: true, realLedger: true, repositoryHeadOid: head,
-    inspector: gated, inspectorFindingsPolicy: "inspector_only",
+    inspector: gated, inspectorFindingsPolicy: restart ? "restart_workflow" : "inspector_only",
     readPostReviewRepairEvidence: async () => { repairReads++; return null; },
   });
   t.after(() => h.stop());
@@ -1176,7 +1177,8 @@ for (const { name, number, legacy, replacement, gated } of [
   write(pushed);
   const updated = await publish();
   assert.notEqual(updated.isError, true);
-  if (!legacy) assert.ok(JSON.stringify(updated.content).includes(
+  if (restart) assert.doesNotMatch(JSON.stringify(updated.content), /unreviewed by Personas/);
+  else if (!legacy) assert.ok(JSON.stringify(updated.content).includes(
     `Changes after ${head.slice(0, 12)} through ${pushed.slice(0, 12)} are unreviewed by Personas.`));
   assert.equal(repairReads, 0, "later pushes need no CI or comment attribution");
   assert.equal((await publish("https://github.com/owner/repo/pull/2692")).isError, true, "another PR cannot use this receipt");
@@ -1200,6 +1202,42 @@ for (const { name, number, legacy, replacement, gated } of [
     expectation: { pullRequestUrl: url, expectedHeadOid: legacy ? null : head, acceptedContentTreeOid: tree,
       ...(!legacy ? { unreviewedHeadOid: pushed } : {}) }, warnings: [],
   } });
+});
+
+for (const { policy, downstream, number } of [
+  { policy: "restart_workflow", downstream: false, number: 2712 },
+  { policy: "inspector_only", downstream: true, number: 2713 },
+] as const) test(`publication and Inspector feedback omit the unreviewed note with ${downstream ? "a downstream Persona" : policy}`, async t => {
+  const { upsertInspectorComment } = await import("../src/server/db.ts");
+  const h = await harness(`review-note-${number}`, {
+    pullRequest: true, downstream, inspector: true, inspectorFindingsPolicy: policy,
+  });
+  t.after(() => h.stop());
+  const { session, scope } = bindReview(h);
+  const runId = await runToAction(h);
+  const delivery = () => h.store.listDeliveries(runId).find(d => d.kind === "session_action" && d.state === "delivered");
+  await waitFor(() => !!delivery(), "no publication packet");
+  const publication = await h.manager.pullRequestWriting.read(session, { ...scope, operation: "publish" });
+  const key = `owner/repo#${number}`;
+  const url = `https://github.com/owner/repo/pull/${number}`;
+  const head = h.full(h.head.sha);
+  if (!downstream) h.manager.pullRequestWriting.recordAdoption(runId, delivery()!.id, key, null, head);
+  h.runActionTurn();
+  h.adoptPr({ key, url, number });
+  await h.manager.sweepSessionActions(SETTLED());
+  await waitFor(() => h.store.listEvents(runId).some(e => e.kind === "inspector_gate_entered"), "no Inspector gate");
+  const now = Date.now();
+  upsertInspectorComment({
+    id: key, prKey: key, fingerprint: key, path: "app.ts", line: 1, title: "Repair required",
+    body: "Fix this.", severity: "minor", round: 1, status: "open", replies: 0, answeredCommentId: null,
+    createdAt: now, updatedAt: now, githubUrl: `${url}#discussion_r1`, postedAt: now,
+  });
+  await observeCleanInspectorReview(h, number, head, now, false);
+  const feedback = () => h.store.listDeliveries(runId).find(d => d.kind === "inspector_feedback");
+  await waitFor(() => !!feedback(), "no Inspector feedback");
+  assert.match(feedback()!.payload, /Repair required/);
+  assert.doesNotMatch(feedback()!.payload, /unreviewed by Personas|update the PR note/);
+  assert.doesNotMatch(publication.publicationRequirements?.join("\n") ?? "", /unreviewed by Personas/);
 });
 
 test("a delivered workflow action keeps its reviewed base until a fresh submission", async t => {

@@ -36,7 +36,7 @@ import {
   publicationBaseMatches, publicationRepositoryMatches, publicationTreeMatches,
   readPullRequestPublication, type PullRequestReadbackResult,
 } from "./pull-request-readback.ts";
-import { readPostReviewRepairEvidence, verifyInitialPublication } from "./post-review-repair.ts";
+import { publishesPostReviewRepairs, readPostReviewRepairEvidence, verifyInitialPublication } from "./post-review-repair.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { WorkflowStore } from "./store.ts";
 import type { SessionActionSnapshot, WorkflowBinding, WorkflowContextSnapshot, WorkflowDelivery, WorkflowRun, WorkflowSubmission, WorkflowVersion } from "@shared/workflow.ts";
@@ -62,6 +62,7 @@ interface PublicationHandoff {
   submission: WorkflowSubmission;
   deliveryId: string;
   finalPublication: boolean;
+  requestReviewNote: boolean;
   inspector: boolean;
   deliveredAt: number;
 }
@@ -264,8 +265,11 @@ export class WorkflowPullRequestWriting {
     const submission = this.store.getSubmission(latest.id);
     const attempt = delivery.nodeAttemptId && this.store.getAttempt(delivery.nodeAttemptId);
     const finalPublication = !!version && !!attempt && publicationEndsWorkflow(version, attempt.nodeId);
+    // A restart keeps the opening receipt but sends changed content back to Personas.
+    const requestReviewNote = finalPublication && publishesPostReviewRepairs(version.completionPolicy);
     return submission ? { scope, run, binding, submission, deliveryId: delivery.id,
-      deliveredAt: delivery.deliveredAt ?? submission.createdAt, finalPublication, inspector: version?.completionPolicy.kind === "inspector" } : null;
+      deliveredAt: delivery.deliveredAt ?? submission.createdAt, finalPublication, requestReviewNote,
+      inspector: version?.completionPolicy.kind === "inspector" } : null;
   }
 
   /** Resolve the latest delivered writing contract for this issued repository only. */
@@ -651,7 +655,7 @@ export class WorkflowPullRequestWriting {
         handoff.finalPublication ? publishedHead : undefined);
     }
     const opening = receipt ? receipt.headSha : publishedHead;
-    const reviewNote = handoff.finalPublication && opening && opening !== pr.headSha
+    const reviewNote = handoff.requestReviewNote && opening && opening !== pr.headSha
       ? unreviewedPushNote(opening, pr.headSha) : undefined;
     return { ...current, adoptedPullRequestKey: target.key, verifiedBaseSha, reviewNote };
   }
@@ -702,7 +706,7 @@ export class WorkflowPullRequestWriting {
         }));
       const publicationRequirements = handoff.submission.readiness?.criteria
         .filter(item => item.deferredToAction === "pull_request").map(item => item.criterion) ?? [];
-      if (handoff.finalPublication) {
+      if (handoff.requestReviewNote) {
         const note = reviewNote ? "Include this note on the pull request. " + reviewNote
           : "In the PR note, name the commit that published the reviewed content. Label later changes unreviewed by Personas.";
         publicationRequirements.push(note + " After each push, update the latest commit in the note and verify it on GitHub.");

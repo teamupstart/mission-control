@@ -773,3 +773,33 @@ test("cleanup filters each material occurrence before counting one ask, across p
     assert.deepEqual(item.state.issues, [issue]);
   }
 });
+
+test("cleanup dismissed for a period stays away through any change, and only for that period", () => {
+  const state = everyKind().worktreeCleanupAttention!;
+  const make = (caseId: string, occurrence = caseId.repeat(64)) => ({
+    ...state.issues[0]!, id: caseId, recovery: {
+      caseId, generation: caseId, occurrence, sourceId: "task:" + caseId, presence: "missing" as const,
+      blocker: "archive" as const, actionability: "recover" as const, previewKnown: false,
+      physical: null, repository: null, resource: caseId,
+    },
+  });
+  const NOW = 1_800_000_000_000;
+  const until = NOW + 60_000;
+  const listed = (hidden: string[], now: number, capability: "inspect" | undefined, ...issues: ReturnType<typeof make>[]) => {
+    const item = foldAttention(base({
+      now, snoozes: new Map(hidden.map(id => [id, { rule: "worktree-cleanup", until }])),
+      worktreeCleanupAttention: { ...state, issues, capability },
+    })).items[0];
+    return item?.kind === "worktree_cleanup" ? item.state.issues.map(issue => issue.id) : null;
+  };
+  // The card: neither a changed worktree nor a new one brings it back before its time.
+  assert.equal(listed(["worktree-cleanup"], NOW, "inspect", make("a")), null);
+  assert.equal(listed(["worktree-cleanup"], until - 1, "inspect", make("a", "x".repeat(64)), make("b")), null);
+  assert.deepEqual(listed(["worktree-cleanup"], until, "inspect", make("a")), ["a"]);
+  // One case: the rest stay listed, and a material change does not bring it back either.
+  assert.deepEqual(listed(["cleanup-case:a"], NOW, "inspect", make("a", "x".repeat(64)), make("b")), ["b"]);
+  assert.equal(listed(["cleanup-case:a"], NOW, "inspect", make("a")), null);
+  assert.deepEqual(listed(["cleanup-case:a"], until, "inspect", make("a"), make("b")), ["a", "b"]);
+  // With the recovery preview off nothing can end one early, so none applies.
+  assert.deepEqual(listed(["worktree-cleanup", "cleanup-case:a"], NOW, undefined, make("a")), ["a"]);
+});

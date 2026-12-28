@@ -1,6 +1,6 @@
 # Cost dashboard
 
-Status: revision 3, 2026-12-27. All questions are answered and recorded in [Decisions](#decisions). The build is split into five phases in [phased-plan.md](phased-plan.md).
+Status: revision 4, 2026-12-27. All questions are answered and recorded in [Decisions](#decisions). The build is split into five phases in [phased-plan.md](phased-plan.md).
 
 ## Summary
 
@@ -79,7 +79,7 @@ Charts are small inline SVG components, matching the existing dashboard. Every c
 ### What the per-PR columns mean
 
 - For a property of the **PR** (size, repository, work stream, task type), cost per merged PR is the group's cost divided by the group's merged PRs.
-- For a property of the **charge** (provider, model, effort, judge, part), it is the group's cost divided by **all** merged PRs in view, so the rows add up to the headline. A second column shows the average across only the PRs that used it.
+- For a property of the **charge** (provider, model, effort, judge, workflow, part), it is the group's cost divided by **all** merged PRs in view, so the rows add up to the headline. A second column shows the average across only the PRs that used it.
 - Cost per line is the cost of merged PRs divided by their counted lines. Documentation-only PRs are left out of both.
 
 ## How cost is assigned
@@ -102,6 +102,7 @@ Rules:
 - **A task with several merged PRs** splits its cost evenly across them. This is rare: 4 of 914 tasks so far.
 - **Planning** splits evenly across the merged PRs of the tasks under the plan. As more of the plan merges, each PR's share falls. Until one merges, the cost sits on the plan's own merged PR, or stays unassigned if it has none.
 - **Work stream** is always the task's current stream. Tasks without one appear as No stream.
+- **Repository** comes from the task or PR. Charges with neither appear as No repository.
 - **Size** uses counted code and test lines. On the last 400 merged PRs, the chosen limits give 120 low, 108 medium, 146 high and 26 documentation-only.
 
 ## Storage
@@ -109,14 +110,14 @@ Rules:
 | Option | Finding | Verdict |
 | --- | --- | --- |
 | Query the raw records live | 0.2 to 0.4 s per query today, 0.7 to 1.4 s at eight times the data | Too slow, and it blocks the daemon |
-| **Summary tables in the current database** | About 1 ms today. With full judge detail: 15 ms for 90 days, 70 ms for a year, 220 ms for three years | **Chosen** |
+| **Summary tables in the current database** | About 1 ms today. With full judge and workflow detail: 16 ms for 90 days, 81 ms for a year, 255 ms for three years | **Chosen** |
 | A second SQLite file | Same speed, but cannot update in the same transaction, and needs its own backup and migration | No gain |
 | DuckDB | 2 to 6 ms on raw records, but adds a 66 MB native module and a second copy of the data | Not needed at this size |
 | Prometheus and Grafana | Already optional here, but forbids per-PR and per-task labels | Cannot answer the main question |
 | ccusage, ccgauge | Read local agent logs. No link to PRs, judges or tasks | Cannot answer the main question |
 | Provider cost reports | Anthropic's needs an organization admin key and leaves out individual accounts | Does not cover this use |
 
-**Correction.** The first round of questions estimated 8,000 summary rows a year. That left out judge detail. The real figure is about 140,000 a year, or roughly 43 MB after three years. The timings above include it.
+**Corrections.** The first round of questions estimated 8,000 summary rows a year. That left out judge detail. The real figure is about 140,000 a year. Revision 3 gave the size after three years as 43 MB, which left out the workflow, run and task ids. With them it is about 140 MB. The timings above include both.
 
 ## Data model
 
@@ -125,9 +126,10 @@ All changes are additive. New columns and tables ship with a schema version bump
 | Table | Holds |
 | --- | --- |
 | `usage_ledger` (existing) | New columns: `effort`, `effort_source` (recorded or estimated), and `cost_day`, the charge's local calendar day, stored so that a later time zone change cannot move it |
-| `spend_context` | One row per headless run, keyed by role and run id: task, conversation, PR, workflow, run, round, judge key and name, verdict, job, and how it was linked (exact or matched) |
+| `spend_context` | One row per headless run, keyed by role and run id: task, conversation, PR, workflow id and name, run, round, judge key and name, verdict, job, and how it was linked (exact or matched) |
 | `spend_shares` | For past runs only: the conversations or PRs one run is shared across, and each share |
-| `cost_daily` | The summary. One row per day, source, task or PR, part, provider, model, effort, workflow run, judge, round and link type, with cost, unpriced count, runs, tokens, and pass and fail counts |
+| `cost_daily` | The summary. One row per day, source, task or PR, part, provider, model, effort, effort source, workflow, workflow run, judge, round and link type, with cost, unpriced count, runs, tokens, and pass and fail counts |
+| `cost_names` | The latest display name of each workflow and judge. Survives deletion of workflow history |
 | `cost_tasks` | Title, type, repository, plan and work stream for each task. Survives task deletion |
 | `cost_links` | Which conversations and PRs belong to which task. Survives task deletion |
 | `cost_prs` | Repository, number, title, state, merge or close time, per-file line counts, and counted code, documentation and ignored lines |
@@ -135,6 +137,8 @@ All changes are additive. New columns and tables ship with a schema version bump
 | `cost_dirty` | Which days, tasks and PRs need recalculating |
 
 Moving a task to another stream, renaming it or merging its PR changes one of the small tables, never the daily rows. Per-file line counts are kept so that editing the ignored patterns or size limits takes effect without asking GitHub again.
+
+**The dashboard needs only the `cost_*` tables.** Every filter, name and estimated mark is stored there, so all of them keep working after the raw records (180 days) and the workflow history (30 days by default) are deleted.
 
 One shared map assigns every spend role to a part. It is exhaustive by type, so a new role cannot be added without choosing one.
 
@@ -144,7 +148,7 @@ One shared map assigns every spend role to a part. It is exhaustive by type, so 
 flowchart LR
   A[Sessions, judges, Foreman, Inspector, background calls] -->|charge with task, judge, effort and PR| B[(usage_ledger and spend_context)]
   B -->|marks the day as changed| R[Refresher in the daemon]
-  R -->|recalculates that day| C[(cost_daily)]
+  R -->|recalculates that day| C[(cost_daily, cost_names)]
   G[GitHub, once per merged or closed PR] -->|per-file line counts| D[(cost_prs, cost_tasks, cost_allocations)]
   C --> W[Read-only worker thread]
   D --> W
@@ -160,7 +164,7 @@ flowchart LR
 
 ## New recording
 
-- Spend reports gain an optional context block: task, conversation, PR, workflow run, round, attempt, judge and job. It is additive, so a Foreman worker from an older or newer build still reports. A report without it is stored as not linked.
+- Spend reports gain an optional context block: task, conversation, PR, workflow, workflow run, round, attempt, judge and job. It is additive, so a Foreman worker from an older or newer build still reports. A report without it is stored as not linked.
 - Every background job type maps to its own spend role through an exhaustive map. New roles are appended to the existing list, never reordered.
 - Coding charges store the effort in force when the turn ran, from the Codex rollout or the Claude session.
 - Workflow judges store their verdict against the run when it lands.
@@ -236,7 +240,7 @@ Phase 4 asks the developer whether the feature gets a What's new card. Each phas
 ## How we will know it works
 
 - **Totals match.** For any period, the lines in Where the money went add up to the ledger total, and shares of one task never exceed 100%. Tested with overlapping, repriced, late and duplicate records.
-- **Deleting raw records changes nothing.** Totals before and after pruning are equal.
+- **Deleting raw records and workflow history changes nothing.** Totals, workflow and judge breakdowns with their names, and estimated marks are the same before and after.
 - **Changes flow through.** Moving a task's stream, merging a second PR, deleting a task and editing size limits each update the right figures.
 - **Old and new builds mix.** A spend report without context is accepted. Databases at the previous schema version upgrade and reopen.
 - **Insight rules** are tested at, below and above each minimum.

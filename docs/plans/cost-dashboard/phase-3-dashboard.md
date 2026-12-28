@@ -27,12 +27,12 @@ Not in: insight rules, the three existing per-PR figures, the agent tool or expo
 ## Steps
 
 1. **Query contract.** Add `src/shared/cost-query.ts`: a Zod schema for period, date basis, filters, parts and up to two dimensions, plus result types. Each dimension maps to a fixed SQL fragment on the server. Every result carries unpriced and estimated shares.
-2. **Query module.** `src/server/cost-summary/query.ts` builds the overview, breakdown, reviews, PR list, reconciliation and data quality. Follow "What the per-PR columns mean" and "How cost is assigned" in `plan.md` exactly: cost is lifetime cost of PRs merged in the period, and every merged PR counts. Limit a breakdown to 200 rows plus Other. Return a missing price as missing, not zero.
+2. **Query module.** `src/server/cost-summary/query.ts` builds the overview, breakdown, reviews, PR list, reconciliation and data quality from the `cost_*` tables only. Workflow and judge names come from `cost_names`. Follow "What the per-PR columns mean" and "How cost is assigned" in `plan.md` exactly: cost is lifetime cost of PRs merged in the period, and every merged PR counts. Limit a breakdown to 200 rows plus Other. Return a missing price as missing, not zero.
 3. **Worker and routes.** Add the reader and worker, its bundle script, and `GET` routes for `overview`, `breakdown`, `prs` and `status` under `/api/cost/`. Cache by query and generation. Return the standard unavailable response while the flag is off.
 4. **Flag.** Register `cost-dashboard` as a preview with session access read-write.
 5. **Settings.** Add a `costDashboard` config entry with `sizeBands` and `ignoredPaths`, validated so low is below medium. Declare both keys, access policy, search entries and backup behavior. Changing patterns marks every PR for reclassification. Changing limits needs no recalculation.
 6. **Tabs.** Dashboard and Settings. The Settings tab holds today's panel unchanged. A search jump to an existing cost control opens the Settings tab. With the flag off, the page looks as it does today.
-7. **Page.** Build the sections in the order in `plan.md`, leaving the Insights slot out until phase 4. Keep filters in the URL. Mark figures that include estimated spend, and offer a filter to hide it. Name every unpriced model under Data quality. Hide the work stream dimension while its own preview is off.
+7. **Page.** Build the sections in the order in `plan.md`, leaving the Insights slot out until phase 4. Keep filters in the URL. Mark figures that include estimated spend, and offer a filter to hide it. A matched or shared link marks any figure it feeds that depends on the link. Estimated effort marks only figures grouped or filtered by effort, because the cost itself is exact. Name every unpriced model under Data quality. Hide the work stream dimension while its own preview is off.
 8. **Charts.** One small stacked weekly bar component and one share bar, both SVG, with a table view and text labels so color is never the only signal. Check both themes and a narrow window.
 9. **Popover link.** Add Open cost dashboard to the spend popover while the flag is on.
 
@@ -42,7 +42,7 @@ Loading, no charges yet, no merged PRs in the period, history still filling with
 
 ## Tests
 
-- Query tests on a small known data set: headline, median, each dimension, two dimensions, Other, planning on and off, documentation-only PRs, PRs with no coding cost, unpriced rows, and a reconciliation that adds up.
+- Query tests on a small known data set: headline, median, each dimension, two dimensions, Other, planning on and off, documentation-only PRs, PRs with no coding cost, unpriced rows, estimated effort and links with the filter that hides them, and a reconciliation that adds up.
 - Route tests: bad input, flag off, cache reuse and refresh after a new generation.
 - Settings and flag tests that the registries already require.
 - `e2e/specs/cost-dashboard.spec.ts`: open the tab, read the headline, filter, break down by two dimensions, switch Planning on, open a PR, edit size limits, empty and filling states, the popover link, and the flag off. Seed through the existing daemon database fixture.
@@ -59,5 +59,5 @@ Phases 4 and 5 read through `query.ts` and `cost-query.ts` and may add functions
 
 ## Audit record
 
-- 2026-12-27: checked against phases 1 and 2. No new column is needed; `effort_source` and link type give the estimated share.
+- 2026-12-27: checked against phases 1 and 2. No new column is needed: `cost_daily` carries the workflow id, `effort_source` and link type, which give the workflow breakdown and the estimated share.
 - 2026-12-27: settings use a separate `costDashboard` entry, so editing them cannot rewrite the Claude settings file.

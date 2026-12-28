@@ -36,6 +36,7 @@ The whole feature is about 5,700 to 6,900 lines without tests, too much for one 
 - Spend reaches the ledger through five writers in `src/server/db.ts`. Headless runs are keyed by role in `note_key` and by run id in `window_end_ns`, so `spend_context` can use the same pair as its key.
 - A Claude telemetry row can be updated later with a newer time, so a charge can move to another day. `cost_day` has to follow it.
 - Deleting a task deletes its conversation and PR links. The summary tables therefore keep their own copy.
+- Retention deletes `workflow_runs`, the only link from a run to its workflow. The summary tables therefore store the workflow itself, and its name.
 - `runJob` and `runJobStructured` in `src/server/llm/jobs.ts` pass no role. The ensemble evaluator in `src/server/index.ts` calls the runner directly with the `ensemble-comparison` job's settings, so it needs the role too.
 - The three workflow context calls all run as the `workflow-context` job. One role covers them, with the purpose kept in the context block.
 - `reportInspectorSpend` in `src/server/workflows/repository-review.ts` runs only for `inspector_review`, so judges that read the repository are not recorded today.
@@ -48,8 +49,9 @@ The whole feature is about 5,700 to 6,900 lines without tests, too much for one 
 2. **Phase 1 owns** the spend roles, `LlmSpendContext`, `spend_context`, and `usage_ledger.effort` and `effort_source`. Link types are `exact` and `matched`; phase 2 adds `shared`.
 3. **Phase 2 owns** `src/shared/cost-parts.ts` (parts, size bands, path rules and their defaults), every `cost_*` table, `spend_shares`, `cost_day`, and the refresher in `src/server/cost-summary/`.
 4. **Phase 3 owns** `src/shared/cost-query.ts`, the read worker, the `/api/cost/` read routes, the `cost-dashboard` flag and the `costDashboard` settings. Phases 4 and 5 read through its query module and write no SQL of their own against the summary tables, except phase 5's `exported_at` mark.
-5. **Phase 4 asks** the developer about a What's new card. No other phase does.
-6. Dollar figures are always called API-equivalent estimates. Missing prices are shown as missing, never as zero.
+5. **The `cost_*` tables are enough on their own.** Phases 3 to 5 never read `usage_ledger`, `spend_context` or workflow tables, because those are pruned.
+6. **Phase 4 asks** the developer about a What's new card. No other phase does.
+7. Dollar figures are always called API-equivalent estimates. Missing prices are shown as missing, never as zero.
 
 ## Who owns each requirement
 
@@ -60,8 +62,9 @@ The whole feature is about 5,700 to 6,900 lines without tests, too much for one 
 | Parts, allocation, planning split, work stream moves, PR lines and size | 2 |
 | Past effort, past PR sizes, shared Inspector and Foreman spend | 2 |
 | Kept forever, no double counting, benchmark | 2 |
+| Workflow and judge names, and estimated marks, that outlast the raw records | 2 |
 | First screen, filters, breakdown, reviews, PR list, reconciliation, data quality | 3 |
-| Provider, model, effort, judge, stream, size and cost-per-line views | 3 |
+| Provider, model, effort, judge, workflow, stream, size and cost-per-line views | 3 |
 | Editable size limits and ignored patterns; preview flag; popover link | 3 |
 | Insights; the three switched figures | 4 |
 | `cost_report`; exported judge, effort and PR size | 5 |
@@ -79,4 +82,5 @@ Checked after writing each phase and again over the full set, 2026-12-27.
 - Path and size defaults moved to phase 2, which classifies lines. Phase 3 only makes them editable.
 - Reviews of a planning task's own PR follow the planning rule, not the rule for a charge with its own PR. Phase 2 states the order.
 - `cost_links` was added so that deleting a task cannot unlink its cost.
+- Revision 4, after GitHub Inspector's review: `cost_daily` gained the workflow and `effort_source`, and `cost_names` was added. Every dashboard filter was then traced to a stored `cost_*` column.
 - Every source requirement above has exactly one owner.

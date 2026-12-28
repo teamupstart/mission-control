@@ -650,7 +650,7 @@ function SessionActionCard({
                 : warnings.length > 0
                 ? "The pull request was opened and the workflow continued with a warning."
                 : verifiedShipping
-                ? "The pull request was verified open at the captured commit, its content matched the prior review, and the workflow reached End."
+                ? "Mission Control verified that the pull request published the reviewed content. The workflow reached End."
                 : "The turn finished, and the fresh evidence the stages below it review was captured."
               : attemptStateLabel(attempt.state)}
       </p>
@@ -4129,6 +4129,9 @@ export function WorkflowRunView({
               refuses - and naming where the decision lives is what keeps the header from
               pretending one button settles an Inspector finding or an uncertain delivery. It
               renders only when `runNextMove` found nothing, so it never argues with a primary. */}
+          {detail.run.currentPhase === "reattached_resubmit_required" && <p className="wf-run-why">
+            Reattached. Submit fresh evidence to run checks and judges again. This review will not restart automatically.
+          </p>}
           {judgeRepairBlock && <p className="wf-run-why">
             {judgeRepairBlock.persona} reached its limit of {judgeRepairBlock.maxRounds} repair {judgeRepairBlock.maxRounds === 1 ? "round" : "rounds"}.
           </p>}
@@ -4832,6 +4835,9 @@ export function WorkflowRunView({
                       <time>{when(event.timestamp)}</time>
                       <strong>{line.title}</strong>
                       {line.detail && <span>{line.detail}</span>}
+                      {event.owner && <Tooltip label={event.owner.sessionId}>
+                        <span>Session · {event.owner.name} ({event.owner.sessionId.slice(0, 12)})</span>
+                      </Tooltip>}
                     </li>
                   );
                 })}

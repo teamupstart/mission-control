@@ -1123,7 +1123,7 @@ const stopAgentsShadow = startAgentsShadow(registry);
 const stopPrPoller = startPrPoller(registry);
 const stopInspector = startInspector(registry, {
   workflowGate: (prKey) => workflows.mergeGate(prKey),
-  localReview: (prKey, head) => workflows.localReviewMatch(prKey, head),
+  localReview: (prKey, head) => workflows.inspectorLocalReview(prKey, head),
   afterSweep: sizeSettledPrs,
 });
 const stopCostSummaries = startCostSummaries();

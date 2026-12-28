@@ -1044,7 +1044,13 @@ A SessionAction is a durable side effect, not an evaluator:
   PR's branch with the reviewed one. Use the PR's own `headRefName` to read its push history. Earlier open adoptions use the existing session/checkout checks.
   `Session.prUrl` alone proves nothing. Earlier merged publication follows the stricter
   content proof below.
-- It never talks to a provider. The GitHub Inspector poller is the only thing that does, and
+- When Pull Request leads only to End and the completion policy is `none`, the first
+  `pull_request_adoption_verified` receipt for that delivery and PR pins publication.
+  A later head does not replace the published commit or inherit the earlier review.
+  Older receipts may have only a base SHA. Leave the original head unknown in that case.
+  Without a receipt, require the reviewed tree or proof of its original publication.
+  Inspector gates and downstream work still require their own current proof.
+- The adapter itself never talks to a provider. The GitHub Inspector poller records observations, and
   `inspector_prs.observed_head_sha` / `observed_state` / `head_ref_name` are the durable form
   of what it saw. A second poll loop would double the API cost of every open pull request to
   answer a question the first one already answers.
@@ -1129,7 +1135,12 @@ A SessionAction is a durable side effect, not an evaluator:
   detail (`SESSION_LOST_RECOVERY`) outlives the binding, so it conditions the re-check on the
   workflow still being bound and names Reattach or Cancel for a detached one. It must stay true
   after an orphan, when only Cancel is projected. A session that returns in another conversation
-  never reaches Retry at all: the same `session_upsert` pauses the binding.
+  never reaches Retry at all. The same `session_upsert` pauses the binding.
+- Reattachment requires the same unfinished task or recorded work unit as well as agent and
+  checkout compatibility. Never infer a workflow owner from a directory. Retain event-time
+  session attribution. Completing the task closes its open run. Reattachment requires explicit
+  fresh review, and a new round on a changed HEAD or tree must start with new checks, judge
+  decisions and evidence. A pending publication must match the reviewed head and tree at send.
 - The authored prompt ceiling is DERIVED (`sessionActionPromptBytes` = `sessionActionPacketBytes`
   less `sessionActionEnvelopeBytes`), never set beside it. An action packet is the operator's
   own instruction frozen into an immutable version, so it is refused when it cannot be sent

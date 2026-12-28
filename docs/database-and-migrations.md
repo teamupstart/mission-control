@@ -590,9 +590,17 @@ sessions have been found after a start, then hourly. Matching works through olde
 `workflow:persona` runs in batches of 100. Each batch commits its rows together with the
 `spend.pastJudgeCursor` entry in `app_config`, so a restart continues where the last batch ended.
 
+### Workflow review ownership
+
+Schema version 187 records the task and work unit that own a workflow binding. For an open
+run moved by an older daemon, the migration checks the original conversation before assigning
+ownership. Ambiguous matches stay unassigned. Past events keep their unknown owners.
+Separate attachment and review rounds let a changed checkout invalidate earlier evidence
+without resetting the judge repair limit. See [session loss and review ownership](workflow-system.md#session-loss-and-review-ownership).
+
 ### Cost summaries
 
-Schema version 187 adds small tables that hold cost by day, task and pull request. The raw ledger
+Schema version 188 adds small tables that hold cost by day, task and pull request. The raw ledger
 keeps 180 days, and these keep everything. They are created empty and filled after startup, so an
 upgrade does not wait for them. Nothing reads them in the dashboard yet.
 

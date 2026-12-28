@@ -164,6 +164,7 @@ const GH_CALLS: Readonly<Record<string, readonly GhCall[]>> = {
     { fn: "readCommitCheckContextPage", argv: '["api", "graphql", "-H", "Cache-Control: no-cache", "-f", `query=${CHECK_CONTEXT_PAGE_QUERY}`, "-F", `owner=${owner}`, "-F", `name=${repo}`, "-F", `sha=${sha}`, "-F", `after=${after}`]', how: "explicit", why: "owner and name parsed from the PR URL" },
     { fn: "readWorkflowRunPullRequests", argv: '["api", "--hostname", "github.com", "-H", "Cache-Control: no-cache", `repos/${repository}/actions/runs/${runId}`]', how: "explicit", why: "`repos/${repository}/actions/runs/${runId}` using the verified pinned PR repository" },
     { fn: "readCommitEvidenceBatch", argv: "args", how: "explicit", why: "GraphQL query with explicit `-F owner=${owner}` and `-F name=${repo}` parsed from the PR URL" },
+    { fn: "readPostReviewRepairEvidence", argv: '["api", "--hostname", "github.com", `repos/${owner}/${repo}/git/commits/${sha}`]', how: "explicit", why: "the opening commit lookup uses the owner and repository parsed from the PR URL" },
   ],
   "scripts/distribution-input.mjs": [
     { fn: "read", argv: "['api', '--hostname', 'github.com', `repos/${BINARY_REPO}/${endpoint}`]", how: "explicit", why: "`BINARY_REPO`, the canonical repository distribution publishes from" },

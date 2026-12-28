@@ -11,5 +11,5 @@ export function withoutCostSummary(db: DatabaseSync): void {
   for (const name of names("trigger")) db.exec(`DROP TRIGGER ${name}`);
   for (const name of names("table")) db.exec(`DROP TABLE ${name}`);
   db.exec(`DROP INDEX IF EXISTS idx_spend_context_pr; DROP INDEX IF EXISTS idx_spend_context_conversation;
-    ALTER TABLE usage_ledger DROP COLUMN cost_day; PRAGMA user_version = 186;`);
+    ALTER TABLE usage_ledger DROP COLUMN cost_day; PRAGMA user_version = 187;`);
 }

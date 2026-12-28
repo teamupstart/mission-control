@@ -300,7 +300,7 @@ export function registerWorkflowMcpRoutes(
         "x-mission-operation-surface": "mcp", "x-mission-operation-actor": "agent" },
       body: JSON.stringify(request.parameters),
     }, {
-      workflowOrigin: cards ? mcpRecoveryOrigin(registry, caller) : undefined,
+      workflowOrigin: cards || request.action === "reattach" ? mcpRecoveryOrigin(registry, caller) : undefined,
       workflowAuthorized: () => callerFor(c, registry).caller === caller
         && (actionIsOwned(manager, registry, caller, request) || registry.sessionControlEnabled(caller)),
     });

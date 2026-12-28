@@ -11,6 +11,9 @@ Caller identity comes from that credential, never from a supplied session id or 
 Bindings must match both the current session and its conversation identity. Reattachment checks
 both the source binding and destination; delivery actions also check the packet's original destination.
 An orphaned or historical binding that cannot establish current ownership requires delegation.
+Delegation permits the request. The destination must still belong to the same unfinished task or
+work unit, as verified from the task assignment or recorded launch. Matching a pool slot, branch,
+agent or directory alone never establishes ownership.
 
 `list_workflow_runs` accepts optional `status`, `workflowId`, `session`, `limit`
 (1 through 200), and `cursor` filters. Follow its `nextCursor` until it is null.
@@ -713,12 +716,14 @@ and **Skip this judge and continue**. Built-in workflows ship with **15 / 5** fo
 plan and documentation reviews (**Plan Validation**, **Local Plan Validation**, **Documentation
 Review**). Per-judge repair limits are always active by default.
 Each Persona node gets its own allowance after its first review. Repeated attempts and
-evidence captures within one round count once. Commands and GitHub Inspector use their
+evidence captures within one round count once. Changing HEAD or the working tree during
+a repair keeps the judge's failure count, even though the new checkout needs fresh proof.
+Reattaching starts each judge with its full allowance. Commands and GitHub Inspector use their
 own budgets. Once the workflow uses its full repair allowance, a request for another
 repair is refused and the run moves to a blocked state.
 
 - **Skip this judge and continue** keeps the last verdict in the run record and skips that
-  judge for the rest of the run. Other judges and workflow gates can keep working.
+  judge for later repairs until the run ends or is reattached. Other judges and workflow gates can keep working.
 - **Pause and let me decide** pauses the run at the judge. In **Runs**, choose
   **Skip judge and continue** or **Cancel run**.
 
@@ -1015,11 +1020,29 @@ its eight-second exit linger, or a session that ends for good, is evicted, and e
 its binding. The run is blocked straight away (**session gone**), and the action then blocks as
 `session_lost` because the binding no longer names its session. Neither the automatic re-check
 nor **Check the action again** applies there, because both need an active binding. To resume
-the run, open **Bind workflow** on a live session in the same checkout, with the same agent, and
-choose **Reattach only**. The run then waits at `reattached_resubmit_required` and offers its next
-round. Otherwise cancel it. The run page and the resubmit refusal both name this way out. A
-step the session already did by hand, such as opening the pull request, is seen by that next
-round's evidence and its Pull Request action, so it is not lost.
+an unfinished task, open **Bind workflow** on its replacement session and choose the same
+published version. The server checks the agent, checkout and repository together with the task
+or work unit. **Reattach only** opens the run at `reattached_resubmit_required`. Register fresh
+evidence and explicitly resubmit, even if nothing changed. Automatic resumption and Foreman
+completion wait for this step. If the original owner cannot be verified, cancel the old run and
+start a new review. Completing a task cancels any unfinished run and archives its binding.
+For a hand-started session without a task or work unit, recovery requires both the original
+session ID and the original conversation key. Linking the first task to that conversation
+records it as the owner. Reassigning the session does not transfer the review.
+
+The timeline records the session name and identifier at the time of each event, including the
+last owner when a session disappears. Reattachment records both endpoints and the request
+surface. A signed MCP request also identifies its caller. Older events without owner snapshots
+remain unattributed. The dashboard label uses same-origin request information and cannot
+authenticate a person.
+
+A new round after reattachment starts with fresh checks, judges and evidence. The same rule
+applies when a manual or automatic repair captures a different HEAD or working tree. Earlier
+rounds remain in history. Their passes, spent check allowances, images, logs and coverage
+cannot satisfy the new review. A previous Pull Request action cannot resume on a replacement.
+If the old session answers an in-flight delivery after reattachment, the delivery keeps its
+receipt. That answer cannot change the new review's state or restart the action.
+The daemon checks the reviewed head and tree again before sending a publication prompt.
 
 An instruction the session positively **refused** was never typed: its driver or pane turned the
 write away. The action blocks as `delivery_refused`, and a restart never sends it again on its
@@ -1133,9 +1156,9 @@ branch in the bound checkout's GitHub origin, including PRs opened through GitHu
 The general poller can also prompt a lookup. When multiple open PRs share that branch, the workflow
 continues only if exactly one targets the intended base. Before adopting a discovered PR or a PR the session
 supplies by URL during the publication handoff, the daemon verifies the repository, intended base,
-and reviewed content. If the published commit differs from the bound checkout's HEAD,
-GitHub's tree for the exact PR head must match the reviewed tree, or fresh GitHub proof must verify
-[a repair pushed after review](#repairs-pushed-after-review).
+and reviewed content. A different commit can publish the reviewed tree. If the branch has
+already moved to different content, the workflow checks
+[what was originally published](#repairs-pushed-after-review).
 Transient GitHub failures leave the action waiting for another observation.
 
 **Recheck pull request** appears in **Runs** while the Pull Request action is **Awaiting PR**
@@ -1149,26 +1172,31 @@ publication before the poller fills in the session's PR details. For an already-
 differences between the pushed and checked-out commits can appear as a **PR opened with warning**
 notice. A packaging commit can have a different ID and still contain the reviewed tree.
 
-The adopted attempt keeps waiting if GitHub has yet to return the tree of a moved head,
-a read temporarily fails, or a newer observation contradicts the response.
-A current mismatch blocks the attempt. If the head changes before read-back, the action can
-continue on the new head once GitHub confirms the reviewed tree, or once fresh GitHub proof verifies
-[a repair pushed after review](#repairs-pushed-after-review).
-When the run finishes, **Run this review again** captures the published state for a fresh full
-workflow run.
+While verification is pending, a temporary read failure or conflicting observations leave
+the action waiting. A confirmed mismatch with the intended repository or base blocks the action.
 
 <a id="repairs-pushed-after-review"></a>
-**Repairs pushed after review.** What the action accepts depends on the workflow's completion policy.
+**Repairs pushed after review.** When Pull Request is the final action and no Inspector gate
+follows, the workflow finishes on the verified publication. This applies to built-in and custom
+workflows. If the session, another agent or a contributor pushes more changes, the run keeps
+its original result. A reply to review comments after green CI needs no new workflow round.
+The result covers only the reviewed content.
 
-| Completion policy | Later pushes the action accepts |
+| What follows Pull Request | How later pushes affect the run |
 |---|---|
-| None, such as Bug Fix Review | Repairs of a failed GitHub CI check |
-| `inspector_only`, such as No-Mistakes Review | Repairs of a failed CI check or of a posted Inspector finding |
-| `restart_workflow` | None. Every later change is reviewed again |
+| End, with no completion policy, as in Bug Fix Review | Later pushes are outside the run. The original publication is sufficient. |
+| GitHub Inspector with `inspector_only` | The gate verifies repairs of failed CI checks or posted Inspector findings and waits for all Inspector findings to be addressed and a clean review of the current head. |
+| GitHub Inspector with `restart_workflow` | Changed content needs a fresh review. The Inspector gate still has to pass. |
 
-The first push must match the reviewed tree and each later push must be attributable, by the rules in
-[Completion and status](inspector-and-shipping.md#completion-and-status). Reviewers have not seen an
-accepted repair. A refused push blocks the action, and the block says which push was not accepted and why.
+Mission Control saves the verified PR and original commit for the action. If it first discovers
+the PR after a push, it checks GitHub's branch history and the original commit's tree. An
+unrelated PR or an unreviewed initial publication cannot satisfy the action. A later push
+doesn't need a failed check or review comment to explain it.
+
+A Pull Request action with more workflow nodes downstream still verifies the head those nodes
+will consume. Without Inspector, only a proven failed-CI repair can replace the reviewed tree
+there. For Inspector's attribution rules see
+[Completion and status](inspector-and-shipping.md#completion-and-status).
 
 **Downgrade compatibility:** the no-change result stores a `no_change` expectation that older
 builds cannot read. Keep a build that supports this result when inspecting or resuming those
@@ -1310,9 +1338,9 @@ and 10 minutes for the remaining slots.
 The effective value is frozen when an attempt starts. A later catalog edit cannot change a
 running process or rewrite a completed result.
 
-**A Command runs once per workflow run by default.** Beside the command itself, each slot
-carries **how often this Command may run** - how many times it may actually execute inside a
-single workflow run, counted across every repair round. The default is **once**, and the
+**A Command runs once per reviewed checkout by default.** Each slot sets
+**how often this Command may run** across rounds of the same run with the same HEAD and tree.
+Reattachment or a change to either Git identity starts a fresh allowance. The default is **once**, and the
 ceiling is 21, which is the initial submission plus the repair-round ceiling and therefore
 means "every round, without ever being skipped".
 
@@ -1461,8 +1489,8 @@ exact Persona Markdown from the version route.
 
 **Settings > Workflows > Judge passes** offers **Skip judges that already passed**, enabled
 by default, including for saved settings that predate the option. Each Persona judge node needs
-to pass once within a workflow run: if one passes and another fails, subsequent repair rounds
-reuse the earned pass and run the remaining judges. Runs shows **Not re-run** with a link to the
+to pass once for the current review. If one passes and another fails, subsequent repair rounds
+can reuse the earned pass while the attachment, HEAD and working tree stay the same. Runs shows **Not re-run** with a link to the
 round that earned the pass. Disabled nodes and cancelled or unsuccessful attempts do not earn
 passes. Separate runs and separate nodes using the same Persona earn their own passes.
 Adding, editing, or removing critical feedback requires that judge to review again. Once it
@@ -2012,7 +2040,7 @@ required. The interrupted submission keeps its original frozen evidence.
 Retrying evidence reconciliation reuses the parent snapshot, including its retained report
 bytes and citations.
 
-A repair round's first submission and an `evidence_preflight` refinement child both start from
+Within the same review, a repair round's first submission and an `evidence_preflight` refinement child both start from
 what they staged themselves and then carry forward what the previous submission of the run
 froze and this one did not supply. When the previous round ended with a completed Pull Request
 action, the repair uses the review submission behind that action as its evidence source.
@@ -2578,8 +2606,8 @@ submission of a run that has not finished. An earlier round keeps its waiting st
 history and is never re-delivered. Startup recovery selects the submissions it can act on by id
 and does not load or parse the stored context and evidence of superseded rounds or finished
 runs. A disappearing session orphans its binding. A conversation
-clear pauses it. Reattachment is explicit and validates the harness and repository identity,
-then requires a fresh resubmit. Reset removes bindings, runs, submissions, attempts, receipts,
+clear pauses it. Reattachment validates the task or work unit, harness and checkout, then
+requires explicit resubmission with fresh proof. Reset removes bindings, runs, submissions, attempts, receipts,
 captured context, retained image bodies, and model-call metadata through the same session reset
 owner. Raw-evidence retention keeps image metadata and digests while marking bodies pruned.
 It keeps the same metadata and digests for text artifacts while clearing their retained
@@ -2648,6 +2676,10 @@ copy of it, so a screenshot sits beside the thing it proves. Every thumbnail of 
 opens it full size, wherever it is drawn - the strip card and each small copy alike -
 with its caption, item id, repository scope, MIME type, byte size, availability and full sha256
 digest, plus **Use in next review**, which stages a fresh immutable copy in the binding's composer.
+The server refuses an image from a previous attachment or review, another binding or an
+unverifiable conversation. If the checkout or review changes after staging, capture skips the
+retained image and any coverage claim that relies on it. The timeline records **Retained image
+skipped** and explains how to replace it. Other fresh evidence still reaches the review.
 A body that was refused or pruned still opens, because that dialog is where the record says why
 there is no picture.
 Image bodies load lazily through the authenticated dashboard route - one request per image whatever
@@ -3193,7 +3225,8 @@ run sat in `waiting_for_session` until a human opened the Runs page and clicked 
 `manual`, and it is `auto` for every workflow you create. Versions published before it existed
 read as `manual`, so nothing you are already bound to changes behaviour under you.
 
-Under `auto` the daemon watches its own parked runs. When the bound session has been idle for
+A run awaiting explicit resubmission after reattachment always stays parked.
+For other runs under `auto` the daemon watches its own parked runs. When the bound session has been idle for
 the settle window, is not waiting on you, has been handed its packet, and the **repository has
 changed or new workflow evidence has been staged**, the run opens the next repair round by
 itself - fresh evidence, same graph, the round counter and `Max repair rounds` budget it always
@@ -3606,7 +3639,7 @@ revision rechecked by the daemon.
 In Library, **Optional after execution error** marks a Command or Persona
 as optional for recovery. Publishing freezes that choice on the workflow version. When the
 current attempt records an eligible command timeout or judge provider error, the Inbox offers **Skip … and
-rerun** on that member. One click reserves the disclosed round, grants it if needed, and applies
+rerun** beside the card's other actions, and says above them what the skip costs. One click reserves the disclosed round, grants it if needed, and applies
 the exclusion to this run's repository for its remaining rounds. Required members, failing
 assertions and adverse judge verdicts still need repair. Administrative node controls in Runs
 can re-enable a member for future attempts.
@@ -3800,7 +3833,7 @@ follows it. An unclear instruction judged while a newer one was already waiting 
 nothing either.
 
 Without an Inspector head, the published head comes from the completed Pull Request action.
-Successful publication read-back can record a later commit with the reviewed tree.
+A final action keeps the first verified publication even when the branch moves before the session settles.
 For older reviews without scoped read-back, the action records the head available in the adoption ledger, which can
 still be missing or refer to the previous push when Foreman claims the author's next idle. Before
 such a claim, the daemon requires the checkout to still be at the exact commit the publication's
@@ -4515,8 +4548,10 @@ finding outside the new diff requires an audited read of its file or confirmatio
 exact path is absent from the submitted worktree.
 
 The defaults in **Library > Commands > Local Inspector** are **Major and above**, **10 executions
-per run**, a **20-minute timeout** and **Block for operator action** on exhaustion. Lower-severity
-findings are advisory. Blocking findings return a repair packet to the session. The session can
+per reviewed checkout**, a **20-minute timeout** and **Block for operator action** on exhaustion.
+A repair that changes HEAD or the working tree gets a fresh allowance. The reviewer still
+checks unresolved findings from the same attachment, including findings outside the new diff.
+Lower-severity findings are advisory. Blocking findings return a repair packet to the session. The session can
 repair and resubmit before the workflow opens a pull request or runs CI. The workflow's repair
 limit applies to those rounds. A repository review spends an execution once its provider
 returns a response, even if the stage then rejects that response: a malformed verdict, a verdict
@@ -4552,6 +4587,13 @@ can run out of space without invalidating a completed review. A missing material
 check goes to the implementing session through the normal return-for-changes edge.
 For example, Inspector can ask for a compatibility test for an old function signature.
 An unresolved question keeps the merge on hold.
+
+Before each reviewer starts, Local Inspector reads earlier findings' locations
+from the captured worktree. It supplies audited line or file-absence evidence
+where available. A reviewer who cannot verify a fix leaves the finding open.
+If a reviewer cites invalid proof to close a finding, Inspector retries just
+that reviewer once with fresh evidence. A second rejection keeps the merge
+on hold. Only Inspector can provide the required audit from its own review call.
 
 An ordinary review can finish in one call.
 Larger changes use serial calls and a final cross-file review. The Command timeout

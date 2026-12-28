@@ -471,6 +471,24 @@ test("Local Inspector gives a healthy review 20 minutes by default and charges i
   assert.match(h.latest("inspect-again")?.error ?? "", /allowance is exhausted \(1\/1\)/);
 });
 
+test("Local Inspector keeps review history across checkout repairs but drops it on reattachment", async t => {
+  const h = await harness(t, "attachment", async launch => {
+    await audit(launch);
+    return { verdict: clean, usage };
+  });
+  h.start();
+  await h.blocked();
+  const history = (minimumRound = 0) =>
+    h.store.listCheckAttemptsWithExecutionClaim(h.runId, "inspect", "inspector", minimumRound).map(attempt => attempt.id);
+  assert.equal(h.spent(), 1);
+  h.store.beginFreshReview(h.runId, 2, "checkout");
+  assert.equal(h.spent(), 0);
+  assert.deepEqual(history(), [h.latest()!.id], "the next reviewer can check earlier findings");
+  assert.deepEqual(history(2), [], "the new checkout cannot reuse the prior execution");
+  h.store.beginFreshReview(h.runId, 3, "reattach");
+  assert.deepEqual(history(), [], "another attachment starts with no Inspector history");
+});
+
 test("Local Inspector interrupted after the provider returned stays charged across restart", { timeout: 30_000 }, async t => {
   let returned!: () => void;
   const providerReturned = new Promise<void>(resolve => { returned = resolve; });

@@ -18,7 +18,7 @@ import {
   PersonaWorkloadEventSchema, PersonaWorkloadRequestSchema, REPOSITORY_DEFAULT_BUDGETS, repositoryResultContract,
   REPOSITORY_EVIDENCE_CAPABILITY, REPOSITORY_OPERATION_IDS, INSPECTOR_UNIT_QUERY_BYTES, INSPECTOR_UNIT_CAPABILITY,
   type PersonaWorkloadEvent, type PersonaWorkloadRequest, type PersonaWorkloadResult,
-  type RepositoryCapabilityReason,
+  type RepositoryCapabilityReason, type RepositoryQueryAuditMetadata,
 } from "@shared/repository-access.ts";
 import type { WorkflowStore } from "./store.ts";
 import { WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
@@ -109,6 +109,7 @@ type ReviewInput = Pick<PersonaWorkloadRequest, "attemptId" | "submissionId" | "
     persona?: import("@shared/workflow.ts").PersonaSnapshot;
     offDiffFindings?: ReadonlyMap<string, string>;
     queryBytes?: number;
+    priorReads?: readonly RepositoryQueryAuditMetadata[];
     /** What the workload's spend is recorded against. Never part of the workload itself. */
     spendContext?: LlmSpendContext;
   };
@@ -249,7 +250,7 @@ export class RepositoryReview {
   }
 
   private async dispatch(input: ReviewInput, shutdown: AbortSignal, credentials?: ReviewCredentials): Promise<string> {
-    const { offDiffFindings, commitUnit, rejectUnit, authorized, queryBytes, spendContext, ...workload } = input;
+    const { offDiffFindings, commitUnit, rejectUnit, authorized, queryBytes, priorReads, spendContext, ...workload } = input;
     const service = WorkflowRepositoryArtifactService.forRoot(this.store);
     const snapshot = service.activeSnapshot(input.submissionId);
     if (!snapshot) throw new Error("The submitted repository artifact is unavailable");
@@ -262,7 +263,8 @@ export class RepositoryReview {
       policy: { version: 1, operations: REPOSITORY_OPERATION_IDS },
       budgets: input.accounting.purpose === "inspector_review"
         ? { ...REPOSITORY_DEFAULT_BUDGETS, attemptMs: Math.max(1, input.deadline - Date.now()),
-            ...(input.inspectorUnit ? { callBytes: unitBytes, attemptBytes: unitBytes } : {}) }
+            ...(input.inspectorUnit ? { callBytes: unitBytes, attemptBytes: unitBytes,
+              attemptCalls: REPOSITORY_DEFAULT_BUDGETS.attemptCalls - (priorReads?.length ?? 0) } : {}) }
         : REPOSITORY_DEFAULT_BUDGETS,
     });
     this.bindReaders(service);
@@ -279,7 +281,7 @@ export class RepositoryReview {
       if (denied) throw new Error(`Local Inspector requires permission to read the submitted worktree. ${denied}`);
     }
     if (authorized && !authorized()) throw new Error("Local Inspector authorization expired");
-    this.store.startRepositoryWorkload(request, !this.injected);
+    this.store.startRepositoryWorkload(request, !this.injected, priorReads);
     const cancel = new AbortController();
     const signal = AbortSignal.any([shutdown, cancel.signal, AbortSignal.timeout(Math.max(1, input.deadline - Date.now()))]);
     const timer = setInterval(() => {

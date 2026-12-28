@@ -1062,6 +1062,10 @@ const fs = require("node:fs");
 const args = process.argv.slice(2);
 const mode = fs.existsSync(${JSON.stringify(modeFile)}) ? fs.readFileSync(${JSON.stringify(modeFile)}, "utf8").trim() : "ok";
 if (mode === "error") process.exit(1);
+if (args.includes("repos/teamupstart/mission-control/git/commits/${A96_HEAD}")) {
+  process.stdout.write(JSON.stringify({ sha: "${A96_HEAD}", tree: { sha: "${TREE_R22}" } }));
+  process.exit(0);
+}
 const activityArg = args.find((a) => a.includes("/activity?"));
 if (activityArg) {
   process.stdout.write(${JSON.stringify(JSON.stringify(activityPayload))});
@@ -1156,6 +1160,7 @@ if (queryArg.includes("pullRequest(number:$number)")) {
     : 0;
   const count = prevCount + 1;
   fs.writeFileSync(${JSON.stringify(prReadCountFile)}, String(count));
+  if (count >= 2 && mode === "confirmation-unavailable") process.exit(1);
   const payload = JSON.parse(${JSON.stringify(JSON.stringify(prPayload))});
   if (mode === "inspector" || mode === "inspector-resolved" || mode === "inspector-threads-truncated" || mode === "inspector-thread-error") {
     const validThread = {
@@ -1526,6 +1531,23 @@ process.exit(1);
     assert.equal(incompleteVerdict.kind, "rejected");
     assert.equal(incompleteVerdict.reason, "stale_or_missing_proof");
   }
+
+  await t.test("initial publication requires the same PR identity after reading the opening commit", async () => {
+    const readOpening = (mode: string) => {
+      writeFileSync(prReadCountFile, "0");
+      writeFileSync(modeFile, mode);
+      return readPostReviewRepairEvidence({
+        cwd: dir, prUrl: "https://github.com/teamupstart/mission-control/pull/2369",
+        expectedHeadSha: FIX3_HEAD, actionDeliveredAt: deliveryMs, initialOnly: true,
+      });
+    };
+    const stable = await readOpening("ok");
+    assert.equal(stable?.commits.get(A96_HEAD)?.treeOid, TREE_R22);
+    assert.equal(stable?.commits.size, 1);
+    for (const mode of ["retarget-mid-read", "base-oid-moved-mid-read", "confirmation-unavailable"]) {
+      assert.equal(await readOpening(mode), null, mode);
+    }
+  });
 
   // Mid-read base commit movement (only baseRefOid changes while PR, head, and baseRefName stay
   // fixed) is caught across the two PR reads and rejected as base_changed.
@@ -2994,7 +3016,7 @@ process.exit(1);
   await waitFor(() => h.store.getRun(runId)?.gateState != null, "PR action did not advance to Inspector gate");
 });
 
-test("only workflows that do not restart review publish later repairs, and without an Inspector stage only CI ones", () => {
+test("a downstream stage may consume a proven repair if review does not restart, and without Inspector only a CI repair", () => {
   const inspectorOnly = { kind: "inspector", onFindings: "inspector_only", missingPrAction: "wait" } as const;
   const none = { kind: "none" } as const;
   assert.equal(publishesPostReviewRepairs(none), true);
@@ -3024,7 +3046,7 @@ test("a repair pushed to a pull request published from another branch is still a
   assert.equal(verifyPostReviewRepairProof({ ...base, pr: { ...base.pr, headRefName: "fix/published" } }).kind, "rejected");
 });
 
-test("publication readback retries a moved head and records it only when attribution proof succeeds", async (t) => {
+test("late PR discovery proves the original publication, while Inspector requires attribution for the moved head", async (t) => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { updateInspectorPr } = await import("../src/server/db.ts");
   const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
@@ -3035,9 +3057,9 @@ test("publication readback retries a moved head and records it only when attribu
   t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "pull-request-writing", enabled: false }); });
 
   const validBaseSha = "bb".repeat(20);
-  for (const scenario of ["fail", "ok", "missing-live-base", "stale-proof", "no-policy-ok", "no-policy-fail", "restart-policy"] as const) {
-    const allowAttribution = scenario !== "fail" && scenario !== "no-policy-fail";
-    const noPolicy = scenario === "no-policy-ok" || scenario === "no-policy-fail";
+  for (const scenario of ["fail", "ok", "missing-live-base", "stale-proof", "after-ci-failure", "post-green", "wrong-opening", "restart-policy"] as const) {
+    const allowAttribution = scenario !== "fail" && scenario !== "post-green";
+    const noPolicy = scenario === "after-ci-failure" || scenario === "post-green" || scenario === "wrong-opening";
     const checkout = tempDir(`post-review-readback-${scenario}-`);
     const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
     const author = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"];
@@ -3059,7 +3081,7 @@ test("publication readback retries a moved head and records it only when attribu
       const callsFile = join(ghDir, "calls.txt");
       writeFileSync(callsFile, "");
       const numberByScenario = { fail: 2420, ok: 2421, "missing-live-base": 2422, "stale-proof": 2423,
-        "no-policy-ok": 2424, "no-policy-fail": 2425, "restart-policy": 2426 };
+        "after-ci-failure": 2424, "post-green": 2425, "restart-policy": 2426, "wrong-opening": 2427 };
       const number = numberByScenario[scenario];
       const key = `owner/repo#${number}`;
       writeFileSync(fakeGh, `#!${process.execPath}
@@ -3110,7 +3132,7 @@ process.exit(1);
             { id: 1, ref: "refs/heads/feature", before: ZERO_SHA, after: reviewedHead, changedAt: baseAt + 4_000, activityType: "branch_creation" },
           ],
           commits: new Map([
-            [reviewedHead, { oid: reviewedHead, treeOid: reviewedTree, ciFailures: allowAttribution ? [{ startedAt: baseAt + 10_000, completedAt: baseAt + 15_000, branchName: BRANCH, repository: "owner/repo", pullRequestNumbers: [number] }] : [] }],
+            [reviewedHead, { oid: reviewedHead, treeOid: scenario === "wrong-opening" ? repairedTree : reviewedTree, ciFailures: allowAttribution ? [{ startedAt: baseAt + 10_000, completedAt: baseAt + 15_000, branchName: BRANCH, repository: "owner/repo", pullRequestNumbers: [number] }] : [] }],
             [repairedHead, { oid: repairedHead, treeOid: repairedTree, ciFailures: [] }],
           ]),
         };
@@ -3172,20 +3194,23 @@ process.exit(1);
     await h.manager.sweepSessionActions(SETTLED());
     await h.settle();
 
-    // Verify the initial readback mismatched on reviewedHead and retried against repairedHead.
+    // The final action needs no second read accepting the updated head.
     const graphqlCalls = readFileSync(callsFile, "utf8").split("\n").filter((line) => line.includes("api graphql"));
-    assert.ok(graphqlCalls.length >= (scenario === "restart-policy" ? 1 : 2), `expected initial readback and moved-head retry, got ${graphqlCalls.length}`);
+    if (noPolicy) assert.equal(graphqlCalls.length, 1);
+    else assert.ok(graphqlCalls.length >= (scenario === "restart-policy" ? 1 : 2));
 
-    if (scenario === "no-policy-ok") {
+    if (noPolicy && scenario !== "wrong-opening") {
       // Nothing follows the action in a workflow without a completion policy, so the run is done.
       assert.equal(h.store.getRun(runId)?.status, "completed", JSON.stringify(h.store.getRun(runId)?.gateState));
       const delivery = h.store.listDeliveries(runId).find((d) => d.state === "delivered");
       const completed = SessionActionCompletedOutputSchema.parse(h.store.getAttempt(delivery!.nodeAttemptId!)?.output);
       assert.ok(completed.expectation?.kind === "pull_request");
-      assert.equal(completed.expectation.expectedHeadOid, repairedHead);
-    } else if (scenario === "fail" || scenario === "missing-live-base" || scenario === "no-policy-fail" || scenario === "restart-policy") {
-      if (scenario === "no-policy-fail") {
-        assert.match(JSON.stringify(h.store.getRun(runId)?.gateState), /is not attributable to a GitHub CI failure/);
+      assert.equal(completed.expectation.expectedHeadOid, reviewedHead);
+      assert.equal(completed.expectation.acceptedContentTreeOid, reviewedTree);
+      assert.equal(h.store.listEvents(runId).some(e => e.kind === "pull_request_repair_verified"), false);
+    } else if (scenario === "fail" || scenario === "missing-live-base" || scenario === "wrong-opening" || scenario === "restart-policy") {
+      if (scenario === "wrong-opening") {
+        assert.match(JSON.stringify(h.store.getRun(runId)?.gateState), /first pull request push did not match/);
       }
       assert.equal(h.store.getRun(runId)?.status, "blocked");
       assert.equal((h.store.getRun(runId)?.gateState as { code?: string } | null)?.code, "capture_failed");

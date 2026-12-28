@@ -1387,6 +1387,7 @@ test("reservation freezes immutable bytes, supports all-scope fan-out, and prune
     const registry = new Registry();
     registry.applyDiscovery([{
       syntheticId: "image-session",
+      agentSessionId: "image-note",
       agent: "codex",
       name: "images",
       nameSource: "process",
@@ -1471,6 +1472,8 @@ test("reservation freezes immutable bytes, supports all-scope fan-out, and prune
     );
 
     const captured = WorkflowContextSnapshotSchema.parse(context(leadImages));
+    captured.evidence.headOid = "a".repeat(40);
+    captured.evidence.contentTreeOid = "b".repeat(40);
     store.updateSubmissionCapture(lead.submission.id, {
       context: workflowJson(captured),
       evidence: workflowJson(captured.evidence),
@@ -1478,6 +1481,51 @@ test("reservation freezes immutable bytes, supports all-scope fan-out, and prune
       status: "running",
     }, 6);
     store.setSubmissionState(lead.submission.id, "completed", 7);
+    store.stageWorkflowEvidence("image-note", [], 7, "intent:3:4", ["historical-screen", "screen-all"].map(clientItemId => ({
+      id: `claim-${clientItemId}`, clientCriterionId: `claim-${clientItemId}`, criterion: `Show ${clientItemId}`,
+      sourceRoot: primary, repositoryScope: "repo-01", proofClass: "visual",
+      links: [{ clientItemId, role: "rendered_output" }],
+    })));
+    const next = store.createRepairSubmission({ id: "image-next", runId: lead.run.id, round: 2,
+      triggerSource: "manual", triggerKey: "image-next", context: {}, evidence: {}, now: 7 });
+    const check = (evidence: typeof captured.evidence) =>
+      store.excludeStaleRetainedEvidence(leadBinding, next.submission.id, evidence);
+    const reserved = () => store.listReservedWorkflowEvidence(next.submission.id).map(item => item.clientItemId);
+    const claims = () => store.listSubmissionCoverage(next.submission.id).map(claim => claim.clientCriterionId);
+    check(captured.evidence);
+    assert.deepEqual(reserved(), ["screen-all", "historical-screen"]);
+    assert.deepEqual(claims(), ["claim-historical-screen", "claim-screen-all"]);
+    for (const change of ["headOid", "contentTreeOid", "reattach"] as const) {
+      openDb().exec("SAVEPOINT stale_image");
+      try {
+        if (change === "reattach") store.beginFreshReview(lead.run.id, 2, "reattach");
+        const evidence = change === "reattach" ? captured.evidence : { ...captured.evidence, [change]: "c".repeat(40) };
+        check(evidence);
+        check(evidence);
+        store.freezeDeferredSubmissionCoverage({ submissionId: next.submission.id });
+        assert.deepEqual(reserved(), ["screen-all"]);
+        assert.deepEqual(claims(), ["claim-screen-all"]);
+        assert.equal(store.listEvents(lead.run.id).filter(event => event.kind === "retained_image_skipped").length, 1);
+        assert.deepEqual(store.listSubmissionImages(lead.submission.id), leadImages);
+      } finally {
+        openDb().exec("ROLLBACK TO stale_image; RELEASE stale_image");
+      }
+    }
+    const nextSnapshot = WorkflowContextSnapshotSchema.parse(context([]));
+    store.updateSubmissionCapture(next.submission.id, {
+      context: workflowJson(nextSnapshot), evidence: workflowJson(nextSnapshot.evidence),
+      fingerprint: "next-image-fingerprint", status: "running",
+    }, 7);
+    store.setSubmissionState(next.submission.id, "completed", 7);
+    store.beginFreshReview(lead.run.id, 2);
+    const refused = await app.request(`/api/workflow-bindings/${leadBinding.id}/evidence/reattach`, {
+      method: "POST", headers: { "content-type": "application/json", host: "127.0.0.1:7317", origin: "http://127.0.0.1:7317" },
+      body: JSON.stringify({ imageId: leadImages[0]!.id, clientItemId: "previous-owner",
+        caption: "Old review", repositoryScope: "repo-01" }),
+    });
+    assert.equal(refused.status, 403, await refused.clone().text());
+    assert.partialDeepStrictEqual(await refused.json(), { code: "image_ownership" });
+
     store.setRunState(lead.run.id, "completed", "complete", {}, 7);
     const retention = store.runRetention({
       mode: "legacy",

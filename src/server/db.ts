@@ -600,9 +600,10 @@ let checkpointer: WalCheckpointer | undefined;
 // 184: Missing-source holds and revision-bound submission digests on archive capture jobs.
 // 185: Active ownership of bounded ordinary cleanup retries.
 // 186: What each charge was for: ledger effort and the headless run's `spend_context`.
-// 187: Cost summaries: `usage_ledger.cost_day`, the `cost_*` tables, `spend_shares` and the
+// 187: Frozen workflow task attribution, event owners and separate attachment and review rounds.
+// 188: Cost summaries: `usage_ledger.cost_day`, the `cost_*` tables, `spend_shares` and the
 //      triggers that mark them. Created empty; the daemon fills them after startup.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 187;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 188;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -5495,17 +5496,68 @@ function migrate(d: DatabaseSync): void {
   // actual provider/model selected when each Persona attempt starts. Existing Phase 1/2
   // databases can contain table shells but no executable bindings, so empty identity
   // defaults truthfully mean "not captured by an executable build".
-  addColumn(d, "workflow_bindings", "session_agent", "TEXT NOT NULL DEFAULT ''");
-  addColumn(d, "workflow_bindings", "session_name", "TEXT NOT NULL DEFAULT ''");
-  addColumn(d, "workflow_bindings", "session_cwd", "TEXT");
-  addColumn(d, "workflow_bindings", "session_repo_root", "TEXT");
-  addColumn(d, "workflow_bindings", "has_run", "INTEGER NOT NULL DEFAULT 0");
-  addColumn(d, "workflow_bindings", "judge_repair_policy_json", "TEXT");
-  addColumn(d, "workflow_builtin_round_limits", "judge_repair_policy_json", "TEXT");
-  addColumn(d, "workflow_binding_claims", "pre_reservation_refusal", "TEXT NOT NULL DEFAULT ''");
-  // Older receipts also cover cancelled captures. A key alone cannot prove acceptance.
-  addColumn(d, "workflow_expired_submission_receipts", "accepted_run_id", "TEXT");
-  addColumn(d, "workflow_expired_submission_receipts", "accepted_submission_id", "TEXT");
+  // Keep the ownership backfill atomic with the column that triggers it. Group
+  // the binding and receipt changes so a fresh schema pays one WAL sync.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    addColumn(d, "workflow_bindings", "session_agent", "TEXT NOT NULL DEFAULT ''");
+    addColumn(d, "workflow_bindings", "session_name", "TEXT NOT NULL DEFAULT ''");
+    addColumn(d, "workflow_bindings", "session_cwd", "TEXT");
+    addColumn(d, "workflow_bindings", "session_repo_root", "TEXT");
+    addColumn(d, "workflow_bindings", "has_run", "INTEGER NOT NULL DEFAULT 0");
+    addColumn(d, "workflow_bindings", "judge_repair_policy_json", "TEXT");
+    addColumn(d, "workflow_evidence_staging", "retained_submission_id", "TEXT");
+    addColumn(d, "workflow_submissions", "owner_note_key", "TEXT");
+    addColumn(d, "workflow_events", "owner_session_id", "TEXT");
+    addColumn(d, "workflow_events", "owner_session_name", "TEXT");
+    addColumn(d, "workflow_runs", "attachment_start_round", "INTEGER NOT NULL DEFAULT 1");
+    addColumn(d, "workflow_runs", "review_start_round", "INTEGER NOT NULL DEFAULT 1");
+    addColumn(d, "workflow_bindings", "last_session_id", "TEXT");
+    addColumn(d, "workflow_bindings", "owner_work_unit_id", "TEXT");
+    if (addColumn(d, "workflow_bindings", "owner_task_id", "TEXT")) {
+      // An orphan lost its address. Prefer the original conversation on an open
+      // run even if an older daemon subsequently moved the binding to another task.
+      // Do not guess historical event owners or evidence provenance from today's binding.
+      d.exec(`
+        WITH original AS MATERIALIZED (
+          SELECT b.id, COALESCE((
+            SELECT json_extract(e.payload_json, '$.priorNoteKey')
+            FROM workflow_runs r JOIN workflow_events e ON e.run_id=r.id
+            WHERE r.binding_id=b.id AND r.status NOT IN ('completed','failed','cancelled')
+              AND e.event_kind='binding_reattached' AND json_valid(e.payload_json)
+            ORDER BY e.id LIMIT 1
+          ), b.note_key) AS note FROM workflow_bindings b WHERE b.state <> 'archived'
+        ), session_notes AS (
+          -- Until the agent reports its conversation, noteKeyFor uses the SDK
+          -- session id. Count a session only once if its identifiers coincide.
+          SELECT id AS note, id, task_id FROM sdk_sessions
+          UNION
+          SELECT agent_session_id, id, task_id FROM sdk_sessions WHERE agent_session_id IS NOT NULL
+        ), launches AS (
+          SELECT note, COUNT(*) AS matches, MIN(id) AS session, MIN(task_id) AS task
+          FROM session_notes GROUP BY note
+        )
+        UPDATE workflow_bindings AS b SET
+          last_session_id = CASE WHEN b.session_id IS NULL THEN l.session END,
+          owner_work_unit_id = u.work_unit_id,
+          owner_task_id = COALESCE(l.task, CASE WHEN o.note=b.note_key THEN
+            (SELECT id FROM tasks WHERE session_id=b.session_id) END)
+        FROM original o LEFT JOIN launches l ON l.note=o.note
+          LEFT JOIN session_launch_work_units u ON u.note_key=o.note
+        WHERE o.id=b.id AND (l.note IS NULL OR l.matches=1);
+        CREATE INDEX IF NOT EXISTS idx_workflow_binding_owner_task ON workflow_bindings(owner_task_id);
+      `);
+    }
+    addColumn(d, "workflow_builtin_round_limits", "judge_repair_policy_json", "TEXT");
+    addColumn(d, "workflow_binding_claims", "pre_reservation_refusal", "TEXT NOT NULL DEFAULT ''");
+    // Older receipts also cover cancelled captures. A key alone cannot prove acceptance.
+    addColumn(d, "workflow_expired_submission_receipts", "accepted_run_id", "TEXT");
+    addColumn(d, "workflow_expired_submission_receipts", "accepted_submission_id", "TEXT");
+    d.exec("COMMIT;");
+  } catch (error) {
+    if (d.isTransaction) d.exec("ROLLBACK;");
+    throw error;
+  }
   // The cleanup preview also used version 91, before it had this marker or trigger.
   // The trigger is installed after the backfill, so an interrupted upgrade can retry.
   const bindingsVersion = databaseSchemaVersion(d);

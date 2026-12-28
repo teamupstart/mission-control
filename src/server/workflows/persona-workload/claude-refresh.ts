@@ -8,15 +8,15 @@ import { isSupportedProviderBuild } from "./provider-build.ts";
 // Status lets Claude Code perform its ordinary renewal without starting a session.
 // Its output (including account details) and exit code are never proof of renewal.
 export async function refreshClaudeLogin(signal: AbortSignal): Promise<void> {
-  const cli = await locateExecutable("claude", signal);
-  if (!cli) return;
+  const executable = await locateExecutable("claude", signal);
+  if (!executable) return;
   const env = executableChildEnv({ HOME: homedir(), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" });
   const options = { cwd: "/", env, signal, killSignal: "SIGKILL" as const };
   // Older versions could exit mid-rotation. Use the review provider's verified floor.
-  const { stdout } = await promisify(execFile)(cli.path, ["--version"], { ...options, maxBuffer: 4096 });
+  const { stdout } = await promisify(execFile)(executable.path, ["--version"], { ...options, maxBuffer: 4096 });
   if (!isSupportedProviderBuild("claude", stdout) || signal.aborted) return;
   await new Promise<void>(resolve => {
-    const child = spawn(cli.path, ["auth", "status", "--json"], { ...options, stdio: "ignore" });
+    const child = spawn(executable.path, ["auth", "status", "--json"], { ...options, stdio: "ignore" });
     child.once("error", () => resolve());
     child.once("close", () => resolve());
   });

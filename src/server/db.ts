@@ -599,7 +599,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 185: Active ownership of bounded ordinary cleanup retries.
 // 186: What each charge was for: ledger effort and the headless run's `spend_context`.
 // 187: Frozen workflow task attribution, event owners and separate attachment and review rounds.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 187;
+// 188: the brief an agent wrote with its report, nullable: an older report is shown as written.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 188;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -7564,6 +7565,8 @@ function migrate(d: DatabaseSync): void {
 
   addColumn(d, "reports", "author_is_reference_name", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "report_mutes", "author_is_reference_name", "INTEGER NOT NULL DEFAULT 0");
+  // Schema 188: the agent's own brief (`ReportBrief`), as JSON. Nullable, no backfill.
+  addColumn(d, "reports", "brief_json", "TEXT");
   // Schema 126: the operator request a report answers, when its session had exactly one open
   // request as it posted (`ReportManager.post`). A bound report stands in for that request's Reply.
   // Nullable, no backfill: a report posted before this binds nothing and never replaces a Reply.

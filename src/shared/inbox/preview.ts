@@ -8,6 +8,8 @@
 import { unified } from "unified";
 import remarkParse from "remark-parse";
 import { MARKDOWN_REMARK_PLUGINS } from "../markdown-config.ts";
+import { plainLinkText } from "../inbox-links.ts";
+import type { ReportBrief } from "../reports.ts";
 import type { InboxWrittenDetail } from "./written-detail.ts";
 
 export type InboxPreviewReference =
@@ -38,6 +40,9 @@ const PREVIEW_BUDGET: Record<InboxWrittenDetail, { sentences: number; chars: num
   concise: { sentences: 2, chars: 280 },
   detailed: { sentences: 5, chars: 760 },
 };
+
+/** The list row's own character budget. */
+const LIST_PREVIEW_CHARS: Record<InboxWrittenDetail, number> = { concise: 120, detailed: 180 };
 
 const MAX_EXCEPTIONS = 4;
 const MAX_URL_REFS = 4;
@@ -674,13 +679,27 @@ export function buildInboxWrittenPreview(markdown: string, detail: InboxWrittenD
 }
 
 /**
+ * The list row's snippet under `report-briefs`: the agent's brief when it wrote one, leading with
+ * what the operator has to do, otherwise the opening of the text. Nothing is picked out of the
+ * text by its wording. Returns null when that would only repeat the row's title.
+ */
+export function inboxListSnippet(markdown: string, detail: InboxWrittenDetail, title?: string, brief?: ReportBrief): string | null {
+  const maxLen = LIST_PREVIEW_CHARS[detail];
+  if (brief) return clampText(plainLinkText(brief.needsYou ? `For you: ${brief.needsYou}` : brief.outcome), maxLen);
+  const { proseUnits } = extractBlocks(markdown);
+  const normalizedTitle = title?.replace(/\s+/g, " ").trim().toLowerCase();
+  const units = proseUnits[0]?.toLowerCase() === normalizedTitle ? proseUnits.slice(1) : proseUnits;
+  return units.length > 0 ? clampText(units.join(" "), maxLen) : null;
+}
+
+/**
  * Single-line preview snippet for a Reply or Report entry in the split Inbox list.
  * Selects omitted caveats against the list's own character budget (independent of the detail pane's
  * larger budget) and returns null when the item has nothing useful to add beyond its title.
  */
 export function inboxListPreview(markdown: string, detail: InboxWrittenDetail, title?: string): string | null {
   const { proseUnits, hasStructuredContent } = extractBlocks(markdown);
-  const maxLen = detail === "concise" ? 120 : 180;
+  const maxLen = LIST_PREVIEW_CHARS[detail];
   const { chosen, omittedCaveats } = selectLeadAndOmittedCaveats(proseUnits, proseUnits.length, maxLen);
   const candidate = chosen.join(" ") || (hasStructuredContent ? "Formatted code or table" : "");
   if (!candidate) return null;

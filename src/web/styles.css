@@ -51503,6 +51503,64 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   font-size: 12px;
 }
 
+/* A Report or single Reply under `report-briefs` (`InboxReading.tsx`). */
+.inbox-as-written {
+  --clip-height: 292px;
+}
+.inbox-as-written.is-clipped {
+  max-height: var(--clip-height);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(#000 78%, transparent);
+  mask-image: linear-gradient(#000 78%, transparent);
+}
+.inbox-reading .inbox-reading-toggle {
+  margin-left: -10px;
+}
+.report-brief-outcome {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.report-brief-lines {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 7px 12px;
+  margin: 10px 0 0;
+  line-height: 1.55;
+}
+/* Rows of one grid, so the two labels share a column and a long line wraps under its own text. */
+.report-brief-lines > div {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+.report-brief-lines dt {
+  font-weight: 600;
+  color: var(--muted);
+}
+.report-brief-lines dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.report-brief-lines .is-needed dt {
+  color: var(--idle);
+}
+.report-brief-lines .is-clear dd {
+  color: var(--muted);
+}
+.report-brief-lines .is-warning dt {
+  color: var(--attention);
+}
+.report-brief-full {
+  margin-top: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-soft);
+}
+.report-brief-full > div {
+  margin-top: 6px;
+}
+
 .voice-reply-summary-disclosure {
   display: flex;
   flex-direction: column;

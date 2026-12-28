@@ -5,7 +5,7 @@ import { REPORT_GUIDANCE_RULES, type ReportMute } from "@shared/reports.ts";
 import { api } from "../lib/api.ts";
 import { relativeTime } from "../lib/format.ts";
 import { Tooltip } from "./Tooltip.tsx";
-import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, REPORT_BRIEFS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { useInboxWrittenDetail } from "../lib/inbox-categories.ts";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
@@ -57,6 +57,7 @@ export function ReportsSettingsPanel({
 
 function GuidanceEditor({ initial, onNavigate }: { initial: ReportGuidanceView | null; onNavigate?: SettingsNavigate }): React.JSX.Element {
   const focusedInbox = useFeatureFlag(FOCUSED_INBOX_FLAG_ID);
+  const reportBriefs = useFeatureFlag(REPORT_BRIEFS_FLAG_ID);
   const [writtenDetail] = useInboxWrittenDetail();
   const [view, setView] = useState<ReportGuidanceView | null>(initial);
   const [draft, setDraft] = useState(initial?.effective ?? "");
@@ -84,7 +85,7 @@ function GuidanceEditor({ initial, onNavigate }: { initial: ReportGuidanceView |
     return () => {
       alive = false;
     };
-  }, [initial, focusedInbox, writtenDetail]);
+  }, [initial, focusedInbox, reportBriefs, writtenDetail]);
 
   const save = (guidance: string | null, done: string) => {
     setSaving(true);
@@ -159,6 +160,7 @@ function GuidanceEditor({ initial, onNavigate }: { initial: ReportGuidanceView |
               )}
             </p>
           )}
+          {view.brief && <p className="settings-hint">Also added while Report briefs is on: {view.brief}</p>}
           {error && <p className="settings-error" role="alert">{error}</p>}
           {saved && <p className="settings-hint" role="status">{saved}</p>}
           <div className="si-actions">

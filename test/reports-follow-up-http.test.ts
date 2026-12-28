@@ -2,12 +2,13 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { ReportItem } from "../src/shared/reports.ts";
+import { REPORT_LIMITS, type ReportItem } from "../src/shared/reports.ts";
 import type { Session, Task } from "../src/shared/types.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { ReviewManager } from "../src/server/reviews.ts";
 import type { QueueManager } from "../src/server/queue.ts";
 import { seedGitRepo } from "./helpers/git-fixture.ts";
+import { mkLargestReport } from "./helpers/report-fixture.ts";
 import { mkSession, mkTask, mkTaskSummary } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -174,6 +175,20 @@ test("a dispatch that fails leaves one task, the report unread and naming it; Re
   assert.deepEqual(f.dispatched, [taskId]);
   assert.equal(f.followUpTasks().length, 1, "no second task");
   assert.equal(f.reports.get(report.id)!.readBy, "follow-up");
+});
+
+test("the largest report, brief and instructions together start a task that holds all of them", async () => {
+  const f = setup();
+  const repo = f.inRepo(mkRepo());
+  const largest = mkLargestReport();
+  const gone = mkSession({ id: "gone-largest", runtime: "sdk", terminals: [], task: null, repoRoot: repo });
+  const report = await f.reports.post(gone, largest);
+  const words = "f".repeat(REPORT_LIMITS.body);
+  const started = await f.followUp(report.id, words);
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  const { intent } = f.registry.getTask(String(started.body.taskId))!;
+  for (const part of [...Object.values(largest.brief), largest.body, words]) assert.ok(intent.includes(part!));
+  assert.deepEqual(f.dispatched, [String(started.body.taskId)]);
 });
 
 test("two follow-ups at the same moment create one task", async () => {

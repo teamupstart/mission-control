@@ -4311,6 +4311,21 @@ to your saved posting instructions and any explicit operator request for more or
 Your custom posting policy, editable 2,000-character guidance budget, ordinary conversation
 answers, and spoken answer length stay unchanged.
 
+While the [Report briefs](attention-and-alerts.md#focused-inbox) preview (`report-briefs`) is on
+as well, that route also answers `brief: true`, and a session started then has a `post_report` that
+requires a `brief`:
+
+- `outcome`: what happened, in one or two sentences (280 characters).
+- `needsYou`: what you have to do, as an instruction (200 characters). The agent must answer it;
+  an empty string means nothing is needed.
+- `watchOut`: optional, one thing that would change what you do next (200 characters).
+
+A Markdown link counts as its label, and each line is stored up to 1,000 characters with its
+addresses. A brief over a limit is refused with the limit, and nothing is posted. A
+session that started earlier keeps the tool it started with, and its reports are accepted without
+a brief. Mission Control never writes a brief itself. The brief is stored with the report, returned
+wherever the report is, and restated with it in a reply or a follow-up task.
+
 - **Stored apart from questions.** A report has its own table and never becomes a review: the
   session does not turn amber, nothing counts toward **need you** or **to answer**, completion is
   not held, and Foreman never sees it. It is read in the attention inbox's

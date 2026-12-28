@@ -6,7 +6,9 @@ Work streams is a preview feature behind the **Work streams** (`work-streams`) f
 
 ## Fleet switcher and filtering
 
-When **Work streams** is enabled, Fleet displays an always-on 44px left-column swatch rail on the left edge of the workspace. Hovering or focusing the rail opens a 228px flyout overlay over the canvas edge with zero layout shift:
+When **Work streams** is enabled, Fleet displays an always-on 44px left-column swatch rail on the left edge of the workspace. Hovering or focusing the rail opens a 228px flyout overlay over the canvas edge with zero layout shift. **New stream** and **Manage** sit at the bottom of both. While the closed Copilot console's tab shows on the window's bottom edge, they rise above it, and drop back when the tab is gone. In a short window the swatches scroll so these two controls stay in view.
+
+The rail and its flyout offer:
 
 - **All streams**: shows the entire Fleet. Non-Default Board session cards display a neutral hairline tag with a coloured stream dot controlled by **Settings -> Display -> Board cards -> Work stream**; non-Default queued Backlog and Hibernated cards also display this footer stream tag under All streams.
 - **Default**: shows tasks created without a named stream and ad-hoc sessions.

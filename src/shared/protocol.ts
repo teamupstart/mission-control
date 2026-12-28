@@ -7576,6 +7576,7 @@ export const SessionActionContinuationExpectationSchema = z.discriminatedUnion("
     acceptedContentTreeOid: CommitOidSchema.nullable().optional().default(null),
     mergedContentTreeOid: CommitOidSchema.nullable().optional(),
     verifiedBaseSha: CommitOidSchema.nullable().optional(),
+    unreviewedHeadOid: CommitOidSchema.optional(),
     observedAt: z.number().int(),
   }),
 ]);
@@ -8984,8 +8985,7 @@ export const WorkflowInspectorGateStateSchema = z.object({
     treeOid: z.string().min(1).max(100),
     baseRef: z.string().min(1).max(500),
   }).optional(),
-  // Present only when attributable post-review CI or Inspector repairs were accepted after
-  // proving the first PR push matched the Persona-reviewed tree.
+  // Inspector verification of the later head is distinct from the original Persona review.
   postReviewRepair: z.object({
     reviewedSubmissionId: z.string().min(1).max(200),
     reviewedHeadSha: z.string().min(1).max(100).nullable(),

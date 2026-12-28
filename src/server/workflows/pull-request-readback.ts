@@ -3,9 +3,9 @@ import type { PullRequestPublicationBase } from "../stacking/lineage.ts";
 import { FULL_SHA } from "./commit-id.ts";
 
 export interface PullRequestPublicationSource { repository: string; head: string | null }
-interface PullRequestReadbackObservation { headOid: string; state: PrSnapshot["state"]; baseSha?: string }
+interface PullRequestReadbackObservation { headOid: string; state: PrSnapshot["state"]; baseSha?: string; baseRefName?: string }
 export type PullRequestReadbackResult =
-  | (PullRequestReadbackObservation & { kind: "verified"; observedAt: number; headTreeOid?: string })
+  | (PullRequestReadbackObservation & { kind: "verified"; observedAt: number; headTreeOid?: string; unreviewedHeadOid?: string })
   | { kind: "unavailable"; detail: string }
   | { kind: "failed"; detail: string; contentMismatch?: boolean; observation?: PullRequestReadbackObservation };
 
@@ -52,6 +52,7 @@ export async function readPullRequestPublication(
   const observation: PullRequestReadbackObservation = {
     headOid: pr.headSha,
     state: pr.state,
+    baseRefName: pr.baseRefName,
     ...(typeof pr.baseSha === "string" && FULL_SHA.test(pr.baseSha) ? { baseSha: pr.baseSha } : {}),
   };
   const failed = (detail: string) => ({ kind: "failed", detail, observation } as const);

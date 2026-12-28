@@ -83,7 +83,7 @@ import { TASK_REFERENCE_RULE } from "@shared/task-references.ts";
 import { EXTERNAL_LINK_RULE, WRITTEN_EXTERNAL_LINK_RULE } from "@shared/inbox-link-guidance.ts";
 import { taskShapingRead, type TaskShapingRead } from "@shared/shaping.ts";
 import { DECISION_CONTEXT_MAX_CHARS, DECISION_CONTEXT_RULE } from "@shared/decision-asks.ts";
-import { REPORT_GUIDANCE, REPORT_GUIDANCE_LIMIT, REPORT_ID_PATTERN, REPORT_LIMITS, postReportGuidance } from "@shared/reports.ts";
+import { REPORT_BRIEF_GUIDANCE, REPORT_GUIDANCE, REPORT_GUIDANCE_LIMIT, REPORT_ID_PATTERN, REPORT_LIMITS, postReportGuidance } from "@shared/reports.ts";
 import {
   PRODUCT_ISSUE_CLIENT_ENV,
   productIssueClientFromEnvironment,
@@ -109,6 +109,7 @@ import {
   McpWorkStreamChoiceSchema,
   McpWorkUnitChoiceSchema,
   ProductIssueDraftSchema,
+  ReportBriefSchema,
   WorkflowCommandExitCodeSchema,
   type McpTaskSnapshot,
 } from "@shared/protocol.ts";
@@ -1744,18 +1745,21 @@ server.registerTool(
  * The when-to-report paragraph for `post_report`, read once as this child starts: the operator's
  * guidance from Settings > Reports, or the default when the daemon does not answer in time or
  * answers anything unexpected. Read once, so a session keeps the
- * guidance it started with and an edit reaches the sessions started after it.
+ * guidance it started with and an edit reaches the sessions started after it. `brief` is the
+ * `report-briefs` preview: true makes this session's tool require a brief with every report.
  */
-async function readPostReportGuidance(): Promise<string> {
+async function readPostReportGuidance(): Promise<{ text: string; brief: boolean }> {
   try {
     const res = await http("/mcp/reports/guidance", "GET", undefined, false, AbortSignal.timeout(1_500));
-    if (!res.ok) return REPORT_GUIDANCE;
-    const body = (await res.json()) as { guidance?: unknown; style?: unknown };
+    if (!res.ok) return { text: REPORT_GUIDANCE, brief: false };
+    const body = (await res.json()) as { guidance?: unknown; style?: unknown; brief?: unknown };
     const guidance = typeof body.guidance === "string" ? body.guidance.slice(0, REPORT_GUIDANCE_LIMIT) : null;
     const style = typeof body.style === "string" ? body.style.slice(0, REPORT_GUIDANCE_LIMIT) : null;
-    return postReportGuidance(guidance, style);
+    const brief = body.brief === true;
+    const text = postReportGuidance(guidance, style);
+    return { text: brief ? `${text} ${REPORT_BRIEF_GUIDANCE}` : text, brief };
   } catch {
-    return REPORT_GUIDANCE;
+    return { text: REPORT_GUIDANCE, brief: false };
   }
 }
 const POST_REPORT_GUIDANCE = await readPostReportGuidance();
@@ -1807,7 +1811,7 @@ server.registerTool(
     title: "Post a report for the operator to read",
     description:
       "Post a report to your human operator's Mission Control inbox, where it waits to be read. " +
-      POST_REPORT_GUIDANCE + " " +
+      POST_REPORT_GUIDANCE.text + " " +
       "Returns at once with the report's id; do not wait for a reply. To correct or update a report " +
       "you posted earlier, pass its id as `replaces`: the new report takes the earlier one's place " +
       "in the inbox. Reports posted without `replaces` stack. " +
@@ -1817,6 +1821,7 @@ server.registerTool(
         .describe("One line: what the operator reads as the heading, e.g. 'Build failure diagnosed'"),
       body: z.string().trim().min(1).max(REPORT_LIMITS.body)
         .describe(`Markdown: what you found or did, and what the operator should do with it. ${WRITTEN_EXTERNAL_LINK_RULE}`),
+      ...(POST_REPORT_GUIDANCE.brief ? { brief: ReportBriefSchema.describe("What the operator reads first, written by you") } : {}),
       file: z.string().trim().min(1).max(REPORT_LIMITS.path).optional()
         .describe("A checkout-relative .html or .md document to attach. Mission Control keeps a copy, with the files it links to in its own directory."),
       url: z.string().trim().url().max(REPORT_LIMITS.url)

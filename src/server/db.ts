@@ -603,7 +603,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 187: Frozen workflow task attribution, event owners and separate attachment and review rounds.
 // 188: Cost summaries: `usage_ledger.cost_day`, the `cost_*` tables, `spend_shares` and the
 //      triggers that mark them. Created empty; the daemon fills them after startup.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 188;
+// 189: the brief an agent wrote with its report, nullable: an older report is shown as written.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 189;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -7573,6 +7574,8 @@ function migrate(d: DatabaseSync): void {
 
   addColumn(d, "reports", "author_is_reference_name", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "report_mutes", "author_is_reference_name", "INTEGER NOT NULL DEFAULT 0");
+  // Schema 189: the agent's own brief (`ReportBrief`), as JSON. Nullable, no backfill.
+  addColumn(d, "reports", "brief_json", "TEXT");
   // Schema 126: the operator request a report answers, when its session had exactly one open
   // request as it posted (`ReportManager.post`). A bound report stands in for that request's Reply.
   // Nullable, no backfill: a report posted before this binds nothing and never replaces a Reply.

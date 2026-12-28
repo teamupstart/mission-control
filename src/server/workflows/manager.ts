@@ -8,7 +8,7 @@ import { handoffResult, PublishHandoffRetrier, type PublishHandoff, type Publish
 import { WorkflowAttentionProjector } from "./attention-projector.ts";
 import { onUiConfigChanged } from "../ui-config.ts";
 import { WorkflowReader } from "./reader.ts";
-import { ReviewedPullRequestBaseChanged, usesPullRequestPolicy, workflowPreparesPullRequest, WorkflowPullRequestWriting, type ReviewedPullRequest } from "./pull-request-writing.ts";
+import { publicationEndsWorkflow, ReviewedPullRequestBaseChanged, usesPullRequestPolicy, workflowPreparesPullRequest, WorkflowPullRequestWriting, type ReviewedPullRequest } from "./pull-request-writing.ts";
 import {
   postReviewRepairRefusal,
   publishesPostReviewRepairs,
@@ -1242,7 +1242,7 @@ export class WorkflowManager {
           });
         }
         return { baseSha: verdict.baseSha };
-      });
+      }, options.readPostReviewRepairEvidence);
     this.publishHandoffs = new PublishHandoffRetrier(this.store, registry, options.publishOutbox ?? (() => null));
     this.attention = new WorkflowAttentionProjector(registry, this.store, id => {
       const result = this.run(id);
@@ -7372,25 +7372,6 @@ export class WorkflowManager {
   }
 
   /**
-   * Earliest verified PR base SHA recorded when `verifyExistingPullRequest` (branch lookup
-   * or `session_request`) adopted this PR for the current publication delivery.
-   */
-  private adoptionVerifiedBaseSha(runId: string, deliveryId: string, prKey: string): string | null {
-    const events = this.store.listEvents(runId);
-    for (const event of events) {
-      if (event.kind !== "pull_request_adoption_verified") continue;
-      const payload = event.payload;
-      if (!payload || typeof payload !== "object" || Array.isArray(payload)) continue;
-      if (payload.deliveryId === deliveryId
-        && typeof payload.prKey === "string" && payload.prKey.toLowerCase() === prKey.toLowerCase()
-        && typeof payload.baseSha === "string" && FULL_SHA.test(payload.baseSha)) {
-        return payload.baseSha;
-      }
-    }
-    return null;
-  }
-
-  /**
    * Reconcile posted local findings whose exact GitHub thread is confirmed resolved by fresh
    * GitHub proof so human-resolved threads do not block the final gate.
    */
@@ -10044,10 +10025,12 @@ export class WorkflowManager {
       this.setSessionActionWait(attempt.id, "needs_operator", { pickedUpAt }, now);
       return;
     }
-    // A publisher may be idle after reporting a failed evidence upload. A remote
-    // head cannot settle that turn until the session verifies the repair.
+    // A verified final publication survives a session parking on follow-up work. A
+    // poll hint or an unverified adoption cannot release a blocked publication.
+    const finalPublication = snapshot.completion.kind === "pull_request" && publicationEndsWorkflow(resolved.version, attempt.nodeId);
+    const receipt = finalPublication ? this.pullRequestWriting.verifiedAdoption(run.id, delivery.id) : null;
     const publicationHeld = (live: Session) => snapshot.completion.kind === "pull_request"
-      && (hasBlocker(live) || isAwaiting(live, now));
+      && !receipt && (hasBlocker(live) || isAwaiting(live, now));
     if (publicationHeld(session) || !settledIdle(session, now, this.options.resumptionSettleMs ?? WORKFLOW_RESUMPTION_SETTLE_MS)) {
       this.setSessionActionWait(attempt.id, "working", { pickedUpAt }, now);
       return;
@@ -10141,7 +10124,9 @@ export class WorkflowManager {
       proofRetryStartedAt,
       now,
       repository,
-      adoptedPullRequests,
+      adoptedPullRequests: receipt
+        ? adoptedPullRequests.filter(pr => pr.key.toLowerCase() === receipt.prKey.toLowerCase())
+        : adoptedPullRequests,
       capturedHeadOid,
       acceptedContentTreeOid,
       unchangedRepository: publicationProbe?.proof ?? null,
@@ -10259,10 +10244,13 @@ export class WorkflowManager {
     }
     const publication = decision.continuationExpectation;
     let expectation = publication;
+    let warnings = decision.warnings ?? [];
     if (publication.kind === "pull_request") {
       let readback: PullRequestReadbackResult | null;
-      const earliestAdoptionBaseSha = this.adoptionVerifiedBaseSha(run.id, delivery.id, publication.pullRequestKey);
-      if (earliestAdoptionBaseSha && publication.verifiedBaseSha && publication.verifiedBaseSha !== earliestAdoptionBaseSha) {
+      // Branch discovery above can itself have verified this delivery since the sweep began.
+      const adoption = this.pullRequestWriting.verifiedAdoption(run.id, delivery.id, publication.pullRequestKey);
+      const earliestAdoptionBaseSha = adoption?.baseSha;
+      if (!finalPublication && earliestAdoptionBaseSha && publication.verifiedBaseSha && publication.verifiedBaseSha !== earliestAdoptionBaseSha) {
         this.blockSessionAction(attempt.id, "capture_failed", "The pull request base commit changed during publication verification.", now);
         return;
       }
@@ -10273,11 +10261,21 @@ export class WorkflowManager {
           this.blockSessionAction(attempt.id, "capture_failed", "The reviewed checkout had no changes to publish. Capture a fresh review.", now);
           return;
         }
-        readback = reviewed.kind === "reviewed"
-          ? await this.pullRequestWriting.readback(binding, submission, reviewed.scope,
-            publication.pullRequestUrl, publication.expectedHeadOid, publication.acceptedContentTreeOid) : null;
+        if (finalPublication && adoption) {
+          // No later push can change what this delivery published. Never credit the
+          // live head for a historical receipt which only recorded the base.
+          expectation = { ...publication, expectedHeadOid: adoption.headSha, observedAt: adoption.observedAt,
+            verifiedBaseSha: adoption.baseSha };
+          if (publication.expectedHeadOid !== adoption.headSha) warnings = [];
+          readback = null;
+        } else {
+          readback = reviewed.kind === "reviewed"
+            ? await this.pullRequestWriting.readback(binding, submission, reviewed.scope,
+              publication.pullRequestUrl, publication.expectedHeadOid, publication.acceptedContentTreeOid,
+              finalPublication ? anchor.deliveredAt : undefined) : null;
+        }
         if (
-          readback?.kind === "failed"
+          !finalPublication && readback?.kind === "failed"
           && reviewed.kind === "reviewed"
           && repository?.headOid
           && readback.observation?.headOid === repository.headOid
@@ -10376,6 +10374,14 @@ export class WorkflowManager {
         const prBaseSha = getInspectorPr(publication.pullRequestKey)?.reviewedBaseSha ?? null;
         if (prBaseSha && FULL_SHA.test(prBaseSha)) readbackVerifiedBaseSha = prBaseSha;
       }
+      // A creation hook supplies a ledger row, but only a verified tree establishes
+      // publication. Preserve that proof across a restart during continuation capture.
+      if (finalPublication && readback?.kind === "verified" && readback.headTreeOid
+        && readback.headTreeOid === publication.acceptedContentTreeOid && !publication.mergedContentTreeOid) {
+        this.pullRequestWriting.recordAdoption(run.id, delivery.id, publication.pullRequestKey,
+          readbackVerifiedBaseSha, readback.headOid);
+        if (publication.expectedHeadOid && repository?.headOid === readback.headOid) warnings = [];
+      }
       if (readback?.kind === "verified" && readback.headOid !== publication.expectedHeadOid) {
         expectation = {
           ...publication,
@@ -10383,7 +10389,7 @@ export class WorkflowManager {
           ...(readbackVerifiedBaseSha ? { verifiedBaseSha: readbackVerifiedBaseSha } : {}),
           observedAt: readback.observedAt,
         };
-      } else if (readbackVerifiedBaseSha && publication.verifiedBaseSha !== readbackVerifiedBaseSha) {
+      } else if (readback && readbackVerifiedBaseSha && publication.verifiedBaseSha !== readbackVerifiedBaseSha) {
         expectation = { ...publication, verifiedBaseSha: readbackVerifiedBaseSha };
       }
     }
@@ -10391,7 +10397,7 @@ export class WorkflowManager {
       pickedUpAt,
       settledAt: now,
       expectation,
-      warnings: decision.warnings ?? [],
+      warnings,
     }, now);
     this.publishRun(run.id);
     await this.captureSessionActionContinuation(attempt.id, now);
@@ -10766,12 +10772,15 @@ export class WorkflowManager {
       }, Date.now());
       return false;
     }
+    const completedPublication = expectation.kind === "pull_request" && state.deliveryId
+      && publicationEndsWorkflow(version, node.id)
+      && this.pullRequestWriting.verifiedAdoption(child.runId, state.deliveryId, expectation.pullRequestKey);
     const holdCompletion = (): boolean => {
       const live = binding.sessionId ? this.registry.getSession(binding.sessionId) : undefined;
       if (!live) return false;
       const needsOperator = reportBucket(live, this.registry.sessionList()) === "needs-you"
         || this.registry.completionHeldByQuestion(live);
-      if (!needsOperator && !(snapshot.completion.kind === "pull_request" && (hasBlocker(live) || isAwaiting(live)))) return false;
+      if (!needsOperator && !(snapshot.completion.kind === "pull_request" && !completedPublication && (hasBlocker(live) || isAwaiting(live)))) return false;
       const heldAt = Date.now();
       this.setSessionActionWait(attempt.id, needsOperator ? "needs_operator" : "working", {}, heldAt);
       this.store.setRunState(child.runId, "waiting_for_action", "session_action", {
@@ -10782,7 +10791,11 @@ export class WorkflowManager {
       return true;
     };
     if (holdCompletion()) return false;
-    const warnings = validation?.kind === "warning" ? [validation.warning] : [];
+    // The publisher can keep editing after opening the PR. Comparing a later checkout
+    // with a verified publication must not ask the session to run the review again.
+    const laterCheckout = completedPublication && expectation.kind === "pull_request" && capturedHeadOid && capturedCommitTreeOid
+      && capturedHeadOid !== completedPublication.headSha && capturedCommitTreeOid !== expectation.acceptedContentTreeOid;
+    const warnings = validation?.kind === "warning" && !laterCheckout ? [validation.warning] : [];
     const receipts = sessionActionCompleteEdges(version.graph, node.id).map((edge) => ({
       edgeId: edge.id,
       payload: workflowJson({

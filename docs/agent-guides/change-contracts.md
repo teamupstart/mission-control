@@ -1033,7 +1033,13 @@ A SessionAction is a durable side effect, not an evaluator:
   PR's branch with the reviewed one. Use the PR's own `headRefName` to read its push history. Earlier open adoptions use the existing session/checkout checks.
   `Session.prUrl` alone proves nothing. Earlier merged publication follows the stricter
   content proof below.
-- It never talks to a provider. The GitHub Inspector poller is the only thing that does, and
+- When Pull Request leads only to End and the completion policy is `none`, the first
+  `pull_request_adoption_verified` receipt for that delivery and PR pins publication.
+  A later head does not replace the published commit or inherit the earlier review.
+  Older receipts may have only a base SHA. Leave the original head unknown in that case.
+  Without a receipt, require the reviewed tree or proof of its original publication.
+  Inspector gates and downstream work still require their own current proof.
+- The adapter itself never talks to a provider. The GitHub Inspector poller records observations, and
   `inspector_prs.observed_head_sha` / `observed_state` / `head_ref_name` are the durable form
   of what it saw. A second poll loop would double the API cost of every open pull request to
   answer a question the first one already answers.

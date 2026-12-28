@@ -1133,9 +1133,9 @@ branch in the bound checkout's GitHub origin, including PRs opened through GitHu
 The general poller can also prompt a lookup. When multiple open PRs share that branch, the workflow
 continues only if exactly one targets the intended base. Before adopting a discovered PR or a PR the session
 supplies by URL during the publication handoff, the daemon verifies the repository, intended base,
-and reviewed content. If the published commit differs from the bound checkout's HEAD,
-GitHub's tree for the exact PR head must match the reviewed tree, or fresh GitHub proof must verify
-[a repair pushed after review](#repairs-pushed-after-review).
+and reviewed content. A different commit can publish the reviewed tree. If the branch has
+already moved to different content, the workflow checks
+[what was originally published](#repairs-pushed-after-review).
 Transient GitHub failures leave the action waiting for another observation.
 
 **Recheck pull request** appears in **Runs** while the Pull Request action is **Awaiting PR**
@@ -1149,26 +1149,31 @@ publication before the poller fills in the session's PR details. For an already-
 differences between the pushed and checked-out commits can appear as a **PR opened with warning**
 notice. A packaging commit can have a different ID and still contain the reviewed tree.
 
-The adopted attempt keeps waiting if GitHub has yet to return the tree of a moved head,
-a read temporarily fails, or a newer observation contradicts the response.
-A current mismatch blocks the attempt. If the head changes before read-back, the action can
-continue on the new head once GitHub confirms the reviewed tree, or once fresh GitHub proof verifies
-[a repair pushed after review](#repairs-pushed-after-review).
-When the run finishes, **Run this review again** captures the published state for a fresh full
-workflow run.
+While verification is pending, a temporary read failure or conflicting observations leave
+the action waiting. A confirmed mismatch with the intended repository or base blocks the action.
 
 <a id="repairs-pushed-after-review"></a>
-**Repairs pushed after review.** What the action accepts depends on the workflow's completion policy.
+**Repairs pushed after review.** When Pull Request is the final action and no Inspector gate
+follows, the workflow finishes on the verified publication. This applies to built-in and custom
+workflows. If the session, another agent or a contributor pushes more changes, the run keeps
+its original result. A reply to review comments after green CI needs no new workflow round.
+The result covers only the reviewed content.
 
-| Completion policy | Later pushes the action accepts |
+| What follows Pull Request | How later pushes affect the run |
 |---|---|
-| None, such as Bug Fix Review | Repairs of a failed GitHub CI check |
-| `inspector_only`, such as No-Mistakes Review | Repairs of a failed CI check or of a posted Inspector finding |
-| `restart_workflow` | None. Every later change is reviewed again |
+| End, with no completion policy, as in Bug Fix Review | Later pushes are outside the run. The original publication is sufficient. |
+| GitHub Inspector with `inspector_only` | The gate verifies repairs of failed CI checks or posted Inspector findings and waits for all Inspector findings to be addressed and a clean review of the current head. |
+| GitHub Inspector with `restart_workflow` | Changed content needs a fresh review. The Inspector gate still has to pass. |
 
-The first push must match the reviewed tree and each later push must be attributable, by the rules in
-[Completion and status](inspector-and-shipping.md#completion-and-status). Reviewers have not seen an
-accepted repair. A refused push blocks the action, and the block says which push was not accepted and why.
+Mission Control saves the verified PR and original commit for the action. If it first discovers
+the PR after a push, it checks GitHub's branch history and the original commit's tree. An
+unrelated PR or an unreviewed initial publication cannot satisfy the action. A later push
+doesn't need a failed check or review comment to explain it.
+
+A Pull Request action with more workflow nodes downstream still verifies the head those nodes
+will consume. Without Inspector, only a proven failed-CI repair can replace the reviewed tree
+there. For Inspector's attribution rules see
+[Completion and status](inspector-and-shipping.md#completion-and-status).
 
 **Downgrade compatibility:** the no-change result stores a `no_change` expectation that older
 builds cannot read. Keep a build that supports this result when inspecting or resuming those
@@ -3800,7 +3805,7 @@ follows it. An unclear instruction judged while a newer one was already waiting 
 nothing either.
 
 Without an Inspector head, the published head comes from the completed Pull Request action.
-Successful publication read-back can record a later commit with the reviewed tree.
+A final action keeps the first verified publication even when the branch moves before the session settles.
 For older reviews without scoped read-back, the action records the head available in the adoption ledger, which can
 still be missing or refer to the previous push when Foreman claims the author's next idle. Before
 such a claim, the daemon requires the checkout to still be at the exact commit the publication's

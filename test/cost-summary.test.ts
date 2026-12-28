@@ -295,6 +295,12 @@ test("a conversation given a second task the same day charges each task for its 
     { pr: prKey(1), part: "foreman", link: "exact", usd: 1 },
     { pr: prKey(2), part: "coding", link: "exact", usd: 5 },
   ]);
+
+  // A charge whose time moves past the change of task, within the day, moves with it.
+  db.prepare("UPDATE usage_ledger SET ts = ? WHERE cost_usd = 10").run(NOON + 2 * hour);
+  await settle(db);
+  assertSummaryMatchesLedger(db);
+  assert.deepEqual(paid(db).filter(({ part }) => part === "coding").map(({ pr, usd }) => [pr, usd]), [[prKey(1), 5], [prKey(2), 15]]);
 });
 
 test("a conversation with no task that opens two pull requests in a day pays for each from the work before it", async () => {

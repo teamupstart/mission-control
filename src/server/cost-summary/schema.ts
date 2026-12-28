@@ -199,8 +199,9 @@ function onChange(name: string, table: string, columns: readonly string[], when:
 }
 
 // `cost_day` is set here rather than by the five ledger writers, so a sixth cannot forget it.
-const LEDGER_AMOUNTS = [
-  "cost_usd", "cost_known", "cost_basis", "input", "output", "reasoning_output", "cache_read", "cache_write",
+// `ts` counts even within one day, because it decides which task a charge belongs to.
+const LEDGER_COLUMNS = [
+  "ts", "cost_usd", "cost_known", "cost_basis", "input", "output", "reasoning_output", "cache_read", "cache_write",
   "agent", "model_id", "effort", "effort_source", "session_id", "cost_day",
 ];
 
@@ -215,7 +216,7 @@ function ledgerTriggers(): string {
       WHEN NEW.ts <> OLD.ts AND OLD.cost_day IS NOT NULL BEGIN
       UPDATE usage_ledger SET cost_day = ${costDaySql("NEW.ts")} WHERE id = NEW.id;
     END;
-    ${onChange("cost_ledger_changed", "usage_ledger", LEDGER_AMOUNTS, "NEW.cost_day IS NOT NULL AND ",
+    ${onChange("cost_ledger_changed", "usage_ledger", LEDGER_COLUMNS, "NEW.cost_day IS NOT NULL AND ",
       markDays(day("NEW")) + markDays(`${day("OLD")} AND OLD.cost_day <> NEW.cost_day`))}
     -- A headless run also exports the session copy of its own spend. Whichever lands second,
     -- the copy's days have to be worked out again without it.

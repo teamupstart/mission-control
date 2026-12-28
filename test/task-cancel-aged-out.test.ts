@@ -68,7 +68,7 @@ function buildHarness(archives?: TaskArchiveGate) {
     };
     upsertTask(row);
     assert.equal(registry.getTask(id), undefined, "fixture task must be outside the live Registry");
-    assert.equal(getTask(id)?.status, "failed", "fixture task must exist in durable SQLite");
+    assert.equal(getTask(id)?.status, row.status, "fixture task must exist in durable SQLite");
     return row;
   }
 
@@ -302,4 +302,62 @@ test("cancelReserved re-reads durable SQLite changes landed during async awaits 
   const saved = getTask(task.id);
   assert.equal(saved?.status, "cancelled");
   assert.deepEqual(saved?.labels, ["kept-during-cancel"]);
+});
+
+test("cancel refuses both in-memory and aged-out done tasks with 409 without overwriting their status", async (t) => {
+  const h = buildHarness();
+  t.after(() => h.workflows.stop());
+
+  const liveDoneSeed = h.tasks.create({
+    repoRoot,
+    title: "Live done task",
+    intent: "Shipped recently",
+    kind: "ship",
+    agent: "claude",
+    backlog: true,
+  });
+  const liveDone: Task = {
+    ...getTask(liveDoneSeed.id)!,
+    status: "done",
+    outcome: "merged PR #100",
+    completedAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+  };
+  h.registry.upsertTask(liveDone);
+  assert.ok(h.registry.getTask(liveDone.id), "live done task is held in Registry");
+
+  const agedDone = h.seedAgedOutFailedTask({
+    title: "Aged out done task",
+    status: "done",
+    error: null,
+    outcome: "merged PR #42",
+    completedAt: 1_600_000_000_000,
+    updatedAt: 1_600_000_000_000,
+  });
+
+  for (const doneTask of [liveDone, agedDone]) {
+    const before = getTask(doneTask.id);
+    const mcpRes = await h.app.request("/mcp/tasks/cancel", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-harness-token": h.token },
+      body: JSON.stringify({ taskId: doneTask.id }),
+    });
+    assert.equal(mcpRes.status, 409);
+    assert.deepEqual(await mcpRes.json(), {
+      ok: false,
+      error: "task is done and cannot be cancelled",
+    });
+
+    const dashRes = await h.app.request(`/api/tasks/${doneTask.id}/cancel`, {
+      method: "POST",
+      headers: dashboardHeaders,
+    });
+    assert.equal(dashRes.status, 409);
+    assert.deepEqual(await dashRes.json(), {
+      ok: false,
+      error: "task is done and cannot be cancelled",
+    });
+
+    assert.deepEqual(getTask(doneTask.id), before, "refused cancel leaves done task untouched");
+  }
 });

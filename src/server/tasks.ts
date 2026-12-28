@@ -6967,6 +6967,9 @@ export class TaskManager {
     // after it ages out, through the same reservation and archive checks as live tasks.
     const t = this.registry.getTask(id) ?? getDurableTask(id);
     if (!t) return { ok: false, error: "no such task" };
+    if (t.status === "done") {
+      return { ok: false, error: "task is done and cannot be cancelled" };
+    }
     if (isTaskSourceCloseInFlight(id)) {
       return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
     }
@@ -6998,6 +7001,10 @@ export class TaskManager {
 
   /** `cancel`'s body, once the cleanup reservation is held. */
   private async cancelReserved(id: string, t: Task): Promise<Ok> {
+    const latest = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
+    if (latest.status === "done") {
+      return { ok: false, error: "task is done and cannot be cancelled" };
+    }
     if (isTaskSourceCloseInFlight(id)) {
       return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
     }

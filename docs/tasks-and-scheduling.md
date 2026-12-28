@@ -16,7 +16,8 @@ The MCP `cancel_task` tool posts a validated task id to the token-guarded `/mcp/
 route and delegates to `TaskManager.cancel`, the dashboard's cancellation owner. Both can
 cancel tasks without a session id, including stranded `running` rows and saved tasks that have
 aged out of the live Registry, through the same cleanup reservation, archive, and resource
-checks as live tasks. It stops task-launched agents, preserves archives, and cleans up owned
+checks as live tasks. Completed (`done`) tasks are refused with HTTP 409 so shipped history
+cannot be rewritten as cancelled. It stops task-launched agents, preserves archives, and cleans up owned
 resources; assigned tasks do not kill an existing operator session. A cleanup refusal returns
 an error (HTTP 409 on both `/mcp/tasks/cancel` and `/api/tasks/:id/cancel`) and keeps remaining
 resources tracked. Cancellation retains the task record, which can then be removed with

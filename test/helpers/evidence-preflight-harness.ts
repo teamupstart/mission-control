@@ -256,6 +256,7 @@ export async function harness(
         session: { agent: "claude" as const, name: id, cwd: repositoryRoot, branch: "feature" },
         evidence: {
           headSha: syntheticHead(),
+          contentTreeOid: "a".repeat(40),
           diffFingerprint: "diff",
           diff: "patch",
           diffTruncated: false,

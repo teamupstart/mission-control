@@ -866,8 +866,7 @@ for (const kind of ["stacked", "non-stacked"] as const) {
     changeWriting("## Instructions used at review");
     t.after(() => { preview(false); changeWriting(null); });
     const readback = fakeGithubReadback(t);
-    const h = await harness(`verify-existing-pr-${kind}`, { checkout, pullRequest: true });
-    h.captureHead.sha = head;
+    const h = await harness(`verify-existing-pr-${kind}`, { checkout, repositoryHeadOid: head, pullRequest: true });
     h.contentTree.oid = git("rev-parse", "HEAD^{tree}");
     const fixture = await prCreationFixture(h.registry, checkout, { workflows: h.manager, port });
     t.after(async () => { await fixture.close(); await h.stop(); });

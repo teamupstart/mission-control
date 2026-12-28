@@ -4525,8 +4525,10 @@ finding outside the new diff requires an audited read of its file or confirmatio
 exact path is absent from the submitted worktree.
 
 The defaults in **Library > Commands > Local Inspector** are **Major and above**, **10 executions
-per run**, a **20-minute timeout** and **Block for operator action** on exhaustion. Lower-severity
-findings are advisory. Blocking findings return a repair packet to the session. The session can
+per reviewed checkout**, a **20-minute timeout** and **Block for operator action** on exhaustion.
+A repair that changes HEAD or the working tree gets a fresh allowance. The reviewer still
+checks unresolved findings from the same attachment, including findings outside the new diff.
+Lower-severity findings are advisory. Blocking findings return a repair packet to the session. The session can
 repair and resubmit before the workflow opens a pull request or runs CI. The workflow's repair
 limit applies to those rounds. A repository review spends an execution once its provider
 returns a response, even if the stage then rejects that response: a malformed verdict, a verdict

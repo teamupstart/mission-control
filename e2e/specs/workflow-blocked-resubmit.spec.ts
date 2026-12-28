@@ -228,6 +228,8 @@ test("the Line resubmits a reattached review on the same head", async ({ dashboa
   await expect(change).toContainText("via API");
   await expect(change).toContainText("Fresh review required");
   await shoot(dashboard.locator(".wf-run-timeline"), "04-ownership");
+  await change.getByText(/^Session · /).hover();
+  await expect(dashboard.locator(".tooltip")).toHaveText(sessionId);
 
   await expect(dashboard.locator("header.wf-run-head")).toContainText("will not restart automatically");
   await dashboard.goto(daemon.baseURL + "/#/fleet");

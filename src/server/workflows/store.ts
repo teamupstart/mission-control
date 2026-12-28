@@ -11992,16 +11992,20 @@ export class WorkflowStore {
     ).all(submissionId) as unknown[]).map(parseWorkflowNodeAttemptRow);
   }
 
-  /** Newest first. For Local Inspector, exclude uncharged attempts interrupted before review. */
+  /** Local Inspector needs outstanding findings to verify a repair, even outside
+   * the new diff. Only that history follows the attachment. Execution allowances
+   * and reusable results still start at the current checkout's review round. */
   listCheckAttemptsWithExecutionClaim(runId: string, nodeId: string, slot: WorkflowCheckSlot, minimumRound = 0): WorkflowNodeAttempt[] {
     return (this.db.prepare(
       `SELECT a.* FROM workflow_node_attempts a
          JOIN workflow_submissions s ON s.id = a.submission_id
+         JOIN workflow_runs r ON r.id = s.run_id
         WHERE s.run_id = ? AND a.node_id = ? AND a.check_run_slot = ?
           AND s.round >= ?
+          AND s.round >= CASE WHEN a.check_run_slot='inspector' THEN r.attachment_start_round ELSE r.review_start_round END
           AND (a.check_run_slot <> 'inspector' OR ${countedCheckRun})
         ORDER BY s.round DESC, s.segment DESC, a.created_at DESC, a.attempt DESC`,
-    ).all(runId, nodeId, slot, Math.max(minimumRound, this.reviewStartRound(runId))) as unknown[]).map(parseWorkflowNodeAttemptRow);
+    ).all(runId, nodeId, slot, minimumRound) as unknown[]).map(parseWorkflowNodeAttemptRow);
   }
 
   /** Every attempt for a run in the same evidence and attempt order as per-submission reads. */
@@ -13963,12 +13967,14 @@ export class WorkflowStore {
           return parsed;
         }
       }
+      // Audit events can outlive the run or binding. Preserve the event with an
+      // unknown owner when there is no session to attribute it to.
       const result = this.db.prepare(
         `INSERT INTO workflow_events (event_id, run_id, ts, event_kind, payload_json, owner_session_id, owner_session_name)
-         SELECT ?, r.id, ?, ?, ?, COALESCE(b.session_id,b.last_session_id), b.session_name
-         FROM workflow_runs r JOIN workflow_bindings b ON b.id=r.binding_id WHERE r.id=?`,
+         SELECT ?, event.run_id, ?, ?, ?, COALESCE(b.session_id,b.last_session_id), b.session_name
+         FROM (SELECT ? AS run_id) event LEFT JOIN workflow_runs r ON r.id=event.run_id
+         LEFT JOIN workflow_bindings b ON b.id=r.binding_id`,
       ).run(eventId ?? null, now, kind, payloadJson, runId);
-      if (!result.changes) throw new Error("Workflow event has no owning run");
       const row = this.db.prepare(`SELECT * FROM workflow_events WHERE id = ?`).get(Number(result.lastInsertRowid));
       workflowLog("info", { run: runId, event: kind });
       return parseWorkflowEventRow(row);

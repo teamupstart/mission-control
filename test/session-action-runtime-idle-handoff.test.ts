@@ -252,7 +252,8 @@ for (const [index, next] of INSPECTOR_REPAIR_CASES.entries()) {
         }
         // A report present in the checkout and not set aside is work left to publish.
         const unpublished = retainsReport && !localArtifacts.some(artifact => artifact.path === reportPath) ? [reportPath] : [];
-        const read = { treeOid: h.contentTree.oid, headOid: h.full(h.head.sha), publicationTreeOid: h.contentTree.oid, unpublishedPaths: unpublished };
+        const read = { treeOid: retainsReport ? h.full("tree-with-report") : h.contentTree.oid,
+          headOid: h.full(h.head.sha), publicationTreeOid: h.contentTree.oid, unpublishedPaths: unpublished };
         // The checkout matched when read and was edited before the claim could spend it.
         if (editDuringRead) h.contentTree.oid = h.full("edited-during-claim");
         return read;
@@ -273,6 +274,9 @@ for (const [index, next] of INSPECTOR_REPAIR_CASES.entries()) {
         h.registry.recordWorktreeHeads(new Map([["/repo", h.full("primary")], [sibling, base]]));
       }
       const { runId, reviewed, retained, terminal } = await reachCleanInspectorOnlyRepair(h, number);
+      assert.deepEqual(checkoutReads, ["/repo"], "the PR prompt must verify the original checkout before delivery");
+      assert.deepEqual(artifactsRead, [[]], "the delivery guard compares the complete reviewed tree");
+      checkoutReads.length = artifactsRead.length = 0;
 
       // The daemon restarts before the author's final idle.
       await h.restartWorkflowManager();

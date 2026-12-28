@@ -4835,9 +4835,9 @@ export function WorkflowRunView({
                       <time>{when(event.timestamp)}</time>
                       <strong>{line.title}</strong>
                       {line.detail && <span>{line.detail}</span>}
-                      {event.owner && <span title={event.owner.sessionId}>
-                        Session · {event.owner.name} ({event.owner.sessionId.slice(0, 12)})
-                      </span>}
+                      {event.owner && <Tooltip label={event.owner.sessionId}>
+                        <span>Session · {event.owner.name} ({event.owner.sessionId.slice(0, 12)})</span>
+                      </Tooltip>}
                     </li>
                   );
                 })}

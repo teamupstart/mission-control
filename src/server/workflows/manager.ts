@@ -3401,7 +3401,9 @@ export class WorkflowManager {
     if (this.pendingLiveHandoff(binding)) {
       return { ok: false, reason: "unsupported_mode", message: EXTERNAL_MANUAL_ROUND_REFUSAL };
     }
-    if (binding.state === "active" && binding.sessionId) {
+    // Continue in terminal temporarily clears the task's session. Its reservation
+    // can wait for the verified transfer, but capture must check the settled owner.
+    if (binding.state === "active" && binding.sessionId && !transferProtectsBinding(binding)) {
       const refusal = this.store.bindingOwnerRefusal(binding, binding.sessionId, binding.noteKey);
       if (refusal) return { ok: false, reason: "incompatible_session", message: refusal };
     }
@@ -12109,6 +12111,12 @@ export class WorkflowManager {
           current: this.presentRun(this.store.getRun(run.id)),
         };
       }
+      const checkCaptureOwner = () => {
+        if (!binding.sessionId || (!binding.ownerTaskId && !binding.ownerWorkUnitId)) return;
+        const refusal = this.store.bindingOwnerRefusal(binding, binding.sessionId, binding.noteKey);
+        if (refusal) throw new Error(refusal);
+      };
+      checkCaptureOwner();
       // The row, not the caller's copy. A repair round is captured from a run object the
       // caller resolved some time ago, and the frozen intent is read here rather than passed
       // in so a resumed capture and a first one review against the same ask.
@@ -12354,10 +12362,7 @@ export class WorkflowManager {
       // Git and compaction both yield. A denial must survive a lost response before
       // either a restore checkpoint or an accepted capture can become durable.
       const recheckLiveCapture = () => {
-        if (binding.sessionId && (binding.ownerTaskId || binding.ownerWorkUnitId)) {
-          const refusal = this.store.bindingOwnerRefusal(binding, binding.sessionId, binding.noteKey);
-          if (refusal) throw new Error(refusal);
-        }
+        checkCaptureOwner();
         if (!expectation || binding.deliveryMode !== "live") return null;
         const denied = this.externalCaptureBlock(binding);
         if (!denied) return null;

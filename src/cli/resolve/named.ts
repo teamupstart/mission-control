@@ -6,6 +6,8 @@ import {
   type CatalogByName,
   type CatalogName,
 } from "../../shared/home-dispatch-catalog.ts";
+import { HARNESS_FAMILY_MODEL_CHOICES } from "../../shared/model.ts";
+import type { AgentType } from "../../shared/types.ts";
 import type { CliIo } from "../commands/types.ts";
 import { readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { matchChoice, type Choice } from "../present/choices.ts";
@@ -86,18 +88,27 @@ export async function resolveProvider(io: Pick<CliIo, "env" | "fetch" | "cwd">, 
  * A model of the chosen provider. A model that exists but belongs to another provider is refused
  * with the provider it belongs to, so a pairing that can never run is never sent to the daemon.
  */
-export async function resolveModel(io: Pick<CliIo, "env" | "fetch" | "cwd">, input: string, provider: string): Promise<Named<Choice>> {
+export async function resolveModel(
+  io: Pick<CliIo, "env" | "fetch" | "cwd">,
+  input: string,
+  provider: string,
+  options: { allowFamilyAliases?: boolean } = {},
+): Promise<Named<Choice>> {
   const catalog = await readCatalog(io, "models");
   if (!catalog.ok) return catalog;
   const owner = catalog.value.providers.find((p) => p.slug === provider);
   if (!owner) return { ok: false, message: `unknown provider ${provider}. Run \`mctl get models\` to list them.`, code: 2 };
-  const own: Choice[] = owner.models.map((m) => ({ slug: m.slug, label: m.name }));
+  const familyChoices = (slug: string): Choice[] => options.allowFamilyAliases
+    ? (HARNESS_FAMILY_MODEL_CHOICES[slug as AgentType] ?? []).map((choice) => ({ slug: choice.id, label: choice.label }))
+    : [];
+  const own: Choice[] = [...familyChoices(owner.slug), ...owner.models.map((m) => ({ slug: m.slug, label: m.name }))];
   const found = matchChoice("model", input, own);
   if (found.ok) return { ok: true, value: found.choice };
   const wanted = input.trim().toLowerCase();
   for (const other of catalog.value.providers) {
     if (other.slug === provider) continue;
-    const there = other.models.find((m) => m.slug.toLowerCase() === wanted || m.name.toLowerCase() === wanted);
+    const otherChoices = [...familyChoices(other.slug), ...other.models.map((m) => ({ slug: m.slug, label: m.name }))];
+    const there = otherChoices.find((m) => m.slug.toLowerCase() === wanted || m.label.toLowerCase() === wanted);
     if (there) {
       return {
         ok: false,

@@ -193,7 +193,7 @@ test("Copilot is the one system resident, and only a builtin id with the system 
   );
   // An operator profile carrying the mark is not a system resident: the id must be a builtin's.
   assert.equal(isSystemResident({ id: "operator-profile", settings: copilot.settings }), false);
-  assert.equal(copilot.settings.execution.model, "claude-sonnet-5-5");
+  assert.equal(copilot.settings.execution.model, "sonnet");
   assert.equal(copilot.settings.execution.effort, "medium");
   assert.equal(copilot.settings.loop.spendCapUsd, 10);
   assert.equal(copilot.settings.mcp.inheritDefaults, false);

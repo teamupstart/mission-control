@@ -142,10 +142,34 @@ const USAGE_LIMIT_TURN = "E2E_CLAUDE_USAGE_LIMIT";
 const USAGE_LIMIT_ERROR = "You've hit your weekly limit · resets Dec 17 at 3am (America/New_York)";
 let usageLimitReached = false;
 
-// An explicit dispatch model is echoed by the real CLI's init frame. Keep the mock label
-// for default launches, but preserve a pinned model so browser specs can exercise the
-// production model-metadata resolver rather than a browser-side stub.
-let MODEL = argvValue("--model") ?? "claude-e2e-mock";
+function claudeFamilyAliases() {
+  const defaults = {
+    fable: "claude-fable-5-1",
+    opus: "claude-opus-5-6",
+    sonnet: "claude-sonnet-5-6",
+    haiku: "claude-haiku-5-5",
+  };
+  const file = process.env.MC_E2E_RECORD_DIR
+    ? join(process.env.MC_E2E_RECORD_DIR, "claude-family-models.json")
+    : null;
+  if (file && existsSync(file)) {
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      if (parsed && typeof parsed === "object") return { ...defaults, ...parsed };
+    } catch { /* ignore malformed override */ }
+  }
+  return defaults;
+}
+
+function resolveRequestedModel(requested) {
+  if (!requested) return "claude-e2e-mock";
+  const aliases = claudeFamilyAliases();
+  return aliases[requested.toLowerCase()] ?? requested;
+}
+
+// An explicit dispatch model is echoed by the real CLI's init frame. Family aliases resolve
+// to the latest model of that family, matching the real Claude CLI.
+let MODEL = resolveRequestedModel(argvValue("--model"));
 let turnModel = MODEL;
 
 /**
@@ -2042,7 +2066,7 @@ function contextUsage() {
   const used = 7_000 + connectors;
   const normalized = (name) => name.replace(/[^a-zA-Z0-9_-]/g, "_");
   return {
-    model: argvValue("--model") ?? "claude-sonnet-5-5",
+    model: argvValue("--model") ? MODEL : "claude-sonnet-5-5",
     maxTokens: CONTEXT_LIMIT_TOKENS,
     rawMaxTokens: CONTEXT_LIMIT_TOKENS,
     totalTokens: used,
@@ -2898,17 +2922,29 @@ rl.on("line", (line) => {
           JSON.stringify({ cwd: process.cwd(), appendSystemPrompt: frame.request.appendSystemPrompt ?? null }, null, 2),
         );
       }
+      const customFamilyFile = process.env.MC_E2E_RECORD_DIR
+        ? join(process.env.MC_E2E_RECORD_DIR, "claude-family-models.json")
+        : null;
+      const customAliases = customFamilyFile && existsSync(customFamilyFile) ? claudeFamilyAliases() : null;
       ok(frame.request_id, {
         commands: [], agents: [], output_style: "default", available_output_styles: [],
         account: {},
-        models: [
-          { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default (recommended)", description: "Account default" },
-          { value: "fable", resolvedModel: "claude-fable-5-1", displayName: "Fable 5.1", description: "Most capable", supportsEffort: true },
-          { value: "opus", resolvedModel: "claude-opus-5-5", displayName: "Opus 5.5", description: "Newest Opus", supportsEffort: true },
-          { value: "claude-opus-5", resolvedModel: "claude-opus-5", displayName: "Opus 5", description: "Previous Opus", supportsEffort: true },
-          { value: "sonnet", resolvedModel: "claude-sonnet-5", displayName: "Sonnet 5", description: "Sonnet", supportsEffort: true },
-          { value: "opusplan", resolvedModel: "claude-sonnet-5", displayName: "Opus Plan Mode", description: "Mode, not a model" },
-        ],
+        models: customAliases
+          ? [
+              { value: "default", resolvedModel: customAliases.opus, displayName: "Default (recommended)", description: "Account default" },
+              { value: "fable", resolvedModel: customAliases.fable, description: "Most capable", supportsEffort: true },
+              { value: "opus", resolvedModel: customAliases.opus, description: "Newest Opus", supportsEffort: true },
+              { value: "sonnet", resolvedModel: customAliases.sonnet, description: "Sonnet", supportsEffort: true },
+              { value: "haiku", resolvedModel: customAliases.haiku, description: "Fastest", supportsEffort: true },
+            ]
+          : [
+              { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default (recommended)", description: "Account default" },
+              { value: "fable", resolvedModel: "claude-fable-5-1", displayName: "Fable 5.1", description: "Most capable", supportsEffort: true },
+              { value: "opus", resolvedModel: "claude-opus-5-5", displayName: "Opus 5.5", description: "Newest Opus", supportsEffort: true },
+              { value: "claude-opus-5", resolvedModel: "claude-opus-5", displayName: "Opus 5", description: "Previous Opus", supportsEffort: true },
+              { value: "sonnet", resolvedModel: "claude-sonnet-5", displayName: "Sonnet 5", description: "Sonnet", supportsEffort: true },
+              { value: "opusplan", resolvedModel: "claude-sonnet-5", displayName: "Opus Plan Mode", description: "Mode, not a model" },
+            ],
       });
       return;
     }

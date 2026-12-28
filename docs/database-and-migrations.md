@@ -571,7 +571,8 @@ attempts keep a null classification and existing disabled-member records remain 
 Schema version 186 records what each charge was for. It adds nullable `usage_ledger.effort` and
 `usage_ledger.effort_source`, nullable `usage_sources.effort` (the effort a rollout reader last
 saw, so a resumed read keeps it), and the `spend_context` table. Existing rows keep empty effort
-columns, which means the level was not recorded.
+columns, which means the level was not recorded. When one charge bills several models, only the
+model that was asked for carries the effort, because nothing reports a level for a helper model.
 
 `spend_context` holds one row per automation run, keyed by `(role, run_id)`, the same pair as the
 run's `usage_ledger.note_key` and `window_end_ns`. `link` is `exact` when the caller stated the

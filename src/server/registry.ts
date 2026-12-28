@@ -8716,6 +8716,7 @@ export class Registry extends EventEmitter {
       models: usage.models,
       quotaOnly: usage.quotaOnly,
       effort: s.meta?.thinkingLevel ?? null,
+      effortModel: s.meta?.modelId ?? null,
       snapshot,
     });
     // The third canonical writer, observed on the same terms as the other two: AFTER the

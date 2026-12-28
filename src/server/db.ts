@@ -244,7 +244,7 @@ import { parseLaunchFailure, PendingTerminalLaunchSchema, type PendingTerminalLa
 import { parseTaskHibernation } from "@shared/hibernation.ts";
 import { TASK_AUTOMATIC_CLEANUP_DETAIL_LIMIT } from "@shared/types.ts";
 import type { GoalRecentPrompt, ThinkingLevel } from "@shared/types.ts";
-import type { LlmSpendContext } from "@shared/llm-spend.ts";
+import { isAskedModel, type LlmSpendContext } from "@shared/llm-spend.ts";
 import { parseStackObservation, type StackObservation } from "@shared/stacking.ts";
 import { noteAchievementActivity } from "./achievements/activity.ts";
 import { noteWorkEpisodeMerged } from "./outcome-ledger/merge-signal.ts";
@@ -19732,10 +19732,12 @@ export function recordAutomationUsage(input: {
      VALUES (?, NULL, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'automation', 'report')
      ON CONFLICT(note_key, model_id, query_source, window_end_ns) DO NOTHING`,
   );
-  const { effort = null, ...links } = input.context ?? {};
+  const { effort: asked, effortModel, ...links } = input.context ?? {};
   try {
     d.exec("BEGIN IMMEDIATE;");
     for (const m of input.models) {
+      // A run billed to one model ran at the level asked, whatever name served it.
+      const effort = asked && (input.models.length === 1 || isAskedModel(m.modelId, effortModel)) ? asked : null;
       insert.run(
         input.role,
         input.agent,
@@ -19771,7 +19773,7 @@ export type SpendContextLink = "exact" | "matched";
  * Store what a headless run was for, inside the caller's transaction. First write wins.
  * Returns false when the run already had a context or there was nothing to say.
  */
-export function insertSpendContext(input: Omit<LlmSpendContext, "effort"> & {
+export function insertSpendContext(input: Omit<LlmSpendContext, "effort" | "effortModel"> & {
   role: string;
   runId: string;
   link: SpendContextLink;
@@ -19828,8 +19830,9 @@ export function recordDriverSessionUsage(input: {
   turnId: string;
   ts: number;
   quotaOnly?: boolean;
-  /** The session's effort when the turn reported. */
+  /** The session's effort when the turn reported, and the only model it applied to. */
   effort?: ThinkingLevel | null;
+  effortModel?: string | null;
   snapshot?: { usage: SdkUsage; resumed: boolean };
   models: readonly {
     modelId: string;
@@ -19897,6 +19900,7 @@ export function recordDriverSessionUsage(input: {
     for (const m of models) {
       // A provider's own figure wins; otherwise a driver's own valuation is api-equivalent.
       const estimated = m.reportedCostUsd === null ? m.apiEquivalent ?? null : null;
+      const effort = input.effort && isAskedModel(m.modelId, input.effortModel) ? input.effort : null;
       insert.run(
         input.noteKey,
         input.sessionId,
@@ -19913,8 +19917,8 @@ export function recordDriverSessionUsage(input: {
         m.reasoningOutput,
         m.cacheRead,
         m.cacheWrite,
-        input.effort ?? null,
-        input.effort ? RECORDED_EFFORT : null,
+        effort,
+        effort ? RECORDED_EFFORT : null,
       );
     }
     if (input.snapshot) {

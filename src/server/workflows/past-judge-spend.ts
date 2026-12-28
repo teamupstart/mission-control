@@ -128,9 +128,13 @@ function unclaimedCalls(db: DatabaseSync, from: number, to: number): PastCall[] 
         c.runner_id AS runner, c.model_id AS model, c.finished_at AS finishedAt, s.round,
         json_extract(a.persona_snapshot_json, '$.sourcePersonaId') AS judgeKey,
         json_extract(a.persona_snapshot_json, '$.name') AS judgeName,
-        -- Only the accepted call of a finished review gave a verdict. A judge skipped at its
-        -- repair limit is routed as a pass and keeps what it really said beside it.
-        CASE WHEN c.state = 'succeeded' AND a.state = 'completed'
+        -- Only the accepted call of a finished review gave a verdict, and that is its last:
+        -- a call succeeds when it answers, even if its answer was then turned down. A judge
+        -- skipped at its repair limit is routed as a pass and keeps what it really said beside it.
+        CASE WHEN c.state = 'succeeded' AND a.state = 'completed' AND NOT EXISTS (
+            SELECT 1 FROM workflow_llm_calls later WHERE later.submission_id = c.submission_id
+              AND later.purpose = c.purpose AND later.node_attempt_id = c.node_attempt_id
+              AND later.attempt > c.attempt)
           THEN COALESCE(json_extract(a.output_json, '$.originalVerdict.verdict'),
             json_extract(a.verdict_json, '$.verdict')) END AS verdict
       FROM workflow_llm_calls c

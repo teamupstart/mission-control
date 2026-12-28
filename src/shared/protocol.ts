@@ -6429,6 +6429,7 @@ const SpendContextSchema = z.object({
   judgeName: spendLink,
   job: spendLink,
   effort: EffortLevelSchema.optional().catch(undefined),
+  effortModel: spendLink,
   callId: spendLink,
 } satisfies Record<keyof LlmSpendContext, z.ZodType>);
 

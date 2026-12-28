@@ -269,6 +269,25 @@ test("only an accepted past call carries a verdict, and a skipped judge keeps it
   ]);
 });
 
+test("two answered calls in one past review put its verdict on the last", async () => {
+  const past = pastWorkflow("past-two-answers");
+  const { attemptId } = past.review(PAST + 1, { verdict: fail });
+  past.store.insertLlmCall({
+    id: "accepted", runId: "run-past-two-answers", submissionId: "submission-past-two-answers", nodeAttemptId: attemptId,
+    purpose: "persona_review", runner: "claude", model: "claude-opus-5",
+    attempt: 2, state: "running", startedAt: PAST + 900, finishedAt: null, durationMs: null,
+    inputBytes: 1, outputBytes: 0, costUsd: null, errorCode: null,
+  });
+  past.store.finishLlmCall("accepted", "succeeded", 1, null, PAST + 1_001);
+  pastCharge("a-turned-down", PAST);
+  pastCharge("b-accepted", PAST + 1_000);
+  await matchPastJudgeSpend(past.store);
+  assert.deepEqual(contexts().map(({ run_id, attempt_id, verdict }) => ({ run_id, attempt_id, verdict })), [
+    { run_id: "a-turned-down", attempt_id: attemptId, verdict: null },
+    { run_id: "b-accepted", attempt_id: attemptId, verdict: "fail" },
+  ]);
+});
+
 test("matching resumes from its cursor, and a second pass writes nothing", async () => {
   const past = pastWorkflow("past-resume");
   // More than one batch, so the cursor is saved part way.

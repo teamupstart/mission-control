@@ -616,7 +616,7 @@ export function reportRepositorySpend(
   role: LlmSpendRole = "inspector:review",
   spendContext?: LlmSpendContext,
 ) {
-  const context = spendContextOf({ spendContext, effort: execution.effort });
+  const context = spendContextOf({ spendContext, effort: execution.effort, model: execution.model });
   const { usage, providerRunId } = result;
   if (!usage) return;
   if (execution.provider === "gemini") {

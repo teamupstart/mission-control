@@ -170,7 +170,7 @@ test("a driver's attributed turn is spent, and spent exactly once", () => {
   assert.equal(cost.output, 800);
 });
 
-test("a driver's turn is recorded with the effort it ran at", () => {
+test("a driver's turn records its effort on the session's own model and not on a helper's", () => {
   const registry = new Registry();
   const id = `${SDK_SESSION_ID_PREFIX}77777777-7777-4777-8777-777777777777`;
   registry.registerSdkSession({ id, agent: "claude", name: "embedded", cwd: "/repo" });
@@ -180,10 +180,17 @@ test("a driver's turn is recorded with the effort it ran at", () => {
   });
   registry.applyDriverEvent(id, {
     ...TURN_DONE,
-    usage: { ...TURN_DONE.usage!, turnId: "77777777-7777-4777-8777-777777777778" },
+    usage: {
+      ...TURN_DONE.usage!, turnId: "77777777-7777-4777-8777-777777777778",
+      models: [...TURN_DONE.usage!.models!, { ...TURN_DONE.usage!.models![0]!, modelId: "claude-haiku-4-5-20251001" }],
+    },
   });
-  const row = openDb().prepare("SELECT effort, effort_source FROM usage_ledger WHERE note_key = ?").get("agent-effort");
-  assert.deepEqual({ ...row }, { effort: "high", effort_source: "recorded" });
+  const rows = openDb().prepare("SELECT model_id, effort, effort_source FROM usage_ledger WHERE note_key = ? ORDER BY model_id")
+    .all("agent-effort").map((row) => ({ ...row }));
+  assert.deepEqual(rows, [
+    { model_id: "claude-haiku-4-5-20251001", effort: null, effort_source: null },
+    { model_id: "claude-opus-4-8[1m]", effort: "high", effort_source: "recorded" },
+  ]);
 });
 
 test("the turn's cost is denormalized onto the card, not just into the ledger", () => {

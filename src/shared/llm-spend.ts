@@ -19,6 +19,7 @@
 // A CONTEXT says what the run was for: the task, pull request, workflow and judge behind it.
 // The role is the ledger key and stays small; the context sits beside it in `spend_context`.
 
+import { coreModelId } from "./model.ts";
 import type { Session, ThinkingLevel } from "./types.ts";
 
 /**
@@ -218,6 +219,8 @@ export interface LlmSpendContext {
   /** Which background job, or which of a job's purposes when one role covers several. */
   job?: string;
   effort?: ThinkingLevel;
+  /** The model asked to run at `effort`. A run can bill helper models that were not. */
+  effortModel?: string;
   /**
    * The `workflow_llm_calls` row this run answered. An attempt can make several calls, and
    * this is what lets a verdict land on the accepted one alone.
@@ -284,12 +287,26 @@ export interface LlmSpendReport {
 export function spendContextOf(opts: {
   spendContext?: LlmSpendContext;
   effort?: ThinkingLevel | null;
+  model?: string | null;
 }): { context?: LlmSpendContext } {
   const context: LlmSpendContext = {
     ...opts.spendContext,
-    ...(opts.effort ? { effort: opts.effort } : {}),
+    ...(opts.effort ? { effort: opts.effort, ...(opts.model ? { effortModel: opts.model } : {}) } : {}),
   };
   return Object.values(context).some((value) => value !== undefined) ? { context } : {};
+}
+
+/**
+ * Whether a billed model is the one that was asked for, and so ran at the requested effort.
+ *
+ * Claude also bills utility calls and subagents on other models, and nothing reports a level
+ * for those. Ignores the long-context marker and build date, and accepts a bare family alias.
+ */
+export function isAskedModel(billed: string, asked: string | null | undefined): boolean {
+  if (!asked) return false;
+  const model = coreModelId(billed).toLowerCase();
+  const wanted = coreModelId(asked).toLowerCase();
+  return model === wanted || model.split("-").includes(wanted);
 }
 
 /**

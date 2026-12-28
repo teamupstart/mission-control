@@ -2,6 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { tempDir } from "./temp-root.mjs";
+import { isAskedModel } from "../src/shared/llm-spend.ts";
 
 // What is at stake: the two subsystems that spend tokens with nobody asking them to were
 // the two whose cost nothing could see.
@@ -350,7 +351,7 @@ function contextOf(runId: string) {
 }
 
 function effortOf(runId: string) {
-  return openDb().prepare("SELECT effort, effort_source FROM usage_ledger WHERE window_end_ns = ?")
+  return openDb().prepare("SELECT effort, effort_source FROM usage_ledger WHERE window_end_ns = ? ORDER BY model_id")
     .all(runId).map((row) => ({ ...row }));
 }
 
@@ -365,7 +366,7 @@ test("a run's context is stored once beside its ledger rows, and the first write
     models: [tokens("claude-opus-5"), tokens("claude-haiku-4-5")],
     context: {
       workflowId: "wf", workflowName: "Release review", workflowRunId: "run", round: 2, attemptId: "attempt", judgeKey: "persona-1",
-      judgeName: "Judge", conversationKey: "conversation", effort: "high" as const, callId: "call-1",
+      judgeName: "Judge", conversationKey: "conversation", effort: "high" as const, effortModel: "claude-opus-5[1m]", callId: "call-1",
     },
   };
   assert.deepEqual(recordSpendReport(report), { kind: "recorded" });
@@ -375,9 +376,20 @@ test("a run's context is stored once beside its ledger rows, and the first write
     workflow_run_id: "run", round: 2, attempt_id: "attempt", judge_key: "persona-1",
     judge_name: "Judge", conversation_key: "conversation", call_id: "call-1",
   });
+  // The judge was asked to run Opus at high. The Haiku helper beside it reported no level.
   assert.deepEqual(effortOf("judge-run-1"), [
-    { effort: "high", effort_source: "recorded" }, { effort: "high", effort_source: "recorded" },
+    { effort: null, effort_source: null }, { effort: "high", effort_source: "recorded" },
   ]);
+  // Two models and no word on which was asked for: neither is guessed.
+  recordSpendReport({ ...report, runId: "judge-run-2", context: { effort: "high" } });
+  assert.deepEqual(effortOf("judge-run-2").map((row) => row.effort), [null, null]);
+});
+
+test("a billed model matches the one asked for by id, marker, build date or family alias", () => {
+  for (const asked of ["claude-opus-5", "claude-opus-5[1m]", "claude-opus-5-20260101", "opus"])
+    assert.ok(isAskedModel("claude-opus-5-20251201", asked), asked);
+  for (const asked of ["claude-opus-5-5", "claude-haiku-4-5", "sonnet", "", null, undefined])
+    assert.ok(!isAskedModel("claude-opus-5", asked), String(asked));
 });
 
 test("a run that says nothing about itself is stored as not linked", () => {
@@ -430,7 +442,11 @@ test("pruning a run's ledger rows takes its context with them", async () => {
     role: "job:goal", runner: "claude", runId: "kept-run", ts: T1, models: [tokens("claude-haiku-4-5")],
     context: { job: "goal" },
   });
-  assert.equal(await pruneUsageLedger(old + 1), 40);
+  const pruning = pruneUsageLedger(old + 1);
+  // The first batch commits before the sweep yields: 32 rows gone, 8 left, and still named.
+  assert.equal(effortOf("old-run").length, 8);
+  assert.equal(contextOf("old-run")?.job, "goal", "the context outlives every row but the last");
+  assert.equal(await pruning, 40);
   assert.equal(contextOf("old-run"), null);
   assert.equal(contextOf("kept-run")?.job, "goal");
 });

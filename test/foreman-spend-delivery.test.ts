@@ -418,7 +418,9 @@ test("an SDK Foreman run keeps its identity and usage through the HTTP outbox", 
     assert.equal(delivered.role, "foreman:triage");
     assert.equal(delivered.runner, "claude");
     assert.equal(delivered.runId, runId);
-    assert.deepEqual(delivered.context, { conversationKey: "conversation", taskId: "task", effort: "low" });
+    assert.deepEqual(delivered.context, {
+      conversationKey: "conversation", taskId: "task", effort: "low", effortModel: "claude-haiku-4-5",
+    });
     assert.deepEqual(delivered.models, [{
       modelId,
       input: 9,

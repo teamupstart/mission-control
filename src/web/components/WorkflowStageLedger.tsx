@@ -90,7 +90,9 @@ function Fold({ tone, rows }: { tone: Tone; rows: Placed[] }) {
 }
 
 /** The run's stages as one bar, then what failed in full, then everything else folded. */
-export function StageLedger({ ledger, actions, budget }: { ledger: WorkflowStageLedger; actions: LedgerActions; budget: ReactNode }) {
+export function StageLedger({ ledger, actions, budget, finalGate }: {
+  ledger: WorkflowStageLedger; actions: LedgerActions; budget: ReactNode; finalGate?: ReactNode;
+}) {
   const { progress, stages, unplaced } = ledger;
   const placed: Placed[] = [
     ...stages.flatMap(stage => stage.members.map(member => ({ member, stage: stage.name }))),
@@ -112,6 +114,7 @@ export function StageLedger({ ledger, actions, budget }: { ledger: WorkflowStage
         <span>{stage.status}</span>
       </li>)}
     </ol>}
+    {finalGate}
     {findings.length > 0 && <ul className="workflow-findings">{findings.map((row, index) =>
       <Finding key={row.member.nodeId ?? index} {...row} skip={skipFor(row.member)} actions={actions} />)}</ul>}
     {ledger.skipUnavailable && <p>Skip unavailable · {ledger.skipUnavailable}</p>}

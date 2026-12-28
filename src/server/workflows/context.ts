@@ -68,6 +68,7 @@ import type { TranscriptWindow } from "../harness/types.ts";
 import { readRange, type TranscriptByteView, type TranscriptSource } from "../util/file-tail.ts";
 import { openVerifiedTranscriptView, prepareInitialTranscriptCut, readFrozenTranscriptPrefix, transcriptFileIdentity, type TranscriptHandoff } from "../transcript-boundary.ts";
 import { attributeTranscript } from "../transcript-attribution.ts";
+import type { DelegatedConversation } from "../delegated-turns.ts";
 import { changedPaths } from "../inspector/diff-lines.ts";
 import { getLlmConfig, llmJobModel, llmRunnerChoice } from "../llm/config.ts";
 import { providerJsonSchema } from "../llm/json-schema.ts";
@@ -1355,8 +1356,11 @@ export function attributeWorkflowContextTranscript(
   messages: TranscriptMessage[],
   deliveredWorkflowTurns: readonly WorkflowTranscriptTurnIdentity[],
   skipLiveRecoveryExclusion = false,
+  conversation?: DelegatedConversation,
 ): TranscriptMessage[] {
-  const liveAttributed = attributeTranscript(sessionId, messages).map((message) => {
+  // A resident's delegated note still belongs to its sender after the live
+  // injection cache disappears. Bind it to the recorded transcript turn.
+  const liveAttributed = attributeTranscript(sessionId, messages, null, undefined, conversation).map((message) => {
     if (message.origin !== "workflow" || (!skipLiveRecoveryExclusion && isRecoveryNoteText(message.text))) return message;
     return { ...message, origin: undefined };
   });
@@ -2467,6 +2471,7 @@ function filterContextTranscript(
     transcriptMessages,
     resolvedDeliveredTurns,
     skipLiveRecoveryExclusion,
+    { key: noteKeyFor(session), transcript: located },
   );
   const nativeReceipts = new Map<string, string>();
   for (const delivery of deliveredWorkflowAnchors) {

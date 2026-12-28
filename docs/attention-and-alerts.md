@@ -824,6 +824,15 @@ To turn it off, use **Settings > Feature flags > Advanced**.
   hides reports when off), Reply mute (hides that speaker's Replies while filing continues), and
   spoken source mute (controls speech independently). Blocked Voice prerequisites are shown
   without turning them on; Reports and written detail continue to work without Voice.
+- **Overview and pages (preview).** With **Inbox settings hub** (`inbox-settings-hub`) on in
+  **Settings > Feature flags**, **Settings > Inbox** opens on cards that show the values in
+  effect: **Rows to answer**, **Replies & reports**, **Previews & summaries** and, while
+  `workflow-inbox-cards` is on, **Workflow runs**. A card opens its page. **All Inbox** goes back,
+  and the tabs at the top move between pages. Search results and links to one control open the
+  page that holds it. A save that fails after you leave its page is still named on the page you
+  moved to. Without `inbox-title-bar` there are no row categories, so **Rows to answer** is not
+  offered. With the flag off, or with Focused Inbox off, the settings stay on one page. Nothing
+  saved changes either way.
 - **Written detail (`ui.inbox.writtenDetail`).** Stored per machine as **Concise** (default) or
   **Detailed**. Applies immediately to safe deterministic previews for individual Replies and
   Reports: Concise targets two short sentences and Detailed targets five sentences. When an item

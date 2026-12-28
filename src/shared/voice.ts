@@ -1196,6 +1196,12 @@ export const VOICE_DICTATION_SEQ_HEADER = "x-voice-dictation-seq";
  */
 export const VOICE_DICTATION_HANDOFF_GRACE_MS = 30_000;
 /**
+ * Brief grace window after push-to-talk dictation settles (when no Cancel window or routing
+ * resolution is active) before queued spoken replies hand off, so rapid back-to-back holds
+ * are not interrupted by queued speech.
+ */
+export const VOICE_POST_DICTATION_GRACE_MS = 700;
+/**
  * Request header beside the two above: how many Always-on phrases the operator has begun that the
  * daemon has not received. It shares their sequence. Absent from a listener that does not report it.
  */

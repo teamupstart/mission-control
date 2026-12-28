@@ -588,6 +588,7 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
     return await response.json() as VoiceListenerDirective;
   };
   let current: string | null = null;
+  const endedJobs = new Set<string>();
   let playing = false;
   let capturing = false;
   /** The last WAV this player fetched for an audio directive. */
@@ -627,6 +628,9 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
       await response.body?.cancel();
       return;
     }
+    // Record the terminal end before posting so a stale "speaking" directive arriving in `follow()`
+    // while `event("ended")` is in flight cannot re-send `started` for the already-ending job.
+    if (current) endedJobs.add(current);
     await event("ended", outcome);
     current = null;
     partOf = null;
@@ -650,7 +654,7 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
       if (capturing && playing) throw new Error("Capture resumed during playback.");
       revision = directive.revision;
       const speak = directive.speak;
-      if (!speak) continue;
+      if (!speak || endedJobs.has(speak.id)) continue;
       current = speak.id;
       if ("stop" in speak) {
         if (!options.ignoreStop) await end("stopped");

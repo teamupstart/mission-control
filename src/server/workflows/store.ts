@@ -302,8 +302,8 @@ const completedPublicationAction = `action.submission_id = child.parent_submissi
 const newestPublicationFirst = "ORDER BY child.round DESC, child.segment DESC LIMIT 1";
 
 // The initial handoff spans End and the following generation. A CI follow-up is
-// valid for its single armed generation. Retention must also keep a window that
-// the session has yet to reach.
+// valid for its single armed generation. This window controls CI attribution and
+// retention, never whether a retained publication can prove unchanged work.
 function publicationHandoffDueSql(generation: "$generation" | "cycle.generation", horizon: "current" | "current-or-future") {
   const inWindow = (start: string, end = start) => horizon === "current"
     ? `${generation} BETWEEN ${start} AND ${end}`
@@ -3265,6 +3265,7 @@ export interface ForemanCompletionStoreInput {
   publicationComparison?: {
     runId: string;
     stillMatches: (deadline: number) => boolean;
+    handoffDue: boolean;
     pendingCi?: () => { prKey: string; headSha: string; observedAt: number; episodeId: string } | null;
     /** The ledger readback that supplied the published head when the action retained none. */
     readback?: { prKey: string; headSha: string; observedAt: number };
@@ -3307,10 +3308,8 @@ export interface ForemanCompletionStoreInput {
   /**
    * The frozen intent for the run this claim may create, read before the transaction.
    *
-   * Supplied on every claim because the caller cannot know which branch the transaction will
-   * take, and ignored on every branch that does not create a run: a repair round of an
-   * existing run reviews against the intent that run already froze, and a claim that lands on
-   * a run mid-capture is not a new ask at all. Real intent fields for the reason
+   * Also compared with the latest completed publication before reusing it. A repair round
+   * of an active run reviews against the intent that run already froze. Real intent fields for the reason
    * `WorkflowRunInsert.intent` requires them, with the identity derived rather than supplied,
    * and the manager refuses the claim before offering it when the conversation cannot be read.
    */
@@ -6236,9 +6235,10 @@ export class WorkflowStore {
     return row ? parseWorkflowRunRow(this.withIntentAdoption(row)) : null;
   }
 
-  /** The action and its accepted continuation are durable even when the author finishes later. */
+  /** Only the initial handoff or an armed CI turn can extend the CI window. */
   publicationHandoffTree(runId: string, generation: number): string | null {
-    return this.publicationHandoff(runId, generation)?.treeOid ?? null;
+    const publication = this.acceptedPublication(runId, generation);
+    return publication?.handoffDue ? publication.treeOid : null;
   }
 
   /**
@@ -6246,10 +6246,11 @@ export class WorkflowStore {
    * then finished through Inspector-only repair rounds proves its terminal content from this
    * submission forward, so the caller needs the row, not only its tree.
    */
-  publicationHandoff(runId: string, generation: number) {
+  acceptedPublication(runId: string, generation: number) {
     const row = this.db.prepare(
       `SELECT json_extract(action.output_json, '$.expectation.acceptedContentTreeOid') AS tree,
               child.id AS submission_id, action.id AS action_id, r.publication_ci_generation AS ci_generation,
+              ${publicationHandoffDueSql("$generation", "current")} AS handoff_due,
               json_extract(action.output_json, '$.expectation.expectedHeadOid') AS published_head,
               json_extract(action.output_json, '$.expectation.repositoryRoot') AS repo_id,
               json_extract(action.output_json, '$.expectation.pullRequestKey') AS pr_key,
@@ -6258,7 +6259,7 @@ export class WorkflowStore {
          FROM workflow_submissions child
         JOIN workflow_node_attempts action ON action.id = child.continuation_node_attempt_id
         JOIN workflow_runs r ON r.id = child.run_id
-        WHERE r.id = ? AND ${publicationHandoffDueSql("$generation", "current")} AND ${completedPublicationAction}
+        WHERE r.id = ? AND r.status = 'completed' AND r.evidence_pruned_at IS NULL AND ${completedPublicationAction}
         ${newestPublicationFirst}`,
     ).get({ $generation: generation }, runId);
     if (typeof row?.tree !== "string" || typeof row.submission_id !== "string" || typeof row.action_id !== "string") return null;
@@ -6267,7 +6268,7 @@ export class WorkflowStore {
       FROM workflow_events WHERE run_id = ? AND event_kind = 'workflow_completion_claimed'
         AND json_extract(payload_json, '$.expectedWorkCycle.generation') = ?
       ORDER BY id DESC LIMIT 1`).get(runId, generation - 1);
-    return { treeOid: row.tree, submissionId: row.submission_id, actionId: row.action_id, ciOnly,
+    return { treeOid: row.tree, submissionId: row.submission_id, actionId: row.action_id, ciOnly, handoffDue: row.handoff_due === 1,
       publishedHead: typeof row.published_head === "string" ? row.published_head : null,
       lastCiObservation: lastCi && typeof lastCi.observed_at === "number" ? lastCi.observed_at : null,
       repoId: typeof row.repo_id === "string" ? row.repo_id : null, prKey: typeof row.pr_key === "string" ? row.pr_key : null,
@@ -9050,7 +9051,7 @@ export class WorkflowStore {
       let created = false;
       let previousFingerprint: string | undefined;
 
-      const comparison = input.publicationComparison;
+      let comparison = input.publicationComparison;
       let pendingCi = null;
       let publicationReadback = null;
       if (comparison) {
@@ -9058,18 +9059,24 @@ export class WorkflowStore {
         if (run || latest?.id !== comparison.runId || latest.status !== "completed") {
           throw new Error("Workflow publication changed during completion comparison");
         }
+        // The manager froze the current ask after the async checkout probe. This also
+        // catches new human decisions that did not advance the Goal's prompt revision.
+        if (latest.evidencePrunedAt !== null || latest.intent?.sourceNoteKey !== noteKey
+          || latest.intent.fingerprint !== workflowRunIntentFingerprint(input.intent)) comparison = undefined;
       }
       if (comparison && (reusePublication?.() ?? (performance.now() < deadline
         && comparison.stillMatches(deadline) && performance.now() < deadline))) {
-        // Pending checks on the accepted publication can arm exactly its next turn.
-        // The spent pin, successor and generation consumption commit together.
-        const generation = input.expectedWorkCycle!.generation;
-        pendingCi = comparison.pendingCi?.() ?? null;
-        const spent = this.db.prepare(
-          `UPDATE workflow_runs AS r SET publication_handoff_generation = NULL, publication_ci_generation = ?
-            WHERE id = ? AND ${publicationHandoffDueSql("$generation", "current")}`,
-        ).run({ $generation: generation }, pendingCi ? generation + 1 : null, comparison.runId);
-        if (!spent.changes) throw new Error("Workflow publication handoff is no longer current");
+        // Spend the optional CI handoff once. Each prompted claim still consumes its
+        // own generation below, including after the CI window has closed.
+        if (comparison.handoffDue) {
+          const generation = input.expectedWorkCycle!.generation;
+          pendingCi = comparison.pendingCi?.() ?? null;
+          const spent = this.db.prepare(
+            `UPDATE workflow_runs AS r SET publication_handoff_generation = NULL, publication_ci_generation = ?
+              WHERE id = ? AND ${publicationHandoffDueSql("$generation", "current")}`,
+          ).run({ $generation: generation }, pendingCi ? generation + 1 : null, comparison.runId);
+          if (!spent.changes) throw new Error("Workflow publication handoff is no longer current");
+        }
         publicationReadback = comparison.readback ?? null;
         run = this.mustRun(comparison.runId);
         state = "already_claimed";

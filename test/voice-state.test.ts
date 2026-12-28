@@ -136,6 +136,7 @@ const REPORT: VoiceShellReport = {
 };
 
 function harness(options: { speechDirectory?: string; speechBackend?: VoiceStateDeps["speechBackend"];
+  announcementClaims?: VoiceStateDeps["announcementClaims"];
   flags?: Set<string>; config?: Partial<VoiceConfig>; syncWallClock?: boolean } = {}) {
   let now = 1_000_000;
   const wallBase = Date.now() - now;
@@ -145,6 +146,7 @@ function harness(options: { speechDirectory?: string; speechBackend?: VoiceState
   const store = new VoiceStateStore({
     speechDirectory: options.speechDirectory,
     speechBackend: options.speechBackend,
+    announcementClaims: options.announcementClaims,
     now: () => now,
     ...(options.syncWallClock && { wallNow: () => wallBase + now }),
     hostNowUs: () => now * 1000,
@@ -3288,4 +3290,128 @@ test("unsettled daemon draining releases defer spoken replies when dictation POS
   assert.ok(line4);
   await flush();
   assert.equal(line4.state, "ready", "speech hands off immediately after an unserved hold");
+});
+
+test("queued spoken replies wait through the post-dictation grace and re-defer on rapid back-to-back holds", async t => {
+  const home = tempDir("voice-post-dictation-grace-");
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const speechDirectory = join(home, "voice");
+  mkdirSync(speechDirectory);
+  const h = harness({
+    speechDirectory, syncWallClock: true, config: { listeningMode: "push-to-talk" },
+    flags: new Set([...ALL_FLAGS, VOICE_LOCAL_HOLDS_FLAG, VOICE_SPOKEN_REPLIES_FLAG]),
+    speechBackend: {
+      model: () => ({ ...VOICE_MODEL_STATE_NONE, status: "ready" }),
+      neural: () => VOICE_SPEECH_NEURAL_VOICES,
+      synthesizer: { warm() {}, stop() {}, synthesize: async () => ({ durationMs: 400, wav: new Uint8Array([82, 73, 70, 70]) }) },
+    },
+    announcementClaims: { admit: () => true, handOff: () => true, handedOff: () => false, inheritHandoff: () => {} },
+  });
+  t.after(() => h.store.reset());
+  const { instance, proof } = fixtureVoiceSupervisor();
+  h.store.speech.supervised(instance, "started", proof("started"));
+  assert.ok(h.store.acceptHello(listenerId, { ...HELLO, backend: "fluidaudio", version: "4.3",
+    configurableCapture: true, speech: { audio: true, systemVoices: [] } }, instance).ok);
+  const report = (patch: Partial<VoiceShellReport> = {}) => {
+    h.store.acceptShellReport({ ...REPORT, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
+      capabilities: { hotkey: { available: true, reason: null } },
+      pushToTalkSession: h.store.state().pushToTalkSession,
+      reportedAtHostUs: h.hostNowUs(), ...patch });
+  };
+  report();
+  const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
+  const openAnnouncement = (key: string) => {
+    const job = h.store.speech.open("announcement", "", null, {
+      eventKey: key, priority: "background", voice: { engine: "neural", id: VOICE_SPEECH_NEURAL_VOICES[0]!.id },
+      speaker: "session:agent", kind: "update", valid: () => true, render: () => "Build finished.",
+    });
+    assert.ok(job);
+    return job;
+  };
+
+  // Hold #1 (focused-editor dictation, no Cancel window): reply queues during the hold.
+  const armed1 = h.store.directiveFor(instance);
+  assert.ok(armed1.localHold);
+  h.store.directiveServed(listenerId, armed1);
+  h.advance(5);
+  const press1 = h.hostNowUs();
+  report({ pushToTalk: true, pushToTalkPressedAtHostUs: press1 });
+  h.store.noteDictation(listenerId, "1", "1");
+  const reply = openAnnouncement("report:back-to-back");
+  await flush();
+  assert.equal(reply.state, "preparing");
+
+  // Release and settle hold #1 (no Cancel window active).
+  h.advance(100);
+  report({ pushToTalk: false, pushToTalkReleasedAtHostUs: h.hostNowUs() });
+  h.store.settlePendingRelease(`${armed1.localHold.grant}:${press1}`);
+  h.store.noteDictation(listenerId, "0", "2");
+  await flush();
+
+  // Immediately and 590 ms later (observed rapid back-to-back hold gap), reply must still wait.
+  assert.equal(reply.state, "preparing", "queued reply must not steal the speaker immediately after dictation settles");
+  assert.equal(h.store.speech.held, false);
+  h.advance(590);
+  await flush();
+  assert.equal(reply.state, "preparing", "queued reply stays deferred across a 590 ms gap between holds");
+
+  // Hold #2 starts inside the grace window -> cancels grace cleanly and re-defers the reply.
+  const press2 = h.hostNowUs();
+  report({ pushToTalk: true, pushToTalkPressedAtHostUs: press2 });
+  h.store.noteDictation(listenerId, "1", "3");
+  h.advance(300);
+  await flush();
+  assert.equal(reply.state, "preparing", "second hold keeps queued reply deferred even past original grace window");
+
+  // Release and settle hold #2 -> arms a fresh 700 ms post-dictation grace.
+  report({ pushToTalk: false, pushToTalkReleasedAtHostUs: h.hostNowUs() });
+  h.store.settlePendingRelease(`${armed1.localHold.grant}:${press2}`);
+  h.store.noteDictation(listenerId, "0", "4");
+  await flush();
+  assert.equal(reply.state, "preparing");
+  h.advance(699);
+  await flush();
+  assert.equal(reply.state, "preparing", "reply still waits 1 ms before the fresh grace window expires");
+  h.advance(1);
+  await flush();
+  assert.equal(reply.state, "ready", "reply hands off cleanly once the post-dictation grace expires");
+  assert.equal(h.store.speech.event(reply.id, instance, "ended", "finished"), "accepted");
+
+  // Immediate operator/routing speech (`audition`, `confirmation`) is NOT delayed by post-dictation grace.
+  const armed3 = h.store.directiveFor(instance);
+  assert.ok(armed3.localHold);
+  h.store.directiveServed(listenerId, armed3);
+  h.advance(5);
+  const press3 = h.hostNowUs();
+  report({ pushToTalk: true, pushToTalkPressedAtHostUs: press3 });
+  h.store.noteDictation(listenerId, "1", "5");
+  h.advance(50);
+  report({ pushToTalk: false, pushToTalkReleasedAtHostUs: h.hostNowUs() });
+  h.store.settlePendingRelease(`${armed3.localHold.grant}:${press3}`);
+  h.store.noteDictation(listenerId, "0", "6");
+  const sample = h.store.speech.open("audition", "Immediate sample.", null);
+  assert.ok(sample);
+  await flush();
+  assert.equal(sample.state, "ready", "non-announcement speech is not delayed by post-dictation grace");
+  assert.equal(h.store.speech.event(sample.id, instance, "ended", "finished"), "accepted");
+
+  // When a Cancel window IS active at settlement, post-dictation grace does not arm.
+  const armed4 = h.store.directiveFor(instance);
+  assert.ok(armed4.localHold);
+  h.store.directiveServed(listenerId, armed4);
+  h.advance(5);
+  const press4 = h.hostNowUs();
+  report({ pushToTalk: true, pushToTalkPressedAtHostUs: press4 });
+  h.store.noteDictation(listenerId, "1", "7");
+  const replyWithCancel = openAnnouncement("report:with-cancel-window");
+  h.advance(50);
+  report({ pushToTalk: false, pushToTalkReleasedAtHostUs: h.hostNowUs() });
+  h.store.setCancelWindowOpen(true, 4_000);
+  h.store.settlePendingRelease(`${armed4.localHold.grant}:${press4}`);
+  h.store.noteDictation(listenerId, "0", "8");
+  await flush();
+  assert.equal(replyWithCancel.state, "preparing");
+  h.store.setCancelWindowOpen(false);
+  await flush();
+  assert.equal(replyWithCancel.state, "ready", "after a Cancel window closes, queued reply hands off without an extra grace");
 });

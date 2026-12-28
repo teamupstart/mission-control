@@ -33,6 +33,7 @@ import {
   VoiceListenerIdSchema,
   VOICE_SHELL_REPORT_LAPSE_MS,
   VOICE_DICTATION_HANDOFF_GRACE_MS,
+  VOICE_POST_DICTATION_GRACE_MS,
   VOICE_HOLD_NOT_SENT_GRACE_MS,
   VOICE_MAX_HOLD_MS,
   VOICE_LEGACY_HOLD_MS,
@@ -370,9 +371,13 @@ export class VoiceStateStore {
     leadIn?: { job: string; from: string; issuedUs: number; issuedAt: number };
   };
   private cancelWindowOpen = false;
+  private resolvingOpen = false;
   /** When the longest running countdown ends. Only Always-on bounds its wait by this. */
   private cancelWindowUntil = 0;
   private cancelWindowExpiry: unknown;
+  /** Brief grace after push-to-talk dictation settles before queued announcements hand off. */
+  private postDictationGraceUntil = 0;
+  private postDictationGraceExpiry?: unknown;
   private timingRevision = 0;
   private releases = new Map<string, { issuedAt?: number; pressedAtUs: number; releasedAtUs: number; at: number; retryUtteranceId?: string; pendingAt?: number }>();
   private releaseDrainExpiry?: unknown;
@@ -541,14 +546,27 @@ export class VoiceStateStore {
       // Holding the talk key defers an announcement; release (the next publish) starts it.
       holdAnnouncements: () => this.state().mode === "push-to-talk" || !!this.automaticCall?.open,
       callDetected: () => this.callActive(),
-      // Any spoken line waits while the listener still holds dictation it has not posted, and while a
-      // message counts down: playback would close the microphone and retire its grant, so a spoken
-      // Cancel could neither be heard nor proved absent. Always-on speech holds a line back too, for a
-      // bounded time the line itself counts.
+      // Any spoken line waits while the listener still holds dictation it has not posted, while
+      // routing is resolving a card, and while a message counts down: playback would close the
+      // microphone and retire its grant, so a spoken Cancel could neither be heard nor proved
+      // absent. Queued spoken replies also wait through the brief post-dictation grace window
+      // after push-to-talk dictation settles with no Cancel window or resolution active. Always-on
+      // speech holds a line back too, for a bounded time the line itself counts.
       dictation: () => {
-        const countdown = this.countdownOpen();
-        return { open: this.dictationOpen() || this.pendingReleaseOpen() || countdown, draining: this.releases.size, openCount: this.dictation?.open ?? 0,
-          countdown, speechCount: this.automaticSpeechOpen() };
+        const countdown = this.countdownOpen() || (!this.automaticCall && this.resolvingOpen);
+        const dictation = this.dictationOpen();
+        const pendingRelease = this.pendingReleaseOpen();
+        const activeDictation = this.state().mode === "push-to-talk" || dictation || pendingRelease;
+        return {
+          open: dictation || pendingRelease || countdown,
+          draining: this.releases.size,
+          openCount: this.dictation?.open ?? 0,
+          countdown,
+          speechCount: this.automaticSpeechOpen(),
+          postDictationGrace: this.postDictationGraceOpen(),
+          activeDictation,
+          maxCreditMs: this.dictationWaitMs(),
+        };
       },
       // "Always say the agent's call sign": the name the roster knows the speaker by, or nothing.
       callSign: speaker => this.deps.config().spokenReplies.sayCallSign ? speakerCallSign(speaker, this.rosterSource?.() ?? []) : null,
@@ -1184,6 +1202,7 @@ export class VoiceStateStore {
   setCancelWindowOpen(open: boolean, ms = Infinity): void {
     const counting = this.countdownOpen();
     if (open) {
+      this.clearPostDictationGrace();
       const until = this.deps.now() + ms;
       if (until > this.cancelWindowUntil) {
         this.cancelWindowUntil = until;
@@ -1201,6 +1220,42 @@ export class VoiceStateStore {
     // A second countdown can start while a message past its own is still on screen. A waiting reply
     // learns of it on a publish, and stops counting its speech wait.
     if (changed || this.countdownOpen() !== counting) this.publish();
+  }
+
+  /** Defer queued spoken replies while VoiceRouter is asynchronously resolving a card. */
+  setResolvingOpen(open: boolean): void {
+    const changed = this.resolvingOpen !== open;
+    this.resolvingOpen = open;
+    if (open) this.clearPostDictationGrace();
+    if (changed) this.publish();
+  }
+
+  /** Whether the brief post-dictation grace window is currently holding queued announcements. */
+  postDictationGraceOpen(): boolean {
+    return this.postDictationGraceUntil > 0 && this.deps.now() < this.postDictationGraceUntil;
+  }
+
+  private clearPostDictationGrace(): void {
+    this.postDictationGraceUntil = 0;
+    if (this.postDictationGraceExpiry !== undefined) {
+      (this.deps.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>)))(this.postDictationGraceExpiry);
+    }
+    this.postDictationGraceExpiry = undefined;
+  }
+
+  private armPostDictationGrace(): void {
+    if (this.listeningStopped() || !this.captureListener() || this.state().mode === "push-to-talk" ||
+        this.countdownOpen() || this.resolvingOpen || this.dictationOpen() || this.pendingReleaseOpen()) {
+      return;
+    }
+    const now = this.deps.now();
+    this.clearPostDictationGrace();
+    this.postDictationGraceUntil = now + VOICE_POST_DICTATION_GRACE_MS;
+    this.postDictationGraceExpiry = this.schedule(() => {
+      this.postDictationGraceExpiry = undefined;
+      this.postDictationGraceUntil = 0;
+      this.publish();
+    }, VOICE_POST_DICTATION_GRACE_MS);
   }
 
   private clearCancelWindowExpiry() {
@@ -1533,6 +1588,7 @@ export class VoiceStateStore {
    * discards it, and a post that arrives anyway, even after listening resumed, is an ordinary refusal.
    */
   private noteListeningStopped() {
+    this.clearPostDictationGrace();
     this.clearServedLocalGrants();
     this.forgetWithdrawals();
     this.stoppedListeningAt = Date.now();
@@ -1638,14 +1694,20 @@ export class VoiceStateStore {
         seq === undefined ||
         (seq > 0 && (previous?.owner !== owner || previous.seq === undefined || seq > previous.seq));
       if (freshZero) this.clearPendingReleases(now);
-    } else if (since !== previous?.since || previous.open === 0) {
-      // Bound the wait from when dictation opened, however often it is reported again, and then
-      // start what waited: at the bound nothing else would publish for it.
-      clearTimeout(this.dictationExpiry);
-      this.dictationExpiry = setTimeout(() => this.publish(), Math.max(0, since + this.dictationWaitMs() - now) + 50);
-      this.dictationExpiry.unref?.();
+    } else {
+      this.clearPostDictationGrace();
+      if (since !== previous?.since || previous.open === 0) {
+        // Bound the wait from when dictation opened, however often it is reported again, and then
+        // start what waited: at the bound nothing else would publish for it.
+        clearTimeout(this.dictationExpiry);
+        this.dictationExpiry = setTimeout(() => this.publish(), Math.max(0, since + this.dictationWaitMs() - now) + 50);
+        this.dictationExpiry.unref?.();
+      }
     }
-    if ((was && !this.dictationOpen() && !this.pendingReleaseOpen()) || (spoke && this.automaticSpeechOpen() === 0)) this.publish();
+    this.manager?.syncDictation();
+    const settled = was && !this.dictationOpen() && !this.pendingReleaseOpen();
+    if (settled) this.armPostDictationGrace();
+    if (settled || (spoke && this.automaticSpeechOpen() === 0)) this.publish();
   }
 
   /**
@@ -1677,7 +1739,10 @@ export class VoiceStateStore {
       entry.pendingAt = undefined;
       this.syncReleaseDrainExpiry();
     }
-    if ((was || publishIfCleared) && !this.pendingReleaseOpen() && !this.dictationOpen()) this.publish();
+    this.manager?.syncDictation();
+    const cleared = (was || publishIfCleared) && !this.pendingReleaseOpen() && !this.dictationOpen();
+    if (was && cleared) this.armPostDictationGrace();
+    if (cleared) this.publish();
   }
 
   private clearPendingReleases(upTo: number): void {
@@ -1851,6 +1916,7 @@ export class VoiceStateStore {
   retireCapture(instance: string) {
     if (this.hello?.speechInstance === instance) {
       this.hello = null;
+      this.clearPostDictationGrace();
       this.clearServedLocalGrants();
       this.repliedOverGrants = [];
       this.publish(); // Wake outstanding directive polls to recheck the lease.
@@ -2225,6 +2291,7 @@ export class VoiceStateStore {
 
   private recordRelease(revision: string, pressedAtUs: number, releasedAtUs: number, issuedAt?: number, pending = false) {
     // Bound the drain backlog. Only the audio cutoff rounds down to milliseconds.
+    if (pending) this.clearPostDictationGrace();
     const existing = this.releases.get(revision);
     if (!existing && this.releases.size >= 8) this.releases.delete(this.releases.keys().next().value!);
     const pendingAt = pending ? (existing?.pendingAt ?? this.deps.now()) : existing?.pendingAt;
@@ -2527,6 +2594,7 @@ export class VoiceStateStore {
     if (!ownerId || ownerId !== nextOwnerId || live?.hello.backend !== hello.backend ||
         live.speechInstance !== speechInstance || live.captureProof?.pid !== capturePid) {
       this.lastDirective = undefined;
+      this.clearPostDictationGrace();
       this.clearServedLocalGrants();
       this.repliedOverGrants = [];
       this.releases.clear();
@@ -2605,6 +2673,7 @@ export class VoiceStateStore {
       if (this.localKeyHistory.length > 16) this.discardedKeyThrough = this.localKeyHistory.shift()!;
     }
     this.report = { at: observedAt, keyChangedHostUs, report: { ...report, pushToTalk: down } };
+    if (down) this.clearPostDictationGrace();
     // Sticky for its press: a report that omits the flag cannot say a lost press reached the listener.
     if (down && report.pushToTalkUndelivered && report.pushToTalkPressedAtHostUs === keyChangedHostUs) {
       this.undeliveredPress = keyChangedHostUs ?? undefined;
@@ -2618,6 +2687,9 @@ export class VoiceStateStore {
       // Only a hold whose directive/grant was served to a listener can be draining on the listener.
       if (!this.releases.has(held.revision)) this.recordRelease(held.revision, heldSince, eventAt, issuedAt, issuedAt !== undefined && !this.accounted(heldSince));
       this.latestRelease = held.revision;
+      // If the listener already posted and settled dictation before this shell key-up report arrived,
+      // arm the post-dictation grace now that key-down has cleared.
+      if (issuedAt !== undefined && !this.dictationOpen() && !this.pendingReleaseOpen()) this.armPostDictationGrace();
     }
     if (!down && !staleKey && heldSince !== null && eventAt !== undefined) this.noteKeyUpOfWithdrawnHolds(heldSince, eventAt);
     const trial = this.hotkeyTrial;
@@ -3016,6 +3088,7 @@ export class VoiceStateStore {
     this.repliedOverGrants = [];
     this.cancelWindowUntil = 0;
     this.clearCancelWindowExpiry();
+    this.clearPostDictationGrace();
     clearTimeout(this.dictationExpiry);
     for (const hold of this.unheardHolds) (this.deps.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>)))(hold.timer);
     this.unheardHolds = [];
@@ -3027,6 +3100,7 @@ export class VoiceStateStore {
     this.lastDirective = undefined;
     this.grants?.close();
     this.cancelWindowOpen = false;
+    this.resolvingOpen = false;
     this.grants = undefined;
     this.hello = null;
     this.refused = null;

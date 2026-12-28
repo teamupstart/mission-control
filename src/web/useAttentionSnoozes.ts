@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AttentionSnooze, AttentionSnoozeRule } from "@shared/protocol.ts";
 import type { ReviewSnoozeDelayId } from "@shared/review-snooze.ts";
-import { api } from "./lib/api.ts";
+import type { SnoozeCleanupRequest } from "@shared/worktree-automatic-cleanup.ts";
+import { api, snoozeCleanup as postCleanupSnooze } from "./lib/api.ts";
 import { readRetryDelay, shouldRetryRead } from "./lib/attention-dismissal-state.ts";
 
 export interface AttentionSnoozesState {
   /**
-   * The Stuck rows set aside with Remind me later, item id to the rule each hides and its return
-   * time. Feed it to `foldAttention` as `snoozes`.
+   * The rows set aside for a time (a Stuck row, a workflow stop, worktree cleanup), item id to the
+   * rule each hides and its return time. Feed it to `foldAttention` as `snoozes`.
    *
-   * NULL while unknown: before the first read lands, and always while the `inbox-title-bar`
-   * preview is off. Unknown is not "nothing snoozed", for the reason `useAttentionDismissals`
+   * NULL while unknown: before the first read lands, and always while no flag that uses it is on. Unknown is not "nothing snoozed", for the reason `useAttentionDismissals`
    * gives: folding over an empty map would draw every snoozed row until the read caught up.
    */
   snoozes: ReadonlyMap<string, { rule: AttentionSnoozeRule; until: number }> | null;
@@ -18,10 +18,12 @@ export interface AttentionSnoozesState {
   snooze: (itemId: string, rule: AttentionSnoozeRule, delay: ReviewSnoozeDelayId) => Promise<string | null>;
   /** **Show now**: clear the row's snooze so it is listed again. Null when done, or an error. */
   showNow: (itemId: string) => Promise<string | null>;
+  /** Hide the worktree cleanup card or some cases for a period, or bring them back with null. */
+  snoozeCleanup: (target: SnoozeCleanupRequest["target"], delay: SnoozeCleanupRequest["delay"]) => Promise<string | null>;
 }
 
 /**
- * The Stuck snoozes, read from the daemon and kept current, under the `inbox-title-bar` flag.
+ * The attention snoozes, read from the daemon and kept current while any flag that uses them is on.
  *
  * Re-read whenever `revision` moves (`attentionDismissalsRevision`: every reconnect and every
  * `attention_dismissals_changed`). That refetch is the browser's whole expiry mechanism: the
@@ -84,9 +86,16 @@ export function useAttentionSnoozes(revision: number, enabled: boolean): Attenti
     return result.ok ? null : `Could not show it now: ${result.error ?? "the daemon refused"}`;
   }, [refresh]);
 
+  const snoozeCleanup = useCallback<AttentionSnoozesState["snoozeCleanup"]>(async (target, delay) => {
+    const result = await postCleanupSnooze({ target, delay });
+    refresh();
+    return result.ok ? null : `Could not ${delay ? "dismiss" : "show"} it: ${result.error || "the daemon refused"}`;
+  }, [refresh]);
+
   const snoozes = useMemo(
     () => (enabled && read ? new Map(read.snoozes.map((s) => [s.itemId, { rule: s.rule, until: s.until }])) : null),
     [enabled, read],
   );
-  return { snoozes, snooze, showNow };
+  // One object per change: worktree cleanup reads it from a context, above most of the app.
+  return useMemo(() => ({ snoozes, snooze, showNow, snoozeCleanup }), [snoozes, snooze, showNow, snoozeCleanup]);
 }

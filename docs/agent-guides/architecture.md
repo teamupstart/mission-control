@@ -669,10 +669,12 @@ Shipping keeps a durable same-round SessionAction continuation even when Pull Re
 directly to End. `captureAndActivate` classifies that immutable downstream graph before applying
 readiness: only-End reachability skips criterion-mapped readiness because there is no evaluator
 consumer, while any reachable Persona or Check preserves the fresh-evidence gate. A final Pull
-Request action with no Inspector gate uses the verified publication for that delivery. The
+Request action uses the verified publication for that delivery, including with Inspector. The
 receipt pins the original PR and commit, so subsequent pushes cannot replace the content the
 workflow reviewed. Late discovery can establish that original tree from GitHub branch activity.
-Inspector gates continue to verify the live head and require resolution of Inspector findings.
+Inspector gates verify the live head and require resolution of Inspector findings. Under
+`inspector_only`, the gate checks the current head against fresh GitHub evidence independently
+of why it was pushed. Persona review stays attached to the original tree.
 
 The GitHub Inspector stays in the daemon so it is present in packaged Electron builds and its state survives restarts.
 

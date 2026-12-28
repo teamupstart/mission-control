@@ -1,3 +1,4 @@
+import { unreviewedPushNote } from "@shared/pull-request-writing.ts";
 import { WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_STAGE_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { ArrowLeft, ArrowRight, X } from "lucide-react";
 import { Icon } from "../components/Icon.tsx";
@@ -660,6 +661,11 @@ function SessionActionCard({
                 : "The turn finished, and the fresh evidence the stages below it review was captured."
               : attemptStateLabel(attempt.state)}
       </p>
+      {proven?.expectedHeadOid && proven.unreviewedHeadOid && (
+        <p className="wf-run-notice" role="status">
+          {unreviewedPushNote(proven.expectedHeadOid, proven.unreviewedHeadOid)}
+        </p>
+      )}
       {blocked && <ErrorLine raw={blocked.detail} />}
       {warnings.map((warning) => (
         <p
@@ -3504,6 +3510,11 @@ function CompletionPane({
       {gate && (
         <>
           <p className="wf-run-sentence">{inspectorGateSentence(detail)}</p>
+          {gate.state.postReviewRepair && (
+            <p className="wf-run-notice" role="status">
+              {unreviewedPushNote(gate.state.postReviewRepair.initialPushHeadSha, gate.state.postReviewRepair.verifiedHeadSha)}
+            </p>
+          )}
           {local && (
             <section aria-label="Local Inspector review">
               <h5 className="wf-run-subhead">Local Inspector findings</h5>

@@ -1046,6 +1046,12 @@ export interface WorkflowAttentionFacts {
   stageLedger?: boolean;
 }
 
+/** The messages a stop can offer to send its session, each with what it asks for. */
+const MESSAGE_MOVES = {
+  continue: { label: "Continue", explanation: "Asks the session to carry on with this step." },
+  push: { label: "Tell it to push", explanation: "Asks the session to push its commits." },
+} satisfies Partial<Record<InboxMessageKind, { label: string; explanation: string }>>;
+
 /** Ordered for this exact stop. Labels never opt out of the server's fresh publication check. */
 export function workflowAttentionMoves(detail: WorkflowRunDetail, facts: WorkflowAttentionFacts): WorkflowAttentionMove[] {
   const { attention, recovery, phase, status } = detail.summary;
@@ -1089,9 +1095,10 @@ export function workflowAttentionMoves(detail: WorkflowRunDetail, facts: Workflo
       if (offered) offered.explanation = move.tooltip;
     }
   }
-  function message(kind: "continue" | "push") {
-    if (sessionId && facts.canMessage) add(kind, kind === "push" ? "Tell it to push" : "Continue",
-      { action: "inbox-message", sessionId, parameters: { kind, runId } }, null, "dashboard-only");
+  function message(kind: keyof typeof MESSAGE_MOVES) {
+    if (!sessionId || !facts.canMessage) return;
+    moves.push({ id: kind, ...MESSAGE_MOVES[kind], request: { action: "inbox-message", sessionId, parameters: { kind, runId } },
+      input: null, link: null, mode: "dashboard-only" });
   }
 
   if (attention.need === "hard") {

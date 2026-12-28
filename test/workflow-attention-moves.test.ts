@@ -52,6 +52,11 @@ test("owed, stalled and failed stops use one ordered list, with no moves without
   assert.ok(expectedSubmissionId);
   const resubmitId = `resubmit:${expectedSubmissionId}`;
   assert.deepEqual(ids(owed), [resubmitId, "continue", "push", "cancel-and-publish"]);
+  // Each message says what it asks for here, so no reader of the moves has to word it.
+  assert.deepEqual(workflowAttentionMoves(owed, ready).filter(m => m.request?.action === "inbox-message").map(m => [m.label, m.explanation]), [
+    ["Continue", "Asks the session to carry on with this step."],
+    ["Tell it to push", "Asks the session to push its commits."],
+  ]);
   const request = workflowAttentionMoves(owed, ready)[0]?.request;
   assert.equal(request?.action, "resubmit");
   assert.equal(request.parameters.resubmitUnchanged, true);

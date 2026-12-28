@@ -76,14 +76,6 @@ export function WorkflowRunCard(props: Props): React.JSX.Element {
     loadError={!preview && state.state === "error" ? state.message : undefined} />;
 }
 
-/** What a move does, in one sentence: the daemon's own words, or these for a message to the session. */
-function moveExplanation(move: WorkflowAttentionMove): string | undefined {
-  if (move.explanation) return move.explanation;
-  if (move.request?.action !== "inbox-message") return undefined;
-  return move.request.parameters.kind === "push"
-    ? "Asks the session to push its commits." : "Asks the session to carry on with this step.";
-}
-
 /** Round budgets above this many repairs show figures only, with no marks. */
 const MAX_REPAIR_MARKS = 15;
 
@@ -168,7 +160,7 @@ export function WorkflowRunContent({
   };
   const laterId = `later-${run.id}`;
   // The one sentence above the buttons belongs to the solid one.
-  const lead = next ? `Round ${next.nextRound} · ${next.explanation}` : lone && moveExplanation(lone);
+  const lead = next ? `Round ${next.nextRound} · ${next.explanation}` : lone?.explanation;
   // The label can read like a message to the session ("Tell it to open a PR"), so what it ends is printed.
   const publishes = cancellation && /open (?:a )?PR/.test(cancellation.label);
   const exclusions = next && diagnosis?.exclusions.length ? ` Disabled for this run: ${diagnosis.exclusions.join(", ")}.` : "";
@@ -187,7 +179,7 @@ export function WorkflowRunContent({
           value={rounds} disabled={busy} onChange={event => setRounds(event.target.value)} />}
         <Tooltip label={grant ? "Add the selected number of repair rounds"
           : evidence ? "Review and attach evidence before submitting"
-          : moveExplanation(move) ?? `${move.label} for ${run.workflowName}`}>
+          : move.explanation ?? `${move.label} for ${run.workflowName}`}>
           <button type="button" className={move === lone ? "btn btn-primary" : "btn"}
             disabled={busy || (grant && (!Number.isInteger(count) || count < 1 || count > WORKFLOW_LIMITS.repairRoundsMax))}
             aria-expanded={evidence ? capture === move : undefined}

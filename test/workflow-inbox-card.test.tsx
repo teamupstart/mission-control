@@ -331,8 +331,7 @@ test("every action sits in the stop panel, in one order, with the default first"
   const skip = move("skip", "Skip Lint and rerun", { skipStage: { nodeId: LADDER_NODE.evidence, round: 2 }, explanation: "Reduced coverage." });
   const cancel = move("cancel-and-publish", "Cancel and open PR");
   const next = move("next", "Start next round", { nextRound: 2, explanation: "Spends one repair round." });
-  const message = (kind: "continue" | "push", label: string) => move(kind, label,
-    { request: { action: "inbox-message", sessionId: session.id, parameters: { kind, runId: detail.run.id } } });
+  const message = (kind: "continue" | "push", label: string) => move(kind, label, { explanation: `Asks for ${kind}.` });
   const render = (moves: WorkflowAttentionMove[], evidence: typeof ledger | "loading" | undefined) => renderToStaticMarkup(
     <WorkflowRunContent item={item} subject={{ name: session.name, colorId: null }} moves={moves} ledger={evidence}
       onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}}
@@ -363,8 +362,8 @@ test("every action sits in the stop panel, in one order, with the default first"
   assert.deepEqual(buttons(render([], "loading")), aside);
 
   // A lone message to the session says what it will do; two equal choices have no default to explain.
-  assert.match(render([message("continue", "Continue")], ledger), /<p>Asks the session to carry on with this step\.<\/p>/);
-  assert.doesNotMatch(render([message("continue", "Continue"), message("push", "Tell it to push")], ledger), /<p>Asks the session/);
+  assert.match(render([message("continue", "Continue")], ledger), /<p>Asks for continue\.<\/p>/);
+  assert.doesNotMatch(render([message("continue", "Continue"), message("push", "Tell it to push")], ledger), /<p>Asks for/);
 });
 
 test("the ledger lists failures and offered skips in full and folds the rest by tone, in a fixed order", () => {

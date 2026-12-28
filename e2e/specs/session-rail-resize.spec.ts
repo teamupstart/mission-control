@@ -199,6 +199,21 @@ test("Board drill-in session rail drags wider and narrower, shares width with Co
   // Wait for the drill-in morph to settle at the default 320px rail width.
   await expect.poll(() => widthOf(columnRail)).toBeCloseTo(320, 1);
 
+  // Folding and unfolding with no saved width keeps the rail ref attached so the first
+  // adjustment steps from the 320px default rather than jumping to the 200px minimum.
+  await page.keyboard.press("[");
+  await expect(divider).toHaveCount(0);
+  await expect.poll(() => widthOf(columnRail)).toBeLessThanOrEqual(41);
+  await page.keyboard.press("[");
+  await expect(divider).toBeVisible();
+  await expect.poll(() => widthOf(columnRail)).toBeCloseTo(320, 1);
+  await divider.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => widthOf(columnRail)).toBeCloseTo(336, 0);
+  await divider.dblclick();
+  await expect.poll(() => widthOf(columnRail)).toBeCloseTo(320, 1);
+  await expect.poll(() => savedRailWidth(daemon)).toBeNull();
+
   const initialRail = await widthOf(columnRail);
   const initialDetail = await widthOf(boardDetail);
 
@@ -214,6 +229,14 @@ test("Board drill-in session rail drags wider and narrower, shares width with Co
   expect(Math.abs(wideInner - wideDetail)).toBeLessThanOrEqual(1);
   await expect.poll(() => savedRailWidth(daemon)).toBe(Math.round(wideRail));
   await capture(page, "03-board-drill-in-wider");
+
+  // Folding and unfolding with a saved width restores that width on the Board rail.
+  await page.keyboard.press("[");
+  await expect(divider).toHaveCount(0);
+  await expect.poll(() => widthOf(columnRail)).toBeLessThanOrEqual(41);
+  await page.keyboard.press("[");
+  await expect(divider).toBeVisible();
+  await expect.poll(() => widthOf(columnRail)).toBeCloseTo(wideRail, 0);
 
   // Leaving drill-in hides the divider; drilling back in restores the saved width.
   await page.getByRole("button", { name: "Back to the board" }).click();
@@ -244,6 +267,10 @@ test("Board drill-in session rail drags wider and narrower, shares width with Co
   await page.setViewportSize({ width: 720, height: 900 });
   await expect.poll(() => widthOf(boardDetail)).toBeGreaterThanOrEqual(439);
   await expect.poll(() => widthOf(columnRail)).toBeLessThanOrEqual(281);
+  // Attempting to widen against the narrow-viewport clamp must not overwrite the saved 520px.
+  await divider.focus();
+  await page.keyboard.press("ArrowRight");
+  await dragBy(page, divider, 60);
   await page.setViewportSize({ width: 1512, height: 900 });
   await expect.poll(() => widthOf(columnRail)).toBeCloseTo(520, 0);
   expect(await savedRailWidth(daemon)).toBe(520);

@@ -110,10 +110,8 @@ export function ResizablePaneDivider({
     });
   }, [bounds, containerRef, leadingPaneRef, updateMetrics]);
 
-  // Sync controlled/persisted value into the container's CSS custom property after commit
-  // (when parent container refs are guaranteed attached), without clobbering an active drag.
-  useEffect(() => {
-    if (value === undefined || drag.current) return;
+  const syncControlledValue = useCallback((): void => {
+    if (value === undefined) return;
     desiredWidth.current = value;
     const container = containerRef.current;
     if (!container) return;
@@ -124,6 +122,13 @@ export function ResizablePaneDivider({
       applyWidth(value);
     }
   }, [applyWidth, containerRef, measureDefault, value, widthProperty]);
+
+  // Sync controlled/persisted value into the container's CSS custom property after commit
+  // (when parent container refs are guaranteed attached), without clobbering an active drag.
+  useEffect(() => {
+    if (drag.current) return;
+    syncControlledValue();
+  }, [syncControlledValue]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -157,10 +162,12 @@ export function ResizablePaneDivider({
     drag.current = null;
     setDragging(false);
     document.body.classList.remove("is-pane-resizing");
-    if (active.moved && active.lastWidth !== null) {
+    if (active.moved && active.lastWidth !== null && active.lastWidth !== active.startWidth) {
       onCommit?.(active.lastWidth);
+    } else {
+      syncControlledValue();
     }
-  }, [onCommit]);
+  }, [onCommit, syncControlledValue]);
 
   return (
     <Tooltip label="Drag to resize. Use Left and Right arrows for precise adjustments. Double-click to reset.">
@@ -181,7 +188,7 @@ export function ResizablePaneDivider({
           drag.current = {
             pointerId: event.pointerId,
             startX: event.clientX,
-            startWidth: leadingPaneRef.current?.getBoundingClientRect().width ?? metrics.width,
+            startWidth: Math.round(leadingPaneRef.current?.getBoundingClientRect().width ?? metrics.width),
             moved: false,
             lastWidth: null,
           };
@@ -195,7 +202,7 @@ export function ResizablePaneDivider({
           if (!active.moved && Math.abs(delta) < 1) return;
           active.moved = true;
           const width = applyWidth(active.startWidth + delta);
-          if (width !== null) {
+          if (width !== null && (width !== active.startWidth || active.lastWidth !== null)) {
             desiredWidth.current = width;
             active.lastWidth = width;
           }
@@ -228,7 +235,7 @@ export function ResizablePaneDivider({
           event.preventDefault();
           event.stopPropagation();
           const width = applyWidth(next);
-          if (width !== null) {
+          if (width !== null && width !== currentWidth) {
             desiredWidth.current = width;
             onCommit?.(width);
           }

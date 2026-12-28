@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useRef, useState } from "react";
 import {
   SESSION_RAIL_MIN_DETAIL_WIDTH,
   SESSION_RAIL_WIDTH_MAX,
@@ -186,7 +186,7 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
     boardTourRef(el);
   }, [boardTourRef]);
   const setRailRef = useCallback((el: HTMLElement | null) => {
-    if (el) railRef.current = el;
+    railRef.current = el;
   }, []);
   // Which background sub-agent treatment the board draws. The tile draws the chip itself; the
   // nested sub-cards hang beneath it from here.
@@ -344,10 +344,6 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
   const [railWidth, setRailWidth] = useSessionRailWidth();
   const railShape = railHidden ? "none" : focusedColumn != null && railFolded ? "folded" : undefined;
   const showRailDivider = focusedColumn != null && !railHidden && !railFolded && !boardSidebarAllSessions;
-
-  useEffect(() => {
-    if (!showRailDivider) railRef.current = null;
-  }, [showRailDivider]);
 
   // One spelling of each row, so a session drawn inside a cluster frame and one drawn loose
   // beside it are the SAME element with the same props - the frame is a wrapper, never a

@@ -99,8 +99,10 @@ function selectionForTarget(selection: Selection | null, target?: Element): stri
  */
 export function ContextMenuHost({
   ref,
+  onOpenMoveWorkStream,
 }: {
   ref?: React.Ref<ContextMenuHandle>;
+  onOpenMoveWorkStream?: ContextInfo["openMoveWorkStream"];
 }): React.JSX.Element | null {
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [position, setPosition] = useState<ContextPoint>({ x: VIEWPORT_GAP, y: VIEWPORT_GAP });
@@ -137,7 +139,8 @@ export function ContextMenuHost({
     },
     openExternal,
     announce,
-  }), [announce, copyText]);
+    ...(onOpenMoveWorkStream ? { openMoveWorkStream: onOpenMoveWorkStream } : {}),
+  }), [announce, copyText, onOpenMoveWorkStream]);
 
   const openAt = useCallback((
     target: Element,

@@ -290,16 +290,8 @@ export function workflowBindingSelection(
    */
   if (!versionId) return { existing: undefined, conflict: undefined };
   const compatible = bindings.filter((binding) =>
-    binding.state !== "archived"
-    && (
-      binding.sessionId === session.id
-      || (
-        binding.state !== "active"
-        && binding.sessionAgent === session.agent
-        && binding.sessionCwd === session.cwd
-        && binding.sessionRepoRoot === session.repoRoot
-      )
-    ));
+    binding.state === "active" ? binding.sessionId === session.id
+      : binding.state !== "archived" && binding.reattachSessionIds?.includes(session.id));
   const active = compatible.find((binding) => binding.state === "active");
   if (active) {
     return active.workflowVersionId === versionId
@@ -495,7 +487,7 @@ export function WorkflowBindingDialog({
   // The daemon's unstarted-workflow facts (`foreman-workflow-auto-submit`), read from the same
   // stall the inbox row and the chip draw, so the dialog names the same cause.
   const unstarted = useUnstartedWorkflow(session?.id);
-  const stallReason = session && existing && armed?.id === existing.id
+  const stallReason = session && existing?.state === "active" && armed?.id === existing.id
     ? workflowCompletionStallReason(session, armed, workflowRunsBySession?.get(session.id), unstarted)
     : null;
   const evidenceScopeSet = useMemo(() => workflowEvidenceScopes(session), [session]);
@@ -656,6 +648,11 @@ export function WorkflowBindingDialog({
     try {
       const binding = await create();
       if (!binding) throw new Error("Choose a published version and live session");
+      if (existing?.reattachRunId) {
+        onClose();
+        onRun(existing.reattachRunId);
+        return;
+      }
       if (!preview) {
         onClose();
         return;
@@ -834,6 +831,7 @@ export function WorkflowBindingDialog({
         <p className="workflow-binding-existing">
           {existing.state === "active" ? "Already bound" : `Ready to reattach (${existing.state})`}
           {" "}to {workflowVersionLabel(existing.workflowVersionId, workflows)}.
+          {existing.reattachRunId && " Reattach only opens the run. Submit fresh evidence there to restart checks and judges."}
         </p>
       )}
       {conflict && (
@@ -869,11 +867,11 @@ export function WorkflowBindingDialog({
           </div>
         </dl>
       )}
-      <WorkflowEvidenceComposer
+      {!existing?.reattachRunId && <WorkflowEvidenceComposer
         controller={evidenceDraft}
         scopes={evidenceScopeSet.options}
         disabled={busy}
-      />
+      />}
       {error && (
         <div className="wf-error-row">
           <p className="wf-error" role="alert">{error}</p>
@@ -899,7 +897,7 @@ export function WorkflowBindingDialog({
             {conflict ? "Switch workflow" : existing?.state === "active" ? "Update binding" : existing ? "Reattach only" : "Bind only"}
           </button>
         </Tooltip>
-        <Tooltip label="Attach the workflow and take an evidence snapshot to review now">
+        {!existing?.reattachRunId && <Tooltip label="Attach the workflow and take an evidence snapshot to review now">
           <button
             data-dialog-default
             className="btn"
@@ -914,7 +912,7 @@ export function WorkflowBindingDialog({
               ? existing.state === "active" ? "Submit bound version" : "Reattach and submit"
               : "Bind and submit"}
           </button>
-        </Tooltip>
+        </Tooltip>}
       </footer>
     </Overlay>
   );

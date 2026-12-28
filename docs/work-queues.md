@@ -230,17 +230,15 @@ the selected radio quietly do nothing. Workflow completion claiming is durable a
 idempotent, so retries converge on one submission and one run instead of launching the
 review twice.
 
-After a Workflow completes its Pull Request action and reaches End, the author's final
-publication, CI, or evidence turn can settle idle again. For each repository, Foreman claims
-that generation against the completed run when its reviewed checkout and human instruction
-revisions still match. The publication must have the tree accepted by the prior review.
+After a Workflow completes its Pull Request action and reaches End, each prompted completion
+can attach to the latest completed run for that repository. The exact commit, accepted
+content and human intent must still match. This applies across repeated read-only turns,
+skipped generations and restarts while the publication proof is retained.
 Foreman checks the checkout revision again inside the transaction that claims all repositories
 for the turn. An edit since the evidence probe, or an unavailable revision, starts fresh review. If another
 run supersedes a probed publication, the generation stays available and every repository keeps
-its prior state. The completed run keeps its evidence. This handoff can be claimed once, for
-the generation current at completion or its immediate successor. Later independent cycles,
-changed work, and new instructions can
-start a fresh review, and the operator can choose **Run again** on the same work.
+its prior state. The completed run keeps its evidence. A new commit, an edit or a change
+to the ask starts a fresh review. The operator can also choose **Run again** on the same work.
 
 A run can also reach End through Inspector-only repair rounds under a published Inspector-only
 findings policy, after GitHub Inspector reviews the final pushed head clean. Those rounds capture

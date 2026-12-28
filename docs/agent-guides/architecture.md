@@ -123,8 +123,10 @@ then OS default directory. There is no recursive or unbounded scan. Successful a
 are generation-scoped. Misses may trigger one cooldown-bounded refresh; **Settings > Setup** forces
 a refresh and reports the selected path and source.
 
-There are two explicit exceptions:
+There are three explicit exceptions:
 
+- [GitHub CLI resolution](../harnesses-and-terminals.md#github-cli-resolution) uses a
+  tool-specific search order.
 - Operator-authored Workflow commands are dynamic by design. They run as direct argv inside the
   shared child environment, under the Workflow process supervisor. Their resolved record carries
   `id: null` so it cannot impersonate a built-in catalog entry.
@@ -666,11 +668,11 @@ provenance remain the input Shipping trusts.
 Shipping keeps a durable same-round SessionAction continuation even when Pull Request routes
 directly to End. `captureAndActivate` classifies that immutable downstream graph before applying
 readiness: only-End reachability skips criterion-mapped readiness because there is no evaluator
-consumer, while any reachable Persona or Check preserves the fresh-evidence gate. The Pull Request
-adapter still seals the child only after the adopted pull request is open on the bound repository
-and branch at the captured commit, and after that commit's Git tree equals the parent judged
-submission's server-captured worktree tree. Commit identity may change for packaging; reviewed
-content may not.
+consumer, while any reachable Persona or Check preserves the fresh-evidence gate. A final Pull
+Request action with no Inspector gate uses the verified publication for that delivery. The
+receipt pins the original PR and commit, so subsequent pushes cannot replace the content the
+workflow reviewed. Late discovery can establish that original tree from GitHub branch activity.
+Inspector gates continue to verify the live head and require resolution of Inspector findings.
 
 The GitHub Inspector stays in the daemon so it is present in packaged Electron builds and its state survives restarts.
 

@@ -1,3 +1,4 @@
+import { workflowStageLedgerEnabled } from "./stage-ledger.ts";
 import { workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
 import type { ReviewItem } from "@shared/types.ts";
 import type { WorkflowBinding, WorkflowRunDetail } from "@shared/workflow.ts";
@@ -84,7 +85,7 @@ export class WorkflowRecoveryNotifier {
         || this.deps.store.recoveryNoteRecorded(run.id, run.currentPhase, this.deps.store.currentRound(run.id)))) return;
       const result = this.deps.run(runId);
       if (result.kind !== "found") return;
-      const choices = recoveryChoicesFor(result.detail, cards);
+      const choices = recoveryChoicesFor(result.detail, cards, workflowStageLedgerEnabled());
       if (!cards) this.withdrawStale(run.id, questions, choices?.ask ? choices.key : null);
       if (choices && sessionId) this.noteOnce(sessionId, result.detail, choices);
     } catch (error) {

@@ -194,7 +194,13 @@ test("pairs verified Reports and Replies under Additional details, preserves dra
     // 10. Mark the caveat Report read ALONE -> releases the unread caveat Reply back to Replies
     // WITH our reparented draft preserved intact!
     await caveatOption.click();
-    await caveatCard.getByRole("button", { name: "Mark read", exact: true }).click();
+    // By keyboard: the Report's own Mark read is the default, never Mark report and reply read or
+    // Mark linked reply read, so the shortcut marks the Report alone.
+    await expect.soft(caveatCard.getByRole("button", { name: "Mark read", exact: true })).toHaveAttribute("data-dialog-default", "true");
+    await expect(caveatCard.getByRole("button", { name: "Mark report and reply read" })).not.toHaveAttribute("data-dialog-default", "true");
+    await expect(additional.getByRole("button", { name: "Mark linked reply read" })).not.toHaveAttribute("data-dialog-default", "true");
+    await caveatCard.getByRole("button", { name: "Mark read", exact: true }).focus();
+    await page.keyboard.press("ControlOrMeta+Enter");
     await expect(reportsGroup(inbox).getByRole("option")).toHaveCount(2);
     await expect(repliesGroup(inbox).getByRole("option")).toHaveCount(1);
     await repliesGroup(inbox).getByRole("option").first().click();

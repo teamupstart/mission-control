@@ -1,3 +1,4 @@
+import { tempDir } from "./temp-root.mjs";
 import type { StorageUnitSink } from "../src/server/storage-unit-sink.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -110,7 +111,7 @@ test("maintenance reclaims domain leases even when no native pool exists", async
 test("worktree config defaults on, is bounded, and merges repository patches", () => {
   assert.deepEqual(getWorktreesConfig(), {
     enabled: true, maxSlots: 16, repositories: {}, taskRetentionDays: 7, recoveryDiffRetentionDays: 14,
-    automaticCleanup: { mode: "on", holdDays: 3, pauseRetention: null },
+    automaticCleanup: { mode: "on", holdDays: 3, pauseRetention: false },
   });
   assert.throws(() => WorktreesConfigSchema.parse({ maxSlots: 0 }));
   assert.throws(() => WorktreesConfigSchema.parse({ maxSlots: 129 }));
@@ -558,7 +559,8 @@ test("task acquisition uses native identity, degrades at capacity, and reuses a 
   const first = await provisionWorktree(clone, "task-native-1", "native", "native", sha, 0, m);
   assert.equal(first.provider, "mission");
   assert.ok(first.leaseId);
-  assert.equal(first.branch, null, "a detached native checkout must not invent a harness branch");
+  assert.equal(first.branch, "harness/native-native");
+  assert.equal(gitIn(first.path, "symbolic-ref", "--short", "HEAD"), first.branch, "a task starts on its own named branch");
   assert.equal(gitIn(first.path, "rev-parse", "HEAD"), sha);
   m.settleDomainLease(first.leaseId!);
 
@@ -614,6 +616,42 @@ test("task acquisition uses native identity, degrades at capacity, and reuses a 
   const ordinal = dirname(first.path);
   assert.deepEqual(events, [[ordinal, "created"], [fallback.path, "created"], [ordinal, "released"],
     [fallback.path, "removed"], [ordinal, "reset"], [ordinal, "released"], [ordinal, "removed"]]);
+});
+
+test("a returned task's starting branch is deleted when unused and kept when it holds commits", async () => {
+  const { clone, sha } = repository("mission-native-task-branch-");
+  const m = manager({
+    ownerReferenced: async () => false,
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null }),
+  });
+  const branches = () => gitIn(clone, "for-each-ref", "--format=%(refname:short)", "refs/heads/harness").split("\n").filter(Boolean);
+  const start = async (taskId: string) => {
+    const wt = await provisionWorktree(clone, taskId, "slug", "abc123", sha, 0, m);
+    assert.equal(wt.provider, "mission");
+    m.settleDomainLease(wt.leaseId!);
+    return wt;
+  };
+  const finish = (taskId: string, wt: Awaited<ReturnType<typeof start>>) => teardownWorktree({
+    taskId, repoRoot: clone, worktreePath: wt.path, branch: wt.branch, baseSha: wt.baseSha,
+    provider: wt.provider, worktreeLeaseId: wt.leaseId, homeName: null,
+  }, undefined, undefined, m);
+
+  const unused = await start("task-branch-1");
+  assert.deepEqual(branches(), ["harness/slug-abc123"]);
+  await finish("task-branch-1", unused);
+  assert.deepEqual(branches(), [], "an unused starting branch must not outlive its task");
+
+  const worked = await start("task-branch-2");
+  gitIn(worked.path, "commit", "-q", "--allow-empty", "-m", "work");
+  const tip = gitIn(worked.path, "rev-parse", "HEAD");
+  await finish("task-branch-2", worked);
+  assert.equal(gitIn(clone, "rev-parse", "harness/slug-abc123"), tip, "a branch holding commits is somebody's work");
+
+  // The kept name is taken, so the next attempt gets a numbered one and never those commits.
+  const retried = await start("task-branch-3");
+  assert.equal(retried.branch, "harness/slug-abc123-2");
+  assert.equal(gitIn(retried.path, "rev-parse", "HEAD"), sha);
+  assert.equal(gitIn(clone, "rev-parse", "harness/slug-abc123"), tip);
 });
 
 test("a manual release revalidates cleanliness inside the conditional return", async () => {
@@ -1227,7 +1265,7 @@ class PreDetachGit extends NativeWorktreeGit {
   }
 }
 
-test("a reused slot attached to the previous occupant's branch is leased detached", async () => {
+test("a reused slot attached to the previous occupant's branch is leased without it", async () => {
   const { clone } = mkOriginAndClone("mission-native-detach-");
   const sha = gitIn(clone, "rev-parse", "HEAD");
   const m = manager({ resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null }) });
@@ -1250,15 +1288,14 @@ test("a reused slot attached to the previous occupant's branch is leased detache
   // checkout is not licence to move or delete the ref.
   assert.equal(gitIn(clone, "rev-parse", "codex/settings-status-hermetic-path"), branchSha);
 
-  // The next task takes the same physical slot and starts with no branch, which is what
-  // makes its first real branch the SAME work episode rather than a takeover of somebody
-  // else's.
+  // The next task takes the same physical slot and starts on its own branch, never the previous
+  // occupant's: that name already has a pull request, and leaving it would read as a takeover.
   const wt = await provisionWorktree(clone, "task-attached-2", "slug", "abc123", sha, 0, m);
   assert.equal(wt.path, first.path);
   assert.equal(wt.provider, "mission");
-  assert.equal(wt.branch, null);
+  assert.equal(wt.branch, "harness/slug-abc123");
   assert.equal(gitIn(wt.path, "rev-parse", "HEAD"), sha);
-  assert.equal(detachedOnDisk(wt.path), true);
+  assert.equal(gitIn(wt.path, "symbolic-ref", "--short", "HEAD"), wt.branch);
   assert.equal(gitIn(clone, "rev-parse", "codex/settings-status-hermetic-path"), branchSha);
 });
 
@@ -1376,4 +1413,43 @@ test("lifecycle guard runs after native fetch and refuses newly created work bef
   assert.equal(result.outcome, "refused");
   assert.ok(existsSync(local));
   assert.equal(m.lookupLease({ leaseId: held.leaseId, path: held.path, owner: held.owner }).state, "active");
+});
+
+test("ordinary reset cannot exclude late writes even with a pinned checkout and explicit Git paths", async () => {
+  const { openSync, closeSync, writeSync, readFileSync, statfsSync } = await import("node:fs");
+  const { seedGitRepo, mkLinkedWorktree } = await import("./helpers/git-fixture.ts");
+  const { ensureNativeStateLockAddon } = await import("./helpers/native-state-lock.ts");
+  const addon = ensureNativeStateLockAddon();
+  const { nativePlanFiles } = await import("../src/server/plans/native.ts");
+  const root = realpathSync(tempDir("reset-proof-"));
+  const main = join(root, "main");
+  seedGitRepo(main);
+  const path = mkLinkedWorktree(main, "lease", join(root, "slot"));
+  const admin = gitIn(path, "rev-parse", "--absolute-git-dir").trim();
+  const head = gitIn(path, "rev-parse", "HEAD").trim();
+  const file = gitIn(path, "ls-files").trim().split("\n")[0]!;
+  const writer = openSync(join(path, file), "r+");
+  const held = openSync(path, "r");
+  try {
+    // Pass the held directory to a disposable child. Even an explicit private
+    // index and fchdir do not fence writes between checkout and clean.
+    const child = (args: string[]) => execFileSync(process.execPath, ["-e", `
+      require(process.argv[1]).enterCheckoutDirectory(3);
+      require("node:child_process").execFileSync("git", JSON.parse(process.argv[2]));
+    `, addon, JSON.stringify(args)], {
+      env: { ...process.env, GIT_DIR: admin, GIT_WORK_TREE: ".", GIT_INDEX_FILE: join(admin, "index") },
+      stdio: ["ignore", "pipe", "pipe", held],
+    });
+    assert.equal(gitIn(path, "status", "--porcelain").trim(), "");
+    child(["checkout", "--detach", head]);
+    writeSync(writer, "late edit");
+    assert.match(readFileSync(join(path, file), "utf8"), /^late edit/);
+    assert.ok(nativePlanFiles().readPlanDirectory(held).includes(file));
+    assert.equal(gitIn(path, "rev-parse", "HEAD").trim(), head);
+    assert.equal(gitIn(main, "status", "--porcelain").trim(), "");
+    console.log("reset / native lease / linked Git", process.platform, statfsSync(root).type, "writer survived detach");
+  } finally {
+    closeSync(writer);
+    closeSync(held);
+  }
 });

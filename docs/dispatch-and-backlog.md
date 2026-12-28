@@ -7,8 +7,8 @@ daemon:
 
 1. provisions an **isolated worktree** for the task from the daemon's
    [native pool](worktrees-and-checks.md#native-pools), or a disposable `git worktree` on a
-   fresh `harness/…` branch when native policy is disabled or capacity positively refuses, so
-   an agent never shares a working tree with another session,
+   fresh `harness/…` branch when native pools are disabled or refuse for capacity, so
+   agents never share a working tree,
 2. resolves the chosen harness's [session runtime](sessions.md#session-runtimes-terminal-or-the-agent-sdk)
    at launch, then takes exactly one path. **Terminal** launches the agent
    (`claude`/`codex`/`pi`) in a terminal home rooted there - a named multiplexer home when
@@ -333,10 +333,10 @@ One dispatch then produces **one** session, not one per repo:
   the task/session join, hook and MCP ingest, the report panel - is unchanged, because the
   primary repo stays the task's `repoRoot`.
 - Each attached repo gets its **own worktree**, provisioned under that repository's native policy.
-  Native slots are detached; disposable Git fallbacks are cut on the **same branch name**, which
-  makes the resulting pull requests legible as a single piece of work. A task mixing native and
-  disposable providers can therefore hold both detached and named worktrees, so the manifest
-  states each repository's branch individually.
+  Every worktree starts from its repository's latest default branch, on the **same branch name**,
+  which makes the resulting pull requests legible as a single piece of work. See
+  [the starting branch](worktrees-and-checks.md#the-starting-branch). The name can be numbered in one
+  repository where it is already taken, so the manifest states each repository's branch individually.
 - The agent is granted **write access** to all of them at launch: Claude through
   `--add-dir` (and the Agent SDK's equivalent), Codex through its sandbox writable roots.
   The dispatch modal offers the control only for a harness that can hold write access
@@ -569,8 +569,7 @@ agent did not survive - the plan directories this task wrote are captured into t
 after the worktree, the task card, and even the database are gone. Which directories those are
 comes from the task's own diff, so an unrelated plan sitting in the same checkout is never
 swept up. Unlike a scout, nothing about a plan **waits** on that: the task reaches done on its
-own boundary, and a plan task that wrote no plan at all releases its worktree cleanly rather
-than holding it.
+own boundary, and a plan task that wrote no plan releases its worktree.
 
 **pipeline** hands the whole run to the enabled external engine. It preselects **None** for
 After work because Mission Control has no task worktree or agent completion boundary to hand
@@ -914,11 +913,14 @@ agent that declares no clear command has its context left alone rather than bein
 command it does not speak). Without it the next task inherits the last one's branch and
 context, putting two unrelated tasks in one PR.
 
+The reset checkout then gets the new task's own starting branch, as a dispatched one does. A main
+checkout that was already on its default branch stays there.
+
 So the drop **asks first whenever there's something to lose**: a dialog naming the agent's
 queued work items, the branch being released, and the context being cleared, and nothing
-happens until you confirm it. An agent with nothing to lose - no work queue, already
-detached, which is how a pooled worktree is handed out - takes the task in one gesture,
-with no dialog. What the dialog lists is what the daemon saw when it refused, not a second
+happens until you confirm it. An agent with nothing to lose - no work queue, and a checkout
+that is detached or on an unused [starting branch](worktrees-and-checks.md#the-starting-branch) -
+takes the task in one gesture, with no dialog. What the dialog lists is what the daemon saw when it refused, not a second
 look, so it can't disagree with what the confirmation then does.
 
 **Committed work is never the thing you're asked about.** If the checkout holds anything
@@ -2491,11 +2493,23 @@ source, with no baseline and no review, and it never becomes a dependency. The e
 GitHub and Jira carry at most 4,000 characters of the issue description into the intent.
 
 A saved import baseline lets Mission Control distinguish a remote change from an operator edit.
-When both changed the same fields, the source editor shows **Local task** and **Source item**.
+When both changed the same fields, the review shows **Local task** and **Source item**.
 **Use source** accepts the source's conflicting fields; **Keep local** keeps the local values and
 acknowledges that source revision. Another remote edit to those fields can require another review.
 Independent, nonconflicting fields can still update. A review that changed while it was open is
 refused so an old click cannot overwrite newer work.
+
+Enable **Task source sync review** in **Settings → Feature flags** to use the **Sync review** tab
+for a selected source. The tab shows the linked backlog count and the items needing attention.
+Expand a row to compare the local and source values. Check individual rows or use **Select all**
+to select every resolvable review, then choose **Use source** or **Keep local** for the selection.
+Refresh errors stay visible and cannot be selected. Each result is checked against the revision
+you selected, so a stale review stays unresolved while valid reviews can still finish. The tab
+counts only confirmed resolutions and identifies any refusals. If Mission Control cannot confirm
+a batch's outcome, it refreshes the review queue and stops sending further batches. Check the
+refreshed queue before retrying. The unconfirmed batch may already have applied some changes.
+
+With the preview off, reviews and individual actions appear in the source editor.
 
 For GitHub Issues, the task kind is also eligible for refresh when mapping is on. A label or
 rule change can move the task to another kind. If the winning label is removed, the next

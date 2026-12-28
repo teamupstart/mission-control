@@ -185,6 +185,10 @@ const UNREGISTERED_DIALOGS = [
   "components/layouts/SubagentChip.tsx",
   "components/line/NextUpPlanner.tsx",
   "components/session-bits.tsx",
+  // Anchored searchable popovers (Views 07/08/11/13) without modal backdrops; capture Escape
+  // and outside clicks locally without blocking or stacking backdrops over Dispatch/Bulk edit.
+  "components/work-streams/WorkStreamCombobox.tsx",
+  "components/work-streams/WorkStreamMovePicker.tsx",
   "residents/ResidentsDock.tsx",
 ];
 

@@ -1,3 +1,4 @@
+import { sessionSpendContext, type LlmSpendContext } from "@shared/llm-spend.ts";
 import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
   buildInboxSummaryPrompts,
@@ -71,6 +72,8 @@ export interface SummaryRunnerInvocation {
   schema: Record<string, unknown>;
   timeoutMs: number;
   signal: AbortSignal;
+  /** Links for the spend record only. The isolated call never sees them. */
+  spendContext?: LlmSpendContext;
 }
 
 export type SummaryModelExecutor = (
@@ -182,6 +185,7 @@ async function defaultExecuteModel(
       schema: input.schema,
       timeoutMs: input.timeoutMs,
       signal: input.signal,
+      spendContext: input.spendContext,
       maxAttempts: 1,
       isolated: true,
     },
@@ -745,6 +749,7 @@ export class InboxSummaryScheduler {
     this.invocationCount += 1;
 
     const { systemPrompt, prompt } = buildInboxSummaryPrompts(evaluation.invocation);
+    const session = this.registry.getSession(evaluation.group.sessionId);
     let outcome: { ok: true; value: unknown } | { ok: false; cause: "transport" | "parse" | "cancelled" };
     try {
       outcome = await this.executeModel({
@@ -754,6 +759,7 @@ export class InboxSummaryScheduler {
         schema: INBOX_SUMMARY_OUTPUT_JSON_SCHEMA,
         timeoutMs: this.timeoutMs,
         signal: controller.signal,
+        ...(session ? { spendContext: sessionSpendContext(session) } : {}),
       });
     } catch {
       outcome = { ok: false, cause: controller.signal.aborted ? "cancelled" : "transport" };

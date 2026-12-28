@@ -135,7 +135,7 @@
     {
       "id": "troubleshooting",
       "title": "Troubleshooting: symptoms",
-      "budgetTokens": 1000,
+      "budgetTokens": 1100,
       "source": { "doc": "docs/troubleshooting.md", "anchors": ["troubleshooting"], "outline": true }
     },
     {

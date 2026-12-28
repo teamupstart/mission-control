@@ -176,6 +176,44 @@ for (const location of [
   });
 }
 
+test("gh follows the login shell's order when an older shim is also on the daemon PATH", async () => {
+  const f = fixture();
+  const shimDir = join(f.root, ".local", "share", "mise", "shims");
+  const loginBin = join(f.root, "login-bin");
+  const customBin = join(f.root, "custom");
+  const shim = executable(join(shimDir, "gh"));
+  const installed = executable(join(loginBin, "gh"));
+  const override = executable(join(customBin, "gh"));
+  f.env.PATH = shimDir;
+  let loginPath = [loginBin, shimDir].join(delimiter);
+  try {
+    const locator = new ExecutableLocator({
+      env: f.env,
+      executable: f.executable,
+      probeLoginShell: async () => ({ path: loginPath, problem: null }),
+    });
+    assert.equal((await locator.resolveCommand("gh"))?.path, installed);
+    assert.equal((await locator.diagnostic("gh")).source, "login-shell");
+    assert.equal((await locator.resolveCommand("gh", { env: { PATH: shimDir } }))?.path, shim);
+
+    f.env.MISSION_EXECUTABLE_PATHS = customBin;
+    await locator.refresh({ force: true });
+    assert.equal((await locator.resolveCommand("gh"))?.path, override);
+
+    f.env.MISSION_GH_BIN = shim;
+    assert.equal((await locator.resolveCommand("gh"))?.path, shim);
+
+    delete f.env.MISSION_EXECUTABLE_PATHS;
+    delete f.env.MISSION_GH_BIN;
+    loginPath = loginBin;
+    rmSync(installed);
+    await locator.refresh({ force: true });
+    assert.equal((await locator.resolveCommand("gh"))?.path, shim);
+  } finally {
+    f.clean();
+  }
+});
+
 /** Both halves of the rank: an installed agent wins, and a project-only tool is still found. */
 test("a project-local node_modules/.bin never outranks an installed agent", async () => {
   const f = fixture();

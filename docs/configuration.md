@@ -11,7 +11,7 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_PORT` | `7317` | daemon / dashboard port |
 | `MISSION_HOME` | `~/.mission-control` | state dir (db, token, logs, logical settings snapshots, native worktree pools, disposable Git worktrees, and the [shapers folder](#the-shapers-folder) the operator fills) |
 | `MISSION_EXECUTABLE_PATHS` | unset | colon-separated absolute directories searched before version-manager locations and inherited PATH. Use this escape hatch for a private tool directory that is not exported by the login shell. `FLEET_EXECUTABLE_PATHS` and `HARNESS_EXECUTABLE_PATHS` remain compatible fallbacks. Relative entries are ignored, and Mission Control never scans below a listed directory |
-| `MISSION_DISABLE_BACKGROUND_QOS` | unset (enabled on macOS) | troubleshooting switch that opts out of macOS background QoS (`/usr/sbin/taskpolicy -b`, `PRIO_DARWIN_BG`) for background child launches: managed SDK agent sessions, workflow check supervisors, and background Git readers (worktree activity probes, persona workloads, and repository artifact capture). Interactive voice processes (`voice-speaker` and `voice-listener`), the daemon, and Electron always stay at normal QoS. Set to `1`, `true`, `yes`, or `on` (case-insensitive) to run those background children at normal QoS when diagnosing scheduling or subprocess launch issues on macOS; `FLEET_DISABLE_BACKGROUND_QOS` and `HARNESS_DISABLE_BACKGROUND_QOS` are compatible fallbacks. Inert on Linux and Windows, and falls back automatically if `/usr/sbin/taskpolicy` is missing or denied by a sandbox |
+| `MISSION_DISABLE_BACKGROUND_QOS` | unset (enabled on macOS) | Set to `1`, `true`, `yes`, or `on` (case-insensitive) to disable both macOS scheduling policies for troubleshooting. Managed SDK agent processes use `taskpolicy -c utility`. Workflow check supervisors and background Git readers (worktree activity, persona workloads and repository artifact capture) use `taskpolicy -b`. Neither policy applies to voice helpers, the daemon or Electron. Each policy falls back to a direct launch if unavailable or denied. Inert on Linux and Windows. Compatible fallbacks are `FLEET_DISABLE_BACKGROUND_QOS` and `HARNESS_DISABLE_BACKGROUND_QOS`. |
 | `MISSION_WORKSPACE_DIRS` | unset | colon-separated launch-time override for the **Repositories** family in **Settings → Setup**. While set, it is the effective repository-index list and the saved list stays read-only. Without it, the removable saved defaults are `~/workspace`, `~/code`, `~/dev`, and `~/upstart` |
 | `MISSION_REPOS_MAX_DEPTH` | unset | optional non-negative integer limit below each indexed directory; the indexed root is depth 0. Unset, blank, or invalid values scan all depths. Discovery stops at repository boundaries, skips dependency directories and descendant symlinks, and recognizes bare repositories including `.bare` layouts |
 | `MISSION_REPOS_CACHE_MS` | `30000` | age at which a repository-index read starts a rescan behind the answer it gives. Ordinary reads never wait on it. Settings → Repositories after a change or **Rescan now** waits for a scan inside it, and the Dispatch form's second read on each open waits for a scan started after the request whatever its value. `0` turns the cache off, so every read waits for a current scan. A value that is not a number, or is negative, falls back to the default |
@@ -26,12 +26,13 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_DISPATCH_READY_MS` | `30000` | dispatch: how long to wait for the agent's pane to be discovered before failing |
 | `MISSION_DISPATCH_SETTLE_MS` | `2000` | terminal-runtime dispatch: how long a discovered pane with no usable hook readiness signal must remain live before dispatch continues. This starts immediately for Pi, whose positional launch message needs no pane injection, and after a hook wait times out for a still-live session. An observed exit fails instead. Agent SDK dispatch does not use a settle delay |
 | `MISSION_DISPATCH_HOOK_READY_MS` | `20000` | terminal-runtime dispatch: how long to wait for the exact discovered session's first hook when that launch can produce one. Hook silence falls back to the settle above if the session is still live; an observed exit ends the wait immediately. The wait is skipped for hookless harnesses such as Pi and when a particular Codex launch could not install its [hook bridge](sessions.md#precise-status-for-codex-hooks-that-ride-on-the-dispatch) |
-| `MISSION_TASK_TITLE_MODEL` | `claude-haiku-4-5` | [dispatch](dispatch-and-backlog.md#dispatch-an-agent): the model that names a task whose Title was left blank. **Settings → Models → Task title** wins where it is set, then this, then the shipped default |
+| `MISSION_TASK_TITLE_MODEL` | `claude-haiku-5-5` | [dispatch](dispatch-and-backlog.md#dispatch-an-agent): the model that names a task whose Title was left blank. **Settings → Models → Task title** wins where it is set, then this, then the shipped default |
 | `MISSION_WORKFLOW_CONTEXT_MODEL` | provider's cheap model | [Workflows](workflows.md#workflows-and-personas): compacts one Preview submission's preserved raw evidence, with one fresh 45-second attempt after an unparsable reply and deterministic fallback on failure. **Settings → Models → Workflow context** wins where it is set, then this, then the selected provider's cheap default |
 | `MISSION_WORKFLOW_PERSONA_MODEL` | `claude-sonnet-5-5` (Claude), `gpt-6.2-sol` (Codex) | Model for workflow Persona reviews. See [Persona routing](workflows.md#persona-routing) for precedence. |
 | `MISSION_WORKFLOW_PERSONA_TIMEOUT_MS` | `600000` | [Personas](workflows.md#workflows-and-personas): hard cap on one Persona call. Sized with the `MISSION_INSPECTOR_TIMEOUT_MS` of the time (600000, before reviews moved to `xhigh` effort) rather than with the 120s default below, because a Persona reads the same shape of evidence - a diff and a transcript window - and the cost of the budget being too small is paid three times: a timeout is an infrastructure failure, and the engine retries one twice more before failing the submission. Counted in awake time: a host sleep does not spend it ([host sleep](workflows.md#automatic-recovery-before-review)) |
 | `MISSION_PUBLICATION_REVISION_BUDGET_MS` | `500` | [Workflows](workflows.md#workflows-and-personas): how long the synchronous git read behind a publication comparison may block the daemon, a whole number of milliseconds from 1 to 30000 (anything else keeps the default). It is wall-clock, so a daemon on a busy machine can miss it without the checkout having changed; a miss takes the safe path (the comparison is abandoned, so the work is reviewed afresh instead of being recognised as already published). For test daemons on loaded runners; production keeps the default. |
 | `MISSION_ENSEMBLE_COMPARISON_MODEL` | provider's cheap model | [Ensembles](ensembles.md#multi-agent-ensembles): the model behind every ensemble evaluation - the Best-of-N comparison, the Consensus divergence pass, and each Panel-vote judge's ballot. An explicit evaluator or judge model wins, then a judging Persona's model override; otherwise **Settings → Models → Ensemble evaluation**, then this variable, then the provider's cheap default |
+| `MISSION_VOICE_ROUTING_MODEL` | latest Haiku (`claude-haiku-5-5`), Luna (`gpt-6-luna`), or Hydrogen (`gemini-4-hydrogen`) per provider | [Voice addressing](voice.md#the-model-step): the model behind the `voice-routing` job (with thinking fixed off). **Settings → Models → Voice routing** wins where it is set, then this variable, then the provider's latest fast routing model |
 | `OPENAI_API_KEY` | unset | After [explicit Voice opt-in](voice.md#the-model-step), **Automatic** can use this key for OpenAI Decisions on [ambiguous spoken requests](security.md#voice-routing). The shipped default grants no consent. Read as spelled without a `MISSION_` prefix. Saved keys take priority. **Off** skips key providers |
 | `TYPESAFE_API_KEY` | unset | After [explicit Voice opt-in](voice.md#the-model-step), **Automatic** can use this key for Jev. A saved key of either provider and `OPENAI_API_KEY` come first |
 | `MISSION_TASK_TITLE_TIMEOUT_MS` | `15000` | dispatch: hard cap on one titling attempt - a timeout isn't retried, so a missing or slow `claude` costs this once and the first-line title stands. Sized above Haiku's measured 7-8s; a successful call returns as soon as the model does, so lowering it only buys a faster failure |
@@ -85,7 +86,7 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_PI_EXTENSION` | `dist/pi-integration/extension.js` | Pi integration build target and daemon artifact probe override; use `extension.js` beside its MCP bridge and manifest. Building does not install; Setup copies and verifies an app-owned generation |
 | `MISSION_PI_BIN` | `pi` | Pi (`@earendil-works/pi-coding-agent`) CLI path override for dispatched agents. Pi is a discovered/dispatched harness, not one of the app's own headless model providers |
 | `MISSION_AGY_BIN` | `agy` | Google Antigravity CLI path override. With the default-on `gemini-integration` flag on, Setup reads its version (`agy --version`) and its sign-in (`agy usage --json`, read-only, no prompt sent). Without an override, Mission Control checks `~/.local/bin/agy` before searching PATH. With the flag on, every Gemini session runs on it as `agy acp --disable-telemetry` (agy 1.5.28 or newer), along with live model discovery (`agy models`). `FLEET_AGY_BIN` and `HARNESS_AGY_BIN` are compatibility fallbacks |
-| `MISSION_GEMINI_TRANSPORT` | `headless` | How the app's own offline calls reach Gemini when Gemini is the selected [provider](models.md) and the default-on `gemini-integration` flag is on. `headless` runs the prompt through the Antigravity CLI (`agy`, see `MISSION_AGY_BIN`) as a one-shot `agy acp --disable-telemetry` session, because `agy -p` does not accept `--disable-telemetry`. Each run gets its own empty working directory and its own `--gemini-dir`, both deleted when it ends, so none of the operator's agy MCP servers, skills, hooks, permission grants or settings apply and the run never appears in the operator's agy conversations. It passes no MCP server, offers agy no file system or terminal, stays in agy's `default` permission mode and refuses every permission request agy sends. That lockdown covers only the calls agy asks about: agy's `default` mode reads inside the empty working directory without asking, and asks before a read or listing outside it (measured on agy 1.5.29), so those are refused. It needs agy 1.5.28 or newer and bills through agy's saved Google login. `sdk` instead calls `@google/genai` in-process: it needs `GEMINI_API_KEY` (or `GOOGLE_API_KEY`), or Vertex AI through `GOOGLE_GENAI_USE_VERTEXAI` with `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION`, in the daemon's own environment, and in return validates structured replies against their schema and accepts image evidence, which `headless` refuses. An ACP prompt has no schema slot, so `headless` states a caller's JSON Schema at the end of the prompt instead; the reply's shape is still not guaranteed, and callers keep their parse retry. A reply cut off at the output token limit fails the call after its spend is recorded. Mission Control never prompts for, stores, logs, or backs up a Google API key or OAuth token. The stored `llm.geminiTransport` choice (Settings → Models → Gemini transport) wins where set, then this environment fallback, then `headless`. Neither transport can bound a tool grant, so the GitHub Inspector reviews the supplied diff without repository tools on Gemini, and a repository-reading Persona or the Local Inspector refuses to run on it |
+| `MISSION_GEMINI_TRANSPORT` | `headless` | How the app's own offline calls reach Gemini when Gemini is the selected [provider](models.md) and the default-on `gemini-integration` flag is on. `headless` runs the prompt through the Antigravity CLI (`agy`, see `MISSION_AGY_BIN`) as a one-shot `agy acp --disable-telemetry` session, because `agy -p` does not accept `--disable-telemetry`. Each run gets its own empty working directory and its own `--gemini-dir`, both deleted when it ends, so none of the operator's agy MCP servers, skills, hooks, permission grants or settings apply and the run never appears in the operator's agy conversations. For one-shot jobs it passes no MCP server, offers agy no file system or terminal, stays in agy's `default` permission mode and refuses every permission request agy sends. That lockdown covers only the calls agy asks about: agy's `default` mode reads inside the empty working directory without asking, and asks before a read or listing outside it (measured on agy 1.5.29), so those are refused. It needs agy 1.5.28 or newer and bills through agy's saved Google login. `sdk` instead calls `@google/genai` in-process: it needs `GEMINI_API_KEY` (or `GOOGLE_API_KEY`), or Vertex AI through `GOOGLE_GENAI_USE_VERTEXAI` with `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION`, in the daemon's own environment, and in return validates structured replies against their schema and accepts image evidence, which `headless` refuses. An ACP prompt has no schema slot, so `headless` states a caller's JSON Schema at the end of the prompt instead; the reply's shape is still not guaranteed, and callers keep their parse retry. A reply cut off at the output token limit fails the call after its spend is recorded. Mission Control never prompts for, stores, logs, or backs up a Google API key or OAuth token. The stored `llm.geminiTransport` choice (Settings → Models → Gemini transport) wins where set, then this environment fallback, then `headless`. GitHub reviews use the diff only. [Gemini Local Inspector](#gemini-local-inspector) uses a separate repository worker on either transport. Repository-reading Personas require Claude Code or Codex |
 | `MISSION_CODEX_HOOK` | app's `dist/satellites/codex-hook.mjs` | path to the bundled [Codex hook bridge](sessions.md#precise-status-for-codex-hooks-that-ride-on-the-dispatch) the dispatcher points a Codex launch at. If the path doesn't exist the hook overrides are dropped entirely and the session runs uninstrumented rather than failing to launch |
 | `WEZTERM_BIN` | auto | wezterm CLI path override |
 | `GHOSTTY_BIN` | `/Applications/Ghostty.app/Contents/MacOS/ghostty` | [Ghostty](sessions.md#which-terminal-you-use-is-declared-not-assumed) path override, for a non-standard install location. It answers *is Ghostty installed* and is never executed - the app drives the GUI through AppleScript, not this binary. There is deliberately no bare `ghostty` on `PATH` fallback: on Linux that binary is normally present and this integration cannot work there at all, so it would report "installed" on the one platform where every call must fail |
@@ -101,16 +102,16 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `FOREMAN_EVAL_DEBOUNCE_MS` | `60000` | Foreman: minimum wall-clock gap between evaluations of the same session |
 | `FOREMAN_REVIEW_MODEL` | `claude-opus-5-5` | Foreman [models](foreman.md#which-model-foreman-runs-as): the full reviewer (the `reviewModel` config wins over this) |
 | `FOREMAN_VERIFY_MODEL` | `claude-opus-5-5` | Foreman [models](foreman.md#which-model-foreman-runs-as): the work-queue verifier (the `verifyModel` config wins over this) |
-| `FOREMAN_TRIAGE_MODEL` | `claude-haiku-4-5` | Foreman [cheap tier](foreman.md#the-cheap-tier): Tier 1 router model (the `triageModel` config wins over this) |
+| `FOREMAN_TRIAGE_MODEL` | `claude-haiku-5-5` | Foreman [cheap tier](foreman.md#the-cheap-tier): Tier 1 router model (the `triageModel` config wins over this) |
 | `FOREMAN_TRIAGE_TIMEOUT_MS` | `30000` | Foreman cheap tier: hard cap on the Tier 1 router; a timeout just routes up to the full review |
 | `FOREMAN_BACKLOG_MODEL` | `claude-sonnet-5` | [Backlog autopilot](work-queues.md#backlog-autopilot-foreman-schedules-the-fleet): the model that reads the backlog's dependencies (the `backlogModel` config wins over this) |
 | `FOREMAN_BACKLOG_TIMEOUT_MS` | scales with the backlog | Backlog autopilot: hard cap on one dependency read. Unset, the budget is `60s + 20s` per backlog item, capped at 10 min - the reply carries one written entry per task, so a fixed cap silently stops working once the backlog outgrows it. Set it to pin a flat ceiling instead. Three failures in a row and Foreman schedules serially |
 | `FOREMAN_BACKLOG_RETRY_MS` | `600000` | Backlog autopilot: how long serial mode lasts before the dependency read is retried, so a transient outage doesn't degrade scheduling until a restart |
 | `FOREMAN_BACKLOG_STORE_BACKOFF_MS` | `15000` | Backlog autopilot: first wait after the daemon refuses to store a plan, doubling per consecutive failure up to 10 min - a broken route can't cost a model call per tick, and after three it schedules one task at a time rather than stopping |
 | `FOREMAN_QUEUE_SETTLE_MS` | `10000` | how long a session must sit idle before its work counts as settled - shared by the work queue's verify step, the PR follow-up, and the backlog autopilot's "is this agent free?" test |
-| `MISSION_GOAL_MODEL` | `claude-haiku-4-5` | [Goal](sessions.md#goal): the model that reconciles each instruction with the durable objective. **Settings → Models → Goal** wins where it is set, then this, then the shipped default |
+| `MISSION_GOAL_MODEL` | `claude-haiku-5-5` | [Goal](sessions.md#goal): the model that reconciles each instruction with the durable objective. **Settings → Models → Goal** wins where it is set, then this, then the shipped default |
 | `MISSION_AWAY_POLL_MS` | `5000` | Time in milliseconds to batch [Away mode](attention-and-alerts.md#away-mode) input changes. The daemon checks time-based stall thresholds after one quiet minute. |
-| `MISSION_AWAY_DIGEST_MODEL` | `claude-haiku-4-5` | [Away mode](attention-and-alerts.md#away-mode): the model that writes the return digest's narrative. **Settings → Models → Away digest** wins where it is set, then this, then the shipped default |
+| `MISSION_AWAY_DIGEST_MODEL` | `claude-haiku-5-5` | [Away mode](attention-and-alerts.md#away-mode): the model that writes the return digest's narrative. **Settings → Models → Away digest** wins where it is set, then this, then the shipped default |
 | `MISSION_AWAY_DIGEST_TIMEOUT_MS` | `20000` | Away mode: hard cap on the digest call; on a timeout the deterministic rollup stands alone |
 | `CLAUDE_SETTINGS_PATH` | `~/.claude/settings.json` | which settings file the hook / statusLine / [cost telemetry](sessions.md#cost-telemetry) installers edit. Overridable so tests never touch your real one |
 
@@ -166,6 +167,28 @@ Cost settings - so they are the same in every tab, on `localhost` and `127.0.0.1
 desktop app and in a browser, and they survive an upgrade. The browser keeps a copy in
 `localStorage`, but only as a cache so the dashboard paints your layout in the first
 frame; deleting it costs one request, not a preference.
+
+### Gemini Local Inspector
+
+Enable **Gemini via Antigravity CLI** and **Local Inspector** in **Settings > Feature flags**.
+In **Settings > GitHub Inspector**, turn on Inspector and **Local review**. In **Settings > Models**,
+choose **Gemini** for Inspector or inherit it from **Default provider**. **Gemini transport**
+applies across app-owned Gemini calls and overrides `MISSION_GEMINI_TRANSPORT`.
+
+- **Antigravity CLI (headless)** uses `agy acp`. Install version 1.5.28 or newer, run
+  `agy update` if needed and sign in with `agy acp --login`. Set `MISSION_AGY_BIN` if the
+  daemon cannot locate it. If your account's `agy models` list omits the configured model,
+  the review uses the account default. Mission Control records the model ID when Antigravity
+  reports it. Otherwise, it records the model as `unknown` and leaves the usage unpriced.
+  See [Gemini Local Inspector usage and pricing](repository-review-workloads.md#gemini-local-inspector-workers).
+- **Gen AI SDK (sdk)** needs no CLI. Set `GEMINI_API_KEY` or `GOOGLE_API_KEY` in the daemon
+  environment. For Vertex AI use `GOOGLE_GENAI_USE_VERTEXAI=true`, `GOOGLE_CLOUD_PROJECT`,
+  `GOOGLE_CLOUD_LOCATION` and Application Default Credentials accessible to the worker.
+  Restart the daemon after changing its environment.
+
+Settings checks local prerequisites without a model call. An unverified sign-in is checked on
+the first review. After an authentication failure, correct the credentials and retry the review.
+A successful review clears the warning. See [Local Inspector troubleshooting](inspector-and-shipping.md#local-inspector-preview).
 
 ### Repository standing instructions
 
@@ -1188,6 +1211,10 @@ every class, records what it would do as the retention blocker, and never archiv
 resets or deletes. Any other nonempty value except `enforce` also selects report-only. `enforce`,
 or no value, is the normal behavior.
 
+With the automatic worktree cleanup flag on, **Pause task worktree retention** in the same section
+also selects report-only retention. It holds returns while the clocks keep running, in every sweep
+mode. Resuming retention restores the daemon's configured policy.
+
 See [task worktree retention](worktrees-and-checks.md#task-worktree-retention) for deadline
 recomputation, grace periods, and the destructive cleanup boundary.
 
@@ -1198,12 +1225,11 @@ While [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cl
 the same daemon-owned configuration:
 
 - `mode` is `on` (the default), `dry-run` or `off`.
-- `pauseRetention` is the operator's answer to whether Dry run and Off also pause task worktree
-  retention's returns. It starts `null`, unanswered, and `mode` cannot be `dry-run` or `off`
-  while it is: a write that would make it so is refused. `true` makes Dry run and Off select
-  report-only retention as well. `false` leaves retention on its own policy and its
-  `MISSION_WORKTREE_CLEANUP_PREVIEW` brake. `null` can be written back only while the mode is
-  `on`.
+- `pauseRetention` backs the separate switch under **Settings > Worktrees > Task worktree retention**.
+  `true` selects report-only retention in all sweep modes. `false` is the default and follows the
+  daemon's retention policy. A saved `null` is accepted and also follows the daemon policy.
+  Existing settings and older settings backups keep their effective retention state. A legacy Yes
+  starts with the switch off in On mode, and with the switch on in Dry run or Off.
 - `holdDays` is how long a removed checkout or leftover stays in the holding area before it is purged. It
   defaults to **3 days** and accepts whole days from **1 to 30**.
 
@@ -1268,7 +1294,7 @@ traversing directories.
 
 ## Focused Inbox preference
 
-With the `focused-inbox` preview enabled, `ui.inbox.writtenDetail` (`concise` by default, or
+With the `focused-inbox` flag on, as it is by default, `ui.inbox.writtenDetail` (`concise` by default, or
 `detailed`) and `ui.inbox.automaticSummaries` (`true` by default, with operator opt-out) are
 stored per machine inside the `ui` app-config record and backed up with the `ui` settings backup
 domain. Partial updates to `inbox.categories`, `inbox.writtenDetail`, and
@@ -1277,5 +1303,5 @@ omits `inbox.automaticSummaries` preserves an explicit local `false` opt-out. Th
 `MISSION_INBOX_SUMMARY_MODEL` environment variable overrides the model used by the
 `inbox-summary` job within each conversation's verified original provider (provider overrides are
 refused). See the [session settings inventory](session-settings-inventory.md) for session
-read/write access policy and [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) for
+read/write access policy and [Focused Inbox](attention-and-alerts.md#focused-inbox) for
 dashboard behavior.

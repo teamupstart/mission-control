@@ -157,7 +157,7 @@ final class SpeechHandoffTests: XCTestCase {
                     guard ContinuousClock.now < closeDeadline else { XCTFail("The grant withdrawal never reached the listener"); return }
                     try await Task.sleep(for: .milliseconds(10))
                 }
-                print("Handoff grant withdrawn while held, dictation open \(listener.dictationOpen), microphones opened \(opened)")
+                print("Handoff grant withdrawn while held, dictation open \(listener.dictationOpen.held), microphones opened \(opened)")
                 if !directed { microphone = nil }
             }
             let count = min(1024, audio.count - offset)
@@ -191,11 +191,11 @@ final class SpeechHandoffTests: XCTestCase {
         let settle = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < settle {
             if let failure { throw failure }
-            if !listener.playing && listener.dictationOpen == 0 && ContinuousClock.now > clock + .seconds(Double(audio.count) / 16_000 + 6),
+            if !listener.playing && listener.dictationOpen.held == 0 && ContinuousClock.now > clock + .seconds(Double(audio.count) / 16_000 + 6),
                try await !pending() { break }
             try await Task.sleep(for: .milliseconds(200))
         }
         await daemon.drainSpeechFinishes()
-        print("Handoff scenario \(scenario) finished, playing \(listener.playing), dictation open \(listener.dictationOpen)")
+        print("Handoff scenario \(scenario) finished, playing \(listener.playing), dictation open \(listener.dictationOpen.held)")
     }
 }

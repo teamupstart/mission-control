@@ -494,3 +494,37 @@ test("the runway bar's gradient is scaled to the track, not to the fill", () => 
   const zero = fleet({ rateLimits: { fiveHour: win(0, 2 * HOUR), sevenDay: null, updatedAt: NOW } });
   assert.ok(render(zero).includes("--pct:1"));
 });
+
+test("the daemon's background jobs read as one entry, placed by their combined cost", () => {
+  const html = render(fleet({
+    automation: {
+      estimatedCostToday: 3.3,
+      tokensToday: 4_000,
+      roles: [
+        { role: "inspector:review", costUsd: 2, tokens: 1_000, runs: 1 },
+        { role: "job:workflow-context", costUsd: 0.7, tokens: 1_000, runs: 2 },
+        { role: "foreman:review", costUsd: 0.3, tokens: 1_000, runs: 1 },
+        { role: "job:goal", costUsd: 0.3, tokens: 1_000, runs: 3 },
+      ],
+    },
+  }));
+  assert.ok(html.includes("GitHub Inspector review $2.00 · Background calls $1.00 · Foreman review $0.30"));
+  assert.ok(html.includes("Background calls: $1.00 · 2k tok · 5 runs"));
+  assert.ok(!html.includes("Session goals"), "the jobs are not listed one by one");
+  assert.ok(!html.includes("job:"), "and no raw role key reaches the popover");
+});
+
+test("one unpriced background job leaves the whole entry unpriced", () => {
+  const html = render(fleet({
+    automation: {
+      estimatedCostToday: null,
+      tokensToday: 2_000,
+      roles: [
+        { role: "job:goal", costUsd: 0.4, tokens: 1_000, runs: 1 },
+        { role: "job:task-title", costUsd: null, tokens: 1_000, runs: 1 },
+      ],
+    },
+  }));
+  assert.ok(html.includes("Background calls unpriced"));
+  assert.ok(!html.includes("$0.40"), "the priced part is not presented as the total");
+});

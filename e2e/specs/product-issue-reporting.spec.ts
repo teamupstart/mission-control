@@ -644,52 +644,56 @@ test("a forged confirmation is refused by the daemon and reaches no gh", async (
  * A screenshot goes through the real browser upload route and reaches gh only as a
  * daemon-resolved path. The browser request carries the opaque upload id, never that path.
  */
-test("the screenshot input uploads and publishes through one first-party attach argument", async ({
-  dashboard,
-  daemon,
-}) => {
-  const previewAttachmentIds: string[][] = [];
-  await dashboard.route("**/api/product-issues/preview", async (route) => {
-    const request = JSON.parse(route.request().postData() ?? "{}") as {
-      attachmentUploadIds?: string[];
-    };
-    previewAttachmentIds.push(request.attachmentUploadIds ?? []);
-    await route.continue();
+test.describe("GitHub CLI on the login-shell PATH", () => {
+  test.use({ daemonEnv: { MC_E2E_GH_LOGIN_SHELL_WITH_OLDER_SHIM: "1" } });
+
+  test("login-shell gh 2.101.0 uploads and publishes screenshots despite an older mise shim", async ({
+    dashboard,
+    daemon,
+  }) => {
+    const previewAttachmentIds: string[][] = [];
+    await dashboard.route("**/api/product-issues/preview", async (route) => {
+      const request = JSON.parse(route.request().postData() ?? "{}") as {
+        attachmentUploadIds?: string[];
+      };
+      previewAttachmentIds.push(request.attachmentUploadIds ?? []);
+      await route.continue();
+    });
+
+    await openFromTopbar(dashboard);
+    const dialog = form(dashboard);
+    await expect(
+      dialog.getByText(/Choose, paste, or drop up to 5 PNG/),
+    ).toBeVisible();
+    await expect(dialog.getByLabel("Add screenshots")).toBeEnabled();
+    await dialog.getByLabel("Add screenshots").setInputFiles(
+      join(process.cwd(), "build", "trayTemplate.png"),
+    );
+    await expect(dialog.getByRole("button", { name: "Remove trayTemplate.png" })).toBeVisible();
+
+    await fill(dashboard, "Bug", "Something visual went wrong", "The screenshot shows the state.");
+    await expect.poll(() => previewAttachmentIds.at(-1)?.length ?? 0).toBe(1);
+    const uploadId = previewAttachmentIds.at(-1)![0]!;
+    expect(uploadId).toMatch(/^[A-Za-z0-9._-]+\.png$/);
+
+    if (process.env.MC_E2E_EVIDENCE === "1") {
+      const evidenceDir = join(process.cwd(), "e2e", ".artifacts", "product-issue-attachments");
+      mkdirSync(evidenceDir, { recursive: true });
+      await dialog.getByRole("region", { name: "Screenshots" }).scrollIntoViewIfNeeded();
+      await dialog.screenshot({ path: join(evidenceDir, "screenshot-ready-to-publish.png") });
+    }
+
+    await publish(dashboard);
+    await expect(form(dashboard).getByRole("link", { name: "View GitHub issue" })).toBeVisible();
+
+    await expect.poll(() => productCreates(daemon).length).toBe(1);
+    const record = productCreates(daemon)[0]!;
+    const attachmentPaths = record.argv.filter((_value, index) => record.argv[index - 1] === "--attach");
+    expect(attachmentPaths).toHaveLength(1);
+    expect(attachmentPaths[0]).toContain(`${daemon.home}/uploads/`);
+    expect(attachmentPaths[0]).toContain(uploadId);
+    expect(record.argv).not.toContain(uploadId);
   });
-
-  await openFromTopbar(dashboard);
-  const dialog = form(dashboard);
-  await expect(
-    dialog.getByText(/Choose, paste, or drop up to 5 PNG/),
-  ).toBeVisible();
-  await expect(dialog.getByLabel("Add screenshots")).toBeEnabled();
-  await dialog.getByLabel("Add screenshots").setInputFiles(
-    join(process.cwd(), "build", "trayTemplate.png"),
-  );
-  await expect(dialog.getByRole("button", { name: "Remove trayTemplate.png" })).toBeVisible();
-
-  await fill(dashboard, "Bug", "Something visual went wrong", "The screenshot shows the state.");
-  await expect.poll(() => previewAttachmentIds.at(-1)?.length ?? 0).toBe(1);
-  const uploadId = previewAttachmentIds.at(-1)![0]!;
-  expect(uploadId).toMatch(/^[A-Za-z0-9._-]+\.png$/);
-
-  if (process.env.MC_E2E_EVIDENCE === "1") {
-    const evidenceDir = join(process.cwd(), "e2e", ".artifacts", "product-issue-attachments");
-    mkdirSync(evidenceDir, { recursive: true });
-    await dialog.getByRole("region", { name: "Screenshots" }).scrollIntoViewIfNeeded();
-    await dialog.screenshot({ path: join(evidenceDir, "screenshot-ready-to-publish.png") });
-  }
-
-  await publish(dashboard);
-  await expect(form(dashboard).getByRole("link", { name: "View GitHub issue" })).toBeVisible();
-
-  await expect.poll(() => productCreates(daemon).length).toBe(1);
-  const record = productCreates(daemon)[0]!;
-  const attachmentPaths = record.argv.filter((_value, index) => record.argv[index - 1] === "--attach");
-  expect(attachmentPaths).toHaveLength(1);
-  expect(attachmentPaths[0]).toContain(`${daemon.home}/uploads/`);
-  expect(attachmentPaths[0]).toContain(uploadId);
-  expect(record.argv).not.toContain(uploadId);
 });
 
 test("gh older than 2.99 keeps text reports available but disables screenshots", async ({

@@ -64,6 +64,8 @@ function mkState(view: TaskSourcesView | null): TaskSourcesState {
     forget: async () => {},
     retryWriteback: async () => 0,
     resolveSync: async () => true,
+    resolveSyncReviews: async () => {},
+    syncOperations: new Map(),
     discardWriteback: async () => 0,
     error: null,
   };

@@ -29,6 +29,7 @@ import {
   LLM_RUNNER_IDS,
 } from "@shared/llm.ts";
 import type { ClaudeTransport, CodexTransport, GeminiTransport, LlmRunnerId } from "@shared/llm.ts";
+import type { ProviderModelCatalogIds } from "@shared/model.ts";
 import { FeatureFlagsConfigSchema, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { INTENT_MISMATCH_STATES, type IntentMismatchRead, type IntentMismatchState } from "@shared/intent.ts";
 import type { FileIntentMismatch } from "@shared/protocol.ts";
@@ -134,6 +135,7 @@ export interface ForemanLlmSelection {
   codexTransport: CodexTransport;
   geminiTransport: GeminiTransport;
   codexModelIds?: string[];
+  providerModelIds?: ProviderModelCatalogIds;
   /**
    * The providers the daemon would run new work on right now. A role whose own or group
    * provider is missing here is walked past, exactly as the daemon walks past it, so a
@@ -227,6 +229,31 @@ export class WrapupAnswerError extends Error {
   constructor(sessionId: string, readonly status: number) {
     super(`setWrapupAnswer ${sessionId} -> ${status}`);
   }
+}
+
+class WrapupWriteError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+const WRAPUP_TRANSPORT_CODES = new Set([
+  "ECONNREFUSED", "ECONNRESET", "EPIPE", "ETIMEDOUT",
+  "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT", "UND_ERR_ABORTED",
+]);
+
+export function describeWrapupWriteFailure(error: unknown): string {
+  if (error instanceof WrapupWriteError && error.status >= 100 && error.status <= 599) {
+    return `HTTP ${error.status}`;
+  }
+  // Node fetch puts its transport error in `cause`. Neither error message is safe to log.
+  for (const detail of [error, error instanceof Error ? error.cause : undefined]) {
+    if (detail instanceof DOMException && detail.name === "AbortError") return "transport AbortError";
+    if (detail instanceof Error && "code" in detail && typeof detail.code === "string"
+      && WRAPUP_TRANSPORT_CODES.has(detail.code)) return `transport ${detail.code}`;
+  }
+  return "unknown failure";
 }
 
 // ---- headless spend delivery ----
@@ -1055,14 +1082,27 @@ export class ForemanClient implements ForemanActions {
       codexTransport?: string;
       geminiTransport?: string;
       codexModelIds?: unknown;
+      providerModelIds?: unknown;
       runners?: unknown;
     }>("/api/llm/status");
     const id = status?.runner?.id;
     const transport = status?.claudeTransport;
     const codex = status?.codexTransport;
     const gemini = status?.geminiTransport;
-    const codexModelIds = z.array(ModelIdSchema).max(HARNESS_MODEL_CATALOG_LIMITS.choices)
-      .safeParse(status?.codexModelIds).data;
+    const modelIdList = z.array(ModelIdSchema).max(HARNESS_MODEL_CATALOG_LIMITS.choices);
+    const codexModelIds = modelIdList.safeParse(status?.codexModelIds).data;
+    const rawProviderModels = status?.providerModelIds && typeof status.providerModelIds === "object"
+      ? status.providerModelIds as Record<string, unknown>
+      : null;
+    const parsedProviderModels: ProviderModelCatalogIds = {};
+    if (rawProviderModels) {
+      for (const runner of LLM_RUNNER_IDS) {
+        const parsed = modelIdList.safeParse(rawProviderModels[runner]).data;
+        if (parsed) parsedProviderModels[runner] = parsed;
+      }
+    }
+    if (codexModelIds && !parsedProviderModels.codex) parsedProviderModels.codex = codexModelIds;
+    const providerModelIds = Object.keys(parsedProviderModels).length > 0 ? parsedProviderModels : undefined;
     return {
       runner: id && isLlmRunnerId(id) ? id : DEFAULT_LLM_RUNNER_ID,
       claudeTransport: transport && isClaudeTransport(transport)
@@ -1078,6 +1118,7 @@ export class ForemanClient implements ForemanActions {
         : foremanGeminiTransportFallback(),
       availableRunners: availableRunnersFromStatus(status?.runners),
       ...(codexModelIds && { codexModelIds }),
+      ...(providerModelIds && { providerModelIds }),
     };
   }
 
@@ -1590,7 +1631,7 @@ export class ForemanClient implements ForemanActions {
       `/api/sessions/${enc(sessionId)}/queue/wrapup/${opts?.expectedIntent === undefined ? "asked" : "drain"}`,
       opts,
     );
-    if (!res.ok) throw new Error(`markWrapupAsked ${sessionId} -> ${res.status}`);
+    if (!res.ok) throw new WrapupWriteError(`markWrapupAsked ${sessionId} -> ${res.status}`, res.status);
   }
 
   /**
@@ -1607,23 +1648,20 @@ export class ForemanClient implements ForemanActions {
   /**
    * Say that a recorded direct handoff never reached the agent.
    *
-   * Returns whether the correction landed, and never throws for a refusal: the caller is
-   * already handling an injection failure, and a 409 here means the row moved on to a
-   * reason nobody should overwrite. A transport failure is reported the same way, because
-   * there is nothing useful this caller could do differently either way - the Ship it? card
-   * it raises next is the recovery, with or without the correction.
+   * The caller logs any failure without replaying the write. A 409 means the stored decision
+   * already moved on or no longer matches this handoff.
    */
   async markPromptedHandoffUndelivered(
     sessionId: string,
     logicalKey: string,
     generation: number,
-  ): Promise<boolean> {
+  ): Promise<void> {
     const res = await send(
       "POST",
       `/api/sessions/${enc(sessionId)}/queue/wrapup/prompted/undelivered`,
       { logicalKey, generation },
-    ).catch(() => null);
-    return Boolean(res?.ok);
+    );
+    if (!res.ok) throw new WrapupWriteError(`markPromptedHandoffUndelivered -> ${res.status}`, res.status);
   }
 
   /**

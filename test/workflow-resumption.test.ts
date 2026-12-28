@@ -354,6 +354,10 @@ function harness(
     boundaryChanged: async () => false,
     // This harness supplies synthetic commit IDs instead of a real repository.
     resolveCommit: async (_root, capturedHead) => capturedHead,
+    resolveCommitTree: async () => "a".repeat(40),
+    readPublishedCheckout: async () => ({
+      treeOid: "a".repeat(40), headOid: head.sha, publicationTreeOid: "a".repeat(40), unpublishedPaths: [],
+    }),
     compactContext: async (raw) => fallbackWorkflowContext(raw, null),
     engine: {
       runnerFor: () => failingRunner,
@@ -518,7 +522,7 @@ test("Local Inspector capture preserves absent recovery policy on recapture and 
   assert.ok(baseline.store.listEvents(baseline.run.id).some(event => event.kind === "capture_resumed"));
   assert.equal(baseline.evidence().localInspectorPolicy, undefined);
   const fresh = await submit("fresh-local-review");
-  assert.equal(fresh.evidence().localInspectorPolicy, "automatic-v1");
+  assert.equal(fresh.evidence().localInspectorPolicy, "reviewer-v1");
   const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
   await WorkflowRepositoryArtifactService.forRoot(fresh.store).settled();
 });
@@ -791,12 +795,30 @@ test("auto: a parked persona_feedback round resumes itself once the agent settle
   assert.equal(submissions.length, 2, "the observer did not open round 2");
   assert.equal(submissions[1]!.round, 2);
   assert.equal(submissions[1]!.triggerSource, "session");
+  assert.equal(h.store.reviewStartRound(h.runId), 2, "a changed head opens a fresh review");
+  assert.equal(h.store.evidenceInheritanceSource(submissions[1]!), null);
   assert.equal(submissions[1]!.triggerKey, `resume:${h.runId}:${submissions[0]!.evidenceFingerprint}`);
   assert.equal(
     h.store.listEvents(h.runId).some((event) => event.kind === "resumption_started"),
     true,
   );
   await h.manager.stop();
+});
+
+test("auto: a changed tree after reattachment waits for explicit fresh review", async t => {
+  const id = "reattach-idle";
+  const h = await personaFeedbackRun(id, "v-reattach-idle", "auto");
+  t.after(() => h.manager.stop());
+  assert.ok(h.manager.reattach(h.bindingId, id).ok);
+  h.head.sha = "head-2";
+  reportIdle(h, id, h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.listSubmissions(h.runId).length, 1);
+  assert.equal(h.store.getRun(h.runId)?.currentPhase, "reattached_resubmit_required");
+  const result = await h.manager.resubmit(h.runId, { requestId: "explicit-fresh" });
+  assert.ok(result.ok);
+  assert.equal(h.store.getRun(h.runId)?.checkBudgetEpochRound, 2);
+  assert.equal(h.store.evidenceInheritanceSource(result.value.submission), null);
 });
 
 test("auto: an answer after delivered Persona feedback resumes the unchanged checkout", async t => {
@@ -2824,6 +2846,35 @@ test("a resubmission waits while the blocked check's worktree lease is still liv
   // The accepted resubmission starts a round in the background. Stop the manager so that work has
   // settled before the file closes the database, as every sibling test here does.
   await h.manager.stop();
+});
+
+test("an Inbox resubmit revalidates coverage after its repository probe", async (t) => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  overrideFeatureFlag(t, "workflow-inbox-cards", true);
+  overrideFeatureFlag(t, "workflow-inbox-stage-ledger", true);
+  const h = await personaFeedbackRun("inbox-probe", "v-inbox-probe", "manual");
+  t.after(() => h.manager.stop());
+  reportIdle(h, "inbox-probe", h.agentSessionId, h.paneId);
+  const expectations = () => {
+    const run = h.manager.runs().find(({ id }) => id === h.runId);
+    assert.ok(run?.attention);
+    return { expectedInboxStopKey: run.attention.stopKey, expectedInboxRevision: run.updatedAt };
+  };
+  const before = expectations();
+  h.head.sha = "head-with-repair";
+  h.duringProbe.fn = () => {
+    h.duringProbe.fn = null;
+    assert.ok(h.manager.setNodesDisabled(h.runId, {
+      requestId: "disable-during-probe", nodeIds: ["persona"], disabled: true,
+    }, before.expectedInboxRevision + 1).ok);
+  };
+  const refusal = await h.manager.resubmit(h.runId, { requestId: "stale-inbox-resubmit", ...before });
+  assert.equal(!refusal.ok && refusal.reason, "conflict");
+  assert.equal(h.store.listSubmissions(h.runId).length, 1);
+
+  const accepted = await h.manager.resubmit(h.runId, { requestId: "fresh-inbox-resubmit", ...expectations() });
+  assert.ok(accepted.ok);
+  assert.equal(h.store.listSubmissions(h.runId).length, 2);
 });
 
 /**

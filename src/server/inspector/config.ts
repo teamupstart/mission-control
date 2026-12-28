@@ -266,7 +266,7 @@ export async function resolveLocalInspectorCapability(
   }
 
   const transport = options.transport ?? geminiTransportChoice();
-  const active = options.active ?? isGeminiLocalInspectorActive(options.env ?? process.env);
+  const active = options.active ?? isGeminiLocalInspectorActive();
   if (!active) {
     const label = transport === "sdk" ? "Gen AI SDK" : "Antigravity CLI headless";
     return {
@@ -289,7 +289,7 @@ export async function resolveLocalInspectorCapability(
         authState: "missing",
         blocksExecution: true,
         message: GEMINI_SDK_NO_CREDENTIAL,
-        detail: "Set GEMINI_API_KEY (or Vertex AI credentials) in Mission Control's environment, switch the Gemini transport to headless, or choose Claude Code or Codex for the Inspector in Settings > Models.",
+        detail: "You can also choose Claude Code or Codex for the Inspector in Settings > Models.",
       };
     }
     const digest = geminiSdkCredentialDigest(auth, sdkEnv);
@@ -300,7 +300,8 @@ export async function resolveLocalInspectorCapability(
         transport: "sdk",
         authState: "missing",
         blocksExecution: false,
-        message: ensureSentence(entry.message || "Gemini SDK rejected the configured credentials."),
+        // Provider errors can echo request data. Keep the status response daemon-authored.
+        message: "Gemini SDK rejected the configured credentials.",
         detail: "Update GEMINI_API_KEY (or Vertex AI credentials) in Mission Control's environment, or switch providers in Settings > Models. Retrying a review after updating credentials re-verifies automatically.",
       };
     }

@@ -23,6 +23,7 @@ import {
 } from "@shared/ensemble-strategies.ts";
 import { readyAttachments, type PendingAttachment } from "../../components/ImageDrop.tsx";
 import { Tooltip } from "../../components/Tooltip.tsx";
+import { WorkStreamDiamond, WorkStreamRing, workStreamAccentStyle } from "../../components/work-streams/palette.tsx";
 import { createEnsemble, previewEnsemble } from "../../lib/api.ts";
 import {
   ModelCatalogNotice,
@@ -81,7 +82,13 @@ export function useEnsembleLaunch({
   uploading,
   onLaunched,
 }: {
-  compose: { repoRoot: string; title: string; intent: string; attachments: PendingAttachment[] };
+  compose: {
+    repoRoot: string;
+    title: string;
+    intent: string;
+    attachments: PendingAttachment[];
+    workStreamId?: string | null;
+  };
   ensemble: EnsembleDispatchDraft | undefined;
   onEnsembleChange?: (draft: EnsembleDispatchDraft) => void;
   uploading: boolean;
@@ -238,12 +245,15 @@ export function EnsembleDispatch({
   personas,
   workflowSummaries,
   launch,
+  workStream,
 }: {
   ensemble: EnsembleDispatchDraft;
   onEnsembleChange: (draft: EnsembleDispatchDraft) => void;
   personas: PersonaView[];
   workflowSummaries: WorkflowSummary[];
   launch: EnsembleLaunchState;
+  /** Selected work stream when `work-streams` flag is on; omitted when off (View 10 Option A). */
+  workStream?: { name: string; color: string } | "default";
 }): React.JSX.Element {
   const { resolve: resolveModels } = useHarnessModelCatalogs();
   const descriptor = ENSEMBLE_STRATEGY_INFO[ensemble.strategyId];
@@ -485,6 +495,7 @@ export function EnsembleDispatch({
         config={ensemble.config}
         estimate={estimate}
         resolveModels={resolveModels}
+        workStream={workStream}
       />
 
       {generalIssues.length > 0 && (
@@ -1152,11 +1163,13 @@ function PlanStrip({
   config,
   estimate,
   resolveModels,
+  workStream,
 }: {
   descriptor: EnsembleStrategyInfo;
   config: unknown;
   estimate: EnsembleLaunchEstimate | null;
   resolveModels: ResolveHarnessModelCatalog;
+  workStream?: { name: string; color: string } | "default";
 }): React.JSX.Element {
   const capabilities = descriptor.capabilities;
   const memberField = descriptor.form.fields.find((field) => field.kind === "member_roster");
@@ -1220,6 +1233,29 @@ function PlanStrip({
             {estimate.maxConcurrentMembers} building at once · {estimate.maxWaves} wave
             {estimate.maxWaves === 1 ? "" : "s"} · artifacts: {capabilities.artifactKinds.join(", ")}
           </p>
+          {workStream && (
+            <div className="ensemble-plan-ws">
+              <span>
+                Wave 1: {estimate.initialMembers} member{" "}
+                {estimate.initialMembers === 1 ? "task" : "tasks"}
+                {estimate.evaluationCalls > 0 ? " + judge" : ""}
+              </span>
+              {workStream === "default" ? (
+                <span className="ensemble-plan-ws-pill">
+                  <WorkStreamRing size={7} />
+                  <span>All join Default</span>
+                </span>
+              ) : (
+                <span
+                  className="ensemble-plan-ws-pill"
+                  style={workStreamAccentStyle(workStream.color)}
+                >
+                  <WorkStreamDiamond color={workStream.color} size={7} />
+                  <span>All join {workStream.name}</span>
+                </span>
+              )}
+            </div>
+          )}
         </>
       ) : (
         <p className="ensemble-field-error">The configuration is not yet valid.</p>

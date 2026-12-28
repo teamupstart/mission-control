@@ -1,8 +1,7 @@
 import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, LEFTOVER_CHECKOUTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { WorktreePreservePathsSchema } from "@shared/protocol.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { RECOVERY_DIFF_RETENTION_MAX_DAYS, RECOVERY_DIFF_RETENTION_MIN_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS } from "@shared/worktree-retention.ts";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { WorktreesConfigPatch } from "@shared/protocol.ts";
 import type { TerminalBackendId } from "@shared/terminal.ts";
 import type {
@@ -24,9 +23,13 @@ import { relativeTime } from "../lib/format.ts";
 import { openWorktreeTerminal } from "../lib/api.ts";
 import { useTerminalTargets } from "../lib/terminalTargets.ts";
 import { capacityGeometry, type CapacityGeometry } from "../lib/worktree-capacity.ts";
-import { BULK_SELECTION_LIMIT, changeSelection } from "../lib/worktree-selection.ts";
+import { BULK_SELECTION_LIMIT } from "../lib/worktree-selection.ts";
+import { useActionDialog } from "../useActionDialog.ts";
+import { useRepositoryPolicyDraft } from "../useRepositoryPolicyDraft.ts";
+import { useWorktreeActions } from "../useWorktreeActions.ts";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { CleanupHistoryPanel } from "./CleanupResults.tsx";
 import { CleanupCases } from "./CleanupCases.tsx";
 import { AutomaticCleanupPending, AutomaticCleanupSettings } from "./AutomaticCleanupSettings.tsx";
 
@@ -176,7 +179,7 @@ function OperationList({
  * right-size preview below. The cap is a fixed width because it marks that there IS spill,
  * not how much - the count says how much.
  */
-function CapacityBar({ geometry }: { geometry: CapacityGeometry }): React.JSX.Element {
+export function CapacityBar({ geometry }: { geometry: CapacityGeometry }): React.JSX.Element {
   return (
     <div className="wt-bar" role="img" aria-label={geometry.label}>
       {geometry.segments.map((segment) => (
@@ -458,14 +461,8 @@ function PoolRow({
   onAction: (request: WorktreeActionRequest, trigger: HTMLButtonElement) => void;
 }): React.JSX.Element {
   const [open, setOpen] = useState(repo.status !== "ready");
-  const savedPaths = repo.policy.preservePaths?.join("\n") ?? "";
-  const [paths, setPaths] = useState(savedPaths);
-  useEffect(() => setPaths(savedPaths), [savedPaths]);
-  const preservePaths = paths.split("\n").filter(Boolean);
-  const validPaths = WorktreePreservePathsSchema.safeParse(preservePaths).success;
-  const [setup, setSetup] = useState(repo.policy.setupArgv ?? []);
+  const { paths, setPaths, preservePaths, pathsValid, pathsChanged, setup, setSetup } = useRepositoryPolicyDraft(repo.policy);
   const [slotLimit, setSlotLimit] = useState(12);
-  useEffect(() => setSetup(repo.policy.setupArgv ?? []), [repo.policy.setupArgv]);
   const tone = repo.status === "ready" ? "ready" : repo.status === "attention" ? "attention" : "danger";
   const geometry = capacityGeometry(repo.counts, repo.policy.maxSlots);
   const selectable = repo.slots.filter((slot) => slot.actions.includes("destroy") && !pendingBySlot.has(slot.id));
@@ -548,9 +545,9 @@ function PoolRow({
             <label>Preserved dependency paths (one glob per line)
               <textarea className="field-input" value={paths} onChange={(event) => setPaths(event.target.value)} />
             </label>
-            {!validPaths && <p role="alert">Enter up to 64 repository-relative paths using one-level globs.</p>}
+            {!pathsValid && <p role="alert">Enter up to 64 repository-relative paths using one-level globs.</p>}
             <Tooltip label="Save the dependency paths to keep in this repository’s pooled worktrees">
-              <button type="button" className="btn btn-secondary" disabled={!validPaths || paths === savedPaths}
+              <button type="button" className="btn btn-secondary" disabled={!pathsValid || !pathsChanged}
                 onClick={() => void updateConfig(repoPatch({ preservePaths }))}>Save paths</button>
             </Tooltip>
           </fieldset>
@@ -693,36 +690,7 @@ export function ActionDialog({
   onExecute: (acks: WorktreeRiskKey[]) => void;
   onRefresh: () => void;
 }): React.JSX.Element {
-  const dialog = useRef<HTMLDivElement>(null);
-  const [acks, setAcks] = useState<Set<WorktreeRiskKey>>(new Set());
-  const acknowledgementSignature = preview.requiredAcknowledgements.join(",");
-  useEffect(() => {
-    setAcks(new Set());
-  }, [preview.token, acknowledgementSignature]);
-  useEffect(() => {
-    const root = dialog.current;
-    if (!root) return;
-    const focusable = () => [...root.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), [tabindex="0"]')];
-    focusable()[0]?.focus();
-    function trap(event: KeyboardEvent): void {
-      if (event.key !== "Tab") return;
-      const items = focusable();
-      if (items.length === 0) return;
-      const first = items[0]!;
-      const last = items[items.length - 1]!;
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-    root.addEventListener("keydown", trap);
-    return () => root.removeEventListener("keydown", trap);
-  }, []);
-  const currentAcks = [...acks].filter((key) => preview.requiredAcknowledgements.includes(key));
-  const acknowledged = preview.requiredAcknowledgements.every((key) => acks.has(key));
+  const { dialog, isAcknowledged, acknowledge, acknowledged, acknowledgements } = useActionDialog(preview);
   return (
     <Overlay id={OVERLAY_IDS.worktreeAction} onClose={onClose} className="modal wt-action-modal" role="dialog" ariaLabel={`${preview.request.action} worktree preview`} closable={!busy}>
       <div ref={dialog}>
@@ -745,9 +713,9 @@ export function ActionDialog({
           </section>}
           {preview.blockers.length > 0 && <section className="wt-blockers"><h4>Cannot execute</h4><ul>{preview.blockers.map((item) => <li key={item}>{item}</li>)}</ul></section>}
           {preview.consequences.length > 0 && <section><h4>What happens</h4><ul>{preview.consequences.map((item) => <li key={item}>{item}</li>)}</ul></section>}
-          {preview.requiredAcknowledgements.length > 0 && <fieldset className="wt-acknowledgements"><legend>Required acknowledgements</legend>{preview.risks.filter((item) => item.acknowledgeable).map((item) => <Tooltip key={item.key} label={`Acknowledge this previewed risk: ${item.label}`}><label><input type="checkbox" checked={acks.has(item.key)} onChange={(event) => setAcks((current) => { const next = new Set(current); if (event.target.checked) next.add(item.key); else next.delete(item.key); return next; })} />I understand: {item.label}</label></Tooltip>)}</fieldset>}
+          {preview.requiredAcknowledgements.length > 0 && <fieldset className="wt-acknowledgements"><legend>Required acknowledgements</legend>{preview.risks.filter((item) => item.acknowledgeable).map((item) => <Tooltip key={item.key} label={`Acknowledge this previewed risk: ${item.label}`}><label><input type="checkbox" checked={isAcknowledged(item.key)} onChange={(event) => acknowledge(item.key, event.target.checked)} />I understand: {item.label}</label></Tooltip>)}</fieldset>}
         </div>
-        <footer className="modal-foot"><Tooltip label="Cancel without changing the worktree"><button className="btn btn-ghost" type="button" onClick={onClose} disabled={busy}>Cancel</button></Tooltip><Tooltip label="Queue this exact preview; it is rechecked against current state and runs in the background"><button data-dialog-default className="btn btn-danger" type="button" disabled={busy || changed || !preview.allowed || !acknowledged} onClick={() => onExecute(currentAcks)}>{busy ? "Queueing…" : "Execute"}</button></Tooltip></footer>
+        <footer className="modal-foot"><Tooltip label="Cancel without changing the worktree"><button className="btn btn-ghost" type="button" onClick={onClose} disabled={busy}>Cancel</button></Tooltip><Tooltip label="Queue this exact preview; it is rechecked against current state and runs in the background"><button data-dialog-default className="btn btn-danger" type="button" disabled={busy || changed || !preview.allowed || !acknowledged} onClick={() => onExecute(acknowledgements)}>{busy ? "Queueing…" : "Execute"}</button></Tooltip></footer>
       </div>
     </Overlay>
   );
@@ -899,7 +867,11 @@ export function LeftoverCheckouts({
   );
 }
 
-function RetentionSettings({ days, save }: { days: number; save: WorktreesState["updateConfig"] }): React.JSX.Element {
+function RetentionSettings({ days, paused, save }: {
+  days: number;
+  paused?: boolean;
+  save: WorktreesState["updateConfig"];
+}): React.JSX.Element {
   const [draft, setDraft] = useSavedDaysDraft(days);
   const [saving, setSaving] = useState(false);
   const value = Number(draft);
@@ -907,15 +879,19 @@ function RetentionSettings({ days, save }: { days: number; save: WorktreesState[
   return (
     <section className="wt-group" data-anchor="worktrees/retention" aria-label="Task worktree retention">
       <h4>Task worktree retention</h4>
-      <p className="settings-hint">Done, failed and cancelled tasks retain their worktrees for this many days without a Git-visible change. Applies to all providers. Default: 7 days; allowed: {TASK_RETENTION_MIN_DAYS}–{TASK_RETENTION_MAX_DAYS} days. Retention cannot be disabled.</p>
-      <p className="settings-hint" id="retention-warning">At the deadline, which a short window brings close, automatic cleanup deletes staged changes, unstaged changes, untracked files, local commits and unpushed commits. Push and pull-request state are not checked.</p>
+      <p className="settings-hint">Done, failed and cancelled tasks retain their worktrees for this many days without a Git-visible change. Applies to all providers. Default: 7 days. Allowed: {TASK_RETENTION_MIN_DAYS}-{TASK_RETENTION_MAX_DAYS} days.</p>
+      <p className="settings-hint" id="retention-window-checks">
+        {paused === undefined
+          ? "When the window expires, retention can archive local edits and non-ignored untracked files, then reset the pooled checkout. The reset clears that work from the checkout and keeps unpushed commits on their branch."
+          : "After the deadline, Mission Control rechecks ownership, Git activity and process use before returning a worktree."}
+      </p>
       <div className="kb-row">
         <div className="kb-row-text">
           <label className="kb-row-label" htmlFor="task-retention-days">Retention window (days)</label>
           <span className="kb-row-desc">Saving never deletes a tree. Deadlines update on the next successful observation. Shortening brings cleanup closer, with at least six hours of grace after that observation. Lengthening recomputes unclaimed deadlines but keeps a later grace deadline unchanged.</span>
         </div>
         <div className="kb-row-controls">
-          <input id="task-retention-days" className="wt-number" type="number" min={TASK_RETENTION_MIN_DAYS} max={TASK_RETENTION_MAX_DAYS} step={1} value={draft} aria-describedby="retention-warning" onChange={(event) => setDraft(event.target.value)} disabled={saving} />
+          <input id="task-retention-days" className="wt-number" type="number" min={TASK_RETENTION_MIN_DAYS} max={TASK_RETENTION_MAX_DAYS} step={1} value={draft} aria-describedby="retention-window-checks" onChange={(event) => setDraft(event.target.value)} disabled={saving} />
           <Tooltip label="Save the retention window; deadlines update on the next successful observation without deleting worktrees immediately">
             <button className="btn btn-secondary" type="button" disabled={saving || !valid || value === days} onClick={() => {
               setSaving(true);
@@ -924,6 +900,26 @@ function RetentionSettings({ days, save }: { days: number; save: WorktreesState[
           </Tooltip>
         </div>
       </div>
+      {paused !== undefined && (
+        <div className="kb-row">
+          <div className="kb-row-text">
+            <label className="kb-row-label" htmlFor="task-retention-paused">Pause task worktree retention</label>
+            <span className="kb-row-desc" id="task-retention-paused-hint">Holds automatic returns of finished tasks&rsquo; checkouts and pool slots in every sweep mode. Retention clocks keep running, so eligible worktrees can be returned as soon as retention resumes.</span>
+          </div>
+          <div className="kb-row-controls">
+            <span className="skill-switch">
+              <Tooltip label="Pause or resume automatic task worktree returns">
+                <input id="task-retention-paused" type="checkbox" role="switch" aria-describedby="task-retention-paused-hint"
+                  checked={paused} aria-checked={paused} disabled={saving}
+                  onChange={(event) => {
+                    setSaving(true);
+                    void save({ automaticCleanup: { pauseRetention: event.target.checked } }).finally(() => setSaving(false));
+                  }} />
+              </Tooltip>
+            </span>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
@@ -960,76 +956,15 @@ function RecoveryDiffRetentionSettings({ days, save }: { days: number; save: Wor
 export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): React.JSX.Element {
   const managedCompletion = useFeatureFlag("managed-session-completion");
   const { inventory, loading, error, preview, previewError, previewChanged, busy, operations } = state;
-  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
-  const [lastRequest, setLastRequest] = useState<WorktreeActionRequest | null>(null);
-  // The failed operation the open preview is retrying. Its report - and the fixed set of
-  // slots it left - stays on screen until that retry is accepted, so a cancelled or failed
-  // retry never loses it.
-  const [retrying, setRetrying] = useState<string | null>(null);
-  const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
-  // How many slots the last tick or Select all could not add because the selection was full.
-  const [refused, setRefused] = useState(0);
-  const pendingBySlot = useMemo(() => {
-    const pending = new Map<string, WorktreeOperationView>();
-    for (const operation of operations) {
-      if (operation.state === "failed") continue;
-      for (const target of operation.targets) if (target.provider === "mission") pending.set(target.id, operation);
-    }
-    return pending;
-  }, [operations]);
-  // The selection is exactly what the operator ticked, and it is never narrowed behind their
-  // back. A slot that vanished or picked up a cleanup of its own stays in it and is counted
-  // here, so the bulk preview still names it and the server blocks the changed set; only
-  // Clear selection, unticking, or a successful bulk Execute removes an id.
-  const selected = chosen;
-  const unavailable = useMemo(() => {
-    const destroyable = new Set(inventory?.repositories.flatMap((repo) => repo.slots)
-      .filter((slot) => slot.actions.includes("destroy") && !pendingBySlot.has(slot.id))
-      .map((slot) => slot.id) ?? []);
-    return [...chosen].filter((id) => !destroyable.has(id)).length;
-  }, [chosen, inventory, pendingBySlot]);
-
-  function select(slotIds: string[], next: boolean): void {
-    const change = changeSelection(chosen, slotIds, next);
-    setChosen(change.next);
-    setRefused(change.refused);
-  }
+  const {
+    selected, unavailable, refused, select, clearSelection, pendingBySlot, pendingPaths,
+    request, refreshPreview, close, execute,
+  } = useWorktreeActions(state);
   const leftoversEnabled = useFeatureFlag(LEFTOVER_CHECKOUTS_FLAG_ID);
   const automaticCleanupEnabled = useFeatureFlag(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
   const automaticCleanup = automaticCleanupEnabled ? inventory?.automaticCleanup ?? null : null;
   const leftovers = leftoversEnabled ? inventory?.leftovers ?? null : null;
-  const pendingPaths = useMemo(() => new Set(operations
-    .filter((operation) => operation.state !== "failed")
-    .flatMap((operation) => operation.targets.map((target) => target.path))), [operations]);
   const config = inventory?.config;
-
-  function request(request: WorktreeActionRequest, source: HTMLButtonElement, retryOf: string | null = null): void {
-    setTrigger(source);
-    setLastRequest(request);
-    setRetrying(retryOf);
-    void state.requestPreview(request);
-  }
-
-  function close(): void {
-    setRetrying(null);
-    state.discardPreview();
-    trigger?.focus();
-    setTrigger(null);
-  }
-
-  function execute(acks: WorktreeRiskKey[]): void {
-    const submitted = preview?.request;
-    const retried = retrying;
-    void state.executePreview(acks).then((ok) => {
-      if (!ok) return;
-      // The retry was accepted and now has its own record; the old report has served its purpose.
-      if (retried) void state.dismissOperation(retried);
-      setRetrying(null);
-      if (submitted?.action === "destroy" && submitted.target.kind === "slots") { setChosen(new Set()); setRefused(0); }
-      trigger?.focus();
-      setTrigger(null);
-    });
-  }
 
   return (
     <section className="settings-section wt-settings">
@@ -1092,8 +1027,11 @@ export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): Rea
       {/* Each section syncs its own draft when its saved day count changes instead of remounting
           via a numeric key; matching day counts across sibling sections would collide React keys
           and leak duplicate DOM sections on every re-render. */}
-      {config && <RetentionSettings days={config.taskRetentionDays} save={state.updateConfig} />}
+      {config && <RetentionSettings days={config.taskRetentionDays}
+        paused={automaticCleanupEnabled ? config.automaticCleanup.pauseRetention === true : undefined}
+        save={state.updateConfig} />}
       {config && managedCompletion && <RecoveryDiffRetentionSettings days={config.recoveryDiffRetentionDays} save={state.updateConfig} />}
+      {automaticCleanupEnabled && <CleanupHistoryPanel />}
       {automaticCleanupEnabled && <CleanupCases />}
       {automaticCleanup
         ? <AutomaticCleanupSettings view={automaticCleanup} save={state.updateConfig} refresh={state.refresh} />
@@ -1131,7 +1069,7 @@ export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): Rea
               </button>
             </Tooltip>
             <Tooltip label="Clear the bulk destroy selection without changing any worktree">
-              <button className="btn btn-ghost" type="button" onClick={() => { setChosen(new Set()); setRefused(0); }}>Clear selection</button>
+              <button className="btn btn-ghost" type="button" onClick={clearSelection}>Clear selection</button>
             </Tooltip>
           </div>
         )}
@@ -1157,7 +1095,7 @@ export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): Rea
 
       {leftovers && <LeftoverCheckouts leftovers={leftovers} pendingPaths={pendingPaths} onAction={request} />}
 
-      {preview && <ActionDialog preview={preview} error={previewError} changed={previewChanged} busy={busy} onClose={close} onExecute={execute} onRefresh={() => { if (lastRequest) void state.requestPreview(lastRequest); }} />}
+      {preview && <ActionDialog preview={preview} error={previewError} changed={previewChanged} busy={busy} onClose={close} onExecute={execute} onRefresh={refreshPreview} />}
       {!preview && busy && <p className="wt-preview-loading" role="status">Building a fresh safety preview…</p>}
       {!preview && previewError && <p className="settings-error">{previewError}</p>}
     </section>

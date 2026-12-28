@@ -12,10 +12,14 @@ import { join } from "node:path";
 import { fixtureSplitAnswer } from "./voice-split-answer.ts";
 
 import {
+  VOICE_CUT_OFF_HEADER,
+  VOICE_DICTATION_OPEN_HEADER,
+  VOICE_DICTATION_SEQ_HEADER,
   VOICE_FLAG,
   VOICE_FOCUS_UNCONFIRMED_HEADER,
   VOICE_LISTENER_PROTOCOL_VERSION,
   VOICE_LISTENER_ID_HEADER,
+  VOICE_SPEECH_OPEN_HEADER,
   type VoiceListenerDirective,
   type VoiceListenerHello,
   type VoiceState,
@@ -23,7 +27,7 @@ import {
 import type { VoiceModelManifest } from "../../src/shared/voice-models.ts";
 import { tempDir } from "../../test/temp-root.mjs";
 
-interface VoiceDaemon {
+export interface VoiceDaemon {
   home: string;
   baseURL: string;
 }
@@ -530,6 +534,8 @@ export async function enableVoice(daemon: VoiceDaemon): Promise<void> {
 export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceListenerHello["backend"]; delayStart?: boolean; holdPlayback?: boolean; ignoreStop?: boolean; audio?: boolean;
   holdRecordingTimings?: boolean; noRecognizer?: boolean;
   systemVoices?: NonNullable<VoiceListenerHello["speech"]>["systemVoices"];
+  /** Observe each accepted automatic start with that directive's audio, even if it is stopped before the next test poll. */
+  onPlaybackStart?: (start: { id: string; audio: Uint8Array | null }) => void;
   /** Advertise `audioParts` and play multi-part jobs as the macOS listener does: in order, one held job, `part-ended` between parts. */
   audioParts?: boolean } = {}) {
   const backend = options.backend ?? LISTENER_HELLO.backend;
@@ -563,14 +569,26 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
     throw error;
   }
   const heartbeat = setInterval(() => void hello().catch(() => {}), HELLO_EVERY_MS);
+  let openHolds = 0;
+  let openSpeech = 0;
+  let dictationSeq = 0;
   const read = (revision?: string) => fetch(daemon.baseURL + "/voice/listener/directive" +
-    (revision ? "?revision=" + encodeURIComponent(revision) : ""), { headers, signal: controller.signal });
+    (revision ? "?revision=" + encodeURIComponent(revision) : ""), {
+    headers: {
+      ...headers,
+      [VOICE_DICTATION_OPEN_HEADER]: String(openHolds),
+      [VOICE_SPEECH_OPEN_HEADER]: String(openSpeech),
+      [VOICE_DICTATION_SEQ_HEADER]: String(dictationSeq),
+    },
+    signal: controller.signal,
+  });
   const poll = async () => {
     const response = await read();
     if (!response.ok) throw new Error("Directive status " + response.status);
     return await response.json() as VoiceListenerDirective;
   };
   let current: string | null = null;
+  const endedJobs = new Set<string>();
   let playing = false;
   let capturing = false;
   /** The last WAV this player fetched for an audio directive. */
@@ -610,6 +628,9 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
       await response.body?.cancel();
       return;
     }
+    // Record the terminal end before posting so a stale "speaking" directive arriving in `follow()`
+    // while `event("ended")` is in flight cannot re-send `started` for the already-ending job.
+    if (current) endedJobs.add(current);
     await event("ended", outcome);
     current = null;
     partOf = null;
@@ -627,11 +648,13 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
       }
       if (!response.ok) throw new Error("Directive status " + response.status);
       const directive = await response.json() as VoiceListenerDirective;
+      const wasCapturing = capturing;
       capturing = directive.capture;
+      if (wasCapturing && !capturing && openHolds === 0) dictationSeq++;
       if (capturing && playing) throw new Error("Capture resumed during playback.");
       revision = directive.revision;
       const speak = directive.speak;
-      if (!speak) continue;
+      if (!speak || endedJobs.has(speak.id)) continue;
       current = speak.id;
       if ("stop" in speak) {
         if (!options.ignoreStop) await end("stopped");
@@ -713,6 +736,7 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
         activePermit = call?.overlap && { generation: call.generation, grant: call.overlap.grant,
           part: call.overlap.part, startedUs: voiceHostTimeUs() };
         if (await start()) {
+          options.onPlaybackStart?.({ id: speak.id, audio: speak.kind === "audio" ? lastAudio : null });
           if (options.holdRecordingTimings) recordingTimings = reportRecording;
           else await reportRecording?.();
           if (!options.holdPlayback) await end();
@@ -720,13 +744,15 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
       }
     }
   }
+  /** Finish a turn. `cutOff` marks it as the phrase the listener ended because a reply took the speaker. */
   const pendingTurn = (grant: string, startUs: number, onsetUs: number, capturedAt: number) => {
     const id = crypto.randomUUID();
-    return async (text: string) => {
+    return async (text: string, { endUs = voiceHostTimeUs(), cutOff = false } = {}) => {
       const response = await fetch(daemon.baseURL + "/voice/utterances?revision=" + grant, { method: "POST",
         headers: { ...headers, "x-voice-capture-start-host-us": String(startUs),
-          "x-voice-speech-start-host-us": String(onsetUs), "x-voice-capture-end-host-ms": String(Math.floor(voiceHostTimeUs() / 1000)) },
-        body: JSON.stringify({ id, text, capturedAt, backend: "fluidaudio" }) });
+          "x-voice-speech-start-host-us": String(onsetUs), "x-voice-capture-end-host-ms": String(Math.floor(endUs / 1000)),
+          ...(cutOff && { [VOICE_CUT_OFF_HEADER]: "1" }) },
+        body: JSON.stringify({ id, text, capturedAt, backend: interruption ? "fluidaudio" : backend }) });
       return (await response.json()).accepted;
     };
   };
@@ -760,6 +786,13 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
       if (!(await response.json()).accepted) throw new Error("Automatic onset refused");
       return pendingTurn(captureRevision, onset, onset, Date.now());
     },
+    /** Report how many Always-on phrases have begun and not been posted, as the native listener does. */
+    async reportSpeech(open: number) {
+      openSpeech = open;
+      const response = await fetch(daemon.baseURL + "/voice/listener/dictation", { method: "POST",
+        headers: { ...headers, [VOICE_SPEECH_OPEN_HEADER]: String(openSpeech) }, body: JSON.stringify({ open: openHolds, seq: ++dictationSeq }) });
+      if (!(await response.json()).accepted) throw new Error("Speech report refused");
+    },
     async sendRecordingTimings(limit?: number) {
       if (!recordingTimings) throw new Error("No held recording timings");
       await recordingTimings(limit);
@@ -769,19 +802,38 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
     async beginHold() {
       const { revision, capture } = await poll();
       if (!capture) throw new Error("Listener was not granted capture");
+      openHolds++;
+      dictationSeq++;
       const query = "?revision=" + encodeURIComponent(revision);
       const speechStartUs = voiceHostTimeUs();
       const capturedAt = Date.now();
       const speech = (phase: string, text?: string) => post("/voice/listener/speech" + query, { phase, speechStartUs, text });
-      if (!(await (await speech("start")).json()).accepted) throw new Error("Listener onset refused");
+      if (!(await (await speech("start")).json()).accepted) {
+        openHolds = Math.max(0, openHolds - 1);
+        dictationSeq++;
+        throw new Error("Listener onset refused");
+      }
+      let finished = false;
       return {
         preview: (text: string) => speech("preview", text),
         finish: async (text: string, release: number) => {
-          const response = await fetch(daemon.baseURL + "/voice/utterances" + query, { method: "POST",
-            headers: { ...headers, "x-voice-capture-start-host-us": String(speechStartUs),
-              "x-voice-speech-start-host-us": String(speechStartUs), "x-voice-capture-end-host-ms": String(Math.floor(release / 1000)) },
-            body: JSON.stringify({ id: crypto.randomUUID(), text, capturedAt, backend }) });
-          return (await response.json()).accepted;
+          try {
+            const response = await fetch(daemon.baseURL + "/voice/utterances" + query, { method: "POST",
+              headers: { ...headers, "x-voice-capture-start-host-us": String(speechStartUs),
+                "x-voice-speech-start-host-us": String(speechStartUs), "x-voice-capture-end-host-ms": String(Math.floor(release / 1000)) },
+              body: JSON.stringify({ id: crypto.randomUUID(), text, capturedAt, backend }) });
+            return (await response.json()).accepted;
+          } finally {
+            if (!finished) {
+              finished = true;
+              openHolds = Math.max(0, openHolds - 1);
+              const seq = ++dictationSeq;
+              const response = await fetch(daemon.baseURL + "/voice/listener/dictation", { method: "POST",
+                headers: { ...headers, [VOICE_SPEECH_OPEN_HEADER]: String(openSpeech) },
+                body: JSON.stringify({ open: openHolds, seq }), signal: controller.signal }).catch(() => null);
+              await response?.body?.cancel();
+            }
+          }
         },
       };
     },

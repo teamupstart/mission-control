@@ -3,7 +3,7 @@ import { setImmediate } from "node:timers/promises";
 import { INSPECTOR_UNIT_SATURATION } from "@shared/inspector-review.ts";
 import { REPOSITORY_DEFAULT_BUDGETS, type RepositoryViewDescriptor } from "@shared/repository-access.ts";
 import { approvedPath } from "@shared/repository-policy.ts";
-import { holdsSecretShape } from "@shared/secret-shapes.ts";
+import { holdsSecretShape, PRIVATE_KEY_HEADER } from "@shared/secret-shapes.ts";
 import { guidanceReadsForPaths } from "../inspector/brief.ts";
 import { REVIEW_PROMPT_CAPS } from "../inspector/prompt.ts";
 import { scrubSecrets } from "../util/scrub-secrets.ts";
@@ -740,8 +740,34 @@ async function indexSearchHits(store: Inventory, signal: AbortSignal, worktree?:
   }
 }
 
+// Replay proves complete line coordinates. Only emit an edit if every line in
+// it is byte-identical after whole-blob scrubbing, before any unit can split it.
+// Ambiguous armour or a change to line coordinates leaves only metadata.
+function editsClearRedaction(entry: Entry, data: Bodies) {
+  if (entry.replacement) return false;
+  let previous: string[] | undefined;
+  for (const side of ["old", "new"] as const) {
+    const text = data[side].toString();
+    const clean = scrubSecrets(text);
+    if (PRIVATE_KEY_HEADER.test(text) || holdsSecretShape(clean)) return false;
+    const lines = clean.split("\n");
+    const originalLines = text.split("\n");
+    if (lines.length !== originalLines.length) return false;
+    const protectedLines = originalLines.filter((line, i) => line !== lines[i]);
+    if (previous && (previous.length !== protectedLines.length || previous.some((line, i) => line !== protectedLines[i]))) return false;
+    previous = protectedLines;
+    for (const range of entry.ranges) {
+      if (range.side !== side) continue;
+      const original = data[side].toString("utf8", range.start, range.end);
+      const rendered = lines.slice(range.line - 1, range.line - 1 + range.lines).join("\n");
+      if (original !== rendered + (original.endsWith("\n") ? "\n" : "")) return false;
+    }
+  }
+  return true;
+}
+
 export async function indexEdits(source: Source, store: Inventory, context: 0 | 3, signal: AbortSignal,
-  serial = false, worktree?: readonly WorktreeFile[]) {
+  serial = false, worktree?: readonly WorktreeFile[], reviewer = false) {
   let expanded = 0, gaps = 0, single = source.count > 0 && source.count <= REVIEW_PROMPT_CAPS.changedPathRows;
   for (const pair of source.pairs()) {
     signal.throwIfAborted();
@@ -749,11 +775,11 @@ export async function indexEdits(source: Source, store: Inventory, context: 0 | 
     const data = path ? await bodies(store, pair, signal) : null;
     const gitlink = oldMode === "160000" || newMode === "160000";
     const gap = !data ? "policy" : gitlink ? "gitlink" : classify(data.old) ?? classify(data.new);
-    if (gap) gaps++;
+    if (gap && !reviewer) gaps++;
     expanded += (data?.old.length ?? 0) + (data?.new.length ?? 0);
     if (expanded > 1024 ** 3) throw new InventoryGap("quota", pair.id);
     single &&= !gap && expanded <= diffLimit && pair.status !== "T" && /^[\w./ -]+$/.test(path!);
-    const checks = ["group", "consumers", "registrations", "schema-readers-writers", "tests"];
+    const checks = reviewer ? [] : ["group", "consumers", "registrations", "schema-readers-writers", "tests"];
     if (oldMode !== newMode) checks.push("metadata");
     if (oldMode === "120000" || newMode === "120000") checks.push("literal-link");
     if (gap) checks.push(gap);
@@ -766,7 +792,25 @@ export async function indexEdits(source: Source, store: Inventory, context: 0 | 
       newDigest: data && newMode !== "160000" && newMode !== "000000" ? sha256(data.new) : null,
       gap, group: sha256(path?.split("/").slice(0, -1).join("/") ?? pair.id), checks, removedDeclarations: [], ranges: [], replacement: false,
     };
-    if (data && gap === "redaction") replacement(entry, data);
+    if (reviewer && gap) {
+      // Never send a denied path to the reviewer or use it as a Git pathspec.
+      // A colon cannot occur in an approved path.
+      entry.path ??= ":withheld-" + entry.id;
+      entry.gap = null;
+      entry.withheld = "body";
+      entry.checks = ["omitted", gap];
+      if (gap === "redaction" && data && entry.status === "M" && entry.oldId !== entry.newId &&
+          data.old.length + data.new.length <= diffLimit) {
+        const text = await patchText(source, [entry.oldId, entry.newId], 0);
+        if (text !== null) {
+          await replay(source, entry, data, text);
+          if (editsClearRedaction(entry, data)) {
+            entry.withheld = "context";
+            entry.checks = ["unchanged context withheld"];
+          } else entry.ranges = [];
+        }
+      }
+    } else if (data && gap === "redaction") replacement(entry, data);
     store.insert(entry);
   }
   const patch = single ? await singlePatch(source, context, store.entries()) : null;
@@ -774,9 +818,10 @@ export async function indexEdits(source: Source, store: Inventory, context: 0 | 
   for (const { entry, save } of store.rows()) {
     signal.throwIfAborted();
     if (entry.gap || (entry.oldId === entry.newId && entry.status !== "T")) continue;
+    if (entry.withheld === "body") continue;
     const data = await bodies(store, entry, signal);
     if (patch) await replay(source, entry, data, patch.sections.get(entry.id)!);
-    else {
+    else if (!entry.withheld) {
       // If the aggregate overflowed, keep precise edits for other files. Do not
       // regenerate an over-limit patch when this was its only file.
       const perFile = entry.status === "M" && data.old.length + data.new.length <= diffLimit &&
@@ -798,7 +843,7 @@ export async function indexEdits(source: Source, store: Inventory, context: 0 | 
         r.edit = r.start - changedBytes[r.side];
         changedBytes[r.side] += r.end - r.start;
       }
-      if (!codeFile) continue;
+      if (reviewer || !codeFile) continue;
       // Lexical hints for consumer searches cannot prove absence.
       if (!serial && (r.side !== "old" || entry.removedDeclarations.length >= 32)) continue;
       const seeds = r.side === "old" ? entry.removedDeclarations : entry.addedDeclarations ??= [];
@@ -846,6 +891,6 @@ export async function indexEdits(source: Source, store: Inventory, context: 0 | 
     ranges += entry.ranges.length;
     save();
   }
-  if (serial && !gaps) await indexSearchHits(store, signal, worktree);
+  if (serial && !reviewer && !gaps) await indexSearchHits(store, signal, worktree);
   return { gaps, patch: !replaced && ranges <= 8192 ? patch?.text : undefined };
 }

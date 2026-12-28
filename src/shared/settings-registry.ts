@@ -204,7 +204,7 @@ export const SETTINGS_CATEGORIES = [
     id: "worktrees",
     label: "Worktrees",
     icon: "⑂",
-    blurb: "Checkout policy, native pool safety, and legacy drain",
+    blurb: "Repositories, limits and cleanup",
     group: "sessions",
     scope: "machine",
     keywords: ["pool", "worktree", "slot", "lease", "capacity", "prune", "treehouse", "cleanup"],

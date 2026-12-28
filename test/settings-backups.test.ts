@@ -306,11 +306,12 @@ test("saying the call sign survives a backup and restore, and a backup taken bef
   const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
   const store = new SettingsBackupStore(join(home, "call-sign-restore"));
   const service = new SettingsBackupService(workflowStore, store);
-  setVoiceConfig({ spokenReplies: { sayCallSign: true, reports: false } });
+  setVoiceConfig({ conversationRouting: true, spokenReplies: { sayCallSign: true, reports: false } });
   const saved = makeSnapshot("daily-2026-12-08", "daily", "2026-12-08", "2026-12-08T12:00:00.000Z");
   store.write(saved);
-  setVoiceConfig({ spokenReplies: { sayCallSign: false, reports: true } });
+  setVoiceConfig({ conversationRouting: false, spokenReplies: { sayCallSign: false, reports: true } });
   assert.equal((await service.restore(saved.id, saved.digest)).status, "restored");
+  assert.equal(getVoiceConfig().conversationRouting, false);
   assert.equal(getVoiceConfig().spokenReplies.sayCallSign, true);
   assert.equal(getVoiceConfig().spokenReplies.reports, false);
 

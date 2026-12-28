@@ -8,6 +8,9 @@ import assert from "node:assert/strict";
 import test, { before, type TestContext } from "node:test";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { mkSession } from "./helpers/session-fixture.ts";
+import { requestInputReview } from "../src/shared/request-input.ts";
+import type { ReviewItem } from "../src/shared/types.ts";
+import type { AnnouncementJob } from "../src/server/voice/speech.ts";
 import {
   canonicalVoiceState,
   VOICE_CONFIG_DEFAULTS,
@@ -111,6 +114,7 @@ test("the config schema holds every contract A field with its default", () => {
     focusSpoken: true,
     heardLog: true,
     inputDevice: "built-in",
+    conversationRouting: false,
     decisionProvider: null,
     backend: "auto",
     customWords: [],
@@ -132,6 +136,7 @@ const REPORT: VoiceShellReport = {
 };
 
 function harness(options: { speechDirectory?: string; speechBackend?: VoiceStateDeps["speechBackend"];
+  announcementClaims?: VoiceStateDeps["announcementClaims"];
   flags?: Set<string>; config?: Partial<VoiceConfig>; syncWallClock?: boolean } = {}) {
   let now = 1_000_000;
   const wallBase = Date.now() - now;
@@ -141,6 +146,7 @@ function harness(options: { speechDirectory?: string; speechBackend?: VoiceState
   const store = new VoiceStateStore({
     speechDirectory: options.speechDirectory,
     speechBackend: options.speechBackend,
+    announcementClaims: options.announcementClaims,
     now: () => now,
     ...(options.syncWallClock && { wallNow: () => wallBase + now }),
     hostNowUs: () => now * 1000,
@@ -315,7 +321,7 @@ test("a late listener hello invalidates a held shortcut before renewing the leas
   assert.ok(h.store.directive().capture);
 });
 
-function conversationBeforeLeaseExpiry(t: TestContext) {
+function conversationBeforeLeaseExpiry(t: TestContext, question?: ReviewItem) {
   const speechDirectory = tempDir("voice-conversation-lease-");
   const h = harness({
     speechDirectory, config: { listeningMode: "push-to-talk" },
@@ -329,10 +335,20 @@ function conversationBeforeLeaseExpiry(t: TestContext) {
   const { store } = h;
   t.after(() => { store.reset(); rmSync(speechDirectory, { recursive: true, force: true }); });
   const finch = mkSession({ id: "finch", name: "Finch", runtime: "sdk", state: "idle", task: null });
+  const guest = question && mkSession({ id: "sdk:Steve", name: "Steve", runtime: "sdk", state: "idle", task: null });
+  if (guest) {
+    h.setConfig({ conversationRouting: true });
+    store.useRoster(() => [rosterAgent("Steve")]);
+  }
   store.connectConversation({
     registry: {
-      getSession: id => id === finch.id ? finch : undefined, getTask: () => undefined, listResidentRuns: () => [],
+      getSession: id => id === finch.id ? finch : id === guest?.id ? guest : undefined,
+      getTask: () => undefined, listResidentRuns: () => [],
       actionablePendingReviews: () => [], operatorReplyIdentity: () => "episode", subscribe: () => () => {},
+    },
+    questions: question && {
+      forSession: id => id === question.sessionId ? [question] : [],
+      privateAnnouncements: () => false, commit: () => assert.fail("Unexpected answer"),
     },
     operatorName: () => "Avery", retract() {}, submit: () => assert.fail("Unexpected turn"),
   });
@@ -361,6 +377,33 @@ function conversationBeforeLeaseExpiry(t: TestContext) {
   const renew = (speechInstance = instance) => store.acceptHello(listenerId, hello, speechInstance);
   return { h, finch, instance, connected, conversation, start, renew };
 }
+
+test("a retained direct release lets a queued guest alert through once dictation closes on the same grant", t => {
+  const question: ReviewItem = {
+    ...requestInputReview({ question: "Which database should I use?", options: [{ label: "SQLite" }, { label: "Postgres" }] }),
+    id: "guest-question", sessionId: "sdk:Steve", snoozable: true, status: "pending",
+    response: null, createdAt: Date.now(), resolvedAt: null,
+  };
+  const { h, renew, instance } = conversationBeforeLeaseExpiry(t, question);
+  const { store } = h;
+  assert.ok(renew().ok);
+  const grant = store.directive().localHold!.grant;
+  const press = h.hostNowUs();
+  store.noteDictation(listenerId, "1");
+  h.advance(200);
+  store.noteListenerOutcome(`${grant}:${press}`);
+  assert.equal(classifyDirectHold(store, grant, press, h.hostNowUs()).kind, "released");
+  const open = t.mock.method(store.speech, "open");
+  store.conversation!.question(question, () => true, true);
+  assert.equal(open.mock.callCount(), 0);
+  store.noteDictation(listenerId, "0");
+  assert.equal(store.directive().localHold?.grant, grant);
+  assert.ok(store.releasedCapture(`${grant}:${press}`));
+  assert.equal(open.mock.callCount(), 1);
+  const alert = open.mock.calls[0]!.arguments[3] as AnnouncementJob;
+  assert.equal(alert.render(), "Steve has a question.");
+  assert.ok(store.playbackBlocked(alert.eventKey, instance, listenerId));
+});
 
 test("renewing the same listener and speech instance just before lease expiry preserves Finch and the conversation generation", t => {
   const { h, connected, conversation, renew } = conversationBeforeLeaseExpiry(t);
@@ -2719,6 +2762,8 @@ test("retired grant roster binding does not block a newer grant from re-binding 
   assert.ok(h.store.releasedCapture(`${grant1}:${oldPress}`), "prior hold sits in releases before reply");
 
   // Steve exits before the reply; grant1 retains Steve in its own frozen roster binding when retired.
+  // Clear pending dictation so the reply hands off while the retained release stays in `this.releases`.
+  h.store.noteDictation(listenerId, "0", "1");
   roster = [rosterAgent("Luna")];
   h.store.publish();
   h.advance(5);
@@ -2752,6 +2797,7 @@ test("retired grant roster binding does not block a newer grant from re-binding 
   assert.equal(h.store.classifyUtterance(`${grant2}:${freshPress}`, freshRelease, h.wallNow(),
     { startUs: freshPress, endMs: Math.floor(freshRelease / 1000) }).kind, "released",
     "fresh hold on grant2 is delivered cleanly");
+  h.store.settlePendingRelease(`${grant2}:${freshPress}`);
 
   // B) Name changes owner directly while idle after a reply rotation, then a later fresh hold delivers.
   h.advance(5);
@@ -3044,4 +3090,328 @@ test("retired direct-grant withdrawal boundaries enforce exact microsecond cutof
     assert.equal(classifyDirectHold(h.store, grant, validPress, withdrawnAtUs - 1).kind, "released",
       "unconfirmed releaseUs one microsecond before withdrawnAtUs is accepted");
   }
+});
+
+test("talk-key interrupt fires interruptForPress, conversation.input.interrupt, and its warning log once per press", async t => {
+  const home = tempDir("voice-interrupt-reentry-");
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const speechDirectory = join(home, "voice");
+  mkdirSync(speechDirectory);
+  const finch = mkSession({ id: "finch", name: "Finch", runtime: "sdk", state: "idle", task: null });
+  const h = harness({
+    speechDirectory, syncWallClock: true, config: { listeningMode: "push-to-talk" },
+    flags: new Set([...ALL_FLAGS, VOICE_LOCAL_HOLDS_FLAG, VOICE_SPOKEN_REPLIES_FLAG, VOICE_CONVERSATION_FLAG]),
+    speechBackend: {
+      model: () => ({ ...VOICE_MODEL_STATE_NONE, status: "ready" }),
+      neural: () => VOICE_SPEECH_NEURAL_VOICES,
+      synthesizer: { warm() {}, stop() {}, synthesize: async () => ({ durationMs: 400, wav: new Uint8Array([82, 73, 70, 70]) }) },
+    },
+  });
+  t.after(() => h.store.reset());
+  h.store.connectConversation({
+    registry: {
+      getSession: id => id === finch.id ? finch : undefined,
+      getTask: () => undefined, listResidentRuns: () => [],
+      actionablePendingReviews: () => [], operatorReplyIdentity: () => "episode", subscribe: () => () => {},
+    },
+    operatorName: () => "Avery", retract() {}, submit: () => assert.fail("Unexpected turn"),
+  });
+  const { instance, proof } = fixtureVoiceSupervisor();
+  h.store.speech.supervised(instance, "started", proof("started"));
+  assert.ok(h.store.acceptHello(listenerId, { ...HELLO, backend: "fluidaudio", version: "4.3",
+    speech: { audio: true, systemVoices: [] } }, instance).ok);
+  const report = (patch: Partial<VoiceShellReport> = {}) => {
+    h.store.acceptShellReport({ ...REPORT, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
+      capabilities: { hotkey: { available: true, reason: null } },
+      pushToTalkSession: h.store.state().pushToTalkSession,
+      reportedAtHostUs: h.hostNowUs(), ...patch });
+  };
+  report();
+
+  const line = h.store.speech.open("audition", "Active spoken reply.", null);
+  assert.ok(line);
+  for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.store.speech.held, true);
+  assert.equal(h.store.speech.live?.id, line.id);
+
+  const interruptForPressSpy = t.mock.method(h.store.speech, "interruptForPress");
+  const convInterruptSpy = t.mock.method(h.store.conversation!.input, "interrupt");
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (msg: string) => { warnings.push(String(msg)); });
+
+  h.advance(10);
+  const press = h.hostNowUs();
+  report({ pushToTalk: true, pushToTalkPressedAtHostUs: press });
+
+  const interruptLogs = warnings.filter(line => line.includes(`[voice] talk key interrupted a spoken reply pressUs=${press}`));
+  assert.equal(interruptForPressSpy.mock.callCount(), 1, "interruptForPress must not re-enter synchronously");
+  assert.equal(convInterruptSpy.mock.callCount(), 1, "conversation.input.interrupt must fire once per talk-key interrupt");
+  assert.deepEqual(convInterruptSpy.mock.calls[0]!.arguments, [press, line.id]);
+  assert.equal(interruptLogs.length, 1, "talk-key interrupt must log once");
+
+  // Re-publishing while the same press remains down and stopping must not fire or log again.
+  h.store.publish();
+  assert.equal(interruptForPressSpy.mock.callCount(), 1);
+  assert.equal(convInterruptSpy.mock.callCount(), 1);
+  assert.equal(warnings.filter(line => line.includes(`[voice] talk key interrupted a spoken reply pressUs=${press}`)).length, 1);
+});
+
+test("unsettled daemon draining releases defer spoken replies when dictation POST was missed, and resume on settlement or grace expiry", async t => {
+  const home = tempDir("voice-draining-defer-");
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const speechDirectory = join(home, "voice");
+  mkdirSync(speechDirectory);
+  const h = harness({
+    speechDirectory, syncWallClock: true, config: { listeningMode: "push-to-talk" },
+    flags: new Set([...ALL_FLAGS, VOICE_LOCAL_HOLDS_FLAG, VOICE_SPOKEN_REPLIES_FLAG]),
+    speechBackend: {
+      model: () => ({ ...VOICE_MODEL_STATE_NONE, status: "ready" }),
+      neural: () => VOICE_SPEECH_NEURAL_VOICES,
+      synthesizer: { warm() {}, stop() {}, synthesize: async () => ({ durationMs: 400, wav: new Uint8Array([82, 73, 70, 70]) }) },
+    },
+  });
+  t.after(() => h.store.reset());
+  const { instance, proof } = fixtureVoiceSupervisor();
+  h.store.speech.supervised(instance, "started", proof("started"));
+  assert.ok(h.store.acceptHello(listenerId, { ...HELLO, backend: "fluidaudio", version: "4.3",
+    speech: { audio: true, systemVoices: [] } }, instance).ok);
+  const report = (patch: Partial<VoiceShellReport> = {}) => {
+    h.store.acceptShellReport({ ...REPORT, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
+      capabilities: { hotkey: { available: true, reason: null } },
+      pushToTalkSession: h.store.state().pushToTalkSession,
+      reportedAtHostUs: h.hostNowUs(), ...patch });
+  };
+  report();
+  const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
+
+  const armed = h.store.directiveFor(instance);
+  assert.ok(armed.localHold);
+  h.store.directiveServed(listenerId, armed);
+  const grant = armed.localHold.grant;
+
+  // 1) Key-down and key-up recorded on the daemon WITHOUT any noteDictation(1) from the listener.
+  h.advance(5);
+  const press1 = h.hostNowUs();
+  report({ pushToTalk: true, pushToTalkPressedAtHostUs: press1 });
+  h.advance(50);
+  const release1 = h.hostNowUs();
+  report({ pushToTalk: false, pushToTalkReleasedAtHostUs: release1 });
+  assert.equal(h.store.drainingRevisions().includes(`${grant}:${press1}`), true);
+  assert.equal(h.store.dictationOpen(), false, "listener never posted dictation open");
+  assert.equal(h.store.pendingReleaseOpen(), true, "daemon tracks unsettled key-up release");
+
+  // A spoken reply opened now must defer while the release is unsettled.
+  const line1 = h.store.speech.open("audition", "Deferred during missed dictation.", null);
+  assert.ok(line1);
+  await flush();
+  assert.equal(line1.state, "preparing", "speech handoff defers while unsettled release is draining");
+  assert.equal(h.store.speech.held, false);
+
+  // Stale idle poll carrying open=0, seq=0 must not prematurely clear the pending release.
+  h.store.noteDictation(listenerId, "0", "0");
+  await flush();
+  assert.equal(h.store.pendingReleaseOpen(), true);
+  assert.equal(line1.state, "preparing");
+
+  // Settling the release (as /voice/utterances or /voice/listener/dropped does) resumes playback
+  // even though the release record stays in this.releases for validation.
+  h.store.settlePendingRelease(`${grant}:${press1}`);
+  await flush();
+  assert.equal(h.store.drainingRevisions().includes(`${grant}:${press1}`), true, "settled release stays for validation");
+  assert.equal(h.store.pendingReleaseOpen(), false);
+  assert.equal(line1.state, "ready", "speech hands off once the pending release settles");
+  const pause1 = h.store.directiveFor(instance);
+  h.store.directiveServed(listenerId, pause1);
+  h.store.acknowledgeDirective(listenerId, pause1.revision);
+  assert.equal(h.store.speech.event(line1.id, instance, "ended", "finished"), "accepted");
+
+  // 2) Short silent tap: a fresh zero-open observation (seq > 0) clears the pending release immediately.
+  const armed2 = h.store.directiveFor(instance);
+  assert.ok(armed2.localHold);
+  h.store.directiveServed(listenerId, armed2);
+  h.advance(5);
+  const press2 = h.hostNowUs();
+  report({ pushToTalk: true, pushToTalkPressedAtHostUs: press2 });
+  h.advance(20);
+  report({ pushToTalk: false, pushToTalkReleasedAtHostUs: h.hostNowUs() });
+  const line2 = h.store.speech.open("audition", "After silent tap.", null);
+  assert.ok(line2);
+  await flush();
+  assert.equal(line2.state, "preparing");
+  h.store.noteDictation(listenerId, "0", "2");
+  await flush();
+  assert.equal(line2.state, "ready", "fresh zero-open dictation clears silent tap immediately");
+  const pause2 = h.store.directiveFor(instance);
+  h.store.directiveServed(listenerId, pause2);
+  h.store.acknowledgeDirective(listenerId, pause2.revision);
+  assert.equal(h.store.speech.event(line2.id, instance, "ended", "finished"), "accepted");
+
+  // 3) If neither settlement nor zero-open arrives, deferral is strictly bounded by VOICE_DICTATION_HANDOFF_GRACE_MS.
+  const armed3 = h.store.directiveFor(instance);
+  assert.ok(armed3.localHold);
+  h.store.directiveServed(listenerId, armed3);
+  h.advance(5);
+  const press3 = h.hostNowUs();
+  report({ pushToTalk: true, pushToTalkPressedAtHostUs: press3 });
+  h.advance(20);
+  report({ pushToTalk: false, pushToTalkReleasedAtHostUs: h.hostNowUs() });
+  const line3 = h.store.speech.open("audition", "After grace expires.", null);
+  assert.ok(line3);
+  await flush();
+  assert.equal(line3.state, "preparing");
+  // Keep hello and shell report fresh while waiting through the 30 s drain grace.
+  for (const step of [10_000, 10_000, 9_900]) {
+    h.advance(step);
+    assert.ok(h.store.acceptHello(listenerId, { ...HELLO, backend: "fluidaudio", version: "4.3",
+      speech: { audio: true, systemVoices: [] } }, instance).ok);
+    report();
+    await flush();
+  }
+  assert.equal(line3.state, "preparing", "still deferred just before grace expires");
+  h.advance(200);
+  await flush();
+  assert.equal(line3.state, "ready", "bounded grace expiry wakes and hands off waiting speech");
+  const pause3 = h.store.directiveFor(instance);
+  h.store.directiveServed(listenerId, pause3);
+  h.store.acknowledgeDirective(listenerId, pause3.revision);
+  assert.equal(h.store.speech.event(line3.id, instance, "ended", "finished"), "accepted");
+
+  // 4) A classic hold whose directive was never served to a listener cannot be draining, so it
+  // does not defer waiting speech on key-up.
+  assert.ok(h.store.acceptHello(listenerId, { ...HELLO, backend: "sherpa-onnx",
+    speech: { audio: true, systemVoices: [] } }, instance).ok);
+  h.advance(5);
+  const unservedPress = h.hostNowUs();
+  report({ pushToTalk: true, pushToTalkPressedAtHostUs: unservedPress });
+  h.advance(20);
+  report({ pushToTalk: false, pushToTalkReleasedAtHostUs: h.hostNowUs() });
+  assert.equal(h.store.pendingReleaseOpen(), false, "unserved hold does not mark pendingReleaseOpen");
+  const line4 = h.store.speech.open("audition", "Unserved hold does not defer.", null);
+  assert.ok(line4);
+  await flush();
+  assert.equal(line4.state, "ready", "speech hands off immediately after an unserved hold");
+});
+
+test("queued spoken replies wait through the post-dictation grace and re-defer on rapid back-to-back holds", async t => {
+  const home = tempDir("voice-post-dictation-grace-");
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const speechDirectory = join(home, "voice");
+  mkdirSync(speechDirectory);
+  const h = harness({
+    speechDirectory, syncWallClock: true, config: { listeningMode: "push-to-talk" },
+    flags: new Set([...ALL_FLAGS, VOICE_LOCAL_HOLDS_FLAG, VOICE_SPOKEN_REPLIES_FLAG]),
+    speechBackend: {
+      model: () => ({ ...VOICE_MODEL_STATE_NONE, status: "ready" }),
+      neural: () => VOICE_SPEECH_NEURAL_VOICES,
+      synthesizer: { warm() {}, stop() {}, synthesize: async () => ({ durationMs: 400, wav: new Uint8Array([82, 73, 70, 70]) }) },
+    },
+    announcementClaims: { admit: () => true, handOff: () => true, handedOff: () => false, inheritHandoff: () => {} },
+  });
+  t.after(() => h.store.reset());
+  const { instance, proof } = fixtureVoiceSupervisor();
+  h.store.speech.supervised(instance, "started", proof("started"));
+  assert.ok(h.store.acceptHello(listenerId, { ...HELLO, backend: "fluidaudio", version: "4.3",
+    configurableCapture: true, speech: { audio: true, systemVoices: [] } }, instance).ok);
+  const report = (patch: Partial<VoiceShellReport> = {}) => {
+    h.store.acceptShellReport({ ...REPORT, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
+      capabilities: { hotkey: { available: true, reason: null } },
+      pushToTalkSession: h.store.state().pushToTalkSession,
+      reportedAtHostUs: h.hostNowUs(), ...patch });
+  };
+  report();
+  const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
+  const openAnnouncement = (key: string) => {
+    const job = h.store.speech.open("announcement", "", null, {
+      eventKey: key, priority: "background", voice: { engine: "neural", id: VOICE_SPEECH_NEURAL_VOICES[0]!.id },
+      speaker: "session:agent", kind: "update", valid: () => true, render: () => "Build finished.",
+    });
+    assert.ok(job);
+    return job;
+  };
+
+  // Hold #1 (focused-editor dictation, no Cancel window): reply queues during the hold.
+  const armed1 = h.store.directiveFor(instance);
+  assert.ok(armed1.localHold);
+  h.store.directiveServed(listenerId, armed1);
+  h.advance(5);
+  const press1 = h.hostNowUs();
+  report({ pushToTalk: true, pushToTalkPressedAtHostUs: press1 });
+  h.store.noteDictation(listenerId, "1", "1");
+  const reply = openAnnouncement("report:back-to-back");
+  await flush();
+  assert.equal(reply.state, "preparing");
+
+  // Release and settle hold #1 (no Cancel window active).
+  h.advance(100);
+  report({ pushToTalk: false, pushToTalkReleasedAtHostUs: h.hostNowUs() });
+  h.store.settlePendingRelease(`${armed1.localHold.grant}:${press1}`);
+  h.store.noteDictation(listenerId, "0", "2");
+  await flush();
+
+  // Immediately and 590 ms later (observed rapid back-to-back hold gap), reply must still wait.
+  assert.equal(reply.state, "preparing", "queued reply must not steal the speaker immediately after dictation settles");
+  assert.equal(h.store.speech.held, false);
+  h.advance(590);
+  await flush();
+  assert.equal(reply.state, "preparing", "queued reply stays deferred across a 590 ms gap between holds");
+
+  // Hold #2 starts inside the grace window -> cancels grace cleanly and re-defers the reply.
+  const press2 = h.hostNowUs();
+  report({ pushToTalk: true, pushToTalkPressedAtHostUs: press2 });
+  h.store.noteDictation(listenerId, "1", "3");
+  h.advance(300);
+  await flush();
+  assert.equal(reply.state, "preparing", "second hold keeps queued reply deferred even past original grace window");
+
+  // Release and settle hold #2 -> arms a fresh 700 ms post-dictation grace.
+  report({ pushToTalk: false, pushToTalkReleasedAtHostUs: h.hostNowUs() });
+  h.store.settlePendingRelease(`${armed1.localHold.grant}:${press2}`);
+  h.store.noteDictation(listenerId, "0", "4");
+  await flush();
+  assert.equal(reply.state, "preparing");
+  h.advance(699);
+  await flush();
+  assert.equal(reply.state, "preparing", "reply still waits 1 ms before the fresh grace window expires");
+  h.advance(1);
+  await flush();
+  assert.equal(reply.state, "ready", "reply hands off cleanly once the post-dictation grace expires");
+  assert.equal(h.store.speech.event(reply.id, instance, "ended", "finished"), "accepted");
+
+  // Immediate operator/routing speech (`audition`, `confirmation`) is NOT delayed by post-dictation grace.
+  const armed3 = h.store.directiveFor(instance);
+  assert.ok(armed3.localHold);
+  h.store.directiveServed(listenerId, armed3);
+  h.advance(5);
+  const press3 = h.hostNowUs();
+  report({ pushToTalk: true, pushToTalkPressedAtHostUs: press3 });
+  h.store.noteDictation(listenerId, "1", "5");
+  h.advance(50);
+  report({ pushToTalk: false, pushToTalkReleasedAtHostUs: h.hostNowUs() });
+  h.store.settlePendingRelease(`${armed3.localHold.grant}:${press3}`);
+  h.store.noteDictation(listenerId, "0", "6");
+  const sample = h.store.speech.open("audition", "Immediate sample.", null);
+  assert.ok(sample);
+  await flush();
+  assert.equal(sample.state, "ready", "non-announcement speech is not delayed by post-dictation grace");
+  assert.equal(h.store.speech.event(sample.id, instance, "ended", "finished"), "accepted");
+
+  // When a Cancel window IS active at settlement, post-dictation grace does not arm.
+  const armed4 = h.store.directiveFor(instance);
+  assert.ok(armed4.localHold);
+  h.store.directiveServed(listenerId, armed4);
+  h.advance(5);
+  const press4 = h.hostNowUs();
+  report({ pushToTalk: true, pushToTalkPressedAtHostUs: press4 });
+  h.store.noteDictation(listenerId, "1", "7");
+  const replyWithCancel = openAnnouncement("report:with-cancel-window");
+  h.advance(50);
+  report({ pushToTalk: false, pushToTalkReleasedAtHostUs: h.hostNowUs() });
+  h.store.setCancelWindowOpen(true, 4_000);
+  h.store.settlePendingRelease(`${armed4.localHold.grant}:${press4}`);
+  h.store.noteDictation(listenerId, "0", "8");
+  await flush();
+  assert.equal(replyWithCancel.state, "preparing");
+  h.store.setCancelWindowOpen(false);
+  await flush();
+  assert.equal(replyWithCancel.state, "ready", "after a Cancel window closes, queued reply hands off without an extra grace");
 });

@@ -7,6 +7,8 @@ import { useNow } from "../useNow.ts";
 import { HighlightedTitle, TaskTextExcerpt } from "./BacklogFilterControls.tsx";
 import { AgentDot } from "./session-bits.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import type { ActiveWorkStreamContext } from "./layouts/types.ts";
+import { WorkStreamTag } from "./work-streams/palette.tsx";
 
 /**
  * The Backlog's Hibernated section (issue #1547): every task whose agent the operator stopped
@@ -21,10 +23,12 @@ import { Tooltip } from "./Tooltip.tsx";
 export function HibernatedSection({
   tasks,
   highlight = "",
+  workStreams,
 }: {
   tasks: Task[];
   /** The host's active search text, marked in titles and blockers so matches explain themselves. */
   highlight?: string;
+  workStreams?: ActiveWorkStreamContext;
 }): React.JSX.Element | null {
   if (tasks.length === 0) return null;
   return (
@@ -35,9 +39,20 @@ export function HibernatedSection({
         <span className="bl-hib-n">{tasks.length}</span>
       </h3>
       <ul className="bl-hib-list">
-        {tasks.map((task) => (
-          <HibernatedCard key={task.id} task={task} highlight={highlight} />
-        ))}
+        {tasks.map((task) => {
+          const stream =
+            workStreams && workStreams.filter === "all" && task.workStreamId
+              ? (workStreams.streamsById.get(task.workStreamId) ?? null)
+              : null;
+          return (
+            <HibernatedCard
+              key={task.id}
+              task={task}
+              highlight={highlight}
+              workStream={stream ? { name: stream.name, color: stream.color } : null}
+            />
+          );
+        })}
       </ul>
     </section>
   );
@@ -52,7 +67,15 @@ export function MoonGlyph({ size = 11 }: { size?: number }): React.JSX.Element {
   );
 }
 
-function HibernatedCard({ task, highlight }: { task: Task; highlight: string }): React.JSX.Element {
+function HibernatedCard({
+  task,
+  highlight,
+  workStream = null,
+}: {
+  task: Task;
+  highlight: string;
+  workStream?: { name: string; color: string } | null;
+}): React.JSX.Element {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const record = task.hibernation ?? null;
@@ -95,6 +118,7 @@ function HibernatedCard({ task, highlight }: { task: Task; highlight: string }):
         </span>
       )}
       <span className="bl-hib-foot">
+        {workStream && <WorkStreamTag name={workStream.name} color={workStream.color} />}
         {/* Only a hibernation with nothing recorded against it is known to have ended its agent.
             A recorded failure can be a stop that had not finished, or a launch that could not be
             closed, so the card claims nothing then and points at the note that says which. */}

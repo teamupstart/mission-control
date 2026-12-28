@@ -21,7 +21,7 @@ import { setAwakeTimeout } from "../host-suspend.ts";
 import { liveRun } from "../live-run.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import type { LlmRunOptions, LlmRunner } from "@shared/llm.ts";
-import { reviewCorrectionSpendId, type LlmSpendReport } from "@shared/llm-spend.ts";
+import { reviewCorrectionSpendId, spendContextOf, type LlmSpendReport } from "@shared/llm-spend.ts";
 import {
   agentSubprocessEnv,
   cleanupAgentSubprocessEnv,
@@ -341,6 +341,7 @@ function reportCodexSpend(opts: LlmRunOptions, { threadId, usage }: Pick<ReturnT
     runId,
     ts: Date.now(),
     models: [{ modelId: opts.model ?? "", reportedCostUsd: null, ...split }],
+    ...spendContextOf(opts),
   };
   if (spendReportIsRecordable(report)) reportLlmSpend(report);
 }

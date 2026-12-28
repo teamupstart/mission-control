@@ -1,3 +1,5 @@
+import { decodeWorkflowRunLifecycle } from "./workflow-lifecycle.ts";
+import type { WorkflowLedgerEvidenceState, WorkflowLedgerFailure, WorkflowLedgerMember, WorkflowStageLedger } from "./workflow-stage-ledger.ts";
 import type {
   PersonaVerdict,
   SessionActionAttemptState,
@@ -7,14 +9,16 @@ import type {
   SessionActionWaitReason,
   SessionActionWarning,
   WorkflowCheckOutcome,
+  WorkflowCheckSlot,
   WorkflowCheckStatus,
   WorkflowNodeAttempt,
   WorkflowNodeAttemptState,
   WorkflowRunDetail,
   WorkflowSubmission,
 } from "./workflow.ts";
-import { sessionActionContinuationReachesOnlyEnd, workflowRunIsOpen } from "./workflow.ts";
+import { checkTakesSlot, disabledWorkflowMembers, sessionActionContinuationReachesOnlyEnd, wasWorkflowMemberDisabled, workflowRunIsOpen } from "./workflow.ts";
 import {
+  PersonaVerdictSchema,
   SessionActionAttemptStateSchema,
   SessionActionCompletedOutputSchema,
   WorkflowCheckOutcomeSchema,
@@ -100,7 +104,7 @@ export function byRound(a: WorkflowSubmission, b: WorkflowSubmission): number {
   return a.round - b.round || a.segment - b.segment || a.createdAt - b.createdAt;
 }
 
-export function orderedSubmissions(detail: WorkflowRunDetail): WorkflowSubmission[] {
+export function orderedSubmissions(detail: Pick<WorkflowRunDetail, "submissions">): WorkflowSubmission[] {
   return [...detail.submissions].sort(byRound);
 }
 
@@ -121,7 +125,7 @@ export function selectedSubmission(
 }
 
 export const attemptsFor = (
-  detail: WorkflowRunDetail,
+  detail: Pick<WorkflowRunDetail, "attempts">,
   submissionId: string,
 ): WorkflowNodeAttempt[] =>
   detail.attempts.filter((attempt) => attempt.submissionId === submissionId);
@@ -135,7 +139,7 @@ export const attemptsFor = (
  * off the first one puts a live chip beside stale metadata about a call that is over.
  */
 export function latestAttemptsFor(
-  detail: WorkflowRunDetail,
+  detail: Pick<WorkflowRunDetail, "attempts">,
   submissionId: string | null,
 ): Map<string, WorkflowNodeAttempt> {
   const newest = new Map<string, WorkflowNodeAttempt>();
@@ -161,7 +165,7 @@ export function priorAttemptPassed(
   kind: "persona" | "check" | "session_action",
   attempt: WorkflowNodeAttempt | undefined,
 ): boolean {
-  if (!attempt) return false;
+  if (!attempt || wasWorkflowMemberDisabled(attempt)) return false;
   if (kind === "check") return checkOutcomeOf(attempt)?.status === "passed";
   if (kind === "session_action") return sessionActionProgress(attempt)?.complete === true;
   return !judgeRepairSkipped(attempt) && verdictOf(attempt)?.verdict === "pass";
@@ -184,8 +188,10 @@ export function priorAttemptPassed(
  * The `seen` guard is not defensive noise: this walks persisted ids, and a cycle in them would
  * otherwise hang the reader rather than degrade it.
  */
+type WorkflowStageHistory = Pick<WorkflowRunDetail, "version" | "submissions" | "attempts">;
+
 function inheritanceSources(
-  detail: WorkflowRunDetail,
+  detail: WorkflowStageHistory,
   submission: WorkflowSubmission,
 ): WorkflowSubmission[] {
   if (submission.mode === "inspector_only") {
@@ -211,6 +217,13 @@ function inheritanceSources(
   return chain;
 }
 
+export function inheritedAttemptHistory(detail: WorkflowStageHistory, submission: WorkflowSubmission) {
+  return inheritanceSources(detail, submission).map(source => ({
+    submission: source,
+    attempts: latestAttemptsFor(detail, source.id),
+  }));
+}
+
 /** One node's outcome, earned in an earlier submission and still standing in this one. */
 export interface InheritedPass {
   attempt: WorkflowNodeAttempt;
@@ -234,16 +247,13 @@ export interface InheritedPass {
  * for an older pass would resurrect a result the run has already superseded.
  */
 export function inheritedAttempts(
-  detail: WorkflowRunDetail,
+  detail: WorkflowStageHistory,
   submission: WorkflowSubmission | null,
 ): Map<string, InheritedPass> {
   const inherited = new Map<string, InheritedPass>();
   const graph = detail.version?.graph;
   if (!submission || !graph) return inherited;
-  const sources = inheritanceSources(detail, submission).map((source) => ({
-    submission: source,
-    attempts: latestAttemptsFor(detail, source.id),
-  }));
+  const sources = inheritedAttemptHistory(detail, submission);
   if (sources.length === 0) return inherited;
   const current = latestAttemptsFor(detail, submission.id);
   for (const node of graph.nodes) {
@@ -394,7 +404,7 @@ export function nodeStatusesForSubmission(
  * so a corrupt row cannot pull an unrelated node into the segment.
  */
 export function continuationSourceAttempt(
-  detail: WorkflowRunDetail,
+  detail: WorkflowStageHistory,
   submissionId: string | null,
 ): WorkflowNodeAttempt | null {
   const submission = detail.submissions.find((candidate) => candidate.id === submissionId);
@@ -406,7 +416,7 @@ export function continuationSourceAttempt(
 }
 
 export function submissionIsVerifiedShipping(
-  detail: WorkflowRunDetail,
+  detail: WorkflowStageHistory,
   submission: WorkflowSubmission,
 ): boolean {
   if (
@@ -456,7 +466,7 @@ export function roundLabelFor(
  * would be two dialects for one fact, and the link between them would look broken.
  */
 export function submissionRoundLabel(
-  detail: WorkflowRunDetail,
+  detail: WorkflowStageHistory,
   submission: WorkflowSubmission,
 ): string {
   const counts = segmentCounts(detail.submissions);
@@ -574,6 +584,63 @@ export function hasUnverifiedWarning(outcome: Pick<WorkflowCheckOutcome, "status
   return outcome?.status === "passed" && (outcome.review?.unverified ?? 0) > 0;
 }
 
+/**
+ * What a Command that has not started is waiting for.
+ *
+ * A local Command (typecheck, lint, test) starts when one of the daemon's check slots frees up -
+ * a number every run shares and the operator sets - so a long `test` in another run can hold it
+ * for minutes. A CodeRabbit review never waits for one: the only thing it can be queued behind
+ * is the same run's other CodeRabbit review.
+ */
+export function queuedCheckSentence(slot: WorkflowCheckSlot, waitedMs: number | null = null): string {
+  const waited = waitedMs === null ? "" : `Queued for ${queuedWaitLabel(waitedMs)} so far. `;
+  return waited + (checkTakesSlot(slot)
+    ? "Waiting for a free check slot. The daemon runs a limited number of checks at once across every run, and checks that asked earlier start first. Change the limit in Settings > Workflows > Check concurrency."
+    : "Waiting for this run's other CodeRabbit review to settle first. CodeRabbit reviews do not wait for check slots.");
+}
+
+/**
+ * What can become of a check that is queued in `submissionId`.
+ *
+ * - `waiting`: the run and the round are both running, so it starts when a slot is free.
+ * - `held`: the run is open but not running (blocked on a round limit, waiting on the session),
+ *   and its round has not ended. The queued attempt is untouched and starts if the run resumes.
+ * - `stopped`: the run is over or the round is terminal, so nothing will ever start it.
+ */
+export type QueuedCheckFate = "waiting" | "held" | "stopped";
+
+export function queuedCheckFate(
+  detail: Pick<WorkflowRunDetail, "run" | "submissions">,
+  submissionId: string | null,
+): QueuedCheckFate {
+  const round = detail.submissions.find((submission) => submission.id === submissionId)?.status;
+  if (!round || ["completed", "cancelled", "failed"].includes(round) || !workflowRunIsOpen(detail.run.status)) return "stopped";
+  return detail.run.status === "running" && round === "running" ? "waiting" : "held";
+}
+
+/** What a Command that was still queued when its round ended says: it will not start. */
+export const STOPPED_QUEUED_CHECK_SENTENCE =
+  "This check was still queued when its round stopped, so it will not start. Open the run details to see why the round stopped.";
+
+/**
+ * What a Command queued in a run that is open but not running says: it starts if the run
+ * resumes. Only a local Command then also needs a free check slot; a CodeRabbit review never does.
+ */
+export function heldQueuedCheckSentence(slot: WorkflowCheckSlot): string {
+  const when = checkTakesSlot(slot) ? "once the run resumes and a check slot is free" : "once the run resumes";
+  return `This check is queued, but its run is not running right now, so it is held. It starts, in the order it asked, ${when}. Open the run details to see what the run is waiting for.`;
+}
+
+/** How long a Command has been queued, in the two coarsest units that matter at this scale. */
+export function queuedWaitLabel(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1_000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return minutes % 60 === 0 ? `${hours}h` : `${hours}h ${minutes % 60}m`;
+}
+
 export function checkStatus(
   raw: string | undefined,
   outcome: WorkflowCheckStatus | null = null,
@@ -582,9 +649,20 @@ export function checkStatus(
    * stage fold counts it as one. The label says what the green alone would not.
    */
   unverifiedWarning = false,
+  /** The Command the chip is for, so a waiting one can say what it is waiting for. */
+  slot: WorkflowCheckSlot | null = null,
+  /** How long a queued Command has waited so far, when the caller knows its launch time. */
+  waitedMs: number | null = null,
+  /** What can become of a queued check; see `queuedCheckFate`. */
+  fate: QueuedCheckFate = "waiting",
 ): PipelineStatus {
   const degraded = outcome ? CHECK_OUTCOME_STATUSES[outcome] : null;
   if (degraded) return degraded;
+  if (raw === "queued" && slot) {
+    if (fate === "stopped") return { tone: "waiting", label: "Not started", tooltip: STOPPED_QUEUED_CHECK_SENTENCE };
+    if (fate === "held") return { tone: "waiting", label: "Queued", tooltip: heldQueuedCheckSentence(slot) };
+    return { tone: "waiting", label: "Queued", tooltip: queuedCheckSentence(slot, waitedMs) };
+  }
   if (unverifiedWarning && outcome === "passed") {
     return { tone: "passed", label: "Passed with warning", warned: true,
       tooltip: "Passed on its verified findings. CodeRabbit could not verify some findings; open the run details to read them." };
@@ -850,6 +928,8 @@ export interface StageWalkMember {
   attempt: WorkflowNodeAttempt | undefined;
   /** The earlier pass this round carries instead of re-running the member, or null. */
   carried: InheritedPass | null;
+  /** The nearest earlier record when the current submission has no attempt. */
+  prior: InheritedPass | undefined;
   /** The recorded check outcome, when the member is a check that has one. */
   outcome: WorkflowCheckOutcome | null;
   /** How far the action got, when the member is a session action with an attempt. */
@@ -857,6 +937,7 @@ export interface StageWalkMember {
   /** The node's recorded status in this round, before it is folded into a chip. */
   raw: string | undefined;
   status: PipelineStatus;
+  progress: { tone: PipelineStatusTone; disabled: boolean };
 }
 
 export interface StageWalkStage {
@@ -888,10 +969,13 @@ export function stageMemberStatus(
   carried: InheritedPass | null,
   outcome: WorkflowCheckOutcome | null,
   actionState: SessionActionProgress | null,
+  queuedFate: QueuedCheckFate = "waiting",
 ): PipelineStatus {
   if (carried) return carriedStatus(carried.roundLabel);
   if (member.kind === "session_action") return sessionActionStatus(raw, actionState?.wait ?? null);
-  if (member.kind === "check") return checkStatus(raw, outcome?.status ?? null, hasUnverifiedWarning(outcome));
+  if (member.kind === "check") {
+    return checkStatus(raw, outcome?.status ?? null, hasUnverifiedWarning(outcome), member.slot ?? null, null, queuedFate);
+  }
   return reviewerStatus(raw);
 }
 
@@ -923,27 +1007,34 @@ export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null 
   if (submission.mode === "inspector_only") return { ...walk, stages: null };
 
   const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
+  const excluded = new Set(disabledWorkflowMembers(detail.run));
   const statuses = nodeStatusesForSubmission(detail, submission.id);
+  const queuedFate = queuedCheckFate(detail, submission.id);
   const stages = pipeline.stages.map((stage, index): StageWalkStage => {
     const members = stageMembers(stage).map((member): StageWalkMember => {
       const nodeId = member.nodeId;
       const attempt = nodeId ? attempts.get(nodeId) : undefined;
       const carried = nodeId ? inherited.get(nodeId) ?? null : null;
-      const earlier = nodeId && !attempt && member.kind === "check" ? inheritedOutcomes.get(nodeId) : undefined;
-      const outcome = attempt ? checkOutcomeOf(attempt) : earlier ? checkOutcomeOf(earlier.attempt) : null;
+      const prior = nodeId ? inheritedOutcomes.get(nodeId) : undefined;
+      const outcome = attempt ? checkOutcomeOf(attempt)
+        : prior && member.kind === "check" && !wasWorkflowMemberDisabled(prior.attempt) ? checkOutcomeOf(prior.attempt) : null;
       // Not gated on `waiting`: a blocked action is `state: "error"` and still has a progress.
       const actionState = member.kind === "session_action" && attempt
         ? sessionActionProgress(attempt)
         : null;
+      const raw = nodeId ? statuses[nodeId] : undefined;
+      const status = stageMemberStatus(member, raw, carried, outcome, actionState, queuedFate);
       return {
         member,
         node: nodeId ? nodes.get(nodeId) : undefined,
         attempt,
         carried,
+        prior,
         outcome,
         actionState,
-        raw: nodeId ? statuses[nodeId] : undefined,
-        status: stageMemberStatus(member, nodeId ? statuses[nodeId] : undefined, carried, outcome, actionState),
+        raw,
+        status,
+        progress: memberProgress(status, outcome, attempt, nodeId !== null && excluded.has(nodeId)),
       };
     });
     const carriedPasses = members.flatMap((member) => (member.carried ? [member.carried] : []));
@@ -982,22 +1073,36 @@ export interface WorkflowStageProgress {
   current: number | null;
 }
 
-/**
- * Whether a waiting stage still has a member that can run.
- *
- * A carried pass is resolved, so a stage that mixes one with a fresh pass is finished even
- * though the fold reads it as waiting. A cancelled member can no longer execute, so it is not
- * work either. A stage with no members keeps its old reading.
- */
-function stageHasWorkLeft(stage: StageWalkStage): boolean {
-  if (stage.members.length === 0) return true;
-  return stage.members.some(({ status, raw }) =>
-    !(status.tone === "passed" || status.degraded || status.skipKind === "carried_pass" || raw === "cancelled"));
-}
-
 /** A status as one tone: resolved without running (carried or degraded) reads `skipped`. */
 function progressTone(status: PipelineStatus): PipelineStatusTone {
   return status.skipKind === "carried_pass" || status.degraded ? "skipped" : status.tone;
+}
+
+function memberProgress(status: PipelineStatus, outcome: WorkflowCheckOutcome | null,
+  attempt: WorkflowNodeAttempt | undefined, excluded: boolean): StageWalkMember["progress"] {
+  const disabled = attempt ? wasWorkflowMemberDisabled(attempt) : excluded;
+  const tone = disabled || status.skipKind === "carried_pass" ? "skipped"
+    : attempt && (attempt.state === "error" || outcome?.status === "failed") ? "failed"
+    : attempt?.state === "cancelled" ? "stopped"
+    : attempt && outcome?.status === "passed" && status.tone === "waiting" ? "passed" : progressTone(status);
+  return { tone, disabled };
+}
+
+type StageProgressMembers = ReadonlyArray<{ tone: PipelineStatusTone }>;
+
+/** A carried pass resolves a member. Cancellation ends its work without completing it. */
+function stageIsComplete(members: StageProgressMembers): boolean {
+  return members.length > 0 && members.every(({ tone }) => tone === "passed" || tone === "skipped");
+}
+
+function stageProgressSummary(
+  stages: ReadonlyArray<{ members: StageProgressMembers }>, open: boolean,
+) {
+  const active = stages.findIndex(({ members }) => members.some(({ tone }) => tone === "failed" || tone === "running"));
+  const next = open && active < 0
+    ? stages.findIndex(({ members }) => members.length === 0 || members.some(({ tone }) => tone === "waiting")) : -1;
+  const completed = stages.filter(({ members }) => stageIsComplete(members)).length;
+  return { completed, current: active >= 0 ? active : next >= 0 ? next : null, total: stages.length };
 }
 
 const MEMBER_KINDS: Record<StageWalkMember["member"]["kind"], WorkflowStageMemberKind> = {
@@ -1020,24 +1125,179 @@ export function workflowStageProgress(detail: WorkflowRunDetail): WorkflowStageP
   const walk = walkWorkflowStages(detail);
   const stages = walk?.stages;
   if (!walk || !stages) return null;
-  const active = stages.find((stage) => stage.status.tone === "failed" || stage.status.tone === "running");
-  // A run that can no longer move has no stage still to run, whatever its stages read.
-  const next = workflowRunIsOpen(detail.run.status)
-    ? stages.find((stage) =>
-      stage.status.tone === "waiting" && !stage.status.degraded && stage.status.skipKind !== "carried_pass"
-      && stageHasWorkLeft(stage))
-    : undefined;
-  return {
-    stages: stages.map((stage) => ({
-      name: stage.name,
-      tone: progressTone(stage.status),
-      members: stage.members.map((member) => ({
-        name: memberName(walk, member),
-        kind: MEMBER_KINDS[member.member.kind],
-        // A cancelled attempt can no longer run, so it is `stopped`, not a `waiting` one that will.
-        tone: member.raw === "cancelled" ? "stopped" : progressTone(member.status),
-      })),
+  const projected = stages.map((stage) => ({
+    name: stage.name,
+    tone: progressTone(stage.status),
+    members: stage.members.map((member) => ({
+      name: memberName(walk, member),
+      kind: MEMBER_KINDS[member.member.kind],
+      tone: member.progress.tone,
     })),
-    current: (active ?? next)?.index ?? null,
+  }));
+  return { stages: projected, current: stageProgressSummary(projected, workflowRunIsOpen(detail.run.status)).current };
+}
+
+type LedgerReaders = {
+  redact: (text: string) => string;
+  readArtifact: (attemptId: string, artifactId: string) => {
+    state: WorkflowLedgerEvidenceState;
+    excerpt?: string;
+    truncated?: boolean;
+  };
+};
+
+const LEDGER_EXCERPT_LENGTH = 600;
+
+function attemptOutput(attempt: WorkflowNodeAttempt | undefined) {
+  const output = attempt?.output;
+  return output && typeof output === "object" && !Array.isArray(output) ? output : null;
+}
+
+function stageLedgerFailure(
+  attempt: WorkflowNodeAttempt,
+  outcome: WorkflowCheckOutcome | null,
+  lifecycle: ReturnType<typeof decodeWorkflowRunLifecycle>["detail"],
+  readers: LedgerReaders,
+): WorkflowLedgerFailure | null {
+  const verdict = PersonaVerdictSchema.safeParse(attempt.verdict).data;
+  const output = attemptOutput(attempt);
+  const infra = lifecycle.kind === "infrastructure_failure" && lifecycle.failure.failedAttemptId === attempt.id;
+  const commandBlock = (lifecycle.kind === "command_action_required" || lifecycle.kind === "check_cleanup")
+    && lifecycle.block.nodeId === attempt.nodeId && lifecycle.block.attempts === attempt.attempt
+    && attempt.state === "error"
+    && (!lifecycle.block.failedAttemptId || lifecycle.block.failedAttemptId === attempt.id);
+  const judgeBlock = lifecycle.kind === "judge_repair_limit" && lifecycle.nodeId === attempt.nodeId && verdict?.verdict === "fail";
+  const judgeFinding = !!attempt.persona && verdict?.verdict === "fail" && !judgeRepairSkipped(attempt);
+  const commandFailed = outcome?.status === "failed";
+  if (!judgeFinding && !commandFailed && attempt.state !== "error") return null;
+
+  const timeout = typeof output?.commandTimeoutMs === "number" && output.commandTimeoutMs > 0 ? output.commandTimeoutMs
+    : !attempt.persona && attempt.state === "error"
+      ? Number(/^the check command did not finish within (\d+)ms and its process group was terminated$/.exec(attempt.error ?? "")?.[1]) || null
+      : null;
+  const reason = judgeFinding ? "judge_finding" : commandFailed ? "command_failed"
+    : commandBlock && lifecycle.kind === "check_cleanup" ? "cleanup_unresolved"
+    : timeout || (infra && lifecycle.failure.transport === "timeout") ? "timeout"
+    : commandBlock ? "command_action_required" : "execution_error";
+  const description = judgeFinding ? verdict.summary
+    : commandFailed ? outcome.exitCode === null ? outcome.note : `The command exited with status ${outcome.exitCode}.`
+    : attempt.error || (commandBlock ? lifecycle.block.error : "") || "The attempt could not finish.";
+  const requestedChange = judgeFinding ? verdict.requestedChanges[0] : undefined;
+  const nextStep = requestedChange ? judgeBlock
+    ? `${requestedChange.title}. This judge reached its repair limit.` : requestedChange.title
+    : commandFailed ? "Inspect the command failure and repair the reported issue."
+    : reason === "cleanup_unresolved" ? "Resolve the check’s worktree lease before retrying."
+    : judgeBlock ? "Review the recorded attempts and repair the finding."
+    : "Resolve the recorded execution problem before retrying.";
+  const artifacts = attempt.commandArtifacts ?? outcome?.artifacts ?? [];
+  const checked = artifacts.map((artifact) => ({
+    artifact,
+    read: artifact.availability === "retained" ? readers.readArtifact(attempt.id, artifact.id)
+      : { state: "unavailable" as const },
+  }));
+  const retained = checked.find(({ read }) => read.state === "available" && read.excerpt?.trim());
+  const artifactTruncated = checked.some(({ read }) =>
+    (read.state === "available" || read.state === "empty") && read.truncated === true);
+  const commandOutputTruncated = (outcome?.truncatedBytes ?? 0) > 0;
+  // Vendor output may carry unverified findings. A clipped command tail can also have lost
+  // a sensitive block's header. Use the access-checked artifact from its start in both cases.
+  const commandText = outcome && !outcome.review && !outcome.localInspector && !commandOutputTruncated
+    ? outcome.output : null;
+  const raw = requestedChange?.rationale ?? (commandText || retained?.read.excerpt) ?? attempt.error ?? commandText;
+  const excerpt = raw === null ? null : readers.redact(raw).trim();
+  return {
+    reason,
+    attribution: infra || commandBlock || judgeBlock ? "recorded" : "current_attempt",
+    description: readers.redact(description).slice(0, LEDGER_EXCERPT_LENGTH),
+    timeoutMs: timeout,
+    nextStep: readers.redact(nextStep).slice(0, LEDGER_EXCERPT_LENGTH),
+    exitCode: outcome?.exitCode ?? null,
+    verdict: verdict?.verdict ?? null,
+    evidence: {
+      state: excerpt ? "available" : raw !== null ? "empty" : "unavailable",
+      excerpt: excerpt?.slice(0, LEDGER_EXCERPT_LENGTH) || null,
+      truncated: (excerpt?.length ?? 0) > LEDGER_EXCERPT_LENGTH || commandOutputTruncated
+        || artifactTruncated,
+    },
+    artifacts: checked.map(({ artifact, read }) => ({
+      kind: artifact.kind, state: read.state, id: read.state === "available" ? artifact.id : null,
+    })),
+  };
+}
+
+/** Diagnosis is scoped to the latest submission. The event page is history, never attribution. */
+export function workflowStageLedger(detail: WorkflowRunDetail, readers: LedgerReaders): WorkflowStageLedger | null {
+  const { run, summary } = detail;
+  if (!summary.attention) return null;
+  const lifecycle = decodeWorkflowRunLifecycle({
+    status: run.status, phase: run.currentPhase, gateState: run.gateState,
+  }).detail;
+  const walk = walkWorkflowStages(detail);
+  const attempts = walk?.attempts ?? latestAttemptsFor(detail, selectedSubmission(detail, null)?.id ?? null);
+  const placed = new Set<string>();
+  const member = (nodeId: string | null, name: string, slot: string | null,
+    { status, carried, outcome, attempt, prior, progress }: Pick<StageWalkMember,
+      "status" | "carried" | "outcome" | "attempt" | "prior" | "progress">): WorkflowLedgerMember => {
+    if (nodeId) placed.add(nodeId);
+    const output = attemptOutput(attempt ?? prior?.attempt);
+    const { tone, disabled } = progress;
+    const workingDirectory = typeof output?.workingSubpath === "string" ? readers.redact(output.workingSubpath) || "." : null;
+    const failure = attempt && !carried && !disabled ? stageLedgerFailure(attempt, outcome, lifecycle, readers) : null;
+    const words = failure ? {
+      timeout: "Timed out", execution_error: attempt?.sessionAction ? status.label : "Execution error", command_failed: "Failed",
+      judge_finding: "Changes requested", command_action_required: "Action required", cleanup_unresolved: "Cleanup unresolved",
+    }[failure.reason] : disabled || status.degraded ? "Skipped" : carried ? "Carried pass"
+      : attempt?.state === "cancelled" ? "Cancelled"
+      : tone === "passed" && status.tone === "waiting" ? "Passed" : status.label;
+    return {
+      nodeId, name: readers.redact(name), slot, workingDirectory, status: words,
+      tone,
+      attempt: attempt ? { id: attempt.id, number: attempt.attempt } : null,
+      carriedFrom: carried?.roundLabel ?? null,
+      sourceSubmissionId: carried?.submission.id ?? attempt?.submissionId ?? prior?.submission.id ?? null,
+      skipReason: disabled ? "Disabled for this run" : status.degraded ? status.tooltip ?? status.label : null,
+      failure,
+    };
+  };
+  const stages = walk?.stages?.map((stage) => {
+    const members = stage.members.map((row) => member(row.member.nodeId, memberName(walk, row),
+      row.member.kind === "check" ? row.member.slot : null, row));
+    const status = members.some((row) => row.failure) ? "Blocked"
+      : members.length === 1 ? members[0]!.status
+      : stage.status.skipKind === "carried_pass" ? "Carried pass"
+      : stageIsComplete(members) && members.some(({ tone }) => tone === "skipped") ? "Complete with skips"
+      : stage.status.label;
+    return { name: readers.redact(stage.name), status, members };
+  }) ?? [];
+  const graphNodes = new Map(detail.version?.graph.nodes.map((node) => [node.id, node]));
+  const unplaced = [...attempts.values()].filter((attempt) => {
+    if (placed.has(attempt.nodeId)) return false;
+    const node = graphNodes.get(attempt.nodeId);
+    return !node || node.kind === "check" || node.kind === "persona" || node.kind === "session_action";
+  }).map((attempt) => {
+    const outcome = checkOutcomeOf(attempt);
+    const node = graphNodes.get(attempt.nodeId);
+    const slot = outcome?.slot ?? (node?.kind === "check" ? node.slot : null);
+    const raw = verdictOf(attempt)?.verdict ?? attempt.state;
+    const status = attempt.sessionAction || node?.kind === "session_action"
+      ? sessionActionStatus(attempt.state, sessionActionProgress(attempt)?.wait ?? null)
+      : outcome || node?.kind === "check" ? checkStatus(raw, outcome?.status ?? null, false, slot, null,
+        queuedCheckFate(detail, selectedSubmission(detail, null)?.id ?? null)) : reviewerStatus(raw);
+    return member(attempt.nodeId, attempt.persona?.name ?? attempt.sessionAction?.name
+      ?? (slot ? checkLabel(slot) : "Recorded stage"), slot, {
+      status, attempt, outcome, carried: null, prior: undefined, progress: memberProgress(status, outcome, attempt, false),
+    });
+  });
+  const recordedStop = stages.findIndex((stage) => stage.members.some(({ failure }) => failure?.attribution === "recorded"));
+  const progress = walk?.stages ? stageProgressSummary(stages, workflowRunIsOpen(run.status)) : null;
+  const excluded = new Set(disabledWorkflowMembers(run));
+  return {
+    stopKey: summary.attention.stopKey, revision: summary.updatedAt, phase: readers.redact(run.currentPhase),
+    cause: readers.redact(summary.attention.cause).slice(0, LEDGER_EXCERPT_LENGTH),
+    repository: summary.repoRoot?.split(/[\\/]/).filter(Boolean).at(-1) ?? null,
+    progress: progress && recordedStop >= 0 ? { ...progress, current: recordedStop } : progress,
+    stages, unplaced,
+    exclusions: [...excluded].map((id) => stages.flatMap((stage) => stage.members)
+      .find((row) => row.nodeId === id)?.name ?? "Disabled stage"),
   };
 }

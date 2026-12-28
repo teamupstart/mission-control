@@ -61,6 +61,7 @@ import { TaskKindMark } from "../TaskKindMark.tsx";
 import { CallSignMark } from "./CallSignMark.tsx";
 import { SubagentChip } from "./SubagentChip.tsx";
 import { Tooltip } from "../Tooltip.tsx";
+import { WorkStreamTag } from "../work-streams/palette.tsx";
 import { StackLifecycle } from "../StackLifecycle.tsx";
 import { WorkflowLadderPanel } from "../../workflows/WorkflowLadder.tsx";
 import { PipelinePhaseMeter } from "../../pipelines/PipelinePhaseMeter.tsx";
@@ -121,6 +122,8 @@ export function SessionTile({
   stall = null,
   onOpenWorkflowInbox,
   onDismissStall,
+  workStream = null,
+  workStreamMoveEnabled = false,
 }: {
   session: Session;
   /**
@@ -158,6 +161,10 @@ export function SessionTile({
   workflowStageDetail?: "load" | "summary";
   /** Every review this conversation carries - one per repository a multi-repo task changed. */
   workflowRuns?: readonly WorkflowRunSummary[] | null;
+  /** Quiet Work stream marker shown under All streams for non-Default tasks (View 03 Option B). */
+  workStream?: { name: string; color: string } | null;
+  /** Contribute `Move to work stream…` to the shared ContextMenuHost when true. */
+  workStreamMoveEnabled?: boolean;
   /** Register the same disclosure transition the Show/Collapse workflow button drives. */
   registerWorkflowDisclosure?: (id: string, handle: WorkflowDisclosureHandle | null) => void;
   onOpenWorkflowRun?: (runId: string) => void;
@@ -422,6 +429,14 @@ export function SessionTile({
         if (isDragSelection(window.getSelection())) return;
         onOpen();
       }}
+      data-work-stream-task-id={
+        workStreamMoveEnabled && session.task && !resident ? session.task.id : undefined
+      }
+      data-work-stream-id={
+        workStreamMoveEnabled && session.task && !resident
+          ? (session.task.workStreamId ?? "")
+          : undefined
+      }
       onDragLeave={() => setOver(false)}
       onDrop={(e) => {
         setOver(false);
@@ -696,6 +711,11 @@ export function SessionTile({
       )}
 
       <span className="tile-marks">
+        {/* Work stream neutral hairline tag (View 03 Option B): only shown under All streams
+            for non-Default tasks when the Work stream card item is enabled. */}
+        {shown("workStream") && workStream && (
+          <WorkStreamTag name={workStream.name} color={workStream.color} />
+        )}
         {/* Paused or priority: an attention-class fact, so it leads the flags whatever
             controls are on. Card menu adds its one-click way back beside it. */}
         <PauseTileFlag session={session} />

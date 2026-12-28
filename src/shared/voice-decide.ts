@@ -141,6 +141,7 @@ export const VoiceEndpointSchema = z.strictObject({
 });
 
 export type VoiceQuestion =
+  | { kind: "recipient"; text: string; options: readonly VoiceChoice[] }
   | { kind: "endpoint"; text: string }
   | { kind: "who"; text: string; candidates: readonly VoiceChoice[] }
   | { kind: "split"; text: string; first: VoiceChoice; second: VoiceChoice; nameOffset?: number }
@@ -152,6 +153,7 @@ export function voiceQuestionChoices(question: VoiceQuestion): readonly string[]
     case "endpoint": return VOICE_ENDPOINT_CHOICES;
     case "who": return question.candidates.map((candidate) => candidate.id);
     case "split": return VOICE_SPLIT_CHOICES;
+    case "recipient":
     case "option": return question.options.map((option) => option.id);
   }
 }

@@ -521,6 +521,18 @@ function serveAcp() {
 
   async function runPrompt(sessionId, text) {
     const session = sessions.get(sessionId);
+    const repository = session.mcpServers.find(server => server.name === "repository");
+    if (repository) {
+      const scenario = new URL("../repository-agy-state", import.meta.url);
+      if (existsSync(scenario) && readFileSync(scenario, "utf8") === "quota") {
+        reply(sessionId, session, "Individual quota reached. Resets in 2h.");
+        return { stopReason: "end_turn" };
+      }
+      const { review } = await import("./fake-repository-review.mjs");
+      const answer = await review({ ...repository, env: {} }, text + " E2E_LOCAL_INSPECTOR_CLEAN");
+      reply(sessionId, session, JSON.stringify(answer));
+      return { stopReason: "end_turn", usage: usage() };
+    }
     if (session.finishAutoWrite && session.mode === "plan") {
       session.finishAutoWrite();
       session.finishAutoWrite = null;
@@ -909,6 +921,15 @@ function serveAcp() {
           ],
         });
       case "session/new": {
+        // The isolated provider has no MC_E2E_RECORD_DIR. Read the scenario
+        // beside this copied executable, outside the submitted checkout.
+        if (params.mcpServers?.some(server => server.name === "repository")) {
+          const scenario = new URL("../repository-agy-state", import.meta.url);
+          if (existsSync(scenario)) {
+            const failure = readFileSync(scenario, "utf8");
+            if (failure === "login") return fail(-32000, "Authentication required");
+          }
+        }
         if (signedOut) return fail(-32000, "Authentication required");
         const { sessionId, session } = openSession(params);
         ok(sessionResult(sessionId, session));

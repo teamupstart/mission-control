@@ -442,6 +442,20 @@ for (const activity of ["append", "checkout edit", "transcript rewrite"] as cons
   });
 }
 
+test("a detached checkout is captured with no branch, never one named HEAD", async () => {
+  const root = tempDir("detached-capture-");
+  seedGitRepo(root);
+  const id = "detached-capture-session";
+  const registry = new Registry();
+  registry.applyDiscovery([{ syntheticId: id, agent: "claude", name: id, nameSource: "process", cwd: root,
+    gitRoot: root, gitBranch: null, repoRoot: root, pid: 502, tty: id, terminals: [], startedAt: 1 }]);
+  const binding = { sessionId: id, noteKey: noteKeyFor(registry.getSession(id)!) } as WorkflowBinding;
+  gitIn(root, "switch", "-q", "-c", "fix/named");
+  assert.equal((await readWorkflowContextRaw(registry, binding)).raw.session.branch, "fix/named");
+  gitIn(root, "checkout", "-q", "--detach");
+  assert.equal((await readWorkflowContextRaw(registry, binding)).raw.session.branch, null);
+});
+
 for (const activity of ["append", "transient rewrite"] as const) {
   test(`terminal checkout confirmation verifies a large prefix off-thread during a handoff ${activity}`, async t => {
     const { captureCheckoutRevision } = await import("../src/server/workflows/publication-revision.ts");

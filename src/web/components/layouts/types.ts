@@ -15,7 +15,7 @@ import type {
 import type { ActionBarHandle } from "../ActionBar.tsx";
 import type { SessionLaunchersHandle } from "../LaunchMenu.tsx";
 import type { TranscriptFindHandle, TranscriptScrollDistance } from "../TranscriptPanel.tsx";
-import type { SessionFilesController } from "../../lib/sessionFiles.ts";
+import type { FileSelectOptions, SessionFilesController } from "../../lib/sessionFiles.ts";
 import type { WorkflowBindingSummary, WorkflowRunSummary, WorkflowSummary } from "@shared/workflow.ts";
 import type { EnsembleSummary } from "@shared/ensemble.ts";
 import {
@@ -27,6 +27,32 @@ import {
 import type { BacklogTrustView, StackShipping } from "../../lib/backlog-copy.ts";
 import type { ResidentReplacement, ResidentSessionMark } from "../../residents/marker.ts";
 import type { ResidentLoopFeedbackBinding } from "../../residents/ResidentLoopControls.tsx";
+import type { WorkStreamSummary } from "@shared/work-stream.ts";
+import type { WorkStreamFilter } from "../../lib/work-streams-catalogue.ts";
+
+/** Active Work streams context handed to Fleet layouts when the `work-streams` flag is enabled. */
+export interface ActiveWorkStreamContext {
+  filter: WorkStreamFilter;
+  stream: WorkStreamSummary | null;
+  touchedRepos: readonly string[] | null;
+  totalFleetSessions: number;
+  visibleResidentCount: number;
+  streamsById: ReadonlyMap<string, WorkStreamSummary>;
+  openStreams: readonly WorkStreamSummary[];
+  totals: { open: number; archived: number };
+  hasMoreOpen: boolean;
+  loadingMoreOpen: boolean;
+  openLoadError?: string | null;
+  onLoadMoreOpen: () => void;
+  onClearFilter: () => void;
+  onManage: () => void;
+  onDispatchIntoStream: () => void;
+  onOpenMovePicker: (req: {
+    taskIds: string[];
+    currentStreamId: string | null | "mixed";
+    anchor: { x: number; y: number };
+  }) => void;
+}
 
 /** The Board card's in-place workflow disclosure, registered for App's global shortcut. */
 export interface WorkflowDisclosureHandle {
@@ -146,8 +172,11 @@ export interface SessionViewProps {
   /**
    * Show one EXACT checkout-relative path in the Files workspace. For callers holding a
    * path rather than prose - `onOpenFile` would read a trailing `:12` as a line number.
+   * `options.readOnly` shows the file without letting the window edit it, until the same path is
+   * opened another way, except that a file already holding unsaved edits opens as it is, so no
+   * edit is hidden. Only the task context review asks for it.
    */
-  onOpenFilePath: (id: string, path: string) => void;
+  onOpenFilePath: (id: string, path: string, line?: number | null, options?: FileSelectOptions) => void;
   /** Open an exact path in Preview with Files comment mode armed. */
   onCommentInFiles?: (id: string, path: string) => void;
   /** One-shot request from a shortcut/picker to reveal a session's integrated Files tab. */
@@ -388,6 +417,8 @@ export interface SessionViewProps {
   onFocusSession?: (id: string) => void;
   /** Open a resident's profile on `#/residents`, from its Console band. */
   onOpenResidentProfile?: (profileId: string) => void;
+  /** Active Work streams context when the `work-streams` preview flag is on; omitted when off. */
+  workStreams?: ActiveWorkStreamContext;
 }
 
 /** The run summary behind this session's member link, when both are on hand. */

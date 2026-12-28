@@ -24,10 +24,7 @@ import { join } from "node:path";
 import { stateDir, PORT, BASE_URL } from "@shared/harness-runtime.mjs";
 import { featureFlagsAt, stageBundledModAtStart } from "./headless-mod-stage.ts";
 import { daemonCompatibility, startDaemon } from "./daemon.ts";
-import {
-  attachToService, attachedForeman, recoverUnavailableService, restartBackgroundService, serviceRegistered,
-  loadMissingServiceJobs, uninstallBackgroundService, watchServiceRemoval,
-} from "./background-service.ts";
+import { startDesktopBackground } from "./desktop-background.ts";
 import type { DaemonController } from "./daemon.ts";
 import {
   BACKGROUND_DRAIN_TIMEOUT_MS,
@@ -360,7 +357,9 @@ app.on("window-all-closed", () => {
   /* keep running for the tray */
 });
 
+let stopWatchingService: (() => void) | undefined;
 function stopShell(): void {
+  stopWatchingService?.();
   setQuitting(true);
   stopWindowStartup();
   stopUpdateSubscription?.();
@@ -452,30 +451,7 @@ app.whenReady().then(async () => {
   if (launchWarning) logMain(`unmanaged app launch: ${launchWarning}`);
 
   let voiceSigner: Awaited<ReturnType<typeof shellVoiceSigner>>;
-  // A registered background service owns the daemon and Foreman: the shell attaches and never stops them.
-  const attachedService = !process.env.MISSION_DEV_SERVER_URL && serviceRegistered(process.env.HOME ?? homedir());
-  if (attachedService) logMain("background service registered: attaching instead of starting the daemon and Foreman");
-  const serviceEnv = { env: process.env, ...(runningBundle ? { appPath: runningBundle } : {}) };
-  const requireRestarted = async (): Promise<void> => {
-    const result = await restartBackgroundService(serviceEnv);
-    if (!result.ok) throw new Error(result.failures.map((f) => `${f.label}: ${f.message}`).join("; "));
-  };
-  // The Settings controls call the very daemon that is down, so a service that never answers gets a desktop
-  // choice that works before any dashboard has loaded.
-  const offerServiceRecovery = (): Promise<unknown> => recoverUnavailableService({
-    choose: askServiceRecovery,
-    restart: () => restartBackgroundService(serviceEnv),
-    uninstall: () => uninstallBackgroundService(serviceEnv),
-    answered: async () => {
-      for (let i = 0; i < 40; i += 1) {
-        if (await daemonCompatibility() === "compatible") return true;
-        await new Promise((r) => setTimeout(r, 500));
-      }
-      return false;
-    },
-    log: logMain,
-  }).catch((error: unknown) => logMain(`background service recovery failed: ${error instanceof Error ? error.message : String(error)}`));
-  const ownProcesses = (): BackgroundStartOwnership<DaemonController, ForemanController> => ownElectronBackgroundStart(
+  const ownProcesses = (fresh: boolean): BackgroundStartOwnership<DaemonController, ForemanController> => ownElectronBackgroundStart(
     process.env.MISSION_DEV_SERVER_URL,
     () => startDaemon({
       serverEntry: paths.serverEntry,
@@ -490,60 +466,17 @@ app.whenReady().then(async () => {
         showLiveDurationRefusal();
         void backgroundStart?.stop();
       },
-      requireFresh: requireFreshDaemon,
+      requireFresh: fresh || requireFreshDaemon,
       ...(runningBundle ? { app: { executable: process.execPath, appRoot } } : {}),
     }),
     async () => startForeman({ workerEntry: paths.foremanEntry, cwd: appRoot, logPath: foremanLogPath() }),
   );
-  backgroundStart = attachedService
-    ? ownElectronBackgroundStart(
-      process.env.MISSION_DEV_SERVER_URL,
-      () => attachToService({
-        compatibility: () => daemonCompatibility(),
-        // launchd's refusals are thrown so the attach log says which job and why.
-        // Loaded but not answering yet is a daemon that is still starting: load what is missing and never kickstart,
-        // which would interrupt work Foreman already picked up.
-        load: async () => {
-          const result = await loadMissingServiceJobs(serviceEnv);
-          if (!result.ok) throw new Error(result.failures.map((f) => `${f.label}: ${f.message}`).join("; "));
-        },
-        restart: async () => { await requireRestarted(); },
-        log: logMain,
-      }).then(async (attached) => {
-        // A compatible daemon does not mean Foreman's job is loaded; load it without touching the daemon.
-        const loaded = await loadMissingServiceJobs(serviceEnv).catch((error: unknown) => ({ ok: false, failures: [{ label: "service", message: error instanceof Error ? error.message : String(error) }] }));
-        for (const failed of loaded.failures) logMain(`background service job ${failed.label} did not load: ${failed.message}`);
-        if (!attached.answered) void offerServiceRecovery();
-        return attached;
-      }),
-      async () => attachedForeman,
-    )
-    : ownProcesses();
-  // Removing the service while attached must not strand the window: take over with our own processes.
-  const stopWatchingService = attachedService
-    ? watchServiceRemoval({
-      registered: () => serviceRegistered(process.env.HOME ?? homedir()),
-      takeOver: async () => {
-        if (isQuitting()) return;
-        requireFreshDaemon = false;
-        // The plist goes before the service's daemon finishes leaving. Starting now would adopt it and then
-        // find nothing running, so wait until the port is free.
-        for (let i = 0; i < 80 && await daemonCompatibility() !== "unreachable"; i += 1) await new Promise((r) => setTimeout(r, 500));
-        // A removal that failed puts the plist back and leaves the daemon running: that daemon is still the
-        // service's, so adopting it would leave the app with nothing it can manage. Keep watching instead.
-        if (serviceRegistered(process.env.HOME ?? homedir()) || await daemonCompatibility() !== "unreachable") { requireFreshDaemon = true; return false; }
-        // Quitting while the old daemon was leaving: the drain already ran against the attached controller, so
-        // processes started now would never be stopped.
-        if (isQuitting()) return;
-        const own = ownProcesses();
-        backgroundStart = own;
-        await own.ready;
-        return true;
-      },
-      log: logMain,
-    })
-    : () => undefined;
-  void stopWatchingService;
+  if (process.env.MISSION_DEV_SERVER_URL) backgroundStart = ownProcesses(false);
+  else stopWatchingService = startDesktopBackground({
+    service: { env: process.env, ...(runningBundle ? { appPath: runningBundle } : {}) },
+    baseUrl: BASE_URL, own: ownProcesses, publish: owner => { backgroundStart = owner; },
+    compatibility: daemonCompatibility, quitting: isQuitting, choose: askServiceRecovery, log: logMain,
+  });
 
   // The window owns readiness and keeps a local starting screen visible until it can load.
   // Menu and updater setup remain independent of a slow or unavailable daemon.
@@ -610,6 +543,7 @@ app.whenReady().then(async () => {
   void updaterStart;
 
   // Retain startup failure handling and process ownership; the window owns health polling.
+  if (!backgroundStart) throw new Error("Desktop startup did not publish a background owner");
   await backgroundStart.ready;
   // Headless mode: publish the bundled mod once the daemon can say whether the flag is on.
   void stageBundledModAtStart({ appRoot, stateDir: stateDir(), baseUrl: BASE_URL, log: logMain });

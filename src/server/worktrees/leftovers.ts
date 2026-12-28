@@ -17,6 +17,8 @@ import {
   type WorktreeActionRisk,
   type WorktreeLeftoversView,
 } from "@shared/worktrees.ts";
+import { ordinaryCleanupBlocker, parseCleanupIssueId, type RecoveryIssue } from "@shared/worktree-automatic-cleanup.ts";
+import { pinEmptyLeftover } from "./empty-leftover.ts";
 import type { CheckoutPreservation } from "../archives/manager.ts";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { run } from "../util/exec.ts";
@@ -122,6 +124,10 @@ async function defaultLeftoverGit(
 export interface LeftoverDeps {
   roots: Record<LeftoverCheckoutRoot, string>;
   tasks: () => readonly Task[];
+  ordinaryUseBlocker?: (path: string) => string | null;
+  /** A journaled removal still needs reconciliation, regardless of active sessions. */
+  unresolvedCleanup: (path: string) => boolean;
+  unfinishedArchive: (path: string) => boolean;
   /** The paths, of those given, that a check lease row names. */
   checkOwned: (paths: readonly string[]) => ReadonlySet<string>;
   /** The paths, of those given, that a managed session's checkout or return intent names. */
@@ -417,7 +423,7 @@ async function absent(path: string): Promise<boolean | null> {
  * a live checkout, or one `git worktree add` is creating right now. Null when the registrations
  * could not all be read, which a caller treats as "it may".
  */
-async function registersWithin(commonDir: string, folder: string): Promise<boolean | null> {
+async function registersWithin(commonDir: string, folder: string, strict = false): Promise<boolean | null> {
   const adminRoot = join(commonDir, "worktrees");
   let names: string[];
   try {
@@ -431,10 +437,12 @@ async function registersWithin(commonDir: string, folder: string): Promise<boole
     try {
       text = await readGitdirFile(join(adminRoot, name, "gitdir"));
     } catch (error) {
-      if (missing(error)) continue;
+      if (!strict && missing(error)) continue;
       return null;
     }
-    if (!text) return null;
+    // A partial move can leave an admin entry without a usable backlink.
+    // Never resolve a relative Git backlink against the daemon's working directory.
+    if (!text || (strict && (!isAbsolute(text) || basename(text) !== ".git"))) return null;
     const checkout = canonicalWorktreePath(dirname(resolve(text)));
     if (checkout === inside || checkout.startsWith(inside + sep)) return true;
   }
@@ -442,10 +450,10 @@ async function registersWithin(commonDir: string, folder: string): Promise<boole
 }
 
 /** `registersWithin` over several repositories: true if any does, null if any could not be read. */
-async function registeredByAny(commonDirs: Iterable<string>, folder: string): Promise<boolean | null> {
+async function registeredByAny(commonDirs: Iterable<string>, folder: string, strict = false): Promise<boolean | null> {
   let unknown = false;
   for (const commonDir of commonDirs) {
-    const registered = await registersWithin(commonDir, folder);
+    const registered = await registersWithin(commonDir, folder, strict);
     if (registered) return true;
     if (registered === null) unknown = true;
   }
@@ -457,7 +465,8 @@ export class WorktreeLeftovers {
   private readonly sizes = new Map<string, { bytes: number | null; at: number }>();
   private measuring: Promise<void> | null = null;
 
-  constructor(deps: Partial<LeftoverDeps> & Pick<LeftoverDeps, "roots" | "tasks" | "checkOwned" | "managedOwned" | "pools" | "slots" | "occupancy" | "archives" | "diskBytes">) {
+  constructor(deps: Partial<LeftoverDeps> & Pick<LeftoverDeps, "roots" | "tasks" | "checkOwned" | "managedOwned" |
+    "pools" | "slots" | "occupancy" | "archives" | "diskBytes" | "unresolvedCleanup" | "unfinishedArchive">) {
     this.deps = {
       now: Date.now,
       notifyChanged: () => {},
@@ -523,7 +532,52 @@ export class WorktreeLeftovers {
 
   // ------------------------------------------------------------------ observation
 
-  private knownRepositories(): Map<string, string> {
+  /** No daemon reservation prevents an external Git process from updating an
+   * earlier backlink while we inspect the next one. Even one repository can
+   * change after inspection. Include unresolved roots, before Git discovery. */
+  private registrationSourcesAbsent(): boolean {
+    return this.deps.pools().length === 0 &&
+      !this.deps.tasks().some(task => taskRepoRefs(task).some(ref => ref.repoRoot));
+  }
+
+  /** Refine a general refusal when a previously flagged leftover is now empty. */
+  ordinaryInspection(issue: RecoveryIssue) {
+    const reason = ordinaryCleanupBlocker(issue);
+    if (reason !== "inspection" && reason !== "deletion" && reason !== "local") return null;
+    const source = parseCleanupIssueId(issue.recovery.sourceId);
+    const entry = source && parseLeftoverCheckoutId(source.key);
+    if (!entry || source.targetKind !== "leftover" || issue.targetKind !== "leftover" ||
+        issue.ownership.kind !== "unowned" || issue.repoRoot || !issue.recovery.physical ||
+        issue.recovery.repository || issue.recovery.confirmedPresence === "registered" ||
+        issue.recovery.confirmedPresence === "missing-registered" ||
+        issue.path !== join(this.deps.roots[entry.root], entry.name) || !this.deps.ordinaryUseBlocker ||
+        this.deps.unresolvedCleanup(issue.path)) return null;
+    const physical = issue.recovery.physical;
+    return {
+      pin: () => this.registrationSourcesAbsent()
+        ? pinEmptyLeftover(this.deps.roots[entry.root], entry.name, physical, this.deps.now() - LEFTOVER_SETTLE_MS)
+        : null,
+    };
+  }
+
+  /** Recheck use and ownership under the overlapping reservation. */
+  async ordinaryBlocker(path: string) {
+    if (await this.occupied(path)) return "occupied";
+    if (!this.registrationSourcesAbsent()) {
+      // A source appeared since pinning. Inspection distinguishes a conflict
+      // or an unreadable link from a clean but unfenced scan. Both refuse.
+      const known = this.knownRepositories(true);
+      if (!known.size || await registeredByAny(known.keys(), path, true) !== false) return "inspection";
+      return "deletion";
+    }
+    if (this.deps.ordinaryUseBlocker?.(path) !== null) return "occupied";
+    const canonical = canonicalWorktreePath(path);
+    if (this.ownedPaths([path]).has(canonical)) return "changed";
+    if (this.deps.unfinishedArchive(path)) return "archive";
+    return null;
+  }
+
+  private knownRepositories(strict = false): Map<string, string> {
     const known = new Map<string, string>();
     const add = (commonDir: string, root: string) => {
       known.set(canonicalWorktreePath(commonDir), root);
@@ -535,7 +589,8 @@ export class WorktreeLeftovers {
       const identity = (() => {
         try {
           return worktreeRepositoryIdentity(root);
-        } catch {
+        } catch (error) {
+          if (strict) throw error;
           return null;
         }
       })();
@@ -1062,7 +1117,9 @@ export class WorktreeLeftovers {
     const changed = `${path} changed after its preview`;
     // Durable owners are read again at every step that takes time or destroys: a task, check or
     // managed return may begin naming the path while its files are archived.
-    const owner = (): string | null => this.ownedPaths([path]).has(canonicalWorktreePath(path))
+    const owner = (): string | null => this.deps.unresolvedCleanup(path)
+      ? "a previous removal needs reconciliation"
+      : this.ownedPaths([path]).has(canonicalWorktreePath(path))
       ? `${path} is now owned by a task, check or managed session`
       : null;
     if (owner()) throw new LeftoverRefusal(owner()!);
@@ -1200,6 +1257,9 @@ export class WorktreeLeftovers {
     }
     if (this.ownedPaths([targetPath]).has(canonicalWorktreePath(targetPath))) {
       return { ok: false, code: "fs-error", error: "folder is owned by a task, check, slot, or managed session" };
+    }
+    if (this.deps.unresolvedCleanup(targetPath)) {
+      return { ok: false, code: "occupied", error: "a previous removal needs reconciliation" };
     }
     const reservation = reserveWorktreeCleanup([targetPath]);
     if (!reservation) {

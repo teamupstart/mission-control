@@ -85,6 +85,13 @@ import { Tooltip } from "../Tooltip.tsx";
 import { useTourTargetRef } from "../../tour/target-context.tsx";
 import { RestoringSessionsColumn } from "../RestoringSessionsColumn.tsx";
 import { BlockedColumnAge, BlockedFrameHead, BlockedLane, BlockedRailHead } from "../BlockedGroup.tsx";
+import {
+  WorkStreamDiamond,
+  WorkStreamRing,
+  workStreamAccentStyle,
+} from "../work-streams/palette.tsx";
+import { taskMatchesWorkStreamFilter } from "../../lib/work-streams-catalogue.ts";
+import { WORK_STREAM_DEFAULT_FILTER } from "../../lib/work-streams-catalogue.ts";
 
 const BOARD_LANE_ICONS: Record<FleetColumnId, LucideIcon> = {
   attention: AlertCircle,
@@ -275,7 +282,9 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
    * a fleet filter is still typed, which would recreate the dropped-dispatch symptom this
    * placeholder closes.
    */
-  const pending = provisioningTasks(props.tasks);
+  const pending = provisioningTasks(props.tasks).filter((t) =>
+    taskMatchesWorkStreamFilter(t, props.workStreams?.filter ?? "all", t.kind === "resident"),
+  );
   // Dispatches that failed before their session started, drawn where their placeholder was.
   // From the full task list for the same reason: a filter must not hide a dispatch that failed.
   // A returned failure is shown on its Backlog card and a kept one on its session card - when
@@ -297,6 +306,13 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
     const onRail = focusedColumn != null
       && columns.some((c) => c.id === focusedColumn && c.sessions.some((s) => s.id === sessionId));
     return !onRail && props.sessions.some((s) => s.id === sessionId);
+  }).filter((group) => {
+    const latest = latestLaunchFailure(group);
+    return taskMatchesWorkStreamFilter(
+      latest,
+      props.workStreams?.filter ?? "all",
+      latest.kind === "resident",
+    );
   });
   const starters = pending.length + failed.length;
 
@@ -350,9 +366,16 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
     if (asVisitor) return asVisitor;
     const commission = pipelineCommissionForSession(props, s);
     const resident = props.residentBySession?.get(s.id);
+    const ws = props.workStreams;
+    const cardStream =
+      ws && ws.filter === "all" && !resident && s.task?.workStreamId
+        ? (ws.streamsById.get(s.task.workStreamId) ?? null)
+        : null;
     return <SessionTile
       key={s.id}
       session={s}
+      workStream={cardStream ? { name: cardStream.name, color: cardStream.color } : null}
+      workStreamMoveEnabled={Boolean(ws)}
       callSignElement={props.cardCallSignElementBySession?.get(s.id)}
       selected={s.id === props.selectedId}
       onOpen={() => props.onSelect(s.id)}
@@ -472,6 +495,7 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
       pipelineCommissionRun={commissionRun}
       onOpenPipelineCommission={props.onOpenPipelineCommission}
       resident={props.residentBySession?.get(s.id) ?? null}
+      workStreamMoveEnabled={Boolean(props.workStreams)}
       {...stalledCardProps(props, stalledHere, s.id)}
     />
   };
@@ -587,7 +611,121 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
     );
   }
 
+  const ws = props.workStreams;
+  const wsFiltered = Boolean(ws && ws.filter !== "all");
+  const wsName =
+    ws?.filter === WORK_STREAM_DEFAULT_FILTER
+      ? "Default"
+      : (ws?.stream?.name ?? "Work stream");
+  const wsColor = ws?.stream?.color ?? null;
+  const foldedWsMark =
+    ws?.filter === WORK_STREAM_DEFAULT_FILTER
+      ? ("default" as const)
+      : ws?.stream
+        ? { name: ws.stream.name, color: ws.stream.color }
+        : null;
+  const nonResidentSessionsCount = props.sessions.filter(
+    (s) => !props.residentBySession?.has(s.id),
+  ).length;
+  const showFilteredEmpty =
+    wsFiltered &&
+    focusedColumn === null &&
+    nonResidentSessionsCount === 0 &&
+    props.backlog.length === 0 &&
+    (props.hibernated?.length ?? 0) === 0 &&
+    (props.restoringSessions?.length ?? 0) === 0 &&
+    starters === 0;
+
   return (
+    <div className={`board-shell${wsFiltered && focusedColumn === null ? " has-stream-bar" : ""}`}>
+      {wsFiltered && focusedColumn === null && ws && (
+        <div
+          className="fb-bar"
+          role="region"
+          aria-label="Active work stream filter"
+          style={wsColor ? workStreamAccentStyle(wsColor) : undefined}
+        >
+          <div className="fb-bar-info">
+            {wsColor ? (
+              <WorkStreamDiamond color={wsColor} size={8} />
+            ) : (
+              <WorkStreamRing size={8} />
+            )}
+            <span className="fb-bar-name">{wsName}</span>
+            <span className="fb-bar-meta">
+              {ws.touchedRepos !== null && (
+                <>
+                  · {ws.touchedRepos.length}{" "}
+                  {ws.touchedRepos.length === 1 ? "repo" : "repos"}{" "}
+                </>
+              )}
+              · Residents always shown
+            </span>
+          </div>
+          <div className="fb-bar-actions">
+            {ws.stream && (
+              <Tooltip label="Open Work streams management page">
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  onClick={ws.onManage}
+                >
+                  Manage
+                </button>
+              </Tooltip>
+            )}
+            <Tooltip label="Return to All streams">
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                onClick={ws.onClearFilter}
+              >
+                Clear filter
+              </button>
+            </Tooltip>
+          </div>
+        </div>
+      )}
+      {showFilteredEmpty && ws && (
+        <div className="fb-empty" role="status">
+          <div className="fb-empty-head">
+            {wsColor ? (
+              <WorkStreamDiamond color={wsColor} size={10} />
+            ) : (
+              <WorkStreamRing size={10} />
+            )}
+            <h3>No active sessions in {wsName}</h3>
+          </div>
+          <p className="fb-empty-body">
+            {ws.visibleResidentCount > 0
+              ? `${ws.visibleResidentCount} ${ws.visibleResidentCount === 1 ? "resident remains" : "residents remain"} visible. `
+              : ""}
+            Dispatch into this stream or clear the filter to view all{" "}
+            {ws.totalFleetSessions}{" "}
+            {ws.totalFleetSessions === 1 ? "session" : "sessions"}.
+          </p>
+          <div className="fb-empty-actions">
+            <Tooltip label={`Open Dispatch preselected to ${wsName}`}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={ws.onDispatchIntoStream}
+              >
+                Dispatch into {wsName}
+              </button>
+            </Tooltip>
+            <Tooltip label="Clear the work stream filter and view all sessions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={ws.onClearFilter}
+              >
+                Show all streams
+              </button>
+            </Tooltip>
+          </div>
+        </div>
+      )}
     <main
       ref={boardTourRef}
       className="board"
@@ -617,6 +755,7 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
         sessions={props.sessions}
         workflowSummaries={props.workflowSummaries}
         stackShipping={props.stackShipping}
+        workStreams={props.workStreams}
       />}
 
       {props.managedHistory}
@@ -677,6 +816,7 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
               <section key="folded-session-rail" className={`board-col tone-${c.id} is-rail is-folded`}>
                 <FoldedSessionRail
                   label={c.label}
+                  workStream={foldedWsMark}
                   groups={lane
                     ? [
                         { tone: c.id, label: c.label, count },
@@ -743,13 +883,35 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
                 onDoubleClick={isRail ? undefined : () => toggleWide(c.id)}
               >
                 {isRail && (
-                  <Tooltip label="Back to the board (Esc)">
+                  <Tooltip
+                    label={
+                      wsFiltered
+                        ? `Back to the board (${wsName}) (Esc)`
+                        : "Back to the board (Esc)"
+                    }
+                  >
                     <button
-                      className="board-back"
-                      aria-label="Back to the board"
+                      type="button"
+                      className={`board-back${wsFiltered ? " has-stream" : ""}`}
+                      aria-label={
+                        wsFiltered
+                          ? `Back to the board (${wsName})`
+                          : "Back to the board"
+                      }
+                      style={wsColor ? workStreamAccentStyle(wsColor) : undefined}
                       onClick={props.onDeselect}
                     >
                       <Icon icon={ChevronLeft} size="sm" />
+                      {wsFiltered && (
+                        <>
+                          {wsColor ? (
+                            <span className="ws-dot" aria-hidden="true" />
+                          ) : (
+                            <WorkStreamRing size={7} />
+                          )}
+                          <span className="board-back-stream">{wsName}</span>
+                        </>
+                      )}
                     </button>
                   </Tooltip>
                 )}
@@ -924,6 +1086,7 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
         )}
       </aside>
     </main>
+    </div>
   );
 }
 

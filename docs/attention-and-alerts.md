@@ -53,16 +53,26 @@ obligation:
    [category](#inbox-categories), because the session cannot take another turn until someone
    changes what it sends. See [When a launch would not fit](residents.md#when-a-launch-would-not-fit).
 10. **Stuck finalizations** - a promotion that stopped on an error.
-11. **Worktree cleanup** - one live triage table covering every worktree [automatic worktree cleanup](worktrees-and-checks.md#operator-attention)
+11. **Worktree cleanup** - one live table, grouped by next step, covering every worktree [automatic worktree cleanup](worktrees-and-checks.md#operator-attention)
    skipped because only you can decide (dirty checkouts, unpushed commits, quarantined slots,
    ownerless leftovers, unknown-repository folders, or stuck holding entries). Counts `1` in
    **to answer** while issues remain and no read-only Q&A investigation is in flight, and
    auto-withdraws as soon as the last item is resolved.
    With [Worktree cleanup recovery](worktrees-and-checks.md#cleanup-recovery-preview) enabled,
-   **Dismiss** hides just the displayed cases. Use a row's **Dismiss** or **Dismiss selected**
-   for a subset. The Inbox and desktop count one ask while any case is visible and zero when
+   **Dismiss** hides just the displayed cases. Choose **Dismiss for now** on a row or use
+   **Dismiss selected** for a subset. The Inbox and desktop count one ask while any case is visible and zero when
    all are hidden. **Show in Inbox** in Settings > Worktrees reverses a dismissal. The Inbox
    category can still hide the whole group.
+   A completed task with one verified checkout can offer **Save files & free slot**
+   (or **Save files & remove worktree** for one-off Git) and **Delete worktree**.
+   Both act immediately on that row. Delete discards ignored files too, without a backup.
+   Other cases can show **Force remove selected…** separately from the ordinary check, including on its
+   first failure. On current shared storage it stays disabled. Review each path and its
+   blocker in Worktrees. A restart or a lost response never triggers a force retry.
+   Temporary checks show the next time, remaining attempts, **Retry now** and
+   **Stop retries**. Receipt changes refresh the existing case across windows.
+   Countdown ticks create no events. Dismissal stops future checks and keeps
+   results in Cleanup history. Reopening never replenishes the budget.
 12. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
    See [Did not start](#did-not-start). These rows are counted by the top bar's
    **did not start**, never in **to answer**.
@@ -197,8 +207,8 @@ The tool returns at once so the agent can carry on.
   [send a scout to Reports](archives.md#send-a-scout-to-inbox). Select it under **To read**
   to see the sandboxed page inline. Follow a captured link or use **Report and evidence**
   to switch files, including Markdown companions. **Expand report** opens a larger reader.
-  The preview also shows attached HTML and Markdown documents inline. Turning it off hides
-  the previews and preserves read state. **Open archive** still takes you to the saved scout.
+  The flag, on by default, also shows attached HTML and Markdown documents inline. Turning it off
+  under **Advanced** hides the previews and preserves read state. **Open archive** still takes you to the saved scout.
 - A report stays in **to read** until you press **Mark read**, reply to it, or start a follow-up
   task from it that is dispatched. Opening it, opening its document, publishing it, or opening
   the inbox does not clear it; Mission
@@ -208,9 +218,12 @@ The tool returns at once so the agent can carry on.
   the primary button, followed by **Send reply** (or **Start a follow-up task**), with **Mute** at
   the far end. The reply box and that row are docked at the foot of the pane, so they stay in
   reach under a long report. Once something is typed in the box, **Send reply** becomes the
-  primary button; clearing the box gives it back to **Mark read**. Press **Cmd+Enter** (**Ctrl+Enter** also works) anywhere in the inbox but the reply
-  box to mark the selected report read: it leaves the list and the next row opens, as described
-  in [Moving on](#unified-split-inbox). Marking the last thing in the inbox read closes it.
+  primary button; clearing the box gives it back to **Mark read**. Press **Cmd+Enter** (**Ctrl+Enter** also works) anywhere in the inbox, including
+  the reply box while it is empty, to mark the selected report read: it leaves the list and the next row opens, as described
+  in [Moving on](#unified-split-inbox). Marking the last thing in the inbox read closes it. A press
+  while a **Mark read** is already on its way is ignored, so a quick double press files one request.
+  **Mark read** and **Send reply** hold each other: while either request is in flight the other is
+  disabled, so one card issues one action whichever starts first.
 - An agent that posts again with `replaces` set to its earlier report's id replaces it: the inbox
   shows only the latest, with a note such as **updated 2 times**, and it keeps the first report's
   place in the queue. Reports posted without `replaces` stack.
@@ -223,8 +236,9 @@ An open report offers the answer its agent can take now, read from the live sess
 runs:
 
 - **The agent is running.** Use **Send reply**, or press **Cmd+Enter** (**Ctrl+Enter** also
-  works) while typing in the reply box. In the box the shortcut belongs to the reply: it sends
-  what you wrote, does nothing while the box is empty, and never marks the report read instead.
+  works) while typing in the reply box. While the box holds words the shortcut belongs to the reply: it sends
+  what you wrote and never marks the report read instead. While the box is empty (or only
+  whitespace) it names no button, so the shortcut marks the report read like anywhere else in the card.
   Plain Enter adds a line in the reply box. The reply is delivered through the
   session's outbox as your own message, exactly like one typed in the composer: queued behind a
   busy turn, echoed and captured the same way, and it counts toward the agent's Goal. It names the
@@ -556,8 +570,62 @@ moving on after an answer and a **Mark read**, **J**, the tabs and the narrow la
 `e2e/specs/inbox-submit-moves-on.spec.ts` covers **Cmd+Enter** and **Send reply** moving on,
 wrapping at the end, switching to **All** from an emptied tab, and closing only when nothing is left.
 `e2e/specs/inbox-report-mark-read-default.spec.ts` covers **Cmd+Enter** marking the selected
-report read and opening the next one, from the list row or the pane, while the reply box keeps the
-shortcut for its reply.
+report read and opening the next one, from the list row, the pane or the empty reply box, while a
+reply box with words keeps the shortcut for its reply.
+`e2e/specs/inbox-reply-cmd-enter.spec.ts` covers the same for Replies: a run cleared with the
+shortcut alone, one request for several quick presses, a refused **Mark read** staying put, the last
+entry closing the inbox, and the conversation card's **Mark N read**.
+
+#### Inbox keyboard defaults
+
+**Cmd+Enter** (**Ctrl+Enter**) presses the open entry's default button, shown as the primary one.
+The operator decided the following on 2026-12-21; the entries listed as kept are intentional, so a
+later audit does not raise them again.
+
+- **Bound:** Reply and Report **Mark read** (also from an empty reply box); a Reply conversation
+  card's **Mark N read**; **Open dossier** on an Ensemble decision; **Submit fresh capture** on a
+  workflow run; **Submit answers** on a terminal dialog card; **Submit now** on a pending voice
+  answer; **Answer now** on a snoozed question (never on a snoozed plan) and **Show now** on snoozed rows; the primary on a stuck-session card
+  (**Nudge**, **Continue**, **Resubmit**, **Push**, **Submit now**, **Accept and start**) and
+  **Send** in its message box; **Clean up selected** on a worktree cleanup card while no question
+  is typed.
+- **Mouse behavior is unchanged for the newly bound buttons that act on a live session or form.**
+  **Mark N read**, **Submit answers**, the stuck-session primaries and its **Send**, **Submit fresh capture**,
+  **Submit now** (voice) and **Clean up selected** carry `data-dialog-default="keep-open"`: the shortcut and a
+  click behave alike, and neither closes the inbox when it leaves nothing in it (the all-clear pane
+  shows instead). Reply and Report submits keep closing it, as they always did.
+- **Kept unbound, on purpose:** **Accept** on a session control request (it refuses an untrusted
+  click, and the shortcut is performed as a script click, see
+  [security](security.md)); **Clean up all flagged (N)**; **Launch again**, **Retry** and
+  **Report bug** on a did-not-start notice (no single obvious default).
+- **Where each is tested by keyboard:** `inbox-reply-cmd-enter.spec.ts` and
+  `inbox-reply-cmd-enter-voice.spec.ts` (Replies around Play, **Mark N read**, a Reply or a
+  conversation changed behind the dashboard, the narrow layout),
+  `inbox-stuck-primaries-cmd-enter.spec.ts` (**Continue**, **Push**, **Resubmit**; **Nudge** is
+  the primary of a still-working silent session, which the Inbox never lists, so only
+  `test/stuck-card.test.ts` asserts it),
+  `inbox-report-mark-read-default.spec.ts` (Reports), `inbox-ensemble-cmd-enter.spec.ts` (**Open
+  dossier**), `inbox-stuck.spec.ts` (**Submit fresh capture**), `inbox-stuck-actions.spec.ts` (the
+  stuck message box), `workflow-unstarted-inbox.spec.ts` (**Submit now**, **Accept and start**),
+  `inbox-split.spec.ts` (**Submit answers**), `voice-answer-card.spec.ts` (voice **Submit now**),
+  `inbox-external-links.spec.ts` (**Answer now**), `inbox-rules.spec.ts` (**Show now**) and
+  `inbox-worktree-cleanup.spec.ts` (**Clean up selected**). The stuck row's **Nudge**,
+  **Continue**, **Resubmit** and **Push** share one component and are asserted as defaults in
+  `test/stuck-card.test.ts`.
+- **Accepted corner cases, not to be raised again.** The in-flight guard on **Mark read** and **Send**
+  lives in the open card, so if you start **Mark read**, select a different entry before its response
+  arrives, and come back to the same unread item, the card is rebuilt and a second press in that
+  window can send a second request. And a conversation card's **Mark N read**, clicked while an
+  original's **Send** is still pending, passes that original to the batch read with the others. Both
+  need a request still in flight at the moment of the second action; the operator decided on
+  2026-12-22 to accept them rather than keep pending state in a shared store. A third, accepted on
+  2026-12-23: the "Done. Moved on to the next item." line credits the latest press whatever removed
+  the entry, so if a second dashboard window marks the same item read while this window's own press
+  is still in flight, this window advances (correctly) and shows the line a moment before its own
+  request settles, and that request may then be refused as stale.
+- **A box that names a button.** In a reply or follow-up box the shortcut sends the words while the
+  box holds some. In a stuck card's message box and a worktree cleanup question box the box owns the
+  shortcut even while empty (it does nothing), so a stray press cannot reach the card's primary.
 
 ### Dismiss a row without resolving it
 
@@ -622,6 +690,15 @@ then stalled runs, oldest first within each group. A run whose session has gone 
 The Inbox, Need you, tray and dock count each visible run once, even when several repositories
 share one session. If the session was already in Needs you, its first run takes that place.
 
+The list names each run's session, then the cause of its stop. The selected card opens with why
+the run stopped and whether it needs a decision, failed, is your turn or stalled. Every action on
+the card sits in that same panel. Moves that change the run come first, ending with
+**Cancel and open PR**. **Open run**, **Remind me later ▾** and **Dismiss** follow. When one move
+is the way forward, it is the solid button, it comes first, and a sentence above the buttons says
+what it does. When several moves are equal choices, none is solid. What a skip costs, and that
+**Cancel and open PR** ends the review, is printed above the buttons too. Below the panel, the round and
+the repairs used so far show how much budget is left.
+
 Choose a recovery move directly. Adjust the extra rounds before granting them, or expand
 a fresh capture to supply evidence. **Open run** goes to Runs. **Cancel and open PR** detaches
 this repository's workflow and asks the session to publish. On a failed run, this action reads
@@ -630,6 +707,14 @@ messages, the label reads **Cancel run** for an active run or **Detach workflow*
 run. Detaching preserves the failed outcome. The daemon checks again when you click. These
 actions have no confirmation dialog.
 
+With [Workflow Inbox stage ledger](workflows.md#workflow-inbox-stage-ledger-preview) enabled,
+the selected card shows stage progress, recorded failure evidence and the exact scope and cost
+of an eligible rerun. While details load, or if the read fails or goes stale, the card announces
+the evidence status and waits for current details before offering actions. A refused action
+announces the reason and keeps focus on the control while it remains available. Acceptance
+announces the receipt and advances focus as the stop clears. Replaying the accepted request
+does not create another stop, Inbox row, desktop alert or count.
+
 When [Workflow infrastructure auto-retry](workflows.md#workflow-infrastructure-auto-retry-preview)
 is enabled, an eligible Persona pause stays out of the Inbox during its cool-off. If the run
 still needs help after retrying, its card names the Persona and the timeout or disconnect and
@@ -637,18 +722,26 @@ offers **Retry the failed call**. The same card contributes to the Away digest.
 
 **Dismiss** hides just this stop. **Remind me later** moves it to Snoozed, where **Show now**
 brings it back. When anyone moves the run, the card disappears or updates to the next stop.
+Starting work also withdraws a manual resubmission reminder. It returns if the session stops
+and the same run still needs resubmission. Explicit decisions and hard stops stay visible
+while the session works.
 For a parked run, Idle's **In your Inbox** opens the visible card. Turning off **Workflow runs**,
 dismissing the stop or snoozing it also hides that link. The same stop stays out of **Stuck**
 and Idle's **Stalled** section so it cannot ask twice. You can still open the run in **Runs**.
 Other idle work keeps its own rules.
 
 In **Settings > Inbox**, the workflow stall threshold defaults to 15 minutes. Choose a whole
-number from 5 to 240. Time the session spends working does not count toward a stall.
+number from 5 to 240. Time the session spends working does not count toward a stall. Neither
+does time a review step spends running or queued, so a long test command raises no card. A
+hung step is ended by its own time limit. You get a card if the step outlives that limit by the
+stall threshold, or if a run is under review with no step behind it.
 
-**Workflow desktop alerts** in the same panel defaults to **Off**. **Hard blocks** includes
-blocked and failed runs, repeated review failures, uncertain deliveries, Inspector enablement
-and waits that need your action. **Hard blocks and stalls** also alerts when a run stalls.
-The dashboard applies this preference while `workflow-inbox-cards` is on. The Away digest
+**Workflow desktop alerts** in the same panel defaults to **Off**. **Hard blocks** alerts for
+blocked and failed runs with a live stop and waits that need your action.
+**Hard blocks and stalls** also alerts when a run stalls. The dashboard closes a workflow
+notification when its stop clears or changes. When an older daemon omits the verdict,
+workflow transitions and parked stalls use their legacy alerts. This preference applies while
+`workflow-inbox-cards` is on. The Away digest
 lists each open Workflow runs card with its workflow, session and cause, even with desktop
 alerts off. Hiding the category, dismissing a stop or snoozing it removes it from that list.
 Buffered waits still appear as history when no open card represents them. You can change the
@@ -720,11 +813,11 @@ tab and in the Inbox mark's neutral unread-reports badge; use the Reports catego
 inbox. So on the first open after the upgrade that made the flag default-on, the unread reports of
 agents you had muted are listed again; dismiss them, or turn the Reports category off.
 
-### Focused Inbox (preview)
+### Focused Inbox
 
-Turn on **Focused Inbox** (`focused-inbox`) in **Settings > Feature flags** to manage Inbox volume
-and written detail from one place while keeping ordinary conversation answers and spoken answer
-length independent.
+**Focused Inbox** (`focused-inbox`) is on by default. It manages Inbox volume and written detail
+from one place while keeping ordinary conversation answers and spoken answer length independent.
+To turn it off, use **Settings > Feature flags > Advanced**.
 
 - **Quick access and return.** The Inbox header shows an **Inbox settings** button in both the
   title-bar and legacy Inbox layouts. Clicking it opens **Settings > Inbox** and offers **Return
@@ -736,6 +829,15 @@ length independent.
   hides reports when off), Reply mute (hides that speaker's Replies while filing continues), and
   spoken source mute (controls speech independently). Blocked Voice prerequisites are shown
   without turning them on; Reports and written detail continue to work without Voice.
+- **Overview and pages (preview).** With **Inbox settings hub** (`inbox-settings-hub`) on in
+  **Settings > Feature flags**, **Settings > Inbox** opens on cards that show the values in
+  effect: **Rows to answer**, **Replies & reports**, **Previews & summaries** and, while
+  `workflow-inbox-cards` is on, **Workflow runs**. A card opens its page. **All Inbox** goes back,
+  and the tabs at the top move between pages. Search results and links to one control open the
+  page that holds it. A save that fails after you leave its page is still named on the page you
+  moved to. Without `inbox-title-bar` there are no row categories, so **Rows to answer** is not
+  offered. With the flag off, or with Focused Inbox off, the settings stay on one page. Nothing
+  saved changes either way.
 - **Written detail (`ui.inbox.writtenDetail`).** Stored per machine as **Concise** (default) or
   **Detailed**. Applies immediately to safe deterministic previews for individual Replies and
   Reports: Concise targets two short sentences and Detailed targets five sentences. When an item
@@ -777,8 +879,9 @@ length independent.
   group key, and snapshot token to `POST /api/voice/replies/read-batch` (at most 1,000 IDs per
   transaction), letting fresh arrivals survive untouched, treating already-cleared rows
   idempotently, refusing stale/hidden/expired/protected targets, and retrying only outstanding
-  captured IDs on partial failure. **Cmd+Enter** and singular voice commands stay bound to one
-  explicitly selected visible original; replying to a Reply whose originating conversation changed
+  captured IDs on partial failure. **Cmd+Enter** (**Ctrl+Enter**) presses **Mark N read** on the
+  conversation card, and once one original is selected it and singular voice commands belong to that
+  one original instead (singular voice commands are never bound to **Mark N read**); replying to a Reply whose originating conversation changed
   (such as a reset session or relaunched replacement resident) requires explicit handoff
   confirmation before sending.
 - **Linked Reports and additional details.** While `focused-inbox` is on, a visible unread Report

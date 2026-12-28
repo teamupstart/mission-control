@@ -5,8 +5,9 @@ import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
+import type { WorkflowManager } from "../src/server/workflows/manager.ts";
 import type { InboxRunFacts } from "../src/shared/home-dispatch-inbox.ts";
-import type { WorkflowRunDetail, WorkflowRunStatus } from "../src/shared/workflow.ts";
+import type { WorkflowCommandArtifactDescriptor, WorkflowRunDetail, WorkflowRunStatus } from "../src/shared/workflow.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
@@ -29,7 +30,7 @@ const { reviewerRowsFor, reviewerFailureClass, runChecksFor } = await import("..
 const { setLauncherPrompt } = await import("../src/server/home-dispatch/config.ts");
 const { revisionHashFor } = await import("../src/server/home-dispatch/approval.ts");
 const { buildInbox, globalOf } = await import("../src/server/home-dispatch/inbox.ts");
-const { ladderDetail } = await import("./helpers/workflow-ladder.ts");
+const { LADDER_NODE, attempt, ladderDetail } = await import("./helpers/workflow-ladder.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 
@@ -37,15 +38,18 @@ const registry = new Registry();
 const reviews = new ReviewManager(registry);
 let fakeRuns: unknown[] = [];
 const fakeDetails = new Map<string, WorkflowRunDetail>();
+const readCommandOutput: WorkflowManager["readCommandOutput"] = () => null;
+const fakeWorkflows = {
+  runs: () => fakeRuns,
+  bindingSummaries: () => [],
+  runEndedReason: () => null,
+  run: (id: string) => (fakeDetails.has(id) ? { kind: "found", detail: fakeDetails.get(id) } : { kind: "missing" }),
+  localPlanPublication: () => null,
+  readCommandOutput,
+};
 const app = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
-  workflows: {
-    runs: () => fakeRuns,
-    bindingSummaries: () => [],
-    runEndedReason: () => null,
-    run: (id: string) => (fakeDetails.has(id) ? { kind: "found", detail: fakeDetails.get(id) } : { kind: "missing" }),
-    localPlanPublication: () => null,
-  } as never,
+  workflows: fakeWorkflows as never,
 });
 const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "content-type": "application/json" };
 const cliHeaders = { ...headers, "x-harness-surface": "cli" };
@@ -575,6 +579,63 @@ test("an open run carries its stages and the one it is on; a finished run carrie
   fakeDetails.clear();
   fakeRuns = [summary("running")];
   assert.equal((await run()).stages, undefined, "a run whose detail cannot be read has no stage list");
+});
+
+test("the headless Inbox limits stage failure evidence and retained references to the caller's repository", async (t) => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  overrideFeatureFlag(t, "workflow-inbox-cards", true);
+  overrideFeatureFlag(t, "workflow-inbox-stage-ledger", true);
+  const owner = await homeIn("ledger-owner");
+  const other = await homeIn("ledger-other");
+  const taskId = "t-ledger-owner";
+  const sessionId = liveSession("w-ledger-owner");
+  addTask({ id: taskId, status: "running", sessionId, repoRoot: owner.repo, createdAt: 1 }, { surface: "home-session", repo: owner.repo });
+
+  const excerpt = "Type mismatch in the retained check output.";
+  const error = "The repository check could not complete.";
+  const artifact: WorkflowCommandArtifactDescriptor = {
+    id: "retained-typecheck-output", kind: "stdout", retainedBytes: excerpt.length, observedBytes: excerpt.length,
+    droppedBytes: 0, sha256: null, captureState: "complete", availability: "retained", unavailableReason: null,
+  };
+  const detail = ladderDetail("changes");
+  const checked = attempt(LADDER_NODE.typecheck, { state: "error", verdict: null, error, commandArtifacts: [artifact] });
+  detail.run.status = detail.summary.status = "blocked";
+  detail.run.currentPhase = detail.summary.phase = "command_action_required";
+  detail.run.gateState = { nodeId: checked.nodeId, attempts: checked.attempt, failedAttemptId: checked.id, error };
+  detail.summary.attention = { need: "hard", cause: "Command needs operator action", since: 10, stopKey: "ledger-stop" };
+  detail.summary.sessionId = sessionId;
+  detail.summary.repoRoot = owner.repo;
+  detail.binding.sessionRepoRoot = owner.repo;
+  detail.attempts = [checked];
+  fakeRuns = [detail.summary];
+  fakeDetails.set(detail.run.id, detail);
+  const reader = t.mock.method(fakeWorkflows, "readCommandOutput", () => ({ artifact, text: excerpt, nextCursor: null }));
+
+  const read = async (repo: string) => {
+    const res = await get(`/dispatch/inbox?repo=${encodeURIComponent(repo)}`, cliHeaders);
+    assert.equal(res.status, 200, await res.clone().text());
+    const payload = await res.text();
+    const row = HomeDispatchInboxSchema.parse(JSON.parse(payload)).items.find((i) => i.taskId === taskId);
+    assert.ok(row?.run?.attention, "both callers see the blocked run in the global Inbox");
+    return { row, payload };
+  };
+  const sameRepo = await read(owner.repo);
+  assert.equal(sameRepo.row.inThisRepo, true);
+  assert.equal(sameRepo.row.run?.stageLedgerState, "available");
+  const member = sameRepo.row.run?.stageLedger?.stages[0]?.members.find(({ nodeId }) => nodeId === checked.nodeId);
+  assert.ok(member?.failure);
+  assert.equal(member.failure.description, error);
+  assert.equal(member.failure.evidence.excerpt, excerpt);
+  assert.deepEqual(member.failure.artifacts, [{ kind: "stdout", state: "available", id: artifact.id }]);
+
+  const outside = await read(other.repo);
+  assert.equal(outside.row.inThisRepo, false);
+  assert.equal(outside.row.run?.stageLedger, undefined);
+  assert.equal(outside.row.run?.stageLedgerState, undefined);
+  for (const evidence of [error, excerpt, artifact.id]) assert.equal(outside.payload.includes(evidence), false, evidence);
+  assert.deepEqual(reader.mock.calls.map(({ arguments: args }) => args), [
+    [{ runId: detail.run.id, attemptId: checked.id, artifactId: artifact.id, limit: 4096 }, "session"],
+  ]);
 });
 
 test("a blocked run is not hidden by a completed run of the same session in another repository", async () => {

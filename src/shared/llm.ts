@@ -20,7 +20,7 @@
 // called"; a role answers "which model". Two questions, and only the first one is this
 // file's.
 
-import type { LlmSpendModelUsage, LlmSpendPrice, LlmSpendRole } from "./llm-spend.ts";
+import type { LlmSpendContext, LlmSpendModelUsage, LlmSpendPrice, LlmSpendRole } from "./llm-spend.ts";
 import type { ModelSource } from "./model-choice.ts";
 import type { ThinkingLevel } from "./types.ts";
 import { harnessAvailable, launchEffortLevels } from "./harness-capabilities.ts";
@@ -502,6 +502,11 @@ export interface LlmRunOptions {
    * from, so "we forgot to account for that one" stops being reachable.
    */
   role?: LlmSpendRole;
+  /**
+   * What the run is for: its task, pull request, workflow and judge. Recorded beside the
+   * spend and ignored without a `role`. The runner adds `effort` itself.
+   */
+  spendContext?: LlmSpendContext;
   /**
    * Require a strictly isolated, fresh, tool-free, connector-free, non-persistent call with
    * content-free failure diagnostics (`focused-inbox` Phase 5). Refused if `grant`,

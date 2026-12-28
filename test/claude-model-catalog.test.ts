@@ -53,6 +53,25 @@ test("a dated live id does not duplicate the same shipped model in the picker", 
   assert.equal(result.choices.some((row) => row.id === "claude-haiku-4-5"), false);
 });
 
+test("Claude discovery resolves both 5.6 family aliases and retains published metadata", async () => {
+  const result = await discoverClaudeModels(new AbortController().signal, deps([
+    { value: "opus", resolvedModel: "claude-opus-5-6", displayName: "Opus 5.6" },
+    { value: "sonnet", resolvedModel: "claude-sonnet-5-6", displayName: "Sonnet 5.6" },
+  ]));
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(
+    result.choices.slice(0, 2).map(({ id, contextWindow, reasoning, inputModes }) => ({ id, contextWindow, reasoning, inputModes })),
+    [
+      { id: "claude-opus-5-6", contextWindow: 1_000_000, reasoning: true, inputModes: ["text", "image"] },
+      { id: "claude-sonnet-5-6", contextWindow: 1_000_000, reasoning: true, inputModes: ["text", "image"] },
+    ],
+  );
+  for (const { id } of result.choices.slice(0, 2)) {
+    assert.equal(result.choices.filter((row) => row.id === id).length, 1);
+  }
+});
+
 test("Claude discovery rejects unsafe ids and never carries account data", async () => {
   const result = await discoverClaudeModels(new AbortController().signal, deps([
     { value: "opus", resolvedModel: "../../secret", displayName: "Wrong" },

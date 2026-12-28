@@ -23,7 +23,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { after } from "node:test";
@@ -222,6 +222,8 @@ test("the additive prompt projection columns exist after upgrade", () => {
       (column) => column.name,
     );
   assert.ok(columns("archive_capture_jobs").includes("prompts_json"));
+  assert.ok(columns("archive_capture_jobs").includes("source_unavailable"));
+  assert.ok(columns("archive_capture_jobs").includes("submitted_digests"));
   assert.ok(columns("archives").includes("prompts_json"));
 });
 
@@ -291,4 +293,28 @@ test("a second open of the migrated database migrates again without damage", () 
     },
   );
   assert.deepEqual(JSON.parse(stdout.trim()), { jobs: 3, kinds: ["scout"] });
+});
+
+for (const version of [182, 183]) test(`schema ${version} is backed up before adding the archive recovery columns`, () => {
+  const directory = join(home, "backups", "database");
+  const backups = () => readdirSync(directory).filter(name => name.startsWith("pre-migration-"));
+  const previous = new Set(backups());
+  openDb().exec(`ALTER TABLE archive_capture_jobs DROP COLUMN source_unavailable;
+    ALTER TABLE archive_capture_jobs DROP COLUMN submission_revision;
+    ALTER TABLE archive_capture_jobs DROP COLUMN submitted_digests;
+    PRAGMA user_version = ${version};`);
+  closeDb();
+  const upgraded = openDb();
+  const retained = backups();
+  const added = retained.filter(name => !previous.has(name));
+  assert.equal(added.length, 1);
+  using before = new DatabaseSync(join(directory, added[0]!), { readOnly: true });
+  assert.equal(before.prepare("PRAGMA user_version").get()?.user_version, version);
+  const columns = "SELECT COUNT(*) AS n FROM pragma_table_info('archive_capture_jobs') WHERE name IN ('source_unavailable', 'submission_revision', 'submitted_digests')";
+  assert.equal(before.prepare(columns).get()?.n, 0);
+  assert.equal(upgraded.prepare(columns).get()?.n, 3);
+  assert.equal(upgraded.prepare("SELECT COUNT(*) AS n FROM archive_capture_jobs WHERE submission_revision = 0").get()?.n, 3);
+  closeDb();
+  openDb();
+  assert.deepEqual(new Set(backups()), new Set(retained), "reopening the current schema creates no backup");
 });

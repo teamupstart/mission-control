@@ -170,6 +170,12 @@ export function stubRun(partial: Pick<RunResult, "stdout" | "stderr" | "code">):
 }
 
 interface RunOptions {
+  /**
+   * Aborting sends the child SIGTERM and settles the call when that is delivered, which can be
+   * before the child has exited. A caller that needs the child gone takes its handle from
+   * `onSpawn`, as the pending repo-setup read does (`src/server/repo-setup/pending-view.ts`), so a
+   * change to how `run` aborts must keep that caller in view.
+   */
   signal?: AbortSignal;
   killSignal?: NodeJS.Signals;
   timeoutMs?: number;

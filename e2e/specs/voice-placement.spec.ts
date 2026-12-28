@@ -280,11 +280,13 @@ for (const placement of ["Toast", "Floating pill", "Tray popover"]) {
     const windowSeconds = 3;
     await setupCards(page, daemon, windowSeconds);
     let surface = page;
+    await using _shell = placement === "Toast" ? null : keepDesktopVoiceReporting(await desktopWith(page, daemon, "both"));
     if (placement !== "Toast") {
-      await desktopWith(page, daemon, "both");
       const opening = page.waitForEvent("popup");
       await page.getByRole("radio", { name: new RegExp(placement) }).check();
       surface = await opening;
+      // The popup event precedes main.tsx's ready signal. Boot the window before starting the three-second countdown.
+      await expect(surface.locator("html")).toHaveClass(/\bvoice-window\b/);
     }
     const id = crypto.randomUUID();
     expect(await (await say(daemon, "Steve, cancel this build check", { id })).json()).toEqual({ accepted: true });

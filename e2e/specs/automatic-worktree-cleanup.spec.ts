@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Page } from "@playwright/test";
+import type { Page, Route } from "@playwright/test";
 import type { WorktreeInventory } from "../../src/shared/worktrees.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 /**
@@ -47,6 +48,111 @@ function settle(path: string): void {
   const hourAgo = Date.now() / 1000 - 3600;
   utimesSync(path, hourAgo, hourAgo);
 }
+
+test("sweep modes save independently of the task worktree retention switch", async ({ dashboard, daemon }) => {
+  withDaemonDb(daemon, db => {
+    db.prepare("INSERT INTO app_config (key, value) VALUES ('worktrees', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(JSON.stringify({ automaticCleanup: { mode: "on", holdDays: 9, pauseRetention: true } }));
+  });
+  await dashboard.setViewportSize({ width: 1440, height: 1100 });
+  await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
+  const cleanup = dashboard.getByRole("region", { name: "Automatic cleanup" });
+  const retention = dashboard.getByRole("region", { name: "Task worktree retention" });
+  const mode = cleanup.getByLabel("Mode", { exact: true });
+  const pause = retention.getByRole("switch", { name: "Pause task worktree retention" });
+  const config = async () => ((await (await dashboard.request.get(`${daemon.baseURL}/api/worktrees/config`)).json()) as
+    { config: WorktreeInventory["config"] }).config.automaticCleanup;
+
+  await expect(mode).toHaveValue("on");
+  await expect(pause).not.toBeChecked();
+  await expect(pause).toHaveAccessibleDescription(/Pause or resume automatic task worktree returns/);
+  await expect(cleanup.getByRole("spinbutton", { name: "Keep removed leftovers (days)" })).toHaveValue("9");
+  expect(await config()).toEqual({ mode: "on", holdDays: 9, pauseRetention: false });
+  await shootAround(dashboard, retention, "legacy-on-retention-upgrade");
+  await mode.selectOption("dry-run");
+  await expect(mode).toHaveValue("dry-run");
+  await expect(pause).not.toBeChecked();
+  expect(await config()).toMatchObject({ mode: "dry-run", pauseRetention: false });
+  await shootAround(dashboard, retention, "saved-dry-run-retention-running");
+  await mode.selectOption("off");
+  await expect(mode).toHaveValue("off");
+  await expect(cleanup.getByRole("button", { name: "Run now" })).toBeDisabled();
+  expect(await config()).toMatchObject({ mode: "off", pauseRetention: false });
+
+  await pause.check();
+  await expect(pause).toBeChecked();
+  await expect.poll(config).toMatchObject({ mode: "off", pauseRetention: true });
+  await shootAround(dashboard, retention, "saved-off-retention-paused");
+  await mode.selectOption("on");
+  await expect(mode).toHaveValue("on");
+  await expect(pause).toBeChecked();
+  expect(await config()).toMatchObject({ mode: "on", pauseRetention: true });
+  await dashboard.reload();
+  await expect(pause).toBeChecked();
+  await expect(mode).toHaveValue("on");
+  await expect(retention.getByRole("spinbutton", { name: "Retention window (days)" }))
+    .toHaveAccessibleDescription(/rechecks ownership, Git activity and process use/);
+  await shootAround(dashboard, retention, "independent-retention-switch");
+  await pause.uncheck();
+  await expect(pause).not.toBeChecked();
+  await expect.poll(config).toMatchObject({ mode: "on", pauseRetention: false });
+});
+
+test("a refused retention switch save restores the saved state and can be retried", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1440, height: 1100 });
+  await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
+  const retention = dashboard.getByRole("region", { name: "Task worktree retention" });
+  const pause = retention.getByRole("switch", { name: "Pause task worktree retention" });
+  const error = dashboard.getByText("That policy change did not stick: the retention pause was refused", { exact: true });
+  const url = `${daemon.baseURL}/api/worktrees/config`;
+  const config = async () => ((await (await dashboard.request.get(url)).json()) as
+    { config: WorktreeInventory["config"] }).config.automaticCleanup;
+
+  await expect(pause).not.toBeChecked();
+  expect(await config()).toMatchObject({ mode: "on", pauseRetention: false });
+  const refusePause = async (route: Route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    expect(route.request().postDataJSON()).toEqual({ automaticCleanup: { pauseRetention: true } });
+    await route.fulfill({ status: 400, json: { error: "the retention pause was refused" } });
+  };
+
+  await dashboard.route(url, refusePause);
+  await pause.click();
+  await expect(error).toBeVisible();
+  await expect(pause).not.toBeChecked();
+  await expect(pause).toBeEnabled();
+  expect(await config()).toMatchObject({ mode: "on", pauseRetention: false });
+  await shootAround(dashboard, retention, "retention-switch-save-refused");
+
+  await dashboard.unroute(url, refusePause);
+  await pause.click();
+  await expect(pause).toBeChecked();
+  await expect.poll(config).toMatchObject({ mode: "on", pauseRetention: true });
+  await expect(error).toHaveCount(0);
+  await expect(pause).toBeEnabled();
+});
+
+test("retention warns about pool resets when the automatic worktree cleanup flag is disabled", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1440, height: 1100 });
+  await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
+  const retention = dashboard.getByRole("region", { name: "Task worktree retention" });
+  const windowField = retention.getByRole("spinbutton", { name: "Retention window (days)" });
+  const warning = retention.getByText(/retention can archive local edits and non-ignored untracked files/);
+  const setCleanupFlag = (enabled: boolean) => dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "automatic-worktree-cleanup", enabled },
+  });
+
+  await expect(windowField).toHaveAccessibleDescription(/rechecks ownership, Git activity and process use/);
+  await expect(warning).toHaveCount(0);
+  expect((await setCleanupFlag(false)).ok()).toBe(true);
+  await expect(warning).toBeVisible();
+  await expect(windowField).toHaveAccessibleDescription(/reset the pooled checkout.*clears that work from the checkout.*keeps unpushed commits on their branch/);
+  await shootAround(dashboard, retention, "retention-window-warning-flag-disabled");
+
+  expect((await setCleanupFlag(true)).ok()).toBe(true);
+  await expect(windowField).toHaveAccessibleDescription(/rechecks ownership, Git activity and process use/);
+  await expect(warning).toHaveCount(0);
+});
 
 test("automatic cleanup reports in Dry run, holds leftovers when On, restores one, and hides when disabled", async ({ dashboard, daemon }) => {
   test.setTimeout(6 * 60_000);
@@ -101,26 +207,10 @@ test("automatic cleanup reports in Dry run, holds leftovers when On, restores on
   const mode = group.getByLabel("Mode");
   await expect(mode).toHaveValue("on");
 
-  // Dry run: every proof runs, nothing moves.
-  // Whether Dry run and Off also pause task worktree retention is the operator's question: it
-  // starts unanswered, and Dry run is not saved until it is answered.
-  const pause = group.getByLabel("Dry run and Off also pause task worktree retention");
-  await expect(pause).toHaveValue("");
-  await expect(group.getByText(/Not answered yet\. You are asked when you first choose Dry run or Off/)).toBeVisible();
-  const config = async () => ((await (await dashboard.request.get(`${daemon.baseURL}/api/worktrees/config`)).json()) as
-    { config: WorktreeInventory["config"] }).config;
+  // Dry run runs every sweep proof and moves nothing.
   await mode.selectOption("dry-run");
-  const ask = group.getByRole("group", { name: "Should Dry run and Off also pause task worktree retention?" });
-  await expect(ask).toContainText("Your answer covers both Dry run and Off");
-  await expect(ask).toContainText("Dry run is not saved until you make it");
-  expect((await config()).automaticCleanup.mode).toBe("on");
-  await shoot(dashboard, "00-retention-question");
-  await ask.getByRole("button", { name: "Leave retention running" }).click();
-  await expect(ask).toHaveCount(0);
-  await expect(pause).toHaveValue("no");
   await expect(mode).toHaveValue("dry-run");
   await expect(group.getByText(/moving and settling nothing\./)).toBeVisible();
-  expect((await config()).automaticCleanup).toMatchObject({ mode: "dry-run", pauseRetention: false });
   await group.getByRole("button", { name: "Run now" }).click();
   const status = group.getByRole("status");
   await expect(status).toContainText("Dry run: nothing was removed", { timeout: SWEEP_MS });
@@ -196,6 +286,7 @@ test("automatic cleanup reports in Dry run, holds leftovers when On, restores on
     data: { kind: "flag", id: "automatic-worktree-cleanup", enabled: false },
   })).ok()).toBe(true);
   await expect(group).toHaveCount(0);
+  await expect(dashboard.getByRole("switch", { name: "Pause task worktree retention" })).toHaveCount(0);
   expect((await dashboard.request.post(`${daemon.baseURL}/api/worktrees/automatic-cleanup/run`, { data: {} })).status()).toBe(404);
   expect(existsSync(join(orphan, ".git"))).toBe(true);
 });

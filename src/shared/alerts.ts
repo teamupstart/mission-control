@@ -27,6 +27,7 @@ import {
 import { newWrapupAsk, wrapupAskCopy } from "./queue.ts";
 import { workflowOwnsNextMove, type Stall } from "./stall.ts";
 import type { WorkflowRunRepeatOffender, WorkflowRunSummary } from "./workflow.ts";
+import { liveWorkflowAttention, type WorkflowAttention } from "./workflow-attention.ts";
 import type { WorkflowAlerts } from "./protocol.ts";
 import { blockedPhaseClause } from "./workflow-lifecycle.ts";
 import { ensembleIsTerminal, type EnsembleSummary } from "./ensemble.ts";
@@ -104,7 +105,9 @@ export interface Alert {
   body: string;
   sessionId: string | null;
   workflowRunId?: string | null;
-  workflowNeed?: "owed" | "stall";
+  workflowNeed?: WorkflowAttention["need"];
+  /** The occurrence that owns a live workflow notification. */
+  workflowStopKey?: string;
   /** The ensemble a `kind === "ensemble"` alert points at, for deep-linking its toast. */
   ensembleId?: string | null;
   /** The switch that may silence this alert; absent for every kind that has none. */
@@ -137,6 +140,8 @@ export interface AlertScope {
    */
   stalls?: Stall[];
   workflowRuns?: WorkflowRunSummary[];
+  /** Desktop workflow alerts use the current stop. Away keeps its transition history. */
+  liveWorkflowAttention?: boolean;
   /**
    * Workflow members failing consecutive rounds, from the daemon's own derivation.
    *
@@ -203,6 +208,47 @@ export function deliverable(a: Alert): boolean {
 export function workflowAlertDelivered(alert: Alert, setting: WorkflowAlerts, flagOn: boolean): boolean {
   if (!flagOn || (alert.kind !== "workflow" && alert.kind !== "workflow-repeat" && alert.kind !== "workflow-attention")) return true;
   return setting === "all" || (setting === "hard" && alert.workflowNeed !== "stall");
+}
+
+export function workflowAttentionStops(scope: AlertScope): ReadonlyMap<string, {
+  run: WorkflowRunSummary;
+  attention: WorkflowAttention;
+}> {
+  const sessions = new Map(scope.sessions.map(session => [session.id, session]));
+  const stops = new Map<string, { run: WorkflowRunSummary; attention: WorkflowAttention }>();
+  for (const run of scope.workflowRuns ?? []) {
+    const attention = liveWorkflowAttention(run, run.sessionId ? sessions.get(run.sessionId) : undefined);
+    if (attention) stops.set(run.id, { run, attention });
+  }
+  return stops;
+}
+
+const WORKFLOW_STOP_TITLES: Record<WorkflowAttention["need"], string> = {
+  hard: "blocked",
+  owed: "needs your action",
+  failed: "failed",
+  stall: "stalled",
+};
+
+function liveWorkflowAlerts(prev: AlertScope, next: AlertScope): Alert[] {
+  const previous = workflowAttentionStops(prev);
+  const alerts: Alert[] = [];
+  for (const [id, { run, attention }] of workflowAttentionStops(next)) {
+    const before = previous.get(id)?.attention;
+    if (before?.stopKey === attention.stopKey && before.need === attention.need) continue;
+    alerts.push({
+      id: `workflow-attention:${attention.stopKey}`,
+      kind: "workflow-attention",
+      workflowNeed: attention.need,
+      workflowStopKey: attention.stopKey,
+      title: `${run.workflowName} ${WORKFLOW_STOP_TITLES[attention.need]}`,
+      body: attention.cause,
+      sessionId: run.sessionId,
+      workflowRunId: id,
+      severity: "attention",
+    });
+  }
+  return alerts;
 }
 
 /** The complement: what accumulates into the return digest rather than notifying. */
@@ -593,6 +639,11 @@ export function detectAlerts(prev: AlertScope, next: AlertScope): Alert[] {
   const before = stallKeys(prev);
   for (const st of next.stalls ?? []) {
     if (before.has(stallKey(st))) continue;
+    if (next.liveWorkflowAttention && st.workflowRunId) {
+      const run = next.workflowRuns?.find((candidate) => candidate.id === st.workflowRunId);
+      // Wait for the summary if the stall arrived first. A known legacy run still uses this alert.
+      if (!run || run.attention !== undefined) continue;
+    }
     // A parked stall can reach the browser before the run update that parked it.
     // Its sample time is quietSince + the elapsed time the daemon measured.
     const runs = st.kind === "workflow-parked"
@@ -671,8 +722,11 @@ export function detectAlerts(prev: AlertScope, next: AlertScope): Alert[] {
     }
   }
 
+  if (next.liveWorkflowAttention) alerts.push(...liveWorkflowAlerts(prev, next));
   const previousRuns = new Map((prev.workflowRuns ?? []).map((run) => [run.id, run]));
   for (const run of next.workflowRuns ?? []) {
+    // An explicit null verdict is authoritative. Only an omitted verdict uses the legacy path.
+    if (next.liveWorkflowAttention && run.attention !== undefined) continue;
     const beforeRun = previousRuns.get(run.id);
     const attention = run.attention;
     if (attention && (attention.need === "owed" || attention.need === "stall")
@@ -810,7 +864,7 @@ export function detectAlerts(prev: AlertScope, next: AlertScope): Alert[] {
   const previousOffenders = new Map(
     (prev.workflowRepeatOffenders ?? []).map((o) => [`${o.runId}:${o.nodeId}`, o]),
   );
-  for (const o of next.workflowRepeatOffenders ?? []) {
+  for (const o of next.liveWorkflowAttention ? [] : next.workflowRepeatOffenders ?? []) {
     const before = previousOffenders.get(`${o.runId}:${o.nodeId}`);
     if (before && before.rounds >= o.rounds) continue;
     alerts.push({

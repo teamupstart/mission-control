@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { formatBytes } from "@shared/format-bytes.ts";
 import type { WorktreesConfigPatch } from "@shared/protocol.ts";
 import {
   CLEANUP_HOLD_MAX_DAYS, CLEANUP_HOLD_MIN_DAYS, HELD_PAGE_SIZE, SWEEP_CLASSES, SWEEP_CLASS_LABELS, totalReclaimed,
-  type AutomaticCleanupMode, type AutomaticCleanupView, type HeldCheckoutView, type SweepSummary, type SweepTrigger,
+  type AutomaticCleanupMode, type AutomaticCleanupView, type SweepSummary, type SweepTrigger,
 } from "@shared/worktree-automatic-cleanup.ts";
-import { fetchHeldCheckouts, restoreHeldCheckout, runAutomaticCleanup } from "../lib/api.ts";
+import { restoreHeldCheckout, runAutomaticCleanup } from "../lib/api.ts";
 import { relativeTime } from "../lib/format.ts";
+import { useHeldCheckouts } from "../useHeldCheckouts.ts";
 import { useSavedDaysDraft } from "../useWorktrees.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -62,8 +63,6 @@ export function AutomaticCleanupSettings({ view, save, refresh, now = Date.now()
 }): React.JSX.Element {
   const [holdDraft, setHoldDraft] = useSavedDaysDraft(view.holdDays);
   const [pending, setPending] = useState<string | null>(null);
-  // Dry run or Off picked before the retention question was answered: asked inline, saved together.
-  const [askingFor, setAskingFor] = useState<AutomaticCleanupMode | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const hold = Number(holdDraft);
   const holdValid = Number.isInteger(hold) && hold >= CLEANUP_HOLD_MIN_DAYS && hold <= CLEANUP_HOLD_MAX_DAYS;
@@ -111,11 +110,6 @@ export function AutomaticCleanupSettings({ view, save, refresh, now = Date.now()
               disabled={pending !== null}
               onChange={(event) => {
                 const mode = event.target.value as AutomaticCleanupMode;
-                if (mode !== "on" && view.pauseRetention === null) {
-                  setAskingFor(mode);
-                  return;
-                }
-                setAskingFor(null);
                 void act("mode", () => save({ automaticCleanup: { mode } }));
               }}>
               {(["on", "dry-run", "off"] as const).map((mode) => <option key={mode} value={mode}>{MODE_LABELS[mode]}</option>)}
@@ -123,34 +117,6 @@ export function AutomaticCleanupSettings({ view, save, refresh, now = Date.now()
           </Tooltip>
         </div>
       </div>
-      {askingFor && (
-        <div className="wt-sweep-ask" role="group" aria-label="Should Dry run and Off also pause task worktree retention?">
-          <p>
-            <strong>Should {MODE_LABELS[askingFor]} also pause task worktree retention?</strong> Retention
-            returns finished tasks&rsquo; checkouts once their window passes, on its own. Pausing it holds those
-            returns while the sweep is not On; its clocks keep running, so switching back to On grants no extra
-            time. Your answer covers both Dry run and Off. It is your decision, and {MODE_LABELS[askingFor]} is
-            not saved until you make it.
-          </p>
-          <div className="wt-sweep-ask-actions">
-            <Tooltip label="Save this mode, and hold task worktree retention's returns in Dry run and Off too">
-              <button type="button" className="btn btn-secondary" disabled={pending !== null}
-                onClick={() => { const mode = askingFor; setAskingFor(null); void act("mode", () => save({ automaticCleanup: { mode, pauseRetention: true } })); }}>
-                Pause retention too
-              </button>
-            </Tooltip>
-            <Tooltip label="Save this mode, and let task worktree retention keep returning checkouts on its own window">
-              <button type="button" className="btn btn-secondary" disabled={pending !== null}
-                onClick={() => { const mode = askingFor; setAskingFor(null); void act("mode", () => save({ automaticCleanup: { mode, pauseRetention: false } })); }}>
-                Leave retention running
-              </button>
-            </Tooltip>
-            <Tooltip label="Keep the current mode and answer later">
-              <button type="button" className="btn btn-ghost" onClick={() => setAskingFor(null)}>Cancel</button>
-            </Tooltip>
-          </div>
-        </div>
-      )}
       <div className="kb-row">
         <div className="kb-row-text">
           <label className="kb-row-label" htmlFor="automatic-cleanup-hold">Keep removed leftovers (days)</label>
@@ -164,32 +130,6 @@ export function AutomaticCleanupSettings({ view, save, refresh, now = Date.now()
               onClick={() => void act("hold", () => save({ automaticCleanup: { holdDays: hold } }))}>
               {pending === "hold" ? "Saving…" : "Save holding period"}
             </button>
-          </Tooltip>
-        </div>
-      </div>
-
-      <div className="kb-row">
-        <div className="kb-row-text">
-          <label className="kb-row-label" htmlFor="automatic-cleanup-pause-retention">Dry run and Off also pause task worktree retention</label>
-          <span className="kb-row-desc" id="automatic-cleanup-pause-retention-hint">{view.pauseRetention === null
-            ? "Not answered yet. You are asked when you first choose Dry run or Off; until then task worktree retention is as it always was."
-            : view.pauseRetention
-              ? "Yes: in Dry run and Off, task worktree retention holds its returns. Its clocks keep running, so switching back to On grants no extra time."
-              : "No: task worktree retention keeps returning finished tasks\u2019 checkouts on its own window in every mode."}</span>
-        </div>
-        <div className="kb-row-controls">
-          <Tooltip label="Choose whether Dry run and Off also hold task worktree retention's returns">
-            <select id="automatic-cleanup-pause-retention" aria-describedby="automatic-cleanup-pause-retention-hint"
-              value={view.pauseRetention === null ? "" : view.pauseRetention ? "yes" : "no"}
-              disabled={pending !== null}
-              onChange={(event) => {
-                const answer = event.target.value === "" ? null : event.target.value === "yes";
-                void act("pause", () => save({ automaticCleanup: { pauseRetention: answer } }));
-              }}>
-              <option value="" disabled={view.mode !== "on"}>Not answered yet</option>
-              <option value="yes">Yes, pause it</option>
-              <option value="no">No, leave it running</option>
-            </select>
           </Tooltip>
         </div>
       </div>
@@ -255,40 +195,14 @@ function SkippedList({ summary }: { summary: SweepSummary }): React.JSX.Element 
   );
 }
 
-/**
- * The holding area. The view carries the newest page; Show more loads older entries a page at a
- * time, so every held entry stays reachable for Restore. The older entries stay loaded across a
- * refresh (a restore, a sweep), reloaded from the same point, so Restore never loses the place.
- */
+/** What the sweep removed and can still put back. See `useHeldCheckouts` for how it pages. */
 function HoldingArea({ view, now, pending, onRestore }: {
   view: AutomaticCleanupView;
   now: number;
   pending: string | null;
   onRestore: (id: string) => void;
 }): React.JSX.Element {
-  const [older, setOlder] = useState<HeldCheckoutView[]>([]);
-  const [wanted, setWanted] = useState(0);
-  const [loading, setLoading] = useState(false);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    if (wanted === 0) {
-      setOlder([]);
-      return;
-    }
-    let current = true;
-    setLoading(true);
-    void fetchHeldCheckouts(view.held.length, wanted).then((page) => {
-      if (!current) return;
-      setLoading(false);
-      setLoadFailed(page === null);
-      if (page) setOlder(page.items);
-    });
-    return () => { current = false; };
-  }, [view, wanted, attempt]);
-  const shownIds = new Set(view.held.map((item) => item.id));
-  const items = [...view.held, ...older.filter((item) => !shownIds.has(item.id))];
-  const remaining = Math.max(0, view.heldTotal.count - items.length);
+  const { items, remaining, loading, loadFailed, loadMore } = useHeldCheckouts(view);
   return (
     <div className="wt-sweep-holding">
       <p className="settings-hint">
@@ -320,7 +234,7 @@ function HoldingArea({ view, now, pending, onRestore }: {
           </span>
           <Tooltip label={loadFailed ? "Ask for the older held entries again" : "Load the next older held entries, up to 50"}>
             <button className="btn btn-ghost" type="button" disabled={loading}
-              onClick={() => (loadFailed ? setAttempt((count) => count + 1) : setWanted((count) => count + HELD_PAGE_SIZE))}>
+              onClick={loadMore}>
               {loading ? "Loading…" : loadFailed ? "Try again" : `Show ${Math.min(remaining, HELD_PAGE_SIZE)} more`}
             </button>
           </Tooltip>

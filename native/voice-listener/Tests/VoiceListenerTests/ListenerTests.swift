@@ -1473,4 +1473,1342 @@ final class ListenerTests: XCTestCase {
             }
         }
     }
+
+    private final class StubHTTPProtocol: URLProtocol {
+        static let lock = NSLock()
+        static var handler: ((URLRequest) throws -> (Int, [String: String], Data))?
+        static var delaySeconds: ((URLRequest) -> TimeInterval)?
+        static var onStart: ((URLRequest) -> Void)?
+        private var pendingWork: DispatchWorkItem?
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            let (current, delay, startHook) = Self.lock.withLock {
+                (Self.handler, Self.delaySeconds?(request) ?? 0, Self.onStart)
+            }
+            startHook?(request)
+            guard let current else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            let deliver = { [weak self] in
+                guard let self else { return }
+                do {
+                    let (status, headers, data) = try current(self.request)
+                    let response = HTTPURLResponse(url: self.request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
+                    self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    self.client?.urlProtocol(self, didLoad: data)
+                    self.client?.urlProtocolDidFinishLoading(self)
+                } catch {
+                    self.client?.urlProtocol(self, didFailWithError: error)
+                }
+            }
+            if delay > 0 {
+                let work = DispatchWorkItem(block: deliver)
+                pendingWork = work
+                DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: work)
+            } else {
+                deliver()
+            }
+        }
+
+        override func stopLoading() {
+            pendingWork?.cancel()
+            pendingWork = nil
+        }
+    }
+
+    private final class LockedDiagnostics: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [String] = []
+        func append(_ line: String) { lock.withLock { items.append(line) } }
+        var snapshot: [String] { lock.withLock { items } }
+        func reset() { lock.withLock { items.removeAll() } }
+    }
+
+    @MainActor private final class HoldSpeechPlayer: SpeechPlayer {
+        var ended: ((String) -> Void)?
+        var stopped = false
+        func play(_ content: SpeechContent, started: @escaping () -> Void, ended: @escaping (String) -> Void) throws {
+            self.ended = ended
+            started()
+        }
+        func stop() {
+            stopped = true
+            let callback = ended
+            ended = nil
+            callback?("stopped")
+        }
+    }
+
+    private func makeStubDaemon(
+        speechBoundaryRetryDelays: [Duration] = [.milliseconds(1), .milliseconds(2), .milliseconds(4)],
+        dictationRetryDelays: [Duration] = [.milliseconds(1), .milliseconds(2), .milliseconds(4)],
+        speechInstance: String? = nil,
+        logDiagnostic: @escaping @Sendable (String) -> Void = { _ in },
+        handler: @escaping (URLRequest) throws -> (Int, [String: String], Data)
+    ) throws -> (Daemon, URL) {
+        let token = FileManager.default.temporaryDirectory.appendingPathComponent("mc-test-token-\(UUID().uuidString)")
+        try Data("test-token".utf8).write(to: token)
+        StubHTTPProtocol.lock.withLock {
+            StubHTTPProtocol.handler = handler
+            StubHTTPProtocol.delaySeconds = nil
+            StubHTTPProtocol.onStart = nil
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubHTTPProtocol.self]
+        var env = [
+            "MISSION_VOICE_DAEMON_URL": "http://127.0.0.1",
+            "MISSION_VOICE_TOKEN_FILE": token.path,
+            "MISSION_VOICE_MODEL_DIR": token.deletingLastPathComponent().path,
+        ]
+        if let speechInstance { env["MISSION_VOICE_LISTENER_INSTANCE"] = speechInstance }
+        let daemon = Daemon(
+            environment: env,
+            configuration: configuration,
+            speechBoundaryRetryDelays: speechBoundaryRetryDelays,
+            dictationRetryDelays: dictationRetryDelays,
+            logDiagnostic: logDiagnostic
+        )
+        return (daemon, token)
+    }
+
+    @MainActor func testHeartbeatHelloRetriesTransientFailuresWithBackoffWhenUnarmed() async throws {
+        var attempts = 0
+        var seenTimeouts: [TimeInterval] = []
+        let (daemon, token) = try makeStubDaemon { request in
+            attempts += 1
+            seenTimeouts.append(request.timeoutInterval)
+            if attempts == 1 { throw URLError(.timedOut) }
+            if attempts == 2 { return (503, [:], Data()) }
+            if attempts == 3 { throw URLError(.networkConnectionLost) }
+            return (200, [:], Data(#"{"accepted":true,"protocol":"4.4"}"#.utf8))
+        }
+        defer {
+            StubHTTPProtocol.lock.withLock { StubHTTPProtocol.handler = nil }
+            try? FileManager.default.removeItem(at: token)
+        }
+        let policy = HelloRetryPolicy(
+            timeout: 15,
+            heartbeatInterval: .milliseconds(10),
+            maxConsecutiveFailures: 4,
+            initialBackoff: .milliseconds(500),
+            maxBackoff: .seconds(4),
+            playbackDeferCap: .seconds(30)
+        )
+        let listener = Listener(daemon: daemon, microphonePermission: { "granted" }, helloPolicy: policy)
+        var sleeps: [Duration] = []
+        var fatalErrors: [Error] = []
+        await listener.runHeartbeat(sleep: { duration in
+            sleeps.append(duration)
+            if attempts >= 4 { throw CancellationError() }
+        }, onFatalFailure: { error in
+            fatalErrors.append(error)
+        })
+        XCTAssertEqual(attempts, 4)
+        XCTAssertTrue(seenTimeouts.allSatisfy { $0 == 15 }, "unarmed hello must keep the 15 s timeout")
+        XCTAssertEqual(sleeps, [.milliseconds(10), .milliseconds(500), .milliseconds(1000), .milliseconds(2000), .milliseconds(10)])
+        XCTAssertTrue(fatalErrors.isEmpty, "transient failures within budget must recover without exiting")
+    }
+
+    @MainActor func testHeartbeatHelloDefersExitDuringActivePlaybackUntilPlaybackFinishes() async throws {
+        let player = HoldSpeechPlayer()
+        var helloAttempts = 0
+        var daemonHealthy = false
+        let (daemon, token) = try makeStubDaemon { request in
+            if request.url?.path.hasSuffix("/events") == true {
+                return (200, [:], Data(#"{"ok":true}"#.utf8))
+            }
+            helloAttempts += 1
+            if !daemonHealthy { throw URLError(.timedOut) }
+            return (200, [:], Data(#"{"accepted":true,"protocol":"4.4"}"#.utf8))
+        }
+        defer {
+            StubHTTPProtocol.lock.withLock { StubHTTPProtocol.handler = nil }
+            try? FileManager.default.removeItem(at: token)
+        }
+        let policy = HelloRetryPolicy(
+            timeout: 15,
+            heartbeatInterval: .milliseconds(10),
+            maxConsecutiveFailures: 2,
+            initialBackoff: .milliseconds(10),
+            maxBackoff: .milliseconds(40),
+            playbackDeferCap: .seconds(5)
+        )
+        let listener = Listener(daemon: daemon, microphonePermission: { "granted" }, player: player, helloPolicy: policy)
+        try await listener.playback.apply(.system(id: "speaking-job", voiceId: "voice", text: "Active reply"))
+        XCTAssertTrue(listener.playing)
+        XCTAssertNil(listener.armedHold)
+
+        var fatalCalled = false
+        await listener.runHeartbeat(sleep: { _ in
+            // After 4 failed heartbeats (> maxConsecutiveFailures of 2), playback is still active and has not exited.
+            if helloAttempts == 4 {
+                XCTAssertFalse(fatalCalled, "must not exit while audio playback is actively playing")
+                XCTAssertFalse(player.stopped, "active audio player must not be cut off")
+                daemonHealthy = true
+            } else if helloAttempts >= 5 {
+                throw CancellationError()
+            }
+        }, onFatalFailure: { _ in
+            fatalCalled = true
+        })
+        XCTAssertFalse(fatalCalled)
+        XCTAssertGreaterThanOrEqual(helloAttempts, 5)
+        XCTAssertFalse(player.stopped)
+        player.ended?("finished")
+        let finishDeadline = ContinuousClock.now + .seconds(2)
+        while listener.playing && ContinuousClock.now < finishDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(listener.playing)
+    }
+
+    @MainActor func testHeartbeatHelloExitsPromptlyOnNonRetryableAndAfterExhaustedIdleRetries() async throws {
+        var attempts = 0
+        let (nonRetryDaemon, token1) = try makeStubDaemon { _ in
+            attempts += 1
+            return (409, [:], Data(#"{"error":"listener_in_use"}"#.utf8))
+        }
+        defer {
+            StubHTTPProtocol.lock.withLock { StubHTTPProtocol.handler = nil }
+            try? FileManager.default.removeItem(at: token1)
+        }
+        let policy = HelloRetryPolicy(
+            timeout: 15,
+            heartbeatInterval: .milliseconds(10),
+            maxConsecutiveFailures: 3,
+            initialBackoff: .milliseconds(10),
+            maxBackoff: .milliseconds(40),
+            playbackDeferCap: .seconds(5)
+        )
+        let listener1 = Listener(daemon: nonRetryDaemon, microphonePermission: { "granted" }, helloPolicy: policy)
+        var fatal1 = 0
+        await listener1.runHeartbeat(sleep: { _ in }, onFatalFailure: { _ in fatal1 += 1 })
+        XCTAssertEqual(attempts, 1, "409 listener_in_use must not retry")
+        XCTAssertEqual(fatal1, 1)
+
+        var idleAttempts = 0
+        let (idleDaemon, token2) = try makeStubDaemon { _ in
+            idleAttempts += 1
+            throw URLError(.timedOut)
+        }
+        defer {
+            StubHTTPProtocol.lock.withLock { StubHTTPProtocol.handler = nil }
+            try? FileManager.default.removeItem(at: token2)
+        }
+        let listener2 = Listener(daemon: idleDaemon, microphonePermission: { "granted" }, helloPolicy: policy)
+        var fatal2 = 0
+        await listener2.runHeartbeat(sleep: { _ in }, onFatalFailure: { _ in fatal2 += 1 })
+        XCTAssertEqual(idleAttempts, 3, "idle listener exits after maxConsecutiveFailures")
+        XCTAssertEqual(fatal2, 1)
+    }
+
+    @MainActor func testHeartbeatHelloExitsOncePlaybackFinishesWhenFailurePersists() async throws {
+        let player = HoldSpeechPlayer()
+        var helloAttempts = 0
+        let (daemon, token) = try makeStubDaemon { request in
+            if request.url?.path.hasSuffix("/events") == true {
+                return (200, [:], Data(#"{"ok":true}"#.utf8))
+            }
+            helloAttempts += 1
+            throw URLError(.timedOut)
+        }
+        defer {
+            StubHTTPProtocol.lock.withLock { StubHTTPProtocol.handler = nil; StubHTTPProtocol.delaySeconds = nil }
+            try? FileManager.default.removeItem(at: token)
+        }
+        let policy = HelloRetryPolicy(
+            timeout: 15,
+            heartbeatInterval: .milliseconds(5),
+            maxConsecutiveFailures: 2,
+            initialBackoff: .milliseconds(5),
+            maxBackoff: .milliseconds(20),
+            playbackDeferCap: .seconds(5)
+        )
+        let listener = Listener(daemon: daemon, microphonePermission: { "granted" }, player: player, helloPolicy: policy)
+        try await listener.playback.apply(.system(id: "persist-fail-job", voiceId: "voice", text: "Active reply"))
+        XCTAssertTrue(listener.playing)
+
+        var fatalCount = 0
+        await listener.runHeartbeat(sleep: { _ in
+            if helloAttempts == 3 {
+                XCTAssertEqual(fatalCount, 0, "must still defer exit while playback is active")
+                XCTAssertTrue(listener.playing)
+                player.ended?("finished")
+                let finishDeadline = ContinuousClock.now + .seconds(2)
+                while listener.playing && ContinuousClock.now < finishDeadline {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                XCTAssertFalse(listener.playing)
+            }
+        }, onFatalFailure: { _ in
+            fatalCount += 1
+        })
+        XCTAssertEqual(fatalCount, 1, "persistent failure must exit promptly once playback finishes")
+        XCTAssertFalse(listener.playing)
+        XCTAssertEqual(helloAttempts, 4)
+    }
+
+    @MainActor func testHeartbeatHelloExpiresStrictlyAtPlaybackDeferCapWhilePlaybackStaysActive() async throws {
+        // Case A: an outstanding stalled deferred request receives a reduced timeout and is
+        // cancelled right at the configured playback deferral deadline.
+        let player = HoldSpeechPlayer()
+        let stateLock = NSLock()
+        var startedHelloCount = 0
+        var startedTimeouts: [TimeInterval] = []
+        var deferEnteredAt: ContinuousClock.Instant?
+        let (daemon, token) = try makeStubDaemon { request in
+            if request.url?.path.hasSuffix("/events") == true {
+                return (200, [:], Data(#"{"ok":true}"#.utf8))
+            }
+            stateLock.withLock {
+                if startedHelloCount == 2 && deferEnteredAt == nil {
+                    deferEnteredAt = ContinuousClock.now
+                }
+            }
+            throw URLError(.timedOut)
+        }
+        StubHTTPProtocol.lock.withLock {
+            StubHTTPProtocol.onStart = { request in
+                guard request.url?.path.hasSuffix("/hello") == true else { return }
+                stateLock.withLock {
+                    startedHelloCount += 1
+                    startedTimeouts.append(request.timeoutInterval)
+                }
+            }
+            StubHTTPProtocol.delaySeconds = { request in
+                guard request.url?.path.hasSuffix("/hello") == true else { return 0 }
+                let count = stateLock.withLock { startedHelloCount }
+                // After entering deferral (attempt 3+), stall requests for 2 s to verify the cap interrupts them.
+                return count >= 2 ? 2.0 : 0
+            }
+        }
+        defer {
+            StubHTTPProtocol.lock.withLock {
+                StubHTTPProtocol.handler = nil
+                StubHTTPProtocol.delaySeconds = nil
+                StubHTTPProtocol.onStart = nil
+            }
+            try? FileManager.default.removeItem(at: token)
+        }
+        let policy = HelloRetryPolicy(
+            timeout: 15,
+            heartbeatInterval: .milliseconds(5),
+            maxConsecutiveFailures: 2,
+            initialBackoff: .milliseconds(40),
+            maxBackoff: .seconds(4),
+            playbackDeferCap: .milliseconds(300)
+        )
+        let listener = Listener(daemon: daemon, microphonePermission: { "granted" }, player: player, helloPolicy: policy)
+        try await listener.playback.apply(.system(id: "cap-expiry-job", voiceId: "voice", text: "Long reply"))
+        XCTAssertTrue(listener.playing)
+
+        var fatalCount = 0
+        var fatalAt: ContinuousClock.Instant?
+        var clampedSleeps: [Duration] = []
+        await listener.runHeartbeat(sleep: { duration in
+            clampedSleeps.append(duration)
+            try await Task.sleep(for: duration)
+        }, onFatalFailure: { _ in
+            fatalCount += 1
+            fatalAt = ContinuousClock.now
+        })
+        let deferStart = try XCTUnwrap(stateLock.withLock { deferEnteredAt })
+        let deferEnd = try XCTUnwrap(fatalAt)
+        let deferElapsed = deferStart.duration(to: deferEnd)
+        XCTAssertEqual(fatalCount, 1, "must exit once the playback deferral cap expires")
+        XCTAssertTrue(listener.playing, "playback remained active through the deferral cap expiry")
+        XCTAssertGreaterThanOrEqual(deferElapsed, .milliseconds(270),
+            "deferral must persist until the configured 300 ms deadline, elapsed=\(deferElapsed)")
+        XCTAssertLessThan(deferElapsed, .milliseconds(550),
+            "deferral cap must interrupt a 2 s stalled request promptly at 300 ms, elapsed=\(deferElapsed)")
+        XCTAssertTrue(clampedSleeps.allSatisfy { $0 <= .milliseconds(300) },
+            "backoff sleeps during deferral must be clamped to remaining deferral budget: \(clampedSleeps)")
+        let recordedTimeouts = stateLock.withLock { startedTimeouts }
+        let deferredTimeouts = Array(recordedTimeouts.dropFirst(2))
+        XCTAssertGreaterThanOrEqual(deferredTimeouts.count, 1,
+            "at least one deferred hello request must start and have its reduced timeout recorded: \(recordedTimeouts)")
+        XCTAssertTrue(deferredTimeouts.allSatisfy { $0 > 0 && $0 < policy.timeout && $0 <= 0.30 },
+            "deferred hello requests must clamp timeoutInterval to remaining deferral budget: \(deferredTimeouts)")
+        player.ended?("stopped")
+        let caseAFinishDeadline = ContinuousClock.now + .seconds(2)
+        while listener.playback.busy && ContinuousClock.now < caseAFinishDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(listener.playback.busy)
+
+        // Case B: an oversized 4 s backoff is clamped to the remaining 250 ms deferral budget.
+        let backoffPlayer = HoldSpeechPlayer()
+        var backoffDeferEnteredAt: ContinuousClock.Instant?
+        StubHTTPProtocol.lock.withLock {
+            StubHTTPProtocol.delaySeconds = nil
+            StubHTTPProtocol.onStart = nil
+        }
+        let (backoffDaemon, token2) = try makeStubDaemon { request in
+            if request.url?.path.hasSuffix("/events") == true {
+                return (200, [:], Data(#"{"ok":true}"#.utf8))
+            }
+            stateLock.withLock {
+                if backoffDeferEnteredAt == nil { backoffDeferEnteredAt = ContinuousClock.now }
+            }
+            throw URLError(.timedOut)
+        }
+        defer { try? FileManager.default.removeItem(at: token2) }
+        let backoffPolicy = HelloRetryPolicy(
+            timeout: 15,
+            heartbeatInterval: .milliseconds(5),
+            maxConsecutiveFailures: 1,
+            initialBackoff: .seconds(4),
+            maxBackoff: .seconds(4),
+            playbackDeferCap: .milliseconds(250)
+        )
+        let backoffListener = Listener(daemon: backoffDaemon, microphonePermission: { "granted" }, player: backoffPlayer, helloPolicy: backoffPolicy)
+        try await backoffListener.playback.apply(.system(id: "cap-backoff-job", voiceId: "voice", text: "Long reply"))
+        XCTAssertTrue(backoffListener.playing)
+
+        var backoffFatalCount = 0
+        var backoffFatalAt: ContinuousClock.Instant?
+        var backoffSleeps: [Duration] = []
+        await backoffListener.runHeartbeat(sleep: { duration in
+            backoffSleeps.append(duration)
+            try await Task.sleep(for: duration)
+        }, onFatalFailure: { _ in
+            backoffFatalCount += 1
+            backoffFatalAt = ContinuousClock.now
+        })
+        let backoffStart = try XCTUnwrap(stateLock.withLock { backoffDeferEnteredAt })
+        let backoffEnd = try XCTUnwrap(backoffFatalAt)
+        let backoffElapsed = backoffStart.duration(to: backoffEnd)
+        XCTAssertEqual(backoffFatalCount, 1)
+        XCTAssertTrue(backoffListener.playing)
+        XCTAssertGreaterThanOrEqual(backoffElapsed, .milliseconds(220),
+            "clamped backoff deferral must persist until the 250 ms deadline, elapsed=\(backoffElapsed)")
+        XCTAssertLessThan(backoffElapsed, .milliseconds(500),
+            "oversized 4 s backoff must be clamped to the 250 ms deferral cap, elapsed=\(backoffElapsed)")
+        let deferredSleeps = Array(backoffSleeps.dropFirst())
+        XCTAssertGreaterThanOrEqual(deferredSleeps.count, 1)
+        XCTAssertTrue(deferredSleeps.allSatisfy { $0 <= .milliseconds(250) },
+            "deferred backoff sleep must be clamped to <= 250 ms: \(deferredSleeps)")
+        XCTAssertGreaterThanOrEqual(deferredSleeps[0], .milliseconds(150),
+            "deferred backoff sleep must consume the remaining deferral window instead of exiting immediately: \(deferredSleeps)")
+        backoffPlayer.ended?("stopped")
+        let caseBFinishDeadline = ContinuousClock.now + .seconds(2)
+        while backoffListener.playback.busy && ContinuousClock.now < caseBFinishDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(backoffListener.playback.busy)
+    }
+
+    @MainActor func testDirectivePollTimeoutDuringUnarmedActivePlaybackContinuesAndPollsAgain() async throws {
+        let player = HoldSpeechPlayer()
+        let attemptLock = NSLock()
+        var pollAttempts = 0
+        let (daemon, token) = try makeStubDaemon { request in
+            if request.url?.path.hasSuffix("/events") == true {
+                return (200, [:], Data(#"{"ok":true}"#.utf8))
+            }
+            let attempt = attemptLock.withLock { pollAttempts += 1; return pollAttempts }
+            if attempt == 1 {
+                throw URLError(.timedOut)
+            }
+            if attempt == 2 {
+                let body = #"{"revision":"rev-after-timeout","capture":false,"inputDevice":"default","roster":[],"speak":{"id":"poll-timeout-job","kind":"system","voiceId":"voice","text":"Active reply"}}"#
+                return (200, [:], Data(body.utf8))
+            }
+            throw URLError(.timedOut)
+        }
+        defer {
+            StubHTTPProtocol.lock.withLock {
+                StubHTTPProtocol.handler = nil
+                StubHTTPProtocol.delaySeconds = nil
+                StubHTTPProtocol.onStart = nil
+            }
+            try? FileManager.default.removeItem(at: token)
+        }
+        let listener = Listener(daemon: daemon, microphonePermission: { "granted" }, player: player)
+        try await listener.playback.apply(.system(id: "poll-timeout-job", voiceId: "voice", text: "Active reply"))
+        XCTAssertNil(listener.armedHold, "playback must be unarmed to exercise the playback.busy branch")
+        XCTAssertTrue(listener.playback.busy)
+
+        var revision: String? = "rev-initial"
+        let (data, http) = try await listener.nextDirective(revision: &revision, formStream: nil)
+        XCTAssertEqual(http.statusCode, 200)
+        XCTAssertEqual(attemptLock.withLock { pollAttempts }, 2,
+            "first directive poll timeout during unarmed active playback must retry and succeed on next poll")
+        let decoded = try JSONDecoder().decode(Directive.self, from: data)
+        XCTAssertEqual(decoded.revision, "rev-after-timeout")
+        XCTAssertTrue(listener.playback.busy, "active playback must remain running across directive poll timeout")
+        XCTAssertFalse(player.stopped)
+        XCTAssertNil(listener.armedHold)
+
+        // Once playback finishes and the listener is unarmed and idle, a directive poll timeout propagates.
+        player.ended?("finished")
+        let finishDeadline = ContinuousClock.now + .seconds(2)
+        while listener.playback.busy && ContinuousClock.now < finishDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(listener.playback.busy)
+        do {
+            _ = try await listener.nextDirective(revision: &revision, formStream: nil)
+            XCTFail("directive poll timeout while unarmed and idle must propagate")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .timedOut)
+        }
+        XCTAssertEqual(attemptLock.withLock { pollAttempts }, 3)
+    }
+
+    func testSpeechBoundaryRetriesTransientFailuresBeforeLoggingDiagnostic() async throws {
+        let diag = LockedDiagnostics()
+        let attemptLock = NSLock()
+        var attempts = 0
+        let (daemon, token) = try makeStubDaemon(logDiagnostic: { line in
+            diag.append(line)
+        }) { _ in
+            let current = attemptLock.withLock { attempts += 1; return attempts }
+            if current == 1 { throw URLError(.timedOut) }
+            if current == 2 { return (503, [:], Data()) }
+            return (200, ["x-voice-dictation": "1"], Data(#"{"accepted":true}"#.utf8))
+        }
+        defer {
+            StubHTTPProtocol.lock.withLock { StubHTTPProtocol.handler = nil; StubHTTPProtocol.delaySeconds = nil }
+            try? FileManager.default.removeItem(at: token)
+        }
+        let recovered = await daemon.sendSpeech(Daemon.SpeechKey(revision: "rev-1", onset: 42), phase: "start")
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(attemptLock.withLock { attempts }, 3)
+        XCTAssertTrue(diag.snapshot.isEmpty, "recovered transient boundary failures must not log errors")
+
+        // When all retries fail, log the diagnostic exactly once.
+        var failAttempts = 0
+        StubHTTPProtocol.lock.withLock {
+            StubHTTPProtocol.handler = { _ in
+                attemptLock.withLock { failAttempts += 1 }
+                return (503, [:], Data())
+            }
+        }
+        let exhausted = await daemon.sendSpeech(Daemon.SpeechKey(revision: "rev-2", onset: 99), phase: "finish")
+        XCTAssertFalse(exhausted)
+        XCTAssertEqual(attemptLock.withLock { failAttempts }, 4, "1 initial attempt plus 3 retries")
+        XCTAssertEqual(diag.snapshot, ["Voice listener could not report a speech boundary."])
+    }
+
+    func testSpeechBoundaryCancellationDuringBackoffAndNonRetryableRejection() async throws {
+        let diag = LockedDiagnostics()
+        let attemptLock = NSLock()
+        var cancelAttempts = 0
+        let (cancelDaemon, token1) = try makeStubDaemon(
+            speechBoundaryRetryDelays: [.seconds(5), .seconds(5)],
+            logDiagnostic: { line in diag.append(line) }
+        ) { _ in
+            attemptLock.withLock { cancelAttempts += 1 }
+            return (503, [:], Data())
+        }
+        defer {
+            StubHTTPProtocol.lock.withLock { StubHTTPProtocol.handler = nil; StubHTTPProtocol.delaySeconds = nil }
+            try? FileManager.default.removeItem(at: token1)
+        }
+        let task = Task {
+            await cancelDaemon.sendSpeech(Daemon.SpeechKey(revision: "rev-cancel", onset: 100), phase: "start")
+        }
+        let waitDeadline = ContinuousClock.now + .seconds(2)
+        while attemptLock.withLock({ cancelAttempts }) == 0 && ContinuousClock.now < waitDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(attemptLock.withLock { cancelAttempts }, 1)
+        task.cancel()
+        let cancelledResult = await task.value
+        XCTAssertFalse(cancelledResult)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(attemptLock.withLock { cancelAttempts }, 1, "cancelled boundary must not make further requests")
+        XCTAssertTrue(diag.snapshot.isEmpty, "cancelled boundary must not log a diagnostic")
+
+        // Non-retryable HTTP 401 stops on the first attempt and logs one diagnostic.
+        var rejectedAttempts = 0
+        let (rejectDaemon, token2) = try makeStubDaemon(
+            speechBoundaryRetryDelays: [.milliseconds(5), .milliseconds(5)],
+            logDiagnostic: { line in diag.append(line) }
+        ) { _ in
+            attemptLock.withLock { rejectedAttempts += 1 }
+            return (401, [:], Data())
+        }
+        defer { try? FileManager.default.removeItem(at: token2) }
+        let rejected = await rejectDaemon.sendSpeech(Daemon.SpeechKey(revision: "rev-401", onset: 200), phase: "finish")
+        XCTAssertFalse(rejected)
+        XCTAssertEqual(attemptLock.withLock { rejectedAttempts }, 1, "HTTP 401 must not retry")
+        XCTAssertEqual(diag.snapshot, ["Voice listener could not report a speech boundary."])
+    }
+
+    @MainActor func testStartupHelloRetriesTransientFailuresAndRejectsNonRetryableErrors() async throws {
+        let stateLock = NSLock()
+        var attempts = 0
+        let (daemon, token) = try makeStubDaemon { _ in
+            let current = stateLock.withLock { attempts += 1; return attempts }
+            if current == 1 { throw URLError(.timedOut) }
+            if current == 2 { return (503, [:], Data()) }
+            return (200, [:], Data(#"{"accepted":true,"protocol":"4.5"}"#.utf8))
+        }
+        defer {
+            StubHTTPProtocol.lock.withLock { StubHTTPProtocol.handler = nil; StubHTTPProtocol.delaySeconds = nil }
+            try? FileManager.default.removeItem(at: token)
+        }
+        let policy = HelloRetryPolicy(
+            timeout: 15,
+            heartbeatInterval: .milliseconds(5),
+            maxConsecutiveFailures: 4,
+            initialBackoff: .milliseconds(10),
+            maxBackoff: .milliseconds(30),
+            playbackDeferCap: .seconds(5)
+        )
+        let listener = Listener(daemon: daemon, microphonePermission: { "granted" }, helloPolicy: policy)
+        var recordedSleeps: [Duration] = []
+        try await listener.helloWithRetry(sleep: { duration in
+            recordedSleeps.append(duration)
+        })
+        XCTAssertEqual(stateLock.withLock { attempts }, 3, "initial hello must recover after transient timeout and HTTP 503")
+        XCTAssertEqual(recordedSleeps, [.milliseconds(10), .milliseconds(20)], "startup retries must use exponential backoff")
+
+        // Persistent transient failures exhaust at maxConsecutiveFailures with capped backoff and throw.
+        var failAttempts = 0
+        StubHTTPProtocol.lock.withLock {
+            StubHTTPProtocol.handler = { _ in
+                stateLock.withLock { failAttempts += 1 }
+                return (503, [:], Data())
+            }
+        }
+        var exhaustedSleeps: [Duration] = []
+        do {
+            try await listener.helloWithRetry(sleep: { duration in
+                exhaustedSleeps.append(duration)
+            })
+            XCTFail("persistent transient startup hello failures must eventually throw")
+        } catch Daemon.ServiceError.http(503) {
+            // Expected terminal error after maxConsecutiveFailures attempts.
+        }
+        XCTAssertEqual(stateLock.withLock { failAttempts }, 4)
+        XCTAssertEqual(exhaustedSleeps, [.milliseconds(10), .milliseconds(20), .milliseconds(30)])
+
+        // Non-retryable rejections (HTTP 401 and 409) propagate immediately on the first attempt.
+        for status in [401, 409] {
+            var rejectedAttempts = 0
+            StubHTTPProtocol.lock.withLock {
+                StubHTTPProtocol.handler = { _ in
+                    stateLock.withLock { rejectedAttempts += 1 }
+                    return (status, [:], Data())
+                }
+            }
+            var rejectedSleeps: [Duration] = []
+            do {
+                try await listener.helloWithRetry(sleep: { duration in
+                    rejectedSleeps.append(duration)
+                })
+                XCTFail("HTTP \(status) must fail startup hello immediately")
+            } catch Daemon.ServiceError.http(let code) {
+                XCTAssertEqual(code, status)
+            }
+            XCTAssertEqual(stateLock.withLock { rejectedAttempts }, 1, "HTTP \(status) must not retry")
+            XCTAssertTrue(rejectedSleeps.isEmpty, "HTTP \(status) must not sleep before failing")
+        }
+
+        // Cancellation during backoff exits immediately without issuing further startup requests.
+        var cancelAttempts = 0
+        StubHTTPProtocol.lock.withLock {
+            StubHTTPProtocol.handler = { _ in
+                stateLock.withLock { cancelAttempts += 1 }
+                return (503, [:], Data())
+            }
+        }
+        let cancelTask = Task { @MainActor in
+            try await listener.helloWithRetry(sleep: { _ in
+                try await Task.sleep(for: .seconds(5))
+            })
+        }
+        let waitDeadline = ContinuousClock.now + .seconds(2)
+        while stateLock.withLock({ cancelAttempts }) == 0 && ContinuousClock.now < waitDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(stateLock.withLock { cancelAttempts }, 1)
+        cancelTask.cancel()
+        do {
+            try await cancelTask.value
+            XCTFail("cancelled startup hello must throw CancellationError")
+        } catch where Daemon.isCancellation(error) {
+            // Expected cancellation.
+        }
+        XCTAssertEqual(stateLock.withLock { cancelAttempts }, 1, "cancelled startup hello must not retry")
+    }
+
+    private func makeDirectiveResponse(_ headers: [String: String] = [:]) -> HTTPURLResponse {
+        HTTPURLResponse(
+            url: URL(string: "http://127.0.0.1/voice/listener/directive")!,
+            statusCode: 200,
+            httpVersion: nil,
+            headerFields: headers
+        )!
+    }
+
+    private func decodeDirective(_ json: String) throws -> Directive {
+        try JSONDecoder().decode(Directive.self, from: Data(json.utf8))
+    }
+
+    @MainActor private func makeOfflineMicrophone(
+        held: Bool,
+        delay: Int,
+        limit: CaptureLimit,
+        conversation: ConversationDirective?,
+        onSpeechStart: @escaping (Int64) -> Void,
+        onSegmentDropped: @escaping SegmentDropped,
+        onStopped: @escaping @MainActor (Microphone) -> Void
+    ) throws -> Microphone {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+        let engine = TapFixtureEngine()
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024)
+        XCTAssertTrue(engine.inputNode.setManualRenderingInputPCMFormat(format) { _ in nil })
+        engine.connect(engine.inputNode, to: engine.mainMixerNode, format: format)
+        return try Microphone(
+            selection: "system-default", held: held, endOfSpeechMs: delay, limit: limit,
+            conversation: conversation, devices: [], engine: engine,
+            onSpeechStart: onSpeechStart, onSegmentDropped: onSegmentDropped, onStopped: onStopped
+        )
+    }
+
+    @MainActor func testDirectPipeHoldReopensAfterPrePlaybackSpeakerRevocationWithoutOverlappingPlayback() async throws {
+        let player = HoldSpeechPlayer()
+        let requestLock = NSLock()
+        var drops: [[String: Any]] = []
+        let (daemon, token) = try makeStubDaemon(speechInstance: "shell_test-instance") { request in
+            if request.url?.path.hasSuffix("/dropped") == true {
+                var body = request.httpBody ?? Data()
+                if let stream = request.httpBodyStream {
+                    stream.open()
+                    defer { stream.close() }
+                    var buf = [UInt8](repeating: 0, count: 1024)
+                    while true {
+                        let n = stream.read(&buf, maxLength: buf.count)
+                        guard n > 0 else { break }
+                        body.append(contentsOf: buf.prefix(n))
+                    }
+                }
+                if let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] {
+                    requestLock.withLock { drops.append(json) }
+                }
+            }
+            return (200, [:], Data(#"{"ok":true,"accepted":true}"#.utf8))
+        }
+        defer {
+            StubHTTPProtocol.lock.withLock { StubHTTPProtocol.handler = nil }
+            try? FileManager.default.removeItem(at: token)
+        }
+
+        var openedCount = 0
+        var logs: [(event: String, reason: String, revision: String?)] = []
+        let listener = Listener(
+            daemon: daemon,
+            microphonePermission: { "granted" },
+            player: player,
+            holdPipeEnabled: true,
+            assumeRecognizerReady: true,
+            openInput: { _, held, delay, limit, conversation, start, drop, stop in
+                openedCount += 1
+                return try self.makeOfflineMicrophone(
+                    held: held, delay: delay, limit: limit, conversation: conversation,
+                    onSpeechStart: start, onSegmentDropped: drop, onStopped: stop
+                )
+            }
+        )
+        listener.logDictationEvent = { event, reason, revision, _, _, _ in
+            logs.append((event, reason, revision))
+        }
+        defer { listener.close() }
+
+        let session = UUID().uuidString
+        let grant1 = UUID().uuidString
+        let grant2 = UUID().uuidString
+        var revision: String?
+        var formStream: String?
+
+        // 1) Arm direct hold grant1.
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-armed-1","capture":false,"inputDevice":"built-in","roster":[],"localHold":{"session":"\#(session)","grant":"\#(grant1)"}}"#),
+            http: makeDirectiveResponse(),
+            revision: &revision,
+            formStream: &formStream
+        )
+        XCTAssertEqual(listener.armedHold?.grant, grant1)
+
+        // 2) Key-down arrives over pipe and opens mic locally before shell-report/dictation reaches daemon.
+        let press = hostTimeUs() - 10_000
+        listener.handle(HoldEdge(action: .start, session: session, press: press, release: nil))
+        XCTAssertEqual(openedCount, 1)
+        XCTAssertEqual(listener.current?.revision, "\(grant1):\(press)")
+        XCTAssertTrue(listener.current?.mic?.isRunning == true)
+
+        // 3) Pre-playback speaker revocation arrives while capturePausePending withholds `speak: null`.
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-pause","capture":false,"inputDevice":"built-in","roster":[]}"#),
+            http: makeDirectiveResponse(["x-voice-revoke-reason": "speaker"]),
+            revision: &revision,
+            formStream: &formStream
+        )
+        XCTAssertNil(listener.armedHold, "localHold must be disarmed before speaker playback")
+        XCTAssertNil(listener.current, "mic must be closed before speaker playback")
+        XCTAssertTrue(logs.contains { $0.event == "hold-cancelled" && $0.reason == "speech-to-play" && $0.revision == "\(grant1):\(press)" },
+            "speaker revoke-reason header must map to speech-to-play, got \(logs)")
+        XCTAssertFalse(logs.contains { $0.reason == "directive-change" },
+            "speaker revocation must not log directive-change: \(logs)")
+
+        // 4) Reply starts playing, then stops after late shell-report interrupts it. Mic stays closed throughout playback.
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-speak","capture":false,"inputDevice":"built-in","roster":[],"speak":{"id":"reply-1","kind":"system","voiceId":"v","text":"Hello"}}"#),
+            http: makeDirectiveResponse(["x-voice-revoke-reason": "speaker"]),
+            revision: &revision,
+            formStream: &formStream
+        )
+        XCTAssertTrue(listener.playing)
+        XCTAssertNil(listener.current, "capture must never overlap active speaker playback")
+        XCTAssertEqual(openedCount, 1)
+
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-stop","capture":false,"inputDevice":"built-in","roster":[],"speak":{"id":"reply-1","stop":true}}"#),
+            http: makeDirectiveResponse(["x-voice-revoke-reason": "speaker"]),
+            revision: &revision,
+            formStream: &formStream
+        )
+        let stopDeadline = ContinuousClock.now + .seconds(2)
+        while listener.playing && ContinuousClock.now < stopDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(listener.playing)
+        XCTAssertNil(listener.current)
+
+        // 5) Daemon re-arms with replacement grant2 for the interrupted press -> listener reopens mic cleanly without .stalePress.
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-armed-2","capture":false,"inputDevice":"built-in","roster":[],"localHold":{"session":"\#(session)","grant":"\#(grant2)"}}"#),
+            http: makeDirectiveResponse(),
+            revision: &revision,
+            formStream: &formStream
+        )
+        XCTAssertEqual(listener.armedHold?.grant, grant2)
+        XCTAssertEqual(openedCount, 2, "promoted hold must reopen once the interrupted reply stops and re-arms")
+        XCTAssertEqual(listener.current?.revision, "\(grant2):\(press)")
+        XCTAssertTrue(listener.current?.mic?.isRunning == true)
+        XCTAssertFalse(logs.contains { $0.reason == "stale-press" }, "reopened press must not be rejected as stale-press")
+
+        // 6) Releasing the held key ends the reopened capture cleanly under grant2:press.
+        let release = hostTimeUs()
+        listener.handle(HoldEdge(action: .release, session: session, press: press, release: release))
+        XCTAssertNil(listener.current)
+        XCTAssertEqual(requestLock.withLock { drops.count }, 0)
+
+        // 7) If a promoted hold is released BEFORE re-arming, it does not reopen when grant3 arrives.
+        let grant3 = UUID().uuidString
+        let press2 = hostTimeUs()
+        listener.handle(HoldEdge(action: .start, session: session, press: press2, release: nil))
+        XCTAssertEqual(openedCount, 3)
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-pause-2","capture":false,"inputDevice":"built-in","roster":[]}"#),
+            http: makeDirectiveResponse(["x-voice-revoke-reason": "speaker"]),
+            revision: &revision,
+            formStream: &formStream
+        )
+        XCTAssertNil(listener.current)
+        listener.handle(HoldEdge(action: .release, session: session, press: press2, release: hostTimeUs()))
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-armed-3","capture":false,"inputDevice":"built-in","roster":[],"localHold":{"session":"\#(session)","grant":"\#(grant3)"}}"#),
+            http: makeDirectiveResponse(),
+            revision: &revision,
+            formStream: &formStream
+        )
+        XCTAssertEqual(openedCount, 3, "a promoted hold released before re-arming must not reopen")
+        XCTAssertNil(listener.current)
+
+        // 8) A promoted hold cancelled over the pipe before re-arming is cleared and never reopens,
+        //    and an unrelated stale press (older than latestPress) is still rejected as stale-press.
+        let grant4 = UUID().uuidString
+        let press3 = hostTimeUs()
+        listener.handle(HoldEdge(action: .start, session: session, press: press3, release: nil))
+        XCTAssertEqual(openedCount, 4)
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-pause-3","capture":false,"inputDevice":"built-in","roster":[]}"#),
+            http: makeDirectiveResponse(["x-voice-revoke-reason": "speaker"]),
+            revision: &revision,
+            formStream: &formStream
+        )
+        XCTAssertNil(listener.current)
+        listener.handle(HoldEdge(action: .cancel, session: session, press: press3, release: nil))
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-armed-4","capture":false,"inputDevice":"built-in","roster":[],"localHold":{"session":"\#(session)","grant":"\#(grant4)"}}"#),
+            http: makeDirectiveResponse(),
+            revision: &revision,
+            formStream: &formStream
+        )
+        XCTAssertEqual(openedCount, 4, "a promoted hold cancelled before re-arming must not reopen")
+        XCTAssertNil(listener.current)
+
+        let stalePress = press3 - 5_000
+        listener.handle(HoldEdge(action: .start, session: session, press: stalePress, release: nil))
+        XCTAssertEqual(openedCount, 4, "unrelated stale press must not open capture")
+        XCTAssertNil(listener.current)
+        XCTAssertTrue(logs.contains { $0.event == "press-ignored" && $0.reason == "stale-press" && $0.revision == "\(grant4):\(stalePress)" },
+            "unrelated stale press must still be rejected as stale-press: \(logs)")
+
+        listener.close()
+        await daemon.drainDictationReports()
+        await daemon.drainSpeechFinishes()
+    }
+
+    @MainActor func testSpeakerRevokeReasonMapsToSpeechToPlayAndGrantMapsToDirectiveChange() async throws {
+        let (daemon, token) = try makeStubDaemon { _ in
+            return (200, [:], Data(#"{"accepted":true}"#.utf8))
+        }
+        defer {
+            StubHTTPProtocol.lock.withLock { StubHTTPProtocol.handler = nil }
+            try? FileManager.default.removeItem(at: token)
+        }
+
+        var logs: [(event: String, reason: String, revision: String?)] = []
+        let listener = Listener(
+            daemon: daemon,
+            microphonePermission: { "granted" },
+            holdPipeEnabled: true,
+            assumeRecognizerReady: true,
+            openInput: { _, held, delay, limit, conversation, start, drop, stop in
+                try self.makeOfflineMicrophone(
+                    held: held, delay: delay, limit: limit, conversation: conversation,
+                    onSpeechStart: start, onSegmentDropped: drop, onStopped: stop
+                )
+            }
+        )
+        listener.logDictationEvent = { event, reason, revision, _, _, _ in
+            logs.append((event, reason, revision))
+        }
+        defer { listener.close() }
+
+        let session = UUID().uuidString
+        let grant = UUID().uuidString
+        var revision: String?
+        var formStream: String?
+
+        // Case A: Direct hold that already heard speech receives x-voice-revoke-reason: speaker -> hold-ended reason=speech-to-play.
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-1","capture":false,"inputDevice":"built-in","roster":[],"localHold":{"session":"\#(session)","grant":"\#(grant)"}}"#),
+            http: makeDirectiveResponse(),
+            revision: &revision,
+            formStream: &formStream
+        )
+        let press1 = hostTimeUs() - 5_000
+        listener.handle(HoldEdge(action: .start, session: session, press: press1, release: nil))
+        listener.current?.speechHeard.set()
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-2","capture":false,"inputDevice":"built-in","roster":[]}"#),
+            http: makeDirectiveResponse(["x-voice-revoke-reason": "speaker"]),
+            revision: &revision,
+            formStream: &formStream
+        )
+        XCTAssertTrue(logs.contains { $0.event == "hold-ended" && $0.reason == "speech-to-play" && $0.revision == "\(grant):\(press1)" },
+            "speaker revoke header on hold with speech must log hold-ended reason=speech-to-play: \(logs)")
+
+        // Case B: Non-speaker revocation (x-voice-revoke-reason: grant) logs directive-change and does not promote.
+        let grant2 = UUID().uuidString
+        let grant3 = UUID().uuidString
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-3","capture":false,"inputDevice":"built-in","roster":[],"localHold":{"session":"\#(session)","grant":"\#(grant2)"}}"#),
+            http: makeDirectiveResponse(),
+            revision: &revision,
+            formStream: &formStream
+        )
+        let press2 = hostTimeUs()
+        listener.handle(HoldEdge(action: .start, session: session, press: press2, release: nil))
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-4","capture":false,"inputDevice":"built-in","roster":[]}"#),
+            http: makeDirectiveResponse(["x-voice-revoke-reason": "grant"]),
+            revision: &revision,
+            formStream: &formStream
+        )
+        XCTAssertTrue(logs.contains { $0.event == "hold-cancelled" && $0.reason == "directive-change" && $0.revision == "\(grant2):\(press2)" },
+            "grant revoke header must map to directive-change: \(logs)")
+        // Re-arming after a non-speaker revocation must NOT reopen the cancelled press.
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-5","capture":false,"inputDevice":"built-in","roster":[],"localHold":{"session":"\#(session)","grant":"\#(grant3)"}}"#),
+            http: makeDirectiveResponse(),
+            revision: &revision,
+            formStream: &formStream
+        )
+        XCTAssertNil(listener.current, "non-speaker grant revocation must not promote or reopen the old press")
+        listener.close()
+        await daemon.drainDictationReports()
+        await daemon.drainSpeechFinishes()
+    }
+
+    @MainActor func testReportDictationRetriesFailedPostsAndUpdatesReportedOnlyOnSuccess() async throws {
+        let stateLock = NSLock()
+        var attempts = 0
+        var mode = "fail-twice-then-succeed"
+        var receivedOpen: [Int] = []
+        let diag = LockedDiagnostics()
+
+        let (daemon, token) = try makeStubDaemon(
+            dictationRetryDelays: [.milliseconds(10), .milliseconds(10)],
+            logDiagnostic: { diag.append($0) }
+        ) { request in
+            guard request.url?.path.hasSuffix("/dictation") == true else {
+                return (200, [:], Data(#"{"accepted":true}"#.utf8))
+            }
+            var body = request.httpBody ?? Data()
+            if let stream = request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var buf = [UInt8](repeating: 0, count: 1024)
+                while true {
+                    let n = stream.read(&buf, maxLength: buf.count)
+                    guard n > 0 else { break }
+                    body.append(contentsOf: buf.prefix(n))
+                }
+            }
+            let openVal = ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])?["open"] as? Int ?? -1
+            let (attempt, currentMode) = stateLock.withLock { () -> (Int, String) in
+                attempts += 1
+                receivedOpen.append(openVal)
+                return (attempts, mode)
+            }
+            switch currentMode {
+            case "fail-twice-then-succeed":
+                if attempt <= 2 { return (503, [:], Data()) }
+                return (200, [:], Data(#"{"accepted":true}"#.utf8))
+            case "always-fail":
+                throw URLError(.timedOut)
+            default:
+                return (200, [:], Data(#"{"accepted":true}"#.utf8))
+            }
+        }
+        defer {
+            StubHTTPProtocol.lock.withLock { StubHTTPProtocol.handler = nil }
+            try? FileManager.default.removeItem(at: token)
+        }
+
+        let listener = Listener(daemon: daemon, microphonePermission: { "granted" })
+
+        // 1) Transient 503 failures retry with bounded backoff; `reported.held` flips true ONLY after HTTP 200.
+        let batch1 = Capture("g:1", daemon: daemon, direct: true, held: true)
+        batch1.mic = try makeOfflineMicrophone(held: true, delay: 800, limit: .oneMinute, conversation: nil,
+                                               onSpeechStart: { _ in }, onSegmentDropped: { _, _ in }, onStopped: { _ in })
+        listener.current = batch1
+        XCTAssertFalse(listener.reported.held, "reported.held must not flip before HTTP POST succeeds")
+        let retryDeadline = ContinuousClock.now + .seconds(2)
+        while !listener.reported.held && ContinuousClock.now < retryDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(listener.reported.held, "reported.held must flip true once retry succeeds")
+        XCTAssertEqual(stateLock.withLock { attempts }, 3, "two 503 failures + one successful retry")
+        XCTAssertTrue(diag.snapshot.isEmpty, "recovered retry must not log a failure diagnostic")
+
+        // Close batch1 so reported.held returns to false cleanly.
+        batch1.cancel()
+        listener.current = nil
+        let closeDeadline = ContinuousClock.now + .seconds(2)
+        while listener.reported.held && ContinuousClock.now < closeDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(listener.reported.held)
+
+        // 2) When all bounded retries fail, `reported.held` stays false so a subsequent check retries cleanly.
+        stateLock.withLock {
+            mode = "always-fail"
+            attempts = 0
+        }
+        let batch2 = Capture("g:2", daemon: daemon, direct: true, held: true)
+        batch2.mic = try makeOfflineMicrophone(held: true, delay: 800, limit: .oneMinute, conversation: nil,
+                                               onSpeechStart: { _ in }, onSegmentDropped: { _, _ in }, onStopped: { _ in })
+        listener.current = batch2
+        let exhaustDeadline = ContinuousClock.now + .seconds(2)
+        while diag.snapshot.isEmpty && ContinuousClock.now < exhaustDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(stateLock.withLock { attempts }, 3, "initial attempt + 2 retries")
+        XCTAssertFalse(listener.reported.held, "exhausted POST failure must keep reported.held false")
+
+        // Once the daemon recovers, a subsequent dictationChanged() retries because reported.held is still false.
+        stateLock.withLock {
+            mode = "succeed"
+            attempts = 0
+        }
+        listener.dictationChanged()
+        let recoverDeadline = ContinuousClock.now + .seconds(2)
+        while !listener.reported.held && ContinuousClock.now < recoverDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(listener.reported.held, "subsequent check must retry and confirm once daemon recovers")
+        XCTAssertEqual(stateLock.withLock { attempts }, 1)
+        batch2.cancel()
+        listener.current = nil
+        await daemon.drainDictationReports()
+        await daemon.drainSpeechFinishes()
+    }
+
+    @MainActor func testDirectHoldThatHeardSpeechDoesNotReopenAsPartialTailOnSpeakerRevocation() async throws {
+        let player = HoldSpeechPlayer()
+        let requestLock = NSLock()
+        var droppedRequests: [[String: Any]] = []
+        let (daemon, token) = try makeStubDaemon(speechInstance: "shell_test-instance") { request in
+            if request.url?.path.hasSuffix("/dropped") == true {
+                var body = request.httpBody ?? Data()
+                if let stream = request.httpBodyStream {
+                    stream.open()
+                    defer { stream.close() }
+                    var buf = [UInt8](repeating: 0, count: 1024)
+                    while true {
+                        let n = stream.read(&buf, maxLength: buf.count)
+                        guard n > 0 else { break }
+                        body.append(contentsOf: buf.prefix(n))
+                    }
+                }
+                if let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] {
+                    requestLock.withLock { droppedRequests.append(json) }
+                }
+            }
+            return (200, [:], Data(#"{"ok":true,"accepted":true}"#.utf8))
+        }
+        defer {
+            StubHTTPProtocol.lock.withLock { StubHTTPProtocol.handler = nil }
+            try? FileManager.default.removeItem(at: token)
+        }
+
+        var openedCount = 0
+        var logs: [(event: String, reason: String, revision: String?)] = []
+        let listener = Listener(
+            daemon: daemon,
+            microphonePermission: { "granted" },
+            player: player,
+            holdPipeEnabled: true,
+            assumeRecognizerReady: true,
+            openInput: { _, held, delay, limit, conversation, start, drop, stop in
+                openedCount += 1
+                return try self.makeOfflineMicrophone(
+                    held: held, delay: delay, limit: limit, conversation: conversation,
+                    onSpeechStart: start, onSegmentDropped: drop, onStopped: stop
+                )
+            }
+        )
+        listener.logDictationEvent = { event, reason, revision, _, _, _ in
+            logs.append((event, reason, revision))
+        }
+
+        let session = UUID().uuidString
+        let grant1 = UUID().uuidString
+        let grant2 = UUID().uuidString
+        let grant3 = UUID().uuidString
+        var revision: String?
+        var formStream: String?
+
+        // 1) Active direct hold that already heard speech is revoked by speaker -> ends the hold
+        //    under grant1 (so the daemon keeps those words in Recently heard) and must NOT reopen
+        //    the same press under grant2, which could otherwise deliver only the tail fragment.
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-1","capture":false,"inputDevice":"built-in","roster":[],"localHold":{"session":"\#(session)","grant":"\#(grant1)"}}"#),
+            http: makeDirectiveResponse(),
+            revision: &revision,
+            formStream: &formStream
+        )
+        let press1 = hostTimeUs() - 10_000
+        listener.handle(HoldEdge(action: .start, session: session, press: press1, release: nil))
+        listener.current?.speechHeard.set()
+        XCTAssertEqual(openedCount, 1)
+
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-pause-1","capture":false,"inputDevice":"built-in","roster":[]}"#),
+            http: makeDirectiveResponse(["x-voice-revoke-reason": "speaker"]),
+            revision: &revision,
+            formStream: &formStream
+        )
+        XCTAssertNil(listener.current)
+        XCTAssertTrue(logs.contains { $0.event == "hold-ended" && $0.reason == "speech-to-play" && $0.revision == "\(grant1):\(press1)" },
+            "active hold with speech must log hold-ended reason=speech-to-play: \(logs)")
+
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-speak-1","capture":false,"inputDevice":"built-in","roster":[],"speak":{"id":"reply-s1","kind":"system","voiceId":"v","text":"Hello"}}"#),
+            http: makeDirectiveResponse(["x-voice-revoke-reason": "speaker"]),
+            revision: &revision,
+            formStream: &formStream
+        )
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-stop-1","capture":false,"inputDevice":"built-in","roster":[],"speak":{"id":"reply-s1","stop":true}}"#),
+            http: makeDirectiveResponse(["x-voice-revoke-reason": "speaker"]),
+            revision: &revision,
+            formStream: &formStream
+        )
+        let stopDeadline = ContinuousClock.now + .seconds(2)
+        while listener.playing && ContinuousClock.now < stopDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-arm-2","capture":false,"inputDevice":"built-in","roster":[],"localHold":{"session":"\#(session)","grant":"\#(grant2)"}}"#),
+            http: makeDirectiveResponse(),
+            revision: &revision,
+            formStream: &formStream
+        )
+        XCTAssertEqual(openedCount, 1, "direct hold that already heard speech must not reopen as a partial tail")
+        XCTAssertNil(listener.current)
+        listener.handle(HoldEdge(action: .release, session: session, press: press1, release: hostTimeUs()))
+        XCTAssertNil(listener.current)
+
+        // 2) Releasing the key before grant3 arms also skips any duplicate drop notice.
+        let press2 = hostTimeUs()
+        listener.handle(HoldEdge(action: .start, session: session, press: press2, release: nil))
+        listener.current?.speechHeard.set()
+        XCTAssertEqual(openedCount, 2)
+
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-pause-2","capture":false,"inputDevice":"built-in","roster":[]}"#),
+            http: makeDirectiveResponse(["x-voice-revoke-reason": "speaker"]),
+            revision: &revision,
+            formStream: &formStream
+        )
+        XCTAssertNil(listener.current)
+        listener.handle(HoldEdge(action: .release, session: session, press: press2, release: hostTimeUs()))
+
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-arm-3","capture":false,"inputDevice":"built-in","roster":[],"localHold":{"session":"\#(session)","grant":"\#(grant3)"}}"#),
+            http: makeDirectiveResponse(),
+            revision: &revision,
+            formStream: &formStream
+        )
+        XCTAssertEqual(openedCount, 2, "early key-up after hold-ended must not reopen")
+        XCTAssertNil(listener.current)
+        XCTAssertFalse(logs.contains { $0.event == "press-ignored" },
+            "early key-up after hold-ended must not emit a duplicate press-ignored log: \(logs)")
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(requestLock.withLock { droppedRequests.count }, 0,
+            "early key-up after hold-ended must not post a duplicate /dropped notice")
+
+        listener.close()
+        await daemon.drainDictationReports()
+        await daemon.drainSpeechFinishes()
+    }
+
+    @MainActor func testReportDictationNonRetryableSupersededRetryAndNoDuplicateAcrossDraining() async throws {
+        let stateLock = NSLock()
+        var sent: [(open: Int, seq: Int)] = []
+        var statusForOpen1 = 400
+        let diag = LockedDiagnostics()
+
+        let (daemon, token) = try makeStubDaemon(
+            dictationRetryDelays: [.seconds(5), .seconds(5)],
+            logDiagnostic: { diag.append($0) }
+        ) { request in
+            guard request.url?.path.hasSuffix("/dictation") == true else {
+                return (200, [:], Data(#"{"accepted":true}"#.utf8))
+            }
+            var body = request.httpBody ?? Data()
+            if let stream = request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var buf = [UInt8](repeating: 0, count: 1024)
+                while true {
+                    let n = stream.read(&buf, maxLength: buf.count)
+                    guard n > 0 else { break }
+                    body.append(contentsOf: buf.prefix(n))
+                }
+            }
+            let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+            let openVal = json["open"] as? Int ?? -1
+            let seqVal = json["seq"] as? Int ?? -1
+            let status = stateLock.withLock { () -> Int in
+                sent.append((open: openVal, seq: seqVal))
+                return openVal > 0 ? statusForOpen1 : 200
+            }
+            return (status, [:], Data(#"{"accepted":true}"#.utf8))
+        }
+        defer {
+            StubHTTPProtocol.lock.withLock { StubHTTPProtocol.handler = nil }
+            try? FileManager.default.removeItem(at: token)
+        }
+
+        let listener = Listener(
+            daemon: daemon,
+            microphonePermission: { "granted" },
+            holdPipeEnabled: true,
+            assumeRecognizerReady: true,
+            openInput: { _, held, delay, limit, conversation, start, drop, stop in
+                try self.makeOfflineMicrophone(
+                    held: held, delay: delay, limit: limit, conversation: conversation,
+                    onSpeechStart: start, onSegmentDropped: drop, onStopped: stop
+                )
+            }
+        )
+
+        // 1) Non-retryable HTTP 400 fails immediately on attempt 1 without waiting on the 5 s backoff.
+        let batch1 = Capture("g:1", daemon: daemon, direct: true, held: true)
+        batch1.mic = try makeOfflineMicrophone(held: true, delay: 800, limit: .oneMinute, conversation: nil,
+                                               onSpeechStart: { _ in }, onSegmentDropped: { _, _ in }, onStopped: { _ in })
+        let nonRetryStart = ContinuousClock.now
+        listener.current = batch1
+        await daemon.drainDictationReports()
+        XCTAssertLessThan(nonRetryStart.duration(to: ContinuousClock.now), .seconds(2),
+            "HTTP 400 must break immediately without sleeping on retry backoff")
+        XCTAssertEqual(stateLock.withLock { sent.count }, 1, "HTTP 400 must not retry")
+        XCTAssertFalse(listener.reported.held, "failed non-retryable POST must leave reported.held false")
+        XCTAssertEqual(diag.snapshot.count, 1)
+        batch1.cancel()
+        listener.current = nil
+        await daemon.drainDictationReports()
+
+        // 2) A newer seq cancels a superseded in-flight retry backoff immediately and delivers open=0.
+        stateLock.withLock {
+            sent.removeAll()
+            statusForOpen1 = 503
+        }
+        diag.reset()
+        let batch2 = Capture("g:2", daemon: daemon, direct: true, held: true)
+        batch2.mic = try makeOfflineMicrophone(held: true, delay: 800, limit: .oneMinute, conversation: nil,
+                                               onSpeechStart: { _ in }, onSegmentDropped: { _, _ in }, onStopped: { _ in })
+        listener.current = batch2
+        let firstAttemptDeadline = ContinuousClock.now + .seconds(2)
+        while stateLock.withLock({ sent.isEmpty }) && ContinuousClock.now < firstAttemptDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(stateLock.withLock { sent.map(\.open) }, [1], "first attempt for open=1 entered 5 s retry backoff")
+
+        let supersedeStart = ContinuousClock.now
+        batch2.cancel()
+        listener.current = nil
+        await daemon.drainDictationReports()
+        XCTAssertLessThan(supersedeStart.duration(to: ContinuousClock.now), .seconds(2),
+            "newer seq must cancel superseded 5 s backoff immediately")
+        let supersededSent = stateLock.withLock { sent }
+        XCTAssertEqual(supersededSent.map(\.open), [1, 0], "stale open=1 retry must not run after open=0 supersedes it")
+        XCTAssertGreaterThan(supersededSent[1].seq, supersededSent[0].seq)
+        XCTAssertFalse(listener.reported.held)
+        XCTAssertTrue(diag.snapshot.isEmpty, "superseded retry must not log a failure diagnostic")
+
+        // 3) Moving an active direct hold from `current` into `draining` (key-up via endDirectHold)
+        //    emits only a single open=1 POST (no duplicate POST across the transition).
+        stateLock.withLock {
+            sent.removeAll()
+            statusForOpen1 = 200
+        }
+        let session = UUID().uuidString
+        let grant = UUID().uuidString
+        var revision: String?
+        var formStream: String?
+        try await listener.applyDirective(
+            try decodeDirective(#"{"revision":"rev-drain","capture":false,"inputDevice":"built-in","roster":[],"localHold":{"session":"\#(session)","grant":"\#(grant)"}}"#),
+            http: makeDirectiveResponse(),
+            revision: &revision,
+            formStream: &formStream
+        )
+        let press = hostTimeUs() - 5_000
+        listener.handle(HoldEdge(action: .start, session: session, press: press, release: nil))
+        // Immediately release while open=1 POST is still in flight -> draining.append + current = nil.
+        listener.handle(HoldEdge(action: .release, session: session, press: press, release: hostTimeUs()))
+        await daemon.drainDictationReports()
+        XCTAssertEqual(stateLock.withLock { sent.map(\.open) }, [1],
+            "current-to-draining transition must not emit a duplicate open=1 dictation POST")
+        XCTAssertTrue(listener.reported.held)
+
+        listener.close()
+        await daemon.drainDictationReports()
+        await daemon.drainSpeechFinishes()
+    }
 }

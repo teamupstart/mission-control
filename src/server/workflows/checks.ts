@@ -2,7 +2,7 @@ import { runLocalInspector, type LocalInspectorInput } from "./local-inspector.t
 import type { LocalInspectorReview } from "@shared/inspector-review.ts";
 import { runCodeRabbit, type probeCodeRabbit } from "./coderabbit.ts";
 import { commandMisfitSignal } from "./command-fit.ts";
-import { WORKFLOW_COMMAND_INTERPRETERS, type CodeRabbitComparison, type CodeRabbitConfigSnapshot, type CodeRabbitReviewSummary } from "@shared/workflow.ts";
+import { DEFAULT_WORKFLOW_POLICY, WORKFLOW_COMMAND_INTERPRETERS, type CodeRabbitComparison, type CodeRabbitConfigSnapshot, type CodeRabbitReviewSummary } from "@shared/workflow.ts";
 import { resolveRepoPath } from "../repos.ts";
 import {
   WORKFLOW_EXECUTION_LIMITS,
@@ -66,6 +66,9 @@ export interface CheckRunReservation {
  */
 export interface CheckInfrastructureFailure {
   kind: "infrastructure";
+  failureKind?: "command_timeout";
+  workingSubpath?: string;
+  commandTimeoutMs?: number;
   reason: string;
   artifacts?: WorkflowCommandArtifactDescriptor[];
   review?: CodeRabbitReviewSummary;
@@ -192,14 +195,15 @@ export interface CheckRunDeps {
 }
 
 /**
- * How many check commands the daemon runs at once.
+ * How many check commands the daemon runs at once, until an operator says otherwise.
  *
  * Small on purpose, and separate from `ReviewScheduler` on purpose. That scheduler's own
  * comment defines its membership as tool-less MODEL calls with a ceiling of three; a check
  * is a build, and one three-minute test suite sharing that budget would leave a single slot
- * for every Persona review in the daemon.
+ * for every Persona review in the daemon. The operator tunes it in Settings > Workflows
+ * (`checkConcurrency`), because what a machine can build at once depends on the machine.
  */
-export const DEFAULT_CHECK_CONCURRENCY = 2;
+export const DEFAULT_CHECK_CONCURRENCY = DEFAULT_WORKFLOW_POLICY.checkConcurrency;
 
 /**
  * The check slot an attempt holds while `fn` runs, which it may give up and take back.
@@ -222,24 +226,66 @@ export interface CheckSlot {
  */
 export type CheckScheduler = <T>(fn: (slot?: CheckSlot) => Promise<T>) => Promise<T>;
 
+/**
+ * The daemon's scheduler: a `CheckScheduler` whose ceiling can change while it runs.
+ *
+ * A lowered ceiling needs nothing: checks already running keep their slots, and nothing new is
+ * admitted until the count falls below it. A raised one must reach attempts already waiting,
+ * or they would sit until some unrelated check finished. Waiters therefore re-read the ceiling
+ * once a second for as long as any exist, which covers every way it can change - the dashboard,
+ * a session, a settings restore - without each write path having to know this scheduler.
+ * `refresh` does the same read at once, for a caller that wants it sooner.
+ */
+export type LiveCheckScheduler = CheckScheduler & { refresh(): void };
+
+/** How often a waiting check looks at the ceiling again. */
+const CEILING_POLL_MS = 1_000;
+
+/** A usable ceiling, or the default for anything a bad stored value could produce. */
+function usableConcurrency(value: number): number {
+  return Number.isInteger(value) && value >= 1 ? value : DEFAULT_CHECK_CONCURRENCY;
+}
+
 export function createCheckScheduler(
-  concurrency: number = DEFAULT_CHECK_CONCURRENCY,
-): CheckScheduler {
+  concurrency: number | (() => number) = DEFAULT_CHECK_CONCURRENCY,
+): LiveCheckScheduler {
+  const limit = (): number => usableConcurrency(typeof concurrency === "function" ? concurrency() : concurrency);
   let active = 0;
   const waiting: Array<() => void> = [];
-  // The loop re-checks the count on every wake, as `createLimiter` does, so two waiters woken
-  // in one tick cannot both take one slot.
-  const take = async (): Promise<void> => {
-    while (active >= concurrency) {
-      await new Promise<void>((resolve) => waiting.push(resolve));
+  let poll: ReturnType<typeof setInterval> | null = null;
+  // A waiter is admitted by whoever frees capacity, in arrival order, and the slot is counted
+  // for it BEFORE it wakes. A woken waiter that re-checked the count on its own could lose the
+  // slot to a newcomer and rejoin the queue behind everyone who arrived after it.
+  const admit = (): void => {
+    const ceiling = limit();
+    while (waiting.length > 0 && active < ceiling) {
+      active++;
+      waiting.shift()!();
     }
-    active++;
+    if (waiting.length > 0 && !poll) {
+      // Unreferenced: a daemon that is stopping must not be held open by a queue.
+      poll = setInterval(admit, CEILING_POLL_MS);
+      poll.unref();
+    } else if (waiting.length === 0 && poll) {
+      clearInterval(poll);
+      poll = null;
+    }
+  };
+  const take = (): Promise<void> => {
+    if (waiting.length === 0 && active < limit()) {
+      active++;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      waiting.push(resolve);
+      admit();
+    });
   };
   const give = (): void => {
     active--;
-    waiting.shift()?.();
+    admit();
   };
-  return async function schedule<T>(fn: (slot?: CheckSlot) => Promise<T>): Promise<T> {
+  const schedule = async function schedule<T>(fn: (slot?: CheckSlot) => Promise<T>): Promise<T> {
     await take();
     const state: { held: boolean; taking: Promise<void> | null } = { held: true, taking: null };
     const slot: CheckSlot = {
@@ -270,6 +316,7 @@ export function createCheckScheduler(
       }
     }
   };
+  return Object.assign(schedule, { refresh: admit });
 }
 
 /** The sentence a build with no execution runtime gives, in one place so tests can name it. */
@@ -527,7 +574,9 @@ export async function runCheck(
   });
   if (result.kind === "infrastructure") {
     if (result.ranNothing) reservation?.release?.();
-    return { kind: "infrastructure", reason: result.reason, artifacts: result.artifacts };
+    return { kind: "infrastructure", reason: result.reason, artifacts: result.artifacts,
+      commandTimeoutMs: result.commandTimeoutMs, workingSubpath: resolved.workingSubpath,
+      ...(result.commandTimeoutMs ? { failureKind: "command_timeout" } : {}) };
   }
   if (result.kind === "unavailable") {
     reservation?.release?.();
@@ -542,6 +591,7 @@ export async function runCheck(
     return outcome(slot, result.status, result.note, {
       command,
       commandSource,
+      workingSubpath: resolved.workingSubpath,
       output: bounded.text,
       truncatedBytes: result.truncatedBytes + bounded.droppedBytes,
     });
@@ -557,6 +607,7 @@ export async function runCheck(
     ? outcome(slot, "passed", checkOutcomeNote(command, " passed."), {
         command,
         commandSource,
+      workingSubpath: resolved.workingSubpath,
         exitCode: 0,
         output: bounded.text,
         truncatedBytes,
@@ -567,6 +618,7 @@ export async function runCheck(
     : outcome(slot, "failed", checkOutcomeNote(command, ` exited ${result.exitCode}.`), {
         command,
         commandSource,
+      workingSubpath: resolved.workingSubpath,
         // Truncated output came from a command that ran: a launcher's refusal is a few lines.
         misfitSignal: truncatedBytes > 0 ? null : commandMisfitSignal(command, bounded.text),
         exitCode: result.exitCode,

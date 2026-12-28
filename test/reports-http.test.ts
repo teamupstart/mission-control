@@ -204,6 +204,9 @@ test("an app built without the manager answers 503 rather than building a second
 test("report guidance: the default until saved, the operator's text once saved, refused past the limit, and reset by null", async () => {
   const { call, agent } = setup();
   const { DEFAULT_REPORT_GUIDANCE, REPORT_GUIDANCE_LIMIT } = await import("../src/shared/reports.ts");
+  // The guidance alone: Focused Inbox, on by default, adds its Written detail style to these answers.
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: "focused-inbox", enabled: false }).ok);
   const initial = await call("/api/reports/guidance");
   assert.equal(initial.status, 200);
   assert.deepEqual(initial.body, { guidance: null, effective: DEFAULT_REPORT_GUIDANCE, defaultGuidance: DEFAULT_REPORT_GUIDANCE, limit: REPORT_GUIDANCE_LIMIT });

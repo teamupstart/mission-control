@@ -15,6 +15,7 @@ import { getAppConfig } from "../src/server/db.ts";
 import { SETTINGS_BACKUP_CATALOGS } from "../src/server/settings-backups/catalogs.ts";
 import {
   SETTINGS_CONFIG_BACKUP_ENTRIES,
+  parseSettingPayload,
   settingPayloadForEntry,
 } from "../src/server/settings-backups/config-registry.ts";
 import {
@@ -152,6 +153,8 @@ test("the initial app_config key and value-class partition is pinned", () => {
       // Whether the one-time "global skill links removed" notice was raised. `operational`, never
       // restored: it records what happened to this machine's home folders.
       "skills.globalCleanupNotice",
+      // How far past judge runs are matched. A position in this machine's ledger.
+      "spend.pastJudgeCursor",
       // When each storage warning's occurrence began. `operational`, never restored: it dates
       // warnings about this machine's disk.
       "storage.alerts",
@@ -277,6 +280,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
     false,
     "a settings backup must never capture or restore the Keep awake choice",
   );
+  assert.throws(() => parseSettingPayload(APP_CONFIG_ENTRIES.voice, { conversationRouting: true }), /unexpected setting fields/);
   assert.deepEqual(APP_CONFIG_ENTRIES.voice.classification.fields, {
     muted: "operational",
     listeningMode: "setting",
@@ -298,6 +302,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
     focusSpoken: "setting",
     heardLog: "setting",
     inputDevice: "setting",
+    conversationRouting: "operational",
     decisionProvider: "setting",
     backend: "setting",
     customWords: "setting",

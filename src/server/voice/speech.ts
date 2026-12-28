@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
+import { monitorEventLoopDelay, type IntervalHistogram } from "node:perf_hooks";
 import { conversationLine } from "./conversation-answer.ts";
-import { VOICE_SPEECH_STOP_UNCONFIRMED, type VoiceCapability } from "@shared/voice.ts";
+import { VOICE_ALWAYS_ON_SPEECH_WAIT_MS, VOICE_DICTATION_HANDOFF_GRACE_MS, VOICE_MAX_HOLD_MS, VOICE_SPEECH_STOP_UNCONFIRMED, type VoiceCapability } from "@shared/voice.ts";
+import type { DictationFreshness } from "./dictation-freshness.ts";
 import {
-  VOICE_SPEECH_CONFIRM_LIMIT_MS, VOICE_SPEECH_END_MARGIN_MS, VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS, VOICE_SPEECH_PREPARE_LIMIT_MS,
-  VOICE_SPEECH_START_LIMIT_MS, VOICE_SPEECH_SYSTEM_LIMIT_MS, synthesisTimeoutMs,
+  VOICE_SPEECH_CONFIRM_LIMIT_MS, VOICE_SPEECH_END_MARGIN_MS, VOICE_SPEECH_PART_SYNTHESIS_ATTEMPTS, VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS,
+  VOICE_SPEECH_PREPARE_LIMIT_MS, VOICE_SPEECH_STALL_GRACE_MS, VOICE_SPEECH_STALL_THRESHOLD_MS, VOICE_SPEECH_START_LIMIT_MS,
+  VOICE_SPEECH_SYSTEM_LIMIT_MS, synthesisTimeoutMs,
   type SpeakDirective, type SpeakerOverlayState, type VoiceSpeechJob, type VoiceSpeechState,
   captionTiming, captionWordOffsets, SPEAKER_HOLD_MS, SPEAKER_FADE_MS, type SpeechPartId, type VoiceSpeechVoice,
 } from "@shared/voice-speech.ts";
@@ -46,6 +49,8 @@ interface SpeechDeps {
   wallNow?(): number;
   setTimer?(fn: () => void, ms: number): unknown;
   clearTimer?(timer: unknown): void;
+  /** Peak daemon event-loop stall (ms) observed since the current deadline was armed. */
+  eventLoopStallMs?(): number;
   /**
    * Where a job can play now. An announcement names its own voice; null when it cannot be heard.
    * `parts` says the listener plays a job as ordered parts (`audioParts` in its hello).
@@ -69,7 +74,15 @@ interface SpeechDeps {
    * accepts. Every spoken line waits while `open` holds and starts at `resume()`, so playback can
    * never cut off a message being dictated.
    */
-  dictation?(): { open: boolean; openCount: number; draining: number; countdown?: boolean };
+  dictation?(): { open: boolean; openCount: number; draining: number; countdown?: boolean;
+    /** Always-on phrases begun and not yet received. They hold one line back for a bounded total time. */
+    speechCount?: number;
+    /** Brief post-dictation grace holding queued announcements (not operator/routing speech). */
+    postDictationGrace?: boolean;
+    /** Whether active operator dictation (talk-key hold or draining dictation) is pausing TTL credit. */
+    activeDictation?: boolean;
+    /** Maximum active-dictation credit for freshness TTL (`dictationWaitMs()`). */
+    maxCreditMs?: number };
   /**
    * The call sign to say before a speaker's line, or null for none: null unless the operator
    * turned on "Always say the agent's call sign" and the speaker has a name on the roster.
@@ -118,6 +131,8 @@ export interface AnnouncementJob {
   kind: HeldLineKind;
   /** This job plays a line the held list keeps. A call that starts retires it unread, never holds it again. */
   heldLineId?: string;
+  /** Optional shared dictation-wait freshness tracker credited while active dictation defers playback. */
+  freshness?: DictationFreshness;
   /** Apply live opt-outs to the producer's queued decision before evaluating it. */
   refreshPolicy?(): void;
   /** Whether it may still be heard. A superseded start may finish once its audio reached the listener. */
@@ -214,6 +229,8 @@ interface Playback {
   wordStartsMs?: number[];
   timingReceipt?: TimingReceipt;
   playBy?: number;
+  /** One-shot grace already granted after a daemon event-loop stall in the current playback phase. */
+  playStallExtended?: boolean;
   /** A confirmed ordinary turn delayed the first microphone pause acknowledgment. */
   waitingForPause?: boolean;
   /** A failed hold release moves the job to stopping, hiding its prior start state. */
@@ -226,6 +243,8 @@ interface Playback {
   speed?: number;
   unanswered?: boolean;
   confirmBy?: number;
+  /** One-shot grace already granted after a daemon event-loop stall while awaiting stop confirmation. */
+  confirmStallExtended?: boolean;
   onStop?: "failed" | "stopped" | "timed-out" | "finished";
   announcement?: AnnouncementJob;
   /** The manager chose to retire this announcement unheard: its outcome is `dropped`. */
@@ -244,6 +263,13 @@ interface Playback {
   callSign?: string | null;
   /** When this line first waited for open dictation, for the handoff log line. */
   dictationWaitFrom?: number;
+  /**
+   * When Always-on speech first held this line back, moved on by each Cancel countdown since. Never
+   * restarted: the bound is per line.
+   */
+  speechWaitFrom?: number;
+  /** When a Cancel countdown last stopped this line's speech clock. */
+  countdownFrom?: number;
   /** A call already offered this announcement to the held list (`holdAnnouncementsForCall`). */
   callHeld?: boolean;
   /** Why the manager ended it, for the playback log line. The first cause wins. */
@@ -271,8 +297,6 @@ const MAX_PENDING_JOBS = 2;
 const MAX_PENDING_ANNOUNCEMENTS = 3;
 /** Synthesis attempts for one announcement: a transient failure retries once, before handoff only. */
 const ANNOUNCEMENT_ATTEMPTS = 2;
-/** Synthesis attempts for each later part of a multi-part job while playback stays active. */
-const PART_SYNTHESIS_ATTEMPTS = 2;
 
 function synthesisFailureReason(error: unknown): "timeout" | "error" {
   return typeof error === "object" && error !== null && "name" in error
@@ -333,6 +357,8 @@ function captionCutoff(elapsedMs: number, starts?: number[], pcmStartsMs?: numbe
   return timing.times.length ? { spokenWords: timing.countAt(elapsedMs), matchedWords: timing.matched } : {};
 }
 
+const STALL_PROBE_INTERVAL_MS = 50;
+
 export class VoiceSpeechManager {
   readonly announced = new Set<string>();
   lastAudition: VoiceSpeechState["lastAudition"] = null;
@@ -348,6 +374,11 @@ export class VoiceSpeechManager {
   private unknown = false;
   private enabled = true;
   private readonly synth: VoiceSynthesizer;
+  private loopDelay?: IntervalHistogram;
+  private loopDelayEnabled = false;
+  private stallBeatTimer?: ReturnType<typeof setInterval>;
+  private lastLoopBeatNs?: bigint;
+  private peakBeatGapMs = 0;
 
   constructor(private readonly deps: SpeechDeps) {
     this.synth = deps.synthesizer ?? unavailable;
@@ -419,6 +450,7 @@ export class VoiceSpeechManager {
     if (!enabled) {
       this.stopAll(undefined, "voice-off");
       for (const item of this.items()) this.clear(item);
+      this.stopStallMonitor();
       this.synth.stop();
     } else if (this.held) {
       for (const item of this.items()) if (!item.unanswered) this.confirm(item);
@@ -709,6 +741,7 @@ export class VoiceSpeechManager {
     // long answer holds: the answer ends after the part playing now, then this line plays.
     if (!announcement) for (const item of this.items()) if (item.parts && item.hold) this.endAfterPart(item);
     this.jobs.set(job.id, { job, announcement });
+    this.syncDictation();
     // Routing questions, samples and focus lines take no claim and leave no row: say that one opened.
     if (!announcement) console.warn(`[voice] speech opened purpose=${purpose} textChars=${text.length} call=${this.deps.callDetected?.() ? "yes" : "no"} job=${job.id}`);
     this.order();
@@ -733,8 +766,25 @@ export class VoiceSpeechManager {
     return this.deps.callSign?.(announcement.speaker) ?? null;
   }
 
+  /** Synchronize bounded active-dictation freshness credit across all queued announcements. */
+  syncDictation() {
+    const dictation = this.deps.dictation?.();
+    const active = dictation?.activeDictation !== undefined
+      ? dictation.activeDictation
+      : Boolean((dictation?.open && !dictation.countdown) || this.deps.holdAnnouncements?.());
+    const maxCreditMs = dictation?.maxCreditMs ?? VOICE_MAX_HOLD_MS + VOICE_DICTATION_HANDOFF_GRACE_MS;
+    const now = this.deps.now();
+    for (const item of this.items()) {
+      const freshness = item.announcement?.freshness;
+      if (!freshness) continue;
+      freshness.attachClock(this.deps.now);
+      freshness.sync(!item.hold && active, now, maxCreditMs);
+    }
+  }
+
   /** Recheck every announcement after a policy change: drop what is no longer eligible. */
   revalidate() {
+    this.syncDictation();
     for (const item of this.items()) {
       const announcement = item.announcement;
       if (!announcement || item.job.state === "stopping") continue;
@@ -756,6 +806,7 @@ export class VoiceSpeechManager {
    * through the listener's stop handshake when one did. A line cut off mid-word is held whole.
    */
   holdAnnouncementsForCall(hold: (announcement: AnnouncementJob, alreadyDelivered: boolean) => void) {
+    this.syncDictation();
     for (const item of this.items()) {
       const announcement = item.announcement;
       // A stop below can publish, and that publication holds lines too: each is offered once.
@@ -784,20 +835,48 @@ export class VoiceSpeechManager {
     return true;
   }
 
-  /** Whether open dictation holds this line back, noting when it first did. */
+  /** Whether open dictation or Always-on speech holds this line back, noting when it first did. */
   private awaitDictation(item: Playback): boolean {
-    if (!this.deps.dictation?.().open) return false;
-    item.dictationWaitFrom ??= this.deps.now();
+    const dictation = this.deps.dictation?.();
+    if (!dictation) return false;
+    const now = this.deps.now();
+    // A countdown holds the line under its own limit, so its time is not taken from the speech wait.
+    if (item.countdownFrom !== undefined && item.speechWaitFrom !== undefined) item.speechWaitFrom += now - item.countdownFrom;
+    item.countdownFrom = dictation.countdown ? now : undefined;
+    if (dictation.speechCount && !dictation.countdown) item.speechWaitFrom ??= now;
+    if (!dictation.open && !(dictation.speechCount && this.speechWaitLeft(item) > 0)) {
+      if (item.job.purpose === "announcement" && dictation.postDictationGrace) {
+        item.dictationWaitFrom ??= now;
+        return true;
+      }
+      return false;
+    }
+    item.dictationWaitFrom ??= now;
     return true;
+  }
+
+  private speechWaitLeft(item: Playback): number {
+    return item.speechWaitFrom === undefined ? 0 : item.speechWaitFrom + VOICE_ALWAYS_ON_SPEECH_WAIT_MS - this.deps.now();
+  }
+
+  /** Put a line that must wait back in its place. `resume` prepares it again. */
+  private defer(item: Playback) {
+    this.clear(item);
+    item.started = false;
+    // Speech that never settles publishes nothing at the bound, so the line wakes itself.
+    const left = this.speechWaitLeft(item);
+    if (left > 0) this.arm(item, left, () => this.resume());
   }
 
   /** Start the first waiting line once nothing holds playback back (a released talk key). */
   resume() {
+    this.syncDictation();
     const first = this.jobs.values().next().value;
     if (this.enabled && !this.held && first && !first.started && first.job.state === "preparing") void this.prepare(first);
   }
 
   private async prepare(item: Playback) {
+    this.syncDictation();
     const job = item.job;
     item.started = true;
     const announcement = item.announcement;
@@ -805,8 +884,7 @@ export class VoiceSpeechManager {
     if (announcement && !announcement.valid()) { item.cause ??= "invalid-before-start"; return this.finish(item, "stopped"); }
     if ((announcement && this.deps.holdAnnouncements?.()) || this.awaitDictation(item)) {
       // Not started: it keeps its claim and its place, and `resume` tries again on release.
-      item.started = false;
-      return;
+      return this.defer(item);
     }
     const target = this.deps.target(job.purpose, announcement?.voice);
     if (!target || (announcement && !announcement.valid())) {
@@ -884,16 +962,15 @@ export class VoiceSpeechManager {
   }
 
   private handOff(item: Playback, deadline: number) {
+    this.syncDictation();
     const { job, announcement } = item;
     if (this.deps.now() >= deadline) return this.finish(item, "failed");
     if ((announcement && this.deps.holdAnnouncements?.()) || this.awaitDictation(item)) {
       // The talk key went down, or dictation opened, during synthesis. Nothing was handed off: wait
       // for `resume`, which prepares again (the synthesizer's cache makes that cheap) and rechecks every policy.
-      this.clear(item);
       delete item.wav;
       job.durationMs = null;
-      item.started = false;
-      return;
+      return this.defer(item);
     }
     const current = this.deps.target(job.purpose, announcement?.voice);
     if (!current || !this.announced.has(current.instance) || current.voice.engine !== job.voice?.engine ||
@@ -924,15 +1001,17 @@ export class VoiceSpeechManager {
       delete item.hold;
       return this.finish(item, "failed");
     }
+    this.syncDictation();
     job.holder = current.instance;
     const dictation = this.deps.dictation?.();
-    if (item.dictationWaitFrom !== undefined || dictation?.openCount) {
+    if (item.dictationWaitFrom !== undefined || dictation?.openCount || dictation?.speechCount) {
       // Never the words: only how long the line waited and what dictation was still open.
       console.warn(`[voice] speech handoff waited for dictation purpose=${job.purpose} ` +
         `waitedMs=${item.dictationWaitFrom === undefined ? 0 : this.deps.now() - item.dictationWaitFrom} ` +
         `dictationOpen=${dictation?.openCount ?? 0} draining=${dictation?.draining ?? 0}` +
         (dictation?.countdown ? " countdown=true" : "") +
-        (dictation?.openCount ? " waitExpired=true" : ""));
+        (dictation?.speechCount ? ` speechOpen=${dictation.speechCount}` : "") +
+        (dictation?.openCount || dictation?.speechCount ? " waitExpired=true" : ""));
     }
     item.handoff = this.handoffClock(false);
     job.state = "ready";
@@ -986,7 +1065,7 @@ export class VoiceSpeechManager {
       if (reason === "timeout") controller.abort(new DOMException("Part synthesis timed out", "TimeoutError"));
       if (!this.jobs.has(job.id) || job.state === "stopping") return;
       const active = !item.endAfterPart && (!item.announcement || item.announcement.valid(item.delivered));
-      const willRetry = active && attempt < PART_SYNTHESIS_ATTEMPTS;
+      const willRetry = active && attempt < VOICE_SPEECH_PART_SYNTHESIS_ATTEMPTS;
       this.logSynthesisFailure(item, {
         part: partNumber, parts: totalParts, text, speed, attempt, reason,
         elapsedMs: Math.max(0, Math.round(this.deps.now() - startedAt)),
@@ -1215,7 +1294,9 @@ export class VoiceSpeechManager {
 
   private finish(item: Playback, state: "stopped" | "timed-out" | "failed" | "finished", terminalTime?: () => number | undefined) {
     this.endSpeakerPart(item, state === "finished");
-    if (item.confirmBy !== undefined && this.deps.now() >= item.confirmBy) this.missedConfirmation(item);
+    if (item.confirmBy !== undefined && this.deps.now() >= item.confirmBy) {
+      if (!this.extendConfirmForStall(item)) this.missedConfirmation(item);
+    }
     const wasFirst = item.job === this.live;
     if (item.hold && !this.releaseHold(item.hold)) {
       item.job.state = "stopping";
@@ -1233,6 +1314,7 @@ export class VoiceSpeechManager {
     this.abandonNext(item);
     item.job.state = state;
     this.jobs.delete(item.job.id);
+    if (this.jobs.size === 0) this.stopStallMonitor();
     if (item.handoff) {
       const monotonic = this.deps.now();
       const ended = (this.deps.wallNow ?? Date.now)();
@@ -1333,12 +1415,105 @@ export class VoiceSpeechManager {
     try { item.announcement.settled(outcome, atUs); } catch { /* A producer's bookkeeping cannot break playback. */ }
   }
 
+  private resetStallMonitor() {
+    if (this.deps.eventLoopStallMs || this.deps.setTimer) return;
+    if (!this.loopDelay) this.loopDelay = monitorEventLoopDelay({ resolution: 20 });
+    if (!this.loopDelayEnabled) {
+      this.loopDelay.enable();
+      this.loopDelayEnabled = true;
+    }
+    this.loopDelay.reset();
+    this.peakBeatGapMs = 0;
+    // Measure real event-loop stall time with process.hrtime.bigint() (same OS monotonic clock as
+    // monitorEventLoopDelay) so logical performance.now() mocks cannot synthesize fake stalls.
+    this.lastLoopBeatNs = process.hrtime.bigint();
+    if (!this.stallBeatTimer) {
+      this.stallBeatTimer = setInterval(() => {
+        const nowNs = process.hrtime.bigint();
+        if (this.lastLoopBeatNs !== undefined) {
+          const gapMs = Number(nowNs - this.lastLoopBeatNs) / 1e6 - STALL_PROBE_INTERVAL_MS;
+          this.peakBeatGapMs = Math.max(this.peakBeatGapMs, Math.max(0, gapMs));
+        }
+        this.lastLoopBeatNs = nowNs;
+      }, STALL_PROBE_INTERVAL_MS);
+      this.stallBeatTimer.unref();
+    }
+  }
+
+  private stopStallMonitor() {
+    if (this.loopDelay && this.loopDelayEnabled) {
+      this.loopDelay.disable();
+      this.loopDelayEnabled = false;
+    }
+    if (this.stallBeatTimer) {
+      clearInterval(this.stallBeatTimer);
+      this.stallBeatTimer = undefined;
+    }
+    this.lastLoopBeatNs = undefined;
+    this.peakBeatGapMs = 0;
+  }
+
+  private observedStallMs(expectedAt?: number) {
+    const inFlightStall = this.lastLoopBeatNs === undefined
+      ? 0
+      : Math.max(0, Number(process.hrtime.bigint() - this.lastLoopBeatNs) / 1e6 - STALL_PROBE_INTERVAL_MS);
+    const loopStall = this.deps.eventLoopStallMs
+      ? this.deps.eventLoopStallMs()
+      : Math.max(
+          this.loopDelayEnabled && this.loopDelay ? this.loopDelay.max / 1e6 : 0,
+          this.peakBeatGapMs,
+          inFlightStall,
+        );
+    const overshoot = expectedAt === undefined ? 0 : Math.max(0, this.deps.now() - expectedAt);
+    return Math.max(loopStall, overshoot);
+  }
+
+  private extendPlaybackForStall(item: Playback, expectedAt?: number): boolean {
+    if (item.playStallExtended || item.job.state === "stopping" || !this.jobs.has(item.job.id)) return false;
+    const stallMs = this.observedStallMs(expectedAt);
+    if (stallMs < VOICE_SPEECH_STALL_THRESHOLD_MS) return false;
+    item.playStallExtended = true;
+    item.playBy = this.deps.now() + VOICE_SPEECH_STALL_GRACE_MS;
+    this.resetStallMonitor();
+    console.warn(
+      `[voice] speech deadline extended phase=${item.job.state} lagMs=${Math.round(stallMs)} ` +
+      `graceMs=${VOICE_SPEECH_STALL_GRACE_MS} part=${item.part ?? 1}/${item.parts?.length ?? 1} job=${item.job.id}`,
+    );
+    this.arm(item, VOICE_SPEECH_STALL_GRACE_MS, () => this.stop(item.job.id, "timed-out"));
+    return true;
+  }
+
+  private extendConfirmForStall(item: Playback, expectedAt?: number): boolean {
+    if (item.confirmStallExtended || item.unanswered || !this.jobs.has(item.job.id)) return false;
+    const stallMs = this.observedStallMs(expectedAt);
+    if (stallMs < VOICE_SPEECH_STALL_THRESHOLD_MS) return false;
+    item.confirmStallExtended = true;
+    item.confirmBy = this.deps.now() + VOICE_SPEECH_STALL_GRACE_MS;
+    this.resetStallMonitor();
+    console.warn(
+      `[voice] speech deadline extended phase=stopping lagMs=${Math.round(stallMs)} ` +
+      `graceMs=${VOICE_SPEECH_STALL_GRACE_MS} part=${item.part ?? 1}/${item.parts?.length ?? 1} job=${item.job.id}`,
+    );
+    if (this.enabled) this.arm(item, VOICE_SPEECH_STALL_GRACE_MS, () => this.missedConfirmation(item));
+    return true;
+  }
+
   private confirm(item: Playback) {
-    item.confirmBy ??= this.deps.now() + VOICE_SPEECH_CONFIRM_LIMIT_MS;
+    if (item.confirmBy === undefined) {
+      item.confirmBy = this.deps.now() + VOICE_SPEECH_CONFIRM_LIMIT_MS;
+      item.confirmStallExtended = false;
+    }
     if (!this.enabled) return;
     const remaining = item.confirmBy - this.deps.now();
-    if (remaining <= 0) this.missedConfirmation(item);
-    else this.arm(item, remaining, () => this.missedConfirmation(item));
+    if (remaining <= 0) {
+      if (!this.extendConfirmForStall(item)) this.missedConfirmation(item);
+    } else {
+      this.resetStallMonitor();
+      const expectedAt = item.confirmBy;
+      this.arm(item, remaining, () => {
+        if (!this.extendConfirmForStall(item, expectedAt)) this.missedConfirmation(item);
+      });
+    }
   }
   private missedConfirmation(item: Playback) {
     if (item.unanswered) return;
@@ -1352,10 +1527,16 @@ export class VoiceSpeechManager {
   }
   private armPlayback(item: Playback, ms: number) {
     item.playBy = this.deps.now() + ms;
-    this.arm(item, ms, () => this.stop(item.job.id, "timed-out"));
+    item.playStallExtended = false;
+    this.resetStallMonitor();
+    const expectedAt = item.playBy;
+    this.arm(item, ms, () => {
+      if (!this.extendPlaybackForStall(item, expectedAt)) this.stop(item.job.id, "timed-out");
+    });
   }
   private checkPlaybackDeadline(item: Playback) {
     if (item.playBy !== undefined && item.job.state !== "stopping" && this.deps.now() >= item.playBy) {
+      if (this.extendPlaybackForStall(item)) return;
       this.stop(item.job.id, "timed-out");
     }
   }
@@ -1365,6 +1546,7 @@ export class VoiceSpeechManager {
   }
   dispose() {
     this.clearAlignment();
+    this.stopStallMonitor();
     for (const item of this.items()) {
       this.clear(item);
       item.synthesis?.abort();

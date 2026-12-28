@@ -106,7 +106,12 @@ The gate records `postReviewRepair` provenance separately from the Persona-revie
 claims later edits received Persona review (and Local Inspector never matches a changed tree). This
 intentionally accepts the Persona coverage gap on attributable CI and Inspector repairs.
 
-When a changed tree has no verified post-review repair provenance, unproven initial matches,
+When Pull Request ends a workflow with no completion policy (such as Bug Fix Review), the
+run finishes on the verified publication. Later pushes and PR discussions are separate from
+that workflow result. Shipping and any independent Inspector review still use the current head. See
+[repairs pushed after review](workflows.md#repairs-pushed-after-review).
+
+At an Inspector gate, when a changed tree has no verified post-review repair provenance, unproven initial matches,
 unexplained edits, `restart_workflow` policies, and missing or stale attribution proof hold as
 `reviewed_tree_changed`. Once a repair head has already been verified (`postReviewRepair` is
 recorded), a proof outage (`stale_or_missing_proof`) or transient base, CI, thread, or readback
@@ -278,13 +283,9 @@ Five things stand in the way of that:
 5. **A secret scrubber** on every outbound string, including the review summary, which is
    the one output rule 4 does not constrain.
 
-**On Codex there is no grant at all, and the GitHub Inspector says so rather than pretending.**
-The five constraints above are enforced by the provider, not asked for in the prompt, and
-`codex exec` cannot express this exact per-tool deny list. Rather than accept a weaker
-grant under the same name, the runner declares it can sandbox none, and the GitHub Inspector hands
-it no tools: a Codex review reads the diff in the prompt and nothing else. That is a
-narrower review - it cannot go and check the caller three files away - and it is the
-honest version of the trade, which is why the panel prints it beside the provider picker.
+**Codex and Gemini GitHub reviews use the supplied diff only.** They receive no repository
+tools and cannot check a caller in another file. The separate [Local Inspector](#local-inspector-preview)
+can use read-only repository tools before the pull request opens.
 
 It never approves or requests changes; it comments. It does not chase comments to
 resolution - it surfaces issues and resolves what later pushes fix.
@@ -590,6 +591,21 @@ Inspector must be on. Both Dry run and Live support local review. Findings go to
 session, and enabled reviews require a verified read-only workload on the submitted checkout.
 Tune the blocking severity, timeout and allowance in **Library > Commands > Local Inspector**.
 
+For [Gemini setup](configuration.md#gemini-local-inspector), use **Open it in Models** on
+the Local review card. Both Settings pages show the same checks without spending tokens.
+
+- A missing or outdated `agy` or missing SDK credentials block local review. Fix the
+  prerequisite or change the transport or provider. Inspector keeps your selection.
+- With `headless`, an empty model cache means account availability is unknown. When the
+  configured model is unavailable, Antigravity uses the account default. Check `agy models`
+  or choose the SDK for an API model ID.
+- An unverified sign-in allows a review. If the last review rejected the login, run
+  `agy acp --login` for headless or update the SDK credentials, then retry in Runs.
+  The warning allows a retry and clears automatically on success. A separate fallback
+  notice can remain.
+- For exhausted quota, check the reset time in Runs and `agy usage` or the API billing
+  limits. Wait for quota or select another model or provider before resubmitting.
+
 The separate [automatic recovery preview](workflows.md#automatic-local-inspector-recovery)
 can use multiple paid calls. Waiting, partial receipts and unresolved evidence all
 keep the workflow merge veto. No extra GitHub review substitutes for missing local proof.
@@ -616,6 +632,15 @@ session chip shows a check mark and says the head was reviewed locally. Existing
 threads on the pull request are left as they are. See
 [Local review replaces the GitHub round](workflows.md#local-review-replaces-the-github-round)
 for the fallbacks.
+
+When the publishing turn announces a new pull request before its workflow can verify
+publication, the Inspector keeps observing it. If that active Pull Request action's
+Local Inspector pass matches the observed tree and base, the worker waits for the
+action's verification before starting a GitHub review. For an attached repository,
+this uses the workflow binding's checkout and branch. If the adoption still names
+the primary checkout, the attached checkout must confirm the pull request's origin.
+If the action stops waiting
+without taking ownership, the next sweep can review the pull request on GitHub.
 
 Shipping accepts a matched head recorded `local` as merge provenance, in a repository holding the
 **merge grant** as anywhere else. See

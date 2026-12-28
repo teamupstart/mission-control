@@ -22,7 +22,9 @@ async function expectStyle(element: Locator, styles: Record<string, string>) {
 
 test("answer, correct, cancel and submit through a question card or its countdown companion", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  await setupCards(page, daemon, 4);
+  // A window long enough that a slow host cannot expire it between two assertions; the test submits or
+  // cancels explicitly and waits for the final expiry with a poll timeout that covers the window.
+  await setupCards(page, daemon, 15);
   const steve = await runningAgent(page, daemon, "Steve");
   const title = "SQLite or Postgres for the cache?";
   const file = async (cwd: string, question: string, choices = true) => {
@@ -75,8 +77,8 @@ test("answer, correct, cancel and submit through a question card or its countdow
   await expect(footer).toContainText("B · Postgres");
   await expect(card.locator(".vh-foot")).toHaveCount(0);
   await expect(footer.getByRole("button", { name: "Cancel" })).toHaveAccessibleDescription("Cancel this pending voice answer");
-  await expect(footer.getByRole("button", { name: "Submit now" })).toHaveAccessibleDescription("Submit this voice answer before the countdown ends");
-  await expect(footer).toContainText(/submits in [1-4]s/);
+  await expect(footer.getByRole("button", { name: "Submit now" })).toHaveAccessibleDescription("Submit this voice answer before the countdown ends (Cmd+Enter)");
+  await expect(footer).toContainText(/submits in ≤?\d+s/);
   await expectStyle(footer, footStyle);
   await captureCard(row, "answer-countdown");
   await footer.getByRole("button", { name: "Cancel" }).hover();
@@ -125,7 +127,8 @@ test("answer, correct, cancel and submit through a question card or its countdow
   const companion = page.getByRole("status").filter({ hasText: "Voice answer" });
   await expect(companion.getByRole("button", { name: "Submit now" })).toBeVisible();
   await captureCard(companion, "answer-companion");
-  await expect.poll(async () => (await read(next)).selections).toEqual([{ decisionId: "q", selected: ["postgres"], other: null }]);
+  await expect.poll(async () => (await read(next)).selections, { timeout: 60_000 })
+    .toEqual([{ decisionId: "q", selected: ["postgres"], other: null }]);
 
   const nameless = await runningAgent(page, daemon, "");
   const free = await file(nameless.cwd, "Which benchmark first?");
@@ -167,7 +170,17 @@ test("the held message and open question teach named dictation without punctuati
   await expect(dialog.getByRole("textbox")).toHaveValue("Postgres");
   const footer = dialog.getByRole("status").filter({ hasText: "Submit now" });
   await expect(footer.getByRole("button", { name: "Cancel" })).toBeVisible();
-  await footer.getByRole("button", { name: "Submit now" }).click();
+  // Submit now is the dialog's default while a voice answer is pending, so the keyboard presses it.
+  const submitNow = footer.getByRole("button", { name: "Submit now" });
+  await expect.soft(submitNow).toHaveAttribute("data-dialog-default", "keep-open");
+  await submitNow.focus();
+  // The countdown also submits the answer when it runs out, so the answer arriving proves nothing
+  // about the press. The press itself is the explicit send-now request, made while the countdown
+  // is still running (the footer still shows its seconds).
+  await expect(footer).toContainText(/submits in/);
+  const sentNow = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname.endsWith("/send-now"));
+  await page.keyboard.press("ControlOrMeta+Enter");
+  expect(new URL((await sentNow).url()).pathname).toContain("/send-now");
   await expect.poll(async () => (await (await page.request.get(daemon.baseURL + "/api/reviews/" + id)).json()).response).toBe("Postgres");
 });
 
@@ -334,7 +347,7 @@ for (const scenario of [
         release();
         await expect(footer).toContainText("Could not cancel");
       }
-      await expect(footer).toContainText(/submits in \d+s/);
+      await expect(footer).toContainText(/submits in ≤?\d+s/);
       await expect(page.getByRole("button", { name: "Submit now", includeHidden: true })).toHaveCount(1);
       await expect(footer.getByRole("button", { name: "Submit now" })).toBeDisabled();
       const retry = footer.getByRole("button", { name: "Retry cancel" });

@@ -24,6 +24,9 @@
 #if defined(__APPLE__)
 #include <signal.h>
 #include <libproc.h>
+#include <Security/Security.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/clonefile.h>
 #include <sys/sysctl.h>
 #endif
@@ -1368,6 +1371,57 @@ napi_value RemoveEntryAt(napi_env env, napi_callback_info info, bool replace) {
 napi_value UnlinkEntryAt(napi_env env, napi_callback_info info) { return RemoveEntryAt(env, info, false); }
 napi_value ReplaceEmptyDirectoryAt(napi_env env, napi_callback_info info) { return RemoveEntryAt(env, info, true); }
 
+#if defined(__APPLE__)
+// The service cannot inherit Electron's parent port. Bind the verifier connection to
+// a kernel audit token (not a caller-supplied pid) and the running app's identity.
+bool DesktopPeer(int fd, pid_t* pid) {
+  uid_t uid;
+  gid_t gid;
+  audit_token_t token{};
+  socklen_t size = sizeof(token);
+  if (getpeereid(fd, &uid, &gid) != 0 || uid != geteuid() ||
+      getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &size) != 0 || size != sizeof(token)) return false;
+  size = sizeof(*pid);
+  if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, pid, &size) != 0 || *pid <= 0 || *pid == getpid()) return false;
+  char own[PROC_PIDPATHINFO_MAXSIZE], peer[PROC_PIDPATHINFO_MAXSIZE];
+  if (proc_pidpath(getpid(), own, sizeof(own)) <= 0 || proc_pidpath(*pid, peer, sizeof(peer)) <= 0 ||
+      std::strcmp(own, peer) != 0) return false;
+  CFDataRef audit = CFDataCreate(nullptr, reinterpret_cast<const UInt8*>(&token), sizeof(token));
+  if (!audit) return false;
+  const void* keys[] = {kSecGuestAttributeAudit};
+  const void* values[] = {audit};
+  CFDictionaryRef attrs = CFDictionaryCreate(nullptr, keys, values, 1, &kCFTypeDictionaryKeyCallBacks,
+                                              &kCFTypeDictionaryValueCallBacks);
+  CFRelease(audit);
+  if (!attrs) return false;
+  SecCodeRef guest = nullptr, self = nullptr;
+  SecRequirementRef requirement = nullptr;
+  SecStaticCodeRef code = nullptr;
+  const bool valid = SecCodeCopySelf(kSecCSDefaultFlags, &self) == errSecSuccess &&
+      SecCodeCopyStaticCode(self, kSecCSDefaultFlags, &code) == errSecSuccess &&
+      SecCodeCopyDesignatedRequirement(code, kSecCSDefaultFlags, &requirement) == errSecSuccess &&
+      SecCodeCopyGuestWithAttributes(nullptr, attrs, kSecCSDefaultFlags, &guest) == errSecSuccess &&
+      SecCodeCheckValidity(guest, kSecCSDefaultFlags, requirement) == errSecSuccess;
+  if (guest) CFRelease(guest);
+  if (requirement) CFRelease(requirement);
+  if (code) CFRelease(code);
+  if (self) CFRelease(self);
+  CFRelease(attrs);
+  return valid;
+}
+
+napi_value VerifiedDesktopPeer(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value argv[1], result;
+  int32_t fd;
+  pid_t pid = 0;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 1 ||
+      napi_get_value_int32(env, argv[0], &fd) != napi_ok || !DesktopPeer(fd, &pid)) return Undefined(env);
+  napi_create_int32(env, pid, &result);
+  return result;
+}
+#endif
+
 // One process's argv and environment from the kernel's own record (KERN_PROCARGS2), which is
 // what `ps` reads. `ps -E` then joins the entries with unescaped spaces, so a value containing
 // " NAME=1" cannot be told from a real NAME entry there; here every entry stays its own string.
@@ -1440,6 +1494,49 @@ napi_value ProcessArguments(napi_env env, napi_callback_info info) {
 #endif
 }
 
+// The coalitions a process belongs to, from the kernel's own record: {resource, jetsam}, or null when
+// the kernel gives none (the process exited, or is not this user's). macOS puts every process an app
+// starts into that app's coalition and never takes one out - not when its parent exits, not at
+// `setsid()` - and LaunchServices reports the jetsam coalition id as the app's `coalition:` in
+// `lsappinfo list`. That listing is not a membership test: it names at most the first 80 members of a
+// live app, so a long-running app's newest processes are missing from it. This answers per pid, for
+// Apple's own binaries (`zsh`, `git`, `ssh`) as for anything else.
+//
+// PROC_PIDCOALITIONINFO is flavor 20 in XNU's proc_info.h, which the public SDK does not carry.
+napi_value ProcessCoalition(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value argv[1];
+  int32_t pid;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 1 ||
+      napi_get_value_int32(env, argv[0], &pid) != napi_ok || pid < 1) {
+    return ThrowTypeError(env, "processCoalition requires one positive process id");
+  }
+#if defined(__APPLE__)
+  struct CoalitionInfo {
+    uint64_t coalition_id[2];  // COALITION_TYPE_RESOURCE, COALITION_TYPE_JETSAM
+    uint64_t reserved[3];
+  } coalitions{};
+  static_assert(sizeof(CoalitionInfo) == 40);
+  constexpr int coalition_info = 20;
+  if (proc_pidinfo(pid, coalition_info, 0, &coalitions, sizeof(coalitions)) != static_cast<int>(sizeof(coalitions))) {
+    napi_value null_value;
+    napi_get_null(env, &null_value);
+    return null_value;
+  }
+  napi_value result, resource, jetsam;
+  if (napi_create_object(env, &result) != napi_ok ||
+      napi_create_int64(env, static_cast<int64_t>(coalitions.coalition_id[0]), &resource) != napi_ok ||
+      napi_create_int64(env, static_cast<int64_t>(coalitions.coalition_id[1]), &jetsam) != napi_ok ||
+      napi_set_named_property(env, result, "resource", resource) != napi_ok ||
+      napi_set_named_property(env, result, "jetsam", jetsam) != napi_ok) {
+    return ThrowSystemError(env, "ENOMEM", "could not allocate the coalition record");
+  }
+  return result;
+#else
+  return ThrowSystemError(env, "ENOTSUP", "processCoalition is only available on macOS");
+#endif
+}
+
 napi_value HostTimeUs(napi_env env, napi_callback_info) {
 #if defined(__APPLE__)
   // The Core Audio host clock (mach_absolute_time) excludes system sleep.
@@ -1508,7 +1605,11 @@ NAPI_MODULE_INIT() {
       {"unlinkEntryAt", nullptr, UnlinkEntryAt, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"replaceEmptyDirectoryAt", nullptr, ReplaceEmptyDirectoryAt, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"removePlanDirectory", nullptr, RemovePlanDirectory, nullptr, nullptr, nullptr, napi_default, nullptr},
+#if defined(__APPLE__)
+      {"verifiedDesktopPeer", nullptr, VerifiedDesktopPeer, nullptr, nullptr, nullptr, napi_default, nullptr},
+#endif
       {"processArguments", nullptr, ProcessArguments, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"processCoalition", nullptr, ProcessCoalition, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
   if (napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties) != napi_ok) {
     napi_throw_error(env, nullptr, "could not initialize native state lock addon");

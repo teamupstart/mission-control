@@ -487,9 +487,11 @@ Codex sessions to Agent SDK.
 Pi offers both runtimes and **still ships on Terminal**, which is now a decision rather than
 a gap: its managed runtime brings its own credential, project-trust and shell-isolation
 posture, and moving every existing Pi dispatch onto it without anyone looking would not be a
-kindness. The Pi **Agent SDK** option stays disabled until **Settings → Setup** confirms both
-the global Pi CLI and a healthy Mission Control Pi extension. Setup offers the Pi package
-command and the extension installer; install both and re-check before turning the runtime on.
+kindness. The **Pi SDK** option stays disabled until **Settings → Setup** confirms both
+the global Pi CLI and a healthy Mission Control Pi extension. Opening **Settings → Harnesses**
+reads Setup again. While the option is disabled, the Pi card says why: the check is still
+running, the check failed, the Pi CLI was not found, or what is wrong with the extension.
+**Re-check** asks again. Setup offers the Pi package command and the extension installer.
 Dispatch re-checks both prerequisites and refuses an SDK launch if either one later regresses.
 Turn it on per harness when you want it. [What a managed Pi session does
 differently](#what-a-managed-pi-session-does-differently) is below.
@@ -2723,7 +2725,7 @@ Seven transports feed these figures, each kept to the facts it actually reports:
 | Source | Provides |
 |---|---|
 | **Claude Agent SDK `result` frame** | what each turn of a session Mission Control runs cost, from the frame's own `total_cost_usd` and per-model `modelUsage`, keyed to the turn's `uuid` so a replayed frame cannot double-count. Read off the stream the driver already holds, so it needs no exporter, no endpoint and no setting |
-| **OpenTelemetry** | the same figures for sessions Mission Control did NOT start: Claude Code's locally calculated `claude_code.cost.usage` and `claude_code.token.usage` by tier, per session, model, and `query_source` |
+| **OpenTelemetry** | the same figures for sessions Mission Control did NOT start: Claude Code's locally calculated `claude_code.cost.usage` and `claude_code.token.usage` by tier, per session, model, and `query_source`, with the `effort` level when Claude Code sends one |
 | **statusLine payload** | your Claude subscription's `five_hour` / `seven_day` rate-limit windows for terminal sessions; OTel has no quota metric |
 | **Claude Agent SDK usage** | the same account windows for embedded SDK sessions, refreshed when the session resumes after a daemon restart and after each completed turn |
 | **Codex rollout file** | quota windows plus request-level `last_token_usage`, including model, cached input, cache writes, output, and reasoning output. A durable byte cursor and event identity make restarts/replays idempotent |
@@ -2828,8 +2830,11 @@ ledger under a key belonging to no session detail and was silently counted as se
 
 Both now report themselves per subsystem and role. The Foreman's triage, full review,
 work-item verification, and backlog planning are separate from the GitHub Inspector's PR reviews
-and follow-up replies. Hover **Automation today** for that split. Keeping the roles separate
-is the point: it makes "is shadow triage worth what it costs" and "did that prompt fix
+and follow-up replies. The app's own background jobs (session goals, task titles, the away digest,
+workflow context, inbox summaries, ensemble comparison, voice routing and the worktree cleanup
+check) report themselves too, each under its own `job:` role. The Spend popover adds them up as
+one **Background calls** entry, because each is small. Hover **Automation today** for the split.
+Keeping the roles separate is the point: it makes "is shadow triage worth what it costs" and "did that prompt fix
 land" questions the app can answer, which one undifferentiated automation bucket could not.
 
 **This is a separate line, not part of the fleet total.** Session cost is work you asked
@@ -2845,6 +2850,21 @@ rate stays honestly unpriced. Each row is keyed to the run's own id - Claude's
 `session_id`, `codex exec`'s `thread_id` - so a retried report cannot double-count, and a
 Claude run's OpenTelemetry twin is recognised by that same id and excluded from session
 spend rather than billed twice.
+
+Each automation charge also records what it was for, in the `spend_context` table: the task,
+conversation, pull request, workflow, round and judge it belongs to, as far as the caller knows
+them, plus the reasoning effort on its ledger rows. A finished workflow review records the
+judge's own verdict on the one call that gave it, so a review that needed a retry still counts as
+one review. A field the caller does not know stays empty. It is never guessed. No screen shows
+these links yet.
+
+Judge calls made before this was recorded are matched once, after an upgrade, before the first
+cleanup of the workflow history that identifies them. A charge is matched only when exactly one judge call
+by the same provider finished within the 50 ms after it, with the model telling apart several. A
+failed call counts too, because it was also paid for, but only the accepted call of a finished
+review carries a verdict. If two charges fit the same call, neither is matched. Matched rows are
+marked `matched` instead of `exact`, and leave the task and pull request empty. A charge with no
+single answer stays unmatched. Its cost is counted either way.
 
 The Foreman worker never writes the database, so it reports over
 `POST /api/usage/automation`; the daemon prices and records the report. Valid reports are
@@ -2936,10 +2956,10 @@ is exactly when the record starts being interesting.
 
 Codex ingestion covers the main rollout only. Separate subagent rollouts are not assigned
 to a parent by cwd or timing because that relationship is not proven. The standard-price
-snapshot includes all shipped Codex choices, including `gpt-6-astra`, and older OpenAI text/code
+snapshot includes all shipped Codex choices, plus `gpt-6.3-astra`, and older OpenAI text/code
 models (GPT-5, GPT-4.1, GPT-4o, and o-series). The exact supported ids and rates live in
-`src/server/harness/codex/pricing.ts`, verified against [OpenAI pricing](https://developers.openai.com/api/docs/pricing)
-and the linked model reference pages on September 11, 2026. Astra includes cached input,
+`src/shared/codex-pricing.ts`, verified against [OpenAI pricing](https://developers.openai.com/api/docs/pricing)
+and the linked model reference pages, most recently on December 27, 2026. Astra includes cached input,
 cache writes, and the surcharge above 272,000 input tokens. GPT-5.6 rates reflect the current
 published prices, including Sol's promotional rate, available at least through November 21,
 2026. These are Standard rates; Fast, Batch, Flex, and regional uplifts are not applied.
@@ -4270,7 +4290,7 @@ An agent posts to your Inbox with the Mission Control MCP tool `post_report`. It
 `.html` or `.md` `file`, an http(s) `url`, `replaces` (the id of one of its own earlier unread
 reports), and `requestId` (the originating request id from a `[mission-control:...]` request marker
 when answering a specific operator request). A standalone report needs no `requestId` and creates
-no Reply; under [Focused Inbox](attention-and-alerts.md#focused-inbox-preview), a verified
+no Reply; under [Focused Inbox](attention-and-alerts.md#focused-inbox), a verified
 `requestId` (or, when omitted, the only open request for this session within 24 hours) lets the Inbox pair a matching unread Reply
 beside the report without copying Reply text into permanent report storage or altering report
 history on `GET /api/sessions/:id/reports`. The tool returns at once with a receipt naming the report's id (`r-42`) and telling the
@@ -4282,7 +4302,7 @@ child reads it once as it starts (`GET /mcp/reports/guidance`, with a short time
 default on any failure), so a change reaches sessions started afterwards and a running session
 keeps what it started with. Unsolicited progress goes to `report_status`, and anything urgent or needing
 your decision is a `request_input` question; that half of the description never changes. When the
-[Focused Inbox](attention-and-alerts.md#focused-inbox-preview) preview is on,
+[Focused Inbox](attention-and-alerts.md#focused-inbox) flag is on,
 `GET /mcp/reports/guidance` also supplies a separate `style` paragraph matching
 `ui.inbox.writtenDetail` (**Concise** or **Detailed**): for reports posted under your guidance
 above (such as requested results or review-worthy findings), it asks agents to update the same
@@ -4323,7 +4343,7 @@ answers, and spoken answer length stay unchanged.
   restated, then your words (see the format in
   [Answering a report](attention-and-alerts.md#answering-a-report)).
   Messages you type in the composer are unchanged: nothing is added to them. Under
-  [Focused Inbox](attention-and-alerts.md#focused-inbox-preview), replying to a filed voice Reply
+  [Focused Inbox](attention-and-alerts.md#focused-inbox), replying to a filed voice Reply
   whose originating conversation has changed (after a session reset or when a resident has been
   relaunched in a new run) refuses a silent send and asks for explicit handoff confirmation naming
   the current target session before delivering the draft. When a Reply's session is no longer open
@@ -4363,7 +4383,7 @@ with the session selected to open it, or use the tab in either Board or Console 
 Selecting a report opens its source HTML in the Files preview. **Open archive** reads the
 immutable published copy in the archive reader with a source-session filter. Report publication is
 available from every task kind and from taskless sessions; it does not complete the task.
-With the **Scout reports in Inbox** preview, a session can also
+With **Scout reports in Inbox** on, which is the default, a session can also
 [send the same archive to Reports](archives.md#send-a-scout-to-inbox) in the submission call.
 See [Archives](archives.md) for titles, immutable retries, and retained provenance.
 

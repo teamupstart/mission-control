@@ -288,7 +288,7 @@ test('the LaunchServices wait reports the open instance, not the time limit of i
   const bundle = '/Users/test/Applications/Mission Control.app';
   // A live instance that never quits, and an lsappinfo that takes 140ms, as measured on the reporting Mac.
   const {mac} = scriptedMac({apps: () => registration(bundle, 42), processes: () => `42 1 S ${bundle}/Contents/MacOS/Mission Control\n`, lsappinfoMs: 140});
-  await assert.rejects(prepareAppLaunch(bundle, mac, undefined, {ignoreExited: true}), (error: Error) => {
+  await assert.rejects(prepareAppLaunch(bundle, mac), (error: Error) => {
     assert.doesNotMatch(error.message, /time limit/);
     assert.match(error.message, /still (lists an old instance|open)/);
     return true;
@@ -448,7 +448,7 @@ test('an inspection failure near the deadline is reported as itself, not as the 
   // A live instance holds the wait; then, inside the last poll interval, lsappinfo fails outright.
   const {mac} = scriptedMac({apps: () => registration(bundle, 42), processes: () => `42 1 S ${bundle}/Contents/MacOS/Mission Control\n`,
     lsappinfoMs: 140, lsappinfoCode: (now) => (now > 25_000 - 250 ? 1 : 0)});
-  await assert.rejects(prepareAppLaunch(bundle, mac, undefined, {ignoreExited: true}), {message: 'Could not inspect macOS launch state. Check launchctl and lsappinfo before retrying.'});
+  await assert.rejects(prepareAppLaunch(bundle, mac), {message: 'Could not inspect macOS launch state. Check launchctl and lsappinfo before retrying.'});
 });
 
 test('an interrupted launch-record write leaves no partial record, and recovery retried afterwards finishes', async (t) => {
@@ -708,7 +708,7 @@ test('a probe that ran out of a full budget is reported as the time limit it hit
   let probes = 0;
   const {mac} = scriptedMac({apps: () => registration(bundle, 42), processes: () => `42 1 S ${bundle}/Contents/MacOS/Mission Control\n`,
     lsappinfoMs: () => (++probes === 1 ? 0 : Number.POSITIVE_INFINITY)});
-  await assert.rejects(prepareAppLaunch(bundle, mac, undefined, {ignoreExited: true}), {message: 'Could not inspect macOS launch state within the time limit (lsappinfo).'});
+  await assert.rejects(prepareAppLaunch(bundle, mac), {message: 'Could not inspect macOS launch state within the time limit (lsappinfo).'});
 });
 
 test('a late startup of an earlier attempt never removes the current attempt\'s launch record', async (t) => {
@@ -817,7 +817,7 @@ test('a ps the deadline starved inside a probe that began with time to spare doe
   // that follows is killed for that sliver.
   const {mac} = scriptedMac({apps: () => registration(bundle, 42), processes: () => `42 1 S ${bundle}/Contents/MacOS/Mission Control\n`,
     lsappinfoMs: (timeout) => (timeout !== undefined && timeout >= 1_000 && timeout < 1_500 ? timeout - 10 : 0), psMs: 50});
-  await assert.rejects(prepareAppLaunch(bundle, mac, undefined, {ignoreExited: true}), /still running \(pid 42\)/);
+  await assert.rejects(prepareAppLaunch(bundle, mac), /still running \(pid 42\)/);
 });
 
 test('a restored app that registers while the first relaunch lookup fails counts as reopened', async (t) => {
@@ -934,14 +934,23 @@ test('an app-name migration handed to recovery at startup gets no in-place resto
   assert.equal(handoffs.length, 1, 'the rename was not handed to recovery as before');
 });
 
-test('an app-name migration still waits out a LaunchServices row whose process exited, as before', async (t) => {
+test('an app-name migration steps past the LaunchServices row of an app whose process exited, like every launch', async (t) => {
   const f = inPlaceFixture(t, {rename: true});
-  // The quit app's Foreground row outlives its pid. Only the in-place update steps past it.
+  // The quit app's Foreground row outlives its pid for as long as anything the app started runs.
   const {mac, opens} = scriptedMac({apps: () => registration(f.plan.target, DEAD_PID)});
+  const result = await runMigration(f.plan, launchPorts(f, mac, {timeout: 100}));
+  assert.equal(opens(), 1, 'the rename stalled on the stale row instead of opening its target');
+  assert.doesNotMatch(result.error ?? '', /LaunchServices still lists an old instance/);
+});
+
+test('an app-name migration still waits out a registered instance that is running, like every launch', async (t) => {
+  const f = inPlaceFixture(t, {rename: true});
+  const bundle = f.plan.target;
+  const {mac, opens} = scriptedMac({apps: () => registration(bundle, 42), processes: () => `42 1 S ${bundle}/Contents/MacOS/Mission Control\n`});
   const result = await runMigration(f.plan, launchPorts(f, mac));
   assert.equal(result.committed, false);
-  assert.equal(opens(), 0, 'the rename opened its target past the stale row');
-  assert.match(result.error ?? '', /^LaunchServices still lists an old instance\. The app was not relaunched\. Restart macOS if Finder and other apps also cannot open\./);
+  assert.equal(opens(), 0, 'the rename opened its target while an instance still ran');
+  assert.match(result.error ?? '', /^LaunchServices still lists an old instance that is still running \(pid 42\)/);
 });
 
 test('an app-name migration clears only its launch record, as before; the in-place update also clears what a killed writer left beside it', async (t) => {
@@ -978,15 +987,12 @@ test('an app-name migration whose launch record cannot be parsed fails recovery 
   assert.ok(existsSync(join(f.stateDirectory, MIGRATION_JOURNAL)), 'the rename was restored past a launch record it could not read');
 });
 
-test('outside the in-place update, a deadline-starved last probe still reports its own time limit, as before', async (t) => {
-  const bundle = '/Users/test/Applications/Mission Control.app';
-  // A live instance holds the wait, and the last probe is handed less than lsappinfo's 140ms.
-  const starved = () => scriptedMac({apps: () => registration(bundle, 42), processes: () => `42 1 S ${bundle}/Contents/MacOS/Mission Control\n`, lsappinfoMs: 140}).mac;
-  await assert.rejects(prepareAppLaunch(bundle, starved()), {message: 'Could not inspect macOS launch state within the time limit (lsappinfo).'});
-  // So does an app-name migration's launch check, which uses that original wait.
+test('a deadline-starved last probe reports what still held for an app-name migration too', async (t) => {
   const f = inPlaceFixture(t, {rename: true});
-  const {mac} = scriptedMac({apps: () => registration(f.plan.target, DEAD_PID), lsappinfoMs: 140});
+  const bundle = f.plan.target;
+  // A live instance holds the wait, and the last probe is handed less than lsappinfo's 140ms.
+  const {mac} = scriptedMac({apps: () => registration(bundle, 42), processes: () => `42 1 S ${bundle}/Contents/MacOS/Mission Control\n`, lsappinfoMs: 140});
   const result = await runMigration(f.plan, launchPorts(f, mac));
   assert.equal(result.committed, false);
-  assert.match(result.error ?? '', /^Could not inspect macOS launch state within the time limit \(lsappinfo\)\./);
+  assert.match(result.error ?? '', /^LaunchServices still lists an old instance that is still running \(pid 42\)/);
 });

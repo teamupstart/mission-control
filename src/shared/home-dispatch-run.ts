@@ -39,6 +39,8 @@ export const RunRequestSchema = z.strictObject({
   personaId: z.string().min(1).optional(),
   /** The task's call sign, checked the way the dashboard checks one. */
   callSign: z.string().min(1).optional(),
+  /** Optional work stream (`"default"`, `null`, an open stream id `ws_...`, or an open stream name). */
+  workStream: z.string().min(1).nullable().optional(),
   /**
    * The Claude Code home session that is asking. When present it must name a registered, live home
    * session, and the task is attributed to it, so its banner, notices and finished cards return there.
@@ -55,6 +57,13 @@ const setting = <T extends z.ZodTypeAny>(value: T) =>
 export const RunPlanSchema = z.object({
   kind: setting(z.string().min(1)),
   repo: z.object({ path: z.string().min(1), name: z.string().min(1) }),
+  /** Present when Work streams is enabled: the resolved open stream or Default (`value: null`). */
+  workStream: z.object({
+    value: z.string().nullable(),
+    label: z.string().min(1),
+    color: z.string().nullable().optional(),
+    default: z.boolean(),
+  }).optional(),
   /** The workflow id, or null for None. */
   afterWork: setting(z.string().nullable()),
   provider: setting(z.enum(AGENT_TYPES)),

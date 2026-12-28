@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
 import { FIXTURE_GIT_ENV } from "./helpers/fixture-git-env.ts";
@@ -637,6 +637,44 @@ test("a child that cannot exit is sent SIGKILL through its own handle only, and 
     bystander.kill("SIGKILL");
     pendingView.setRepoSetupPendingTimingForTesting(null);
     pendingView.dropPendingRepoSetupView("unkillable-view");
+  }
+});
+
+test("the link blob read, which git-tree spawns itself, is gone when a capped read returns", async () => {
+  // AGENTS.md is a link, so the check reads its target through `gitBlobPrefix`, outside `run`. A
+  // `git` on PATH hangs that one read, records its pid and keeps it (`exec sleep`).
+  const repo = checkout();
+  writeFileSync(join(repo, "CLAUDE.md"), "x\n");
+  mkdirSync(join(repo, ".agents/memory"), { recursive: true });
+  writeFileSync(join(repo, ".agents/memory/MEMORY.md"), "x\n");
+  symlinkSync("CLAUDE.md", join(repo, "AGENTS.md"));
+  gitIn(repo, "add", "-A");
+  gitIn(repo, "commit", "-qm", "link");
+  const bin = join(home, `bin-${++counter}`);
+  mkdirSync(bin, { recursive: true });
+  const pidFile = join(bin, "cat-file.pid");
+  const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in\n  *" cat-file blob "*) echo $$ > '${pidFile}'; exec sleep 30 ;;\nesac\nexec '${realGit}' "$@"\n`);
+  chmodSync(join(bin, "git"), 0o755);
+  const path = process.env.PATH;
+  const gitBin = process.env.MISSION_GIT_BIN;
+  process.env.PATH = `${bin}${delimiter}${path ?? ""}`;
+  process.env.MISSION_GIT_BIN = join(bin, "git");
+  pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 60_000, readWaitMs: 400 });
+  let pid: number | null = null;
+  try {
+    assert.deepEqual(await pendingView.repoSetupViewOrPending("blob-view", repo, 5, { now: NOW }), { pending: true });
+    pid = await recordedPid(pidFile);
+    assert.ok(pid !== null && alive(pid), "the check reached the link's blob read");
+    assert.equal(await pendingView.readPendingRepoSetupView("blob-view", repo), null);
+    assert.equal(alive(pid), false, "the blob read had exited by the time the read returned");
+  } finally {
+    if (pid !== null && alive(pid)) process.kill(pid, "SIGKILL");
+    process.env.PATH = path;
+    if (gitBin === undefined) delete process.env.MISSION_GIT_BIN;
+    else process.env.MISSION_GIT_BIN = gitBin;
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+    pendingView.dropPendingRepoSetupView("blob-view");
   }
 });
 

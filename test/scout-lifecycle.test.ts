@@ -106,6 +106,7 @@ interface Harness {
 }
 
 function harness(options: {
+  captureStore?: InstanceType<typeof ArchiveCaptureStore>;
   afterSubmissionAttribution?: (subject: ArchiveSubject) => Promise<void>;
   promptCollector?: typeof collectScoutPromptTrail;
   rename?: typeof rename;
@@ -1224,6 +1225,53 @@ test("the daemon derives the archive's identity - a submission carries none of i
 // ---------------------------------------------------------------------------
 // Restart recovery
 // ---------------------------------------------------------------------------
+
+test("restart capture cannot bind stale digests to a same-path correction", async t => {
+  const { matchingSubmission, submissionDetails } = await import("../src/server/archives/submission-recovery.ts");
+  const store = new ArchiveCaptureStore(db, () => 1234567890000);
+  let publications = 0;
+  const h = harness({ captureStore: store, rename: async () => {
+    publications++;
+    throw new Error("fixture publication failure");
+  } });
+  const reportPath = "docs/reports/resume/report.html";
+  const original = validReportHtml("first");
+  const corrected = validReportHtml("fixed");
+  const tree = makeWorktree({ [reportPath]: original });
+  const task = mkScout({ ...tree, status: "failed" });
+  h.registry.upsertTask(task);
+  const subject = new RegistryArchiveTaskGateway(h.registry).subjectForTask(task.id, "scout")!;
+  const { operationKey } = store.reserve({ ...subject, kind: "scout", producerId: h.scouts.producer.id });
+  const repoSlot = subject.repos[0]!.slot;
+  const submission = { reportPath, summary: "Answer", tags: [], supporting: [], files: [{ repoSlot, path: reportPath }] };
+  store.recordSubmission(operationKey, submission);
+
+  // A correction arrives after staging, with identical metadata and in the same millisecond.
+  const remember = store.rememberDigests.bind(store);
+  t.mock.method(store, "rememberDigests", (...args: Parameters<typeof remember>) => {
+    writeFileSync(join(tree.worktreePath, reportPath), corrected);
+    store.recordSubmission(operationKey, submission);
+    return remember(...args);
+  }, { times: 1 });
+  await h.scouts.recoverJobs();
+  const pending = store.get(operationKey)!;
+  assert.equal(pending.submittedDigests, null);
+  assert.equal(pending.status, "submitted");
+  assert.equal(publications, 0);
+
+  await h.scouts.recoverJobs();
+  const failed = store.get(operationKey)!;
+  assert.equal(publications, 1);
+  assert.ok(failed.submittedDigests);
+  assert.ok(store.holdUnavailable(failed));
+  const held = store.get(operationKey)!;
+  const accepts = (html: string) => matchingSubmission(held, {
+    fingerprint: submissionDetails(held)!.fingerprint, originalConfirmed: true,
+    files: [{ name: repoSlot + "/" + reportPath, data: Buffer.from(html).toString("base64") }],
+  });
+  assert.equal(accepts(original), false);
+  assert.equal(accepts(corrected), true);
+});
 
 test("restart recovery waits only for a live scout with no durable submission", async () => {
   const h = harness();

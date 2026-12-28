@@ -38,6 +38,19 @@ export function coreModelId(id: string): string {
 }
 
 /**
+ * Whether a billed model is the one that was asked for, and so ran at the requested effort.
+ *
+ * Claude also bills utility calls and subagents on other models, and nothing reports a level
+ * for those. Ignores the long-context marker and build date, and accepts a bare family alias.
+ */
+export function isAskedModel(billed: string, asked: string | null | undefined): boolean {
+  if (!asked) return false;
+  const model = coreModelId(billed).toLowerCase();
+  const wanted = coreModelId(asked).toLowerCase();
+  return model === wanted || model.split("-").includes(wanted);
+}
+
+/**
  * The model a live session runs, by the name its card shows: the model the session last reported,
  * else the one it was launched with. Null until either is known.
  */
@@ -162,13 +175,16 @@ export interface ShippedHarnessModelChoice extends ModelChoice {
 export const MODEL_CATALOG: Record<AgentType, readonly ShippedHarnessModelChoice[]> = {
   claude: [
     { id: "claude-fable-5-1", label: "Fable 5.1", hint: "most capable, hardest work", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+    { id: "claude-opus-5-6", label: "Opus 5.6", hint: "strong all-rounder", provider: null, contextWindow: LONG_CONTEXT_THRESHOLD, reasoning: true, inputModes: ["text", "image"] },
     { id: "claude-opus-5-5", label: "Opus 5.5", hint: "strong all-rounder", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "claude-fable-5", label: "Fable 5", hint: "previous-generation Fable", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "claude-opus-5", label: "Opus 5", hint: "previous-generation Opus", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "claude-opus-4-8", label: "Opus 4.8", hint: "previous-generation Opus", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+    { id: "claude-sonnet-5-6", label: "Sonnet 5.6", hint: "fast, balanced everyday work", provider: null, contextWindow: LONG_CONTEXT_THRESHOLD, reasoning: true, inputModes: ["text", "image"] },
     { id: "claude-sonnet-5-5", label: "Sonnet 5.5", hint: "near-Opus, cheaper", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "claude-sonnet-5", label: "Sonnet 5", hint: "previous-generation Sonnet", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
-    { id: "claude-haiku-4-5", label: "Haiku 4.5", hint: "fastest, simple tasks", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+    { id: "claude-haiku-5-5", label: "Haiku 5.5", hint: "fastest, simple tasks", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+    { id: "claude-haiku-4-5", label: "Haiku 4.5", hint: "previous-generation Haiku", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
   ],
   codex: [
     { id: "gpt-6.2-astra", label: "GPT-6.2 Astra", hint: "most capable, hardest end-to-end work", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
@@ -293,40 +309,115 @@ export function modelBelongsToAnotherHarness(agent: AgentType, modelId: string):
   );
 }
 
+/** Compare two numeric version vectors component by component, treating omitted components as zero. */
+function compareVersionParts(a: readonly bigint[], b: readonly bigint[]): number {
+  const length = Math.max(a.length, b.length);
+  for (let index = 0; index < length; index++) {
+    const left = a[index] ?? 0n;
+    const right = b[index] ?? 0n;
+    if (left !== right) return left > right ? 1 : -1;
+  }
+  return 0;
+}
+
 /** Codex versions use dotted numeric components, with omitted components equal to zero. */
-function newestSolModel(ids: readonly string[]): string | undefined {
+function newestCodexFamilyModel(ids: readonly string[], family: "sol" | "luna"): string | undefined {
+  const pattern = family === "sol" ? /^gpt-(\d+(?:\.\d+)*)-sol$/ : /^gpt-(\d+(?:\.\d+)*)-luna$/;
   let newest: { id: string; version: bigint[] } | undefined;
   for (const id of ids) {
-    const match = /^gpt-(\d+(?:\.\d+)*)-sol$/.exec(id);
+    const match = pattern.exec(id);
     if (!match) continue;
     const version = match[1]!.split(".").map(BigInt);
-    if (newest) {
-      const length = Math.max(version.length, newest.version.length);
-      let index = 0;
-      while (index < length && (version[index] ?? 0n) === (newest.version[index] ?? 0n)) index++;
-      if ((version[index] ?? 0n) <= (newest.version[index] ?? 0n)) continue;
-    }
+    if (newest && compareVersionParts(version, newest.version) <= 0) continue;
     newest = { id, version };
   }
   return newest?.id;
 }
 
-const SHIPPED_CODEX_SOL = newestSolModel(MODEL_CATALOG.codex.map(({ id }) => id))!;
+/** Claude Haiku versions use dash-separated numeric components, with optional trailing YYYYMMDD build dates. */
+function newestClaudeHaikuModel(ids: readonly string[]): string | undefined {
+  let newest: { id: string; version: bigint[]; dated: boolean } | undefined;
+  for (const id of ids) {
+    const match = /^claude-haiku-(\d{1,3}(?:-\d{1,3})*)(?:-\d{6,})?$/.exec(id);
+    if (!match) continue;
+    const version = match[1]!.split("-").map(BigInt);
+    const dated = /-\d{6,}$/.test(id);
+    if (newest) {
+      const cmp = compareVersionParts(version, newest.version);
+      if (cmp < 0) continue;
+      if (cmp === 0 && (dated || !newest.dated)) continue;
+    }
+    newest = { id, version, dated };
+  }
+  return newest?.id;
+}
+
+/** Gemini Hydrogen versions use dotted numeric components (e.g. `gemini-4-hydrogen`). */
+function newestGeminiHydrogenModel(ids: readonly string[]): string | undefined {
+  let newest: { id: string; version: bigint[] } | undefined;
+  for (const id of ids) {
+    const match = /^gemini-(\d+(?:\.\d+)*)-hydrogen$/.exec(id);
+    if (!match) continue;
+    const version = match[1]!.split(".").map(BigInt);
+    if (newest && compareVersionParts(version, newest.version) <= 0) continue;
+    newest = { id, version };
+  }
+  return newest?.id;
+}
+
+const SHIPPED_CLAUDE_HAIKU = newestClaudeHaikuModel(MODEL_CATALOG.claude.map(({ id }) => id))!;
+const SHIPPED_CODEX_SOL = newestCodexFamilyModel(MODEL_CATALOG.codex.map(({ id }) => id), "sol")!;
+const SHIPPED_CODEX_LUNA = newestCodexFamilyModel(MODEL_CATALOG.codex.map(({ id }) => id), "luna")!;
+const SHIPPED_GEMINI_HYDROGEN = newestGeminiHydrogenModel(AGY_MODEL_CATALOG.map(({ id }) => id))!;
+
+/** Visible discovered model ids keyed by offline runner provider. */
+export type ProviderModelCatalogIds = Partial<Record<LlmRunnerId, readonly string[]>>;
+
+function catalogIdsFor(
+  provider: LlmRunnerId,
+  providerModels?: readonly string[] | ProviderModelCatalogIds,
+): readonly string[] | undefined {
+  if (!providerModels) return undefined;
+  if (Array.isArray(providerModels)) return provider === "codex" ? providerModels : undefined;
+  return (providerModels as ProviderModelCatalogIds)[provider];
+}
 
 /** Provider-compatible defaults for Mission Control's own model calls. */
 export function providerModelDefault(
   provider: LlmRunnerId,
   tier: "deep" | "balanced" | "cheap",
-  /** Visible ids from the Codex account catalog, when available. */
-  codexModels?: readonly string[],
+  /** Visible ids from the Codex account catalog (or per-provider catalogs), when available. */
+  providerModels?: readonly string[] | ProviderModelCatalogIds,
 ): string {
   if (provider === "codex") {
-    return tier === "cheap" ? "gpt-6-luna" : newestSolModel(codexModels ?? []) ?? SHIPPED_CODEX_SOL;
+    const codexIds = catalogIdsFor("codex", providerModels) ?? [];
+    return tier === "cheap"
+      ? newestCodexFamilyModel(codexIds, "luna") ?? SHIPPED_CODEX_LUNA
+      : newestCodexFamilyModel(codexIds, "sol") ?? SHIPPED_CODEX_SOL;
   }
   if (provider === "gemini") {
     return tier === "deep" ? "gemini-2.5-pro" : tier === "balanced" ? "gemini-2.5-flash" : "gemini-2.5-flash-lite";
   }
-  return tier === "deep" ? "claude-opus-5-5" : tier === "balanced" ? "claude-sonnet-5" : "claude-haiku-4-5";
+  const claudeIds = catalogIdsFor("claude", providerModels) ?? [];
+  return tier === "deep"
+    ? "claude-opus-5-5"
+    : tier === "balanced"
+      ? "claude-sonnet-5"
+      : newestClaudeHaikuModel(claudeIds) ?? SHIPPED_CLAUDE_HAIKU;
+}
+
+/**
+ * Default model for the `voice-routing` job on each provider: the latest fast routing model
+ * for that provider (Haiku on Claude, GPT Luna on Codex, Gemini Hydrogen on Gemini).
+ */
+export function voiceRoutingModelDefault(
+  provider: LlmRunnerId,
+  providerModels?: readonly string[] | ProviderModelCatalogIds,
+): string {
+  if (provider === "gemini") {
+    return newestGeminiHydrogenModel(catalogIdsFor("gemini", providerModels) ?? []) ?? SHIPPED_GEMINI_HYDROGEN;
+  }
+  return providerModelDefault(provider, "cheap", providerModels);
 }
 
 /** A model id a provider can actually run, and the one it could not, when they differ. */
@@ -364,6 +455,22 @@ export interface GuardedProviderModel {
  * provider the app's own calls can spawn through, and its provider-qualified ids belong to
  * nobody here.
  */
+const AGY_GEMINI_ONLY_MODELS = AGY_MODEL_CATALOG.filter((choice) => choice.id.startsWith("gemini-"));
+
+function runnerCatalogChoices(runner: LlmRunnerId): readonly ShippedHarnessModelChoice[] {
+  return runner === "gemini" ? [...MODEL_CATALOG.gemini, ...AGY_GEMINI_ONLY_MODELS] : MODEL_CATALOG[runner];
+}
+
+function runnerOwnsModel(
+  runner: LlmRunnerId,
+  id: string,
+  providerModels?: readonly string[] | ProviderModelCatalogIds,
+): boolean {
+  if (runnerCatalogChoices(runner).some((choice) => choice.id === id)) return true;
+  if (runner === "gemini" && !id.startsWith("gemini-")) return false;
+  return (catalogIdsFor(runner, providerModels) ?? []).includes(id);
+}
+
 /**
  * Which provider a model id POSITIVELY belongs to, or null when nobody can claim it.
  *
@@ -380,7 +487,7 @@ export function providerOwningModel(modelId: string): LlmRunnerId | null {
   const asked = modelId.trim();
   if (!asked) return null;
   const owners = LLM_RUNNER_IDS.filter((runner) =>
-    MODEL_CATALOG[runner].some((choice) => choice.id === asked),
+    runnerCatalogChoices(runner).some((choice) => choice.id === asked),
   );
   return owners.length === 1 ? owners[0]! : null;
 }
@@ -399,18 +506,18 @@ export function guardProviderModel(
    * substitute lands in the same class as the choice it is replacing.
    */
   tier: "deep" | "balanced" | "cheap" = "cheap",
-  codexModels?: readonly string[],
+  providerModels?: readonly string[] | ProviderModelCatalogIds,
 ): GuardedProviderModel {
   const asked = modelId.trim();
-  if (!asked) return { id: providerModelDefault(provider, tier, codexModels), unsupported: null };
-  if (MODEL_CATALOG[provider].some((choice) => choice.id === asked)) {
+  if (!asked) return { id: providerModelDefault(provider, tier, providerModels), unsupported: null };
+  if (runnerOwnsModel(provider, asked, providerModels)) {
     return { id: asked, unsupported: null };
   }
   const belongsElsewhere = LLM_RUNNER_IDS.some(
-    (other) => other !== provider && MODEL_CATALOG[other].some((choice) => choice.id === asked),
+    (other) => other !== provider && runnerOwnsModel(other, asked, providerModels),
   );
   if (!belongsElsewhere) return { id: asked, unsupported: null };
-  return { id: providerModelDefault(provider, tier, codexModels), unsupported: asked };
+  return { id: providerModelDefault(provider, tier, providerModels), unsupported: asked };
 }
 
 /**

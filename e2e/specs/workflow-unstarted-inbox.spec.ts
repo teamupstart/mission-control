@@ -372,7 +372,10 @@ test.describe("an artifact-only completion Foreman retired", () => {
     await shoot(row, page, "02-row-artifact-only");
 
     expect(await runsFor(daemon, live.id)).toEqual([]);
-    await submit.click();
+    // Submit now is the row's dialog default, so the keyboard presses it.
+    await expect.soft(submit).toHaveAttribute("data-dialog-default", "keep-open");
+    await submit.focus();
+    await page.keyboard.press("ControlOrMeta+Enter");
     await expect.poll(async () => (await runsFor(daemon, live.id)).length,
       { message: "Submit now should start one run" }).toBe(1);
     await expect(row).toHaveCount(0, { timeout: 15_000 });
@@ -430,7 +433,10 @@ test.describe("a follow-up still reconciling", () => {
     await expect(accept).toBeEnabled();
     await shoot(row, page, "03-row-unresolved-intent");
 
-    await accept.click();
+    // Accept and start is the row's dialog default, so the keyboard presses it.
+    await expect.soft(accept).toHaveAttribute("data-dialog-default", "keep-open");
+    await accept.focus();
+    await page.keyboard.press("ControlOrMeta+Enter");
     let runId = "";
     await expect.poll(async () => {
       runId = (await runsFor(daemon, live.id))[0]?.id ?? "";

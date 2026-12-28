@@ -1,7 +1,7 @@
 # Pattern discovery and the Patterns section
 
 How to find the patterns a package already follows, which findings become questions, and
-what is written once the user has chosen. Step 4 of the skill asks the cards; step 5 writes
+what is written once the user has chosen. Step 3 of the skill asks the cards; step 4 writes
 the section.
 
 ## The topic catalog
@@ -48,7 +48,7 @@ When none does, form one by these rules:
   an earlier revision for discovery. `git show HEAD:<path>` is a history read too, even for
   a file that has not changed: read `<path>` itself. Which pattern is the future is the
   user's decision, and a result that depends on history cannot be reproduced on a shallow
-  checkout. The one history read of the skill stays the facts file's commit date in step 2.
+  checkout. The skill reads no history at all.
 - **Count, then read.** Shares come from searches over the package's tracked files: search
   for the marks of each pattern and count the files or places that carry them. Read whole
   files only to confirm an example. Every pattern carries its share ("34 of 40 test files"),
@@ -89,7 +89,8 @@ is not asked.
 
 - A rule the formatter or linter already enforces, such as indentation, quote style or an
   import order a lint rule checks. The package's commands already name the tool.
-- Shared standards text. It reaches agents through the facts file.
+- Shared standards text. It belongs to its own source, which task shaping can deliver to agents
+  when it is configured to.
 - Anything the root `AGENTS.md` already says.
 
 ## Decided topics
@@ -150,6 +151,6 @@ When a limit would be passed:
   command lines, at most eight constraints and the Patterns section.
 - An existing file is never trimmed. When this run's additions to it, the decided rules
   included, would take it past 100 lines or 6 KiB (past 150 lines for a root file), ask the
-  "file over the limit" question of step 5 before writing, and list the additions in the
+  "file over the limit" question of step 4 before writing, and list the additions in the
   summary when they are left out.
 - A chain over 24 KiB is reported in the summary and left as it is.

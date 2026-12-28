@@ -17,16 +17,19 @@ import { estimateGeminiCostUsd } from "../src/shared/gemini-pricing.ts";
 process.env.MISSION_USAGE_POLL_MS = "10";
 const { startUsagePoller } = await import("../src/server/usage.ts");
 
-for (const [codexModel, expectedSpend] of [
-  ["gpt-6-luna", 0.000107], ["gpt-6.2-sol", 0.00212], ["gpt-6.2-astra", 0.00848],
+for (const [codexModel, expectedSpend, claudeModel, reportedSpend] of [
+  ["gpt-6-luna", 0.000107, "claude-haiku-4-5", 0.25],
+  // Standard API price for 1,000 input and 50 output tokens, as reported by the harness.
+  ["gpt-6.2-sol", 0.00212, "claude-opus-5-6", 0.005],
+  ["gpt-6.2-astra", 0.00848, "claude-sonnet-5-6", 0.0025],
 ] as const) {
-  test(`real Registry pipelines account resident spend and enforce the cap for ${codexModel}`, async () => {
+  test(`Registry accounts resident spend and enforces caps for ${codexModel} and ${claudeModel}`, async () => {
     const registry = new Registry();
     const nativeId = (agent: string): string => `native-${codexModel}-${agent}`;
     const runId = (agent: string): string => `${codexModel}-${agent}`;
     const at = Date.now();
     for (const agent of ["claude", "codex"] as const) {
-      const model = agent === "claude" ? "claude-haiku-4-5" : codexModel;
+      const model = agent === "claude" ? claudeModel : codexModel;
       const settings = ResidentProfileRevisionSchema.parse({ identity: { name: runId(agent) }, persona: { personaId: "p" }, execution: { agent, model }, loop: { spendCapUsd: 0.000001 } });
       store.createResidentProfile({ id: runId(agent), settings, at });
       store.reserveResidentRun({ id: runId(agent), profileId: runId(agent), profileRevision: 1, taskId: runId(agent), launchRequestId: runId(agent),
@@ -47,14 +50,14 @@ for (const [codexModel, expectedSpend] of [
       }
       registry.applyDriverEvent(id, { kind: "bound", agentSessionId: native, transcriptPath: path, modelId: model, pid: null });
       registry.applyDriverEvent(id, { kind: "turn_done", usage: agent === "claude" ? {
-        modelId: model, costUsd: 0.25, input: 1000, output: 50, cacheRead: 0, cacheWrite: 0, reasoningOutput: 0, turnId: "result-1",
-        models: [{ modelId: model, input: 1000, output: 50, cacheRead: 0, cacheWrite: 0, reasoningOutput: 0, reportedCostUsd: 0.25 }],
+        modelId: model, costUsd: reportedSpend, input: 1000, output: 50, cacheRead: 0, cacheWrite: 0, reasoningOutput: 0, turnId: "result-1",
+        models: [{ modelId: model, input: 1000, output: 50, cacheRead: 0, cacheWrite: 0, reasoningOutput: 0, reportedCostUsd: reportedSpend }],
       } : null });
     }
     const stop = startUsagePoller(registry);
     try {
       for (let i = 0; i < 100 && sessionSpendSince([nativeId("codex")], 0).costUsd === 0; i++) await delay(10);
-      assert.equal(sessionSpendSince([nativeId("claude")], 0).costUsd, 0.25);
+      assert.equal(sessionSpendSince([nativeId("claude")], 0).costUsd, reportedSpend);
       const codex = sessionSpendSince([nativeId("codex")], 0);
       assert.equal(codex.costUsd, expectedSpend);
       await delay(30);
@@ -105,6 +108,7 @@ test("all published Claude spend models accept caps without substituting estimat
     assert.deepEqual(claudeRunner.price({ modelId: model, reportedCostUsd: 0.37, input: 1000, output: 1000, cacheRead: 1000, cacheWrite: 1000, reasoningOutput: 0 }), {
       costUsd: 0.37, basis: "reported", pricingVersion: "",
     });
+    assert.equal(claudeRunner.price({ modelId: model, reportedCostUsd: null, input: 1000, output: 1000, cacheRead: 1000, cacheWrite: 1000, reasoningOutput: 0 }), null);
   }
 });
 

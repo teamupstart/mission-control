@@ -1,6 +1,7 @@
 import type { HomeDispatchInboxItem, HomeDispatchResident } from "@shared/home-dispatch.ts";
 import { AGENT_IDENTITY } from "../../shared/agent.ts";
 import { TASK_KIND_INFO } from "../../shared/task.ts";
+import { WORKFLOW_LEDGER_EVIDENCE_LABELS } from "../../shared/workflow-stage-ledger.ts";
 import { STATE_GLYPH, span, type PaneRole, type PaneSpan } from "../../mod/pane/roles.ts";
 import { clip, plain, wrap } from "../../mod/pane/text.ts";
 import { ENDED_RUN, fit, fitSpans, shortFailureName, workflowLines } from "../../mod/pane/workflow-block.ts";
@@ -190,6 +191,18 @@ export function withKeycap(card: InboxCard, cap: string, paneColumns: number): I
 const elsewhere = (row: { inThisRepo?: boolean; repoName?: string | null }): string | null =>
   row.inThisRepo === false && row.repoName ? plain(row.repoName) : null;
 
+function coverageLines(run: HomeDispatchInboxItem["run"], columns: number): PaneSpan[][] {
+  return coverageText(run).flatMap(value => wrap(value, columns).map(line => [span(line, "meta")]));
+}
+
+export function coverageText(run: HomeDispatchInboxItem["run"]): string[] {
+  if (!run?.coverageNotice) return [];
+  const counts = run.coverageCounts;
+  return [plain(run.coverageNotice), ...(counts ? [
+    `${counts.earned} earned · ${counts.carried} carried · ${counts.failed} failed · ${counts.skipped} skipped · ${counts.unrun} unrun`,
+  ] : [])];
+}
+
 /**
  * An active session: task type, model and time running, then its workflow's stages and rounds, then
  * its pull request and what failed.
@@ -210,7 +223,7 @@ export function sessionCard(item: HomeDispatchInboxItem, paneColumns: number, fi
     key: `session:${item.taskId}`,
     label: plain(item.title),
     heading: heading(glyphFor(item.state), item.title, columns),
-    lines: [[span(clip(facts, columns), "meta")], ...workflow, ...(rounds ? [rounds] : []), ...(history ? [history] : []), ...(prFailures ? [prFailures] : [])],
+    lines: [[span(clip(facts, columns), "meta")], ...workflow, ...coverageLines(item.run, columns), ...(rounds ? [rounds] : []), ...(history ? [history] : []), ...(prFailures ? [prFailures] : [])],
     attention: false,
     follow: { taskId: item.taskId, title: item.title },
   };
@@ -251,6 +264,46 @@ export function waitingOn(item: HomeDispatchInboxItem): PaneSpan {
 /** Lines of the question a Needs you card quotes, at most. The whole of it is one press away. */
 export const QUESTION_LINES = 2;
 
+export function stageLedgerText(ledger: NonNullable<NonNullable<HomeDispatchInboxItem["run"]>["stageLedger"]>): Array<{ value: string; role: PaneRole }> {
+  const { progress, stages, unplaced } = ledger;
+  const header = progress ? dotted([
+    `${progress.completed} of ${progress.total} stages complete`,
+    progress.current !== null ? `Stage ${progress.current + 1} of ${progress.total}` : null,
+  ]) : `Stage progress unavailable · ${plain(ledger.phase.replaceAll("_", " "))}`;
+  const lines: Array<{ value: string; role: PaneRole }> = [];
+  const add = (value: string, role: PaneRole) => { lines.push({ value: plain(value), role }); };
+  add(header, "meta");
+  const addMember = (member: (typeof unplaced)[number]) => {
+    const failure = member.failure;
+    if (failure) {
+      add(dotted([member.name, member.status, member.attempt ? `Attempt ${member.attempt.number}` : null,
+        failure.exitCode !== null ? `Exit status ${failure.exitCode}` : failure.verdict === null ? "No verdict" : null]), "blocked");
+      add(failure.description, "plain");
+      if (failure.evidence.excerpt) {
+        if (failure.evidence.excerpt !== failure.description) add(failure.evidence.excerpt, "meta");
+      } else {
+        add(`Excerpt ${WORKFLOW_LEDGER_EVIDENCE_LABELS[failure.evidence.state].toLowerCase()}.`, "meta");
+      }
+      if (failure.evidence.truncated) add("Excerpt truncated.", "meta");
+      for (const artifact of failure.artifacts) {
+        add(`${artifact.kind} · ${WORKFLOW_LEDGER_EVIDENCE_LABELS[artifact.state]}${artifact.id ? " in run history" : ""}`, "meta");
+      }
+      if (failure.artifacts.length === 0 && member.slot) add("Retained command output unavailable.", "meta");
+      add(failure.nextStep, "plain");
+    } else {
+      add(dotted([member.name, member.status, member.carriedFrom, member.skipReason]), "meta");
+    }
+  };
+  for (const stage of stages) {
+    if (stage.members.length !== 1) add(`${stage.name} · ${stage.status}`, "meta");
+    for (const member of stage.members) addMember(member);
+  }
+  for (const member of unplaced) addMember(member);
+  if (ledger.exclusions?.length) add(`Current exclusions · ${ledger.exclusions.join(", ")}`, "meta");
+  if (ledger.skipUnavailable) add(`Skip unavailable · ${ledger.skipUnavailable}`, "plain");
+  return lines;
+}
+
 /** Something that waits on the person: how long it has waited, on what, and the question itself. */
 export function needsYouCard(item: HomeDispatchInboxItem, paneColumns: number, now: number, fixAware = false): InboxCard {
   const columns = cardColumns(paneColumns);
@@ -258,8 +311,12 @@ export function needsYouCard(item: HomeDispatchInboxItem, paneColumns: number, n
   const question = item.pending?.question ?? item.pending?.summary ?? null;
   const facts = [span(dotted([waited, elsewhere(item)]), "meta"), ...(waited || elsewhere(item) ? [span(" · ", "meta")] : []), waitingOn(item)];
   const stop = !item.pending && item.run?.attention;
+  const ledger = stop && item.run?.stageLedger;
+  const ledgerStatus = stop && item.run?.stageLedgerState;
+  const stageEvidence = ledger ? stageLedgerText(ledger).flatMap(({ value, role }) => wrap(value, columns).map(line => [span(line, role)])) : ledgerStatus
+    ? [[span(`Stage evidence · ${WORKFLOW_LEDGER_EVIDENCE_LABELS[ledgerStatus]}`, "meta")]] : [];
   const description = stop
-    ? wrap(dotted([plain(stop.cause) + (stop.need === "stall" ? ` for ${durationLabel(now - stop.since)}` : ""), elsewhere(item)]), columns)
+    ? wrap(dotted([plain(ledger ? ledger.cause : stop.cause) + (stop.need === "stall" ? ` for ${durationLabel(now - stop.since)}` : ""), elsewhere(item)]), columns)
       .map(line => [span(line, "blocked")])
     : [facts];
   // A run blocked on its budget shows its rounds, so the fixes under the card read against them.
@@ -268,7 +325,8 @@ export function needsYouCard(item: HomeDispatchInboxItem, paneColumns: number, n
     key: `needs:${item.taskId}`,
     label: `${plain(item.title)}, needs you`,
     heading: heading(glyphFor("waiting"), item.title, columns),
-    lines: [...description, ...(rounds ? [rounds] : []), ...(item.history ? [historyLine(item.history, columns)] : []), ...(question ? [[span(clip(plain(question), columns * QUESTION_LINES), "plain")]] : [])],
+    lines: [...description, ...stageEvidence,
+      ...coverageLines(item.run, columns), ...(rounds ? [rounds] : []), ...(item.history ? [historyLine(item.history, columns)] : []), ...(question ? [[span(clip(plain(question), columns * QUESTION_LINES), "plain")]] : [])],
     attention: true,
     follow: { taskId: item.taskId, title: item.title },
   };

@@ -66,6 +66,7 @@ const { CheckLeaseManager } = await import("../src/server/workflows/check-lease.
 const { getHarnessesConfig, setHarnessesConfig } = await import("../src/server/harnesses.ts");
 const { getForemanConfig, setForemanConfig } = await import("../src/server/foreman/config.ts");
 const { getInspectorConfig } = await import("../src/server/inspector/config.ts");
+const { getLlmConfig } = await import("../src/server/llm/config.ts");
 const { getShippingConfig, setShippingConfig } = await import("../src/server/shipping/config.ts");
 const { getCostConfig, setCostConfig } = await import("../src/server/cost.ts");
 const { launcherPromptSetting, shouldOfferLauncher } = await import("../src/server/home-dispatch/launcher.ts");
@@ -368,9 +369,9 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       const names = small.map(tool => tool.name);
       // Preserve the original stdio surface alongside the settings and spoken reply operations.
       const existing = names.filter(name => name !== "mission_settings" && name !== "spoken_reply").sort();
-      // Changes only when a tool is added to or removed from the stdio surface (last removed stage_pull_request_draft).
+      // Update the fingerprint when the stdio tool inventory changes.
       assert.equal(createHash("sha256").update(existing.join("\n")).digest("hex"),
-        "70770c28767a8d6d01a225a8df8dfcc39c8e67c642ef039401355a4288d949dc");
+        "ec116721106c619e4d2e4ea7ddb987b982cd10b40fdf2369a5e3d3a2435f6687");
       assert.equal(names.length, existing.length + 2);
       assert.deepEqual(await call(claude, { operation: "find", query: "synthetic preference" }), {
         ok: true, operation: "find", matches: [{ key: "fixture.synthetic", access: "read-write", label: "Synthetic preference" }],
@@ -530,7 +531,9 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     assert.equal(getVoiceConfig().cancelWindow.seconds, 1);
     await call(claude, { ...set, key: voiceKey, value: before.cancelWindow.seconds + 1 });
     assert.deepEqual(getVoiceConfig(), { ...before, cancelWindow: { ...before.cancelWindow, seconds: before.cancelWindow.seconds + 1 } });
-    for (const key of ["voice.decisionProvider", "voice.decisionKey", "voice.hotkey", "voice.listeningMode",
+    await call(claude, { ...set, key: "voice.conversationRouting", value: true }, "protected", "Manage this setting in Settings > Voice.");
+    assert.equal(getVoiceConfig().conversationRouting, false);
+    for (const key of ["voice.conversationRouting", "voice.decisionProvider", "voice.decisionKey", "voice.hotkey", "voice.listeningMode",
       "voice.muted", "voice.heard", "voice.showTranscript"]) {
       await call(claude, { ...get, key }, "protected", "Manage this setting in Settings > Voice.");
     }
@@ -1284,18 +1287,16 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       await call(claude, { ...set, key: "worktrees.automaticCleanup.mode", value: "sometimes" }, "invalid_value");
       await call(claude, { ...set, key: "worktrees.automaticCleanup.holdDays", value: 31 }, "invalid_value");
       setWorktreesConfig({ automaticCleanup: { mode: "on", pauseRetention: null } });
-      // Dry run and Off wait for the operator's answer on retention, through either door.
-      await call(claude, { ...set, key: "worktrees.automaticCleanup.mode", value: "dry-run" }, "invalid_value");
       const put = (body: unknown) => app.request("/api/worktrees/config", { method: "PUT", headers, body: JSON.stringify(body) });
-      assert.equal((await put({ automaticCleanup: { mode: "off" } })).status, 400);
-      assert.equal(getWorktreesConfig().automaticCleanup.mode, "on", "a refused mode is never saved");
-      await setPreference("worktrees.automaticCleanup.pauseRetention", false);
       await setPreference("worktrees.automaticCleanup.mode", "dry-run");
+      assert.equal((await put({ automaticCleanup: { mode: "off" } })).status, 200);
+      await assertPreference("worktrees.automaticCleanup.mode", "off");
+      await assertPreference("worktrees.automaticCleanup.pauseRetention", null);
       await setPreference("worktrees.automaticCleanup.holdDays", 5);
-      assert.deepEqual(getWorktreesConfig().automaticCleanup, { mode: "dry-run", holdDays: 5, pauseRetention: false },
-        "each leaf merges into the others");
       await setPreference("worktrees.automaticCleanup.pauseRetention", true);
-      assert.equal(getWorktreesConfig().automaticCleanup.pauseRetention, true);
+      await setPreference("worktrees.automaticCleanup.mode", "dry-run");
+      assert.deepEqual(getWorktreesConfig().automaticCleanup, { mode: "dry-run", holdDays: 5, pauseRetention: true },
+        "changing sweep mode preserves the independent retention switch");
       const summary = await call(claude, { ...get, key: "worktrees.automaticCleanup.summary" }) as { value: Record<string, unknown> };
       assert.equal(summary.value.mode, "dry-run");
       assert.equal(summary.value.holdDays, 5);
@@ -1388,6 +1389,26 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     });
     assert.deepEqual(worktrees.store.pool(pool.id), pool);
     assert.equal(invalidations, 1);
+  });
+
+  await t.test("voice routing model is offered while voice is on and can be saved and cleared", async () => {
+    const key = "llm.models.voice-routing";
+    applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: false });
+    try {
+      await call(claude, { ...get, key }, "unknown_key");
+      applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+      assert.deepEqual(await call(claude, { ...get, key }), { ok: true, operation: "get", key, value: null, type: "null" });
+      assert.deepEqual(await call(claude, { ...set, key, value: "claude-sonnet-5" }), {
+        ok: true, operation: "set", key, value: "claude-sonnet-5",
+      });
+      assert.equal(getLlmConfig().models["voice-routing"], "claude-sonnet-5");
+      assert.deepEqual(await call(claude, { ...set, key, value: "" }), {
+        ok: true, operation: "set", key, value: "",
+      });
+      assert.equal(getLlmConfig().models["voice-routing"], "");
+    } finally {
+      applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+    }
   });
 
   await t.test("an advisor model override can be saved and cleared without changing its neighbors", async () => {

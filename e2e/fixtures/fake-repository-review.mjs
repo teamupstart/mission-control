@@ -8,7 +8,7 @@ import { once } from "node:events";
 
 const emit = value => process.stdout.write(JSON.stringify(value) + "\n");
 const tools = ["read", "search", "glob", "git_status", "git_diff", "git_show", "git_log", "git_blame"];
-async function review(mcp, prompt) {
+export async function review(mcp, prompt) {
   // The browser changes the live checkout after the capture event, then releases this fixture.
   let release = new URL("../repository-review-ready", import.meta.url);
   if (prompt.includes("E2E_LOCAL_CLEANUP_RESTART") || prompt.includes("E2E_LOCAL_INSPECTOR_RESTART")) {
@@ -52,13 +52,27 @@ async function review(mcp, prompt) {
       const verdict = { version: 1, unitId, summary: "Verified", saturated: false, items: [], gaps: [],
         findings: [], resolved: [], interactions: [] };
       for (const { id, anchor, searches, searchEdits, edges, ranges } of items) {
-        const read = await call("read", { path: anchor.path, start: anchor.byte, unit: "byte", length: 1 });
-        verdict.items.push({ id, evidence: read.items[0].evidenceHandleId, assessment: "Checked the source",
+        const input = { path: anchor.path, start: anchor.byte, unit: "byte", length: 1 };
+        let read = await call("read", input);
+        // The serial verifier can discharge a timed-out query with a complete read
+        // of the same range. Keep both real audit records for it to reconcile.
+        if (read.code === "timeout") read = await call("read", input);
+        const evidence = read.items[0]?.evidenceHandleId;
+        if (read.status !== "ok" || !evidence) throw Error(`Repository MCP could not read ${anchor.path}: ${read.code ?? "no evidence"}`);
+        verdict.items.push({ id, evidence, assessment: "Checked the source",
           confirmed: (edges ?? []).map(edge => edge.id) });
-        if (prompt.includes("E2E_RECOVERY") && (prompt.includes("Focused review.") || prompt.includes("Fresh independent"))) {
-          for (const [side, start, end] of ranges) if (side === "old") {
-            const original = await call("read", { path: anchor.path, layer: "base", unit: "byte", start, length: end - start });
-            if (original.status !== "ok") throw Error("Could not reread the original declaration");
+        if (prompt.includes("E2E_RECOVERY")) {
+          if (searches.length) throw Error("Reviewer received mandatory searches");
+          const callers = await call("search", { query: "callerAlias", caseSensitive: true });
+          if (callers.status !== "ok") throw Error("Could not check callers");
+          if (prompt.includes("E2E_RECOVERY_GAP"))
+            verdict.gaps.push({ item: id, missing: "callerAlias", check: "Show the compatibility test for dynamic callers" });
+          if (prompt.includes("E2E_RECOVERY_RESOLUTION")) {
+            const prior = /"fingerprint":"([a-f0-9]+)"/.exec(prompt)?.[1];
+            // A byte anchor is valid for the assignment but cannot close a finding.
+            if (prior) verdict.resolved.push({ fingerprint: prior, evidence: read.items[0].evidenceHandleId });
+            else verdict.findings.push({ path: anchor.path, line: 1, severity: "major",
+              title: "Missing caller", body: "Restore the caller." });
           }
         }
         for (const [index, query] of searches.entries()) {
@@ -70,9 +84,6 @@ async function review(mcp, prompt) {
           }
         }
       }
-      if (prompt.includes("E2E_RECOVERY") && !prompt.includes("Focused review.") && !prompt.includes("Fresh independent")
-          && (!prompt.includes("Repeat synthesis.") || prompt.includes("E2E_RECOVERY_EXHAUST")))
-        verdict.gaps.push({ item: items[0].id, missing: "callerAlias", check: "Find remaining callers" });
       return { result: { kind: "inspector_unit_v1", verdict } };
     }
     if (inspector) {

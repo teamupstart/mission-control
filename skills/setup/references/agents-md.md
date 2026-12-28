@@ -96,7 +96,7 @@ fixed opening line, one bullet per decided topic, and nothing else.
   words, is decided: do not ask about it again, and do not add a second rule for it.
 - Add new rules to an existing `## Patterns` section in the catalog order. Never rewrap,
   reorder or reword the lines already there.
-- Never trim an existing file to make room. Past the limits above, step 5 of the skill asks
+- Never trim an existing file to make room. Past the limits above, step 4 of the skill asks
   the user first.
 
 ## What never goes in
@@ -104,5 +104,5 @@ fixed opening line, one bullet per decided topic, and nothing else.
 - Secrets, tokens, passwords, API keys, or a credential, even a local default.
 - Personal data, such as a real user's identifier in an example.
 - Paths that exist on one machine only, such as a home directory.
-- Shared standards text. The facts file routes the standards to agents, so a copy here
-  would only drift.
+- Shared standards text. It belongs to its own source, which task shaping can deliver to agents
+  when it is configured to, so a copy here would only drift.

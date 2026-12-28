@@ -73,7 +73,9 @@ import { ShippingSettingsPanel } from "./ShippingSettingsPanel.tsx";
 import { useShipping } from "../useShipping.ts";
 import { HarnessesPanel } from "./HarnessesPanel.tsx";
 import { WorktreeSettingsPanel } from "./WorktreeSettingsPanel.tsx";
-import { TaskSourcesPanel } from "./TaskSourcesPanel.tsx";
+import { WorktreesSplitView } from "./worktrees/WorktreesSplitView.tsx";
+import { TaskSourcesPanel, type TaskSourceReassignHighlight } from "./TaskSourcesPanel.tsx";
+import type { WorkStreamsPickerContext } from "./work-streams/WorkStreamCombobox.tsx";
 import { StandingInstructionsPanel } from "./StandingInstructionsPanel.tsx";
 import { ConductorPanel } from "./ConductorPanel.tsx";
 import { TrustPanel } from "./TrustPanel.tsx";
@@ -93,7 +95,7 @@ import { DisplaySettingsPanel } from "./DisplaySettingsPanel.tsx";
 import { UpdateSettingsPanel } from "./UpdateSettingsPanel.tsx";
 import { BackgroundServicePanel } from "./BackgroundServicePanel.tsx";
 import { DispatchSettingsPanel } from "./DispatchSettingsPanel.tsx";
-import { DISPLAY_SETTINGS_HUB_FLAG_ID, SETUP_TOURS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { DISPLAY_SETTINGS_HUB_FLAG_ID, SETUP_TOURS_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { SetupTabs } from "./SetupTabs.tsx";
 import type { TourCatalogEntry } from "../tour/catalog.ts";
 import { SetupPanel } from "./SetupPanel.tsx";
@@ -121,6 +123,7 @@ import {
   settingsCategory,
   type SettingsCategoryId,
 } from "../lib/settings-registry.ts";
+import { inboxSettingsHubDrawn } from "../lib/inbox-settings-sections.ts";
 import { settingsRailDot, storageDotTone, type SettingsDotTone } from "../lib/settings-dots.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import type { TourId } from "../tour/contracts.ts";
@@ -329,6 +332,8 @@ export function SettingsPage({
   onReturnToInbox,
   voiceNavigation,
   jump = null,
+  workStreams,
+  taskSourceReassignHighlight = null,
 }: {
   /** Settings > Reports' muted agents, App's because the event stream holds them (`report_mutes`). */
   reportMutes?: readonly ReportMute[];
@@ -444,6 +449,10 @@ export function SettingsPage({
    * not a location worth a history entry.
    */
   jump?: { anchor: string; nonce: number } | null;
+  /** Shared Work streams catalogue for Settings > Task sources when the preview flag is on. */
+  workStreams?: WorkStreamsPickerContext;
+  /** Reassignment highlight when Settings > Task sources was opened from a Work stream Delete refusal. */
+  taskSourceReassignHighlight?: TaskSourceReassignHighlight | null;
 }): React.JSX.Element {
   // A category this build does not offer (Conductor, while the ai-conductor integration is
   // hidden), or one whose feature flag is off, renders the default panel, so no caller can
@@ -452,6 +461,7 @@ export function SettingsPage({
   const flags = useContext(FeatureFlagsContext);
   const setupTours = resolveFeatureFlag(SETUP_TOURS_FLAG_ID, flags);
   const displaySettingsHub = resolveFeatureFlag(DISPLAY_SETTINGS_HUB_FLAG_ID, flags);
+  const worktreesSplitView = resolveFeatureFlag(WORKTREES_SPLIT_VIEW_FLAG_ID, flags);
   // Only a practice detour can expose the two read-only rows with Voice off. Keep the
   // full settings panel and its live API readers behind the actual flag.
   const voiceActivation = onReturnToPractice && !resolveFeatureFlag(VOICE_FLAG, flags) ? featureFlagsSettings : undefined;
@@ -538,16 +548,18 @@ export function SettingsPage({
   useEffect(() => {
     if (jump) requestFlash(jump.anchor);
   }, [jump, requestFlash, previewingPreference]);
-  // Replay a Display deep link if the display-settings-hub flag flips after hydration while
-  // the operator is on Display and the initial render already consumed it.
-  const prevDisplaySettingsHub = useRef(displaySettingsHub);
+  // Replay a Display, Worktrees or Inbox deep link if the flag that picks its layout flips after
+  // hydration while the operator is there and the initial render already consumed the link.
+  const drawnLayout = shown === "display" ? displaySettingsHub
+    : shown === "worktrees" ? worktreesSplitView
+      : shown === "inbox" ? inboxSettingsHubDrawn(flags)
+        : null;
+  const prevLayout = useRef({ shown, drawnLayout });
   useEffect(() => {
-    const flipped = prevDisplaySettingsHub.current !== displaySettingsHub;
-    prevDisplaySettingsHub.current = displaySettingsHub;
-    if (flipped && shown === "display" && jump?.anchor.startsWith("display/")) {
-      requestFlash(jump.anchor);
-    }
-  }, [displaySettingsHub, shown, jump, requestFlash]);
+    const flipped = prevLayout.current.shown === shown && prevLayout.current.drawnLayout !== drawnLayout;
+    prevLayout.current = { shown, drawnLayout };
+    if (flipped && jump?.anchor.startsWith(`${shown}/`)) requestFlash(jump.anchor);
+  }, [drawnLayout, shown, jump, requestFlash]);
   useEffect(() => {
     // Consumed once, tracked in a ref so recording it cannot re-render and cancel the run it
     // is recording.
@@ -791,6 +803,8 @@ export function SettingsPage({
             reportMutes={reportMutes}
             onNavigate={navigateWithAnchor}
             onReturnToInbox={onReturnToInbox}
+            jumpAnchor={unhandledJump?.anchor ?? null}
+            jumpRequestId={unhandledJump?.id ?? null}
           />
         );
       case "achievements":
@@ -798,7 +812,7 @@ export function SettingsPage({
       case "skills":
         return <SkillsPanel state={skills} />;
       case "harnesses":
-        return <HarnessesPanel state={harnesses} setup={setup.view} />;
+        return <HarnessesPanel state={harnesses} setup={setup} />;
       case "tasks":
         return (
           <TaskSettingsPanel
@@ -809,9 +823,19 @@ export function SettingsPage({
           />
         );
       case "worktrees":
-        return <WorktreeSettingsPanel state={worktrees} />;
+        return worktreesSplitView
+          ? <WorktreesSplitView state={worktrees} jumpAnchor={unhandledJump?.anchor ?? null} jumpRequestId={unhandledJump?.id ?? null} />
+          : <WorktreeSettingsPanel state={worktrees} />;
       case "task-sources":
-        return <TaskSourcesPanel state={taskSources} />;
+        return (
+          <TaskSourcesPanel
+            state={taskSources}
+            workStreams={workStreams}
+            jumpAnchor={unhandledJump?.anchor ?? null}
+            jumpRequestId={unhandledJump?.id ?? null}
+            reassignHighlight={taskSourceReassignHighlight}
+          />
+        );
       case "standing-instructions":
         return <StandingInstructionsPanel state={standingInstructions} />;
       case "voice":

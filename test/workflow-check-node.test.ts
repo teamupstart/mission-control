@@ -816,3 +816,18 @@ test("the slot list is append-only and every slot is reachable", () => {
   // nobody configured.
   assert.deepEqual([...WORKFLOW_CHECK_SLOTS], ["test", "lint", "typecheck", "build", "documentation", "coderabbit", "inspector"]);
 });
+
+test("the executor marks a command deadline as a typed execution failure", async () => {
+  const result = await runCheck(READY(), {
+    execute: executorReturning({
+      kind: "infrastructure", reason: "deadline reached", commandTimeoutMs: 600_000,
+    }).execute,
+  });
+  assert.equal(result.kind, "infrastructure");
+  assert.equal(result.failureKind, "command_timeout");
+  const denied = await runCheck(READY(), {
+    execute: executorReturning({ kind: "infrastructure", reason: "worktree lease unavailable", ranNothing: true }).execute,
+  });
+  assert.equal(denied.kind, "infrastructure");
+  assert.equal(denied.failureKind, undefined);
+});

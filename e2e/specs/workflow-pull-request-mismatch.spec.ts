@@ -112,9 +112,13 @@ async function dispatch(page: Page, daemon: DaemonHandle, unchanged = false): Pr
     }, { message: "the dispatched session should settle to idle before evidence capture" })
     .toBe("idle");
 
-  if (unchanged) return session!.id;
+  if (unchanged) {
+    // A task starts on its own branch, so model the checkout a refused branch or a rebase leaves.
+    execFileSync("git", ["-C", session!.cwd, "switch", "-q", "--detach"]);
+    return session!.id;
+  }
 
-  // Native acquisition is detached. Model the branch the working agent creates, then send
+  // Model the branch the working agent creates, then send
   // the same live hook that lets the daemon observe it without enabling host process scans
   // in the isolated browser fixture.
   execFileSync("git", ["-C", session!.cwd, "switch", "-q", "-c", "e2e/pr-mismatch"]);
@@ -186,9 +190,10 @@ async function queueSiblingFeedback(daemon: DaemonHandle, runId: string): Promis
 for (const scenario of [
   "unobserved", "merged", "operator", "no_change", "missing_base", "missing_tree", "retry_adoption",
   "detached_ahead", "tree_retry_adoption", "returned_to_base", "changed_missing_tree", "no_change_inspector",
-  "existing_pr_inspector", "external_pr", "external_pr_other_checkout", "external_pr_manual",
+  "existing_pr_inspector", "external_pr", "external_pr_other_checkout", "external_pr_manual", "external_pr_followup",
 ]) test(
-  scenario === "external_pr_manual" ? "Recheck pull request in Runs completes the original attempt in round 1 without a poller candidate"
+  scenario === "external_pr_followup" ? "Runs completes on the reviewed publication when another checkout pushes before discovery"
+  : scenario === "external_pr_manual" ? "Recheck pull request in Runs completes the original attempt in round 1 without a poller candidate"
   : scenario === "external_pr_other_checkout" ? "automatically binds a PR from another checkout on the reviewed tree without a poller candidate"
   : scenario === "external_pr" ? "rechecks and binds an externally opened pull request on its reviewed tree"
   : scenario === "existing_pr_inspector" ? "Inspector finds a previously adopted pull request after the session loses its PR metadata"
@@ -312,9 +317,10 @@ for (const scenario of [
   );
   const runId = submitted.run.id;
 
-  if (scenario === "external_pr" || scenario === "external_pr_other_checkout" || scenario === "external_pr_manual") {
+  if (scenario === "external_pr" || scenario === "external_pr_other_checkout" || scenario === "external_pr_manual" || scenario === "external_pr_followup") {
     const otherCheckout = scenario === "external_pr_other_checkout";
-    const manualRecheck = scenario === "external_pr_manual";
+    const followup = scenario === "external_pr_followup";
+    const manualRecheck = scenario === "external_pr_manual" || followup;
     const detail = () => api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`);
     const session = (await api<Array<{ id: string; cwd: string; prUrl: string | null }>>(daemon, "/api/sessions"))
       .find(item => item.id === sessionId)!;
@@ -372,7 +378,18 @@ for (const scenario of [
       const updatedAt = await attemptUpdatedAt();
       await expect.poll(attemptUpdatedAt).toBeGreaterThan(updatedAt);
       lookupsBeforeClick = branchLookups("open").length;
-      writeGhPullRequests(daemon.home, [{ ...pr, openListOnly: true }]);
+      if (followup) {
+        const remote = tempDir("e2e-pr-followup-");
+        git("clone", "--quiet", "--no-local", session.cwd, remote);
+        writeFileSync(join(remote, "reply.txt"), "Follow-up after CI passed");
+        git("-C", remote, "add", "reply.txt");
+        git("-C", remote, "-c", "user.name=Other", "-c", "user.email=other@example.com", "commit", "-m", "Address review");
+        writeGhPullRequests(daemon.home, [{ ...pr, openListOnly: true, checkRollupState: "SUCCESS",
+          openingCommit: { sha: head, tree: reviewedTree },
+          headRefOid: git("-C", remote, "rev-parse", "HEAD"), headTreeOid: git("-C", remote, "rev-parse", "HEAD^{tree}") }]);
+      } else {
+        writeGhPullRequests(daemon.home, [{ ...pr, openListOnly: true }]);
+      }
       await recheck.click();
       await expectRecheckRequest();
     } else if (otherCheckout) {
@@ -392,6 +409,7 @@ for (const scenario of [
     }
     await expect.poll(async () => (await detail()).run.status, { timeout: 45_000 }).toBe("completed");
     await expect(card.getByRole("link", { name: "#2126" })).toHaveAttribute("href", pr.url);
+    if (followup) await expect(card).toContainText("Mission Control verified that the pull request published the reviewed content.");
     if (otherCheckout) {
       expect(git("rev-parse", "HEAD")).toBe(reviewedHead);
       await expect(card).toContainText("PR opened with warning");
@@ -411,7 +429,7 @@ for (const scenario of [
     if (manualRecheck || otherCheckout) expect(await sessionPrUrl()).toBeNull();
     if (manualRecheck) {
       expect(branchLookups("open").slice(lookupsBeforeClick).map(({ argv }) => argvValue(argv, "--json"))).toEqual(["url,state"]);
-      await shoot(dashboard, "32-manual-recheck-completed", true);
+      await shoot(dashboard, followup ? "33-completed-after-followup" : "32-manual-recheck-completed", true);
     } else {
       if (otherCheckout) {
         expect(branchLookups("open").some(({ argv }) => argvValue(argv, "--repo") === repository)).toBe(true);
@@ -497,7 +515,7 @@ for (const scenario of [
       await expect(dashboard.locator("article.wf-run-action")).toContainText(
         scenario === "retry_adoption" || scenario === "tree_retry_adoption"
           ? "reviewed checkout had no changes to publish"
-          : "reviewed repository, source branch, or pushed head",
+          : "reviewed repository or pushed head",
       );
       await shoot(dashboard, scenario === "changed_missing_tree" ? "25-changed-missing-tree-adopted" : scenario === "returned_to_base" ? "24-returned-to-base-adopted" : scenario === "tree_retry_adoption" ? "23-missing-tree-adopted" : scenario === "detached_ahead" ? "21-detached-ahead-adopted" : "19-proof-retry-adopted");
       return;

@@ -8,13 +8,25 @@ import Foundation
 extension Listener {
     @MainActor final class FixtureSpeechPlayer: SpeechPlayer {
         private var ended: ((String) -> Void)?
+        private var finishTask: Task<Void, Never>?
 
         func play(_ content: SpeechContent, started: @escaping () -> Void, ended: @escaping (String) -> Void) throws {
+            finishTask?.cancel()
             self.ended = ended
             started()
+            if let ms = ProcessInfo.processInfo.environment["VOICE_FIXTURE_PLAYBACK_MS"].flatMap(Int.init), ms > 0 {
+                finishTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(ms))
+                    guard !Task.isCancelled, let finish = self?.ended else { return }
+                    self?.ended = nil
+                    finish("finished")
+                }
+            }
         }
 
         func stop() {
+            finishTask?.cancel()
+            finishTask = nil
             let finish = ended
             ended = nil
             finish?("stopped")
@@ -284,6 +296,20 @@ final class Segment {
         } else if selection == "dropped-segment" || selection == "capture-limit" {
             onSpeechStart(123_456)
             onSegmentDropped(123_456, selection == "capture-limit" ? .captureLimit : .interrupted)
+        } else if selection == "voiced-phrases" {
+            // Two finished phrases, the first still decoding, and a third that has not reached its pause.
+            let finished = opening == 1 ? [Segment("in-flight", endedAt: 2000), Segment("buffered", endedAt: 2100, onset: 1625)]
+                : [Segment("fresh", onset: 3625)]
+            for segment in finished {
+                onSpeechStart(segment.speechStartHostUs)
+                source.yield(segment)
+            }
+            if opening == 1 {
+                let unfinished = Segment("half a sentence", endedAt: 2200, onset: 2625)
+                onSpeechStart(unfinished.speechStartHostUs)
+                preview = unfinished
+                heldPhrases = [unfinished]
+            }
         } else if selection == "unfinished-segment" {
             onSpeechStart(123_456)
         } else if selection == "two-segments" {
@@ -409,6 +435,7 @@ struct FixtureUtterance: HoldTranscript {
 
     func transcribe(_ segment: Segment, boosting: Boosting?) async throws -> FixtureUtterance? {
         observe("decode " + segment.label)
+        observe("decode-priority \(Task.currentPriority.rawValue) " + segment.label)
         if segment.label == "Steve stalled draft" {
             try Data().write(to: directory.appending(path: "stalled-preview-started"))
             // Simulate native inference returning even when its caller was cancelled.

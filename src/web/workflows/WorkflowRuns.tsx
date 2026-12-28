@@ -1,6 +1,8 @@
+import { WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_STAGE_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { ArrowLeft, ArrowRight, X } from "lucide-react";
 import { Icon } from "../components/Icon.tsx";
-import { judgeRepairSkipped } from "@shared/workflow-stage-status.ts";
+import { stageExceptionReceipt, workflowCoverageNotice } from "@shared/workflow-stage-exceptions.ts";
+import { judgeRepairSkipped, queuedCheckFate } from "@shared/workflow-stage-status.ts";
 import { LocalInspectorReviewSchema } from "@shared/inspector-review.ts";
 import { workflowCommandName } from "@shared/workflow.ts";
 import {
@@ -648,7 +650,7 @@ function SessionActionCard({
                 : warnings.length > 0
                 ? "The pull request was opened and the workflow continued with a warning."
                 : verifiedShipping
-                ? "The pull request was verified open at the captured commit, its content matched the prior review, and the workflow reached End."
+                ? "Mission Control verified that the pull request published the reviewed content. The workflow reached End."
                 : "The turn finished, and the fresh evidence the stages below it review was captured."
               : attemptStateLabel(attempt.state)}
       </p>
@@ -3998,6 +4000,8 @@ export function WorkflowRunView({
    * posture sentence IS `runParkedSentence`'s, so the banner is where that sentence now lives.
    */
   const posture = runPosture(detail);
+  const inboxCards = useFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID);
+  const stageLedger = useFeatureFlag(WORKFLOW_STAGE_LEDGER_FLAG_ID) && inboxCards;
   const judgeRepairBlock = workflowJudgeRepairBlock(detail.run);
   const movePending = Boolean((nextMove && isActionPending(nextMove.id)) || (alternativeMove && isActionPending(alternativeMove.id)));
   const refusedSentence = runRefusedSentence(detail);
@@ -4125,6 +4129,9 @@ export function WorkflowRunView({
               refuses - and naming where the decision lives is what keeps the header from
               pretending one button settles an Inspector finding or an uncertain delivery. It
               renders only when `runNextMove` found nothing, so it never argues with a primary. */}
+          {detail.run.currentPhase === "reattached_resubmit_required" && <p className="wf-run-why">
+            Reattached. Submit fresh evidence to run checks and judges again. This review will not restart automatically.
+          </p>}
           {judgeRepairBlock && <p className="wf-run-why">
             {judgeRepairBlock.persona} reached its limit of {judgeRepairBlock.maxRounds} repair {judgeRepairBlock.maxRounds === 1 ? "round" : "rounds"}.
           </p>}
@@ -4158,7 +4165,7 @@ export function WorkflowRunView({
         </div>
 
         <div className="wf-run-actions">
-          {judgeRepairBlock && onToggleNodesDisabled && (
+          {judgeRepairBlock && !stageLedger && onToggleNodesDisabled && (
             <Tooltip label="Leave this judge out for the rest of the run and continue the review">
               <button type="button" className="btn btn-primary"
                 disabled={isActionPending(`set-nodes-disabled:true:${judgeRepairBlock.nodeId}`)}
@@ -4422,10 +4429,25 @@ export function WorkflowRunView({
         </section>
       )}
 
+      {detail.coverage && (
+        <section aria-label="Review coverage" className="wf-run-notice">
+          {workflowCoverageNotice(detail.coverage, detail.run.status === "completed") && (
+            <p role="status">{workflowCoverageNotice(detail.coverage, detail.run.status === "completed")}</p>
+          )}
+          <p>Round {detail.coverage.round} · {detail.coverage.counts.earned} earned · {detail.coverage.counts.carried} carried
+            {" · "}{detail.coverage.counts.failed} failed · {detail.coverage.counts.skipped} skipped
+            {" · "}{detail.coverage.counts.unrun} unrun</p>
+          {detail.stageExceptions?.map(operation => (
+            <p key={operation.requestId}>{stageExceptionReceipt(operation,
+              detail.submissions.find(submission => submission.id === operation.submissionId)?.status)}</p>
+          ))}
+        </section>
+      )}
       {version ? (
         <RunPipeline
           version={version}
           statuses={statuses}
+          queuedFate={queuedCheckFate(detail, viewed?.id ?? null)}
           session={viewed
             ? submissionStatus(viewed, roundAttempts.some((attempt) => verdictOf(attempt)?.verdict === "fail"))
             : { tone: "waiting", label: "No submission yet" }}
@@ -4813,6 +4835,9 @@ export function WorkflowRunView({
                       <time>{when(event.timestamp)}</time>
                       <strong>{line.title}</strong>
                       {line.detail && <span>{line.detail}</span>}
+                      {event.owner && <Tooltip label={event.owner.sessionId}>
+                        <span>Session · {event.owner.name} ({event.owner.sessionId.slice(0, 12)})</span>
+                      </Tooltip>}
                     </li>
                   );
                 })}

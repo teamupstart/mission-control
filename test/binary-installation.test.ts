@@ -14,6 +14,7 @@ import { ensureNativeStateLockAddon } from './helpers/native-state-lock.ts';
 import { validateNativeStateLockBinding } from '../src/server/state-ownership-native.ts';
 import { claimInstallReceiptWriter, readMigrationJournal } from '../scripts/install-migration.mjs';
 import { binaryInstallationPage } from '../src/main/startup-page.ts';
+import { migrationRuntimePorts } from '../scripts/migration-runtime.mjs';
 import { tempDir } from "./temp-root.mjs";
 
 test('the local installation page treats paths and diagnostics as text, not markup', () => {
@@ -536,4 +537,141 @@ test('a layout without the rename capability cannot downgrade a renamed installa
   const f = fixture(t);
   const original = {...manifest}; delete (original as {appBundleName?: string}).appBundleName;
   assert.throws(() => binaryInstallReceipt(JSON.stringify(original), resolveInstallDestination({home: f.home}), null), /older binary cannot maintain the renamed installation/);
+});
+
+// The shape captured during the failed in-place update of 2026-12-21: the old app's pid is dead, yet
+// LaunchServices keeps its Foreground row because processes the app's agent sessions started still
+// live in its coalition, which `lsappinfo list` marks `(exited-with-subordinates)`.
+const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
+const EXITED_PID = 61815;
+
+function exitedAppRow(bundle: string): string {
+  return [
+    '100) "Agent Mission Control" ASN:0x0-0x51030fe: ',
+    '    bundleID="com.mission-control.app"',
+    `    bundle path="${bundle}"`,
+    `    pid = ${EXITED_PID} token=[sess=100017 pid=${EXITED_PID} uid:502,502,502 g:20,20 pV:866597] type="Foreground" flavor=3 Version="2.7.0" fileType="APPL" creator="????" Arch=ARM64 (exited-with-subordinates) `,
+    '    coalition: 8701 { 3230 3291 5546 82793 82795 95480 }',
+    '',
+  ].join('\n');
+}
+
+/** Faked macOS observations on a virtual clock, so the 25 second LaunchServices wait costs no wall time. */
+function macWithExitedAppRow(bundle: string) {
+  let clock = 1_000_000;
+  const commands: {command: string; args: readonly string[]}[] = [];
+  return {
+    commands,
+    uid: process.getuid?.() ?? 501,
+    now: () => clock,
+    sleep: async (ms: number) => { clock += ms; },
+    identity: () => null,
+    kill: () => { throw new Error('the installer must not signal'); },
+    readAck: () => null,
+    run: async (command: string, args: readonly string[] = []) => {
+      commands.push({command, args});
+      if (command === '/bin/ps') return {code: 0, stdout: '1 0 S /sbin/launchd\n'};
+      if (command === '/bin/launchctl') return {code: 0, stdout: 'PID Status Label\n'};
+      if (command === LSREGISTER || command === '/usr/bin/open') return {code: 0, stdout: ''};
+      assert.equal(command, '/usr/bin/lsappinfo');
+      return {code: 0, stdout: exitedAppRow(bundle)};
+    },
+  };
+}
+
+test('a first install is not held up by the LaunchServices row of an app that already exited', async t => {
+  const f = fixture(t);
+  const open = t.mock.method(childProcess, 'spawnSync', ((command: string) => {
+    assert.equal(command, '/usr/bin/open');
+    return {status: 1, stdout: '', stderr: 'fixture launch refused'};
+  }) as typeof childProcess.spawnSync);
+  syncBuiltinESMExports();
+  t.after(() => {open.mock.restore(); syncBuiltinESMExports();});
+  const mac = macWithExitedAppRow(f.appPath);
+  // The production launch path runs and only the OS answers are faked: the install must reach `open`
+  // and fail there, not stall on a row whose process no longer exists.
+  await assert.rejects(installBinary(f.args, {...f.ports, launch: undefined, mac}), /managed app was installed but could not be opened/);
+  assert.equal(open.mock.callCount(), 1, 'the installer opened the app instead of waiting out the exited app row');
+});
+
+test('a first install launches a fresh instance past the row of an app that already exited, and confirms its daemon', async t => {
+  const f = fixture(t);
+  const {PORT} = await import('../src/shared/harness-runtime.mjs');
+  const FRESH_PID = 70001;
+  const DAEMON_PID = 70002;
+  let opened: readonly string[] | null = null;
+  const open = t.mock.method(childProcess, 'spawnSync', ((command: string, args: readonly string[]) => {
+    assert.equal(command, '/usr/bin/open');
+    opened = args;
+    return {status: 0, stdout: '', stderr: ''};
+  }) as typeof childProcess.spawnSync);
+  const health = t.mock.method(globalThis, 'fetch', (async () => new Response(JSON.stringify({ok: true, service: 'mission-control', version: '1.2.3', pid: DAEMON_PID}))) as typeof fetch);
+  syncBuiltinESMExports();
+  t.after(() => {open.mock.restore(); health.mock.restore(); syncBuiltinESMExports();});
+  writeFileSync(join(f.stateDirectory, 'daemon.lock'), JSON.stringify({pid: DAEMON_PID, port: PORT}));
+  const app = `${f.appPath}/Contents/MacOS/Mission Control`;
+  const freshRow = exitedAppRow(f.appPath).replace(`pid = ${EXITED_PID} token=[sess=100017 pid=${EXITED_PID} uid:502,502,502 g:20,20 pV:866597]`, `pid = ${FRESH_PID} token=[sess=100017 pid=${FRESH_PID} uid:502,502,502 g:20,20 pV:1]`)
+    .replace(' (exited-with-subordinates) ', ' ').replace(/ {4}coalition:.*\n/, '    coalition: 35902\n');
+  const mac = macWithExitedAppRow(f.appPath);
+  const base = mac.run;
+  // What macOS does on `open`: the dead row is replaced by the fresh instance's, which then runs.
+  mac.run = async (command: string, args: readonly string[] = []) => {
+    if (opened && command === '/usr/bin/lsappinfo') { mac.commands.push({command, args}); return {code: 0, stdout: freshRow}; }
+    if (opened && command === '/bin/ps') return {code: 0, stdout: `1 0 S /sbin/launchd\n${FRESH_PID} 1 S ${app}\n${DAEMON_PID} ${FRESH_PID} S ${f.appPath}/Contents/Frameworks/Helper\n`};
+    return base(command, args);
+  };
+  Object.assign(mac, {identity: (pid: number) => (pid === FRESH_PID ? 'fixture identity' : null),
+    readAck: (nonce: string) => ({nonce, bundle: f.appPath, pid: FRESH_PID, identity: 'fixture identity'})});
+  const result = await installBinary(f.args, {...f.ports, launch: undefined, mac});
+  assert.deepEqual(result, {appPath: f.appPath, dryRun: false});
+  assert.equal(open.mock.callCount(), 1, 'the installer opened the app instead of waiting out the exited app row');
+  assert.equal(opened![0], f.appPath);
+  assert.ok(opened!.includes('--mission-binary-first-launch'));
+  assert.ok(mac.commands.some(({command}) => command === LSREGISTER), 'the replacement was registered before it was opened');
+  assert.equal(readBinaryReceipt(f.stateDirectory)?.appPath, f.appPath, 'the receipt was published');
+});
+
+test('a failed binary replacement accepts a restored app that is already open instead of opening a second instance', async t => {
+  const f = fixture(t);
+  await installBinary(f.args, f.ports);
+  nextRelease(f);
+  const ports = replacementPorts(t, f);
+  const OPEN_PID = 88001;
+  let restored = false;
+  const mac = macWithExitedAppRow(f.appPath);
+  const base = mac.run;
+  // Once the rollback has restored the app, someone has it open: LaunchServices lists it running.
+  mac.run = async (command: string, args: readonly string[] = []) => {
+    if (restored && command === '/usr/bin/lsappinfo') return {code: 0, stdout: exitedAppRow(f.appPath).replace(`pid = ${EXITED_PID} token=[sess=100017 pid=${EXITED_PID} uid:502,502,502 g:20,20 pV:866597]`, `pid = ${OPEN_PID} token=[sess=100017 pid=${OPEN_PID} uid:502,502,502 g:20,20 pV:1]`).replace(' (exited-with-subordinates) ', ' ')};
+    if (restored && command === '/bin/ps') return {code: 0, stdout: `1 0 S /sbin/launchd\n${OPEN_PID} 1 S ${f.appPath}/Contents/MacOS/Mission Control\n`};
+    return base(command, args);
+  };
+  const real = migrationRuntimePorts({port: 0, mac, home: f.home});
+  const runtime = {...real, ...ports.runtime, launchSource: real.launchSource, prepareTargetLaunch: async () => {}};
+  runtime.waitForReady = async () => { restored = true; throw new Error('replacement readiness failed'); };
+  await assert.rejects(installBinary(f.args, {...ports, mac, runtime}), /replacement readiness failed/);
+  assert.equal(restored, true);
+  // The installer hands the restore's `{inPlace: true}` on to the runtime. Without it the restored app is checked
+  // by the relocation's path, which neither accepts a running app nor reaches `open`: it waits out the instance and fails.
+  assert.equal(mac.commands.filter(({command}) => command === '/usr/bin/open').length, 0, 'a second instance was opened');
+  const outcome = JSON.parse(readFileSync(join(f.stateDirectory, 'update-outcome.json'), 'utf8'));
+  assert.doesNotMatch(outcome.message, /could not reopen it automatically/);
+});
+
+test('a failed binary replacement reopens the restored app past the row of an app that already exited', async t => {
+  const f = fixture(t);
+  await installBinary(f.args, f.ports);
+  nextRelease(f);
+  const ports = replacementPorts(t, f);
+  const mac = macWithExitedAppRow(f.appPath);
+  // The real launch step of the migration runtime, so the installer's own wiring of it is what runs.
+  const real = migrationRuntimePorts({port: 0, mac, home: f.home});
+  const runtime = {...real, ...ports.runtime, launchSource: real.launchSource, prepareTargetLaunch: async () => {}};
+  runtime.waitForReady = async () => { throw new Error('replacement readiness failed'); };
+  await assert.rejects(installBinary(f.args, {...ports, mac, runtime}), /replacement readiness failed/);
+  const opened = mac.commands.filter(({command}) => command === '/usr/bin/open');
+  assert.equal(opened.length, 1, 'the restored app was reopened');
+  assert.equal(opened[0]!.args[0], f.appPath);
+  const outcome = JSON.parse(readFileSync(join(f.stateDirectory, 'update-outcome.json'), 'utf8'));
+  assert.doesNotMatch(outcome.message, /could not reopen it automatically/);
 });

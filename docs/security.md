@@ -68,9 +68,20 @@ requests. Audio stays with the listener.
   including when there is no key, **Decision model** is **Off**, or the key provider fails.
   Turn **Voice addressing** off in **Feature flags > Advanced** to stop both paths and Voice.
 
+[Conversation routing](voice.md#conversation-routing) needs a separate, machine-local
+opt-in in **Settings > Voice > Listening**. Sessions and settings restores cannot
+grant it. After a heard guest alert, a plausible switch can share the current words
+and anonymous choices in alert order. The request excludes review content, roster
+metadata, prior dialogue and audio. A name spoken in the utterance is part of that
+text. Provider errors can fall back to eligible signed-in Codex within the same
+deadline. Decision model Off disables this lookup including fallback. The Always-on
+pause check has separate consent and usage. Turning conversation routing off cancels
+the lookup, discards held words and returns to the original session if available.
+A submitted answer follows the existing review history policy.
+
 ### Automatic Inbox summaries
 
-When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is enabled,
+When [Focused Inbox](attention-and-alerts.md#focused-inbox) (`focused-inbox`) is enabled,
 `ui.inbox.automaticSummaries` defaults on with an explicit operator-only opt-out in **Settings >
 Inbox** and at first exposure in the Inbox. It is separate from spoken routing consent and
 private announcement wording:
@@ -277,7 +288,17 @@ to that daemon. Stop the standalone daemon and reopen the app to use the menu.
 
 Direct workflow decisions use the same private desktop channel. A trusted **Record decision**
 click authorizes the exact run, request ID, and decision text once, for 15 seconds. A local API
-request without that authorization cannot add an operator decision.
+request without that authorization cannot add an operator decision. A daemon without that channel
+reports `workflowDecisionChannel: false` on `GET /api/health` so the dashboard can say so before
+Submit. The field only changes what the dashboard says and asks. It never marks anything verified:
+the daemon confirms every request itself.
+
+The two routes refuse differently without the channel. An inbox answer
+(`POST /api/reviews/:id/resolve`) that names a request ID is refused with 409
+`workflow_decision_channel_unavailable`, and the dashboard offers to send it to the session without
+recording a decision. **Record decision** (`POST /api/workflow-runs/:id/record-decision`) cannot
+obtain its authorization, so it answers 403 and says to record the decision from the desktop app
+using its own daemon.
 
 ### Session control requests
 

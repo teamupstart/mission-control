@@ -191,6 +191,26 @@ test("the profile API defaults new residents to native MCP and inherits the save
   }
 });
 
+for (const model of ["claude-opus-5-6", "claude-sonnet-5-6"]) {
+  test(`${model} supports capped resident creation and revision`, async () => {
+    const execution = { agent: "claude", model, effort: "max" };
+    const settings = { ...body(model), execution, loop: { spendCapUsd: 20 } };
+    const created = await request("POST", "/api/residents/profiles", { settings });
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    const profile = created.json as unknown as ResidentProfile;
+    assert.equal(profile.settings.loop.spendCapUsd, 20);
+    assert.deepEqual(profile.settings.execution, execution);
+
+    const updated = await request("PATCH", `/api/residents/profiles/${profile.id}`, {
+      settings: { ...settings, loop: { spendCapUsd: 30 } }, expectedRevision: 1,
+    });
+    assert.equal(updated.status, 200, JSON.stringify(updated.json));
+    const revision = store.residentProfileRevision(profile.id, 2);
+    assert.equal(revision?.loop.spendCapUsd, 30);
+    assert.deepEqual(revision?.execution, execution);
+  });
+}
+
 test("editing a stored revision that predates MCP source modes keeps it pinned", async () => {
   const settings = body("Legacy resident");
   const created = await request("POST", "/api/residents/profiles", { settings });

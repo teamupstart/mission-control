@@ -1,5 +1,6 @@
 import type { Task } from "@shared/types.ts";
 import { terminalLaunchEnvironment } from "./agent-environment.ts";
+import { withGuidanceSetupTools } from "./shaping/guidance/launch-tools.ts";
 import { kindMissionMcpRequirement, withSystemResidentTools, type MissionMcpTool } from "./mission-mcp.ts";
 import { isSystemResidentTask } from "./residents/store.ts";
 import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -25,7 +26,7 @@ export function resumeContext(
   const systemResident = task?.kind === "resident" && isSystemResidentTask(task.id);
   const tools = new Set<MissionMcpTool>(task
     ? withSystemResidentTools(
-      kindMissionMcpRequirement(task, null, evidence, featureEnabled(EDITABLE_INTENT_FLAG_ID)),
+      withGuidanceSetupTools(kindMissionMcpRequirement(task, null, evidence, featureEnabled(EDITABLE_INTENT_FLAG_ID)), task.id),
       systemResident,
     )?.tools
     : []);

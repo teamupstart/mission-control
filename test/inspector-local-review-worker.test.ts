@@ -5,7 +5,7 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Registry } from "../src/server/registry.ts";
 import type { WorkflowGateReader } from "../src/server/shipping/merge.ts";
-import type { WorkflowLocalReviewMatch } from "../src/shared/workflow.ts";
+import type { LocalReviewMatcher } from "../src/server/inspector/worker.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // A head the Local Inspector already passed gets no GitHub review, no reply and no post, and
@@ -29,6 +29,9 @@ process.env.MISSION_INSPECTOR_POLL_MS = "25";
 process.env.FAKE_GITHUB_STATE = statePath;
 process.env.FAKE_MODEL_CALLS = modelCallsPath;
 process.env.PATH = `${binDir}${delimiter}${process.env.PATH ?? ""}`;
+// The executable locator ranks per-user tool shims (asdf, mise, volta, ~/.local/bin) ahead of the
+// inherited PATH, so a machine with a real `gh` there would win over the fake above. Name it.
+process.env.MISSION_GH_BIN = ghPath;
 
 // Every model call - review or reply - is counted. A clean verdict that is also a valid reply:
 // `resolved: null` reads as "nothing resolved" to the review schema and as `false` to the reply's.
@@ -132,13 +135,13 @@ let matching = new Set<string>();
 /** Makes the matcher reject, as a manager whose store or git read failed would. */
 let rejecting = false;
 /** Answers the matcher gives, one per question, before it falls back to `matching`. */
-let answers: boolean[] = [];
-const localReview = async (prKey: string, head: { headSha: string; baseRefName: string | null }):
-  Promise<WorkflowLocalReviewMatch | null> => {
+let answers: Array<boolean | "publication_pending"> = [];
+const localReview: LocalReviewMatcher = async (prKey, head) => {
   asked.push({ prKey, ...head });
   if (rejecting) throw new Error("fixture: the local review match could not be read");
   // Scripted answers, consumed in order before `matching` is consulted.
   const scripted = answers.shift();
+  if (scripted === "publication_pending") return scripted;
   if (scripted !== undefined ? scripted : matching.has(head.headSha))
     return { submissionId: "submission", attemptId: "attempt", headSha: head.headSha, treeOid: "t".repeat(40),
       baseRef: "refs/remotes/origin/main" };
@@ -205,6 +208,24 @@ test("control: the waiting question draws a reply when the head is not matched",
   await runOneSweep();
   assert.ok(modelCalls() >= 1, "the fixture question was answered");
   assert.ok(github().posts.some((post) => post.includes("/comments")), "the reply was posted");
+});
+
+test("a pending publication stays observed and the GitHub review resumes when it no longer matches", async () => {
+  live();
+  const key = adopt(917);
+  seedWaitingQuestion(key, 917);
+  answers = ["publication_pending"];
+  await runOneSweep();
+  assert.partialDeepStrictEqual(getInspectorPr(key), {
+    observedHeadSha: "head-1", observedState: "OPEN", headSha: null, round: 0, nextAttemptAt: null,
+  });
+  assert.equal(modelCalls(), 0);
+  assert.deepEqual(github().posts, []);
+
+  await runOneSweep();
+  assert.equal(getInspectorPr(key)?.headSha, "head-1");
+  assert.equal(getInspectorPr(key)?.round, 1);
+  assert.ok(github().posts.some((post) => post.includes("/comments")), "the waiting question was answered");
 });
 
 test("a Live matched head gets no review, reply or post, is recorded local, and stays observed", async () => {
@@ -508,21 +529,30 @@ test("consent switched to Dry run after the sweep read its config stops the merg
   assert.equal(getInspectorPr(key)?.mergeBlock, "inspector-dry-run");
 });
 
-test("an owner deciding between the sweep's match and the merge takes the local match back", async () => {
-  live();
-  yolo();
-  const key = adopt(915);
-  writeGithubState();
-  matching = new Set(["head-1"]);
-  await runOneSweep();
-  assert.equal(getInspectorPr(key)?.reviewPosture, "local");
+for (const [description, recheck] of [
+  ["the owner takes back the local match", false],
+  ["publication is pending on the recheck", "publication_pending"],
+] as const) {
+  test(`Shipping holds a previously matched head when ${description}`, async () => {
+    live();
+    yolo();
+    const key = adopt(915);
+    writeGithubState();
+    matching = new Set(["head-1"]);
+    await runOneSweep();
+    assert.equal(getInspectorPr(key)?.reviewPosture, "local");
 
-  // The merge sweep's first question finds the match; by the recheck right before the merge
-  // request the owning run has decided (cancelled, say), and the manager answers no.
-  const before = asked.length;
-  answers = [true, false];
-  await runOneSweep();
-  assert.ok(asked.length >= before + 2, "the manager was asked again before the merge request");
-  assert.deepEqual(github().merges, [], "no merge on a match the manager took back");
-  assert.equal(getInspectorPr(key)?.mergeBlock, "local-review-missing");
-});
+    // The sweep saw a match; the recheck immediately before the merge no longer has one.
+    const before = asked.length;
+    answers = [true, recheck];
+    await runOneSweep();
+    const query = { prKey: key, headSha: "head-1", baseRefName: "main" };
+    assert.deepEqual(asked.slice(before), [query, query]);
+    assert.deepEqual(github().merges, []);
+    assert.equal(getInspectorPr(key)?.mergeBlock, "local-review-missing");
+    assert.equal(modelCalls(), 0);
+
+    await runOneSweep();
+    assert.deepEqual(github().merges, ["head-1"], "the otherwise eligible head merges once both reads match");
+  });
+}

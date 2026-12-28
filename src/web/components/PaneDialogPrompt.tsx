@@ -322,8 +322,8 @@ export function PaneDialogPrompt({
 
       {form && (
         <div className="pd-actions">
-          <Tooltip label="Send the ticked options to this session's prompt">
-            <button type="button" className="pd-submit" disabled={busy !== null} onClick={() => void submit()}>
+          <Tooltip label="Send the ticked options to this session's prompt (Cmd+Enter)">
+            <button type="button" className="pd-submit" data-dialog-default="keep-open" disabled={busy !== null} onClick={() => void submit()}>
               {busy === "form" ? "Submitting…" : "Submit answers"}
             </button>
           </Tooltip>
@@ -522,13 +522,14 @@ function DriverForm({
         <Tooltip
           label={
             complete
-              ? "Send these answers back to the agent"
+              ? "Send these answers back to the agent (Cmd+Enter)"
               : "Every question needs an answer before this can be sent"
           }
         >
           <button
             type="button"
             className="pd-submit"
+            data-dialog-default="keep-open"
             disabled={busy !== null || !complete}
             onClick={() => void submit()}
           >

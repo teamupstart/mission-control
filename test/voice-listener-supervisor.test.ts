@@ -2,7 +2,11 @@ import { EventEmitter, once } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { VoiceListener } from "../src/main/voice-listener.ts";
+import { VOICE_LISTENER_UNCONFIRMED_GRACE_MS, VoiceListener } from "../src/main/voice-listener.ts";
+import {
+  KEY_UP_SHELL_REPORT_RETRY_DELAYS_MS, KEY_UP_SHELL_REPORT_TIMEOUT_MS,
+  postEdgeShellReport, postShellReportWithRetry, SHELL_REPORT_RETRY_DELAYS_MS, SHELL_REPORT_TIMEOUT_MS,
+} from "../src/main/voice-shell-report.ts";
 import { ShellVoiceStateSchema } from "../src/main/voice-state-schema.ts";
 import { voiceStateOff, type VoiceState } from "../src/shared/voice.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -114,7 +118,7 @@ test("switching voice off disarms a pending retry", t => {
   assert.equal(starts, 1);
 });
 
-test("an unconfirmed stop code replaces once regardless of display text and waits for actual close", async t => {
+test("an unconfirmed stop code replaces once after grace regardless of display text and waits for actual close", async t => {
   t.mock.timers.enable({apis: ["setTimeout"]});
   const signals: string[] = [];
   const children: EventEmitter[] = [];
@@ -134,6 +138,9 @@ test("an unconfirmed stop code replaces once regardless of display text and wait
   const missedStop = ShellVoiceStateSchema.parse(state);
   listener.update(missedStop, true);
   listener.update(missedStop, true);
+  t.mock.timers.tick(VOICE_LISTENER_UNCONFIRMED_GRACE_MS - 1);
+  assert.deepEqual(signals, [], "does not kill before the unconfirmed grace window elapses");
+  t.mock.timers.tick(1);
   assert.deepEqual(signals, ["SIGTERM"]);
   t.mock.timers.tick(2500);
   assert.deepEqual(signals, ["SIGTERM", "SIGKILL"]);
@@ -146,6 +153,259 @@ test("an unconfirmed stop code replaces once regardless of display text and wait
   const stopped = listener.stop();
   children[1]!.emit("close", 0);
   await stopped;
+});
+
+test("clearing speech_stop_unconfirmed within grace keeps a healthy listener alive", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const signals: string[] = [];
+  const children: EventEmitter[] = [];
+  const listener = new VoiceListener(() => {
+    const child = new EventEmitter();
+    children.push(child);
+    return Object.assign(child, { kill: (signal: string) => signals.push(signal) }) as unknown as ChildProcess;
+  }, () => {});
+  const healthy = ShellVoiceStateSchema.parse({
+    ...voiceStateOff(),
+    mode: "listening",
+    model: { status: "ready", backend: "fluidaudio", directory: "/model" },
+    capabilities: { listener: { available: true, reason: null } },
+  });
+  const unconfirmed = ShellVoiceStateSchema.parse({
+    ...healthy,
+    capabilities: { listener: { available: false, code: "speech_stop_unconfirmed", reason: "The stop deadline passed." } },
+  });
+  listener.update(healthy, true);
+  listener.update(unconfirmed, true);
+  t.mock.timers.tick(VOICE_LISTENER_UNCONFIRMED_GRACE_MS - 100);
+  assert.deepEqual(signals, []);
+  listener.update(healthy, true);
+  t.mock.timers.tick(VOICE_LISTENER_UNCONFIRMED_GRACE_MS * 2);
+  assert.deepEqual(signals, [], "transient stop-unconfirmed cleared in flight must not kill the listener");
+  assert.equal(children.length, 1);
+  const stopped = listener.stop();
+  children[0]!.emit("close", 0);
+  await stopped;
+});
+
+test("unconfirmed-stop grace timer is invalidated on directory change, child exit, and shutdown", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const children: Array<{ emitter: EventEmitter; signals: string[] }> = [];
+  const listener = new VoiceListener(() => {
+    const emitter = new EventEmitter();
+    const signals: string[] = [];
+    children.push({ emitter, signals });
+    return Object.assign(emitter, { kill: (signal: string) => signals.push(signal) }) as unknown as ChildProcess;
+  }, () => {});
+  const makeState = (directory: string, unconfirmed: boolean) => ShellVoiceStateSchema.parse({
+    ...voiceStateOff(),
+    mode: "listening",
+    model: { status: "ready", backend: "fluidaudio", directory },
+    capabilities: {
+      listener: unconfirmed
+        ? { available: false, code: "speech_stop_unconfirmed", reason: "The stop deadline passed." }
+        : { available: true, reason: null },
+    },
+  });
+
+  // 1. Directory change while grace timer is pending must clear it so replacement is never signaled.
+  listener.update(makeState("/model-a", false), true);
+  listener.update(makeState("/model-a", true), true);
+  t.mock.timers.tick(VOICE_LISTENER_UNCONFIRMED_GRACE_MS - 100);
+  listener.update(makeState("/model-b", true), true);
+  assert.deepEqual(children[0]!.signals, ["SIGTERM"]);
+  children[0]!.emitter.emit("close", 0, "SIGTERM");
+  assert.equal(children.length, 2);
+  t.mock.timers.tick(VOICE_LISTENER_UNCONFIRMED_GRACE_MS * 2);
+  assert.deepEqual(children[1]!.signals, [], "stale grace timer from previous model directory must not signal replacement");
+
+  // 2. Child exit while grace timer is pending must clear it so retry replacement is never signaled.
+  listener.update(makeState("/model-b", false), true);
+  listener.update(makeState("/model-b", true), true);
+  t.mock.timers.tick(VOICE_LISTENER_UNCONFIRMED_GRACE_MS - 100);
+  children[1]!.emitter.emit("close", 1, null);
+  t.mock.timers.tick(500);
+  assert.equal(children.length, 3);
+  t.mock.timers.tick(VOICE_LISTENER_UNCONFIRMED_GRACE_MS * 2);
+  assert.deepEqual(children[2]!.signals, [], "stale grace timer from exited child must not signal retry replacement");
+
+  // 3. Supervisor stop() while grace timer is pending must clear it without extra signals.
+  listener.update(makeState("/model-b", false), true);
+  listener.update(makeState("/model-b", true), true);
+  t.mock.timers.tick(VOICE_LISTENER_UNCONFIRMED_GRACE_MS - 100);
+  const stopped = listener.stop();
+  assert.deepEqual(children[2]!.signals, ["SIGTERM"]);
+  children[2]!.emitter.emit("close", 0, "SIGTERM");
+  await stopped;
+  t.mock.timers.tick(VOICE_LISTENER_UNCONFIRMED_GRACE_MS * 2);
+  assert.deepEqual(children[2]!.signals, ["SIGTERM"]);
+  assert.equal(children.length, 3);
+});
+
+test("postShellReportWithRetry verifies retry bounds, HTTP 408/429/503 recovery, timeouts, lifetime abort, and key-up edge contract", async () => {
+  assert.equal(SHELL_REPORT_TIMEOUT_MS, 7_000);
+  assert.deepEqual(SHELL_REPORT_RETRY_DELAYS_MS, [0, 300]);
+  assert.equal(KEY_UP_SHELL_REPORT_TIMEOUT_MS, 500);
+  assert.deepEqual(KEY_UP_SHELL_REPORT_RETRY_DELAYS_MS, [0, 100, 250]);
+
+  // 1. Recovers from undefined and retryable HTTP 408/429/503 with fresh payloads.
+  for (const firstFailure of [undefined, { ok: false, status: 408 }, { ok: false, status: 429 }, { ok: false, status: 503 }] as const) {
+    const waits: number[] = [];
+    const sent: number[] = [];
+    let seq = 0;
+    const recovered = await postShellReportWithRetry({
+      report: () => ++seq,
+      post: async payload => {
+        sent.push(payload);
+        return sent.length === 1 ? firstFailure : { ok: true, status: 200 };
+      },
+      shouldContinue: () => true,
+      lifetime: new AbortController().signal,
+      wait: async ms => { waits.push(ms); },
+    });
+    assert.deepEqual(recovered, { accepted: true, relevant: true, status: 200 });
+    assert.deepEqual(sent, [1, 2], "re-samples a fresh report payload on routine retry");
+    assert.deepEqual(waits, [300]);
+  }
+
+  // 2. Persistent retryable failure exhausts configured retry delays and reports terminal failure.
+  const exhaustWaits: number[] = [];
+  let exhaustAttempts = 0;
+  const exhausted = await postShellReportWithRetry({
+    report: () => ++exhaustAttempts,
+    post: async () => ({ ok: false, status: 503 }),
+    shouldContinue: () => true,
+    lifetime: new AbortController().signal,
+    wait: async ms => { exhaustWaits.push(ms); },
+  });
+  assert.deepEqual(exhausted, { accepted: false, relevant: true, status: 503 });
+  assert.equal(exhaustAttempts, 2);
+  assert.deepEqual(exhaustWaits, [300]);
+
+  // 3. Non-retryable 4xx stops immediately without backoff.
+  let clientErrors = 0;
+  const nonRetryable = await postShellReportWithRetry({
+    report: () => ({}),
+    post: async () => { clientErrors++; return { ok: false, status: 401 }; },
+    shouldContinue: () => true,
+    lifetime: new AbortController().signal,
+    wait: async () => assert.fail("must not back off on HTTP 401"),
+  });
+  assert.deepEqual(nonRetryable, { accepted: false, relevant: true, status: 401 });
+  assert.equal(clientErrors, 1);
+
+  // 4. Supersession via shouldContinue stops retries immediately.
+  let active = true;
+  let supersededAttempts = 0;
+  const superseded = await postShellReportWithRetry({
+    report: () => ({}),
+    post: async () => { supersededAttempts++; active = false; return { ok: false, status: 503 }; },
+    shouldContinue: () => active,
+    lifetime: new AbortController().signal,
+    wait: async () => assert.fail("must not retry after being superseded"),
+  });
+  assert.deepEqual(superseded, { accepted: false, relevant: false });
+  assert.equal(supersededAttempts, 1);
+
+  // 5. Real lifetime AbortController cancels both in-flight post signal and pending backoff wait.
+  const lifetimeInFlight = new AbortController();
+  let inFlightSignalAborted = false;
+  let inFlightAttempts = 0;
+  const abortedInFlight = await postShellReportWithRetry({
+    report: () => ({}),
+    post: async (_payload, signal) => {
+      inFlightAttempts++;
+      lifetimeInFlight.abort();
+      inFlightSignalAborted = signal.aborted;
+      return undefined;
+    },
+    shouldContinue: () => true,
+    lifetime: lifetimeInFlight.signal,
+    wait: async () => assert.fail("must not enter retry wait after lifetime abort"),
+  });
+  assert.equal(inFlightSignalAborted, true);
+  assert.equal(inFlightAttempts, 1);
+  assert.deepEqual(abortedInFlight, { accepted: false, relevant: false });
+
+  const lifetimeDuringBackoff = new AbortController();
+  let backoffAttempts = 0;
+  const backoffPromise = postShellReportWithRetry({
+    report: () => ({}),
+    post: async () => { backoffAttempts++; return { ok: false, status: 503 }; },
+    shouldContinue: () => true,
+    lifetime: lifetimeDuringBackoff.signal,
+    retryDelaysMs: [0, 5_000],
+  });
+  setTimeout(() => lifetimeDuringBackoff.abort(), 20);
+  const abortedBackoff = await backoffPromise;
+  assert.equal(backoffAttempts, 1);
+  assert.deepEqual(abortedBackoff, { accepted: false, relevant: false });
+
+  // 6. Real per-attempt AbortSignal.timeout fires on a hung attempt and recovers on retry.
+  let timedOutSignal = false;
+  let timeoutAttempts = 0;
+  const timeoutRecovered = await postShellReportWithRetry({
+    report: () => ++timeoutAttempts,
+    post: async (_payload, signal) => {
+      if (timeoutAttempts === 1) {
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+        timedOutSignal = signal.aborted;
+        return undefined;
+      }
+      return { ok: true, status: 200 };
+    },
+    shouldContinue: () => true,
+    lifetime: new AbortController().signal,
+    timeoutMs: 25,
+    retryDelaysMs: [0, 5],
+  });
+  assert.equal(timedOutSignal, true);
+  assert.equal(timeoutAttempts, 2);
+  assert.deepEqual(timeoutRecovered, { accepted: true, relevant: true, status: 200 });
+
+  // 7. Caller edge helper preserves key-up's 500 ms timeout, [0, 100, 250] ms delays, and original edge timestamp.
+  const keyUpEdge = { pushToTalk: false, reportedAtHostUs: 987_654_321 };
+  const keyUpWaits: number[] = [];
+  const keyUpPayloads: Array<typeof keyUpEdge> = [];
+  const keyUpStart = performance.now();
+  const keyUpResult = await postEdgeShellReport(keyUpEdge, {
+    post: async (payload, signal) => {
+      keyUpPayloads.push(payload);
+      if (keyUpPayloads.length === 1) {
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+        assert.equal(signal.aborted, true);
+        return undefined;
+      }
+      return { ok: false, status: 503 };
+    },
+    shouldContinue: () => true,
+    lifetime: new AbortController().signal,
+    wait: async ms => { keyUpWaits.push(ms); },
+  });
+  const keyUpFirstAttemptMs = performance.now() - keyUpStart;
+  assert.ok(keyUpFirstAttemptMs >= 450 && keyUpFirstAttemptMs < 2_500,
+    `key-up timeout should fire near 500 ms, took ${Math.round(keyUpFirstAttemptMs)} ms`);
+  assert.deepEqual(keyUpWaits, [100, 250]);
+  assert.equal(keyUpPayloads.length, 3);
+  assert.ok(keyUpPayloads.every(p => p === keyUpEdge && p.reportedAtHostUs === 987_654_321),
+    "key-up retries must reuse the exact captured edge and original timestamp");
+  assert.deepEqual(keyUpResult, { accepted: false, relevant: true, status: 503 });
+
+  // Key-down uses routine [0, 300] ms schedule while reusing the captured edge.
+  const keyDownEdge = { pushToTalk: true, reportedAtHostUs: 123_456_789 };
+  const keyDownWaits: number[] = [];
+  const keyDownPayloads: Array<typeof keyDownEdge> = [];
+  const keyDownResult = await postEdgeShellReport(keyDownEdge, {
+    post: async payload => {
+      keyDownPayloads.push(payload);
+      return keyDownPayloads.length === 1 ? { ok: false, status: 503 } : { ok: true, status: 200 };
+    },
+    shouldContinue: () => true,
+    lifetime: new AbortController().signal,
+    wait: async ms => { keyDownWaits.push(ms); },
+  });
+  assert.deepEqual(keyDownWaits, [300]);
+  assert.deepEqual(keyDownPayloads, [keyDownEdge, keyDownEdge]);
+  assert.deepEqual(keyDownResult, { accepted: true, relevant: true, status: 200 });
 });
 
 test("confined launch records its OS identity and replays its exit before it can reuse the slot", {

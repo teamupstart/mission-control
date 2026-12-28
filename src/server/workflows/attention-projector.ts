@@ -1,6 +1,6 @@
 import { envVar } from "@shared/harness-runtime.mjs";
 import { WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { workflowRunAttention, type WorkflowAttention } from "@shared/workflow-attention.ts";
+import { workflowOwnerWorking, workflowRunAttention, type WorkflowAttention, type WorkflowRunWork } from "@shared/workflow-attention.ts";
 import { WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE } from "@shared/workflow-lifecycle.ts";
 import { workflowRunIsOpen, type WorkflowRunDetail, type WorkflowRunSummary } from "@shared/workflow.ts";
 import { recoveryChoicesFor } from "@shared/workflow-recovery-moves.ts";
@@ -19,7 +19,7 @@ function thresholdMs(): number {
 
 function sameFacts(a: WorkflowRunSummary["attention"], b: WorkflowRunSummary["attention"]): boolean {
   return a === b || (!!a && !!b && a.need === b.need && a.stopKey === b.stopKey
-    && a.since === b.since && a.cause === b.cause);
+    && a.since === b.since && a.cause === b.cause && a.deferWhileWorking === b.deferWhileWorking);
 }
 
 function candidate(run: WorkflowRunSummary): boolean {
@@ -47,6 +47,7 @@ export class WorkflowAttentionProjector {
     private readonly enabled = () => featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID),
     private readonly now = Date.now,
     private readonly probe = checkoutPublishable,
+    private readonly work: (id: string) => WorkflowRunWork | null = () => null,
   ) {}
 
   /** Called before the manager publishes a fresh summary, including the boot snapshot. */
@@ -172,13 +173,13 @@ export class WorkflowAttentionProjector {
     const owner = run.sessionId ? this.registry.getSession(run.sessionId) : null;
     const now = this.now();
     // Some drivers can finish a long turn without another activity sample.
-    if (owner?.state === "working") this.working.add(run.id);
+    if (workflowOwnerWorking(owner?.state)) this.working.add(run.id);
     else if (this.working.delete(run.id)) this.stoppedAt.set(run.id, now);
     const session = owner && {
       id: owner.id, noteKey: noteKeyFor(owner), state: owner.state,
       lastActivity: Math.max(owner.lastActivity ?? 0, this.stoppedAt.get(run.id) ?? 0),
     };
-    const ctx = { now, session: session ?? null, thresholdMs: this.threshold };
+    const ctx = { now, session: session ?? null, thresholdMs: this.threshold, work: () => this.work(run.id) };
     if (!session || run.bindingState !== "active" || run.status !== "blocked") return workflowRunAttention(run, ctx);
     // Reuse a hard stop's offer between publications. Cleanup still needs its gate to
     // distinguish automatic retries from explicit requests when the threshold changes.

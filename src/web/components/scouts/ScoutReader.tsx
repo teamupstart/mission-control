@@ -113,6 +113,9 @@ export function ScoutReader({
     );
   }
 
+  // A checkout is a file bundle. It has no designated primary report by design.
+  const filesOnly = detail.kind === "checkout" && detail.status === "partial" && !detail.hasPrimaryReport &&
+    detail.missing.length === 1 && detail.missing[0]?.kind === "primary_report";
   const repos = detail.repositories.map((repo) => repo.label).filter(Boolean).join(", ");
 
   return (
@@ -176,12 +179,12 @@ export function ScoutReader({
               header was showing the one state that most needs to stand out as merely
               idle-adjacent, while the rail row beside it showed red.
             */}
-            <span className={`badge badge-${detail.status === "ready"
+            <span className={`badge badge-${filesOnly || detail.status === "ready"
               ? "idle"
               : detail.status === "partial" ? "attention" : "danger"}`}
             >
               <span className="badge-dot" />
-              {SCOUT_STATUS_WORD[detail.status]}
+              {filesOnly ? "Local files" : SCOUT_STATUS_WORD[detail.status]}
             </span>
             {detail.agent ? <span className="chip mono">{detail.agent}</span> : null}
             {detail.model ? <span className="chip mono">{detail.model}</span> : null}
@@ -232,7 +235,7 @@ export function ScoutReader({
               <strong>This bundle could not be read.</strong> {detail.error}
             </p>
           ) : null}
-          {detail.missing.length > 0 ? (
+          {!filesOnly && detail.missing.length > 0 ? (
             <ul className="scouts-missing" aria-label="Missing evidence">
               {detail.missing.map((missing, index) => (
                 <li key={index}>

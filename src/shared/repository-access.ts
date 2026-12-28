@@ -700,6 +700,15 @@ export const REPOSITORY_CAPABILITY_REASONS = [
 ] as const;
 const capabilityReason = z.enum(REPOSITORY_CAPABILITY_REASONS);
 export type RepositoryCapabilityReason = z.infer<typeof capabilityReason>;
+// Append only: structured provider authentication failure categories preserved across the worker boundary.
+export const PROVIDER_AUTH_FAILURE_KINDS = [
+  "signed-out",
+  "interactive-prompt",
+  "unsupported-account",
+  "authentication",
+] as const;
+const providerAuthFailureKind = z.enum(PROVIDER_AUTH_FAILURE_KINDS);
+export type ProviderAuthFailureKind = z.infer<typeof providerAuthFailureKind>;
 export const PersonaWorkloadResultSchema = z.discriminatedUnion("status", [
   z.strictObject({
     status: z.literal("completed"),
@@ -728,6 +737,7 @@ export const PersonaWorkloadResultSchema = z.discriminatedUnion("status", [
     capabilityReason: capabilityReason.optional(),
     resetAt: z.number().int().positive().optional(),
     providerFailure: z.enum(["retryable", "token_exhausted", "authentication", "turn_limit"]).optional(),
+    providerAuthFailure: providerAuthFailureKind.optional(),
     diagnostic: z.string().max(300).optional(),
     usage: boundedRecord(
       z.string().max(100),

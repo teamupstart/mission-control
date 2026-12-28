@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { ConversationQuestions, type ExchangeOutcome, type QuestionOwner } from "./conversation-questions.ts";
 import { activePaneDialog, awaitsOperator } from "@shared/session.ts";
-import type { Session } from "@shared/types.ts";
+import { ConversationRouting, type Guest, type RecipientLookup } from "./conversation-routing.ts";
+import { decideRecipient } from "./decide.ts";
+import type { ReviewItem, Session } from "@shared/types.ts";
 import { ConversationWork, type WorkCue } from "./conversation-work.ts";
 import { canMessage } from "@shared/pane.ts";
 import { ANNOUNCEMENT_FRESH_MS, announcementKey, speechSafeTopic } from "@shared/voice-announcements.ts";
-import type { ConversationCancellation, ConversationMutation, VoiceConversation, VoiceState } from "@shared/voice.ts";
+import type { ConversationCancellation, ConversationMutation, VoiceConversation, VoiceState, VoiceConfig } from "@shared/voice.ts";
 import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "@shared/voice-replies.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
@@ -38,6 +40,9 @@ export interface ConversationPorts {
   listener(): string | null;
   unavailable(voiceId: string): string | null;
   questions?: QuestionOwner;
+  config?(): VoiceConfig;
+  busy?(): boolean;
+  decide?: RecipientLookup;
   operatorName(): string;
   hostNowUs(): number;
   publish(): void;
@@ -69,6 +74,8 @@ export class VoiceConversationCoordinator {
   }>();
   readonly work: ConversationWork;
   private readonly questions?: ConversationQuestions;
+  private readonly routing: ConversationRouting;
+  private original?: Readonly<Target>;
   private readonly outcomes = new Set<(event: ExchangeOutcome) => void>();
 
   readbackOverlap(onsetUs: number, job: string) {
@@ -95,6 +102,21 @@ export class VoiceConversationCoordinator {
   private available = false;
 
   constructor(private readonly ports: ConversationPorts) {
+    this.routing = new ConversationRouting({
+      enabled: () => !!this.target && !this.original && this.routingAllowed() && this.valid(this.target),
+      primary: () => this.target && !this.original ? this.spokenName(this.target.sessionId) ?? "current session" : undefined,
+      idle: () => !ports.busy?.() && !this.questions?.projection,
+      guest: id => this.guest(id),
+      review: (sessionId, id) => ports.questions?.forSession(sessionId).find(q => q.id === id),
+      nowUs: ports.hostNowUs,
+      say: (line, key, current) => !!this.target && this.say(this.target, line, key, { current, privateExchange: true }),
+      decide: ports.decide ?? decideRecipient,
+      deliver: turn => {
+        if (this.target && turn.generation === this.generation && this.valid(this.target)) this.deliver(this.target, turn);
+      },
+      visit: (guest, review) => this.visit(guest, review),
+      refresh: () => ports.speech().revalidate?.(),
+    });
     if (ports.questions) {
       this.questions = new ConversationQuestions({
         owner: ports.questions,
@@ -107,12 +129,15 @@ export class VoiceConversationCoordinator {
         nowUs: ports.hostNowUs,
         say: (line, key, current) => !!this.target && this.say(this.target, line, key, { current, privateExchange: true }),
         changed: () => queueMicrotask(() => { if (this.target) ports.publish(); }),
-        terminal: event => { for (const listener of this.outcomes) listener(event); },
+        terminal: event => {
+          if (this.original && event.generation === this.generation) this.back(event.result);
+          for (const listener of this.outcomes) listener(event);
+        },
       });
     }
     this.work = new ConversationWork({
       ask: review => this.questions?.offer(review) ?? false,
-      session: () => this.target ? ports.registry.getSession(this.target.sessionId) : undefined,
+      session: () => this.target && !this.original ? ports.registry.getSession(this.target.sessionId) : undefined,
       pendingReviews: id => ports.registry.actionablePendingReviews(id),
       speak: cue => !!this.target && this.say(this.target, cue.line, cue.key, { cue }),
       correcting: generation => [...this.requests.values()].some(request =>
@@ -122,18 +147,79 @@ export class VoiceConversationCoordinator {
     });
   }
 
+  private routingAllowed() {
+    const config = this.ports.config?.();
+    return config?.conversationRouting === true && config.spokenReplies.inboxQuestions &&
+      this.ports.questions?.privateAnnouncements() === false;
+  }
+
+  private spokenName(sessionId: string) {
+    return speechSafeTopic(this.ports.state().roster.find(r => r.sessionId === sessionId)?.name, 4);
+  }
+
+  private guest(sessionId: string): Guest | undefined {
+    if (!this.target || this.target.sessionId === sessionId) return;
+    const resolved = this.resolve(sessionId);
+    if (!resolved || activePaneDialog(resolved.session)) return;
+    const { speaker, identity } = resolved;
+    if (speakerStore.muted(speaker.sourceKey) || this.ports.unavailable(speaker.voiceId)) return;
+    // Never use a task title in a guest alert.
+    const name = this.spokenName(sessionId);
+    if (!name) return;
+    return { ...speaker, sessionId, identity, name };
+  }
+
+  question(...args: Parameters<ConversationWork["question"]>) {
+    const [review, current, allowed] = args;
+    if (!this.target || this.original) return false;
+    if (review.sessionId === this.target.sessionId) {
+      this.routing.drop("A new question arrived. Nothing sent.");
+      return this.work.question(...args);
+    }
+    if (!allowed || !current() || !this.routingAllowed()) return false;
+    this.routing.filed(review);
+    return true;
+  }
+
+  private visit(guest: Guest, review: ReviewItem) {
+    const primary = this.target;
+    if (!primary || this.original || !this.valid(primary) || !this.routingAllowed()) return;
+    // A guest has no delivery grant or work feed. Only its one review can speak.
+    const target = { ...guest, generation: randomUUID(), mode: primary.mode, listener: primary.listener, guidance: "" };
+    this.transition(target, primary);
+    if (this.target === target && !this.questions?.offer(review, true)) this.back("invalidated");
+  }
+
+  private back(result: ExchangeOutcome["result"]) {
+    const primary = this.original;
+    if (!primary || this.transitioning) return;
+    if (!this.reachable(primary)) return this.retire();
+    const next = { ...primary, generation: randomUUID() };
+    this.transition(next);
+    if (this.target !== next) return;
+    const name = this.spokenName(primary.sessionId) ?? "your session";
+    this.say(next, (result === "submitted" ? "Answer sent. " : "No answer sent. ") + "Back to " + name + ".");
+    const session = this.ports.registry.getSession(next.sessionId);
+    if (session && this.target === next) this.work.attach(next.identity, session);
+  }
+
   private watchTarget() {
     this.unsubscribe ??= this.ports.registry.subscribe(event => {
       if (!this.target) return;
-      if (event.type === "review_upsert") this.questions?.revalidate();
+      if (event.type === "review_upsert") this.revalidate();
       if (event.type === "session_upsert" && event.session.id === this.target.sessionId) {
         this.revalidate();
         const live = this.target && this.ports.registry.getSession(this.target.sessionId);
-        if (live) this.work.changed(live);
+        if (live && !this.original && live.id === event.session.id) this.work.changed(live);
         return;
       }
-      if (event.type === "session_remove" && event.id === this.target.sessionId) this.retire();
-      else if (event.type === "session_upsert" || event.type === "voice_roster" || event.type === "resident_run_upsert" || event.type === "resident_run_remove") this.revalidate();
+      if (event.type === "session_remove") {
+        if (event.id === this.original?.sessionId) this.retire();
+        else if (event.id === this.target.sessionId) {
+          if (this.original) this.back("invalidated");
+          else this.retire();
+        } else this.routing.refresh();
+      } else if (event.type === "session_upsert" || event.type === "voice_roster" || event.type === "resident_run_upsert" || event.type === "resident_run_remove") this.revalidate();
     });
   }
 
@@ -159,8 +245,13 @@ export class VoiceConversationCoordinator {
   }
 
   private valid(target: Readonly<Target>): boolean {
+    return this.target === target && this.reachable(target) &&
+      (!this.original || (this.routingAllowed() && this.reachable(this.original)));
+  }
+
+  private reachable(target: Readonly<Target>): boolean {
     const call = this.ports.state().conversation;
-    if (this.target !== target || this.ports.listener() !== target.listener || call?.unavailable !== null ||
+    if (this.ports.listener() !== target.listener || call?.unavailable !== null ||
         call.mode !== target.mode) return false;
     const live = this.resolve(target.sessionId);
     return live?.identity === target.identity && live.speaker.sourceKey === target.sourceKey &&
@@ -177,13 +268,18 @@ export class VoiceConversationCoordinator {
   }
 
   revalidate() {
-    if (this.target && !this.transitioning && !this.valid(this.target)) this.retire();
-    else this.questions?.revalidate();
+    if (!this.target || this.transitioning) return;
+    if (this.original && !this.reachable(this.original)) return this.retire();
+    if (!this.valid(this.target)) return this.original ? this.back("invalidated") : this.retire();
+    this.questions?.revalidate();
+    this.routing.refresh();
   }
 
-  private transition(next: Readonly<Target> | null) {
+  private transition(next: Readonly<Target> | null, original?: Readonly<Target>) {
     this.transitioning = true;
     this.target = null;
+    this.original = original;
+    this.routing.retire();
     this.generation = next?.generation ?? randomUUID();
     this.input.retire(this.ports.hostNowUs());
     for (const request of this.requests.values()) {
@@ -228,7 +324,10 @@ export class VoiceConversationCoordinator {
     if (speakerStore.muted(speaker.sourceKey)) return "Unmute this speaker first.";
     const unavailable = this.ports.unavailable(speaker.voiceId);
     if (unavailable) return unavailable;
-    if (this.target?.sessionId === sessionId && this.valid(this.target)) return null;
+    if (this.target?.sessionId === sessionId && !this.original && this.valid(this.target)) {
+      this.routing.drop();
+      return null;
+    }
     const sign = state.roster.find(entry => entry.sessionId === sessionId)?.name;
     const name = (sign || speaker.name || "Session").slice(0, 64);
     const target = Object.freeze({ ...speaker, name, sessionId, identity, listener, mode: state.conversation.mode, generation: randomUUID(),
@@ -258,7 +357,11 @@ export class VoiceConversationCoordinator {
       return true;
     }
     if (!target) return false;
-    if (this.questions?.accept(turn)) return true;
+    if (this.questions?.accept(turn) || this.original || this.routing.accept(turn)) return true;
+    return this.deliver(target, turn);
+  }
+
+  private deliver(target: Readonly<Target>, turn: ConversationTurn) {
     let committed: string | undefined;
     const queued = (id: string) => {
       committed = id;
@@ -434,6 +537,7 @@ export class VoiceConversationCoordinator {
     const report = (jobId: string, outcome: PlaybackObservation["outcome"], atUs = this.ports.hostNowUs()) => {
       const event = { generation, eventKey, jobId, atUs, outcome };
       this.questions?.playback(event);
+      if (generation === this.generation) this.routing.playback(event);
       for (const listener of this.observers) listener(event);
     };
     let jobId = "";

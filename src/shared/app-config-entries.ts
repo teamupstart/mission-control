@@ -1,7 +1,7 @@
 import { SkillsConfigSchema, type SkillsConfig } from "./skills-config.ts";
 import { SESSION_SETTINGS_ACCESS } from "./session-settings-metadata.ts";
 import { FeatureFlagsConfigSchema } from "./feature-flags.ts";
-import { SweepStateSchema } from "./worktree-automatic-cleanup.ts";
+import { StoredAutomaticCleanupConfigSchema, SweepStateSchema } from "./worktree-automatic-cleanup.ts";
 import { ShapingConfigSchema, ShapingSignInConfigSchema } from "./shaping.ts";
 import { VoiceConfigSchema, type VoiceConfig } from "./voice.ts";
 import { z } from "zod";
@@ -177,6 +177,10 @@ const worktreesFields = {
   repositories: "setting",
 } satisfies Record<keyof WorktreesConfig, AppConfigValueClass>;
 
+const storedWorktreesConfigSchema = WorktreesConfigSchema.safeExtend({
+  automaticCleanup: StoredAutomaticCleanupConfigSchema.prefault({}),
+});
+
 const skillsFields = {
   alwaysDraftPr: "setting",
   pullRequestSkillMarkdown: "setting",
@@ -238,6 +242,7 @@ const workflowFields = {
   checksEnabled: "setting",
   skipPassedJudges: "setting",
   autoTrustRepos: "setting",
+  checkConcurrency: "setting",
 } satisfies Record<keyof WorkflowPolicy, AppConfigValueClass>;
 
 const taskSourcesFields = {
@@ -375,6 +380,8 @@ const voiceFields = {
   focusSpoken: "setting",
   heardLog: "setting",
   inputDevice: "setting",
+  // Local consent stays out of snapshots. The restore parser rejects injected operational keys.
+  conversationRouting: "operational",
   decisionProvider: "setting",
   backend: "setting",
   customWords: "setting",
@@ -494,7 +501,7 @@ export const APP_CONFIG_ENTRIES = {
   harnesses: fieldsEntry(
     "harnesses", HarnessesConfigSchema, "harnesses", harnessesFields, "harnesses",
   ),
-  worktrees: fieldsEntry("worktrees", WorktreesConfigSchema, "worktrees", worktreesFields),
+  worktrees: fieldsEntry("worktrees", storedWorktreesConfigSchema, "worktrees", worktreesFields),
   skills: fieldsEntry("skills", SkillsConfigSchema, "skills", skillsFields),
   cost: fieldsEntry("cost", CostConfigSchema, "cost", costFields),
   foreman: fieldsEntry("foreman", ForemanConfigSchema, "foreman", foremanFields, "foreman"),
@@ -641,6 +648,13 @@ export const APP_CONFIG_ENTRIES = {
   storageAlerts: wholeEntry("storage.alerts", StorageAlertStateSchema, "operational", null),
   /** Incomplete native slot observations on this machine, retried after restart. */
   storagePoolSlotRetries: wholeEntry("storage.poolSlotRetries", z.array(z.string()), "operational", null),
+  /**
+   * How far past judge runs have been matched to their workflow calls. A position in this
+   * machine's own ledger, so it is never restored onto another installation.
+   */
+  pastJudgeSpendCursor: wholeEntry(
+    "spend.pastJudgeCursor", z.object({ ts: z.number().int(), runId: z.string() }), "operational", null,
+  ),
   /**
    * General telemetry collection and export.
    *

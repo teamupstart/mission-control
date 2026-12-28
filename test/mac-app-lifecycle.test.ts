@@ -698,32 +698,22 @@ test("dormant shell jobs with expanded executables fail closed without disclosin
   assert.deepEqual(await inspectAppLaunch(bundle, f.ops), {jobs: [], unregistered: []});
 });
 
-test("registers the replacement then waits for stale LaunchServices entries to disappear", async () => {
+test("registers the replacement and waits only for a registered instance that is still running", async () => {
   const f = fixture();
-  await assert.rejects(prepareAppLaunch(bundle, f.ops, 1000), /LaunchServices.*old instance/);
-  assert.ok(f.calls[0]?.includes("lsregister -f"));
-  // Outside the in-place update every row naming the bundle is waited out, its pid alive or not.
-  f.outputs.set("ps", "1 0 S /sbin/launchd\n");
-  await assert.rejects(prepareAppLaunch(bundle, f.ops, 1000), {message: "LaunchServices still lists an old instance. The app was not relaunched. Restart macOS if Finder and other apps also cannot open."});
-  f.outputs.set("apps", "");
-  await prepareAppLaunch(bundle, f.ops, 1000);
-});
-
-test("for the in-place update, registers the replacement and waits only for a registered instance that is still running", async () => {
-  const f = fixture();
-  await assert.rejects(prepareAppLaunch(bundle, f.ops, 1000, {ignoreExited: true}), /LaunchServices still lists an old instance that is still running \(pid 42\)/);
+  await assert.rejects(prepareAppLaunch(bundle, f.ops, 1000), /LaunchServices still lists an old instance that is still running \(pid 42\)/);
   assert.ok(f.calls[0]?.includes("lsregister -f"));
   // macOS keeps a quit app's Foreground row for as long as anything it started still runs, and
-  // `open` launches a fresh instance regardless: a row whose pid exited is stale.
+  // `open` launches a fresh instance regardless: a row whose pid exited is stale. This is the one
+  // wait every launch uses, the installer's and the relocation's and the rename's included.
   f.outputs.set("ps", "1 0 S /sbin/launchd\n");
-  await prepareAppLaunch(bundle, f.ops, 1000, {ignoreExited: true});
+  await prepareAppLaunch(bundle, f.ops, 1000);
   // So is one whose pid now belongs to another program, and one whose process is a zombie.
   f.outputs.set("ps", "1 0 S /sbin/launchd\n42 1 S /usr/bin/other\n");
-  await prepareAppLaunch(bundle, f.ops, 1000, {ignoreExited: true});
+  await prepareAppLaunch(bundle, f.ops, 1000);
   f.outputs.set("ps", `1 0 S /sbin/launchd\n42 1 Z ${binary}\n`);
-  await prepareAppLaunch(bundle, f.ops, 1000, {ignoreExited: true});
+  await prepareAppLaunch(bundle, f.ops, 1000);
   f.outputs.set("apps", "");
-  await prepareAppLaunch(bundle, f.ops, 1000, {ignoreExited: true});
+  await prepareAppLaunch(bundle, f.ops, 1000);
 });
 
 test("preflight rejects a dormant nested shell launcher without exposing its environment", async (t) => {

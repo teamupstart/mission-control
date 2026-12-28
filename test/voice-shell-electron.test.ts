@@ -1,18 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
+import { fork, execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { createServer, type ServerResponse } from "node:http";
 import { once } from "node:events";
+import { Hono } from "hono";
 import { desktopVoiceEndpointPath } from "../src/shared/harness-runtime.mjs";
 import { EVENT_STREAM_HEARTBEAT_MS, REPORT_COUNTS_EVENT } from "../src/shared/daemon-protocol.ts";
 import { ensureToken } from "../src/server/auth.ts";
+import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
+import { reloadVoiceConfig, setVoiceConfig } from "../src/server/voice/config.ts";
 import { serveDesktopVoice } from "../src/server/voice/desktop-endpoint.ts";
+import { registerVoiceRoutes } from "../src/server/voice/routes.ts";
+import { voiceStateStore, wireVoiceStateEvents } from "../src/server/voice/state.ts";
 import { buildSync } from "esbuild";
 import { _electron } from "@playwright/test";
-import { voiceStateOff, type VoiceMode, type VoiceShellReport } from "../src/shared/voice.ts";
-import { assertElectronGuiLaunchAllowed } from "./helpers/electron-gui.ts";
+import {
+  VOICE_LISTENER_PROTOCOL_VERSION, VOICE_SPEECH_STOP_UNCONFIRMED, voiceStateOff,
+  type VoiceMode, type VoiceShellReport,
+} from "../src/shared/voice.ts";
+import { VOICE_LISTENER_UNCONFIRMED_GRACE_MS } from "../src/main/voice-listener.ts";
+import { createRequire } from "node:module";
+import { assertElectronGuiLaunchAllowed, electronGuiCommand } from "./helpers/electron-gui.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { voiceHostTimeUs } from "../src/server/voice/host-clock.ts";
 import { supervisorIssuer, VOICE_SUPERVISOR_PROOF_HEADER } from "../src/server/voice/supervisor-auth.ts";
@@ -42,8 +52,8 @@ function buildShortcutFixture(root: string) {
   return eventFixture;
 }
 
-function launchVoiceShellFixture(root: string, entry: string) {
-  const env = { ...process.env };
+function launchVoiceShellFixture(root: string, entry: string, overrides: NodeJS.ProcessEnv = {}) {
+  const env = { ...process.env, ...overrides };
   delete env.MISSION_VOICE_SHELL_CREDENTIAL_FD;
   delete env.MISSION_VOICE_SHELL_PUBLIC_KEY;
   return withElectronStartupSlot(() => _electron.launch({ args: [entry, "--user-data-dir=" + join(root, "profile")],
@@ -1628,5 +1638,646 @@ test("Carbon shortcut opens and closes Swift capture across a stalled daemon onl
   } finally {
     await shell.evaluate(() => (globalThis as unknown as { voice: { stop(): Promise<void> } }).voice.stop());
     await shell.close();
+  }
+});
+
+test("production shell-report caller survives a transient daemon stall preserving capabilities and avoiding listener replacement", {
+  skip: process.platform !== "darwin", timeout: 45_000,
+}, async t => {
+  assertElectronGuiLaunchAllowed();
+  const root = tempDir("voice-shell-stall-continuity-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const token = ensureToken();
+  writeFileSync(join(root, "token"), token);
+  const modelDir = join(root, "model");
+  mkdirSync(modelDir, { recursive: true });
+  writeFileSync(join(root, "input.cjs"), `
+    exports.register = () => true;
+    exports.unregister = () => {};
+  `);
+  symlinkSync("input.cjs", join(root, "voice-hotkey.node"));
+  symlinkSync(ensureNativeStateLockAddon(), join(root, "state-lock.node"));
+
+  // Real executable listener child launched by production VoiceListener inside startShellVoice.
+  const pidsLog = join(root, "listener-pids.log");
+  const signalsLog = join(root, "listener-signals.log");
+  const listenerBin = join(root, "voice-listener");
+  writeFileSync(listenerBin, `#!/bin/sh
+echo "$$" >> ${JSON.stringify(pidsLog)}
+trap 'echo "SIGTERM:$$" >> ${JSON.stringify(signalsLog)}; exit 0' TERM
+while IFS= read -r _; do :; done
+`);
+  chmodSync(listenerBin, 0o755);
+
+  // Real daemon Hono app + voiceStateStore handling /voice/shell-report and /voice/listener/hello.
+  applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+  voiceStateStore.reset();
+  setVoiceConfig({ listeningMode: "push-to-talk", hotkey: "ctrl+k", backend: "fluidaudio", muted: false });
+  const app = new Hono();
+  registerVoiceRoutes(app);
+  const daemonHello = await app.request("/voice/listener/hello", {
+    method: "POST",
+    headers: {
+      host: "127.0.0.1:7317",
+      "content-type": "application/json",
+      "x-harness-token": token,
+      "x-voice-listener-id": crypto.randomUUID(),
+    },
+    body: JSON.stringify({
+      backend: "fluidaudio",
+      version: VOICE_LISTENER_PROTOCOL_VERSION,
+      devices: [],
+      modelLoaded: true,
+      microphone: "granted",
+    }),
+  });
+  assert.equal(daemonHello.status, 200);
+
+  let stream: ServerResponse | undefined;
+  const projectState = (override?: Partial<ShellVoiceState>): ShellVoiceState => {
+    const snap = voiceStateStore.state();
+    return {
+      ...snap,
+      model: { ...snap.model, status: "ready", backend: "fluidaudio", directory: modelDir },
+      ...override,
+    };
+  };
+  const stopVoiceEvents = wireVoiceStateEvents(() => {
+    if (stream && !stream.writableEnded) {
+      stream.write("data: " + JSON.stringify({ type: "voice_state", state: projectState() }) + "\n\n");
+    }
+  });
+  t.after(() => {
+    stopVoiceEvents();
+    voiceStateStore.reset();
+    reloadVoiceConfig();
+  });
+
+  const entry = buildVoiceShellFixture(root, `
+    import { app, systemPreferences } from "electron";
+    import { startShellVoice } from "./src/main/voice-state.ts";
+    app.whenReady().then(() => {
+      systemPreferences.getMediaAccessStatus = () => "granted";
+      const voice = startShellVoice(${JSON.stringify(listenerBin)}, () => {});
+      globalThis.voice = voice;
+      app.on("before-quit", () => { void voice.stop(); });
+    });
+  `);
+
+  const reports: { status: number; hostUs: number | undefined }[] = [];
+  let failNextReport = false;
+  let failedReportHostUs: number | undefined;
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  await serveDesktopVoice(async (req, res) => {
+    if (req.url === "/events") {
+      stream = res;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write('data: {"type":"snapshot"}\n\n');
+      res.write("data: " + JSON.stringify({ type: "voice_state", state: projectState() }) + "\n\n");
+      return;
+    }
+    if (req.url === "/voice/shell-report") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const parsed = JSON.parse(body) as VoiceShellReport;
+      if (failNextReport) {
+        failNextReport = false;
+        failedReportHostUs = parsed.reportedAtHostUs;
+        reports.push({ status: 503, hostUs: parsed.reportedAtHostUs });
+        await new Promise(resolve => setTimeout(resolve, 2_500));
+        res.writeHead(503, { "content-type": "application/json" }).end(JSON.stringify({ error: "transient_stall" }));
+        return;
+      }
+      const response = await app.request("/voice/shell-report", {
+        method: "POST",
+        headers: {
+          host: "127.0.0.1:7317",
+          "content-type": "application/json",
+          "x-harness-token": String(req.headers["x-harness-token"] ?? ""),
+        },
+        body,
+      });
+      reports.push({ status: response.status, hostUs: parsed.reportedAtHostUs });
+      res.writeHead(response.status, { "content-type": "application/json" }).end(await response.text());
+      return;
+    }
+    res.writeHead(404).end();
+  }, desktopVoiceEndpointPath(root), lifetime.signal);
+
+  const shell = await launchVoiceShellFixture(root, entry);
+  try {
+    // Wait for initial shell report acceptance on the real daemon and initial listener launch.
+    await t.waitFor(() => {
+      const snap = voiceStateStore.state();
+      assert.equal(snap.mode, "waiting-for-key", JSON.stringify({ mode: snap.mode, caps: snap.capabilities, reports }));
+      assert.equal(snap.capabilities.hotkey?.available, true);
+      assert.equal(snap.capabilities.microphone?.available, true);
+      assert.equal(snap.capabilities["floating-windows"]?.available, true);
+      assert.equal(snap.capabilities.tray?.available, true);
+      assert.ok(existsSync(pidsLog));
+    });
+    const initialPids = readFileSync(pidsLog, "utf8").trim().split("\n").filter(Boolean);
+    assert.equal(initialPids.length, 1, "production VoiceListener must launch exactly one child");
+    const initialSession = voiceStateStore.state().pushToTalkSession;
+    assert.ok(initialSession);
+
+    // Inject a 2.5 s delayed HTTP 503 transient failure on the next production /voice/shell-report
+    // AND a transient speech_stop_unconfirmed state that clears within the 2 s grace window.
+    const beforeCount = reports.length;
+    failNextReport = true;
+    const checkPromise = shell.evaluate(() =>
+      (globalThis as unknown as { voice: { checkMicrophone(): Promise<string> } }).voice.checkMicrophone());
+
+    const healthy = projectState();
+    stream!.write("data: " + JSON.stringify({
+      type: "voice_state",
+      state: {
+        ...healthy,
+        capabilities: {
+          ...healthy.capabilities,
+          listener: { available: false, code: VOICE_SPEECH_STOP_UNCONFIRMED, reason: "transient stall" },
+        },
+      },
+    }) + "\n\n");
+    await new Promise(resolve => setTimeout(resolve, 500));
+    stream!.write("data: " + JSON.stringify({ type: "voice_state", state: projectState() }) + "\n\n");
+
+    const checkResult = await checkPromise;
+    assert.equal(checkResult, "checked", "production startShellVoice must recover from the transient 503 stall");
+
+    const stallReports = reports.slice(beforeCount);
+    assert.ok(stallReports.length >= 2, `expected transient 503 followed by accepted retry, got ${JSON.stringify(stallReports)}`);
+    assert.equal(stallReports[0]!.status, 503);
+    assert.equal(stallReports[1]!.status, 200);
+    assert.ok(stallReports.slice(1).every(entry => entry.status === 200),
+      `all subsequent shell reports after recovery must succeed: ${JSON.stringify(stallReports)}`);
+    assert.ok(failedReportHostUs !== undefined && stallReports[1]!.hostUs !== undefined &&
+      stallReports[1]!.hostUs - failedReportHostUs >= 2_500_000,
+      "retry must carry a fresh timestamp after the 2.5 s delayed 503 stall");
+
+    // Wait past VOICE_LISTENER_UNCONFIRMED_GRACE_MS to verify recovery prevented listener termination.
+    await new Promise(resolve => setTimeout(resolve, VOICE_LISTENER_UNCONFIRMED_GRACE_MS + 300));
+
+    const after = voiceStateStore.state();
+    assert.equal(after.mode, "waiting-for-key", "push-to-talk mode must stay healthy across the delayed report retry");
+    assert.equal(after.pushToTalkSession, initialSession, "push-to-talk session must not flap on transient report failure");
+    assert.equal(after.capabilities.hotkey?.available, true);
+    assert.equal(after.capabilities.microphone?.available, true);
+    assert.equal(after.capabilities["floating-windows"]?.available, true);
+    assert.equal(after.capabilities.tray?.available, true);
+
+    const finalPids = readFileSync(pidsLog, "utf8").trim().split("\n").filter(Boolean);
+    assert.deepEqual(finalPids, initialPids, "listener must not be replaced when unconfirmed state clears within grace");
+    assert.equal(existsSync(signalsLog), false, "healthy listener must receive no SIGTERM during transient recovery");
+    const log = existsSync(join(root, "daemon.log")) ? readFileSync(join(root, "daemon.log"), "utf8") : "";
+    assert.equal(log.includes("Voice shell report failed"), false, "recovered shell report must not log a terminal failure");
+  } finally {
+    await shell.evaluate(() => (globalThis as unknown as { voice: { stop(): Promise<void> } }).voice.stop());
+    await shell.close();
+  }
+});
+
+test("a service authenticates two fresh Electron desktops, refuses Node and key rotation, then supports push-to-talk and playback", {
+  skip: process.platform !== "darwin", timeout: 90_000,
+}, async t => {
+  assertElectronGuiLaunchAllowed();
+  const { checkVoiceHandoff } = await import("./helpers/voice-handoff.ts");
+  const root = tempDir("voice-service-peer-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const entry = buildVoiceShellFixture(root, `
+    import { createPrivateKey, generateKeyPairSync } from "node:crypto";
+    import { existsSync, readFileSync, writeFileSync } from "node:fs";
+    import { serveServiceVerifier } from "./src/server/voice/service-verifier.ts";
+    import { sendServiceVerifier } from "./src/main/voice-connection.ts";
+    import { newFixtureSupervisor } from "./test/helpers/voice-supervisor.ts";
+    async function run() {
+      if (process.argv[2] === "service") {
+        const service = await serveServiceVerifier();
+        process.send(service.path);
+        process.on("message", () => process.send(process.env.MISSION_VOICE_SHELL_PUBLIC_KEY));
+        process.once("disconnect", () => service.close());
+        return;
+      }
+      if (process.argv[2] === "other") {
+        process.send(await sendServiceVerifier(process.env.TEST_SOCKET, newFixtureSupervisor("shell").daemonEnv.MISSION_VOICE_SHELL_PUBLIC_KEY));
+        return;
+      }
+      const { app } = require("electron");
+      await app.whenReady();
+      // Disposable credential in place of Keychain. Each desktop must reopen the same key.
+      const file = process.env.MISSION_HOME + "/fixture-key";
+      if (!existsSync(file)) writeFileSync(file, generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+      const signer = newFixtureSupervisor("shell", createPrivateKey(readFileSync(file)));
+      const send = issuer => sendServiceVerifier(process.env.TEST_SOCKET, issuer.daemonEnv.MISSION_VOICE_SHELL_PUBLIC_KEY);
+      const instance = signer.newInstance();
+      writeFileSync(file + ".result", JSON.stringify({ pid: process.pid, accepted: await send(signer),
+        rotated: await send(newFixtureSupervisor("shell")), instance, proof: signer.proof(instance, "started") }));
+      app.exit(0);
+    }
+    run().catch(err => { console.error(err); process.exit(1); });
+  `);
+  const electron = createRequire(import.meta.url)("electron") as string;
+  const env = { ...process.env, MISSION_HOME: root };
+  for (const name of ["MISSION_VOICE_SHELL_PUBLIC_KEY", "MISSION_VOICE_SHELL_CREDENTIAL_FD", "NODE_OPTIONS", "ELECTRON_RUN_AS_NODE"]) Reflect.deleteProperty(env, name);
+  const service = fork(entry, ["service"], { execPath: electron, execArgv: [],
+    env: { ...env, ELECTRON_RUN_AS_NODE: "1", MISSION_APP_EXECUTABLE: electron } });
+  t.after(() => { if (service.connected) service.disconnect(); });
+  const [path] = await once(service, "message");
+  const other = fork(entry, ["other"], { execPath: electron, execArgv: [],
+    env: { ...env, TEST_SOCKET: path, ELECTRON_RUN_AS_NODE: "1", MISSION_APP_EXECUTABLE: electron } });
+  t.after(() => { if (other.connected) other.disconnect(); });
+  assert.equal((await once(other, "message"))[0], false);
+  const startDesktop = () => {
+    execFileSync(...electronGuiCommand(electron, [entry, "--user-data-dir=" + join(root, "profile")]),
+      { env: { ...env, TEST_SOCKET: path }, timeout: 35_000 });
+    const result = JSON.parse(readFileSync(join(root, "fixture-key.result"), "utf8"));
+    assert.equal(result.accepted, true);
+    assert.equal(result.rotated, false);
+    return result;
+  };
+  const first = startDesktop();
+  const second = startDesktop();
+  assert.notEqual(first.pid, second.pid);
+  assert.notEqual(first.instance, second.instance);
+  // Bridge the authenticated service process's pinned verifier to the in-process HTTP fixture.
+  const pinned = once(service, "message");
+  service.send("read");
+  const original = process.env;
+  process.env = { ...original, MISSION_VOICE_SHELL_PUBLIC_KEY: (await pinned)[0] };
+  t.after(() => { voiceStateStore.reset(); process.env = original; });
+  applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+  voiceStateStore.reset();
+  setVoiceConfig({ listeningMode: "push-to-talk", hotkey: "ctrl+k", backend: "fluidaudio", muted: false });
+  const server = new Hono();
+  registerVoiceRoutes(server);
+  await checkVoiceHandoff(server, ensureToken(), crypto.randomUUID(), second.instance, second.proof);
+});
+
+for (const missing of [false, true]) test("desktop startup removes retained jobs with Headless off and reconnects a PID-less voice exit " +
+  (missing ? "without the daemon plist" : "with both plists"), {
+  skip: process.platform !== "darwin", timeout: 105_000,
+}, async t => {
+  assertElectronGuiLaunchAllowed();
+  const { MacListenerSupervisor } = await import("../src/server/voice/macos-supervisor.ts");
+  const { createVoiceSupervisor } = await import("../src/server/voice/supervisor-auth.ts");
+  const { retirementDirectory } = await import("../src/server/voice/recovery-files.ts");
+  const { generateKeyPairSync } = await import("node:crypto");
+  const { readdirSync } = await import("node:fs");
+  const { installService, launchd, plistPathFor, DAEMON_LABEL, FOREMAN_LABEL } = await import("../scripts/launchd-service.mjs");
+  const root = tempDir("voice-startup-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "token"), ensureToken());
+  const key = generateKeyPairSync("ed25519").privateKey;
+  writeFileSync(join(root, "fixture-key"), key.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+  const helper = join(root, "dist/native/probe-" + crypto.randomUUID());
+  const supervisor = new MacListenerSupervisor(root, "shell", createVoiceSupervisor("shell", key), helper,
+    async () => { throw new Error("lost start response"); });
+  try { await assert.rejects(supervisor.start({}), /lost start response/); }
+  finally { await supervisor.close(); }
+  const slot = join(root, "voice/supervised/shell.json");
+  const pending = retirementDirectory(root);
+  const [file] = readdirSync(pending);
+  const exit = JSON.parse(readFileSync(join(pending, file!), "utf8"));
+  assert.equal(JSON.parse(readFileSync(slot, "utf8")).pid, undefined);
+  writeFileSync(join(root, "previous-instance"), exit.instance);
+
+  const lifetime = new AbortController();
+  let denied = 0;
+  const old = createServer((req, res) => {
+    if (req.url === "/stop") {
+      res.end();
+      old.close();
+      old.closeAllConnections();
+      lifetime.abort();
+    } else if (req.url === "/api/feature-flags") {
+      res.end(JSON.stringify({ config: { enableAll: false, overrides: { "headless-mode": false } } }));
+    } else res.end(JSON.stringify({ service: "mission-control", pid: process.pid }));
+  });
+  old.listen(0, "127.0.0.1");
+  await once(old, "listening");
+  t.after(() => { lifetime.abort(); old.close(); });
+  const addr = old.address();
+  assert.ok(addr && typeof addr === "object");
+  const baseUrl = "http://127.0.0.1:" + addr.port;
+  const voice = voiceStateOff();
+  voice.mode = "unavailable";
+  voice.model = { ...voice.model, backend: "fluidaudio", directory: root, status: "ready" };
+  await serveDesktopVoice(async (req, res) => {
+    if (req.url === "/events") {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write("data: " + JSON.stringify({ type: "snapshot", voice }) + "\n\n");
+      return;
+    }
+    if (req.url === "/voice/listener/supervised") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      assert.deepEqual(JSON.parse(body), { instance: exit.instance, state: "exited" });
+      assert.equal(req.headers[VOICE_SUPERVISOR_PROOF_HEADER], exit.proof);
+      denied++;
+      res.writeHead(403);
+    }
+    res.end("{}");
+  }, desktopVoiceEndpointPath(root, addr.port), lifetime.signal);
+  const ld = launchd({ run: async ([verb]) => ({ code: verb === "print" ? 113 : 0, stdout: "", stderr: "" }) });
+  assert.ok((await installService({ home: root, ld, appRoot: root, executable: process.execPath, stateDir: root, env: { MISSION_PORT: String(addr.port) } })).ok);
+  const entry = buildVoiceShellFixture(root, `
+    import { app, systemPreferences } from "electron";
+    import { createPrivateKey } from "node:crypto";
+    import { readFileSync } from "node:fs";
+    import { startShellVoice } from "./src/main/voice-state.ts";
+    import { createVoiceSupervisor } from "./src/server/voice/supervisor-auth.ts";
+    import { startDesktopBackground } from "./src/main/desktop-background.ts";
+    import { ownElectronBackgroundStart } from "./src/main/daemon-policy.ts";
+    import { daemonCompatibility, startDaemon } from "./src/main/daemon.ts";
+    import { startForeman } from "./src/main/foreman.ts";
+    import { launchd, DAEMON_LABEL, FOREMAN_LABEL } from "./scripts/launchd-service.mjs";
+    import { logMain } from "./src/main/main-log.ts";
+    import { holdQuitUntilDrained } from "./src/main/quit-drain.ts";
+    const root = process.env.MISSION_HOME;
+    const baseUrl = ${JSON.stringify(baseUrl)};
+    process.on("uncaughtException", error => { logMain("fixture error " + error.stack); app.exit(1); });
+    const loaded = new Set([DAEMON_LABEL, FOREMAN_LABEL]);
+    const ld = launchd({ run: async ([verb, target]) => {
+      const label = target.split("/").pop();
+      logMain("fixture " + verb + " " + label);
+      if (verb === "bootout") {
+        if (label === DAEMON_LABEL) await fetch(baseUrl + "/stop");
+        loaded.delete(label);
+      } else if (verb !== "print") throw Error("unexpected activation " + verb);
+      return { code: loaded.has(label) ? 0 : 113, stdout: "pid = 4242\\nMISSION_BACKGROUND_SERVICE => 1\\nMISSION_HOME => " + root + "\\nMISSION_PORT => " + process.env.MISSION_PORT, stderr: "" };
+    } });
+    app.whenReady().then(() => {
+      systemPreferences.getMediaAccessStatus = () => "granted";
+      const signer = createVoiceSupervisor("shell", createPrivateKey(readFileSync(root + "/fixture-key")));
+      const voice = startShellVoice(${JSON.stringify(helper)}, state => globalThis.mode = state.mode, undefined, async () => signer);
+      let owner, stop;
+      const logPath = root + "/daemon.log";
+      globalThis.start = () => {
+        if (baseUrl !== "http://127.0.0.1:" + process.env.MISSION_PORT) throw Error("wrong endpoint");
+        stop = startDesktopBackground({
+          service: { home: root, appPath: root, env: process.env, ld }, baseUrl, compatibility: daemonCompatibility,
+          choose: async () => "wait", quitting: () => false, log: logMain,
+          publish: next => owner = next,
+          own: fresh => {
+            if (loaded.size || !fresh) throw Error("premature app ownership");
+            logMain("fixture app ownership");
+            return ownElectronBackgroundStart(undefined,
+            () => startDaemon({ serverEntry: root + "/dist/server/probe.mjs", webDir: root, logPath,
+              requireFresh: fresh, voiceVerifier: () => signer.daemonEnv.MISSION_VOICE_SHELL_PUBLIC_KEY }),
+            async () => startForeman({ workerEntry: root + "/worker.cjs", cwd: root, logPath })); },
+        });
+      };
+      holdQuitUntilDrained(app, {
+        beforeQuit: () => stop?.(), owned: () => true,
+        drain: async () => {
+          await voice.stop();
+          await owner?.stop();
+          logMain("fixture shutdown complete");
+        },
+      });
+    });
+  `);
+  buildHandoffDevices(root, helper);
+  const shell = await launchVoiceShellFixture(root, entry, { MISSION_PORT: String(addr.port) });
+  const log = () => readFileSync(join(root, "daemon.log"), "utf8");
+  try {
+    await t.waitFor(() => assert.match(log(), /retry pid=none .*delayMs=5000/), { timeout: 40_000 });
+    assert.ok(denied > 1, "refusals: " + denied);
+    assert.deepEqual(readdirSync(pending), [file]);
+    for (const label of [FOREMAN_LABEL, DAEMON_LABEL]) assert.ok(existsSync(plistPathFor(root, label)));
+    if (missing) rmSync(plistPathFor(root, DAEMON_LABEL));
+    console.log("Daemon plist missing:", missing, "Headless off with both jobs retained. HTTP 403 on the pending exit", denied, "times.", log().match(/Voice listener retry pid=none .*delayMs=5000/)![0]);
+    await shell.evaluate(() => (globalThis as unknown as { start(): void }).start());
+    await t.waitFor(() => assert.equal(old.listening, false));
+    await t.waitFor(() => assert.match(log(), /app daemon is healthy and Foreman started/), { timeout: 24_000 });
+    assert.ok(existsSync(join(root, "foreman.pid")));
+    for (const label of [FOREMAN_LABEL, DAEMON_LABEL]) assert.ok(!existsSync(plistPathFor(root, label)));
+    const checks = log().split("fixture bootout " + DAEMON_LABEL).at(-1)!.split("fixture app ownership")[0]!;
+    for (const label of [FOREMAN_LABEL, DAEMON_LABEL]) assert.ok(checks.includes("fixture print " + label));
+    assert.doesNotMatch(log(), /fixture (bootstrap|kill|kickstart)/);
+    await t.waitFor(async () => assert.equal(await shell.evaluate(() => (globalThis as unknown as { mode: string }).mode), "waiting-for-key"), { timeout: 18_000 });
+    const health = await (await fetch(baseUrl + "/api/health")).json();
+    assert.equal(health.pinned, true);
+    assert.equal(health.exitVerified, true);
+    assert.notEqual(health.pid, process.pid);
+    assert.equal(health.mode, "waiting-for-key");
+    const pid = JSON.parse(readFileSync(slot, "utf8")).pid;
+    assert.ok(pid > 0);
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    assert.equal(JSON.parse(readFileSync(slot, "utf8")).pid, pid);
+    process.kill(pid, 0);
+    assert.ok(!readdirSync(pending).includes(file!));
+    console.log("Both jobs removed. App owns daemon and Foreman. Private verifier pinned, same exit verified and cleared, listener alive, waiting-for-key.");
+  } catch (error) {
+    if (existsSync(join(root, "daemon.log"))) console.error(log().slice(-2000));
+    console.error(await fetch(baseUrl + "/api/health").then(r => r.text()).catch(() => "offline"));
+    throw error;
+  } finally {
+    await shell.close();
+  }
+  assert.match(log(), /fixture shutdown complete/);
+  assert.doesNotMatch(log(), /fixture error/);
+});
+
+function buildHandoffDevices(root: string, helper: string) {
+  writeFileSync(join(root, "worker.cjs"), 'require("node:fs").writeFileSync("foreman.pid", String(process.pid)); process.parentPort.on("message", () => process.exit(0));');
+  writeFileSync(join(root, "dist/native/input.cjs"), `
+    const { hostTimeUs } = require("./state-lock.node");
+    exports.register = (_, send) => { globalThis.keyEdge = down => send(down, hostTimeUs()); return true; };
+    exports.unregister = () => {};
+  `);
+  symlinkSync("input.cjs", join(root, "dist/native/voice-hotkey.node"));
+  symlinkSync(resolve("node_modules"), join(root, "node_modules"));
+  buildSync({ entryPoints: ["test/fixtures/voice-takeover-daemon.ts"], platform: "node", bundle: true, packages: "external",
+    format: "esm", outfile: join(root, "dist/server/probe.mjs"), logLevel: "error" });
+  symlinkSync(resolve("src/server/wal-checkpoint-worker.mjs"), join(root, "dist/server/wal-checkpoint-worker.mjs"));
+  execFileSync("swiftc", ["-parse-as-library", "-D", "FIXTURE_SPEECH_OUTPUT", "-module-cache-path", join(root, "modules"),
+    "native/voice-listener/Sources/VoiceListener/Listener.swift", "native/voice-listener/Sources/VoiceListener/Playback.swift",
+    "native/voice-listener/Tests/Fixtures/LifecycleDevices.swift", "-o", helper]);
+}
+
+test("open desktop installs twice with consent and verifies push-to-talk and playback across restart and both removals", {
+  skip: process.platform !== "darwin", timeout: 200_000,
+}, async t => {
+  assertElectronGuiLaunchAllowed();
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const { generateKeyPairSync } = await import("node:crypto");
+  const root = tempDir("voice-install-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "token"), ensureToken());
+  // Disposable credential in place of Keychain, reopened by each desktop.
+  writeFileSync(join(root, "fixture-key"), generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+  const reservation = createServer();
+  reservation.listen(0, "127.0.0.1");
+  await once(reservation, "listening");
+  const address = reservation.address();
+  assert.ok(address && typeof address === "object");
+  await new Promise<void>(resolve => reservation.close(() => resolve()));
+  const helper = join(root, "dist/native/probe-" + crypto.randomUUID());
+  const entry = buildVoiceShellFixture(root, `
+    import { app, systemPreferences } from "electron";
+    import assert from "node:assert/strict";
+    import { existsSync, readFileSync, writeFileSync } from "node:fs";
+    import { createPrivateKey } from "node:crypto";
+    import { setTimeout as delay } from "node:timers/promises";
+    import { startShellVoice } from "./src/main/voice-state.ts";
+    import { createVoiceSupervisor } from "./src/server/voice/supervisor-auth.ts";
+    import { startDesktopBackground } from "./src/main/desktop-background.ts";
+    import { ownElectronBackgroundStart } from "./src/main/daemon-policy.ts";
+    import { daemonCompatibility, startDaemon } from "./src/main/daemon.ts";
+    import { startForeman } from "./src/main/foreman.ts";
+    import { launchd, DAEMON_LABEL, FOREMAN_LABEL, plistPathFor } from "./scripts/launchd-service.mjs";
+    const root = process.env.MISSION_HOME;
+    const baseUrl = "http://127.0.0.1:" + process.env.MISSION_PORT;
+    const serverEntry = root + "/dist/server/probe.mjs";
+    const logPath = root + "/daemon.log";
+    const token = readFileSync(root + "/token", "utf8").trim();
+    const signer = createVoiceSupervisor("shell", createPrivateKey(readFileSync(root + "/fixture-key")));
+    let owner, mode, attached = false, quitting = false;
+    const ld = launchd({ run: async ([verb, target]) => {
+      assert.equal(verb, "print");
+      const label = target.split("/").pop();
+      return { code: existsSync(root + "/loaded-" + label) ? 0 : 113, stdout: "", stderr: "" };
+    } });
+    const post = async (path, data) => {
+      const response = await fetch(baseUrl + path, { method: "POST", body: JSON.stringify(data),
+        headers: { "x-harness-token": token, "content-type": "application/json" } });
+      const body = await response.json();
+      assert.equal(response.status, 200, JSON.stringify(body));
+      return body;
+    };
+    const until = async (label, check) => {
+      let state;
+      for (let i = 0; i < 180; i++) {
+        state = await fetch(baseUrl + "/api/health").then(r => r.json()).catch(() => null);
+        if (state && check(state)) return state;
+        await delay(100);
+      }
+      throw Error(label + " shell=" + mode + " attached=" + attached + " daemon=" + JSON.stringify(state));
+    };
+    const jobs = loaded => {
+      for (const label of [DAEMON_LABEL, FOREMAN_LABEL]) {
+        assert.equal(existsSync(root + "/loaded-" + label), loaded);
+        assert.equal(existsSync(plistPathFor(root, label)), loaded);
+      }
+    };
+    const exercise = async (stage, pid, serviceOwned) => {
+      const ready = await until("waiting for key", s => s.pid === pid && s.pinned && s.serviceOwned === serviceOwned &&
+        s.headless === serviceOwned && attached === serviceOwned &&
+        s.mode === "waiting-for-key" && mode === "waiting-for-key");
+      jobs(serviceOwned);
+      globalThis.keyEdge(true);
+      await until("key down", s => s.pid === ready.pid && s.mode === "push-to-talk");
+      globalThis.keyEdge(false);
+      await until("key up", s => s.pid === ready.pid && s.mode === "waiting-for-key");
+      const { id } = await post("/api/voice/speech/audition", {});
+      await until("playback", s => s.pid === ready.pid && s.playback.includes(id + ":started") &&
+        s.playback.includes(id + ":finished") && s.mode === "waiting-for-key");
+      console.log(stage, "desktop", process.pid, serviceOwned ? "service" : "app", ready.pid,
+        "verified key down, release and supervised playback", id);
+      return ready.pid;
+    };
+    app.whenReady().then(async () => {
+      systemPreferences.getMediaAccessStatus = () => "granted";
+      const voice = startShellVoice(${JSON.stringify(helper)}, state => mode = state.mode, undefined, async () => signer);
+      const stop = startDesktopBackground({
+        service: { home: root, appPath: root, env: process.env, ld }, baseUrl, compatibility: daemonCompatibility,
+        choose: async () => "wait", quitting: () => quitting, log: console.log,
+        publish: next => { owner = next; next.ready.then(stack => attached = !!stack?.daemon.adopted); },
+        own: fresh => {
+          const stack = ownElectronBackgroundStart(undefined,
+            () => startDaemon({ serverEntry, webDir: root, logPath, requireFresh: fresh,
+              app: { executable: process.execPath, appRoot: root },
+              voiceVerifier: () => signer.daemonEnv.MISSION_VOICE_SHELL_PUBLIC_KEY }),
+            async () => startForeman({ workerEntry: root + "/worker.cjs", cwd: root, logPath }));
+          return { ready: stack.ready, stop: async () => {
+            await stack.stop();
+            // Fake launchd can start its daemon only after the app releases the port.
+            if (quitting) return;
+            jobs(true);
+            writeFileSync(root + "/start-service", "", { flag: "wx" });
+          } };
+        },
+      });
+      const install = async (cycle, previous) => {
+        assert.ok((await post("/fixture/headless/on", {})).ok);
+        jobs(false);
+        assert.ok((await post("/api/service/install", { consent: true })).ok);
+        const next = await until("service attachment", s => attached && s.serviceOwned && s.pid !== previous);
+        return exercise("install-" + cycle, next.pid, true);
+      };
+      const remove = async (cycle, previous) => {
+        assert.ok((await post("/fixture/headless/off", {})).ok);
+        const next = await until("app takeover", s => !attached && !s.serviceOwned && s.pid !== previous);
+        return exercise("disable-" + cycle, next.pid, false);
+      };
+      try {
+        const retained = Number(process.env.TEST_RETAINED_PID);
+        if (!retained) {
+          const first = await until("initial app", s => !s.serviceOwned);
+          await exercise("initial", first.pid, false);
+          await install(1, first.pid);
+        } else {
+          await exercise("desktop-restart", retained, true);
+          const appPid = await remove(1, retained);
+          const second = await install(2, appPid);
+          assert.notEqual(second, retained);
+          await remove(2, second);
+        }
+      } finally {
+        quitting = true;
+        stop();
+        await voice.stop();
+        await owner.stop();
+      }
+    }).then(() => app.exit(0), error => { console.error(error); app.exit(1); });
+  `);
+  buildHandoffDevices(root, helper);
+  const electron = createRequire(import.meta.url)("electron") as string;
+  const env = { ...process.env, MISSION_HOME: root, MISSION_PORT: String(address.port), TEST_VOICE_INSTALL: "1", VOICE_FIXTURE_PLAYBACK_MS: "450" };
+  for (const name of ["MISSION_VOICE_SHELL_PUBLIC_KEY", "MISSION_VOICE_SHELL_CREDENTIAL_FD", "NODE_OPTIONS", "ELECTRON_RUN_AS_NODE", "MISSION_BACKGROUND_SERVICE"]) Reflect.deleteProperty(env, name);
+  // Fake launchd belongs to the test worker, so the service genuinely survives
+  // Electron quitting. Only the app stack's completed drain signals a start.
+  const services: ReturnType<typeof fork>[] = [];
+  const request = join(root, "start-service");
+  const launch = setInterval(() => {
+    if (!existsSync(request)) return;
+    rmSync(request);
+    services.push(fork(join(root, "dist/server/probe.mjs"), [], {
+      execPath: electron, execArgv: [], env: { ...env, ELECTRON_RUN_AS_NODE: "1",
+        MISSION_BACKGROUND_SERVICE: "1", MISSION_APP_ROOT: root, MISSION_APP_EXECUTABLE: electron },
+    }));
+  }, 50);
+  const desktop = async (retained = 0) => {
+    const { stdout } = await promisify(execFile)(...electronGuiCommand(electron, [entry, "--user-data-dir=" + join(root, "profile")]),
+      { env: { ...env, TEST_RETAINED_PID: String(retained) }, timeout: 85_000, encoding: "utf8" });
+    console.log(stdout);
+    assert.equal(stdout.match(/verified key down, release and supervised playback/g)?.length, retained ? 4 : 2);
+    const pid = stdout.match(/desktop (\d+) (?:app|service) /)?.[1];
+    assert.ok(pid);
+    return pid;
+  };
+  try {
+    console.log("Isolated macOS Electron, simulated launchd, key edges, microphone and speech output");
+    const first = await desktop();
+    assert.equal(services.length, 1);
+    const retained = services[0]!;
+    assert.ok(retained.pid && retained.connected);
+    const health = await (await fetch("http://127.0.0.1:" + address.port + "/api/health")).json();
+    assert.equal(health.pid, retained.pid);
+    assert.ok(health.serviceOwned && health.pinned);
+    console.log("First desktop exited, service still answering with pinned verifier", retained.pid);
+    const second = await desktop(retained.pid);
+    assert.notEqual(second, first);
+    assert.equal(services.length, 2);
+    await t.waitFor(() => assert.ok(services.every(child => child.exitCode === 0)));
+  } catch (error) {
+    if (existsSync(join(root, "daemon.log"))) console.error(readFileSync(join(root, "daemon.log"), "utf8").slice(-2000));
+    throw error;
+  } finally {
+    clearInterval(launch);
+    for (const child of services) if (child.connected) child.disconnect();
   }
 });

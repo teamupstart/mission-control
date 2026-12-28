@@ -201,7 +201,11 @@ Persisted ID tuples are append-only. Never rename, reorder, or reuse values. Thi
   `prompt-prefix`, so a reordered vocabulary would silently re-prefix text that was in fact
   delivered out of band
 - LLM spend roles (`LLM_SPEND_ROLES`) - these are written into `usage_ledger.note_key` and
-  queried back by exact value, so a rename orphans every historical row it wrote
+  queried back by exact value, so a rename orphans every historical row it wrote. A background
+  job's role is `job:<LlmJobId>`; a new job needs one in `LLM_JOB_SPEND_ROLES`
+- Spend context (`spend_context`, keyed by `(role, run_id)`, the run's ledger `note_key` and
+  `window_end_ns`) - its `link` values `exact` and `matched`, and `usage_ledger.effort_source`'s
+  `recorded`, are stored and queried by exact value
 - Usage ledger writer names (`usage_ledger.writer`: `otel`, `driver`, `rollout`, `report`,
   `conductor`) -
   which ingest produced a row, and the only thing that tells Claude's two session writers apart,
@@ -1027,11 +1031,19 @@ A SessionAction is a durable side effect, not an evaluator:
   Known changed work, including commits on a detached HEAD, waits for PR adoption even when
   the accepted content tree is missing. No timeout or agent assertion is treated as proof of publication.
 - New publication requires a durable adoption in Mission Control's ledger. Repository,
-  branch, head and content comparisons are advisory for a newly opened PR; differences are
-  recorded as warnings. Earlier open adoptions use the existing session/checkout checks.
+  head and content comparisons are advisory for a newly opened PR; differences are
+  recorded as warnings. The branch name is evidence of nothing here: a review can capture a
+  detached checkout, or a branch the session renames before it publishes, so never compare the
+  PR's branch with the reviewed one. Use the PR's own `headRefName` to read its push history. Earlier open adoptions use the existing session/checkout checks.
   `Session.prUrl` alone proves nothing. Earlier merged publication follows the stricter
   content proof below.
-- It never talks to a provider. The GitHub Inspector poller is the only thing that does, and
+- When Pull Request leads only to End and the completion policy is `none`, the first
+  `pull_request_adoption_verified` receipt for that delivery and PR pins publication.
+  A later head does not replace the published commit or inherit the earlier review.
+  Older receipts may have only a base SHA. Leave the original head unknown in that case.
+  Without a receipt, require the reviewed tree or proof of its original publication.
+  Inspector gates and downstream work still require their own current proof.
+- The adapter itself never talks to a provider. The GitHub Inspector poller records observations, and
   `inspector_prs.observed_head_sha` / `observed_state` / `head_ref_name` are the durable form
   of what it saw. A second poll loop would double the API cost of every open pull request to
   answer a question the first one already answers.
@@ -1116,7 +1128,12 @@ A SessionAction is a durable side effect, not an evaluator:
   detail (`SESSION_LOST_RECOVERY`) outlives the binding, so it conditions the re-check on the
   workflow still being bound and names Reattach or Cancel for a detached one. It must stay true
   after an orphan, when only Cancel is projected. A session that returns in another conversation
-  never reaches Retry at all: the same `session_upsert` pauses the binding.
+  never reaches Retry at all. The same `session_upsert` pauses the binding.
+- Reattachment requires the same unfinished task or recorded work unit as well as agent and
+  checkout compatibility. Never infer a workflow owner from a directory. Retain event-time
+  session attribution. Completing the task closes its open run. Reattachment requires explicit
+  fresh review, and a new round on a changed HEAD or tree must start with new checks, judge
+  decisions and evidence. A pending publication must match the reviewed head and tree at send.
 - The authored prompt ceiling is DERIVED (`sessionActionPromptBytes` = `sessionActionPacketBytes`
   less `sessionActionEnvelopeBytes`), never set beside it. An action packet is the operator's
   own instruction frozen into an immutable version, so it is refused when it cannot be sent
@@ -1721,19 +1738,28 @@ These rules hold across phases:
    agent-facing route or tool that writes `resident_profile_revisions` or a Persona's guidance
    directly; a live run still reads only its pinned revision (rule 2).
 9. **An unexpected exit recovers only through `ResidentRecovery`** (`src/server/residents/recovery.ts`).
-   It acts only on a session `SdkSupervisor.endedUnexpectedly` names, which reads the durable
-   `sdk_sessions.ended_unexpectedly_at`. That covers a driver that ended with no stop,
-   hibernation, handoff or shutdown in progress, and a live managed row that a dead daemon left
-   behind for `prepareRestore`. Adoption clears the mark. The migration that added the column
+   It is the one recover-or-complete path for a lost resident; never add a special case beside it.
+   It reopens or relaunches only a session `SdkSupervisor.endedUnexpectedly` names, which reads the
+   durable `sdk_sessions.ended_unexpectedly_at`, or one whose restore was deferred
+   (`resumeDeferred`). The mark covers a driver that ended with no stop, hibernation, handoff or
+   shutdown in progress, a live managed row that a dead daemon left behind for `prepareRestore`,
+   and a restore that was refused. Adoption clears the mark. The migration that added the column
    backfilled it once, for resident episodes an older build left recoverable with their task
    still running. A deliberate end is never in that set, so
-   recovery can never undo one. It reopens in place only after
+   recovery can never undo one: it completes a lost resident without the mark, and never brings it
+   back. It reopens in place only after
    `TaskManager.managedRuntimeDepartureBlocker` clears and `claimEpisodeInPlaceReopen` wins the
    episode. Otherwise it relaunches through `ResidentManager.launch` with
    `residentRecoveryRequestId(oldRunId)`, so it relaunches at most once, and then completes the
    old episode. The departure wait is a deadline per run with one retry timer, never a count of
    scans, because a scan runs on every `session_remove`. A run reopened `DEFAULT_REOPEN_LIMIT`
-   times inside the window is left in Session history instead of reopened or relaunched. A
+   times inside the window, or whose relaunch is refused, is completed with the reason on its
+   task's outcome. Nothing is completed while the daemon drains or a reopen or relaunch is pending,
+   and a completion that fails is retried.
+   A reopen that `ResumeDeferred` holds up leaves the session owed its conversation, and recovery
+   retries it instead of relaunching until `MAX_RESUME_DEFERRALS` daemons have deferred it. `episodeHistory` leaves out residents with no checkout
+   and marks the rest `resident`, which removes Resume and Complete from their cards. Copilot's own
+   supervisor (`src/server/copilot/supervisor.ts`) keeps every other end of a system resident. A
    relaunch never consumes a Launch click (rule 5). `prepareRestore` keeps the
    guarded behaviour for every managed episode, so never add a resident branch there.
 

@@ -319,7 +319,7 @@ import XCTest
         XCTAssertEqual(ended, ["type": "part-ended", "part": 2])
     }
 
-    private func partsPlayback(_ player: Output, events: @escaping (String) -> Void, partWaitMs: Int = 7000,
+    private func partsPlayback(_ player: Output, events: @escaping (String) -> Void, partWaitMs: Int = Playback.defaultPartWaitMs,
                                fetched: @escaping (String) -> Void = { _ in }) -> Playback {
         Playback(player: player, fetchPart: { id, part in
             fetched("\(id) \(part.map(String.init) ?? "-")")
@@ -417,5 +417,317 @@ import XCTest
         player.ended?("failed")
         try await waitFor { !playback.busy }
         XCTAssertEqual(events, ["long started", "long ended failed"])
+    }
+
+    func testTransientStartReportErrorRetriesWithoutStoppingActivePlayer() async throws {
+        let player = Output()
+        var startAttempts = 0
+        var events: [String] = []
+        let playback = Playback(player: player, fetch: { _ in Data() }, report: { id, event in
+            if event.type == "started" {
+                startAttempts += 1
+                if startAttempts == 1 { throw URLError(.timedOut) }
+                if startAttempts == 2 { throw Daemon.ServiceError.http(503) }
+            }
+            events.append([id, event.type, event.outcome].compactMap { $0 }.joined(separator: " "))
+        })
+        try await playback.apply(systemJob)
+        try await waitFor { events == ["held started"] }
+        XCTAssertEqual(startAttempts, 3)
+        XCTAssertFalse(player.stopping, "transient started POST errors must not stop active audio")
+        XCTAssertTrue(playback.busy)
+        player.ended?("finished")
+        try await waitFor { !playback.busy }
+        XCTAssertEqual(events, ["held started", "held ended finished"])
+    }
+
+    func testTransientPartEndedErrorRetriesAndAdvancesToNextPart() async throws {
+        let player = Output()
+        var partAttempts = 0
+        var events: [String] = []
+        let playback = Playback(player: player, fetchPart: { _, part in
+            Data("part \(part ?? 0)".utf8)
+        }, report: { id, event in
+            events.append([id, event.type, event.outcome].compactMap { $0 }.joined(separator: " "))
+        }, reportPart: { id, receipt in
+            partAttempts += 1
+            if partAttempts == 1 { throw URLError(.timedOut) }
+            if partAttempts == 2 { throw Daemon.ServiceError.http(503) }
+            events.append("\(id) part-ended \(receipt.part)")
+        }, partWaitMs: 5_000)
+        try await playback.apply(.audioPart(id: "long", durationMs: 500, part: 1, last: false))
+        try await waitFor { events == ["long started"] }
+        player.ended?("finished")
+        try await waitFor { events == ["long started", "long part-ended 1"] }
+        XCTAssertEqual(partAttempts, 3)
+        XCTAssertTrue(playback.busy)
+        try await playback.apply(.audioPart(id: "long", durationMs: 400, part: 2, last: true))
+        try await waitFor { events.count == 3 }
+        player.ended?("finished")
+        try await waitFor { !playback.busy }
+        XCTAssertEqual(events, ["long started", "long part-ended 1", "long started", "long ended finished"])
+    }
+
+    func testDefaultPartWaitCoversFullSynthesisRetryWindow() {
+        let playback = Playback(player: Output(), fetch: { _ in Data() }, report: { _, _ in })
+        XCTAssertEqual(Playback.defaultPartWaitMs, 48_000)
+        XCTAssertEqual(playback.partWaitMs, 48_000)
+    }
+
+    func testStartedRetriesBoundDuringInterPartWaitAndStopOnAdvancement() async throws {
+        let player = Output()
+        var startedAttemptsBeforeAwaiting = 0
+        var startedAttemptsDuringAwaiting = 0
+        var part2StartedCount = 0
+        var inAwaitingPart = false
+        var partEndedAttempts = 0
+        var events: [String] = []
+        var failStarted = true
+        var firstStartHold: CheckedContinuation<Void, Never>?
+        let playback = Playback(player: player, fetchPart: { _, part in
+            Data("part \(part ?? 0)".utf8)
+        }, report: { id, event in
+            if event.type == "started" && failStarted {
+                if !inAwaitingPart {
+                    startedAttemptsBeforeAwaiting += 1
+                    await withCheckedContinuation { continuation in
+                        firstStartHold = continuation
+                    }
+                } else {
+                    startedAttemptsDuringAwaiting += 1
+                }
+                throw Daemon.ServiceError.http(503)
+            }
+            if event.type == "started" && !failStarted {
+                part2StartedCount += 1
+            }
+            events.append([id, event.type, event.outcome].compactMap { $0 }.joined(separator: " "))
+        }, reportPart: { id, receipt in
+            partEndedAttempts += 1
+            events.append("\(id) part-ended \(receipt.part)")
+        }, partWaitMs: 5_000)
+        try await playback.apply(.audioPart(id: "long", durationMs: 500, part: 1, last: false))
+        try await waitFor { firstStartHold != nil }
+        XCTAssertEqual(startedAttemptsBeforeAwaiting, 1)
+        // Enter awaitingPart while Part 1's first started request is still in flight, then fail it.
+        inAwaitingPart = true
+        player.ended?("finished")
+        firstStartHold?.resume()
+        firstStartHold = nil
+        // Under persistent transient failure, reporting must perform exactly 3 started attempts in awaitingPart before part-ended proceeds.
+        try await waitFor { partEndedAttempts == 1 }
+        XCTAssertEqual(startedAttemptsDuringAwaiting, 3,
+            "started retries during awaitingPart must execute exactly the 3 configured attempts under persistent failure")
+        // Advancing to Part 2 must not trigger any further Part 1 started retries.
+        failStarted = false
+        try await playback.apply(.audioPart(id: "long", durationMs: 400, part: 2, last: true))
+        try await waitFor { part2StartedCount == 1 }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(startedAttemptsBeforeAwaiting, 1)
+        XCTAssertEqual(startedAttemptsDuringAwaiting, 3, "no stale Part 1 started retries may occur after advancing to Part 2")
+        XCTAssertEqual(part2StartedCount, 1)
+        player.ended?("finished")
+        try await waitFor { !playback.busy }
+        XCTAssertEqual(events, ["long part-ended 1", "long started", "long ended finished"])
+    }
+
+    func testAdvancingToNextPartCancelsPendingStartedRetriesWithoutStaleReport() async throws {
+        // Case A: Part 2 arrives while Part 1's started retry is sleeping in backoff (with retries still pending).
+        let player = Output()
+        var part1AttemptsBeforeAdvance = 0
+        var startedCallsAfterAdvance = 0
+        var partEndedAttempts = 0
+        var advancingToPart2 = false
+        var events: [String] = []
+        let playback = Playback(player: player, fetchPart: { _, part in
+            Data("part \(part ?? 0)".utf8)
+        }, report: { id, event in
+            if event.type == "started" {
+                if !advancingToPart2 {
+                    part1AttemptsBeforeAdvance += 1
+                    throw Daemon.ServiceError.http(503)
+                }
+                startedCallsAfterAdvance += 1
+            }
+            events.append([id, event.type, event.outcome].compactMap { $0 }.joined(separator: " "))
+        }, reportPart: { id, receipt in
+            partEndedAttempts += 1
+            events.append("\(id) part-ended \(receipt.part)")
+        }, partWaitMs: 5_000)
+        try await playback.apply(.audioPart(id: "adv-backoff", durationMs: 500, part: 1, last: false))
+        try await waitFor { part1AttemptsBeforeAdvance == 1 }
+        player.ended?("finished")
+        // Wait for awaiting-part retry #1 (attempt 2 overall); retries #2 and #3 remain pending in backoff.
+        try await waitFor { part1AttemptsBeforeAdvance == 2 }
+        XCTAssertEqual(partEndedAttempts, 0, "part-ended must not have run while started retries are still pending")
+        advancingToPart2 = true
+        try await playback.apply(.audioPart(id: "adv-backoff", durationMs: 400, part: 2, last: true))
+        try await waitFor { startedCallsAfterAdvance == 1 }
+        // Sleep past Part 1's 200 ms + 400 ms retry backoff windows to confirm Part 1's task was cancelled.
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(part1AttemptsBeforeAdvance, 2)
+        XCTAssertEqual(startedCallsAfterAdvance, 1, "only Part 2's single started report may run after advancement")
+        XCTAssertEqual(partEndedAttempts, 0, "advancing cancels pending partWait before part-ended runs")
+        player.ended?("finished")
+        try await waitFor { !playback.busy }
+        XCTAssertEqual(events, ["adv-backoff started", "adv-backoff ended finished"])
+
+        // Case B: Part 2 arrives while Part 1's started retry is actively in flight.
+        let playerB = Output()
+        var inFlightStarted = false
+        var inFlightCancelled = false
+        var startedAfterAdvanceB = 0
+        var advancingB = false
+        var eventsB: [String] = []
+        let playbackB = Playback(player: playerB, fetchPart: { _, part in
+            Data("part \(part ?? 0)".utf8)
+        }, report: { id, event in
+            if event.type == "started" && !advancingB {
+                if !inFlightStarted {
+                    inFlightStarted = true
+                    do {
+                        try await Task.sleep(for: .seconds(5))
+                    } catch {
+                        inFlightCancelled = true
+                        throw error
+                    }
+                    throw Daemon.ServiceError.http(503)
+                }
+                throw Daemon.ServiceError.http(503)
+            }
+            if event.type == "started" && advancingB {
+                startedAfterAdvanceB += 1
+            }
+            eventsB.append([id, event.type, event.outcome].compactMap { $0 }.joined(separator: " "))
+        }, reportPart: { id, receipt in
+            eventsB.append("\(id) part-ended \(receipt.part)")
+        }, partWaitMs: 5_000)
+        try await playbackB.apply(.audioPart(id: "adv-inflight", durationMs: 500, part: 1, last: false))
+        try await waitFor { inFlightStarted }
+        playerB.ended?("finished")
+        advancingB = true
+        try await playbackB.apply(.audioPart(id: "adv-inflight", durationMs: 400, part: 2, last: true))
+        try await waitFor { inFlightCancelled && startedAfterAdvanceB == 1 }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(inFlightCancelled, "advancing to Part 2 must cancel an in-flight Part 1 started retry")
+        XCTAssertEqual(startedAfterAdvanceB, 1, "no stale Part 1 started report may follow Part 2 advancement")
+        playerB.ended?("finished")
+        try await waitFor { !playbackB.busy }
+        XCTAssertEqual(eventsB, ["adv-inflight started", "adv-inflight ended finished"])
+    }
+
+    func testNonRetryablePartEndedRejectionStopsRetryingAndSettlesOnStopDirective() async throws {
+        let player = Output()
+        var partEndedAttempts = 0
+        var events: [String] = []
+        let playback = Playback(player: player, fetchPart: { _, part in
+            Data("part \(part ?? 0)".utf8)
+        }, report: { id, event in
+            events.append([id, event.type, event.outcome].compactMap { $0 }.joined(separator: " "))
+        }, reportPart: { _, _ in
+            partEndedAttempts += 1
+            throw Daemon.ServiceError.http(409)
+        }, partWaitMs: 5_000)
+        try await playback.apply(.audioPart(id: "refused", durationMs: 500, part: 1, last: false))
+        try await waitFor { events == ["refused started"] }
+        player.ended?("finished")
+        try await waitFor { partEndedAttempts == 1 }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(partEndedAttempts, 1, "HTTP 409 part-ended rejection must not retry")
+        XCTAssertTrue(playback.busy, "job stays held until the daemon stop directive arrives")
+        XCTAssertEqual(events, ["refused started"])
+        try await playback.apply(.stop(id: "refused"))
+        try await waitFor { !playback.busy }
+        XCTAssertEqual(partEndedAttempts, 1)
+        XCTAssertEqual(events, ["refused started", "refused ended stopped"])
+    }
+
+    func testPartEndedRetriesExhaustAtPartWaitDeadlineAndFailJob() async throws {
+        let player = Output()
+        var partEndedAttempts = 0
+        var events: [String] = []
+        var awaitingStartedAt: ContinuousClock.Instant?
+        var attempt3ElapsedAtStart: Duration?
+        var busyAtAttempt3Start = false
+        var failedAt: ContinuousClock.Instant?
+        let partWaitMs = 500
+        let playback = Playback(player: player, fetchPart: { _, part in
+            Data("part \(part ?? 0)".utf8)
+        }, report: { id, event in
+            if event.type == "ended" {
+                failedAt = ContinuousClock.now
+            }
+            events.append([id, event.type, event.outcome].compactMap { $0 }.joined(separator: " "))
+        }, reportPart: { _, _ in
+            partEndedAttempts += 1
+            if partEndedAttempts == 3 {
+                attempt3ElapsedAtStart = awaitingStartedAt?.duration(to: .now)
+                // Delay this in-flight attempt past the 500 ms partWaitMs deadline (~300 ms + 260 ms > 500 ms).
+                try await Task.sleep(for: .milliseconds(260))
+            }
+            throw Daemon.ServiceError.http(503)
+        }, partWaitMs: partWaitMs)
+        try await playback.apply(.audioPart(id: "exhaust", durationMs: 500, part: 1, last: false))
+        try await waitFor { events == ["exhaust started"] }
+        awaitingStartedAt = ContinuousClock.now
+        player.ended?("finished")
+        // Verify job stays held after attempt 2 and enters attempt 3 before the 500 ms deadline expires.
+        try await waitFor { partEndedAttempts == 3 }
+        busyAtAttempt3Start = playback.busy
+        XCTAssertTrue(busyAtAttempt3Start, "job must remain held while retrying before partWaitMs expires")
+        XCTAssertEqual(events, ["exhaust started"], "job must not fail before the partWaitMs deadline")
+        let startedAttempt3At = try XCTUnwrap(attempt3ElapsedAtStart)
+        XCTAssertGreaterThanOrEqual(startedAttempt3At, .milliseconds(250),
+            "attempt 3 must run after the 100 ms + 200 ms exponential backoffs, elapsed=\(startedAttempt3At)")
+        XCTAssertLessThan(startedAttempt3At, .milliseconds(partWaitMs),
+            "attempt 3 must start before the 500 ms deadline, elapsed=\(startedAttempt3At)")
+
+        try await waitFor { !playback.busy }
+        let start = try XCTUnwrap(awaitingStartedAt)
+        let end = try XCTUnwrap(failedAt)
+        let totalElapsed = start.duration(to: end)
+        XCTAssertEqual(partEndedAttempts, 3,
+            "once the delayed attempt finishes past partWaitMs, the retry loop must stop without a 4th attempt")
+        XCTAssertGreaterThanOrEqual(totalElapsed, .milliseconds(partWaitMs),
+            "job must not fail before the configured partWaitMs deadline, elapsed=\(totalElapsed)")
+        XCTAssertLessThan(totalElapsed, .milliseconds(1_200),
+            "job must fail promptly after the delayed attempt crosses partWaitMs, elapsed=\(totalElapsed)")
+        XCTAssertEqual(events, ["exhaust started", "exhaust ended failed"])
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(partEndedAttempts, 3, "no subsequent retry attempts may run after partWaitMs expires")
+    }
+
+    func testPartEndedRetriesStopWhenNextPartOrStopArrives() async throws {
+        let player = Output()
+        var partEndedAttempts = 0
+        var events: [String] = []
+        let playback = Playback(player: player, fetchPart: { _, part in
+            Data("part \(part ?? 0)".utf8)
+        }, report: { id, event in
+            events.append([id, event.type, event.outcome].compactMap { $0 }.joined(separator: " "))
+        }, reportPart: { _, _ in
+            partEndedAttempts += 1
+            throw Daemon.ServiceError.http(503)
+        }, partWaitMs: 5_000)
+        try await playback.apply(.audioPart(id: "advance", durationMs: 500, part: 1, last: false))
+        try await waitFor { events == ["advance started"] }
+        player.ended?("finished")
+        try await waitFor { partEndedAttempts >= 1 }
+        // Advancing to Part 2 cancels partWait and stops part-ended retries immediately.
+        try await playback.apply(.audioPart(id: "advance", durationMs: 400, part: 2, last: false))
+        let afterAdvance = partEndedAttempts
+        try await waitFor { events.count == 2 }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(partEndedAttempts, afterAdvance, "advancing to Part 2 must stop Part 1 part-ended retries")
+
+        // Entering awaitingPart after Part 2 and receiving stop cancels part-ended retries immediately.
+        player.ended?("finished")
+        try await waitFor { partEndedAttempts > afterAdvance }
+        try await playback.apply(.stop(id: "advance"))
+        let afterStop = partEndedAttempts
+        try await waitFor { !playback.busy }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(partEndedAttempts, afterStop, "stopping must stop pending part-ended retries")
+        XCTAssertEqual(events, ["advance started", "advance started", "advance ended stopped"])
     }
 }

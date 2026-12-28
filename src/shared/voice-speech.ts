@@ -23,10 +23,23 @@ export function synthesisTimeoutMs(text: string): number {
     VOICE_SYNTHESIS_TIMEOUT_MIN_MS + extraChars * VOICE_SYNTHESIS_TIMEOUT_MS_PER_EXTRA_CHAR,
   );
 }
-export const VOICE_SPEECH_START_LIMIT_MS = 2000;
-export const VOICE_SPEECH_END_MARGIN_MS = 1500;
-export const VOICE_SPEECH_SYSTEM_LIMIT_MS = 10000;
-export const VOICE_SPEECH_CONFIRM_LIMIT_MS = 5000;
+/**
+ * How long a listener has to report `started` after handoff or part advance.
+ * Sized to absorb transient 2-5 s daemon stalls without masking a wedged listener.
+ */
+export const VOICE_SPEECH_START_LIMIT_MS = 6_000;
+/**
+ * Margin beyond WAV duration before a playing audio part times out. Accounts for
+ * `Playback.swift`'s 250 ms decay sleep (4,750 ms net margin).
+ */
+export const VOICE_SPEECH_END_MARGIN_MS = 5_000;
+export const VOICE_SPEECH_SYSTEM_LIMIT_MS = 10_000;
+/** How long the daemon waits for `ended` after requesting Stop before reporting `speech_stop_unconfirmed`. */
+export const VOICE_SPEECH_CONFIRM_LIMIT_MS = 10_000;
+/** Minimum daemon event-loop stall or timer overshoot that qualifies for one-shot deadline grace. */
+export const VOICE_SPEECH_STALL_THRESHOLD_MS = 1_500;
+/** One-shot grace extension after a detected daemon stall so queued callbacks and retries can drain. */
+export const VOICE_SPEECH_STALL_GRACE_MS = 3_000;
 export const SPEAKER_HOLD_MS = 800;
 export const SPEAKER_FADE_MS = 200;
 export const VOICE_INSTANCE_HEADER = "x-mission-voice-instance";
@@ -146,10 +159,19 @@ export interface VoiceSpeechState {
   job: Pick<VoiceSpeechJob, "id" | "purpose" | "state" | "cardId"> | null;
   lastAudition: { id: string; state: "finished" | "stopped" | "failed" | "timed-out" } | null;
 }
+/** How many attempts the daemon allows when synthesizing a later part of a multi-part job. */
+export const VOICE_SPEECH_PART_SYNTHESIS_ATTEMPTS = 2;
 /** How long the daemon gives each attempt to synthesize a later part of a multi-part job. */
 export const VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS = VOICE_SPEECH_PREPARE_LIMIT_MS;
-/** The longest a listener waits after one part ends for the directive that names the next. */
-export const VOICE_SPEECH_PART_WAIT_MS = VOICE_SPEECH_START_LIMIT_MS + 5000;
+/**
+ * The longest a listener waits after one part ends for the directive that names the next.
+ * Budgets each synthesis attempt for both length-scaled timeout and a transient daemon stall
+ * (`VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS + VOICE_SPEECH_START_LIMIT_MS` per attempt), plus
+ * `VOICE_SPEECH_START_LIMIT_MS` for part-ended and directive handoff (48 s total).
+ */
+export const VOICE_SPEECH_PART_WAIT_MS =
+  VOICE_SPEECH_START_LIMIT_MS +
+  (VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS + VOICE_SPEECH_START_LIMIT_MS) * VOICE_SPEECH_PART_SYNTHESIS_ATTEMPTS;
 export const SpeakDirectiveSchema = z.union([
   z.object({ id: z.string(), stop: z.literal(true) }),
   /**

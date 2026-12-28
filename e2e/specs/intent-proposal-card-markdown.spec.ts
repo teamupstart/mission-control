@@ -398,7 +398,12 @@ test("the Inbox summarizes both changes and approves the complete proposal witho
   const approve = card.getByRole("button", { name: "Approve change" });
   await expect(approve).toBeInViewport();
   await capture(dashboard, inbox, "summary");
-  await approve.click();
+  // Approve change is the intent card's dialog default (an Apply-style action): the keyboard
+  // presses it, with focus anywhere in the card. Whether it is the default is recorded softly, so
+  // the chord is pressed and its outcome observed on any build.
+  await expect.soft(approve).toHaveAttribute("data-dialog-default", "true");
+  await approve.focus();
+  await dashboard.keyboard.press("ControlOrMeta+Enter");
   await expect.poll(async () => (await intentRead(daemon, id)).goal.objective).toBe(proposed);
   expect(await openIntentCards(daemon, id)).toBe(0);
 });

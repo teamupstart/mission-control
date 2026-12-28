@@ -114,6 +114,7 @@ export const VOICE_SETTINGS_TABS = [
     hint: "When the microphone listens, which one, and where a spoken message ends",
     anchors: [
       "voice/listening-mode",
+      "voice/conversation-routing",
       "voice/input-device",
       "voice/hotkey",
       "voice/auto-mute",

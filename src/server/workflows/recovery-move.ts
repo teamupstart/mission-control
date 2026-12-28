@@ -24,6 +24,10 @@ export function workflowAuthorization(c: Context): (() => boolean) | undefined {
   return c.env?.workflowAuthorized;
 }
 
+export function reattachmentOrigin(c: Context, dashboard: boolean): { surface: string; actor?: string } {
+  return c.env?.workflowOrigin ?? { surface: dashboard ? "dashboard" : "API" };
+}
+
 function recoveryOrigin(c: Context): RecoveryOrigin {
   if (c.env?.workflowOrigin) return c.env.workflowOrigin;
   if (c.req.header("x-mission-operation-actor") === "foreman") return { actor: "foreman", surface: "foreman" };

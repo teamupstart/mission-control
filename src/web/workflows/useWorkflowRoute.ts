@@ -187,6 +187,8 @@ function scoutBound(raw: string | null): number | undefined {
 export type MissionRoute =
   | {
       page: "fleet";
+      /** Active Work stream filter for this window: `"default"` or a `ws_...` id. Absent is All streams. */
+      stream?: string;
       /** A session to select on arrival (`mctl open`); consumed once, then the address is plain `#/fleet`. */
       session?: string;
       /** A task whose editor opens over the fleet on arrival (`mctl open`); consumed the same way. */
@@ -305,6 +307,17 @@ export type MissionRoute =
       profileId?: string;
       /** A new profile is being authored. Never set together with `profileId`. */
       creating?: true;
+    }
+  | {
+      /**
+       * Work streams management page (View 14 Option D): single scrolling view with Default
+       * summary, paged Open streams, and collapsible Completed history. Reached from the Fleet
+       * left rail, filtered Board strip, invalid-filter notice, and command palette; not a
+       * top-bar page segment.
+       */
+      page: "work-streams";
+      /** Scroll to and expand the Completed section on arrival (`View in Completed` link). */
+      section?: "completed";
     };
 
 /**
@@ -418,13 +431,22 @@ export function parseMissionRoute(hash: string): MissionRoute {
     };
   }
   if (path === "/fleet") {
-    // `mctl open` links here. At most one of the two names an item, and the session wins, so the
-    // address is never a link to two things. An empty value names nothing.
+    // `mctl open` links here. At most one of `session`/`task` names an item, and the session
+    // wins, so the address is never a link to two things. `stream` scopes the Fleet view to
+    // `"default"` or one work stream id (validated in App so deleted/archived links show the
+    // fallback notice before rewriting to `#/fleet`).
+    const rawStream = params.get("stream")?.trim() ?? "";
+    const stream = rawStream.length > 0 ? rawStream : undefined;
     const session = params.get("session");
     const task = params.get("task");
-    if (session) return { page: "fleet", session };
-    if (task) return { page: "fleet", task };
-    return { page: "fleet" };
+    if (session) return { page: "fleet", ...(stream ? { stream } : {}), session };
+    if (task) return { page: "fleet", ...(stream ? { stream } : {}), task };
+    return stream ? { page: "fleet", stream } : { page: "fleet" };
+  }
+  if (path === "/work-streams") {
+    return params.get("section") === "completed"
+      ? { page: "work-streams", section: "completed" }
+      : { page: "work-streams" };
   }
   if (path === "/voice/pill" || path === "/voice/popover") return { page: "voice-card", placement: path === "/voice/pill" ? "pill" : "popover" };
   if (path === "/voice/practice") return { page: "voice-practice" };
@@ -573,9 +595,20 @@ export function missionRouteHash(route: MissionRoute): string {
   if (route.page === "voice-card") return `#/voice/${route.placement}`;
   if (route.page === "voice-practice") return "#/voice/practice";
   if (route.page === "fleet") {
-    if (route.session) return openTargetHash("session", route.session);
-    if (route.task) return openTargetHash("task", route.task);
-    return "#/fleet";
+    const stream = route.stream?.trim();
+    if (!stream) {
+      if (route.session) return openTargetHash("session", route.session);
+      if (route.task) return openTargetHash("task", route.task);
+      return "#/fleet";
+    }
+    const params = new URLSearchParams();
+    params.set("stream", stream);
+    if (route.session) params.set("session", route.session);
+    else if (route.task) params.set("task", route.task);
+    return `#/fleet?${params.toString()}`;
+  }
+  if (route.page === "work-streams") {
+    return route.section === "completed" ? "#/work-streams?section=completed" : "#/work-streams";
   }
   // Always spelled out with its category, so every settings link is a deep link and
   // back/forward steps between categories rather than collapsing them into one entry.

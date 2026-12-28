@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 
@@ -193,6 +193,48 @@ async function shoot(page: Page, name: string, target?: Locator): Promise<void> 
   }
   console.log(`CAPTURED e2e/.artifacts/workflow-image-evidence/${name}.png`);
 }
+
+test("Use in next review skips a stale image without blocking fresh evidence after a fix", async ({ dashboard, daemon }) => {
+  test.setTimeout(120_000);
+  const sessionId = await dispatch(dashboard, daemon);
+  const published = await createWorkflow(daemon);
+  await dashboard.goto(`${daemon.baseURL}/#/runs`);
+  await dashboard.getByRole("button", { name: "Bind to a session…" }).click();
+  const bind = dashboard.getByRole("dialog", { name: "Bind workflow" });
+  await bind.getByLabel("Session").selectOption(sessionId);
+  await bind.getByLabel("Published workflow").selectOption(published.versionId);
+  await addEvidence(bind, { name: "before.png", mimeType: "image/png", buffer: PNG }, "Before repair");
+  await expectContentClearsBorder(bind);
+  const accepted = dashboard.waitForResponse(response => response.request().method() === "POST"
+    && /\/api\/workflow-bindings\/[^/]+\/submit$/.test(new URL(response.url()).pathname));
+  await bind.getByRole("button", { name: "Bind and submit" }).click();
+  const { run } = await (await accepted).json() as { run: { id: string } };
+  const detail = () => api<{ run: { status: string }; binding: { sessionCwd: string };
+    submissions: { id: string }[]; evidenceImages: { submissionId: string; images: { caption: string }[] }[] }>(
+    daemon, `/api/workflow-runs/${run.id}`);
+  await expect.poll(async () => (await detail()).run.status, { timeout: 40_000 }).toBe("waiting_for_session");
+  const preview = await openPreview(dashboard, await evidencePane(dashboard), "before");
+  await preview.getByRole("button", { name: "Use in next review" }).click();
+  await expect(preview.getByRole("button", { name: "Ready for next review" })).toBeVisible();
+  await preview.getByRole("button", { name: "Close" }).click();
+  writeFileSync(join((await detail()).binding.sessionCwd, "repair.txt"), "changed tree\n");
+  await dashboard.locator("header.wf-run-head").getByRole("button", { name: "Preview fresh evidence" }).click();
+  const next = dashboard.getByRole("dialog", { name: "Preview fresh evidence" });
+  await expect(next).toContainText("Before repair");
+  await addEvidence(next, { name: "after.gif", mimeType: "image/gif", buffer: GIF }, "After repair");
+  await next.getByRole("button", { name: "Preview fresh evidence" }).click();
+  await expect(next).toBeHidden();
+  const timeline = dashboard.locator(".wf-run-timeline-round").filter({ hasText: "Round 2" });
+  await expect(timeline).toContainText("Retained image skipped");
+  await expect(timeline).toContainText("before-");
+  await expect(timeline).toContainText("Register a fresh image");
+  await expect.poll(async () => (await detail()).run.status, { timeout: 40_000 }).toBe("waiting_for_session");
+  const result = await detail();
+  expect(result.submissions).toHaveLength(2);
+  expect(result.submissions.map(submission => result.evidenceImages.find(group =>
+    group.submissionId === submission.id)?.images.map(image => image.caption))).toEqual([["Before repair"], ["After repair"]]);
+  await shoot(dashboard, "03-skipped-stale-image", timeline);
+});
 
 test("48 dashboard images reach both native providers and a 49th blocks submission", async ({ dashboard, daemon }) => {
   test.setTimeout(180_000);

@@ -3,7 +3,7 @@ import { factoryDispatchReleaseVerified } from "./factory-release.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
 import type { LlmRunnerId } from "@shared/llm.ts";
-import { providerModelDefault } from "@shared/model.ts";
+import { providerModelDefault, type ProviderModelCatalogIds } from "@shared/model.ts";
 import {
   HARNESS_MODEL_CATALOG_LIMITS,
   HarnessModelChoiceSchema,
@@ -49,6 +49,7 @@ export class HarnessModelCatalogService {
   private readonly choiceListeners = new Set<() => void>();
   private stopped = false;
   private codexProbe: { checkedAtMs: number; problem: HarnessModelCatalog["problem"] } | null = null;
+  private readonly probeProblems = new Map<AgentType, HarnessModelCatalog["problem"]>();
   private readonly onCodexDefaultChange?: () => void;
 
   constructor(deps: HarnessModelCatalogServiceDeps = {}) {
@@ -83,6 +84,19 @@ export class HarnessModelCatalogService {
   codexModelIds(): string[] | undefined {
     if (!this.codexProbe || this.codexProbe.problem) return undefined;
     return this.cachedModelIds("codex");
+  }
+
+  /** Latest successful discovered model ids per offline runner provider, when available. */
+  providerModelIds(): ProviderModelCatalogIds | undefined {
+    const out: ProviderModelCatalogIds = {};
+    const codex = this.codexModelIds();
+    if (codex) out.codex = codex;
+    for (const agent of ["claude", "gemini"] as const) {
+      if (this.cache.has(agent) && !this.probeProblems.get(agent)) {
+        out[agent] = this.cachedModelIds(agent);
+      }
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
   }
 
   /** Resolve before a Codex call even if no dashboard has opened the catalog. */
@@ -185,6 +199,7 @@ export class HarnessModelCatalogService {
         const refreshedAtMs = this.now();
         const choices = parsed.data;
         this.cache.set(agent, { choices, refreshedAtMs });
+        this.probeProblems.set(agent, null);
         for (const listener of this.choiceListeners) {
           try {
             listener();
@@ -202,6 +217,7 @@ export class HarnessModelCatalogService {
       result = { ok: false, problem: "invalid_response" };
     }
 
+    this.probeProblems.set(agent, result.problem);
     return this.degraded(agent, spec, result.problem);
   }
 
@@ -240,6 +256,10 @@ export function configureDaemonModelCatalogs(onCodexDefaultChange: () => void): 
 
 export function codexProviderModelIds(): string[] | undefined {
   return daemonCatalogs?.codexModelIds();
+}
+
+export function daemonProviderModelIds(): ProviderModelCatalogIds | undefined {
+  return daemonCatalogs?.providerModelIds();
 }
 
 export function ensureProviderModelCatalog(runner: LlmRunnerId): Promise<void> | undefined {

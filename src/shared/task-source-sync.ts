@@ -71,6 +71,20 @@ export const ResolveSourceSyncSchema = z.object({
   version: z.string().min(1).max(64),
   choice: z.enum(["source", "local"]),
 });
+export const MAX_SOURCE_SYNC_RESOLUTIONS = 100;
+const SourceSyncResolutionTargetSchema = ResolveSourceSyncSchema.pick({ version: true }).extend({
+  taskId: z.string().min(1).max(128),
+});
+export type SourceSyncResolutionTarget = z.infer<typeof SourceSyncResolutionTargetSchema>;
+export const ResolveSourceSyncBatchSchema = ResolveSourceSyncSchema.pick({ choice: true }).extend({
+  reviews: z.array(SourceSyncResolutionTargetSchema).min(1).max(MAX_SOURCE_SYNC_RESOLUTIONS)
+    .refine((reviews) => new Set(reviews.map(({ taskId }) => taskId)).size === reviews.length,
+      "Select each task at most once."),
+});
+export interface SourceSyncResolution {
+  taskId: string;
+  error: string | null;
+}
 
 export function sourceContent(t: SourceContent): SourceContent {
   const out: SourceContent = { title: t.title, intent: t.intent, priority: t.priority, labels: [...t.labels] };

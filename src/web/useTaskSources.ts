@@ -2,6 +2,7 @@ import { useSettingsConfigRevision } from "./lib/settings-config-refresh.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { TaskSourcesConfigPatch } from "@shared/protocol.ts";
 import type { SweepReport, TaskSourceInstance, TaskSourcesView } from "@shared/task-source.ts";
+import { MAX_SOURCE_SYNC_RESOLUTIONS, type SourceSyncReview } from "@shared/task-source-sync.ts";
 import { api, fetchTaskSources } from "./lib/api.ts";
 import { readIsCurrent } from "./harnesses-reconcile.ts";
 
@@ -15,6 +16,7 @@ import { readIsCurrent } from "./harnesses-reconcile.ts";
 // move while you watch, and what reconciles a background sweep that landed under you.
 
 const POLL_MS = 4000;
+const QUEUE_READ_TIMEOUT_MS = 15_000;
 
 /**
  * Frame a rejection as one short sentence. A bad patch comes back as zod's raw
@@ -27,8 +29,14 @@ function whyItFailed(error: string | undefined): string {
   return `That change didn't stick: ${flat.length > 120 ? `${flat.slice(0, 119)}…` : flat}`;
 }
 
+export type SourceSyncOperation =
+  | { status: "running"; attempted: number; total: number }
+  | { status: "finished"; resolved: number; total: number; errors: string[]; waitingForQueue: boolean };
+
 export interface TaskSourcesState {
   resolveSync: (id: string, taskId: string, version: string, choice: "source" | "local") => Promise<boolean>;
+  resolveSyncReviews: (id: string, reviews: SourceSyncReview[], choice: "source" | "local") => Promise<void>;
+  syncOperations: ReadonlyMap<string, SourceSyncOperation>;
   view: TaskSourcesView | null;
   /** Write the whole set. Applied optimistically, reverted if the server refuses. */
   save: (sources: TaskSourceInstance[], revision: string) => Promise<boolean>;
@@ -56,6 +64,15 @@ export function useTaskSources(): TaskSourcesState {
   const settingsRevision = useSettingsConfigRevision("taskSources");
   const [view, setViewState] = useState<TaskSourcesView | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [syncOperations, setSyncOperations] = useState(() => new Map<string, SourceSyncOperation>());
+  // The settings owner survives switching sources. The ref also lets a submission
+  // claim its source synchronously, before React renders the disabled controls.
+  const syncOperationsRef = useRef(syncOperations);
+  const setSyncOperation = useCallback((id: string, operation: SourceSyncOperation) => {
+    const next = new Map(syncOperationsRef.current).set(id, operation);
+    syncOperationsRef.current = next;
+    setSyncOperations(next);
+  }, []);
   // The view as last seen, readable without making the callbacks depend on it (which
   // would rebuild every one of them on each poll). This is what a revert restores.
   const viewRef = useRef<TaskSourcesView | null>(null);
@@ -88,6 +105,7 @@ export function useTaskSources(): TaskSourcesState {
   const editSeq = useRef(0);
   const writeGen = useRef(0);
   const readSeq = useRef(0);
+  const pendingRead = useRef<number | null>(null);
   const batch = useRef<{ revision: string; tail: Promise<unknown> } | null>(null);
 
   const setView = useCallback((v: TaskSourcesView | null): void => {
@@ -112,32 +130,38 @@ export function useTaskSources(): TaskSourcesState {
    * default, because whatever is current when a poll leaves is exactly what a poll is asking about.
    */
   const refresh = useCallback(
-    async (seqAtRequest: number = editSeq.current, confirming = false): Promise<void> => {
+    async (seqAtRequest: number = editSeq.current, confirming = false): Promise<boolean> => {
       const readAtRequest = ++readSeq.current;
       const genAtRequest = writeGen.current;
-      const v = await fetchTaskSources();
-      // A poll can supersede another poll. A confirming read is serialized with its save,
-      // so polls started while it is pending cannot replace it or apply over the batch.
-      if (!v || (!confirming && !readIsCurrent(readAtRequest, readSeq.current))) return;
-      if (!readIsCurrent(seqAtRequest, editSeq.current)) return;
-      if (!readIsCurrent(genAtRequest, writeGen.current)) return;
-      if (batch.current && !confirming) return;
+      const operationsAtRequest = syncOperationsRef.current;
+      pendingRead.current = readAtRequest;
+      const v = await fetchTaskSources(AbortSignal.timeout(QUEUE_READ_TIMEOUT_MS)).finally(() => {
+        if (pendingRead.current === readAtRequest) pendingRead.current = null;
+      });
+      // A confirming read is serialized with its save, so a newer read cannot replace it.
+      if (!v || (!confirming && !readIsCurrent(readAtRequest, readSeq.current))) return false;
+      if (!readIsCurrent(seqAtRequest, editSeq.current)) return false;
+      if (!readIsCurrent(genAtRequest, writeGen.current)) return false;
+      if (batch.current && !confirming) return false;
       setView(v);
+      // A read already in flight when a resolution ended may describe the older queue.
+      for (const [id, operation] of operationsAtRequest) {
+        if (operation.status === "finished" && operation.waitingForQueue && syncOperationsRef.current.get(id) === operation) {
+          setSyncOperation(id, { ...operation, waitingForQueue: false });
+        }
+      }
+      return true;
     },
-    [setView],
+    [setSyncOperation, setView],
   );
 
   useEffect(() => {
-    let alive = true;
-    const tick = async (): Promise<void> => {
-      if (alive) await refresh();
-    };
-    void tick();
-    const id = setInterval(() => void tick(), POLL_MS);
-    return () => {
-      alive = false;
-      clearInterval(id);
-    };
+    void refresh();
+    const id = setInterval(() => {
+      // Let the current read finish even when it takes more than one polling interval.
+      if (pendingRead.current === null) void refresh();
+    }, POLL_MS);
+    return () => clearInterval(id);
   }, [refresh, settingsRevision]);
 
   /**
@@ -320,8 +344,46 @@ export function useTaskSources(): TaskSourcesState {
     return true;
   }, [applyWriteResult, refresh]);
 
+  const resolveSyncReviews = useCallback<TaskSourcesState["resolveSyncReviews"]>(async (id, reviews, choice) => {
+    const previous = syncOperationsRef.current.get(id);
+    if (reviews.length === 0 || previous?.status === "running" || previous?.waitingForQueue) return;
+
+    const total = reviews.length;
+    const errors: string[] = [];
+    const externalIds = new Map(reviews.map(({ taskId, externalId }) => [taskId, externalId]));
+    const retryHint = "Could not confirm the rest of the selection. Check the current queue before retrying.";
+    let resolved = 0;
+    let waitingForQueue = false;
+    setSyncOperation(id, { status: "running", attempted: 0, total });
+    try {
+      for (let offset = 0; offset < total; offset += MAX_SOURCE_SYNC_RESOLUTIONS) {
+        const batch = reviews.slice(offset, offset + MAX_SOURCE_SYNC_RESOLUTIONS)
+          .map(({ taskId, version }) => ({ taskId, version }));
+        waitingForQueue = true;
+        const res = await api.resolveTaskSourceSyncBatch(id, batch, choice);
+        // A lost reply may follow a successful write. Read the queue before enabling another action.
+        waitingForQueue = !await refresh();
+        if (!res.ok || !res.results) {
+          errors.push(`${retryHint} ${res.error ?? "No result from the daemon."}`);
+          break;
+        }
+        for (const item of res.results) {
+          if (item.error === null) resolved++;
+          else errors.push(`${externalIds.get(item.taskId) ?? item.taskId} · ${item.error}`);
+        }
+        setSyncOperation(id, { status: "running", attempted: offset + batch.length, total });
+      }
+    } catch {
+      errors.push(retryHint);
+    } finally {
+      setSyncOperation(id, { status: "finished", resolved, total, errors, waitingForQueue });
+    }
+  }, [refresh, setSyncOperation]);
+
   return {
     resolveSync,
+    resolveSyncReviews,
+    syncOperations,
     view,
     save,
     sweep,

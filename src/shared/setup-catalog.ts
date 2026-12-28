@@ -482,7 +482,7 @@ export const SETUP_DEPENDENCY_INFO: Record<ActiveSetupDependencyId, SetupDepende
     label: "Pi",
     family: "agents",
     requirement: "recommended",
-    enables: "Without it, Pi sessions cannot launch or resume, and Pi's Agent SDK runtime stays unavailable.",
+    enables: "Without it, Pi sessions cannot launch or resume, and the Pi SDK runtime stays unavailable.",
     remedy: {
       kind: "command",
       purpose: "install",

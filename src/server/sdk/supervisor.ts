@@ -1,3 +1,4 @@
+import { guidanceSetupLaunchTools } from "../shaping/guidance/launch-tools.ts";
 import { liveRun, LiveRunDraining } from "../live-run.ts";
 import { createSdkChildOwner } from "./child-lifetime.ts";
 import { managedRestoreState, managedDeparture } from "../managed-episodes.ts";
@@ -22,7 +23,7 @@ import { randomUUID } from "node:crypto";
 import { darwinCheckIdentity } from "../../../scripts/darwin-process-identity.mjs";
 import { existsSync } from "node:fs";
 import { basename, resolve } from "node:path";
-import { MISSION_SESSION_ID_ENV, SCOUT_SESSION_LOCATOR_ENV } from "@shared/harness-runtime.mjs";
+import { MISSION_SESSION_ID_ENV, SCOUT_SESSION_LOCATOR_ENV, stateDir } from "@shared/harness-runtime.mjs";
 import { MISSION_MCP_ALLOWED_CALLS_ENV } from "@shared/mission-mcp-calls.ts";
 import { sessionScoutCredentialLocator } from "../scouts/submission-auth.ts";
 import { capabilitiesFor, carriesMissionMcp } from "@shared/harness-capabilities.ts";
@@ -63,6 +64,8 @@ import {
   capacityRetryPlan,
 } from "./capacity-retry.ts";
 import { listProcessesSnapshot } from "../discovery/processes.ts";
+import { reapSessionLeftovers, type LeftoverOptions } from "./session-leftovers.ts";
+import { processBirth } from "../util/process-birth.ts";
 import {
   confirmHumanEcho,
   confirmReservedInjection,
@@ -74,6 +77,7 @@ import {
   reserveInjection,
   type HumanEchoTicket,
 } from "../injections.ts";
+import { gitInfo } from "../util/git.ts";
 import { standingInstructionsForResume } from "../instructions/resume.ts";
 import { getTask as getDurableTask, taskIdForSession, taskSessionClosureForSession } from "../db.ts";
 import type { RepoTaskSkillRecord, StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
@@ -367,6 +371,13 @@ export class SdkSupervisor {
   /** Disposable state owned until the corresponding driver event stream ends. */
   private stateHomes = new Map<string, string>();
   /**
+   * Every checkout an embedded agent has run in since this daemon started, kept after its session
+   * ends: what its agent started can outlive the handle (`stopAll` sweeps for it).
+   */
+  private sessionRoots = new Set<string>();
+  /** The sweep `stopAll` started for what the agents left running, which shutdown awaits (`leftoversStopped`). */
+  private leftoverSweep: Promise<void> = Promise.resolve();
+  /**
    * The fixed part a start counted, held until a turn it sent ends: only then is the transcript's
    * last request known to carry it (`commitContextFixed`). Until then the row holds the smaller of
    * it and the earlier figure (`lowerSdkSessionContextFixed`).
@@ -420,6 +431,8 @@ export class SdkSupervisor {
   private waking = new Set<string>();
   /** Exited sessions `reopenAfterExit` is relaunching, so a second attempt cannot launch it twice. */
   private reopeningExited = new Set<string>();
+  /** Deferral counts (`countResumeDeferral`) of the sessions this daemon has already counted once. */
+  private resumeDeferrals = new Map<string, number>();
   /**
    * Woken drivers whose task has not been bound back to them yet. One that ends in that window,
    * stopped by a Resume that refused it or exiting on its own, leaves its row `hibernated` as it
@@ -475,6 +488,8 @@ export class SdkSupervisor {
       missionMcpDescriptor?: typeof missionMcpDescriptor;
       verifyMissionMcpTools?: typeof verifyMissionMcpTools;
       processSnapshot?: typeof listProcessesSnapshot;
+      /** Stops what the sessions' agents left running when the daemon goes down. Absent, `reapSessionLeftovers`. */
+      reapLeftovers?: (roots: readonly string[], options: LeftoverOptions) => ReturnType<typeof reapSessionLeftovers>;
       /**
        * The daemon's `PauseManager`: why a write must not reach a frozen child, and the thaw
        * every stop starts with. Absent, nothing is ever frozen, so neither has anything to do.
@@ -620,7 +635,7 @@ export class SdkSupervisor {
           // leaves every row it does not finish.
           const draining = err instanceof LiveRunDraining;
           const counted = err instanceof ResumeDeferred && !this.shuttingDown;
-          const deferrals = counted ? noteSdkSessionResumeDeferred(row.id) : 0;
+          const deferrals = counted ? this.countResumeDeferral(row.id) : 0;
           const deferred = draining || (err instanceof ResumeDeferred && (this.shuttingDown || deferrals < MAX_RESUME_DEFERRALS));
           const why = err instanceof ResumeDeferred && !deferred ? `${reason} (after ${deferrals} restores)` : reason;
           if (!deferred) console.error(`[sdk] could not resume ${row.id}: ${why}`);
@@ -648,6 +663,12 @@ export class SdkSupervisor {
             // A deferral that has not cleared in `MAX_RESUME_DEFERRALS` restores is no longer
             // transient. It takes the ordinary refusal from here: a card, an eviction that says
             // why, and the task settled visibly - never a silent retry on every restart.
+            // Nobody asked for this end, so resident recovery acts on it as it does on a crash.
+            try {
+              markSdkSessionEndedUnexpectedly(row.id);
+            } catch (error) {
+              console.error(`[sdk] could not record that ${row.id} ended unexpectedly:`, error);
+            }
             this.registerAndEvict(row, why);
           }
         } finally {
@@ -894,6 +915,9 @@ export class SdkSupervisor {
       } finally {
         releaseStartOwnership();
       }
+      // A returned driver has accepted the opening turn unless it was held.
+      // Only an unstarted turn may be replayed by the backlog dispatcher.
+      if (deferResidentOpening || !input.prompt) liveRun.assertCanStart();
       throw new Error("the SDK supervisor is shutting down");
     }
     let started: Session;
@@ -1106,6 +1130,9 @@ export class SdkSupervisor {
     const startFixed = handle.contextFixedTokens ?? input.contextFixedTokens;
     if (startFixed !== undefined) lowerSdkSessionContextFixed(registration.id, startFixed);
     this.handles.set(registration.id, handle);
+    this.sessionRoots.add(registration.cwd);
+    // A multi-repository task's agent works in these too.
+    for (const dir of durable.extraDirs ?? []) this.sessionRoots.add(dir);
     this.lifetimeOwners.set(registration.id, handle);
     if (input.stateHome) this.stateHomes.set(registration.id, input.stateHome);
     this.unfinishedTurns.set(
@@ -1946,13 +1973,28 @@ export class SdkSupervisor {
 
   /**
    * Whether this session's runtime went away without anybody asking: a driver that ended on its
-   * own, or a live row a dead daemon left behind. Durable across restarts
+   * own, a live row a dead daemon left behind, or a restore that was refused. Durable across restarts
    * (`sdk_sessions.ended_unexpectedly_at`). An operator's Kill, a hibernation, a handoff and a
    * clean shutdown never set it, so automatic recovery acting only on these never undoes a
    * deliberate end.
    */
   endedUnexpectedly(id: string): boolean {
     return sdkSessionEndedUnexpectedly(id);
+  }
+
+  /**
+   * Whether the last restore left this session suspended for the next one (`ResumeDeferred`), with
+   * no driver now. That is a resume still owed, not an end somebody asked for.
+   */
+  resumeDeferred(id: string): boolean {
+    return !this.handles.has(id) && getSdkSession(id)?.status === "suspended";
+  }
+
+  /** Count this daemon's deferral of a session once, however often its resume is tried again. */
+  private countResumeDeferral(id: string): number {
+    const counted = this.resumeDeferrals.get(id) ?? noteSdkSessionResumeDeferred(id);
+    this.resumeDeferrals.set(id, counted);
+    return counted;
   }
 
   /** The unexpected end has been dealt with: reopened, replaced or left to the operator. */
@@ -1968,14 +2010,17 @@ export class SdkSupervisor {
   /**
    * Relaunch a session whose driver ended unexpectedly under the SAME id and conversation,
    * exactly as a daemon restart does (`resume`). The row is `exited` or `failed`: a previous
-   * daemon died without suspending it, or its runtime went away while this daemon ran.
+   * daemon died without suspending it, its restore was refused, or its runtime went away while
+   * this daemon ran. Or it is `suspended`: its restore was deferred.
    *
    * The caller owns the proof that the old runtime is gone and the claim on the session's work
-   * episode; this owns only the relaunch. A relaunch that does not adopt leaves the row as it
-   * found it and throws with the reason. On success the session is registered and its task,
+   * episode; this owns only the relaunch. A relaunch that does not adopt throws with the reason and
+   * leaves the row as it found it, except that a refused `suspended` row becomes an unexpected end.
+   * With `keepDeferred`, one that was only deferred leaves the row `suspended`, still owed
+   * (`resumeDeferred`), until `MAX_RESUME_DEFERRALS` daemons have deferred it. On success the session is registered and its task,
    * which an unexpected exit leaves bound to it, carries on with it.
    */
-  async reopenAfterExit(id: string): Promise<Session> {
+  async reopenAfterExit(id: string, { keepDeferred = false }: { keepDeferred?: boolean } = {}): Promise<Session> {
     using _operation = liveRun.track();
     if (this.shuttingDown) throw new Error("Mission Control is shutting down");
     if (this.handles.has(id)) throw new Error("its agent is already running");
@@ -1983,22 +2028,37 @@ export class SdkSupervisor {
     if (this.registry.getSession(id)) throw new Error("it is still shutting down. Try again in a few seconds");
     const row = getSdkSession(id);
     if (!row) throw new Error("its embedded session record is gone");
-    if (row.status !== "exited" && row.status !== "failed") {
+    if (row.status !== "exited" && row.status !== "failed" && row.status !== "suspended") {
       throw new Error(`its embedded session is ${row.status ?? row.statusRaw}, not exited`);
     }
     const endedAs = row.status;
-    if (!existsSync(row.cwd)) throw new Error(`its working directory ${row.cwd} no longer exists`);
+    // A deferred resume that is refused after all is lost like any other refused one.
+    const refused = (): void => {
+      if (endedAs === "suspended") markSdkSessionEndedUnexpectedly(id);
+      setSdkSessionStatus(id, endedAs === "suspended" ? "failed" : endedAs);
+    };
     this.reopeningExited.add(id);
     // A continuation, not a new session, to every count and card that tells the two apart.
     noteSessionRestoring(row.id, row.taskId);
     try {
+      if (!existsSync(row.cwd)) throw new Error(`its working directory ${row.cwd} no longer exists`);
       await this.resume(row);
     } catch (error) {
       if (this.handles.has(id)) {
         // Adopted, then a later step threw: the conversation is open again and its pump owns it.
         console.error(`[sdk] ${id} reopened, but a step after adoption failed:`, error);
       } else {
-        setSdkSessionStatus(id, endedAs);
+        if (this.shuttingDown || error instanceof LiveRunDraining) {
+          setSdkSessionStatus(id, endedAs);
+          throw error;
+        }
+        // The bound a restore has: past it, a deferral is a refusal.
+        const deferrals = keepDeferred && error instanceof ResumeDeferred ? this.countResumeDeferral(id) : null;
+        if (deferrals !== null && deferrals < MAX_RESUME_DEFERRALS) {
+          setSdkSessionStatus(id, "suspended");
+          throw error;
+        }
+        refused();
         throw error;
       }
     } finally {
@@ -2008,6 +2068,8 @@ export class SdkSupervisor {
     if (session) {
       // Reopened: adoption cleared the mark, and an end from here on is decided afresh by the new
       // driver's pump.
+      this.resumeDeferrals.delete(id);
+      clearSdkSessionResumeDeferrals(id);
       return session;
     }
     // A driver no card holds must not keep the conversation open with nothing to show or end it.
@@ -2019,7 +2081,8 @@ export class SdkSupervisor {
         stopFailure = error instanceof Error ? error.message : String(error);
       }
     }
-    setSdkSessionStatus(id, endedAs);
+    if (this.shuttingDown) setSdkSessionStatus(id, endedAs);
+    else refused();
     throw new Error(stopFailure === null
       ? "its agent started but did not register"
       : `its agent started but did not register, and could not be stopped (${stopFailure})`);
@@ -2107,6 +2170,23 @@ export class SdkSupervisor {
         console.error(`[sdk] could not mark ${id} suspended:`, err);
       }
     }
+    // After the rows say who ended these sessions: what the agents started is not tracked by any
+    // handle, and the daemon is the last thing that can say which processes were theirs. Started
+    // here and awaited by shutdown (`leftoversStopped`), so it runs beside the drains that follow
+    // instead of adding its time to them. An agent that did not drain above is still running, with
+    // everything it started beneath it, and nothing else will end that once the daemon is gone.
+    const stuckDrivers = ids.flatMap((id) => (this.handles.has(id) ? [this.driverProcessId(id)] : []))
+      .filter((pid): pid is number => pid !== null)
+      // The pid alone says nothing about which process holds it by the time the sweep looks.
+      .map((pid) => { try { return { pid, birth: processBirth(pid) }; } catch { return { pid, birth: null }; } });
+    this.leftoverSweep = Promise.resolve()
+      .then(() => (this.deps.reapLeftovers ?? reapSessionLeftovers)([...this.sessionRoots], { stateDirectory: stateDir(), stuckDrivers }))
+      .then(() => undefined, (error) => { console.error("[sdk] could not stop what session agents left running:", error); });
+  }
+
+  /** Settles once the sweep `stopAll` started has finished. Shutdown awaits it before it closes the database. */
+  get leftoversStopped(): Promise<void> {
+    return this.leftoverSweep;
   }
 
   /**
@@ -2359,7 +2439,9 @@ export class SdkSupervisor {
     const task = row.taskId ? this.registry.getTask(row.taskId) : null;
     // The owning task decides, like the work unit: launch provenance does not track reassignment.
     const owner = this.restoreOwnerTask(row, ownerTaskId) ?? task;
-    const preapprovedMissionTools = owner ? intentMissionMcpTools(owner, featureEnabled(EDITABLE_INTENT_FLAG_ID)) : [];
+    const preapprovedMissionTools = owner
+      ? [...intentMissionMcpTools(owner, featureEnabled(EDITABLE_INTENT_FLAG_ID)), ...guidanceSetupLaunchTools(owner.id)]
+      : [];
     // Older task-backed rows reconstruct the launch grants once and record them on adoption.
     const extraDirs = row.extraDirs ?? (task?.extraRepos ?? [])
       .flatMap((entry) => entry.worktreePath ? [entry.worktreePath] : []);
@@ -2642,7 +2724,7 @@ export class SdkSupervisor {
           // interrupted restores stay `starting`; the latter receives its recovery turn below.
           initialState: continueInterrupted ? "starting" : "idle",
           permissionMode: row.permissionMode,
-          gitBranch: task?.branch ?? null,
+          gitBranch: restoredBranch(row, task),
           gitRoot: task && !taskHasRepository(task) ? null : row.cwd,
           repoRoot: task && taskHasRepository(task) ? task.repoRoot : null,
           launchWorkUnitId: workUnitId,
@@ -2772,7 +2854,7 @@ export class SdkSupervisor {
         name: restoredName(row, task?.title ?? null),
         cwd: row.cwd,
         permissionMode: row.permissionMode,
-        gitBranch: task?.branch ?? null,
+        gitBranch: restoredBranch(row, task),
         gitRoot: task && !taskHasRepository(task) ? null : row.cwd,
         repoRoot: task && taskHasRepository(task) ? task.repoRoot : null,
       });
@@ -3288,4 +3370,14 @@ export class SdkSupervisor {
  */
 function restoredName(row: SdkSessionRow, taskTitle: string | null): string {
   return row.displayName ?? (taskTitle?.trim() || basename(row.cwd) || row.id);
+}
+
+/**
+ * The branch a restored session is on: what its checkout has out now, detached included. The task
+ * records the branch it started on, so it answers only when the checkout cannot be read.
+ */
+function restoredBranch(row: SdkSessionRow, task: Task | null | undefined): string | null {
+  if (task && !taskHasRepository(task)) return null;
+  const live = gitInfo(row.cwd);
+  return live.root ? live.branch : task?.branch ?? null;
 }

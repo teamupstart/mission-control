@@ -38,6 +38,7 @@ import { withProcessEnv } from "./helpers/process-env.ts";
 import { classifyPersonaTransport } from "../src/server/workflows/persona-transport.ts";
 import { registerWorkflowMutationObserver } from "../src/server/workflows/mutations.ts";
 import { runNextMove } from "../src/shared/workflow-recovery-moves.ts";
+import { builtinWorkflowVersionId, NO_MISTAKES_REVIEW_WORKFLOW_SLUG } from "../src/shared/builtin-workflow.ts";
 
 const home = tempDir("mission-workflow-engine-");
 process.env.MISSION_HOME = home;
@@ -55,9 +56,9 @@ after(async () => {
 
 const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
-const { WorkflowStore, workflowJson } = await import("../src/server/workflows/store.ts");
+const { WorkflowStore, WorkflowRowError, parseWorkflowNodeAttemptRow, workflowJson } = await import("../src/server/workflows/store.ts");
 const { WorkflowEngine, reviewedCommit } = await import("../src/server/workflows/engine.ts");
-const { recordedRoutingLabel, verdictMeta } = await import("../src/web/workflows/run-model.ts");
+const { recordedRoutingLabel, runPosture, verdictMeta } = await import("../src/web/workflows/run-model.ts");
 const { evidenceTelemetryKey, guidanceDigest } = await import(
   "../src/server/workflows/test-evidence-audit.ts"
 );
@@ -174,15 +175,15 @@ function seedNamedVersion(
 
 function seedSubmission(
   id: string,
-  executionGraph: PublishedWorkflowGraph,
+  executionGraph: PublishedWorkflowGraph | string,
   captured: WorkflowContextSnapshot = context,
   repoRoot = "/repo",
 ): InstanceType<typeof WorkflowStore> {
-  seedNamedVersion(id, executionGraph);
+  if (typeof executionGraph !== "string") seedNamedVersion(id, executionGraph);
   const store = new WorkflowStore();
   const binding = store.insertBinding({
     id: `binding-${id}`,
-    workflowVersionId: `version-${id}`,
+    workflowVersionId: typeof executionGraph === "string" ? executionGraph : `version-${id}`,
     noteKey: `note-${id}`,
     sessionId: `session-${id}`,
     sessionAgent: "claude",
@@ -1900,6 +1901,39 @@ test("a superseded Persona attempt cannot auto-retry and manual recovery targets
   }
 });
 
+test("an attempt row rejected during automatic retry leaves the saved failure available for manual Retry", async t => {
+  const id = "rejected-retry";
+  const store = seedSubmission(id, providerRetryGraph);
+  const runId = `run-${id}`;
+  const submissionId = `submission-${id}`;
+  let now = Date.now();
+  const runner = providerRetryRunner(async () => { throw new Error("codex exec timed out"); });
+  const engine = hostSuspendEngine(store, runner, () => now, scriptedSuspend().clock, () => true);
+  t.after(async () => {
+    openDb().exec("DROP TRIGGER IF EXISTS reject_retry");
+    store.cancelRun(runId, "test_cleanup", now);
+    await engine.stop();
+  });
+  engine.activateSubmission(submissionId);
+  engine.start();
+  await waitFor(() => store.runSummary(runId)?.infrastructureFailure?.retryAt === now + 300_000 && !engine.hasInFlightWork());
+  const failed = store.latestAttemptForNode(submissionId, "p")!;
+  openDb().exec(`CREATE TEMP TRIGGER reject_retry AFTER INSERT ON workflow_node_attempts
+    WHEN NEW.submission_id = 'submission-rejected-retry'
+    BEGIN UPDATE workflow_node_attempts SET check_evidence_json = '{' WHERE id = NEW.id; END`);
+  now += 300_000;
+  engine.retryPausedInfrastructure();
+  const detail = store.runDetail(runId)!;
+  assert.equal(detail.run.status, "blocked");
+  assert.equal(detail.run.currentPhase, "infrastructure_error");
+  assert.equal(detail.submissions[0]!.status, "failed");
+  assert.equal(detail.summary.infrastructureFailure?.retryAt, null);
+  assert.equal(detail.summary.recovery?.primary, "retry");
+  assert.deepEqual(runNextMove(detail)?.body, { nodeAttemptId: failed.id });
+  assert.equal(store.infrastructureAutoRetries(runId, submissionId), 0);
+  assert.equal(store.latestAttemptForNode(submissionId, "p")?.id, failed.id);
+});
+
 test("a due cool-off cannot retry an inactive binding", async () => {
   const id = "auto-infra-inactive-binding";
   const store = seedSubmission(id, providerRetryGraph);
@@ -2964,6 +2998,7 @@ const passingExecution = (snapshot: { runner: LlmRunnerId | null; model: string 
 const checkPolicy = (over: Record<string, unknown> = {}) => ({
   skipPassedJudges: true,
   autoTrustRepos: false,
+  checkConcurrency: 2,
   liveEnabled: false,
   repoAllowlist: ["/repo"],
   kindWorkflowDefaults: { ship: null },
@@ -3129,6 +3164,136 @@ test("a passing check advances the graph and reaches the End through the Join", 
   assert.equal(receipts.filter((receipt) => receipt.edgeId === "gate-pass").length, 1);
   assert.equal(receipts.filter((receipt) => receipt.edgeId === "gate-fail").length, 0);
   assert.equal(store.getRun("run-check-pass")?.currentPhase, "complete");
+});
+
+for (const [policy, disabled] of [["reviewer-v1", false], ["reviewer-v1", true], ["automatic-v1", false]] as const) {
+  test(`No-Mistakes v24 queues ${disabled ? "disabled " : ""}Local Inspector after upstream Checks and Personas with ${policy}`, async t => {
+    const versionId = builtinWorkflowVersionId(NO_MISTAKES_REVIEW_WORKFLOW_SLUG, 24);
+    const id = `nmr-${policy}-${disabled ? "disabled" : "enabled"}`;
+    const store = seedSubmission(id, versionId, {
+      ...context, evidence: { ...context.evidence, localInspectorEnabled: true, localInspectorPolicy: policy },
+    });
+    const runId = `run-${id}`;
+    const submissionId = `submission-${id}`;
+    t.after(() => { store.cancelRun(runId, "test_cleanup"); });
+    const version = store.getWorkflowVersionById(versionId)!;
+    // Let the engine route every wave and join. Supply only the outcomes, without starting
+    // external commands or reviewers. A skipped CodeRabbit result still carries evidence.
+    const engine = new WorkflowEngine(store);
+    const inspector = "nmr-check-local-inspector";
+    if (disabled) store.setRunDisabledNodes(runId, [inspector]);
+    engine.activateSubmission(submissionId);
+    for (let wave = 0; wave < version.graph.nodes.length; wave++) {
+      const ready = store.listAttempts(submissionId).filter(a => a.state === "queued");
+      if (!ready.length || ready.some(a => a.nodeId === inspector)) break;
+      for (const attempt of ready) {
+        const node = version.graph.nodes.find(n => n.id === attempt.nodeId)!;
+        assert.ok(node.kind === "check" || node.kind === "persona");
+        const skipped = node.kind === "check" && node.slot === "coderabbit";
+        store.finishAttempt(attempt.id, {
+          state: "completed",
+          verdict: { verdict: "pass", summary: "Approved", confidence: 1, approvalDetails: { reason: "Verified", evidence: [] } },
+          output: node.kind === "persona" ? { outcome: "pass" } : {
+            slot: node.slot, status: skipped ? "skipped" : "passed", command: skipped ? null : ["fixture", node.slot],
+            exitCode: skipped ? null : 0, output: "fixture result", truncatedBytes: 0, note: "fixture",
+          },
+        });
+      }
+      engine.continueSubmission(store.getRun(runId)!, version);
+    }
+    const attempts = store.listAttempts(submissionId);
+    assert.equal(attempts.filter(a => a.persona && a.state === "completed").length, 8);
+    const checks = attempts.find(a => a.nodeId === "nmr-documentation")!.checkEvidence!;
+    assert.deepEqual(checks.map(c => c.slot), ["typecheck", "test", "lint", "coderabbit"]);
+    const queued = attempts.filter(a => a.state === "queued");
+    assert.deepEqual(queued.map(a => a.nodeId), [inspector]);
+    const attempt = queued[0]!;
+    assert.equal(attempt.persona, null);
+    assert.deepEqual(attempt.checkEvidence, policy === "reviewer-v1" ? checks : undefined);
+    if (disabled) {
+      // Even a pre-disabled Check needs a real, readable row before claim-time auto-pass.
+      engine.start();
+      try {
+        await waitFor(() => store.getAttempt(attempt.id)?.state === "completed");
+        assert.deepEqual(store.getAttempt(attempt.id)?.output, { outcome: "pass", disabled: true });
+      } finally {
+        await engine.stop();
+      }
+      return;
+    }
+    assert.deepEqual(store.claimAttempt(attempt.id, null, null)?.checkEvidence, attempt.checkEvidence);
+    assert.equal(store.runDetail(runId)?.summary.status, "running");
+    const copy = (nodeId: string) => store.insertAttempt({
+      id: randomUUID(), submissionId, nodeId, attempt: 2, state: "retry_wait", persona: null,
+      checkEvidence: checks, inputFingerprint: attempt.inputFingerprint, now: Date.now(),
+    });
+    for (const nodeId of ["nmr-check-test", "nmr-depth-join", "nmr-pull-request"]) {
+      assert.throws(() => copy(nodeId), WorkflowRowError);
+      assert.equal(store.attemptForNode(submissionId, nodeId, 2), null);
+    }
+    if (policy === "reviewer-v1") {
+      assert.deepEqual(copy(inspector).checkEvidence, checks);
+      const row = openDb().prepare("SELECT * FROM workflow_node_attempts WHERE id = ?").get(attempt.id);
+      assert.throws(() => parseWorkflowNodeAttemptRow({ ...row, node_id: "nmr-check-test" }), WorkflowRowError);
+      assert.throws(() => parseWorkflowNodeAttemptRow({ ...row, submission_id: "other-submission" }), WorkflowRowError);
+    } else assert.throws(() => copy(inspector), WorkflowRowError);
+  });
+}
+
+test("an attempt row rejected after a Persona verdict blocks advancement without losing that verdict", async t => {
+  const store = seedSubmission("bad-end", providerRetryGraph);
+  const runId = "run-bad-end";
+  const submissionId = "submission-bad-end";
+  // Corrupt the new row inside insertAttempt's transaction. Its readback must fail and roll back.
+  openDb().exec(`CREATE TEMP TRIGGER reject_end AFTER INSERT ON workflow_node_attempts
+    WHEN NEW.submission_id = 'submission-bad-end' AND NEW.node_id = 'end'
+    BEGIN UPDATE workflow_node_attempts SET operator_directive_json = '{}' WHERE id = NEW.id; END`);
+  t.after(() => { openDb().exec("DROP TRIGGER reject_end"); store.cancelRun(runId, "test_cleanup"); });
+  const logs: string[] = [];
+  t.mock.method(console, "error", (line: string) => logs.push(line));
+  const updates: string[] = [];
+  const engine = new WorkflowEngine(store, id => {
+    if (id === runId) updates.push(store.getRun(id)!.status);
+  }, { runnerFor: passingRunner, resolveExecution: passingExecution });
+  engine.activateSubmission(submissionId);
+  engine.start();
+  try {
+    await waitFor(() => store.latestAttemptForNode(submissionId, "p")?.state === "completed" && !engine.hasInFlightWork());
+    const detail = store.runDetail(runId)!;
+    assert.equal(detail.run.status, "blocked");
+    assert.equal(detail.run.currentPhase, "infrastructure_error");
+    assert.equal(detail.submissions[0]!.status, "failed");
+    assert.equal(detail.summary.recovery?.primary, "resubmit");
+    assert.ok(updates.includes("blocked"));
+    assert.equal(store.latestAttemptForNode(submissionId, "end"), null);
+    const diagnostic = /workflow_node_attempts row [a-f0-9-]+: only a Persona attempt may carry an operator directive/;
+    assert.match(JSON.stringify(detail.run.gateState), diagnostic);
+    assert.ok(logs.some(line => line.includes(runId) && line.includes("WorkflowRowError") && diagnostic.test(line)), logs.join("\n"));
+  } finally {
+    await engine.stop();
+  }
+});
+
+test("a SQLite advancement failure keeps a bounded, redacted reason in the log, run and banner", t => {
+  const store = seedSubmission("insert-aborted", providerRetryGraph);
+  const runId = "run-insert-aborted";
+  const logs: string[] = [];
+  t.mock.method(console, "error", (line: string) => logs.push(line));
+  openDb().exec(`CREATE TEMP TRIGGER abort_insert BEFORE INSERT ON workflow_node_attempts
+    WHEN NEW.submission_id = 'submission-insert-aborted' AND NEW.node_id = 'p'
+    BEGIN SELECT RAISE(ABORT, 'Attempt rejected\nBearer fixture-credential ${"x".repeat(550)}'); END`);
+  t.after(() => { openDb().exec("DROP TRIGGER abort_insert"); store.cancelRun(runId, "test_cleanup"); });
+  new WorkflowEngine(store).activateSubmission("submission-insert-aborted");
+  const detail = store.runDetail(runId)!;
+  assert.equal(detail.run.currentPhase, "infrastructure_error");
+  const reason = "Attempt rejected Bearer [redacted] " + "x".repeat(550);
+  const line = logs.find(entry => entry.includes("event=attempt_failed"))!;
+  assert.match(line, /error=ERR_SQLITE/);
+  assert.ok(line.endsWith(`message="${reason.slice(0, 200)}"`), line);
+  assert.deepEqual(detail.run.gateState, { advancementFailed: true, error: reason.slice(0, 500) });
+  assert.match(runPosture(detail)!.sentence, /Attempt rejected Bearer \[redacted\]/);
+  const event = store.listEvents(runId).find(item => item.kind === "workflow_advancement_failed")!;
+  assert.deepEqual(event.payload, { submissionId: "submission-insert-aborted", ...detail.run.gateState });
 });
 
 test("a downstream Persona receives frozen Check evidence in its prompt and input identity", async () => {
@@ -4120,10 +4285,12 @@ test("stop() cancels a live check group instead of waiting out its command", {
 });
 
 // A pass is earned per node and run, and survives later evidence and daemon instances.
-for (const [skipPassedJudges, recheckAfterRepair] of [[true, false], [false, false], [true, true]] as const) {
-  const reuse = skipPassedJudges && !recheckAfterRepair;
-  test(`repair rounds ${reuse ? "reuse" : "repeat"} judges with machine reuse=${skipPassedJudges}, node recheck=${recheckAfterRepair}`, async () => {
-    const id = `judge-passes-${skipPassedJudges}-${recheckAfterRepair}`;
+for (const [skipPassedJudges, recheckAfterRepair, reattach] of [
+  [true, false, false], [false, false, false], [true, true, false], [true, false, true],
+] as const) {
+  const reuse = skipPassedJudges && !recheckAfterRepair && !reattach;
+  test(`repair rounds ${reuse ? "reuse" : "repeat"} judges with machine reuse=${skipPassedJudges}, node recheck=${recheckAfterRepair}, reattach=${reattach}`, async () => {
+    const id = `judge-passes-${skipPassedJudges}-${recheckAfterRepair}-${reattach}`;
     const graph = disableGraph();
     if (recheckAfterRepair) {
       graph.nodes = graph.nodes.map(node => node.kind === "persona" ? { ...node, recheckAfterRepair: true } : node);
@@ -4152,6 +4319,11 @@ for (const [skipPassedJudges, recheckAfterRepair] of [[true, false], [false, fal
       await waitFor(() => store.getRun(`run-${id}`)?.status === "waiting_for_session");
       const earned = store.latestAttemptForNode(`submission-${id}`, "p1")!;
       assert.equal(earned.state, "completed");
+      if (reattach) {
+        const binding = store.getBinding(`binding-${id}`)!;
+        assert.ok(store.reattachBinding(binding.id, { ...binding, sessionId: binding.sessionId! }));
+        assert.equal(store.priorPassedJudge(`run-${id}`, "p1", 2), null);
+      }
       for (const round of [2, 3]) {
         // Recovery starts with a fresh engine and uses only durable attempts.
         await engine.stop();
@@ -4719,21 +4891,29 @@ for (const change of ["added", "edited", "removed", "recreated"] as const) {
   });
 }
 
-test("cancelled, failed, disabled and unexecuted judges do not earn a reusable pass", () => {
+test("judge reuse classifies the newest completed execution without falling back to an older pass", () => {
   const store = seedSubmission("judge-pass-exclusions", disableGraph());
-  for (const [index, state] of ["cancelled", "error", "completed", "completed"].entries()) {
+  const cases = [
+    { label: "earned pass", state: "completed", runner: "claude", verdict: "pass", output: null, reusable: "pass-0" },
+    { label: "cancelled", state: "cancelled", runner: "claude", verdict: "pass", output: null, reusable: "pass-0" },
+    { label: "execution error", state: "error", runner: "claude", verdict: "pass", output: null, reusable: "pass-0" },
+    { label: "unexecuted", state: "completed", runner: null, verdict: "pass", output: { disabled: true }, reusable: "pass-0" },
+    { label: "adverse verdict", state: "completed", runner: "claude", verdict: "fail", output: null, reusable: undefined },
+    { label: "disabled result", state: "completed", runner: "claude", verdict: "pass", output: { disabled: true }, reusable: undefined },
+    { label: "repair-limit result", state: "completed", runner: "claude", verdict: "pass", output: { judgeRepairSkip: 1 }, reusable: undefined },
+    { label: "carried result", state: "completed", runner: "claude", verdict: "pass", output: { reusedPassAttemptId: "pass-0" }, reusable: undefined },
+    { label: "incomplete reuse marker", state: "completed", runner: "claude", verdict: "pass", output: { reusedPassAttemptId: null }, reusable: undefined },
+    { label: "fresh earned pass", state: "completed", runner: "claude", verdict: "pass", output: null, reusable: "pass-9" },
+  ] as const;
+  for (const [index, { label, state, runner, verdict, output, reusable }] of cases.entries()) {
     const attempt = store.insertAttempt({
-      id: `excluded-pass-${index}`, submissionId: "submission-judge-pass-exclusions",
+      id: `pass-${index}`, submissionId: "submission-judge-pass-exclusions",
       nodeId: "p1", attempt: index + 1, state: "queued", persona: persona("p1", "Judge", "claude", "review"),
       inputFingerprint: `exclusion-${index}`, now: 50 + index,
     });
-    store.claimAttempt(attempt.id, index < 3 ? "claude" : null, null, 60 + index);
-    store.finishAttempt(attempt.id, {
-      state: state as "cancelled" | "error" | "completed",
-      verdict: { verdict: index === 2 ? "fail" : "pass" },
-      output: index === 3 ? { outcome: "pass", disabled: true } : null,
-    }, 70 + index);
-    assert.equal(store.priorPassedJudge("run-judge-pass-exclusions", "p1", 2), null);
+    store.claimAttempt(attempt.id, runner, null, 60 + index);
+    store.finishAttempt(attempt.id, { state, verdict: { verdict }, output }, 70 + index);
+    assert.equal(store.priorPassedJudge("run-judge-pass-exclusions", "p1", 2)?.id, reusable, label);
   }
 });
 

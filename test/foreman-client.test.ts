@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { backlogModel } from "../src/server/foreman/backlog-plan.ts";
-import { ForemanClient } from "../src/server/foreman/client.ts";
+import { ForemanClient, describeWrapupWriteFailure } from "../src/server/foreman/client.ts";
 import { InjectError } from "../src/server/foreman/queue-apply.ts";
 import { LIVE_RUN_DRAINING_CODE } from "../src/shared/daemon-protocol.ts";
 import { resolveForemanModel } from "../src/shared/foreman-models.ts";
@@ -28,6 +28,39 @@ async function withDaemon<T>(body: unknown, fn: () => Promise<T>, ok = true): Pr
 }
 
 const client = new ForemanClient();
+
+test("wrap-up write diagnostics report only HTTP statuses within bounds", async (t) => {
+  const sentinel = "private-session-sentinel";
+  let status = 0;
+  // Fetch's Response constructor excludes some statuses this formatter must classify.
+  t.mock.method(globalThis, "fetch", async () => ({ ok: false, status }) as Response);
+  for (const [input, expected] of [
+    [99, "unknown failure"],
+    [100, "HTTP 100"],
+    [599, "HTTP 599"],
+    [600, "unknown failure"],
+  ] as const) {
+    status = input;
+    await assert.rejects(client.markWrapupAsked(sentinel), (error: unknown) => {
+      assert.equal(describeWrapupWriteFailure(error), expected, `status ${input}`);
+      return true;
+    });
+  }
+});
+
+test("wrap-up write diagnostics expose only allowlisted transport codes", () => {
+  const sentinel = "private-transport-sentinel";
+  const reset = Object.assign(new Error(sentinel), { code: "ECONNRESET" });
+  assert.equal(describeWrapupWriteFailure(reset), "transport ECONNRESET");
+  const socket = Object.assign(new Error(sentinel), { code: "UND_ERR_SOCKET" });
+  assert.equal(
+    describeWrapupWriteFailure(new TypeError(sentinel, { cause: socket })),
+    "transport UND_ERR_SOCKET",
+  );
+  const unknown = Object.assign(new Error(sentinel), { code: `PRIVATE_${sentinel}` });
+  assert.equal(describeWrapupWriteFailure(unknown), "unknown failure");
+  assert.equal(describeWrapupWriteFailure(new TypeError(sentinel, { cause: unknown })), "unknown failure");
+});
 
 test("inject preserves drain only when the HTTP refusal confirms nothing landed", async (t) => {
   let pasted = false;
@@ -79,6 +112,30 @@ test("Foreman resolves deep and balanced roles from the daemon's Codex catalog",
       }
       assert.equal(backlogModel({}, selection.runner, selection.codexModelIds), model);
     }
+  });
+});
+
+test("Foreman llmSelection carries discovered per-provider catalogs for Triage and other roles", async () => {
+  const { ForemanConfigSchema } = await import("../src/shared/protocol.ts");
+  const { triageModel } = await import("../src/server/foreman/triage.ts");
+  const status = {
+    runner: { id: "claude" },
+    codexModelIds: ["gpt-6-luna", "gpt-6.2-luna"],
+    providerModelIds: {
+      claude: ["claude-haiku-5-5", "claude-haiku-5-6"],
+      codex: ["gpt-6-luna", "gpt-6.2-luna"],
+      gemini: ["gemini-4-hydrogen", "gemini-4.5-hydrogen"],
+    },
+  };
+  await withProcessEnv({ FOREMAN_TRIAGE_MODEL: undefined }, async () => {
+    const selection = await withDaemon(status, () => client.llmSelection());
+    assert.deepEqual(selection.providerModelIds, status.providerModelIds);
+    assert.equal(triageModel(ForemanConfigSchema.parse({}), "claude", selection.providerModelIds), "claude-haiku-5-6");
+    assert.equal(triageModel(ForemanConfigSchema.parse({}), "codex", selection.providerModelIds), "gpt-6.2-luna");
+    assert.equal(
+      triageModel(ForemanConfigSchema.parse({ triageModel: "claude-sonnet-5" }), "claude", selection.providerModelIds),
+      "claude-sonnet-5",
+    );
   });
 });
 

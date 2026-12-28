@@ -22,6 +22,23 @@ export function processBirth(pid: number): string {
   return boot + "/" + start;
 }
 
+/**
+ * A process's real argument list from the kernel's own record, one string per argument, or null when
+ * it cannot be read (the process exited, is not this user's, or the platform has no such record).
+ *
+ * `ps` flattens a command line into one string, which cannot say where one argument ends and the next
+ * begins when a path holds a space. This can: on macOS it is `KERN_PROCARGS2`, through the shipped
+ * native addon, with no child process. The environment that record also holds is never returned.
+ */
+export function processArgv(pid: number): string[] | null {
+  if (process.platform !== "darwin") return null;
+  try {
+    const addon = nativeStateLockAddonPath();
+    const record = createRequire(addon)(addon).processArguments(pid) as { argv: string[] } | null | undefined;
+    return record?.argv ?? null;
+  } catch { return null; }
+}
+
 export function processGone(pid: number, birth?: string): boolean {
   try {
     process.kill(pid, 0);

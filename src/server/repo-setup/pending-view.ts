@@ -116,7 +116,7 @@ export async function repoSetupViewOrPending(
   dropPendingRepoSetupView(sessionId);
   const controller = new AbortController();
   const children = new Set<ChildProcess>();
-  const done = view(repoRoot, { ...options, run: trackChildren(options.run ?? run, children, controller.signal), signal: controller.signal }).catch(() => null);
+  const done = view(repoRoot, { ...options, run: trackChildren(options.run ?? run, children, controller.signal), onChild: trackChild(children, controller.signal), signal: controller.signal }).catch(() => null);
   let budgetTimer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<typeof LATE>((resolveDeadline) => {
     budgetTimer = setTimeout(() => resolveDeadline(LATE), budgetMs);
@@ -172,6 +172,19 @@ function trackChildren(runner: typeof run, children: Set<ChildProcess>, signal: 
     }).then((result) => {
       if (child !== null && !signal.aborted) children.delete(child);
       return result;
+    });
+  };
+}
+
+/**
+ * Records the child of a git call the view starts outside `run` (the setup check's link blob read),
+ * until it closes on its own while the signal is still live, as `trackChildren` does for `run`'s.
+ */
+function trackChild(children: Set<ChildProcess>, signal: AbortSignal): (child: ChildProcess) => void {
+  return (child) => {
+    children.add(child);
+    child.once("close", () => {
+      if (!signal.aborted) children.delete(child);
     });
   };
 }

@@ -1,9 +1,13 @@
-import { Clock } from "lucide-react";
+import { useEffect } from "react";
+import { Archive, Clock } from "lucide-react";
 import type { MissionSchedule } from "@shared/schedules.ts";
+import { WORK_STREAM_DEFAULT_NAME } from "@shared/work-stream.ts";
 import { cadenceSentence, formatInstantLong } from "../../lib/schedules.ts";
 import { Icon } from "../Icon.tsx";
 import { RepositoryName } from "../RepositoryName.tsx";
 import { Tooltip } from "../Tooltip.tsx";
+import { WorkStreamDiamond } from "../work-streams/palette.tsx";
+import type { WorkStreamsPickerContext } from "../work-streams/WorkStreamCombobox.tsx";
 import { ScheduleSpine } from "./ScheduleSpine.tsx";
 
 /**
@@ -23,21 +27,40 @@ import { ScheduleSpine } from "./ScheduleSpine.tsx";
  */
 export function ArchivedScheduleDetail({
   schedule,
+  workStreams,
   busy,
   onUnarchive,
+  onViewWorkStream,
   onRequestDelete,
   onOpenTask,
   resolveTaskLink,
 }: {
   schedule: MissionSchedule;
+  /** Shared Work streams lookup when the preview flag is on (View 26). */
+  workStreams?: Pick<WorkStreamsPickerContext, "enabled" | "streamsById" | "ensureStreamDetail">;
   /** An unarchive for this mission is in flight. */
   busy: boolean;
   onUnarchive: () => void;
+  onViewWorkStream?: () => void;
   onRequestDelete: () => void;
   onOpenTask?: (taskId: string) => void;
   resolveTaskLink?: (taskId: string) => { openable: boolean; blockedReason: string | null };
 }): React.JSX.Element {
   const template = schedule.template;
+  const workStreamsEnabled = workStreams?.enabled === true;
+  const savedWorkStreamId = template?.workStreamId ?? null;
+  const savedWorkStream =
+    workStreamsEnabled && savedWorkStreamId
+      ? workStreams.streamsById.get(savedWorkStreamId) ?? null
+      : null;
+  const isArchivedStream = savedWorkStream !== null && savedWorkStream.archivedAt !== null;
+  const ensureStreamDetail = workStreams?.ensureStreamDetail;
+
+  useEffect(() => {
+    if (!workStreamsEnabled || !savedWorkStreamId || savedWorkStream || !ensureStreamDetail) return;
+    void ensureStreamDetail(savedWorkStreamId);
+  }, [workStreamsEnabled, savedWorkStreamId, savedWorkStream, ensureStreamDetail]);
+
   return (
     <div className="rm-detail">
       <div className="rm-detail-id">
@@ -52,6 +75,21 @@ export function ArchivedScheduleDetail({
           <div className="rm-detail-chips">
             <RepositoryName path={template?.repoRoot} className="rm-chip" />
             {template && <span className="rm-chip">{template.kind}</span>}
+            {workStreamsEnabled && savedWorkStreamId && (
+              isArchivedStream && savedWorkStream ? (
+                <span className="rm-chip rm-chip-attention">
+                  <Icon icon={Archive} size="xs" />
+                  <span>{savedWorkStream.name} (archived)</span>
+                </span>
+              ) : savedWorkStream ? (
+                <span className="rm-chip rm-chip-ws">
+                  <WorkStreamDiamond color={savedWorkStream.color} size={6} />
+                  <span>{savedWorkStream.name}</span>
+                </span>
+              ) : (
+                <span className="rm-chip">{savedWorkStreamId}</span>
+              )
+            )}
             <span className="rm-chip">revision {schedule.revision}</span>
           </div>
         </div>
@@ -84,6 +122,39 @@ export function ArchivedScheduleDetail({
           . It does not run. Unarchive brings it back paused; Delete removes it and its history.
         </p>
 
+        {workStreamsEnabled && savedWorkStreamId && (
+          <div className="rm-banner rm-banner-attention rm-ws-archived-banner" role="status">
+            <span>
+              {isArchivedStream && savedWorkStream ? (
+                <>
+                  <strong>Retained archived work stream:</strong> “{savedWorkStream.name}” is
+                  archived. Unarchive this mission to reassign it or delete this mission.
+                </>
+              ) : (
+                <>
+                  <strong>Retained work stream reference:</strong> “
+                  {savedWorkStream?.name ?? savedWorkStreamId}” is still selected by this archived
+                  mission. Unarchive to reassign it or delete this mission before deleting that
+                  stream.
+                </>
+              )}
+            </span>
+            {onViewWorkStream && isArchivedStream && (
+              <span className="rm-ws-banner-actions">
+                <Tooltip label="Open Completed work streams to inspect or reopen this stream">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={onViewWorkStream}
+                  >
+                    View stream
+                  </button>
+                </Tooltip>
+              </span>
+            )}
+          </div>
+        )}
+
         {template && (
           <div className="rm-brief">
             <span className="rm-eyebrow">Each run filed this task</span>
@@ -91,6 +162,49 @@ export function ArchivedScheduleDetail({
             <p className="rm-brief-intent">{template.intent}</p>
           </div>
         )}
+
+        <details className="rm-config">
+          <Tooltip label="Show the stored configuration for this archived mission">
+            <summary>
+              Configuration
+              <span className="rm-dim"> - cron, time zone and task defaults</span>
+            </summary>
+          </Tooltip>
+          <dl className="rm-kv">
+            <dt>Cron expression</dt>
+            <dd className="rm-mono">{schedule.expression}</dd>
+            <dt>Time zone</dt>
+            <dd>{schedule.timezone} · DST aware</dd>
+            {template && (
+              <>
+                <dt>Repository</dt>
+                <dd className="rm-mono">
+                  <RepositoryName path={template.repoRoot} />
+                </dd>
+                <dt>Task defaults</dt>
+                <dd>
+                  {template.agent ?? "agent follows kind"} · {template.kind}
+                  {template.priority ? ` · ${template.priority}` : ""}
+                  {template.model ? ` · ${template.model}` : " · model follows harness default"}
+                </dd>
+                {workStreamsEnabled && (
+                  <>
+                    <dt>Work stream</dt>
+                    <dd>
+                      {!savedWorkStreamId
+                        ? WORK_STREAM_DEFAULT_NAME
+                        : isArchivedStream && savedWorkStream
+                          ? `${savedWorkStream.name} (archived)`
+                          : savedWorkStream
+                            ? savedWorkStream.name
+                            : savedWorkStreamId}
+                    </dd>
+                  </>
+                )}
+              </>
+            )}
+          </dl>
+        </details>
 
         <ScheduleSpine
           key={schedule.id}

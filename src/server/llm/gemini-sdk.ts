@@ -77,7 +77,7 @@ export interface GeminiSdkResult {
 
 /** The sentence an operator reads when the transport has no credential to use. */
 export const GEMINI_SDK_NO_CREDENTIAL =
-  "The Gemini SDK transport needs GEMINI_API_KEY (or Vertex AI configuration) in Mission Control's environment. Set one, or switch the Gemini transport to headless to use the gemini CLI's own sign-in.";
+  "The Gemini SDK transport needs GEMINI_API_KEY (or Vertex AI configuration) in Mission Control's environment. Set one, or switch the Gemini transport to headless to use the Antigravity CLI's own sign-in.";
 
 const DEFAULT_TIMEOUT_MS = Number(process.env.MISSION_GEMINI_TIMEOUT_MS || 120_000);
 

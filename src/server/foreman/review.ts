@@ -1,3 +1,4 @@
+import type { LlmSpendContext } from "@shared/llm-spend.ts";
 import { buildReviewPrompt } from "./prompt.ts";
 import type { ReviewInput } from "./prompt.ts";
 import { llmRunner, DEFAULT_LLM_RUNNER_ID } from "../llm/index.ts";
@@ -42,9 +43,10 @@ export async function reviewSession(
   model: string,
   runnerId: LlmRunnerId = DEFAULT_LLM_RUNNER_ID,
   effort?: ThinkingLevel,
+  spendContext?: LlmSpendContext,
 ): Promise<ReviewResult> {
   const r = await runStructured<typeof VerdictSchema>(
-    (p) => llmRunner(runnerId).run(p, { model, effort, role: "foreman:review" }),
+    (p) => llmRunner(runnerId).run(p, { model, effort, role: "foreman:review", spendContext }),
     buildReviewPrompt(input),
     (raw) => parseModelReply(raw, VerdictSchema),
     "Foreman review",

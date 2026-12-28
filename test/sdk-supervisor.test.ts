@@ -6,6 +6,7 @@ import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs, { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
@@ -291,6 +292,79 @@ test("a taskless SDK session persists and replays additional checkout grants", a
   await restored.restore();
   assert.equal(fake.calls[1]?.resume, "additional-checkout-thread");
   assert.deepEqual(fake.calls[1]?.extraDirs, extraDirs);
+});
+
+test("shutdown sweeps what the sessions' agents left running, once, in every checkout a session ran in", async (t) => {
+  const handles = [fakeHandle(), fakeHandle()];
+  const fake = withFakeDriver(async () => handles.shift()!);
+  t.after(fake.restore);
+  const sweeps: string[][] = [];
+  const supervisor = new SdkSupervisor(new Registry(), {
+    ...MISSION_TEST_MCP_DEPS,
+    reapLeftovers: async (roots) => { sweeps.push([...roots].sort()); return { skipped: null, signalled: 0, remaining: 0 }; },
+  });
+  const ended = await supervisor.start({ ...START, cwd: "/wt/sweep-ended" });
+  await supervisor.start({ ...START, cwd: "/wt/sweep-live" });
+  // Closing one session is not the daemon going down: what its agent started is left as it was.
+  await supervisor.stop(ended.id);
+  assert.deepEqual(sweeps, [], "ending one session swept the machine");
+  await supervisor.stopAll();
+  await supervisor.leftoversStopped;
+  // The ended session's checkout still counts: what its agent started can outlive its handle.
+  assert.deepEqual(sweeps, [["/wt/sweep-ended", "/wt/sweep-live"]]);
+});
+
+test("shutdown stops what an agent left running, and what runs beneath an agent that missed the drain; only macOS is faked", { timeout: 90_000 }, async (t) => {
+  const { spawn } = await import("node:child_process");
+  const { reapSessionLeftovers } = await import("../src/server/sdk/session-leftovers.ts");
+  const root = tempDir("mission-sdk-sweep-");
+  const checkout = join(root, "checkout");
+  mkdirSync(checkout, { recursive: true });
+  const pids: number[] = [];
+  t.after(() => {
+    for (const pid of pids) { try { process.kill(pid, "SIGKILL"); } catch { /* Already gone. */ } }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const until = async (condition: () => boolean) => {
+    for (let waited = 0; !condition() && waited < 20_000; waited += 25) await new Promise((resolve) => setTimeout(resolve, 25));
+    return condition();
+  };
+  const read = (name: string) => Number(fs.readFileSync(join(root, name), "utf8").trim());
+  // What a finished agent left: a dev server in an orphaned tool shell, reparented to launchd.
+  spawn("/bin/sh", ["-c", `( sleep 620 & echo $! > '${join(root, "orphan.pid")}' )`], { cwd: checkout, detached: true, stdio: "ignore" }).unref();
+  // A second agent that never answers the stop: our child, with its tool shell beneath it.
+  const wedged = spawn("/bin/sh", ["-c", `sleep 621 & echo $! > '${join(root, "under.pid")}'; wait`], { cwd: checkout, stdio: "ignore" });
+  pids.push(wedged.pid!);
+  assert.ok(await until(() => existsSync(join(root, "orphan.pid")) && existsSync(join(root, "under.pid"))
+    && fs.readFileSync(join(root, "orphan.pid"), "utf8").trim() !== "" && fs.readFileSync(join(root, "under.pid"), "utf8").trim() !== ""));
+  const orphan = read("orphan.pid");
+  const under = read("under.pid");
+  pids.push(orphan, under);
+  const members = new Set([orphan, under, wedged.pid!]);
+
+  const handles = [fakeHandle(), fakeHandle()];
+  const stuck = handles[1]!;
+  let release: () => void = () => {};
+  stuck.stop = () => new Promise<void>((resolve) => { release = resolve; });
+  Object.assign(stuck, { recoveryProcessId: wedged.pid! });
+  const fake = withFakeDriver(async () => handles.shift()!);
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), {
+    ...MISSION_TEST_MCP_DEPS,
+    // The real sweep over the real processes; only what macOS says about coalitions is supplied.
+    reapLeftovers: (roots, options) => reapSessionLeftovers(roots, options, {
+      platform: "darwin", appOwned: () => true, pid: process.pid, parentPid: process.ppid, home: join(root, "home"), log: () => {},
+      readCoalition: async () => ({ kind: "app", coalition: 1, bundlePath: "/Applications/Fixture.app" }),
+      coalitionOf: (pid) => (members.has(pid) ? 1 : null), deadlineMs: 60_000,
+    }),
+  });
+  await supervisor.start({ ...START, cwd: checkout });
+  await supervisor.start({ ...START, cwd: checkout, name: "wedged" });
+  await supervisor.stopAll(300);
+  await supervisor.leftoversStopped;
+  release();
+  assert.ok(await until(() => !alive(orphan) && !alive(under) && !alive(wedged.pid!)), "what the agents left running outlived the shutdown");
 });
 
 test("an SDK session's skill folder is keyed by its id at start and rebuilt under the same id on restore", async (t) => {
@@ -2713,7 +2787,15 @@ test("shutdown stays bounded while an in-flight restore owns late handle cleanup
   }
 });
 
-test("shutdown owns a fresh SDK launch already waiting on its provider", async () => {
+for (const opening of ["accepted", "accepted past deadline", "empty", "deferred"] as const)
+test("shutdown owns a fresh SDK launch already waiting on its provider: " + opening, async t => {
+  const deadline = opening !== "accepted";
+  const { LiveRun, liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  const run = new LiveRun();
+  if (deadline) {
+    t.mock.method(liveRun, "track", () => run.track());
+    t.mock.method(liveRun, "assertCanStart", () => run.assertCanStart());
+  }
   const id = "sdk:11111111-2222-4333-8444-555555555555";
   const handle = fakeHandle();
   let releaseLaunch: ((value: Handle) => void) | null = null;
@@ -2724,12 +2806,40 @@ test("shutdown owns a fresh SDK launch already waiting on its provider", async (
   try {
     const registry = new Registry();
     const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
-    const starting = supervisor.start({ ...START, sessionId: id });
+    const taskId = opening === "deferred" ? "deferred-shutdown" : null;
+    if (taskId) {
+      const { ResidentProfileRevisionSchema, residentLaunchInput } = await import("../src/shared/residents.ts");
+      const residents = await import("../src/server/residents/store.ts");
+      const settings = ResidentProfileRevisionSchema.parse({
+        identity: { name: "Deferred shutdown" }, persona: { personaId: "p" }, execution: { agent: START.agent, model: "test-model" },
+      });
+      residents.createResidentProfile({ id: taskId, settings, at: 1 });
+      residents.reserveResidentRun({ id: taskId, profileId: taskId, profileRevision: 1, taskId,
+        launchRequestId: taskId, launchInput: residentLaunchInput("/repo", ""), repoSpelling: "/repo",
+        persona: { personaId: "p", name: "P", guidanceMarkdown: "" }, runInstructions: "", at: 1 });
+      openDb().prepare("UPDATE resident_runs SET handoff = ? WHERE id = ?").run(JSON.stringify({ scope: "replacement" }), taskId);
+      registry.upsertTask(mkTask({ id: taskId, kind: "resident", status: "running", agent: START.agent }));
+    }
+    const starting = supervisor.start({ ...START, taskId, sessionId: id, prompt: opening === "empty" ? "" : START.prompt });
     await waitFor(() => fake.calls.length === 1);
+    if (taskId) {
+      assert.ok(fake.calls[0]?.deferResidentOpening);
+      fake.calls[0].deferResidentOpening(START.prompt);
+    }
 
+    if (deadline) {
+      await run.drainForShutdown(0);
+      assert.ok(run.inFlight > 0);
+      assert.throws(() => run.assertCanStart(), LiveRunDraining);
+    }
     const stopping = supervisor.stopAll(200);
     releaseLaunch!(handle);
-    await assert.rejects(starting, /shutting down/);
+    await assert.rejects(starting, error => {
+      if (opening === "empty" || opening === "deferred") return error instanceof LiveRunDraining;
+      assert.ok(error instanceof Error && !(error instanceof LiveRunDraining), "accepted turn must not requeue");
+      assert.match(error.message, /shutting down/);
+      return true;
+    });
     await stopping;
 
     assert.equal(handle.stopped, true);
@@ -2801,6 +2911,29 @@ test("restore carries durable task attribution through session telemetry", async
     fake.restore();
     setTelemetryConfig({ enabled: false });
     resetSessionTelemetryForTesting();
+  }
+});
+
+test("restore reads the branch from the checkout, not the one the task started on", async () => {
+  const fake = withFakeDriver(async () => fakeHandle());
+  const registry = new Registry();
+  const own = tempDir("restore-own-branch-");
+  execFileSync("git", ["init", "-b", "fix/own-branch"], { cwd: own, stdio: "ignore" });
+  const cases = { "own-branch": own, "gone-tree": "/wt/restore-branch-gone" };
+  for (const [name, cwd] of Object.entries(cases)) {
+    registry.upsertTask(mkTask({ id: name, status: "running", sessionId: `sdk:${name}`, repoRoot: cwd,
+      worktreePath: cwd, branch: `harness/work-${name}` }));
+    upsertSdkSession({ id: `sdk:${name}`, agent: "claude", agentSessionId: `conversation-${name}`, cwd, taskId: name,
+      model: null, effort: null, permissionMode: null, status: "suspended", turnInProgress: false });
+  }
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  try {
+    await supervisor.restore();
+    assert.equal(registry.getSession("sdk:own-branch")?.gitBranch, "fix/own-branch");
+    assert.equal(registry.getSession("sdk:gone-tree")?.gitBranch, "harness/work-gone-tree", "nothing to read falls back to the record");
+  } finally {
+    await supervisor.stopAll();
+    fake.restore();
   }
 });
 

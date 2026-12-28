@@ -451,9 +451,11 @@ export async function spawnCheckProcess(request: CheckSpawnRequest): Promise<Che
       );
       return;
     }
-    failure ??= infrastructure(
-      `the check command did not finish within ${request.timeoutMs}ms and its process group was terminated`,
-    );
+    failure ??= {
+      kind: "infrastructure",
+      reason: `the check command did not finish within ${request.timeoutMs}ms and its process group was terminated`,
+      commandTimeoutMs: request.timeoutMs,
+    };
     // Drive the group down now rather than waiting for a close that a hung build will never
     // send. The same promise is awaited below, so the ladder runs once.
     void tearDown().then(settle, settle);

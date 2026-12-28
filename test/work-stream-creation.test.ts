@@ -709,7 +709,8 @@ test("table-driven creation paths cover Dispatch, MCP v1/v2/v3, ensembles, retro
     assert.equal(offOrdinary.body.workStreamId, null);
     const offInherited = await mcpCreate(app, "/mcp/v3/tasks", boundSessionId);
     assert.equal(offInherited.status, 200);
-    assert.equal(offInherited.body.workStreamId, null, "flag off must suppress stream inheritance");
+    assert.equal("workStreamId" in offInherited.body, false, "flag off hides workStreamId from MCP create responses");
+    assert.equal(db.getTask(offInherited.body.id)?.workStreamId, null, "flag off must suppress stream inheritance");
     assert.equal(db.getTask(dispatchedOpen.body.id)?.workStreamId, open.stream.id, "stored ids preserved while off");
   } finally {
     reports.stop();

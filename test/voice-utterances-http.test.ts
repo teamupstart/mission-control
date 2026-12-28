@@ -2119,6 +2119,9 @@ test("with the heard log off, ignored, pending and cancelled captures leave no t
 });
 
 test("with the heard log on, the transcript is kept only in its table, and Clear log leaves none on disk", async (t) => {
+  // Keep the cancel window open throughout the 15 s WAL retry check. The
+  // fixture's 1 s countdown would otherwise write the marker to pending_turns.
+  assert.equal((await putVoiceConfig({ cancelWindow: { seconds: 30 } })).status, 200);
   const marker = randomUUID();
   await sayMarked(marker, "cancel-on");
   const holding = filesHolding(marker);
@@ -2137,7 +2140,9 @@ test("with the heard log on, the transcript is kept only in its table, and Clear
   assert.equal((d.prepare("SELECT COUNT(*) AS n FROM voice_heard_log").get() as { n: number }).n, 0);
   await t.waitFor(() => assert.deepEqual(filesHolding(marker), []), { timeout: 15_000 });
   // Recently heard still shows them, from memory.
-  assert.ok((await readHeard()).slice(0, 3).every((entry) => entry.text.includes(marker)));
+  const recent = (await readHeard()).slice(0, 3);
+  assert.deepEqual(recent.map(entry => entry.outcome), ["pending", "cancelled", "ignored"]);
+  assert.ok(recent.every(entry => entry.text.includes(marker)));
 });
 
 test("Recently heard measures the pause between aligned words and leaves unclear timings empty", async (t) => {

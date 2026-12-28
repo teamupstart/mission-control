@@ -34,6 +34,8 @@ export interface FollowUp {
   kind: "focus" | "clarify" | "correct" | "split";
   code: string;
   gaps: InspectorUnit["gaps"];
+  // A citation correction can discard the invalid closure, never a new issue.
+  findings?: InspectorUnit["findings"];
   // A caller check needs the frozen declaration as well as a fresh
   // search. These coordinates are supplied exclusively by the inventory.
   declarations?: CallerDeclaration[];
@@ -42,11 +44,14 @@ export interface FollowUp {
 }
 
 export function nextStep(error: unknown, code: string, missing: readonly MissingConsumer[], audits: RepositoryQueryAuditMetadata[],
-  raw: InspectorUnit | undefined, expired: boolean, sources: ReturnType<typeof assignedSources>): FollowUp | undefined {
+  raw: InspectorUnit | undefined, expired: boolean, sources: ReturnType<typeof assignedSources>, reviewer = false): FollowUp | undefined {
   let kind: FollowUp["kind"];
   const gaps = raw?.gaps ?? [];
+  // Resolution is checked last, after assignment, queries, gaps and links.
+  // Recheck only this reviewer. No evidence handle can cross to its replacement.
+  const resolution = reviewer && code === "resolution" && raw?.resolved.length && !expired;
   if (expired || (error instanceof ProviderFailure && isContextExhaustion(error.message)) || code === "saturation") kind = "split";
-  else if (code === "invalid_verdict" || code === "assignment") kind = "correct";
+  else if (code === "invalid_verdict" || code === "assignment" || resolution) kind = "correct";
   else if (["missing_consumer", "uncertain", "conflict", "anchor", "disagreement", "requested", "unclarified", "search"].includes(code)) {
     // The driver resolves exact names in the cited source tree before
     // deciding whether this request needs a clarification.
@@ -54,13 +59,13 @@ export function nextStep(error: unknown, code: string, missing: readonly Missing
   } else return;
   // A refused answer must never silently lose a finding, a failed query or
   // a discovered interaction on the way to a later clean answer.
-  if (raw?.findings.length || raw?.resolved.length) return;
-  if (raw?.interactions.some(i => i.disposition === "defect") || missing.length >= INSPECTOR_UNIT_SATURATION) return;
+  if (!resolution && (raw?.findings.length || raw?.resolved.length || raw?.interactions.some(i => i.disposition === "defect"))) return;
+  if (missing.length >= INSPECTOR_UNIT_SATURATION) return;
   const targets: FollowUp["targets"] = [];
-  for (const audit of audits) for (const handle of audit.handles) {
+  for (const audit of reviewer && !resolution ? [] : audits) for (const handle of audit.handles) {
     const links = raw?.interactions.filter(i => i.consumer === handle.evidenceHandleId) ?? [];
     const owed = missing.filter(m => m.handle === handle.evidenceHandleId);
-    const preserveUntruncatedSearch = audit.operation === "search" && !audit.truncated && !audit.hasNextPage
+    const preserveUntruncatedSearch = !reviewer && audit.operation === "search" && !audit.truncated && !audit.hasNextPage
       && !audit.continued && audit.handles.length < INSPECTOR_UNIT_SATURATION && (kind === "correct" || !raw);
     if (!links.length && !owed.length && !preserveUntruncatedSearch) continue;
     // A hit may already have a disposition for another edit. Preserve that
@@ -75,6 +80,7 @@ export function nextStep(error: unknown, code: string, missing: readonly Missing
     }
     if (targets.length >= INSPECTOR_UNIT_SATURATION || kind === "split") return;
   }
+  if (resolution) return { kind, code, gaps, targets, findings: raw.findings };
   if ((kind === "correct" || kind === "split") && gaps.length) return;
   return { kind, code, gaps, targets };
 }
@@ -116,17 +122,20 @@ export function transportWake(error: ProviderFailure, prior: number, now: number
 
 export function inspectorProgress(db: DatabaseSync, runId: string): InspectorProgress | undefined {
   const row = db.prepare(`SELECT p.*,o.deadline,o.calls,o.retries,o.state,a.retry_at,a.error,a.finished_at,a.state AS attempt_state,
+      CASE WHEN a.state='completed' AND json_extract(a.output_json,'$.localInspector.status')='blocked'
+        THEN json_extract(a.output_json,'$.note') END AS evidence_request,
       (SELECT CASE WHEN count(cost_usd)=count(*) THEN sum(cost_usd) END FROM workflow_llm_calls WHERE node_attempt_id=a.id) AS cost
     FROM workflow_inspector_recovery p JOIN workflow_inspector_operations o USING(attempt_id)
     JOIN workflow_node_attempts a ON a.id=o.attempt_id JOIN workflow_submissions s ON s.id=a.submission_id
     WHERE s.run_id=? ORDER BY s.round DESC,s.segment DESC,p.started_at DESC LIMIT 1`).get(runId);
   if (!row) return;
-  const stop = row.attempt_state === "error" ? String(row.error).slice(0, 320) : null;
+  const stop = row.attempt_state === "error" ? String(row.error).slice(0, 320)
+    : row.evidence_request ? String(row.evidence_request).slice(0, 320) : null;
   return { reviewed: Number(row.reviewed), total: Number(row.total), bytes: Number(row.bytes),
     tokenBound: Number(row.token_bound), synthesis: Number(row.synthesis), calls: Number(row.calls),
     retries: Number(row.retries), gaps: Math.max(stop ? 1 : 0, Number(row.pending)),
     retryAt: row.retry_at === null ? null : Number(row.retry_at), deadline: Number(row.deadline),
     costUsd: row.cost === null ? null : Number(row.cost),
     elapsedMs: Math.max(0, Number(row.finished_at ?? Date.now()) - Number(row.started_at)),
-    complete: row.attempt_state === "completed" && row.state === "accepted", stop };
+    complete: !stop && row.attempt_state === "completed" && row.state === "accepted", stop };
 }

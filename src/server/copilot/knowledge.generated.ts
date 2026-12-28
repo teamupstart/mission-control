@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44867 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44993 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -201,8 +201,8 @@ and archive/reopen lifecycle behind the \`work-streams\` preview flag.
 
 #### [Worktree](docs/worktrees-and-checks.md#isolated-worktrees)
 
-A worktree is the isolated Git checkout assigned to a task, check, or manual session. Mission
-Control owns native, durable pools and can fall back to disposable Git worktrees.
+A worktree is the isolated Git checkout of a task, check, or manual session. Mission Control
+reuses them through native pools, or falls back to disposable ones.
 
 ## What Mission Control does
 
@@ -326,6 +326,7 @@ Link to a screen with its hash route, for example \`[Runs](#/runs)\`. Settings p
 - \`#/settings/display\`: Settings: one page per category; see the Settings section for every category id.
 - \`#/shipped\`: Ship log: the pull requests Mission Control's agents landed, across repositories.
 - \`#/voice/practice\`: Voice practice: the hands-on voice tour.
+- \`#/work-streams\`: Manage work streams (\`work-streams\`).
 
 ## The Line, the palette and tours
 
@@ -501,47 +502,47 @@ These are the shipped defaults. Anyone can rebind any of them in Settings > Keyb
 
 | Key | Action | Where | What it does |
 | --- | --- | --- | --- |
-| \`c\` | Complete task | with a card selected | Mark the selected session's task done and close the session. |
-| \`⇧L\` | Condense or expand the Line | anywhere | Fold the pipeline strip to one row and give the space to the conversation, or unfold it to read each stage's sentence. |
-| \`⇧T\` | Continue in terminal | with a card selected | Hand the selected Agent SDK session to a terminal, continuing the same conversation. |
-| \`⇧⇥\` | Cycle permission mode | with a card selected | Cycle the selected Claude session's permission mode (Shift+Tab). |
-| \`d\` | Delete selected item | with a card selected | Use the current Delete button on the focused row or active surface. |
-| \`+\` | Dispatch an agent | anywhere | Open the form to launch or queue a new agent. |
-| \`⌃G\` | Expand the message box | with a card selected | Open what you are writing in a full-size editor. ⌘Enter or ⌃Enter puts the result back in the send box without sending it. |
-| \`⇧O\` | Find a file | with a card selected | Search the selected session's checkout and open a file. |
-| \`⌘F\` | Find in conversation | with a card selected | Search the selected session's conversation, and step between matches. |
-| \`/\` | Focus filter | anywhere | Jump to the filter box to narrow the grid. |
-| \`p\` | Focus pane | with a card selected | Bring the selected session's terminal pane to the front. |
-| \`[\` | Fold or unfold the session rail | anywhere | Fold the session list beside an open session down to a strip, giving its width to the conversation and terminal, or unfold it. |
-| \`⌃C\` | Interrupt turn | with a card selected | Stop what the selected session is doing now and drop its queued messages. |
-| \`k\` | Kill session | with a card selected | Request termination of the selected session. |
-| \`e\` | Open attention inbox | with a card selected | Open the inbox from the Board or a conversation, starting at the current conversation's question when available. |
-| \`a\` | Open Codex / Claude | with a card selected | Focus or reopen the selected session's Codex or Claude conversation. |
-| \`⇧F10\` | Open context menu | anywhere | Show the actions for the focused item or text field. |
-| \`g\` | Open conversation | with a card selected | Show the selected session's conversation. |
-| \`⇧C\` | Open Copilot | anywhere | Open or close the Copilot console, Mission Control's guide. Needs the \`copilot\` flag. |
-| \`⇧D\` | Open diff | with a card selected | Show the working diff for the selected session. |
-| \`⇧F\` | Open files | with a card selected | Open the file editor for the expanded or console session. |
-| \`f\` | Open Fleet | anywhere | Show the fleet of running sessions. |
-| \`l\` | Open in Files | with a card selected | Open the currently displayed diff file in the Files tab. |
-| \`i\` | Open Inbox | anywhere | Open or close the Inbox. In a conversation it opens on that session's first pending item. Needs the \`inbox-title-bar\` flag. |
-| \`w\` | Open Library | anywhere | Open the Library of workflows, Personas and actions. |
-| \`⇧A\` | Open Residents | anywhere | Author resident profiles and launch long-running agents from them. |
-| \`⇧S\` | Open Scouts | anywhere | Search finished investigations and the evidence they kept. |
-| \`⇧I\` | Open session intent | with a card selected | Show and edit the intent the selected session is judged against. Needs the \`editable-intent\` flag. |
-| \`⇧Y\` | Open session scouts | with a card selected | Show scout reports published by the selected session. |
-| \`y\` | Open session workflows | with a card selected | Show the selected session's workflow ladder. |
-| \`t\` | Open terminal | with a card selected | Open a terminal shell in the selected session's worktree. |
-| \`⇧H\` | Open the Residents drawer or dock | anywhere | Show the live residents and the profiles you can launch: the drawer on the right edge, or the dock beside Foreman when residents live on the Board and Console. |
-| \`r\` | Open Workflow Runs | anywhere | Show live and finished workflow runs. |
-| \`⇧R\` | Rename selected item | with a card selected | Rename the selected session or archived scout (Shift+R). |
-| \`⌃R\` | Reset checkout | with a card selected | Reset the selected session's checkout to origin and clear its context. |
-| \`b\` | Return task to backlog | with a card selected | Stop the selected session's task and put it back in the backlog at the position it had. |
-| \`⌘K\` | Search everything | anywhere | Open the palette over workflows, runs, ensembles, missions and settings. |
-| \`s\` | Send message | with a card selected | Compose and send a message to the selected session. |
-| \`⇧P\` | Toggle Sitrep | anywhere | Open or close the sitrep. |
-| \`q\` | Toggle work queue | with a card selected | Show or hide the selected session's work queue. |
-| \`v\` | Toggle workflow details | with a card selected | Show or collapse the selected Board card's full workflow without opening its session detail. |
+|\`c\`|Complete task|with a card selected|Mark the selected session's task done and close the session.|
+|\`⇧L\`|Condense or expand the Line|anywhere|Fold the pipeline strip to one row and give the space to the conversation, or unfold it to read each stage's sentence.|
+|\`⇧T\`|Continue in terminal|with a card selected|Hand the selected Agent SDK session to a terminal, continuing the same conversation.|
+|\`⇧⇥\`|Cycle permission mode|with a card selected|Cycle the selected Claude session's permission mode (Shift+Tab).|
+|\`d\`|Delete selected item|with a card selected|Use the current Delete button on the focused row or active surface.|
+|\`+\`|Dispatch an agent|anywhere|Open the form to launch or queue a new agent.|
+|\`⌃G\`|Expand the message box|with a card selected|Open what you are writing in a full-size editor. ⌘Enter or ⌃Enter puts the result back in the send box without sending it.|
+|\`⇧O\`|Find a file|with a card selected|Search the selected session's checkout and open a file.|
+|\`⌘F\`|Find in conversation|with a card selected|Search the selected session's conversation, and step between matches.|
+|\`/\`|Focus filter|anywhere|Jump to the filter box to narrow the grid.|
+|\`p\`|Focus pane|with a card selected|Bring the selected session's terminal pane to the front.|
+|\`[\`|Fold or unfold the session rail|anywhere|Fold the session list beside an open session down to a strip, giving its width to the conversation and terminal, or unfold it.|
+|\`⌃C\`|Interrupt turn|with a card selected|Stop what the selected session is doing now and drop its queued messages.|
+|\`k\`|Kill session|with a card selected|Request termination of the selected session.|
+|\`e\`|Open attention inbox|with a card selected|Open the inbox from the Board or a conversation, starting at the current conversation's question when available.|
+|\`a\`|Open Codex / Claude|with a card selected|Focus or reopen the selected session's Codex or Claude conversation.|
+|\`⇧F10\`|Open context menu|anywhere|Show the actions for the focused item or text field.|
+|\`g\`|Open conversation|with a card selected|Show the selected session's conversation.|
+|\`⇧C\`|Open Copilot|anywhere|Open or close the Copilot console, Mission Control's guide. Needs the \`copilot\` flag.|
+|\`⇧D\`|Open diff|with a card selected|Show the working diff for the selected session.|
+|\`⇧F\`|Open files|with a card selected|Open the file editor for the expanded or console session.|
+|\`f\`|Open Fleet|anywhere|Show the fleet of running sessions.|
+|\`l\`|Open in Files|with a card selected|Open the currently displayed diff file in the Files tab.|
+|\`i\`|Open Inbox|anywhere|Open or close the Inbox. In a conversation it opens on that session's first pending item. Needs the \`inbox-title-bar\` flag.|
+|\`w\`|Open Library|anywhere|Open the Library of workflows, Personas and actions.|
+|\`⇧A\`|Open Residents|anywhere|Author resident profiles and launch long-running agents from them.|
+|\`⇧S\`|Open Scouts|anywhere|Search finished investigations and the evidence they kept.|
+|\`⇧I\`|Open session intent|with a card selected|Show and edit the intent the selected session is judged against. Needs the \`editable-intent\` flag.|
+|\`⇧Y\`|Open session scouts|with a card selected|Show scout reports published by the selected session.|
+|\`y\`|Open session workflows|with a card selected|Show the selected session's workflow ladder.|
+|\`t\`|Open terminal|with a card selected|Open a terminal shell in the selected session's worktree.|
+|\`⇧H\`|Open the Residents drawer or dock|anywhere|Show the live residents and the profiles you can launch: the drawer on the right edge, or the dock beside Foreman when residents live on the Board and Console.|
+|\`r\`|Open Workflow Runs|anywhere|Show live and finished workflow runs.|
+|\`⇧R\`|Rename selected item|with a card selected|Rename the selected session or archived scout (Shift+R).|
+|\`⌃R\`|Reset checkout|with a card selected|Reset the selected session's checkout to origin and clear its context.|
+|\`b\`|Return task to backlog|with a card selected|Stop the selected session's task and put it back in the backlog at the position it had.|
+|\`⌘K\`|Search everything|anywhere|Open the palette over workflows, runs, ensembles, missions and settings.|
+|\`s\`|Send message|with a card selected|Compose and send a message to the selected session.|
+|\`⇧P\`|Toggle Sitrep|anywhere|Open or close the sitrep.|
+|\`q\`|Toggle work queue|with a card selected|Show or hide the selected session's work queue.|
+|\`v\`|Toggle workflow details|with a card selected|Show or collapse the selected Board card's full workflow without opening its session detail.|
 
 ## Voice commands
 
@@ -837,34 +838,35 @@ with its reason and is never relaunched; launch the profile again.
 
 #### After an unexpected exit
 
-With **Managed session completion** on, as it is by default, an unexpected exit would normally leave a
-session in **Session history** for you to resume or complete. Unexpected exits include a Mission
-Control crash, a reboot, or macOS ending the resident's agent process while Mission Control keeps
-running. A resident ships nothing, so Mission Control handles its exit itself:
+A resident ships nothing, so Mission Control handles its unexpected exit itself and never asks you
+to resume or complete it. This needs **Managed session completion**, on by default. Unexpected
+exits include a Mission Control crash, a reboot, macOS ending the agent process, and a restart or
+upgrade that could not resume the conversation:
 
 1. **It reopens in place.** Once Mission Control has verified that the old agent process is gone,
    it reopens the same session and conversation. The resident carries on as it does after a clean
-   restart. If the old process cannot be verified gone, Mission Control keeps checking for one
-   minute from the first check, however many other sessions come and go meanwhile.
-2. **Otherwise it relaunches.** If the conversation cannot be reopened, or the old process is
-   still unverified, Mission Control launches the profile again. The new run uses the profile's
-   current revision with the same repositories and run instructions, as
+   restart. If the old process cannot be verified gone, it keeps checking for one minute.
+   A resume held up by something temporary is retried, for up to three starts of Mission Control.
+2. **Otherwise it relaunches.** Mission Control launches the profile again, on its current revision
+   with the same repositories and run instructions, as
    [Restart on new profile](docs/residents.md#the-persistent-loop) does. The old session is completed as
    **Ended without shipping**. A relaunch happens at most once per run. If the new launch fails,
    for example because an MCP server needs you to sign in again, it shows a launch failure with
    **Launch again**.
+3. **Otherwise it ends.** If the launch is refused, for example because the profile was archived,
+   or the resident exits again after three reopens in ten minutes, its task is completed as
+   **Ended without shipping** with the reason. Launch the profile again when you want it back.
 
-Mission Control remembers an unexpected end across restarts, so a resident it could not recover
-before quitting is recovered at the next start. Residents that an earlier version left in Session
-history as **Unexpected exit**, with their task still running, are recovered the same way the
-first time this version starts.
+Nothing is completed while a reopen or relaunch is pending. A resident that owns a checkout stays
+in **Session history** as **Recovering automatically**, so its held checkout and any saved recovery
+diff remain visible.
 
-Only an end nobody asked for is recovered. **Kill**, **Complete & close**, hibernating, a terminal
-handoff, **Restart on new profile** and a clean quit are never undone. A relaunched run starts
-without the desktop session-control grant, because only your Launch click can give one. A
-reopened run keeps the grant it had. If the profile was archived, or a launch is refused before
-it starts, the session stays in Session history. So does a resident that has been reopened three
-times in ten minutes and goes away again: a fourth reopen or a relaunch would only repeat it.
+An unexpected end is remembered across restarts. Residents an earlier version left in Session
+history with their task still running are recovered, or completed, the first time this version starts.
+
+Only an end nobody asked for is undone. **Kill**, **Complete & close**, hibernating, a terminal
+handoff, **Restart on new profile** and a clean quit never are. A relaunched run starts without the
+desktop session-control grant, because only your Launch click can give one. A reopened run keeps it.
 
 A run without a repository has no Git worktree, diff, pull request, repository reset or repository group.
 The Files panel browses its working directory directly, without Git or managed repository plans.
@@ -950,8 +952,8 @@ daemon:
 
 1. provisions an **isolated worktree** for the task from the daemon's
    [native pool](docs/worktrees-and-checks.md#native-pools), or a disposable \`git worktree\` on a
-   fresh \`harness/…\` branch when native policy is disabled or capacity positively refuses, so
-   an agent never shares a working tree with another session,
+   fresh \`harness/…\` branch when native pools are disabled or refuse for capacity, so
+   agents never share a working tree,
 2. resolves the chosen harness's [session runtime](docs/sessions.md#session-runtimes-terminal-or-the-agent-sdk)
    at launch, then takes exactly one path. **Terminal** launches the agent
    (\`claude\`/\`codex\`/\`pi\`) in a terminal home rooted there - a named multiplexer home when
@@ -1133,8 +1135,7 @@ agent did not survive - the plan directories this task wrote are captured into t
 after the worktree, the task card, and even the database are gone. Which directories those are
 comes from the task's own diff, so an unrelated plan sitting in the same checkout is never
 swept up. Unlike a scout, nothing about a plan **waits** on that: the task reaches done on its
-own boundary, and a plan task that wrote no plan at all releases its worktree cleanly rather
-than holding it.
+own boundary, and a plan task that wrote no plan releases its worktree.
 
 **pipeline** hands the whole run to the enabled external engine. It preselects **None** for
 After work because Mission Control has no task worktree or agent completion boundary to hand
@@ -1399,7 +1400,7 @@ Each category is a page at \`#/settings/<id>\`. Search the individual settings w
 - **Tasks** (\`#/settings/tasks\`): What each kind of task is dispatched with.
 - **Telemetry** (\`#/settings/telemetry\`): What this app records about itself, and where any of it is sent.
 - **Voice** (\`#/settings/voice\`): Talking to agents by name: whether voice is listening, and how it behaves. Shown only with the \`voice\` flag on.
-- **Worktrees** (\`#/settings/worktrees\`): Checkout policy, native pool safety, and legacy drain.
+- **Worktrees** (\`#/settings/worktrees\`): Repositories, limits and cleanup.
 
 **Background work**
 
@@ -1422,25 +1423,27 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 | --- | --- | --- | --- |
 |\`achievements\`|Achievements|default-on|Earn achievements and Mission Control levels for using the app, counted on this machine from what you have already done.|
 |\`automatic-worktree-cleanup\`|Automatic worktree cleanup|default-on|Clean up finished tasks' checkouts, idle pool leases, check residue and leftover folders in the background, holding removed leftovers for a few days.|
-|\`background-service\`|Background service|opt-in preview|Offer to run the daemon and Foreman as login-started background services, so headless mode works with the app closed.|
 |\`backlog-delete-close-source\`|Close source item when deleting backlog tasks|preview|When deleting a backlog task imported from a task source such as GitHub Issues or Jira, offer an optional choice to close or resolve the upstream item with an optional reason.|
 |\`bug-fix-inspector\`|Bug Fix Inspector|preview|Offer an optional resident that investigates Mission Control bugs and prepares GitHub issues for approval.|
+|\`code-block-copy\`|Copy button on code blocks|preview|Add a Copy button to the top-right corner of every fenced code block in the conversation, plans and reports, so a command can be copied without selecting it by hand. Files preview is unchanged.|
 |\`copilot\`|Copilot|default-on|Mission Control's built-in guide: ask how to do something and get an answer that cites the docs.|
 |\`display-settings-hub\`|Display settings hub|default-on|Organize Settings > Display into a six-card overview hub with focused sub-panels and a sibling switcher.|
 |\`editable-intent\`|Editable intent|default-on|Read and edit the intent a session is judged against from its Intent tab, with a History of every change. A task's next conversation starts from its last intent, and changes nobody clicked are listed in Foreman settings.|
 |\`ensemble-live-review\`|Live review for ensemble winners|default-on|Start a Live workflow on the winning session after you confirm the winner in Ensemble.|
 |\`enterprise-packages\`|Enterprise package recommendations|preview|Show your organization’s recommended packages and installation guides under each coding agent in Setup.|
 |\`factory-droid-preview\`|Factory Droid preview|opt-in preview|Show local CLI and API key readiness in Settings > Setup. Does not enable dispatch.|
-|\`focused-inbox\`|Focused Inbox|preview|Control Inbox volume and written detail in one place, with concise previews for Replies and Reports and matching Report writing guidance for new sessions.|
+|\`focused-inbox\`|Focused Inbox|default-on|Control Inbox volume and written detail in one place, with concise previews for Replies and Reports and matching Report writing guidance for new sessions.|
 |\`foreman-workflow-auto-submit\`|Unstarted workflow notices|preview|When a session's Foreman Complete workflow has not started after its work finished, show a Stuck row in the inbox and the same state on the bind chip, naming the workflow and the cause, with Submit now (or Accept intent and start workflow) to start it in one click.|
 |\`gemini-integration\`|Gemini via Antigravity CLI|default-on|Enable Gemini sessions, run on Google's Antigravity CLI (agy), across Setup, Harnesses, Dispatch, and backlog pickers.|
 |\`github-kind-mapping-editor\`|GitHub task kind mapping editor|preview|Show the Advanced editor for GitHub issue label rules in Task sources. Each source keeps using its saved mapping when the editor is hidden.|
-|\`headless-mode\`|Headless mode|preview|Dispatch work to Mission Control from a Claude Code terminal session.|
+|\`guidance-matching\`|Guidance matching|preview|Review in setup which shared guidance a repository matches. Saved choices are not applied while off.|
+|\`headless-mode\`|Headless mode|preview|Dispatch from a terminal and optionally install the background service. Turning this off removes both login jobs.|
 |\`herdr-desktop\`|Herdr Desktop|opt-in preview|Use Herdr Desktop as a terminal backend: discover its panes, dispatch into a space you choose, and focus them.|
 |\`inbox-direct-answers\`|Direct decision answers|default-on|Always permit a direct multiline free-form answer on every request_input and plan decision, with stacked actions on free-text questions.|
 |\`inbox-file-previews\`|Inbox file previews|default-on|Open linked checkout files over the inbox so you can return to your unfinished answer.|
 |\`inbox-launch-failures\`|Did not start in the inbox|default-on|List each dispatch that did not start in the attention inbox, with its reason, how many attempts failed, and what Mission Control will do next.|
-|\`inbox-scout-reports\`|Scout reports in Inbox|preview|Let sessions send archived scouts to Reports. Read scout evidence and attached documents inline or expand them for more space.|
+|\`inbox-scout-reports\`|Scout reports in Inbox|default-on|Let sessions send archived scouts to Reports. Read scout evidence and attached documents inline or expand them for more space.|
+|\`inbox-settings-hub\`|Inbox settings hub|preview|Split Settings > Inbox into overview cards and pages.|
 |\`inbox-title-bar\`|Inbox in the title bar|default-on|Choose which kinds of row reach the inbox, remind yourself about a stuck session later, and dismiss stuck rules and reports for good.|
 |\`inspector-review-recovery\`|Inspector review recovery|default-on|Allow the operator to grant a bounded number of additional reviews to one exhausted pull request.|
 |\`leftover-checkouts\`|Leftover checkouts|default-on|Review and remove worktree folders, orphaned checkouts and dead Git registrations nothing cleans up.|
@@ -1464,17 +1467,18 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`shaper-sign-in\`|Shaper sign-in|preview|Sign a remote shaper in to an OAuth-protected server from Settings > Task shaping.|
 |\`storage-ledger\`|Storage usage ledger|default-on|Restore the last known storage usage and full-check schedule after restarting.|
 |\`task-shaping\`|Task shaping|preview|Call registered shapers at dispatch and add the context they return to a worker's first prompt. Register and dry-run them in Settings > Task shaping.|
+|\`task-source-sync-review\`|Task source sync review|preview|Resolve reviews in bulk.|
 |\`trusted-folders\`|Trusted folders|default-on|Trust a whole folder such as ~/code: every repository inside it, at any depth, gets Foreman, Workflows and GitHub Inspector. Never YOLO merges.|
 |\`voice\`|Voice addressing|default-on|Talk to agents by name, with speech recognized on this machine. Explicitly switching Voice on also allows a decision provider or signed-in Codex to receive unclear sentences as text with candidate names or card choices.|
 |\`voice-answer-length\`|Spoken answer length|default-on|Choose how long a spoken answer may be: Brief, Detailed (up to five sentences) or Extended (about eight to ten). Say "in detail" to hear a longer answer to one message. Agents write the answer for listening, it plays sentence by sentence, and pressing the talk key stops it. Requires Spoken inbox announcements.|
-|\`voice-card-fill\`|Voice card fill without a name|default-on|With a question or plan card focused in the inbox, say your answer without a call sign: "first one A, second one B", "option two", "pick B" or "Postgres" fills that card, and "submit" sends a focused plan. A stray leading word such as "Yeah." is skipped. Starting with a call sign still sends a message to that agent.|
+|\`voice-card-fill\`|Voice card fill without a name|default-on|With a question or plan card focused in the inbox, say your answer without a call sign: "first one A, second one B", "option two", "pick B" or "Postgres" fills that card, and "submit" sends a focused plan. Starting with a call sign still sends a message to that agent.|
 |\`voice-conversation\`|Push-to-talk conversations|preview|Say “talk to Sidekick” or “Sidekick, let’s talk” using the agent’s call sign, or use Conversation on a session. On release, ordinary speech goes straight to the connected session, even with a text field focused. Requires Push-to-talk, Voice addressing, Spoken inbox announcements and playback. Answer questions in the inbox.|
 |\`voice-custom-words\`|Voice custom words|default-on|Teach voice the words it mishears. In Settings > Voice > Names & routing, add a word and what voice wrote instead, such as "MySQL: my sequel", and voice writes the word in dictation, routed messages and the live preview. Only whole words you list are replaced, never sound-alikes. The list stays on this machine.|
 |\`voice-first-preview-hold\`|Voice first-preview hold|default-on|In Always-on listening, wait until a phrase holds 300 ms of voiced audio before showing its first live words, so room noise and typing stop flashing words like "Okay" or "Mm-hmm". What is sent, and to whom, is unchanged. Applies to the macOS listener.|
 |\`voice-form-fill\`|Voice form fill|opt-in preview|Requires Voice addressing. Say “Dispatch”, “Inbox” or “Settings” outside an editor. You can also open visible pages by voice. On pauses, model providers can receive your speech, task description, labels, kind, repository choices, selected model and effort, selected questions, options, draft answers and visible setting names. Navigation never sends setting values or submits a form. Voice recognizes the opening keyword and complete standalone send commands locally. If you pause before finishing a send command, a provider may receive the partial speech. Inferred sends show a two-second countdown you can stop.|
-|\`voice-inbox-replies\`|Voice replies in the inbox|default-on|File the written reply to a voice request in a Replies section of the inbox when it was not fully spoken, so "My reply is in your inbox" leads somewhere. Each Reply can be played, marked read and muted per agent, answered with a reply or followed up with a new task as a report is, and its stored text is deleted after the retention you choose. Requires Spoken inbox announcements.|
+|\`voice-inbox-replies\`|Voice replies in the inbox|default-on|File the written reply to a voice request in a Replies section of the inbox when it was not fully spoken. Each Reply can be played, marked read and muted per agent, answered with a reply or followed up with a new task as a report is, and its stored text is deleted after the retention you choose. Requires Spoken inbox announcements.|
 |\`voice-local-holds\`|Direct push-to-talk|default-on|Open and close the macOS microphone directly from the desktop shortcut while Push-to-talk is armed.|
-|\`voice-prefix-recovery\`|Voice prefix recovery|default-on|Look for the call sign in the first five words, not only the first: "Yeah. Sidekick, check the build." goes to Sidekick and the stray "Yeah." is dropped. A name that only sounds close asks who it is for. A push-to-talk hold with no name asks you to pick a recipient instead of dropping your words. Speech that names an agent in its first five words can be sent to it; the cancel countdown still applies. A call sign said as the first word routes as before.|
+|\`voice-prefix-recovery\`|Voice prefix recovery|default-on|Look for the call sign in the first five words, not only the first: "Yeah. Sidekick, check the build." goes to Sidekick and the stray "Yeah." is dropped. A name that only sounds close asks who it is for. A push-to-talk hold with no name asks you to pick a recipient instead of dropping your words. Speech that names an agent in its first five words can be sent to it; the cancel countdown still applies.|
 |\`voice-speaker-overlay\`|Speaker overlay|default-on|Show who is speaking in the top right of the dashboard. Turn on live captions in Voice settings to see the spoken words. Requires Spoken inbox announcements.|
 |\`voice-spoken-replies\`|Spoken inbox announcements|default-on|Hear direct answers and inbox announcements in each session or resident's own voice. Requires Voice addressing and Speak replies aloud.|
 |\`voice-surface-placement\`|Independent voice surface placement|opt-in preview|Choose separate screen positions for send countdowns, errors and small notices, and the recipient picker in Settings > Voice > On screen.|
@@ -1482,11 +1486,13 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`workflow-decision-recording\`|Workflow decision recording|default-on|Record a decision directly on a live workflow run from the desktop app.|
 |\`workflow-history-retention\`|Workflow history retention|default-on|Expire finished history by age and automatically cancel stale blocked runs.|
 |\`workflow-inbox-cards\`|Workflow attention|preview|Count live workflow blocks, failures and overdue waits under Needs you on the Line.|
+|\`workflow-inbox-stage-ledger\`|Workflow Inbox stage ledger|preview|Stage progress, redacted errors and scoped reruns. Needs Workflow attention.|
 |\`workflow-infrastructure-auto-retry\`|Workflow infrastructure auto-retry|preview|Retry Persona timeouts and connection failures after a cool-off.|
 |\`workflow-mcp-authoring\`|Workflow authoring through MCP|preview|Let sessions read and write the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, dry-run validation, and direct edits to workflow drafts, Personas nothing uses and custom Session Actions, each audited on the session. The workflow builder also shows non-blocking warnings and a read-only Repair resumption setting.|
 |\`workflow-persona-model-fallback\`|Workflow Persona model fallback|default-on|Continue a Persona review on Codex when Claude reaches its account usage limit.|
 |\`workflow-session-recovery\`|Workflow recovery from sessions|default-on|When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.|
-|\`worktree-cleanup-recovery\`|Worktree cleanup recovery|preview|Inspect and dismiss individual cleanup cases. Reopen them in Worktrees. Disables direct Inbox removal.|
+|\`worktree-cleanup-recovery\`|Worktree cleanup recovery|preview|Save files or delete a completed task’s checkout from Inbox. Dismiss individual cases and reopen them in Worktrees.|
+|\`worktrees-split-view\`|Simpler Worktrees settings|preview|Tabs, search and plain-language actions in Settings > Worktrees.|
 
 ## How do I: recipes
 
@@ -1821,9 +1827,10 @@ Source: docs/worktrees-and-checks.md#settings--worktrees
 - Resource protected by organization SAML enforcement: \`docs/troubleshooting.md#resource-protected-by-organization-saml-enforcement\`
 - A desktop binary update is unavailable or fails verification: \`docs/troubleshooting.md#a-desktop-binary-update-is-unavailable-or-fails-verification\`
 - Mission Control quits right after an update, or an update keeps rolling back: \`docs/troubleshooting.md#mission-control-quits-right-after-an-update-or-an-update-keeps-rolling-back\`
+- The Dock offers "Stop running in background" for an app I quit: \`docs/troubleshooting.md#the-dock-offers-stop-running-in-background-for-an-app-i-quit\`
 - Mission Control is not open anymore, or an update relaunch fails: \`docs/troubleshooting.md#mission-control-is-not-open-anymore-or-an-update-relaunch-fails\`
 - A repository-enabled Persona is blocked: \`docs/troubleshooting.md#a-repository-enabled-persona-is-blocked\`
-- Background agent, check, or Git subprocesses run slowly on macOS: \`docs/troubleshooting.md#background-agent-check-or-git-subprocesses-run-slowly-on-macos\`
+- SDK sessions, checks or Git subprocesses run slowly on macOS: \`docs/troubleshooting.md#sdk-sessions-checks-or-git-subprocesses-run-slowly-on-macos\`
 
 ## The docs
 
@@ -1890,6 +1897,7 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 - \`docs/voice-spike-findings.md\`: Voice spike findings
 - \`docs/voice.md\`: Voice addressing
 - \`docs/work-queues.md\`: Work queues and backlog autopilot
+- \`docs/work-streams.md\`: Work streams
 - \`docs/work-units.md\`: Work units
 - \`docs/workflow-system.md\`: Workflows, personas, actions, and ensembles
 - \`docs/workflows.md\`: Workflows, Personas, and session actions
@@ -1897,4 +1905,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "0d1f0df31300771c15061020b3aa510281edbcdf6177a7998e2a19a442641979";
+export const COPILOT_DIGEST_HASH = "cfa38af7905dc8b6cb542dcb755069c5d4a1c49f550607519e4a6cf0caa0fe13";

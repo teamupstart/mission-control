@@ -559,3 +559,41 @@ and archived (`archived_at DESC, id DESC`) pagination. It also adds nullable
 and nullable `ensemble_runs.work_stream_id` launch context with no backfill, so existing tasks
 belong to the Default stream (`NULL`). Unlike `work_unit_id`, `work_stream_id` is mutable and
 stamps `first_task_at` once when a task joins a named stream.
+
+### Scoped workflow stage exceptions
+
+Schema version 183 adds `workflow_stage_exceptions` for run-scoped exception receipts and
+nullable `workflow_node_attempts.failure_kind` for classified execution errors. Earlier
+attempts keep a null classification and existing disabled-member records remain readable.
+
+### Spend context
+
+Schema version 186 records what each charge was for. It adds nullable `usage_ledger.effort` and
+`usage_ledger.effort_source`, nullable `usage_sources.effort` (the effort a rollout reader last
+saw, so a resumed read keeps it), and the `spend_context` table. Existing rows keep empty effort
+columns, which means the level was not recorded. When one charge bills several models, only the
+model that was asked for carries the effort, because nothing reports a level for a helper model.
+
+`spend_context` holds one row per automation run, keyed by `(role, run_id)`, the same pair as the
+run's `usage_ledger.note_key` and `window_end_ns`. `link` is `exact` when the caller stated the
+purpose and `matched` when it was worked out from workflow history. The first row written for a
+run wins, so a retried report changes nothing. `workflow_name` and `judge_name` are display names
+saved with the row, because workflow history is deleted sooner. A matched row takes the
+workflow's name as it was when matched. The row is written in the same transaction as the ledger
+rows and pruned with the last of them. `call_id` names the workflow call that made the charge,
+which is how a verdict reaches its row; the partial index `idx_spend_context_call` serves that
+lookup.
+
+Each workflow retention sweep starts with `matchPastJudgeSpend`, before it deletes any history, so a
+restart matches past runs while the history that names them still exists. The sweep runs once
+sessions have been found after a start, then hourly. Matching works through older
+`workflow:persona` runs in batches of 100. Each batch commits its rows together with the
+`spend.pastJudgeCursor` entry in `app_config`, so a restart continues where the last batch ended.
+
+### Workflow review ownership
+
+Schema version 187 records the task and work unit that own a workflow binding. For an open
+run moved by an older daemon, the migration checks the original conversation before assigning
+ownership. Ambiguous matches stay unassigned. Past events keep their unknown owners.
+Separate attachment and review rounds let a changed checkout invalidate earlier evidence
+without resetting the judge repair limit. See [session loss and review ownership](workflow-system.md#session-loss-and-review-ownership).

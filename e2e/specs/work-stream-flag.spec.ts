@@ -83,6 +83,18 @@ test("Work streams preview flag row matches View 23 Option A in Orca Dark and Or
   expect(apiOff.status).toBe(404);
   await shoot(page, "orca-light-off");
 
+  // With the flag off, Fleet hides the left rail, Dispatch omits the Work stream field, and #/work-streams is gated.
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await expect(page.getByRole("navigation", { name: "Work streams switcher" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Dispatch", exact: true }).click();
+  const offDispatch = page.getByRole("dialog", { name: "Dispatch an agent" });
+  await expect(offDispatch).toBeVisible();
+  await expect(offDispatch.getByRole("button", { name: "Work stream" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.goto(`${daemon.baseURL}/#/work-streams`);
+  await expect(page.getByRole("heading", { name: "Work streams", exact: true })).toHaveCount(0);
+  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+
   // Verify keyword searchability
   for (const query of ["cross-repo", "archive", "work streams"]) {
     await filter.fill(query);

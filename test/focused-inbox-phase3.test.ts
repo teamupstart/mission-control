@@ -353,7 +353,7 @@ test("ReplyGroupCard renders compact single ReplyCard for 1 item, and accessible
   assert.match(singleHtml, /data-dialog-default="true"[^>]*data-inbox-action="mark-read"/);
   assert.match(singleHtml, /data-inbox-action="open-conversation"/);
 
-  // Multi-reply group: Show 2 originals, Mark 2 read (NO dialogDefault, NO data-voice-kind), live region present.
+  // Multi-reply group: Show 2 originals, Mark 2 read (the card's one Cmd+Enter default, NO data-voice-kind), live region present.
   const groupHtml = renderToStaticMarkup(
     createElement(FeatureFlagsContext.Provider, { value: { enableAll: false, overrides: { [FOCUSED_INBOX_FLAG_ID]: true } } },
       createElement(ReplyGroupCard, { groupKey: voiceReplyGroupKey(r1), replies: [r1, r2], controls })),
@@ -361,7 +361,8 @@ test("ReplyGroupCard renders compact single ReplyCard for 1 item, and accessible
   assert.match(groupHtml, />Show 2 originals<\/button>/);
   assert.match(groupHtml, />Mark 2 read<\/button>/);
   assert.match(groupHtml, /aria-live="polite"/);
-  assert.doesNotMatch(groupHtml, /data-dialog-default="true"/, "multi-reply summary never binds Cmd+Enter to bulk clear");
+  assert.equal(groupHtml.match(/data-dialog-default="keep-open"/g)?.length, 1, "the multi-reply summary has exactly one Cmd+Enter default");
+  assert.match(groupHtml, /data-dialog-default="keep-open"[^>]*data-inbox-action="mark-group-read"/, "and it is Mark N read, by the operator's decision");
   assert.doesNotMatch(groupHtml, /data-voice-kind="reply"/, "multi-reply summary never exposes ambiguous singular voice target");
 
   // Deep-linked original auto-expands and promotes ONLY that original to the active ReplyCard.
@@ -372,6 +373,7 @@ test("ReplyGroupCard renders compact single ReplyCard for 1 item, and accessible
   assert.match(deepLinkedHtml, />Hide 2 originals<\/button>/);
   assert.match(deepLinkedHtml, /Reply 1 of 2/);
   assert.equal(deepLinkedHtml.match(/data-dialog-default="true"/g)?.length, 1, "only the explicitly selected original gets Cmd+Enter default");
+  assert.doesNotMatch(deepLinkedHtml, /data-dialog-default="(true|keep-open)"[^>]*data-inbox-action="mark-group-read"/, "Mark N read yields the shortcut once an original is selected");
 
   // Missing conversation history & truncation state is surfaced honestly when session is not live.
   const offlineControls: InboxReplyControls = { ...controls, liveSessionIds: new Set() };

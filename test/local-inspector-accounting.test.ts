@@ -444,10 +444,14 @@ test("Local Inspector refunds a failure before the provider is launched", { time
 
 test("Local Inspector gives a healthy review 20 minutes by default and charges it once", { timeout: 30_000 }, async t => {
   let remainingMs = 0;
+  const { setLlmSpendSink } = await import("../src/server/llm/spend.ts");
+  const spend: import("../src/shared/llm-spend.ts").LlmSpendReport[] = [];
+  const restore = setLlmSpendSink(charge => { spend.push(charge); });
+  t.after(() => { setLlmSpendSink(restore); });
   const h = await harness(t, "healthy", async launch => {
     remainingMs = launch.request.deadline - Date.now();
     await audit(launch);
-    return { verdict: clean, usage };
+    return { verdict: clean, usage, providerRunId: "thread-healthy" };
   });
   h.start();
   await waitFor(() => h.latest("inspect-again")?.state === "error", 10_000);
@@ -456,10 +460,33 @@ test("Local Inspector gives a healthy review 20 minutes by default and charges i
     firstGate: h.latest()?.state, secondGate: h.latest("inspect-again")?.error?.slice(0, 120) });
   assert.equal(outcome.status, "passed");
   assert.equal(outcome.timeoutMs, 1_200_000);
+  assert.equal(spend.length, 1);
+  assert.partialDeepStrictEqual(spend[0], { role: "inspector:review", context: {
+    workflowId: "workflow-healthy", workflowRunId: h.runId, round: 1,
+    attemptId: h.latest()!.id, conversationKey: "note-healthy",
+  } });
   assert.ok(remainingMs > 1_170_000 && remainingMs <= 1_200_000, `Provider received ${remainingMs} ms`);
   assert.equal(h.spent(), 1);
   assert.equal(h.providerCalls, 1);
   assert.match(h.latest("inspect-again")?.error ?? "", /allowance is exhausted \(1\/1\)/);
+});
+
+test("Local Inspector keeps review history across checkout repairs but drops it on reattachment", async t => {
+  const h = await harness(t, "attachment", async launch => {
+    await audit(launch);
+    return { verdict: clean, usage };
+  });
+  h.start();
+  await h.blocked();
+  const history = (minimumRound = 0) =>
+    h.store.listCheckAttemptsWithExecutionClaim(h.runId, "inspect", "inspector", minimumRound).map(attempt => attempt.id);
+  assert.equal(h.spent(), 1);
+  h.store.beginFreshReview(h.runId, 2, "checkout");
+  assert.equal(h.spent(), 0);
+  assert.deepEqual(history(), [h.latest()!.id], "the next reviewer can check earlier findings");
+  assert.deepEqual(history(2), [], "the new checkout cannot reuse the prior execution");
+  h.store.beginFreshReview(h.runId, 3, "reattach");
+  assert.deepEqual(history(), [], "another attachment starts with no Inspector history");
 });
 
 test("Local Inspector interrupted after the provider returned stays charged across restart", { timeout: 30_000 }, async t => {

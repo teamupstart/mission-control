@@ -54,8 +54,6 @@ test("Dry run says nothing was removed, and an unrun sweep says when the first r
   const dry = render(view({ mode: "dry-run", last: { ...last, mode: "dry-run" } }));
   assert.match(dry, /Dry run: nothing was removed\): would reclaim <strong>3<\/strong>/);
   assert.match(dry, /moving and settling nothing\./);
-  assert.match(dry, /No: task worktree retention keeps returning finished tasks.{1,8}checkouts on its own window in every mode/);
-  assert.match(dry, /<option value="no" selected="">No, leave it running<\/option>/);
   assert.match(dry, /aria-label="What the last sweep would reclaim"/);
   const never = render(view({ last: null, held: [], heldTotal: { count: 0, bytes: 0 } }));
   assert.match(never, /No sweep has run yet\./);
@@ -73,15 +71,6 @@ test("a holding area larger than one page offers the rest instead of hiding it",
   assert.match(html, /Load the next older held entries, up to 50/, "the control carries its hover description");
   const one = render(view());
   assert.doesNotMatch(one, /Show \d+ more/, "a holding area that fits shows no Show more");
-});
-
-test("an unanswered retention question says so, and can only be left unanswered while the mode is On", () => {
-  const unanswered = render(view({ pauseRetention: null }));
-  assert.match(unanswered, /Not answered yet\. You are asked when you first choose Dry run or Off/);
-  assert.match(unanswered, /<option value="" selected="">Not answered yet<\/option>/);
-  const answered = render(view({ mode: "dry-run", pauseRetention: true }));
-  assert.match(answered, /<option value="" disabled="">Not answered yet<\/option>/, "an answer in force cannot be withdrawn outside On");
-  assert.match(answered, /Yes: in Dry run and Off, task worktree retention holds its returns/);
 });
 
 test("Run now is offered only while the sweep may run", () => {

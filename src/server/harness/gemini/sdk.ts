@@ -67,6 +67,7 @@ import { isPromptOverflow } from "../../llm/provider-failure.ts";
 import { providerOverflowFigures, turnOverflowMessage } from "@shared/context-fit.ts";
 import { CompactionCompletion, type CompactionResult } from "../compaction.ts";
 import type { StandingInstructionsMechanism } from "@shared/standing-instructions.ts";
+import { agyMcpCall } from "../../llm/gemini-agy-acp-helpers.ts";
 import { agyTranscriptPath } from "./transcript.ts";
 
 // Gemini, driven EMBEDDED - the Antigravity CLI's `agy acp --disable-telemetry` over the Agent
@@ -134,8 +135,7 @@ const MODE_REPORT_TIMEOUT_MS = 1000;
 /** The client we identify as on the wire. */
 export const GEMINI_CLIENT_INFO = { name: "mission-control", title: "Mission Control", version: "1" };
 
-/** agy's own tool for calling a client-provided MCP tool (spike answer 19). */
-const AGY_MCP_TOOL = "call_mcp_tool";
+export { agyMcpCall };
 
 /** Image types agy accepts inline, mapped from the upload's extension. */
 const IMAGE_MEDIA_TYPES: Readonly<Record<string, string>> = {
@@ -286,17 +286,6 @@ const ASK_HEADINGS: Readonly<Record<AcpToolKind, string>> = {
   switch_mode: "Gemini wants to change its approval mode.",
   other: "Gemini wants to use a tool.",
 };
-
-/** The MCP server and tool an agy `call_mcp_tool` call names, or null for any other call. */
-export function agyMcpCall(call: Pick<AcpToolCall, "name" | "args" | "rawInput" | "title">): { server: string; tool: string } | null {
-  const args = (call.args && typeof call.args === "object" ? call.args : null)
-    ?? (call.rawInput && typeof call.rawInput === "object" && !Array.isArray(call.rawInput) ? call.rawInput as Record<string, unknown> : null);
-  const named = call.name === AGY_MCP_TOOL || /^MCP Tool\b/.test(call.title ?? "");
-  if (!named || !args) return null;
-  const server = typeof args.ServerName === "string" ? args.ServerName : "";
-  const tool = typeof args.ToolName === "string" ? args.ToolName : "";
-  return server && tool ? { server, tool } : null;
-}
 
 /** What a human is being asked to approve, in the words agy's own prompt would use. */
 export function permissionPrompt(call: AcpToolCall, reviewNotice?: string): string {

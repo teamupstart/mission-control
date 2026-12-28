@@ -4,11 +4,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
 import { WORKFLOW_DECISION_RECORDING_FLAG } from "../../src/shared/feature-flag-registry.ts";
+import { WORKFLOW_DECISION_CHANNEL_UNAVAILABLE } from "../../src/shared/session-control-authorization.ts";
 import { _electron as electron } from "playwright";
 import { test, expect } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { api, dispatch } from "../fixtures/session-control.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { storedDecisionVerified } from "../fixtures/desktop-decision-bridge.ts";
 
 test("a trusted desktop click records the exact workflow decision once", async ({ daemon }) => {
   test.skip(process.platform !== "darwin", "the sandboxed desktop fixture requires the macOS GUI");
@@ -33,6 +35,9 @@ test("a trusted desktop click records the exact workflow decision once", async (
       const response = await fetch(`${daemon.baseURL}/api/health`).catch(() => null);
       return response?.ok ? (await response.json()).pid : null;
     }).toBe(daemonPid);
+    // A daemon the app started has the private channel, so it says so and the dashboard does not
+    // warn that an answer goes to the session only.
+    expect((await (await fetch(`${daemon.baseURL}/api/health`)).json()).workflowDecisionChannel).toBe(true);
     const session = await dispatch(daemon, "Hand-back verification");
     const reviewer = await api(daemon, "/api/personas", {
       name: "Hand-back reviewer", guidanceMarkdown: "# Review\n\nE2E_FAIL_VERDICT",
@@ -127,8 +132,12 @@ test("a trusted desktop click records the exact workflow decision once", async (
     }).toPass({ timeout: 30_000 });
     const answerField = inbox.getByPlaceholder("Your answer…");
     await answerField.fill(response);
+    await expect(inbox.getByText("not recorded as a workflow decision")).toHaveCount(0);
     await answerField.press("Meta+Enter");
     await expect(answerField).toBeHidden();
+    // Accepted by the daemon after the shell confirmed the click, and recorded as a verified decision.
+    expect(await api(daemon, `/api/reviews/${id}`)).toMatchObject({ status: "answered", response });
+    expect(storedDecisionVerified(daemon, id)).toBe(true);
     const answers = await api(daemon, `/api/sessions/${encodeURIComponent(session.id)}/workflow-input-decisions`);
     expect(answers).toEqual(expect.arrayContaining([expect.objectContaining({ reviewId: id, answer: response })]));
 
@@ -143,7 +152,7 @@ test("a trusted desktop click records the exact workflow decision once", async (
     const resolveUrl = `${daemon.baseURL}/api/reviews/${unverifiedId}/resolve`;
     const refuseVerification = () => page.route(resolveUrl, route => route.fulfill({ status: 409, json: {
       code: "workflow_decision_channel_unavailable",
-      error: "This daemon cannot verify a workflow decision. You can still send the answer to the session.",
+      error: WORKFLOW_DECISION_CHANNEL_UNAVAILABLE,
     } }), { times: 1 });
     await refuseVerification();
     await expect(async () => {

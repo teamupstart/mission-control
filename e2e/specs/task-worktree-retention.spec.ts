@@ -201,9 +201,9 @@ test("an edited checkout postpones automatic cleanup and is reclaimed once publi
   // The stored window, not the 7-day default, sets the seeded deadline.
   await expect(days).toHaveValue("30");
   expect(seeded.cleanupDueAt).toBe(seeded.unownedSince! + 30 * DAY_MS);
-  await expect(retention).toContainText("unpushed commits");
+  await expect(days).toHaveAccessibleDescription(/rechecks ownership, Git activity and process use/);
   await expect(retention).toContainText("Lengthening recomputes unclaimed deadlines but keeps a later grace deadline unchanged.");
-  await expect(retention).toContainText("allowed: 1–90 days");
+  await expect(retention).toContainText("Allowed: 1-90 days");
   await days.fill("0");
   await expect(retention.getByRole("button", { name: "Save retention" })).toBeDisabled();
   await days.fill("1.5");
@@ -412,7 +412,7 @@ test("a retention window under seven days can be saved and is read back", async 
   await dashboard.reload();
   await expect(days).toHaveValue("3");
   await expect(save).toBeDisabled();
-  await expect(retention).toContainText("allowed: 1–90 days");
+  await expect(retention).toContainText("Allowed: 1-90 days");
   if (process.env.MC_E2E_EVIDENCE === "1") {
     mkdirSync(EVIDENCE, { recursive: true });
     await retention.scrollIntoViewIfNeeded();

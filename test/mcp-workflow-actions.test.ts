@@ -1,4 +1,5 @@
 // Exercise the agent-facing stdio protocol through HTTP to the real workflow owner and SQLite.
+import { replaceFixtureAddress, shareWorkflowUnit } from "./helpers/workflow-ownership.ts";
 import assert from "node:assert/strict";
 import { after, test, type TestContext } from "node:test";
 import { readFileSync, rmSync, writeFileSync, existsSync, realpathSync } from "node:fs";
@@ -39,7 +40,7 @@ process.env.MISSION_PORT = String(port);
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 applyFeatureFlagIntent({ kind: "flag", id: PULL_REQUEST_WRITING_FLAG_ID, enabled: false });
-const { Registry } = await import("../src/server/registry.ts");
+const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
@@ -57,7 +58,7 @@ const { maintainScoutSessionCredentials } = await import("../src/server/scouts/s
 const { sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
 const { sessionScoutCredentialPath, sessionScoutCredentialDirectory } = await import("../src/shared/harness-runtime.mjs");
 after(() => rmSync(sessionScoutCredentialDirectory(), { recursive: true, force: true }));
-const { closeDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 after(() => {
   closeDb();
   rmSync(home, { recursive: true, force: true });
@@ -117,8 +118,9 @@ async function fixture(
   function seed(ownerSessionId?: string, sessionRepoRoot: string | null = "/repo") {
     const key = randomUUID();
     const version = store.getWorkflowVersionById(BUILTIN_WORKFLOWS[0]!.definition.currentVersionId!)!;
+    const owner = ownerSessionId ? registry.getSession(ownerSessionId) : undefined;
     const binding = store.insertBinding({ id: `binding-${key}`, workflowVersionId: version.id,
-      noteKey: ownerSessionId === caller.id ? caller.agentSessionId! : key,
+      noteKey: owner ? noteKeyFor(owner) : key,
       sessionId: ownerSessionId ?? key, sessionAgent: "claude", sessionName: "MCP test", sessionCwd: "/repo",
       sessionRepoRoot, repoRoot: `/repo/${key}`, triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 1, now: Date.now() });
     const { run, submission } = store.createInitialSubmission({ id: key, binding, intent: FIXTURE_RUN_INTENT,
@@ -981,7 +983,7 @@ test("MCP self-control covers bindings, submissions, deliveries and session targ
   // A binding move cannot turn a packet addressed to another conversation into a self action.
   await f.act("cancel", { runId: own.run.id });
   f.store.updateBinding(ownBinding.id, { state: "archived" });
-  f.store.reattachBinding(otherBinding.id, { noteKey: ownBinding.noteKey, sessionId: f.caller.id,
+  replaceFixtureAddress(f.store, otherBinding.id, { noteKey: ownBinding.noteKey, sessionId: f.caller.id,
     sessionAgent: "claude", sessionName: f.caller.name, sessionCwd: home, sessionRepoRoot: null });
   await f.act("resolve-delivery", { deliveryId: foreign.id }, { resolution: "mark_delivered" }, /Control other sessions/i);
   await f.act("start-review", { sessionId: otherBinding.sessionId! }, {}, /Control other sessions/i);
@@ -990,7 +992,7 @@ test("MCP self-control covers bindings, submissions, deliveries and session targ
   assert.equal(f.store.getBinding(review.run.bindingId)?.sessionId, f.caller.id);
 });
 
-test("every dashboard action denies unowned targets without delegation and retains its payload with delegation", async (t) => {
+test("dashboard actions check delegation and keep scoped exceptions operator-only", async (t) => {
   const f = await fixture(t);
   overrideFeatureFlag(t, WORKFLOW_INBOX_CARDS_FLAG_ID, true);
   const parameters = { requestId: "action-intent" };
@@ -1038,7 +1040,19 @@ test("every dashboard action denies unowned targets without delegation and retai
     assert.equal(workflowActionPath(WorkflowActionRequestSchema.parse({ action, ...target, parameters: body })), path);
     paths.add(path.replace("missing", ":id"));
   }
-  // Adding a dashboard runtime action must not silently leave the MCP behind.
+  const skipRequest = {
+    action: "skip-stage", runId: "missing",
+    parameters: { ...parameters, nodeId: "reviewer", failedAttemptId: "attempt", expectedRevision: 1,
+      expectedStopKey: "stop", expectedRound: 1, expectedDisabledNodeIds: [], grant: 0 },
+  };
+  f.registry.setSessionControlEnabled(f.caller.id, false);
+  await f.call("trigger_workflow_action", { request: skipRequest }, /Control other sessions/i);
+  f.registry.setSessionControlEnabled(f.caller.id, true);
+  await f.call("trigger_workflow_action", { request: skipRequest }, /Choose the scoped exception in the Inbox/);
+  assert.deepEqual(f.requests.at(-1)?.body, { request: skipRequest });
+  paths.add(workflowActionPath(WorkflowActionRequestSchema.parse(skipRequest)).replace("missing", ":id"));
+
+  // Adding a dashboard runtime action must also cover its MCP behavior.
   for (const [, path] of WORKFLOW_ACTION_ROUTES.filter(([, path]) => /^\/api\/workflow-(runs|deliveries)\//.test(path))) {
     assert.ok(paths.has(path), `MCP covers ${path}`);
   }
@@ -1198,7 +1212,12 @@ test("MCP submits and repeats bindings, reattaches them, and starts a session re
 
   f.store.orphanBinding(binding.id, "session_disappeared");
   const sessionId = f.session();
+  await f.act("reattach", { bindingId: binding.id }, { sessionId }, /same unfinished task or work unit/);
+  assert.equal(f.store.getBinding(binding.id)?.state, "orphaned");
+  shareWorkflowUnit(f.store, binding.id, sessionId);
   const attached = await f.act("reattach", { bindingId: binding.id }, { sessionId });
+  const change = f.store.listEvents(again.run.id).find(event => event.kind === "binding_reattached");
+  assert.partialDeepStrictEqual(change?.payload, { surface: "mcp", priorSessionId: binding.sessionId, sessionId });
   assert.equal(attached.sessionId, sessionId);
   assert.equal(f.store.getBinding(binding.id)?.state, "active");
   assert.equal(f.store.getBinding(binding.id)?.sessionId, sessionId);
@@ -1331,6 +1350,49 @@ test("MCP retries readiness with new proof, overrides gaps, and recovers failed 
   assert.equal(f.control.captures, captures, "mapping recovery reuses immutable evidence without live recapture");
 });
 
+test("get_workflow_run gives a read-only inspector redacted stage evidence without recovery authority", async t => {
+  const f = await fixture(t);
+  // One override restores the full flag configuration after this test.
+  overrideFeatureFlag(t, WORKFLOW_INBOX_CARDS_FLAG_ID, true);
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: "workflow-inbox-stage-ledger", enabled: true }).ok);
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_SESSION_RECOVERY_FLAG_ID, enabled: true }).ok);
+  const owner = f.registry.registerSdkSession({ id: `sdk:stage-ledger-owner-${randomUUID()}`,
+    agent: "claude", name: "Review owner", cwd: home, gitRoot: home, repoRoot: home, agentSessionId: `native-${randomUUID()}` });
+  const { run, version } = f.seed(owner.id);
+  const submission = f.store.latestSubmission(run.id)!;
+  const reviewer = version.graph.nodes.find(node => node.kind === "persona");
+  assert.ok(reviewer);
+  const attemptId = randomUUID();
+  f.store.insertAttempt({ id: attemptId, submissionId: submission.id, nodeId: reviewer.id, attempt: 1,
+    state: "running", persona: reviewer.persona, inputFingerprint: "fixture", now: Date.now() });
+  f.store.finishAttempt(attemptId, { state: "error", failureKind: "judge_provider",
+    error: "Provider unavailable. token=fixture-secret from /private/fixture/reviewer.log" });
+  f.store.setSubmissionState(submission.id, "failed");
+  f.store.setRunState(run.id, "blocked", "infrastructure_error", { nodeId: reviewer.id, failedAttemptId: attemptId });
+  assert.ok(f.workflows.setPersonaDirective(run.id, {
+    nodeId: reviewer.id, requestId: "publish-inspection-fixture", feedback: "Keep reviewing the original change.",
+  }).ok);
+
+  const controlled = await f.call("get_workflow_run", { runId: run.id });
+  assert.ok(controlled.stageLedger);
+  const offered = controlled.attentionMoves?.find((move: { request: unknown }) => move.request);
+  assert.ok(offered);
+  f.registry.setSessionControlEnabled(f.caller.id, false);
+  f.registry.setSessionControlEnabled(f.caller.id, true, "read");
+  const viewed = await f.call("get_workflow_run", { runId: run.id });
+  assert.equal(viewed.run.id, run.id);
+  assert.deepEqual(viewed.stageLedger, controlled.stageLedger);
+  const text = JSON.stringify(viewed.stageLedger);
+  assert.match(text, /Provider unavailable/);
+  assert.match(text, /token=\[redacted\] from \[path\]/);
+  assert.doesNotMatch(text, /fixture-secret|private\/fixture/);
+  assert.equal("recoveryChoices" in viewed, false);
+  assert.equal("attentionMoves" in viewed, false);
+  await f.call("trigger_workflow_action", { request: offered.request }, /Control other sessions/i);
+  f.registry.setSessionControlEnabled(f.caller.id, false, "read");
+  await f.call("get_workflow_run", { runId: run.id }, /Control other sessions/i);
+});
+
 test("get_workflow_run returns recovery choices only with the preview flag on, for runs the caller may read", async (t) => {
   const f = await fixture(t);
   const own = f.seed(f.caller.id);
@@ -1378,6 +1440,73 @@ test("get_workflow_run returns recovery choices only with the preview flag on, f
   f.registry.setSessionControlEnabled(f.caller.id, false);
   await f.call("get_workflow_run", { runId: other.run.id }, /Control other sessions|session control/i);
   await f.call("trigger_workflow_action", { request: { ...request, runId: other.run.id } }, /Control other sessions|session control/i);
+});
+
+test("MCP offers and executes Resubmit when attempt creation rolls back without a failed attempt", async t => {
+  overrideFeatureFlag(t, WORKFLOW_SESSION_RECOVERY_FLAG_ID, true);
+  overrideFeatureFlag(t, WORKFLOW_INBOX_CARDS_FLAG_ID, true);
+  const f = await runtimeFixture(t);
+  const { run, submission } = f.seedRun(f.bind({ kind: "none" }, f.caller.id));
+  const db = openDb();
+  db.exec(`CREATE TEMP TRIGGER break_reviewer AFTER INSERT ON workflow_node_attempts
+    WHEN NEW.node_id = 'reviewer'
+    BEGIN UPDATE workflow_node_attempts SET check_evidence_json = '{' WHERE id = NEW.id; END`);
+  try {
+    f.workflows.engine.activateSubmission(submission.id);
+  } finally {
+    db.exec("DROP TRIGGER break_reviewer");
+  }
+  const detail = await f.call("get_workflow_run", { runId: run.id });
+  assert.equal(detail.run.status, "blocked");
+  assert.equal(detail.run.currentPhase, "infrastructure_error");
+  assert.match(detail.run.gateState.error, /workflow_node_attempts row .+: check_evidence_json is not valid JSON/);
+  assert.equal(detail.summary.attention.need, "hard");
+  assert.equal(f.store.latestAttemptForNode(submission.id, "reviewer"), null);
+  assert.deepEqual(detail.summary.recovery.operations, ["cancel", "resubmit"]);
+  const { request } = detail.recoveryChoices.choices[0];
+  assert.equal(request.action, "resubmit");
+  assert.equal(request.parameters.expectedSubmissionId, submission.id);
+  const fresh = await f.call("trigger_workflow_action", { request });
+  assert.equal(fresh.submission.round, submission.round + 1);
+  assert.equal(f.store.latestAttemptForNode(fresh.submission.id, "reviewer")?.state, "queued");
+});
+
+test("MCP can run the advertised resubmit without uploading images", async (t) => {
+  overrideFeatureFlag(t, WORKFLOW_SESSION_RECOVERY_FLAG_ID, true);
+  const cards = overrideFeatureFlag(t, WORKFLOW_INBOX_CARDS_FLAG_ID, false);
+  const f = await runtimeFixture(t);
+
+  for (const delegated of [false, true]) {
+    cards(delegated);
+    f.registry.setSessionControlEnabled(f.caller.id, delegated);
+    const binding = f.bind({ kind: "none" }, delegated ? f.session() : f.caller.id);
+    const { run, submission } = f.seedRun(binding);
+    f.store.setSubmissionState(submission.id, "failed");
+    f.store.setRunState(run.id, "blocked", "command_action_required", null);
+
+    const detail = await f.call("get_workflow_run", { runId: run.id });
+    const choice = detail.recoveryChoices.choices[0];
+    assert.equal(choice.confirmation.captureEvidence, true);
+    assert.equal(choice.mode, "session");
+    const { request } = choice;
+    assert.deepEqual(request, {
+      action: "resubmit", runId: run.id,
+      parameters: {
+        requestId: request.parameters.requestId,
+        resubmitUnchanged: true,
+        expectedSubmissionId: submission.id,
+      },
+    });
+
+    const restarted = await f.call("trigger_workflow_action", { request });
+    assert.equal(restarted.submission.round, submission.round + 1);
+    assert.equal(f.store.latestSubmission(run.id)?.id, restarted.submission.id);
+    assert.equal(f.store.getRun(run.id)?.status, "running");
+    assert.deepEqual(f.store.listSubmissionImages(restarted.submission.id), []);
+    const replay = await f.call("trigger_workflow_action", { request });
+    assert.equal(replay.idempotent, true);
+    assert.equal(replay.submission.id, restarted.submission.id);
+  }
 });
 
 test("an oversized stopped run keeps its recovery choices in the too-large fallback, only with the flag on", async (t) => {
@@ -1428,7 +1557,9 @@ test("MCP cancel-and-publish checks the preview, ownership, stale offers and sig
 });
 
 test("valid-state scenarios successfully execute every advertised MCP workflow action", () => {
-  assert.deepEqual([...successfulActions].sort(), WorkflowActionRequestSchema.options.map((option) => option.shape.action.value).sort());
+  const sessionActions = WorkflowActionRequestSchema.options.map((option) => option.shape.action.value)
+    .filter((action) => action !== "skip-stage");
+  assert.deepEqual([...successfulActions].sort(), sessionActions.sort());
 });
 
 test("MCP retrieves complete normalized findings independently of a clipped raw stream",async(t)=>{

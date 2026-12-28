@@ -47,7 +47,7 @@ import type { ReportEntryControls, ReportPublishState } from "../lib/sessionRepo
 import { SessionControlRequestCard } from "./SessionControlRequestCard.tsx";
 import { activePaneDialog } from "@shared/session.ts";
 import { PaneDialogPrompt } from "./PaneDialogPrompt.tsx";
-import { InboxSplitView } from "./InboxSplitView.tsx";
+import { InboxSplitView, type BeginInboxSubmission } from "./InboxSplitView.tsx";
 import {
   inboxItemLabel,
   type InboxOpen,
@@ -63,6 +63,7 @@ import {
 import { WorkflowRunCard } from "./WorkflowRunCard.tsx";
 import { StuckCard } from "./StuckCard.tsx";
 import { LaunchFailureInboxCard } from "./LaunchFailures.tsx";
+import { WorkflowNeedIcon } from "./WorkflowNeed.tsx";
 import { WorktreeCleanupInboxCard } from "./WorktreeCleanupInboxCard.tsx";
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
 import { fullTaskTitle } from "@shared/title.ts";
@@ -321,7 +322,7 @@ export function AttentionInbox({
       next.delete(report.id);
       return next;
     });
-    void reports.onMarkRead(report).then((error) => {
+    return reports.onMarkRead(report).then((error) => {
       if (error) setReadRefused((current) => new Map(current).set(report.id, error));
     });
   };
@@ -470,7 +471,7 @@ export function AttentionInbox({
   );
   // One row's card and its refused dismissal, drawn in the pane for the selected entry, narrowed
   // to its one question or report.
-  const itemNode = (item: AttentionItem) => (
+  const itemNode = (item: AttentionItem, beginSubmission: BeginInboxSubmission) => (
     <>
       <InboxItem
         item={item}
@@ -490,6 +491,7 @@ export function AttentionInbox({
         onOpenPipelineCommission={(commissionId) => leave(() => onOpenPipelineCommission(commissionId))()}
         onShowLaunchFailure={onShowLaunchFailure && ((taskId) => leave(() => onShowLaunchFailure(taskId))())}
         onOpenRun={(runId) => leave(() => onOpenRun(runId))()}
+        beginSubmission={beginSubmission}
         onComplete={onComplete && ((sessionId) => leave(() => onComplete(sessionId))())}
         onReplyBox={onReplyBox}
         files={files}
@@ -736,8 +738,8 @@ export function AttentionInbox({
         held={held}
         openReportId={reports.openReportId}
         onToggleReport={reports.onToggle}
-        renderEntry={(entry) => {
-          if (entry.type === "item") return itemNode(entry.item);
+        renderEntry={(entry, beginSubmission) => {
+          if (entry.type === "item") return itemNode(entry.item, beginSubmission);
           if (entry.type === "snoozed") return <SnoozedInboxRow review={entry.snoozed.review} session={entry.snoozed.session} />;
           if (entry.type === "snoozedReminder") return <SnoozedReminderInboxRow row={entry.reminder} onShowNow={(entry.reminder.kind === "workflow_run" ? workflowRules : rules)?.onShowNow} />;
           return (
@@ -784,13 +786,19 @@ function splitHeading(entry: InboxSplitEntry): string {
       return SECTION_TITLES.launch_failure;
     case "answer":
       if (entry.type === "item" && entry.item.kind === "session_dialog" && entry.item.policy === "permission") return "Permission requests";
+      // The fold already lists stalled runs last, so this names the split without moving a row.
+      if (entry.type === "item" && entry.item.kind === "workflow_run")
+        return `${SECTION_TITLES.workflow_run} · ${entry.item.attention.need === "stall" ? "Stalled" : "Needs you"}`;
       return entry.type === "item" ? SECTION_TITLES[entry.item.kind] : "";
   }
 }
 
 /** Who a list row is about, by the same naming rule as the pane's header. */
 function SplitSubject({ entry }: { entry: InboxSplitEntry }): React.JSX.Element {
-  if (entry.type === "item") return <ItemSubject item={entry.item} />;
+  if (entry.type === "item") return <>
+    {entry.item.kind === "workflow_run" && <WorkflowNeedIcon need={entry.item.attention.need} labelled />}
+    <ItemSubject item={entry.item} />
+  </>;
   if (entry.type === "snoozed") return <SessionSubject session={entry.snoozed.session} />;
   if (entry.type === "snoozedReminder") return <SessionSubject session={entry.reminder.session} />;
   return <PinnedSubject report={entry.report} />;
@@ -1006,6 +1014,7 @@ function InboxItem({
   onOpenPipelineCommission,
   onShowLaunchFailure,
   onOpenRun,
+  beginSubmission,
   onComplete,
   onDismiss,
   onDismissCases,
@@ -1034,6 +1043,7 @@ function InboxItem({
   onOpenPipelineCommission: (commissionId: string) => void;
   onShowLaunchFailure?: (taskId: string) => void;
   onOpenRun: (runId: string) => void;
+  beginSubmission: BeginInboxSubmission;
   onComplete?: (sessionId: string) => void;
   /** Dismiss this row, for a card that draws its own Dismiss from the action registry. */
   onDismiss: () => void;
@@ -1061,7 +1071,7 @@ function InboxItem({
       );
     case "workflow_run":
       return <WorkflowRunCard key={item.attention.stopKey} item={item} subject={subject} onOpenRun={onOpenRun}
-        onLeave={onLeave} onDismiss={onDismiss} rules={rules} />;
+        onLeave={onLeave} onDismiss={onDismiss} rules={rules} beginSubmission={beginSubmission} />;
     case "session_stuck":
       // Draws its own Dismiss, like every other control on it, from the action registry.
       return (
@@ -1108,8 +1118,8 @@ function InboxItem({
             facts={[kind, `${item.summary.strategyLabel} · ${ensembleStageWord(item.summary)}`, <EnsembleProgressDots key="progress" summary={item.summary} />]}
             actions={
               <>
-                <Tooltip label="Open this run's decision dossier - what was at stake, every candidate side by side, and the decision">
-                  <button className="btn btn-primary" onClick={() => onOpenEnsemble(item.runId)}>
+                <Tooltip label="Open this run's decision dossier - what was at stake, every candidate side by side, and the decision (Cmd+Enter)">
+                  <button className="btn btn-primary" data-dialog-default onClick={() => onOpenEnsemble(item.runId)}>
                     Open dossier
                   </button>
                 </Tooltip>

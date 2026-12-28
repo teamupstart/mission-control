@@ -1,3 +1,4 @@
+import { sessionSpendContext, type LlmSpendContext } from "@shared/llm-spend.ts";
 import "../service-bundle-watch.ts";
 import { isActiveTask } from "@shared/task-status.ts";
 import {
@@ -38,10 +39,12 @@ import type {
   WorkItem,
 } from "@shared/types.ts";
 import { shipRecoveryMarker } from "@shared/ship-recovery.ts";
+import type { ProviderModelCatalogIds } from "@shared/model.ts";
 import { activePaneDialog, reportBucket, settledIdle } from "@shared/session.ts";
 import {
   ForemanClient,
   WrapupAnswerError,
+  describeWrapupWriteFailure,
   foremanClaudeTransportFallback,
   foremanCodexTransportFallback,
   foremanGeminiTransportFallback,
@@ -283,7 +286,7 @@ function observeModel<T>(
 ): Promise<T> {
   const runner = roleRunnerIds[role];
   return workerHealth.observe({
-    operation, runner, model: resolveForemanModel(role, cfg, process.env, runner, codexModelIds).id, session,
+    operation, runner, model: resolveForemanModel(role, cfg, process.env, runner, providerModelIds).id, session,
   }, run);
 }
 /** Per-session cooldown so a flapping marker can't trigger back-to-back reviews. */
@@ -523,7 +526,7 @@ async function main(): Promise<void> {
     // Before the role resolution below, which walks past any provider missing from it.
     if (llmSelection) {
       availableRunners = llmSelection.availableRunners;
-      codexModelIds = llmSelection.codexModelIds;
+      providerModelIds = llmSelection.providerModelIds;
     }
     // PER ROLE. The app-wide rung is whatever the daemon last told us; the two above it -
     // the role's own provider and Foreman's group-level one - are read straight off the
@@ -542,7 +545,7 @@ async function main(): Promise<void> {
     ) as Record<ForemanModelRole, LlmRunnerId>;
     for (const role of FOREMAN_MODEL_ROLES) {
       const runner = roleRunnerIds[role];
-      const model = resolveForemanModel(role, cfg, process.env, runner, codexModelIds).id;
+      const model = resolveForemanModel(role, cfg, process.env, runner, providerModelIds).id;
       workerHealth.useModel(role, runner, model);
       if (role === "review") workerHealth.useModel("ship-recovery", runner, model);
     }
@@ -791,7 +794,7 @@ async function syncBacklogPlanner(
   cfg: ForemanConfig,
   runner: LlmRunnerId,
 ): Promise<void> {
-  const identity = { runner, model: backlogModel(cfg, runner, codexModelIds) };
+  const identity = { runner, model: backlogModel(cfg, runner, providerModelIds) };
   const changed = backlogPlanner.setIdentity(identity);
   if (changed === "changed") {
     lastBacklogNote = "";
@@ -1528,7 +1531,7 @@ async function fileIntentMismatchCard(
     reason,
     gaps,
     transcript,
-  }, ...roleModelOptions(cfg, "review")));
+  }, ...roleModelOptions(cfg, "review", session)));
   if (drafted.kind === "failed") {
     log(`${session.name}: could not draft a replacement intent (${drafted.reason}); with no new wording to offer, the daemon files no card`);
   }
@@ -1749,7 +1752,7 @@ async function runShipShepherd(
               artifactAggregateBlocked: candidate.artifactAggregateBlocked,
               idleMinutes: (Date.now() - (session.lastActivity ?? session.firstSeen)) / 60_000,
               priorRecoverySummary: queue?.promptedRecovery?.payloadSummary ?? null,
-            }, ...roleModelOptions(cfg, "review")), "ship-recovery");
+            }, ...roleModelOptions(cfg, "review", session)), "ship-recovery");
             if (reviewed.kind === "failed") {
               reviewFailure = reviewed.reason;
             } else if (reviewed.verdict.action === "escalate") {
@@ -2947,7 +2950,7 @@ export async function processPromptedWrapup(
     // out of date, and told when the operator confirmed this version. With it off, neither key is
     // passed and the prompt is exactly today's.
     ...(intentReview ? { intentReview: true, ...(operatorConfirmed ? { operatorConfirmed } : {}) } : {}),
-  }, ...roleModelOptions(cfg, "verify"))), () => client.planPublicationContext(session.id));
+  }, ...roleModelOptions(cfg, "verify", session))), () => client.planPublicationContext(session.id));
   if (!result) {
     log(`${session.name}: prompted wrap-up held - plan publication ownership changed during verification`);
     return false;
@@ -3272,12 +3275,17 @@ export async function processPromptedWrapup(
     // above is the recovery, and this must not throw over the top of an injection failure
     // the caller is already reporting.
     log(`${session.name}: could not send the prompted wrap-up (${String(err)}) - asking instead`);
-    await client.markWrapupAsked(current.session.id, { clearAnswer: true }).catch(() => {});
+    // A lost response can hide a committed ask. Replaying it could clear a newer answer.
+    await client.markWrapupAsked(current.session.id, { clearAnswer: true }).catch((error: unknown) => {
+      log(`direct handoff recovery ask failed (${describeWrapupWriteFailure(error)})`);
+    });
     await client.markPromptedHandoffUndelivered(
       current.session.id,
       current.candidate.logicalKey,
       current.candidate.generation,
-    );
+    ).catch((error: unknown) => {
+      log(`direct handoff correction failed (${describeWrapupWriteFailure(error)})`);
+    });
     return true;
   }
 
@@ -3499,7 +3507,7 @@ async function runVerify(
     standardsTruncated: standards.truncated,
     instructions,
     priorGaps: item.gaps,
-  }, ...roleModelOptions(cfg, "verify")));
+  }, ...roleModelOptions(cfg, "verify", session)));
 
   if (result.kind === "failed") {
     return void (await failVerify(client, session, item, qcfg, result.reason));
@@ -4005,7 +4013,7 @@ async function fullReview(
   };
 
   const result = await observeModel("review", cfg, session,
-    async () => reviewSession(input, ...roleModelOptions(cfg, "review")));
+    async () => reviewSession(input, ...roleModelOptions(cfg, "review", session)));
   if (result.kind === "failed") {
     // A transient reviewer failure (spawn/timeout/parse-miss) must NOT stamp the
     // marker, or the idempotency check would abandon this prompt forever after a
@@ -4083,10 +4091,13 @@ function roleEffort(
   return resolveLlmEffort(runner, model, cfg.efforts?.[role]).level ?? undefined;
 }
 
-function roleModelOptions(cfg: ForemanConfig, role: ForemanModelRole): [string, LlmRunnerId, ThinkingLevel?] {
+/** How a role's call runs, and the session its spend is recorded against. */
+function roleModelOptions(
+  cfg: ForemanConfig, role: ForemanModelRole, session: Session,
+): [string, LlmRunnerId, ThinkingLevel | undefined, LlmSpendContext] {
   const runner = roleRunnerIds[role];
-  const model = resolveForemanModel(role, cfg, process.env, runner, codexModelIds).id;
-  return [model, runner, roleEffort(cfg, role, runner, model)];
+  const model = resolveForemanModel(role, cfg, process.env, runner, providerModelIds).id;
+  return [model, runner, roleEffort(cfg, role, runner, model), sessionSpendContext(session)];
 }
 
 /**
@@ -4116,7 +4127,7 @@ let geminiTransport: GeminiTransport = foremanGeminiTransportFallback();
  * the daemon has answered, a preview provider is not assumed to be on.
  */
 let availableRunners: LlmRunnerId[] = visibleLlmRunners(false);
-let codexModelIds: readonly string[] | undefined;
+let providerModelIds: ProviderModelCatalogIds | undefined;
 
 /**
  * Adapt the daemon client to the cheap tier's read-only dependency surface.
@@ -4128,7 +4139,7 @@ let codexModelIds: readonly string[] | undefined;
 function triageDeps(client: ForemanClient, cfg: ForemanConfig, session: Session): TriageDeps {
   const runner = roleRunnerIds.triage;
   const context = { operation: "triage" as const, runner,
-    model: resolveForemanModel("triage", cfg, process.env, runner).id, session };
+    model: resolveForemanModel("triage", cfg, process.env, runner, providerModelIds).id, session };
   return {
     onModelResult: (error) => {
       if (error) workerHealth.failure(context, error);
@@ -4136,12 +4147,14 @@ function triageDeps(client: ForemanClient, cfg: ForemanConfig, session: Session)
     },
     transcript: (id, turns) => client.transcript(id, turns),
     runner,
+    providerModels: providerModelIds,
     runModel: async (prompt, model, schema) =>
       llmRunner(runner).run(prompt, {
         model,
         effort: roleEffort(cfg, "triage", runner, model),
         timeoutMs: TRIAGE_TIMEOUT_MS,
         role: "foreman:triage",
+        spendContext: sessionSpendContext(session),
         schema,
       }),
   };

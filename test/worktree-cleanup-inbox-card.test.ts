@@ -9,11 +9,11 @@ import type {
 } from "../src/shared/worktree-automatic-cleanup.ts";
 import {
   initialWorktreeSelection,
-  issueRowTone,
-  issueStatusBadge,
   reconcileWorktreeSelection,
   WorktreeCleanupInboxCard,
 } from "../src/web/components/WorktreeCleanupInboxCard.tsx";
+import { issueStatusBadge } from "../src/web/components/WorktreeCaseRow.tsx";
+import { cleanupGroups, diskSize } from "../src/web/lib/cleanup-groups.ts";
 
 const NOW = 1_900_000_060_000;
 
@@ -139,7 +139,7 @@ function makeFixtureState(over: Partial<WorktreeCleanupAttentionState> = {}): Wo
   };
 }
 
-test("Compact Triage Table renders 5 columns, pre-checks only Completed tasks, locks Active tasks, and shows expandable details + red warning", () => {
+test("The grouped table names its columns, pre-checks only Completed tasks, locks Active tasks, and shows expandable details + red warning", () => {
   const html = renderToStaticMarkup(
     createElement(WorktreeCleanupInboxCard, {
       state: makeFixtureState(),
@@ -149,11 +149,12 @@ test("Compact Triage Table renders 5 columns, pre-checks only Completed tasks, l
     }),
   );
 
-  assert.match(html, /<th[^>]*>Sel<\/th>/);
-  assert.match(html, /<th[^>]*>Task \/ Worktree<\/th>/);
-  assert.match(html, /<th[^>]*>Task Status<\/th>/);
-  assert.match(html, /<th[^>]*>Why Automatic Cleanup Skipped<\/th>/);
-  assert.match(html, /<th[^>]*>Size<\/th>/);
+  for (const column of ["Select", "Task or worktree", "Task status", "Local work", "Size", "Details"]) {
+    assert.ok(html.includes(`<th scope="col">${column}</th>`), column);
+  }
+  assert.match(html, /Would lose work.*Ship billing webhooks.*Refactor cache layer.*mystery-dir.*Skipped.*Investigate flaky CI/s);
+  assert.doesNotMatch(html, /Can be repaired|No local work listed/, "an empty group is not drawn");
+  assert.match(html, /4 cases/);
 
   assert.match(html, /Completed \(1\)/);
   assert.match(html, /All removable \(3\)/);
@@ -174,7 +175,8 @@ test("Compact Triage Table renders 5 columns, pre-checks only Completed tasks, l
   assert.match(html, /Unknown repository folder: removing it deletes this directory from disk permanently\./);
   assert.match(html, /Incomplete task: local changes or unpushed commits may contain unfinished work\./);
 
-  assert.match(html, /Details \(2 files, 1 unpushed commit\)/);
+  assert.match(html, />2 files<\/span>.*>1 unpushed<\/span>/s);
+  assert.match(html, /<button[^>]*class="wt-case-toggle"[^>]*aria-expanded="false"[^>]*>Ship billing webhooks<\/button>/);
   assert.match(html, /notes\.tmp/);
   assert.match(html, /src\/index\.ts/);
   assert.match(html, /abc1234/);
@@ -187,7 +189,10 @@ test("Compact Triage Table renders 5 columns, pre-checks only Completed tasks, l
   assert.match(html, />Clean up all flagged \(3\)<\/button>/);
 
   assert.match(html, /<button[^>]*class="btn wt-inbox-ask-btn btn-ghost"[^>]*disabled=""[^>]*>Respond with question<\/button>/);
-  assert.doesNotMatch(html, /data-dialog-default="true"/);
+  // With no question typed, Cmd+Enter presses Clean up selected (the operator's decision); the ask button is not a default.
+  assert.match(html, /<button[^>]*class="btn btn-danger"[^>]*data-dialog-default="keep-open"[^>]*>Clean up selected/);
+  assert.doesNotMatch(html, /data-dialog-default="true"[^>]*>Clean up all flagged/, "Clean up all flagged is never bound");
+  assert.doesNotMatch(html, /wt-inbox-ask-btn[^>]*data-dialog-default/);
 
   assert.doesNotMatch(html, /data-testid/);
 });
@@ -206,6 +211,8 @@ test("Respond with question illuminates and binds data-dialog-default when non-w
     /<button[^>]*class="btn wt-inbox-ask-btn btn-primary is-illuminated"[^>]*data-dialog-default="true"[^>]*>Respond with question<\/button>/,
   );
   assert.doesNotMatch(html, /is-illuminated"[^>]*disabled=""/);
+  // A typed question owns the shortcut: Clean up selected steps aside.
+  assert.doesNotMatch(html, /btn btn-danger"[^>]*data-dialog-default/);
 });
 
 test("Returned Q&A banner renders latest Markdown answer, updated badge, fallback indicator, and collapsible prior questions", () => {
@@ -278,15 +285,11 @@ test("selection helpers pre-check completed tasks, restore savedSelectedIds on r
   assert.deepEqual([...resurfaced].sort(), ["task:done-1", "unknown:task/mystery-dir"]);
 });
 
-test("row tone and status badge classify all ownership and target kinds honestly", () => {
+test("the status badge classifies all ownership and target kinds honestly", () => {
   const s = makeFixtureState();
-  assert.equal(issueRowTone(s.issues[0]!), "completed");
   assert.equal(issueStatusBadge(s.issues[0]!).label, "Completed");
-  assert.equal(issueRowTone(s.issues[1]!), "risky");
   assert.equal(issueStatusBadge(s.issues[1]!).label, "Failed");
-  assert.equal(issueRowTone(s.issues[2]!), "active");
   assert.equal(issueStatusBadge(s.issues[2]!).label, "Active · Running");
-  assert.equal(issueRowTone(s.issues[3]!), "risky");
   assert.equal(issueStatusBadge(s.issues[3]!).label, "Unknown repo");
 
   const registered = makeIssue({
@@ -295,7 +298,6 @@ test("row tone and status badge classify all ownership and target kinds honestly
     ownership: { kind: "unowned", origin: "worktrees" },
     defaultSelected: false,
   });
-  assert.equal(issueRowTone(registered), "unowned");
   assert.equal(issueStatusBadge(registered).label, "Unowned · Registered");
 
   const holdingErr = makeIssue({
@@ -304,7 +306,6 @@ test("row tone and status badge classify all ownership and target kinds honestly
     ownership: { kind: "unowned", origin: "holding" },
     defaultSelected: false,
   });
-  assert.equal(issueRowTone(holdingErr), "risky");
   assert.equal(issueStatusBadge(holdingErr).label, "Holding error");
 });
 
@@ -332,9 +333,68 @@ test("inspection exposes dismissal and missing evidence without removal or infer
   const state = makeFixtureState({ capability: "inspect", issues: [issue], savedSelectedIds: [issue.id] });
   const html = renderToStaticMarkup(createElement(WorktreeCleanupInboxCard, { state, now: NOW }));
   assert.match(html, /Dismiss selected \(1\)/);
+  assert.match(html, /Check selected \(1\)/);
+  assert.match(html, /Local storage cannot safely remove folders or reset Git checkouts/);
+  assert.match(html, /Checking or dismissing keeps files and records/);
+  assert.match(html, /disabled=""[^>]*>Force remove selected…/);
+  assert.match(html, /Archive incomplete/);
   assert.match(html, /Git registration remains/);
   assert.match(html, /Couldn’t check files/);
   assert.match(html, /Copy path/);
+  assert.match(html, /Has work to keep.*Preserve them first/s);
   assert.doesNotMatch(html, /Clean up selected|permanent removal|No changes found/);
   assert.equal(initialWorktreeSelection({ ...state, issues: [{ ...issue, id: "replacement" }] }).size, 0);
+});
+
+test("cases group by what they ask of the operator, and only the recovery preview offers repair", () => {
+  const recovery = { caseId: "case", generation: "generation", occurrence: "a".repeat(64), sourceId: "task:t",
+    presence: "registered", blocker: null, actionability: "inspect", previewKnown: true,
+    physical: null, repository: null, resource: "r" } as unknown as NonNullable<WorktreeCleanupIssue["recovery"]>;
+  const none = { blockingFiles: [], blockingFilesTotal: 0, unpushedCommits: [], unpushedCommitsTotal: 0, risks: [] };
+  const issues = [
+    makeIssue({ id: "local", recovery }),
+    makeIssue({ id: "clean", ...none, recovery }),
+    makeIssue({ id: "locked", recovery: { ...recovery, actionability: "locked" }, cleanable: false }),
+    makeIssue({ id: "repair", ...none, recovery: { ...recovery, presence: "missing", actionability: "repair", recoveryAction: "repair" } }),
+    // An archive hold outranks local work as the blocker, and the files are still there to keep.
+    makeIssue({ id: "held", recovery: { ...recovery, blocker: "archive" } }),
+  ];
+  const shape = (inspect: boolean) => cleanupGroups(issues, inspect).map(group => [group.title, group.issues.map(issue => issue.id)]);
+  assert.deepEqual(shape(true), [
+    ["Can be repaired", ["repair"]],
+    ["Has work to keep", ["local", "held"]],
+    ["Inspect first", ["clean"]],
+    ["In use", ["locked"]],
+  ]);
+  assert.deepEqual(shape(false), [
+    ["Would lose work", ["local", "held"]],
+    ["No local work listed", ["clean", "repair"]],
+    ["Skipped", ["locked"]],
+  ]);
+  assert.deepEqual(cleanupGroups([], true), []);
+});
+
+test("a size that leaves out an unmeasured case says so", () => {
+  const measured = makeIssue({ id: "a", diskBytes: 1024 });
+  const unmeasured = makeIssue({ id: "b", diskBytes: null });
+  assert.equal(diskSize([measured]), "1.0 KiB");
+  assert.equal(diskSize([measured, unmeasured]), "at least 1.0 KiB");
+  assert.equal(diskSize([unmeasured]), null);
+  const html = renderToStaticMarkup(createElement(WorktreeCleanupInboxCard, {
+    state: makeFixtureState({ issues: [measured, unmeasured] }), now: NOW,
+  }));
+  assert.match(html, /at least 1\.0 KiB on disk/);
+  assert.match(html, /at least 1\.0 KiB reclaimable/);
+});
+
+test("a registered checkout whose files could not be read never claims to hold no local work", () => {
+  const row = (previewKnown: boolean) => renderToStaticMarkup(createElement(WorktreeCleanupInboxCard, { now: NOW,
+    state: makeFixtureState({ capability: "inspect", issues: [makeIssue({ id: "r", cleanable: false,
+      blockingFiles: [], blockingFilesTotal: 0, unpushedCommits: [], unpushedCommitsTotal: 0, risks: [],
+      recovery: { caseId: "case", generation: "generation", occurrence: "a".repeat(64), sourceId: "task:t",
+        presence: "registered", blocker: "inspection", actionability: "inspect", previewKnown,
+        physical: null, repository: null, resource: "r" } })] }) }));
+  assert.match(row(true), /No local work found/);
+  assert.doesNotMatch(row(false), /No local work found/);
+  assert.match(row(false), /Unverified/);
 });

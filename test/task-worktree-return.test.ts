@@ -1070,11 +1070,11 @@ for (const arrival of ["a file written", "a process entering"] as const) {
   });
 }
 
-test("once the operator chooses that Dry run pauses retention, a due checkout stays where it is", async (t) => {
+test("a paused retention switch holds a due checkout even when the sweep is On", async (t) => {
   overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, true);
   const before = getWorktreesConfig().automaticCleanup;
   t.after(() => { setWorktreesConfig({ automaticCleanup: before }); });
-  setWorktreesConfig({ automaticCleanup: { mode: "dry-run", pauseRetention: true } });
+  setWorktreesConfig({ automaticCleanup: { mode: "on", pauseRetention: true } });
   const w = world(t);
   const registry = {
     listTasks: () => [w.registry.getTask(w.task.id)!],
@@ -1085,8 +1085,11 @@ test("once the operator chooses that Dry run pauses retention, a due checkout st
   w.state.now += WEEK;
   assert.deepEqual((await observer.runPass()).cleanups, {});
   assert.ok(existsSync(w.path));
-  assert.equal(w.row()?.lastError, REPORT_ONLY_ELIGIBLE, "it is reported as what On would return");
+  assert.equal(w.row()?.lastError, REPORT_ONLY_ELIGIBLE, "it is reported as eligible to return");
   assert.equal(w.row()?.claimToken, null);
+  setWorktreesConfig({ automaticCleanup: { pauseRetention: false } });
+  assert.equal((await observer.runPass()).cleanups.reclaimed, 1, "the existing deadline applies after resuming");
+  assert.equal(existsSync(w.path), false);
 });
 
 // A running task whose agent is provably gone settles through the same departure path session

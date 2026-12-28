@@ -238,6 +238,31 @@ test(
   },
 );
 
+test("taskpolicy probes and caches utility and background independently", { skip: process.platform === "win32" }, (t) => {
+  const dir = tempDir("mission-qos-tiers-");
+  t.after(() => {
+    resetBackgroundQosProbeCache();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const taskpolicyPath = join(dir, "taskpolicy");
+  const options = { platform: "darwin", taskpolicyPath, env: {} } as const;
+  const utility = { ...options, tier: "utility" } as const;
+  const args = ["-e", "arg with spaces", "--", "-b"];
+  writeFileSync(taskpolicyPath, '#!/bin/sh\n[ "$*" = "-c utility -- /usr/bin/true" ]\n', { mode: 0o755 });
+  assert.equal(applyBackgroundQos(process.execPath, args, options).wrapped, false);
+  assert.deepEqual(applyBackgroundQos(process.execPath, args, utility), {
+    command: taskpolicyPath, args: ["-c", "utility", "--", process.execPath, ...args], wrapped: true,
+  });
+
+  writeFileSync(taskpolicyPath, '#!/bin/sh\n[ "$*" = "-b -- /usr/bin/true" ]\n');
+  assert.equal(applyBackgroundQos(process.execPath, args, utility).wrapped, true);
+  resetBackgroundQosProbeCache();
+  assert.equal(applyBackgroundQos(process.execPath, args, options).wrapped, true);
+  assert.deepEqual(applyBackgroundQos(process.execPath, args, utility), {
+    command: process.execPath, args, wrapped: false,
+  });
+});
+
 test("spawnSdkChild preserves fd 3 handshake, exact PID recording, exit code, and process-group teardown", async (t) => {
   const dir = tempDir("mission-qos-sdk-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -342,47 +367,64 @@ test("spawnCheckProcess executes, propagates exit codes, and cleans up its proce
 });
 
 test(
-  "on macOS with taskpolicy permitted, wrapped children run in PRIO_DARWIN_BG while opt-out stays normal",
+  "on macOS tracked and untracked SDK children use utility without setting PRIO_DARWIN_BG",
   { skip: process.platform !== "darwin" || !existsSync("/usr/bin/python3") },
   async (t) => {
     resetBackgroundQosProbeCache();
-    if (!isBackgroundQosAvailable()) {
-      t.skip("taskpolicy -b is not permitted in this execution environment (e.g. seatbelt sandbox)");
+    if (spawnSync(MACOS_TASKPOLICY_PATH, ["-c", "utility", "--", "/usr/bin/true"]).status !== 0) {
+      t.skip("taskpolicy -c utility is unavailable");
       return;
     }
 
     const dir = tempDir("mission-qos-darwin-");
     t.after(() => rmSync(dir, { recursive: true, force: true }));
+    // A test runner launched by a background agent can already carry the flag.
+    const direct = spawnSync("/usr/bin/python3", ["-c", PYTHON_DARWIN_BG_SCRIPT, "0"], { encoding: "utf8" });
+    assert.equal(direct.status, 0, direct.stderr);
+    const inherited = direct.stdout.trim().split(":")[1];
+    const prefix = [MACOS_TASKPOLICY_PATH, "-c", "utility", "--", "/usr/bin/python3"];
 
-    // 1. Tracked spawnSdkChild runs in PRIO_DARWIN_BG with exact PID and exit code preserved.
-    let recordedPid = 0;
-    const tracked = spawnSdkChild(
-      "/usr/bin/python3",
-      ["-c", PYTHON_DARWIN_BG_SCRIPT, "9"],
-      { cwd: dir },
-      {
+    await withProcessEnv({ [BACKGROUND_QOS_DISABLE_ENV]: "0" }, async () => {
+      let recordedPid = 0;
+      const trackedArgs = ["-c", PYTHON_DARWIN_BG_SCRIPT, "9"];
+      const tracked = spawnSdkChild("/usr/bin/python3", trackedArgs, { cwd: dir }, {
         driverInstance: "darwin-qos-tracked",
         record(pid) {
           recordedPid = pid;
           return () => {};
         },
-      },
-    );
-    const trackedDone = await collectOutput(tracked);
-    assert.equal(trackedDone.code, 9, trackedDone.stderr);
-    assert.equal(trackedDone.stdout.trim(), `${recordedPid}:1`);
+      });
+      const trackedDone = await collectOutput(tracked);
+      assert.equal(trackedDone.code, 9, trackedDone.stderr);
+      const expected = [...prefix, ...trackedArgs];
+      assert.deepEqual(tracked.spawnargs.slice(-expected.length), expected);
+      assert.equal(trackedDone.stdout.trim(), `${recordedPid}:${inherited}`);
 
-    // 2. Untracked spawnSdkChild runs in PRIO_DARWIN_BG with exact PID and exit code preserved.
-    const untracked = spawnSdkChild(
-      "/usr/bin/python3",
-      ["-c", PYTHON_DARWIN_BG_SCRIPT, "5"],
-      { cwd: dir },
-    );
-    const untrackedDone = await collectOutput(untracked);
-    assert.equal(untrackedDone.code, 5, untrackedDone.stderr);
-    assert.equal(untrackedDone.stdout.trim(), `${untracked.pid}:1`);
+      const untrackedArgs = ["-c", PYTHON_DARWIN_BG_SCRIPT, "5"];
+      const untracked = spawnSdkChild("/usr/bin/python3", untrackedArgs, { cwd: dir });
+      const untrackedDone = await collectOutput(untracked);
+      assert.equal(untrackedDone.code, 5, untrackedDone.stderr);
+      assert.deepEqual(untracked.spawnargs, [...prefix, ...untrackedArgs]);
+      assert.equal(untrackedDone.stdout.trim(), `${untracked.pid}:${inherited}`);
+    });
 
-    // 3. spawnCheckProcess propagates PRIO_DARWIN_BG to its supervised branch command.
+    await withProcessEnv({ [BACKGROUND_QOS_DISABLE_ENV]: "1" }, async () => {
+      const normal = spawnSdkChild("/usr/bin/python3", ["-c", PYTHON_DARWIN_BG_SCRIPT, "0"], { cwd: dir });
+      const normalDone = await collectOutput(normal);
+      assert.equal(normalDone.code, 0, normalDone.stderr);
+      assert.equal(normal.spawnfile, "/usr/bin/python3");
+      assert.equal(normalDone.stdout.trim(), `${normal.pid}:${inherited}`);
+    });
+  },
+);
+
+test(
+  "on macOS workflow checks still propagate PRIO_DARWIN_BG to the supervised command",
+  { skip: process.platform !== "darwin" || !existsSync("/usr/bin/python3") },
+  async (t) => {
+    if (!isBackgroundQosAvailable()) return t.skip("taskpolicy -b is unavailable or disabled");
+    const dir = tempDir("mission-qos-check-darwin-");
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
     const check = await spawnCheckProcess({
       attemptId: `darwin-qos-check-${process.pid}`,
       command: ["/usr/bin/python3", "-c", PYTHON_DARWIN_BG_SCRIPT, "0"],
@@ -396,17 +438,5 @@ test(
       assert.equal(check.result.exitCode, 0);
       assert.match(check.result.output.trim(), /^\d+:1$/);
     }
-
-    // 4. Env kill-switch restores normal QoS (0).
-    await withProcessEnv({ [BACKGROUND_QOS_DISABLE_ENV]: "1" }, async () => {
-      const normal = spawnSdkChild(
-        "/usr/bin/python3",
-        ["-c", PYTHON_DARWIN_BG_SCRIPT, "0"],
-        { cwd: dir },
-      );
-      const normalDone = await collectOutput(normal);
-      assert.equal(normalDone.code, 0, normalDone.stderr);
-      assert.equal(normalDone.stdout.trim(), `${normal.pid}:0`);
-    });
   },
 );

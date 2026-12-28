@@ -95,6 +95,8 @@ export interface CheckAttemptRef {
    * Absent means the attempt keeps whatever its caller holds throughout.
    */
   checkSlot?: CheckSlot;
+  /** The Command is about to launch with this limit. Setup and capacity waits are behind it. */
+  onCommandStart?: (timeoutMs: number) => void;
   /**
    * Aborted when this attempt's run is cancelled. The dependency claim follows it, so a cancel
    * stops a claim that is running and one that has not started yet alike.
@@ -362,7 +364,9 @@ export class CheckRuntime {
       throw error;
     }
     let outcome: CheckSpawnOutcome;
+    const timeoutMs = this.timeoutMs ?? request.timeoutMs ?? defaultCheckTimeoutMs(request.slot);
     try {
+      attempt.onCommandStart?.(timeoutMs);
       outcome = await this.supervise(
         {
           signal: request.signal,
@@ -374,7 +378,7 @@ export class CheckRuntime {
           // unrelated checkout and report the answer as if it were about this submission.
           leasePath,
           workingSubpath: request.workingSubpath,
-          timeoutMs: this.timeoutMs ?? request.timeoutMs ?? defaultCheckTimeoutMs(request.slot),
+          timeoutMs,
           capture: { push: (kind, chunk) => {
             if (kind === "stdout") parser?.push(chunk);
             capture?.push(kind, chunk);

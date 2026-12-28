@@ -20,6 +20,8 @@ import { AgentName, SpokenHint } from "./AgentName.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { api, type ActionResult } from "../lib/api.ts";
 import { newRequestId } from "../lib/request-id.ts";
+import { WorkStreamDiamond, WorkStreamRing } from "./work-streams/palette.tsx";
+import type { WorkStreamSummary } from "@shared/work-stream.ts";
 
 export { isCompactTopCenterNotice };
 
@@ -117,6 +119,78 @@ const VOICE_ICONS = {
 } satisfies Record<string, LucideIcon>;
 export function VoiceIcon({ name }: { name: keyof typeof VOICE_ICONS }) {
   return <Icon icon={VOICE_ICONS[name]} size="md" className="vc-icon" />;
+}
+
+/**
+ * View 09 Option A: standard VoiceCardView ambiguity roster for choosing between multiple
+ * matching open work streams during Voice Dispatch. Reuses VoiceCardView's card frame,
+ * `VoiceIcon`, `CandidateList`, and `.vc-roster` row grammar.
+ */
+export function VoiceWorkStreamAmbiguityCard({
+  spoken,
+  candidates,
+  onSelectStream,
+  onSelectDefault,
+  onCancel,
+}: {
+  spoken: string;
+  candidates: readonly WorkStreamSummary[];
+  onSelectStream: (stream: WorkStreamSummary) => void;
+  onSelectDefault: () => void;
+  onCancel: () => void;
+}): React.JSX.Element {
+  return (
+    <div
+      className="vc-card vc-card--embedded ws-voice-roster"
+      role="region"
+      aria-label="Choose work stream"
+    >
+      <div className="vc-row ws-voice-roster-head">
+        <span className="ws-voice-roster-title">
+          <VoiceIcon name="unsure" />
+          <b>Which work stream?</b>
+        </span>
+        <span className="vc-meta">Heard “{spoken}”</span>
+      </div>
+      <CandidateList label="Which work stream?">
+        {candidates.map((candidate) => (
+          <Tooltip key={candidate.id} label={`Select ${candidate.name}`}>
+            <button
+              type="button"
+              className="vc-roster ws-voice-roster-row"
+              onClick={() => onSelectStream(candidate)}
+            >
+              <span className="ws-voice-roster-name">
+                <WorkStreamDiamond color={candidate.color} size={7} />
+                <span>{candidate.name}</span>
+              </span>
+              <span className="vc-meta">{candidate.openSessions} active</span>
+            </button>
+          </Tooltip>
+        ))}
+        <Tooltip label="Use Default (no named work stream)">
+          <button
+            type="button"
+            className="vc-roster ws-voice-roster-row"
+            onClick={onSelectDefault}
+          >
+            <span className="ws-voice-roster-name">
+              <WorkStreamRing size={8} />
+              <span>Default</span>
+            </span>
+            <span className="vc-meta">No stream</span>
+          </button>
+        </Tooltip>
+      </CandidateList>
+      <div className="vc-row ws-voice-roster-foot">
+        <Tooltip label="Keep current work stream">
+          <button type="button" className="btn btn-sm btn-ghost" onClick={onCancel}>
+            Cancel
+          </button>
+        </Tooltip>
+      </div>
+    </div>
+  );
 }
 
 function messageWithMentions(text: string, mentions: readonly SpokenName[]) {

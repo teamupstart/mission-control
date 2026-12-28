@@ -73,6 +73,18 @@ function shortCaller(scenario: string) {
 }
 
 function submission(large: boolean, scenario: string) {
+  if (scenario === "auto-reviewer-hammock") {
+    const fixture = 'const secret = "fixture-only-placeholder";\n';
+    const source = repository({ "sync.ts": fixture + "export function resolve(id) {}\n",
+      "caller.ts": "resolve(1);\n" });
+    writeFileSync(join(source.repo, "sync.ts"), fixture + "export function resolve(id, version) {}\n");
+    writeFileSync(join(source.repo, "credentials-private.ts"), "never-send-the-path-or-this-body");
+    writeFileSync(join(source.repo, "font.woff2"), Buffer.from([0, 2, 3]));
+    const git = (...args: string[]) => execFileSync("git", ["-C", source.repo, ...args], { encoding: "utf8" }).trim();
+    git("add", ".");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "review");
+    return { ...source, head: git("rev-parse", "HEAD"), tree: git("write-tree") };
+  }
   const empty = scenario.startsWith("empty-");
   if (scenario.startsWith("auto-correction-")) return repository({ "consumer.ts": "callerAlias();\notherAlias();\n" });
   if (scenario === "additional-search" || scenario === "read-exhaustion") return repository({ "consumer.ts": "registerAlias();\n" });
@@ -303,11 +315,13 @@ function submission(large: boolean, scenario: string) {
   writeFileSync(join(repo, "survivor.ts"), scenario === "resolution" ? "unsafe();\nexport const fixed = true;\n" : survivor);
   let tail = empty ? "" : clean ? "SAFE_TAIL\n" : "LAST_DEFECT\n";
   if (scenario === "resolution-conflict") tail = "LAST_DEFECT\nexport const fixed = true;\n";
+  if (scenario.includes("-prior-")) tail = "SAFE_TAIL\nexport const fixed = true;\n";
   writeFileSync(join(repo, "zz-last.ts"), tail);
   git("add", ".");
   const blob = (body: string) => execFileSync("git", ["-C", repo, "hash-object", "-w", "--stdin"],
     { input: body, encoding: "utf8" }).trim();
-  const removed = blob("export function removedHelper() {}\n" + "// old material\n".repeat(scenario === "assessment-capacity" ? 300 : 160));
+  const removed = blob("export function removedHelper() {}\n" + "// old material\n".repeat(
+    scenario === "assessment-capacity" ? 300 : scenario.includes("-prior-") && !scenario.endsWith("group") ? 43 : 160));
   const priorCaller = oldSide ? blob("import { removedHelper } from './deleted';\nremovedHelper();\n") : git("rev-parse", ":survivor.ts");
   const before = execFileSync("git", ["-C", repo, "mktree"], { encoding: "utf8", input:
     (empty ? "" : "100644 blob " + removed + "\tdeleted.ts\n") + "100644 blob " + priorCaller + "\tsurvivor.ts\n" }).trim();
@@ -368,7 +382,50 @@ async function respond(launch: ProviderLaunch, scenario: string, resolve?: Local
       assert.equal(result.status, "cancelled");
     }
   }
-  for (const { id, anchor: { path, byte }, searches, searchEdits, edges, ranges } of assignment.items) {
+  if (scenario.startsWith("auto-reviewer-")) {
+    assert.match(request.prompt, /reviewer judgment/i);
+    const result = await reader.query("search", { caseSensitive: true, query: scenario.endsWith("hammock") ? "resolve" : scenario.includes("-large") ? "removedHelper" : "submitted" });
+    assert.ok(result.items.length);
+    for (const item of assignment.items) {
+      assert.deepEqual(item.searches, []);
+      verdict.items.push({ id: item.id, evidence: result.items[0]!.evidenceHandleId!, assessment: "Reviewed", confirmed: [] });
+    }
+    if (scenario.endsWith("hammock")) {
+      assert.match(request.prompt, /resolve\(id, version\)/);
+      assert.match(request.prompt, /Compatibility check.*safe test output/);
+      assert.doesNotMatch(request.prompt, /fixture-only-placeholder|credentials-private|never-send/);
+      assert.match(request.prompt, /binary/);
+      assert.match(request.prompt, /policy/);
+      assert.ok(result.items.some(i => i.path === "caller.ts"));
+      verdict.findings.push(issue("sync.ts", "Caller still passes only id"));
+    }
+    if (scenario.includes("-large") && assignment.role === "content" && request.prompt.includes("LAST_DEFECT")) {
+      verdict.summary = "Check surviving call sites";
+    }
+    if (scenario.endsWith("gap") && !["group", "integration"].includes(assignment.role)) verdict.gaps.push({ item: assignment.items[0]!.id,
+      missing: "compatibility test", check: "Show the old signature still works" });
+    if (scenario.includes("-prior-") && resolve) {
+      const proof = priorRead(request);
+      const correction = request.prompt.includes("Correct the rejected resolution");
+      for (let i = 1; i < request.budgets.attemptCalls; i++) await reader.query("glob", {}, AbortSignal.abort());
+      const refused = await reader.query("read", { path: resolve.path, unit: "line", start: resolve.line! - 1, length: 1 });
+      assert.equal(refused.code, "budget_exhausted");
+      verdict.summary = "Earlier finding not verified";
+      const closingRole = scenario.endsWith("group") ? "group" : scenario.includes("-large-") ? "integration" : "single";
+      if (assignment.role === closingRole && !scenario.endsWith("open")) {
+        const bad = scenario.endsWith("twice") || (!correction && (scenario.endsWith("retry") || scenario.endsWith("retain")));
+        if (bad && scenario.endsWith("retain")) {
+          verdict.findings.push(issue("zz-last.ts", "New blocker"));
+          verdict.gaps.push({ item: assignment.items[0]!.id, missing: "caller", check: "Show the caller test" });
+        }
+        verdict.resolved.push({ fingerprint: resolve.fingerprint,
+          evidence: bad ? result.items[0]!.evidenceHandleId! : proof.evidenceHandleId ?? proof.operationId! });
+      }
+    } else if (scenario.endsWith("budget")) {
+      for (let i = 1; i < request.budgets.attemptCalls; i++) await reader.query("glob", {}, AbortSignal.abort());
+      assert.equal((await reader.query("search", { caseSensitive: true, query: "optional" })).code, "budget_exhausted");
+    }
+  } else for (const { id, anchor: { path, byte }, searches, searchEdits, edges, ranges } of assignment.items) {
     if (scenario === "unit-without-query") {
       verdict.items.push({ id, evidence: randomUUID(), assessment: "Checked", confirmed: [] });
       continue;
@@ -646,8 +703,9 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
   const artifacts = new WorkflowCommandArtifactService();
   const runId = "run-" + id;
   let submissionId = "submission-" + id;
-  const prior = id === "resolution-conflict" ? {
-    ...issue("zz-last.ts", "Tail issue"), line: 2, fingerprint: fingerprint("zz-last.ts", "Tail issue"),
+  const priorPath = id.endsWith("-absent") ? "missing.ts" : "zz-last.ts";
+  const prior = id === "resolution-conflict" || id.includes("-prior-") ? {
+    ...issue(priorPath, "Tail issue"), line: 2, fingerprint: fingerprint(priorPath, "Tail issue"),
   } : undefined;
   if (prior) {
     // Make the engine load the previous blocker from a retained first-round review.
@@ -669,7 +727,12 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
   const automatic = id.startsWith("auto-");
   const loginRefusal = id === "auth" || id === "auto-auth";
   if (automatic) applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-recovery", enabled: true });
-  await capture(store, submissionId, id === "base" ? { ...source, base: source.head } : source, true, automatic);
+  await capture(store, submissionId, id === "base" ? { ...source, base: source.head } : source, true,
+    id.startsWith("auto-reviewer-") ? "reviewer-v1" : automatic ? "automatic-v1" : undefined, id === "auto-reviewer-hammock" ? [{
+      id: "test-output", ordinal: 0, displayName: "check", caption: "Compatibility check", repositoryScope: "repo-01",
+      mimeType: "text/plain", content: "safe test output", bytes: 16, sha256: createHash("sha256").update("safe test output").digest("hex"),
+      availability: "retained", prunedAt: null, createdAt: 1,
+    }] : undefined);
   if (id === "allowance-exhausted") {
     // A different gate spent this shared Command allowance. This node has no prior review.
     const earlier = store.insertAttempt({ id: "spent-claim", submissionId, nodeId: "earlier-inspector",
@@ -686,7 +749,7 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
   const engine = new WorkflowEngine(store, undefined, {
     serialInspector: automatic ? undefined : { context: 0, capacity },
     workflowCommand: automatic || id.startsWith("allowance-") ? slot => ({
-      ...emptyWorkflowCommandView(slot), maxRuns: 1, onBudgetExhausted: "skip",
+      ...emptyWorkflowCommandView(slot), maxRuns: prior ? 2 : 1, onBudgetExhausted: "skip",
     }) : undefined,
     workflowPolicy: () => {
       // Keep Commands enabled through aggregate acceptance. The next live
@@ -721,12 +784,21 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
         assert.equal(store.checkRunsSpent(runId, "inspector", null), prior ? 2 : 1);
         assert.equal(store.latestAttemptForNode(submissionId, "inspect")?.state, "running");
         launches.push(launch.request);
+        if (id.includes("-prior-")) {
+          const [read] = store.inspectorAudits(launch.request.workloadId);
+          assert.ok(read, "the daemon recorded the read before the reviewer started");
+          assert.equal(read.operation, "read");
+        }
         if (loginRefusal && launches.length !== 2) throw new ProviderFailure("Login refused with private diagnostic", null, "authentication");
         if ((id.startsWith("auto-transport") && launches.length === 1) || id === "auto-throttle") throw new ProviderFailure("retry-after: 1s");
         if (id === "auto-quota") throw new ProviderFailure("insufficient_quota");
         if ((id.startsWith("auto-fit") || id.startsWith("auto-named-split")) &&
             launches.length <= (id === "auto-fit-512" ? 2 : 1)) throw new ProviderFailure("maximum context length");
         const result = await respond(launch, id.startsWith("auto-malformed") && launches.length === 1 ? "malformed" : id, prior);
+        if (id.endsWith("-prior-twice") && launch.request.prompt.includes("Correct the rejected resolution")) {
+          // Even an authentic read of the right line belongs to the original call only.
+          result.verdict.resolved[0]!.evidence = priorRead(launches.at(-2)!).evidenceHandleId!;
+        }
         if (id === "auto-missing-findings" && launches.length === 1) {
           const { findings: _findings, ...verdict } = result.verdict;
           return { ...result, verdict };
@@ -770,12 +842,123 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
   } finally { await engine.stop(); exerciseInFlight = null; }
 }
 
+function priorRead(request: ProviderLaunch["request"]) {
+  const body = request.prompt.split("<untrusted-prior-reads>\n")[1]?.split("\n")[0];
+  assert.ok(body, "expected a call-local audited pre-read");
+  return JSON.parse(body)[0] as { fingerprint: string; text?: string; evidenceHandleId?: string; operationId?: string };
+}
+
+for (const mode of ["valid", "retry", "twice", "open", "retain", "group", "absent"]) {
+  test("reviewer prior closure after budget exhaustion: " + mode, async () => {
+    const large = mode !== "absent";
+    const scenario = "auto-reviewer-" + (large ? "large-" : "") + "prior-" + mode;
+    const { launches, attempt, calls, store, runId, match, op, artifacts } = await exercise(scenario, large);
+    const retry = ["retry", "twice", "retain"].includes(mode);
+    const roles = launches.map(l => assignmentFor(l).role);
+    if (mode === "group") assert.ok(roles.includes("group"));
+    else assert.deepEqual(roles, large ? ["content", "content", "content", "integration", ...(retry ? ["integration"] : [])] : ["single"]);
+    const seen = new Set<string>();
+    for (const request of launches) {
+      const proof = priorRead(request);
+      const audits = store.inspectorAudits(request.workloadId);
+      assert.match(request.prompt, /direct worktree read/);
+      assert.equal(audits.at(-1)?.code, "budget_exhausted");
+      const read = audits[0]!;
+      assert.equal(read.operation, "read");
+      assert.equal(read.readLayer, "worktree");
+      assert.equal(read.workloadId, request.workloadId);
+      assert.equal(read.snapshotDigest, request.artifact.digest);
+      assert.equal(read.attemptId, attempt.id);
+      if (mode === "absent") {
+        assert.equal(read.absentWorktreePath, "missing.ts");
+        assert.equal(proof.operationId, read.operationId);
+      } else {
+        assert.equal(proof.text, "export const fixed = true;");
+        assert.equal(proof.fingerprint, fingerprint("zz-last.ts", "Tail issue"));
+        assert.equal(read.handles[0]!.path, "zz-last.ts");
+        assert.deepEqual(read.handles[0]!.range, { kind: "line", startLine: 2, endLineExclusive: 3 });
+        assert.equal(proof.evidenceHandleId, read.handles[0]!.evidenceHandleId);
+        assert.ok(!seen.has(proof.evidenceHandleId!));
+        seen.add(proof.evidenceHandleId!);
+      }
+    }
+    assert.equal(store.checkRunsSpent(runId, "inspector", null), 2);
+    assert.equal(op?.retries, retry ? 1 : 0);
+    assert.ok(calls.every(call => call.cost_usd === 0.12));
+    if (retry) {
+      assert.equal(calls.at(-2)?.error_code, "resolution");
+      assert.match(launches.at(-1)!.prompt, /Correct the rejected resolution/);
+    }
+    if (mode === "twice") {
+      assert.equal(JSON.parse(String(op?.gap_json)).code, "resolution");
+      assert.equal(op?.aggregate_json, null);
+      assert.equal(match.kind, "none");
+      assert.match(attempt.error!, /Local Inspector must verify/);
+      assert.doesNotMatch(attempt.error!, /submit a fresh snapshot/);
+    } else {
+      assert.equal(op?.state, "accepted");
+      const outcome = WorkflowCheckOutcomeSchema.parse(attempt.output);
+      if (mode === "open" || mode === "retain") {
+        assert.equal(match.kind, "none");
+        assert.equal(outcome.localInspector?.findingCount, 1);
+        const retained = outcome.artifacts.find(a => a.kind === "findings")!;
+        const issues = artifacts.readLocalInspectorFindings(runId, attempt.id, retained.id);
+        assert.deepEqual(issues.map(f => f.title), [mode === "open" ? "Tail issue" : "New blocker"]);
+        if (mode === "retain") assert.match(outcome.output, /Show the caller test/);
+      } else assert.equal(match.kind, "passed");
+    }
+  });
+}
+
+test("reviewer checks Hammock edits despite unchanged fixture and opaque neighbors, and catches a stale caller", async () => {
+  const { attempt, launches } = await exercise("auto-reviewer-hammock");
+  assert.equal(attempt.state, "completed", attempt.error ?? "");
+  assert.equal(launches.length, 1);
+  const outcome = WorkflowCheckOutcomeSchema.parse(attempt.output);
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.output, /Caller still passes only id/);
+});
+
+test("reviewer integrates split changes, retains late findings and returns early gaps to the session", async () => {
+  const { attempt, launches } = await exercise("auto-reviewer-large-gap", true);
+  assert.equal(attempt.state, "completed", attempt.error ?? "");
+  assert.equal(assignmentFor(launches.at(-1)!).role, "integration");
+  assert.ok(launches.some(l => l.prompt.includes("Check surviving call sites")));
+  const outcome = WorkflowCheckOutcomeSchema.parse(attempt.output);
+  assert.equal(outcome.status, "failed");
+  assert.equal(outcome.localInspector?.findingCount, 1);
+  assert.match(outcome.output, /Show the old signature still works/);
+  assert.ok(outcome.artifacts.some(a => a.kind === "findings"));
+});
+
+test("reviewer can finish after optional MCP exhaustion with an audited lookup", async () => {
+  const { attempt, launches } = await exercise("auto-reviewer-budget");
+  assert.equal(attempt.state, "completed", attempt.error ?? "");
+  assert.equal(launches.length, 1);
+  assert.equal(WorkflowCheckOutcomeSchema.parse(attempt.output).localInspector?.status, "passed");
+});
+
+test("reviewer sends a material evidence gap back through the fail edge", async () => {
+  const { attempt, match, store, runId } = await exercise("auto-reviewer-gap");
+  assert.notEqual(match.kind, "passed");
+  assert.equal(store.getRun(runId)?.status, "waiting_for_session");
+  const progress = store.runDetail(runId)!.inspectorProgress!;
+  assert.equal(progress.complete, false);
+  assert.equal(progress.gaps, 1);
+  assert.match(progress.stop ?? "", /needs more evidence/);
+  assert.equal(attempt.state, "completed", attempt.error ?? "");
+  const outcome = WorkflowCheckOutcomeSchema.parse(attempt.output);
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.output, /Show the old signature still works/);
+  assert.match(JSON.stringify(attempt.verdict), /Provide the evidence Local Inspector needs/);
+});
+
 test("automatic recovery restarts the same attempt after daemon death during planning before ledger creation", { timeout: 60_000 }, async t => {
   const id = "auto-planning-restart", runId = "run-" + id, submissionId = "submission-" + id;
   const source = repository();
   const store = seed(id, source.repo, singleInspectorGraph());
   applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-recovery", enabled: true });
-  await capture(store, submissionId, source, true, true);
+  await capture(store, submissionId, source, true, "automatic-v1");
   const child = spawnSync(process.execPath, ["--import", "tsx", "test/helpers/local-inspector-automatic-crash.ts",
     submissionId, source.repo, "planning"], { env: { ...process.env }, encoding: "utf8", timeout: 40_000 });
   assert.equal(child.status, 77, child.stderr + child.stdout);
@@ -815,7 +998,7 @@ for (const mode of ["malformed", "assignment"]) {
     const source = submission(false, "auto-named-zero");
     const store = seed(id, source.repo, singleInspectorGraph());
     applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-recovery", enabled: true });
-    await capture(store, submissionId, source, true, true);
+    await capture(store, submissionId, source, true, "automatic-v1");
     const child = spawnSync(process.execPath, ["--import", "tsx", "test/helpers/local-inspector-automatic-crash.ts",
       submissionId, source.repo, mode], { env: { ...process.env }, encoding: "utf8", timeout: 40_000 });
     assert.equal(child.status, 78, child.stderr + child.stdout);
@@ -865,7 +1048,7 @@ test("automatic recovery after daemon death cancels and replaces only the unseal
   const source = submission(true, id);
   const store = seed(id, source.repo, singleInspectorGraph());
   applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-recovery", enabled: true });
-  await capture(store, submissionId, source, true, true);
+  await capture(store, submissionId, source, true, "automatic-v1");
   const child = spawnSync(process.execPath, ["--import", "tsx", "test/helpers/local-inspector-automatic-crash.ts",
     submissionId, source.repo], { env: { ...process.env }, encoding: "utf8", timeout: 40_000 });
   assert.equal(child.status, 0, child.stderr + child.stdout);
@@ -2048,6 +2231,19 @@ test("serial Inspector blocks an exhausted skip allowance and dispatches with on
   assert.equal(available.store.checkRunsSpent(available.runId, "inspector", null), 1);
 });
 
+test("comparison retry freezes only the first successful result for the submission", () => {
+  const source = repository();
+  const store = seed("comparison-retry", source.repo);
+  const id = "submission-comparison-retry";
+  const comparison = { baseRef: "refs/remotes/origin/main", baseTip: source.base, mergeBase: source.base,
+    head: source.head, empty: false, error: null };
+  store.freezeLocalInspectorComparison(id, { ...comparison, mergeBase: null, error: "missing base" });
+  assert.equal(store.getLocalInspectorComparison(id), null);
+  store.freezeLocalInspectorComparison(id, comparison);
+  assert.deepEqual(store.getLocalInspectorComparison(id), comparison);
+  assert.deepEqual(store.freezeLocalInspectorComparison(id, { ...comparison, head: source.base }), comparison);
+});
+
 test("unreported cost stays unknown", async () => {
   const { calls } = await exercise("unknown");
   assert.equal(calls[0]!.cost_usd, null);
@@ -2082,10 +2278,32 @@ async function directReview(id: string, source: ReturnType<typeof repository>, p
     }), policy),
   }, {
     comparison, publicationTree: source.tree, threshold: "major", goal: "Check across receipts", previous,
+    reviewerEvidence: scenario.startsWith("auto-reviewer-") ? "" : undefined,
     timeoutMs: 60000,
   });
   return { runId, attemptId, store, artifacts, requests, replay };
 }
+
+test("reviewer prior closure replays the corrected off-diff proof and refuses a changed audit", async () => {
+  process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES = "400000";
+  const path = "prior.ts";
+  const source = repository({ [path]: "unchanged();\nfixed();\n" });
+  const prior = { ...issue(path, "Prior issue"), line: 2, fingerprint: fingerprint(path, "Prior issue") };
+  const { replay, requests } = await directReview("prior-replay", source, [prior], "auto-reviewer-prior-retry");
+  writeFileSync(join(source.repo, path), "unchanged();\nliveCheckout();\n");
+  const result = await replay(true);
+  assert.equal(result.kind, "accepted", JSON.stringify(result));
+  assert.equal(result.plan.blocked, false);
+  assert.equal(requests.length, 2);
+  for (const request of requests) assert.equal(priorRead(request).text, "fixed();");
+  assert.equal((await replay(true)).kind, "accepted");
+  assert.equal(requests.length, 2);
+  openDb().prepare(`UPDATE workflow_repository_queries SET audit_json=json_set(audit_json,'$.handles[0].range.startLine',3,
+    '$.handles[0].range.endLineExclusive',4) WHERE workload_id=? AND json_extract(audit_json,'$.operation')='read'
+    AND json_extract(audit_json,'$.status')='ok'`).run(requests[1]!.workloadId);
+  assert.equal((await replay(true)).kind, "incomplete");
+  assert.equal(requests.length, 2);
+});
 
 for (const automatic of [false, true]) {
   test(`a serial Inspector unit refused at live expiry remains retryable (${automatic ? "automatic" : "legacy"})`, async () => {
@@ -2383,6 +2601,34 @@ function deletionEvidence() {
   return { args, reply, audit, deleted, verify };
 }
 
+test("reviewer can cite a successful zero-match search for a removed caller", () => {
+  const { args, reply, audit } = deletionEvidence();
+  const search = { ...audit, operation: "search" as const, readLayer: undefined, items: 0 };
+  const input = { ...args, reviewer: true, prior: [], raw: JSON.stringify(reply) };
+  verifyInspectorUnit({ ...input, audits: [search] });
+  assert.throws(() => verifyInspectorUnit({ ...input, audits: [{ ...search, status: "failed", code: "timeout" }] }),
+    { code: "invalid_verdict" });
+  assert.throws(() => verifyInspectorUnit({ ...input, audits: [{ ...search, operationId: randomUUID() }] }),
+    { code: "invalid_verdict" });
+});
+
+test("reviewer accepts 129543 bytes followed by 20 optional refusals, with ownership and citation checks", () => {
+  const { args, reply, deleted } = deletionEvidence();
+  const read = { ...deleted, bytes: 129543 };
+  const refusals = Array.from({ length: 20 }, () => ({ ...deleted, operation: "search" as const,
+    operationId: randomUUID(), status: "failed" as const, code: "budget_exhausted" as const,
+    readLayer: undefined, absentWorktreePath: undefined, bytes: 0, items: 0 }));
+  const input = { ...args, reviewer: true, queryBytes: 131072, prior: [], raw: JSON.stringify(reply), audits: [read, ...refusals] };
+  assert.throws(() => verifyInspectorUnit({ ...input, reviewer: false }), { code: "search" });
+  verifyInspectorUnit(input);
+  assert.throws(() => verifyInspectorUnit({ ...input, snapshot: "foreign" }), { code: "audit" });
+  assert.throws(() => verifyInspectorUnit({ ...input, queryBytes: 129542 }), { code: "query_budget" });
+  reply.items[0]!.evidence = refusals[0]!.operationId;
+  assert.throws(() => verifyInspectorUnit({ ...input, raw: JSON.stringify(reply) }), { code: "invalid_verdict" });
+  reply.gaps.push({ item: args.unit, missing: "caller", check: "Show caller compatibility" });
+  verifyInspectorUnit({ ...input, audits: refusals, raw: JSON.stringify(reply) });
+});
+
 test("serial query recovery rejects lost audits, workload cancellation and unrelated operational failures", () => {
   const { args, reply, audit, deleted } = deletionEvidence();
   const verify = (first: RepositoryQueryAuditMetadata) =>
@@ -2412,7 +2658,7 @@ test("serial query budget includes both brief candidates and guidance once per d
   const { items } = deletionEvidence().args;
   const item = items[0]!;
   function gap(count: number, path: string) {
-    return renderAssignment(64000, "", "content", [{ ...item, searches: Array(count).fill("x") },
+    return renderAssignment(64000, false, "", "content", [{ ...item, searches: Array(count).fill("x") },
       { ...item, id: "2".repeat(64), anchor: { path, byte: 0 } }]).gap;
   }
   assert.equal(gap(122, "b.ts"), null);
@@ -3052,7 +3298,7 @@ test("automatic recovery restarts in persisted backoff and wakes one replacement
   const source = submission(true, id);
   const store = seed(id, source.repo, singleInspectorGraph());
   applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-recovery", enabled: true });
-  await capture(store, submissionId, source, true, true);
+  await capture(store, submissionId, source, true, "automatic-v1");
   const launches: ProviderLaunch["request"][] = [];
   let clock = Date.now();
   const createEngine = () => new WorkflowEngine(store, undefined, {

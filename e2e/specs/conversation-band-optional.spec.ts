@@ -62,8 +62,8 @@ interface LiveSession {
  *
  * The branch is not decoration here - it is the band's second cell, and a spec that hid two
  * preferences while only one cell was ever drawn would prove half of what it claims. A fresh
- * dispatch reports `gitBranch: null` because native branch acquisition is detached, so this
- * models what a working agent does (`git switch -c`) and then sends the same `Stop` hook the
+ * dispatch is on the branch Mission Control started its task on, and a null `branch` leaves it
+ * there. Otherwise this models what a working agent does (`git switch -c`) and sends the same `Stop` hook the
  * agent's own harness sends, which is how the daemon observes a branch without host process
  * scans in the isolated browser fixture. `workflow-pull-request-mismatch.spec.ts` does the
  * same thing for the same reason.
@@ -72,7 +72,7 @@ async function dispatchOnBranch(
   page: Page,
   daemon: DaemonHandle,
   goal: string,
-  branch: string,
+  branch: string | null,
 ): Promise<LiveSession> {
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
@@ -98,6 +98,7 @@ async function dispatchOnBranch(
     }, { message: `the dispatch for "${goal}" settled with a checkout` })
     .toBe("idle");
 
+  if (branch === null) return session!;
   execFileSync("git", ["-C", session!.cwd, "switch", "-q", "-c", branch]);
   const token = readFileSync(join(daemon.home, "token"), "utf8").trim();
   const observed = await fetch(`${daemon.baseURL}/hooks/Stop`, {
@@ -177,6 +178,15 @@ function bandBoxes(page: Page): { path: Locator; branch: Locator } {
     branch: page.getByRole("checkbox", { name: "Git branch", exact: true }),
   };
 }
+
+test("a dispatched task starts on its own named branch and its detail says which", async ({ dashboard, daemon }) => {
+  const session = await dispatchOnBranch(dashboard, daemon, "name the starting branch", null);
+  expect(session.gitBranch).toMatch(/^harness\/name-the-starting-branch-[0-9a-f]{6}$/);
+  expect(execFileSync("git", ["-C", session.cwd, "symbolic-ref", "--short", "HEAD"], { encoding: "utf8" }).trim()).toBe(session.gitBranch);
+  const detail = await openConsoleDetail(dashboard, daemon, /Name the Starting Branch/i);
+  await expect(detail.locator(".detail-sub").getByText(session.gitBranch!)).toBeVisible();
+  await shoot(dashboard, detail, "starting-branch");
+});
 
 test("both band cells ship visible, switch off together, and give the conversation their height", async ({
   dashboard,

@@ -4,7 +4,11 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import test, { before } from "node:test";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
-import { VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS, VOICE_SPEECH_PREPARE_LIMIT_MS } from "../src/shared/voice-speech.ts";
+import {
+  synthesisTimeoutMs, VOICE_SPEECH_END_MARGIN_MS, VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS,
+  VOICE_SPEECH_PART_WAIT_MS, VOICE_SPEECH_PREPARE_LIMIT_MS, VOICE_SPEECH_STALL_THRESHOLD_MS,
+} from "../src/shared/voice-speech.ts";
+import { SPEECH_PART_MAX_CHARS } from "../src/shared/voice-announcements.ts";
 import { VoiceSpeechManager, type AnnouncementJob, type AnnouncementOutcome } from "../src/server/voice/speech.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -19,7 +23,7 @@ const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve();
 const VOICE = "supertonic-3/F2";
 const ANSWER = "Finch fixed the flaky test. The cause was a race in the scan. It now waits for the write. CI is green on the branch.";
 
-function harness(t: test.TestContext, options: { parts?: boolean; home?: string; now?: () => number; speed?: number } = {}) {
+function harness(t: test.TestContext, options: { parts?: boolean; home?: string; now?: () => number; speed?: number; eventLoopStallMs?: () => number } = {}) {
   const home = options.home ?? tempDir("speech-parts-");
   if (!options.home) t.after(() => rmSync(home, { recursive: true, force: true }));
   const { instance, proof } = fixtureVoiceSupervisor();
@@ -32,7 +36,7 @@ function harness(t: test.TestContext, options: { parts?: boolean; home?: string;
     handOff(key: string) { if (this.handed.includes(key)) return false; this.handed.push(key); return true; } };
   const parts = { value: options.parts ?? true };
   const manager = new VoiceSpeechManager({
-    directory: join(home, "voice"), now: options.now ?? Date.now, changed() {}, claims,
+    directory: join(home, "voice"), now: options.now ?? Date.now, eventLoopStallMs: options.eventLoopStallMs, changed() {}, claims,
     speechSpeed: options.speed !== undefined ? () => options.speed! : undefined,
     setTimer: (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; },
     clearTimer: id => { timers.delete(id as number); },
@@ -435,4 +439,69 @@ test("a reply Play at length uses the same multi-part path, and a restart mid-an
   const directive = second.manager.speak(first.instance);
   assert.deepEqual(directive, { id: opened.id, stop: true });
   assert.deepEqual(second.synthesized, [], "nothing is synthesized again");
+});
+
+test("a daemon stall during Part 1 playback extends the deadline so a delayed part-ended advances cleanly", async t => {
+  let clock = 10_000;
+  let stallMs = 0;
+  const { manager, instance, resolveNext } = harness(t, { now: () => clock, eventLoopStallMs: () => stallMs });
+  const { job, outcomes } = answer("final:session:s-1:part-stall");
+  const opened = manager.open("announcement", "", null, job)!;
+  await resolveNext();
+  playPart(manager, instance, opened.id, 1);
+  await resolveNext();
+  // Daemon stalls past Part 1's end deadline; delayed part-ended arrives while the stall watermark is set.
+  clock += 900 + VOICE_SPEECH_END_MARGIN_MS + 500;
+  stallMs = VOICE_SPEECH_STALL_THRESHOLD_MS + 1_000;
+  assert.equal(manager.event(opened.id, instance, "part-ended", undefined, false, 1), "accepted");
+  assert.deepEqual(manager.speak(instance), { id: opened.id, kind: "audio", durationMs: 900, part: 2, last: false });
+  stallMs = 0;
+  for (const part of [2, 3]) {
+    playPart(manager, instance, opened.id, part);
+    await resolveNext();
+    assert.equal(manager.event(opened.id, instance, "part-ended", undefined, false, part), "accepted");
+  }
+  playPart(manager, instance, opened.id, 4);
+  assert.equal(manager.event(opened.id, instance, "ended", "finished", false, 4), "accepted");
+  assert.deepEqual(outcomes, ["finished"]);
+});
+
+test("a delayed attempt-1 synthesis timeout on a max-length chunk still recovers on attempt 2 inside VOICE_SPEECH_PART_WAIT_MS", async t => {
+  let clock = 5_000;
+  const { manager, instance, synthesized, pending, resolveNext, fire } = harness(t, { now: () => clock });
+  // Build a two-part detailed answer whose Part 2 is a max-length 220-char chunk (scaled timeout = 16,000 ms).
+  const part1 = "Short opening.";
+  // 220 characters and 16 words (<= SPEECH_PART_MAX_WORDS = 35), so spokenSpeechParts keeps Part 2 as one chunk.
+  const base = ("synchronization ").repeat(13) + "verification";
+  const part2 = base.slice(0, SPEECH_PART_MAX_CHARS - 1) + ".";
+  assert.equal(part2.length, SPEECH_PART_MAX_CHARS);
+  const scaledLimitMs = synthesisTimeoutMs(part2);
+  assert.equal(scaledLimitMs, 16_000);
+  const { job, outcomes } = answer("final:session:s-1:max-chunk-stall", { render: () => `${part1} ${part2}` });
+  const opened = manager.open("announcement", "", null, job)!;
+  await resolveNext();
+  playPart(manager, instance, opened.id, 1);
+  // Part 1 ends quickly after 200 ms, while Part 2 attempt 1 is still synthesizing.
+  clock += 200;
+  const part1EndedAt = clock;
+  assert.equal(manager.event(opened.id, instance, "part-ended", undefined, false, 1), "accepted");
+  const attempt1 = pending[0]!;
+  // A 5-second daemon stall delays firing attempt 1's 16 s synthesis timeout until t = 21,000 ms.
+  clock += scaledLimitMs - 200 + 5_000;
+  fire(scaledLimitMs);
+  assert.equal(attempt1.signal?.aborted, true, "delayed attempt 1 is aborted and retried");
+  pending.shift();
+  await flush();
+  assert.equal(synthesized.filter(text => text === part2).length, 2, "attempt 2 starts after delayed timeout");
+  // Attempt 2 succeeds near its scaled 16 s deadline (~36.6 s after Part 1 ended).
+  clock += scaledLimitMs - 200;
+  const elapsedSincePart1End = clock - part1EndedAt;
+  assert.ok(elapsedSincePart1End > 36_000, `expected >36s elapsed, got ${elapsedSincePart1End}`);
+  assert.ok(elapsedSincePart1End < VOICE_SPEECH_PART_WAIT_MS,
+    `elapsed ${elapsedSincePart1End} ms must stay within VOICE_SPEECH_PART_WAIT_MS (${VOICE_SPEECH_PART_WAIT_MS} ms)`);
+  await resolveNext();
+  assert.deepEqual(manager.speak(instance), { id: opened.id, kind: "audio", durationMs: 900, part: 2, last: true });
+  playPart(manager, instance, opened.id, 2);
+  assert.equal(manager.event(opened.id, instance, "ended", "finished", false, 2), "accepted");
+  assert.deepEqual(outcomes, ["finished"]);
 });

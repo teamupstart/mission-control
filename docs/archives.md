@@ -6,10 +6,12 @@ ordinary files on your machine, not as rows.
 
 Every archive declares its **kind**: what the bundle preserves. Three kinds are produced -
 `scout`, an answer to a question, `plan`, a plan a task wrote, and `checkout`, the local-only
-files of an [orphaned task checkout](worktrees-and-checks.md#orphaned-task-checkouts) captured
-just before automatic retention removes it - and the container itself knows nothing about any
-of them, which is the point: another kind of durable artifact reuses this library rather than
-growing a second one beside it. A `checkout` bundle has no report, so it is always `partial`,
+files saved from a checkout. Automatic retention can save an
+[orphaned task checkout](worktrees-and-checks.md#orphaned-task-checkouts) or a pool slot.
+The [Inbox Save actions](worktrees-and-checks.md#cleanup-recovery-preview) also use this
+format for registered pool slots and one-off Git worktrees. Open the link in Cleanup
+history or look for **Local files left in** followed by the task title in Archives.
+The reader labels these bundles **Local files**. A `checkout` manifest has no designated primary report, so it is always `partial`,
 names the missing report in `missing`, and stores every file as a supporting artifact under
 `artifacts/repo-01/` at its checkout-relative path. Each path segment is escaped (`%` as `%25`,
 then a leading `.` as `%2E`) because bundle paths refuse dot-prefixed segments; the manifest's
@@ -17,9 +19,7 @@ then a leading `.` as `%2E`) because bundle paths refuse dot-prefixed segments; 
 
 This page describes the local library: where it lives, what a bundle contains, how one is
 produced, how Mission Control discovers one, and what deleting one does. It is the storage,
-capture, and API reference. The Archives page that reads the library arrives in a later
-change; today the library is reachable through the daemon's HTTP API and through your own file
-manager.
+capture, and API reference. Use Archives, the daemon’s HTTP API or a file manager to read the library.
 
 ## Where it lives
 
@@ -239,13 +239,14 @@ time is unknown the two cannot be ordered, and the disk check stands on its own.
 
 ### Send a scout to Inbox
 
-With **Scout reports in Inbox** enabled under **Settings > Feature flags**, set
+With **Scout reports in Inbox** (`inbox-scout-reports`, on by default under
+**Settings > Feature flags > Advanced**), set
 `sendToInbox: true` on `submit_scout_artifacts`. The normal signed submission captures the
 static HTML page and selected evidence first. The session then posts the captured title and
 summary to **Inbox > To read > Reports**, linked to the same archive. The tool returns the
 Inbox report id alongside the archive key. Omitting the option keeps the submission archive-only.
 
-An opted-in call while the preview is off is refused before capture. A call already accepted
+An opted-in call while the flag is off is refused before capture. A call already accepted
 can finish after the flag changes. If delivery fails after capture, retry the same directory
 from the same live session. A retry uses the original metadata and reuses any existing Inbox
 entry, even if already read. If a temporarily unavailable archive returns, a verified retry
@@ -579,9 +580,55 @@ it is reserved, so a capture resumed after a restart writes the archive that was
 rather than rereading a later session, task or transcript. It is **not**
 evidence. A published bundle needs none of it to be read, and deleting the database loses the
 ability to resume an unfinished capture, never the ability to open a finished archive.
-On startup, a job with a recorded submission resumes even if its scout is still running. Only
+On startup, a job with a recorded submission and no source hold resumes even if its scout is still running. Only
 an unsubmitted reservation waits while its agent is still expected, so recovery cannot publish
 a partial archive ahead of the report that agent may still submit.
+
+## Recovering a missing submission
+
+Ordinary Inbox retries never resume publication or waive a missing submission.
+An unfinished capture takes precedence over scheduling another ordinary check.
+Stopping checks or dismissing the case leaves archive obligations intact.
+
+With automatic cleanup and **Worktree cleanup recovery** enabled, a failed submitted
+scout whose checkout is verified absent can enter **Source unavailable**. The job
+keeps its original operation, submission and archive ID. Startup and retention
+leave it on hold even if another checkout appears at the same path. Dismissing
+the case or [repairing the slot](worktrees-and-checks.md#cleanup-recovery-preview)
+leaves that obligation intact. When repair clears a missing slot, it also puts
+any pending scout submission that depends on that checkout on hold in the same
+transaction. A late capture failure cannot restart retries. Force removal cannot
+recover files.
+
+1. In Inbox or **Settings > Worktrees > Cleanup cases**, choose **Review archive recovery**.
+   Match the task, episode and archive ID against the backup. A different partial
+   archive or a branch with a similar name cannot establish provenance.
+2. Select a separate folder containing exactly the listed paths, including the
+   repository prefix such as `repo-01/docs/reports/notes/report.html` and every
+   supporting file. Each file must be a regular file containing at least one byte.
+   All files together must total 8 MiB or less. The daemon receives bytes and
+   relative names and stages them privately. Your copy stays in place.
+3. Verify the copy's origin before checking the confirmation box. If no original
+   digests were saved, only you can attest to the origin of those bytes. Choose
+   **Review copy**, then **Publish recovered copy** to authorize immutable publication.
+   The daemon checks recorded digests where available, applies scout capture rules
+   and verifies the completed bundle before releasing the hold.
+4. Check **Cleanup history**. A rejected copy leaves the original job available
+   for another explicit review. If the original selected file list is unknown,
+   or you have no verified copy, leave the submission on hold. Older directory
+   submissions cannot establish a complete companion list.
+
+If publication was interrupted, start a fresh review of the same submission.
+Mission Control verifies any bundle already at the original archive ID against
+the copy you select. A matching bundle can finish recovery without another
+publication. A conflict leaves the submission on hold. Once Mission Control
+verifies publication, you can review other held submissions from the same
+checkout separately. The interrupted receipt stays in history and continues
+to block checkout cleanup.
+
+Disabling either gate hides the controls and invalidates consent. It preserves
+the failed capture and suppression of automatic attempts. Re-enable the preview
+to review it again.
 
 ## Discovery is automatic
 

@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { claudeSdkSpec } from "../src/server/harness/claude/sdk.ts";
 import { defaultClaudeSdkDeps, startClaudeQuery } from "../src/server/harness/claude/sdk-deps.ts";
+import { reapSessionLeftovers } from "../src/server/sdk/session-leftovers.ts";
 import { tempDir } from "./temp-root.mjs";
 
 test("the real Claude SDK transport exposes its child lifetime and still drains on stop", { timeout: 15_000 }, async (t) => {
@@ -52,6 +53,84 @@ lines.on("close", () => { writeFileSync("drained", "stdin closed"); process.exit
   for await (const event of handle.events) if (event.kind === "exited") break;
   assert.equal(readFileSync(join(root, "drained"), "utf8"), "stdin closed");
   assert.throws(() => process.kill(childPid, 0), { code: "ESRCH" });
+});
+
+// The leak that held a quit app's LaunchServices row on 2026-12-21: an agent's tool shell (its own
+// session, like the Bash tool's) and whatever it starts outlive the session that ran them, because
+// the handle ends the agent and nothing it started. The daemon's shutdown sweep (`stopAll`) is what
+// ends those; this runs the real transport's stop and then the real sweep over the real processes.
+test("a stopped session leaves what its agent started running until the shutdown sweep stops it, even in its own session", { timeout: 90_000 }, async (t) => {
+  // Resolved, so the checkout and the state directory compare as they do on every host (macOS spells /var for /private/var).
+  const root = realpathSync(tempDir("mission-sdk-tree-"));
+  // The session's checkout is its own directory: the sweep refuses a root that contains the state directory
+  // (here `root/state`), so launching and sweeping at `root` itself would find no checkout to look in.
+  const checkout = join(root, "checkout");
+  mkdirSync(checkout);
+  const survivors: number[] = [];
+  t.after(() => {
+    for (const pid of survivors) { try { process.kill(pid, "SIGKILL"); } catch { /* Already gone. */ } }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const executable = join(root, "fake-claude.mjs");
+  writeFileSync(executable, `
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+// The Bash tool's shell: its own session, so no process-group signal aimed at the CLI reaches it.
+// It runs a dev server stand-in that is also a child of the shell, as \`next dev\` is.
+const tool = spawn("/bin/sh", ["-c", "sleep 600 & echo $! > ${root}/server-pid; echo $$ > ${root}/tool-pid; wait"], { detached: true, stdio: "ignore" });
+tool.unref();
+writeFileSync("pid", String(process.pid));
+const emit = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+const lines = createInterface({ input: process.stdin });
+lines.on("line", (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type === "control_request") emit({ type: "control_response", response: {
+    subtype: "success", request_id: frame.request_id, response: {}
+  } });
+  if (frame.type === "user") {
+    emit({ type: "system", subtype: "init", session_id: "tree-proof", model: "fake" });
+    emit({ type: "result", subtype: "success", session_id: "tree-proof", is_error: false });
+  }
+});
+lines.on("close", () => process.exit(0));
+`);
+  const handle = await claudeSdkSpec({ ...defaultClaudeSdkDeps, executable: async () => executable,
+    env: () => ({ PATH: process.env.PATH }) }).launch({ cwd: checkout, stateHome: root,
+    prompt: "fixture only", model: null, effort: null, permissionMode: null,
+    mcp: { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} },
+    extraDirs: [], standingInstructions: "", standingInstructionsPrompt: "", resume: null });
+  for await (const event of handle.events) {
+    if (event.kind === "bound") break;
+    assert.notEqual(event.kind, "exited");
+  }
+  const read = (name: string) => Number(readFileSync(join(root, name), "utf8"));
+  for (let waited = 0; !existsSync(join(root, "server-pid")) || !existsSync(join(root, "tool-pid")); waited += 25) {
+    assert.ok(waited < 20_000, "the fake agent never started its tool shell");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  const tool = read("tool-pid");
+  const server = read("server-pid");
+  survivors.push(tool, server);
+  process.kill(tool, 0);
+  process.kill(server, 0);
+  await handle.stop();
+  for await (const event of handle.events) if (event.kind === "exited") break;
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  // The handle's own stop ends the agent and nothing it started: the tool shell was reparented to launchd
+  // and still runs, with the server beneath it. This is what a Quit used to leave behind.
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.deepEqual({ toolShellAlive: alive(tool), devServerAlive: alive(server) }, { toolShellAlive: true, devServerAlive: true });
+  // A test process belongs to no app, so the coalition a real app would report is the pids it started.
+  const members = new Set([tool, server, process.pid]);
+  const report = await reapSessionLeftovers([checkout], { stateDirectory: join(root, "state") }, {
+    platform: "darwin", appOwned: () => true, pid: process.pid, parentPid: process.ppid, home: join(root, "home"), log: () => {},
+    readCoalition: async () => ({ kind: "app", coalition: 1, bundlePath: "/Applications/Fixture.app" }),
+    coalitionOf: (pid) => (members.has(pid) ? 1 : null), deadlineMs: 60_000,
+  });
+  assert.equal(report.skipped, null, `the sweep did not run: ${report.skipped}`);
+  for (let waited = 0; (alive(tool) || alive(server)) && waited < 20_000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual({ toolShellAlive: alive(tool), devServerAlive: alive(server) }, { toolShellAlive: false, devServerAlive: false });
 });
 
 // The voice practice agent (docs/voice.md, "The practice agents") runs through this same transport,

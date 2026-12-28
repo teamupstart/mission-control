@@ -1,11 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  canRefreshSourceTask, localSourceContent, PUSHED_SOURCE_GROUPS, reconcileSourceContent, sameSourceContent,
+  canRefreshSourceTask, localSourceContent, MAX_SOURCE_SYNC_RESOLUTIONS, PUSHED_SOURCE_GROUPS,
+  reconcileSourceContent, ResolveSourceSyncBatchSchema, sameSourceContent,
 } from "../src/shared/task-source-sync.ts";
 import { TaskSourceInstanceSchema } from "../src/shared/task-source.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 const base = {title:"Original",intent:"Original body",priority:null,labels:["triage"]};
+test("bulk sync requires a version for each distinct review and bounds the request", () => {
+  const reviews = Array.from({ length: MAX_SOURCE_SYNC_RESOLUTIONS }, (_, index) => ({
+    taskId: `task-${index}`, version: `revision-${index}`,
+  }));
+  assert.deepEqual(ResolveSourceSyncBatchSchema.parse({ choice: "local", reviews }), { choice: "local", reviews });
+  for (const invalid of [
+    [],
+    [{ taskId: "task-0" }],
+    [reviews[0], { taskId: "task-0", version: "different-revision" }],
+    [...reviews, { taskId: "extra", version: "revision" }],
+  ]) {
+    assert.equal(ResolveSourceSyncBatchSchema.safeParse({ choice: "source", reviews: invalid }).success, false);
+  }
+});
 test("refresh is off on old and new source configurations", () => {
   assert.equal(TaskSourceInstanceSchema.parse({id:"s",kind:"github-issues",repoRoot:"/repo"}).keepUpdated,false);
 });

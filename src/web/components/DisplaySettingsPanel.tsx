@@ -1,7 +1,5 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment } from "react";
 import {
-  ArrowLeft,
-  ArrowRight,
   CreditCard,
   LayoutPanelLeft,
   MessageSquare,
@@ -10,8 +8,8 @@ import {
   PauseCircle,
   type LucideIcon,
 } from "lucide-react";
+import { WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { DISPLAY_ANCHORS } from "@shared/session-settings-metadata.ts";
-import { Icon } from "./Icon.tsx";
 import { skinById } from "@shared/skins.ts";
 import type { ConversationView, UiConfig } from "@shared/protocol.ts";
 import {
@@ -37,6 +35,7 @@ import {
   type TopbarLayout,
 } from "../lib/topbar-items.ts";
 import { useUiConfig } from "../lib/uiConfig.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { useTopbarItemContext } from "../achievements/availability.ts";
 import { FormatMessagesSection, SkinSection } from "./AppearancePanel.tsx";
 import { BLOCKED_PLACEMENT_COPY, BlockedPlacementPanel } from "./BlockedPlacementPanel.tsx";
@@ -50,7 +49,7 @@ import { ConversationViewPanel } from "./ConversationViewPanel.tsx";
 import { LayoutPanel } from "./LayoutPanel.tsx";
 import { PauseControlsPanel } from "./PauseControlsPanel.tsx";
 import { RESIDENT_PLACEMENT_COPY, ResidentPlacementPanel } from "./ResidentPlacementPanel.tsx";
-import { Tooltip } from "./Tooltip.tsx";
+import { SettingsHub, type SettingsHubSection, type SummaryPill } from "./SettingsHub.tsx";
 import { TopbarPanel } from "./TopbarPanel.tsx";
 
 export interface DisplaySectionRenderProps {
@@ -64,11 +63,7 @@ interface DisplayContentBlock {
   readonly render: (props: DisplaySectionRenderProps) => React.JSX.Element;
 }
 
-interface DisplaySectionDefinition<Id extends string = string> {
-  readonly id: Id;
-  readonly label: string;
-  readonly icon: LucideIcon;
-  readonly description: string;
+interface DisplaySectionDefinition<Id extends string = string> extends SettingsHubSection<Id> {
   readonly blocks: readonly DisplayContentBlock[];
   readonly anchors: readonly [string, ...string[]];
 }
@@ -212,11 +207,6 @@ export function displaySectionForAnchor(anchor: string): DisplaySectionId | null
   );
 }
 
-export interface SummaryPill {
-  text: string;
-  swatch?: string;
-}
-
 export interface DisplaySummaryConfig {
   skin: UiConfig["skin"];
   groupBoardByRepo: UiConfig["groupBoardByRepo"];
@@ -236,6 +226,7 @@ export interface DisplaySummaryInput {
   lineChoice: LineChoice;
   topbarLayout: TopbarLayout;
   topbarContext: TopbarItemContext;
+  workStreamsEnabled?: boolean;
 }
 
 function summarizePauseList(
@@ -258,10 +249,13 @@ export function summarizeDisplaySections({
   lineChoice,
   topbarLayout,
   topbarContext,
+  workStreamsEnabled = false,
 }: DisplaySummaryInput): Record<DisplaySectionId, readonly SummaryPill[]> {
   const skin = skinById(config.skin);
   const layoutLabel = LAYOUTS.find((entry) => entry.id === layout)?.label ?? layout;
-  const cardItems = DISPLAY_ITEMS.filter((item) => item.group === "card");
+  const cardItems = DISPLAY_ITEMS.filter(
+    (item) => item.group === "card" && (workStreamsEnabled || item.id !== "workStream"),
+  );
   const shownCardItems = cardItems.filter((item) => isDisplayItemShown(config.hiddenDisplayItems, item.id)).length;
   const taskKindCardChoice = DISPLAY_CHOICES.find((choice) => choice.key === "taskKindCard");
   const taskKindCardLabel =
@@ -330,12 +324,8 @@ export function summarizeDisplaySections({
  *
  * Landing on Display renders a compact grid of six summary cards showing live saved choices
  * across every Display surface, so nothing is buried at the bottom of a multi-screen scroll.
- * Opening a card renders that sub-panel's exact existing controls and live interactive previews
- * alongside an `All Display` return button and a sibling quick-switcher tablist.
- *
- * Deep links (`⌘K` search, voice navigation, Copilot links) pass `jumpAnchor` and
- * `jumpRequestId`, opening the owning sub-panel synchronously during render so `SettingsPage`'s
- * flash observer finds the target `[data-anchor]` immediately.
+ * Opening a card renders that sub-panel's exact existing controls and live interactive previews.
+ * `SettingsHub` owns the overview, the sibling tabs and how a deep link opens its sub-panel.
  */
 export function DisplaySettingsPanel({
   layout,
@@ -348,42 +338,13 @@ export function DisplaySettingsPanel({
   jumpAnchor?: string | null;
   jumpRequestId?: number | null;
 }): React.JSX.Element {
-  const [activeSection, setActiveSection] = useState<DisplaySectionId | null>(() =>
-    jumpAnchor ? displaySectionForAnchor(jumpAnchor) : null,
-  );
-  const [seenJumpId, setSeenJumpId] = useState<number | null>(() =>
-    jumpAnchor ? jumpRequestId : null,
-  );
-  if (jumpAnchor && jumpRequestId !== seenJumpId) {
-    const target = displaySectionForAnchor(jumpAnchor);
-    setSeenJumpId(jumpRequestId);
-    if (target) setActiveSection(target);
-  }
-
-  const cardRefs = useRef(new Map<DisplaySectionId, HTMLButtonElement>());
-  const tabRefs = useRef(new Map<DisplaySectionId, HTMLButtonElement>());
-  const focusReturnTo = useRef<DisplaySectionId | null>(null);
-  const focusActiveTab = useRef(false);
-
-  useEffect(() => {
-    if (activeSection === null && focusReturnTo.current) {
-      const target = focusReturnTo.current;
-      focusReturnTo.current = null;
-      cardRefs.current.get(target)?.focus();
-      return;
-    }
-    if (activeSection !== null && focusActiveTab.current) {
-      focusActiveTab.current = false;
-      tabRefs.current.get(activeSection)?.focus();
-    }
-  }, [activeSection]);
-
   const config = useUiConfig();
   const [conversationView] = useConversationView();
   const [richText] = useRichText();
   const [lineChoice] = useLineChoice();
   const topbarLayout = useTopbarLayout();
   const topbarContext = useTopbarItemContext();
+  const workStreamsEnabled = useFeatureFlag(WORK_STREAMS_FLAG_ID);
 
   const summaries = summarizeDisplaySections({
     config,
@@ -393,178 +354,24 @@ export function DisplaySettingsPanel({
     lineChoice,
     topbarLayout,
     topbarContext,
+    workStreamsEnabled,
   });
 
-  function openSection(id: DisplaySectionId, moveFocus = false): void {
-    focusActiveTab.current = moveFocus;
-    setActiveSection(id);
-  }
-
-  function returnToHub(): void {
-    focusReturnTo.current = activeSection;
-    setActiveSection(null);
-  }
-
-  function onSiblingKeyDown(e: React.KeyboardEvent<HTMLButtonElement>): void {
-    if (!activeSection) return;
-    const count = DISPLAY_SETTINGS_SECTIONS.length;
-    const index = DISPLAY_SETTINGS_SECTIONS.findIndex((section) => section.id === activeSection);
-    let next: number;
-    switch (e.key) {
-      case "ArrowLeft":
-      case "ArrowUp":
-        next = index <= 0 ? count - 1 : index - 1;
-        break;
-      case "ArrowRight":
-      case "ArrowDown":
-        next = index >= count - 1 ? 0 : index + 1;
-        break;
-      case "Home":
-        next = 0;
-        break;
-      case "End":
-        next = count - 1;
-        break;
-      default:
-        return;
-    }
-    e.preventDefault();
-    e.stopPropagation();
-    const nextId = DISPLAY_SETTINGS_SECTIONS[next]!.id;
-    openSection(nextId, true);
-  }
-
-  if (activeSection === null) {
-    return (
-      <div className="display-hub" role="region" aria-label="Display sections">
-        <p className="settings-hint display-hub-intro">
-          Choose a surface to configure. Each card shows your current saved choices, and sub-panels
-          include live previews or examples for the controls they govern.
-        </p>
-        <div className="display-hub-grid">
-          {DISPLAY_SETTINGS_SECTIONS.map((section) => {
-            const descId = `display-hub-desc-${section.id}`;
-            const sectionPills = summaries[section.id];
-            const describedBy = [
-              descId,
-              ...sectionPills.map((_, index) => `display-hub-pill-${section.id}-${index}`),
-            ].join(" ");
-            return (
-              <Tooltip key={section.id} label={`Open ${section.label} settings`}>
-                <button
-                  type="button"
-                  className="display-hub-card"
-                  aria-label={section.label}
-                  aria-describedby={describedBy}
-                  ref={(el) => {
-                    if (el) cardRefs.current.set(section.id, el);
-                    else cardRefs.current.delete(section.id);
-                  }}
-                  onClick={() => openSection(section.id, true)}
-                >
-                  <div className="display-hub-card-top">
-                    <div className="display-hub-card-copy">
-                      <h3>{section.label}</h3>
-                      <p id={descId}>{section.description}</p>
-                    </div>
-                    <span className="display-hub-card-icon" aria-hidden="true">
-                      <Icon icon={section.icon} size="md" />
-                    </span>
-                  </div>
-                  <div className="display-hub-card-foot">
-                    <div className="display-hub-pills">
-                      {sectionPills.map((pill, index) => (
-                        <span
-                          key={pill.text}
-                          id={`display-hub-pill-${section.id}-${index}`}
-                          className="display-hub-pill"
-                        >
-                          {pill.swatch && (
-                            <span
-                              className="display-hub-swatch"
-                              style={{ backgroundColor: pill.swatch }}
-                              aria-hidden="true"
-                            />
-                          )}
-                          {pill.text}
-                        </span>
-                      ))}
-                    </div>
-                    <span className="display-hub-open" aria-hidden="true">
-                      Open <Icon icon={ArrowRight} size="sm" />
-                    </span>
-                  </div>
-                </button>
-              </Tooltip>
-            );
-          })}
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="display-drill">
-      <div className="display-drill-bar">
-        <Tooltip label="Back to Display overview">
-          <button
-            type="button"
-            className="display-back-btn"
-            onClick={returnToHub}
-          >
-            <Icon icon={ArrowLeft} size="sm" /> All Display
-          </button>
-        </Tooltip>
-        <div
-          className="display-sibling-nav"
-          role="tablist"
-          aria-label="Display sections"
-        >
-          {DISPLAY_SETTINGS_SECTIONS.map((section) => {
-            const active = section.id === activeSection;
-            return (
-              <Tooltip key={section.id} label={section.description}>
-                <button
-                  id={`display-tab-${section.id}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  aria-controls={`display-panel-${section.id}`}
-                  tabIndex={active ? 0 : -1}
-                  className={`display-sibling-tab${active ? " is-active" : ""}`}
-                  ref={(el) => {
-                    if (el) tabRefs.current.set(section.id, el);
-                    else tabRefs.current.delete(section.id);
-                  }}
-                  onClick={() => openSection(section.id)}
-                  onKeyDown={onSiblingKeyDown}
-                >
-                  {section.label}
-                </button>
-              </Tooltip>
-            );
-          })}
-        </div>
-      </div>
-      {DISPLAY_SETTINGS_SECTIONS.map((section) => {
-        const active = section.id === activeSection;
-        return (
-          <div
-            key={section.id}
-            className="display-subpanel"
-            role="tabpanel"
-            id={`display-panel-${section.id}`}
-            aria-labelledby={`display-tab-${section.id}`}
-            hidden={!active}
-          >
-            {active
-              ? section.blocks.map((block) => (
-                  <Fragment key={block.key}>{block.render({ layout, onLayoutChange })}</Fragment>
-                ))
-              : null}
-          </div>
-        );
-      })}
-    </div>
+    <SettingsHub
+      name="Display"
+      idPrefix="display"
+      intro="Choose a surface to configure. Each card shows your current saved choices, and sub-panels include live previews or examples for the controls they govern."
+      sections={DISPLAY_SETTINGS_SECTIONS}
+      summaries={summaries}
+      sectionForAnchor={displaySectionForAnchor}
+      jumpAnchor={jumpAnchor}
+      jumpRequestId={jumpRequestId}
+      renderSection={(id) =>
+        DISPLAY_SETTINGS_SECTIONS.find((section) => section.id === id)!.blocks.map((block) => (
+          <Fragment key={block.key}>{block.render({ layout, onLayoutChange })}</Fragment>
+        ))
+      }
+    />
   );
 }

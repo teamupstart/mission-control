@@ -67,7 +67,12 @@ Evidence tags:
 
 ### For Phase 5 (Activation Cutover)
 - `headless` (`agy acp 1.6.1`) live verification is **complete** (`PASS` recorded above with committed `agy-acp-live-permission-exchange.jsonl`).
-- `sdk` (`@google/genai 3.6.1`) still requires a passing live `scripts/probe-repository-providers.mjs --gemini-sdk` run recorded in this document (from Phase 3) before flipping `GEMINI_LOCAL_INSPECTOR_READY = true`.
+- **Phase 5 decision (2026-12-22)**. The operator accepted fixture verification for the SDK
+  cutover alongside the live-verified headless transport. The bundled two-stage SDK worker
+  passed `node --import tsx scripts/probe-repository-providers.mjs --gemini-sdk --localhost-fixture`
+  for ordinary and serial reviews, with one audited query each and both leases released.
+  No live SDK credentials were configured. Live Google endpoint acceptance remains unverified.
+  This supersedes the SDK activation prerequisite above without changing the Phase 1 verdict.
 
 ---
 

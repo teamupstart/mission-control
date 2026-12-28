@@ -98,7 +98,7 @@ export function VoiceAnswerFooter({ answer, options, act, cancelStatus, canSubmi
   const now = useNow(true, 100, monotonicNow);
   const remaining = Math.min(answer.windowMs, Math.max(0, voiceCardDeadline(answer)! - now));
   const submitHint = cancelStatus ? "Cancellation is awaiting confirmation"
-    : !canSubmit ? "Focus this question in this dashboard to submit here" : "Submit this voice answer before the countdown ends";
+    : !canSubmit ? "Focus this question in this dashboard to submit here" : "Submit this voice answer before the countdown ends (Cmd+Enter)";
   const selected = answer.selections?.[0]?.selected[0];
   const alternate = selected ? options?.findIndex(option => option.id !== selected) : -1;
   return <div className="av-foot" role="status">
@@ -111,7 +111,7 @@ export function VoiceAnswerFooter({ answer, options, act, cancelStatus, canSubmi
         <button className="btn btn-ghost" onClick={() => void act("cancel")}>{cancelStatus ? "Retry cancel" : "Cancel"}</button>
       </Tooltip>
       <Tooltip label={submitHint}>
-        <button className="btn btn-approve" disabled={!canSubmit || !!cancelStatus || remaining === 0} onClick={() => void act("send-now")}>Submit now</button>
+        <button className="btn btn-approve" data-dialog-default="keep-open" disabled={!canSubmit || !!cancelStatus || remaining === 0} onClick={() => void act("send-now")}>Submit now</button>
       </Tooltip></div>
     <span className="av-hint">{cancelStatus
       ? (cancelStatus === "failed" ? "Could not cancel the voice answer." : "Cancellation requested.")

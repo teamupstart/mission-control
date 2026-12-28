@@ -50,6 +50,12 @@ export interface ContextInfo {
   readClipboard: () => Promise<string>;
   openExternal: (href: string) => Promise<void>;
   announce: (message: string, tone?: "ok" | "error") => void;
+  /** Open the anchored Work stream Move picker for one task (Views 06 & 11). */
+  openMoveWorkStream?: (req: {
+    taskId: string;
+    currentStreamId: string | null;
+    anchor: ContextPoint;
+  }) => void;
 }
 
 interface TextFieldSnapshot {
@@ -350,6 +356,44 @@ export const CONTEXT_TARGETS: readonly ContextTarget[] = [
       return value ? { element: el, value } : null;
     },
     actions: (match, ctx) => linkActions(match.value as LinkSnapshot, ctx),
+  },
+  {
+    id: "work-stream-task",
+    tier: "item",
+    match: (el, ctx) => {
+      if (!ctx.openMoveWorkStream) return null;
+      const host = el.closest("[data-work-stream-task-id]");
+      const taskId = host?.getAttribute("data-work-stream-task-id");
+      if (!host || !taskId) return null;
+      const rawStreamId = host.getAttribute("data-work-stream-id") ?? "";
+      return {
+        element: host,
+        value: { taskId, currentStreamId: rawStreamId || null },
+      };
+    },
+    actions: (match, ctx) => {
+      const { taskId, currentStreamId } = match.value as {
+        taskId: string;
+        currentStreamId: string | null;
+      };
+      return [
+        {
+          id: "work-stream.move",
+          label: "Move to work stream…",
+          kind: "work-stream-move",
+          payload: taskId,
+          managesFocus: true,
+          run: () => {
+            const rect = match.element.getBoundingClientRect();
+            const anchor = ctx.point ?? {
+              x: rect.left + Math.min(24, Math.max(0, rect.width / 2)),
+              y: rect.bottom + 4,
+            };
+            ctx.openMoveWorkStream?.({ taskId, currentStreamId, anchor });
+          },
+        },
+      ];
+    },
   },
   {
     id: "selection",

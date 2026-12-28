@@ -563,8 +563,8 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   capture_error: ["error", "code"],
   capture_interrupted: ["error"],
   capturing: [],
-  check_cleanup_unresolved: ["nodeId", "attempts", "error", "attention"],
-  command_action_required: ["nodeId", "attempts", "error"],
+  check_cleanup_unresolved: ["nodeId", "attempts", "error", "attention", "failedAttemptId"],
+  command_action_required: ["nodeId", "attempts", "error", "failedAttemptId"],
   complete: [...PERSONA_VERDICT_KEYS, "label", "completionPolicy"],
   conversation_changed: ["reason"],
   delivery_blocked: ["deliveryId", "reason"],
@@ -586,7 +586,7 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   // Allowed, never required, so a row written before the identity existed keeps decoding.
   image_evidence_capture: ["error", "code", "itemName", "itemClientId", "preparationRecovery"],
   evidence_reconciliation_error: ["submissionId", "error", "preparationRecovery"],
-  infrastructure_error: ["nodeId", "attempts", "error", "transport", "failedAttemptId", "retryAt"],
+  infrastructure_error: ["nodeId", "attempts", "error", "transport", "failedAttemptId", "retryAt", "advancementFailed"],
   provider_token_exhausted: ["nodeId", "error"],
   invalid_version: ["error"],
   missing_workflow_version: ["error"],
@@ -687,6 +687,7 @@ export interface WorkflowRoundLimitBudget {
 /** The withheld check retry a resolved worktree lease lets `resumeClearedCheckCleanup` schedule. */
 export interface WorkflowCheckCleanupBlock {
   nodeId: string;
+  failedAttemptId?: string;
   attempts: number;
   error: string;
   /**
@@ -839,6 +840,7 @@ export type WorkflowGateDetail =
   | { kind: "command_action_required"; block: WorkflowCheckCleanupBlock }
   | { kind: "capture_failure"; failure: WorkflowCaptureFailure }
   | { kind: "infrastructure_failure"; failure: WorkflowInfrastructureFailure }
+  | { kind: "advancement_failure"; error: string }
   | { kind: "opaque"; detail: WorkflowJson };
 
 export type WorkflowGateDetailKind = WorkflowGateDetail["kind"];
@@ -935,13 +937,14 @@ function roundLimitBudget(detail: { [key: string]: WorkflowJson }): WorkflowRoun
 function checkCleanupBlock(
   detail: { [key: string]: WorkflowJson },
 ): WorkflowCheckCleanupBlock | null {
-  const { nodeId, attempts, error, attention } = detail;
+  const { nodeId, attempts, error, attention, failedAttemptId } = detail;
   if (typeof nodeId !== "string" || nodeId === "") return null;
   if (typeof attempts !== "number" || !Number.isInteger(attempts) || attempts < 1) return null;
   return {
     nodeId,
     attempts,
     error: typeof error === "string" ? error : "",
+    ...(typeof failedAttemptId === "string" && { failedAttemptId }),
     attention: optionalText(attention),
   };
 }
@@ -1045,6 +1048,9 @@ function decodeDetail(
   }
   if (record.phase === "infrastructure_error" && record.status === "blocked") {
     const { nodeId, error, attempts, transport, failedAttemptId, retryAt } = own;
+    if (own.advancementFailed === true && typeof error === "string") {
+      return { kind: "advancement_failure", error };
+    }
     if (typeof nodeId === "string" && typeof error === "string" && typeof failedAttemptId === "string") {
       const classified = transport === "timeout" || transport === "connection";
       return { kind: "infrastructure_failure", failure: {

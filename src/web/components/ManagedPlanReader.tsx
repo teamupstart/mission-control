@@ -1,12 +1,78 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { managedPlanPreview, type ManagedPlanRevision, type ManagedPlanCatalog } from "@shared/managed-plans.ts";
+import type { ServerEvent } from "@shared/types.ts";
 import { CheckoutDocument, LinkedArticle } from "./CheckoutDocument.tsx";
-import { fetchSessionFiles } from "../lib/api.ts";
+import { fetchFeatureFlags, fetchSessionFiles } from "../lib/api.ts";
 import { HTML_PREVIEW_LINK_MESSAGE, HTML_PREVIEW_SANDBOX, htmlPreviewSource, inlinePreviewStyles } from "../lib/htmlPreview.ts";
+import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import { CHECKOUT_FRAGMENT_PREFIX } from "@shared/checkout-links.ts";
 import { checkoutLinkTarget, mayNameCheckoutFile, workspaceAssetPath } from "../lib/workspaceLinks.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+
+// Standalone readers have no dashboard provider. Elect one tab to hold the HTTP/1.1
+// stream. Closing it releases the lock and the next tab gets a fresh snapshot.
+function subscribeReaderFlags(update: (flags: FeatureFlagsConfig) => void): () => void {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const key = "mission.plan-reader.flags";
+  let channel: BroadcastChannel | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const poll = async () => {
+    if (signal.aborted) return;
+    try {
+      const response = await fetchFeatureFlags();
+      if (!signal.aborted && response) update(response.config);
+    } catch { /* Retry after a daemon restart. */ }
+    if (!signal.aborted) timer = setTimeout(poll, 5000);
+  };
+
+  async function subscribe() {
+    const bus = new BroadcastChannel(key);
+    channel = bus;
+    let latest: FeatureFlagsConfig | undefined;
+    bus.onmessage = ({ data }: MessageEvent<FeatureFlagsConfig | "snapshot">) => {
+      if (data === "snapshot") {
+        if (latest) bus.postMessage(latest);
+      } else if (!latest) {
+        update(data);
+      }
+    };
+    bus.postMessage("snapshot");
+    await navigator.locks.request(key, { signal }, () => new Promise<void>((release) => {
+      const events = new EventSource("/events");
+      events.onmessage = (event) => {
+        let message: ServerEvent;
+        try {
+          message = JSON.parse(event.data) as ServerEvent;
+        } catch {
+          return;
+        }
+        if (message.type === "snapshot") latest = message.featureFlags ?? FEATURE_FLAGS_DEFAULTS;
+        else if (message.type === "feature_flags") latest = message.config;
+        else return;
+        update(latest);
+        bus.postMessage(latest);
+      };
+      signal.addEventListener("abort", () => {
+        events.close();
+        release();
+      }, { once: true });
+    }));
+  }
+
+  // Without cross-tab coordination, use short requests instead of a stream per tab.
+  void subscribe().catch(() => {
+    channel?.close();
+    void poll();
+  });
+  return () => {
+    controller.abort();
+    channel?.close();
+    clearTimeout(timer);
+  };
+}
 
 /** A reader URL carrying the session it was opened from, when there is one. */
 export function withReaderSession(href: string, session: string | null | undefined): string {
@@ -50,6 +116,8 @@ export function ManagedPlanReader({
   const [refresh, setRefresh] = useState(0);
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [flags, setFlags] = useState<FeatureFlagsConfig>(FEATURE_FLAGS_DEFAULTS);
+  useEffect(() => subscribeReaderFlags(setFlags), []);
   const [listing, setListing] = useState<CheckoutListing | null>(session ? { state: "loading" } : null);
   const [listingAttempt, setListingAttempt] = useState(0);
   // A checkout link clicked before the listing arrived, followed once it does.
@@ -153,7 +221,7 @@ export function ManagedPlanReader({
     return () => window.removeEventListener("message", onMessage);
   }, [follow]);
   const source = plan?.manifest.files.find((f) => f.name === file)?.source;
-  return <main className="managed-plan-reader">
+  return <FeatureFlagsContext.Provider value={flags}><main className="managed-plan-reader">
     <header>
       <Tooltip label="Return to the Mission Control dashboard"><a href="/">Mission Control</a></Tooltip>
       <h1>{plan?.manifest.slug ?? "Managed plan"}</h1>
@@ -180,10 +248,10 @@ export function ManagedPlanReader({
     </section> : <>
       {error && <p role="alert">{error}</p>}
       {text !== null && !error && (file.endsWith(".html") ? <iframe ref={frame} title={`Plan preview: ${file}`} sandbox={HTML_PREVIEW_SANDBOX} srcDoc={htmlPreviewSource(text)} /> : file.endsWith(".md") ? (
-        <LinkedArticle onLink={follow}><Markdown>{text}</Markdown></LinkedArticle>
+        <LinkedArticle onLink={follow}><Markdown copyButton>{text}</Markdown></LinkedArticle>
       ) : <pre>{text}</pre>)}
     </>}
-  </main>;
+  </main></FeatureFlagsContext.Provider>;
 }
 
 /** A link's path for display, decoded when it decodes. */

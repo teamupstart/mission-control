@@ -10,6 +10,7 @@ import { ScheduleCatalog } from "./schedules/ScheduleCatalog.tsx";
 import { ScheduleDetail } from "./schedules/ScheduleDetail.tsx";
 import { ScheduleEditor } from "./schedules/ScheduleEditor.tsx";
 import { ScheduleSpine } from "./schedules/ScheduleSpine.tsx";
+import type { WorkStreamsPickerContext } from "./work-streams/WorkStreamCombobox.tsx";
 import { sortSchedulesForCatalog, type ScheduleCatalogFilter } from "../lib/schedules.ts";
 import {
   archiveSchedule,
@@ -55,7 +56,7 @@ const NO_SCHEDULES: MissionSchedule[] = [];
 
 type Screen =
   | { kind: "catalog" }
-  | { kind: "editor"; scheduleId: string | null }
+  | { kind: "editor"; scheduleId: string | null; focusWorkStream?: boolean }
   | {
       kind: "history";
       scheduleId: string;
@@ -67,13 +68,18 @@ type Screen =
 export function RecurringMissionsPanel({
   schedules,
   workflowSummaries,
+  workStreams,
   connected,
   hasSnapshot,
   initialScheduleId = null,
   initialOccurrenceId = null,
   initialScheduledFor = null,
+  initialFilter = "all",
+  initialEdit = false,
+  initialFocusWorkStream = false,
   onClose,
   onOpenTask,
+  onViewWorkStream,
   resolveTaskLink,
 }: {
   schedules: MissionSchedule[];
@@ -87,6 +93,8 @@ export function RecurringMissionsPanel({
    * would make a dropped `workflowSummaries={...}` compile and render as an empty library.
    */
   workflowSummaries: WorkflowSummary[];
+  /** Shared Work streams catalogue when the preview flag is on (Views 25 & 26). */
+  workStreams?: WorkStreamsPickerContext;
   connected: boolean;
   hasSnapshot: boolean;
   /** A schedule to open on, from a generated task's provenance deep link. */
@@ -95,26 +103,44 @@ export function RecurringMissionsPanel({
   initialOccurrenceId?: string | null;
   /** The occurrence's instant, so history can open the exact run without a page cap. */
   initialScheduledFor?: number | null;
+  /** Initial catalog filter (e.g. `"archived"` when opened from Delete modal for an archived mission). */
+  initialFilter?: ScheduleCatalogFilter;
+  /** Open directly into ScheduleEditor for `initialScheduleId` (e.g. Reassign → from Delete modal). */
+  initialEdit?: boolean;
+  /** Focus the Work stream combobox when opening directly into ScheduleEditor. */
+  initialFocusWorkStream?: boolean;
   onClose: () => void;
   /** Open a generated task (backlog edit or finished result) from history. */
   onOpenTask?: (taskId: string) => void;
+  /** Navigate to Completed history on the Work streams page (View 26 recovery action). */
+  onViewWorkStream?: () => void;
   /** Whether a generated-task link leads anywhere live, and why not when it does not. */
   resolveTaskLink?: (taskId: string) => { openable: boolean; blockedReason: string | null };
 }): React.JSX.Element {
   const sorted = useMemo(() => sortSchedulesForCatalog(schedules), [schedules]);
 
-  const [screen, setScreen] = useState<Screen>(() =>
-    initialScheduleId &&
-    initialOccurrenceId &&
-    !schedules.some((schedule) => schedule.id === initialScheduleId)
-      ? {
-          kind: "history",
-          scheduleId: initialScheduleId,
-          occurrenceId: initialOccurrenceId,
-          scheduledFor: initialScheduledFor,
-        }
-      : { kind: "catalog" },
-  );
+  const [screen, setScreen] = useState<Screen>(() => {
+    if (initialEdit && initialScheduleId && schedules.some((s) => s.id === initialScheduleId)) {
+      return {
+        kind: "editor",
+        scheduleId: initialScheduleId,
+        ...(initialFocusWorkStream ? { focusWorkStream: true } : {}),
+      };
+    }
+    if (
+      initialScheduleId &&
+      initialOccurrenceId &&
+      !schedules.some((schedule) => schedule.id === initialScheduleId)
+    ) {
+      return {
+        kind: "history",
+        scheduleId: initialScheduleId,
+        occurrenceId: initialOccurrenceId,
+        scheduledFor: initialScheduledFor,
+      };
+    }
+    return { kind: "catalog" };
+  });
   const [selectedId, setSelectedId] = useState<string | null>(
     initialScheduleId ?? sorted[0]?.id ?? null,
   );
@@ -126,7 +152,7 @@ export function RecurringMissionsPanel({
   // the catalog (the Back/Cancel routes). Null when no confirmation is pending.
   const [confirmDiscard, setConfirmDiscard] = useState<null | "close" | "catalog">(null);
 
-  const [filter, setFilter] = useState<ScheduleCatalogFilter>("all");
+  const [filter, setFilter] = useState<ScheduleCatalogFilter>(initialFilter);
   const [archived, setArchived] = useState<MissionSchedule[] | null>(null);
   const [archivedLoading, setArchivedLoading] = useState(false);
   const [archivedFailed, setArchivedFailed] = useState(false);
@@ -194,10 +220,12 @@ export function RecurringMissionsPanel({
       if (selectedId === awaitingId) setAwaitingId(null);
       return;
     }
-    // Hold a just-saved or just-unarchived selection until its live row arrives.
+    // Hold a just-saved or just-unarchived selection until its live row arrives, or an initial
+    // archived deep-link until the first archived fetch returns.
     if (selectedId !== null && selectedId === awaitingId && !archivedView) return;
+    if (archivedView && archived === null && selectedId !== null) return;
     setSelectedId(sortedRail[0]?.id ?? null);
-  }, [railSchedules, sortedRail, selectedId, screen.kind, awaitingId, archivedView]);
+  }, [railSchedules, sortedRail, selectedId, screen.kind, awaitingId, archivedView, archived]);
 
   useEffect(() => {
     if (pendingAction) cancelActionRef.current?.focus();
@@ -396,8 +424,10 @@ export function RecurringMissionsPanel({
                 <ArchivedScheduleDetail
                   key={selectedSchedule.id}
                   schedule={selectedSchedule}
+                  workStreams={workStreams}
                   busy={unarchivingId === selectedSchedule.id}
                   onUnarchive={() => void unarchive(selectedSchedule)}
+                  onViewWorkStream={onViewWorkStream}
                   onRequestDelete={() => requestAction("delete", selectedSchedule)}
                   onOpenTask={onOpenTask}
                   resolveTaskLink={resolveTaskLink}
@@ -408,6 +438,7 @@ export function RecurringMissionsPanel({
                 key={selectedSchedule.id}
                 schedule={selectedSchedule}
                 workflowSummaries={workflowSummaries}
+                workStreams={workStreams}
                 initialOccurrenceId={
                   selectedSchedule.id === initialScheduleId ? initialOccurrenceId : null
                 }
@@ -415,6 +446,14 @@ export function RecurringMissionsPanel({
                   selectedSchedule.id === initialScheduleId ? initialScheduledFor : null
                 }
                 onEdit={() => setScreen({ kind: "editor", scheduleId: selectedSchedule.id })}
+                onReassignWorkStream={() =>
+                  setScreen({
+                    kind: "editor",
+                    scheduleId: selectedSchedule.id,
+                    focusWorkStream: true,
+                  })
+                }
+                onViewWorkStream={onViewWorkStream}
                 onOpenTask={onOpenTask}
                 resolveTaskLink={resolveTaskLink}
                 onRequestArchive={() => requestAction("archive", selectedSchedule)}
@@ -446,6 +485,8 @@ export function RecurringMissionsPanel({
             <ScheduleEditor
               schedule={routedSchedule}
               workflowSummaries={workflowSummaries}
+              workStreams={workStreams}
+              focusWorkStream={screen.focusWorkStream === true}
               onDirtyChange={setEditorDirty}
               onBusyChange={setEditorBusy}
               onSaved={(saved) => {

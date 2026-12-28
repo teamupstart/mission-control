@@ -32,6 +32,7 @@ const { piSdkSpec } = await import("../src/server/harness/pi/sdk.ts");
 const { FakePiSdk, FakePiSession, fakePiSdkDeps } = await import("./helpers/pi-sdk-fake.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
+const { WorktreeManager } = await import("../src/server/worktrees/manager.ts");
 const { applyQueueAction, InjectError } = await import("../src/server/foreman/queue-apply.ts");
 const { decideQueueTick } = await import("../src/server/foreman/queue-machine.ts");
 const { ForemanConfigSchema, SetWorkItemStateSchema } = await import("../src/shared/protocol.ts");
@@ -202,7 +203,13 @@ test("cancelling a timed Pi dispatch stops its unanswered startup question", { t
   gitIn(repo, "remote", "add", "origin", origin);
   const registry = new Registry();
   const supervisor = new SdkSupervisor(registry);
-  const tasks = new TaskManager(registry, undefined, supervisor);
+  // Cancel returns the checkout, and a default pool manager proves it empty by scanning every
+  // process on the host: several `ps` and `lsof` passes, over 25s of this test's 30s on a
+  // loaded machine. The fixture's occupancy stub does not reach it, so both owners get this one.
+  const worktrees = new WorktreeManager(undefined, {
+    occupancy: async (paths) => new Map(paths.map((path) => [path, { status: "known" as const, occupants: [] }])),
+  });
+  const tasks = new TaskManager(registry, undefined, supervisor, undefined, undefined, undefined, worktrees);
   const sdk = new FakePiSdk();
   sdk.trustRequiring = true;
   const scripted = withScriptedPi(sdk);
@@ -210,6 +217,7 @@ test("cancelling a timed Pi dispatch stops its unanswered startup question", { t
   registry.upsertTask(task);
   const dispatch = new Dispatcher(registry, async () => {}, {
     supervisor,
+    worktrees,
     resolveRuntime: () => "sdk",
     piExtensionInstalled: async () => true,
     standingInstructions: async () => ({ text: "", mechanism: "none", sources: [] }),

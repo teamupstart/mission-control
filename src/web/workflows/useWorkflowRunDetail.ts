@@ -4,11 +4,11 @@ import type {
   WorkflowRunId,
 } from "@shared/workflow.ts";
 import { workflowRunLoadError } from "./run-model.ts";
-import { workflowRequest } from "./workflowApi.ts";
+import { WorkflowApiError, workflowRequest } from "./workflowApi.ts";
 
 export type WorkflowRunDetailState =
   | { state: "loading" }
-  | { state: "error"; message: string }
+  | { state: "error"; message: string; corrupt: boolean }
   | { state: "ready"; detail: WorkflowRunDetail };
 
 const LOADING: WorkflowRunDetailState = { state: "loading" };
@@ -16,6 +16,7 @@ const LOADING: WorkflowRunDetailState = { state: "loading" };
 interface StoredDetailState {
   runId: WorkflowRunId;
   updatedAt: number;
+  stageLedger: boolean;
   value: WorkflowRunDetailState;
 }
 
@@ -29,6 +30,7 @@ interface StoredDetailState {
 export function useWorkflowRunDetail(
   runId: WorkflowRunId | null,
   updatedAt: number,
+  stageLedger = false,
 ): WorkflowRunDetailState {
   const [stored, setStored] = useState<StoredDetailState | null>(null);
 
@@ -36,33 +38,35 @@ export function useWorkflowRunDetail(
     if (runId === null) return;
     let superseded = false;
 
-    setStored({ runId, updatedAt, value: LOADING });
+    setStored({ runId, updatedAt, stageLedger, value: LOADING });
     void workflowRequest<WorkflowRunDetail>(
-      `/api/workflow-runs/${encodeURIComponent(runId)}`,
+      `/api/workflow-runs/${encodeURIComponent(runId)}${stageLedger ? "?inbox=stage-ledger" : ""}`,
     )
       .then((detail) => {
         if (superseded) return;
-        setStored({ runId, updatedAt, value: { state: "ready", detail } });
+        setStored({ runId, updatedAt, stageLedger, value: { state: "ready", detail } });
       })
       .catch((caught) => {
         if (superseded) return;
         setStored({
           runId,
-          updatedAt,
-          value: { state: "error", message: workflowRunLoadError(caught) },
+          updatedAt, stageLedger,
+          value: { state: "error", message: workflowRunLoadError(caught),
+            corrupt: caught instanceof WorkflowApiError && caught.body?.code === "workflow_run_corrupt" },
         });
       });
 
     return () => {
       superseded = true;
     };
-  }, [runId, updatedAt]);
+  }, [runId, updatedAt, stageLedger]);
 
   if (
     runId === null
     || stored === null
     || stored.runId !== runId
     || stored.updatedAt !== updatedAt
+    || stored.stageLedger !== stageLedger
   ) return LOADING;
   return stored.value;
 }

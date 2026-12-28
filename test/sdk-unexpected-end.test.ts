@@ -167,6 +167,60 @@ test("a managed session a dead daemon left live reopens in place under the same 
   }
 });
 
+test("a clean restart that is refused is an unexpected end; one that is only deferred is still owed a resume", async () => {
+  const sdk = new FakePiSdk();
+  sdk.sessions.set("pi-session-1", "/fake/.pi/agent/sessions/--wt--/ts_pi-session-1.jsonl");
+  const scripted = withScriptedPi(sdk);
+  const cwd = tempDir("sdk-unexpected-end-cwd-");
+  const row = { agent: "pi" as const, cwd, taskId: null, model: null, effort: null, permissionMode: null, status: "suspended" as const, turnInProgress: false };
+  // Pi no longer holds this conversation, so its resume is refused.
+  upsertSdkSession({ ...row, id: "sdk:refused", agentSessionId: "pi-session-gone", extraDirs: [] });
+  // Its extra checkout grants cannot be read this time, so its resume waits for a later restore.
+  upsertSdkSession({ ...row, id: "sdk:deferred", agentSessionId: "pi-session-1", extraDirs: [] });
+  openDb().prepare("UPDATE sdk_sessions SET extra_dirs_json='unreadable' WHERE id='sdk:deferred'").run();
+  const supervisor = new SdkSupervisor(new Registry(), { missionMcpDescriptor: async () => null });
+  try {
+    await supervisor.restore();
+    assert.equal(getSdkSession("sdk:refused")?.status, "failed");
+    assert.equal(supervisor.endedUnexpectedly("sdk:refused"), true);
+    assert.equal(supervisor.resumeDeferred("sdk:refused"), false);
+    assert.equal(getSdkSession("sdk:deferred")?.status, "suspended");
+    assert.equal(supervisor.endedUnexpectedly("sdk:deferred"), false);
+    assert.equal(supervisor.resumeDeferred("sdk:deferred"), true);
+
+    // Still refused: the row stays deferred. Readable again: the same conversation reopens.
+    for (let i = 0; i < 5; i++) await assert.rejects(supervisor.reopenAfterExit("sdk:deferred", { keepDeferred: true }), /grants could not be read/);
+    assert.equal(supervisor.resumeDeferred("sdk:deferred"), true, "retries in one daemon count once");
+    openDb().prepare("UPDATE sdk_sessions SET extra_dirs_json='[]' WHERE id='sdk:deferred'").run();
+    assert.equal((await supervisor.reopenAfterExit("sdk:deferred")).id, "sdk:deferred");
+    assert.equal(supervisor.resumeDeferred("sdk:deferred"), false);
+    await supervisor.stopAll(2_000);
+  } finally {
+    scripted.restore();
+  }
+});
+
+test("a deferred reopen stays owed until three daemons have deferred it; a refused one is lost at once", async () => {
+  const cwd = tempDir("sdk-unexpected-end-cwd-");
+  const row = { agent: "pi" as const, cwd, taskId: null, model: null, effort: null, permissionMode: null, agentSessionId: "pi-session-1", extraDirs: [], turnInProgress: false };
+  // As the next daemon finds a deferred resident: `prepareRestore` has marked it and ended its row.
+  upsertSdkSession({ ...row, id: "sdk:owed", status: "exited" });
+  openDb().prepare("UPDATE sdk_sessions SET extra_dirs_json='unreadable', ended_unexpectedly_at=1 WHERE id='sdk:owed'").run();
+  for (const owed of [true, true, false]) {
+    const supervisor = new SdkSupervisor(new Registry(), { missionMcpDescriptor: async () => null });
+    await assert.rejects(supervisor.reopenAfterExit("sdk:owed", { keepDeferred: true }), /grants could not be read/);
+    assert.equal(supervisor.resumeDeferred("sdk:owed"), owed);
+    assert.equal(supervisor.endedUnexpectedly("sdk:owed"), true);
+    openDb().prepare("UPDATE sdk_sessions SET status='exited' WHERE id='sdk:owed'").run();
+  }
+
+  upsertSdkSession({ ...row, id: "sdk:homeless", cwd: `${cwd}/gone`, status: "suspended" });
+  const supervisor = new SdkSupervisor(new Registry(), { missionMcpDescriptor: async () => null });
+  await assert.rejects(supervisor.reopenAfterExit("sdk:homeless", { keepDeferred: true }), /no longer exists/);
+  assert.equal(getSdkSession("sdk:homeless")?.status, "failed");
+  assert.deepEqual([supervisor.resumeDeferred("sdk:homeless"), supervisor.endedUnexpectedly("sdk:homeless")], [false, true]);
+});
+
 test("reopening refuses a hibernated session and leaves a failed relaunch's row as it was", async () => {
   const sdk = new FakePiSdk();
   const scripted = withScriptedPi(sdk);

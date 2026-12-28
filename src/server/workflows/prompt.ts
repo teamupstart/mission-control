@@ -66,8 +66,9 @@ export function buildPersonaPrompt(
   reviewInput?: WorkflowPersonaReviewInput,
   citations = frozenPersonaCitations(context.evidence),
   evidenceNotes: "full" | "brief" = "full",
+  omissions: readonly { id: string; name: string }[] = [],
 ): string {
-  const render = (compact: boolean) => renderPersonaPrompt(persona, context, operatorDirective, checkEvidence, reviewInput, citations, compact, evidenceNotes);
+  const render = (compact: boolean) => renderPersonaPrompt(persona, context, operatorDirective, checkEvidence, reviewInput, citations, compact, evidenceNotes, omissions);
   if (evidenceNotes === "brief") return render(true);
   const prompt = render(false);
   // A UTF-8 correction uses at most one UTF-16 code unit per byte. Keep the full
@@ -80,6 +81,7 @@ function renderPersonaPrompt(
   persona: PersonaSnapshot, context: WorkflowContextSnapshot, operatorDirective: WorkflowPersonaDirectiveSnapshot | null,
   checkEvidence: readonly WorkflowCheckEvidence[], reviewInput: WorkflowPersonaReviewInput | undefined,
   citations: PersonaCitations, compact: boolean, evidenceNotes: "full" | "brief",
+  omissions: readonly { id: string; name: string }[],
 ): string {
   // JSON escapes line breaks inside strings. Even a bounded prefix of pretty JSON
   // cannot put a closing Markdown fence on its own line.
@@ -123,6 +125,11 @@ function renderPersonaPrompt(
       evidenceLabel: "diff, transcript, Check, text artifact, image, and standards content",
     }),
     "",
+    ...(omissions.length ? [
+      "The workflow operator excluded these review members. Their routing results provide no proof.",
+      ...jsonBlock("omitted-workflow-members", omissions),
+      "",
+    ] : []),
     "# Original human intent",
     "Review contract (durable objective; historical runs retain their captured goal):",
     boundedSection(context.primaryGoal.rawPrompt),

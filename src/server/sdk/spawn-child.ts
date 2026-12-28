@@ -10,7 +10,7 @@ const waitForRecord = 'IFS= read -r ack <&3 && [ "$ack" = start ] || exit 125; e
 
 export function spawnSdkChild(executable: string, args: readonly string[], options: SpawnOptionsWithoutStdio,
   owner?: SdkChildOwner): ChildProcessWithoutNullStreams {
-  const launch = applyBackgroundQos(executable, args);
+  const launch = applyBackgroundQos(executable, args, { tier: "utility" });
   if (!owner) return spawn(launch.command, launch.args, {...options, stdio: "pipe"});
   const command = FIXED_OS_EXECUTABLES.sh;
   const child = spawn(command, ["-c", waitForRecord, "sdk-launch", launch.command, ...launch.args],

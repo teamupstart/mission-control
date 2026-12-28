@@ -23,8 +23,13 @@ export async function openSetupFamily(page: Page, family: SetupFamilyId): Promis
   // still loading, so anchor on the label and accept either.
   const rail = page.getByRole("navigation", { name: "Setup families" });
   const item = rail.getByRole("button", { name: new RegExp(`^${label}(:|$)`) });
-  await item.click();
-  await expect(item).toHaveAttribute("aria-current", "true");
+  // The daemon's first snapshot adds a block above the rail and pushes it down. On a slow runner
+  // that lands between the press and the release, and the browser sends no click. Choosing a
+  // family twice changes nothing, so press again.
+  await expect(async () => {
+    await item.click();
+    await expect(item).toHaveAttribute("aria-current", "true", { timeout: 2_000 });
+  }).toPass({ timeout: 20_000 });
 }
 
 /**

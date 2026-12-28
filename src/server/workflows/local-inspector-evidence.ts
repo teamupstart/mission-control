@@ -1,10 +1,13 @@
 import { INSPECTOR_UNIT_SATURATION, InspectorUnitSchema, type InspectorUnit, type LocalInspectorFinding } from "@shared/inspector-review.ts";
-import { INSPECTOR_UNIT_QUERY_BYTES, REPOSITORY_DEFAULT_BUDGETS, RepositoryOperationSchemas, type RepositoryQueryAuditMetadata as Audit } from "@shared/repository-access.ts";
+import { INSPECTOR_UNIT_QUERY_BYTES, REPOSITORY_DEFAULT_BUDGETS, RepositoryOperationSchemas, repositoryAuditPolicy, type RepositoryQueryAuditMetadata as Audit } from "@shared/repository-access.ts";
 import { approvedPath } from "@shared/repository-policy.ts";
 import { holdsSecretShape } from "@shared/secret-shapes.ts";
+import { locateExecutable } from "../executables/locator.ts";
 import { scrubSecrets } from "../util/scrub-secrets.ts";
-import type { Anchor, Assignment, Source } from "./local-inspector-assignment.ts";
+import { inspectorPromptJson, type Anchor, type Assignment, type Source } from "./local-inspector-assignment.ts";
 import { digest, ReviewGap } from "./local-inspector-ledger.ts";
+import type { RepositoryViewLease } from "./persona-workload/contracts.ts";
+import { createRepositoryReader } from "./persona-workload/reader.ts";
 
 export interface MissingConsumer {
   handle: string;
@@ -24,6 +27,60 @@ export function safeText(raw: string) {
   return raw;
 }
 
+// Reserve at least half of both limits for the reviewer's own investigation.
+// Actual usage, including the rendered rows, determines what remains for MCP.
+export async function readPriorLocations(lease: RepositoryViewLease, call: string,
+  prior: readonly LocalInspectorFinding[], queryBytes: number, deadline: number, signal: AbortSignal) {
+  const git = await locateExecutable("git");
+  if (!git) throw new ReviewGap("workload");
+  const audits: Audit[] = [];
+  const attemptCalls = Math.floor(REPOSITORY_DEFAULT_BUDGETS.attemptCalls / 2);
+  const attemptBytes = Math.floor(queryBytes / 2);
+  const reader = createRepositoryReader({
+    view: lease.descriptor, objectDirectory: lease.objectDirectory, gitBinary: git.path,
+    workloadId: call, attemptId: lease.identity.attemptId, signal, requireUnredactedLines: true,
+    budgets: { attemptCalls, attemptBytes, callBytes: attemptBytes, attemptMs: Math.max(1, deadline - Date.now()) },
+    audit: async audit => { audits.push(audit); },
+  });
+  const rows: string[] = [];
+  let bytes = 0, rendered = 0;
+  const start = "\n<untrusted-prior-reads>\n[", end = "]\n</untrusted-prior-reads>";
+  const seen = new Set<string>();
+  for (const { path, line, fingerprint } of prior) {
+    signal.throwIfAborted();
+    if (audits.length >= attemptCalls || bytes + 2048 > attemptBytes || Date.now() >= deadline) break;
+    const location = JSON.stringify([path, line ?? 1]);
+    if (seen.has(location)) continue;
+    seen.add(location);
+    const result = await reader.query("read", { path, layer: "worktree", unit: "line",
+      start: (line ?? 1) - 1, length: 1, verifyAbsence: true });
+    if (result.code === "audit_unavailable") throw new ReviewGap("audit");
+    bytes += result.bytes;
+    const item = result.items[0];
+    if (result.status !== "ok" || !item) continue;
+    const row = inspectorPromptJson({ fingerprint, path, line: line ?? 1, ...(
+      item.metadata?.absent === true ? { absent: true, operationId: result.operationId }
+        : { text: item.text, evidenceHandleId: item.evidenceHandleId }) });
+    const size = Buffer.byteLength(row) + 1;
+    const overBudget = result.truncated || rendered + size + start.length + end.length > attemptBytes;
+    if (overBudget || holdsSecretShape(row) || scrubSecrets(row) !== row) {
+      // The reader succeeded but the prompt cannot deliver this result. Charge
+      // the read and record the refusal without a citable handle or absence.
+      const audit = audits.at(-1)!;
+      audit.status = overBudget ? "failed" : "denied";
+      audit.code = overBudget ? "budget_exhausted" : "denied_path";
+      audit.items = 0;
+      audit.handles = [];
+      delete audit.absentWorktreePath;
+      continue;
+    }
+    rendered += size;
+    rows.push(row);
+  }
+  const text = start + rows.join(",") + end;
+  return { audits, text, remaining: queryBytes - Math.max(bytes, Buffer.byteLength(text)) };
+}
+
 function matchesAnchor(audits: Audit[], anchor: Anchor, ref: string) {
   const { path, byte } = anchor;
   if (byte === "absence") return audits.some(a => a.operationId === ref && a.absentWorktreePath === path);
@@ -41,6 +98,7 @@ interface QueryJournal {
   snapshot: string;
   audits: Audit[];
   queryBytes?: number;
+  reviewer?: boolean;
 }
 
 // Receipt acceptance and recovery must agree on the usable evidence. Keep
@@ -48,7 +106,8 @@ interface QueryJournal {
 export function inspectorQueryEvidence(input: QueryJournal): Audit[] | ReviewGap {
   const { unit } = input;
   const queryBytes = input.queryBytes ?? INSPECTOR_UNIT_QUERY_BYTES;
-  if (input.audits.length > REPOSITORY_DEFAULT_BUDGETS.attemptCalls ||
+  const policy = repositoryAuditPolicy(REPOSITORY_DEFAULT_BUDGETS.attemptCalls, true);
+  if ((input.reviewer ? input.audits.some((a, i) => !policy.accepts(i, a)) : input.audits.length > REPOSITORY_DEFAULT_BUDGETS.attemptCalls) ||
       input.audits.reduce((sum, a) => sum + a.bytes, 0) > queryBytes)
     return new ReviewGap("query_budget", unit);
   // Only later, complete evidence for the same operation and normalized inputs
@@ -65,6 +124,12 @@ export function inspectorQueryEvidence(input: QueryJournal): Audit[] | ReviewGap
         ((audit.status === "cancelled" || audit.code === "cancelled") && audit.cancellationScope !== "call"))
       return new ReviewGap("audit", unit);
     const ok = audit.status === "ok" && !audit.code;
+    // A successful lookup can establish that no callers matched. Its operation
+    // ID remains citable even though there are no individual result handles.
+    if (input.reviewer) {
+      if (ok) audits.push(audit);
+      continue;
+    }
     const paged = Boolean(audit.truncated || audit.hasNextPage || audit.continued);
     if (audit.readLayer === "base" && (!ok || paged || !audit.items || audit.handles.length !== audit.items))
       return new ReviewGap("old_evidence", unit, { operation: audit.operationId });
@@ -138,7 +203,7 @@ export function verifyInspectorUnit(input: QueryJournal & {
   }
   const assigned = new Map(items.map(item => [item.id, item]));
   for (const gap of reply.gaps) if (!assigned.has(gap.item)) throw new ReviewGap("assignment", unit);
-  if (reply.gaps.length) throw new ReviewGap("requested", reply.gaps[0]!.item, reply.gaps);
+  if (reply.gaps.length && !input.reviewer) throw new ReviewGap("requested", reply.gaps[0]!.item, reply.gaps);
   const audits = inspectorQueryEvidence(input);
   if (audits instanceof ReviewGap) throw audits;
 
@@ -153,7 +218,13 @@ export function verifyInspectorUnit(input: QueryJournal & {
   }
   for (const { id, evidence, confirmed } of reply.items) {
     const item = assigned.get(id);
-    if (!item || !matchesAnchor(audits, item.anchor, evidence)) throw new ReviewGap("anchor", id);
+    if (!item) throw new ReviewGap("assignment", id);
+    const cited = input.reviewer
+      ? audits.some(a => a.operationId === evidence || a.handles.some(h => h.evidenceHandleId === evidence))
+      : matchesAnchor(audits, item.anchor, evidence);
+    // A refusal can explain an evidence request, never a pass or resolution.
+    const request = input.reviewer && reply.gaps.length && input.audits.some(a => a.operationId === evidence);
+    if (!cited && !request) throw new ReviewGap(input.reviewer ? "invalid_verdict" : "anchor", id);
     const inherited = new Set(item.edges?.map(edge => edge.id));
     if (confirmed.some(key => !inherited.delete(key)) || inherited.size) throw new ReviewGap("disagreement", id);
     for (const [i, query] of item.searches.entries()) {

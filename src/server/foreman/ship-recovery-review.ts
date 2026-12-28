@@ -1,3 +1,4 @@
+import type { LlmSpendContext } from "@shared/llm-spend.ts";
 import { z } from "zod";
 import type { LlmRunnerId } from "@shared/llm.ts";
 import type { ThinkingLevel } from "@shared/types.ts";
@@ -77,6 +78,7 @@ export async function reviewShipRecovery(
   model: string,
   runnerId: LlmRunnerId = DEFAULT_LLM_RUNNER_ID,
   effort?: ThinkingLevel,
+  spendContext?: LlmSpendContext,
 ): Promise<ShipRecoveryReviewResult> {
   const schema = providerJsonSchema(ShipRecoveryReviewWireSchema);
   const result = await runStructured<typeof ShipRecoveryReviewSchema>(
@@ -84,6 +86,7 @@ export async function reviewShipRecovery(
       model,
       effort,
       role: "foreman:ship-recovery",
+      spendContext,
       schema,
     }),
     buildShipRecoveryReviewPrompt(input),

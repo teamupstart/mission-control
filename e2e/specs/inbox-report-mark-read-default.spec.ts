@@ -11,8 +11,9 @@ import type { Session, Task } from "../../src/shared/types.ts";
  * What is at stake: an open report's default action in the Attention inbox is Mark read, not Send
  * reply. Mark read leads the card's controls, and Cmd+Enter from anywhere in the inbox but the
  * reply box marks the selected report read, takes it out of the list and opens the next one.
- * Cmd+Enter typed in the reply box still sends the reply, and never marks the report read while
- * the box is empty, so a half-written reply is never thrown away by the shortcut.
+ * Cmd+Enter typed in the reply box still sends the reply while the box holds words, so a
+ * half-written reply is never thrown away by the shortcut; while the box is empty it names no
+ * button, so the shortcut marks the report read like anywhere else in the card.
  *
  * Real daemon, routes and SSE, the built dashboard, and the suite's fake agent: reports are posted
  * on the channel the MCP `post_report` tool uses.
@@ -81,12 +82,13 @@ test("Cmd+Enter marks the open report read and opens the next one, while the rep
   const first = await report(daemon, session.cwd!, "Dependency audit done");
   const second = await report(daemon, session.cwd!, "Flake rate is up");
   const third = await report(daemon, session.cwd!, "Bundle size regressed");
+  const fourth = await report(daemon, session.cwd!, "Lockfile drifted");
 
   const inbox = await openInbox(page);
   const list = inbox.getByRole("listbox", { name: "Inbox items" });
   const pane = inbox.getByRole("region", { name: "Selected item" });
   const row = (name: string) => list.getByRole("option", { name: new RegExp(name) });
-  await expect(list.getByRole("option")).toHaveCount(3);
+  await expect(list.getByRole("option")).toHaveCount(4);
 
   // Mark read is the card's lead control: its first button after the reply box is Mark read, and
   // Send reply follows it.
@@ -112,33 +114,39 @@ test("Cmd+Enter marks the open report read and opens the next one, while the rep
   await expect(pane.getByText(`${second.title} in full.`)).toBeVisible();
   await capture(inbox, "02-marked-read-moved-on", page);
 
-  // Cmd+Enter in the empty reply box does nothing: the report is not marked read behind it.
+  // Cmd+Enter in the EMPTY reply box marks the report read: the box names no button yet, so the
+  // card's default answers, and no reply is sent.
   const box = pane.getByRole("textbox", { name: `Reply to ${title}` });
   await box.click();
+  await expect(box).toBeFocused();
+  await expect(box).not.toHaveAttribute("data-dialog-default-button", /.+/);
   await page.keyboard.press("ControlOrMeta+Enter");
-  await expect(row(second.title)).toBeVisible();
-  expect(await readBy(daemon, session.id, second.id)).toBeNull();
+  await expect(row(second.title)).toHaveCount(0);
+  await expect.poll(() => readBy(daemon, session.id, second.id)).toBe("mark-read");
+  await expect(list.getByRole("option", { selected: true })).toContainText(third.title);
 
   // Cmd+Enter with words in the reply box sends the reply, which also marks it read and moves on.
   await box.fill("Thanks, looking now.");
+  await expect(box).toHaveAttribute("data-dialog-default-button", /.+/);
   await page.keyboard.press("ControlOrMeta+Enter");
-  await expect(row(second.title)).toHaveCount(0);
-  await expect(list.getByRole("option", { selected: true })).toContainText(third.title);
-  await expect.poll(() => readBy(daemon, session.id, second.id)).toBe("reply");
+  await expect(row(third.title)).toHaveCount(0);
+  await expect(list.getByRole("option", { selected: true })).toContainText(fourth.title);
+  await expect.poll(() => readBy(daemon, session.id, third.id)).toBe("reply");
 
   // The last report, marked read with Cmd+Enter from the pane: nothing is left, so the inbox closes.
   await pane.focus();
   await page.keyboard.press("ControlOrMeta+Enter");
   await expect(inbox).toBeHidden();
-  await expect.poll(() => readBy(daemon, session.id, third.id)).toBe("mark-read");
+  await expect.poll(() => readBy(daemon, session.id, fourth.id)).toBe("mark-read");
 });
 
-test("once the session has ended, Cmd+Enter in the follow-up box starts the follow-up and moves on, and does nothing while the box is empty", async ({ dashboard: page, daemon }) => {
+test("once the session has ended, Cmd+Enter in the follow-up box starts the follow-up and moves on, and marks the report read while the box is empty", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1400, height: 900 });
   const session = await idleSession(page, daemon, "Trace the flaky test");
   const first = await report(daemon, session.cwd!, "Flaky test traced");
   const second = await report(daemon, session.cwd!, "Retry loop audited");
+  const third = await report(daemon, session.cwd!, "Timeouts reviewed");
   // The session ends. It is never resumed, so each card offers a follow-up task instead of a reply.
   const completed = await page.request.post(`${daemon.baseURL}/api/tasks/${session.task!.id}/complete`, { data: { outcome: "Traced" } });
   expect(completed.ok(), await completed.text()).toBe(true);
@@ -154,30 +162,88 @@ test("once the session has ended, Cmd+Enter in the follow-up box starts the foll
   await row(first.title).click();
   const card = pane.getByRole("article", { name: `Report: ${first.title}` });
   await expect(card).toContainText("never resumed");
-  const box = card.getByRole("textbox", { name: "Instructions for the follow-up task" });
+  // Pane-scoped: the box is the same control on whichever report is open.
+  const box = pane.getByRole("textbox", { name: "Instructions for the follow-up task" });
   const start = card.getByRole("button", { name: "Start a follow-up task" });
   await expect(start).toBeDisabled();
   const markBox = await card.getByRole("button", { name: "Mark read" }).boundingBox();
   expect(markBox!.x, "Mark read sits before Start a follow-up task").toBeLessThan((await start.boundingBox())!.x);
 
-  // Cmd+Enter in the empty box: no task is filed, and the report is not marked read behind it.
+  // Cmd+Enter in the empty box: no task is filed, the report is marked read, and the next one opens.
   await box.click();
   await page.keyboard.press("ControlOrMeta+Enter");
-  await expect(row(first.title)).toBeVisible();
-  expect(await readBy(daemon, session.id, first.id)).toBeNull();
+  await expect(row(first.title)).toHaveCount(0);
+  await expect.poll(() => readBy(daemon, session.id, first.id)).toBe("mark-read");
   const tasksBefore = await (await page.request.get(`${daemon.baseURL}/api/tasks`)).json() as Task[];
   expect(tasksBefore.some((t) => t.title === `Follow up: ${first.title}`)).toBe(false);
+  await expect(list.getByRole("option", { selected: true })).toContainText(second.title);
 
   // With instructions, Cmd+Enter in the box starts the follow-up, and the next report opens.
   await box.fill("Fix the race in the retry loop.");
   await page.keyboard.press("ControlOrMeta+Enter");
-  await expect(row(first.title)).toHaveCount(0, { timeout: 30_000 });
-  await expect.poll(() => readBy(daemon, session.id, first.id), { timeout: 30_000 }).toBe("follow-up");
+  await expect(row(second.title)).toHaveCount(0, { timeout: 30_000 });
+  await expect.poll(() => readBy(daemon, session.id, second.id), { timeout: 30_000 }).toBe("follow-up");
   const tasks = await (await page.request.get(`${daemon.baseURL}/api/tasks`)).json() as Task[];
-  const followUp = tasks.find((t) => t.title === `Follow up: ${first.title}`);
+  const followUp = tasks.find((t) => t.title === `Follow up: ${second.title}`);
   expect(followUp?.intent.startsWith("Fix the race in the retry loop.")).toBe(true);
-  await expect(list.getByRole("option", { selected: true })).toContainText(second.title);
+  await expect(list.getByRole("option", { selected: true })).toContainText(third.title);
   await expect(pane.getByRole("status")).toHaveText("Done. Moved on to the next item.");
   await expect(pane.getByRole("textbox", { name: "Instructions for the follow-up task" })).toHaveValue("");
   await capture(inbox, "03-follow-up-started-moved-on", page);
+});
+
+test("with Mark read already on its way, a reply typed afterwards cannot be sent from a report: one action only", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(150_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const session = await idleSession(page, daemon, "Audit the dependencies");
+  const first = await report(daemon, session.cwd!, "Dependency audit done");
+  await report(daemon, session.cwd!, "Flake rate is up");
+  const posts: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && /\/api\/reports\//.test(request.url())) posts.push(new URL(request.url()).pathname);
+  });
+  await page.route(`**/api/reports/${first.id}/read`, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    await route.continue();
+  });
+  const inbox = await openInbox(page);
+  const pane = inbox.getByRole("region", { name: "Selected item" });
+  const box = pane.getByRole("textbox", { name: "Reply to Audit the dependencies" });
+  await expect(box).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(pane.getByRole("button", { name: "Mark read" })).toBeDisabled();
+  await box.fill("Thanks, looking now.");
+  await expect(pane.getByRole("button", { name: "Send reply" })).toBeDisabled();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect.poll(() => readBy(daemon, session.id, first.id)).toBe("mark-read");
+  expect(posts.filter((path) => path.endsWith(`/${first.id}/read`))).toHaveLength(1);
+  expect(posts.filter((path) => path.endsWith("/reply"))).toEqual([]);
+});
+
+test("with a reply already on its way from a report, Mark read cannot start behind it: one action only", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(150_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const session = await idleSession(page, daemon, "Audit the dependencies");
+  const first = await report(daemon, session.cwd!, "Dependency audit done");
+  await report(daemon, session.cwd!, "Flake rate is up");
+  const posts: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && /\/api\/reports\//.test(request.url())) posts.push(new URL(request.url()).pathname);
+  });
+  await page.route(`**/api/reports/${first.id}/reply`, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await route.continue();
+  });
+  const inbox = await openInbox(page);
+  const pane = inbox.getByRole("region", { name: "Selected item" });
+  const box = pane.getByRole("textbox", { name: "Reply to Audit the dependencies" });
+  await box.fill("Thanks, looking now.");
+  // Send starts first and is held; the second press and a click on Mark read both meet a disabled button.
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(pane.getByRole("button", { name: "Mark read" })).toBeDisabled();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await pane.getByRole("button", { name: "Mark read" }).click({ force: true }).catch(() => undefined);
+  await expect.poll(() => readBy(daemon, session.id, first.id), { timeout: 30_000 }).toBe("reply");
+  expect(posts.filter((path) => path.endsWith(`/${first.id}/reply`))).toHaveLength(1);
+  expect(posts.filter((path) => path.endsWith(`/${first.id}/read`))).toEqual([]);
 });

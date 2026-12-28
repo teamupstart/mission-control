@@ -1,7 +1,8 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { appendFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: the difference between "we were not told" and "it cost nothing".
@@ -29,6 +30,7 @@ const {
   usageLedgerHasRows,
   reportedUsageLedgerHasRows,
 } = await import("../src/server/db.ts");
+const { readCodexUsage } = await import("../src/server/harness/codex/usage.ts");
 
 after(() => {
   closeDb();
@@ -139,6 +141,29 @@ test("Codex request rows retain estimator provenance and join fleet cost and tok
     "Claude- and Codex-calculated rows share one economic total");
   assert.equal(fleetTokensSince(20_000), tokensBefore + 160,
     "Codex tiers join the same fleet token total as Claude rows without double-counting reasoning");
+});
+
+test("a turn's effort survives saving the cursor and reading the rest later", () => {
+  const path = join(tempDir("usage-effort-"), "rollout.jsonl");
+  const line = (value: object) => `${JSON.stringify(value)}\n`;
+  const pass = () => {
+    // The cursor comes back from the database each time, as it does after a restart.
+    const read = readCodexUsage(path, usageCursorFor("codex:effort"), 1024 * 1024);
+    commitUsageRead({
+      sourceKey: "codex:effort", noteKey: "effort", sessionId: null, agent: "codex", cursor: read.cursor, updatedAt: 1,
+      events: read.events.map((event) => ({ ...event, costUsd: null, pricingVersion: "" })),
+    });
+    return read.events.length;
+  };
+  writeFileSync(path, line({ type: "turn_context", payload: { model: "gpt-5.6-sol", effort: "high" } }));
+  assert.equal(pass(), 0, "the first pass sees only the turn's settings");
+  assert.equal(usageCursorFor("codex:effort").effort, "high");
+  appendFileSync(path, line({ timestamp: "1970-01-01T00:00:01.000Z", type: "event_msg", payload: {
+    type: "token_count", info: { last_token_usage: { input_tokens: 10, output_tokens: 2 } },
+  } }));
+  assert.equal(pass(), 1);
+  assert.deepEqual({ ...openDb().prepare("SELECT effort, effort_source FROM usage_ledger WHERE note_key = 'effort'").get() },
+    { effort: "high", effort_source: "recorded" });
 });
 
 test("an unknown Codex model preserves tokens but makes the whole summary unpriced", () => {

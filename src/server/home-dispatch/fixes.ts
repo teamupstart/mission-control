@@ -1,6 +1,9 @@
 import type { Handler, Hono } from "hono";
 import {
   HomeDispatchFixRequestSchema,
+  SCOPED_STAGE_FIX_CONTRACT,
+  SCOPED_STAGE_FIX_UPDATE,
+  scopedStageFixNode,
   type HomeDispatchFixRefusal,
   type HomeDispatchFixResult,
 } from "@shared/home-dispatch.ts";
@@ -9,6 +12,7 @@ import { isRecoveryRequestOfRun, type RecoveryChoice } from "@shared/workflow-re
 import type { Task } from "@shared/types.ts";
 import { parseBody } from "../http-body.ts";
 import { HEADLESS_FIX_EVENT, recoveryReceipt } from "../workflows/recovery-receipt.ts";
+import { requireHomeSession } from "./sessions.ts";
 import { isCliRequest, resolveCaller } from "./caller.ts";
 import { runForTask, runsBySession, sameRepo, taskRepoRoots, workflowTask } from "./inbox.ts";
 import { workflowItemId } from "@shared/home-dispatch-inbox.ts";
@@ -118,6 +122,31 @@ export const workflowFixHandler: AppHandler = (deps, app) => async (c) => {
       return refuse(403, "outside_repository", "That task belongs to a different repository than this session, so its workflow cannot be fixed from here.");
     }
 
+    const scopedNode = scopedStageFixNode(body.fixId);
+    const scoped = scopedNode !== undefined;
+    const repository = binding?.repoRoot || binding?.sessionRepoRoot || null;
+    if (scoped && !sameRepo(repository, caller.repoRoot)) {
+      return refuse(403, "outside_repository", "This exception belongs to a different repository.");
+    }
+    if (scoped && body.contract !== SCOPED_STAGE_FIX_CONTRACT) {
+      return refuse(403, "client_update_required", SCOPED_STAGE_FIX_UPDATE);
+    }
+    const stageAuthorized = () => {
+      if (!sessionId) return false;
+      const current = requireHomeSession(deps, sessionId);
+      return current.ok && sameRepo(current.session.repoRoot, repository);
+    };
+    if (scoped && body.rounds !== undefined) {
+      return refuse(400, "bad_count", "This fix reserves the exact round and budget shown in the offer.");
+    }
+    const replay = scoped ? manager!.replayHeadlessStageException(run.id, body.requestId, scopedNode,
+      () => (standalone || owner?.id === body.taskId) && stageAuthorized()) : null;
+    if (replay) {
+      if (!replay.ok) return refuse(409, "stale", STALE);
+      return { result: { ok: true, fixId: body.fixId, runId: run.id, idempotent: true,
+        status: run.status, phase: run.currentPhase, receipt: replay.value.receipt } };
+    }
+
     // A request this run already took is answered with what the first headless call did, before the
     // inbox's run selection or any offer is read: after a grant the run offers something else, and
     // another run may now win the task's inbox slot, and a repeat must be neither stale nor lost.
@@ -145,12 +174,13 @@ export const workflowFixHandler: AppHandler = (deps, app) => async (c) => {
     const found = manager!.run(body.runId);
     if (found.kind !== "found") return refuse(404, "not_offered", "There is no such workflow run.");
     const detail = found.detail;
-    const choices = offeredMoves(deps, detail, cards);
+    const choices = offeredMoves(deps, detail, cards, body.contract);
     const choice = choices.find(({ fix }) => fix.id === body.fixId);
     if (choice && !choice.request) {
       return refuse(403, "dashboard_only", `${choice.fix.reason} Open the run in the dashboard to do it.`);
     }
     if (!choice?.request || choice.fix.requestId !== body.requestId) {
+      if (scoped) return refuse(409, "stale", STALE);
       // An id this daemon made for an earlier stop of this run is stale; anything else was never offered.
       const anotherOffered = choices.some(({ fix }) => fix.requestId === body.requestId);
       const earlierStop = isRecoveryRequestOfRun(body.requestId, body.runId);
@@ -191,6 +221,7 @@ export const workflowFixHandler: AppHandler = (deps, app) => async (c) => {
       headers: { host: c.req.header("host") ?? "127.0.0.1", "content-type": "application/json" },
       body: JSON.stringify(parameters),
     }, cards ? {
+      ...(scoped ? { workflowAuthorized: stageAuthorized } : {}),
       workflowOrigin: {
         ...receipt, actor: "operator",
         get result() {
@@ -206,6 +237,7 @@ export const workflowFixHandler: AppHandler = (deps, app) => async (c) => {
     }
     const idempotent = replyBody.idempotent === true;
     const result = accepted ?? resultOf(idempotent);
+    if (scoped && "receipt" in replyBody && typeof replyBody.receipt === "string") result.receipt = replyBody.receipt;
     if (!cards && !idempotent) {
       manager!.store.appendEvent(body.runId, HEADLESS_FIX_EVENT, {
         ...receipt, status: result.status, phase: result.phase,

@@ -151,6 +151,8 @@ export interface FakePullRequest {
   mergedAt: string | null;
   headRefOid: string;
   headTreeOid?: string;
+  /** The reviewed commit at PR creation, before a follow-up push. */
+  openingCommit?: { sha: string; tree: string };
   /**
    * The head commit's checks, in the shape `gh pr list --json statusCheckRollup` prints: one
    * entry per check RUN, so a check that ran twice on one commit appears twice. Omitted means
@@ -821,7 +823,7 @@ if (argv[0] === "--version") {
   process.stdout.write(
     product.preflight === "gh-version"
       ? "gh version 2.98.0 (fake)\\n"
-      : "gh version 2.101.0 (fake)\\n",
+      : "gh version 2.101.0 (2026-09-15)\\nhttps://github.com/cli/cli/releases/tag/v2.101.0\\n",
   );
 } else if (command.startsWith("auth status")) {
   preflightRefusal("gh-auth");
@@ -995,6 +997,20 @@ if (argv[0] === "--version") {
   const parts = requested.split("/");
   const host = parts.length === 3 ? parts.shift() : "github.com";
   process.stdout.write("https://" + host + "/" + parts.join("/") + "/issues/123\\n");
+} else if (argv.some(arg => arg.includes("/activity?") || arg.includes("/git/commits/"))) {
+  const pr = scriptedPrs().find(p => p.cwd === process.cwd() && p.openingCommit);
+  if (!pr) process.exit(1);
+  const { sha, tree } = pr.openingCommit;
+  const ref = "refs/heads/" + pr.headRefName;
+  if (argv.some(arg => arg.endsWith("/git/commits/" + sha))) {
+    process.stdout.write(JSON.stringify({ sha, tree: { sha: tree } }));
+  } else {
+    process.stdout.write(JSON.stringify([
+      { id: 2, ref, before: sha, after: pr.headRefOid, activity_type: "push",
+        timestamp: new Date(Date.parse(pr.createdAt) + 5000).toISOString() },
+      { id: 1, ref, before: "0".repeat(40), after: sha, activity_type: "branch_creation", timestamp: pr.createdAt },
+    ]));
+  }
 } else if (command.startsWith("api graphql") && argv.some((a) => a.includes("reviewThreads"))) {
   const numberArg = argv.find((a) => a.startsWith("number="));
   const pr = scriptedPrs().find((p) => p.cwd === process.cwd() && String(p.number) === numberArg?.slice(7));

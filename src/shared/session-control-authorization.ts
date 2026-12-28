@@ -73,6 +73,17 @@ export const WORKFLOW_DECISION_DESKTOP_REQUIRED =
   "Record this decision from the run’s Intent tab in the Mission Control desktop app using its own daemon.";
 
 /**
+ * A daemon the desktop app did not start (the background service, or one launched on its own)
+ * has no private channel to the shell, so it cannot confirm that the operator clicked this answer.
+ * Said in the words of the cause and the consequence: the refusal reads as an error, and
+ * the offer to send the answer anyway says what that send does not do.
+ */
+export const WORKFLOW_DECISION_CHANNEL_UNAVAILABLE =
+  "This daemon cannot verify a workflow decision because the desktop app did not start it " +
+  "(it is the background service or was launched separately). You can still send the answer to " +
+  "the session, but it will not be recorded as a workflow decision.";
+
+/**
  * The exact resident Launch the operator clicked: one launch request of one profile revision.
  * A profile whose pinned revision turns **Control other sessions** on gives its run the existing
  * session-control grant only when the daemon consumes this, for that request, profile and

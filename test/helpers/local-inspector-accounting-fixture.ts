@@ -107,10 +107,11 @@ export function repository(baseFiles: Record<string, string> = {}) {
   return { repo, base, head: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}") };
 }
 
-/** Capture the submitted checkout as the submission's active repository artifact. */
-export async function capture(store: Store, submissionId: string, source: Source, localInspectorEnabled = true, automatic = false) {
-  const evidence = { ...context.evidence, headSha: source.head, reviewCommit: source.head,
-    localInspectorEnabled, ...(automatic && { localInspectorPolicy: "automatic-v1" }), contentTreeOid: source.tree };
+/** Omit policy for original captures. Older provider fixtures use true for automatic-v1 and false for no policy. */
+export async function capture(store: Store, submissionId: string, source: Source, localInspectorEnabled = true, policy?: boolean | WorkflowContextSnapshot["evidence"]["localInspectorPolicy"],
+  submitted?: WorkflowContextSnapshot["evidence"]["artifacts"]) {
+  const evidence = { ...context.evidence, ...(submitted && { artifacts: submitted }), headSha: source.head, reviewCommit: source.head,
+    localInspectorEnabled, ...(policy && { localInspectorPolicy: policy === true ? "automatic-v1" : policy }), contentTreeOid: source.tree };
   const artifacts = WorkflowRepositoryArtifactService.forRoot(store);
   store.setSubmissionState(submissionId, "capturing");
   const candidate = await artifacts.prepare({ checkout: source.repo, sourceBase: source.base }, new AbortController().signal);
@@ -183,4 +184,4 @@ export function localExecutor(
 export const clean = { summary: "Reviewed the submitted change", findings: [], resolved: [] };
 export const usage = { input_tokens: 120, output_tokens: 40 };
 
-export type Provider = (launch: ProviderLaunch, call: number) => Promise<{ verdict: unknown; usage: Record<string, number> }>;
+export type Provider = (launch: ProviderLaunch, call: number) => Promise<{ verdict: unknown; usage: Record<string, number>; providerRunId?: string }>;

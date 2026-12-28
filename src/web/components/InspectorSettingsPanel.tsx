@@ -2,6 +2,7 @@ import { LOCAL_INSPECTOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { useEffect, useState } from "react";
 import type { InspectorInspection } from "@shared/types.ts";
+import { LocalReviewNotice } from "./LocalReviewNotice.tsx";
 import type { InspectorState } from "../useInspector.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { InspectorFindingsModal } from "./InspectorFindingsModal.tsx";
@@ -342,8 +343,8 @@ export function InspectorSettingsPanel({
                 anchor whose only content is a signpost is a result that jumps to a sentence
                 rather than to a control. */}
             <p className="settings-hint">
-              GitHub Inspector starts an isolated call per review. Claude receives read-only tools
-              scoped to the worktree; Codex reviews the supplied diff without repository tools.
+              For GitHub reviews, Claude receives read-only tools scoped to the worktree.
+              Codex and Gemini review the supplied diff without repository tools.
             </p>
             <p className="settings-hint">
               Which provider and model it starts now sits with every other model this app spends
@@ -377,8 +378,10 @@ export function InspectorSettingsPanel({
               <p className="settings-hint">
                 Review in the workflow before the pull request opens. With Inspector on, workflows
                 containing a Local Inspector stage review the submitted checkout and return findings
-                to the session. Dry run and Live both allow local review.
+                to the session. Claude, Codex and Gemini can use read-only repository MCP tools.
+                Dry run and Live both allow local review.
               </p>
+              <LocalReviewNotice inspector={state} onNavigate={onNavigate} />
               <p className="settings-hint">
                 After the pull request opens, a pushed head whose content matches a passed local
                 review gets no GitHub review and no comments, and its workflow completes. Any other

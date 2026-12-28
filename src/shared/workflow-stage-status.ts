@@ -91,6 +91,13 @@ export interface PipelineStatus {
   degraded?: boolean;
   /** A pass that carries a warning (unverified CodeRabbit findings). Drawn amber; counted as a pass. */
   warned?: boolean;
+  /**
+   * This member is requesting changes (a reviewer's fail verdict or a Local Inspector finding or
+   * evidence request) rather than reporting a broken execution or a failing deterministic Command.
+   * Lets `stageStatus` and `workflowStageLedger` distinguish change requests from genuine failures
+   * without pattern-matching on label text.
+   */
+  changesRequested?: boolean;
 }
 
 /**
@@ -486,7 +493,7 @@ const REVIEWER_STATUSES: Record<
     skipKind: "judge_repair_limit", degraded: true,
   },
   pass: { tone: "passed", label: "Passed" },
-  fail: { tone: "failed", label: "Changes requested" },
+  fail: { tone: "failed", label: "Changes requested", changesRequested: true },
   queued: { tone: "waiting", label: "Queued" },
   running: { tone: "running", label: "Reviewing" },
   retry_wait: { tone: "waiting", label: "Retrying" },
@@ -668,6 +675,9 @@ export function checkStatus(
       tooltip: "Passed on its verified findings. CodeRabbit could not verify some findings; open the run details to read them." };
   }
   if (!raw) return { tone: "waiting", label: "Not started" };
+  if (slot === "inspector" && (raw === "fail" || (raw === "completed" && outcome === "failed"))) {
+    return { tone: "failed", label: "Changes requested", changesRequested: true };
+  }
   return CHECK_STATUSES[raw as keyof typeof CHECK_STATUSES]
     ?? { tone: "waiting", label: raw.replaceAll("_", " ") };
 }
@@ -699,7 +709,11 @@ export function stageStatus(
   // exact claim the member's own chip refuses to make, restated one line above it.
   if (kind === "session_action") return members[0] ?? { tone: "waiting", label: "Not started" };
   if (members.length === 0) return { tone: "waiting", label: "No members" };
-  if (members.some((status) => status.tone === "failed" && !status.degraded)) {
+  const blockers = members.filter((status) => status.tone === "failed" && !status.degraded);
+  if (blockers.length > 0) {
+    if (blockers.every((status) => status.changesRequested)) {
+      return { tone: "failed", label: "Changes requested", changesRequested: true };
+    }
     return { tone: "failed", label: "Failed" };
   }
   if (members.some((status) => status.tone === "running")) {
@@ -1167,8 +1181,10 @@ function stageLedgerFailure(
     && attempt.state === "error"
     && (!lifecycle.block.failedAttemptId || lifecycle.block.failedAttemptId === attempt.id);
   const judgeBlock = lifecycle.kind === "judge_repair_limit" && lifecycle.nodeId === attempt.nodeId && verdict?.verdict === "fail";
-  const judgeFinding = !!attempt.persona && verdict?.verdict === "fail" && !judgeRepairSkipped(attempt);
-  const commandFailed = outcome?.status === "failed";
+  const inspectorFinding = outcome?.slot === "inspector" && outcome.status === "failed" && attempt.state !== "error";
+  const judgeFinding = (!!attempt.persona && verdict?.verdict === "fail" && !judgeRepairSkipped(attempt))
+    || inspectorFinding;
+  const commandFailed = outcome?.status === "failed" && !inspectorFinding;
   if (!judgeFinding && !commandFailed && attempt.state !== "error") return null;
 
   const timeout = typeof output?.commandTimeoutMs === "number" && output.commandTimeoutMs > 0 ? output.commandTimeoutMs
@@ -1179,12 +1195,13 @@ function stageLedgerFailure(
     : commandBlock && lifecycle.kind === "check_cleanup" ? "cleanup_unresolved"
     : timeout || (infra && lifecycle.failure.transport === "timeout") ? "timeout"
     : commandBlock ? "command_action_required" : "execution_error";
-  const description = judgeFinding ? verdict.summary
+  const description = judgeFinding ? (verdict?.summary ?? outcome?.note ?? "Changes requested.")
     : commandFailed ? outcome.exitCode === null ? outcome.note : `The command exited with status ${outcome.exitCode}.`
     : attempt.error || (commandBlock ? lifecycle.block.error : "") || "The attempt could not finish.";
-  const requestedChange = judgeFinding ? verdict.requestedChanges[0] : undefined;
+  const requestedChange = judgeFinding && verdict?.verdict === "fail" ? verdict.requestedChanges[0] : undefined;
   const nextStep = requestedChange ? judgeBlock
     ? `${requestedChange.title}. This judge reached its repair limit.` : requestedChange.title
+    : inspectorFinding ? "Repair the blocking Local Inspector findings."
     : commandFailed ? "Inspect the command failure and repair the reported issue."
     : reason === "cleanup_unresolved" ? "Resolve the check’s worktree lease before retrying."
     : judgeBlock ? "Review the recorded attempts and repair the finding."
@@ -1262,7 +1279,8 @@ export function workflowStageLedger(detail: WorkflowRunDetail, readers: LedgerRe
   const stages = walk?.stages?.map((stage) => {
     const members = stage.members.map((row) => member(row.member.nodeId, memberName(walk, row),
       row.member.kind === "check" ? row.member.slot : null, row));
-    const status = members.some((row) => row.failure) ? "Blocked"
+    const status = members.some((row) => row.failure)
+      ? (stage.status.changesRequested ? "Changes requested" : "Blocked")
       : members.length === 1 ? members[0]!.status
       : stage.status.skipKind === "carried_pass" ? "Carried pass"
       : stageIsComplete(members) && members.some(({ tone }) => tone === "skipped") ? "Complete with skips"

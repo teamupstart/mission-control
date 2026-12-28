@@ -27,6 +27,7 @@ import type {
   WorkflowDelivery,
   WorkflowHumanDecision,
   WorkflowCheckOutcome,
+  WorkflowCheckSlot,
   WorkflowCommandArtifactDescriptor,
   WorkflowCommandOutputPage,
   WorkflowExternalSource,
@@ -366,7 +367,12 @@ function EvidenceList({ evidence }: { evidence: EvidenceRef[] }): React.JSX.Elem
  * entitled to, and the four labels are unchanged.
  */
 const checkChip = (outcome: WorkflowCheckOutcome): PipelineStatus =>
-  checkStatus(outcome.status === "failed" ? "fail" : "pass", outcome.status, hasUnverifiedWarning(outcome));
+  checkStatus(
+    outcome.status === "failed" ? "fail" : "pass",
+    outcome.status,
+    hasUnverifiedWarning(outcome),
+    outcome.slot,
+  );
 
 interface RetainedOutputState {
   text: string;
@@ -862,7 +868,7 @@ export type WorklistItem =
   | { kind: "change"; key: string; row: ChangeWorklistRow }
   | { kind: "check"; key: string; attempt: WorkflowNodeAttempt; outcome: WorkflowCheckOutcome }
   | { kind: "verdict"; key: string; attempt: WorkflowNodeAttempt; verdict: PersonaVerdict }
-  | { kind: "attempt"; key: string; attempt: WorkflowNodeAttempt; name: string };
+  | { kind: "attempt"; key: string; attempt: WorkflowNodeAttempt; name: string; checkSlot?: WorkflowCheckSlot | null };
 
 export type WorklistSegment = "blocking" | "passed" | "archive";
 
@@ -1116,7 +1122,9 @@ function WorklistRailRow({
           lines: [item.verdict.summary],
         };
       case "attempt": {
-        const status = reviewerStatus(item.attempt.state);
+        const status = item.checkSlot
+          ? checkStatus(item.attempt.state, null, false, item.checkSlot)
+          : reviewerStatus(item.attempt.state);
         return {
           chip: { label: status.label, tone: status.tone },
           title: item.name,
@@ -1252,6 +1260,12 @@ export function runWorklistSegments(
   const unmodelledFailures = verdicts.filter(({ attempt, verdict }) =>
     verdict.verdict === "fail" && !raisedInViewedRound.has(attempt.nodeId));
 
+  const checkSlots = new Map<string, WorkflowCheckSlot>(
+    (detail.version?.graph.nodes ?? [])
+      .filter((node): node is Extract<typeof node, { kind: "check" }> => node.kind === "check")
+      .map((node) => [node.id, node.slot]),
+  );
+
   const blocking: WorklistItem[] = [
     ...checks
       .filter(({ outcome }) => outcome.status === "failed")
@@ -1275,6 +1289,7 @@ export function runWorklistSegments(
         key: attemptKey(attempt),
         attempt,
         name: attempt.persona?.name ?? nameOfNode(attempt.nodeId) ?? "Reviewer",
+        checkSlot: checkSlots.get(attempt.nodeId) ?? null,
       })),
     ...open.map((row): WorklistItem => ({ kind: "change", key: changeKey(row), row })),
     ...unmodelledFailures.map(({ attempt, verdict }): WorklistItem => ({
@@ -1318,6 +1333,7 @@ export function runWorklistSegments(
       key: attemptKey(attempt),
       attempt,
       name: attempt.persona?.name ?? nameOfNode(attempt.nodeId) ?? "Reviewer",
+      checkSlot: checkSlots.get(attempt.nodeId) ?? null,
     }));
   const archive: WorklistItem[] = [
     ...archived.map((row): WorklistItem => ({ kind: "change", key: changeKey(row), row })),

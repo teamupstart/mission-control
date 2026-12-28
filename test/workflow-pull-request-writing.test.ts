@@ -1834,11 +1834,23 @@ for (const [window, interrupt] of unanswerableSession.filter(([window]) => !wind
 }
 
 test("an adoption without a polled head still requires the reviewed tree and the correct repository", async t => {
-  const checkout = tempDir("writing-unpolled-");
-  const { write } = fakeGithubReadback(t);
-  const head = "a".repeat(40);
-  const tree = "b".repeat(40);
+  const { checkout } = await reviewedPublicationFixture(t, "unpolled-tree");
+  const publisher = tempDir("writing-unpolled-publisher-");
+  const git = (root: string, ...args: string[]) =>
+    execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+  const originalHead = git(checkout, "rev-parse", "HEAD");
+  const tree = git(checkout, "rev-parse", "HEAD^{tree}");
+  git(checkout, "clone", "--quiet", "--no-local", checkout, publisher);
+  const amend = (message: string) => git(publisher, "-c", "user.name=Fixture",
+    "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false",
+    "commit", "--quiet", "--amend", "--allow-empty", "-m", message);
+  amend("Package the reviewed work in a second checkout");
+  const head = git(publisher, "rev-parse", "HEAD");
+  assert.notEqual(head, originalHead);
+  assert.equal(git(publisher, "rev-parse", "HEAD^{tree}"), tree);
+  const { writeForNumber, calls } = fakeGithubReadback(t);
   const source = { head: null, repository: "owner/repo" };
+  const write = (pullRequest: unknown) => writeForNumber(9, pullRequest);
   const read = (observedHead: string | null) => readPullRequestPublication(checkout,
     "https://github.com/owner/repo/pull/9", { ...source, head: observedHead }, { kind: "branch", name: "main" }, tree);
   const pr = {
@@ -1851,9 +1863,17 @@ test("an adoption without a polled head still requires the reviewed tree and the
   write({ ...withTree, headRepository: { nameWithOwner: "fork/repo" } });
   assert.equal((await read(null)).kind, "failed");
   write(withTree);
-  assert.equal((await read(null)).kind, "verified");
-  write({ ...pr, commits: { nodes: [{ commit: { oid: head, tree: { oid: "c".repeat(40) } } }] } });
-  assert.equal((await read(head)).kind, "failed");
+  assert.partialDeepStrictEqual(await read(null), { kind: "verified", headOid: head, headTreeOid: tree });
+  assert.equal(git(checkout, "rev-parse", "HEAD"), originalHead);
+  writeFileSync(join(publisher, "unreviewed.txt"), "Additional unpublished change\n");
+  git(publisher, "add", "unreviewed.txt");
+  amend("Publish a changed tree");
+  const movedHead = git(publisher, "rev-parse", "HEAD");
+  const movedTree = git(publisher, "rev-parse", "HEAD^{tree}");
+  assert.notEqual(movedTree, tree);
+  write({ ...pr, headRefOid: movedHead, commits: { nodes: [{ commit: { oid: movedHead, tree: { oid: movedTree } } }] } });
+  assert.partialDeepStrictEqual(await read(movedHead), { kind: "failed", contentMismatch: true });
+  assert.equal(calls().filter(call => call.startsWith("api graphql")).length, 4);
 });
 
 test("GitHub verifies identity and accepts text-only proof without an image (#2591)", async t => {

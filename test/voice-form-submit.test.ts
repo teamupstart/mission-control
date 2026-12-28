@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { FormCaptures, type FormCaptureUpdate } from "../src/server/voice/form-capture.ts";
 import { createVoiceFormService } from "../src/server/voice/form-conversation.ts";
 import { VoiceFormOwner } from "../src/server/voice/form-owner.ts";
 import { VoiceFormProviders } from "../src/server/voice/form-providers.ts";
-import { dispatchForm, dispatchVoiceAction, voiceForms, type FormClaimBinding, type FormInstruction, type FormRequestChannel,
+import { dispatchForm, dispatchSubmissionDigest, dispatchVoiceAction, voiceForms, VOICE_FORM_CLAIM_HEADER,
+  VOICE_FORM_OPERATION_HEADER, type FormClaimBinding, type FormInstruction, type FormRequestChannel,
   type FormState } from "../src/shared/voice-form-targets.ts";
+import { DispatchSchema } from "../src/shared/protocol.ts";
 import { FormVersions } from "../src/web/lib/voice-forms.ts";
+import { tempDir } from "./temp-root.mjs";
 
 const primary = dispatchVoiceAction("dispatch", true);
 const backlog = dispatchVoiceAction("backlog", true);
@@ -151,7 +155,7 @@ function fixture(t: TestContext) {
     return reserveClaim(attempt, overrides) && write(attempt);
   }
   return {
-    config, requests, turns, attempts, take, takeCountdown, presentCountdown, snapshot, speech, audioStart, audioFinal, audioPause, invalidateAudio, check, confirm, claim, cover, reserveClaim, beginWrite, write,
+    owner, config, requests, turns, attempts, take, takeCountdown, presentCountdown, snapshot, speech, audioStart, audioFinal, audioPause, invalidateAudio, check, confirm, claim, cover, reserveClaim, beginWrite, write,
     at(us: number) { now = us; },
     tick(ms: number) { now += ms * 1000; t.mock.timers.tick(ms); },
     async open(capability: FormCaptureUpdate["capability"] = "activity") {
@@ -207,6 +211,49 @@ test("an explicit command is single-use and its provisional prefix has no effect
   assert.equal(f.claim(attempt), false);
   assert.deepEqual(f.attempts, [{ action: "primary", intent: "Original task" }]);
   assert.deepEqual(f.turns, []);
+});
+
+test("the native task route refuses text/plain even for a valid operator voice claim", async t => {
+  const { buildApp } = await import("../src/server/routes.ts");
+  const { Registry } = await import("../src/server/registry.ts");
+  const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  const app = buildApp({ registry, tasks, reviews: {} as never, queues: {} as never });
+  const repoRoot = tempDir("voice-form-native-route-");
+  execFileSync("git", ["init", "-q", "-b", "main", repoRoot]);
+
+  const f = fixture(t);
+  registry.voiceRouter!.formOwner = f.owner;
+  await f.open("final-only");
+  f.speech("Add to backlog", { id: "command", held: true, releaseVerified: true });
+  const { attempt, action } = f.take("execute", "submission").message;
+  assert.deepEqual(action, backlog);
+  const input = { repoRoot, title: "Original task", intent: "Original task", backlog: true, workflowId: null };
+  const binding = { target: dispatchForm.id, submissionDigest: dispatchSubmissionDigest(DispatchSchema.parse(input)) };
+  assert.equal(f.reserveClaim(attempt, {}, binding), true);
+  const headers = {
+    host: "localhost", origin: "http://localhost",
+    [VOICE_FORM_CLAIM_HEADER]: attempt, [VOICE_FORM_OPERATION_HEADER]: "backlog",
+  };
+  const submit = (contentType: string) => app.request("/api/tasks", {
+    method: "POST", headers: { ...headers, "content-type": contentType }, body: JSON.stringify(input),
+  });
+  const nativeTasks = () => app.request("/api/tasks", { headers: { host: "localhost" } });
+  const rejected = await submit("text/plain");
+  assert.equal(rejected.status, 403, await rejected.clone().text());
+  assert.deepEqual(await rejected.json(), { error: "forbidden", confirmedRefusal: true });
+  const empty = await nativeTasks();
+  assert.equal(empty.status, 200);
+  assert.deepEqual(await empty.json(), []);
+
+  // Only the content type changes. This proves the first refusal did not mask a
+  // bad binding, an expired claim, or an otherwise-invalid dispatch.
+  const accepted = await submit("application/json");
+  assert.equal(accepted.status, 200, await accepted.clone().text());
+  const stored = await nativeTasks();
+  assert.equal(stored.status, 200);
+  assert.deepEqual((await stored.json() as Array<{ intent: string }>).map(row => row.intent), [input.intent]);
 });
 
 test("a final-only listener leaves affirmative intent unconfirmed and allows a fresh command", async t => {

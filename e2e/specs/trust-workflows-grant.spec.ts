@@ -150,7 +150,8 @@ test("granting the Workflows cell writes the daemon's workflow allowlist", async
 }) => {
   // Precondition, asserted rather than assumed: the grant ships empty, so a pass below
   // cannot come from a repo that was already allowlisted.
-  expect((await storedConfig(daemon.baseURL)).repoAllowlist).toEqual([]);
+  const before = await storedConfig(daemon.baseURL);
+  expect(before.repoAllowlist).toEqual([]);
 
   await openSettings(dashboard, "trust", /Every grant that lets Mission Control act outside/);
   await stageRepo(dashboard, daemon.repo);
@@ -168,36 +169,20 @@ test("granting the Workflows cell writes the daemon's workflow allowlist", async
   // The daemon's own stored list moved - not just the pill.
   await expect
     .poll(async () => (await storedConfig(daemon.baseURL)).repoAllowlist, {
-      message: "the cell click should reach PATCH /api/workflows/config",
+      message: "the cell click should persist the Workflow grant",
     })
     .toEqual([daemon.repo]);
   await expect(
     dashboard.getByRole("button", { name: `Revoke: Workflows act for ${daemon.repo}` }),
   ).toHaveAttribute("aria-pressed", "true");
 
+  await test.step("Preserve the unrelated Workflow settings after the grant", async () => {
+    const after = await storedConfig(daemon.baseURL);
+    expect(after.liveEnabled).toBe(before.liveEnabled);
+    expect(after.checksEnabled).toBe(before.checksEnabled);
+  });
+
   await shoot(dashboard, "matrix-workflows-granted");
-});
-
-test("the grant survives the round trip without flattening the rest of the config", async ({
-  dashboard,
-  daemon,
-}) => {
-  // The allowlist patch must preserve the live delivery and command consent switches.
-  const before = await storedConfig(daemon.baseURL);
-
-  await openSettings(dashboard, "trust", /Every grant that lets Mission Control act outside/);
-  await stageRepo(dashboard, daemon.repo);
-  await dashboard
-    .getByRole("button", { name: `Grant: Workflows act for ${daemon.repo}` })
-    .click();
-
-  await expect
-    .poll(async () => (await storedConfig(daemon.baseURL)).repoAllowlist)
-    .toEqual([daemon.repo]);
-
-  const after = await storedConfig(daemon.baseURL);
-  expect(after.liveEnabled).toBe(before.liveEnabled);
-  expect(after.checksEnabled).toBe(before.checksEnabled);
 });
 
 test("the Workflows panel reports the grant count and links back to Trust", async ({

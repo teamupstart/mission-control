@@ -2,6 +2,8 @@ import { after, beforeEach, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 import type { Persona } from "../src/shared/workflow.ts";
 import { HARNESS_CAPABILITIES } from "../src/shared/harness-capabilities.ts";
@@ -10,6 +12,10 @@ import type { ServerEvent } from "../src/shared/types.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { tempDir } from "./temp-root.mjs";
+import { residentSpendCases } from "./helpers/resident-spend-cases.ts";
+import { withOverlayHost } from "./helpers/overlay-host.ts";
+import { ResidentProfileEditor } from "../src/web/residents/ResidentProfileEditor.tsx";
+import { residentModelSpendAvailable } from "../src/shared/resident-spend.ts";
 
 ensureNativeStateLockAddon();
 
@@ -222,6 +228,56 @@ test("editing a stored revision that predates MCP source modes keeps it pinned",
   assert.equal(saved.status, 200);
   assert.equal((saved.json as unknown as ResidentProfile).settings.mcp.nativeSources, "pinned");
 });
+
+for (const { agent, model } of residentSpendCases) {
+  test(`${model}: capped revisions retain the selected model and can launch from the saved editor`, async () => {
+    const unknown = model === "unpriced-future-model";
+    const settings = body("Agent Wrangler", {
+      instructions: { markdown: "Watch the fleet." },
+      execution: { agent, model }, loop: { enabled: true, spendCapUsd: null },
+    });
+    assert.equal(residentModelSpendAvailable(agent, model), !unknown);
+    const created = await request("POST", "/api/residents/profiles", { settings });
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    const original = created.json as unknown as ResidentProfile;
+    const endpoint = `/api/residents/profiles/${original.id}`;
+    const capped = { ...settings, loop: { enabled: true, spendCapUsd: 20 } };
+    const patch = (input: object, expectedRevision: number) =>
+      request("PATCH", endpoint, { settings: input, expectedRevision });
+
+    let selected = model as string;
+    let revision = 2;
+    if (unknown) {
+      assert.equal((await patch(capped, 1)).status, 400);
+      assert.equal(store.residentProfileRevision(original.id, 2), null);
+      assert.equal((await patch(settings, 1)).status, 200);
+      assert.equal(store.residentProfileRevision(original.id, 2)?.execution.model, model);
+      selected = "gpt-6-sol";
+      revision = 3;
+    }
+    const saved = await patch({ ...capped, execution: { agent, model: selected } }, revision - 1);
+    assert.equal(saved.status, 200, JSON.stringify(saved.json));
+    const list = await request("GET", "/api/residents/profiles");
+    assert.equal(list.status, 200);
+    const profile = (list.json as unknown as ResidentProfile[]).find(row => row.id === original.id);
+    assert.ok(profile);
+    assert.equal(profile.revision, revision);
+    assert.equal(profile.settings.execution.model, selected);
+    assert.equal(profile.settings.loop.spendCapUsd, 20);
+    assert.deepEqual(store.residentProfileRevision(profile.id, revision), profile.settings);
+
+    const html = renderToStaticMarkup(withOverlayHost(createElement(ResidentProfileEditor, {
+      profile, personas: [], onSaved() {}, onArchived() {}, onLaunch() {},
+    })));
+    const chosen = [...html.matchAll(/<option\b[^>]*>/g)].map(match => match[0])
+      .find(tag => tag.includes(`value="${selected}"`) && tag.includes('selected=""'));
+    assert.ok(chosen, `the saved model ${selected} must be selected`);
+    assert.match(html, new RegExp(`Revision ${revision}\\b`));
+    const launch = html.match(/<button\b[^>]*>Launch<\/button>/)?.[0];
+    assert.ok(launch, "the editor exposes Launch");
+    assert.doesNotMatch(launch, /\bdisabled\b/);
+  });
+}
 
 test("only the dashboard may turn Remote Control on while running; keeping or clearing it is any save", async () => {
   const on = { remoteControl: { onWhileRunning: true } };

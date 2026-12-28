@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Page } from "@playwright/test";
@@ -920,51 +920,4 @@ test.describe("demo mode", () => {
     await expect(submit(dashboard)).toBeDisabled();
     expect(productCreates(daemon)).toHaveLength(0);
   });
-});
-
-/**
- * The agent doorway, from the outside.
- *
- * Phase 1 owns its confirmation flow; what is checked here is the one property that has to
- * remain true once the dashboard route exists beside it - an agent's report is marked
- * `source:agent`, and it travels on the token-guarded transport rather than the loopback
- * route the browser uses. The unit suite covers the review gate itself.
- */
-test("the agent path is separately marked and separately guarded", async ({ daemon }) => {
-  const token = readFileSync(join(daemon.home, "token"), "utf8").trim();
-  const request = {
-    type: "bug" as const,
-    title: "Reported by an agent",
-    details: "Filed through the MCP transport.",
-    attachmentUploadIds: [],
-    requestId: crypto.randomUUID(),
-    client: "browser" as const,
-  };
-
-  // Without the daemon token there is no agent path at all.
-  const unauthorized = await fetch(`${daemon.baseURL}/mcp/product-issues/preview`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ ...request, env: {} }),
-  });
-  expect(unauthorized.status).toBe(401);
-
-  // And with it, but with no live attributed session, still nothing.
-  const unattributed = await fetch(`${daemon.baseURL}/mcp/product-issues`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-harness-token": token },
-    body: JSON.stringify({ ...request, env: {} }),
-  });
-  expect(unattributed.status).toBe(404);
-  expect(productCreates(daemon)).toHaveLength(0);
-
-  // The dashboard route, meanwhile, refuses a submission that carries no confirmation.
-  const unconfirmed = await fetch(`${daemon.baseURL}/api/product-issues`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(request),
-  });
-  expect(unconfirmed.status).toBe(400);
-  expect(productCreates(daemon)).toHaveLength(0);
-  expect(FAKE_GH_PRODUCT_ISSUE_URL).toContain("acme/public-issues");
 });

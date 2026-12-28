@@ -132,6 +132,7 @@ test("the Settings list follows a choice made elsewhere without a reload", async
   await setFeatureFlag(daemon.baseURL, "repo-setup", true);
   await page.goto(`${daemon.baseURL}/#/settings/dispatch`);
   const list = page.getByRole("group", { name: "Repositories that never show the agent setup note" });
+  await expect(page.getByText("No repository is marked Never.")).toBeVisible();
   await expect(list.getByText("No repository is marked Never.")).toBeVisible();
 
   // Another surface (here, the daemon's own route) marks the repository Never: the open page
@@ -145,12 +146,6 @@ test("the Settings list follows a choice made elsewhere without a reload", async
   await post(daemon.baseURL, daemon.repo, "reset");
   await expect(list.getByText("No repository is marked Never.")).toBeVisible();
   await expect(list).not.toContainText("demo-repo");
-});
-
-test("the Settings list says so when no repository is marked Never", async ({ dashboard: page, daemon }) => {
-  await setFeatureFlag(daemon.baseURL, "repo-setup", true);
-  await page.goto(`${daemon.baseURL}/#/settings/dispatch`);
-  await expect(page.getByText("No repository is marked Never.")).toBeVisible();
 });
 
 test("a set-up repository, a plain directory and the flag off show nothing", async ({ dashboard: page, daemon }) => {

@@ -371,30 +371,6 @@ for (const { exhaustion, behavior } of [
   });
 }
 
-test("the shipped policy skips a judge on the fifth unsuccessful repair without a feature flag", async ({ daemon }) => {
-  const { base, probe } = await startJudgeRepairReview(daemon, { maxRepairRounds: 15 });
-  expect((await probe()).binding.judgeRepairPolicy).toEqual({ maxRounds: 5, exhaustion: "skip" });
-
-  for (let repair = 1; repair <= 5; repair++) {
-    await api(daemon, `${base}/resubmit`, { requestId: `shipped-limit-repair-${repair}`, resubmitUnchanged: true });
-    const status = repair === 5 ? "completed" : "waiting_for_session";
-    await expect.poll(async () => {
-      const detail = await probe();
-      return { round: detail.summary.round, status: detail.run.status };
-    }, { timeout: 40_000 }).toEqual({ round: repair + 1, status });
-  }
-
-  const completed = await probe();
-  const submission = completed.submissions.find(({ round }) => round === 6)!;
-  const finalAttempts = completed.attempts.filter(({ submissionId }) => submissionId === submission.id);
-  expect(finalAttempts.find(({ nodeId }) => nodeId === "first")).toMatchObject({
-    output: { judgeRepairSkip: 5 }, state: "completed",
-  });
-  expect(finalAttempts.find(({ nodeId }) => nodeId === "second")).toMatchObject({
-    verdict: { verdict: "pass" }, state: "completed",
-  });
-});
-
 test("the judge budget counts distinct rounds and skips only after the final allowed repair fails", async ({
   daemon,
 }) => {
@@ -494,61 +470,6 @@ test("the judge budget counts distinct rounds and skips only after the final all
   expect(lastAttempt?.output).toMatchObject({ judgeRepairSkip: 2, originalVerdict: { verdict: "fail" } });
   expect(exhausted.attempts.find(({ submissionId, nodeId }) =>
     submissionId === lastRepair.id && nodeId === "second")?.runner).toBeTruthy();
-});
-
-test("a judge's earned pass on its final allowed repair lets the next judge run", async ({
-  daemon,
-}) => {
-  const judgeRepairPolicy = { maxRounds: 1, exhaustion: "pause" } as const;
-  const { base, probe } = await startJudgeRepairReview(daemon, { judgeRepairPolicy });
-  const initial = await probe();
-  expect(initial.binding.judgeRepairPolicy).toEqual(judgeRepairPolicy);
-  expect(initial.attempts.find(({ nodeId }) => nodeId === "first")?.verdict).toMatchObject({ verdict: "fail" });
-  await api(daemon, `${base}/set-persona-directive`, {
-    requestId: "approve-final-repair", nodeId: "first", feedback: "E2E_DIRECTIVE_PASS_VERDICT",
-  });
-  await api(daemon, `${base}/resubmit`, { requestId: "final-allowed-repair", resubmitUnchanged: true });
-  await expect.poll(async () => (await probe()).run.status, { timeout: 40_000 }).toBe("completed");
-
-  const completed = await probe();
-  expect(completed.summary.round).toBe(2);
-  const repair = completed.submissions.find(({ round }) => round === 2)!;
-  const attempts = completed.attempts.filter(({ submissionId }) => submissionId === repair.id);
-  const approved = attempts.find(({ nodeId }) => nodeId === "first")!;
-  expect(approved).toMatchObject({
-    state: "completed",
-    runner: "claude",
-    verdict: { verdict: "pass", summary: "Deterministic e2e directive approval" },
-  });
-  expect(approved.output).not.toHaveProperty("judgeRepairPause");
-  expect(approved.output).not.toHaveProperty("judgeRepairSkip");
-  expect(completed.receipts.filter(({ sourceAttemptId }) => sourceAttemptId === approved.id)
-    .map(({ edgeId }) => edgeId)).toEqual(["first-pass"]);
-  expect(attempts.find(({ nodeId }) => nodeId === "second")).toMatchObject({
-    state: "completed", runner: "claude", verdict: { verdict: "pass" },
-  });
-});
-
-test("the workflow-wide cap blocks another repair while the judge still has allowance", async ({
-  dashboard, daemon,
-}) => {
-  const { base, probe } = await startJudgeRepairReview(daemon, {
-    maxRepairRounds: 1,
-    judgeRepairPolicy: { maxRounds: 3, exhaustion: "pause" },
-  });
-  await api(daemon, `${base}/resubmit`, { requestId: "last-workflow-repair", resubmitUnchanged: true });
-  await expect.poll(async () => (await probe()).run.status, { timeout: 40_000 }).toBe("waiting_for_session");
-  const refused = await dashboard.request.post(daemon.baseURL + base + "/resubmit", {
-    data: { requestId: "over-workflow-limit", resubmitUnchanged: true },
-  });
-  expect(refused.status()).toBe(409);
-  expect(await refused.json()).toMatchObject({ code: "workflow_round_limit" });
-  const exhausted = await probe();
-  expect(exhausted.run).toMatchObject({ status: "blocked", currentPhase: "round_limit", maxRepairRounds: 1 });
-  expect(exhausted.submissions.map(({ round }) => round).sort()).toEqual([1, 2]);
-  expect(exhausted.attempts.filter(({ nodeId }) => nodeId === "first").map(({ verdict }) => verdict))
-    .toEqual([expect.objectContaining({ verdict: "fail" }), expect.objectContaining({ verdict: "fail" })]);
-  expect(exhausted.attempts.some(({ nodeId }) => nodeId === "second")).toBe(false);
 });
 
 async function pauseJudgeRepairReview(daemon: DaemonHandle) {

@@ -1,5 +1,6 @@
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import type { TaskCandidate, TaskSourceInstance } from "../src/shared/task-source.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -32,6 +33,8 @@ const db = await import("../src/server/db.ts");
 const store = await import("../src/server/schedules/store.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
+const { buildApp } = await import("../src/server/routes.ts");
+const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { ScheduleManager } = await import("../src/server/schedules/manager.ts");
 const { ingestSweep } = await import("../src/server/task-sources/ingest.ts");
 const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
@@ -55,6 +58,25 @@ const DAY = 24 * 3600_000;
 
 beforeEach(() => {
   db.openDb().exec("DELETE FROM app_config; DELETE FROM tasks; DELETE FROM task_source_seen;");
+});
+
+test("a backlogged plan posted without a Workflow uses Plan Validation", async (t) => {
+  const repoRoot = tempDir("mission-plan-default-repo-");
+  execFileSync("git", ["init", "-q", "-b", "main", repoRoot]);
+  const workflows = new WorkflowManager(registry);
+  t.after(() => workflows.stop());
+  const app = buildApp({ registry, tasks, workflows, reviews: {} as never, queues: {} as never });
+  const response = await app.request("/api/tasks", {
+    method: "POST",
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({
+      repoRoot, title: "Validate the phase plan", intent: "Plan the change", kind: "plan", backlog: true,
+    }),
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+  const created = await response.json();
+  assert.equal(created.workflowId, "builtin-workflow:plan-validation");
+  assert.equal(db.listTasks().find((task) => task.id === created.id)?.workflowId, created.workflowId);
 });
 
 function harness(label: string) {
@@ -98,6 +120,35 @@ function definition(over: Record<string, unknown> = {}): CreateScheduleInput {
     template,
   } as CreateScheduleInput;
 }
+
+test("the schedule route persists plan and document explicit opt-outs and returns them in the catalog", async () => {
+  const scheduleRegistry = new Registry();
+  const schedules = new ScheduleManager({
+    tasks,
+    resolveRepoRoot: async (path) => ({ ok: true as const, repoRoot: path }),
+    notifier: { upsert: (schedule) => scheduleRegistry.upsertSchedule(schedule), remove: () => {} },
+  });
+  const app = buildApp({
+    registry: scheduleRegistry, tasks, schedules, reviews: {} as never, queues: {} as never,
+  });
+  const headers = { host: "127.0.0.1:7317", "content-type": "application/json" };
+  for (const kind of ["plan", "document"] as const) {
+    const input = definition({ name: `${kind} without review`, template: { kind, workflowId: null } });
+    const response = await app.request("/api/schedules", {
+      method: "POST", headers, body: JSON.stringify({ ...input, enabled: false }),
+    });
+    assert.equal(response.status, 201, await response.clone().text());
+    const { id } = await response.json();
+    const catalog = await app.request("/api/schedules", { headers });
+    assert.equal(catalog.status, 200);
+    const templates = (await catalog.json()) as Array<{ id: string; template: { kind: string; workflowId: string | null } }>;
+    const matched = templates.find((entry) => entry.id === id);
+    assert.ok(matched);
+    assert.equal(matched.template.kind, kind);
+    assert.equal(matched.template.workflowId, null);
+    assert.equal(store.getSchedule(id)?.template?.workflowId, null);
+  }
+});
 
 function scheduledTasks(scheduleId: string) {
   return db.listTasks().filter((t) => t.scheduleId === scheduleId);

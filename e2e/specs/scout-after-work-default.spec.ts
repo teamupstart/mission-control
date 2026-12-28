@@ -97,30 +97,21 @@ test("choosing scout defaults the after-work Workflow to None", async ({ dashboa
   // opening the dropdown.
   await expect(dialog.getByText("No handoff")).toBeVisible();
   await expect(dialog.getByText("Foreman complete")).toBeHidden();
-});
-
-test("switching back to ship restores the dispatch default", async ({ dashboard }) => {
-  const { dialog, kind, afterWork } = await openDispatch(dashboard);
-
-  await kind.selectOption("scout");
-  await expect(afterWork).toHaveValue("__none");
-
-  await kind.selectOption("ship");
-
-  // Reversible in one gesture. A scout that left the select pinned on None would be a
-  // trap: the operator changes their mind about the kind and silently loses the handoff
-  // with no field on screen having been touched.
-  await expect(afterWork).toHaveValue("__default");
-  await expect(dialog.getByText("Foreman complete")).toBeVisible();
+  await test.step("Restore the default Workflow on returning directly to Ship", async () => {
+    await kind.selectOption("ship");
+    await expect(afterWork).toHaveValue("__default");
+    await expect(dialog.getByText("Foreman complete")).toBeVisible();
+  });
 });
 
 test("scout only defaults the Workflow, it does not lock it", async ({ dashboard }) => {
   const { dialog, kind, afterWork } = await openDispatch(dashboard);
 
+  const builtinId = await workflowOptionId(afterWork, "No-Mistakes Review");
   await kind.selectOption("scout");
   await expect(afterWork).toHaveValue("__none");
 
-  const builtinId = await workflowOptionId(afterWork, "No-Mistakes Review");
+  expect(await workflowOptionId(afterWork, "No-Mistakes Review")).toBe(builtinId);
   await afterWork.selectOption(builtinId);
 
   // A scout CAN still hand off - the kind picks the default, it does not remove the
@@ -128,21 +119,10 @@ test("scout only defaults the Workflow, it does not lock it", async ({ dashboard
   await expect(afterWork).toHaveValue(builtinId);
   await expect(kind).toHaveValue("scout");
   await expect(dialog.getByText("Foreman complete")).toBeVisible();
-});
-
-test("a hand-picked Workflow is not reverted by a later kind switch", async ({ dashboard }) => {
-  const { kind, afterWork } = await openDispatch(dashboard);
-  const builtinId = await workflowOptionId(afterWork, "No-Mistakes Review");
-
-  // Scout puts the dispatch default aside, then the operator chooses for themselves.
-  await kind.selectOption("scout");
-  await afterWork.selectOption(builtinId);
-
-  await kind.selectOption("ship");
-
-  // Their choice stands. Handing back what scout put aside here would revert a selection
-  // the operator made after it, underneath them.
-  await expect(afterWork).toHaveValue(builtinId);
+  await test.step("Keep the manually chosen Workflow on returning to Ship", async () => {
+    await kind.selectOption("ship");
+    await expect(afterWork).toHaveValue(builtinId);
+  });
 });
 
 test("an edit keeps its Workflow when kind flips before the config has loaded", async ({

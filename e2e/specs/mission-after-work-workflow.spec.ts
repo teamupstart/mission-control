@@ -273,11 +273,18 @@ for (const [kind, workflowId] of [
       await dashboard.keyboard.press("Escape");
       await dashboard.getByPlaceholder("e.g. Run dependency audit and update unsafe packages").fill("Review optional");
       await dashboard.getByPlaceholder("What should the agent do each run?").fill("Do the requested work");
+      const submitted = dashboard.waitForResponse(response =>
+        response.url().endsWith("/api/schedules") && response.request().method() === "POST");
       await dashboard.getByRole("button", { name: "Save paused" }).click();
+      const response = await submitted;
+      expect(response.ok()).toBe(true);
+      expect(response.request().postDataJSON()).toMatchObject({
+        template: { kind, workflowId: optOut ? null : workflowId },
+      });
       await expect.poll(async () => {
         const all = await api<StoredSchedule[]>(daemon, "/api/schedules");
         const saved = all.find((entry) => entry.name === missionName);
-        return saved ? saved.template?.workflowId ?? null : "not-saved";
+        return saved?.template?.workflowId;
       }).toBe(optOut ? null : workflowId);
     });
   }

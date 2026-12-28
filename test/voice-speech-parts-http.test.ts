@@ -1,6 +1,7 @@
 import { fixtureSupervisorEnv, fixtureVoiceSupervisor } from "./helpers/voice-supervisor.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { Hono } from "hono";
@@ -28,7 +29,7 @@ const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(resol
 const ANSWER = "Finch fixed the flaky test. The cause was a race in the scan. CI is green.";
 const APPLE_VOICE = { id: "fixture-voice", name: "Fixture", language: "en-US", quality: "enhanced" } as const;
 
-function rig(t: TestContext, audioParts: boolean | undefined, secondPart?: Promise<void>, now = () => performance.now()) {
+function rig(t: TestContext, audioParts: boolean | undefined, secondPart?: Promise<void>, now = () => performance.now(), recording?: Buffer) {
   const synthesized: string[] = [];
   const speeds: Array<number | undefined> = [];
   const store = new VoiceStateStore({
@@ -41,7 +42,9 @@ function rig(t: TestContext, audioParts: boolean | undefined, secondPart?: Promi
         synthesized.push(text);
         speeds.push(options?.speed);
         if (secondPart && synthesized.length === 2) await secondPart;
-        return { durationMs: 40, wav: new Uint8Array([82, 73, 70, 70, synthesized.length]) };
+        return recording
+          ? { durationMs: recording.readUInt32LE(40) / recording.readUInt32LE(28) * 1_000, wav: Uint8Array.from(recording) }
+          : { durationMs: 40, wav: new Uint8Array([82, 73, 70, 70, synthesized.length]) };
       } },
     },
   });
@@ -398,6 +401,76 @@ test("speaker overlay matches four spoken words across a standalone dash and pre
   assert.equal(caption.text, text);
   assert.deepEqual(caption.wordStartsMs, [0, 10, 20, 30]);
 });
+
+for (const { timing, stopMs, spokenWords } of [
+  { timing: "partial while playing", stopMs: null, spokenWords: null },
+  { timing: "no recognition before a pause stop", stopMs: 900, spokenWords: 1 },
+  { timing: "partial before fallback stop", stopMs: 1110, spokenWords: 2 },
+  { timing: "partial after fallback stop", stopMs: 1110, spokenWords: 2 },
+] as const) {
+  test(`the caption route retains the PCM cues with ${timing}`, async t => {
+    enable(t);
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-speaker-overlay", enabled: true });
+    setVoiceConfig({ spokenReplies: { liveCaptions: true } });
+    t.after(() => {
+      setVoiceConfig({ spokenReplies: { liveCaptions: false } });
+      applyFeatureFlagIntent({ kind: "flag", id: "voice-speaker-overlay", enabled: false });
+    });
+    let now = 1000;
+    const recording = readFileSync(new URL("./fixtures/voice/steve-check-the-build.wav", import.meta.url));
+    const { store, player, synthesized } = rig(t, true, undefined, () => now, recording);
+    await player.start();
+    const outcomes: AnnouncementOutcome[] = [];
+    const words = "Steve, check the build.";
+    const job = store.speech.open("announcement", "", null, { ...answer(outcomes), render: () => words })!;
+    await flush();
+    const overlay = () => store.state().speech.overlay!;
+    const audio = await player.audio(job.id, "1", true);
+    assert.equal(audio.status, 200);
+    assert.deepEqual(Buffer.from(await audio.arrayBuffer()), recording);
+    assert.equal((await player.event(job.id, { type: "started", part: 1 })).status, 200);
+    const before = overlay().current!.caption!;
+    assert.deepEqual(before.wordStartsMs ?? [], []);
+    assert.deepEqual(before.pcmStartsMs?.slice(0, 2), [200, 1043.5625]);
+    const report = { type: "timings", part: 1, words: [{ text: "Steve", startMs: 200 }] };
+    const partial = async () => {
+      const response = await player.event(job.id, report);
+      assert.equal(response.status, 200, await response.clone().text());
+      assert.partialDeepStrictEqual(await response.json(), { matchedWords: 1, complete: false });
+    };
+    if (timing === "partial while playing" || timing === "partial before fallback stop") {
+      await partial();
+      assert.deepEqual(overlay().current?.caption?.wordStartsMs, [200]);
+      assert.deepEqual(overlay().current?.caption?.pcmStartsMs, before.pcmStartsMs);
+    }
+    if (stopMs === null) {
+      now += Math.ceil(before.durationMs);
+      assert.equal((await player.event(job.id, { type: "ended", outcome: "finished" })).status, 200);
+      assert.deepEqual(outcomes, ["finished"]);
+    } else {
+      now += stopMs;
+      assert.equal((await player.event(job.id, { type: "ended", outcome: "stopped" })).status, 200);
+      const frozen = overlay();
+      const startedAt = before.startedAt;
+      assert.equal(frozen.stoppedAt! - startedAt, stopMs);
+      assert.equal(frozen.stoppedPart?.spokenWords, spokenWords);
+      assert.equal(frozen.stoppedPart?.matchedWords, timing === "partial before fallback stop" ? 1 : 0);
+      if (timing === "partial after fallback stop") {
+        now += 350;
+        await partial();
+      }
+      now = frozen.stoppedAt! + 999;
+      const held = overlay();
+      assert.equal(held.stoppedAt, frozen.stoppedAt);
+      assert.equal(held.playbackRevision, frozen.playbackRevision);
+      assert.equal(held.stoppedPart?.spokenWords, spokenWords);
+      assert.equal(held.stoppedPart?.matchedWords, timing === "no recognition before a pause stop" ? 0 : 1);
+      assert.deepEqual(outcomes, ["stopped"]);
+    }
+    assert.deepEqual(synthesized, [words]);
+    assert.equal((await player.poll()).speak, null);
+  });
+}
 
 test("speaker overlay accepts a late alignment only for the interrupted holder within the original fade", async t => {
   enable(t);

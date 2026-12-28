@@ -87,6 +87,13 @@ test("the Line renders every stage, tracks the fleet live, and its stages reach 
   const line = dashboard.getByRole("navigation", { name: "The Line" });
   await expect(line).toBeVisible();
 
+  // `--topbar-h` is measured off `<header class="topbar">`. A strip inside that header would
+  // mix its budget into the topbar's. The Electron test measures the consequence; this is
+  // the structural fact it rests on, checked against the app rather than a fixture.
+  await expect(dashboard.locator("header.topbar .line")).toHaveCount(0);
+  await expect(dashboard.locator(".line")).toHaveCount(1);
+  observed("the strip renders once, outside <header class=\"topbar\">, so the topbar and fleet body keep separate height budgets");
+
   // ---- six stages, in pipeline order, each naming what its number counts ----
 
   // `.line-stage` rather than every button in the nav: the strip also carries the density
@@ -165,15 +172,4 @@ test("the Line renders every stage, tracks the fleet live, and its stages reach 
   // The strip is the FLEET's chrome, not the app's: it must not follow you off the page.
   await expect(line).toBeHidden();
   observed("the strip is fleet-only: it did not follow the navigation off the fleet page");
-});
-
-test("the strip sits outside the topbar, preserving separate height budgets", async ({
-  dashboard,
-}) => {
-  // `--topbar-h` is measured off `<header class="topbar">`. A strip inside that header would
-  // mix its budget into the topbar's. The Electron test measures the consequence; this is
-  // the structural fact it rests on, checked against the app rather than a fixture.
-  await expect(dashboard.locator("header.topbar .line")).toHaveCount(0);
-  await expect(dashboard.locator(".line")).toHaveCount(1);
-  observed("the strip renders once, outside <header class=\"topbar\">, so the topbar and fleet body keep separate height budgets");
 });

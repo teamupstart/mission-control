@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 /**
@@ -77,6 +78,16 @@ async function shoot(page: Page, name: string): Promise<void> {
   console.log(`CAPTURED e2e/.artifacts/settings-dispatch-home/${name}.png`);
 }
 
+async function expectGuidedDispatchSaved(daemon: DaemonHandle, enabled: boolean) {
+  await expect
+    .poll(async () => {
+      const response = await fetch(`${daemon.baseURL}/api/ui/config`);
+      const body = (await response.json()) as { config?: { guidedDispatch?: boolean } };
+      return body.config?.guidedDispatch;
+    })
+    .toBe(enabled);
+}
+
 test("the Settings panel and the dispatch modal are one preference, in both directions", async ({
   dashboard,
   daemon,
@@ -105,6 +116,9 @@ test("the Settings panel and the dispatch modal are one preference, in both dire
     "true",
   );
   await shoot(dashboard, "03-modal-guided");
+  await test.step("Confirm the first Settings write before changing the switch", async () => {
+    await expectGuidedDispatchSaved(daemon, true);
+  });
 
   // Modal → panel, the direction the tests above cannot cover. Turning it off from the
   // header has to move the checkbox in Settings, or these are two values that merely agreed
@@ -125,6 +139,18 @@ test("the Settings panel and the dispatch modal are one preference, in both dire
   await expect(plainDialog.getByRole("listbox")).toHaveCount(0);
   await expect(taskBox(plainDialog)).toBeFocused();
   await shoot(dashboard, "04-modal-plain");
+
+  await test.step("Persist the Settings preference across a reload", async () => {
+    await expectGuidedDispatchSaved(daemon, false);
+    await dashboard.keyboard.press("Escape");
+    await expect(plainDialog).toBeHidden();
+    await dashboard.goto(`${daemon.baseURL}/#/settings/dispatch`);
+    await expect(toggle).not.toBeChecked();
+    await toggle.check();
+    await expectGuidedDispatchSaved(daemon, true);
+    await dashboard.reload();
+    await expect(toggle).toBeChecked();
+  });
 });
 
 test("Dispatch is a rail peer under This screen, after Keyboard, and deep-links", async ({
@@ -203,28 +229,4 @@ test("⌘K finds the preference by name and flips it where it stands", async ({ 
   await expect(palette).toBeHidden();
   const dialog = await openDispatch(dashboard);
   await expect(rail(dialog)).toBeVisible();
-});
-
-test("the preference reaches the daemon, so the panel is not writing to the browser alone", async ({
-  dashboard,
-  daemon,
-}) => {
-  await dashboard.goto(`${daemon.baseURL}/#/settings/dispatch`);
-  await guidedCheckbox(dashboard).check();
-
-  // `updateUiConfig` is optimistic with a rollback, so a checked box is not by itself proof
-  // the write landed - it is exactly what a refused update looks like for one frame. The
-  // daemon's own answer is.
-  await expect
-    .poll(async () => {
-      const response = await fetch(`${daemon.baseURL}/api/ui/config`);
-      const body = (await response.json()) as { config?: { guidedDispatch?: boolean } };
-      return body.config?.guidedDispatch;
-    })
-    .toBe(true);
-
-  // And it survives the reload, which is the operator-facing half of the same claim: the
-  // preference is a setting, not a mood this tab is in.
-  await dashboard.reload();
-  await expect(guidedCheckbox(dashboard)).toBeChecked();
 });

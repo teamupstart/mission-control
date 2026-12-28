@@ -200,19 +200,6 @@ test("an external link cannot navigate the preview away", async ({ dashboard, da
   ).toBeVisible();
 });
 
-test("a same-document fragment link scrolls to and keeps rendering its target", async ({
-  dashboard,
-  daemon,
-}) => {
-  await openAlphaPreview(dashboard, daemon);
-  const alpha = dashboard.frameLocator('iframe[title="Preview of docs/a.html"]');
-
-  await alpha.getByRole("link", { name: "Jump to target" }).click();
-
-  await expect(alpha.getByRole("heading", { name: "Fragment target" })).toBeInViewport();
-  await shoot(dashboard, "preview-fragment-target");
-});
-
 test("an empty fragment link scrolls the preview back to the top", async ({
   dashboard,
   daemon,
@@ -220,9 +207,14 @@ test("an empty fragment link scrolls the preview back to the top", async ({
   await openAlphaPreview(dashboard, daemon);
   const alpha = dashboard.frameLocator('iframe[title="Preview of docs/a.html"]');
 
-  await alpha.getByRole("link", { name: "Jump to target" }).click();
-  await expect(alpha.getByRole("heading", { name: "Fragment target" })).toBeInViewport();
-  await alpha.getByRole("link", { name: "Back to top" }).click();
+  await test.step("Jump to the target within the same preview", async () => {
+    await alpha.getByRole("link", { name: "Jump to target" }).click();
+    await expect(alpha.getByRole("heading", { name: "Fragment target" })).toBeInViewport();
+    await shoot(dashboard, "preview-fragment-target");
+  });
 
-  await expect(alpha.getByRole("heading", { name: "Mock page alpha" })).toBeInViewport();
+  await test.step("Return to the top of the preview", async () => {
+    await alpha.getByRole("link", { name: "Back to top" }).click();
+    await expect(alpha.getByRole("heading", { name: "Mock page alpha" })).toBeInViewport();
+  });
 });

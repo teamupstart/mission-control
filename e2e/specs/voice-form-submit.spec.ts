@@ -223,45 +223,40 @@ test("the native task route refuses a schedule claim with only the header change
   } finally { listener.stop(); }
 });
 
-for (const [testName, header, value] of [
-  ["the native task route refuses a valid voice claim from an agent caller", "x-mission-operation-actor", "agent"],
-  ["the native task route refuses a valid operator voice claim with a text/plain content type", "content-type", "text/plain"],
-] as const) {
-  test(testName, async ({ dashboard: page, daemon }) => {
-    const ready = offered(page);
-    const listener = await beListener(daemon);
-    try {
-      await ready;
-      const intent = "Check login permissions";
-      const { dialog, task } = await openDispatch(page, () => sayAccepted(daemon, "Dispatch submission fixture " + intent));
-      await expect(task).toHaveValue(intent);
-      await expect(dialog.getByRole("button", { name: "Add to backlog" })).toBeEnabled();
-      const claim = page.waitForResponse(response =>
-        response.url().endsWith("/api/voice/forms") && response.request().postDataJSON().kind === "claim");
-      await page.route("**/api/tasks", async route => {
-        const request = route.request();
-        if (request.method() !== "POST") return route.continue();
-        const headers = await request.allHeaders();
-        expect(headers[VOICE_FORM_CLAIM_HEADER]).toBeTruthy();
-        expect(request.postDataJSON()).toMatchObject({ intent, backlog: true });
-        return route.continue({ headers: { ...headers, [header]: value } });
-      });
-      const refused = page.waitForResponse(response =>
-        response.url().endsWith("/api/tasks") && response.request().method() === "POST");
-      await sayAccepted(daemon, "Add to backlog");
+test("the native task route refuses a valid voice claim from an agent caller", async ({ dashboard: page, daemon }) => {
+  const ready = offered(page);
+  const listener = await beListener(daemon);
+  try {
+    await ready;
+    const intent = "Check login permissions";
+    const { dialog, task } = await openDispatch(page, () => sayAccepted(daemon, "Dispatch submission fixture " + intent));
+    await expect(task).toHaveValue(intent);
+    await expect(dialog.getByRole("button", { name: "Add to backlog" })).toBeEnabled();
+    const claim = page.waitForResponse(response =>
+      response.url().endsWith("/api/voice/forms") && response.request().postDataJSON().kind === "claim");
+    await page.route("**/api/tasks", async route => {
+      const request = route.request();
+      if (request.method() !== "POST") return route.continue();
+      const headers = await request.allHeaders();
+      expect(headers[VOICE_FORM_CLAIM_HEADER]).toBeTruthy();
+      expect(request.postDataJSON()).toMatchObject({ intent, backlog: true });
+      return route.continue({ headers: { ...headers, "x-mission-operation-actor": "agent" } });
+    });
+    const refused = page.waitForResponse(response =>
+      response.url().endsWith("/api/tasks") && response.request().method() === "POST");
+    await sayAccepted(daemon, "Add to backlog");
 
-      expect(await (await claim).json()).toBe(true);
-      const response = await refused;
-      expect(response.status()).toBe(403);
-      expect(await response.json()).toEqual({ error: "forbidden", confirmedRefusal: true });
-      await expect(task).toBeEditable();
-      await expect(task).toHaveValue(intent);
-      const stored = await page.request.get(daemon.baseURL + "/api/tasks");
-      expect(stored.ok()).toBe(true);
-      expect(await stored.json()).toEqual([]);
-    } finally { listener.stop(); }
-  });
-}
+    expect(await (await claim).json()).toBe(true);
+    const response = await refused;
+    expect(response.status()).toBe(403);
+    expect(await response.json()).toEqual({ error: "forbidden", confirmedRefusal: true });
+    await expect(task).toBeEditable();
+    await expect(task).toHaveValue(intent);
+    const stored = await page.request.get(daemon.baseURL + "/api/tasks");
+    expect(stored.ok()).toBe(true);
+    expect(await stored.json()).toEqual([]);
+  } finally { listener.stop(); }
+});
 
 test("the native task route rejects a changed Task under the authorized operation", async ({ dashboard: page, daemon }) => {
   const ready = offered(page);

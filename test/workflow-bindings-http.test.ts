@@ -1,12 +1,12 @@
 import { shareWorkflowUnit } from "./helpers/workflow-ownership.ts";
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { LlmRunner } from "../src/shared/llm.ts";
-import type { PublishedWorkflowGraph } from "../src/shared/workflow.ts";
+import type { PublishedWorkflowGraph, WorkflowJudgeRepairPolicy } from "../src/shared/workflow.ts";
 import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -1375,31 +1375,11 @@ test("a Resume into another checkout than the workflow was armed in detaches the
   await workflows.stop();
 });
 
-test("resubmit fingerprints are durable, unchanged confirmation reuses its trigger, and Persona fails cannot use infrastructure retry", async () => {
-  const persona = {
-    sourcePersonaId: "persona-repair",
-    sourceRevision: 1,
-    name: "Repair reviewer",
-    description: "",
-    guidanceMarkdown: "Review the evidence.",
-    runner: "claude" as const,
-    model: "fake",
-  };
-  const graph: PublishedWorkflowGraph = {
-    nodes: [
-      { id: "session", kind: "session", position: { x: 0, y: 0 } },
-      { id: "persona", kind: "persona", persona, position: { x: 100, y: 0 } },
-      { id: "end", kind: "end", outcome: "Complete", position: { x: 200, y: 0 } },
-    ],
-    edges: [
-      { id: "s-p", source: "session", sourcePort: "submitted", target: "persona", targetPort: "activate" },
-      { id: "p-pass", source: "persona", sourcePort: "pass", target: "end", targetPort: "terminal" },
-      { id: "p-fail", source: "persona", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
-    ],
-  };
-  seedRuntimeVersion("repair", graph);
+async function startRepairRun(
+  t: TestContext, label: string, maxRepairRounds: number, judgeRepairPolicy?: WorkflowJudgeRepairPolicy,
+) {
   const registry = new Registry();
-  registry.applyDiscovery([discovered({ syntheticId: "repair-session", tty: "ttys5" })]);
+  registry.applyDiscovery([discovered({ syntheticId: `repair-${label}-session`, tty: "ttys5" })]);
   const personas = new PersonaManager(registry);
   const fake: LlmRunner = {
     id: "claude",
@@ -1410,7 +1390,13 @@ test("resubmit fingerprints are durable, unchanged confirmation reuses its trigg
     price: () => null,
     litter: null,
     killLiveRuns() {},
-    async run() {
+    async run(prompt) {
+      if (prompt.includes("Review only after the first judge") || prompt.includes("Approve the final repair")) {
+        return JSON.stringify({
+          verdict: "pass", summary: "Reviewed and accepted", confidence: 1,
+          approvalDetails: { reason: "Complete", evidence: [{ kind: "goal", quote: "Immutable goal" }] },
+        });
+      }
       return JSON.stringify({
         verdict: "fail",
         summary: "Needs changes",
@@ -1471,6 +1457,7 @@ test("resubmit fingerprints are durable, unchanged confirmation reuses its trigg
     compactContext: async (raw) => fallbackWorkflowContext(raw, "test fallback"),
   });
   workflows.start();
+  t.after(() => workflows.stop());
   const app = buildApp({
     registry,
     reviews: new ReviewManager(registry),
@@ -1479,15 +1466,47 @@ test("resubmit fingerprints are durable, unchanged confirmation reuses its trigg
     personas,
     workflows,
   });
-  const created = await request(app, "/api/workflow-bindings", {
-    workflowVersionId: "v-repair",
-    sessionId: "repair-session",
-  });
-  const binding = await created.json() as { id: string };
-  const submitted = await request(app, `/api/workflow-bindings/${binding.id}/submit`, {
-    requestId: "initial",
-  });
-  const runId = (await submitted.json() as { run: { id: string } }).run.id;
+  async function post<T>(path: string, data: object, status = 200): Promise<T> {
+    const response = await request(app, path, data);
+    assert.equal(response.status, status, await response.clone().text());
+    return response.json() as Promise<T>;
+  }
+  const first = await post<{ id: string }>("/api/personas", {
+    name: `First judge ${label}`, guidanceMarkdown: "Review the evidence.",
+    runner: "claude", model: "fake",
+  }, 201);
+  const second = await post<{ id: string }>("/api/personas", {
+    name: `Second judge ${label}`, guidanceMarkdown: "Review only after the first judge",
+    runner: "claude", model: "fake",
+  }, 201);
+  const { workflow } = await post<{ workflow: { id: string } }>("/api/workflows", {
+    name: `Repair budget ${label}`,
+    bindingDefaults: { triggerMode: "manual", deliveryMode: "preview", maxRepairRounds, judgeRepairPolicy },
+    draft: {
+      nodes: [
+        { id: "session", kind: "session", position: { x: 0, y: 0 } },
+        { id: "persona", kind: "persona", personaId: first.id, position: { x: 100, y: 0 } },
+        { id: "second", kind: "persona", personaId: second.id, position: { x: 200, y: 0 } },
+        { id: "end", kind: "end", outcome: "Complete", position: { x: 300, y: 0 } },
+      ],
+      edges: [
+        { id: "s-p", source: "session", sourcePort: "submitted", target: "persona", targetPort: "activate" },
+        { id: "p-pass", source: "persona", sourcePort: "pass", target: "second", targetPort: "activate" },
+        { id: "p-fail", source: "persona", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+        { id: "second-pass", source: "second", sourcePort: "pass", target: "end", targetPort: "terminal" },
+        { id: "second-fail", source: "second", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+      ],
+    },
+  }, 201);
+  const { version } = await post<{ version: { id: string } }>(
+    `/api/workflows/${workflow.id}/publish`, { expectedDraftRevision: 1 },
+  );
+  const binding = await post<{ id: string }>("/api/workflow-bindings", {
+    workflowVersionId: version.id, sessionId: `repair-${label}-session`,
+  }, 201);
+  const { run: { id: runId } } = await post<{ run: { id: string } }>(
+    `/api/workflow-bindings/${binding.id}/submit`, { requestId: "initial" }, 202,
+  );
   const waitFor = async (status: string): Promise<void> => {
     const started = Date.now();
     while (workflows.store.getRun(runId)?.status !== status) {
@@ -1497,6 +1516,16 @@ test("resubmit fingerprints are durable, unchanged confirmation reuses its trigg
   };
   await waitFor("waiting_for_session");
 
+  const base = `/api/workflow-runs/${runId}`;
+  const resubmit = async (requestId: string, resubmitUnchanged = true) =>
+    request(app, `${base}/resubmit`, { requestId, resubmitUnchanged });
+  return { app, workflows, binding, runId, base, waitFor, resubmit, post };
+}
+
+test("resubmit fingerprints are durable, unchanged confirmation reuses its trigger, and Persona fails cannot use infrastructure retry", async t => {
+  const { app, workflows, binding, runId, waitFor } = await startRepairRun(
+    t, "workflow-cap", 1, { maxRounds: 3, exhaustion: "pause" },
+  );
   const unchanged = await request(app, `/api/workflow-runs/${runId}/resubmit`, {
     requestId: "repair-1",
     resubmitUnchanged: false,
@@ -1534,7 +1563,115 @@ test("resubmit fingerprints are durable, unchanged confirmation reuses its trigg
   });
   assert.equal(overLimit.status, 409);
   assert.equal((await overLimit.json() as { code: string }).code, "workflow_round_limit");
-  await workflows.stop();
+  assert.partialDeepStrictEqual(workflows.store.getRun(runId), {
+    status: "blocked", currentPhase: "round_limit", maxRepairRounds: 1,
+  });
+  const submissions = workflows.store.listSubmissions(runId);
+  assert.deepEqual(submissions.map(({ round }) => round).sort(), [1, 2]);
+  for (const submission of submissions) {
+    const attempts = workflows.store.listAttempts(submission.id);
+    const judges = attempts.filter(attempt => attempt.nodeId === "persona");
+    assert.equal(judges.length, 1);
+    assert.partialDeepStrictEqual(judges[0], { verdict: { verdict: "fail" } });
+    assert.ok(!attempts.some(attempt => attempt.nodeId === "second"));
+  }
+});
+
+test("a published default judge budget skips after five failed repairs and runs the downstream judge", async t => {
+  const { workflows, binding, runId, waitFor, resubmit } = await startRepairRun(t, "default", 15);
+  assert.deepEqual(workflows.store.getBinding(binding.id)?.judgeRepairPolicy, { maxRounds: 5, exhaustion: "skip" });
+  for (let repair = 1; repair <= 5; repair++) {
+    const response = await resubmit(`default-repair-${repair}`);
+    assert.equal(response.status, 200, await response.clone().text());
+    await waitFor(repair === 5 ? "completed" : "waiting_for_session");
+    const submission = workflows.store.latestSubmission(runId)!;
+    assert.equal(submission.round, repair + 1);
+    const attempts = workflows.store.listAttempts(submission.id);
+    if (repair < 5) {
+      assert.partialDeepStrictEqual(attempts.find(attempt => attempt.nodeId === "persona"), { verdict: { verdict: "fail" } });
+      assert.ok(!attempts.some(attempt => attempt.nodeId === "second"));
+    } else {
+      assert.partialDeepStrictEqual(attempts.find(attempt => attempt.nodeId === "persona"), {
+        output: { judgeRepairSkip: 5 }, state: "completed",
+      });
+      const downstream = attempts.filter(attempt => attempt.nodeId === "second");
+      assert.equal(downstream.length, 1);
+      assert.partialDeepStrictEqual(downstream[0], { verdict: { verdict: "pass" } });
+    }
+  }
+});
+
+test("a verdict earned on the judge's final allowed repair reaches the downstream judge", async t => {
+  const policy = { maxRounds: 1, exhaustion: "pause" } as const;
+  const { workflows, binding, runId, base, waitFor, resubmit, post } = await startRepairRun(t, "earned-pass", 5, policy);
+  assert.deepEqual(workflows.store.getBinding(binding.id)?.judgeRepairPolicy, policy);
+  const initial = workflows.store.latestSubmission(runId)!;
+  assert.partialDeepStrictEqual(workflows.store.latestAttemptForNode(initial.id, "persona"), { verdict: { verdict: "fail" } });
+  await post(`${base}/set-persona-directive`, {
+    requestId: "approve-final", nodeId: "persona", feedback: "Approve the final repair",
+  });
+  const response = await resubmit("final-repair");
+  assert.equal(response.status, 200, await response.clone().text());
+  await waitFor("completed");
+  const repair = workflows.store.latestSubmission(runId)!;
+  assert.equal(repair.round, 2);
+  const approved = workflows.store.latestAttemptForNode(repair.id, "persona")!;
+  assert.partialDeepStrictEqual(approved, { state: "completed", runner: "claude", verdict: { verdict: "pass" } });
+  assert.ok(!Object.hasOwn(approved.output as object ?? {}, "judgeRepairPause"));
+  assert.ok(!Object.hasOwn(approved.output as object ?? {}, "judgeRepairSkip"));
+  assert.deepEqual(workflows.store.listReceipts(repair.id).filter(receipt => receipt.sourceAttemptId === approved.id)
+    .map(receipt => receipt.edgeId), ["p-pass"]);
+  const downstream = workflows.store.listAttempts(repair.id).filter(attempt => attempt.nodeId === "second");
+  assert.equal(downstream.length, 1);
+  assert.partialDeepStrictEqual(downstream[0], { verdict: { verdict: "pass" } });
+});
+
+test("repeated persisted verdicts and recovered evidence segments spend each judge round once", async t => {
+  const { workflows, runId, waitFor, resubmit } = await startRepairRun(
+    t, "distinct-rounds", 5, { maxRounds: 2, exhaustion: "skip" },
+  );
+  const initial = workflows.store.latestSubmission(runId)!;
+  const failed = workflows.store.latestAttemptForNode(initial.id, "persona")!;
+  const segmentId = `${initial.id}-recovered`;
+  const db = openDb();
+  assert.equal(db.prepare(`
+    INSERT INTO workflow_submissions (
+      id, run_id, round, segment, parent_submission_id, refinement_reason, mode, trigger_source,
+      trigger_key, evidence_group_key, evidence_fingerprint, context_json, evidence_json, status, created_at, updated_at
+    )
+    SELECT ?, run_id, round, segment + 1, id, 'evidence_recovery', mode, trigger_source,
+      ?, evidence_group_key, evidence_fingerprint, context_json, evidence_json, status, created_at + 1, updated_at + 1
+    FROM workflow_submissions WHERE id = ?
+  `).run(segmentId, `evidence-recovery:${segmentId}`, initial.id).changes, 1);
+  const copy = db.prepare(`
+    INSERT INTO workflow_node_attempts (
+      id, submission_id, node_id, attempt, state, persona_snapshot_json, runner_id, model_id,
+      verdict_json, output_json, input_fingerprint, created_at, updated_at, started_at, finished_at
+    )
+    SELECT ?, ?, node_id, attempt + ?, state, persona_snapshot_json, runner_id, model_id,
+      verdict_json, output_json, input_fingerprint, created_at, updated_at, started_at, finished_at
+    FROM workflow_node_attempts WHERE id = ?
+  `);
+  assert.equal(copy.run(`${failed.id}-retry`, initial.id, 1, failed.id).changes, 1);
+  assert.equal(copy.run(`${failed.id}-recovered`, segmentId, 0, failed.id).changes, 1);
+  assert.equal(workflows.store.failedJudgeRoundsBefore(runId, "persona", 2), 1);
+
+  for (const [index, status] of [[1, "waiting_for_session"], [2, "completed"]] as const) {
+    const response = await resubmit(`counted-repair-${index}`);
+    assert.equal(response.status, 200, await response.clone().text());
+    await waitFor(status);
+    const repair = workflows.store.latestSubmission(runId)!;
+    assert.equal(repair.round, index + 1);
+    const first = workflows.store.latestAttemptForNode(repair.id, "persona")!;
+    const second = workflows.store.latestAttemptForNode(repair.id, "second");
+    if (index === 1) {
+      assert.partialDeepStrictEqual(first, { state: "completed", verdict: { verdict: "fail" }, runner: "claude" });
+      assert.equal(second, null);
+    } else {
+      assert.partialDeepStrictEqual(first, { state: "completed", output: { judgeRepairSkip: 2, originalVerdict: { verdict: "fail" } } });
+      assert.partialDeepStrictEqual(second, { state: "completed", verdict: { verdict: "pass" } });
+    }
+  }
 });
 
 test("Gemini (Antigravity) SDK sessions allow Foreman Complete dispatch, binding, and external policy checks", async () => {

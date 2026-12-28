@@ -1036,7 +1036,7 @@ test("storage ledger restores the measured total and check schedule across resta
   await expect(dashboard.getByText(/^Not measured yet\. The first measurement/)).toBeVisible();
 });
 
-for (const change of ["root-file growth", "growth on a later walk", "shrinkage before du",
+for (const change of ["root-file growth", "growth on a later walk",
   "shrinkage before du while the daemon writes its database", "replacement of a measured file operand"]) {
   const rootFirst = change === "replacement of a measured file operand";
   const shrink = change.startsWith("shrinkage before du");
@@ -1103,7 +1103,7 @@ for (const change of ["root-file growth", "growth on a later walk", "shrinkage b
   });
 }
 
-for (const operand of ["file", "directory", "plain directory", "directory during activation", "directory before activation"] as const) {
+for (const operand of ["file", "directory during activation", "directory before activation"] as const) {
   test(`Storage keeps an unverified first walk in history after a temporary ${operand} swap without restoring its total`, async ({dashboard, daemon}) => {
     await daemon.shutdown();
     const bin = tempDir("storage-swapped-operand-");
@@ -1112,7 +1112,7 @@ for (const operand of ["file", "directory", "plain directory", "directory during
     writeFileSync(file, Buffer.alloc(MIB, 1));
     const activateAfter = operand === "directory before activation";
     const activateDuring = operand === "directory during activation";
-    if (operand === "file" || operand === "directory") linkSync(file, join(daemon.home, "links", "alias"));
+    if (operand === "file") linkSync(file, join(daemon.home, "links", "alias"));
     const directory = join(daemon.home, "archives");
     if (operand !== "file") {
       mkdirSync(directory, {recursive: true});

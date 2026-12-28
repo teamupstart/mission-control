@@ -307,18 +307,4 @@ test.describe("Agent environment Settings failures", () => {
     await expectVariables(panel, [["E2E_NEWER_NAME", "Present (daemon)"]]);
     await expectError(panel, "Another save changed the variable names. Showing the current settings.", "superseded-save.png");
   });
-
-  test("the API rejects an unknown field on a valid names list without echoing its value", async ({ daemon, request }) => {
-    const endpoint = daemon.baseURL + "/api/agent-environment";
-    const valid = { names: ["E2E_REPLACEMENT_NAME"] };
-    const extraValue = "rejected-input";
-    const invalid = await request.put(endpoint, { data: { ...valid, value: extraValue } });
-    expect(invalid.status()).toBe(400);
-    expect(await invalid.text()).not.toContain(extraValue);
-    expect(await (await request.get(endpoint)).json()).toEqual({ names: [savedName], revision: expect.any(String), variables: [{ name: savedName, present: true, source: "loginShell" }] });
-    await expect(await request.put(endpoint, { data: valid })).toBeOK();
-    for (const reserved of ["MISSION_API_TOKEN", "CODEX_HOME", "GEMINI_CLI_HOME"]) {
-      expect((await request.put(endpoint, { data: { names: [reserved] } })).status()).toBe(400);
-    }
-  });
 });

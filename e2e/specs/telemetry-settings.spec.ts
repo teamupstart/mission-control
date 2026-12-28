@@ -615,54 +615,6 @@ test("resetting the identity mints a new pseudonym and says what it cost", async
   ).toBeChecked();
 });
 
-test("the typed ingress refuses what a page may not assert, without failing the page", async ({
-  dashboard,
-  daemon,
-}) => {
-  await dashboard.request.put(`${daemon.baseURL}/api/telemetry/config`, {
-    data: { enabled: true },
-  });
-
-  // A daemon-owned event, named from outside the app. Answered 200 with a refusal rather than
-  // an error status: a telemetry refusal must never surface as a failed application action.
-  const forged = await dashboard.request.post(`${daemon.baseURL}/api/telemetry/ingress`, {
-    data: {
-      records: [
-        {
-          event: "mission.daemon.started",
-          facts: {
-            startup_ms: 1,
-            schema_upgraded: false,
-            launch_mode: "daemon",
-          },
-        },
-      ],
-    },
-  });
-  expect(forged.status()).toBe(200);
-  expect(await forged.json()).toEqual({
-    accepted: 0,
-    rejected: [{ index: 0, reason: "not_browser_eligible" }],
-  });
-
-  // An oversized body is refused before it is parsed.
-  const huge = await dashboard.request.post(`${daemon.baseURL}/api/telemetry/ingress`, {
-    data: {
-      records: [
-        {
-          event: "mission.telemetry.settings.opened",
-          facts: {
-            collection_enabled: true,
-            destinations_enabled: 0,
-            junk: "x".repeat(64 * 1024),
-          },
-        },
-      ],
-    },
-  });
-  expect(huge.status()).toBe(413);
-});
-
 test("two dashboards cannot overwrite each other's consent decision", async ({
   dashboard,
   daemon,

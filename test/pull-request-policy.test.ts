@@ -9,6 +9,7 @@ import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { parsePullRequestWriting } from "../src/shared/pull-request-writing-source.ts";
+import { leadingRuleWritingCases } from "./helpers/pull-request-writing-cases.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-pr-policy-");
@@ -33,6 +34,51 @@ const { openDb, closeDb, setAppConfig } = await import("../src/server/db.ts");
 const { getSkillsConfig } = await import("../src/server/skills/config.ts");
 const { run } = await import("../src/server/util/exec.ts");
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
+
+test("writing imports with leading horizontal rules round-trip through settings", async (t) => {
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  const app = buildApp({ registry, tasks, reviews: new ReviewManager(registry), queues: new QueueManager(registry) });
+  const route = "/api/skills/pull-request-writing";
+  const headers = { host: "127.0.0.1", "content-type": "application/json" };
+  const read = async () => {
+    const response = await app.request(route, { headers });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const save = (expectedRevision: string, markdown: string | null) =>
+    app.request(route, {
+      method: "PUT", headers, body: JSON.stringify({ expectedRevision, markdown, format: "body" }),
+    });
+  const shipped = await read();
+  assert.equal(shipped.active.source, "shipped");
+
+  for (const { kind, body } of leadingRuleWritingCases) {
+    await t.test(kind, async () => {
+      const imported = parsePullRequestWriting(body, "file");
+      assert.deepEqual(imported, { markdown: body });
+      assert.deepEqual(parsePullRequestWriting(body, "body"), { markdown: body });
+      assert.ok("markdown" in imported);
+      const initial = await read();
+      assert.equal(initial.override, null);
+      assert.deepEqual(initial.active, shipped.active);
+
+      const response = await save(initial.revision, imported.markdown);
+      assert.equal(response.status, 200, await response.clone().text());
+      try {
+        const persisted = await read();
+        assert.deepEqual(persisted, await response.json());
+        assert.equal(persisted.active.markdown, body);
+        assert.equal(persisted.active.source, "personal");
+        assert.match(persisted.active.digest, /^[a-f\d]{64}$/);
+        assert.notEqual(persisted.revision, initial.revision);
+      } finally {
+        const reset = await save((await read()).revision, null);
+        assert.equal(reset.status, 200);
+      }
+    });
+  }
+});
 
 test("HTTP settings and the real MCP policy tool share one live preference, including legacy, disabled, and invalid settings", { timeout: 30_000 }, async () => {
   const registry = new Registry();

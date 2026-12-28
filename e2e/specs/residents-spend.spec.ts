@@ -4,15 +4,9 @@ import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
+import { residentSpendCases } from "../../test/helpers/resident-spend-cases.ts";
 
-for (const [agent, model] of [
-  ["codex", "gpt-6.1-sol"], ["codex", "gpt-6.1-terra"],
-  ["codex", "gpt-6.2-sol"], ["codex", "gpt-6.2-astra"],
-  ["claude", "claude-fable-5-1"], ["claude", "claude-opus-5-5"],
-  ["claude", "claude-sonnet-5-5"], ["claude", "claude-haiku-5-5"],
-  ["claude", "claude-opus-5-6"], ["claude", "claude-sonnet-5-6"],
-  ["codex", "unpriced-future-model"],
-] as const) {
+for (const { agent, model, launch } of residentSpendCases.filter(row => row.launch || row.model === "unpriced-future-model")) {
   test(`${model}: profile spend guidance and recovery before save`, async ({ dashboard: page, daemon }) => {
     // Seed a saved model, including ids newer than the discovered catalog, without a cap.
     const created = await page.request.post(`${daemon.baseURL}/api/residents/profiles`, { data: { settings: {
@@ -58,8 +52,6 @@ for (const [agent, model] of [
     await expect(editor.getByRole("button", { name: "Launch" })).toBeEnabled();
     const stored = ((await (await page.request.get(`${daemon.baseURL}/api/residents/profiles`)).json()) as ResidentProfile[]).find(p => p.id === profile.id)!;
     expect(stored.settings.loop.spendCapUsd).toBe(20);
-    const launch = model === "gpt-6.1-sol" || model === "gpt-6.2-sol" || model === "gpt-6.2-astra" ||
-      model === "claude-opus-5-6" || model === "claude-sonnet-5-6";
     if (launch) {
       expect(stored.settings.execution.model).toBe(model);
       await expect(cap).toHaveValue("20");

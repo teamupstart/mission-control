@@ -54,7 +54,7 @@ after(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-const { closeDb, openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb, setAppConfig } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { WorkflowStore, WorkflowRowError, parseWorkflowNodeAttemptRow, workflowJson } = await import("../src/server/workflows/store.ts");
 const { WorkflowEngine, reviewedCommit } = await import("../src/server/workflows/engine.ts");
@@ -7136,6 +7136,113 @@ async function captureRepositoryFixture(t: TestContext, store: InstanceType<type
     fingerprint: "frozen", repositoryFingerprint: "repository",
   } });
   return service;
+}
+
+for (const { provider, failure, fallback, diagnostic, code } of [
+  { provider: "claude", failure: "authentication", fallback: false, diagnostic: "Not logged in", code: "provider_authentication_required" },
+  { provider: "codex", failure: "authentication", fallback: false, diagnostic: "401 Unauthorized", code: "provider_authentication_required" },
+  { provider: "claude", failure: "token_exhausted", fallback: false, diagnostic: "insufficient_quota", code: "persona_token_exhausted" },
+  { provider: "claude", failure: "token_exhausted", fallback: true, diagnostic: "You've hit your weekly limit", code: "persona_token_exhausted" },
+] as const) {
+  test(`a local read-enabled repository review handles ${provider} ${failure}${fallback ? " with Codex fallback" : ""}`, async t => {
+    const { execFileSync } = await import("node:child_process");
+    const { applyFeatureFlagIntent, featureEnabled, getFeatureFlagsConfig, reloadFeatureFlags } =
+      await import("../src/server/feature-flags/index.ts");
+    const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
+    const { LocalPersonaWorkloadExecutor } = await import("../src/server/workflows/persona-workload/executor.ts");
+    const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
+    const { audit, capture, DEFAULT_GIT_BINARY, repository } = await import("./helpers/local-inspector-accounting-fixture.ts");
+    const fallbackFlag = "workflow-persona-model-fallback";
+    const originalFlags = getFeatureFlagsConfig();
+    const overrides = { ...originalFlags.overrides };
+    delete overrides[fallbackFlag];
+    setAppConfig(APP_CONFIG_ENTRIES.featureFlags, { ...originalFlags, overrides });
+    reloadFeatureFlags();
+    assert.ok(applyFeatureFlagIntent({ kind: "flag", id: "persona-repository-access", enabled: true }).ok);
+    if (!fallback && failure === "token_exhausted") {
+      assert.ok(applyFeatureFlagIntent({ kind: "flag", id: fallbackFlag, enabled: false }).ok);
+    } else {
+      assert.equal(Object.hasOwn(getFeatureFlagsConfig().overrides, fallbackFlag), false);
+      assert.equal(featureEnabled(fallbackFlag), true);
+    }
+    t.after(() => {
+      setAppConfig(APP_CONFIG_ENTRIES.featureFlags, originalFlags);
+      reloadFeatureFlags();
+    });
+    const source = repository();
+    writeFileSync(join(source.repo, "submitted.txt"), "staged change\n");
+    execFileSync("git", ["-C", source.repo, "add", "submitted.txt"]);
+    writeFileSync(join(source.repo, "submitted.txt"), "dirty submitted change\n");
+    writeFileSync(join(source.repo, "untracked.txt"), "untracked line\n");
+    assert.equal(execFileSync("git", ["-C", source.repo, "status", "--porcelain"], { encoding: "utf8" }),
+      "MM submitted.txt\n?? untracked.txt\n");
+    const id = `repository-${provider}-${failure}-${fallback}`;
+    const submissionId = `submission-${id}`;
+    const runId = `run-${id}`;
+    const executionGraph = { ...repositoryRetryGraph, nodes: repositoryRetryGraph.nodes.map(node => node.kind === "persona"
+      ? { ...node, persona: { ...node.persona, runner: provider } } : node) };
+    const store = seedSubmission(id, executionGraph, context, source.repo);
+    await capture(store, submissionId, source);
+    const service = WorkflowRepositoryArtifactService.forRoot(store);
+    const frozen = service.activeSnapshot(submissionId);
+    assert.ok(frozen);
+    const calls: Array<{ runner: string; digest: string; cwd: string }> = [];
+    const fake = (runner: "claude" | "codex"): import("../src/server/workflows/persona-workload/contracts.ts").RepositoryProvider =>
+      async launch => {
+        assert.equal(launch.request.execution.provider, runner);
+        calls.push({ runner, digest: launch.request.artifact.digest, cwd: launch.cwd });
+        if (runner === provider) throw new ProviderFailure(diagnostic);
+        await audit(launch, { query: false });
+        return {
+          verdict: { verdict: "pass", summary: "Reviewed the frozen change", confidence: 1,
+            approvalDetails: { reason: "Ready", evidence: [] } },
+          usage: {},
+        };
+      };
+    const executor = new LocalPersonaWorkloadExecutor({
+      materializer: service, repositoryMcpBundle: "/fixture/repository-mcp.mjs",
+      nodeBinary: process.execPath, gitBinary: DEFAULT_GIT_BINARY,
+      providerBinary: async runner => `/fixture/${runner}`, providerEnvironment: async () => ({}),
+      providers: { claude: fake("claude"), codex: fake("codex") },
+    });
+    const engine = new WorkflowEngine(store, () => {}, { repositoryExecutor: executor, resolveExecution: passingExecution });
+    t.after(async () => {
+      if (store.getRun(runId)?.status !== "completed") store.cancelRun(runId, "test cleanup");
+      await engine.stop();
+      await settleRepositoryArtifacts();
+    });
+    engine.activateSubmission(submissionId);
+    engine.start();
+    await waitFor(() => store.getRun(runId)?.status === (fallback ? "completed" : "blocked"));
+    assert.deepEqual(calls.map(call => call.runner), fallback ? ["claude", "codex"] : [provider]);
+    assert.ok(calls.every(call => call.digest === frozen.digest && !existsSync(call.cwd)));
+    const reviews = store.listLlmCallPage(runId).items.filter(call => call.purpose === "persona_review");
+    assert.equal(reviews.length, calls.length);
+    const rejected = reviews.find(call => call.runner === provider)!;
+    assert.partialDeepStrictEqual(rejected, { state: "failed", errorCode: code });
+    assert.ok(openDb().prepare("SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind='persona_started'").get(rejected.id));
+    const attempt = store.latestAttemptForNode(submissionId, "p")!;
+    if (fallback) {
+      assert.partialDeepStrictEqual(attempt, { runner: "codex", verdict: { verdict: "pass" }, state: "completed" });
+    } else {
+      assert.equal(attempt.state, "error");
+      assert.equal(attempt.verdict, null);
+      assert.equal(store.getRun(runId)?.currentPhase, failure === "authentication" ? "infrastructure_error" : "provider_token_exhausted");
+      if (failure === "authentication") {
+        assert.ok(attempt.error?.includes(diagnostic));
+        assert.match(attempt.error ?? "", provider === "claude" ? /Sign in to Claude/ : /Sign in to Codex/);
+        const summary = store.runSummary(runId);
+        assert.ok(summary?.recovery?.operations.includes("retry"));
+        assert.equal(summary?.recovery?.primary, null);
+        assert.equal(summary?.recovery?.triage, null);
+      }
+      // The retryable run keeps its frozen snapshot until operator cancellation.
+      assert.ok(service.activeSnapshot(submissionId));
+      store.cancelRun(runId, "test complete");
+    }
+    await settleRepositoryArtifacts();
+    assert.equal(service.activeSnapshot(submissionId), null);
+  });
 }
 
 test("a repository-enabled Persona receives a fitted citation correction and saves the canonical ID in two calls", async t => {

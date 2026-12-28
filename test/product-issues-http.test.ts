@@ -185,8 +185,13 @@ test("dashboard and MCP publish to the default mission-control repository, with 
 });
 
 test("MCP preview and mutation require the token and a live attributed session", async () => {
+  const calls: string[][] = [];
   const app = appFor(new ProductIssueService({
     target: () => ({ ok: true, repo: "acme/public-issues" }),
+    runner: async (_bin, args) => {
+      calls.push(args);
+      return stubRun({ code: 1, stdout: "", stderr: "unexpected product issue command" });
+    },
   }));
   const input = draft();
   for (const path of ["/mcp/product-issues/preview", "/mcp/product-issues"]) {
@@ -203,7 +208,15 @@ test("MCP preview and mutation require the token and a live attributed session",
       body: JSON.stringify({ ...input, env: { tmuxPane: "%404" } }),
     });
     assert.equal(missing.status, 404, path);
+
+    const unattributed = await app.request(path, {
+      method: "POST",
+      headers: MCP_HEADERS,
+      body: JSON.stringify({ ...input, env: {} }),
+    });
+    assert.equal(unattributed.status, 404, path);
   }
+  assert.deepEqual(calls, [], "neither an unauthenticated nor an unattributed request can reach gh");
 });
 
 /**

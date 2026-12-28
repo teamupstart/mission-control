@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { APIResponse, Page } from "@playwright/test";
 import { PULL_REQUEST_WRITING_MAX_BYTES } from "../../src/shared/pull-request-writing.ts";
+import { leadingRuleWritingCases } from "../../test/helpers/pull-request-writing-cases.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { seedRepo } from "../fixtures/daemon.ts";
@@ -239,48 +240,8 @@ test("preserves leading indentation in typed and imported Markdown through previ
   expect(await saved.json()).toMatchObject({ active: { source: "personal", markdown: body } });
 });
 
-for (const { kind, body, headings, ruleCount, listItems, blockquote, code, paragraph, bold } of [
-  { kind: "sections", body: "---\n\n## Impact\n\n---\n\n## Verification\n", headings: ["Impact", "Verification"], ruleCount: 2, listItems: [] },
-  { kind: "a thematic break after an ATX heading", body: "---\n\n## Impact\n\n***\n\nDescribe the change.\n",
-    headings: ["Impact"], ruleCount: 2, listItems: [], paragraph: "Describe the change." },
-  { kind: "a dash list", body: "---\n\n## Impact\n\n- Describe the change\n", headings: ["Impact"], ruleCount: 1, listItems: ["Describe the change"] },
-  { kind: "an asterisk list", body: "---\n\n## Impact\n\n* Describe the change: include context\n", headings: ["Impact"], ruleCount: 1,
-    listItems: ["Describe the change: include context"] },
-  { kind: "an asterisk list with a later rule", body: "---\n\n## Impact\n\n* Describe the change.\n\n---\n\nVerify it.\n",
-    headings: ["Impact"], ruleCount: 2, listItems: ["Describe the change."], paragraph: "Verify it." },
-  { kind: "a plus list with a later rule", body: "---\n\n## Impact\n\n+ Describe the change: include context.\n\n---\n\nVerify it.\n",
-    headings: ["Impact"], ruleCount: 2, listItems: ["Describe the change: include context."], paragraph: "Verify it." },
-  { kind: "an ordered list with a later rule", body: "---\n\n## Impact\n\n1. Describe the change: include context.\n\n---\n\nVerify it.\n",
-    headings: ["Impact"], ruleCount: 2, listItems: ["Describe the change: include context."], paragraph: "Verify it." },
-  { kind: "a Setext heading", body: "---\n\nImpact\n======\n\nDescribe the change.\n", headings: ["Impact"], ruleCount: 1, listItems: [] },
-  { kind: "a formatted Setext heading", body: "---\n\n**Impact**\n---\n\nDescribe the change.\n",
-    headings: ["Impact"], ruleCount: 1, listItems: [], bold: "Impact", paragraph: "Describe the change." },
-  { kind: "a standalone list", body: "---\n\n- Describe the change.\n", headings: [], ruleCount: 1, listItems: ["Describe the change."] },
-  { kind: "a blockquote", body: "---\n\n> Describe the change.\n", headings: [], ruleCount: 1, listItems: [], blockquote: "Describe the change." },
-  { kind: "a fenced code block", body: "---\n\n```text\nDescribe the change.\n```\n", headings: [], ruleCount: 1, listItems: [], code: "Describe the change." },
-  { kind: "prose and a fenced delimiter", body: "---\n\nDescribe the change.\n\n```yaml\ncontext: fork\n---\n```\n\nVerify it.\n",
-    headings: [], ruleCount: 1, listItems: [], code: "context: fork\n---", paragraph: "Verify it." },
-  { kind: "formatted prose and a fenced delimiter", body: "---\n\n**Describe the change.**\n\n```yaml\ncontext: fork\n---\n```\n\nVerify it.\n",
-    headings: [], ruleCount: 1, listItems: [], bold: "Describe the change.", code: "context: fork\n---", paragraph: "Verify it." },
-  { kind: "a list and a fenced delimiter", body: "---\n\n- Describe the change.\n\n```yaml\ncontext: fork\n---\n```\n",
-    headings: [], ruleCount: 1, listItems: ["Describe the change."], code: "context: fork\n---" },
-  { kind: "a list and blockquote before a fenced delimiter", body: "---\n\n- Describe the change.\n\n> Verify it.\n\n```yaml\ncontext: fork\n---\n```\n",
-    headings: [], ruleCount: 1, listItems: ["Describe the change."], blockquote: "Verify it.", code: "context: fork\n---" },
-  { kind: "prose and a list before a fenced delimiter", body: "---\n\nDescribe the change.\n\n- Verification: run the tests.\n\n```yaml\nexample: value\n---\n```\n",
-    headings: [], ruleCount: 1, listItems: ["Verification: run the tests."], paragraph: "Describe the change.", code: "example: value\n---" },
-  { kind: "a colon paragraph and list before a fenced delimiter", body: "---\n\nVerification: run the tests.\n\n- Record the result.\n\n```yaml\nexample: value\n---\n```\n",
-    headings: [], ruleCount: 1, listItems: ["Record the result."], paragraph: "Verification: run the tests.", code: "example: value\n---" },
-  { kind: "a colon paragraph and list before a fence without a delimiter", body: "---\n\nVerification: run the tests.\n\n- Record the result.\n\n```yaml\nexample: value\n```\n",
-    headings: [], ruleCount: 1, listItems: ["Record the result."], paragraph: "Verification: run the tests.", code: "example: value" },
-  { kind: "an ordinary paragraph", body: "---\n\nDescribe the change.\n", headings: [], ruleCount: 1, listItems: [], paragraph: "Describe the change." },
-  { kind: "a bold paragraph", body: "---\n\n**Describe the change.**\n", headings: [], ruleCount: 1, listItems: [], bold: "Describe the change." },
-  { kind: "an ATX heading followed by a bold paragraph", body: "---\n\n## Impact\n\n**Describe the change.**\n",
-    headings: ["Impact"], ruleCount: 1, listItems: [], bold: "Describe the change." },
-  { kind: "bold Markdown with a later rule", body: "---\n\n**Describe the change.**\n\n---\n\nVerify it.\n",
-    headings: [], ruleCount: 2, listItems: [], bold: "Describe the change.", paragraph: "Verify it." },
-  { kind: "an indented code block", body: "---\n\n    Describe the change.\n", headings: [], ruleCount: 1, listItems: [], code: "Describe the change." },
-  { kind: "a second horizontal rule", body: "---\n\n---\n\nDescribe the change.\n", headings: [], ruleCount: 2, listItems: [], paragraph: "Describe the change." },
-]) {
+for (const { kind, body, headings, ruleCount, listItems, blockquote, code, paragraph, bold } of
+  leadingRuleWritingCases.filter((sample) => sample.browser)) {
   test(`imports, previews and saves ${kind} after a leading horizontal rule`, async ({ dashboard, daemon }) => {
     await togglePreview(dashboard, daemon.baseURL, true);
     const markdown = await openEditor(dashboard, daemon.baseURL);

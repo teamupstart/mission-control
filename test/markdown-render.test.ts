@@ -6,6 +6,8 @@ import { Markdown } from "../src/web/components/Markdown.tsx";
 import { FILES_DIAGRAM_RENDERERS } from "../src/web/components/markdownDiagramRegistry.tsx";
 import { MERMAID_MAX_DIAGRAMS, MERMAID_MAX_SOURCE_LENGTH } from "../src/web/lib/mermaidPreview.ts";
 import { hasTooltip, tooltipLabels } from "./helpers/markup.ts";
+import { leadingRuleWritingCases } from "./helpers/pull-request-writing-cases.ts";
+import { parsePullRequestWriting } from "../src/shared/pull-request-writing-source.ts";
 
 // Rendered rather than driven through a browser, for the same reason as the other render
 // tests here: the dashboard's SSE stream holds the connection open, which hangs headless
@@ -21,6 +23,26 @@ function renderFilesPreview(md: string): string {
     diagramRenderers: FILES_DIAGRAM_RENDERERS,
     diagramDocumentKey: "docs/example.md",
   }, md));
+}
+
+for (const sample of leadingRuleWritingCases) {
+  test(`renders ${sample.kind} after a leading horizontal rule in the writing preview`, () => {
+    const parsed = parsePullRequestWriting(sample.body);
+    assert.deepEqual(parsed, { markdown: sample.body });
+    assert.ok("markdown" in parsed);
+    const html = renderToStaticMarkup(withChildren(Markdown, { textOnly: true }, parsed.markdown));
+    // These fixtures have plain text inside the expected elements, with inline markup in
+    // headings and syntax highlighting in code. Compare text while retaining element counts.
+    const text = (tags: string) => [...html.matchAll(new RegExp(`<(${tags})(?:\\s[^>]*)?>([\\s\\S]*?)</\\1>`, "g"))]
+      .map((match) => match[2]!.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim());
+    assert.equal([...html.matchAll(/<hr\s*\/?\s*>/g)].length, sample.ruleCount);
+    assert.deepEqual(text("h[1-6]"), sample.headings);
+    assert.deepEqual(text("li"), sample.listItems);
+    if (sample.blockquote) assert.deepEqual(text("blockquote"), [sample.blockquote]);
+    if (sample.code) assert.deepEqual(text("code"), [sample.code.replaceAll("\n", " ")]);
+    if (sample.paragraph) assert.ok(text("p").some((paragraph) => paragraph.includes(sample.paragraph!)));
+    if (sample.bold) assert.deepEqual(text("strong"), [sample.bold]);
+  });
 }
 
 test("archive Markdown keeps captured links local and drops image requests, raw HTML and external destinations", () => {

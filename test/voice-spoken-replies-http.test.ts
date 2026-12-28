@@ -609,12 +609,15 @@ async function beginHold(t: TestContext, store: VoiceStateStore, server: Hono,
   const release = () => store.acceptShellReport(VoiceShellReportSchema.parse({
     ...controls, reportedAtHostUs: now, pushToTalkReleasedAtHostUs: now,
   }));
+  const preview = (words: string) => server.request("/voice/listener/speech" + query, {
+    method: "POST", headers, body: JSON.stringify({ phase: "preview", speechStartUs: onsetUs, text: words }),
+  });
   const upload = () => server.request("/voice/utterances" + query, {
     method: "POST", headers: { ...headers, [VOICE_CAPTURE_START_HEADER]: String(onsetUs),
       [VOICE_SPEECH_START_HEADER]: String(onsetUs), [VOICE_CAPTURE_END_HEADER]: String(Math.floor(now / 1000)) },
     body: JSON.stringify(utterance),
   });
-  return { press, utterance, revision: held.revision, release, upload };
+  return { press, utterance, revision: held.revision, preview, release, upload };
 }
 
 async function releaseHold(t: TestContext, store: VoiceStateStore, server: Hono,
@@ -628,7 +631,7 @@ async function releaseHold(t: TestContext, store: VoiceStateStore, server: Hono,
   return { press, utterance, result: await response.json() };
 }
 
-async function routedConversation(t: TestContext, automatic = false) {
+async function routedConversation(t: TestContext, automatic = false, startConnected = true) {
   const submitted: ConversationTurn[] = [];
   const fixture = await conversationRig(t, (turn, queued) => {
     submitted.push(turn);
@@ -654,7 +657,7 @@ async function routedConversation(t: TestContext, automatic = false) {
         speech: { audio: true, audioParts: true, systemVoices: [] } }) });
     assert.equal(hello.status, 200);
   }
-  await fixture.start();
+  if (startConnected) await fixture.start();
   return { ...fixture, server, speechServer: fixture.server, submitted, router, dictated, notices };
 }
 
@@ -1459,6 +1462,44 @@ test("the utterance route rejects an accepted ID on a new valid hold and accepts
   ]);
   assert.deepEqual(conversation(), connected);
 });
+
+for (const [address, punctuated, partials] of [
+  ["Hmm, Sidekick", "Hmm, Sidekick,", ["H", "Hm", "Hmm,", "Hmm, Side"]],
+  ["Well, Sidekick", "Well, Sidekick,", ["Wel", "Well,", "Well, Side"]],
+  ["Sidekick", "Sidekick;", ["Side"]],
+] as const) {
+  test(`${punctuated} let’s talk routes each held partial without starting or dictating before release`, async t => {
+    const fixture = await routedConversation(t, false, false);
+    const { store, server, player, playNext, conversation, submitted, dictated, router } = fixture;
+    const target = conversationSession("Sidekick");
+    store.useRoster(() => [target]);
+    store.publish();
+    t.after(router.openCards.connect("dashboard"));
+    assert.ok(router.openCards.report({ windowId: "dashboard", focused: true, cards: [], dictationTarget: "composer" }));
+    assert.deepEqual(await router.resolveDictation(), { windowId: "dashboard", target: "composer" });
+    const phrase = punctuated + " let’s talk";
+    const hold = await beginHold(t, store, server, fixture, phrase + ".");
+    for (const words of [...partials, address, punctuated, punctuated + " let’s ta", phrase]) {
+      const preview = await hold.preview(words);
+      assert.equal(preview.status, 200);
+      assert.deepEqual(await preview.json(), { accepted: true }, words);
+      assert.equal(preview.headers.get("x-voice-dictation"), null, words);
+      assert.equal(conversation().status, "idle", words);
+      assert.deepEqual(dictated, [], words);
+    }
+    hold.release();
+    const final = await hold.upload();
+    assert.equal(final.status, 200);
+    assert.deepEqual(await final.json(), { accepted: true });
+    assert.deepEqual(conversation().target, { sessionId: target.sessionId, name: "Sidekick" });
+    const greeting = await playNext("Sidekick here. Ready to listen.");
+    assert.equal((await player.event(greeting, "ended")).status, 200);
+    assert.deepEqual(dictated, []);
+    assert.deepEqual(submitted, []);
+    assert.equal(openDb().prepare("SELECT 1 FROM spoken_outbox_ids WHERE turn_id = ?")
+      .get(VOICE_TURN_PREFIX + hold.utterance.id), undefined);
+  });
+}
 
 test("with only Hmm Sidekick on the roster, Hmm Sidekick, let’s talk switches from Finch without a spoken outbox turn", async t => {
   const fixture = await routedConversation(t);

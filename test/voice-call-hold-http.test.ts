@@ -13,9 +13,9 @@ import { InboxAnnouncer } from "../src/server/voice/announcements.ts";
 import { memoryCallHoldStore } from "../src/server/voice/call-holds.ts";
 import { speakerStore } from "../src/server/voice/speakers.ts";
 import { announcementClaims } from "../src/server/voice/announcement-claims.ts";
-import { getVoiceConfig, setVoiceConfig } from "../src/server/voice/config.ts";
+import { getVoiceConfig, onVoiceConfigChanged, setVoiceConfig } from "../src/server/voice/config.ts";
 import { featureEnabled } from "../src/server/feature-flags/index.ts";
-import { VOICE_FLAG, VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MODEL_STATE_NONE, VOICE_SHELL_REPORT_LAPSE_MS, VoiceShellHoldersSchema, VoiceShellReportSchema } from "../src/shared/voice.ts";
+import { VOICE_CALL_POLL_RETRY, VOICE_FLAG, VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MODEL_STATE_NONE, VOICE_SHELL_REPORT_LAPSE_MS, VoiceShellHoldersSchema, VoiceShellReportSchema } from "../src/shared/voice.ts";
 import { VOICE_INSTANCE_HEADER } from "../src/shared/voice-speech.ts";
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
 import { VOICE_SPEECH_NEURAL_VOICES } from "../src/shared/voice-models.ts";
@@ -92,7 +92,7 @@ function rig(t: TestContext, store = memoryCallHoldStore(), speakerMuted?: (sour
     voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive: active, ...(callApps && { callApps }) }));
   /** Send `body` exactly as given, so a malformed request reaches the route as malformed bytes. */
   const raw = (path: string, body: string) => server.request(path, { method: "POST", headers, body });
-  return { voice, synthesized, player, held, raw, call, store };
+  return { voice, synthesized, player, held, raw, call, store, request };
 }
 
 /** What a call that mutes refuses a line with, naming the setting behind it. */
@@ -535,6 +535,92 @@ function captureLog(t: TestContext): string[] {
   t.after(() => { console.warn = original; });
   return lines;
 }
+
+async function shellCallLog(t: TestContext) {
+  settle(t);
+  setVoiceConfig({ autoMuteDuringCalls: true });
+  const lines = captureLog(t);
+  const { voice, player, request } = rig(t);
+  await player.start();
+  const report = async (
+    callActive: boolean,
+    callApps?: string[],
+    reportedAtHostUs = voice.hostNowUs(),
+    detection: { available: boolean; reason: string | null } = { available: true, reason: null },
+  ) => {
+    const response = await request("/voice/shell-report", {
+      callActive, callApps, reportedAtHostUs, capabilities: { "call-detection": detection },
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    await flush();
+  };
+  const holders = async (reportedAtHostUs: number) => {
+    const response = await request("/voice/shell-holders", { callApps: ["com.example.dictation"], reportedAtHostUs });
+    assert.equal(response.status, 200, await response.clone().text());
+  };
+  const logs = (prefix: string) => lines.filter((line) => line.startsWith(`[voice] call ${prefix}`));
+  return { voice, report, holders, logs, request };
+}
+
+test("shell reports log exactly one call and hold transition, including a later detection failure", async (t) => {
+  const { report, logs } = await shellCallLog(t);
+  await report(false);
+  assert.deepEqual(logs("detected"), []);
+
+  await report(true, ["us.zoom.xos"]);
+  await report(true, ["us.zoom.xos"]);
+  assert.deepEqual(logs("detected"), [
+    "[voice] call detected muting=yes holding=yes muteSetting=on holdSetting=on autoMute=on detection=ok apps=us.zoom.xos",
+  ]);
+  const started = logs("hold started");
+  assert.equal(started.length, 1);
+  assert.match(started[0]!, /reason=call-started unread=\d+ apps=us\.zoom\.xos$/u);
+
+  await report(false);
+  const cleared = logs("cleared");
+  const ended = logs("hold ended");
+  assert.equal(cleared.length, 1);
+  assert.equal(ended.length, 1);
+  assert.match(cleared[0]!, /durationMs=\d+ unread=0 reason=shell-reported apps=us\.zoom\.xos$/u);
+  assert.match(ended[0]!, /reason=call-ended durationMs=\d+ unread=\d+ apps=us\.zoom\.xos$/u);
+
+  await report(true, undefined, undefined, { available: false, reason: VOICE_CALL_POLL_RETRY + "CoreAudio busy." });
+  assert.equal(logs("detected").length, 2);
+  assert.equal(logs("detected")[1],
+    "[voice] call detected muting=yes holding=yes muteSetting=on holdSetting=on autoMute=on detection=failing apps=unknown");
+});
+
+test("switching off call hold over HTTP logs a holder reported after the call started", async (t) => {
+  const { voice, report, holders, logs, request } = await shellCallLog(t);
+  // Forward global config changes to this test's private voice store.
+  t.after(onVoiceConfigChanged(() => voice.publish()));
+  const sampled = voice.hostNowUs() - 100_000;
+  await report(true, ["us.zoom.xos"], sampled);
+  assert.match(logs("hold started")[0]!, /reason=call-started unread=\d+ apps=us\.zoom\.xos$/u);
+  await holders(sampled + 2_000);
+  const saved = await request("/api/voice/config", { spokenReplies: { holdDuringCalls: false } }, "PUT");
+  assert.equal(saved.status, 200, await saved.clone().text());
+  await flush();
+  const ended = logs("hold ended");
+  assert.equal(ended.length, 1);
+  assert.match(ended[0]!,
+    /reason=hold-off durationMs=\d+ unread=\d+ confirmed=us\.zoom\.xos apps=unattached:com\.example\.dictation$/u);
+});
+
+test("the call report route logs a newer holder that arrived before the call-start report", async (t) => {
+  const { voice, report, holders, logs } = await shellCallLog(t);
+  const sampled = voice.hostNowUs() - 100_000;
+  await holders(sampled + 2_000);
+  assert.deepEqual(logs("detected"), []);
+  await report(true, ["us.zoom.xos"], sampled + 1_000);
+  assert.deepEqual(logs("detected"), [
+    "[voice] call detected muting=yes holding=yes muteSetting=on holdSetting=on autoMute=on detection=ok confirmed=us.zoom.xos apps=unattached:com.example.dictation",
+  ]);
+  const started = logs("hold started");
+  assert.equal(started.length, 1);
+  assert.match(started[0]!,
+    /reason=call-started unread=\d+ confirmed=us\.zoom\.xos apps=unattached:com\.example\.dictation$/u);
+});
 
 test("a call that cuts a line after its name is logged as heard, with the cause and without a word of it", async t => {
   settle(t);

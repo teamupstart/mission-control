@@ -26,26 +26,6 @@ const CLAUDE_MODEL = "Default model for dispatched Claude Code sessions";
 
 const EVIDENCE = artifactsDir("harness-defaults-propagate");
 
-test("a new installation defaults Claude and Codex dispatches to the Agent SDK", async ({
-  dashboard,
-  daemon,
-}) => {
-  await dashboard.goto(`${daemon.baseURL}/#/settings`);
-  await dashboard.getByRole("tab", { name: /Harnesses/ }).click();
-
-  await expect(
-    dashboard.getByRole("combobox", {
-      name: "Session runtime for dispatched Claude Code sessions",
-    }),
-  ).toHaveValue("sdk");
-  await expect(
-    dashboard.getByRole("combobox", {
-      name: "Session runtime for dispatched Codex sessions",
-    }),
-  ).toHaveValue("sdk");
-  await shoot(dashboard, "new-install-sdk-defaults");
-});
-
 /**
  * The runtime the product wants chosen says so where the choice is made.
  *
@@ -62,14 +42,17 @@ test("the runtime selector names the Agent SDK as the recommended choice", async
   await dashboard.getByRole("tab", { name: /Harnesses/ }).click();
 
   for (const label of ["Claude Code", "Codex"]) {
-    const runtime = dashboard.getByRole("combobox", {
-      name: `Session runtime for dispatched ${label} sessions`,
+    await test.step(`Check the fresh ${label} runtime selection and labels`, async () => {
+      const runtime = dashboard.getByRole("combobox", {
+        name: `Session runtime for dispatched ${label} sessions`,
+      });
+      await expect(runtime).toHaveValue("sdk");
+      await expect(runtime.locator('option[value="sdk"]')).toHaveText("Agent SDK (recommended)");
+      // The other option stays unadorned, so "recommended" reads as a distinction.
+      await expect(runtime.locator('option[value="terminal"]')).toHaveText("Terminal pane");
     });
-    await expect(runtime).toHaveValue("sdk");
-    await expect(runtime.locator('option[value="sdk"]')).toHaveText("Agent SDK (recommended)");
-    // The other option stays unadorned, so "recommended" reads as a distinction.
-    await expect(runtime.locator('option[value="terminal"]')).toHaveText("Terminal pane");
   }
+  await shoot(dashboard, "new-install-sdk-defaults");
 });
 
 test("Settings waits for a saved runtime rather than guessing during its first read", async ({

@@ -949,16 +949,20 @@ test("an operation that needs a profile is refused by the schema, not defaulted"
 
 test("the ingress answers 200 with a refusal rather than failing the caller", async () => {
   const { app } = routes();
-  await app.request("/api/telemetry/config", {
+  const enabled = await app.request("/api/telemetry/config", {
     method: "PUT",
     headers: HEADERS,
     body: JSON.stringify({ enabled: true }),
   });
+  assert.equal(enabled.status, 200);
   const res = await app.request("/api/telemetry/ingress", {
     method: "POST",
     headers: HEADERS,
     body: JSON.stringify({
-      records: [{ event: "mission.daemon.started", facts: {} }],
+      records: [{
+        event: "mission.daemon.started",
+        facts: { startup_ms: 1, schema_upgraded: false, launch_mode: "daemon" },
+      }],
     }),
   });
   assert.equal(res.status, 200, "a telemetry refusal is not an application failure");
@@ -989,6 +993,7 @@ function oversizedIngressBody(): string {
 
 test("an oversized ingress body with an honest Content-Length is refused", async () => {
   const { app } = routes();
+  assert.equal(setTelemetryConfig({ enabled: true }).ok, true);
   const body = oversizedIngressBody();
   const res = await app.request("/api/telemetry/ingress", {
     method: "POST",

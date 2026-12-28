@@ -236,6 +236,17 @@ Video is off. Recording it cost 16s of every CI shard whether or not anything fa
 showed nothing the trace does not already replay. A failure still leaves a trace and a
 screenshot; open the trace with `npx playwright show-trace`.
 
+### Fresh Harness defaults
+
+`e2e/.artifacts/harness-defaults-propagate/new-install-sdk-defaults.png` shows the
+fresh Harnesses settings after the runtime selector journey checks the selected
+Agent SDK and both option labels for Claude Code and Codex.
+
+```sh
+MC_E2E_EVIDENCE=1 npm run test:e2e -- --workers=1 \
+  e2e/specs/harness-defaults-propagate.spec.ts -g 'the runtime selector names'
+```
+
 ### Desktop quit after a timed live run
 
 `live-duration-desktop.spec.ts` starts the production Electron shell with an isolated daemon
@@ -830,7 +841,7 @@ env -u NO_COLOR FORCE_COLOR=0 MC_E2E_EVIDENCE=1 npx playwright test \
   --reporter=list
 ```
 
-### Sibling links in the HTML preview
+### Sibling links and fragments in the HTML preview
 
 `e2e/.artifacts/preview-sibling-links/preview-sibling-link.png` is captured after
 the sibling-link regression clicks `<a href="b.html">` inside the sandboxed preview of
@@ -839,13 +850,17 @@ selection has followed it. Before the fix this exact click left a white pane - t
 iframe navigated against the dashboard's own URL and the SPA fallback answered with a
 shell the sandbox could not load.
 
-Regenerate it with:
+`e2e/.artifacts/preview-sibling-links/preview-fragment-target.png` shows the same-document
+target in view after **Jump to target** and before **Back to top** returns the preview to its
+original heading.
+
+Regenerate both with:
 
 ```sh
 env -u NO_COLOR FORCE_COLOR=0 MC_E2E_EVIDENCE=1 npx playwright test \
   --config e2e/playwright.config.ts \
   e2e/specs/preview-sibling-links.spec.ts \
-  -g 'opens that file in the preview' \
+  -g 'opens that file in the preview|an empty fragment link' \
   --reporter=list
 ```
 
@@ -1432,13 +1447,9 @@ task is filed, with the Backlog stage naming what autopilot would take next, and
 name, count and sentence, with the wire feeding it lit to match. "Amber when it needs the
 operator" is checkable in the DOM as a class name and readable as a strip only here.
 
-`e2e/.artifacts/line-strip/transcript.txt` is the run's own verbatim
-stdout, and it exists because `2 passed` is a verdict rather than evidence: it says some
-assertions held, not that the strip rendered six stages, took an SSE update with no reload,
-went amber, and navigated on click. Each `OBSERVED` line is printed only after the assertion
-it describes has already succeeded, so the transcript cannot narrate a step that did not
-happen. The spec only *prints* those lines - it writes no transcript file, so capturing one
-is the caller's job.
+`e2e/.artifacts/line-strip/transcript.txt` records the single Fleet journey. It includes an
+`OBSERVED` line after each checkpoint succeeds. The journey first checks that one Line
+renders outside the topbar, then checks stage order, live updates, attention and navigation.
 
 Regenerate all three with:
 
@@ -1451,39 +1462,8 @@ env -u NO_COLOR FORCE_COLOR=0 MC_E2E_EVIDENCE=1 npx playwright test \
   | tee e2e/.artifacts/line-strip/transcript.txt
 ```
 
-Three parts of that are load-bearing. `MC_E2E_EVIDENCE` is what turns the screenshots and the
-`OBSERVED` lines on at all. `--workers=1` keeps the two tests' output from interleaving,
-which is what makes the pull-request transcript readable and stable between runs. And the `tee`
-is the only thing that produces `transcript.txt` - without it you regenerate two files out of
-three and the third silently keeps describing an older run.
-
-Actual output from the captured run:
-
-```text
-Running 2 tests using 1 worker
-
-OBSERVED the strip rendered 6 stages in pipeline order: Intake -> Backlog -> Working -> Review -> Decide -> Shipped
-OBSERVED a filed backlog task reached the strip over SSE, no reload: Backlog 0 -> 1, "next up: Fix pane focus stealing"
-CAPTURED e2e/.artifacts/line-strip/line-live.png
-OBSERVED parking that task turned Backlog amber (tone-attention), and it is the only amber stage
-CAPTURED e2e/.artifacts/line-strip/line-attention.png
-OBSERVED clicking the Shipped stage opened the Shipped drawer in place, without leaving #/fleet
-OBSERVED the drawer's "Ship log →" escalation navigated to #/shipped
-OBSERVED the strip is fleet-only: it did not follow the navigation off the fleet page
-  ✓  1 [chromium] › e2e/specs/line-strip.spec.ts:85:1 › the Line renders every stage, tracks the fleet live, and its stages reach their targets (1.4s)
-OBSERVED the strip renders once, outside <header class="topbar">, so the topbar and fleet body keep separate height budgets
-  ✓  2 [chromium] › e2e/specs/line-strip.spec.ts:168:1 › the strip sits outside the topbar, preserving separate height budgets (992ms)
-
-  2 passed (2.9s)
-```
-
-The click at the end of that walk is the one line in this transcript that used to read
-`navigated to #/runs?status=completed`. Shipped is a drawer now: it pointed at the completed
-workflow runs while nothing in the app rendered the adoption ledger its count is folded from,
-which was wrong in both directions - a session ships without ever starting a run, and a
-finished run ships nothing. What the transcript still evidences through it is the same claim
-it always did: a stage press reaches its target, and the strip does not follow you off the
-fleet when something finally navigates.
+`MC_E2E_EVIDENCE` enables the screenshots and checkpoint messages. The `tee` command
+records those messages so the transcript and images come from the same run.
 
 ### The Line's drawers
 
@@ -2359,6 +2339,38 @@ story is worthless if the daemon under test is not the one it thinks it is:
 
 Select controls with `getByRole`, `getByLabel`, or `getByPlaceholder` using their existing
 roles, labels, and placeholders. Never add `data-testid`.
+
+Start with an existing journey when its fixture and initial state already reach the new
+checkpoint. Use named steps and keep order, negative checks and evidence captures. Give
+distinct focus, timing, recovery and live-event paths independent cases. Put repeated
+inputs in focused tests of the parser, renderer or route when that layer can observe the
+same result, and keep browser representatives for the actual interaction and visible states.
+
+The suite-reduction witnesses include these boundaries.
+
+- [Resident profile tests](../test/residents-profiles.test.ts) exercise the spend matrix
+  through profile creation, revision, catalog readback, and the saved editor's selected
+  model and Launch control. Chromium still drives actual launches and both unpriced-model
+  recovery options.
+- [Workflow binding tests](../test/workflow-bindings-http.test.ts) publish and bind the
+  judge policies, then run the resubmit routes with scripted verdicts. Runs verdict history,
+  a recovered evidence segment after daemon restart, and operator skip stay in Chromium.
+- [Storage usage tests](../test/storage-usage.test.ts) use real files, hard links, and
+  `du` at the replacement boundary. Chromium still checks the visible measurement age,
+  unmeasured state, and captures of activation and retained totals.
+- [Workflow engine tests](../test/workflow-engine.test.ts) exercise provider refusals and
+  fallback against a frozen dirty checkout. Chromium still drives provider success,
+  repository queries and citations from Runs.
+- [Spoken reply routing](../test/voice-spoken-replies-http.test.ts) and
+  [speech parts](../test/voice-speech-parts-http.test.ts) exercise listener events,
+  playback timing and interruption. The draft and focus checks, rendered captions,
+  and fade stay in Chromium.
+- [Schedule route tests](../test/task-kind-defaults-creators.test.ts) verify that
+  Plan and Document templates persist explicit None. The browser spec checks that
+  the picker sends an explicit null and the saved template returns it.
+- [Voice form submission tests](../test/voice-form-submit.test.ts) reserve a real claim
+  and check the native route's JSON requirement. The agent-caller refusal in Chromium
+  still verifies that the original draft is editable.
 
 1. **Never use `{ exact: true }` on a button name.** Keyboard hints render as `<kbd>` inside
    the label and are part of the accessible name: the dispatch button is `"+Dispatch"`.

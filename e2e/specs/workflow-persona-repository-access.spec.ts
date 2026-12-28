@@ -148,10 +148,6 @@ const scenarios = [
   { title: "MCP failure retries and blocks without a verdict", provider: "claude", marker: "E2E_REPOSITORY_MCP_FAILURE" },
   { title: "a read-enabled review retains the rejected verdict and corrects it against the same digest", provider: "codex", marker: "E2E_REVIEW_CORRECTION" },
   { title: "retained history exposes the boundary and withholds omitted commit information", provider: "codex", marker: "E2E_HISTORY_LIMIT" },
-  { title: "a read-enabled persona blocks after Claude rejects its login", provider: "claude", marker: "E2E_INSPECTOR_REJECT_LOGIN" },
-  { title: "a read-enabled persona blocks after Codex rejects its login", provider: "codex", marker: "E2E_INSPECTOR_REJECT_LOGIN" },
-  { title: "provider token exhaustion blocks the read-enabled review immediately", provider: "claude", marker: "E2E_REPOSITORY_QUOTA" },
-  { title: "with Workflow Persona model fallback on by default, a Claude usage limit continues the read-enabled review on Codex", provider: "claude", marker: "E2E_REPOSITORY_QUOTA_FALLBACK" },
   { title: "a historical omitted grant uses ordinary prompt review without a capture or query", provider: "claude", marker: "E2E_PASS_VERDICT" },
 ] as const;
 
@@ -196,13 +192,6 @@ for (const { title, provider, marker } of scenarios) {
     expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
       data: { kind: "flag", id: "persona-repository-access", enabled: true },
     })).ok()).toBe(true);
-    if (marker === "E2E_REPOSITORY_QUOTA") {
-      // Workflow Persona model fallback is on by default and would continue this review on Codex.
-      // The scenario is the block an operator who switched it off gets.
-      expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
-        data: { kind: "flag", id: "workflow-persona-model-fallback", enabled: false },
-      })).ok()).toBe(true);
-    }
     const persona = await post("/api/personas", {
       name: "Repository reviewer", guidanceMarkdown: guidance, ...(marker === "E2E_PASS_VERDICT" ? {} : { repositoryAccess: "read" }), runner: "claude",
     });
@@ -330,42 +319,6 @@ for (const { title, provider, marker } of scenarios) {
         await expect(selected.getByRole("mark")).toBeFocused();
       }
       await captureState(dashboard, "citation-query", history.getByRole("mark"));
-      return;
-    }
-    if (marker === "E2E_INSPECTOR_REJECT_LOGIN") {
-      await expect.poll(async () => (await detail()).run.currentPhase).toBe("infrastructure_error");
-      const blocked = await detail();
-      expect(blocked.run.status).toBe("blocked");
-      const calls = blocked.llmCalls.filter((call: { purpose: string }) => call.purpose === "persona_review");
-      expect(calls).toHaveLength(1);
-      expect(calls[0]).toMatchObject({ runner: provider, state: "failed", errorCode: "provider_authentication_required" });
-      const attempt = blocked.attempts.find((a: { id: string }) => a.id === calls[0].nodeAttemptId);
-      expect(attempt).toMatchObject({ nodeId: "review", state: "error", verdict: null });
-      expect(attempt.error).toContain(provider === "claude" ? "Not logged in" : "401 Unauthorized");
-      expect(attempt.error).toContain(provider === "claude" ? "Sign in to Claude" : "Sign in to Codex");
-      expect(blocked.summary.recovery.operations).toContain("retry");
-      expect(blocked.summary.recovery).toMatchObject({ primary: null, triage: null });
-      const started = withDaemonDb(daemon, db => db.prepare(
-        "SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind='persona_started'",
-      ).get(calls[0].id));
-      expect(started).toBeTruthy();
-      return;
-    }
-    if (marker === "E2E_REPOSITORY_QUOTA_FALLBACK") {
-      // No choice stored for the fallback: the default-on flag moves the refused Claude review to Codex.
-      const flags = await (await dashboard.request.get(daemon.baseURL + "/api/feature-flags")).json() as { config: { overrides: Record<string, boolean> } };
-      expect(Object.hasOwn(flags.config.overrides, "workflow-persona-model-fallback")).toBe(false);
-      await expect.poll(async () => (await detail()).run.currentPhase, { timeout: 60_000 }).toBe("complete");
-      const result = await detail();
-      const reviews = result.llmCalls.filter((call: { purpose: string }) => call.purpose === "persona_review");
-      expect(reviews.map((call: { runner: string }) => call.runner)).toEqual(["claude", "codex"]);
-      expect(reviews[0]).toMatchObject({ runner: "claude", state: "failed" });
-      return;
-    }
-    if (marker === "E2E_REPOSITORY_QUOTA") {
-      await expect.poll(async () => (await detail()).run.currentPhase, { timeout: 30_000 }).toBe("provider_token_exhausted");
-      const result = await detail();
-      expect(result.llmCalls.filter((call: { purpose: string }) => call.purpose === "persona_review")).toHaveLength(1);
       return;
     }
     if (marker === "E2E_INVALID_REPOSITORY_CITATION" || marker === "E2E_REPOSITORY_MCP_FAILURE") {

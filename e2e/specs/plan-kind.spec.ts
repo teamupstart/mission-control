@@ -199,26 +199,8 @@ async function useBoardLayout(page: Page, daemon: DaemonHandle): Promise<void> {
   await expect(page.locator("main.board")).toBeVisible();
 }
 
-test("the Kind picker keeps plan after ship and scout, before chat", async ({ dashboard }) => {
-  const { kind } = await openDispatch(dashboard);
-
-  // Values AND text AND order, in one assertion, because each is a separate contract:
-  // the value is what the route validates, the text is what a person reads, and the order
-  // is the tuple's - `ship` leads because it is the default, `plan` remains in its
-  // append-only slot, and the newer `chat` kind follows it.
-  expect(await optionPairs(kind)).toEqual([
-    ["ship", "ship"],
-    ["scout", "scout"],
-    ["plan", "plan"],
-    ["chat", "chat"],
-    ["bugfix", "bugfix"],
-    ["document", "document"],
-  ]);
-  await expect(kind).toHaveValue("ship");
-});
-
 test("the guided pass offers plan as a listed option, with its blurb", async ({ dashboard }) => {
-  // The `<select>` test above proves the values; this proves what a person actually READS
+  // The plain Kind picker test proves the values; this proves what a person actually READS
   // when choosing. The guided pass renders the kinds as a listbox with each option's blurb
   // beside it, so it is the one surface where `plan`'s copy - the half that says a plan
   // schedules the work it describes - is on screen rather than behind a collapsed control.
@@ -254,6 +236,18 @@ test("the guided pass offers plan as a listed option, with its blurb", async ({ 
 test("choosing plan defaults the after-work Workflow to Plan Validation", async ({ dashboard }) => {
   const { dialog, kind, afterWork } = await openDispatch(dashboard);
 
+  await test.step("Check the Kind options and default", async () => {
+    expect(await optionPairs(kind)).toEqual([
+      ["ship", "ship"],
+      ["scout", "scout"],
+      ["plan", "plan"],
+      ["chat", "chat"],
+      ["bugfix", "bugfix"],
+      ["document", "document"],
+    ]);
+    await expect(kind).toHaveValue("ship");
+  });
+
   // Precondition, asserted rather than assumed: a fresh ship dispatch defers to the
   // machine default, which ships armed with the built-in review. If this ever started out
   // on None the test below would pass without the feature existing.
@@ -271,32 +265,22 @@ test("choosing plan defaults the after-work Workflow to Plan Validation", async 
   await expect(dialog.getByText("Foreman complete")).toBeVisible();
 
   await shoot(dashboard, "01-plan-validation-default", dialog);
-});
-
-test("switching back to ship hands the plan switch's stash back", async ({ dashboard }) => {
-  const { dialog, kind, afterWork } = await openDispatch(dashboard);
-
-  await kind.selectOption("plan");
-  await expect(afterWork).toHaveValue("__default");
-  expect(await selectedLabel(afterWork)).toContain("Plan Validation");
-
-  await kind.selectOption("ship");
-
-  // Reversible in one gesture. A plan that left the select pinned on None would be a trap:
-  // the operator changes their mind about the kind and silently loses the handoff, with no
-  // field on screen having been touched.
-  await expect(afterWork).toHaveValue("__default");
-  await expect(dialog.getByText("Foreman complete")).toBeVisible();
+  await test.step("Restore the default Workflow on returning directly to Ship", async () => {
+    await kind.selectOption("ship");
+    await expect(afterWork).toHaveValue("__default");
+    await expect(dialog.getByText("Foreman complete")).toBeVisible();
+  });
 });
 
 test("plan only defaults the Workflow, it does not lock it", async ({ dashboard }) => {
   const { dialog, kind, afterWork } = await openDispatch(dashboard);
 
+  const builtinId = await workflowOptionId(afterWork, "No-Mistakes Review");
   await kind.selectOption("plan");
   await expect(afterWork).toHaveValue("__default");
   expect(await selectedLabel(afterWork)).toContain("Plan Validation");
 
-  const builtinId = await workflowOptionId(afterWork, "No-Mistakes Review");
+  expect(await workflowOptionId(afterWork, "No-Mistakes Review")).toBe(builtinId);
   await afterWork.selectOption(builtinId);
 
   // A plan CAN still hand off - the kind picks the default, it does not remove the choice -
@@ -304,23 +288,10 @@ test("plan only defaults the Workflow, it does not lock it", async ({ dashboard 
   await expect(afterWork).toHaveValue(builtinId);
   await expect(kind).toHaveValue("plan");
   await expect(dialog.getByText("Foreman complete")).toBeVisible();
-});
-
-test("a Workflow picked by hand after choosing plan is not reverted by a later kind switch", async ({
-  dashboard,
-}) => {
-  const { kind, afterWork } = await openDispatch(dashboard);
-  const builtinId = await workflowOptionId(afterWork, "No-Mistakes Review");
-
-  // Plan puts the dispatch default aside, then the operator chooses for themselves.
-  await kind.selectOption("plan");
-  await afterWork.selectOption(builtinId);
-
-  await kind.selectOption("ship");
-
-  // Their choice stands. Handing back what plan put aside here would revert a selection the
-  // operator made after it, underneath them.
-  await expect(afterWork).toHaveValue(builtinId);
+  await test.step("Keep the manually chosen Workflow on returning to Ship", async () => {
+    await kind.selectOption("ship");
+    await expect(afterWork).toHaveValue(builtinId);
+  });
 });
 
 test("a trip through scout and plan still returns the original selection", async ({
@@ -425,14 +396,4 @@ test("plan validation can be explicitly disabled and the choice is saved", async
   expect(task.workflowId).toBeNull();
   const saved = await fetch(`${daemon.baseURL}/api/tasks`).then((value) => value.json());
   expect(saved.find((candidate: { id: string }) => candidate.id === task.id).workflowId).toBeNull();
-});
-
-
-test("an API-created plan defaults to Plan Validation when its workflow is omitted", async ({ daemon }) => {
-  const response = await fetch(`${daemon.baseURL}/api/tasks`, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ repoRoot: daemon.repo, title: "Validate the phase plan", intent: "Plan the change", kind: "plan", backlog: true }),
-  });
-  expect(response.ok).toBe(true);
-  expect((await response.json()).workflowId).toBe("builtin-workflow:plan-validation");
 });

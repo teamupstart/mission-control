@@ -1,7 +1,7 @@
 import { blockedSessionItemId, type SnoozedReminder } from "@shared/inbox/fold.ts";
 import { repoLeaf } from "./format.ts";
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
-import { inboxListPreview } from "@shared/inbox/preview.ts";
+import { inboxListPreview, inboxListSnippet } from "@shared/inbox/preview.ts";
 import {
   buildReplyGroupLocalSummary,
   replyBatchSnapshotToken,
@@ -215,6 +215,7 @@ interface CachedListPreview {
   text: string;
   title: string;
   detail: InboxWrittenDetail;
+  briefs: boolean;
   preview: string | null;
 }
 
@@ -222,16 +223,12 @@ interface CachedListPreview {
 // the underlying Reply/Report objects.
 const listPreviewCache = new WeakMap<object, CachedListPreview>();
 
-function cachedListPreview(
-  owner: object,
-  text: string,
-  detail: InboxWrittenDetail,
-  title: string,
-): string | null {
-  const hit = listPreviewCache.get(owner);
-  if (hit && hit.text === text && hit.title === title && hit.detail === detail) return hit.preview;
-  const preview = inboxListPreview(text, detail, title);
-  listPreviewCache.set(owner, { text, title, detail, preview });
+function cachedReportPreview(report: ReportItem, detail: InboxWrittenDetail, briefs: boolean): string | null {
+  const { body: text, title } = report;
+  const hit = listPreviewCache.get(report);
+  if (hit && hit.text === text && hit.title === title && hit.detail === detail && hit.briefs === briefs) return hit.preview;
+  const preview = briefs ? inboxListSnippet(text, detail, title, report.brief) : inboxListPreview(text, detail, title);
+  listPreviewCache.set(report, { text, title, detail, briefs, preview });
   return preview;
 }
 
@@ -240,19 +237,20 @@ const groupSummaryCache = new Map<string, ReplyGroupLocalSummary>();
 
 /**
  * Bounded cache for local conversation summaries, keyed strictly by opaque groupKey + snapshot
- * token + writtenDetail so ANY membership change (arrival, removal during composition, follow-up
- * stamp, truncation, or detail toggle) invalidates immediately.
+ * token + writtenDetail + asWritten so ANY membership change (arrival, removal during composition,
+ * follow-up stamp, truncation, or a detail or `report-briefs` toggle) invalidates immediately.
  */
 export function cachedReplyGroupSummary(
   groupKey: string,
   snapshotToken: string,
   replies: readonly VoiceReplyItem[],
   detail: InboxWrittenDetail,
+  asWritten: boolean,
 ): ReplyGroupLocalSummary {
-  const cacheKey = `${groupKey}|${snapshotToken}|${detail}`;
+  const cacheKey = `${groupKey}|${snapshotToken}|${detail}|${asWritten}`;
   const hit = groupSummaryCache.get(cacheKey);
   if (hit) return hit;
-  const summary = buildReplyGroupLocalSummary(replies, detail);
+  const summary = buildReplyGroupLocalSummary(replies, detail, asWritten);
   if (groupSummaryCache.size >= MAX_GROUP_SUMMARY_CACHE) {
     const oldest = groupSummaryCache.keys().next().value;
     if (oldest !== undefined) groupSummaryCache.delete(oldest);
@@ -274,10 +272,11 @@ export function inboxSplitEntries(
   fold: AttentionFold,
   snoozed: readonly SnoozedQuestion[],
   pinned: ReportItem | null,
-  options?: { focusedInbox?: boolean; writtenDetail?: InboxWrittenDetail },
+  options?: { focusedInbox?: boolean; writtenDetail?: InboxWrittenDetail; reportBriefs?: boolean },
 ): InboxSplitEntry[] {
   const focusedInbox = options?.focusedInbox === true;
   const writtenDetail = options?.writtenDetail ?? DEFAULT_INBOX_WRITTEN_DETAIL;
+  const reportBriefs = focusedInbox && options?.reportBriefs === true;
   const answer: InboxSplitEntry[] = [];
   const elsewhere: InboxSplitEntry[] = [];
   const notices: InboxSplitEntry[] = [];
@@ -306,7 +305,7 @@ export function inboxSplitEntries(
         const groupKey = item.groupKey ?? voiceReplyGroupKey(item.replies[0]!);
         const cardKey = item.conversationGrouped ? item.id : voiceReplyGroupCardKey(groupKey);
         const snapshotToken = item.snapshotToken ?? replyBatchSnapshotToken(groupKey, item.replies);
-        const summary = cachedReplyGroupSummary(groupKey, snapshotToken, item.replies, writtenDetail);
+        const summary = cachedReplyGroupSummary(groupKey, snapshotToken, item.replies, writtenDetail, reportBriefs);
         read.push({
           type: "item",
           key: cardKey,
@@ -340,7 +339,7 @@ export function inboxSplitEntries(
     }
     if (item.kind === "agent_reports") {
       for (const report of item.reports) {
-        const preview = focusedInbox ? cachedListPreview(report, report.body, writtenDetail, report.title) : undefined;
+        const preview = focusedInbox ? cachedReportPreview(report, writtenDetail, reportBriefs) : undefined;
         const pairedReply = focusedInbox ? item.pairedReplies?.[report.id] ?? null : null;
         // Keyed by chain, so a report replaced under the operator keeps its place and selection.
         read.push({
@@ -404,7 +403,7 @@ export function inboxSplitEntries(
     const row = read[chainRow]!;
     if (row.type === "item" && entryReport(row)?.id !== pinned.id) read[chainRow] = { ...row, aliases: [...row.aliases, pinned.id] };
   }
-  const pinnedPreview = pinned && focusedInbox ? cachedListPreview(pinned, pinned.body, writtenDetail, pinned.title) : undefined;
+  const pinnedPreview = pinned && focusedInbox ? cachedReportPreview(pinned, writtenDetail, reportBriefs) : undefined;
   const top: InboxSplitEntry[] = pinned && chainRow < 0
     ? [{ type: "pinned", key: `pinned:${pinned.id}`, group: "pinned", report: pinned, title: pinned.title, ...(pinnedPreview ? { preview: pinnedPreview } : {}), at: pinned.createdAt }]
     : [];

@@ -96,11 +96,11 @@ export function registerReportRoutes(
   app.get("/mcp/reports/guidance", (c) => {
     if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
     const current = readReportGuidance();
-    return c.json(
-      current.style
-        ? { guidance: current.effective, style: current.style }
-        : { guidance: current.effective },
-    );
+    return c.json({
+      guidance: current.effective,
+      ...(current.style ? { style: current.style } : {}),
+      ...(current.brief ? { brief: true } : {}),
+    });
   });
 
   // Settings > Reports' guidance. Reading changes nothing; saving is the operator's. Null, or

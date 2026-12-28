@@ -36,6 +36,7 @@ import {
   type ReplyTarget,
   type ReportAnnouncement,
   type ReportAuthor,
+  type ReportBrief,
   type ReportDocumentKind,
   type ReportItem,
   type ReportMute,
@@ -221,6 +222,7 @@ interface Row {
   request_id: string | null;
   request_link_source: string | null;
   request_conversation_key: string | null;
+  brief_json: string | null;
 }
 
 /** How many published reports the startup archive check reads per page. */
@@ -261,6 +263,24 @@ class PairReadAbort extends Error {
   }
 }
 
+/** A brief as it is stored and shown: the agent's blanks are "none". */
+function storedBrief(input: PostReportBody["brief"]): ReportBrief | null {
+  return input ? { outcome: input.outcome, needsYou: input.needsYou || null, watchOut: input.watchOut || null } : null;
+}
+
+/** The stored brief. An unreadable one reads as none, so the report is shown as written. */
+function briefOf(row: Row): ReportBrief | null {
+  if (!row.brief_json) return null;
+  try {
+    const stored = JSON.parse(row.brief_json) as Partial<Record<keyof ReportBrief, unknown>> | null;
+    const line = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
+    const outcome = line(stored?.outcome);
+    return outcome ? { outcome, needsYou: line(stored?.needsYou), watchOut: line(stored?.watchOut) } : null;
+  } catch {
+    return null;
+  }
+}
+
 function fromRow(row: Row): ReportItem {
   const author: ReportAuthor = { key: row.author_key, name: row.author_name, residentProfileId: row.author_resident_profile_id };
   if (row.author_spoken_name) {
@@ -269,6 +289,7 @@ function fromRow(row: Row): ReportItem {
     author.name = reportAuthorName(author, featureEnabled(VOICE_FLAG));
   }
   const verifiedLink = verifiedLinkOf(row);
+  const brief = briefOf(row);
   return {
     id: row.id,
     sessionId: row.session_id,
@@ -277,6 +298,7 @@ function fromRow(row: Row): ReportItem {
     author,
     title: row.title,
     body: row.body,
+    ...(brief ? { brief } : {}),
     url: row.url,
     document: row.document_name && row.document_kind
       ? { name: row.document_name, kind: row.document_kind as ReportDocumentKind }
@@ -912,6 +934,7 @@ export class ReportManager {
         }
       : undefined;
     const document = input.file ? await this.stageDocument(session, input.file) : null;
+    const brief = storedBrief(input.brief);
     const now = this.now();
     // The directory a document was copied into during the transaction, if any. The copy lands
     // before the transaction commits, so a commit that then fails, or anything thrown after the
@@ -948,13 +971,13 @@ export class ReportManager {
         const inserted = d.prepare(
           `INSERT INTO reports (id, session_id, task_id, repository, author_key, author_name, author_spoken_name,
              author_is_reference_name, author_resident_profile_id, title, body, url, document_name, document_kind, root_id,
-             version, created_at, root_created_at, published_archive_key, scout_submission_key)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             version, created_at, root_created_at, published_archive_key, scout_submission_key, brief_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           placeholder, session.id, session.task?.id ?? null, session.repoRoot ?? null, author.key, author.labels?.fallback ?? author.name,
           author.labels?.spoken ?? null, Number(author.referenceNameActive !== undefined), author.residentProfileId, input.title, input.body, input.url ?? null, document?.name ?? null,
           document?.kind ?? null, replaced?.rootId ?? placeholder, replaced ? replaced.version + 1 : 1, now,
-          replaced?.rootCreatedAt ?? now, archiveKey, archiveKey,
+          replaced?.rootCreatedAt ?? now, archiveKey, archiveKey, brief ? JSON.stringify(brief) : null,
         );
         const id = reportId(Number(inserted.lastInsertRowid));
         d.prepare("UPDATE reports SET id = ?, root_id = CASE WHEN root_id = ? THEN ? ELSE root_id END WHERE seq = ?")

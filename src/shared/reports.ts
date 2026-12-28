@@ -43,6 +43,26 @@ export const REPORT_LIMITS = {
   companionLookups: 512,
 } as const;
 
+/**
+ * How long each line of a report's brief may be, counted as the operator reads it: a Markdown
+ * link counts as its label. `raw` bounds what is stored, link addresses included.
+ */
+export const REPORT_BRIEF_LIMITS = { outcome: 280, needsYou: 200, watchOut: 200, raw: 1000 } as const;
+
+/**
+ * What the posting agent wrote for the operator to read first (`report-briefs`). Each line is one
+ * paragraph that may carry inline http(s) links. The agent decides what is worth a warning:
+ * nothing is ever extracted from the body to fill one of these in.
+ */
+export interface ReportBrief {
+  /** What happened or was found. */
+  outcome: string;
+  /** What the operator has to do, or null when the agent said nothing is needed. */
+  needsYou: string | null;
+  /** The one thing that would change what the operator does next. Null when there is none. */
+  watchOut: string | null;
+}
+
 /** How a report left to read. Null while it is unread. */
 export const REPORT_READ_BY = ["mark-read", "reply", "follow-up", "mark-all"] as const;
 export type ReportReadBy = (typeof REPORT_READ_BY)[number];
@@ -134,6 +154,8 @@ export interface ReportItem {
   title: string;
   /** Markdown. */
   body: string;
+  /** The agent's own brief. Absent on a report posted without one, which is shown as written. */
+  brief?: ReportBrief;
   url: string | null;
   /** The stored copy under `<state home>/reports/<id>/<name>`, or null when none was attached. */
   document: { name: string; kind: ReportDocumentKind } | null;
@@ -305,6 +327,27 @@ export function postReportGuidance(stored: string | null | undefined, style?: st
   return trimmedStyle ? `${base} ${trimmedStyle}` : base;
 }
 
+/**
+ * What `post_report` says about its `brief` while `report-briefs` is on, and what
+ * Settings > Reports shows the operator is added.
+ */
+export const REPORT_BRIEF_GUIDANCE =
+  "Every report carries a brief, which is what your operator reads first; the body opens on request. " +
+  "Say what happened, then what they need to do. Add watchOut only for something that would change " +
+  "what they do next; background, extra findings and what you left alone belong in the body. " +
+  "Put a Markdown link in the line it belongs to. The body must still make sense without the brief.";
+
+/** The brief as plain lines, for a message or task that restates the report. Empty without one. */
+function briefLines(brief: ReportBrief | undefined): string[] {
+  if (!brief) return [];
+  return [
+    brief.outcome,
+    ...(brief.needsYou ? [`For the operator: ${brief.needsYou}`] : []),
+    ...(brief.watchOut ? [`Watch out: ${brief.watchOut}`] : []),
+    "",
+  ];
+}
+
 /** The paragraph with the default guidance: what the tool says when the daemon does not answer. */
 export const REPORT_GUIDANCE = postReportGuidance(null);
 
@@ -357,7 +400,7 @@ export function reportAgeText(createdAt: number, now: number): string {
  * the report to act on the reply.
  */
 export function reportReplyText(
-  report: Pick<ReportItem, "id" | "title" | "body" | "createdAt">,
+  report: Pick<ReportItem, "id" | "title" | "body" | "brief" | "createdAt">,
   words: string,
   now: number,
 ): string {
@@ -367,6 +410,7 @@ export function reportReplyText(
     "Your report:",
     report.title,
     "",
+    ...briefLines(report.brief),
     report.body.trim(),
     "",
     "Your operator's reply:",
@@ -500,7 +544,7 @@ export function followUpTitle(report: Pick<ReportItem, "title">): string {
  * never empty: a follow-up task is only filed with the operator's instructions.
  */
 export function followUpIntent(
-  report: Pick<ReportItem, "id" | "title" | "body" | "url" | "document" | "author">,
+  report: Pick<ReportItem, "id" | "title" | "body" | "brief" | "url" | "document" | "author">,
   words: string,
 ): string {
   const lines = [
@@ -511,6 +555,7 @@ export function followUpIntent(
     "",
     `Report: ${report.title}`,
     "",
+    ...briefLines(report.brief),
     report.body.trim(),
   ];
   if (report.url) lines.push("", `Link: ${report.url}`);

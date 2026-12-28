@@ -6963,7 +6963,9 @@ export class TaskManager {
    * the human stops the agent themselves if they want it stopped.
    */
   async cancel(id: string): Promise<Ok> {
-    const t = this.registry.getTask(id);
+    // The Registry bounds its finished-task history. A record can still be cancelled
+    // after it ages out, through the same reservation and archive checks as live tasks.
+    const t = this.registry.getTask(id) ?? getDurableTask(id);
     if (!t) return { ok: false, error: "no such task" };
     if (isTaskSourceCloseInFlight(id)) {
       return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
@@ -6976,17 +6978,19 @@ export class TaskManager {
         id,
         { ok: false, error: "this task's resources are being cleaned up - try again in a moment" },
         () => this.cancelReserved(id, t),
+        t,
       );
     } finally {
       // A dispatch waiting on a dependency claim would otherwise wait the claim out, up to its
       // whole timeout, before it noticed this cancel. Stopped only once the task IS cancelled:
       // the stopped claim hands its slot over at once, and the dispatch must then find the
       // task settled and tear the tree down, never launch into it.
-      if (this.registry.getTask(id)?.status === "cancelled") this.worktrees.stopTaskClaims(id);
+      const cancelled = (this.registry.getTask(id) ?? getDurableTask(id))?.status === "cancelled";
+      if (cancelled) this.worktrees.stopTaskClaims(id);
       if (engineerReservation) {
         this.registry.finishPipelineEngineerReservationCancellation(
           id,
-          this.registry.getTask(id)?.status === "cancelled",
+          cancelled,
         );
       }
     }
@@ -7027,7 +7031,7 @@ export class TaskManager {
             error: "the provider Engineer run reservation did not produce a cancellable run",
           };
         }
-        return await this.cancelReserved(id, this.registry.getTask(id) ?? t);
+        return await this.cancelReserved(id, this.registry.getTask(id) ?? getDurableTask(id) ?? t);
       }
       if (active?.engineerRunId && !["cancelled", "failed", "settled"].includes(active.state)) {
         const lifecycle = PIPELINE_PROVIDERS[authoringCommission.provider].engineerLifecycle;
@@ -7077,7 +7081,7 @@ export class TaskManager {
       // a still-running task would otherwise be rebound to the new episode while cancellation
       // already owns its resources. A teardown failure keeps those resources on this cancelled
       // row and remains retryable through Cancel.
-      const current = this.registry.getTask(id) ?? t;
+      const current = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
       const now = Date.now();
       this.registry.upsertTask({
         ...current,
@@ -7104,7 +7108,7 @@ export class TaskManager {
     const archived = await this.settleArchivesBeforeTeardown(id);
     this.autoCompleted.delete(id);
     if (!archived.ok) {
-      const current = this.registry.getTask(id) ?? t;
+      const current = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
       const now = Date.now();
       this.registry.upsertTask({
         ...current,
@@ -7129,7 +7133,7 @@ export class TaskManager {
       // Re-read before tearing down so we don't miss resources a concurrent dispatch
       // created during the stop/capture awaits. teardownWorktree also closes the terminal
       // home if it survived the direct stop above.
-      const teardownTarget = this.registry.getTask(id) ?? t;
+      const teardownTarget = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
       await this.teardownWorktree(teardownTarget);
     } catch (error) {
       teardownError = error instanceof Error ? error.message : String(error);
@@ -7138,7 +7142,7 @@ export class TaskManager {
 
     // Merge onto the LATEST snapshot, not a stale one, so we don't resurrect fields
     // the dispatcher patched during the awaits.
-    const cur = this.registry.getTask(id) ?? t;
+    const cur = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
     const now = Date.now();
     this.registry.upsertTask({
       ...cur,

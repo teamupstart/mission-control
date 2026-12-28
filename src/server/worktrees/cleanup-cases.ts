@@ -363,7 +363,11 @@ export async function previewCleanupCases(
   const issues = await finishIssues(drafts, prior, now, preview, cases);
   return issues.map(issue => {
     const info = issue.recovery!;
-    if (!info.previewKnown) delete info.checkout;
+    // Offer only what the removal itself allows: a one-off checkout on its task's branch, and
+    // unpushed commits only where a branch keeps them.
+    const recorded = drafts.find(draft => draft.id === issue.id)?.branch;
+    const kept = issue.branch !== null || issue.unpushedCommitsTotal === 0;
+    if (!info.previewKnown || !kept || (info.checkout?.provider === "git" && issue.branch !== recorded)) delete info.checkout;
     else if (info.checkout) info.checkout = { ...info.checkout, revision: checkoutRevision(info.checkout.revision, issue) };
     const old = prior.find(item => !item.recovery && item.id === issue.recovery?.sourceId &&
       item.path === issue.path && item.repoRoot === issue.repoRoot);

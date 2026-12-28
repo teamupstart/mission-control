@@ -4,6 +4,7 @@ import { survivingSelection } from "../src/server/worktrees/cleanup-attention.ts
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type {
+  CleanupTargetResult,
   WorktreeCleanupAttentionState,
   WorktreeCleanupIssue,
 } from "../src/shared/worktree-automatic-cleanup.ts";
@@ -13,7 +14,8 @@ import {
   WorktreeCleanupInboxCard,
 } from "../src/web/components/WorktreeCleanupInboxCard.tsx";
 import { issueStatusBadge } from "../src/web/components/WorktreeCaseRow.tsx";
-import { cleanupGroups, diskSize } from "../src/web/lib/cleanup-groups.ts";
+import { Deletion } from "../src/web/components/CleanupResults.tsx";
+import { cleanupCost, cleanupGroups, diskSize, visibleCaseKeys } from "../src/web/lib/cleanup-groups.ts";
 
 const NOW = 1_900_000_060_000;
 
@@ -332,16 +334,18 @@ test("inspection exposes dismissal and missing evidence without removal or infer
       physical: null, repository: null, resource: "r" } });
   const state = makeFixtureState({ capability: "inspect", issues: [issue], savedSelectedIds: [issue.id] });
   const html = renderToStaticMarkup(createElement(WorktreeCleanupInboxCard, { state, now: NOW }));
-  assert.match(html, /Dismiss selected \(1\)/);
+  assert.match(html, /aria-label="Dismiss selected \(1\)"/);
   assert.match(html, /Check selected \(1\)/);
-  assert.match(html, /Local storage cannot safely remove folders or reset Git checkouts/);
-  assert.match(html, /Checking or dismissing keeps files and records/);
-  assert.match(html, /disabled=""[^>]*>Force remove selected…/);
+  assert.match(html, /<b>Check<\/b> looks again for local files, unpushed commits and running tasks\. It changes nothing\./);
+  assert.match(html, /disabled=""[^>]*>Delete all \(0\)<\/button>/);
+  assert.match(html, /disabled=""[^>]*>Delete selected \(0\)<\/button>/);
+  assert.match(html, /1 can’t be deleted here\. Archive incomplete/);
+  assert.doesNotMatch(html, /Force remove selected|<b>Delete<\/b>|Check all displayed/, "nothing offers a removal that cannot run");
   assert.match(html, /Archive incomplete/);
   assert.match(html, /Git registration remains/);
   assert.match(html, /Couldn’t check files/);
   assert.match(html, /Copy path/);
-  assert.match(html, /Has work to keep.*Preserve them first/s);
+  assert.doesNotMatch(html, /<th scope="row"|Has work to keep/, "one line per worktree, with no group rows");
   assert.doesNotMatch(html, /Clean up selected|permanent removal|No changes found/);
   assert.equal(initialWorktreeSelection({ ...state, issues: [{ ...issue, id: "replacement" }] }).size, 0);
 });
@@ -385,6 +389,10 @@ test("a size that leaves out an unmeasured case says so", () => {
   }));
   assert.match(html, /at least 1\.0 KiB on disk/);
   assert.match(html, /at least 1\.0 KiB reclaimable/);
+  const compact = renderToStaticMarkup(createElement(WorktreeCleanupInboxCard, {
+    state: makeFixtureState({ capability: "inspect", issues: [unmeasured] }), now: NOW,
+  }));
+  assert.match(compact, />Size unknown</, "the compact line has no column heading to explain a bare Unknown");
 });
 
 test("a registered checkout whose files could not be read never claims to hold no local work", () => {
@@ -396,5 +404,87 @@ test("a registered checkout whose files could not be read never claims to hold n
         physical: null, repository: null, resource: "r" } })] }) }));
   assert.match(row(true), /No local work found/);
   assert.doesNotMatch(row(false), /No local work found/);
-  assert.match(row(false), /Unverified/);
+  assert.match(row(false), /<td class="wt-case-cost is-loss">Couldn’t check for local work<\/td>/);
+});
+
+const recoveryOf = (over: Record<string, unknown> = {}) => ({ caseId: "case", generation: "generation", occurrence: "a".repeat(64),
+  sourceId: "task:t", presence: "registered", blocker: "local-work", actionability: "inspect", previewKnown: true,
+  physical: null, repository: null, resource: "r", checkout: { provider: "git", revision: "b".repeat(64) }, ...over,
+}) as unknown as NonNullable<WorktreeCleanupIssue["recovery"]>;
+
+test("the cost line says what only the checkout holds, and marks nothing that survives a delete", () => {
+  const clean = { blockingFiles: [], blockingFilesTotal: 0, unpushedCommits: [], unpushedCommitsTotal: 0, risks: [] };
+  const cost = (over: Partial<WorktreeCleanupIssue>, recovery = recoveryOf()) => cleanupCost(makeIssue({ id: "c", ...clean, recovery, ...over }));
+  assert.deepEqual(cost({ blockingFilesTotal: 1 }), { text: "1 local file is only here", loss: true });
+  assert.deepEqual(cost({ blockingFilesTotal: 2, unpushedCommitsTotal: 1 }),
+    { text: "2 local files are only here. 1 unpushed commit stays on its branch", loss: true });
+  assert.deepEqual(cost({ unpushedCommitsTotal: 3 }), { text: "3 unpushed commits stay on their branch", loss: false });
+  // Without a branch nothing else names the commits, so a delete loses them.
+  assert.deepEqual(cost({ unpushedCommitsTotal: 1, branch: null }), { text: "1 unpushed commit is only here", loss: true });
+  assert.deepEqual(cost({ blockingFilesTotal: 1, unpushedCommitsTotal: 2, branch: null }),
+    { text: "1 local file and 2 unpushed commits are only here", loss: true });
+  assert.deepEqual(cost({}), { text: "No local work found", loss: false });
+  assert.deepEqual(cost({}, recoveryOf({ checkout: { provider: "git", revision: "b".repeat(64), ignoredPaths: ["node_modules/", ".env"] } })),
+    { text: "Only ignored files, like node_modules/", loss: false });
+  assert.deepEqual(cost({}, recoveryOf({ previewKnown: false })), { text: "Couldn’t check for local work", loss: true });
+  assert.deepEqual(cost({}, recoveryOf({ presence: "missing" })), { text: "Checkout missing", loss: false });
+  assert.deepEqual(cost({ blockingFilesTotal: 4 }, recoveryOf({ actionability: "locked" })),
+    { text: "In use, so it is skipped", loss: false });
+});
+
+test("a recovery case is never ticked for the operator, on open or on live arrival", () => {
+  // The daemon never sends these flags with a recovery case. The card must not depend on that.
+  const flagged = (id: string) => makeIssue({ id, cleanable: true, defaultSelected: true, recovery: recoveryOf({ caseId: id }) });
+  const before = makeFixtureState({ capability: "inspect", issues: [flagged("first"), flagged("second")] });
+  assert.deepEqual([...initialWorktreeSelection(before)], []);
+  const after = makeFixtureState({ capability: "inspect", issues: [...before.issues, flagged("arrived")] });
+  assert.deepEqual([...reconcileWorktreeSelection(new Set(["first"]), new Set(["first", "second"]), 0, after)], ["first"]);
+});
+
+test("dismissing the whole card covers the pages it does not list, and leaves a timed dismissal alone", async () => {
+  const issue = (id: string) => ({ ...makeIssue({ id }), recovery: recoveryOf({ caseId: id }) });
+  const pages = [[issue("a"), issue("b")], [issue("c"), issue("d")], [issue("e")]];
+  const read = async (offset: number) => ({ issues: pages[offset / 2]!, total: 5, revision: 1, dismissed: { b: 7 } });
+  const snoozes = new Map([["cleanup-case:d", { rule: "worktree-cleanup", until: NOW + 1 }]]);
+  assert.deepEqual((await visibleCaseKeys(read, snoozes, NOW))?.map(key => key.itemId),
+    ["cleanup-case:a", "cleanup-case:c", "cleanup-case:e"]);
+  assert.equal(await visibleCaseKeys(async offset => offset ? null : read(0), null, NOW), null, "a missing page dismisses nothing");
+});
+
+test("a bulk delete reports an unconfirmed removal apart from the worktrees it kept", () => {
+  const target = { id: "u", generation: "g", caseId: "c", path: "/tmp/worktrees/u", repository: "/repo", kind: "task-checkout",
+    presence: "unknown", stagingPath: "/tmp/holding/u", outcome: "uncertain", reason: "uncertain", freedBytes: null, updatedAt: NOW,
+  } as unknown as CleanupTargetResult;
+  const html = renderToStaticMarkup(createElement(Deletion, { result: { deleted: 1, freedBytes: 0,
+    uncertain: [{ id: "u", label: "Half gone", target }, { id: "v", label: "No answer" }],
+    kept: [{ id: "k", label: "Untouched", reason: "Needs review" }] } }));
+  assert.match(html, /Deleted 1 worktree</);
+  assert.match(html, /2 worktrees may be partly deleted/);
+  assert.match(html, /Half gone: .*Recovery location <code>\/tmp\/holding\/u<\/code>/);
+  assert.match(html, /No answer: Outcome unknown\. Check Cleanup history in Worktrees\./);
+  assert.match(html, /1 worktree not deleted<\/strong><div>Untouched: Needs review/);
+});
+
+test("the header selects and deletes, and the selection's actions wait for a selection", () => {
+  const issue = (id: string, recovery: ReturnType<typeof recoveryOf>) =>
+    makeIssue({ id, label: id, cleanable: false, defaultSelected: false, recovery });
+  const issues = [
+    issue("first", recoveryOf()), issue("second", recoveryOf({ caseId: "second" })),
+    issue("leftover", recoveryOf({ caseId: "leftover", checkout: undefined })),
+    issue("running", recoveryOf({ caseId: "running", checkout: undefined, actionability: "locked" })),
+  ];
+  // The card remembers its selection for the next mount, so each render states its own.
+  const render = (savedSelectedIds: string[], resurfaceRevision: number) => renderToStaticMarkup(createElement(WorktreeCleanupInboxCard, {
+    state: makeFixtureState({ capability: "inspect", issues, savedSelectedIds, resurfaceRevision }), now: NOW }));
+  const idle = render([], 1);
+  assert.match(idle, />Select all \(3\)<\/button>/, "the locked one is left out");
+  assert.match(idle, />Delete all \(2\)<\/button>/);
+  assert.match(idle, /Skips 2 that can’t be deleted here/);
+  assert.match(idle, /<b>Delete<\/b> removes the worktree and its local files right away, ignored files included, with no undo\. Branches stay\./);
+  assert.doesNotMatch(idle, /selected<\/strong>|Check selected|Dismiss selected|Delete selected/);
+  const picked = render(["first", "leftover"], 2);
+  assert.match(picked, /<strong>2 selected<\/strong>/);
+  assert.match(picked, />Delete selected \(1\)<\/button>/);
+  assert.match(picked, /Skips 1 that can’t be deleted here/);
+  assert.match(render(["first", "second", "leftover"], 3), />Clear selection<\/button>/);
 });

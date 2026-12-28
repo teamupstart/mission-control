@@ -1051,14 +1051,49 @@ report history intact.
 ##### Cleanup recovery preview
 
 Enable **Worktree cleanup recovery** in Settings > Feature flags while automatic worktree
-cleanup is enabled. Each row offers **Dismiss for now**. This hides the current occurrence
-across sweeps and restarts without changing retention. A new checkout or a material change
-can bring the case back. To bring it back yourself, use **Show in Inbox** in Settings >
-Worktrees > Cleanup cases.
+cleanup is enabled. The card then lists one line per worktree: its name, what deleting it
+would cost, and its size. Work that exists nowhere else is highlighted. Open a line for its
+files, commits, path, task status and its own actions.
 
-A completed task with a single verified registered checkout can also offer these actions.
-One click starts the selected operation without another confirmation. Checkboxes never
-extend the operation to another row.
+| Card action | Result |
+| --- | --- |
+| **Select all** | Tick every listed worktree that is not in use. With all of them ticked it becomes **Clear selection**. It starts nothing. |
+| **Delete all** | Delete every listed worktree that can be deleted here. |
+| **Check selected** | Look again for local files, unpushed commits and running tasks. It changes nothing in the worktree. |
+| **Delete selected** | Delete the ticked worktrees that can be deleted here. |
+| **Dismiss** and **Dismiss selected** | Hide the whole card, or the ticked worktrees, for as long as you choose. No files are touched. |
+
+The card never ticks a worktree for you. One flagged while the card is open arrives unticked, and
+ticks from the older card are not carried over when you turn the preview on. If the preview was
+already on, ticks saved by an earlier version are cleared once.
+
+The actions for a selection appear once something is ticked. **Delete all** and
+**Delete selected** start on one click, with no confirmation, backup or undo. Their counts
+include only finished tasks with a single verified checkout. Unpushed commits must be on a branch,
+which keeps them. A worktree with unpushed commits and no branch checked out is skipped, and its line
+says those commits are only there. So is a one-off Git worktree that is not on its task's branch. The rest are skipped too. The list is
+fixed at the click, so a worktree flagged later is never included. Each one goes through the
+same reviewed request as **Delete worktree** below, one at a time, and one that changed since
+it was listed is refused. A notice then says how many were deleted and names each one that
+was not, with the reason. A deletion that started but was not confirmed is listed separately, with
+where to recover its files when that is known. The batch keeps going if you close the Inbox, and the card shows
+its progress and stays locked when you reopen it.
+
+**Dismissing for a period.** Choose 1 day, 3 days, 1 week or 1 month, and the card or the
+worktrees stay hidden for that whole time, across windows and restarts, whatever changes
+meanwhile. A hidden card also holds back newly flagged worktrees. **Until something changes**
+hides the current occurrence of every worktree the card counts instead, listed on it or not, and a new checkout or a
+[material change](#when-a-dismissed-cleanup-case-returns) can bring it back. Neither changes
+retention, and both stop scheduled checks of what they hide. To end either early, use the
+buttons in Settings > Worktrees > Cleanup cases. **Show Worktree cleanup in Inbox** ends a period
+set on the whole card. **Show in Inbox** ends one worktree's own dismissal, including one made by the
+card's **Until something changes**. While the whole card is hidden for a period, that worktree
+stays hidden with it until you end the card's period too. POST `snooze` under the cleanup route takes the
+`target`, `card` or a list of case IDs, and a `delay` of `1d`, `3d`, `1w` or `1mo`. A null
+`delay` ends the period. Only the operator can call it.
+
+A completed task with a single verified registered checkout offers these actions in its details.
+One click starts the operation on that worktree without another confirmation.
 
 | Row action | Result |
 | --- | --- |
@@ -1088,8 +1123,8 @@ after the final check. Active sessions, unverified ownership, outstanding requir
 archives, changed leases and attached repositories prevent cleanup. Neither operation
 falls back to a wider removal or retries automatically. Check history after an interruption.
 
-For a read-only check, select individual paths and choose **Check selected**, or use **Check all
-displayed** for the unlocked cases on this page. An active task stays locked. Old clients
+For a read-only check, tick individual worktrees, or use **Select all** for the unlocked ones on
+this page, and choose **Check selected**. An active task stays locked. Old clients
 that post cleanup IDs receive HTTP 409 and must refresh.
 
 **Cleanup history** in Settings > Worktrees lists the result for each selected path,
@@ -1165,7 +1200,8 @@ A repeated request reads the original receipt. A changed target requires another
 
 **Force removal has a separate safety gate.** No shipped provider currently qualifies.
 Enabling both previews cannot override these limits. When several reasons block
-removal, expand **Force removal unavailable** in Inbox to see each reason and the paths it affects.
+removal, expand **N can’t be deleted here** in Inbox to see each reason and the paths it affects.
+**Force remove selected…** appears only when at least one listed path qualifies.
 
 | Storage and layout | Test result | Force removal |
 | --- | --- | --- |
@@ -1277,7 +1313,8 @@ behavior below. Per-case decisions remain available when it is enabled again.
 
 ###### When a dismissed cleanup case returns
 
-A dismissal covers one occurrence of one case. A new case can bring back the Inbox
+A dismissal for a period ends only when its time passes or you end it in Settings. The rules
+below are for **Until something changes**, which covers one occurrence of one case. A new case can bring back the Inbox
 card without reopening dismissed cases. For an unresolved case, a new occurrence
 starts when Mission Control confirms a change in one of these fields.
 

@@ -26,7 +26,7 @@ import { HoldingRefusal } from "./worktrees/holding.ts";
 import { createDaemonWorktreeInboxCleanup, type WorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
 import { OrdinaryCleanup } from "./worktrees/ordinary-cleanup.ts";
 import { activeRetries, cleanupHistory, cleanupReceipt } from "./worktrees/cleanup-receipts.ts";
-import { CleanupRetryControl, CleanupExecutionRequest, CleanupPreviewRequest, CleanupRequestId, cleanupCaseKey, HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
+import { CleanupRetryControl, CleanupExecutionRequest, CleanupPreviewRequest, CleanupRequestId, cleanupCaseItemId, cleanupCaseKey, HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, SnoozeCleanupRequest, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
 import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
 import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } from "./session-settings-specialized.ts";
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
@@ -192,7 +192,7 @@ import { dismissAttentionItems, listAttentionDismissals } from "./attention-dism
 import { registerRepoSetupRoutes, repoSetupFilerDeps } from "./repo-setup/routes.ts";
 import type { RepoSetupStartContext } from "./repo-setup/choice.ts";
 import { repoSetupPullRequestPolicy } from "./repo-setup/guards.ts";
-import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
+import { attentionSnoozeLengthMs, listAttentionSnoozes, snoozeCleanup, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
 import { acknowledgeCard, acknowledgeCards } from "./whats-new.ts";
 import { WhatsNewAckAllSchema } from "@shared/whats-new.ts";
 import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -2613,6 +2613,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const failure = worktreeFailure(error);
       return c.json(failure.body, failure.status);
     }
+  });
+  // Dismiss the card or some cases for a period, or bring them back early. Checkouts are untouched.
+  app.post("/api/worktrees/inbox-cleanup/snooze", async c => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    if (!worktreeSweep || !cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
+    if (reviewOperatorActor(c) !== "human") return c.json({ error: "Only the operator can dismiss worktree cleanup" }, 403);
+    const parsed = await parseBody(c, SnoozeCleanupRequest);
+    if (!parsed.ok) return parsed.res;
+    const { target, delay } = parsed.data;
+    if (delay && target !== "card" && target.some(caseId => !worktreeSweep.caseOccurrence(cleanupCaseItemId(caseId)))) {
+      return c.json({ error: "A selected worktree is no longer listed. Check the current list and try again." }, 409);
+    }
+    snoozeCleanup(target, delay, Date.now());
+    registry.emitAttentionDismissalsChanged();
+    return c.json({ ok: true });
   });
   app.get("/api/worktrees/inbox-cleanup/operations/:id", c => {
     if (!cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
@@ -11858,9 +11873,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ ok: true, claimed });
   });
 
-  // Stuck and Workflow runs share the reminder clock. Either preview can be enabled alone.
+  // Stuck, Workflow runs and worktree cleanup share the reminder clock. Each preview can be enabled alone.
   const requireSnoozes: MiddlewareHandler = (c, next) =>
-    featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) ? next() : requireFeature(INBOX_TITLE_BAR_FLAG_ID)(c, next);
+    featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) || cleanupEnabled() ? next() : requireFeature(INBOX_TITLE_BAR_FLAG_ID)(c, next);
   const snoozeGate = (workflow: boolean) => workflow
     ? WORKFLOW_INBOX_CARDS_FLAG_ID : INBOX_TITLE_BAR_FLAG_ID;
   app.get("/api/attention/snoozes", requireSnoozes, (c) =>

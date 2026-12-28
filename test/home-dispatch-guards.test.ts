@@ -27,6 +27,7 @@ const {
   "POST /api/worktrees/inbox-cleanup/preview": cleanupPreview,
   "POST /api/worktrees/inbox-cleanup/recheck": cleanupRecheck,
   "POST /api/worktrees/inbox-cleanup/retry": cleanupRetry,
+  "POST /api/worktrees/inbox-cleanup/snooze": cleanupSnooze,
   "POST /api/worktrees/inbox-cleanup/execute": cleanupExecute,
   "POST /api/task-sources/:id/sync/resolve": bulkSyncResolve,
   "POST /mcp/work-streams/create": createWorkStream,
@@ -85,6 +86,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   assert.equal(cleanupPreview, '403 {"error":"forbidden"}');
   assert.equal(cleanupRecheck, '403 {"error":"forbidden"}');
   assert.equal(cleanupRetry, '403 {"error":"forbidden"}');
+  assert.equal(cleanupSnooze, '403 {"error":"forbidden"}');
   assert.equal(cleanupExecute, '403 {"error":"forbidden"}');
   assert.equal(bulkSyncResolve, '404 {"error":"This feature is disabled.","feature":"task-source-sync-review"}');
   assert.equal(createWorkStream, '401 {"error":"unauthorized"}');
@@ -357,6 +359,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Inbox worktree cleanup Q&A (Phase 3) adds POST /api/worktrees/inbox-cleanup/question (403 off-loopback)
   // and registers `worktree-cleanup-qa` in GET /api/llm/status under `automatic-worktree-cleanup`.
   // Workflow cards add workflowRuns to GET /api/ui/config and workflow-run to POST /api/attention/snoozes.
+  // Dismissing worktree cleanup for a period adds `worktree-cleanup` to the rules POST /api/attention/snoozes lists.
   // Actionable worktree cleanup Phase 4 adds `inbox.categories.worktreeCleanup` (default true) to GET /api/ui/config.
   // The Remote Control phone inbox adds POST /mcp/remote-inbox/list and /answer (401 without the token).
   // Focused Inbox Phase 5 adds `inbox.automaticSummaries: true` to GET /api/ui/config.
@@ -382,7 +385,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Recording background jobs adds the eight `job:*` roles to the accepted roles POST /api/usage/automation
   // lists in its 400 body (no new route).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "85974a3b8229b9efdad6aab57815eab7464e87f98069a2bad29de9a4ac7b7a2b");
+    "0140ea37666155d4498e96b7960e04a602d14c460c797bfbc9be0f1e401c6177");
 });
 
 function sourceFiles(dir: string): string[] {

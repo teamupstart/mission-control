@@ -57,7 +57,7 @@ import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { missionToolsAvailability } from "./mission-tools.ts";
-import { managedEndDisposition } from "@shared/types.ts";
+import { AGENT_TYPES, managedEndDisposition } from "@shared/types.ts";
 import type {
   AgentType,
   AssignRefusalScope,
@@ -496,11 +496,13 @@ export type InternalCreateOptions =
       id: string;
       schedule: TaskScheduleProvenance;
       resident?: undefined;
+      remediation?: undefined;
     }
   | {
       id: string;
       schedule?: undefined;
       resident?: undefined;
+      remediation?: undefined;
     }
   | {
       /** The task id the resident run reserved before this task existed. */
@@ -508,6 +510,14 @@ export type InternalCreateOptions =
       schedule?: undefined;
       /** The run that owns this task. Identity only; the run row stays the source of truth. */
       resident: { runId: string; workspaceDir?: string | null };
+      remediation?: undefined;
+    }
+  | {
+      id?: string;
+      schedule?: undefined;
+      resident?: undefined;
+      /** Repo-less workspace directory owned by a system alert remediation chat. */
+      remediation: { workspaceDir: string };
     };
 
 /**
@@ -635,6 +645,12 @@ export const MANUAL_DISPATCH_TASK_CREATE = Symbol("manual-dispatch-task-create")
  * route included - can file one.
  */
 export const RESIDENT_LAUNCH_TASK_CREATE = Symbol("resident-launch-task-create");
+
+/**
+ * Capability held only by `TaskManager.createRemediationChat` (and system alert remediation).
+ * Allows launching an immediate repo-less `chat` task with `workspaceKind: "remediation-workspace"`.
+ */
+export const SYSTEM_REMEDIATION_TASK_CREATE = Symbol("system-remediation-task-create");
 
 export class TaskStatusConflictError extends Error {}
 
@@ -3964,6 +3980,40 @@ export class TaskManager {
     );
   }
 
+  /**
+   * Create and immediately launch a repo-less troubleshooting chat for a system alert.
+   * Uses the operator's default chat harness (falling back to the first enabled harness if
+   * unavailable) and leaves model, effort, and workflowId unset/null so Dispatcher resolves
+   * operator defaults at launch time.
+   */
+  createRemediationChat(input: {
+    title: string;
+    intent: string;
+    workspaceDir: string;
+  }): Task {
+    const preferred = resolveTaskAgent("chat");
+    const agent =
+      dispatchHarnessUnavailable(preferred, false) === null
+        ? preferred
+        : (AGENT_TYPES.find((candidate) => dispatchHarnessUnavailable(candidate, false) === null) ?? preferred);
+    return this.create(
+      {
+        repoRoot: input.workspaceDir,
+        title: input.title,
+        intent: input.intent,
+        kind: "chat",
+        agent,
+        backlog: false,
+        workflowId: null,
+      },
+      { remediation: { workspaceDir: input.workspaceDir } },
+      SYSTEM_REMEDIATION_TASK_CREATE,
+      undefined,
+      undefined,
+      true,
+    );
+  }
+
   create(
     input: CreateTaskInput,
     internal?: InternalCreateOptions,
@@ -3987,6 +4037,13 @@ export class TaskManager {
       }
     } else if (internal?.resident) {
       throw new TaskKindBacklogError(`a ${input.kind} task cannot be reserved by a resident run`);
+    } else if (internal?.remediation) {
+      if (manualDispatch !== SYSTEM_REMEDIATION_TASK_CREATE || input.kind !== "chat") {
+        throw new TaskKindBacklogError("remediation workspaces are only allowed for system alert chats");
+      }
+      if (input.repoRoot !== internal.remediation.workspaceDir || input.extraRepoRoots?.length) {
+        throw new TaskKindBacklogError("a remediation workspace cannot attach repositories");
+      }
     } else if (
       creator === "dispatch" &&
       manualDispatch !== MANUAL_DISPATCH_TASK_CREATE &&
@@ -3999,7 +4056,7 @@ export class TaskManager {
     if (
       !this.isScheduledBacklogCreate(input, internal) &&
       !taskKindAllowsBacklog(input.kind) &&
-      (input.backlog || (internal !== undefined && !internal.resident) ||
+      (input.backlog || (internal !== undefined && !internal.resident && !internal.remediation) ||
         input.source !== undefined || (input.dependencies?.length ?? 0) > 0)
     ) {
       throw new TaskKindBacklogError(refusal);
@@ -4055,7 +4112,7 @@ export class TaskManager {
       // member Task inputs its attempt reserved. A match closes the crash window without
       // re-emitting, re-titling or re-dispatching. Anything else means the id belongs to a
       // different Task, so fail closed rather than adopt and rewrite a stranger's work.
-      const existing = getDurableTask(id);
+      const existing = internal.id ? getDurableTask(id) : undefined;
       if (existing) {
         if (internal.resident) {
           // The resident producer's identity check: the reserved id must still hold a resident
@@ -4076,6 +4133,20 @@ export class TaskManager {
           ) {
             throw new TaskIdCollisionError(
               `task ${id} already exists and is not resident run ${internal.resident.runId}'s task`,
+            );
+          }
+          return existing;
+        }
+        if (internal.remediation) {
+          if (
+            existing.kind !== "chat" ||
+            existing.workspaceKind !== "remediation-workspace" ||
+            existing.repoRoot !== input.repoRoot ||
+            existing.intent !== input.intent ||
+            existing.title !== explicitTitle
+          ) {
+            throw new TaskIdCollisionError(
+              `task ${id} already exists and is not a matching remediation task`,
             );
           }
           return existing;
@@ -4115,9 +4186,8 @@ export class TaskManager {
       // each call site: first persist a named ordinary backlog Task. The scheduler stops
       // there; the ensemble engine separately dispatches through TaskManager only after the
       // complete wave exists. A blank title would also put model titling on a recovery path.
-      // A resident is the one durable producer that launches at once: its run row, written
-      // first, is what recovery reads, so there is no backlog stop to recover from.
-      if (!input.backlog && !internal.resident) {
+      // Residents and remediation chats launch immediately rather than stopping in backlog.
+      if (!input.backlog && !internal.resident && !internal.remediation) {
         throw new Error(`internally created task ${id} must be backlog`);
       }
       if (!explicitTitle) throw new Error(`internally created task ${id} must carry a title`);
@@ -4209,7 +4279,11 @@ export class TaskManager {
       // rows and for tasks persisted by builds that learned the link only from a child.
       pipelineRun: null,
       repoRoot: input.repoRoot,
-      workspaceKind: internal?.resident?.workspaceDir ? "resident-workspace" : null,
+      workspaceKind: internal?.resident?.workspaceDir
+        ? "resident-workspace"
+        : internal?.remediation?.workspaceDir
+          ? "remediation-workspace"
+          : null,
       worktreePath: null,
       branch: null,
       provider: null,

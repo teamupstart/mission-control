@@ -103,6 +103,7 @@ const ROUTE_FILES = [
   "src/server/session-control.ts",
   "src/server/session-settings.ts",
   "src/server/report-routes.ts",
+  "src/server/system-notifications/routes.ts",
   "src/server/residents/routes.ts",
   "src/server/shaping/routes.ts",
   "src/server/shaping/sign-in/routes.ts",

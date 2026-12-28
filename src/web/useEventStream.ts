@@ -1,6 +1,7 @@
 import { invalidateSettingsConfig } from "./lib/settings-config-refresh.ts";
 import { dispatchCopilotSession } from "./copilot/store.ts";
 import type { ReportItem, ReportMute } from "@shared/reports.ts";
+import type { SystemNotification } from "@shared/system-notifications.ts";
 import type { InboxReplyGroupSummary, InboxSummaryFallbackReason } from "@shared/inbox/automatic-summaries.ts";
 import type { ReplyMute, VoiceReplyDeliveryFailure, VoiceReplyItem } from "@shared/voice-replies.ts";
 import {
@@ -169,6 +170,11 @@ export interface MissionState {
   inboxReplySummaries: ReadonlyMap<string, InboxReplyGroupSummary>;
   /** Safe content-free fallback reason codes keyed by opaque groupKey (`focused-inbox` Phase 5). */
   inboxReplySummaryReasons: ReadonlyMap<string, InboxSummaryFallbackReason>;
+  /**
+   * Open Mission Control system alerts keyed by deterministic notification id while
+   * `system-notifications` is on; empty before the first snapshot or while the flag is off.
+   */
+  systemNotifications: ReadonlyMap<string, SystemNotification>;
   tasks: Task[];
   /** Bounded reconnect window of Work streams while `work-streams` is on; null when off. */
   workStreams: WorkStreamSnapshot | null;
@@ -425,6 +431,7 @@ export function useEventStream(): MissionState {
   const [inboxReplySummaries, setInboxReplySummaries] = useState<ReadonlyMap<string, InboxReplyGroupSummary>>(new Map());
   const [inboxReplySummaryReasons, setInboxReplySummaryReasons] = useState<ReadonlyMap<string, InboxSummaryFallbackReason>>(new Map());
   const inboxSummaryGenerationRef = useRef(0);
+  const [systemNotifications, setSystemNotifications] = useState<ReadonlyMap<string, SystemNotification>>(new Map());
   const [tasks, setTasks] = useState<Map<string, Task>>(new Map());
   const [workStreamState, setWorkStreamState] = useState<WorkStreamStreamState>(
     INITIAL_WORK_STREAM_STREAM_STATE,
@@ -739,6 +746,9 @@ export function useEventStream(): MissionState {
             setInboxReplySummaryReasons(new Map());
           }
           setTasks(new Map(msg.tasks.map((t) => [t.id, t])));
+          setSystemNotifications(
+            new Map((msg.systemNotifications ?? []).map((notification) => [notification.id, notification])),
+          );
           setWorkStreamState((prev) => applyWorkStreamSnapshot(prev, msg.workStreams));
           setPersonas(new Map(msg.personas.map((persona) => [persona.id, persona])));
           setSessionActions(new Map(msg.sessionActions.map((action) => [action.id, action])));
@@ -969,6 +979,17 @@ export function useEventStream(): MissionState {
           inboxSummaryGenerationRef.current = msg.generation;
           setInboxReplySummaries(new Map());
           setInboxReplySummaryReasons(new Map());
+          break;
+        case "system_notification_upsert":
+          setSystemNotifications((prev) => new Map(prev).set(msg.notification.id, msg.notification));
+          break;
+        case "system_notification_remove":
+          setSystemNotifications((prev) => {
+            if (!prev.has(msg.id)) return prev;
+            const next = new Map(prev);
+            next.delete(msg.id);
+            return next;
+          });
           break;
         case "task_upsert":
           setTasks((prev) => new Map(prev).set(msg.task.id, msg.task));
@@ -1431,6 +1452,7 @@ export function useEventStream(): MissionState {
     voiceReplyDeliveryFailures: voiceReplyDeliveryFailuresList,
     inboxReplySummaries,
     inboxReplySummaryReasons,
+    systemNotifications,
     tasks: tasksList,
     workStreams: workStreamState.snapshot,
     workStreamsPagesRevision: workStreamState.pagesRevision,

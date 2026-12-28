@@ -253,6 +253,14 @@ export const WORK_STREAMS_FLAG_ID = "work-streams" as const;
  */
 export const REPORT_BRIEFS_FLAG_ID = "report-briefs" as const;
 
+/**
+ * The one owner of the System alerts preview's id. While on, daemon subsystems can surface
+ * actionable system alerts in the Attention Inbox with acknowledge, snooze, retry, and repo-less
+ * troubleshooting chat actions. Off, alerts still persist quietly so enabling the flag reveals
+ * any active unresolved problems immediately.
+ */
+export const SYSTEM_NOTIFICATIONS_FLAG_ID = "system-notifications" as const;
+
 export const FEATURE_FLAGS = [
   {
     id: TASK_SOURCE_SYNC_REVIEW_FLAG_ID,
@@ -876,6 +884,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Operator only: it changes what new sessions must send with a report.",
     keywords: ["inbox", "report", "reports", "brief", "summary", "caveats", "references", "preview", "replies"],
+  },
+  {
+    id: SYSTEM_NOTIFICATIONS_FLAG_ID,
+    label: "System alerts in Inbox",
+    description: "Surface actionable Mission Control daemon error alerts in To answer with acknowledge, snooze, retry, and troubleshooting agent actions.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable or disable system alerts in Inbox.",
+    keywords: ["system", "alerts", "notifications", "inbox", "daemon", "errors"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

@@ -32,7 +32,7 @@ import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } 
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isRecoveryRetryAnswer } from "./workflows/grant-authority.ts";
 import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
@@ -69,6 +69,7 @@ import { registerCallHoldRoutes } from "./voice/held-routes.ts";
 import type { VoiceDecider } from "./voice/decide.ts";
 import { VOICE_FLAG, VOICE_SURFACE_PLACEMENT_FLAG } from "@shared/voice.ts";
 import { isWorkflowSnoozeId } from "@shared/inbox/workflow-keys.ts";
+import { isSystemAlertSnoozeId } from "@shared/system-notifications.ts";
 import { inboxDigest, inboxPin } from "@shared/voice-form-inbox.ts";
 import { dispatchForm, dispatchSubmissionDigest, preparedDispatchOperation, VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "@shared/voice-form-targets.ts";
 import { taskShapingForReads } from "./shaping/reads.ts";
@@ -522,6 +523,7 @@ import {
   type TaskWorkUnitSource,
 } from "./tasks.ts";
 import { mcpCreateWorkStreamSource, registerWorkStreamRoutes, validateExplicitWorkStreamSelection, type WorkStreamManager } from "./work-streams/index.ts";
+import { registerSystemNotificationRoutes, type SystemNotificationService } from "./system-notifications/index.ts";
 import { WORK_STREAM_DEFAULT_NAME } from "@shared/work-stream.ts";
 import { mcpCreateWorkUnitSource } from "./work-unit.ts";
 import { serverTour, tourRecipeFor, VOICE_PRACTICE_RECIPES, type TourOperation, type TourTaskRecipe } from "./tours.ts";
@@ -1722,6 +1724,8 @@ export interface RouteDeps {
   voiceDecider?: VoiceDecider;
   /** Work streams manager (Phase 1); mounts `/api/work-streams/*` behind `work-streams`. */
   workStreams?: WorkStreamManager;
+  /** Generic daemon system alerts service; mounts `/api/system-notifications/*` behind `system-notifications`. */
+  systemNotifications?: SystemNotificationService;
 }
 
 /**
@@ -1786,6 +1790,7 @@ export const ROUTE_DEP_NAMES = [
   "voiceDecider",
   "repoSetupFiler",
   "workStreams",
+  "systemNotifications",
 ] as const satisfies readonly (keyof RouteDeps)[];
 
 export type RouteDepName = (typeof ROUTE_DEP_NAMES)[number];
@@ -2140,6 +2145,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     systemDefaultTerminal,
     voiceDecider,
     workStreams,
+    systemNotifications,
   } = resolveRouteDeps(deps);
   const app = new Hono();
   const composerActivity = new ComposerActivityTracker();
@@ -11696,6 +11702,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   if (workStreams) {
     registerWorkStreamRoutes(app, workStreams, tasks);
   }
+  registerSystemNotificationRoutes(app, systemNotifications);
 
   app.post("/api/tasks", async (c) => {
     const voiceClaim = c.req.header(VOICE_FORM_CLAIM_HEADER);
@@ -11873,11 +11880,25 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ ok: true, claimed });
   });
 
-  // Stuck, Workflow runs and worktree cleanup share the reminder clock. Each preview can be enabled alone.
+  // Stuck, Workflow runs, worktree cleanup, and system alerts share the reminder clock. Each preview can be enabled alone.
   const requireSnoozes: MiddlewareHandler = (c, next) =>
-    featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) || cleanupEnabled() ? next() : requireFeature(INBOX_TITLE_BAR_FLAG_ID)(c, next);
-  const snoozeGate = (workflow: boolean) => workflow
-    ? WORKFLOW_INBOX_CARDS_FLAG_ID : INBOX_TITLE_BAR_FLAG_ID;
+    featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID)
+    || featureEnabled(SYSTEM_NOTIFICATIONS_FLAG_ID)
+    || cleanupEnabled()
+      ? next()
+      : requireFeature(INBOX_TITLE_BAR_FLAG_ID)(c, next);
+  const snoozeGateForRule = (rule: string) =>
+    rule === "workflow-run"
+      ? WORKFLOW_INBOX_CARDS_FLAG_ID
+      : rule === "system-alert"
+        ? SYSTEM_NOTIFICATIONS_FLAG_ID
+        : INBOX_TITLE_BAR_FLAG_ID;
+  const snoozeGateForItemId = (itemId: string) =>
+    isWorkflowSnoozeId(itemId)
+      ? WORKFLOW_INBOX_CARDS_FLAG_ID
+      : isSystemAlertSnoozeId(itemId)
+        ? SYSTEM_NOTIFICATIONS_FLAG_ID
+        : INBOX_TITLE_BAR_FLAG_ID;
   app.get("/api/attention/snoozes", requireSnoozes, (c) =>
     c.json({ snoozes: listAttentionSnoozes() }));
   // Both writes are the operator's alone, by the test the question snooze routes use: an
@@ -11887,7 +11908,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_REMINDER }, 403);
     const parsed = await parseBody(c, SnoozeAttentionItemSchema);
     if (!parsed.ok) return parsed.res;
-    const disabled = disabledFeatureResponse(c, snoozeGate(parsed.data.rule === "workflow-run"));
+    const disabled = disabledFeatureResponse(c, snoozeGateForRule(parsed.data.rule));
     if (disabled) return disabled;
     const now = Date.now();
     const snooze = snoozeAttentionItem({
@@ -11898,13 +11919,19 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     });
     registry.emitAttentionDismissalsChanged();
     // Unstuck: the operator asking to be reminded about a Stuck row later.
-    if (parsed.data.rule !== "workflow-run" && achievementOperatorRequest(c)) noteAchievementSignal({ type: "achieved", key: "unstuck" });
+    if (
+      parsed.data.rule !== "workflow-run"
+      && parsed.data.rule !== "system-alert"
+      && achievementOperatorRequest(c)
+    ) {
+      noteAchievementSignal({ type: "achieved", key: "unstuck" });
+    }
     return c.json({ ok: true, snooze });
   });
   // Show now: the same clear-and-broadcast path the sweep takes when a snooze falls due.
   app.delete("/api/attention/snoozes/:itemId", requireSnoozes, (c) => {
     if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_REMINDER }, 403);
-    const disabled = disabledFeatureResponse(c, snoozeGate(isWorkflowSnoozeId(c.req.param("itemId"))));
+    const disabled = disabledFeatureResponse(c, snoozeGateForItemId(c.req.param("itemId")));
     if (disabled) return disabled;
     const cleared = releaseAttentionSnoozes({ itemId: c.req.param("itemId") }, () => registry.emitAttentionDismissalsChanged());
     return c.json({ ok: true, cleared });

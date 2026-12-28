@@ -604,7 +604,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 188: Cost summaries: `usage_ledger.cost_day`, the `cost_*` tables, `spend_shares` and the
 //      triggers that mark them. Created empty; the daemon fills them after startup.
 // 189: the brief an agent wrote with its report, nullable: an older report is shown as written.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 189;
+// 190: generic Mission Control system alerts (`system_notifications` table + status index).
+export const CURRENT_DATABASE_SCHEMA_VERSION = 190;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1968,6 +1969,36 @@ function createSchemaObjects(d: DatabaseSync): void {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_authoring_proposals_open
       ON workflow_authoring_proposals(kind, target_id) WHERE settled_at IS NULL;
+
+    -- Generic Mission Control daemon system alerts (schema 190,
+    -- src/server/system-notifications/service.ts). Created here rather than in migrate(), so a
+    -- fresh database gains the table and its status index inside the single schema transaction
+    -- and an upgrading v189 database adds them atomically on open.
+    CREATE TABLE IF NOT EXISTS system_notifications (
+      id TEXT PRIMARY KEY,
+      source TEXT NOT NULL,
+      dedupe_key TEXT NOT NULL,
+      source_label TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('open', 'acknowledged', 'resolved')),
+      fingerprint TEXT NOT NULL,
+      acknowledged_fingerprint TEXT,
+      occurrence_revision INTEGER NOT NULL DEFAULT 1,
+      occurrence_count INTEGER NOT NULL DEFAULT 1,
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      details TEXT,
+      context_json TEXT,
+      settings_link_json TEXT,
+      can_fix INTEGER NOT NULL DEFAULT 1,
+      remediation_task_id TEXT,
+      first_seen_at INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL,
+      acknowledged_at INTEGER,
+      resolved_at INTEGER,
+      UNIQUE(source, dedupe_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_system_notifications_status
+      ON system_notifications(status, last_seen_at DESC);
 
     -- repo_root is WHICH CHECKOUT this binding reviews, and the second column of the
     -- active-binding key. Empty string means "the session's own checkout" - every row ever
@@ -10551,7 +10582,10 @@ function rowToTask(
     sourceParent: parseSourceParent(r.source_parent),
     ...(sourceClose && r.status === "backlog" ? { sourceClose } : {}),
     repoRoot: r.repo_root,
-    workspaceKind: r.workspace_kind === "resident-workspace" ? r.workspace_kind : null,
+    workspaceKind:
+      r.workspace_kind === "resident-workspace" || r.workspace_kind === "remediation-workspace"
+        ? r.workspace_kind
+        : null,
     pipelineRun:
       r.pipeline_provider && isPipelineProviderId(r.pipeline_provider) && r.pipeline_slug
         ? { provider: r.pipeline_provider, repoRoot: r.repo_root, slug: r.pipeline_slug }

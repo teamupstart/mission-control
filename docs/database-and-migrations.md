@@ -645,3 +645,25 @@ given stays `NULL`, which means unknown and not small.
 synthetic data, the refresher and the cost of the triggers. It fails when a budget is missed. Its
 queries show how to read the tables: add up `cost_daily` by `dim_id` first, join `cost_dims` after,
 and give the reading connection a 64 MB cache.
+
+### System notifications
+
+Schema version 190 adds `system_notifications` and its status index (`idx_system_notifications_status`)
+to persist daemon-level system alerts across restarts. Rows are uniquely keyed by `(source, dedupe_key)`
+with deterministic primary key `${source}:${dedupe_key}` and status in `('open', 'acknowledged', 'resolved')`.
+Repeating failures collapse in place by incrementing `occurrence_count` and updating `last_seen_at`;
+acknowledging stores `acknowledged_fingerprint` so identical repeats stay quiet while a changed
+fingerprint increments `occurrence_revision` and reopens the alert. Resolved rows remain for 30 days
+(pruned at startup by `SystemNotificationService.pruneOldResolved`) and a subsequent raise starts a
+fresh incident with `occurrence_count = 1`.
+
+`context_json` holds bounded structured metadata (at most 8,192 UTF-8 bytes) so server-side
+`buildFixBrief` and `retry` handlers keep full context across restarts. `remediation_task_id` links
+an active repo-less troubleshooting chat (`tasks.workspace_kind = 'remediation-workspace'`).
+
+Failures that happen before `openDb()` and `SystemNotificationService` initialize can be recorded via
+the pre-DB early-boot handoff (`src/server/system-notifications/boot-handoff.ts`): either the bounded
+in-memory queue (`queueBootSystemNotification`, max 32 entries) or the atomic JSON file at
+`$MISSION_HOME/diagnostics/boot-notifications.json` (`recordBootSystemNotificationFile`). After the
+daemon wins its port and starts the service, `ingestBootHandoff()` drains both paths through `raise()`,
+removes the consumed handoff file atomically, and skips malformed entries without interrupting startup.

@@ -78,6 +78,7 @@ import { RASTER_IMAGE_MIME_TYPES } from "./images.ts";
 import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
 import type { StallKind } from "./stall.ts";
 import { isWorkflowItemId, isWorkflowSnoozeId } from "./inbox/workflow-keys.ts";
+import { isSystemAlertSnoozeId } from "./system-notifications.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { DEFAULT_INBOX_WRITTEN_DETAIL, INBOX_WRITTEN_DETAILS, type InboxWrittenDetail } from "./inbox/written-detail.ts";
 import { DEFAULT_INBOX_AUTOMATIC_SUMMARIES } from "./inbox/automatic-summaries-types.ts";
@@ -2082,7 +2083,8 @@ export const ATTENTION_SNOOZE_RULES = [
   "workflow-unstarted",
   "workflow-run",
   "worktree-cleanup",
-] as const satisfies readonly (StallKind | "workflow-run" | "worktree-cleanup")[];
+  "system-alert",
+] as const satisfies readonly (StallKind | "workflow-run" | "worktree-cleanup" | "system-alert")[];
 /** The rule a reminder hides. */
 export type AttentionSnoozeRule = (typeof ATTENTION_SNOOZE_RULES)[number];
 // Every rule a stall can fire under can be snoozed: a kind missing here fails to compile.
@@ -2114,7 +2116,9 @@ export const SnoozeAttentionItemSchema = z
   .strict()
   .refine(row => row.rule === "workflow-run"
     ? isWorkflowSnoozeId(row.itemId)
-    : row.rule !== "worktree-cleanup" && /^stuck:./.test(row.itemId) && row.itemId.length <= ATTENTION_DISMISSAL_LIMITS.itemIdLength);
+    : row.rule === "system-alert"
+      ? isSystemAlertSnoozeId(row.itemId)
+      : row.rule !== "worktree-cleanup" && /^stuck:./.test(row.itemId) && row.itemId.length <= ATTENTION_DISMISSAL_LIMITS.itemIdLength);
 export type SnoozeAttentionItem = z.infer<typeof SnoozeAttentionItemSchema>;
 
 /**

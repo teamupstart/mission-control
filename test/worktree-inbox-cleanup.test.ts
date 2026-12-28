@@ -1,3 +1,4 @@
+import { cleanupCost, isIssueDeletable } from "../src/web/lib/cleanup-groups.ts";
 import assert from "node:assert/strict";
 import files from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -29,6 +30,7 @@ import {
   type SweepState,
   type WorktreeCleanupAttentionState,
   type WorktreeCleanupIssue,
+  ordinaryCleanupBlocker,
 } from "../src/shared/worktree-automatic-cleanup.ts";
 import { ArchiveCaptureStore } from "../src/server/archives/capture-store.ts";
 import { verifyArchiveBundle } from "../src/server/archives/bundle.ts";
@@ -51,7 +53,9 @@ import { taskResourceGeneration } from "../src/server/task-resource-generation.t
 import { REPORT_ONLY_ELIGIBLE } from "../src/server/task-worktree-retention.ts";
 import { CheckLeaseManager, CheckLeaseStore } from "../src/server/workflows/check-lease.ts";
 import { WorktreeSweep } from "../src/server/worktrees/automatic-cleanup.ts";
-import { cleanupDismissals } from "../src/server/worktrees/cleanup-projection.ts";
+import { subscribeCleanupAttention } from "../src/server/worktrees/automatic-cleanup-daemon.ts";
+import { cleanupDismissals, cleanupSnoozed } from "../src/server/worktrees/cleanup-projection.ts";
+import { cleanupSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeCleanup } from "../src/server/attention-snoozes.ts";
 import { WorktreeHolding } from "../src/server/worktrees/holding.ts";
 import { WorktreeInboxCleanup } from "../src/server/worktrees/inbox-cleanup.ts";
 import { WorktreeLeftovers } from "../src/server/worktrees/leftovers.ts";
@@ -323,6 +327,7 @@ function createHarness(
     recovery: () => featureEnabled(WORKTREE_CLEANUP_RECOVERY_FLAG_ID),
     captures: () => opts.archives ? new ArchiveCaptureStore(db).unfinished().filter(job => job.kind === "scout") : [],
     dismissals: cleanupDismissals,
+    snoozed: cleanupSnoozed,
     enabled: () => true,
     config: () => ({ mode: "on", holdDays: 3, pauseRetention: null }),
     now: () => 1_900_000_000_000,
@@ -456,6 +461,104 @@ function createHarness(
 }
 
 // ---- HTTP security & request validation ---------------------------------------------------------
+
+test("POST /api/worktrees/inbox-cleanup/snooze hides the card or listed cases for the chosen period, for the operator only", async t => {
+  const setRecovery = overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  t.after(() => db.exec("DELETE FROM attention_snoozes"));
+  const h = createHarness(t);
+  let changes = 0;
+  h.registry.subscribe(event => { if (event.type === "attention_dismissals_changed") changes++; });
+  const post = async (body: unknown, headers: Record<string, string> = {}) => (await h.app.request("/api/worktrees/inbox-cleanup/snooze", {
+    method: "POST", headers: { ...LOOPBACK_HEADERS, ...headers }, body: JSON.stringify(body),
+  })).status;
+  const stored = () => listAttentionSnoozes().map(row => [row.itemId, row.rule, row.until - row.snoozedAt]);
+  const ids = Array.from({ length: WORKTREE_CLEANUP_ISSUE_LIMIT + 1 }, (_, i) => `${i + 1}-abcdef12`);
+  for (const id of ids) {
+    const source = join(h.taskRoot, id);
+    writeStuckHoldingEntry(h.holdingRoot, id, "moving", { source, originalPath: source });
+  }
+  const before = await h.sweep.revalidateAttention();
+  assert.equal(before.visibleCases, ids.length);
+  const [first, second] = before.issues.map(issue => issue.recovery!.caseId);
+
+  const day = 24 * 60 * 60_000;
+  assert.deepEqual((["1d", "3d", "1w", "1mo"] as const).map(id => cleanupSnoozeLengthMs(id, null) / day), [1, 3, 7, 30]);
+  for (const body of [{ target: "card" }, { target: [], delay: "1d" }, { target: "all", delay: "1d" },
+    { target: "card", delay: "1h" }, { target: "card", delay: "1d", until: 1 }]) assert.equal(await post(body), 400, JSON.stringify(body));
+  const others: Record<string, string>[] = [{ "x-harness-token": "machine-token" }, { "x-mission-operation-actor": "agent" }, { origin: "https://example.com" }];
+  for (const headers of others) {
+    assert.equal(await post({ target: "card", delay: "1d" }, headers), 403, JSON.stringify(headers));
+  }
+  assert.equal(await post({ target: [first, "0".repeat(64)], delay: "1d" }), 409, "one gone case refuses the whole selection");
+  assert.deepEqual(stored(), []);
+  assert.equal(changes, 0);
+
+  // Hidden cases give up their place on the page, so the one past it moves into the card.
+  assert.equal(await post({ target: [first, second], delay: "3d" }), 200);
+  assert.deepEqual(stored().sort(), [first, second].map(id => ["cleanup-case:" + id, "worktree-cleanup", 3 * day]).sort());
+  assert.equal(changes, 1);
+  h.sweep.refreshDismissals();
+  const hidden = h.sweep.attentionState();
+  assert.equal(hidden.visibleCases, ids.length - 2);
+  assert.equal(hidden.issues.findIndex(issue => [first, second].includes(issue.recovery!.caseId)), WORKTREE_CLEANUP_ISSUE_LIMIT - 1);
+
+  assert.equal(await post({ target: "card", delay: "1w" }), 200);
+  assert.ok(h.sweep.cleanupDismissed(before.issues[5] as never), "the card's period covers every case");
+  assert.equal(await post({ target: "card", delay: null }), 200);
+  assert.ok(!h.sweep.cleanupDismissed(before.issues[5] as never));
+  // Its end brings a case back through the shared sweep, not through anything of its own.
+  assert.equal(releaseAttentionSnoozes({ dueBy: Date.now() + 4 * day }, () => {}), 2);
+  h.sweep.refreshDismissals();
+  assert.equal(h.sweep.attentionState().visibleCases, ids.length);
+  setRecovery(false);
+  assert.equal(await post({ target: "card", delay: "1d" }), 404);
+});
+
+test("cases whose period ends are published to open dashboards by the snooze clock, with no new inspection", async t => {
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  t.after(() => db.exec("DELETE FROM attention_snoozes"));
+  const h = createHarness(t);
+  // Two past the page, so the two dismissed ones leave the published list altogether.
+  const total = WORKTREE_CLEANUP_ISSUE_LIMIT + 2;
+  for (let i = 1; i <= total; i++) {
+    const id = `${i}-abcdef12`;
+    const source = join(h.taskRoot, id);
+    writeStuckHoldingEntry(h.holdingRoot, id, "moving", { source, originalPath: source });
+  }
+  const before = await h.sweep.revalidateAttention();
+  const away = before.issues.slice(0, 2).map(issue => issue.recovery!.caseId);
+  const listed = (state?: WorktreeCleanupAttentionState) => away.filter(id => state?.issues.some(issue => issue.recovery?.caseId === id));
+  assert.deepEqual(listed(before), away);
+
+  // The daemon's own wiring: the clock and the subscription `src/server/index.ts` starts.
+  t.after(subscribeCleanupAttention(h.registry, h.sweep));
+  const hour = 60 * 60_000;
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
+  t.after(new ReviewManager(h.registry).startSnoozeClock(hour));
+  const inspections = [t.mock.method(h.sweep, "revalidateAttention"), t.mock.method(h.sweep, "run"), t.mock.method(h.holding, "listStuck")];
+  const published = () => h.events.filter(event => event.type === "worktree_cleanup_changed").map(event => event.state);
+  h.events.length = 0;
+
+  const res = await h.app.request("/api/worktrees/inbox-cleanup/snooze", {
+    method: "POST", headers: LOOPBACK_HEADERS, body: JSON.stringify({ target: away, delay: "1d" }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(published().length, 1);
+  assert.deepEqual(listed(published()[0]), [], "the published list no longer carries them");
+  assert.equal(published()[0]?.visibleCases, total - 2);
+
+  t.mock.timers.tick(23 * hour);
+  assert.equal(published().length, 1, "nothing is announced while the period runs");
+  t.mock.timers.tick(hour);
+  assert.deepEqual(listAttentionSnoozes(), []);
+  assert.equal(published().length, 2);
+  assert.deepEqual(listed(published()[1]), away, "both are back on the published list");
+  assert.equal(published()[1]?.visibleCases, total);
+  assert.ok(published()[1]!.revision! > published()[0]!.revision!);
+  t.mock.timers.tick(2 * hour);
+  assert.equal(published().length, 2, "their return is announced once");
+  assert.deepEqual(inspections.map(method => method.mock.callCount()), [0, 0, 0]);
+});
 
 test("GET /api/worktrees/inbox-cleanup/cases pages dismissed cases with their revisions and rejects invalid or disabled requests", async t => {
   const setRecovery = overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
@@ -3516,6 +3619,21 @@ test("bounded ordinary dismissal during an attempt survives reopening and preser
   assert.equal(read().retry?.running, false);
 });
 
+test("dismissing a case or the card for a period stops its scheduled checks", async t => {
+  t.after(() => db.exec("DELETE FROM attention_snoozes"));
+  for (const target of ["case", "card"] as const) {
+    db.exec("DELETE FROM attention_snoozes");
+    const { service, issue, read, advance } = await retryFixture(t);
+    snoozeCleanup(["another-case"], "1d", Date.now());
+    assert.equal(read().retry?.stop, null, "another case's dismissal leaves this one alone");
+    snoozeCleanup(target === "card" ? "card" : [issue.recovery!.caseId], "1d", Date.now());
+    assert.equal(read().retry?.stop, "dismissed", target);
+    advance(200_000);
+    await service.runDueRetries();
+    assert.equal(read().retry?.attempts.length, 1, target);
+  }
+});
+
 test("bounded ordinary pause, stale cancel, confirmation and changed selection never replay force", async t => {
   const { h, selection, read, reservation, advance, service, path } = await retryFixture(t);
   reservation[Symbol.dispose]();
@@ -3727,6 +3845,76 @@ for (const provider of ["mission", "git"] as const) {
     assert.ok(gitIn(clone, "rev-parse", id));
   });
 }
+
+const commitHere = (path: string) => {
+  gitIn(path, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "unpushed work");
+  return gitIn(path, "rev-parse", "HEAD");
+};
+
+for (const provider of ["mission", "git"] as const) {
+  test("a detached " + provider + " checkout never offers to delete its unpushed commit, or says a branch keeps it", async t => {
+    const { h, path, clone, service, request } = await checkoutActionFixture(t, provider);
+    // Reviewed while the task's branch was checked out, then detached before the removal runs.
+    const review = await service.prepare(request("delete"), "local");
+    assert.equal(review.targets[0]?.outcome, "ready");
+    gitIn(path, "switch", "--detach");
+    const commit = commitHere(path);
+    assert.equal(gitIn(clone, "for-each-ref", "--contains", commit), "", "no ref holds the commit");
+    const receipt = await service.execute({ requestId: review.requestId, action: "delete", token: review.token }, "local");
+    assert.ok(["blocked", "skipped"].includes(receipt.targets[0]!.outcome), JSON.stringify(receipt.targets[0]));
+    assert.equal(gitIn(path, "rev-parse", "HEAD"), commit);
+
+    const row = (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
+    assert.equal(row.branch, null);
+    assert.equal(row.recovery?.checkout, undefined, "Delete all and Delete selected skip it");
+    assert.equal(isIssueDeletable(row), false);
+    assert.deepEqual(cleanupCost(row), { text: "1 local file and 1 unpushed commit are only here", loss: true });
+  });
+
+  test("a " + provider + " checkout on another branch keeps its unpushed commit reachable", async t => {
+    const { h, run, path, clone, id } = await checkoutActionFixture(t, provider);
+    gitIn(path, "switch", "-c", "side-work");
+    const commit = commitHere(path);
+    const row = (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
+    assert.equal(row.branch, "side-work", "the branch that holds the commit, not the task's recorded one");
+    assert.notEqual(gitIn(clone, "rev-parse", id), commit);
+    assert.deepEqual(cleanupCost(row), { text: "1 local file is only here. 1 unpushed commit stays on its branch", loss: true });
+    assert.equal(isIssueDeletable(row), provider === "mission", "a one-off checkout must be on its task's branch");
+    if (provider === "mission") assert.equal((await run("delete")).outcome, "removed");
+    assert.equal(existsSync(path), provider === "git");
+    assert.equal(gitIn(clone, "rev-parse", "side-work"), commit);
+  });
+}
+
+for (const away of [["switch", "--detach"], ["switch", "-c", "side-work"]]) {
+  test("a one-off checkout off its task's branch names the branch as the reason: " + away.join(" "), async t => {
+    const { h, path, file, service, id } = await checkoutActionFixture(t, "git");
+    const reason = async () => {
+      const row = (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
+      return isIssueDeletable(row) ? null : ordinaryCleanupBlocker(row);
+    };
+    gitIn(path, ...away);
+    assert.equal(await reason(), "branch", "local files alone never stop a delete, so they are not the reason");
+    rmSync(file);
+    assert.equal(await reason(), "branch");
+    const row = (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
+    const check = await service.prepare({ action: "ordinary", requestId: crypto.randomUUID(),
+      targets: [{ id: row.id, generation: row.recovery!.generation }] }, "local");
+    const receipt = await service.execute({ requestId: check.requestId, action: "ordinary", token: check.token }, "local");
+    assert.equal(receipt.targets[0]?.reason, "branch");
+    gitIn(path, "switch", id);
+    assert.equal(await reason(), null, "back on its branch, Delete is offered again");
+  });
+}
+
+test("checkout removal itself refuses an unpushed commit on a detached HEAD, whatever the card offered", async t => {
+  const { path } = await checkoutActionFixture(t, "mission");
+  gitIn(path, "switch", "--detach");
+  commitHere(path);
+  const { worktreeReturnBlocker } = await import("../src/server/git/worktree-return-safety.ts");
+  assert.equal(await worktreeReturnBlocker(path, { strictIndex: true, localWork: "discard", ignoredFiles: "allow" }),
+    "checkout has unpublished commits on a detached HEAD");
+});
 
 test("checkout action rejects stale slot versions, mixed actions and attached repositories", async t => {
   const { h, file, task, path, request, service, clone } = await checkoutActionFixture(t, "mission");

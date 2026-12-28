@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { attentionDismissalKeys } from "@shared/inbox/fold.ts";
 import {
-  caseDismissed, cleanupCaseKey, holdingCleanupIssueId, WORKTREE_CLEANUP_ISSUE_LIMIT, WorktreeCleanupAttentionStateSchema,
+  caseDismissed, cleanupCaseKey, cleanupSnoozedUntil, holdingCleanupIssueId, WORKTREE_CLEANUP_ISSUE_LIMIT, WorktreeCleanupAttentionStateSchema,
   RecoveryIssueSchema, type RecoveryIssue, type WorktreeCleanupAttentionState,
 } from "@shared/worktree-automatic-cleanup.ts";
 import { dismissAttentionItems, listAttentionDismissals } from "../attention-dismissals.ts";
+import { listAttentionSnoozes } from "../attention-snoozes.ts";
 import { inTransaction, openDb } from "../db.ts";
 import { stopRetries } from "./cleanup-receipts.ts";
 import type { StuckHoldingEntry } from "./holding.ts";
@@ -17,13 +18,18 @@ const Projection = z.object({
   cases: z.array(RecoveryIssueSchema),
 });
 export type CleanupProjection = z.infer<typeof Projection>;
+/** Marks a row whose saved ticks are all the operator's own. Earlier builds copied in the older
+ * card's automatic ticks, and here a tick is one click from a delete. */
+const StoredProjection = Projection.extend({ operatorTicks: z.literal(true).optional() });
 
 export function readCleanupProjection(): CleanupProjection | null {
   const row = openDb().prepare("SELECT observations FROM worktree_cleanup_projection WHERE singleton = 1").get();
   if (typeof row?.observations !== "string") return null;
   try {
-    const parsed = Projection.safeParse(JSON.parse(row.observations));
-    return parsed.success ? parsed.data : null;
+    const parsed = StoredProjection.safeParse(JSON.parse(row.observations));
+    if (!parsed.success) return null;
+    const { operatorTicks, state, cases } = parsed.data;
+    return { state: operatorTicks ? state : { ...state, savedSelectedIds: null }, cases };
   } catch {
     return null;
   }
@@ -45,7 +51,8 @@ export function writeCleanupProjection(projection: CleanupProjection, legacy?: L
       const info = current.get(row.target.id);
       return !info || info.generation !== row.target.generation || info.occurrence !== row.occurrence;
     }, "changed");
-    openDb().prepare("INSERT OR REPLACE INTO worktree_cleanup_projection VALUES (1, ?)").run(JSON.stringify(value));
+    openDb().prepare("INSERT OR REPLACE INTO worktree_cleanup_projection VALUES (1, ?)")
+      .run(JSON.stringify({ ...value, operatorTicks: true }));
   };
   if (!legacy) {
     inTransaction(() => save(projection));
@@ -55,11 +62,17 @@ export function writeCleanupProjection(projection: CleanupProjection, legacy?: L
     const migrated = importCleanupDismissal(legacy, projection.cases);
     const committed = migrated ? {
       cases: projection.cases,
-      state: { ...projection.state, ...cleanupFrontPage(projection.cases, cleanupDismissals()) },
+      state: { ...projection.state, ...cleanupFrontPage(projection.cases, cleanupDismissals(), cleanupSnoozed()) },
     } : projection;
     save(committed);
     return { projection: committed, migrated };
   });
+}
+
+/** The case item ids, or the card's own, that a timed dismissal holds back right now. */
+export function cleanupSnoozed(now = Date.now()): ReadonlySet<string> {
+  const snoozes = new Map(listAttentionSnoozes().map(row => [row.itemId, row]));
+  return new Set([...snoozes.keys()].filter(id => cleanupSnoozedUntil(id, snoozes, now) !== null));
 }
 
 export function cleanupDismissals() {
@@ -97,10 +110,15 @@ function importCleanupDismissal({ attention: legacy, stuck }: LegacyCleanupSnaps
 
 /** Keep a visible continuation at the front, even when an entire page was dismissed.
  * The shared fold still applies the window's dismissal ledger before counting. */
-export function cleanupFrontPage(cases: RecoveryIssue[], dismissed: ReadonlyMap<string, string>) {
+export function cleanupFrontPage(
+  cases: RecoveryIssue[], dismissed: ReadonlyMap<string, string>, snoozed: ReadonlySet<string> = new Set(),
+) {
   const visible: RecoveryIssue[] = [];
   const hidden: RecoveryIssue[] = [];
-  for (const issue of cases) (caseDismissed(issue.recovery, dismissed) ? hidden : visible).push(issue);
+  for (const issue of cases) {
+    const away = caseDismissed(issue.recovery, dismissed) || snoozed.has(cleanupCaseKey(issue.recovery).itemId);
+    (away ? hidden : visible).push(issue);
+  }
   return {
     issues: [...visible, ...hidden].slice(0, WORKTREE_CLEANUP_ISSUE_LIMIT),
     totalCases: cases.length, visibleCases: visible.length,

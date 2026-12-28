@@ -2070,7 +2070,9 @@ export const DismissAttentionItemsSchema = z
 
 /**
  * Append-only rules for Remind me later. Stuck follows the stall kind. A workflow reminder
- * follows one stop, including when a new stop has the same kind as its predecessor.
+ * follows one stop, including when a new stop has the same kind as its predecessor. A timed
+ * worktree cleanup dismissal follows the card or one checkout, whatever changes on it, and has
+ * its own route (`SnoozeCleanupRequest`).
  */
 export const ATTENTION_SNOOZE_RULES = [
   "escalated",
@@ -2079,7 +2081,8 @@ export const ATTENTION_SNOOZE_RULES = [
   "workflow-parked",
   "workflow-unstarted",
   "workflow-run",
-] as const satisfies readonly (StallKind | "workflow-run")[];
+  "worktree-cleanup",
+] as const satisfies readonly (StallKind | "workflow-run" | "worktree-cleanup")[];
 /** The rule a reminder hides. */
 export type AttentionSnoozeRule = (typeof ATTENTION_SNOOZE_RULES)[number];
 // Every rule a stall can fire under can be snoozed: a kind missing here fails to compile.
@@ -2087,8 +2090,8 @@ const _everyStallKindSnoozable: Exclude<StallKind, AttentionSnoozeRule> extends 
 void _everyStallKindSnoozable;
 
 /**
- * A reminder returned by GET /api/attention/snoozes. The item id is `stuck:<sessionId>` or
- * `workflow-run:<runId>:<stopKey>`. The daemon's sweep deletes it once `until` has passed.
+ * A reminder returned by GET /api/attention/snoozes. The item id is `stuck:<sessionId>`,
+ * `workflow-run:<runId>:<stopKey>`, `worktree-cleanup` or `cleanup-case:<caseId>`. The daemon's sweep deletes it once `until` has passed.
  */
 export interface AttentionSnooze {
   itemId: string;
@@ -2111,7 +2114,7 @@ export const SnoozeAttentionItemSchema = z
   .strict()
   .refine(row => row.rule === "workflow-run"
     ? isWorkflowSnoozeId(row.itemId)
-    : /^stuck:./.test(row.itemId) && row.itemId.length <= ATTENTION_DISMISSAL_LIMITS.itemIdLength);
+    : row.rule !== "worktree-cleanup" && /^stuck:./.test(row.itemId) && row.itemId.length <= ATTENTION_DISMISSAL_LIMITS.itemIdLength);
 export type SnoozeAttentionItem = z.infer<typeof SnoozeAttentionItemSchema>;
 
 /**

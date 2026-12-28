@@ -7425,6 +7425,16 @@ a.btn {
 .btn-remedy:hover:not(:disabled) {
   border-color: var(--attention) !important;
 }
+/* A destructive action that is not the surface's main one: red at rest, filled by nothing. */
+.btn-danger-outline {
+  color: var(--danger);
+  border-color: color-mix(in oklab, var(--danger) 45%, var(--border));
+}
+.btn-danger-outline:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: var(--danger) !important;
+  background: color-mix(in oklab, var(--danger) 10%, var(--panel-2)) !important;
+}
 .btn-danger {
   color: var(--on-accent);
   background: var(--danger-fill);
@@ -9042,6 +9052,20 @@ a.wt-inbox-pr:hover {
 .wt-case-work svg {
   color: var(--muted);
 }
+/* What deleting the case costs, in words: the recovery preview's one line per worktree. */
+.wt-case-cost {
+  width: 42%;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.wt-case-cost.is-loss {
+  color: var(--attention);
+}
+.wt-case-task > * {
+  display: inline;
+  margin-right: 10px;
+}
 .wt-case-size {
   width: 70px;
   text-align: right;
@@ -9067,12 +9091,20 @@ a.wt-inbox-pr:hover {
   padding: 2px 6px 14px 33px;
   border-bottom: 1px solid var(--border-soft);
 }
-.wt-case-row:has(+ .wt-checkout-actions),
-.wt-case-row:has(+ .wt-checkout-actions) > td {
-  border-bottom-color: transparent;
+.wt-checkout-actions {
+  margin-top: 10px;
 }
 .wt-checkout-actions .wt-case-actions {
   margin: 0 0 4px;
+}
+.wt-dismiss-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+/* Opened inside the Inbox dialog, so above its backdrop. Both classes, to outrank the shared menu's rule. */
+.session-toolbar-menu.wt-dismiss-menu {
+  z-index: 60;
 }
 .wt-checkout-result {
   position: fixed;
@@ -9089,9 +9121,6 @@ a.wt-inbox-pr:hover {
   border-radius: 10px;
   box-shadow: var(--shadow);
   font-size: 13px;
-}
-.wt-checkout-actions .btn-danger-ghost:not(:disabled) {
-  color: var(--danger);
 }
 .wt-checkout-actions .wt-inbox-meta {
   white-space: normal;
@@ -9195,6 +9224,15 @@ a.wt-inbox-pr:hover {
   gap: 2px 10px;
   color: var(--muted);
 }
+.wt-dock-notes > p {
+  flex-basis: 100%;
+  margin: 0;
+  line-height: 1.45;
+}
+.wt-dock-notes b {
+  font-weight: 600;
+  color: var(--fg);
+}
 .wt-dock-notes ul {
   margin: 4px 0 0;
   padding: 0;
@@ -9256,8 +9294,8 @@ a.wt-inbox-pr:hover {
   .wt-case-name { grid-column: 2; }
   .wt-case-size { grid-column: 3; grid-row: 1; }
   .wt-case-chevron { grid-column: 4; grid-row: 1; }
-  .wt-case-status, .wt-case-work { grid-column: 2 / 5; }
-  .wt-case-row > .wt-case-status, .wt-case-row > .wt-case-work { padding-top: 0; }
+  .wt-case-status, .wt-case-work, .wt-case-cost { grid-column: 2 / 5; }
+  .wt-case-row > .wt-case-status, .wt-case-row > .wt-case-work, .wt-case-row > .wt-case-cost { padding-top: 0; }
   .wt-case-row:has([aria-expanded="true"]) { border-bottom-color: transparent; }
   .wt-case-status > * { display: inline; margin-right: 10px; }
   /* Its buttons wrap to half the pane here, so the dock follows the cases instead of covering them. */

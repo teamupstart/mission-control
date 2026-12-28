@@ -243,7 +243,7 @@ test("buildReplyGroupLocalSummary leads with latest, preserves earlier sequence,
       truncated: true,
     }),
   ];
-  const concise = buildReplyGroupLocalSummary(replies, "concise");
+  const concise = buildReplyGroupLocalSummary(replies, "concise", false);
   assert.equal(concise.count, 2);
   assert.equal(concise.latest.reply.id, "r2");
   assert.equal(concise.earlier.length, 1);
@@ -261,12 +261,12 @@ test("buildReplyGroupLocalSummary leads with latest, preserves earlier sequence,
   clearReplyGroupSummaryCache();
   const groupKey = voiceReplyGroupKey(replies[0]!);
   const tok2 = replyBatchSnapshotToken(groupKey, replies);
-  const cached2 = cachedReplyGroupSummary(groupKey, tok2, replies, "concise");
+  const cached2 = cachedReplyGroupSummary(groupKey, tok2, replies, "concise", false);
   assert.equal(cached2.count, 2);
   const subset = [replies[0]!];
   const tok1 = replyBatchSnapshotToken(groupKey, subset);
   assert.notEqual(tok1, tok2);
-  const cached1 = cachedReplyGroupSummary(groupKey, tok1, subset, "concise");
+  const cached1 = cachedReplyGroupSummary(groupKey, tok1, subset, "concise", false);
   assert.equal(cached1.count, 1);
   assert.equal(cached1.latest.reply.id, "r1");
 });

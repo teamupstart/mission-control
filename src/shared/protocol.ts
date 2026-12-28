@@ -87,7 +87,8 @@ import { COPILOT_CONSOLE_DEFAULTS, CopilotConsoleConfigPatchSchema, CopilotConso
 import { SpokenNameSchema } from "./voice-names.ts";
 import { RequestIdSchema } from "./voice-direct-answers.ts";
 import { VOICE_REPLY_SNAPSHOT_TOKEN_RE } from "./voice-replies.ts";
-import { REPORT_GUIDANCE_LIMIT, REPORT_ID_PATTERN, REPORT_LIMITS, REPORT_READ_ALL_BATCH } from "./reports.ts";
+import { REPORT_BRIEF_LIMITS, REPORT_GUIDANCE_LIMIT, REPORT_ID_PATTERN, REPORT_LIMITS, REPORT_READ_ALL_BATCH } from "./reports.ts";
+import { plainLinkText } from "./inbox-links.ts";
 import {
   type StandingInstructionsDelivery,
   STANDING_INSTRUCTIONS_MAX_KEY_LENGTH,
@@ -1339,6 +1340,26 @@ export const McpClearBlockerSchema = z.object({
 
 // ---- agent reports ----
 
+/** One line of a brief: whitespace collapses, and only the text the operator reads is counted. */
+const reportBriefLine = (max: number) => z.string().max(REPORT_BRIEF_LIMITS.raw).transform(oneLine)
+  .refine((text) => plainLinkText(text).length <= max, {
+    message: `must be at most ${max} characters, counting a link as its label`,
+  });
+
+/**
+ * A report's brief, as the agent sends it. `needsYou` is required so the agent has to answer it;
+ * empty means nothing is needed. Shared by the tool and the daemon, which stores blanks as null.
+ */
+export const ReportBriefSchema = z.object({
+  outcome: reportBriefLine(REPORT_BRIEF_LIMITS.outcome)
+    .refine((text) => text.length > 0, { message: "say what happened" })
+    .describe(`What happened or what you found, in one or two plain sentences (${REPORT_BRIEF_LIMITS.outcome} characters)`),
+  needsYou: reportBriefLine(REPORT_BRIEF_LIMITS.needsYou)
+    .describe(`What the operator has to do now, as an instruction (${REPORT_BRIEF_LIMITS.needsYou} characters). Pass an empty string when nothing is needed`),
+  watchOut: reportBriefLine(REPORT_BRIEF_LIMITS.watchOut).optional()
+    .describe(`Only something that would change what the operator does next (${REPORT_BRIEF_LIMITS.watchOut} characters). Omit it otherwise; most reports have none`),
+});
+
 /**
  * What an agent sends with `post_report`. The MCP tool validates the same fields first, so the
  * agent reads a refusal rather than a transport error; this is the daemon's own check.
@@ -1348,6 +1369,8 @@ export const PostReportBodySchema = z.object({
   title: z.string().max(REPORT_LIMITS.title * 4).transform(oneLine)
     .pipe(z.string().min(1, "a report needs a title").max(REPORT_LIMITS.title)),
   body: z.string().trim().min(1, "a report needs a body").max(REPORT_LIMITS.body),
+  /** Optional here: a session started before `report-briefs` was on has a tool without it. */
+  brief: ReportBriefSchema.optional(),
   /** A checkout-relative `.html` or `.md` document, copied when the report is posted. */
   file: z.string().trim().min(1).max(REPORT_LIMITS.path).optional(),
   url: z.string().trim().max(REPORT_LIMITS.url).url()
@@ -1424,7 +1447,7 @@ export const InboxWrittenDetailSchema = z.enum(INBOX_WRITTEN_DETAILS);
  * than filling a missing base field in, so a malformed answer reads as a failure and never as an
  * empty editor; the two Focused Inbox fields (`style`, `writtenDetail`) are optional and omitted
  * while `focused-inbox` is off. (`GET /mcp/reports/guidance` uses a smaller payload of
- * `{ guidance, style? }`.)
+ * `{ guidance, style?, brief? }`, whose `brief: true` makes the tool require one.)
  */
 export const ReportGuidanceViewSchema = z.object({
   /** The operator's own text, or null while the default is in force. */
@@ -1437,6 +1460,8 @@ export const ReportGuidanceViewSchema = z.object({
   style: z.string().optional(),
   /** Active `inbox.writtenDetail` preference backing `style`; omitted when `focused-inbox` is off. */
   writtenDetail: InboxWrittenDetailSchema.optional(),
+  /** What new sessions are told about the brief; omitted unless `report-briefs` is in force. */
+  brief: z.string().optional(),
 });
 export type ReportGuidanceView = z.infer<typeof ReportGuidanceViewSchema>;
 

@@ -238,3 +238,56 @@ test("Google OAuth quota-only Gemini resident does not trip spend-unmeasurable g
     }
   }
 });
+
+test("Claude family aliases keep spend caps and cost tracking working when a newer model version appears", () => {
+  const registry = new Registry();
+  const at = Date.now();
+  for (const [family, resolvedNewer] of [
+    ["sonnet", "claude-sonnet-5-7"],
+    ["opus", "claude-opus-5-7"],
+    ["haiku", "claude-haiku-5-6"],
+    ["fable", "claude-fable-5-2"],
+  ] as const) {
+    const runId = `family-${family}`;
+    const sessionId = `sdk:${runId}`;
+    const nativeId = `native-${runId}`;
+    const settings = ResidentProfileRevisionSchema.parse({
+      identity: { name: `Resident ${family}` },
+      persona: { personaId: "p" },
+      execution: { agent: "claude", model: family },
+      loop: { spendCapUsd: 0.5 },
+    });
+    assert.equal(residentSpendProblem(settings), null, `${family} allows spend cap`);
+    assert.equal(
+      residentSpendProblem({ ...settings, execution: { ...settings.execution, model: resolvedNewer } }),
+      null,
+      `${resolvedNewer} allows spend cap`,
+    );
+    store.createResidentProfile({ id: runId, settings, at });
+    store.reserveResidentRun({
+      id: runId, profileId: runId, profileRevision: 1, taskId: runId, launchRequestId: runId,
+      launchInput: residentLaunchInput("/repo", ""), repoSpelling: "/repo",
+      persona: { personaId: "p", name: "Watcher", guidanceMarkdown: "" }, runInstructions: "", at,
+    });
+    store.markResidentRunLaunched(runId, null, at);
+    registry.upsertTask(mkTask({ id: runId, kind: "resident", agent: "claude", model: family, sessionId }));
+    upsertSdkSession({
+      id: sessionId, agent: "claude", agentSessionId: nativeId, cwd: "/repo", taskId: runId,
+      model: family, effort: null, permissionMode: null, status: "running", turnInProgress: false,
+    });
+    registry.registerSdkSession({ id: sessionId, agent: "claude", agentSessionId: nativeId, cwd: "/repo", name: family });
+    // Launch resolves the family alias to the newer wire id and reports its cost.
+    registry.applyDriverEvent(sessionId, { kind: "bound", agentSessionId: nativeId, transcriptPath: null, modelId: resolvedNewer, pid: null });
+    registry.applyDriverEvent(sessionId, {
+      kind: "turn_done",
+      usage: {
+        modelId: resolvedNewer, costUsd: 0.6, input: 10_000, output: 2_000, cacheRead: 0, cacheWrite: 0, reasoningOutput: 0, turnId: `turn-${family}`,
+        models: [{ modelId: resolvedNewer, input: 10_000, output: 2_000, cacheRead: 0, cacheWrite: 0, reasoningOutput: 0, reportedCostUsd: 0.6 }],
+      },
+    });
+    const run = store.getResidentRun(runId)!.run;
+    const spend = sessionSpendSince([nativeId], 0);
+    assert.equal(spend.costUsd, 0.6, `${resolvedNewer} cost is recorded`);
+    assert.match(residentGuardrail(run, spend.entries[0]!.at + 1000)!, /Spend guardrail reached/, `${resolvedNewer} enforces spend cap`);
+  }
+});

@@ -35,6 +35,8 @@ import { StorageReconcileHoursSchema } from "./storage-health.ts";
 import { EMULATOR_IDS, MULTIPLEXER_IDS } from "./terminal.ts";
 import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS, THINKING_LEVELS } from "./types.ts";
 import { MODEL_CATALOG } from "./model.ts";
+import { DEFAULT_PR_COST_PARTS, PR_SIZE_BANDS } from "./cost-parts.ts";
+import { USAGE_JUDGES } from "./usage-judge.ts";
 
 // ---- feature groups ----
 
@@ -979,7 +981,7 @@ export const SESSION_KILL_REQUESTED_EVENT = defineEvent({
  */
 export const USAGE_RECORDED_EVENT = defineEvent({
   name: "mission.usage.recorded",
-  version: 1,
+  version: 2,
   group: "model_effort",
   priority: "core",
   question: "What do sessions and automation actually spend, by model, and how well is it known?",
@@ -998,12 +1000,53 @@ export const USAGE_RECORDED_EVENT = defineEvent({
       cache_read: z.number().int().min(0),
       cache_write: z.number().int().min(0),
       cost_usd: z.number().min(0),
+      // Version 2. Absent from a stored version 1 fact, which never said either.
+      judge: z.enum(USAGE_JUDGES).optional(),
+      /** The level this model ran at. A run can bill helper models that nobody recorded one for. */
+      effort: z.enum([...THINKING_LEVELS, TELEMETRY_UNKNOWN_VALUE]).optional(),
     })
     .strict(),
   refKeys: ["session_id", "conversation_id", "segment_id", "task_id"],
   ingress: null,
   // No span. A usage row is an accounting fact with no interval of its own, and inventing a
   // zero-duration span per request would flood the trace backend with points nobody queries.
+  span: null,
+});
+
+const partCost = z.number().min(0).nullable();
+
+/**
+ * What one merged or closed pull request cost, sent once, after its costs settle.
+ *
+ * The same figures as the cost dashboard, from the same query. It says nothing about which pull
+ * request or repository this is: no ref, no link and no title.
+ */
+export const PR_COST_RECORDED_EVENT = defineEvent({
+  name: "mission.pr.cost.recorded",
+  version: 1,
+  group: "pr_outcome",
+  priority: "core",
+  question: "What does a merged pull request cost, by size, and what was spent on ones that closed?",
+  owner: "src/server/telemetry/pr-cost.ts",
+  audience: AUDIENCE_ALL,
+  facts: z
+    .object({
+      /** By the operator's own size limits, as the dashboard shows it. */
+      size_band: z.enum(PR_SIZE_BANDS),
+      outcome: z.enum(["merged", "closed"]),
+      /** API-equivalent dollars for each part. Null when none of its charges has a known price. */
+      coding_usd: partCost,
+      reviews_usd: partCost,
+      foreman_usd: partCost,
+      planning_usd: partCost,
+      /** Some of the cost was matched to this pull request afterwards. */
+      estimated: z.boolean(),
+      /** Some charge has no known price, so the parts leave it out. */
+      unpriced: z.boolean(),
+    })
+    .strict(),
+  refKeys: [],
+  ingress: null,
   span: null,
 });
 
@@ -1139,6 +1182,7 @@ export const TELEMETRY_EVENTS: Record<string, TelemetryEventDefinition> = Object
     SESSION_ENDED_EVENT,
     SESSION_KILL_REQUESTED_EVENT,
     USAGE_RECORDED_EVENT,
+    PR_COST_RECORDED_EVENT,
     TASK_OUTCOME_EVENT,
     PR_OBSERVED_EVENT,
   ].map((e) => [e.name, e as TelemetryEventDefinition]),
@@ -1267,7 +1311,7 @@ export const TELEMETRY_SETTINGS_OPENS_METRIC = defineMetric({
 // ---- Phase 3 instruments ----
 //
 // One instrument per question, and every dimension on this side of the line is a closed
-// vocabulary. Model ids appear on exactly two of them - the usage pair, where "what does
+// vocabulary. Model ids appear only on the usage and review cost instruments, where "what does
 // this model cost" IS the question - and nowhere else: multiplying a model list by agent,
 // runtime, kind and outcome is the label cross-product P0 forbids, and those questions are
 // answered from traces instead.
@@ -1598,7 +1642,7 @@ export const USAGE_TOKENS_METRIC = defineMetric({
   valueType: "int",
   event: USAGE_RECORDED_EVENT.name,
   audience: AUDIENCE_ALL,
-  // Both usage metrics share a closed model vocabulary: shipped catalog ids, other, unknown.
+  // Every usage metric shares a closed model vocabulary: shipped catalog ids, other, unknown.
   dimensions: ["usage_origin", "model_id"],
   boundaries: null,
   unknownPolicy: "explicit_unknown",
@@ -1640,6 +1684,78 @@ export const USAGE_COST_METRIC = defineMetric({
     },
     value: typeof facts.cost_usd === "number" ? facts.cost_usd : 0,
   }),
+});
+
+/**
+ * A usage fact's dollars, or null when it has none to add. These two instruments have no label for
+ * `unpriced`, so a zero here would read as free; `mission.usage.cost` counts what has no price.
+ */
+function pricedCost(facts: Record<string, unknown>): number | null {
+  return facts.cost_basis !== "unpriced" && typeof facts.cost_usd === "number" ? facts.cost_usd : null;
+}
+
+export const USAGE_EFFORT_COST_METRIC = defineMetric({
+  name: "mission.usage.effort.cost",
+  description: "API-equivalent cost by model and the effort it ran at. Leaves out charges with no known price.",
+  unit: "USD",
+  kind: "counter",
+  valueType: "double",
+  event: USAGE_RECORDED_EVENT.name,
+  audience: AUDIENCE_ALL,
+  dimensions: ["model_id", "effort"],
+  boundaries: null,
+  unknownPolicy: "explicit_unknown",
+  since: 2,
+  owner: "src/shared/telemetry-catalog.ts",
+  contribution: (facts) => {
+    const value = pricedCost(facts);
+    return value === null ? null
+      : { dimensions: { model_id: modelDimension(facts.model_id), effort: dim(facts.effort) }, value };
+  },
+});
+
+export const REVIEW_COST_METRIC = defineMetric({
+  name: "mission.review.cost",
+  description: "API-equivalent cost of reviews by judge and model. Leaves out charges with no known price.",
+  unit: "USD",
+  kind: "counter",
+  valueType: "double",
+  event: USAGE_RECORDED_EVENT.name,
+  audience: AUDIENCE_ALL,
+  dimensions: ["judge", "model_id"],
+  boundaries: null,
+  unknownPolicy: "explicit_unknown",
+  since: 2,
+  owner: "src/shared/telemetry-catalog.ts",
+  contribution: (facts) => {
+    const value = pricedCost(facts);
+    // A version 1 fact has no judge, so it cannot say whether it was a review at all.
+    if (value === null || facts.judge === undefined || facts.judge === "none") return null;
+    return { dimensions: { judge: dim(facts.judge), model_id: modelDimension(facts.model_id) }, value };
+  },
+});
+
+/** A histogram, because a cost per pull request needs how many there were as well as their cost. */
+export const PR_COST_METRIC = defineMetric({
+  name: "mission.pr.cost",
+  description: "API-equivalent cost of each merged or closed pull request: coding, reviews and Foreman, without planning.",
+  unit: "USD",
+  kind: "histogram",
+  valueType: "double",
+  event: PR_COST_RECORDED_EVENT.name,
+  audience: AUDIENCE_ALL,
+  dimensions: ["size_band", "outcome"],
+  boundaries: [1, 2, 5, 10, 20, 50, 100, 200, 500],
+  unknownPolicy: "explicit_unknown",
+  since: 2,
+  owner: "src/shared/telemetry-catalog.ts",
+  contribution: (facts) => {
+    const parts = DEFAULT_PR_COST_PARTS.map((part) => facts[`${part}_usd`]);
+    const value = parts.reduce<number>((sum, usd) => sum + (typeof usd === "number" ? usd : 0), 0);
+    // Nothing with a known price is not a pull request that was free.
+    if (value === 0 && parts.includes(null)) return null;
+    return { dimensions: { size_band: dim(facts.size_band), outcome: dim(facts.outcome) }, value };
+  },
 });
 
 export const TASK_OUTCOMES_METRIC = defineMetric({
@@ -1716,6 +1832,9 @@ export const TELEMETRY_METRICS: Record<string, TelemetryMetricDefinition> = Obje
     TURN_DURATION_METRIC,
     USAGE_TOKENS_METRIC,
     USAGE_COST_METRIC,
+    USAGE_EFFORT_COST_METRIC,
+    REVIEW_COST_METRIC,
+    PR_COST_METRIC,
     TASK_OUTCOMES_METRIC,
     PR_OBSERVATIONS_METRIC,
   ].map((m) => [m.name, m]),

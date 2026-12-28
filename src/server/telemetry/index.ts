@@ -50,6 +50,7 @@ export {
   telemetryPrPollTargets,
 } from "./pr-observations.ts";
 export type { RetainedPrObservation } from "./pr-observations.ts";
+export { observePrCost, prCostWindowStart } from "./pr-cost.ts";
 export {
   attachSessionTelemetry,
   noteDaemonShuttingDown,

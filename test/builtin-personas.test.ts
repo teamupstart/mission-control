@@ -4,6 +4,7 @@ import { readFileSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ServerEvent } from "../src/shared/types.ts";
 import { tempDir } from "./temp-root.mjs";
+import { BUILTIN_JUDGE_IDS } from "../src/shared/usage-judge.ts";
 
 // What is at stake: the eight review roles ship WITH the application, which is a promise about
 // two different things. First, that a build serves the exact Markdown it was made from - the
@@ -200,6 +201,11 @@ test("each built-in derives its identity from its document and declares itself b
     slop.guidanceMarkdown,
     /Do not call an API hallucinated without supplied evidence that contradicts it\./,
   );
+});
+
+test("exported telemetry names exactly the built-ins there are", () => {
+  // One left out would be exported as `custom`, as if an operator had written it.
+  assert.deepEqual([...BUILTIN_JUDGE_IDS].sort(), BUILTIN_PERSONAS.map((persona) => persona.id).sort());
 });
 
 test("the catalog carries built-ins with no row and no seeding step", () => {

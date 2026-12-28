@@ -448,6 +448,16 @@ approved optimizations.
 
 ## 10. Cross-phase audit record
 
+- 2026-12-28, cost dashboard phase 5. The lean shape's values are unchanged, and three metrics join
+  the catalog, so the product audience receives more under the same rules:
+  - `mission.pr.cost` is a histogram in USD by size band and outcome. It is not one of the four kept
+    as distributions, so it becomes a sum and count pair. The product audience now has eight pairs,
+    not seven, and a lean destination of your own has nine.
+  - `mission.usage.effort.cost` (model, effort) and `mission.review.cost` (judge, model) are counters.
+    No label is dropped, because no span carries judge or a charge's effort.
+  - At most they add 186 + 589 + 20 = 795 of the 1,500 weighted series, if every shipped model ran at
+    every effort and under every judge. The budget and the hourly ledger bound them like any other
+    metric, so the billing ceiling does not move.
 - 2026-10-02, implementation. The lean shape's values are exactly as approved. Where the
   repository disagreed with this file:
   - `TELEMETRY_EXPORT_SHAPE_IDS` lives in `src/shared/telemetry.ts`, and the registry re-exports

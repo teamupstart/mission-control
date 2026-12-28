@@ -127,6 +127,7 @@ export const MISSION_MCP_TOOLS = [
   // `scripts/smoke-bundles.mjs` resolves any CONSTANT here through a hand-written name-to-module
   // map it would also have to be added to.
   "respond_to_file_comments",
+  "cost_report",
   // The phone inbox (Phase 5 of docs/plans/remote-control-sdk-sessions).
   "remote_inbox_list",
   "remote_inbox_answer",

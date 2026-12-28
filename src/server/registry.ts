@@ -184,6 +184,7 @@ import type {
   WorkflowSummary,
 } from "@shared/workflow.ts";
 import {
+  billedEffort,
   effectiveContextWindow,
   isLongContext,
   modelLabel,
@@ -8739,6 +8740,7 @@ export class Registry extends EventEmitter {
         cacheRead: model.cacheRead,
         cacheWrite: model.cacheWrite,
         costUsd: model.reportedCostUsd ?? estimated?.costUsd ?? null,
+        effort: billedEffort(model.modelId, { effort: s.meta?.thinkingLevel, model: s.meta?.modelId }),
         agent: s.agent,
         sessionId: s.id,
         conversationId: s.agentSessionId,

@@ -150,6 +150,7 @@ export function startUsagePoller(registry: Registry): () => void {
               cacheRead: event.cacheRead,
               cacheWrite: event.cacheWrite,
               costUsd: event.costUsd,
+              effort: event.effort,
               agent: source.session.agent,
               sessionId: source.session.id,
               conversationId: source.session.agentSessionId,

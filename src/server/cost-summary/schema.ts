@@ -126,7 +126,7 @@ const TABLES = `
     sized_at            INTEGER,
     size_failures       INTEGER NOT NULL DEFAULT 0,
     size_after          INTEGER NOT NULL DEFAULT 0, -- do not ask again before this
-    exported_at         INTEGER                 -- reserved for exported telemetry
+    exported_at         INTEGER                 -- when its cost went to exported telemetry, or was passed over
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS idx_cost_prs_settled ON cost_prs(state, settled_day);
   CREATE INDEX IF NOT EXISTS idx_cost_prs_unsized ON cost_prs(size_after) WHERE sized_at IS NULL AND state <> 'open';

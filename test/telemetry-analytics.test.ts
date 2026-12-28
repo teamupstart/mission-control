@@ -219,6 +219,21 @@ test("usage includes unfinished work and reports missing/unpriced attribution wi
   assert.equal(tasks.usage_missing, 1); assert.equal(tasks.usage_unfinished, 1);
 });
 
+test("usage splits by effort, and the quality counts still cover only sessions and reviews", () => {
+  const start = NOW - 10 * DAY;
+  const snapshotsOf = (efforts: Record<string, unknown>[]) => calculateAnalytics(project([
+    analyticalEvent("dispatch.finished", "task", start, {}, { task_id: "task" }),
+    ...efforts.map((facts, index) => analyticalEvent("usage.recorded", `use-${index}`, start + 1, facts, { task_id: "task" })),
+  ]), NOW, quality);
+  const recorded = snapshotsOf([{ effort: "high" }, { effort: "low", cost_usd: 0.03 }, {}]);
+  const earlier = snapshotsOf([{}, { cost_usd: 0.03 }, {}]);
+  const costs = recorded.filter((s) => s.view === "usage" && s.sliceBy === "effort").map((s) => [s.slice, s.values.cost]);
+  // A fact stored before the level was recorded has none.
+  assert.deepEqual(costs.sort(), [["high", 0.01], ["low", 0.03], ["unknown", 0.01]]);
+  const others = (snapshots: typeof recorded) => snapshots.filter((s) => s.sliceBy !== "effort");
+  assert.deepEqual(others(recorded), others(earlier), "nothing that was already exported moves");
+});
+
 test("operation outcomes, repeat continuity and first observed use survive restart and fact expiry", () => {
   const start = NOW - 10 * DAY;
   const events = [analyticalEvent("action.result", "refused", start, { outcome: "refused" }, { operation_id: "same" }),

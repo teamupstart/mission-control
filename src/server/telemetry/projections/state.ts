@@ -68,7 +68,7 @@ const fields: Record<string, readonly string[]> = {
   "mission.session.ended": ["ended_while_work_open", "reason", "observation_bounded"],
   "mission.task.outcome": ["status", "completion_evidence", "observation_bounded", "task_kind", "repo_count"],
   "mission.pr.observed": ["fact", "delivery", "visibility", "task_kind"],
-  "mission.usage.recorded": ["usage_origin", "cost_basis", "model_id", "input", "output", "reasoning_output", "cache_read", "cache_write", "cost_usd"],
+  "mission.usage.recorded": ["usage_origin", "cost_basis", "model_id", "input", "output", "reasoning_output", "cache_read", "cache_write", "cost_usd", "effort"],
   "mission.session.segment.opened": ["model_id", "effort", "quality"],
 };
 

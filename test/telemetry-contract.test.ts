@@ -451,6 +451,7 @@ test("registering the same implementation twice is idempotent", async () => {
     "mission.dispatch",
     "mission.experience",
     "mission.pr",
+    "mission.pr.cost",
     "mission.session",
     "mission.task",
     "mission.telemetry",

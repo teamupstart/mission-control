@@ -23,13 +23,13 @@ export function CostFilters({ view, onView, status, streams }: {
   view: CostView;
   onView: (view: CostView) => void;
   status: CostStatus | null;
-  /** Whether work streams are on. Without them, their filter names something nobody can see. */
+  /** Whether work streams are on. Without them, their filter shows only while it is set, so that it can be cleared. */
   streams: boolean;
 }): React.JSX.Element {
   const setPeriod = (period: CostPeriod): void => onView(narrow(view, period === "custom"
     ? { period, from: view.from ?? addDays(today(), -29), to: view.to ?? today() } : { period, from: undefined, to: undefined }));
-  const shown = COST_FILTERS.filter((filter) => (filter !== "workStream" || streams)
-    && ((status?.options[filter].length ?? 0) > 1 || view.filters[filter]));
+  const shown = COST_FILTERS.filter((filter) => view.filters[filter]
+    || ((status?.options[filter].length ?? 0) > 1 && (filter !== "workStream" || streams)));
   return (
     <div className="cost-filters" role="group" aria-label="Filters">
       <div className="cost-filter-row">

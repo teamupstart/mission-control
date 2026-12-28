@@ -87,9 +87,11 @@ function Headline({ read, spending, view, onView }: {
   view: CostView;
   onView: (view: CostView) => void;
 }): React.JSX.Element {
+  // The two answers arrive apart. The total waits until it covers what the figures beside it cover.
+  const spent = read.stale === spending.stale ? spending.data : null;
   return (
     <CostSection id="headline" title="Cost per merged pull request" read={read}>
-      {(data) => <HeadlineFigures data={data} spent={spending.data} view={view} onView={onView} />}
+      {(data) => <HeadlineFigures data={data} spent={spent} view={view} onView={onView} />}
     </CostSection>
   );
 }

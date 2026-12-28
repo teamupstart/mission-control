@@ -23,7 +23,9 @@ export function registerCostDashboardRoutes(
     try {
       return c.json(await reader.ask(kind, query.data, getCostDashboardConfig().sizeBands));
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+      // The cause can hold a path or a statement, so only the log gets it.
+      console.error(`[cost] could not read the ${kind}:`, error);
+      return c.json({ error: "The daemon could not read the costs. Its log says why." }, 500);
     }
   };
   app.get("/api/cost/overview", enabled, (c) => answer(c, "overview", CostQuerySchema));

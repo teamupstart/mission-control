@@ -15,7 +15,7 @@ export function CostSizeSettings({ settings }: { settings: CostDashboardSettings
         Size is the number of changed lines that count: code and tests, without documentation or the files listed here.
       </p>
       {loadError && <ReadError what="these settings" error={loadError} retry={retry} />}
-      {config && <SizeForm key={JSON.stringify(config)} config={config} save={save} />}
+      {config && <SizeForm config={config} save={save} />}
     </section>
   );
 }
@@ -30,6 +30,14 @@ export function SizeForm({ config, save }: { config: CostDashboardConfig; save: 
     sizeBands: { low: Number(low), medium: Number(medium) },
     ignoredPaths: paths.split("\n").map((path) => path.trim()).filter(Boolean),
   };
+  // New values, saved here or elsewhere, replace only the fields nobody has changed since.
+  const [shown, setShown] = useState(config);
+  if (JSON.stringify(config) !== JSON.stringify(shown)) {
+    setShown(config);
+    if (next.sizeBands.low === shown.sizeBands.low) setLow(String(config.sizeBands.low));
+    if (next.sizeBands.medium === shown.sizeBands.medium) setMedium(String(config.sizeBands.medium));
+    if (next.ignoredPaths.join("\n") === shown.ignoredPaths.join("\n")) setPaths(config.ignoredPaths.join("\n"));
+  }
   const parsed = CostDashboardConfigPatchSchema.safeParse(next);
   const problem = parsed.success ? null : parsed.error.issues[0]!;
   const problemText = problem && (problem.path[0] === "ignoredPaths"
@@ -41,7 +49,6 @@ export function SizeForm({ config, save }: { config: CostDashboardConfig; save: 
     if (!parsed.success || saving) return;
     setSaving(true);
     setError(null);
-    // A save that works replaces this form with one for the saved values.
     const failure = await save({
       ...(JSON.stringify(next.sizeBands) !== JSON.stringify(config.sizeBands) ? { sizeBands: next.sizeBands } : {}),
       ...(JSON.stringify(next.ignoredPaths) !== JSON.stringify(config.ignoredPaths) ? { ignoredPaths: next.ignoredPaths } : {}),
@@ -68,7 +75,7 @@ export function SizeForm({ config, save }: { config: CostDashboardConfig; save: 
         <textarea rows={8} spellCheck={false} value={paths} onChange={(event) => setPaths(event.target.value)} />
         <span className="cost-note"><code>dist/</code> is a folder anywhere, <code>*.lock</code> a file name anywhere, and <code>docs/old/*.svg</code> a path from the top of the repository.</span>
       </label>
-      {(problemText || error) && <p className="settings-error" role="alert">{problemText ?? `Not saved: ${error}`}</p>}
+      {(problemText || (error && changed)) && <p className="settings-error" role="alert">{problemText ?? `Not saved: ${error}`}</p>}
       <div className="cost-controls">
         <Tooltip label="Use these sizes. Lines are counted again in the background when the files change">
           <button type="submit" className="btn btn-send" disabled={!changed || !parsed.success || saving}>{saving ? "Saving…" : "Save sizes"}</button>

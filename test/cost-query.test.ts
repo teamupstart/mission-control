@@ -225,6 +225,10 @@ test("pull requests list what each one cost and why", () => {
   assert.equal(rows[0]!.url, "https://github.com/acme/widgets/pull/2");
   assert.deepEqual(prs({ order: "newest" }).rows.map((row) => row.number), [1, 3, 2]);
   assert.deepEqual(prs({ order: "size", limit: 1, offset: 1 }).rows.map((row) => row.number), [1]);
+  // An old link can ask for a page the list no longer has. It gets the last one, not an empty table.
+  assert.deepEqual([prs({ limit: 2, offset: 50 }).offset, prs({ limit: 2, offset: 50 }).rows.map((row) => row.number)], [2, [3]]);
+  assert.deepEqual([prs({ limit: 3, offset: 3 }).offset, prs({ limit: 3, offset: 3 }).rows.length], [0, 3]);
+  assert.equal(prs({ offset: 25, filters: { repository: ["acme/none"] } }).offset, 0);
   assert.deepEqual(prs({ state: "closed" }).rows.map((row) => [row.number, row.cost.usd, row.size]), [[4, 3, "unknown"]]);
 });
 

@@ -2013,6 +2013,9 @@ const UNSTARTED_WORKFLOW_REQUEST_MS = 30_000;
 const put = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal; headers?: Record<string, string> }) =>
   request<T>("PUT", path, body, options);
 const patch = (path: string, body?: unknown) => request("PATCH", path, body);
+
+/** How long saving the cost dashboard's sizes may take before its form can be used again. */
+const COST_SETTINGS_REQUEST_MS = 15_000;
 const del = (path: string) => request("DELETE", path);
 
 /** How long a batch mark-read may wait for the daemon (`markVoiceRepliesReadBatch`). */
@@ -3996,7 +3999,11 @@ export const api = {
   answerNamePrompt: (answer: NamePromptAnswer, signal: AbortSignal) =>
     put<ActionResult & Partial<UiConfigView>>("/api/ui/name-prompt", answer, { signal }),
   setCostConfig: (cfg: CostConfigPatch) => put(`/api/cost/config`, cfg),
-  setCostDashboardConfig: (patch: CostDashboardConfigPatch) => put(`/api/cost/dashboard`, patch),
+  setCostDashboardConfig: async (patch: CostDashboardConfigPatch): Promise<ActionResult> => {
+    const deadline = AbortSignal.timeout(COST_SETTINGS_REQUEST_MS);
+    const result = await put(`/api/cost/dashboard`, patch, { signal: deadline });
+    return !result.ok && deadline.aborted ? { ok: false, error: "The daemon did not answer in time." } : result;
+  },
 
   acknowledgeWhatsNew: (id: string) =>
     post<ActionResult & Partial<WhatsNewAcknowledgment>>(`/api/whats-new/${encodeURIComponent(id)}/ack`,

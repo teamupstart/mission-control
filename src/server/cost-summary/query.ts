@@ -710,7 +710,10 @@ export function costPrs(db: DatabaseSync, query: CostPrsQuery, scope: CostScope)
     size: (a, b) => (prs[b]!.lines?.code ?? -1) - (prs[a]!.lines?.code ?? -1) || newest(a, b),
     newest,
   };
-  const page = prs.map((_, index) => index).sort(orders[query.order]).slice(query.offset, query.offset + query.limit);
+  // A page past the end, from an old link or a list that has shrunk, is the last one.
+  const lastPage = Math.floor(Math.max(0, prs.length - 1) / query.limit) * query.limit;
+  const offset = query.offset < prs.length ? query.offset : lastPage;
+  const page = prs.map((_, index) => index).sort(orders[query.order]).slice(offset, offset + query.limit);
 
   // Only the page needs its detail.
   const shown = page.map((index) => prs[index]!);
@@ -727,7 +730,7 @@ export function costPrs(db: DatabaseSync, query: CostPrsQuery, scope: CostScope)
     "SELECT pr_key, url, number, title FROM cost_prs WHERE pr_key IN (SELECT value FROM json_each(?))",
     JSON.stringify(shown.map((pr) => pr.key))).map(([key, ...rest]) => [key, rest]));
   return {
-    total: prs.length, offset: query.offset,
+    total: prs.length, offset,
     rows: shown.map((pr, index): CostPrRow => {
       const { all, rounds, parts, models } = detail[index]!, [url, number, title] = said.get(pr.key)!;
       return {

@@ -63,6 +63,15 @@ test("everything is off with the flag, and Settings > Cost itself is not", async
   enable(true);
 });
 
+test("a read that fails says so without its cause, which goes to the log", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  t.mock.method(costReader, "ask", async () => { throw new Error("SQLITE_CORRUPT: /Users/someone/harness.db"); });
+  const failed = await get<{ error: string }>("/api/cost/overview");
+  assert.equal(failed.status, 500);
+  assert.equal(failed.body.error, "The daemon could not read the costs. Its log says why.");
+  assert.match(String(logged.mock.calls[0]!.arguments[1]), /SQLITE_CORRUPT/);
+});
+
 test("the routes answer from the worker, and refuse what they do not know", async () => {
   const overview = await get<CostOverview>("/api/cost/overview?period=7d");
   assert.deepEqual([overview.status, overview.body.perPr, overview.body.merged], [200, 5, 1]);

@@ -4421,6 +4421,9 @@ body {
    is no room below, clamped to the top of the window - which is the bar. Its rows are the
    only way to set or clear a backlog filter. */
 .is-desktop .bl-filter-pop,
+/* The cost dashboard's filter menus. Each opens under its button and scrolls with the page,
+   which can carry it up to the bar. */
+.is-desktop .cost-filter-menu,
 /* Foreman's recommendation sidecar. It is offset by `--topbar-h`, so today it starts below
    the bar - which is exactly the "the layout keeps it out of the rectangle" assumption the
    entries above were each added after it failed. It is a scrollable panel whose only control

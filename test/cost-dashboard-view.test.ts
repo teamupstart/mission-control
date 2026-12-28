@@ -11,6 +11,7 @@ import { COST_FILTERS, type CostAmount, type CostBreakdown, type CostOverview, t
 import { CostDashboardPage } from "../src/web/components/cost/CostDashboard.tsx";
 import { SizeForm } from "../src/web/components/cost/CostSizeSettings.tsx";
 import { axisTop } from "../src/web/components/cost/CostTrend.tsx";
+import { api } from "../src/web/lib/api.ts";
 import { costRequests, costView, costViewParams, fmtSmallUsd, parseCostView, withFilter, type CostView } from "../src/web/lib/cost-view.ts";
 import { missionRouteHash, parseMissionRoute } from "../src/web/workflows/useWorkflowRoute.ts";
 import type { CostDashboardReads, CostRead } from "../src/web/useCostDashboard.ts";
@@ -60,7 +61,7 @@ test("small amounts and axes stay readable", () => {
 });
 
 const amount = (usd: number | null, rest: Partial<CostAmount> = {}): CostAmount => ({ usd, estimated: 0, unpriced: 0, ...rest });
-const answered = <T,>(data: T | null, rest: Partial<CostRead<T>> = {}): CostRead<T> => ({ data, error: null, loading: false, retry: () => {}, ...rest });
+const answered = <T,>(data: T | null, rest: Partial<CostRead<T>> = {}): CostRead<T> => ({ data, stale: false, error: null, loading: false, retry: () => {}, ...rest });
 const status: CostStatus = {
   generation: 1, waiting: 0, sealedBefore: "", sizes: { known: 1, waiting: 1 }, firstDay: "2026-01-05", history: { done: true, progress: 1 }, names: {},
   options: Object.fromEntries(COST_FILTERS.map((filter) => [filter, ["one", "two"]])) as CostStatus["options"],
@@ -86,6 +87,16 @@ test("the headline says in words what its marks mean", () => {
   assert.match(markup, /≈ marks one/);
 });
 
+test("the total spent is shown only beside figures for the same view", () => {
+  const spending: CostSpending = { total: amount(30), lines: [], reviews: { judges: [], workflows: [] }, names: {},
+    quality: { charges: 1, unpriced: 0, unpricedModels: [], unlinkedShare: 0, estimatedShare: 0 } };
+  const shown = (headline: boolean, total: boolean) => text(page({ overview: answered(overview, { stale: headline }), spending: answered(spending, { stale: total }) }));
+  assert.match(shown(false, false), /Spent in the period \$30\.00/);
+  assert.doesNotMatch(shown(false, true), /Spent in the period/);
+  assert.doesNotMatch(shown(true, false), /Spent in the period/);
+  assert.match(shown(true, true), /Spent in the period \$30\.00/, "both are the last view's, and marked as old");
+});
+
 test("every state has its own words", () => {
   assert.match(page({ status: answered({ ...status, firstDay: null }) }), /No charges yet/);
   const filling = page({ status: answered({ ...status, firstDay: null, history: { done: false, progress: 0.42 } }) });
@@ -107,8 +118,9 @@ test("the size form comes after the figures above it, so a link to it stays in p
   assert.match(page({ status: answered({ ...status, firstDay: null }) }), /cost\/size-bands/);
 });
 
-test("work streams are offered only while they are on", () => {
+test("work streams are offered only while they are on, or while one is still chosen", () => {
   assert.doesNotMatch(page(), /Work stream/);
+  assert.match(text(page({}, costView({ filters: { workStream: ["one"] } }))), /Work stream: one/);
   assert.match(page({}, costView(), true), /Work stream/);
 });
 
@@ -118,4 +130,10 @@ test("the size form names what is wrong before anything is saved", () => {
   assert.doesNotMatch(form({ low: 300, medium: 1200 }), /role="alert"/);
   assert.match(form({ low: 1200, medium: 300 }), /role="alert"/);
   assert.match(form({ low: 0, medium: 300 }), /whole number of lines/);
+});
+
+test("a save that is never answered ends, and says why", async (t) => {
+  t.mock.method(AbortSignal, "timeout", () => AbortSignal.abort(new DOMException("signal timed out", "TimeoutError")));
+  t.mock.method(globalThis, "fetch", async (_path: string, init: RequestInit) => { init.signal!.throwIfAborted(); return new Response("{}"); });
+  assert.deepEqual(await api.setCostDashboardConfig({ ignoredPaths: [] }), { ok: false, error: "The daemon did not answer in time." });
 });

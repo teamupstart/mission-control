@@ -215,6 +215,50 @@ test("a part is a filter only where it narrows the breakdown", async ({ dashboar
   await expect(page.getByRole("checkbox", { name: "Coding" })).not.toBeChecked();
 });
 
+test("a slow answer never mixes two views, and never takes back what was typed", async ({ dashboard: page, daemon }) => {
+  await setFlag(daemon, "cost-dashboard", true);
+  await seed(daemon);
+  // A page past the end, from an old link, is the last one there is.
+  await open(page, daemon, "?offset=50");
+  await expect(table(page, "Pull requests").getByRole("row", { name: /Add the checkout form/ })).toBeVisible();
+
+  // The total for the last period is not shown beside this period's figures.
+  const headline = section(page, "Cost per merged pull request");
+  const total = headline.getByText("Spent in the period");
+  await expect(total).toBeVisible();
+  let answer = (): void => {};
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route("**/api/cost/spending*", async (route) => { await held; await route.continue(); });
+  await page.getByRole("combobox", { name: "Period" }).selectOption("7d");
+  await expect(figure(headline, "$1.00")).toBeVisible();
+  await expect(total).toHaveCount(0);
+  answer();
+  await expect(total).toBeVisible();
+
+  // Typing goes on while a save is on its way. What was saved arrives, and the newer number stays.
+  const sizes = section(page, "Pull request sizes");
+  const low = sizes.getByRole("spinbutton", { name: "Low, up to" }), medium = sizes.getByRole("spinbutton", { name: "Medium, up to" });
+  let save = (): void => {};
+  const sent = new Promise<void>((resolve) => { save = resolve; });
+  await page.route("**/api/cost/dashboard", async (route) => {
+    if (route.request().method() === "PUT") await sent;
+    await route.continue();
+  });
+  await low.fill("150");
+  await sizes.getByRole("button", { name: "Save sizes" }).click();
+  await expect(sizes.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await medium.fill("2500");
+  const reread = page.waitForResponse((response) => response.url().endsWith("/api/cost/dashboard") && response.request().method() === "GET");
+  save();
+  expect((await (await reread).json()).sizeBands).toEqual({ low: 150, medium: 1200 });
+  await expect(sizes.getByRole("button", { name: "Save sizes" })).toBeEnabled();
+  await expect(medium).toHaveValue("2500");
+  await sizes.getByRole("button", { name: "Save sizes" }).click();
+  await expect(sizes.getByRole("button", { name: "Save sizes" })).toBeDisabled();
+  await expect(low).toHaveValue("150");
+  await expect(medium).toHaveValue("2500");
+});
+
 test("a link or a search opens the tab that holds the setting, and flashes it", async ({ dashboard: page, daemon }) => {
   await setFlag(daemon, "cost-dashboard", true);
   await seed(daemon);

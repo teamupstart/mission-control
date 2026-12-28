@@ -9,6 +9,8 @@ import { useSettingsConfigRevision } from "./lib/settings-config-refresh.ts";
 export interface CostRead<T> {
   /** The last answer, which stays on screen while the next one loads. */
   data: T | null;
+  /** Whether that answer is to an earlier question, such as another period. */
+  stale: boolean;
   /** Why the newest read failed, or null. */
   error: string | null;
   loading: boolean;
@@ -17,7 +19,7 @@ export interface CostRead<T> {
 
 /** Read `path` now, and again whenever it or `revision` changes. Null waits. */
 function useCostRead<T>(path: string | null, revision: string | number): CostRead<T> {
-  const [state, setState] = useState<{ data: T | null; error: string | null; answered: string }>({ data: null, error: null, answered: "" });
+  const [state, setState] = useState<{ data: T | null; about: string | null; error: string | null; answered: string }>({ data: null, about: null, error: null, answered: "" });
   const [attempt, setAttempt] = useState(0);
   const request = `${path} ${revision} ${attempt}`;
   useEffect(() => {
@@ -25,12 +27,15 @@ function useCostRead<T>(path: string | null, revision: string | number): CostRea
     const abort = new AbortController();
     void fetchCostRead<T>(path, abort.signal).then((result) => {
       if (abort.signal.aborted) return;
-      setState((before) => ({ data: result.ok ? result.value : before.data, error: result.ok ? null : result.error, answered: request }));
+      setState((before) => result.ok
+        ? { data: result.value, about: path, error: null, answered: request }
+        : { ...before, error: result.error, answered: request });
     });
     return () => abort.abort();
   }, [path, request]);
   const retry = useCallback(() => setAttempt((count) => count + 1), []);
-  return { data: state.data, error: state.answered === request ? state.error : null, loading: state.answered !== request, retry };
+  const answered = state.answered === request;
+  return { data: state.data, stale: state.data !== null && state.about !== path, error: answered ? state.error : null, loading: !answered, retry };
 }
 
 const POLL_MS = 60_000;
@@ -103,9 +108,9 @@ export function useCostDashboardSettings(): CostDashboardSettings {
   }, []);
   const save = useCallback(async (patch: CostDashboardConfigPatch): Promise<string | null> => {
     const result = await api.setCostDashboardConfig(patch);
-    if (!result.ok) return result.error ?? "The daemon refused the change.";
+    // Read it back even after a failure: a save that timed out may still have worked.
     if (alive.current) setSaves((count) => count + 1);
-    return null;
+    return result.ok ? null : result.error ?? "The daemon refused the change.";
   }, []);
   return { config: read.data, revision, loadError: read.error, retry: read.retry, save };
 }

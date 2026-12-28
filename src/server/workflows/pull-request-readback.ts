@@ -7,7 +7,7 @@ interface PullRequestReadbackObservation { headOid: string; state: PrSnapshot["s
 export type PullRequestReadbackResult =
   | (PullRequestReadbackObservation & { kind: "verified"; observedAt: number; headTreeOid?: string })
   | { kind: "unavailable"; detail: string }
-  | { kind: "failed"; detail: string; observation?: PullRequestReadbackObservation };
+  | { kind: "failed"; detail: string; contentMismatch?: boolean; observation?: PullRequestReadbackObservation };
 
 const unavailable: PullRequestReadbackResult = {
   kind: "unavailable",
@@ -59,15 +59,18 @@ export async function readPullRequestPublication(
   const movedHead = source.head !== pr.headSha;
   const treePending = movedHead && pr.headTreeOid === undefined && typeof reviewedTree === "string"
     && FULL_SHA.test(pr.headSha);
-  if (!publicationRepositoryMatches(source.repository, pr) || (movedHead && !treePending && !publicationTreeMatches(pr, reviewedTree))) {
+  if (!publicationRepositoryMatches(source.repository, pr) || (movedHead && !reviewedTree)) {
     return failed("GitHub could not confirm the reviewed repository and head of the pull request.");
   }
   if (!publicationBaseMatches(base, pr.baseRefName, pr.defaultBranch)) {
     return failed("GitHub could not confirm the intended base of the reviewed pull request.");
   }
   if (treePending) return unavailable;
+  if (movedHead && !publicationTreeMatches(pr, reviewedTree)) {
+    return { ...failed("GitHub could not confirm the reviewed repository and head of the pull request."), contentMismatch: true };
+  }
   if (reviewedTree && pr.headTreeOid && pr.headTreeOid !== reviewedTree) {
-    return failed("The published pull request tree differs from the reviewed content.");
+    return { ...failed("The published pull request tree differs from the reviewed content."), contentMismatch: true };
   }
   return { kind: "verified", ...observation, observedAt, headTreeOid: pr.headTreeOid };
 }

@@ -650,7 +650,7 @@ function SessionActionCard({
                 : warnings.length > 0
                 ? "The pull request was opened and the workflow continued with a warning."
                 : verifiedShipping
-                ? "The pull request was verified open at the captured commit, its content matched the prior review, and the workflow reached End."
+                ? "Mission Control verified that the pull request published the reviewed content. The workflow reached End."
                 : "The turn finished, and the fresh evidence the stages below it review was captured."
               : attemptStateLabel(attempt.state)}
       </p>

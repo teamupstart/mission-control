@@ -114,11 +114,12 @@ test("the resident editor lays its sections out as a card grid with a live board
   await model.selectOption({ index: 1 });
   const chosen = await model.inputValue();
   expect(chosen).not.toBe("");
-  await expect(preview).toContainText(`Claude Code · ${chosen}`);
+  const expectedPreview = chosen === "fable" ? "Fable (latest)" : chosen;
+  await expect(preview).toContainText(`Claude Code · ${expectedPreview}`);
   const harness = editor.getByRole("combobox", { name: "Harness" });
   await harness.selectOption("codex");
   await expect(preview).toContainText("Codex · harness default");
-  await expect(preview).not.toContainText(chosen);
+  await expect(preview).not.toContainText(expectedPreview);
   await harness.selectOption("claude");
   await expect(preview).toContainText("Claude Code · harness default");
   await editor.getByLabel("Name").fill("Fleet Watch");

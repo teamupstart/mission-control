@@ -72,3 +72,33 @@ test("a schema 185 database gains the context table and effort columns, and keep
   assert.equal(db.usageCursorFor("source").effort, "low", "the turn's effort survives a restart mid-turn");
   assert.equal(reopened.prepare("SELECT task_id FROM spend_context WHERE run_id = 'after'").get()?.task_id, "task");
 });
+
+// Pruning names an index the fleet totals create. Without it, every sweep would throw.
+for (const [origin, regress] of [
+  ["a fresh database", ""],
+  ["an upgraded schema 185 database", "DROP TABLE spend_context; PRAGMA user_version = 185;"],
+  ["an upgraded schema 166 database that never had the index",
+    `DROP TABLE spend_context;
+     DROP TRIGGER fleet_run_insert; DROP TRIGGER fleet_run_delete;
+     DROP TRIGGER fleet_run_update_old; DROP TRIGGER fleet_run_update_new;
+     DROP INDEX idx_automation_run_latest; PRAGMA user_version = 166;`],
+] as const) {
+  test(`${origin} prunes a run one row at a time and drops its context with the last`, async () => {
+    db.openDb().exec(`DELETE FROM usage_ledger; DELETE FROM spend_context; ${regress}`);
+    db.closeDb();
+    const opened = db.openDb();
+    assert.ok(opened.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'idx_automation_run_latest'").get());
+    for (const ts of [1_000, 2_000, 3_000]) {
+      db.recordAutomationUsage({
+        role: "job:goal", agent: "codex", runId: "split", ts, models: [{ ...model, modelId: `model-${ts}` }], context: { job: "goal" },
+      });
+    }
+    const left = () => ["usage_ledger", "spend_context"].map((table) =>
+      opened.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()!.count);
+    assert.deepEqual(left(), [3, 1]);
+    for (const [cutoff, expected] of [[1_001, [2, 1]], [2_001, [1, 1]], [3_001, [0, 0]]] as const) {
+      assert.equal(await db.pruneUsageLedger(cutoff), 1);
+      assert.deepEqual(left(), expected);
+    }
+  });
+}

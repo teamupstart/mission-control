@@ -4,7 +4,8 @@ import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import type { LocalInspectorFinding } from "../src/shared/inspector-review.ts";
 import {
-  INSPECTOR_UNIT_LONG_CONTEXT_QUERY_BYTES, REPOSITORY_DEFAULT_BUDGETS, RepositoryQueryAuditMetadataSchema,
+  INSPECTOR_UNIT_LONG_CONTEXT_QUERY_BYTES, INSPECTOR_UNIT_QUERY_BYTES, REPOSITORY_DEFAULT_BUDGETS,
+  RepositoryQueryAuditMetadataSchema,
 } from "../src/shared/repository-access.ts";
 import { readPriorLocations, verifyInspectorUnit } from "../src/server/workflows/local-inspector-evidence.ts";
 import { fixture, signal } from "./helpers/repository-artifact-fixture.ts";
@@ -42,9 +43,9 @@ async function priorReview(t: TestContext, text: string) {
   };
 }
 
-test("prior reads reserve the last MCP call and never prove an overflow location", async t => {
+test("prior reads reserve half the MCP calls and never prove an overflow location", async t => {
   const review = await priorReview(t, "fixed();\n");
-  const limit = REPOSITORY_DEFAULT_BUDGETS.attemptCalls - 1;
+  const limit = REPOSITORY_DEFAULT_BUDGETS.attemptCalls / 2;
   const prior = Array.from({ length: limit }, (_, i) => finding("deleted-" + i, 1, "removed-" + i + ".ts"));
   prior.push(finding("overflow", 1));
   const { rows, audits, resolve } = await review(prior);
@@ -56,6 +57,15 @@ test("prior reads reserve the last MCP call and never prove an overflow location
   assert.equal(resolve(last.fingerprint, last.operationId!).resolutions[0]!.range, "absence");
   assert.throws(() => resolve("overflow", last.operationId!), { code: "resolution" });
   assert.equal((await review(prior, 8192, Date.now() - 1)).audits.length, 0);
+});
+
+test("prior reads leave at least half the normal query bytes for reviewer lookups", async t => {
+  const review = await priorReview(t, ("x".repeat(1500) + "\n").repeat(15));
+  const prior = Array.from({ length: 15 }, (_, i) => finding("row-" + i, i + 1));
+  const { remaining, rows, audits } = await review(prior, INSPECTOR_UNIT_QUERY_BYTES);
+  assert.ok(rows.length > 0 && rows.length < prior.length);
+  assert.ok(remaining >= INSPECTOR_UNIT_QUERY_BYTES / 2);
+  assert.ok(audits.reduce((sum, read) => sum + read.bytes, 0) <= INSPECTOR_UNIT_QUERY_BYTES / 2);
 });
 
 test("prior reads stop at the byte reserve without granting proof for later lines", async t => {

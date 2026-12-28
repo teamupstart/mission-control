@@ -27,15 +27,15 @@ export function safeText(raw: string) {
   return raw;
 }
 
-// Spend the first part of the unit's tool allowance on exact locations,
-// leaving room for the reviewer's own MCP lookup. Never read the live checkout.
+// Reserve at least half of both limits for the reviewer's own investigation.
+// Actual usage, including the rendered rows, determines what remains for MCP.
 export async function readPriorLocations(lease: RepositoryViewLease, call: string,
   prior: readonly LocalInspectorFinding[], queryBytes: number, deadline: number, signal: AbortSignal) {
   const git = await locateExecutable("git");
   if (!git) throw new ReviewGap("workload");
   const audits: Audit[] = [];
-  const attemptCalls = REPOSITORY_DEFAULT_BUDGETS.attemptCalls - 1;
-  const attemptBytes = queryBytes - 4096;
+  const attemptCalls = Math.floor(REPOSITORY_DEFAULT_BUDGETS.attemptCalls / 2);
+  const attemptBytes = Math.floor(queryBytes / 2);
   const reader = createRepositoryReader({
     view: lease.descriptor, objectDirectory: lease.objectDirectory, gitBinary: git.path,
     workloadId: call, attemptId: lease.identity.attemptId, signal, requireUnredactedLines: true,

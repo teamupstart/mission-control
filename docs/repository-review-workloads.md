@@ -857,7 +857,8 @@ counts or the number of matches for a module name.
   absence verification. The daemon stores those queries and handles with the
   workload before sharing scrubbed results. They precede the sealed MCP journal
   in the receipt's audit digest. The reads and rendered evidence draw on the
-  unit's tool allowance, reserving at least one call and 4 KiB for MCP.
+  unit's tool allowance, reserving at least half the calls and half the
+  query bytes for the reviewer's own MCP lookups.
   Missing, denied, redacted and over-budget lines provide no closure proof.
   If escaping a line makes it too large for the prompt, the lookup still
   counts against the budget and the audit retains no citable handle.
@@ -865,6 +866,7 @@ counts or the number of matches for a module name.
   successful direct worktree read in this call. The line handle must cover the
   earlier line on the exact path. For a file-level issue any line on that path
   qualifies. For an absent file only the exact absence operation ID qualifies.
+  A line past the end of a shorter file does not prove the file is absent.
   A search hit, a diff, a byte handle or a previous call's ID cannot close it.
   Omitted findings carry forward even when the pre-read succeeded.
 - Large reviews pass immediate assessments and summaries to the next reviewer.

@@ -9092,8 +9092,7 @@ a.wt-inbox-pr:hover {
   font-size: 12px;
 }
 /* A borderless button that starts a line keeps its label on the text above it. */
-.wt-case-actions > .btn-ghost:first-child,
-.workflow-footer > .btn-ghost:first-child {
+.wt-case-actions > .btn-ghost:first-child {
   margin-left: -11px;
 }
 .wt-list-foot {
@@ -54109,6 +54108,43 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   width: 64px;
   padding: 5px 8px;
 }
+/* Every action the card offers. The two groups share a line while they fit; when they do not, the
+   second drops below whole, so a button never strays from its group. */
+.workflow-actions,
+.workflow-actions-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.workflow-actions {
+  gap: 8px 18px;
+  margin-top: 10px;
+}
+.workflow-actions-group:empty {
+  display: none;
+}
+.workflow-actions .btn {
+  display: inline-flex;
+  gap: 6px;
+  max-inline-size: 100%;
+  white-space: normal;
+}
+.workflow-actions .btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+.workflow-actions .btn-primary .kb-hint {
+  color: inherit;
+  border-color: color-mix(in srgb, currentColor 35%, transparent);
+}
+.workflow-move-cost {
+  color: var(--muted);
+}
+.workflow-move-cost strong {
+  color: var(--fg);
+}
 .workflow-stop-head {
   display: flex;
   flex-wrap: wrap;
@@ -54288,14 +54324,6 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.workflow-findings .btn {
-  max-inline-size: 100%;
-  white-space: normal;
-}
-.workflow-findings .btn[aria-disabled="true"] {
-  opacity: 0.5;
-  cursor: default;
-}
 .workflow-fold > summary {
   display: flex;
   flex-wrap: wrap;
@@ -54316,9 +54344,4 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 }
 .workflow-fold li {
   margin: 6px 0 0 18px;
-}
-.workflow-footer {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }

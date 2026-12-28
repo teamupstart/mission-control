@@ -335,6 +335,8 @@ test("Cancel and open PR sends only requestId and archives this binding", async 
   await mark(page, 1).click();
   const cancel = card(page).getByRole("button", { name: "Cancel and open PR" });
   await expect(cancel).toBeVisible({ timeout: 45_000 });
+  await expect(card(page).getByRole("group", { name: "Why this run stopped" }))
+    .toContainText("Cancel and open PR: Ends workflow review and hands publication to the session.");
   await capture(page, "cancel");
   const response = page.waitForResponse(r => r.url().endsWith(`/api/workflow-runs/${runId}/cancel-and-publish`));
   await cancel.click();
@@ -697,7 +699,7 @@ test("stage ledger keeps the adverse judge verdict and refuses a previously offe
   await expect(progress).toContainText(/Never satisfied.*Changes requested/s);
   await expect(card(page).getByRole("button", { name: /Skip|Start next round/ })).toHaveCount(0);
   await page.keyboard.press("Meta+Enter");
-  await card(page).getByRole("button", { name: "More", exact: true }).click();
+  await expect(card(page).getByRole("button", { name: "More", exact: true })).toHaveCount(0);
   await expect(card(page).getByRole("button", { name: "Remind me later" })).toBeVisible();
   await expect(card(page).getByRole("button", { name: /^Cancel/ })).toBeVisible();
   const headless = await headlessRun(daemon, runId);
@@ -815,19 +817,36 @@ for (const width of [1152, 390]) {
     await expect(progress).toContainText("Changes requested");
     const start = card(page).getByRole("button", { name: "Start next round", exact: true });
     const open = card(page).getByRole("button", { name: "Open run", exact: true });
-    await expect(start).toHaveText("Start next round");
+    await expect(start).toHaveText(/^Start next round\s*⌘↵$/);
     await expect(start).toHaveAccessibleDescription("Submit the current checkout for the next review round");
     await expect(start).toHaveAttribute("aria-keyshortcuts", "Meta+Enter Control+Enter");
     await expect(card(page).locator(".btn-primary")).toHaveCount(1);
-    // The stop and the move that clears it come first, the stages after it, Open run last.
+    // Every action shares one area in the stop panel, the default first, with the stages below it.
     const stop = card(page).getByRole("group", { name: "Why this run stopped" });
     await expect(stop.getByRole("button", { name: "Start next round", exact: true })).toBeVisible();
     await expect(stop).toContainText("Your turn");
-    const [stopBox, startBox, progressBox, openBox] = await Promise.all(
-      [stop, start, progress, open].map(target => target.boundingBox()));
-    expect(startBox!.x + startBox!.width).toBeLessThanOrEqual(stopBox!.x + stopBox!.width);
+    const actions = stop.getByRole("group", { name: "Workflow actions" });
+    await expect(actions.getByRole("button")).toHaveText([
+      /^Start next round/, "Preview fresh evidence", "Continue", "Tell it to push", /^Cancel/,
+      "Open run", /^Remind me later/, "Dismiss",
+    ]);
+    await expect(card(page).getByRole("button")).toHaveCount(8);
+    const [stopBox, progressBox, ...buttonBoxes] = await Promise.all(
+      [stop, progress, ...await actions.getByRole("button").all()].map(target => target.boundingBox()));
     expect(stopBox!.y + stopBox!.height).toBeLessThanOrEqual(progressBox!.y);
-    expect(progressBox!.y).toBeLessThan(openBox!.y);
+    for (const box of buttonBoxes) {
+      expect(box!.x).toBeGreaterThanOrEqual(stopBox!.x);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(stopBox!.x + stopBox!.width);
+      expect(box!.y + box!.height).toBeLessThanOrEqual(stopBox!.y + stopBox!.height);
+    }
+    await capture(page, width === 390 ? "ledger-390-existing-exclusion" : "ledger-1152");
+    // Remind me later opens its times under the row, inside the same panel.
+    const later = actions.getByRole("button", { name: "Remind me later" });
+    await later.click();
+    await expect(stop.getByRole("group", { name: "Remind me later" }).getByRole("button").first()).toBeVisible();
+    await expect(later).toHaveAttribute("aria-expanded", "true");
+    await later.click();
+    await expect(stop.getByRole("group", { name: "Remind me later" })).toHaveCount(0);
     await expect(start).toBeInViewport();
     await expect(open).toBeInViewport();
     await expect(progress.getByRole("listitem").and(progress.locator('[aria-current="step"]'))).toHaveCount(1);
@@ -838,7 +857,6 @@ for (const width of [1152, 390]) {
     if (exclusions.length > 0) {
       await expect(card(page)).toContainText("Disabled for this run: Command · build.");
     }
-    await capture(page, width === 390 ? "ledger-390-existing-exclusion" : "ledger-1152");
 
     const path = `/api/workflow-runs/${runId}/resubmit`;
     const posts: string[] = [];
@@ -995,11 +1013,13 @@ test("one scoped exception grants the disclosed round, preserves the sibling and
   const alertBaseline = await workflowAlerts();
   await mark(page, 1).click();
   const ledger = card(page).getByRole("region", { name: "Stage progress" });
-  const skip = ledger.getByRole("button", { name: /^Skip .*build.* and rerun$/i });
+  const stop = card(page).getByRole("group", { name: "Why this run stopped" });
+  const skip = stop.getByRole("button", { name: /^Skip .*build.* and rerun$/i });
   await expect(skip).toBeVisible();
   await expect(skip).toHaveAccessibleDescription("Queue the disclosed rerun and skip this member for the rest of the run");
-  await expect(ledger).toContainText("Starts round 3 and grants one repair round");
-  await expect(ledger).toContainText("Reduced coverage");
+  await expect(ledger.getByRole("button")).toHaveCount(0);
+  await expect(stop).toContainText("Starts round 3 and grants one repair round");
+  await expect(stop).toContainText("Reduced coverage");
   const session = (await api<Session[]>(daemon, "/api/sessions")).find(candidate => candidate.id === sessionId)!;
   const client = await connect(daemon, session);
   try {
@@ -1011,7 +1031,7 @@ test("one scoped exception grants the disclosed round, preserves the sibling and
     };
     const described = read.attentionMoves.find(move => move.id === "skip-stage:build")!;
     expect(described).toMatchObject({ label: await skip.textContent(), request: null, mode: "dashboard-only" });
-    await expect(ledger).toContainText(described.explanation!);
+    await expect(stop).toContainText(described.explanation!);
     const member = read.stageLedger?.stages.flatMap(stage => stage.members).find(row => row.nodeId === "build");
     expect(member?.failure?.reason).toBe("timeout");
     await expect(ledger).toContainText(member!.failure!.description);

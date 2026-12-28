@@ -5,7 +5,6 @@ import { WORKFLOW_LEDGER_EVIDENCE_LABELS, type WorkflowLedgerMember, type Workfl
 import { Icon } from "./Icon.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
-export type LedgerActions = { moves: WorkflowAttentionMove[]; disabled: boolean; execute: (move: WorkflowAttentionMove) => void };
 type Tone = WorkflowLedgerMember["tone"];
 type Placed = { member: WorkflowLedgerMember; stage: string | null };
 
@@ -26,7 +25,7 @@ export function stageTone(members: readonly Pick<WorkflowLedgerMember, "tone">[]
 }
 
 /** A member the operator reads in full: it failed, or the run offers to skip it. */
-function Finding({ member, stage, skip, actions }: Placed & { skip: WorkflowAttentionMove | undefined; actions: LedgerActions }) {
+function Finding({ member, stage }: Placed) {
   const { failure } = member;
   return <li>
     <div className="workflow-finding-head">
@@ -62,13 +61,6 @@ function Finding({ member, stage, skip, actions }: Placed & { skip: WorkflowAtte
         {failure.artifacts.length === 0 && member.slot && <p>Retained command output unavailable.</p>}
       </details>
     </div>}
-    {skip && <div>
-      <p>{skip.explanation}</p>
-      <Tooltip label="Queue the disclosed rerun and skip this member for the rest of the run">
-        <button type="button" className="btn" aria-disabled={actions.disabled}
-          onClick={() => actions.execute(skip)}>{skip.label}</button>
-      </Tooltip>
-    </div>}
   </li>;
 }
 
@@ -90,16 +82,16 @@ function Fold({ tone, rows }: { tone: Tone; rows: Placed[] }) {
 }
 
 /** The run's stages as one bar, then what failed in full, then everything else folded. */
-export function StageLedger({ ledger, actions, budget, finalGate }: {
-  ledger: WorkflowStageLedger; actions: LedgerActions; budget: ReactNode; finalGate?: ReactNode;
+export function StageLedger({ ledger, skips, budget, finalGate }: {
+  ledger: WorkflowStageLedger; skips: readonly WorkflowAttentionMove[]; budget: ReactNode; finalGate?: ReactNode;
 }) {
   const { progress, stages, unplaced } = ledger;
   const placed: Placed[] = [
     ...stages.flatMap(stage => stage.members.map(member => ({ member, stage: stage.name }))),
     ...unplaced.map(member => ({ member, stage: null })),
   ];
-  const skipFor = (member: WorkflowLedgerMember) => actions.moves.find(move => move.skipStage?.nodeId === member.nodeId);
-  const findings = placed.filter(({ member }) => member.failure || skipFor(member));
+  const skippable = (member: WorkflowLedgerMember) => skips.some(move => move.skipStage?.nodeId === member.nodeId);
+  const findings = placed.filter(({ member }) => member.failure || skippable(member));
   const rest = placed.filter(row => !findings.includes(row));
   return <section className="workflow-ledger" aria-label="Stage progress">
     <div className="workflow-progress-line">
@@ -116,7 +108,7 @@ export function StageLedger({ ledger, actions, budget, finalGate }: {
     </ol>}
     {finalGate}
     {findings.length > 0 && <ul className="workflow-findings">{findings.map((row, index) =>
-      <Finding key={row.member.nodeId ?? index} {...row} skip={skipFor(row.member)} actions={actions} />)}</ul>}
+      <Finding key={row.member.nodeId ?? index} {...row} />)}</ul>}
     {ledger.skipUnavailable && <p>Skip unavailable · {ledger.skipUnavailable}</p>}
     {FOLDED_TONES.map(tone => {
       const rows = rest.filter(({ member }) => member.tone === tone);

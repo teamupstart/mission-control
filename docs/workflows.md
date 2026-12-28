@@ -3606,7 +3606,7 @@ revision rechecked by the daemon.
 In Library, **Optional after execution error** marks a Command or Persona
 as optional for recovery. Publishing freezes that choice on the workflow version. When the
 current attempt records an eligible command timeout or judge provider error, the Inbox offers **Skip … and
-rerun** on that member. One click reserves the disclosed round, grants it if needed, and applies
+rerun** beside the card's other actions, and says above them what the skip costs. One click reserves the disclosed round, grants it if needed, and applies
 the exclusion to this run's repository for its remaining rounds. Required members, failing
 assertions and adverse judge verdicts still need repair. Administrative node controls in Runs
 can re-enable a member for future attempts.

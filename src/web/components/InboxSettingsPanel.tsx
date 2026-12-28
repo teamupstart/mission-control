@@ -1,6 +1,6 @@
 import { useContext, useRef, useState } from "react";
 import { ListChecks, Mail, MessageSquareText, Workflow, type LucideIcon } from "lucide-react";
-import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, REPORT_BRIEFS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "@shared/inbox/categories.ts";
 import { AUTOMATIC_SUMMARIES_DISCLOSURE } from "@shared/inbox/automatic-summaries.ts";
@@ -33,6 +33,12 @@ import { Tooltip } from "./Tooltip.tsx";
 const WRITTEN_DETAIL_DESCRIPTIONS: Record<InboxWrittenDetail, string> = {
   concise: "Show an outcome and next step in up to two short sentences, with caveats and links kept visible. New sessions target two sentences plus indispensable evidence in Reports.",
   detailed: "Show context, evidence, and changed outcomes in up to five sentences, with caveats and links kept visible. New sessions add methods, findings, limits, and verification in Reports.",
+};
+
+/** The same two choices while `report-briefs` is on, when no Report or single Reply is shortened. */
+const BRIEFS_WRITTEN_DETAIL_DESCRIPTIONS: Record<InboxWrittenDetail, string> = {
+  concise: "Shorter list rows and conversation summaries. New sessions target two sentences plus indispensable evidence in Reports.",
+  detailed: "Longer list rows and conversation summaries. New sessions add methods, findings, limits, and verification in Reports.",
 };
 
 const SECTION_ICONS: Record<InboxSettingsSectionId, LucideIcon> = {
@@ -222,6 +228,7 @@ export function InboxSettingsPanel({
   );
 
   const focusedInbox = resolveFeatureFlag(FOCUSED_INBOX_FLAG_ID, flags);
+  const reportBriefs = resolveFeatureFlag(REPORT_BRIEFS_FLAG_ID, flags);
   const workflowAlerts = resolveFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID, flags)
     && <WorkflowAlertsControl error={workflowAlertsError} setError={setWorkflowAlertsError} />;
   const workflowThreshold = (
@@ -306,8 +313,10 @@ export function InboxSettingsPanel({
         <div>
           <h4 id="inbox-written-detail-heading">Written detail</h4>
           <p className="settings-hint">
-            Applies immediately to Inbox previews for Replies and Reports, and to new sessions&apos;
-            Report writing guidance. Running sessions keep their Report guidance. Ordinary
+            {reportBriefs
+              ? "Applies immediately to list rows and grouped conversation summaries, and to new sessions' Report writing guidance. Reports open on the agent's brief, and replies and older reports show as written, whichever you choose. "
+              : "Applies immediately to Inbox previews for Replies and Reports, and to new sessions' Report writing guidance. "}
+            Running sessions keep their Report guidance. Ordinary
             conversation answers and spoken answer length stay independent.
           </p>
         </div>
@@ -317,9 +326,10 @@ export function InboxSettingsPanel({
           const selected = writtenDetail === option;
           const inputId = `inbox-written-detail-${option}`;
           const descId = `${inputId}-desc`;
+          const description = (reportBriefs ? BRIEFS_WRITTEN_DETAIL_DESCRIPTIONS : WRITTEN_DETAIL_DESCRIPTIONS)[option];
           return (
             <label key={option} htmlFor={inputId} className={`inbox-detail-option${selected ? " is-selected" : ""}`}>
-              <Tooltip label={WRITTEN_DETAIL_DESCRIPTIONS[option]}>
+              <Tooltip label={description}>
                 <input
                   id={inputId}
                   type="radio"
@@ -333,7 +343,7 @@ export function InboxSettingsPanel({
               </Tooltip>
               <span className="settings-toggle-text">
                 <span className="settings-toggle-label">{INBOX_WRITTEN_DETAIL_LABELS[option]}</span>
-                <span className="settings-toggle-desc" id={descId}>{WRITTEN_DETAIL_DESCRIPTIONS[option]}</span>
+                <span className="settings-toggle-desc" id={descId}>{description}</span>
               </span>
             </label>
           );

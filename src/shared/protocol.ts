@@ -87,7 +87,8 @@ import { COPILOT_CONSOLE_DEFAULTS, CopilotConsoleConfigPatchSchema, CopilotConso
 import { SpokenNameSchema } from "./voice-names.ts";
 import { RequestIdSchema } from "./voice-direct-answers.ts";
 import { VOICE_REPLY_SNAPSHOT_TOKEN_RE } from "./voice-replies.ts";
-import { REPORT_GUIDANCE_LIMIT, REPORT_ID_PATTERN, REPORT_LIMITS, REPORT_READ_ALL_BATCH } from "./reports.ts";
+import { REPORT_BRIEF_LIMITS, REPORT_GUIDANCE_LIMIT, REPORT_ID_PATTERN, REPORT_LIMITS, REPORT_READ_ALL_BATCH } from "./reports.ts";
+import { plainLinkText } from "./inbox-links.ts";
 import {
   type StandingInstructionsDelivery,
   STANDING_INSTRUCTIONS_MAX_KEY_LENGTH,
@@ -1339,6 +1340,26 @@ export const McpClearBlockerSchema = z.object({
 
 // ---- agent reports ----
 
+/** One line of a brief: whitespace collapses, and only the text the operator reads is counted. */
+const reportBriefLine = (max: number) => z.string().max(REPORT_BRIEF_LIMITS.raw).transform(oneLine)
+  .refine((text) => plainLinkText(text).length <= max, {
+    message: `must be at most ${max} characters, counting a link as its label`,
+  });
+
+/**
+ * A report's brief, as the agent sends it. `needsYou` is required so the agent has to answer it;
+ * empty means nothing is needed. Shared by the tool and the daemon, which stores blanks as null.
+ */
+export const ReportBriefSchema = z.object({
+  outcome: reportBriefLine(REPORT_BRIEF_LIMITS.outcome)
+    .refine((text) => text.length > 0, { message: "say what happened" })
+    .describe(`What happened or what you found, in one or two plain sentences (${REPORT_BRIEF_LIMITS.outcome} characters)`),
+  needsYou: reportBriefLine(REPORT_BRIEF_LIMITS.needsYou)
+    .describe(`What the operator has to do now, as an instruction (${REPORT_BRIEF_LIMITS.needsYou} characters). Pass an empty string when nothing is needed`),
+  watchOut: reportBriefLine(REPORT_BRIEF_LIMITS.watchOut).optional()
+    .describe(`Only something that would change what the operator does next (${REPORT_BRIEF_LIMITS.watchOut} characters). Omit it otherwise; most reports have none`),
+});
+
 /**
  * What an agent sends with `post_report`. The MCP tool validates the same fields first, so the
  * agent reads a refusal rather than a transport error; this is the daemon's own check.
@@ -1348,6 +1369,8 @@ export const PostReportBodySchema = z.object({
   title: z.string().max(REPORT_LIMITS.title * 4).transform(oneLine)
     .pipe(z.string().min(1, "a report needs a title").max(REPORT_LIMITS.title)),
   body: z.string().trim().min(1, "a report needs a body").max(REPORT_LIMITS.body),
+  /** Optional here: a session started before `report-briefs` was on has a tool without it. */
+  brief: ReportBriefSchema.optional(),
   /** A checkout-relative `.html` or `.md` document, copied when the report is posted. */
   file: z.string().trim().min(1).max(REPORT_LIMITS.path).optional(),
   url: z.string().trim().max(REPORT_LIMITS.url).url()
@@ -1424,7 +1447,7 @@ export const InboxWrittenDetailSchema = z.enum(INBOX_WRITTEN_DETAILS);
  * than filling a missing base field in, so a malformed answer reads as a failure and never as an
  * empty editor; the two Focused Inbox fields (`style`, `writtenDetail`) are optional and omitted
  * while `focused-inbox` is off. (`GET /mcp/reports/guidance` uses a smaller payload of
- * `{ guidance, style? }`.)
+ * `{ guidance, style?, brief? }`, whose `brief: true` makes the tool require one.)
  */
 export const ReportGuidanceViewSchema = z.object({
   /** The operator's own text, or null while the default is in force. */
@@ -1437,6 +1460,8 @@ export const ReportGuidanceViewSchema = z.object({
   style: z.string().optional(),
   /** Active `inbox.writtenDetail` preference backing `style`; omitted when `focused-inbox` is off. */
   writtenDetail: InboxWrittenDetailSchema.optional(),
+  /** What new sessions are told about the brief; omitted unless `report-briefs` is in force. */
+  brief: z.string().optional(),
 });
 export type ReportGuidanceView = z.infer<typeof ReportGuidanceViewSchema>;
 
@@ -5277,6 +5302,8 @@ export const UI_CONFIG_DEFAULTS = {
   collapsedBoardColumns: [],
   /** The session rail starts open, as every build before the fold drew it. */
   sessionRailFolded: false,
+  /** Custom dragged width of the session rail in pixels, or null to use the layout's responsive default. */
+  sessionRailWidth: null as number | null,
   /**
    * Empty, both of them: the bar ships the way its predecessor drew it - every item present
    * and every control at full size, with the measured ladder still shedding labels when the
@@ -5313,6 +5340,20 @@ export const UI_CONFIG_DEFAULTS = {
    */
   copilot: COPILOT_CONSOLE_DEFAULTS,
 } as const;
+
+/**
+ * The session rail's dragged width bounds and detail floor, in pixels.
+ * Shared by the schema, the cache reader, and the divider so every layout and persisted write
+ * agrees on the same bounds.
+ */
+export const SESSION_RAIL_WIDTH_MIN = 200;
+export const SESSION_RAIL_WIDTH_MAX = 720;
+export const SESSION_RAIL_MIN_DETAIL_WIDTH = 440;
+
+/** Clamp a finite width into the session rail's bounds, rounded to a whole pixel. */
+export function clampSessionRailWidth(width: number): number {
+  return Math.round(Math.min(SESSION_RAIL_WIDTH_MAX, Math.max(SESSION_RAIL_WIDTH_MIN, width)));
+}
 
 /**
  * The bound on every list and map a UI config carries - keybindings, staged trust, hidden and
@@ -5610,6 +5651,19 @@ export const UiConfigSchema = z.object({
    */
   sessionRailFolded: z.boolean().default(UI_CONFIG_DEFAULTS.sessionRailFolded),
   /**
+   * Custom width of the session rail in pixels, shared by the Console rail and the Board drill-in
+   * rail (in both shapes), or `null` for the layout's default width. Reads leniently on load so
+   * values from newer or older builds still open cleanly; writes are validated strictly in
+   * `UiConfigPatchSchema`. See `src/web/lib/session-rail.ts`.
+   */
+  sessionRailWidth: z
+    .number()
+    .finite()
+    .transform(clampSessionRailWidth)
+    .nullable()
+    .default(UI_CONFIG_DEFAULTS.sessionRailWidth)
+    .catch(UI_CONFIG_DEFAULTS.sessionRailWidth),
+  /**
    * The topbar's optional items the operator has hidden - the session counts, search, the cost
    * estimate, product feedback, and alerts and away mode.
    *
@@ -5721,6 +5775,14 @@ export const UiConfigPatchSchema = z.preprocess(
     voice: VoiceUiConfigPatchSchema.optional(),
     // Strict for the same reason: an unknown size or side is a 400, never a stored default.
     copilot: CopilotConsoleConfigPatchSchema.optional(),
+    // Strict for the same reason: an out-of-range or non-integer rail width is a 400, never silently clamped.
+    sessionRailWidth: z
+      .number()
+      .int()
+      .min(SESSION_RAIL_WIDTH_MIN)
+      .max(SESSION_RAIL_WIDTH_MAX)
+      .nullable()
+      .optional(),
     // Partial inbox update: preserves untouched sibling categories, `writtenDetail`, and
     // `automaticSummaries`, while rejecting invalid values instead of silently defaulting them.
     inbox: z

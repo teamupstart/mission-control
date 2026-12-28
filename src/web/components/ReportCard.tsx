@@ -272,7 +272,7 @@ export function ReportCard({
               <InlineLinks text={report.title} />
             </p>
           )}
-          <InboxWrittenPreview key={report.id} id={`report-${report.id}`} markdown={report.body} author={author} />
+          <InboxWrittenPreview key={report.id} id={`report-${report.id}`} markdown={report.body} brief={report.brief} author={author} />
           {reportHref && (
             <p className="agent-report-link">
               <Tooltip label="Open the link the agent attached, in your browser">

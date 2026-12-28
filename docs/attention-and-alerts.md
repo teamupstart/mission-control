@@ -245,7 +245,7 @@ runs:
   busy turn, echoed and captured the same way, and it counts toward the agent's Goal. It names the
   report it answers and restates it, then gives your words:
   "Reply to your report 'Build failure diagnosed' (r-42), posted 12 minutes ago", the report's
-  title and body, then what you wrote. The outbox accepting it marks the report read. If the
+  title, its brief if it has one, and its body, then what you wrote. The outbox accepting it marks the report read. If the
   agent replaces the report while you are writing, the new version takes its place on screen
   and keeps your words; a reply to a version that was replaced or already read is refused. A
   session that cannot take the message refuses it, and the report stays in **to read**. A
@@ -849,6 +849,19 @@ To turn it off, use **Settings > Feature flags > Advanced**.
   (omitting either section when empty), and labels the overflow behind **Show full text** /
   **Show preview** for that reading only. Originals are never rewritten and expanding or collapsing
   never marks an item read.
+- **Report briefs (preview).** With **Report briefs** (`report-briefs`) on in **Settings > Feature
+  flags**, the cards stop picking sentences out of the text, and the **Caveats** and
+  **References** boxes are gone. A report opens on the brief its agent wrote: what happened, then
+  **For you** (what you have to do, or **Nothing needed.**), then **Watch out** when something
+  would change what you do next. Links sit in the line they belong to. **Full report** opens the
+  whole report under the brief. A report without a brief (an older one, a Mission Control notice,
+  or one from a session started before you turned this on) and a single Reply show their own text
+  in order, clipped at about 14 lines with **Show the rest**. The list row leads with **For you**,
+  then what happened, then the opening of the text. Conversation cards that combine several
+  Replies are unchanged, and none of this marks anything read. **Written detail** then sets only
+  the length of list rows, the grouped conversation summaries and the writing guidance. Turn it off to
+  get the previous previews back at once; briefs already posted are kept. How an agent
+  supplies one is in [Agent reports](sessions.md#agent-reports).
 - **Future Report guidance.** Written detail also supplies matching writing-style guidance for
   future Reports while preserving your custom posting instructions; see
   [Agent reports](sessions.md#agent-reports) for the precedence, budget, and startup timing

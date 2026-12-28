@@ -6,7 +6,9 @@ Work streams is a preview feature behind the **Work streams** (`work-streams`) f
 
 ## Fleet switcher and filtering
 
-When **Work streams** is enabled, Fleet displays an always-on 44px left-column swatch rail on the left edge of the workspace. Hovering or focusing the rail opens a 228px flyout overlay over the canvas edge with zero layout shift:
+When **Work streams** is enabled, Fleet displays an always-on 44px left-column swatch rail on the left edge of the workspace. Hovering or focusing the rail opens a 228px flyout overlay over the canvas edge with zero layout shift. **New stream** and **Manage** sit at the bottom of both. While the closed Copilot console's tab shows on the window's bottom edge, they rise above it, and drop back when the tab is gone. In a short window the swatches scroll so these two controls stay in view.
+
+The rail and its flyout offer:
 
 - **All streams**: shows the entire Fleet. Non-Default Board session cards display a neutral hairline tag with a coloured stream dot controlled by **Settings -> Display -> Board cards -> Work stream**; non-Default queued Backlog and Hibernated cards also display this footer stream tag under All streams.
 - **Default**: shows tasks created without a named stream and ad-hoc sessions.
@@ -30,6 +32,7 @@ When **Work streams** is enabled, Fleet displays an always-on 44px left-column s
 
 - **Move picker**: anchored searchable popover (`Move task to…`) reachable from the session toolbar overflow menu, session card or rail context menu, and Backlog's sticky selection bar (**Move to stream…**). Tasks can be moved in any status, and Backlog bulk moves apply atomically.
 - **Bulk edit**: **Edit N tasks…** includes a **Work stream** row under **Triage** with a searchable combobox (`Leave as is`, `Default (clear stream)`, or any open stream) and a live mixed-values summary.
+- **Cost**: a task's recorded cost follows it to its new stream, including what was spent before the move. Deleting the task leaves the cost with the stream it was last in. See [Cost summaries](database-and-migrations.md#cost-summaries).
 
 ## Managing Work streams (`#/work-streams`)
 

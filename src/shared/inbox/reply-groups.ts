@@ -18,6 +18,7 @@ import {
   buildInboxWrittenPreview,
   classifyInboxOutcomeTone,
   inboxListPreview,
+  inboxListSnippet,
   type InboxOutcomeTone,
   type InboxPreviewReference,
   type InboxWrittenPreview,
@@ -377,11 +378,13 @@ function deliveryReasonLabel(reason: ReplyDeliveryReason | null | undefined): st
  * Build an immediately available deterministic local summary from the written originals in one
  * conversation group. Leads with the latest outcome and time, keeps earlier evidence, unresolved
  * points, source-linked exceptions, delivery reasons, and conflicting statements explicit, and
- * never manufactures resolution or hides a correction.
+ * never manufactures resolution or hides a correction. With `asWritten` (`report-briefs`) a lone
+ * reply's list row opens with its own text; a conversation of several reads the same either way.
  */
 export function buildReplyGroupLocalSummary(
   replies: readonly VoiceReplyItem[],
   detail: InboxWrittenDetail,
+  asWritten: boolean,
 ): ReplyGroupLocalSummary {
   const ordered = [...replies].sort(byFilingOrder);
   if (ordered.length === 0) {
@@ -493,7 +496,7 @@ export function buildReplyGroupLocalSummary(
   const listTitle = replyTitle(latest.reply.text);
   let listPreview: string | null;
   if (entries.length === 1) {
-    listPreview = inboxListPreview(latest.reply.text, detail, listTitle);
+    listPreview = (asWritten ? inboxListSnippet : inboxListPreview)(latest.reply.text, detail, listTitle);
   } else {
     const maxLen = detail === "concise" ? 140 : 210;
     const prev = earlier[earlier.length - 1]!;

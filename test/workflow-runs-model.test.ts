@@ -573,18 +573,34 @@ test("a stage's clock spans its first launch to its last finish, live until ever
 test("a reviewer with no attempt this round has not started, which is not 'nothing to say'", () => {
   assert.deepEqual(reviewerStatus(undefined), { tone: "waiting", label: "Not started" });
   assert.deepEqual(reviewerStatus("pass"), { tone: "passed", label: "Passed" });
-  assert.deepEqual(reviewerStatus("fail"), { tone: "failed", label: "Changes requested" });
+  assert.deepEqual(reviewerStatus("fail"), { tone: "failed", label: "Changes requested", changesRequested: true });
   assert.deepEqual(reviewerStatus("retry_wait"), { tone: "waiting", label: "Retrying" });
   // A state a newer daemon invented still renders as words rather than as nothing.
   assert.deepEqual(reviewerStatus("some_new_state"), { tone: "waiting", label: "some new state" });
 });
 
-test("a check uses deterministic status vocabulary", () => {
+test("a check uses deterministic status vocabulary, while Local Inspector fail verdicts read Changes requested", () => {
   assert.deepEqual(checkStatus(undefined), { tone: "waiting", label: "Not started" });
   assert.deepEqual(checkStatus("running"), { tone: "running", label: "Running" });
   assert.deepEqual(checkStatus("error"), { tone: "failed", label: "Command failed to run" });
   assert.deepEqual(checkStatus("pass"), { tone: "passed", label: "Passed" });
   assert.deepEqual(checkStatus("fail"), { tone: "failed", label: "Failed" });
+  for (const slot of ["typecheck", "lint", "test", "build", "documentation", "coderabbit"] as const) {
+    assert.deepEqual(checkStatus("fail", "failed", false, slot), { tone: "failed", label: "Failed" });
+  }
+  assert.deepEqual(
+    checkStatus("fail", "failed", false, "inspector"),
+    { tone: "failed", label: "Changes requested", changesRequested: true },
+  );
+  assert.deepEqual(
+    checkStatus("completed", "failed", false, "inspector"),
+    { tone: "failed", label: "Changes requested", changesRequested: true },
+  );
+  assert.deepEqual(
+    checkStatus("error", null, false, "inspector"),
+    { tone: "failed", label: "Command failed to run" },
+  );
+  assert.deepEqual(checkStatus("pass", "passed", false, "inspector"), { tone: "passed", label: "Passed" });
 });
 
 test("a queued check says what it is waiting for, by slot", () => {
@@ -1006,19 +1022,32 @@ test("a disabled member reads red on its own chip and as not-run in the stage fo
   assert.equal(stageStatus([disabled, reviewerStatus("fail")]).tone, "failed");
 });
 
-test("a stage passes only when all of it passed, and any failure wins", () => {
+test("a stage passes only when all of it passed, folds change requests separately from genuine failures, and lets real failures win", () => {
   const pass = reviewerStatus("pass");
   const fail = reviewerStatus("fail");
+  const providerError = reviewerStatus("error");
+  const inspectorChanges = checkStatus("fail", "failed", false, "inspector");
+  const inspectorError = checkStatus("error", null, false, "inspector");
+  const commandFail = checkStatus("fail", "failed", false, "test");
   const running = reviewerStatus("running");
   const queued = reviewerStatus("queued");
   assert.equal(stageStatus([pass, pass]).label, "All passed");
   assert.equal(stageStatus([pass]).label, "Passed");
-  assert.equal(stageStatus([pass, fail]).tone, "failed");
-  // A failure outranks work still in flight: the stage cannot pass any more.
-  assert.equal(stageStatus([fail, running]).tone, "failed");
+  assert.deepEqual(stageStatus([pass, fail]), { tone: "failed", label: "Changes requested", changesRequested: true });
+  // A change request outranks work still in flight: the stage cannot pass any more.
+  assert.deepEqual(stageStatus([fail, running]), { tone: "failed", label: "Changes requested", changesRequested: true });
+  assert.deepEqual(stageStatus([fail]), { tone: "failed", label: "Changes requested", changesRequested: true });
+  assert.deepEqual(stageStatus([inspectorChanges]), { tone: "failed", label: "Changes requested", changesRequested: true });
+  assert.deepEqual(stageStatus([disabledMemberStatus(), fail]), { tone: "failed", label: "Changes requested", changesRequested: true });
+  // Genuine failures always fold to Failed, even when paired with a change request.
+  assert.deepEqual(stageStatus([commandFail]), { tone: "failed", label: "Failed" });
+  assert.deepEqual(stageStatus([inspectorError]), { tone: "failed", label: "Failed" });
+  assert.deepEqual(stageStatus([providerError]), { tone: "failed", label: "Failed" });
+  assert.deepEqual(stageStatus([fail, providerError]), { tone: "failed", label: "Failed" });
+  assert.deepEqual(stageStatus([fail, commandFail]), { tone: "failed", label: "Failed" });
+  assert.deepEqual(stageStatus([inspectorChanges, commandFail]), { tone: "failed", label: "Failed" });
   assert.equal(stageStatus([pass, running]).tone, "running");
   assert.equal(stageStatus([pass, queued]).tone, "waiting");
-  assert.equal(stageStatus([fail]).label, "Failed");
   assert.equal(stageStatus([running]).label, "Running");
   assert.equal(stageStatus([]).label, "No members");
 });

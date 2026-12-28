@@ -1,4 +1,5 @@
 import { useCallback } from "react";
+import { clampSessionRailWidth } from "@shared/protocol.ts";
 import { uiConfig, updateUiConfig, useUiConfig } from "./uiConfig.ts";
 
 /**
@@ -37,4 +38,24 @@ export function setSessionRailFolded(folded: boolean): void {
  */
 export function toggleSessionRail(): void {
   setSessionRailFolded(!uiConfig().sessionRailFolded);
+}
+
+/**
+ * Custom dragged width of the session rail in pixels, or `null` for each layout's default.
+ *
+ * Shared across the Console and both Board drill-in shapes for the same reason `sessionRailFolded`
+ * is shared: they are one rail, and dragging it wider or narrower should carry across the morph
+ * and outlive a reload.
+ */
+export function useSessionRailWidth(): [number | null, (width: number | null) => void] {
+  const width = useUiConfig().sessionRailWidth;
+  const set = useCallback((next: number | null) => setSessionRailWidth(next), []);
+  return [width, set];
+}
+
+/** Persist a dragged session rail width, or `null` to restore the default split. */
+export function setSessionRailWidth(width: number | null): void {
+  const next = width === null ? null : clampSessionRailWidth(width);
+  if (uiConfig().sessionRailWidth === next) return;
+  void updateUiConfig({ sessionRailWidth: next });
 }

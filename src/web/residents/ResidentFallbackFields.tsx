@@ -13,7 +13,7 @@ import {
 } from "@shared/residents.ts";
 import type { ThinkingLevel } from "@shared/types.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
-import { ModelCatalogOptions, useHarnessModelCatalogs } from "../model-catalog.tsx";
+import { ModelCatalogOptions, resolveResidentModelCatalog, useHarnessModelCatalogs } from "../model-catalog.tsx";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { useOfferedResidentAgents } from "./offered-agents.ts";
 
@@ -35,7 +35,7 @@ export function ResidentFallbackFields({ draft, disabled, onChange }: {
   onChange: (fallback: ResidentExecutionFallback | null) => void;
 }): React.JSX.Element | null {
   const enabled = useFeatureFlag(RESIDENT_MODEL_FALLBACK_FLAG_ID);
-  const { resolve: resolveModels } = useHarnessModelCatalogs();
+  const { snapshot: modelCatalogSnapshot } = useHarnessModelCatalogs();
   const fallback = draft.execution.fallback;
   const primary = draft.execution.agent;
   const offered = useOfferedResidentAgents(fallback ? [fallback.agent] : []).filter((agent) => agent !== primary);
@@ -104,7 +104,7 @@ export function ResidentFallbackFields({ draft, disabled, onChange }: {
                 onChange={(event) => change({ model: event.target.value || null })}
               >
                 <option value="">harness default</option>
-                <ModelCatalogOptions catalog={resolveModels(fallback.agent, fallback.model ?? "")}
+                <ModelCatalogOptions catalog={resolveResidentModelCatalog(modelCatalogSnapshot.catalogs[fallback.agent], fallback.agent, fallback.model ?? "")}
                   optionSuffix={(choice) => !residentLoops(draft.loop) || residentModelSpendAvailable(fallback.agent, choice.id) ? null : "spend cap unavailable"} />
               </select>
             </Tooltip>

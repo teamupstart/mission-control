@@ -2951,8 +2951,10 @@ are left byte-for-byte intact, and switching it off removes only the keys it add
 has to be a settings-level `env` rather than a per-spawn variable because Mission Control
 sees sessions it didn't start.
 
-Ledger rows are kept for **180 days** and pruned by age alone - a finished session's cost
-is exactly when the record starts being interesting.
+Ledger rows are kept for **180 days**. Older rows are deleted a whole day at a time, once that
+day's totals are final in the [cost summaries](database-and-migrations.md#cost-summaries), which are
+kept. Nothing depends on whether the session is still open, because a finished session's cost is
+exactly when the record starts being interesting.
 
 Codex ingestion covers the main rollout only. Separate subagent rollouts are not assigned
 to a parent by cwd or timing because that relationship is not proven. The standard-price
@@ -4310,6 +4312,21 @@ unread result with `replaces` and follow the selected writing detail while expli
 to your saved posting instructions and any explicit operator request for more or less detail.
 Your custom posting policy, editable 2,000-character guidance budget, ordinary conversation
 answers, and spoken answer length stay unchanged.
+
+While the [Report briefs](attention-and-alerts.md#focused-inbox) preview (`report-briefs`) is on
+as well, that route also answers `brief: true`, and a session started then has a `post_report` that
+requires a `brief`:
+
+- `outcome`: what happened, in one or two sentences (280 characters).
+- `needsYou`: what you have to do, as an instruction (200 characters). The agent must answer it;
+  an empty string means nothing is needed.
+- `watchOut`: optional, one thing that would change what you do next (200 characters).
+
+A Markdown link counts as its label, and each line is stored up to 1,000 characters with its
+addresses. A brief over a limit is refused with the limit, and nothing is posted. A
+session that started earlier keeps the tool it started with, and its reports are accepted without
+a brief. Mission Control never writes a brief itself. The brief is stored with the report, returned
+wherever the report is, and restated with it in a reply or a follow-up task.
 
 - **Stored apart from questions.** A report has its own table and never becomes a review: the
   session does not turn amber, nothing counts toward **need you** or **to answer**, completion is

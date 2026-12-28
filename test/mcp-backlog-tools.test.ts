@@ -962,6 +962,44 @@ test("MCP lists and deletes an older sessionless failure through the existing ar
   await f.call("delete_task", { taskId: id }, /Could not delete task \(404\).*no such task/);
 });
 
+test("MCP cancels an older sessionless failure through the existing archive gate while keeping the record", async (t) => {
+  const id = randomUUID();
+  let archiveReady = false;
+  const f = await fixture(t, false, {
+    ensureReady: async () => ({ ok: true }),
+    settleBeforeCleanup: async (taskId) => {
+      assert.equal(taskId, id);
+      assert.ok(getTask(id));
+      return archiveReady ? { ok: true } : { ok: false, error: "archive is not ready for cleanup" };
+    },
+  });
+  const base = (await f.create()).id;
+  const task = {
+    ...getTask(base)!,
+    id,
+    title: "Aged out sessionless failure",
+    status: "failed" as const,
+    sessionId: null,
+    error: "the agent's session did not survive a restart",
+  };
+  // Seed durable history outside the live task collection.
+  upsertTask(task);
+  assert.equal(f.registry.getTask(id), undefined);
+  assert.equal((await f.call<Task>("get_task", { taskId: id }))!.status, "failed");
+
+  await f.call("cancel_task", { taskId: id }, /Could not cancel task \(409\).*archive is not ready/);
+  assert.equal(getTask(id)?.status, "cancelled");
+  assert.ok(getTask(id)?.completedAt !== null);
+
+  archiveReady = true;
+  assert.deepEqual(await f.call("cancel_task", { taskId: id }), { taskId: id, cancelled: true });
+  const saved = await f.call<Task>("get_task", { taskId: id });
+  assert.equal(saved?.status, "cancelled");
+  assert.equal(saved?.sessionId, null);
+  assert.ok(saved?.completedAt !== null);
+  assert.ok(getTask(id), "cancel_task preserves the task record");
+});
+
 test("MCP deletion keeps the record on an archive cleanup refusal and succeeds after retry", async (t) => {
   let ready = false;
   const calls: string[] = [];

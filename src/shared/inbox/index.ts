@@ -58,6 +58,7 @@ export {
   buildInboxWrittenPreview,
   classifyInboxOutcomeTone,
   inboxListPreview,
+  inboxListSnippet,
   type InboxOutcomeTone,
   type InboxPreviewReference,
   type InboxWrittenPreview,

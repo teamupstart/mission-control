@@ -6202,6 +6202,16 @@ body {
   width: 3px;
   background: var(--working);
 }
+/* Overlaid on the rail's existing 1px right border so resting chrome stays unchanged, while
+   hover, focus and drag highlight the exact seam without shifting either pane. */
+.session-rail-divider::before {
+  background: transparent;
+}
+.session-rail-divider:hover::before,
+.session-rail-divider:focus-visible::before,
+.session-rail-divider.is-dragging::before {
+  background: var(--working);
+}
 body.is-pane-resizing {
   cursor: col-resize;
   user-select: none;
@@ -33732,9 +33742,28 @@ span.line-run-prov {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(260px, 340px) 1fr;
+  grid-template-columns: var(--session-rail-width, var(--session-rail-saved-width, minmax(260px, 340px))) minmax(0, 1fr);
   overflow: hidden;
   background: var(--shell-frame);
+}
+.console > .console-rail {
+  grid-column: 1;
+  grid-row: 1;
+}
+.console > .console-detail {
+  grid-column: 2;
+  grid-row: 1;
+}
+/* Overlaid on the seam between the rail and the detail, taking zero grid width so the
+   two-column contract (and existing fixtures without a divider) stays intact. */
+.console > .session-rail-divider {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: end;
+  width: 9px;
+  min-width: 0;
+  margin-right: -4px;
+  z-index: 4;
 }
 .board-all-sessions > .console {
   min-width: 0;
@@ -33743,13 +33772,14 @@ span.line-run-prov {
    pixel goes to the detail - the conversation, its terminal and the composer all widen with it,
    because each sizes itself to `.console-detail`. */
 .console[data-rail="folded"] {
-  grid-template-columns: var(--board-col-collapsed) 1fr;
+  grid-template-columns: var(--board-col-collapsed) minmax(0, 1fr);
 }
 /* A head that stays put over rows that scroll: the fold control (and, drilled in from the
    Board, the way back) is never scrolled out of reach. */
 .console-rail {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
   /* The containing block for every absolutely positioned descendant, above all Tooltip's 1px
@@ -35658,7 +35688,7 @@ span.line-run-prov {
    flex-grow / min-width / opacity move (all numbers or px), so it interpolates cleanly
    both ways with no measuring - see `.board:not([data-focus="none"])` below. */
 .board {
-  --board-rail-width: 320px;
+  --board-rail-width: var(--session-rail-width, var(--session-rail-saved-width, 320px));
   container-type: inline-size;
   flex: 1;
   min-height: 0;
@@ -35729,6 +35759,17 @@ span.line-run-prov {
 .board-col.is-rail .board-col-body {
   gap: 0;
   padding: 0;
+}
+/* Overlaid on the seam between the drilled-in rail and the detail pane: 9px hit box with
+   negative inline margins totalling 0px of flex space, so `--board-rail-width` plus the
+   detail's `calc(100cqw - var(--board-rail-width))` stays exact to the pixel. */
+.board > .session-rail-divider {
+  flex: 0 0 9px;
+  width: 9px;
+  min-width: 0;
+  margin-left: -5px;
+  margin-right: -4px;
+  z-index: 4;
 }
 /* Back to the overview - the rail's counterpart to the console having no "close". */
 .board-back {
@@ -36008,7 +36049,7 @@ span.line-run-prov {
 @container (max-width: 759.98px) {
   .board-col,
   .board-detail {
-    --board-rail-width: max(200px, calc(100cqw - 440px));
+    --board-rail-width: var(--session-rail-width, var(--session-rail-saved-width, max(200px, calc(100cqw - 440px))));
   }
   .board:not([data-focus="none"]) .board-detail {
     min-width: calc(100cqw - var(--board-rail-width));
@@ -36047,6 +36088,13 @@ span.line-run-prov {
       opacity 0.26s ease,
       border-width 0.34s ease,
       margin-left 0.34s ease;
+  }
+  /* Follow the pointer and keyboard adjustments 1:1 while resizing the drill-in rail. */
+  body.is-pane-resizing .board-col,
+  body.is-pane-resizing .board-detail,
+  .board:has(> .session-rail-divider:focus-visible) .board-col,
+  .board:has(> .session-rail-divider:focus-visible) .board-detail {
+    transition: none;
   }
 }
 .board-col.tone-attention {
@@ -41268,6 +41316,14 @@ span.line-run-prov {
   .console,
   .console[data-rail="folded"] {
     grid-template-columns: 1fr;
+  }
+  .console > .console-rail,
+  .console > .console-detail {
+    grid-column: auto;
+    grid-row: auto;
+  }
+  .console > .session-rail-divider {
+    display: none;
   }
   .console-rail {
     display: none;
@@ -51121,7 +51177,11 @@ button.vi { cursor: pointer; }
   resize: none;
 }
 
-/* The closed console's tab, on the bottom edge 16px from the left, above the status line. */
+/* The closed console's tab, on the bottom edge 16px from the left, above the status line. The
+   Work streams rail reads its height to end above it. */
+.app:has(> .copilot-tab) {
+  --copilot-tab-height: 26px;
+}
 .app > .copilot-tab {
   position: fixed;
   left: 16px;
@@ -51130,7 +51190,7 @@ button.vi { cursor: pointer; }
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
+  height: var(--copilot-tab-height);
   padding: 0 12px;
   border: 1px solid var(--dialog-border);
   border-bottom: 0;
@@ -51539,6 +51599,64 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 
 .inbox-written-preview-meta {
   font-size: 12px;
+}
+
+/* A Report or single Reply under `report-briefs` (`InboxReading.tsx`). */
+.inbox-as-written {
+  --clip-height: 292px;
+}
+.inbox-as-written.is-clipped {
+  max-height: var(--clip-height);
+  overflow: hidden;
+  /* A mask reads only alpha, so any opaque token draws the same fade. */
+  mask-image: linear-gradient(var(--fg) 78%, transparent);
+}
+.inbox-reading .inbox-reading-toggle {
+  margin-left: -10px;
+}
+.report-brief-outcome {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.report-brief-lines {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 7px 12px;
+  margin: 10px 0 0;
+  line-height: 1.55;
+}
+/* Rows of one grid, so the two labels share a column and a long line wraps under its own text. */
+.report-brief-lines > div {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+.report-brief-lines dt {
+  font-weight: 600;
+  color: var(--muted);
+}
+.report-brief-lines dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.report-brief-lines .is-needed dt {
+  color: var(--idle);
+}
+.report-brief-lines .is-clear dd {
+  color: var(--muted);
+}
+.report-brief-lines .is-warning dt {
+  color: var(--attention);
+}
+.report-brief-full {
+  margin-top: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-soft);
+}
+.report-brief-full > div {
+  margin-top: 6px;
 }
 
 .voice-reply-summary-disclosure {
@@ -52553,9 +52671,14 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   flex-direction: column;
   height: 100%;
   justify-content: space-between;
-  padding: 8px 0;
+  padding-bottom: 8px;
   width: 44px;
 }
+
+/* The closed Copilot console's tab sits on the window's bottom edge, over the foot of the rail
+   and of its flyout. While it shows, both end above it, so New and Manage stay clear of it. */
+.app:has(> .copilot-tab) .lc-rail { padding-bottom: calc(8px + var(--copilot-tab-height)); }
+.app:has(> .copilot-tab) .lc-flyout { padding-bottom: var(--copilot-tab-height); }
 
 .lc-rail-main,
 .lc-rail-foot {
@@ -52566,8 +52689,20 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   width: 100%;
 }
 
+/* In a short window the swatches scroll, so the foot is never pushed off the rail. The padding
+   leaves the first and last buttons' focus rings unclipped. */
+.lc-rail-main {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 0 4px;
+  scrollbar-width: none;
+}
+
+.lc-rail-main > * { flex-shrink: 0; }
+
 .lc-rail-foot {
   border-top: 1px solid var(--border-soft);
+  flex-shrink: 0;
   padding-top: 6px;
 }
 

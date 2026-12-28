@@ -1,4 +1,9 @@
-import { Fragment, useState } from "react";
+import { Fragment, useCallback, useRef, useState } from "react";
+import {
+  SESSION_RAIL_MIN_DETAIL_WIDTH,
+  SESSION_RAIL_WIDTH_MAX,
+  SESSION_RAIL_WIDTH_MIN,
+} from "@shared/protocol.ts";
 import {
   AlertCircle,
   Archive,
@@ -40,7 +45,8 @@ import {
 import { repoColor } from "../../lib/repo-color.ts";
 import { hiddenSessionIds, toggleRepoCollapsed, useRepoCollapsed } from "../../lib/repo-collapse.ts";
 import { updateUiConfig, useUiConfig } from "../../lib/uiConfig.ts";
-import { useSessionRailFolded } from "../../lib/session-rail.ts";
+import { useSessionRailFolded, useSessionRailWidth } from "../../lib/session-rail.ts";
+import { ResizablePaneDivider } from "../ResizablePaneDivider.tsx";
 import { idleRailFocusFallback } from "../../lib/idle-rail-sections.ts";
 import {
   collapsedColumnSessionIds,
@@ -173,6 +179,15 @@ interface PendingDrop {
 export function BoardView(props: SessionViewProps): React.JSX.Element {
   const boardTourRef = useTourTargetRef<HTMLElement>("see-work:board");
   const detailTourRef = useTourTargetRef<HTMLElement>("see-work:session-detail");
+  const boardRef = useRef<HTMLElement | null>(null);
+  const railRef = useRef<HTMLElement | null>(null);
+  const setBoardRef = useCallback((el: HTMLElement | null) => {
+    boardRef.current = el;
+    boardTourRef(el);
+  }, [boardTourRef]);
+  const setRailRef = useCallback((el: HTMLElement | null) => {
+    railRef.current = el;
+  }, []);
   // Which background sub-agent treatment the board draws. The tile draws the chip itself; the
   // nested sub-cards hang beneath it from here.
   const agentsStyle = useDisplayChoice("backgroundAgentsStyle");
@@ -323,10 +338,12 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
   // fleet filter hides - so no rail is drawn. The detail takes the board, and its head
   // carries the way back the rail head would have.
   const railHidden = focusedColumn != null && modes.get(focusedColumn) === "hidden";
-  // The one rail fold the Console reads too. It only draws while drilled in: the overview's
-  // columns are Board columns, folded with their own width control, not the rail.
+  // The one rail fold and width the Console reads too. They only draw while drilled in: the
+  // overview's columns are Board columns, sized with their own width control, not the rail.
   const [railFolded, setRailFolded] = useSessionRailFolded();
+  const [railWidth, setRailWidth] = useSessionRailWidth();
   const railShape = railHidden ? "none" : focusedColumn != null && railFolded ? "folded" : undefined;
+  const showRailDivider = focusedColumn != null && !railHidden && !railFolded && !boardSidebarAllSessions;
 
   // One spelling of each row, so a session drawn inside a cluster frame and one drawn loose
   // beside it are the SAME element with the same props - the frame is a wrapper, never a
@@ -727,11 +744,14 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
         </div>
       )}
     <main
-      ref={boardTourRef}
+      ref={setBoardRef}
       className="board"
       data-focus={focusedColumn ?? "none"}
       data-rail={railShape}
       data-dragging={draggingRepo != null ? "task" : undefined}
+      style={showRailDivider && railWidth !== null
+        ? ({ "--session-rail-saved-width": `${railWidth}px` } as React.CSSProperties)
+        : undefined}
     >
       {backlogMode !== "hidden" && <BacklogColumn
         width={columnWidthOf(widths, "backlog")}
@@ -865,6 +885,7 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
           return (
             <section
               key={c.id}
+              ref={isRail ? setRailRef : undefined}
               className={`board-col tone-${c.id}${isRail ? " is-rail" : ""}${wide ? " is-wide" : ""}${
                 lane ? " has-blocked-lane" : ""}${idleRail ? " has-idle-sections" : ""}`}
               inert={focusedColumn != null && !isRail}
@@ -1059,6 +1080,22 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
           taskTitle={pendingTarget.title}
           confirm={pendingTarget.confirm}
           onClose={() => setPendingDrop(null)}
+        />
+      )}
+
+      {showRailDivider && (
+        <ResizablePaneDivider
+          containerRef={boardRef}
+          leadingPaneRef={railRef}
+          className="session-rail-divider"
+          label="Resize session rail"
+          widthProperty="--session-rail-width"
+          minLeadingWidth={SESSION_RAIL_WIDTH_MIN}
+          maxLeadingWidth={SESSION_RAIL_WIDTH_MAX}
+          minTrailingWidth={SESSION_RAIL_MIN_DETAIL_WIDTH}
+          overlay
+          value={railWidth}
+          onCommit={setRailWidth}
         />
       )}
 

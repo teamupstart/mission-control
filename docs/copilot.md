@@ -124,6 +124,8 @@ voice status line when that line is shown. Press **Shift+C** (rebindable in Sett
 click the tab, choose **Ask Copilot** in the palette, or say "focus Copilot" to open the console.
 Opening it puts the caret in its message box; **Esc** closes it and puts focus back where it was.
 The tab counts the replies that arrived while the console was closed.
+On Fleet, the [Work streams rail](work-streams.md#fleet-switcher-and-filtering) keeps its bottom controls
+above the tab.
 
 The console is mounted once, outside the page you are on, so moving between pages keeps it open
 with its conversation where you left it. It is a region named **Copilot** with:
@@ -533,7 +535,7 @@ What an untouched installation sees and spends:
 
 With the `copilot` flag on, the daemon starts Copilot when it starts. Copilot is a **system
 resident**: a built-in resident profile, `builtin:copilot`, that Mission Control runs for you. It
-runs Claude Code with Sonnet 5.5 at medium effort, with no repository, and stays out of the
+runs Claude Code on the latest Sonnet (`sonnet`) at medium effort, with no repository, and stays out of the
 Residents drawer, the dock, Dispatch and the Board. It appears in its own **Copilot** section at
 the top of the Residents page. See [Copilot, the system resident](residents.md#copilot-the-system-resident).
 

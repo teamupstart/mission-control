@@ -384,8 +384,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // default model reported in GET /api/foreman/status (triage) and GET /api/llm/status.
   // Recording background jobs adds the eight `job:*` roles to the accepted roles POST /api/usage/automation
   // lists in its 400 body (no new route).
+  // Resizing the session rail adds `sessionRailWidth: null` to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "0140ea37666155d4498e96b7960e04a602d14c460c797bfbc9be0f1e401c6177");
+    "199a6758df16b7c21a99f86b3f23c3b8d8255d25e2ab348590a457f8f65df521");
 });
 
 function sourceFiles(dir: string): string[] {

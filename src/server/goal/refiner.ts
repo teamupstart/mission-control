@@ -1,3 +1,4 @@
+import { sessionSpendContext } from "@shared/llm-spend.ts";
 import { envVar } from "../config.ts";
 import { runJobStructured } from "../llm/jobs.ts";
 import { createLimiter, parseModelJson } from "../llm/structured.ts";
@@ -493,6 +494,7 @@ async function refine(
         (raw) => parseModelJson(raw, GoalSchema),
         "Goal",
         {
+          spendContext: sessionSpendContext(s),
           timeoutMs: GOAL_TIMEOUT_MS,
           // The observer exists precisely so a caller with a durable lifecycle can refuse the
           // JSON-syntax retry after its owner has stopped. Without one, `cause: "cancelled"`

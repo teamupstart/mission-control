@@ -1739,7 +1739,7 @@ export function sessionActionWaitsOnOperator(
   return reason != null && SESSION_ACTION_OPERATOR_WAIT_REASONS.includes(reason);
 }
 
-type AttentionRun = Pick<WorkflowRunSummary,
+type AttentionRun = Partial<Pick<WorkflowRunSummary, "phase">> & Pick<WorkflowRunSummary,
   "status" | "actionWait" | "resumptionPolicy" | "deliveryMode" | "attention" | "infrastructureFailure">;
 
 /**
@@ -2675,9 +2675,10 @@ export function workflowRunParkedOnSession(status: WorkflowRunStatus): boolean {
  * and the field is what changes it.
  */
 export function workflowRunResumesItself(
-  run: Pick<WorkflowRunSummary, "resumptionPolicy" | "deliveryMode">,
+  run: Pick<WorkflowRunSummary, "resumptionPolicy" | "deliveryMode"> & Partial<Pick<WorkflowRunSummary, "phase">>,
 ): boolean {
-  return (run.resumptionPolicy ?? "auto") === "auto" && (run.deliveryMode ?? "live") === "live";
+  return run.phase !== "reattached_resubmit_required"
+    && (run.resumptionPolicy ?? "auto") === "auto" && (run.deliveryMode ?? "live") === "live";
 }
 
 /**
@@ -4574,6 +4575,13 @@ export interface WorkflowDetail {
 }
 
 export interface WorkflowBinding {
+  /** Durable attribution survives session removal and pool reuse. */
+  ownerTaskId?: string;
+  ownerWorkUnitId?: string;
+  lastSessionId?: string;
+  /** Eligible live replacements, projected by the daemon for the binding picker. */
+  reattachSessionIds?: string[];
+  reattachRunId?: string;
   id: WorkflowBindingId;
   workflowVersionId: WorkflowVersionId;
   noteKey: string;
@@ -5164,8 +5172,8 @@ export interface WorkflowNodeAttempt {
   /** Exact run-scoped directive this Persona attempt claimed, if any. */
   operatorDirective?: WorkflowPersonaDirectiveSnapshot | null;
   /**
-   * Completed same-submission Check outcomes frozen when this Persona became runnable.
-   * Absent on historical attempts and every non-Persona attempt.
+   * Same-submission Check outcomes frozen when a Persona or reviewer-v1 Local Inspector
+   * became runnable. Absent on historical attempts and other node kinds.
    */
   checkEvidence?: WorkflowCheckEvidence[];
   reviewInput?: WorkflowPersonaReviewInput;
@@ -5259,6 +5267,8 @@ export interface WorkflowLlmCall {
 }
 
 export interface WorkflowEvent {
+  /** Historical events without an owner snapshot never borrow the current binding. */
+  owner?: { sessionId: string; name: string };
   id: number;
   /** Optional replay identity. Historical and unrelated events omit it. */
   eventId?: string | null;

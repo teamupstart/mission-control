@@ -153,6 +153,8 @@ test("the initial app_config key and value-class partition is pinned", () => {
       // Whether the one-time "global skill links removed" notice was raised. `operational`, never
       // restored: it records what happened to this machine's home folders.
       "skills.globalCleanupNotice",
+      // How far past judge runs are matched. A position in this machine's ledger.
+      "spend.pastJudgeCursor",
       // When each storage warning's occurrence began. `operational`, never restored: it dates
       // warnings about this machine's disk.
       "storage.alerts",

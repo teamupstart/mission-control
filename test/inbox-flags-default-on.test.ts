@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { tempDir } from "./temp-root.mjs";
 
-// The three inbox previews moved to `default-on` together: an install that never chose gets the
-// title-bar Inbox mark, inbox file previews and the Did not start section, and an explicit off
+// The inbox previews that moved to `default-on`: an install that never chose gets the title-bar
+// Inbox mark, inbox file previews, the Did not start section, Focused Inbox and Scout reports in
+// Inbox, and an explicit off
 // stays off, whatever Enable all says. Read through the daemon's own reader on a fresh state home,
 // which is what an upgraded install that never touched Settings > Feature flags has.
 
@@ -17,10 +18,10 @@ after(() => {
 
 const { closeDb } = await import("../src/server/db.ts");
 const { applyFeatureFlagIntent, featureEnabled, getFeatureFlagsConfig, reloadFeatureFlags } = await import("../src/server/feature-flags/index.ts");
-const { FEATURE_FLAGS, INBOX_FILE_PREVIEWS_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { FEATURE_FLAGS, FOCUSED_INBOX_FLAG_ID, INBOX_FILE_PREVIEWS_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { FEATURE_FLAGS_DEFAULTS, resolveFeatureFlag } = await import("../src/shared/feature-flags.ts");
 
-const INBOX_FLAGS = [INBOX_TITLE_BAR_FLAG_ID, INBOX_FILE_PREVIEWS_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID] as const;
+const INBOX_FLAGS = [INBOX_TITLE_BAR_FLAG_ID, INBOX_FILE_PREVIEWS_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID] as const;
 
 test("the inbox flags are default-on and none of them is opt-in", () => {
   for (const id of INBOX_FLAGS) {

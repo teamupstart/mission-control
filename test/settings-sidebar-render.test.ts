@@ -6,6 +6,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { SettingsPageFixture } from "./helpers/settings-page.ts";
 import { DisplaySettingsPanel } from "../src/web/components/DisplaySettingsPanel.tsx";
 import { DISPLAY_SETTINGS_SECTIONS } from "../src/web/components/DisplaySettingsPanel.tsx";
+import { InboxSettingsPanel } from "../src/web/components/InboxSettingsPanel.tsx";
+import { INBOX_SETTINGS_SECTIONS } from "../src/web/lib/inbox-settings-sections.ts";
 import { CONDUCTOR_INTEGRATION_ENABLED } from "../src/shared/conductor-integration.ts";
 import {
   SETTINGS_CATEGORIES,
@@ -359,6 +361,15 @@ test("every control anchor is unique and names a real category", () => {
       seen.set(anchor, "display");
     }
   }
+  for (const section of INBOX_SETTINGS_SECTIONS) {
+    const html = renderInboxSection(section.anchors[0]);
+    for (const match of html.matchAll(/data-anchor="([^"]+)"/g)) {
+      const anchor = match[1]!;
+      assert.equal(anchor.split("/")[0], "inbox", `anchor "${anchor}" rendered inside Inbox/${section.id}`);
+      assert.equal(seen.get(anchor), undefined, `anchor "${anchor}" is used twice`);
+      seen.set(anchor, "inbox");
+    }
+  }
   // Every category contributes at least one anchor, or its controls are unreachable from
   // search however good the index is.
   for (const c of VISIBLE_SETTINGS_CATEGORIES) {
@@ -372,6 +383,16 @@ test("opens on Display by default: the Display hub shows, skills does not", () =
   assert.doesNotMatch(html, SKILLS_ONLY);
   assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Display/);
 });
+
+function renderInboxSection(jumpAnchor: string): string {
+  return renderToStaticMarkup(
+    createElement(
+      FeatureFlagsContext.Provider,
+      { value: { enableAll: true, overrides: {} } },
+      createElement(InboxSettingsPanel, { jumpAnchor, jumpRequestId: 1 }),
+    ),
+  );
+}
 
 function renderDisplaySection(jumpAnchor: string): string {
   return renderToStaticMarkup(

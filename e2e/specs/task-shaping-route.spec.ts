@@ -175,13 +175,16 @@ test("a routed skill reaches turn one, the after-work skill is prompted once the
   await chip.click();
   const viewer = dashboard.getByRole("dialog", { name: "Context this session received" });
   await expect(viewer).toBeVisible();
+  // The delivered text is the tab it opens on; the routed skills are one tab over.
+  await expect(viewer.getByRole("region", { name: "Delivered in turn one" })).toContainText("## Skills for this task");
+  await expectContentClearsBorder(viewer);
+  await viewer.getByRole("tab", { name: "Skills" }).click();
   const skills = viewer.getByRole("region", { name: "Skills for this task" });
   await expect(skills.getByRole("listitem", { name: "lint-fix: Announced" })).toContainText("during the work · routed by Skill router · not verified");
   const wrap = skills.getByRole("listitem", { name: "wrap-notes: Announced" });
   await expect(wrap).toContainText("after the work");
   await expect(wrap).toContainText("e2e/wrap-notes");
   await expect(wrap.getByRole("note")).toContainText(/^Prompted/);
-  await expect(viewer.getByRole("region", { name: "Delivered in turn one" })).toContainText("## Skills for this task");
   await expectContentClearsBorder(viewer);
   await shoot(dashboard, "route-viewer", viewer);
   await viewer.getByRole("button", { name: "Close" }).click();

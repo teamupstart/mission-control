@@ -11,7 +11,7 @@ import type {
   WorkStreamTaskHistoryPage,
 } from "@shared/work-stream.ts";
 import { newRequestId } from "./request-id.ts";
-import { ForceChoices, CleanupCasePageSchema, CleanupHistory, CleanupReceipt, CleanupReview, type CleanupPreviewRequest } from "@shared/worktree-automatic-cleanup.ts";
+import { ForceChoices, CleanupCasePageSchema, CleanupHistory, CleanupReceipt, CleanupReview, type CleanupRetryControl, type CleanupPreviewRequest } from "@shared/worktree-automatic-cleanup.ts";
 import {
   RepoSetupChoiceAnswerSchema,
   RepoSetupNeverListSchema,
@@ -401,6 +401,12 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<T | null>
   }
 }
 
+/**
+ * The daemon's unauthenticated health answer, unparsed: callers read only the fields they need.
+ * Bounded, because a caller may be holding a control until it answers; a daemon that is too busy to
+ * answer in time reads as one that said nothing.
+ */
+export const fetchDaemonHealth = () => fetchJson<unknown>("/api/health", { signal: AbortSignal.timeout(3000) });
 export const fetchForemanConfig = () => fetchJson<ForemanConfig>("/api/foreman/config");
 export const fetchForemanStatus = () => fetchJson<ForemanStatus>("/api/foreman/status");
 /**
@@ -552,6 +558,11 @@ const postCleanup = (step: string, data: unknown) => actionFetch(cleanupPath + s
   body: JSON.stringify(data), signal: AbortSignal.timeout(15_000),
 });
 
+export async function controlCleanupRetry(request: CleanupRetryControl) {
+  const response = await postCleanup("retry", request);
+  return response.ok && matchingReceipt(await response.json(), request.requestId, "ordinary");
+}
+
 export async function checkCleanupAgain() {
   return (await postCleanup("recheck", {})).ok;
 }
@@ -563,9 +574,9 @@ export class CleanupPreviewError extends Error {
 }
 
 export async function prepareCleanup(action: CleanupPreviewRequest["action"], targets: CleanupPreviewRequest["targets"],
-  copy?: CleanupPreviewRequest["copy"]) {
+  copy?: CleanupPreviewRequest["copy"], checkoutRevision?: string) {
   const requestId = newRequestId();
-  const preview = await postCleanup("preview", { requestId, action, targets, copy });
+  const preview = await postCleanup("preview", { requestId, action, targets, copy, checkoutRevision });
   if (!preview.ok) throw new CleanupPreviewError(preview.status);
   const review = CleanupReview.parse(await preview.json());
   if (review.action !== action || review.requestId !== requestId || review.targets.length !== targets.length ||
@@ -2308,11 +2319,13 @@ export async function fetchSubagentLaunch(
 
 export async function fetchSessionFiles(
   id: string,
-): Promise<{ ok: true; files: SessionFileEntry[] } | { ok: false; error: string }> {
+): Promise<{ ok: true; files: SessionFileEntry[] } | { ok: false; error: string; status?: number }> {
   try {
     const res = await actionFetch(`/api/sessions/${encodeURIComponent(id)}/files`);
     const data = (await res.json().catch(() => ({}))) as { files?: SessionFileEntry[]; error?: string };
-    if (!res.ok || !data.files) return { ok: false, error: data.error ?? `HTTP ${res.status}` };
+    // `status` is the daemon's answer, absent when it never answered: a caller that must tell "the
+    // checkout is gone" from "the daemon could not be reached" reads it with `sessionCheckoutIsGone`.
+    if (!res.ok || !data.files) return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
     return { ok: true, files: data.files };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };

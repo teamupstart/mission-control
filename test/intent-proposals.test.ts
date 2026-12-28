@@ -172,7 +172,7 @@ test("intent comparison uses the Goal job's default Haiku model, sends both text
   const signal = new AbortController().signal;
   assert.equal(await summarizeIntentChange(current, proposed, signal), "Change the final requirement.");
   assert.equal(calls[0]?.runner, "claude");
-  assert.equal(calls[0]?.model, "claude-haiku-4-5");
+  assert.equal(calls[0]?.model, "claude-haiku-5-5");
   assert.ok(calls[0]?.prompt.includes(JSON.stringify(current)));
   assert.ok(calls[0]?.prompt.includes(JSON.stringify(proposed)));
   assert.match(calls[0]?.prompt ?? "", /\bin plain English\b/);

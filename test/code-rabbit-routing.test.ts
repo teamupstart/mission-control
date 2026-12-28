@@ -1,6 +1,7 @@
 // Advisory worker decisions cannot bypass daemon ownership or the runtime write lock.
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mkMuxHandle, mkSession, mkTask } from "./helpers/session-fixture.ts";
@@ -339,6 +340,33 @@ test("positive driver refusal can retry; attached PRs require that repository's 
   assert.ok(codeRabbitCandidate(sibling.registry, sibling.session.id, sibling.request).error);
   setForemanConfig({ repoAllowlist: ["/tmp/main", "/tmp/repo"] });
   assert.equal(codeRabbitCandidate(sibling.registry, sibling.session.id, sibling.request).error, undefined);
+});
+
+test("a PR is matched to the branch its checkout is on, not the one its task started on", () => {
+  const own = fixture();
+  const task = mkTask({ repoRoot: "/tmp/repo", worktreePath: "/tmp/pr", branch: "harness/fix-abc123" });
+  own.session.task = { id: task.id } as NonNullable<typeof own.session.task>;
+  own.registry.getTask = () => task;
+  assert.equal(codeRabbitCandidate(own.registry, own.session.id, own.request).error, undefined);
+  own.session.gitBranch = "something-else";
+  assert.match(codeRabbitCandidate(own.registry, own.session.id, own.request).error ?? "", /branch ownership changed/);
+
+  const checkout = tempDir("code-rabbit-attached-");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: checkout, stdio: "ignore" });
+  git("init", "-b", "fix");
+  const attached = fixture();
+  const spanning = mkTask({ repoRoot: "/tmp/main", worktreePath: "/tmp/main-tree", branch: "main-fix", extraRepos: [{
+    repoRoot: "/tmp/repo", worktreePath: checkout, branch: "harness/fix-abc123", provider: null, worktreeLeaseId: null, baseSha: null, prUrl: null, prState: null, mergedAt: null,
+  }] });
+  attached.session.task = { id: spanning.id, repoPrs: [{ repoRoot: "/tmp/repo", primary: false, prUrl: attached.session.prUrl,
+    prState: "open", mergedAt: null, feedback: { prNumber: attached.session.prNumber!, prChecks: null, inspector: attached.session.inspector } }] } as NonNullable<typeof attached.session.task>;
+  attached.session.cwd = "/tmp/main-tree"; attached.session.repoRoot = "/tmp/main"; attached.session.gitBranch = "main-fix";
+  attached.registry.getTask = () => spanning;
+  openDb().prepare("UPDATE inspector_prs SET cwd = ? WHERE key = ?").run(checkout, attached.key);
+  setForemanConfig({ repoAllowlist: ["/tmp/main", "/tmp/repo"] });
+  assert.equal(codeRabbitCandidate(attached.registry, attached.session.id, attached.request).error, undefined);
+  git("switch", "-c", "something-else");
+  assert.match(codeRabbitCandidate(attached.registry, attached.session.id, attached.request).error ?? "", /branch ownership changed/);
 });
 
 // The daemon-built CodeRabbit message replaces Foreman's, so it carries Foreman's findings

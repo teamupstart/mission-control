@@ -147,7 +147,7 @@ export interface TerminalTaskHandoff {
   releaseInTransaction(db: DatabaseSync): (() => void) | void;
 }
 
-type StaleLease = { leaseId: string; ownerKind: string; ownerKey: string };
+type StaleLease = { leaseId: string; ownerKind: string; ownerKey: string; deleteLeased?: true };
 
 export interface WorktreePoolRow {
   id: string;
@@ -614,7 +614,7 @@ export class WorktreeStore {
   /** Only the lease grant can establish this identity. Legacy grants have no proof. */
   matchesLeaseRegistration(slot: WorktreeSlotRow, registration: string): boolean {
     return !!this.db.prepare(`SELECT 1 FROM worktree_slots
-      WHERE id = ? AND version = ? AND state = 'quarantined' AND terminal_registration = ?`)
+      WHERE id = ? AND version = ? AND state IN ('leased', 'quarantined') AND terminal_registration = ?`)
       .get(slot.id, slot.version, registration);
   }
 
@@ -814,6 +814,9 @@ export class WorktreeStore {
     this.db.exec("BEGIN IMMEDIATE;");
     try {
       let result: T | null = null;
+      const leased = staleLease?.deleteLeased && staleLease.ownerKind === "task" && !!handoff;
+      const allowedState = leased ? "state = 'leased'" : staleLease
+        ? "state = 'quarantined'" : "state IN ('available', 'quarantined')";
       if ((!handoff || handoff.current()) && unreferenced.every((reference) => !nativeWorktreeOwnerReferenced(reference, this.db))) {
         const changed = this.db
           .prepare(
@@ -823,9 +826,9 @@ export class WorktreeStore {
                last_released_owner_kind = active_owner_kind, last_released_owner_key = active_owner_key,
                released_task_dispatch = ${releasedTaskDispatch},` : ""}
                active_lease_id = NULL, active_owner_kind = NULL, active_owner_key = NULL, leased_at = NULL
-             WHERE id = ? AND state IN ('available', 'quarantined') AND version = ?
+             WHERE id = ? AND ${allowedState} AND version = ?
                AND ${staleLease
-                 ? "state = 'quarantined' AND active_lease_id = ? AND active_owner_kind = ? AND active_owner_key = ?"
+                 ? "active_lease_id = ? AND active_owner_kind = ? AND active_owner_key = ?"
                  : "active_lease_id IS NULL AND active_owner_kind IS NULL AND active_owner_key IS NULL"}`,
           )
           .run(now, slotId, version, ...(staleLease ? [staleLease.leaseId, staleLease.ownerKind, staleLease.ownerKey] : []));

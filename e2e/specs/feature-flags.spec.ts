@@ -334,7 +334,7 @@ test("a failure that lands after another window switched Enable all on never com
   await page.getByRole("tab", { name: /Setup/ }).click();
   await expect(alpha).toBeChecked();
   await expect(alert).toHaveCount(0);
-  await expect(tab.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  await expect(tab.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
 });
 
 test("a failure landing after Enable all went on and off elsewhere offers no Retry", async ({ dashboard: page, context, daemon }) => {
@@ -378,7 +378,7 @@ test("a failure landing after Enable all went on and off elsewhere offers no Ret
   await expect.poll(() => settled).toBe(true);
   await expect(alpha).toBeChecked();
   await expect(tab.getByRole("alert")).toHaveCount(0);
-  await expect(tab.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  await expect(tab.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
   await expect(peerMaster).not.toBeChecked();
 });
 

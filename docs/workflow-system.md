@@ -24,10 +24,12 @@ Reattached bindings and sibling repository bindings inherit the anchor binding's
 including an absent policy.
 
 The engine counts distinct earlier rounds in which the same Persona node returned a failing
-verdict. The initial failure can request a repair. Failure after the configured number of
-repairs triggers the exhaustion action.
+verdict since the latest attachment. The initial failure can request a repair. Failure after
+the configured number of repairs triggers the exhaustion action.
 A skip records the original verdict alongside an effective pass receipt and is carried through
-later rounds. A pause withholds the receipt until the operator disables that judge for this run
+later repairs. Both the count and the skip use `attachment_start_round`. A changed HEAD or
+tree advances `review_start_round` for reusable proof while leaving repair limits in force.
+Reattachment advances both rounds. A pause withholds the receipt until the operator disables that judge for this run
 or cancels it. The attempt record is the durable source of the skip or pause, including when
 the daemon restarts between finishing the attempt and advancing the graph.
 
@@ -106,6 +108,19 @@ any active repository siblings, cancels their active runs, and inserts the new b
 one transaction. A failed insert rolls the archives back. The manager publishes the old
 binding and run changes and the new binding only after the transaction commits. A stale
 binding id returns a conflict so another session's workflow is never silently replaced.
+
+## Session loss and review ownership
+
+A binding stores its original task assignment and launch work unit independently of its
+session address. Session removal preserves the last address for history. The daemon
+archives bindings of completed tasks on task updates and startup. For unfinished work,
+the binding picker and the store both require a verified owner. The store checks again
+inside the transaction that changes the address and records the previous and next sessions.
+
+Reattachment parks an active run until explicit resubmission. The next round is the first
+eligible source of judge passes, checks, coverage and evidence. A changed HEAD or worktree
+tree starts the same boundary during capture. Round numbers continue for audit and repair
+limits. See [workflow recovery](workflows.md) for the operator steps.
 
 ## Runtime continuity
 

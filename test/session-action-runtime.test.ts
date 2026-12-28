@@ -14,6 +14,7 @@
  * no hand-written row: a test that has to fabricate state is a test proving the state is
  * unreachable in production.
  */
+import { replaceFixtureAddress, shareWorkflowUnit } from "./helpers/workflow-ownership.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -1042,7 +1043,7 @@ test("a binding moved to another session without a transfer is not offered the r
     // Same conversation, different session, and no committed runtime transfer: the delivered
     // packet's anchor no longer reaches the binding's session.
     const binding = h.store.getBinding(run.bindingId)!;
-    h.store.reattachBinding(binding.id, {
+    replaceFixtureAddress(h.store, binding.id, {
       noteKey: binding.noteKey, sessionId: "some-other-session", sessionAgent: binding.sessionAgent,
       sessionName: binding.sessionName, sessionCwd: binding.sessionCwd, sessionRepoRoot: binding.sessionRepoRoot,
     });
@@ -1089,7 +1090,7 @@ test("a lost-session block's stored detail stays true after the binding is orpha
     for (const text of stored) {
       assert.ok(text, "a stored detail is missing");
       assert.match(text!, /While the workflow is still bound to this session, the action is checked again automatically/);
-      assert.match(text!, /If the workflow has been detached from the session, reattach it or cancel the run\./);
+      assert.match(text!, /If the workflow has been detached from the session, reattach it for the same unfinished task or work unit and submit a fresh review, or cancel the run\./);
       assert.doesNotMatch(text!, /When the session is running again this action is checked again automatically/);
     }
   } finally {
@@ -1225,6 +1226,31 @@ test("an uncertain write parks the action and is never automatically resent", as
   }
 });
 
+test("marking an uncertain Pull Request packet delivered after reattachment only settles its receipt", async () => {
+  const h = await harness("uncertain-reattached", { pullRequest: true });
+  try {
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some(item => item.state === "delivered"), "no action packet");
+    const delivery = h.store.listDeliveries(runId).find(item => item.kind === "session_action")!;
+    h.store.setDeliveryState(delivery.id, "uncertain", "daemon_restart_after_send_claim");
+    await h.manager.sweepSessionActions(SETTLED());
+    const blocked = h.store.getAttempt(delivery.nodeAttemptId!)!;
+    assert.equal(blocked.state, "error");
+    assert.match(blocked.error ?? "", /delivery_uncertain/);
+    assert.ok(h.manager.reattach(h.store.getRun(runId)!.bindingId, h.sessionId).ok);
+    const waiting = h.store.getRun(runId)!;
+    assert.equal(waiting.currentPhase, "reattached_resubmit_required");
+    const result = await h.manager.resolveDelivery(delivery.id, { resolution: "mark_delivered", requestId: "late-resolution" });
+    assert.ok(result.ok);
+    assert.equal(h.store.getDelivery(delivery.id)?.state, "delivered");
+    assert.deepEqual(h.store.getAttempt(blocked.id), blocked);
+    assert.deepEqual(h.store.getRun(runId), waiting);
+    assert.ok(!h.store.listEvents(runId).some(event => event.kind === "session_action_reopened"));
+  } finally {
+    await h.stop();
+  }
+});
+
 test("marking an uncertain packet delivered reopens the action and lets it finish", async () => {
   const h = await harness("uncertain-resolved", { downstream: true });
   try {
@@ -1334,7 +1360,7 @@ test("a refused packet blocks the action, and no restart quietly prepares anothe
 
 /** Hold the first write open, as a driver being torn down holds a send it never accepts; `release`
  * answers it with `answer`, and every later write lands normally. */
-function shutdownMidSend(answer: { ok: false; error: string; pasted: boolean; submitVerified: false; paneBlocked?: boolean }) {
+function shutdownMidSend(answer: { ok: false; error: string; pasted: boolean; submitVerified: false; paneBlocked?: boolean } | null) {
   let release: () => void = () => {};
   let held = false;
   return {
@@ -1350,6 +1376,41 @@ function shutdownMidSend(answer: { ok: false; error: string; pasted: boolean; su
 }
 
 const DRIVER_STOPPED = { ok: false as const, error: "no live driver for session shutdown", pasted: false, submitVerified: false as const };
+
+for (const outcome of ["delivered", "refused", "uncertain", "restart", "disconnect"] as const) {
+  test(`reattachment survives a delayed Pull Request send outcome: ${outcome}`, async () => {
+    const send = shutdownMidSend(outcome === "delivered" ? null : { ...DRIVER_STOPPED, pasted: outcome === "uncertain" });
+    const h = await harness(`late-pr-${outcome}`, { pullRequest: true, interceptInject: send.interceptInject });
+    try {
+      const runId = await runToAction(h);
+      await waitFor(() => send.held, "the action never reached the driver");
+      const attempt = waitingAttempt(h, runId)!;
+      const packet = h.store.listDeliveriesForAttempt(attempt.id)[0]!;
+      assert.equal(packet.state, "sending");
+      assert.ok(h.manager.reattach(h.store.getRun(runId)!.bindingId, h.sessionId).ok);
+      assert.equal(h.store.getAttempt(attempt.id)?.state, "cancelled");
+      const waiting = h.store.getRun(runId)!;
+      assert.equal(waiting.currentPhase, "reattached_resubmit_required");
+      if (outcome === "restart") h.store.recoverSendingDeliveries();
+      if (outcome === "disconnect") h.store.markSendingUncertainForSession(h.sessionId, "session_disappeared");
+      send.release();
+      const receipt = outcome === "restart" || outcome === "disconnect" ? "uncertain" : outcome;
+      await waitFor(() => h.store.getDelivery(packet.id)?.state === receipt,
+        "the original delivery must keep its receipt");
+      assert.deepEqual(h.store.getRun(runId), waiting);
+      if (receipt === "uncertain") {
+        assert.equal(h.store.resolveUncertainDelivery(packet.id, "mark_delivered", "inspected")?.delivery.state, "delivered");
+        assert.deepEqual(h.store.getRun(runId), waiting);
+      }
+      await h.manager.sweepSessionActions(SETTLED());
+      assert.equal(h.store.runSummary(runId)?.recovery?.primary, "resubmit");
+      assert.equal(h.store.listDeliveries(runId).length, 1);
+    } finally {
+      send.release();
+      await h.stop();
+    }
+  });
+}
 
 test("a daemon stopping mid-send leaves the action's packet for the restart, which sends it exactly once", async () => {
   const send = shutdownMidSend(DRIVER_STOPPED);
@@ -1683,7 +1744,7 @@ test("a refused packet addressed to another session or conversation is not re-ar
   const { h, runId, delivery, binding } = await blockedOnRefusal("refused-moved-binding");
   try {
     // The binding now names another session, and the packet's target was never confirmed for it.
-    h.store.reattachBinding(binding.id, {
+    replaceFixtureAddress(h.store, binding.id, {
       noteKey: "moved-conversation", sessionId: "moved-session", sessionAgent: binding.sessionAgent,
       sessionName: binding.sessionName, sessionCwd: binding.sessionCwd, sessionRepoRoot: binding.sessionRepoRoot,
     });
@@ -1782,8 +1843,26 @@ test("a run an older build parked at delivery_blocked after retrying a refused a
   }
 });
 
+for (const changed of ["head", "tree"] as const) {
+  test(`a Pull Request prompt is refused when the ${changed} moves after review`, async t => {
+    const h = await harness(`publication-moved-${changed}`, {
+      pullRequest: true,
+      readPublishedCheckout: async () => ({
+        headOid: h.full(changed === "head" ? "unexpected" : "head-1"),
+        treeOid: h.full(changed === "tree" ? "unexpected" : "reviewed-tree"),
+        publicationTreeOid: h.full("reviewed-tree"), unpublishedPaths: [],
+      }),
+    });
+    t.after(() => h.stop());
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "refused"), "stale action was not refused");
+    assert.match(JSON.stringify(h.store.listEvents(runId).find(e => e.kind === "delivery_refused")), /checkout changed after review/);
+    assert.deepEqual(h.injected, []);
+  });
+}
+
 test("a run whose session closed names reattach as its way out, and reattaching resumes it", async () => {
-  const options: HarnessOptions = { refuseInject: true };
+  const options: HarnessOptions = { refuseInject: true, pullRequest: true };
   const h = await harness("closed-session", options);
   try {
     const runId = await runToAction(h);
@@ -1796,17 +1875,24 @@ test("a run whose session closed names reattach as its way out, and reattaching 
     assert.equal(h.store.getRun(runId)?.currentPhase, "session_disappeared");
     const gone = h.store.runSummary(runId)?.recovery;
     assert.deepEqual(gone?.operations, ["cancel"], "nothing argument-free revives a run with no session");
-    assert.match(gone?.resubmit?.refusal ?? "", /Reattach the workflow to a live session in the same checkout to resume this run/);
+    assert.match(gone?.resubmit?.refusal ?? "", /same unfinished task or work unit.*fresh review/);
 
     options.refuseInject = false;
     const bindingId = h.store.getRun(runId)!.bindingId;
     h.registry.applyDiscovery([discovered("closed-session-successor")]);
+    const refused = h.manager.reattach(bindingId, "closed-session-successor");
+    assert.ok(!refused.ok && refused.reason === "incompatible_session");
+    assert.deepEqual(h.injected, []);
+    shareWorkflowUnit(h.store, bindingId, "closed-session-successor");
     const reattached = h.manager.reattach(bindingId, "closed-session-successor");
     assert.equal(reattached.ok, true, JSON.stringify(reattached));
     assert.equal(h.store.getRun(runId)?.currentPhase, "reattached_resubmit_required");
     assert.equal(h.store.runSummary(runId)?.recovery?.primary, "resubmit");
     // The work moved on while the session was gone, as it does when a step is done by hand.
     h.head.sha = "head-after-close";
+    await h.manager.sweepResumptions(SETTLED());
+    await h.manager.sweepSessionActions(SETTLED());
+    assert.deepEqual(h.injected, [], "the original Pull Request instruction cannot reach a replacement");
     const resumed = await h.manager.resubmit(runId, { requestId: "resume-after-close" });
     assert.equal(resumed.ok, true, resumed.ok ? "" : resumed.message);
     await waitFor(() => h.store.listDeliveries(runId).some((item) => item.kind === "session_action"

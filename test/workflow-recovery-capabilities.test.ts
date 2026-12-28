@@ -208,7 +208,7 @@ test("a run whose session is gone names reattaching as the way to resume it", ()
   assert.deepEqual(recovery.operations, ["cancel"]);
   assert.match(recovery.resubmit?.refusal ?? "", /^The bound session is gone\. Reattach the workflow to a live session/);
   const why = runNoMoveReason(detail(gone));
-  assert.match(why?.consequence ?? "", /open Bind workflow on a live session in the same checkout and choose Reattach only/);
+  assert.match(why?.consequence ?? "", /same unfinished task or work unit.*Reattach only.*fresh review/);
   assert.match(why?.consequence ?? "", /Cancelling clears it from your queue/);
 });
 

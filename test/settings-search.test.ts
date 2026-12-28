@@ -10,7 +10,11 @@ import { StorageSettingsPanelView } from "../src/web/components/StorageSettingsP
 import { STORAGE_TABS } from "../src/web/lib/storage-view.ts";
 import { VoiceSettingsPanel } from "../src/web/components/VoiceSettingsPanel.tsx";
 import { DisplaySettingsPanel } from "../src/web/components/DisplaySettingsPanel.tsx";
+import { InboxSettingsPanel } from "../src/web/components/InboxSettingsPanel.tsx";
+import { INBOX_SETTINGS_SECTIONS } from "../src/web/lib/inbox-settings-sections.ts";
 import { WorktreeSettingsPanel } from "../src/web/components/WorktreeSettingsPanel.tsx";
+import { WorktreesSplitView } from "../src/web/components/worktrees/WorktreesSplitView.tsx";
+import { inventoryFixture, worktreesStateFixture } from "./helpers/worktree-inventory.ts";
 import { DISPLAY_SETTINGS_SECTIONS } from "../src/web/components/DisplaySettingsPanel.tsx";
 import { NAMES_AND_ROUTING_SECTIONS, SPOKEN_REPLIES_SECTIONS, VOICE_SETTINGS_TABS } from "../src/web/lib/voice-settings-tabs.ts";
 import type { VoiceConfigState } from "../src/web/useVoiceConfig.ts";
@@ -33,7 +37,6 @@ import {
 import { ALL_SETTINGS_CONTROLS } from "../src/shared/settings-controls.ts";
 import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 import { SHAPING_CONFIG_DEFAULTS } from "../src/shared/shaping.ts";
-import { WorktreesConfigSchema } from "../src/shared/protocol.ts";
 import { daemonShapingView } from "../src/server/shaping/revisions.ts";
 import type { ShapingSettings } from "../src/web/useShapingSettings.ts";
 
@@ -161,6 +164,19 @@ function renderCategory(category: SettingsCategoryId, flags = FLAGS_ON): string 
   );
 }
 
+/** Every anchor Settings > Worktrees draws once its inventory is read, in one of its two layouts. */
+function worktreeAnchors(splitView: boolean): Set<string> {
+  const state = worktreesStateFixture(inventoryFixture([]));
+  const drawn = splitView
+    ? WORKTREE_JUMPS.map((jumpAnchor) => createElement(WorktreesSplitView, { state, jumpAnchor, jumpRequestId: 1 }))
+    : [createElement(WorktreeSettingsPanel, { state })];
+  return new Set(drawn.flatMap((panel) => Array.from(
+    renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: FLAGS_ON }, panel)).matchAll(/data-anchor="([^"]+)"/g),
+    (m) => m[1]!,
+  )));
+}
+const WORKTREE_JUMPS = ["worktrees/native-pools", "worktrees/cleanup", "worktrees/policy"];
+
 /**
  * Every `data-anchor` the page renders, across all categories - the Phase 1 anchor
  * collection walked from the search side. Only the active category's panel renders, so the
@@ -198,22 +214,8 @@ function renderedAnchors(): Set<string> {
     }));
     for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
   }
-  // The retention section is available once the daemon supplies the worktree inventory.
-  const worktrees = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: FLAGS_ON },
-    createElement(WorktreeSettingsPanel, { state: {
-      inventory: {
-        config: WorktreesConfigSchema.parse({}), observedAt: 1, revision: "fixture", repositories: [], operations: [],
-        legacy: {
-          capability: { kind: "missing", version: null, diagnostic: null },
-          totals: { ownedExact: 0, identityUnverifiable: 0, foreign: 0, unreadable: 0 }, items: [],
-        },
-      },
-      loading: false, error: null, preview: null, previewError: null, previewChanged: false, busy: false, operations: [],
-      refresh: async () => {}, updateConfig: async () => ({ ok: true as const }), requestPreview: async () => {},
-      executePreview: async () => false, discardPreview: () => {}, dismissOperation: async () => {},
-    } }),
-  ));
-  for (const m of worktrees.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
+  // Its settings need the inventory, and the split view draws one tab at a time.
+  for (const anchor of worktreeAnchors(true)) anchors.add(anchor);
   // A jump to Names & routing or Spoken replies alone shows only its first section. Visit each
   // nested section too, with previews on so the panel renders its flag-gated controls.
   for (const destination of [...VOICE_SETTINGS_TABS, ...NAMES_AND_ROUTING_SECTIONS, ...SPOKEN_REPLIES_SECTIONS]) {
@@ -241,6 +243,22 @@ function renderedAnchors(): Set<string> {
         }),
       ),
     );
+    for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
+  }
+  // Inbox opens on its overview the same way, and draws one page at a time.
+  for (const anchor of inboxAnchors(true)) anchors.add(anchor);
+  return anchors;
+}
+
+/** Every anchor Settings > Inbox draws, with every page of its hub visited while the hub is on. */
+function inboxAnchors(hub: boolean): Set<string> {
+  const flags = { ...FLAGS_ON, overrides: { ...FLAGS_ON.overrides, "inbox-settings-hub": hub } };
+  const anchors = new Set<string>();
+  for (const section of INBOX_SETTINGS_SECTIONS) {
+    const html = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: flags }, createElement(InboxSettingsPanel, {
+      jumpAnchor: section.anchors[0],
+      jumpRequestId: 1,
+    })));
     for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
   }
   return anchors;
@@ -322,6 +340,28 @@ test("every Display control anchor is rendered both with the Display hub flag of
       hubAnchors.has(c.anchor),
       `control "${c.id}" anchor "${c.anchor}" missing when display-settings-hub is on`,
     );
+  }
+});
+
+test("every Worktrees control anchor is rendered both with the split view flag off and on", () => {
+  const controls = SETTINGS_CONTROLS.filter((c) => c.category === "worktrees");
+  assert.ok(controls.length > 0);
+  for (const splitView of [false, true]) {
+    const anchors = worktreeAnchors(splitView);
+    for (const c of controls) {
+      assert.ok(anchors.has(c.anchor), `control "${c.id}" anchor "${c.anchor}" missing when worktrees-split-view is ${splitView ? "on" : "off"}`);
+    }
+  }
+});
+
+test("every Inbox control anchor is rendered both with the Inbox hub flag off and on", () => {
+  const controls = SETTINGS_CONTROLS.filter((c) => c.category === "inbox");
+  assert.ok(controls.length > 0);
+  for (const hub of [false, true]) {
+    const anchors = inboxAnchors(hub);
+    for (const c of controls) {
+      assert.ok(anchors.has(c.anchor), `control "${c.id}" anchor "${c.anchor}" missing when inbox-settings-hub is ${hub ? "on" : "off"}`);
+    }
   }
 });
 

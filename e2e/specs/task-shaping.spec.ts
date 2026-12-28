@@ -116,6 +116,19 @@ function recordedUserTurns(daemon: DaemonHandle): string[] {
   return turns;
 }
 
+/**
+ * The daemon's worktree occupancy check refusing on a loaded host: it found a process that was
+ * exiting as it listed them (`src/server/worktrees/occupancy.ts`, "cwd listing omitted N ps-listed
+ * PID"), so it would not release or acquire the worktree. That exact refusal is the only failure the
+ * relaunch below retries; anything else, a 409 for another reason or a launch that fell back to the
+ * backlog for another reason, fails the test.
+ */
+const OCCUPANCY_REFUSAL = /native worktree (release refused|acquisition outcome is unknown)[^]*cwd listing omitted \d+ ps-listed PIDs?/;
+
+function isOccupancyRefusal(error: unknown): boolean {
+  return error instanceof Error && OCCUPANCY_REFUSAL.test(error.message);
+}
+
 function sessionRail(page: Page, title: string): Locator {
   return page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: title });
 }
@@ -153,8 +166,9 @@ test("a shaped dispatch shows Shaping context, then the context its session rece
   await detailsLink.click();
   const viewer = dashboard.getByRole("dialog", { name: "Context this session received" });
   await expect(viewer).toBeVisible();
-  await expect(viewer.getByRole("listitem", { name: "Acme guidance: Answered" })).toContainText("version e2e-1");
-  // The section exactly as turn one carried it, shown whole rather than split back into entries.
+  // It opens on the delivered text: the section exactly as turn one carried it, shown whole
+  // rather than split back into entries.
+  await expect(viewer.getByRole("tab", { name: "Delivered text" })).toHaveAttribute("aria-selected", "true");
   const delivered = viewer.getByRole("region", { name: "Delivered in turn one" });
   await expect(delivered).toContainText("## Task context");
   const deliveredText = await delivered.locator("pre").innerText();
@@ -165,6 +179,9 @@ test("a shaped dispatch shows Shaping context, then the context its session rece
   await expect(deliveredScroll).toBeFocused();
   await expectContentClearsBorder(viewer);
   await shoot(dashboard, "context-viewer", viewer);
+  // The per-shaper facts are one tab over.
+  await viewer.getByRole("tab", { name: "Shapers" }).click();
+  await expect(viewer.getByRole("listitem", { name: "Acme guidance: Answered" })).toContainText("version e2e-1");
   await viewer.getByRole("button", { name: "Close" }).click();
   await expect(viewer).toBeHidden();
   // A mouse click on "details" opened the dialog and left the card closed: the button is the
@@ -196,6 +213,7 @@ test("a shaped dispatch shows Shaping context, then the context its session rece
   // Per-shaper outcomes stay in the viewer, one click from the card.
   await expect(card.getByRole("button", { name: "Open details" })).toHaveCount(0);
   await detailsLink.click();
+  await viewer.getByRole("tab", { name: "Shapers" }).click();
   await expect(viewer.getByRole("listitem", { name: "Acme guidance: Answered" })).toBeVisible();
   await viewer.getByRole("button", { name: "Close" }).click();
   await expect(viewer).toBeHidden();
@@ -331,6 +349,8 @@ test("a skills-only launch whose text cannot be loaded keeps its card, and its v
 });
 
 test("a slow shaper still launches and shows Context degraded, and a redispatch without it shows nothing", async ({ dashboard, daemon }) => {
+  // Two dispatches and a restart of the launch in one test: the default 120 s ran out on a loaded host.
+  test.setTimeout(180_000);
   await registerShaper(daemon, "slow-guidance", "Slow guidance", ["slow", "20000"], 1500);
   await useLayout(dashboard, daemon, "board");
   const title = "Tune the retry worker";
@@ -369,24 +389,50 @@ test("a slow shaper still launches and shows Context degraded, and a redispatch 
   await expect(dashboard.getByRole("dialog", { name: "Context this session received" })).toHaveCount(0);
   await yours.getByRole("button", { name: "details", exact: true }).click();
   const viewer = dashboard.getByRole("dialog", { name: "Context this session received" });
-  await expect(viewer.getByRole("listitem", { name: "Slow guidance: Timed out" })).toContainText("Timed out after 1.5 s.");
   await expect(viewer.getByText("No context was added to turn one.")).toBeVisible();
   await expectContentClearsBorder(viewer);
+  await viewer.getByRole("tab", { name: "Shapers" }).click();
+  await expect(viewer.getByRole("listitem", { name: "Slow guidance: Timed out" })).toContainText("Timed out after 1.5 s.");
   await shoot(dashboard, "degraded-viewer", viewer);
   await viewer.getByRole("button", { name: "Close" }).click();
 
   // Back to the backlog, the shaper switched off, and the same task dispatched again.
   const firstSession = (await api<Array<{ id: string; sessionId: string | null }>>(daemon, "/api/tasks"))
     .find((entry) => entry.id === task.id)?.sessionId;
-  await api(daemon, `/api/tasks/${task.id}/requeue`, {});
-  await api(daemon, "/api/shaping", { kind: "enable", id: "slow-guidance", enabled: false }, "PUT");
-  // The operator launching it by hand: a requeued task is held from autopilot until then.
-  await api(daemon, `/api/tasks/${task.id}/dispatch`, { overrideDisabled: true });
+  // Requeueing releases the cancelled session's worktree. On a loaded host the daemon's occupancy
+  // check can find a process that was exiting as it listed them and answer 409 "resources remain
+  // tracked", even after its own retry; the operator's answer is to click again, so the test does.
   await expect.poll(async () => {
-    const current = (await api<Array<{ id: string; status: string; sessionId: string | null }>>(daemon, "/api/tasks"))
+    try {
+      await api(daemon, `/api/tasks/${task.id}/requeue`, {});
+      return "requeued";
+    } catch (error) {
+      if (!isOccupancyRefusal(error)) throw error;
+      return "retry";
+    }
+  }, { timeout: 60_000, intervals: [1_000] }).toBe("requeued");
+  await api(daemon, "/api/shaping", { kind: "enable", id: "slow-guidance", enabled: false }, "PUT");
+  // The operator launching it by hand: a requeued task is held from autopilot until then. Acquiring
+  // the worktree can fail the same way releasing it can on a loaded host (see above): the task then
+  // lands back in the backlog with the reason on its card, and the operator launches it again.
+  const launched = async (): Promise<string | null> => {
+    const current = (await api<Array<{ id: string; status: string; sessionId: string | null; error?: string | null; launchFailure?: unknown }>>(daemon, "/api/tasks"))
       .find((entry) => entry.id === task.id);
-    return current?.status === "running" && current.sessionId !== firstSession ? current.sessionId : null;
-  }, { timeout: 60_000 }).not.toBeNull();
+    if (current?.status === "running" && current.sessionId !== firstSession) return current.sessionId;
+    // Back in the backlog with no recorded failure is the moment before the launch starts. With one,
+    // launch again only if it is the occupancy refusal; any other launch failure is a real failure.
+    if (current?.status === "backlog" && (current.launchFailure || current.error)) {
+      if (!OCCUPANCY_REFUSAL.test(current.error ?? "")) {
+        throw new Error(`the relaunch failed for a reason other than the occupancy refusal: ${current.error ?? "(no reason recorded)"}`);
+      }
+      await api(daemon, `/api/tasks/${task.id}/dispatch`, { overrideDisabled: true }).catch((error: unknown) => {
+        if (!isOccupancyRefusal(error)) throw error;
+      });
+    }
+    return null;
+  };
+  await api(daemon, `/api/tasks/${task.id}/dispatch`, { overrideDisabled: true });
+  await expect.poll(launched, { timeout: 90_000, intervals: [1_000] }).not.toBeNull();
   await sessionRail(dashboard, title).first().click();
   await expect(dashboard.locator(".console-detail")).toBeVisible();
   await expect(dashboard.locator(".console-detail").getByRole("button", { name: /^Context/ })).toHaveCount(0);
@@ -459,6 +505,7 @@ test("with the launch turn paged out the mark opens the dialog instead", async (
   await expect(detail.getByRole("group", { name: "Task context" })).toHaveCount(0);
   await mark.click();
   const viewer = dashboard.getByRole("dialog", { name: "Context this session received" });
+  await viewer.getByRole("tab", { name: "Shapers" }).click();
   await expect(viewer.getByRole("listitem", { name: "Slow guidance: Timed out" })).toBeVisible();
   await viewer.getByRole("button", { name: "Close" }).click();
   await expect(viewer).toBeHidden();
@@ -569,6 +616,8 @@ test("a mark clicked while the context text is loading opens the review when no 
   await expect(viewer).toHaveCount(0);
 
   text.release();
+  await expect(viewer).toBeVisible({ timeout: 30_000 });
+  await viewer.getByRole("tab", { name: "Shapers" }).click();
   await expect(viewer.getByRole("listitem", { name: "Slow guidance: Timed out" })).toBeVisible({ timeout: 30_000 });
   await viewer.getByRole("button", { name: "Close" }).click();
   await expect(viewer).toBeHidden();
@@ -676,12 +725,14 @@ test.describe("handed over to a running agent", () => {
       await shoot(dashboard, "handover-chip", detail);
       await chip.click();
       await expect(viewer).toBeVisible();
-      await expect(viewer.getByRole("listitem", { name: "Task briefs: Answered" })).toContainText("version e2e-brief-1");
       await expect(delivered).toContainText(`Brief for ${title}`);
       expect((await delivered.locator("pre").innerText()).trim()).toBe(received);
       await expect(viewer).not.toContainText(previousTitle);
       await expectContentClearsBorder(viewer);
       await shoot(dashboard, "handover-viewer", viewer);
+      await viewer.getByRole("tab", { name: "Shapers" }).click();
+      await expect(viewer.getByRole("listitem", { name: "Task briefs: Answered" })).toContainText("version e2e-brief-1");
+      await expect(viewer).not.toContainText(previousTitle);
       await viewer.getByRole("button", { name: "Close" }).click();
       await expect(viewer).toBeHidden();
 
@@ -763,6 +814,7 @@ test.describe("handed over to a running agent", () => {
       await expect(mark).toBeVisible({ timeout: 30_000 });
       await mark.click();
       const viewer = dashboard.getByRole("dialog", { name: "Context this session received" });
+      await viewer.getByRole("tab", { name: "Shapers" }).click();
       await expect(viewer.getByRole("listitem", { name: "Stale guidance: Reported degraded" })).toBeVisible();
 
       // The same launch: the session keeps reporting while the review is open, and the review stays.

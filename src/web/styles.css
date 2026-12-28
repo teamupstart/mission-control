@@ -4456,6 +4456,7 @@ body {
 .is-desktop .lc-flyout,
 .is-desktop .ws-combo-popover,
 .is-desktop .ws-move-popover,
+.is-desktop .wt-checkout-result,
 .is-desktop .sn-stack {
   -webkit-app-region: no-drag;
 }
@@ -8400,10 +8401,18 @@ a.btn {
   border-color: color-mix(in oklab, var(--attention) 45%, var(--border));
 }
 .review-err {
-  color: var(--exited);
+  color: var(--danger);
   font-size: 12px;
   margin: 8px 0 0;
 }
+/* What a send will and will not do, said before it is sent. Muted: it informs, it is not a failure. */
+.review-note {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 8px 0 0;
+}
+/* The offer that follows a refusal sits apart from the message that explains it. */
+.review-err + .btn { margin-top: 8px; }
 
 /* ---- attention inbox (one queue for everything waiting on a person) ----
 
@@ -8666,23 +8675,7 @@ a.btn {
 .wt-force-modal .modal-body p { margin: 0 0 14px; }
 .wt-force-modal .modal-foot { flex-wrap: wrap; justify-content: flex-end; }
 .wt-force-modal .btn { white-space: normal; }
-.wt-inspect { container-type: inline-size; }
-.wt-inspect .wt-inbox-table { table-layout: fixed; overflow-wrap: anywhere; }
-.wt-inspect .wt-inbox-col-size { width: 72px; }
-.wt-inspect th:nth-child(2) { width: 21%; }
-.wt-inspect th:nth-child(3) { width: 18%; }
-@container (width < 620px) {
-  .wt-inspect .wt-inbox-table thead { display: none; }
-  .wt-inspect .wt-inbox-table tr {
-    display: grid;
-    grid-template-columns: 32px minmax(0, 1fr);
-    border-bottom: 1px solid var(--border);
-  }
-  .wt-inspect .wt-inbox-table tbody td { grid-column: 2; border: none; text-align: left; padding-block: 4px; }
-  .wt-inspect .wt-inbox-table tbody td:first-child { grid-column: 1; grid-row: 1 / 5; }
-}
-
-/* Automatic worktree cleanup card in the Attention Inbox (Variant B: Compact Triage Table). */
+/* Automatic worktree cleanup card in the Attention Inbox (grouped by what each case asks of the operator). */
 .inbox-worktree-cleanup {
   border-left: 3px solid var(--attention);
 }
@@ -8790,85 +8783,11 @@ a.btn {
   padding: 2px 8px;
   font-size: 11.5px;
 }
-.wt-inbox-toolbar-stats {
-  color: var(--muted);
-  font-size: 11.5px;
-}
-.wt-inbox-table-wrap {
-  overflow-x: auto;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--panel);
-}
-.wt-inbox-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12px;
-  text-align: left;
-}
-.wt-inbox-table thead th {
-  padding: 6px 8px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--muted);
-  background: var(--panel-2);
-  border-bottom: 1px solid var(--border);
-  white-space: nowrap;
-}
-.wt-inbox-table tbody td {
-  padding: 7px 8px;
-  vertical-align: top;
-  border-bottom: 1px solid var(--border-soft);
-}
-.wt-inbox-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-.wt-inbox-row.is-completed td:first-child {
-  box-shadow: inset 3px 0 0 var(--idle);
-}
-.wt-inbox-row.is-risky td:first-child {
-  box-shadow: inset 3px 0 0 var(--danger);
-}
-.wt-inbox-row.is-active td:first-child {
-  box-shadow: inset 3px 0 0 var(--working);
-}
-.wt-inbox-row.is-unowned td:first-child {
-  box-shadow: inset 3px 0 0 var(--attention);
-}
-.wt-inbox-row.is-selected {
-  background: color-mix(in srgb, var(--working) 6%, transparent);
-}
-.wt-inbox-col-sel {
-  width: 32px;
-  text-align: center;
-}
-.wt-inbox-col-sel input[type="checkbox"] {
-  margin: 2px 0 0;
-  cursor: pointer;
-}
-.wt-inbox-col-sel input[type="checkbox"]:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-.wt-inbox-col-size {
-  white-space: nowrap;
-  text-align: right;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-.wt-inbox-label {
-  font-weight: 600;
-  color: var(--fg);
-  overflow-wrap: anywhere;
-}
 .wt-inbox-meta {
   margin-top: 2px;
   font-size: 11px;
   color: var(--muted);
   overflow-wrap: anywhere;
-}
-.wt-inbox-row-actions {
-  margin-top: 4px;
 }
 .wt-inbox-inline-link {
   padding: 0;
@@ -8885,102 +8804,39 @@ a.btn {
 .wt-inbox-inline-link:hover {
   opacity: 0.85;
 }
-.wt-inbox-status-stack {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-}
-.wt-inbox-status {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-  border: 1px solid var(--border);
-  background: var(--panel-2);
+.wt-inbox-status,
+.wt-inbox-pr {
+  display: block;
+  font-size: 12px;
+  line-height: 1.45;
   color: var(--muted);
 }
-.wt-inbox-status.is-completed {
+.wt-inbox-pr {
+  text-decoration: none;
+}
+a.wt-inbox-pr:hover {
+  text-decoration: underline;
+}
+.wt-inbox-status.is-completed,
+.wt-inbox-pr.is-open {
   color: var(--idle);
-  border-color: color-mix(in srgb, var(--idle) 42%, var(--border));
-  background: color-mix(in srgb, var(--idle) 12%, transparent);
 }
 .wt-inbox-status.is-failed,
-.wt-inbox-status.is-danger {
+.wt-inbox-status.is-danger,
+.wt-inbox-pr.is-closed {
   color: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 42%, var(--border));
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
-}
-.wt-inbox-status.is-cancelled,
-.wt-inbox-status.is-unowned {
-  color: var(--attention);
-  border-color: color-mix(in srgb, var(--attention) 42%, var(--border));
-  background: color-mix(in srgb, var(--attention) 12%, transparent);
 }
 .wt-inbox-status.is-active {
   color: var(--working);
-  border-color: color-mix(in srgb, var(--working) 42%, var(--border));
-  background: color-mix(in srgb, var(--working) 12%, transparent);
-}
-.wt-inbox-pr {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  text-decoration: none;
-  border: 1px solid var(--border);
-  color: var(--muted);
 }
 .wt-inbox-pr.is-merged {
   color: var(--purple);
-  border-color: color-mix(in srgb, var(--purple) 42%, var(--border));
-  background: color-mix(in srgb, var(--purple) 10%, transparent);
-}
-.wt-inbox-pr.is-open {
-  color: var(--idle);
-  border-color: color-mix(in srgb, var(--idle) 40%, var(--border));
-}
-.wt-inbox-pr.is-closed {
-  color: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
-}
-.wt-inbox-reason {
-  color: var(--fg);
-  overflow-wrap: anywhere;
 }
 .wt-inbox-risk-callout {
   margin-top: 3px;
   font-size: 11.5px;
   color: var(--danger);
   font-weight: 500;
-}
-.wt-inbox-details {
-  margin-top: 4px;
-}
-.wt-inbox-details-summary {
-  cursor: pointer;
-  font-size: 11.5px;
-  color: var(--muted);
-  user-select: none;
-}
-.wt-inbox-details-summary:hover {
-  color: var(--fg);
-}
-.wt-inbox-details-body {
-  margin-top: 6px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: var(--panel-2);
-  border: 1px solid var(--border-soft);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
 }
 .wt-inbox-detail-heading {
   font-size: 11px;
@@ -9008,8 +8864,7 @@ a.btn {
   color: var(--attention);
 }
 .wt-inbox-file-path,
-.wt-inbox-commit-sha,
-.wt-inbox-path {
+.wt-inbox-commit-sha {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   overflow-wrap: anywhere;
@@ -9020,26 +8875,6 @@ a.btn {
 .wt-inbox-detail-more {
   margin-top: 2px;
   font-size: 11px;
-}
-.wt-inbox-composer {
-  margin-top: 10px;
-}
-.wt-inbox-composer-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  margin-bottom: 4px;
-}
-.wt-inbox-composer-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--fg);
-}
-.wt-inbox-composer-hint {
-  font-size: 11px;
-  color: var(--muted);
 }
 .wt-inbox-composer-input {
   width: 100%;
@@ -9087,12 +8922,336 @@ a.btn {
   margin: 4px 0 0 16px;
   padding: 0;
 }
-.wt-inbox-actions {
+/* The cases: a group row says what its cases ask for, then one line per case that opens in place. */
+.wt-case-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  text-align: left;
+}
+.wt-group-row th {
+  padding: 16px 0 6px;
+  border-bottom: 1px solid var(--border-strong);
+  font-weight: 400;
+}
+.wt-group-row th > div {
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 7px;
+}
+.wt-group-row svg {
+  flex: none;
+  color: var(--muted);
+}
+.wt-group-row.is-repair svg {
+  color: var(--working);
+}
+.wt-group-row.is-keep svg {
+  color: var(--attention);
+}
+.wt-group-row.is-inspect svg {
+  color: var(--stalled);
+}
+.wt-group-count {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.wt-group-say {
+  font-size: 12px;
+  color: var(--muted);
+}
+/* The whole line opens the case: the toggle's hit area covers the row, under the row's own controls. */
+.wt-case-row {
+  position: relative;
+}
+.wt-case-row > td {
+  padding: 7px 6px;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--border-soft);
+}
+.wt-case-row:hover > td {
+  background: var(--surface-hover);
+}
+.wt-case-select {
+  width: 27px;
+}
+.wt-case-select input {
+  position: relative;
+  z-index: 1;
+  display: block;
+  margin: 0;
+  cursor: pointer;
+}
+.wt-case-select input:disabled {
+  cursor: not-allowed;
+}
+.wt-case-toggle {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.wt-case-toggle::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.wt-case-toggle:focus-visible {
+  outline: none;
+}
+.wt-case-toggle:focus-visible::after {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.wt-case-status {
+  width: 146px;
+}
+.wt-case-status a {
+  position: relative;
+  z-index: 1;
+  width: fit-content;
+}
+.wt-case-work {
+  width: 156px;
+}
+.wt-case-work > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.wt-case-work svg {
+  color: var(--muted);
+}
+.wt-case-size {
+  width: 70px;
+  text-align: right;
+  white-space: nowrap;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.wt-case-chevron {
+  width: 24px;
+  color: var(--muted);
+}
+.wt-case-chevron svg {
+  display: block;
+  transition: transform 0.12s ease;
+}
+.wt-case-row:has([aria-expanded="true"]) .wt-case-chevron svg {
+  transform: rotate(90deg);
+}
+.wt-case-row:has([aria-expanded="true"]) > td {
+  border-bottom-color: transparent;
+}
+.wt-case-open > td {
+  padding: 2px 6px 14px 33px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.wt-case-row:has(+ .wt-checkout-actions),
+.wt-case-row:has(+ .wt-checkout-actions) > td {
+  border-bottom-color: transparent;
+}
+.wt-checkout-actions .wt-case-actions {
+  margin: 0 0 4px;
+}
+.wt-checkout-result {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 100;
+  max-width: min(440px, calc(100vw - 32px));
+  max-height: 60vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  font-size: 13px;
+}
+.wt-checkout-actions .btn-danger-ghost:not(:disabled) {
+  color: var(--danger);
+}
+.wt-checkout-actions .wt-inbox-meta {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.wt-case-open p {
+  margin: 0 0 8px;
+}
+.wt-case-open .wt-inbox-detail-group {
+  margin-bottom: 8px;
+}
+.wt-case-facts {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 12px;
+}
+.wt-case-facts dt {
+  color: var(--muted);
+}
+.wt-case-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.wt-case-facts code {
+  white-space: pre-wrap;
+}
+.wt-case-actions,
+.wt-case-actions .wt-slot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 0;
+}
+.wt-case-actions {
+  margin-top: 10px;
+  font-size: 12px;
+}
+/* A borderless button that starts a line keeps its label on the text above it. */
+.wt-case-actions > .btn-ghost:first-child {
+  margin-left: -11px;
+}
+.wt-list-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 8px 0 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.wt-list-foot .btn {
+  margin-left: auto;
+}
+
+/* The foot of an inbox card whose body scrolls: its actions stay in reach under a long list. The
+   card's own inset is taken back so the band reaches the card's border. */
+.inbox-card-dock {
+  position: sticky;
+  bottom: -18px;
+  z-index: 2;
+  margin: 12px -14px -10px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  background: var(--bg-2);
+}
+/* Focus scrolls a control clear of the dock, whose height `useDockClearance` keeps current. */
+.inbox-item :is(a, button, input, summary, textarea):not(.inbox-card-dock *) {
+  scroll-margin-bottom: var(--dock-height, 0px);
+}
+.wt-dock {
+  display: flex;
+  flex-direction: column;
   gap: 8px;
-  margin-top: 8px;
+  font-size: 12px;
+}
+.wt-dock > p {
+  margin: 0;
+}
+.wt-dock-row,
+.wt-dock-ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.wt-dock-row > strong {
+  font-size: 13px;
+}
+.wt-dock-ask > textarea {
+  flex: 1 1 220px;
+  field-sizing: content;
+  max-height: 30vh;
+}
+.wt-dock-notes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  color: var(--muted);
+}
+.wt-dock-notes ul {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.wt-dock-notes li + li {
+  margin-top: 6px;
+}
+.wt-dock-notes li > code {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.wt-dock summary {
+  cursor: pointer;
+}
+/* Results, reasons and force choices can run to a line per case: they scroll inside the dock. */
+.wt-dock-scroll {
+  max-height: 22vh;
+  overflow-y: auto;
+}
+.wt-dock-scroll:empty {
+  display: none;
+}
+.wt-dock-scroll > p {
+  margin: 0;
+}
+.wt-dock-scroll > .wt-case:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.wt-dock .wt-inbox-warning {
+  margin: 0;
+}
+.wt-dock .wt-inbox-alert {
+  margin: 0;
+}
+/* A short window has no room for a dock over the list it acts on. */
+@media (max-height: 640px) {
+  .inbox-card-dock {
+    position: static;
+  }
+}
+.inbox-worktree-cleanup {
+  container-type: inline-size;
+}
+/* Too narrow for the columns: each case stacks its status and local work under its name. */
+@container (width < 560px) {
+  .wt-case-row {
+    display: grid;
+    grid-template-columns: 27px minmax(0, 1fr) auto 24px;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .wt-case-row > td {
+    width: auto;
+    padding: 6px 4px 2px;
+    border: 0;
+  }
+  .wt-case-name { grid-column: 2; }
+  .wt-case-size { grid-column: 3; grid-row: 1; }
+  .wt-case-chevron { grid-column: 4; grid-row: 1; }
+  .wt-case-status, .wt-case-work { grid-column: 2 / 5; }
+  .wt-case-row > .wt-case-status, .wt-case-row > .wt-case-work { padding-top: 0; }
+  .wt-case-row:has([aria-expanded="true"]) { border-bottom-color: transparent; }
+  .wt-case-status > * { display: inline; margin-right: 10px; }
+  /* Its buttons wrap to half the pane here, so the dock follows the cases instead of covering them. */
+  .wt-dock { position: static; }
 }
 .wt-inbox-ask-btn {
   transition: box-shadow 140ms ease, background-color 140ms ease, border-color 140ms ease;
@@ -25682,7 +25841,11 @@ button.wf-carried.is-link:focus-visible {
 .app-console > .settings-page .settings-rail,
 .app-board > .settings-page .settings-rail {
   top: 8px;
-  max-height: calc(100dvh - var(--topbar-h, 88px) - 24px);
+  max-height: calc(100dvh - var(--topbar-h, 88px) - 24px - var(--copilot-page-room, 0px));
+}
+/* The status line takes 26px more, which the rail must give up too while the console is up. */
+.app:has(> .vi-status-line):has(> .copilot-dock-bottom:not(.copilot-size-peek)) > .settings-page .settings-rail {
+  max-height: calc(100dvh - var(--topbar-h, 88px) - 50px - var(--copilot-page-room, 0px));
 }
 /* Narrow windows can't spare room for a side rail; fold it into a horizontal strip
    above the pane so both stay usable. Groups become inline runs, and their labels sit in
@@ -25690,6 +25853,13 @@ button.wf-carried.is-link:focus-visible {
 @media (max-width: 760px) {
   .settings-page {
     flex-direction: column;
+  }
+  /* The stacked rail is a strip the page scrolls, so Copilot's cap on the side rail must not
+     reach it: at Tall that cap is a few pixels. */
+  .app-console > .settings-page .settings-rail,
+  .app-board > .settings-page .settings-rail,
+  .app:has(> .vi-status-line):has(> .copilot-dock-bottom:not(.copilot-size-peek)) > .settings-page .settings-rail {
+    max-height: none;
   }
   .settings-rail {
     flex: none;
@@ -48342,10 +48512,42 @@ body.foreman-sidecar-open .modal-backdrop {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: min(64vh, 640px);
+  max-height: min(56vh, 560px);
   overflow: auto;
   /* Its own scrollport, so it bleeds to the border and keeps the shell's inset itself. */
-  padding: 4px var(--modal-inset, 18px) 12px;
+  padding: 12px var(--modal-inset, 18px);
+}
+/* The tablist: a bleed band whose rule reaches the border, its tabs on the shell's inset. */
+.task-context-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-top: 8px;
+  padding: 0 var(--modal-inset, 18px);
+  border-bottom: 1px solid var(--border-soft);
+}
+.task-context-tab {
+  margin-bottom: -1px;
+  padding: 8px 12px 9px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+}
+.task-context-tab:hover {
+  color: var(--fg);
+}
+.task-context-tab.is-active {
+  color: var(--fg);
+  border-bottom-color: var(--working);
+}
+.task-context-tab:focus-visible {
+  outline: 1px solid var(--select);
+  outline-offset: -2px;
 }
 .task-context-body p {
   margin: 0;
@@ -48416,6 +48618,50 @@ body.foreman-sidecar-open .modal-backdrop {
 }
 .task-context-delivered-head {
   font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.task-context-delivered-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.task-context-delivered-tools {
+  display: inline-flex;
+  gap: 6px;
+}
+/* The shared find bar floats at its panel's top right by default. Here it is a row of its own
+   inside the section, so it stays within the dialog and above the text it searches. */
+.task-context-delivered .find-bar {
+  position: static;
+  width: auto;
+  max-width: none;
+}
+/* The files a repository-files shaper reads, under its row on the Shapers tab. */
+.task-context-files {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+.task-context-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.task-context-file {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.task-context-file code {
+  min-width: 0;
+  font: 12px/1.5 var(--mono);
   overflow-wrap: anywhere;
 }
 .task-context-skills {
@@ -50111,6 +50357,289 @@ button.vi { cursor: pointer; }
 .wt-sweep-more { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
 .wt-sweep-more .settings-hint { margin: 0; }
 
+/* ---- Settings > Worktrees, split view (`worktrees-split-view`) ----
+   Repositories beside the one that is open. Status words, meters and dialog blocks reuse the
+   `.wt-*` tones declared on `.wt-settings`, which this panel's root also carries. */
+.settings-pane > .settings-section.wtv { max-width: 1280px; font-size: 12.5px; }
+.wtv h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--fg); }
+.wtv h3 small { margin-left: 4px; font-size: 11.5px; font-weight: 400; color: var(--dim); }
+.wtv code { font-family: var(--mono); font-size: 11px; overflow-wrap: anywhere; }
+.wtv-note { margin: 0; font-size: 11.5px; line-height: 1.45; color: var(--muted); }
+.wtv-danger { color: var(--wt-danger); }
+.wtv-over { color: var(--wt-attention); }
+.wtv-invalid { margin: 0; font-size: 11.5px; color: var(--wt-danger); }
+
+.wtv-tabbar { position: relative; }
+.wtv-tabbar > .settings-tabs { padding-right: 92px; }
+.wtv-tabbar > .btn,
+.wtv-tabbar > .tt-anchor { position: absolute; right: 0; top: 4px; }
+.wtv .settings-tab small { font-family: var(--mono); font-size: 10.5px; font-weight: 500; color: var(--dim); }
+
+.wtv-split { display: grid; grid-template-columns: 304px minmax(0, 1fr); gap: 20px; align-items: start; }
+.wtv-side { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; position: sticky; top: 0; }
+.wtv-search { position: relative; display: flex; align-items: center; color: var(--dim); }
+.wtv-search > svg { position: absolute; left: 10px; pointer-events: none; }
+.wtv-search > .settings-search { height: 32px; padding-left: 30px; }
+.wtv-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+.wtv-filters .display-sibling-tab { gap: 5px; padding-inline: 7px; font-size: 11.5px; }
+.wtv-filters small { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--dim); }
+.wtv-repos {
+  max-height: max(260px, calc(100dvh - 262px));
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--panel);
+}
+.wtv-repos > li + li { border-top: 1px solid var(--border-soft); }
+.wtv-repos .tt-anchor { display: block; }
+.wtv-repo {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wtv-repo:hover { background: var(--surface-hover); }
+.wtv-repo:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.wtv-repo[aria-current="true"] {
+  background: color-mix(in oklab, var(--working) 12%, var(--panel));
+  box-shadow: inset 3px 0 0 var(--working);
+}
+.wtv-repo-name { display: flex; justify-content: space-between; gap: 8px; font-weight: 540; }
+.wtv-repo-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wtv-repo-name small { flex: none; font-size: 11px; font-weight: 400; font-variant-numeric: tabular-nums; color: var(--dim); }
+.wtv-repo-counts { font-size: 11.5px; line-height: 1.4; color: var(--muted); }
+.wtv-none { padding: 14px 12px; color: var(--muted); }
+.wtv .wt-bar { height: 6px; }
+.wtv-counts { font-size: inherit; color: var(--muted); }
+.wtv-counts b { font-weight: 560; font-variant-numeric: tabular-nums; color: var(--fg); }
+.wtv-counts b.wtv-danger { color: var(--wt-danger); }
+
+.wtv-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
+.wtv-head { display: flex; align-items: flex-start; gap: 8px; }
+.wtv-head > div:first-child { display: grid; gap: 3px; min-width: 0; margin-right: auto; }
+.wtv-head h3 { font-size: 15px; }
+.wtv-head code { color: var(--dim); }
+.wtv-head .btn { white-space: nowrap; }
+.wtv-menu-btn { display: inline-flex; align-items: center; min-width: 28px; justify-content: center; }
+.wtv-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.wtv-summary > .wt-bar { flex: none; width: 200px; }
+.wtv-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; justify-items: start; }
+.wtv-panel > * { width: 100%; }
+.wtv-panel > .tt-anchor { width: auto; }
+.wtv-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in oklab, var(--wt-attention) 40%, var(--border));
+  border-radius: var(--radius-md, 8px);
+  background: color-mix(in oklab, var(--wt-attention) 7%, transparent);
+  line-height: 1.45;
+  color: var(--fg);
+}
+.wtv-banner .btn { white-space: nowrap; }
+
+.wtv-status { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; color: var(--muted); }
+.wtv-status > i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+.wtv-status-working > i { background: var(--working); }
+.wtv-status-ready > i { background: var(--wt-ready); }
+.wtv-status-attention { color: var(--wt-attention); }
+.wtv-status-attention > i { background: var(--wt-attention); }
+.wtv-status-danger { color: var(--wt-danger); }
+.wtv-status-danger > i { background: var(--wt-danger); }
+
+.wtv-table {
+  border: 1px solid var(--border);
+  border-spacing: 0;
+  border-radius: var(--radius-md, 8px);
+  background: var(--panel);
+  table-layout: fixed;
+}
+.wtv-table th { padding: 7px 6px; border-bottom: 1px solid var(--border); font-size: 11px; font-weight: 500; text-align: left; color: var(--dim); }
+.wtv-table td { padding: 7px 6px; vertical-align: middle; }
+.wtv-table tbody tr:not(:first-child) > td { border-top: 1px solid var(--border-soft); }
+.wtv-table tbody tr.wtv-details-row > td { border-top: 0; padding: 0 12px 12px 42px; }
+.wtv-table tbody tr:not(.wtv-details-row):hover { background: var(--surface-hover); }
+.wtv-table input[type="checkbox"] { margin: 0; accent-color: var(--working); }
+.wtv-table .wtv-col-select { width: 36px; padding-left: 12px; }
+.wtv-table .wtv-col-id { width: 62px; }
+.wtv-table .wtv-col-status { width: 152px; }
+.wtv-table .wtv-col-actions { width: 196px; padding-right: 8px; }
+.wtv-col-actions > div { display: flex; align-items: center; justify-content: flex-end; gap: 2px; }
+.wtv-col-actions .btn { white-space: nowrap; }
+.wtv-col-what > span,
+.wtv-col-what > small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wtv-col-what > small { font-size: 11px; color: var(--dim); }
+.wtv-col-what > small.wtv-danger { color: var(--wt-danger); white-space: normal; }
+.wtv-expand {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 4px 3px 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.wtv-expand:hover { color: var(--fg); }
+.wtv-expand:focus-visible { outline: 2px solid var(--focus-ring); }
+.wtv-expand[aria-expanded="true"] svg { transform: rotate(90deg); }
+.wtv-details { display: grid; gap: 10px; }
+.wtv-details dl,
+.wtv-facts { display: grid; gap: 6px; margin: 0; }
+.wtv-details dl > div { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 10px; }
+.wtv-details dt,
+.wtv-facts dt { color: var(--dim); }
+.wtv-details dd,
+.wtv-facts dd { margin: 0; line-height: 1.45; color: var(--fg); }
+.wtv-details ul { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 0; padding: 0; list-style: none; }
+.wtv-details-open { display: flex; align-items: center; gap: 8px; }
+.wtv-details-open select { max-width: 200px; }
+
+.wtv-menu-item.session-toolbar-option > span:last-child { margin-left: 0; }
+.wtv-menu-item small { display: block; margin-top: 2px; font-size: 11px; line-height: 1.35; color: var(--muted); }
+.wtv-menu-item.is-danger > span { color: var(--danger); }
+
+.wtv-selection {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 9px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md, 8px);
+  background: var(--dialog-surface);
+  box-shadow: var(--elevation-floating);
+}
+.wtv-selection > span:first-child { margin-right: auto; color: var(--muted); }
+.wtv-selection b { font-weight: 600; color: var(--fg); }
+.wtv-selection em { margin-left: 8px; font-style: normal; color: var(--wt-attention); }
+
+.wtv-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; max-width: 900px; }
+.wtv-stack > .wt-group { margin-top: 0; }
+.wtv-lastrun {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-2);
+}
+.wtv-lastrun p { margin: 0; line-height: 1.45; color: var(--muted); }
+.wtv-lastrun b { font-weight: 560; color: var(--fg); }
+.wtv-lastrun .btn { white-space: nowrap; }
+.wtv-block { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.wtv-block > header { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.wtv-block > header .btn { white-space: nowrap; }
+.wtv-block > header .wtv-note { margin-top: 3px; }
+.wtv-empty { margin: 0; color: var(--dim); }
+.wtv-list { margin: 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: var(--radius-md, 8px); background: var(--panel); }
+.wtv-list > li { display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 6px 12px; }
+.wtv-list > li + li { border-top: 1px solid var(--border-soft); }
+.wtv-list .wtv-status { width: 84px; }
+.wtv-list-main { display: grid; flex: 1; gap: 1px; min-width: 0; }
+.wtv-list-main span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.wtv-list-main small { font-size: 11px; line-height: 1.4; color: var(--dim); }
+.wtv-list-size { flex: none; font-variant-numeric: tabular-nums; color: var(--muted); }
+.wtv-list-more { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+
+.wtv-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start; }
+.wtv-card-group > h3 { margin-bottom: 8px; }
+.wtv-card-group > h3:has(+ .wtv-note) { margin-bottom: 2px; }
+.wtv-card-group > .wtv-note { margin-bottom: 8px; }
+.wtv-card { padding: 4px; border: 1px solid var(--border); border-radius: var(--radius-md, 8px); background: var(--panel); }
+.wtv-card .kb-row { align-items: flex-start; }
+.wtv-card .kb-row + .kb-row,
+.wtv-card .wtv-editor + .kb-row { margin-top: 0; border-top-color: var(--border-soft); border-radius: 0; }
+.wtv-unit { min-width: 28px; font-size: 12px; color: var(--muted); }
+.wtv-more { font-size: 11.5px; line-height: 1.45; color: var(--muted); }
+.wtv-more summary { width: max-content; cursor: pointer; color: var(--dim); }
+.wtv-more summary:hover { color: var(--fg); }
+.wtv-more p { margin: 4px 0 0; }
+.wtv-more > ul:not(.wtv-list) { margin: 6px 0 0; padding-left: 18px; }
+.wtv-more > .wtv-list { margin: 8px 0; }
+.wtv-editor { display: grid; gap: 8px; padding: 2px 12px 12px; }
+.wtv-editor > label { color: var(--muted); }
+.wtv-editor textarea { width: 100%; font-family: var(--mono); font-size: 12px; }
+.wtv-argument { display: flex; gap: 6px; }
+.wtv-argument input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12px; }
+.wtv-editor-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.wtv .wt-operation-list { font-size: 12px; }
+.wtv-loading { display: grid; gap: 10px; color: var(--muted); }
+.wtv-loading > span { height: 44px; border-radius: var(--radius-md, 8px); background: var(--panel-2); }
+
+.wtv-dialog { width: min(600px, calc(100vw - 30px)); font-size: 12.5px; }
+.wtv-dialog .modal-head h3 { margin: 0; font-size: 14px; text-transform: none; overflow-wrap: anywhere; }
+.wtv-dialog .modal-foot { justify-content: flex-end; }
+.wtv-dialog h4 { font-size: 12.5px; }
+.wtv-dialog .wt-blockers h4 { margin: 0 0 6px; }
+.wtv-facts > div { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 10px; }
+.wtv-warning { margin: 0; padding: 9px 12px; border-left: 3px solid var(--attention); border-radius: 6px; background: color-mix(in srgb, var(--attention) 10%, transparent); font-weight: 560; }
+.wt-action-body .wtv-affected,
+.wt-action-body .wtv-checks {
+  max-height: 240px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+}
+.wtv-affected > li,
+.wtv-checks > li { display: flex; gap: 10px; padding: 7px 11px; }
+.wtv-affected > li + li,
+.wtv-checks > li + li { border-top: 1px solid var(--border-soft); }
+.wtv-affected b { flex: none; min-width: 28px; font-weight: 560; color: var(--fg); }
+.wtv-affected > li > span { display: grid; flex: 1; gap: 1px; min-width: 0; }
+.wtv-affected code { font-family: var(--mono); font-size: 10.5px; overflow-wrap: anywhere; color: var(--dim); }
+.wtv-affected small { flex: none; font-size: 11.5px; color: var(--muted); }
+.wtv-checks b { flex: none; width: 92px; font-weight: 560; }
+.wtv-checks small { display: block; color: var(--muted); }
+.wtv-dialog .wt-acknowledgements input { flex: none; margin: 2px 0 0; }
+
+@media (max-width: 1100px) {
+  .wtv-split,
+  .wtv-settings { grid-template-columns: minmax(0, 1fr); }
+  .wtv-side { position: static; }
+  .wtv-repos { max-height: 250px; }
+}
+@media (max-width: 760px) {
+  .wtv-table thead { display: none; }
+  .wtv-table,
+  .wtv-table tbody,
+  .wtv-table .wtv-details-row,
+  .wtv-table .wtv-details-row > td { display: block; }
+  .wtv-table tbody tr:not(.wtv-details-row) { display: grid; grid-template-columns: 28px 60px minmax(0, 1fr); align-items: center; padding: 6px 8px; }
+  .wtv-table tbody tr:not(.wtv-details-row) > td { width: auto; padding: 2px 4px; border-top: 0; }
+  .wtv-table tbody tr:not(:first-child):not(.wtv-details-row) { border-top: 1px solid var(--border-soft); }
+  .wtv-table tbody tr > .wtv-col-what,
+  .wtv-table tbody tr > .wtv-col-actions { grid-column: 2 / -1; }
+  .wtv-col-actions > div { justify-content: flex-start; margin-left: -8px; }
+  .wtv-table tbody tr.wtv-details-row > td { padding: 0 12px 12px; }
+  .wtv-details dl > div { grid-template-columns: minmax(0, 1fr); gap: 1px; }
+  .wtv-banner { flex-direction: column; align-items: flex-start; }
+}
+
 /* A resident's mode: on a loop, or on call (`ResidentModeChip`, the editor's Mode card). */
 .resident-mode-chip {
   display: inline-block;
@@ -50243,7 +50772,35 @@ button.vi { cursor: pointer; }
 .copilot-console:focus { outline: none; }
 .copilot-console:focus-visible { outline: 2px solid var(--select); outline-offset: -2px; }
 
-/* Half and Tall rise over the page from the bottom edge, above the voice status line. */
+/* Half and Tall (and any dragged height) rise from the bottom edge, above the voice status
+   line, and the shell gives their height up: the page ends at the console's top edge, so its
+   scrollbar and last rows stay reachable. `--copilot-page-room` is that height, for anything
+   inside a page that sizes itself from the window. The status line stays on the bottom edge,
+   so with one the room goes above it rather than under it. */
+.app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) {
+  --copilot-page-room: var(--copilot-console-height, 0px);
+  padding-bottom: var(--copilot-page-room);
+}
+.app:has(> .vi-status-line):has(> .copilot-dock-bottom:not(.copilot-size-peek)) { padding-bottom: 0; }
+/* A spacer, ordered ahead of the line: a short page's spare height goes above the room, never
+   below the line, which would carry it up behind the console. It alone gives way when the header
+   chrome is taller than the strip left at Tall, so the line is never pushed off the window. */
+.app:has(> .vi-status-line):has(> .copilot-dock-bottom:not(.copilot-size-peek))::after {
+  content: "";
+  flex: 0 1 var(--copilot-page-room);
+  min-height: 0;
+  margin-top: auto;
+}
+.app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) > .vi-status-line { order: 1; margin-top: 0; }
+/* Pages that are not scrollers of their own (the Fleet's empty state, the Scouts panes) become
+   one while squeezed, so nothing spills under the console. */
+.app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) > :is(.empty, .scouts-page) { min-height: 0; overflow-y: auto; }
+.app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) > .empty { flex: 1 1 0; padding-block: 0; }
+/* Inside the scrolled content, so it cannot hold the box taller than the room left. */
+.app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) > .empty > :first-child { margin-top: 16px; }
+/* With Work streams on the empty state sits inside the rail's shell, and needs the same. */
+.app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) .fleet-ws-main > .empty { flex: 1 1 0; min-height: 0; overflow-y: auto; padding-block: 0; }
+.app:has(> .copilot-dock-bottom:not(.copilot-size-peek)) .fleet-ws-main > .empty > :first-child { margin-top: 16px; }
 .app > .copilot-dock-bottom {
   position: fixed;
   left: 0;
@@ -50526,7 +51083,11 @@ button.vi { cursor: pointer; }
   resize: none;
 }
 
-/* The closed console's tab, on the bottom edge 16px from the left, above the status line. */
+/* The closed console's tab, on the bottom edge 16px from the left, above the status line. The
+   Work streams rail reads its height to end above it. */
+.app:has(> .copilot-tab) {
+  --copilot-tab-height: 26px;
+}
 .app > .copilot-tab {
   position: fixed;
   left: 16px;
@@ -50535,7 +51096,7 @@ button.vi { cursor: pointer; }
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
+  height: var(--copilot-tab-height);
   padding: 0 12px;
   border: 1px solid var(--dialog-border);
   border-bottom: 0;
@@ -51088,6 +51649,36 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 
 .inbox-retention-warn p {
   margin: 0 0 8px;
+  font-size: 12.5px;
+}
+
+/* The gap below the Inbox overview's intro. Settings > Display's overview keeps its own spacing. */
+.inbox-hub-intro { display: block; padding-bottom: 14px; }
+
+/* The `inbox-settings-hub` pages: a gap between rows, and no rule above a page's first group. */
+.inbox-settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.display-subpanel .inbox-replies-block,
+.display-subpanel .inbox-settings-summary { margin: 22px 0 0; }
+.display-subpanel .inbox-replies-block h4 { margin: 0 0 6px; font-size: 13px; }
+.display-subpanel .inbox-settings-group h4 { margin: 0; font-size: 13px; }
+.display-subpanel .inbox-settings-group .settings-hint { margin-top: 4px; }
+.display-subpanel .inbox-settings-group:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.display-subpanel .inbox-prereq-notice .settings-hint { margin: 0; }
+.display-subpanel .inbox-settings-links { font-size: 12px; }
+.display-hub > .settings-error,
+.display-drill > .settings-error { margin: 0 0 14px; }
+.inbox-settings-stack input[type="number"] {
+  width: 64px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-2);
+  color: var(--fg);
+  font-family: inherit;
   font-size: 12.5px;
 }
 
@@ -51895,7 +52486,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 /* Fleet shell holding the always-on 44px left-column rail (View 01 Option F, D27) */
 .fleet-ws-shell {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   flex-direction: row;
   min-height: 0;
   min-width: 0;
@@ -51928,9 +52519,14 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   flex-direction: column;
   height: 100%;
   justify-content: space-between;
-  padding: 8px 0;
+  padding-bottom: 8px;
   width: 44px;
 }
+
+/* The closed Copilot console's tab sits on the window's bottom edge, over the foot of the rail
+   and of its flyout. While it shows, both end above it, so New and Manage stay clear of it. */
+.app:has(> .copilot-tab) .lc-rail { padding-bottom: calc(8px + var(--copilot-tab-height)); }
+.app:has(> .copilot-tab) .lc-flyout { padding-bottom: var(--copilot-tab-height); }
 
 .lc-rail-main,
 .lc-rail-foot {
@@ -51941,8 +52537,20 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   width: 100%;
 }
 
+/* In a short window the swatches scroll, so the foot is never pushed off the rail. The padding
+   leaves the first and last buttons' focus rings unclipped. */
+.lc-rail-main {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 0 4px;
+  scrollbar-width: none;
+}
+
+.lc-rail-main > * { flex-shrink: 0; }
+
 .lc-rail-foot {
   border-top: 1px solid var(--border-soft);
+  flex-shrink: 0;
   padding-top: 6px;
 }
 
@@ -52911,7 +53519,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 
 /* Views 14 & 15: Work streams management page (#/work-streams) */
 .ws-page {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
   padding: 24px 28px 48px;
@@ -53602,59 +54210,266 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   margin: 0;
   padding: 0;
 }
-.workflow-ledger-stages > li {
-  border-top: 1px solid var(--border);
-  padding: 8px 0;
-}
-.workflow-ledger-stages > li[aria-current="step"] {
-  border-inline-start: 2px solid var(--attention);
-  padding-inline-start: 8px;
-}
-.workflow-ledger-state {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 12px;
-}
-.workflow-ledger > .workflow-ledger-state {
-  margin-block-end: 8px;
-}
-.workflow-ledger-state > :last-child {
-  text-align: end;
-}
-.workflow-ledger-stages ul > li + li {
-  margin-block-start: 6px;
-}
 .workflow-ledger p {
   margin: 4px 0;
 }
-.workflow-ledger-failure {
-  margin-block-start: 5px;
+/* Why the run stopped, and the moves that clear it: the first thing the card says. */
+.workflow-stop {
+  --stop: var(--danger);
+  margin-block: 12px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--stop) 40%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--stop) 7%, var(--bg-2));
+  font-size: 12.5px;
 }
-.workflow-ledger-failure .btn {
+.workflow-stop.is-owed {
+  --stop: var(--attention);
+}
+.workflow-stop.is-stalled {
+  --stop: var(--stalled);
+}
+.workflow-stop p {
+  margin: 8px 0 0;
+}
+.workflow-stop .field-input {
+  width: 64px;
+  padding: 5px 8px;
+}
+/* Every action the card offers. The two groups share a line while they fit; when they do not, the
+   second drops below whole, so a button never strays from its group. */
+.workflow-actions,
+.workflow-actions-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.workflow-actions {
+  gap: 8px 18px;
+  margin-top: 10px;
+}
+.workflow-actions-group:empty {
+  display: none;
+}
+.workflow-actions .btn {
+  display: inline-flex;
+  gap: 6px;
   max-inline-size: 100%;
   white-space: normal;
 }
-.workflow-ledger-failure .btn[aria-disabled="true"] {
+.workflow-actions .btn[aria-disabled="true"] {
   opacity: 0.5;
   cursor: default;
 }
-.workflow-ledger-failure details {
-  margin-block-start: 6px;
+.workflow-actions .btn-primary .kb-hint {
+  color: inherit;
+  border-color: color-mix(in srgb, currentColor 35%, transparent);
 }
-.workflow-ledger-failure pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+.workflow-move-cost {
+  color: var(--muted);
+}
+.workflow-move-cost strong {
+  color: var(--fg);
+}
+.workflow-stop-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+.workflow-stop-cause {
+  min-width: 0;
+  font-size: 15px;
+}
+/* The daemon writes a cause as a clause ("out of rounds"); here it opens the card. */
+.workflow-stop-cause::first-letter {
+  text-transform: uppercase;
+}
+.workflow-stop-need {
+  color: var(--muted);
+}
+.workflow-need {
+  flex: none;
+  display: inline-flex;
+  align-self: center;
+}
+.workflow-need.is-danger {
+  color: var(--danger);
+}
+.workflow-need.is-owed {
+  color: var(--attention);
+}
+.workflow-need.is-stalled {
+  color: var(--stalled);
+}
+.workflow-progress-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-block: 14px 8px;
+}
+.workflow-budget {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 7px;
+  font-size: 12px;
+}
+.workflow-budget > span:last-child {
+  color: var(--muted);
+}
+.workflow-budget-marks {
+  display: inline-flex;
+  gap: 3px;
+}
+.workflow-budget-marks i {
+  width: 10px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--border-strong);
+}
+.workflow-budget-marks .is-used {
+  background: var(--muted);
+}
+.workflow-budget-marks.is-spent .is-used {
+  background: var(--danger);
+}
+.workflow-stage-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 8px 6px;
+}
+.workflow-stage-bar > li {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding-top: 7px;
+  border-top: 5px solid var(--border-strong);
+  font-size: 12px;
+  color: var(--muted);
+}
+.workflow-stage-bar strong {
+  color: var(--fg);
+}
+.workflow-final-gate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding-block: 8px;
+  margin-block: 8px;
+  border-top: 1px solid var(--border);
+}
+.workflow-final-gate > span {
+  color: var(--muted);
+}
+.workflow-stage-bar > .is-passed {
+  border-top-color: var(--idle);
+}
+.workflow-stage-bar > .is-passed > span,
+.workflow-tone.is-passed {
+  color: var(--idle);
+}
+.workflow-stage-bar > .is-running {
+  border-top-color: var(--working);
+}
+.workflow-stage-bar > .is-running > span,
+.workflow-tone.is-running {
+  color: var(--working);
+}
+.workflow-stage-bar > [aria-current="step"] {
+  border-top-color: var(--stalled);
+}
+.workflow-stage-bar > .is-failed {
+  border-top-color: var(--danger);
+}
+.workflow-stage-bar > .is-failed > span,
+.workflow-tone.is-failed {
+  color: var(--danger);
+}
+.workflow-tone {
+  flex: none;
+  display: inline-flex;
+  align-self: center;
+  color: var(--muted);
+}
+.workflow-findings > li,
+.workflow-fold {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+.workflow-fold {
+  margin-top: 10px;
+  font-size: 12px;
+}
+.workflow-finding-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 7px;
+}
+.workflow-status {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.workflow-status.is-failed {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+.workflow-finding-next {
+  color: var(--muted);
+}
+.workflow-finding-next strong {
+  color: var(--fg);
+}
+.workflow-finding-facts,
+.workflow-findings details {
+  font-size: 12px;
+  color: var(--muted);
+}
+.workflow-findings summary {
+  width: fit-content;
+  cursor: pointer;
+}
+.workflow-findings pre {
+  margin: 6px 0;
   padding: 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
+  color: var(--fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
-.workflow-ledger-footer {
+.workflow-fold > summary {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 2px 6px;
+  cursor: pointer;
 }
-.workflow-ledger-footer .btn {
-  white-space: nowrap;
+.workflow-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.workflow-fold > summary::before {
+  content: "▶" / "";
+  color: var(--muted);
+  font-size: 9px;
+}
+.workflow-fold[open] > summary::before {
+  transform: rotate(90deg);
+}
+.workflow-fold li {
+  margin: 6px 0 0 18px;
 }

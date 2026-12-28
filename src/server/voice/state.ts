@@ -33,6 +33,7 @@ import {
   VoiceListenerIdSchema,
   VOICE_SHELL_REPORT_LAPSE_MS,
   VOICE_DICTATION_HANDOFF_GRACE_MS,
+  VOICE_POST_DICTATION_GRACE_MS,
   VOICE_HOLD_NOT_SENT_GRACE_MS,
   VOICE_MAX_HOLD_MS,
   VOICE_LEGACY_HOLD_MS,
@@ -104,7 +105,7 @@ export function withinReleasedHold(timeUs: number, release: ReleasedHold): boole
 }
 
 type UtteranceDisposition =
-  | { kind: "rejected" | "while-speaking" | "current" }
+  | { kind: "rejected" | "while-speaking" | "current" | "cut-off" }
   | { kind: "held"; revision: string }
   | { kind: "cutoff"; release: ReleasedHold }
   | { kind: "released"; release: ReleasedHold; allowRetry?: () => void };
@@ -251,6 +252,54 @@ interface VoiceGrantChange {
 const MAX_SERVED_LOCAL_GRANTS = 8;
 
 /**
+ * An Always-on capture grant withdrawn only because a spoken reply took the speaker. The microphone
+ * closes, but a phrase that was already over is the operator's own and may still be decoding or posting.
+ */
+interface RepliedOverGrant {
+  readonly captureRevision: string;
+  /** The last timing edit served under it (`resolveCaptureRevision`). */
+  readonly timingRevision: number;
+  readonly ownerId: string;
+  readonly issuedAt: number;
+  /** Host µs, when the listener reports form activity. */
+  readonly issuedHostUs?: number;
+  /** Host µs. Speech that ended later may run into the reply, so it is never delivered. */
+  readonly withdrawnAtUs: number;
+  readonly binding: RosterBinding;
+  /** The run each agent had when the reply started, by agent key. */
+  readonly runs: ReadonlyMap<string, AgentRun>;
+}
+
+type AgentRun = Pick<SpokenName, "taskId" | "sessionId">;
+
+/**
+ * Whether an agent now has another run in place of the one in `before`. Always-on speech is meant for
+ * the run that was there. An idle agent starting one is not a replacement, and neither is a run ending.
+ */
+function runReplaced(before: ReadonlyMap<string, AgentRun>, roster: readonly SpokenName[]): boolean {
+  const differs = (was: string | null, now: string | null) => was !== null && now !== null && was !== now;
+  return roster.some(({ key, taskId, sessionId }) => {
+    const was = before.get(key);
+    return was !== undefined && (differs(was.taskId, taskId) || differs(was.sessionId, sessionId));
+  });
+}
+
+const MAX_REPLIED_OVER_GRANTS = 8;
+/** How long a finished phrase can take to decode and post, retries included. */
+const REPLIED_OVER_GRANT_US = 60_000_000;
+
+function repliedOverGrantLive(grant: RepliedOverGrant, nowUs: number): boolean {
+  return nowUs - grant.withdrawnAtUs < REPLIED_OVER_GRANT_US;
+}
+
+/** Timing edits share one grant, and an older listener submits the poll revision `<grant>:<edit>`. */
+function sharesCaptureGrant(submitted: string, grant: string, timingRevision: number): boolean {
+  if (submitted === grant) return true;
+  const index = Number(submitted.slice(grant.length + 1));
+  return submitted === `${grant}:${index}` && Number.isSafeInteger(index) && index >= 0 && index <= timingRevision;
+}
+
+/**
  * A served Direct push-to-talk grant retained in a small rolling window across safe operational
  * rotations (such as spoken-reply handoff, transient session/mode changes, or an unpolled replacement
  * grant) so already-released `draining` holds still validate against their original grant bounds.
@@ -322,13 +371,23 @@ export class VoiceStateStore {
     leadIn?: { job: string; from: string; issuedUs: number; issuedAt: number };
   };
   private cancelWindowOpen = false;
+  private resolvingOpen = false;
+  /** When the longest running countdown ends. Only Always-on bounds its wait by this. */
+  private cancelWindowUntil = 0;
+  private cancelWindowExpiry: unknown;
+  /** Brief grace after push-to-talk dictation settles before queued announcements hand off. */
+  private postDictationGraceUntil = 0;
+  private postDictationGraceExpiry?: unknown;
   private timingRevision = 0;
-  private releases = new Map<string, { issuedAt?: number; pressedAtUs: number; releasedAtUs: number; at: number; retryUtteranceId?: string }>();
+  private releases = new Map<string, { issuedAt?: number; pressedAtUs: number; releasedAtUs: number; at: number; retryUtteranceId?: string; pendingAt?: number }>();
+  private releaseDrainExpiry?: unknown;
   // Physical presses in this session's direct-capture interval must stay on the pipe
   // even if their shell reports arrive after the grant changes.
   private directCapture?: { session: string; firstServedUs: number; grantFromUs: number; throughUs?: number };
   /** Bounded rolling window of recently served Direct push-to-talk grants for draining releases. */
   private servedLocalGrants: ServedLocalGrant[] = [];
+  /** Always-on grants a spoken reply ended, while a phrase finished under one can still post. */
+  private repliedOverGrants: RepliedOverGrant[] = [];
   private lastLocalReleaseUs = -1;
   /**
    * A talk-key press that stopped a spoken reply. Once the speaker is free it is armed as a direct
@@ -340,7 +399,7 @@ export class VoiceStateStore {
   private discardedKeyThrough = -1;
   private latestRelease?: string;
   /** What the capture owner last reported of dictation it has not posted yet, and since when. */
-  private dictation?: { owner: string; open: number; since: number; seq?: number };
+  private dictation?: { owner: string; open: number; speech: number; since: number; seq?: number };
   /**
    * Why the directive last computed authorizes no capture. Read only while a dedicated hold is down,
    * where it means the listener cannot deliver this press however long the key stays down.
@@ -466,10 +525,11 @@ export class VoiceStateStore {
     this.conversation = new VoiceConversationCoordinator({
       ...ports, state: () => this.state(), listener: () => this.conversationListener(),
       config: this.deps.config,
-      // Dictation includes holds still decoding or posting. Release records outlive
-      // that work for validation. Playback still waits for the capture pause.
+      // Dictation includes holds still decoding or posting. Unsettled key-up release records
+      // also hold back replies for a bounded grace when a dictation report was missed; settled
+      // release records outlive that work for validation. Playback still waits for the capture pause.
       busy: () => !!this.manager?.live || !!this.automaticCall?.open || this.dictationOpen() ||
-        this.state().mode === "push-to-talk",
+        this.pendingReleaseOpen() || this.state().mode === "push-to-talk",
       unavailable: id => this.replyPlayUnavailable(id), hostNowUs: () => this.hostNowUs(),
       publish: () => this.publish(), speech: () => this.speech,
     });
@@ -486,12 +546,27 @@ export class VoiceStateStore {
       // Holding the talk key defers an announcement; release (the next publish) starts it.
       holdAnnouncements: () => this.state().mode === "push-to-talk" || !!this.automaticCall?.open,
       callDetected: () => this.callActive(),
-      // Any spoken line waits while the listener still holds dictation it has not posted, and in
-      // Push-to-talk while a message counts down: playback would close the microphone and retire the
-      // hold's grant, so a spoken Cancel could neither be heard nor proved absent.
+      // Any spoken line waits while the listener still holds dictation it has not posted, while
+      // routing is resolving a card, and while a message counts down: playback would close the
+      // microphone and retire its grant, so a spoken Cancel could neither be heard nor proved
+      // absent. Queued spoken replies also wait through the brief post-dictation grace window
+      // after push-to-talk dictation settles with no Cancel window or resolution active. Always-on
+      // speech holds a line back too, for a bounded time the line itself counts.
       dictation: () => {
-        const countdown = this.cancelWindowOpen && this.deps.config().listeningMode === "push-to-talk";
-        return { open: this.dictationOpen() || countdown, draining: this.releases.size, openCount: this.dictation?.open ?? 0, countdown };
+        const countdown = this.countdownOpen() || (!this.automaticCall && this.resolvingOpen);
+        const dictation = this.dictationOpen();
+        const pendingRelease = this.pendingReleaseOpen();
+        const activeDictation = this.state().mode === "push-to-talk" || dictation || pendingRelease;
+        return {
+          open: dictation || pendingRelease || countdown,
+          draining: this.releases.size,
+          openCount: this.dictation?.open ?? 0,
+          countdown,
+          speechCount: this.automaticSpeechOpen(),
+          postDictationGrace: this.postDictationGraceOpen(),
+          activeDictation,
+          maxCreditMs: this.dictationWaitMs(),
+        };
       },
       // "Always say the agent's call sign": the name the roster knows the speaker by, or nothing.
       callSign: speaker => this.deps.config().spokenReplies.sayCallSign ? speakerCallSign(speaker, this.rosterSource?.() ?? []) : null,
@@ -955,13 +1030,28 @@ export class VoiceStateStore {
 
   private formRevision(submitted: string | undefined, directive = this.directive()) {
     return directive.captureRevision && this.resolveCaptureRevision(submitted, directive) === directive.revision
-      ? directive.captureRevision : submitted;
+      ? directive.captureRevision
+      : this.repliedOverGrant(this.captureListener()?.ownerId ?? undefined, submitted)?.captureRevision ?? submitted;
   }
 
   reportFormActivity(owner: string | undefined, submitted: string | undefined, sample: VoiceFormActivity) {
     if (!owner || !submitted || !this.ownsCapture(owner) || this.formCaptureCapability() !== "activity" ||
         this.formCaptures.stream !== sample.stream || sample.atUs > this.hostNowUs()) return false;
     const kind = this.speechCapture(submitted, sample.onsetUs, true);
+    const repliedOver = kind ? undefined : this.repliedOverGrant(owner, submitted);
+    if (repliedOver) {
+      const { captureRevision, issuedHostUs, withdrawnAtUs } = repliedOver;
+      if (sample.phase === "invalidated") {
+        this.formCaptures.invalidateRevision(captureRevision, sample.onsetUs);
+        return true;
+      }
+      // A refused report makes the listener withdraw the whole answer, so one still on its way when the
+      // reply took the speaker is taken. A pause is dated after the quiet it reports, which can fall
+      // later although the answer was over. Words or speech dated later belong to an answer cut off.
+      if (issuedHostUs === undefined || sample.onsetUs < issuedHostUs || sample.onsetUs >= withdrawnAtUs ||
+          (sample.phase !== "pause" && sample.atUs > withdrawnAtUs)) return false;
+      return this.formCaptures.report(owner, captureRevision, JSON.stringify([owner, captureRevision, sample.onsetUs]), false, sample);
+    }
     if (!kind) return false;
     const release = this.releasedCapture(submitted);
     // A pause or preview dated outside the press cannot be delivered after the release.
@@ -997,9 +1087,14 @@ export class VoiceStateStore {
 
   private reconcileFormCaptures() {
     if (!this.formCaptures.active) return;
-    this.formCaptures.reconcile(this.captureListener()?.ownerId ?? undefined,
-      (revision, onset) => onset !== undefined && this.speechCapture(revision, onset, true) !== undefined,
-      this.formCheckRevision());
+    const owner = this.captureListener()?.ownerId ?? undefined;
+    this.formCaptures.reconcile(owner, (revision, onset) => {
+      if (onset === undefined) return false;
+      if (this.speechCapture(revision, onset, true) !== undefined) return true;
+      // An answer finished before a reply took the speaker still fills its form when its words arrive.
+      const grant = this.repliedOverGrant(owner, revision);
+      return grant !== undefined && onset < grant.withdrawnAtUs;
+    }, this.formCheckRevision());
   }
 
   private closedPreviewThroughUs = -1;
@@ -1103,10 +1198,82 @@ export class VoiceStateStore {
     return true;
   }
 
-  setCancelWindowOpen(open: boolean): void {
-    if (this.cancelWindowOpen === open) return;
+  /** `ms` bounds how long the countdown that just started can hold an Always-on reply back. */
+  setCancelWindowOpen(open: boolean, ms = Infinity): void {
+    const counting = this.countdownOpen();
+    if (open) {
+      this.clearPostDictationGrace();
+      const until = this.deps.now() + ms;
+      if (until > this.cancelWindowUntil) {
+        this.cancelWindowUntil = until;
+        this.clearCancelWindowExpiry();
+        // A message can stay on screen past its countdown while a phrase begun inside it finishes.
+        // Nothing else publishes at that moment, and a waiting reply starts on a publish.
+        if (Number.isFinite(ms)) this.cancelWindowExpiry = this.schedule(() => this.publish(), ms);
+      }
+    } else {
+      this.cancelWindowUntil = 0;
+      this.clearCancelWindowExpiry();
+    }
+    const changed = this.cancelWindowOpen !== open;
     this.cancelWindowOpen = open;
-    this.publish();
+    // A second countdown can start while a message past its own is still on screen. A waiting reply
+    // learns of it on a publish, and stops counting its speech wait.
+    if (changed || this.countdownOpen() !== counting) this.publish();
+  }
+
+  /** Defer queued spoken replies while VoiceRouter is asynchronously resolving a card. */
+  setResolvingOpen(open: boolean): void {
+    const changed = this.resolvingOpen !== open;
+    this.resolvingOpen = open;
+    if (open) this.clearPostDictationGrace();
+    if (changed) this.publish();
+  }
+
+  /** Whether the brief post-dictation grace window is currently holding queued announcements. */
+  postDictationGraceOpen(): boolean {
+    return this.postDictationGraceUntil > 0 && this.deps.now() < this.postDictationGraceUntil;
+  }
+
+  private clearPostDictationGrace(): void {
+    this.postDictationGraceUntil = 0;
+    if (this.postDictationGraceExpiry !== undefined) {
+      (this.deps.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>)))(this.postDictationGraceExpiry);
+    }
+    this.postDictationGraceExpiry = undefined;
+  }
+
+  private armPostDictationGrace(): void {
+    if (this.listeningStopped() || !this.captureListener() || this.state().mode === "push-to-talk" ||
+        this.countdownOpen() || this.resolvingOpen || this.dictationOpen() || this.pendingReleaseOpen()) {
+      return;
+    }
+    const now = this.deps.now();
+    this.clearPostDictationGrace();
+    this.postDictationGraceUntil = now + VOICE_POST_DICTATION_GRACE_MS;
+    this.postDictationGraceExpiry = this.schedule(() => {
+      this.postDictationGraceExpiry = undefined;
+      this.postDictationGraceUntil = 0;
+      this.publish();
+    }, VOICE_POST_DICTATION_GRACE_MS);
+  }
+
+  private clearCancelWindowExpiry() {
+    if (this.cancelWindowExpiry !== undefined) {
+      (this.deps.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>)))(this.cancelWindowExpiry);
+    }
+    this.cancelWindowExpiry = undefined;
+  }
+
+  /**
+   * Whether a message that can still be cancelled by voice holds spoken lines back. Push-to-talk waits
+   * until the message settles. Always-on waits for the countdown alone, because speech past it already
+   * holds the line back under its own bound. A connected Always-on conversation handles its own turns.
+   */
+  private countdownOpen(): boolean {
+    if (!this.cancelWindowOpen) return false;
+    return this.deps.config().listeningMode === "push-to-talk" ||
+      (!this.automaticCall && this.deps.now() < this.cancelWindowUntil);
   }
 
   /** A fresh revision for each transition, even a mute/unmute between two GETs. */
@@ -1140,6 +1307,15 @@ export class VoiceStateStore {
     const last = this.lastDirective;
     const sameSession = last && last.pushToTalkSession === state.pushToTalkSession && last.directive.conversation?.generation === generation;
     const sameInput = last && last.directive.captureSeconds === captureSeconds && last.directive.inputDevice === inputDevice;
+    const previousBinding = this.previousBinding ?? last?.binding;
+    const stepRebound = previousBinding !== undefined && !sameBinding(previousBinding, binding) && rosterRebound(previousBinding, binding);
+    // Every other reason to stop hearing the operator still ends a grant outright. A shared name that
+    // narrowed to one agent and then moved to the other reaches someone it did not a moment ago.
+    if (state.mode !== "listening" || generation || !granted || stepRebound || (last && (!sameSession || !sameInput))) this.repliedOverGrants = [];
+    else if (this.repliedOverGrants.length) {
+      this.repliedOverGrants = this.repliedOverGrants.filter(grant => !runReplaced(grant.runs, state.roster) &&
+        (sameBinding(grant.binding, binding) || !rosterRebound(grant.binding, binding)));
+    }
     // A hold is outstanding from key-down until its release can no longer be delivered. A served
     // direct grant can carry one the daemon has not heard of yet: the listener opens on the desktop's
     // pipe edge, before the shell's key-down report arrives, so its names stay bound meanwhile too.
@@ -1165,9 +1341,7 @@ export class VoiceStateStore {
     // A connected Push-to-talk conversation is not routed by name: its hold goes to the conversation,
     // which binds a spoken switch command at onset and says aloud when it cannot switch.
     const conversing = target?.mode === "push-to-talk";
-    const previousBinding = this.previousBinding ?? last?.binding;
-    const rebound = !conversing && anchor !== undefined && ((!sameBinding(anchor, binding) && rosterRebound(anchor, binding)) ||
-      (previousBinding !== undefined && !sameBinding(previousBinding, binding) && rosterRebound(previousBinding, binding)));
+    const rebound = !conversing && anchor !== undefined && ((!sameBinding(anchor, binding) && rosterRebound(anchor, binding)) || stepRebound);
     this.previousBinding = binding;
     if (outstanding) this.holdRoster = rebound || anchor === undefined ? binding : rosterWithNewNames(anchor, binding);
     const previousLocal = sameSession && last.granted === granted && last.speechKey === speechKey &&
@@ -1219,6 +1393,15 @@ export class VoiceStateStore {
       const job = this.manager?.live;
       if (job && this.manager?.conversationPart(job.id, this.liveHello()?.speechInstance, generation) === 1) {
         leadIn = { job: job.id, from, issuedUs: last.issuedHostUs, issuedAt: last.issuedAt };
+      }
+    }
+    if (from && !capture && this.manager?.held && state.mode === "listening" && last.mode === "listening" && !generation && granted && last.granted &&
+        last.issuedAt !== undefined && sameSession && sameInput && last.recipients === recipients) {
+      const ownerId = this.captureListener()?.ownerId;
+      if (ownerId) {
+        this.repliedOverGrants = [...this.repliedOverGrants, { captureRevision: from, timingRevision: this.timingRevision, ownerId,
+          issuedAt: last.issuedAt, issuedHostUs: last.issuedHostUs, withdrawnAtUs: nowUs, binding: last.binding,
+          runs: new Map(state.roster.map(({ key, taskId, sessionId }) => [key, { taskId, sessionId }])) }].slice(-MAX_REPLIED_OVER_GRANTS);
       }
     }
     this.timingRevision = sameCapture ? this.timingRevision + 1 : 0;
@@ -1275,6 +1458,7 @@ export class VoiceStateStore {
         }
         this.releases.delete(revision);
       }
+      this.syncReleaseDrainExpiry();
     }
     // The press the key is still down on: this directive's, or the last one's when only the mode moved
     // off push-to-talk (to Always-on, say) while the shell still reports that same key down.
@@ -1335,16 +1519,43 @@ export class VoiceStateStore {
     return { ...base, speak, revision: this.lastDirective!.holderRevision + (timing ? ":timings" : "") };
   }
 
+  /**
+   * Why a directive currently withholds capture or `localHold` (outside muted/off): `"speaker"`
+   * when a pending or active spoken reply holds the speaker (even while `speak` is deferred for
+   * `capturePausePending`), `"grant"` otherwise, or `undefined` when capture/localHold is active
+   * or listening is stopped.
+   */
+  revokeReason(directive: VoiceListenerDirective, state = this.state()): "speaker" | "grant" | undefined {
+    if (directive.capture || directive.localHold || directive.conversation?.overlap) return undefined;
+    if (state.mode === "muted" || state.mode === "off") return undefined;
+    const granted = this.captureListener()?.hello.microphone === "granted";
+    return granted && this.manager?.held ? "speaker" : "grant";
+  }
+
   /** Older listeners submit the poll revision. Timing edits share one capture grant until capture is revoked. */
   resolveCaptureRevision(submitted: string | undefined, directive: VoiceListenerDirective): string | undefined {
     const grant = directive.captureRevision;
     if (!submitted || !grant) return submitted;
-    if (submitted === grant) return directive.revision;
-    const index = Number(submitted.slice(grant.length + 1));
-    if (submitted === `${grant}:${index}` && Number.isSafeInteger(index) && index >= 0 && index <= this.timingRevision) {
-      return directive.revision;
-    }
-    return submitted;
+    return sharesCaptureGrant(submitted, grant, this.timingRevision) ? directive.revision : submitted;
+  }
+
+  /** The Always-on grant a spoken reply ended that `submitted` was captured under, while it can still post. */
+  private repliedOverGrant(owner: string | undefined, submitted: string | undefined): RepliedOverGrant | undefined {
+    if (!owner || !submitted || !this.repliedOverGrants.length || !this.ownsCapture(owner)) return;
+    const nowUs = this.hostNowUs();
+    return this.repliedOverGrants.findLast(grant => grant.ownerId === owner && repliedOverGrantLive(grant, nowUs) &&
+      sharesCaptureGrant(submitted, grant.captureRevision, grant.timingRevision));
+  }
+
+  /**
+   * Whether an Always-on phrase that ended at `endMs` (host ms) may be delivered now: under the current
+   * grant, or under one a spoken reply ended when the phrase was already over.
+   */
+  acceptsAutomaticSpeech(owner: string | undefined, submitted: string | undefined, endMs: number): boolean {
+    const directive = this.directive();
+    if (directive.capture && this.resolveCaptureRevision(submitted, directive) === directive.revision) return true;
+    const grant = this.repliedOverGrant(owner, submitted);
+    return grant !== undefined && Number.isSafeInteger(endMs) && endMs * 1000 <= grant.withdrawnAtUs;
   }
 
   drainingRevisions() { return [...this.releases.keys()]; }
@@ -1353,12 +1564,15 @@ export class VoiceStateStore {
    * What the listener keeps decoding and posting through a directive change: every release it may
    * still deliver, and every withdrawn hold whose key-up is known and whose post the daemon will refuse
    * into Recently heard with its words, for as long as that post could arrive: a withdrawn release, or
-   * a daemon-directed revision replaced while held whose key came up before the listener polled.
+   * a daemon-directed revision replaced while held whose key came up before the listener polled. An
+   * Always-on capture a spoken reply ended is listed too, so its finished phrases are not discarded.
    */
   listenerDrainingRevisions() {
+    const nowUs = this.hostNowUs();
+    const repliedOver = this.repliedOverGrants.filter(grant => repliedOverGrantLive(grant, nowUs));
     const withdrawn = [...this.withdrawnHolds()].filter(([revision, record]) =>
       record.releaseAt !== undefined && !this.releases.has(revision));
-    return [...this.releases.keys(), ...withdrawn.map(([revision]) => revision)];
+    return [...this.releases.keys(), ...withdrawn.map(([revision]) => revision), ...repliedOver.map(grant => grant.captureRevision)];
   }
 
   /** Whether the operator has asked to stop listening: Voice off, or Always-on muted. */
@@ -1374,6 +1588,7 @@ export class VoiceStateStore {
    * discards it, and a post that arrives anyway, even after listening resumed, is an ordinary refusal.
    */
   private noteListeningStopped() {
+    this.clearPostDictationGrace();
     this.clearServedLocalGrants();
     this.forgetWithdrawals();
     this.stoppedListeningAt = Date.now();
@@ -1453,8 +1668,10 @@ export class VoiceStateStore {
    * The capture owner's report, on each directive poll, of how many captures still hold dictation
    * it has not posted: an open hold, or a released one still decoding or posting. A spoken reply is
    * not handed over while any is open, so playback can never cancel a message being dictated.
+   * `speechHeader` counts Always-on phrases separately: they hold a reply back for less time, and an
+   * open hold means more than a waiting reply elsewhere.
    */
-  noteDictation(owner: string | undefined, header: string | undefined, seqHeader?: string): void {
+  noteDictation(owner: string | undefined, header: string | undefined, seqHeader?: string, speechHeader?: string): void {
     if (header === undefined || !owner || !this.ownsCapture(owner)) return;
     const open = Number(header);
     if (!/^\d{1,4}$/u.test(header) || !Number.isSafeInteger(open)) return;
@@ -1462,19 +1679,117 @@ export class VoiceStateStore {
     const previous = this.dictation;
     // Reports and polls race on separate requests: an older observation never replaces a newer one.
     if (seq !== undefined && previous?.owner === owner && previous.seq !== undefined && seq < previous.seq) return;
-    const was = this.dictationOpen();
+    const was = this.dictationOpen() || this.pendingReleaseOpen();
+    const spoke = this.automaticSpeechOpen() > 0;
     const now = this.deps.now();
+    const speech = speechHeader !== undefined && /^\d{1,4}$/u.test(speechHeader) ? Number(speechHeader) : 0;
     const since = open > 0 && previous?.owner === owner && previous.open > 0 ? previous.since : now;
-    this.dictation = { owner, open, since, ...(seq !== undefined && { seq }) };
-    if (open === 0) clearTimeout(this.dictationExpiry);
-    else if (since !== previous?.since || previous.open === 0) {
-      // Bound the wait from when dictation opened, however often it is reported again, and then
-      // start what waited: at the bound nothing else would publish for it.
+    this.dictation = { owner, open, speech, since, ...(seq !== undefined && { seq }) };
+    if (open === 0) {
       clearTimeout(this.dictationExpiry);
-      this.dictationExpiry = setTimeout(() => this.publish(), Math.max(0, since + this.dictationWaitMs() - now) + 50);
-      this.dictationExpiry.unref?.();
+      // A fresh zero-open observation from the listener (a transition from open, a newer positive
+      // sequence, or an unsequenced report) confirms any pending key-up release has drained,
+      // including short silent taps that never post an utterance or drop report.
+      const freshZero = (previous?.owner === owner && previous.open > 0) ||
+        seq === undefined ||
+        (seq > 0 && (previous?.owner !== owner || previous.seq === undefined || seq > previous.seq));
+      if (freshZero) this.clearPendingReleases(now);
+    } else {
+      this.clearPostDictationGrace();
+      if (since !== previous?.since || previous.open === 0) {
+        // Bound the wait from when dictation opened, however often it is reported again, and then
+        // start what waited: at the bound nothing else would publish for it.
+        clearTimeout(this.dictationExpiry);
+        this.dictationExpiry = setTimeout(() => this.publish(), Math.max(0, since + this.dictationWaitMs() - now) + 50);
+        this.dictationExpiry.unref?.();
+      }
     }
-    if (was && !this.dictationOpen()) this.publish();
+    this.manager?.syncDictation();
+    const settled = was && !this.dictationOpen() && !this.pendingReleaseOpen();
+    if (settled) this.armPostDictationGrace();
+    if (settled || (spoke && this.automaticSpeechOpen() === 0)) this.publish();
+  }
+
+  /**
+   * Whether the daemon knows of a key-up release awaiting its utterance, drop report, or zero-open
+   * dictation confirmation, bounded by `VOICE_DICTATION_HANDOFF_GRACE_MS`. Settled releases kept
+   * in `this.releases` for validation do not count.
+   */
+  pendingReleaseOpen(): boolean {
+    if (this.listeningStopped() || !this.captureListener()) return false;
+    const now = this.deps.now();
+    for (const release of this.releases.values()) {
+      if (release.pendingAt !== undefined && now - release.pendingAt < VOICE_DICTATION_HANDOFF_GRACE_MS) return true;
+    }
+    return false;
+  }
+
+  /** Whether a specific release revision is currently pending settlement. */
+  hasPendingRelease(revision: string | undefined): boolean {
+    if (!revision) return false;
+    const entry = this.releases.get(revision);
+    return entry?.pendingAt !== undefined && this.deps.now() - entry.pendingAt < VOICE_DICTATION_HANDOFF_GRACE_MS;
+  }
+
+  /** Mark a daemon-known key-up release settled once its post or drop report finishes. */
+  settlePendingRelease(revision: string | undefined, publishIfCleared = false): void {
+    const entry = revision ? this.releases.get(revision) : undefined;
+    const was = this.pendingReleaseOpen();
+    if (entry && entry.pendingAt !== undefined) {
+      entry.pendingAt = undefined;
+      this.syncReleaseDrainExpiry();
+    }
+    this.manager?.syncDictation();
+    const cleared = (was || publishIfCleared) && !this.pendingReleaseOpen() && !this.dictationOpen();
+    if (was && cleared) this.armPostDictationGrace();
+    if (cleared) this.publish();
+  }
+
+  private clearPendingReleases(upTo: number): void {
+    let changed = false;
+    for (const entry of this.releases.values()) {
+      if (entry.pendingAt !== undefined && entry.pendingAt <= upTo) {
+        entry.pendingAt = undefined;
+        changed = true;
+      }
+    }
+    if (changed) this.syncReleaseDrainExpiry();
+  }
+
+  private clearReleaseDrainExpiry(): void {
+    if (this.releaseDrainExpiry !== undefined) {
+      (this.deps.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>)))(this.releaseDrainExpiry);
+    }
+    this.releaseDrainExpiry = undefined;
+  }
+
+  private syncReleaseDrainExpiry(): void {
+    const now = this.deps.now();
+    let latestExpiry = -1;
+    for (const entry of this.releases.values()) {
+      if (entry.pendingAt === undefined) continue;
+      const expiry = entry.pendingAt + VOICE_DICTATION_HANDOFF_GRACE_MS;
+      if (expiry > now) latestExpiry = Math.max(latestExpiry, expiry);
+      else entry.pendingAt = undefined;
+    }
+    this.clearReleaseDrainExpiry();
+    if (latestExpiry >= 0) {
+      this.releaseDrainExpiry = this.schedule(() => {
+        this.releaseDrainExpiry = undefined;
+        this.publish();
+      }, Math.max(0, latestExpiry - now) + 50);
+    }
+  }
+
+  /**
+   * How many Always-on phrases the capture owner has begun and not posted. Zero outside ordinary
+   * Always-on listening: a connected conversation decides itself when speech may overlap a reply.
+   */
+  private automaticSpeechOpen(): number {
+    const dictation = this.dictation;
+    if (!dictation?.speech || !this.ownsCapture(dictation.owner) || this.automaticCall ||
+        this.deps.config().listeningMode !== "always-on" || this.state().mode !== "listening") return 0;
+    return dictation.speech;
   }
 
   /** How long open dictation can hold a spoken line back: the hold limit plus a grace for its post. */
@@ -1601,7 +1916,9 @@ export class VoiceStateStore {
   retireCapture(instance: string) {
     if (this.hello?.speechInstance === instance) {
       this.hello = null;
+      this.clearPostDictationGrace();
       this.clearServedLocalGrants();
+      this.repliedOverGrants = [];
       this.publish(); // Wake outstanding directive polls to recheck the lease.
     }
     if (!this.captureGrants.load()) return false;
@@ -1716,6 +2033,7 @@ export class VoiceStateStore {
       const sep = revision.indexOf(":");
       if (sep >= 0 && evicted.has(revision.slice(0, sep))) this.releases.delete(revision);
     }
+    this.syncReleaseDrainExpiry();
   }
 
   private recordServedLocalGrant(ownerId: string, localHold: NonNullable<VoiceListenerDirective["localHold"]>,
@@ -1773,6 +2091,7 @@ export class VoiceStateStore {
       }
       this.releases.delete(revision);
     }
+    this.syncReleaseDrainExpiry();
   }
 
   private directReleaseRetained(revision: string, release: { pressedAtUs: number; releasedAtUs: number }, nowUs: number): boolean {
@@ -1888,13 +2207,13 @@ export class VoiceStateStore {
     }
     this.lastLocalReleaseUs = Math.max(this.lastLocalReleaseUs, releaseUs);
     if (releaseUs === this.lastLocalReleaseUs) this.clippedRetryRevision = undefined;
-    this.recordRelease(revision, press, releaseUs, issuedAt);
+    this.recordRelease(revision, press, releaseUs, issuedAt, false);
     if (this.preview?.directPress !== undefined && this.preview.directPress <= press) this.publish();
     return true;
   }
 
   classifyUtterance(submitted: string | undefined, releaseUs: number | undefined, capturedAt: number,
-    bounds: { owner?: string; startUs?: number; onsetUs?: number; endMs: number }, utteranceId?: string): UtteranceDisposition {
+    bounds: { owner?: string; startUs?: number; onsetUs?: number; endMs: number; cutOff?: boolean }, utteranceId?: string): UtteranceDisposition {
     const state = this.state();
     const directive = this.directive(state);
     const revision = this.resolveCaptureRevision(submitted, directive);
@@ -1938,7 +2257,14 @@ export class VoiceStateStore {
     if (onsetUs !== undefined && (!Number.isSafeInteger(onsetUs) || startUs === undefined || onsetUs < startUs ||
         !Number.isSafeInteger(endMs) || onsetUs >= endMs * 1000)) return { kind: "rejected" };
     const release = revision ? this.releasedCapture(revision) : undefined;
-    if (!release) return { kind: current ? "current" : "rejected" };
+    if (!release) {
+      const automatic = releaseUs === undefined && state.mode === "listening";
+      const repliedOver = automatic && !current ? this.repliedOverGrant(bounds.owner, submitted) : undefined;
+      if (automatic && bounds.cutOff && (current || repliedOver)) return { kind: "cut-off" };
+      if (!repliedOver) return { kind: current ? "current" : "rejected" };
+      if (onsetUs === undefined || !Number.isSafeInteger(endMs)) return { kind: "rejected" };
+      return { kind: endMs * 1000 <= repliedOver.withdrawnAtUs ? "current" : "cut-off" };
+    }
     if (startUs === undefined || !withinReleasedHold(startUs, release) ||
         !Number.isSafeInteger(endMs) || endMs > release.at || startUs >= endMs * 1000) {
       if (releaseUs !== undefined && Number.isSafeInteger(endMs) && endMs > release.at) {
@@ -1946,25 +2272,40 @@ export class VoiceStateStore {
       }
       return { kind: "cutoff", release };
     }
+    // Leave `record.pendingAt` intact until the utterance route finishes routing/accepting and
+    // calls `settlePendingRelease` in its `finally`, so a publish during focus wait or routing
+    // cannot hand off a deferred reply before the words are routed or a cancel window opens.
+    const record = this.releases.get(release.revision);
     if (releaseUs !== undefined && utteranceId) {
       // Each admitted attempt owns its record. Only a refusal before delivery can reopen it for this ID.
-      const record = this.releases.get(release.revision)!;
-      return { kind: "released", release, allowRetry: () => { record.retryUtteranceId = utteranceId; } };
+      return { kind: "released", release, allowRetry: () => {
+        if (record) {
+          record.retryUtteranceId = utteranceId;
+          record.pendingAt = this.deps.now();
+          this.syncReleaseDrainExpiry();
+        }
+      } };
     }
     return { kind: "released", release };
   }
 
-  private recordRelease(revision: string, pressedAtUs: number, releasedAtUs: number, issuedAt?: number) {
+  private recordRelease(revision: string, pressedAtUs: number, releasedAtUs: number, issuedAt?: number, pending = false) {
     // Bound the drain backlog. Only the audio cutoff rounds down to milliseconds.
-    if (!this.releases.has(revision) && this.releases.size >= 8) this.releases.delete(this.releases.keys().next().value!);
-    this.releases.set(revision, { issuedAt, pressedAtUs, releasedAtUs, at: Math.floor(releasedAtUs / 1000) });
+    if (pending) this.clearPostDictationGrace();
+    const existing = this.releases.get(revision);
+    if (!existing && this.releases.size >= 8) this.releases.delete(this.releases.keys().next().value!);
+    const pendingAt = pending ? (existing?.pendingAt ?? this.deps.now()) : existing?.pendingAt;
+    this.releases.set(revision, { issuedAt, pressedAtUs, releasedAtUs, at: Math.floor(releasedAtUs / 1000),
+      ...(pendingAt !== undefined && { pendingAt }) });
+    if (pending || !existing) this.syncReleaseDrainExpiry();
   }
 
   captureGrantTime(revision: string | undefined): number | undefined {
     if (!revision) return;
     const last = this.lastDirective;
     if (last?.directive.capture && last.directive.revision === revision) return last.issuedAt;
-    return this.releases.get(revision)?.issuedAt;
+    return this.releases.get(revision)?.issuedAt ??
+      this.repliedOverGrants.findLast(grant => sharesCaptureGrant(revision, grant.captureRevision, grant.timingRevision))?.issuedAt;
   }
 
   /**
@@ -2034,6 +2375,7 @@ export class VoiceStateStore {
       this.lastMode = "off";
       this.pushToTalkSession = undefined;
       this.clearServedLocalGrants();
+      this.repliedOverGrants = [];
       return voiceStateOff();
     }
     const now = this.deps.now();
@@ -2252,8 +2594,11 @@ export class VoiceStateStore {
     if (!ownerId || ownerId !== nextOwnerId || live?.hello.backend !== hello.backend ||
         live.speechInstance !== speechInstance || live.captureProof?.pid !== capturePid) {
       this.lastDirective = undefined;
+      this.clearPostDictationGrace();
       this.clearServedLocalGrants();
+      this.repliedOverGrants = [];
       this.releases.clear();
+      this.clearReleaseDrainExpiry();
       this.latestRelease = undefined;
     }
     // A daemon-chosen byte binds this lease to a fresh kernel lock. A caller
@@ -2328,6 +2673,7 @@ export class VoiceStateStore {
       if (this.localKeyHistory.length > 16) this.discardedKeyThrough = this.localKeyHistory.shift()!;
     }
     this.report = { at: observedAt, keyChangedHostUs, report: { ...report, pushToTalk: down } };
+    if (down) this.clearPostDictationGrace();
     // Sticky for its press: a report that omits the flag cannot say a lost press reached the listener.
     if (down && report.pushToTalkUndelivered && report.pushToTalkPressedAtHostUs === keyChangedHostUs) {
       this.undeliveredPress = keyChangedHostUs ?? undefined;
@@ -2338,8 +2684,12 @@ export class VoiceStateStore {
         report.pushToTalkSession === this.pushToTalkSession && awaitingVoiceHold(this.state().mode)) {
       const issuedAt = this.lastDirective!.issuedAt;
       this.directive();
-      if (!this.releases.has(held.revision)) this.recordRelease(held.revision, heldSince, eventAt, issuedAt);
+      // Only a hold whose directive/grant was served to a listener can be draining on the listener.
+      if (!this.releases.has(held.revision)) this.recordRelease(held.revision, heldSince, eventAt, issuedAt, issuedAt !== undefined && !this.accounted(heldSince));
       this.latestRelease = held.revision;
+      // If the listener already posted and settled dictation before this shell key-up report arrived,
+      // arm the post-dictation grace now that key-down has cleared.
+      if (issuedAt !== undefined && !this.dictationOpen() && !this.pendingReleaseOpen()) this.armPostDictationGrace();
     }
     if (!down && !staleKey && heldSince !== null && eventAt !== undefined) this.noteKeyUpOfWithdrawnHolds(heldSince, eventAt);
     const trial = this.hotkeyTrial;
@@ -2377,6 +2727,7 @@ export class VoiceStateStore {
       this.hello = null;
       this.lastDirective = undefined;
       this.clearServedLocalGrants();
+      this.repliedOverGrants = [];
     }
     const enabled = this.deps.enabled(VOICE_FLAG);
     // Held lines store spoken words, and only Voice with the preview on can show or clear them.
@@ -2433,11 +2784,14 @@ export class VoiceStateStore {
     } else if (enabled && this.state().mode === "push-to-talk") {
       this.manager?.stopAll("confirmation", "push-to-talk");
       // Pressing the talk key interrupts a spoken reply, and that press is then recorded.
+      // Record `interruptedPress` before `interruptForPress()` because `stop()` synchronously
+      // re-enters `publishOnce()` via `deps.changed()`.
       const press = this.report?.keyChangedHostUs;
       const job = this.manager?.live?.id;
-      if (press != null && this.interruptedPress?.press !== press && this.manager?.interruptForPress()) {
-        if (job) this.conversation?.input.interrupt(press, job);
+      if (press != null && this.interruptedPress?.press !== press && this.manager?.held) {
         this.interruptedPress = { session: this.pushToTalkSession, press };
+        if (job) this.conversation?.input.interrupt(press, job);
+        this.manager.interruptForPress();
         console.warn(`[voice] talk key interrupted a spoken reply pressUs=${press}`);
       }
     }
@@ -2723,6 +3077,7 @@ export class VoiceStateStore {
     this.lastReportHostUs = -1;
     this.lastPhysicalKeyHostUs = -1;
     this.releases.clear();
+    this.clearReleaseDrainExpiry();
     this.latestRelease = undefined;
     this.forgetWithdrawals();
     this.stoppedListeningAt = undefined;
@@ -2730,6 +3085,10 @@ export class VoiceStateStore {
     this.previousBinding = undefined;
     this.departedNames.clear();
     this.dictation = undefined;
+    this.repliedOverGrants = [];
+    this.cancelWindowUntil = 0;
+    this.clearCancelWindowExpiry();
+    this.clearPostDictationGrace();
     clearTimeout(this.dictationExpiry);
     for (const hold of this.unheardHolds) (this.deps.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>)))(hold.timer);
     this.unheardHolds = [];
@@ -2741,6 +3100,7 @@ export class VoiceStateStore {
     this.lastDirective = undefined;
     this.grants?.close();
     this.cancelWindowOpen = false;
+    this.resolvingOpen = false;
     this.grants = undefined;
     this.hello = null;
     this.refused = null;

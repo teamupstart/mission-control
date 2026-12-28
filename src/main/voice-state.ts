@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { macVoiceHardware, type VoiceHardware } from "./voice-hardware.ts";
 import { dirname } from "node:path";
-import { desktopVoiceConnection } from "./voice-connection.ts";
+import { desktopVoiceConnection, sendServiceVerifier } from "./voice-connection.ts";
 import { EVENT_STREAM_HEARTBEAT_MS } from "../shared/daemon-protocol.ts";
 import { desktopVoiceEndpointPath, stateDir } from "../shared/harness-runtime.mjs";
 import type { TrayVoiceState } from "./voice-tray.ts";
@@ -30,7 +30,12 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
     if (!connection) throw new Error("Voice listener has no daemon connection");
     return connection;
   }, signer, async (instance, state, proof, signal) => {
-    const res = await connection?.postStatus("/voice/listener/supervised", {instance, state},
+    const current = connection;
+    if (current?.verifier && signer && !await sendServiceVerifier(current.verifier, signer.daemonEnv.MISSION_VOICE_SHELL_PUBLIC_KEY!)) {
+      logMain("Voice listener could not verify the desktop app. Restart the background service in Settings > Setup.");
+      throw new Error("Desktop voice verification unavailable.");
+    }
+    const res = await current?.postStatus("/voice/listener/supervised", {instance, state},
       signal ?? AbortSignal.timeout(5000), { [VOICE_SUPERVISOR_PROOF_HEADER]: proof });
     if (!res?.ok) {
       if (state === "started" && (res?.status === 403 || res?.status === 404 || res?.status === 409)) return false;

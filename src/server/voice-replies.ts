@@ -90,6 +90,7 @@ import {
 import { getVoiceConfig, onVoiceConfigChanged } from "./voice/config.ts";
 import { conversationLine } from "./voice/conversation-answer.ts";
 import { answerLengthEnabled } from "./voice/direct-answer-policy.ts";
+import type { DictationFreshness } from "./voice/dictation-freshness.ts";
 import type { WrittenFinal, WrittenFinalEvidence } from "./voice/direct-answer-records.ts";
 import type { AnnouncementJob, AnnouncementOutcome } from "./voice/speech.ts";
 import { speakerStore, type SpeakerStore } from "./voice/speakers.ts";
@@ -307,7 +308,7 @@ export interface ReplyFiling {
   /** Words after the rendered line: "More is in your inbox." after an incomplete takeaway. */
   tail(version: ReplySpokenVersion): string | null;
   /** A final-slot line is about to be queued: wait for its outcome, durably. */
-  wait(): void;
+  wait(freshness?: DictationFreshness): void;
   /** The line was handed to a listener speaking `version`: frozen for the outcome. */
   handedOff(version: ReplySpokenVersion): void;
   /** How the line ended. */
@@ -1007,7 +1008,9 @@ export class ReplyManager {
     const isComplete = (version: ReplySpokenVersion) => replyComplete(versions, version, coverageText);
     const visible = () => this.repliesVisibleInInbox(speaker.sourceKey);
     const visibleReport = () => this.visibleBoundReport(requestId);
-    const deadline = now + ANNOUNCEMENT_FRESH_MS + REPLY_OUTCOME_MARGIN_MS;
+    const baseDeadline = now + ANNOUNCEMENT_FRESH_MS + REPLY_OUTCOME_MARGIN_MS;
+    let deadline = baseDeadline;
+    let unsubFreshness: (() => void) | undefined;
     const generation = this.generation;
     const proofGeneration = this.proofGeneration;
     const active = () => this.enabled && this.generation === generation;
@@ -1027,6 +1030,8 @@ export class ReplyManager {
     ) => {
       if (decided) return;
       decided = true;
+      unsubFreshness?.();
+      unsubFreshness = undefined;
       const timer = this.deadlines.get(requestId);
       if (timer !== undefined) this.timers.clear(timer);
       this.deadlines.delete(requestId);
@@ -1129,11 +1134,40 @@ export class ReplyManager {
         && ((fileable() && visible()) || (focusedInboxEnabled() && visibleReport()))
         ? REPLY_MORE_IN_INBOX
         : null,
-      wait: () => {
+      wait: (freshness) => {
         if (decided) return;
+        const armDeadline = (updateRow: boolean) => {
+          if (decided) return;
+          const nextDeadline = freshness ? freshness.effectiveDeadline(baseDeadline) : baseDeadline;
+          if (nextDeadline > deadline) {
+            deadline = nextDeadline;
+            if (updateRow) {
+              this.guard("wait", () => openDb().prepare(`UPDATE voice_replies SET outcome_deadline = ?
+                WHERE request_id = ? AND state = 'awaiting-outcome'`).run(deadline, requestId));
+            }
+          }
+          const existing = this.deadlines.get(requestId);
+          if (existing !== undefined) this.timers.clear(existing);
+          const remaining = deadline - this.now();
+          if (remaining <= 0) {
+            decide(true, "deadline-expired");
+            return;
+          }
+          this.deadlines.set(requestId, this.timers.set(() => {
+            const effective = freshness ? freshness.effectiveDeadline(baseDeadline) : deadline;
+            if (effective > deadline) {
+              armDeadline(true);
+              return;
+            }
+            decide(true, "deadline-expired");
+          }, remaining));
+        };
+        deadline = freshness ? freshness.effectiveDeadline(baseDeadline) : baseDeadline;
         this.guard("wait", () => openDb().prepare(`UPDATE voice_replies SET state = 'awaiting-outcome', outcome_deadline = ?
           WHERE request_id = ? AND state = 'staged'`).run(deadline, requestId));
-        this.deadlines.set(requestId, this.timers.set(() => decide(true, "deadline-expired"), Math.max(0, deadline - this.now())));
+        unsubFreshness?.();
+        unsubFreshness = freshness?.onCredit(() => armDeadline(true));
+        armDeadline(false);
       },
       handedOff: version => { spoken ??= version; },
       settled: outcome => {

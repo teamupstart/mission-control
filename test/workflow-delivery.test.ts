@@ -1,3 +1,4 @@
+import { replaceFixtureAddress } from "./helpers/workflow-ownership.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -225,7 +226,7 @@ test("resolving an old uncertain delivery preserves a reattached run block", () 
   const delivery = prepare(store, "reattached-resolution");
   store.claimDeliverySend(delivery.id);
   store.recoverSendingDeliveries(10);
-  store.reattachBinding("binding-reattached-resolution", {
+  replaceFixtureAddress(store, "binding-reattached-resolution", {
     noteKey: "note-reattached",
     sessionId: "session-reattached",
     sessionAgent: "claude",
@@ -458,7 +459,7 @@ test("workflow Live delivery sends an SDK session through its driver", async () 
   const sessionId = "sdk:11111111-1111-4111-8111-111111111111";
   const noteKey = "agent-sdk-workflow";
   const store = seededStore("sdk-driver");
-  store.reattachBinding("binding-sdk-driver", {
+  replaceFixtureAddress(store, "binding-sdk-driver", {
     noteKey,
     sessionId,
     sessionAgent: "claude",
@@ -1045,7 +1046,7 @@ test("Gemini and Pi SDK workflow deliveries record durable provenance for starte
     }
 
     const packet = `Workflow review failed (${mode}). Fix the failing check.`;
-    store.reattachBinding(`binding-${suffix}`, {
+    replaceFixtureAddress(store, `binding-${suffix}`, {
       noteKey,
       sessionId,
       sessionAgent: agent,
@@ -1570,7 +1571,7 @@ test("Gemini and Pi SDK workflow deliveries record durable provenance for starte
     writeFileSync(transcriptPath, agyUserLine(0, "Original ask", baseTs));
 
     const packet = "Workflow review failed (fifo). Fix the failing check.";
-    store.reattachBinding(`binding-${suffix}`, {
+    replaceFixtureAddress(store, `binding-${suffix}`, {
       noteKey,
       sessionId,
       sessionAgent: "gemini",
@@ -1697,7 +1698,7 @@ test("Gemini and Pi SDK workflow deliveries record durable provenance for starte
     writeFileSync(transcriptPath, agyUserLine(0, "Original ask", baseTs));
 
     const packet = "Workflow review failed (pre-dispatch restart). Fix the failing check.";
-    store.reattachBinding(`binding-${suffix}`, {
+    replaceFixtureAddress(store, `binding-${suffix}`, {
       noteKey,
       sessionId,
       sessionAgent: "gemini",
@@ -1791,7 +1792,7 @@ test("Gemini and Pi SDK workflow deliveries record durable provenance for starte
     writeFileSync(transcriptPath, agyUserLine(0, "Original ask", baseTs));
 
     const packet = "Workflow review failed (rejected queued). Fix the failing check.";
-    store.reattachBinding(`binding-${suffix}`, {
+    replaceFixtureAddress(store, `binding-${suffix}`, {
       noteKey,
       sessionId,
       sessionAgent: "gemini",
@@ -1897,7 +1898,7 @@ test("Gemini and Pi SDK workflow deliveries record durable provenance for starte
     writeFileSync(transcriptPath, agyUserLine(0, "Original ask", baseTs));
 
     const packet = "Workflow review failed (recurring cursor). Fix the failing check.";
-    store.reattachBinding(`binding-${suffix}`, {
+    replaceFixtureAddress(store, `binding-${suffix}`, {
       noteKey,
       sessionId,
       sessionAgent: "gemini",
@@ -2056,7 +2057,7 @@ test("Gemini and Pi SDK workflow deliveries record durable provenance for starte
       const transcriptPath = join(home, `gemini-${suffix}.jsonl`);
       const baseTs = Date.now() - 10_000;
       writeFileSync(transcriptPath, agyUserLine(0, "Original ask", baseTs) + agyUserLine(1, earlierDifferentText, baseTs + 1000));
-      store.reattachBinding(`binding-${suffix}`, {
+      replaceFixtureAddress(store, `binding-${suffix}`, {
         noteKey,
         sessionId,
         sessionAgent: "gemini",
@@ -2300,7 +2301,7 @@ test("Gemini and Pi SDK workflow deliveries record durable provenance for starte
       const transcriptPath = join(home, `gemini-${suffix}.jsonl`);
       const baseTs = Date.now() - 10_000;
       writeFileSync(transcriptPath, agyUserLine(0, "Original ask", baseTs));
-      store.reattachBinding(`binding-${suffix}`, {
+      replaceFixtureAddress(store, `binding-${suffix}`, {
         noteKey,
         sessionId,
         sessionAgent: "gemini",
@@ -2562,7 +2563,7 @@ test("Gemini and Pi SDK workflow deliveries record durable provenance for starte
     writeFileSync(transcriptPath, agyUserLine(0, "Original ask", baseTs));
 
     const packet = "Workflow review failed (cold cursor). Fix the failing check.";
-    store.reattachBinding(`binding-${suffix}`, {
+    replaceFixtureAddress(store, `binding-${suffix}`, {
       noteKey,
       sessionId,
       sessionAgent: "gemini",
@@ -2782,7 +2783,7 @@ test("Gemini and Pi SDK workflow deliveries record durable provenance for starte
     writeFileSync(transcriptPath, agyUserLine(0, "Original ask", baseTs));
 
     const packet = "Workflow review failed (settlement backlog). Fix the failing check.";
-    store.reattachBinding(`binding-${suffix}`, {
+    replaceFixtureAddress(store, `binding-${suffix}`, {
       noteKey,
       sessionId,
       sessionAgent: "gemini",
@@ -2984,7 +2985,7 @@ test("Gemini background settlement byte ceiling preserves unknown authorship in 
     transcriptPath,
     userLine(0, "Original ask", baseTs) + userLine(1, "Earlier operator direction", baseTs + 1_000),
   );
-  store.reattachBinding(`binding-${suffix}`, {
+  replaceFixtureAddress(store, `binding-${suffix}`, {
     noteKey,
     sessionId,
     sessionAgent: "gemini",
@@ -3351,7 +3352,7 @@ test("Gemini direct delivery persists pending anchor when finished fires before 
       const transcriptPath = join(home, `gemini-${suffix}.jsonl`);
       const now = Date.now();
       writeFileSync(transcriptPath, userLine(0, "Opening ask", now));
-      store.reattachBinding(`binding-${suffix}`, {
+      replaceFixtureAddress(store, `binding-${suffix}`, {
         noteKey,
         sessionId,
         sessionAgent: "gemini",
@@ -3446,7 +3447,7 @@ test("Gemini direct delivery persists pending anchor when finished fires before 
       const sessionId = `sdk:gemini-${suffix}`;
       const noteKey = `gemini-note-${suffix}`;
       const transcriptPath = join(home, `gemini-${suffix}.jsonl`);
-      store.reattachBinding(`binding-${suffix}`, {
+      replaceFixtureAddress(store, `binding-${suffix}`, {
         noteKey,
         sessionId,
         sessionAgent: "gemini",
@@ -3613,7 +3614,7 @@ test("Pi SDK workflow deliveries persist durable transcriptTurn provenance and p
     const live = registry.getSession(sessionId)!;
     const noteKey = noteKeyFor(live);
     const store = seededStore(suffix, { noteKey, sessionAgent: "pi", sessionCwd: repo });
-    store.reattachBinding(`binding-${suffix}`, {
+    replaceFixtureAddress(store, `binding-${suffix}`, {
       noteKey,
       sessionId,
       sessionAgent: "pi",

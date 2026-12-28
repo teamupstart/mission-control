@@ -3,7 +3,7 @@ import { killLiveAgyRuns, runAgyOneShot } from "./gemini-agy.ts";
 import { DEFAULT_GEMINI_TRANSPORT, grantRefusal, type GeminiTransport } from "@shared/llm.ts";
 import type { LlmRunOptions, LlmRunner, LlmStructuredOutputSpec } from "@shared/llm.ts";
 import { GEMINI_PRICE_VERSION, estimateGeminiCostUsd } from "@shared/gemini-pricing.ts";
-import type { LlmSpendModelUsage, LlmSpendReport } from "@shared/llm-spend.ts";
+import { spendContextOf, type LlmSpendModelUsage, type LlmSpendReport } from "@shared/llm-spend.ts";
 import { reportLlmSpend, spendReportIsRecordable } from "./spend.ts";
 
 // Process-local, and a function pointer rather than a direct `geminiTransportChoice` call, for
@@ -38,7 +38,7 @@ function killLiveGeminiRuns(): void {
 /** Report one finished, attributed run. Tokens only; the daemon values them (`price`). */
 function reportGeminiSpend(opts: LlmRunOptions, runId: string, models: LlmSpendModelUsage[]): void {
   if (!opts.role || !runId || models.length === 0) return;
-  const report: LlmSpendReport = { role: opts.role, runner: "gemini", runId, ts: Date.now(), models };
+  const report: LlmSpendReport = { role: opts.role, runner: "gemini", runId, ts: Date.now(), models, ...spendContextOf(opts) };
   if (spendReportIsRecordable(report)) reportLlmSpend(report);
 }
 

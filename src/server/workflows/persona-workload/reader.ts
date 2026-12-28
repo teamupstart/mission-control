@@ -66,6 +66,8 @@ export interface RepositoryReaderOptions {
   budgets: z.input<typeof RepositoryBudgetsSchema>;
   signal: AbortSignal;
   verifyWorktreeAbsenceByDefault?: boolean;
+  /** Inspector pre-reads must not issue a handle for a redacted line. */
+  requireUnredactedLines?: boolean;
   inspectorUnit?: InspectorUnitDescriptor;
   audit: (metadata: RepositoryQueryAuditMetadata) => Promise<void>;
 }
@@ -391,9 +393,16 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
           return;
         }
         if (data.includes(0)) throw new Refusal("unavailable");
-        const lines = scrubRepositoryText(decoder.decode(data)).split("\n");
+        const original = decoder.decode(data);
+        const scrubbed = scrubRepositoryText(original);
+        const lines = scrubbed.split("\n");
         if (lines.at(-1) === "") lines.pop();
-        yield* lines.slice(r.start, r.start + r.length).map(
+        const window = lines.slice(r.start, r.start + r.length);
+        if (options.requireUnredactedLines && scrubbed !== original) {
+          const source = original.split("\n", r.start + r.length);
+          if (window.some((line, i) => line !== source[r.start + i])) throw new Refusal("denied_path");
+        }
+        yield* window.map(
           (line, i): Item => ({
             path: r.path,
             text: line,

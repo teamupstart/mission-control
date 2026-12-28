@@ -793,34 +793,35 @@ with its reason and is never relaunched; launch the profile again.
 
 ### After an unexpected exit
 
-With **Managed session completion** on, as it is by default, an unexpected exit would normally leave a
-session in **Session history** for you to resume or complete. Unexpected exits include a Mission
-Control crash, a reboot, or macOS ending the resident's agent process while Mission Control keeps
-running. A resident ships nothing, so Mission Control handles its exit itself:
+A resident ships nothing, so Mission Control handles its unexpected exit itself and never asks you
+to resume or complete it. This needs **Managed session completion**, on by default. Unexpected
+exits include a Mission Control crash, a reboot, macOS ending the agent process, and a restart or
+upgrade that could not resume the conversation:
 
 1. **It reopens in place.** Once Mission Control has verified that the old agent process is gone,
    it reopens the same session and conversation. The resident carries on as it does after a clean
-   restart. If the old process cannot be verified gone, Mission Control keeps checking for one
-   minute from the first check, however many other sessions come and go meanwhile.
-2. **Otherwise it relaunches.** If the conversation cannot be reopened, or the old process is
-   still unverified, Mission Control launches the profile again. The new run uses the profile's
-   current revision with the same repositories and run instructions, as
+   restart. If the old process cannot be verified gone, it keeps checking for one minute.
+   A resume held up by something temporary is retried, for up to three starts of Mission Control.
+2. **Otherwise it relaunches.** Mission Control launches the profile again, on its current revision
+   with the same repositories and run instructions, as
    [Restart on new profile](#the-persistent-loop) does. The old session is completed as
    **Ended without shipping**. A relaunch happens at most once per run. If the new launch fails,
    for example because an MCP server needs you to sign in again, it shows a launch failure with
    **Launch again**.
+3. **Otherwise it ends.** If the launch is refused, for example because the profile was archived,
+   or the resident exits again after three reopens in ten minutes, its task is completed as
+   **Ended without shipping** with the reason. Launch the profile again when you want it back.
 
-Mission Control remembers an unexpected end across restarts, so a resident it could not recover
-before quitting is recovered at the next start. Residents that an earlier version left in Session
-history as **Unexpected exit**, with their task still running, are recovered the same way the
-first time this version starts.
+Nothing is completed while a reopen or relaunch is pending. A resident that owns a checkout stays
+in **Session history** as **Recovering automatically**, so its held checkout and any saved recovery
+diff remain visible.
 
-Only an end nobody asked for is recovered. **Kill**, **Complete & close**, hibernating, a terminal
-handoff, **Restart on new profile** and a clean quit are never undone. A relaunched run starts
-without the desktop session-control grant, because only your Launch click can give one. A
-reopened run keeps the grant it had. If the profile was archived, or a launch is refused before
-it starts, the session stays in Session history. So does a resident that has been reopened three
-times in ten minutes and goes away again: a fourth reopen or a relaunch would only repeat it.
+An unexpected end is remembered across restarts. Residents an earlier version left in Session
+history with their task still running are recovered, or completed, the first time this version starts.
+
+Only an end nobody asked for is undone. **Kill**, **Complete & close**, hibernating, a terminal
+handoff, **Restart on new profile** and a clean quit never are. A relaunched run starts without the
+desktop session-control grant, because only your Launch click can give one. A reopened run keeps it.
 
 A run without a repository has no Git worktree, diff, pull request, repository reset or repository group.
 The Files panel browses its working directory directly, without Git or managed repository plans.
@@ -1126,6 +1127,7 @@ verified Standard API rates, including cached input, 30-minute cache writes and 
 rates ([Sol model reference](https://developers.openai.com/api/docs/models/gpt-6.2-sol),
 [Astra model reference](https://developers.openai.com/api/docs/models/gpt-6.2-astra)). These are
 Standard API-equivalent estimates, not subscription charges or Fast/Ultrafast billing.
+GPT-6.3 Astra has verified rates too ([model reference](https://developers.openai.com/api/docs/models/gpt-6.3-astra)).
 GPT-6.1 Sol and Terra also have verified Standard API pricing, including cached input,
 cache writes and long-context rates ([Sol model reference](https://developers.openai.com/api/docs/models/gpt-6.1-sol),
 [Terra model reference](https://developers.openai.com/api/docs/models/gpt-6.1-terra)).

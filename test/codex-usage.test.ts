@@ -180,3 +180,23 @@ test("a same-size atomic replacement cannot resume the prior file generation", (
   assert.equal(read.cursor.fileId, first.cursor.fileId,
     "a rejected generation never replaces the durable cursor identity");
 });
+
+test("each request carries its own turn's effort, across incremental reads", () => {
+  const path = file("");
+  const context = (payload: Record<string, unknown>) => JSON.stringify({ type: "turn_context", payload });
+  let cursor: UsageCursor = { offset: 0, modelId: null, discardPartial: false, fileId: null };
+  const next = (...lines: string[]) => {
+    appendFileSync(path, lines.map((line) => `${line}\n`).join(""));
+    const read = readCodexUsage(path, cursor, 1024 * 1024);
+    cursor = read.cursor;
+    return read.events.map((event) => event.effort);
+  };
+  assert.deepEqual(next(token), [undefined], "nothing named an effort yet");
+  assert.deepEqual(next(context({ model: "gpt-5.6-sol", effort: "high" }), token), ["high"]);
+  assert.deepEqual(next(token), ["high"], "the turn's effort outlives the read that saw it");
+  assert.deepEqual(
+    next(context({ model: "gpt-5.6-sol", effort: "xhigh" }), token, context({ effort: "low" }), token),
+    ["xhigh", "low"],
+  );
+  assert.deepEqual(next(context({ model: "gpt-5.6-sol" }), token), [undefined], "a silent turn is unknown");
+});

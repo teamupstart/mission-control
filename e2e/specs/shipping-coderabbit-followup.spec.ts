@@ -152,7 +152,7 @@ test(`workflow ownership holds Foreman for ${source}, then one same-PR prompt is
     kind: "ship", agent: "claude", runtime: "sdk", workflowId: null });
   let session!: Session;
   await expect.poll(async () => { session = (await api<Session[]>(daemon, "/api/sessions"))[0]!; return session?.state; }).toBe("idle");
-  // Native task checkouts start detached. The fake agent does not create a branch,
+  // The task starts on a branch named after it. The fake agent does not make its own,
   // so perform the repository action a real agent takes before opening its PR.
   execFileSync("git", ["switch", "-c", "fix/coderabbit"], { cwd: session.cwd! });
   const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: session.cwd!, encoding: "utf8" }).trim();

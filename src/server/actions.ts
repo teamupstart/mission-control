@@ -52,6 +52,7 @@ import type {
 import { run, type RunResult } from "./util/exec.ts";
 import { sleep } from "./util/timers.ts";
 import { resetWorktreeToCommit } from "./git/ensemble-snapshot.ts";
+import { isStartingBranchName } from "./git/task-branch.ts";
 
 /**
  * Why nothing may be written into this pane right now: a terminal handoff holding it, or an
@@ -2548,7 +2549,8 @@ export async function resetWouldDestroyWork(session: Session): Promise<string | 
  *
  * Mirrors `releaseBranch`'s rule rather than restating it loosely: an already-detached
  * checkout and one sitting on the repo's default branch both answer null, because
- * neither of them ends up anywhere else.
+ * neither of them ends up anywhere else. So does a branch Mission Control started a task on
+ * that still holds nothing of its own: nobody chose the name and there is no work under it.
  */
 export async function branchReleasedByReset(session: Session): Promise<string | null> {
   if (!taskHasRepository(session.task ?? {})) return null;
@@ -2562,7 +2564,10 @@ export async function branchReleasedByReset(session: Session): Promise<string | 
   const branch = held.code === 0 ? held.stdout.trim() : "";
   if (!branch) return null;
   const target = await remoteDefaultRef(root);
-  return target && branch === defaultBranchOf(target) ? null : branch;
+  if (!target) return branch;
+  if (branch === defaultBranchOf(target)) return null;
+  const unused = isStartingBranchName(branch) && (await git(root, ["merge-base", "--is-ancestor", "HEAD", target])).code === 0;
+  return unused ? null : branch;
 }
 
 /**

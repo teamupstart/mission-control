@@ -11,13 +11,14 @@ import type { VoiceConversationCoordinator } from "./conversation.ts";
 import { extractConversationBlock } from "./conversation-answer.ts";
 import { getVoiceConfig } from "./config.ts";
 import { answerLengthEnabled, spokenFinalEligibility } from "./direct-answer-policy.ts";
+import { DictationFreshness } from "./dictation-freshness.ts";
 import { liveWorkRequest, recordWorkStart, takeWrittenAnswer, verifiedAnswerDelivery, workStartCurrent, workStartHandoffReady, type WrittenFinal, type WrittenFinalEvidence } from "./direct-answer-records.ts";
 import type { AnnouncementJob } from "./speech.ts";
 import { speakerStore } from "./speakers.ts";
 import { voiceStateStore } from "./state.ts";
 
 /** What the final-slot line adds: its longer budget, and for the Replies owner words after the line, held proof and its outcome. */
-type FinalHooks = Pick<AnnouncementJob, "budget" | "tail" | "handedOff" | "settled" | "heldProof" | "onHeld">;
+type FinalHooks = Pick<AnnouncementJob, "budget" | "tail" | "handedOff" | "settled" | "heldProof" | "onHeld" | "freshness">;
 
 /** Queue one start or final line. True when the speech manager admitted it. */
 function enqueue(registry: Registry, sessionId: string, requestId: string,
@@ -25,6 +26,8 @@ function enqueue(registry: Registry, sessionId: string, requestId: string,
   event: "start" | "final", kind: HeldLineKind, currentLine: (settings: VoiceConfig["spokenReplies"]) => string | null,
   refreshPolicy?: () => void, hooks: FinalHooks = {}): boolean {
   const speaker = resolveSpeaker(registry, speakerStore, { sessionId });
+  const freshness = hooks.freshness ?? new DictationFreshness();
+  const baseExpiresAt = at + ANNOUNCEMENT_FRESH_MS;
   const valid = (alreadyDelivered = false) => {
     const config = getVoiceConfig();
     return featureEnabled(VOICE_FLAG) && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG)
@@ -32,7 +35,7 @@ function enqueue(registry: Registry, sessionId: string, requestId: string,
       && (!row.resident_run_id || registry.listResidentRuns().some(run => run.id === row.resident_run_id))
       && registry.operatorReplyIdentity(sessionId) === row.caller_identity
       && (event !== "start" || workStartCurrent(requestId, alreadyDelivered))
-      && Date.now() - at < ANNOUNCEMENT_FRESH_MS && !speakerStore.muted(speaker.sourceKey)
+      && freshness.isFresh(Date.now(), baseExpiresAt) && !speakerStore.muted(speaker.sourceKey)
       && voiceStateStore.speakerUnavailable(speaker.voiceId, undefined, true) === null;
   };
   refreshPolicy?.();
@@ -47,6 +50,7 @@ function enqueue(registry: Registry, sessionId: string, requestId: string,
     voice: { engine: "neural", id: speaker.voiceId }, speaker: speaker.sourceKey, speakerName: speaker.name, kind,
     refreshPolicy, valid, render: () => currentLine(getVoiceConfig().spokenReplies) ?? "",
     ...hooks,
+    freshness,
   }) !== null;
 }
 
@@ -156,8 +160,10 @@ export function admitWrittenAnswer(registry: Registry, sessionId: string, reques
       eligible.completionAcknowledgment &&= settings.completionAcknowledgment;
     };
     // The written final starts the completion window. The answer keeps its proposal's deadline.
+    // Both share one bounded active-dictation freshness tracker with VoiceSpeechManager and ReplyManager.
     const verifiedAt = Date.now();
     const answerExpiresAt = row.staged_at + ANNOUNCEMENT_FRESH_MS;
+    const freshness = new DictationFreshness();
     // Spoken answer length (D9): the agent's longer spoken answer, at the level recorded at
     // delivery, checked once here. It is offered only while the preview is on and only to a
     // listener that plays parts; otherwise the brief takeaway stands in, then the generic cue.
@@ -167,7 +173,7 @@ export function admitWrittenAnswer(registry: Registry, sessionId: string, reques
     // Which version the line renders now: the spoken answer, the takeaway, or the generic cue.
     let rendered: ReplySpokenVersion = "cue";
     const current = () => {
-      const fresh = Date.now() < answerExpiresAt;
+      const fresh = freshness.isFresh(Date.now(), answerExpiresAt);
       if (eligible.directAnswers && fresh) {
         if (longUsable()) {
           rendered = "spoken-answer";
@@ -188,10 +194,11 @@ export function admitWrittenAnswer(registry: Registry, sessionId: string, reques
     };
     // Waiting is recorded before the line can play, so a restart mid-line files the reply. A call
     // that holds the line (open answers null) or stops it mid-play leaves it not fully spoken: it files.
-    filing?.wait();
+    filing?.wait(freshness);
     // Held for a call, the final of a task reads as done; an answer to anything else, as a reply.
     admitted = enqueue(registry, sessionId, requestId, row, verifiedAt, "final", row.reply_kind === "work" ? "done" : "reply",
       current, refreshPolicy, {
+        freshness,
         // Read with the line it renders, so only the spoken answer is held to the longer budget.
         budget: () => rendered === "spoken-answer" ? level : null,
         ...(filing && {

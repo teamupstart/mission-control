@@ -102,6 +102,7 @@ import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
 import { createDaemonRetentionObserver, retentionNudgesEnabled, subscribeNativeLeaseReturns } from "./task-worktree-retention.ts";
 import { missingCaptureSource, createDaemonWorktreeSweep, subscribeCleanupAttention, WORKTREE_HOLDING_DIR } from "./worktrees/automatic-cleanup-daemon.ts";
+import { OrdinaryCleanup } from "./worktrees/ordinary-cleanup.ts";
 import { recoverCleanupReceipts, unresolvedCleanup } from "./worktrees/cleanup-receipts.ts";
 import { createDaemonWorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
 import { createDaemonWorktreeCleanupQa } from "./worktrees/inbox-cleanup-qa.ts";
@@ -125,6 +126,7 @@ import { pruneSessionRetroCorrections } from "./outcome-ledger/store.ts";
 import { startLessonPublication } from "./outcome-ledger/publish.ts";
 import { startUsagePoller } from "./usage.ts";
 import { setLlmSpendSink } from "./llm/spend.ts";
+import { jobSpend } from "./llm/jobs.ts";
 import { recordSpendReport } from "./spend-ledger.ts";
 import { startGoalRefiner } from "./goal/refiner.ts";
 import { refinerIntentHooks } from "./intent/proposals.ts";
@@ -717,6 +719,10 @@ let onWorktreesChanged = () => {};
 // against when it is previewed and again, on the daemon, when it is executed.
 let currentIdleSelection: (status: NativePoolStatus[]) => ReadonlySet<string> = () => new Set();
 const worktreeOperations = new WorktreeOperationsService(worktrees, {
+  retryUseBlocker: issue => {
+    if (issue.ownership.kind !== "task") return !!tasks.leftoverUseBlocker(issue.path);
+    return tasks.cleanupTaskInUse(issue.ownership.taskId);
+  },
   legacy: legacyWorktrees,
   tasks: {
     get: (id) => {
@@ -746,6 +752,7 @@ const worktreeOperations = new WorktreeOperationsService(worktrees, {
       };
     },
     withArchiveRecovery: tasks.withArchiveRecovery.bind(tasks),
+    cleanupTaskCheckout: tasks.cleanupTaskCheckout.bind(tasks),
     repairMissingSlot: tasks.repairMissingSlot.bind(tasks),
     reclaim: (id) => tasks.reclaim(id),
   },
@@ -859,13 +866,15 @@ const residents = new ResidentManager({
 const residentRecovery = new ResidentRecovery({
   task: (id) => registry.getTask(id) ?? getDurableTask(id),
   sessionActive: (id) => !!registry.getSession(id) || !!sdkSessions.handleFor(id) || sdkSessions.reopening(id) || !!transferForSource(id),
+  canStart: () => liveRun.allowsStart(),
   endedUnexpectedly: (id) => sdkSessions.endedUnexpectedly(id),
+  resumeDeferred: (id) => sdkSessions.resumeDeferred(id),
   settleUnexpectedEnd: (id) => sdkSessions.settleUnexpectedEnd(id),
   departureBlocker: (episode) => tasks.managedRuntimeDepartureBlocker(episode, "Original runtime departure is unconfirmed"),
-  reopen: (id) => sdkSessions.reopenAfterExit(id),
+  reopen: (id, keepDeferred) => sdkSessions.reopenAfterExit(id, { keepDeferred }),
   afterReopen: (runId) => residents.rewatchGrantForReopen(runId),
   afterScan: waitingTasks => reviews.reconcileStartupReviews(waitingTasks),
-  complete: (id, expected) => tasks.completeManagedEpisode(id, expected, workflows.cancel.bind(workflows)),
+  complete: (id, expected, reason) => tasks.completeManagedEpisode(id, expected, workflows.cancel.bind(workflows), reason),
   launch: (profileId, input) => residents.launch(profileId, { ...input, answerWhen: "accepted" }),
   replaceSystemResident: (profileId, runId) => copilot.restartSystemResident(profileId, "restart", { runId, sessionDeparted: true }),
 });
@@ -1013,6 +1022,7 @@ ensembles = new EnsembleManager(registry, undefined, {
         effort: opts.effort,
         timeoutMs: opts.timeoutMs,
         schema: opts.schema,
+        ...jobSpend("ensemble-comparison"),
       }),
     guaranteesSchema: (runnerId) =>
       llmRunner(runnerId).structuredOutput?.guaranteesInputShape === true,
@@ -1098,6 +1108,9 @@ const worktreeCleanupQa = createDaemonWorktreeCleanupQa({
 tasks.useCheckoutHolding(worktreeSweep.checkoutHolding());
 const retentionObserver = createDaemonRetentionObserver(registry, tasks, Date.now,
   async (result, trigger) => { await worktreeSweep.run(trigger, result.reclaimed); });
+const ordinaryCleanup = new OrdinaryCleanup(worktreeSweep, worktreeOperations, () => worktreeSweep.recoveryEnabled(),
+  Date.now, undefined, archives);
+retentionObserver.attachRetries(ordinaryCleanup);
 registry.onSessionsObserved(() => retentionObserver.start());
 // A finished task's pool slots are observed as soon as the task or its session leaves, rather
 // than at the next six-hourly pass. Silent in report-only mode, unless automatic worktree cleanup
@@ -1108,7 +1121,7 @@ const stopAgentsShadow = startAgentsShadow(registry);
 const stopPrPoller = startPrPoller(registry);
 const stopInspector = startInspector(registry, {
   workflowGate: (prKey) => workflows.mergeGate(prKey),
-  localReview: (prKey, head) => workflows.localReviewMatch(prKey, head),
+  localReview: (prKey, head) => workflows.inspectorLocalReview(prKey, head),
 });
 const stopRuntimeMeta = startRuntimeMetaPoller(registry);
 // Whether each live session has been corrected by its human, which is half of whether the
@@ -1375,6 +1388,7 @@ const app = buildApp({
   workflowCommands,
   worktrees,
   worktreeOperations,
+  ordinaryCleanup,
   worktreeSweep,
   worktreeInboxCleanup,
   worktreeCleanupQa,
@@ -1697,6 +1711,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   if (shutdownStarted) return;
   shutdownStarted = true;
   stopLiveRun();
+  const dispatchDrain = liveRun.drainForShutdown();
   clearInterval(directAnswerScan);
   const shutdownStartedAt = Date.now();
   // Before anything tears a session down, so the departures that follow are attributed to the
@@ -1783,6 +1798,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   // Before the drivers drain, and awaited: a recovery scan already under way must not reopen or
   // relaunch a resident after `stopAll` has closed every session.
   await residentRecovery.stop();
+  await dispatchDrain;
   await sdkSessions.stopAll();
   // Runs beside the drains below; awaited before the HTTP server and the database close.
   const stoppingSessionLeftovers = sdkSessions.leftoversStopped;

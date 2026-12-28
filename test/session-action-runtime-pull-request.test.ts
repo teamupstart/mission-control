@@ -386,7 +386,7 @@ test("a pull request action waits for adoption, then warns and advances on a dif
   }
 });
 
-test("an outdated branch in the ledger warns when the live PR matches the review", async () => {
+test("a renamed branch in the ledger completes without a warning when the commit matches the review", async () => {
   const h = await harness("pr-wrong", { pullRequest: true });
   try {
     const runId = await runToAction(h);
@@ -396,16 +396,16 @@ test("an outdated branch in the ledger warns when the live PR matches the review
     );
     h.runActionTurn();
 
-    // Same commit, wrong branch - a stacked branch, or one that was never switched.
+    // Same commit, another branch name - the agent named or renamed its branch while publishing.
     h.adoptPr({ branch: "some-other-branch" });
     await h.manager.sweepSessionActions(SETTLED());
     await waitFor(
       () => h.store.getRun(runId)?.status === "completed",
-      "the branch warning stopped the pull request action",
+      "the branch name stopped the pull request action",
     );
     const attempt = h.store.getAttempt(waitingActionAttemptId(h, runId))!;
     const output = attempt.output as { warnings?: Array<{ detail: string }> };
-    assert.match(output.warnings?.[0]?.detail ?? "", /not the checked branch/);
+    assert.deepEqual(output.warnings ?? [], []);
     assert.equal(h.injected.length, 1);
   } finally {
     await h.stop();

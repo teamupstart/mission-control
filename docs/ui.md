@@ -18,7 +18,7 @@ the item read. On the
 **Clean up selected** while no question is typed (**Clean up all flagged** is never bound); typing
 a non-empty question illuminates **Respond with question** and binds **Cmd+Enter** to start the
 read-only inspection, and the question box always owns the shortcut, so an empty box does nothing.
-Under [Focused Inbox](attention-and-alerts.md#focused-inbox-preview), a grouped multi-reply summary
+Under [Focused Inbox](attention-and-alerts.md#focused-inbox), a grouped multi-reply summary
 binds **Cmd+Enter** to **Mark N read** until one original reply is selected, which then takes
 **Cmd+Enter** and singular voice commands for that individual item. Which inbox buttons are
 bound and which are kept unbound on purpose is listed in
@@ -2098,6 +2098,15 @@ walkthrough uses the same route to take you to each comment as it goes out. It f
 that go out while the Files tab is open. A comment that was already out when you opened the tab
 does not pull you off the file you opened it on, whether you came from a link, **Open in Files**
 or the Diff tab's review queue.
+
+**A file can be opened read only.** One door asks for it: **Open** on a file a repository-files
+shaper reads, in the task context review dialog (see [Task shaping](task-shaping.md#on-the-session)).
+The file opens in Files as any other does, but its header reads **Read only** and the editor takes
+no edits, even though the file is editable on disk. The request is the window's own and lasts for
+that file until you open the same path another way - the Files list, a conversation link or a diff -
+which is a normal open and makes it editable again. A file that already holds unsaved edits is never
+switched to read only: it opens as it is, so no edit is hidden. Nothing about the session files
+routes changes, and the file's own editability on the server is untouched.
 
 Markdown in the Files **Preview** has one additional capability: a fenced block tagged exactly
 `mermaid` renders automatically as a local diagram. Each diagram runs in its own opaque,

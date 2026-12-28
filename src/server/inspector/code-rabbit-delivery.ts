@@ -9,6 +9,7 @@ import { foremanMayActLive } from "../foreman/verdict.ts";
 import { orderInspectorFindings } from "@shared/inspector-findings.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
 import { codeRabbitEnabled } from "../shipping/config.ts";
+import { gitInfo } from "../util/git.ts";
 
 /** Rebuilt at claim AND inside the runtime's write lock. No worker boolean is authority. */
 export function codeRabbitCandidate(registry: Registry, sessionId: string, request: CodeRabbitFollowup, claimed = false) {
@@ -25,7 +26,11 @@ export function codeRabbitCandidate(registry: Registry, sessionId: string, reque
   const task = session.task ? registry.getTask(session.task.id) : null;
   const target = task ? taskRepoRefs(task).find((r) => r.repoRoot === (pr.repoRoot ?? session.repoRoot)) : null;
   const checkout = target?.worktreePath ?? (pr.repoRoot === null || pr.repoRoot === session.repoRoot ? session.cwd : null);
-  const branch = target?.branch ?? session.gitBranch;
+  // The branch the work is on now. A task's record holds the one it started on, which the agent
+  // usually leaves for a branch it names before opening its pull request.
+  const primary = !target || target.role === "primary";
+  const live = primary ? session.gitBranch : gitInfo(checkout).branch;
+  const branch = live ?? target?.branch ?? session.gitBranch;
   if (!checkout || checkout !== row.cwd || (pr.repoRoot ?? session.repoRoot) !== row.repoRoot || branch !== row.headRefName) {
     return { error: "PR checkout or branch ownership changed" } as const;
   }

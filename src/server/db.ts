@@ -20358,26 +20358,26 @@ export function reportedUsageLedgerHasRows(): boolean {
  * about finished work. Session-scoped pruning would delete the answer at the moment it
  * started to matter.
  *
- * A headless run's `spend_context` goes with the last of its ledger rows. Every row of a run
- * shares one `ts`, so a batch that splits a run leaves the context for the next batch.
+ * A headless run's `spend_context` goes with the last of its ledger rows, whatever their `ts`,
+ * so a batch that splits a run leaves the context for a later one.
  */
 export async function pruneUsageLedger(cutoff: number): Promise<number> {
   const db = openDb();
   const batchSize = 32;
   const expire = db.prepare(`DELETE FROM usage_ledger WHERE id IN (
     SELECT id FROM usage_ledger INDEXED BY idx_ledger_ts WHERE ts < ? ORDER BY ts LIMIT ?
-  ) RETURNING note_key, window_end_ns, ts, spend_kind`);
+  ) RETURNING note_key, window_end_ns, spend_kind`);
   const forget = db.prepare(`DELETE FROM spend_context WHERE role = ?1 AND run_id = ?2
-    AND NOT EXISTS (SELECT 1 FROM usage_ledger INDEXED BY idx_ledger_key
-      WHERE note_key = ?1 AND ts = ?3 AND window_end_ns = ?2)`);
+    AND NOT EXISTS (SELECT 1 FROM usage_ledger INDEXED BY idx_automation_run_latest
+      WHERE spend_kind = 'automation' AND note_key = ?1 AND window_end_ns = ?2)`);
   let removed = 0;
   while (db.isOpen) {
     const count = inTransaction(() => {
       const rows = expire.all(cutoff, batchSize) as unknown as Array<{
-        note_key: string; window_end_ns: string; ts: number; spend_kind: string;
+        note_key: string; window_end_ns: string; spend_kind: string;
       }>;
       for (const row of rows) {
-        if (row.spend_kind === "automation") forget.run(row.note_key, row.window_end_ns, row.ts);
+        if (row.spend_kind === "automation") forget.run(row.note_key, row.window_end_ns);
       }
       return rows.length;
     });

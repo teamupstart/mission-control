@@ -450,3 +450,18 @@ test("pruning a run's ledger rows takes its context with them", async () => {
   assert.equal(contextOf("old-run"), null);
   assert.equal(contextOf("kept-run")?.job, "goal");
 });
+
+test("pruning keeps a run's context while a later row of the same run remains", async () => {
+  // One run reported twice, the second time with a model the first did not have.
+  const early = T0 - 2_000_000;
+  const report = (ts: number, modelId: string) => recordSpendReport({
+    role: "job:goal", runner: "claude", runId: "two-times", ts, models: [tokens(modelId)], context: { job: "goal" },
+  });
+  report(early, "claude-opus-5");
+  report(early + 1_000, "claude-haiku-4-5");
+  assert.equal(await pruneUsageLedger(early + 1), 1);
+  assert.equal(effortOf("two-times").length, 1);
+  assert.equal(contextOf("two-times")?.job, "goal", "one row is left, so the run is still named");
+  assert.equal(await pruneUsageLedger(early + 1_001), 1);
+  assert.equal(contextOf("two-times"), null);
+});

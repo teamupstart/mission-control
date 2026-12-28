@@ -26,11 +26,15 @@ const { closeDb, openDb } = await import("../src/server/db.ts");
 const { setLlmConfig } = await import("../src/server/llm/config.ts");
 const { LLM_RUNNERS } = await import("../src/server/llm/index.ts");
 const { runJob, runJobStructured } = await import("../src/server/llm/jobs.ts");
+const { configureClaudeRunnerTransport } = await import("../src/server/llm/claude.ts");
+const { setLlmSpendSink } = await import("../src/server/llm/spend.ts");
+const { recordSpendReport } = await import("../src/server/spend-ledger.ts");
 const { LLM_JOB_SPECS, LLM_JOB_SPEND_ROLES } = await import("../src/shared/llm-jobs.ts");
 const { isBackgroundSpendRole, LLM_SPEND_ROLE_LABELS } = await import("../src/shared/llm-spend.ts");
 const { LLM_RUNNER_IDS } = await import("../src/shared/llm.ts");
 const { compactWorkflowContext } = await import("../src/server/workflows/context.ts");
 import type { ThinkingLevel } from "../src/shared/types.ts";
+import type { ClaudeSdkMessage } from "../src/server/harness/claude/sdk-types.ts";
 import type { LlmRunnerId, LlmRunOptions } from "../src/shared/llm.ts";
 import type { LlmJobId } from "../src/shared/llm-jobs.ts";
 import type { RawWorkflowContext } from "../src/server/workflows/context.ts";
@@ -153,6 +157,44 @@ test("every background job's calls are recorded under that job, by both entry po
 });
 
 const TitleSchema = z.object({ title: z.string() });
+
+test("each provider call of a job makes one ledger charge, through the real runner", async (t) => {
+  LLM_RUNNERS.claude.run = originals.get("claude")!;
+  const replies = ["not json at all", '{"title":"named"}'];
+  let calls = 0;
+  t.after(configureClaudeRunnerTransport(() => "sdk", {
+    executable: async () => "/fake/bin/claude",
+    env: () => ({ PATH: "/usr/bin" }),
+    query: async () => ({
+      async *[Symbol.asyncIterator]() {
+        yield {
+          type: "result", subtype: "success", is_error: false, result: replies[calls]!,
+          session_id: `title-run-${++calls}`, total_cost_usd: 0.01,
+          modelUsage: { "claude-haiku-5-5": {
+            inputTokens: 10, outputTokens: 2, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.01,
+          } },
+        } as ClaudeSdkMessage;
+      },
+    }),
+  }));
+  // The daemon's own sink, with each report delivered twice as a retried one would be.
+  const previous = setLlmSpendSink((report) => { recordSpendReport(report); recordSpendReport(report); });
+  t.after(() => setLlmSpendSink(previous));
+
+  const result = await runJobStructured<typeof TitleSchema>(
+    "task-title", "prompt",
+    (raw) => { try { return TitleSchema.parse(JSON.parse(raw)); } catch { return null; } },
+    "Title", { spendContext: { taskId: "task-1" } },
+  );
+
+  assert.equal(result.kind, "ok");
+  assert.equal(calls, 2, "the reply that did not parse was asked again");
+  const charges = openDb().prepare(`SELECT note_key, window_end_ns AS run, cost_usd, job, task_id
+    FROM usage_ledger LEFT JOIN spend_context ON role = note_key AND run_id = window_end_ns ORDER BY run`).all();
+  assert.deepEqual(charges.map((row) => ({ ...row })), ["title-run-1", "title-run-2"].map((run) => (
+    { note_key: "job:task-title", run, cost_usd: 0.01, job: "task-title", task_id: "task-1" }
+  )));
+});
 
 test("runJobStructured reports the pair on both the ok and the failed branch", async () => {
   setLlmConfig({ runners: { "task-title": "codex" } });

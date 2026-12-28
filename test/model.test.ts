@@ -3,12 +3,15 @@ import { residentModelSpendAvailable } from "../src/shared/resident-spend.ts";
 import { capabilitiesFor, launchEffortLevels } from "../src/shared/harness-capabilities.ts";
 import assert from "node:assert/strict";
 import {
+  CLAUDE_MODEL_FAMILIES,
   defaultWindowForModel,
   effectiveContextWindow,
   guardProviderModel,
   isLongContext,
   MODEL_CATALOG,
+  modelBelongsToAnotherHarness,
   modelLabel,
+  newestClaudeFamilyModel,
   parseContextWindowSize,
   providerModelDefault,
   providerOwningModel,
@@ -264,4 +267,31 @@ test("a Gemini Resident can hold a spend cap on a priced agy model and not on an
   for (const model of [null, "claude-opus-5-5-high", "claude-sonnet-5-5-medium", "gemini-9-unknown"]) {
     assert.equal(residentModelSpendAvailable("gemini", model), false, String(model));
   }
+});
+
+test("Claude family aliases label as latest, belong only to Claude, and support future versions for spend caps", () => {
+  assert.deepEqual(
+    CLAUDE_MODEL_FAMILIES.map((family) => [family, modelLabel(family)]),
+    [
+      ["fable", "Fable (latest)"],
+      ["opus", "Opus (latest)"],
+      ["sonnet", "Sonnet (latest)"],
+      ["haiku", "Haiku (latest)"],
+    ],
+  );
+  for (const family of CLAUDE_MODEL_FAMILIES) {
+    assert.equal(modelBelongsToAnotherHarness("claude", family), false, family);
+    assert.equal(modelBelongsToAnotherHarness("codex", family), true, family);
+    assert.equal(modelBelongsToAnotherHarness("gemini", family), true, family);
+    assert.equal(providerOwningModel(family), "claude", family);
+    assert.equal(guardProviderModel("codex", family, "balanced").unsupported, family);
+    assert.equal(residentModelSpendAvailable("claude", family), true, family);
+  }
+  assert.equal(newestClaudeFamilyModel(["claude-sonnet-5-5", "claude-sonnet-5-6", "claude-sonnet-5-7"], "sonnet"), "claude-sonnet-5-7");
+  assert.equal(newestClaudeFamilyModel(["claude-opus-5-6", "claude-opus-6-0"], "opus"), "claude-opus-6-0");
+  assert.equal(newestClaudeFamilyModel(["claude-fable-5-1", "claude-fable-5-2"], "fable"), "claude-fable-5-2");
+  for (const newer of ["claude-sonnet-5-7", "claude-opus-5-7", "claude-haiku-5-6", "claude-fable-5-2"]) {
+    assert.equal(residentModelSpendAvailable("claude", newer), true, newer);
+  }
+  assert.equal(residentModelSpendAvailable("claude", "unknown-new-model"), false);
 });

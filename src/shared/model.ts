@@ -61,6 +61,37 @@ export function sessionModelLabel(session: {
   return session.meta?.model ?? modelLabel(session.configuredModel);
 }
 
+/**
+ * Bare Claude family aliases accepted by Claude Code (`--model sonnet`, Agent SDK `model`).
+ * Passing a family alias lets Claude Code resolve the latest model in that family at launch,
+ * so a saved profile picks up newer releases automatically without a Mission Control change.
+ */
+export const CLAUDE_MODEL_FAMILIES = ["fable", "opus", "sonnet", "haiku"] as const;
+export type ClaudeModelFamily = (typeof CLAUDE_MODEL_FAMILIES)[number];
+
+/** Whether `id` is one of Claude Code's bare family aliases (`fable`, `opus`, `sonnet`, `haiku`). */
+export function isClaudeModelFamily(id: string | null | undefined): id is ClaudeModelFamily {
+  return typeof id === "string" && (CLAUDE_MODEL_FAMILIES as readonly string[]).includes(id.toLowerCase());
+}
+
+/**
+ * Pickable Claude family-latest choices for surfaces (such as Residents) that follow the latest
+ * model of a family rather than pinning one version. Order matches `MODEL_CATALOG.claude`.
+ * Metadata fields stay null/empty here because a moving alias makes no static claim of its own;
+ * `resolveResidentModelCatalog` inherits verified metadata from the newest catalog entry for each family.
+ */
+export const CLAUDE_FAMILY_MODEL_CHOICES: readonly ShippedHarnessModelChoice[] = [
+  { id: "fable", label: "Fable (latest)", hint: "follows latest Fable", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+  { id: "opus", label: "Opus (latest)", hint: "follows latest Opus", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+  { id: "sonnet", label: "Sonnet (latest)", hint: "follows latest Sonnet", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+  { id: "haiku", label: "Haiku (latest)", hint: "follows latest Haiku", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+];
+
+/** Family-latest choices keyed by harness so callers never branch on a concrete harness id. */
+export const HARNESS_FAMILY_MODEL_CHOICES: Partial<Record<AgentType, readonly ShippedHarnessModelChoice[]>> = {
+  claude: CLAUDE_FAMILY_MODEL_CHOICES,
+};
+
 /** Title-case a lowercase family token: "opus" -> "Opus". */
 function cap(s: string): string {
   return s ? s[0]!.toUpperCase() + s.slice(1) : s;
@@ -76,6 +107,11 @@ export function modelLabel(id: string | null | undefined): string | null {
   if (!id) return null;
   const core = coreModelId(id);
   if (!core) return null;
+
+  // Bare Claude family alias: "sonnet" -> "Sonnet (latest)".
+  if (isClaudeModelFamily(core)) {
+    return `${cap(core.toLowerCase())} (latest)`;
+  }
 
   // claude-opus-4-8 -> "Opus 4.8"; claude-sonnet-5 -> "Sonnet 5".
   const claude = /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d+))?/i.exec(core);
@@ -303,9 +339,12 @@ export function modelChoicesFor(
  * `--model` flag naming a model it has never heard of.
  */
 export function modelBelongsToAnotherHarness(agent: AgentType, modelId: string): boolean {
-  if (HARNESS_MODEL_CATALOG[agent].some((choice) => choice.id === modelId)) return false;
+  const owns = (harness: AgentType, choices: readonly ShippedHarnessModelChoice[]) =>
+    choices.some((choice) => choice.id === modelId) ||
+    (HARNESS_FAMILY_MODEL_CHOICES[harness]?.some((choice) => choice.id === modelId) ?? false);
+  if (owns(agent, HARNESS_MODEL_CATALOG[agent])) return false;
   return Object.entries(HARNESS_MODEL_CATALOG).some(
-    ([other, choices]) => other !== agent && choices.some((choice) => choice.id === modelId),
+    ([other, choices]) => other !== agent && owns(other as AgentType, choices),
   );
 }
 
@@ -334,11 +373,12 @@ function newestCodexFamilyModel(ids: readonly string[], family: "sol" | "luna"):
   return newest?.id;
 }
 
-/** Claude Haiku versions use dash-separated numeric components, with optional trailing YYYYMMDD build dates. */
-function newestClaudeHaikuModel(ids: readonly string[]): string | undefined {
+/** Claude family versions use dash-separated numeric components, with optional trailing YYYYMMDD build dates. */
+export function newestClaudeFamilyModel(ids: readonly string[], family: ClaudeModelFamily): string | undefined {
+  const pattern = new RegExp(`^claude-${family}-(\\d{1,3}(?:-\\d{1,3})*)(?:-\\d{6,})?$`);
   let newest: { id: string; version: bigint[]; dated: boolean } | undefined;
   for (const id of ids) {
-    const match = /^claude-haiku-(\d{1,3}(?:-\d{1,3})*)(?:-\d{6,})?$/.exec(id);
+    const match = pattern.exec(id);
     if (!match) continue;
     const version = match[1]!.split("-").map(BigInt);
     const dated = /-\d{6,}$/.test(id);
@@ -350,6 +390,10 @@ function newestClaudeHaikuModel(ids: readonly string[]): string | undefined {
     newest = { id, version, dated };
   }
   return newest?.id;
+}
+
+function newestClaudeHaikuModel(ids: readonly string[]): string | undefined {
+  return newestClaudeFamilyModel(ids, "haiku");
 }
 
 /** Gemini Hydrogen versions use dotted numeric components (e.g. `gemini-4-hydrogen`). */
@@ -458,7 +502,10 @@ export interface GuardedProviderModel {
 const AGY_GEMINI_ONLY_MODELS = AGY_MODEL_CATALOG.filter((choice) => choice.id.startsWith("gemini-"));
 
 function runnerCatalogChoices(runner: LlmRunnerId): readonly ShippedHarnessModelChoice[] {
-  return runner === "gemini" ? [...MODEL_CATALOG.gemini, ...AGY_GEMINI_ONLY_MODELS] : MODEL_CATALOG[runner];
+  const family = HARNESS_FAMILY_MODEL_CHOICES[runner] ?? [];
+  return runner === "gemini"
+    ? [...MODEL_CATALOG.gemini, ...AGY_GEMINI_ONLY_MODELS, ...family]
+    : [...MODEL_CATALOG[runner], ...family];
 }
 
 function runnerOwnsModel(

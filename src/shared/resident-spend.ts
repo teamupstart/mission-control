@@ -8,6 +8,12 @@ import type { ResidentAgent } from "./residents.ts";
  * Entries predating Opus 5.6 and Sonnet 5.6 were verified on 2026-11-02 against
  * https://platform.claude.com/docs/en/about-claude/pricing.
  * No token-rate estimate: the reported cost remains authoritative, including cache tiers.
+ *
+ * Note: `CLAUDE_FAMILY_VERSIONED_MODEL` below already admits every versioned
+ * `claude-{opus,sonnet,haiku,fable}-<version>` ID automatically, so new releases in those
+ * families do not need to be added here to support spend caps. This list still covers
+ * non-family/historical IDs that the pattern does not match (such as `claude-3-5-haiku`
+ * and `claude-mythos-*`) and serves as the published regression test corpus.
  */
 export const CLAUDE_REPORTED_SPEND_MODELS = [
   "claude-opus-5-6", "claude-sonnet-5-6",

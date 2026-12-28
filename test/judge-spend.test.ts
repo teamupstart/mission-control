@@ -4,6 +4,7 @@
 // and a past call is only named when the workflow history leaves a single answer.
 import { after, beforeEach, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import type { LlmRunner } from "../src/shared/llm.ts";
 import type { PublishedWorkflowGraph } from "../src/shared/workflow.ts";
@@ -115,6 +116,42 @@ test(`a judge that retries once and says ${verdict} records two runs and one ver
     workflow_run_id: `run-${id}`, round: 1, attempt_id: attempt.id, judge_key: "persona-1",
     judge_name: "Careful judge", job: null, verdict: index === 1 ? verdict : null, call_id: call.id,
   })));
+});
+
+test("a correction that continues the judge's conversation is charged to its own call, with the verdict", async () => {
+  const id = "resumed-correction";
+  const store = seed(id, "/repo", graph());
+  // Too long to quote back, so the correction goes to the conversation that already holds them.
+  const oversized = {
+    ...pass, approvalDetails: { reason: "Intent is met", evidence: [0, 1].map((index) => (
+      { kind: "artifact", path: String(index).repeat(6500), quote: "ok" })) },
+  };
+  const reporting = reportingRunner([oversized, pass]);
+  const conversation = randomUUID();
+  const resumed: (string | undefined)[] = [];
+  const run: LlmRunner["run"] = (prompt, opts) => {
+    opts?.reviewConversation?.capture?.(conversation);
+    resumed.push(opts?.reviewConversation?.resume);
+    return reporting.run(prompt, opts);
+  };
+  // As the Codex runner does: a resumed call is recorded only once its client is ready to launch.
+  const runner: LlmRunner = {
+    ...reporting, run,
+    withReviewResumeStart: (start) => async (prompt, opts) => { start(); return run(prompt, opts); },
+  };
+  const engine = new WorkflowEngine(store, () => {}, { runnerFor: () => runner, resolveExecution: execution });
+  engine.start();
+  engine.activateSubmission(`submission-${id}`);
+  await finished(id, store, ["completed", "waiting_for_session", "blocked"]);
+  await engine.stop();
+
+  assert.deepEqual(resumed, [undefined, conversation]);
+  const calls = store.listLlmCallPage(`run-${id}`).items.toSorted((a, b) => a.attempt - b.attempt);
+  assert.deepEqual(calls.map((call) => call.state), ["failed", "succeeded"]);
+  assert.deepEqual(contexts().map(({ run_id, call_id, verdict }) => ({ run_id, call_id, verdict })), [
+    { run_id: "provider-run-1", call_id: calls[0]!.id, verdict: null },
+    { run_id: "provider-run-2", call_id: calls[1]!.id, verdict: "pass" },
+  ]);
 });
 
 test("a judge skipped at its repair limit is still recorded as the fail it gave", async () => {

@@ -1629,7 +1629,7 @@ export class WorkflowEngine {
       return;
     }
     const callIds = new Map<number, string>();
-    // The newest call. When a verdict is accepted, it is the call that gave it.
+    // The newest call, named before it starts. When a verdict is accepted, it is the call that gave it.
     let latestCallId: string | undefined;
     const judgeSpend = (): LlmSpendContext => ({
       ...this.store.spendLinks(run, submission.round),
@@ -1659,9 +1659,8 @@ export class WorkflowEngine {
         ) {
           return false;
         }
-        const id = randomUUID();
+        const id = latestCallId!;
         callIds.set(attempt, id);
-        latestCallId = id;
         callMarks.set(attempt, this.hostSuspend.mark());
         this.store.insertLlmCall({
           id,
@@ -1896,6 +1895,8 @@ export class WorkflowEngine {
         // with a saved input advance the outer index between executions.
         {
           start: (attempt, request) => {
+            // A resumed call is recorded by its transport, after its charge was described.
+            latestCallId = randomUUID();
             const start = () => observer.start(index + attempt, request);
             if (!resumeId || !runner?.withReviewResumeStart) return start();
             // The selected transport checks the actual client's resume support before it

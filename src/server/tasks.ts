@@ -4501,7 +4501,7 @@ export class TaskManager {
     if (!backlog && this.registry.getTask(id)?.status === "dispatching") {
       void this.dispatcher.dispatch(id, operatorRequest ? { operatorRequest } : undefined);
     }
-    const title = await summariseTaskTitle(intent);
+    const title = await summariseTaskTitle(intent, id);
     // Re-read rather than closing over the created task: the operator can cancel or remove a
     // task while the model is thinking, and both of those are decisions this must not undo.
     const cur = this.registry.getTask(id);

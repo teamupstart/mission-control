@@ -25,6 +25,8 @@ const project = fileURLToPath(new URL("..", import.meta.url));
 await import("node:fs").then(({ mkdirSync }) => mkdirSync(binDir, { recursive: true }));
 process.env.MISSION_HOME = join(temp, "state");
 process.env.MISSION_CLAUDE_BIN = claudePath;
+// Named outright: `gh` is looked up on the login shell's PATH first, which finds a real one.
+process.env.MISSION_GH_BIN = ghPath;
 process.env.MISSION_INSPECTOR_POLL_MS = "25";
 process.env.FAKE_GITHUB_STATE = statePath;
 process.env.PATH = `${binDir}${delimiter}${process.env.PATH ?? ""}`;
@@ -35,14 +37,20 @@ writeFileSync(
 process.stdin.resume();
 process.stdin.on("end", () => {
   const verdict = { summary: "Nothing else to flag.", findings: [], resolved: JSON.parse(process.env.FAKE_RESOLVED || "[]") };
-  process.stdout.write(JSON.stringify({ result: JSON.stringify(verdict) }));
+  process.stdout.write(JSON.stringify({
+    result: JSON.stringify(verdict), session_id: "inspector-call", total_cost_usd: 0.5,
+    modelUsage: { "claude-opus-5": { inputTokens: 1, outputTokens: 1, costUSD: 0.5 } },
+  }));
 });
 `,
 );
 chmodSync(claudePath, 0o755);
 
 const { configureClaudeRunnerTransport } = await import("../src/server/llm/claude.ts");
+const { setLlmSpendSink } = await import("../src/server/llm/spend.ts");
 const restoreTransport = configureClaudeRunnerTransport(() => "print");
+const spend: import("../src/shared/llm-spend.ts").LlmSpendReport[] = [];
+const restoreSpend = setLlmSpendSink((report) => { spend.push(report); });
 
 writeFileSync(
   ghPath,
@@ -218,6 +226,7 @@ beforeEach(() => {
 
 after(() => {
   restoreTransport();
+  setLlmSpendSink(restoreSpend);
   closeDb();
   rmSync(temp, { recursive: true, force: true });
 });
@@ -320,6 +329,10 @@ test("clean review is live-only, follows resolution, and is not duplicated after
   assert.equal(getInspectorPr(liveKey)?.lastError, null, "the recovered retry completes cleanly");
   const recoveredLiveHead = getInspectorPr(liveKey)?.headSha;
   assert.equal(experienceFacts("mission.automation.transition").filter((e) => e.facts.feature === "inspector" && e.facts.outcome === "applied").length, 1, "the recovered review contributes one completed analysis");
+
+  assert.deepEqual(spend.map(({ role, context }) => ({ role, prUrl: context?.prUrl })), [
+    { role: "inspector:review", prUrl: "https://github.com/mission/control/pull/7" },
+  ], "the review's charge names the pull request it was for");
 
   openDb().exec("DELETE FROM inspector_prs; DELETE FROM inspector_comments");
   writeGithubState({

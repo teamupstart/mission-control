@@ -144,6 +144,7 @@ import {
   resolvePipelineWorkspace,
   type PipelineWorkspaceResolution,
 } from "./pipelines/workspace.ts";
+import { EffortLevelSchema } from "@shared/protocol.ts";
 import type {
   HookIngest,
   OtlpMetrics,
@@ -8593,8 +8594,8 @@ export class Registry extends EventEmitter {
   /**
    * Ingest one OTLP/HTTP JSON metrics export from Claude Code.
    *
-   * Reads exactly four attributes off each datapoint - `session.id`, `model`,
-   * `query_source`, `type` - and discards the rest AT PARSE TIME. That is not tidiness:
+   * Reads exactly five attributes off each datapoint - `session.id`, `model`,
+   * `query_source`, `type`, `effort` - and discards the rest AT PARSE TIME. That is not tidiness:
    * the datapoints carry `user.email`, `user.account_uuid`, `user.account_id` and
    * `organization.id`, and the ledger is a durable file in the user's home directory.
    * PII that is never read cannot be written by a later change to a row mapper.
@@ -8675,6 +8676,7 @@ export class Registry extends EventEmitter {
                 querySource: attrs["query_source"] ?? "",
                 windowEndNs,
                 ts,
+                effort: EffortLevelSchema.safeParse(attrs["effort"]).data ?? null,
               },
               col,
               value,
@@ -8713,6 +8715,8 @@ export class Registry extends EventEmitter {
       ts: now,
       models: usage.models,
       quotaOnly: usage.quotaOnly,
+      effort: s.meta?.thinkingLevel ?? null,
+      effortModel: s.meta?.modelId ?? null,
       snapshot,
     });
     // The third canonical writer, observed on the same terms as the other two: AFTER the
@@ -15022,7 +15026,7 @@ export function noteKeyFor(s: Pick<Session, "id" | "agentSessionId">): string {
 }
 
 /**
- * OTLP attribute list -> lookup, keeping ONLY the four keys the ledger stores.
+ * OTLP attribute list -> lookup, keeping ONLY the five keys the ledger stores.
  *
  * The allowlist is the PII boundary, and it is here rather than at the write so nothing
  * downstream can reach a value it was never meant to see. Datapoints carry `user.email`,
@@ -15042,7 +15046,7 @@ export function attrMap(
 }
 
 /** The only datapoint attributes that ever leave `attrMap`. Everything else is PII or noise. */
-const OTEL_KEPT_ATTRS = new Set(["session.id", "model", "query_source", "type"]);
+const OTEL_KEPT_ATTRS = new Set(["session.id", "model", "query_source", "type", "effort"]);
 
 /**
  * `claude_code.token.usage`'s `type` attribute -> the ledger column it belongs in.

@@ -1127,6 +1127,7 @@ verified Standard API rates, including cached input, 30-minute cache writes and 
 rates ([Sol model reference](https://developers.openai.com/api/docs/models/gpt-6.2-sol),
 [Astra model reference](https://developers.openai.com/api/docs/models/gpt-6.2-astra)). These are
 Standard API-equivalent estimates, not subscription charges or Fast/Ultrafast billing.
+GPT-6.3 Astra has verified rates too ([model reference](https://developers.openai.com/api/docs/models/gpt-6.3-astra)).
 GPT-6.1 Sol and Terra also have verified Standard API pricing, including cached input,
 cache writes and long-context rates ([Sol model reference](https://developers.openai.com/api/docs/models/gpt-6.1-sol),
 [Terra model reference](https://developers.openai.com/api/docs/models/gpt-6.1-terra)).

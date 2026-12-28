@@ -77,6 +77,7 @@ export function recordSpendReport(report: LlmSpendReport): SpendRecordOutcome {
     otelSessionId: report.otelSessionId,
     ts: report.ts,
     models,
+    context: report.context,
   });
   // The automation half of canonical usage, kept SEPARATE from authoring rather than folded
   // into one total. These runs have no card and no session; mixing them into a per-session

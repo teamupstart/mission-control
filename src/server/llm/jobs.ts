@@ -1,5 +1,6 @@
 import type { ZodTypeAny, TypeOf } from "zod";
-import { LLM_JOB_SPECS, type LlmJobId } from "@shared/llm-jobs.ts";
+import { LLM_JOB_SPECS, LLM_JOB_SPEND_ROLES, type LlmJobId } from "@shared/llm-jobs.ts";
+import type { LlmSpendContext, LlmSpendRole } from "@shared/llm-spend.ts";
 import type { LlmConfig } from "@shared/protocol.ts";
 import { resolveLlmEffort, type LlmRunnerId } from "@shared/llm.ts";
 import type { ThinkingLevel } from "@shared/types.ts";
@@ -63,6 +64,8 @@ export interface JobRunOptions {
    */
   timeoutMs?: number;
   observer?: StructuredAttemptObserver;
+  /** What the call is for, when the caller knows more than the job's own name. */
+  spendContext?: LlmSpendContext;
 }
 
 /** Structured-only options kept off `runJob`, whose callers ask for unconstrained text. */
@@ -116,8 +119,17 @@ export async function runJob(
     effort: execution.effort,
     thinking: LLM_JOB_SPECS[job].fixedThinking,
     timeoutMs: opts.timeoutMs,
+    ...jobSpend(job, opts.spendContext),
   });
   return { text, execution };
+}
+
+/** The spend role and context for one job call. A caller's own `job` names a finer purpose. */
+export function jobSpend(
+  job: LlmJobId,
+  context?: LlmSpendContext,
+): { role: LlmSpendRole; spendContext: LlmSpendContext } {
+  return { role: LLM_JOB_SPEND_ROLES[job], spendContext: { job, ...context } };
 }
 
 /**
@@ -167,6 +179,7 @@ export async function runJobStructured<S extends ZodTypeAny = ZodTypeAny, T = Ty
         thinking: LLM_JOB_SPECS[job].fixedThinking,
         ...(opts.systemPrompt !== undefined ? { systemPrompt: opts.systemPrompt } : {}),
         ...(opts.isolated ? { isolated: true } : {}),
+        ...jobSpend(job, opts.spendContext),
       }),
     prompt,
     extract,

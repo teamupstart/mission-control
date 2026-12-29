@@ -807,7 +807,7 @@ acknowledgement overrides a blocker.
   [orphaned task checkout](#orphaned-task-checkouts) is compared and with the same ignored-file
   rule; because the task row and its base commit are gone, this can include files the task never
   changed, and over-archiving is the safe side. For a folder with no Git link they are every
-  regular file outside folders named `node_modules`, `dist`, `test-results`, `.evidence`,
+  regular file outside folders named `node_modules`, `dist`, `.build`, `test-results`, `.evidence`,
   `.pipeline` or starting with `.tmp`, which are dropped after a walk proves no repository is
   nested in them. A preview with such files requires the **local-files** acknowledgement. At
   execution the files are published as a [`checkout` archive](archives.md) (source
@@ -881,7 +881,8 @@ proofs are the same ones the owner already runs, and each is pinned by a test:
   Git operation, and every commit published to refreshed origin refs, or merged. A leftover
   holding any file no commit holds is uncommitted work: it is skipped, marked **needs you**, and
   left for an operator's previewed removal in Leftover checkouts, which archives such files.
-- **Preserved paths.** The ignored file sweep preserves ignored files to evidence, and lease-owned
+- **Preserved paths.** The ignored file sweep moves ignored files to evidence, which has
+  [its own end date](#when-kept-ignored-files-expire), and lease-owned
   slot state keeps a slot's prepared layer.
 - **Inside the checkout.** A leftover holding a link, a special file or a nested repository is
   skipped. A slot whose files resolve outside it is quarantined by the pool, never released.
@@ -1004,6 +1005,9 @@ run or Off it waits with its files until the sweep is On. A folder Leftover chec
 `.<name>.leftover-<id>` name before any manifest existed gets its own name back. This recovery
 runs on the cleanup queue at every sweep, so no removal is in flight while it does. A purge
 removes links, never what they point at.
+
+The same sweep purges the [ignored files kept from removed worktrees](#when-kept-ignored-files-expire)
+while that preview is on.
 
 **Settings > Worktrees > Automatic cleanup** shows:
 
@@ -2023,8 +2027,8 @@ local-only paths, and a path that is not valid UTF-8 all hold.
 Ignored files follow a deliberately different rule from registered checkouts. A registered
 return holds on any ignored file, because it has no cache-disposal policy. An orphan cannot be
 recovered any other way, so it tolerates ignored entries inside directories named
-`node_modules`, `dist`, `test-results`, `.evidence` or `.pipeline`, or whose name starts with
-`.tmp`, at any depth, after walking each such directory without following links: a nested
+`node_modules`, `dist`, `.build`, `test-results`, `.evidence` or `.pipeline`, or whose name starts
+with `.tmp`, at any depth, after walking each such directory without following links: a nested
 repository inside one, whether a `.git` entry or a bare repository's own `HEAD`, `objects` and
 `refs`, is not regenerable output and holds the checkout. Every other ignored
 entry, such as `.env`, still holds it. As for registered checkouts, ignored content never moves
@@ -2598,37 +2602,113 @@ get the corrected value.
 
 ### Ignored files in disposable Git checkouts
 
-At the retention deadline, guarded cleanup handles the entries Git marks ignored before unforced
-worktree removal.
-
-With the `worktree-evidence-cleanup` [preview flag](feature-flags.md#worktree-evidence-cleanup)
-off (the default during preview), guarded cleanup moves every entry Git marks ignored, including
-dependencies, to `MISSION_HOME/worktree-ignored-evidence/<checkout-name>/<timestamp>-<uuid>/`.
-
-With `worktree-evidence-cleanup` on, guarded cleanup partitions the collapsed ignored roots using
-the shared regenerable matcher (`node_modules`, `dist`, `.build`, `test-results`, `.evidence`,
-`.pipeline`, and `.tmp*`, matching at any path segment such as `native/voice-listener/.build`):
-
-- **Recognised regenerable entries** are deleted in place after safety checks. A symbolic link
-  (such as a symlinked `node_modules`) is unlinked directly without following its target. A
-  directory must stay on the checkout's device, have no volume mounted at or beneath it, and
-  contain no nested or bare Git repository before it is removed with `removeTree`; a directory
-  holding a nested repository (or whose walk cannot complete) is preserved as unrecognised
-  instead of deleted.
-- **Unrecognised ignored entries** are moved to
-  `MISSION_HOME/worktree-ignored-evidence/<checkout-name>/<timestamp>-<uuid>/` alongside an
-  atomic `.manifest.json` (`mode 0600`) recording `version`, `createdAt`, `checkoutName`,
-  `originalCheckoutPath`, and `state`. When all ignored entries were recognised regenerable, no
-  evidence batch directory is created.
-
-Relative paths and symlink text are preserved for moved entries. For an absolute symlink pointing
-into the old checkout, strip the checkout directory from the start of the link target and look for
-the remaining relative path in the same evidence batch. A partial move leaves saved entries in
+At the retention deadline, guarded cleanup clears the entries Git marks ignored out of the
+checkout. By default it moves every one of them, including dependencies, to
+`MISSION_HOME/worktree-ignored-evidence/<checkout-name>/<timestamp>-<uuid>/`.
+Relative paths and symlink text are preserved. For an absolute symlink pointing into the old
+checkout, strip the checkout directory from the start of the link target and look for the
+remaining relative path in the same evidence batch. A partial move leaves saved entries in
 evidence and leaves the checkout in place for a retry. If the checkout and evidence are on
 different volumes, the rename fails and retention keeps the checkout. Before unforced removal,
 the daemon rechecks publication, occupancy, Git activity and cleanliness. A new ignored file
-holds that attempt. Report-only mode deletes and moves nothing. The evidence stays on disk until
-the operator removes it.
+holds that attempt. Report-only mode moves and deletes nothing. The evidence stays on disk until
+you remove it, unless **Worktree evidence cleanup** below is on, which gives every copy an
+end date.
+
+#### Rebuildable files (preview)
+
+**Worktree evidence cleanup** (`worktree-evidence-cleanup`, under **Settings > Feature flags**)
+deletes rebuildable entries instead of keeping a copy. An entry is rebuildable only when all of this
+holds:
+
+- Git ignores it, and it is, or is inside, a directory named `node_modules`, `dist`, `.build`,
+  `test-results`, `.evidence` or `.pipeline`, or whose name starts with `.tmp`, at any depth.
+- Git tracks no file in that directory. In a repository that commits its `dist`, an ignored file in
+  `dist` is kept.
+- A directory to delete holds no Git repository, whether a `.git` entry or a bare repository. The
+  exception is a `.build` beside a tracked `Package.swift` and holding `workspace-state.json`:
+  Swift Package Manager clones dependencies into `.build/checkouts/<name>` and
+  `.build/repositories/<name>`, and those clones are deleted with it, including any edit made in
+  them. So is a bare repository at `.build/<cache>/repositories/<name>` when
+  `.build/repositories/<name>` exists too, which is where a build that keeps its package cache
+  inside `.build` puts its copy. A repository anywhere else in it, such as a clone's submodule, still keeps the whole folder.
+- No folder above it in the checkout is a Git repository of its own.
+
+Every other ignored entry is kept: it moves to evidence as before, in a batch with a
+`.manifest.json` that records when it was made and which checkout it came from. A plain file named
+`dist` or `.tmpnotes` is kept too. If everything was rebuildable, no batch is created. A volume
+mounted in a rebuildable directory, or anywhere in the top-level folder that holds it, keeps the
+checkout before anything is deleted. A volume mounted inside one after that check is not emptied: the deletion itself
+does not enter another volume, so it fails and the checkout stays. When `node_modules` is a symbolic link, only the link is removed.
+
+Before each deletion the daemon checks the task's ownership, process occupancy, Git activity,
+report-only mode and the preview flag again. It also requires the list of ignored files, less the
+entries it has already deleted, to be unchanged. If a check or a deletion fails part-way, the
+checkout and whatever has not been cleared stay in place, and the next attempt takes a new inventory
+and finishes the job. Turning the preview off returns to keeping everything.
+
+The daemon log gets one `ignored_files` line per checkout, with the number of entries and allocated
+bytes deleted and kept. Bytes are `null` when a size could not be measured.
+
+##### When kept ignored files expire
+
+With **Worktree evidence cleanup** and
+[automatic worktree cleanup](#automatic-worktree-cleanup) both on, the automatic cleanup sweep also
+purges the copies in `worktree-ignored-evidence`. A copy is due **Keep removed leftovers** days
+after it was made. There is no second timer and no second setting, and changing the holding period
+moves every end date.
+
+| Preview flags | Mode | What happens to a due copy |
+| --- | --- | --- |
+| Either one off | any | Kept |
+| Both on | Off | Kept. No sweep runs |
+| Both on | Dry run | Kept, and counted in what On would purge |
+| Both on | On | Purged. An older copy also needs your approval (below) |
+
+With cleanup Off, copies collect until it is On again. They collect slowly, because rebuildable
+files are still deleted with the worktree instead of kept.
+
+**A worktree that can still be restored keeps its copy.** While the
+[holding area](#automatic-worktree-cleanup) has an entry for the checkout, in any state, its copy is
+not due, however old it is. The worktree is purged first and the copy at a later sweep. If the holding
+area cannot be read, or one of its manifests does not parse, no copy is purged. The holding area is
+read again right before each copy is deleted. Restoring the worktree ends this protection, so copy out any
+ignored files you need when you restore.
+
+**Older copies wait for you.** Copies made before this preview was on have no `.manifest.json` and
+were kept under a promise that only you remove them. On never purges one until you have approved the
+list of due older copies. Until then the sweep lists them under what it skipped. For now the list
+and the approval are API calls:
+
+- `GET /api/worktrees/automatic-cleanup/ignored-evidence?offset=&limit=` lists every due copy, 50 at
+  a time and at most 100, with its size, when it was made and when its hold ended. `listingFingerprint`
+  names the exact set of due older copies.
+- `POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence` with that `listingFingerprint`
+  approves that set. It deletes nothing itself: the next sweep in On does. It answers 409 if the set
+  has changed since you read it.
+
+An approval covers only the set you read. If another older copy becomes due before the sweep, nothing
+older is purged until you approve the new list. A purge that stops part-way keeps its approval for
+the copies still left. The age of an older copy is the timestamp in its folder name, or the folder's
+modification time when the name has none.
+
+**A purge is crash safe and stays in its folder.** It writes `purging` into the manifest first and
+removes the manifest last. A purge that stopped part-way is finished by the next sweep in On, and
+waits untouched in Dry run and Off, or while its worktree is in the holding area. The mode and both flags are asked again before each copy. A
+symbolic link is removed as a link, never followed. A copy with a volume mounted in it is kept and
+reported.
+
+**Anything unexpected is left alone.** A link or a file where a copy's folder should be, a folder
+that cannot be read and a manifest that does not parse are never removed. The sweep counts them as
+skipped and marks them **needs you**.
+
+What was purged, and its size, is part of the sweep's purged total and the last 24 hours.
+`automaticCleanup.ignoredEvidence` in `GET /api/worktrees` gives the number and size of the copies
+kept, due and protected, and the next end date.
+
+[Restoring a held checkout](#automatic-worktree-cleanup) brings back its tracked files and branch,
+never its ignored files. Reinstall its dependencies and rebuild before using it, and copy anything
+else you need from its evidence batch.
 
 ## Residents without a repository
 

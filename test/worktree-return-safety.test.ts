@@ -2,9 +2,9 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { run } from "../src/server/util/exec.ts";
-import { worktreeReturnBlocker, type IgnoredReturnInventory } from "../src/server/git/worktree-return-safety.ts";
+import { ignoredInventoryUnchanged, worktreeReturnBlocker, type IgnoredReturnInventory } from "../src/server/git/worktree-return-safety.ts";
 import { tempDir } from "./temp-root.mjs";
 
 function fixture(t: TestContext) {
@@ -223,6 +223,40 @@ test("disposable preflight reports only ignored entries and still requires clean
   assert.equal(await worktreeReturnBlocker(path, options), null);
   assert.deepEqual(captures.map(({ roots }) => roots), [["cache"]]);
   assert.match(await worktreeReturnBlocker(path, { expectedBranch: "main" }) ?? "", /ignored work/);
+});
+
+test("an ignored inventory compares what is under each root that was not deleted", async (t) => {
+  const { path, git } = fixture(t);
+  writeFileSync(join(path, ".gitignore"), "cache/\ndist/\n*.log\n");
+  git("add", ".gitignore");
+  git("commit", "-m", "ignore local files");
+  git("push", "origin", "main");
+  for (const file of ["cache/repo/work", "dist/app.js", "dist-notes.log", "sub/dist/deep/out.js"]) {
+    mkdirSync(dirname(join(path, file)), { recursive: true });
+    writeFileSync(join(path, file), "x");
+  }
+  execFileSync("git", ["-C", join(path, "cache/repo"), "init", "-q"]);
+  const read = async () => {
+    let taken: IgnoredReturnInventory | undefined;
+    assert.equal(await worktreeReturnBlocker(path, { expectedBranch: "main", captureIgnored: (inventory) => { taken = inventory; return null; } }), null);
+    return taken!;
+  };
+  const before = await read();
+  assert.deepEqual([...before.roots].sort(), ["cache", "dist", "dist-notes.log", "sub/dist"]);
+  assert.deepEqual([...before.fileLists.keys()].sort(), [...before.roots].sort());
+  assert.equal(ignoredInventoryUnchanged(before, await read()), true);
+
+  rmSync(join(path, "dist"), { recursive: true });
+  const deleted = new Set(["dist"]);
+  assert.equal(ignoredInventoryUnchanged(before, await read()), false, "a root nobody deleted on purpose");
+  assert.equal(ignoredInventoryUnchanged(before, await read(), deleted), true);
+  for (const late of ["cache/repo/late", "sub/dist/deep/late", "late.log", "dist/late"]) {
+    mkdirSync(dirname(join(path, late)), { recursive: true });
+    writeFileSync(join(path, late), "x");
+    assert.equal(ignoredInventoryUnchanged(before, await read(), deleted), false, late);
+    rmSync(late === "dist/late" ? join(path, "dist") : join(path, late), { recursive: true });
+  }
+  assert.equal(ignoredInventoryUnchanged(before, await read(), deleted), true);
 });
 
 test("a recorded merged head stands in for publication only when it is exactly HEAD", async (t) => {

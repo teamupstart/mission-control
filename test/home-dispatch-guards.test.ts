@@ -321,11 +321,14 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 401 without the MCP token.
   // Workflow publication retires POST /mcp/pull-request-draft.
   // Work streams Phase 3 adds POST /mcp/work-streams/list, which answers 401 without the MCP token.
+  // Expiring removed worktrees' ignored files adds GET /api/worktrees/automatic-cleanup/ignored-evidence,
+  // which answers 404 with `worktree-evidence-cleanup` off, and POST .../acknowledge-legacy-evidence,
+  // which refuses a request that is not a trusted loopback JSON request with 403.
   // The cost dashboard adds GET /api/cost/overview, /insights, /spending, /breakdown, /prs, /status and /dashboard,
   // and PUT /api/cost/dashboard, which answer 404 with `cost-dashboard` off.
   // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry},
   // which answer 404 with `system-notifications` off, and `system-alert` joins ATTENTION_SNOOZE_RULES.
-  assert.equal(others.length, 661);
+  assert.equal(others.length, 663);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -395,7 +398,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry}
   // (404 with `system-notifications` off) and adds `system-alert` to POST /api/attention/snoozes' rules.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "2f9a0a07d058517a94e089b9e9bda3e7626f811177591935fb5ba172329a093e");
+    "aee0b15f83f8f2fb059377dfe8488cf9e12a37b7996ff503f0c524e98753d168");
 });
 
 function sourceFiles(dir: string): string[] {

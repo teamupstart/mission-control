@@ -223,6 +223,7 @@ import {
 } from "./task-resource-generation.ts";
 import { checkoutSetDigest, defaultWorktreeActivityDeps, readFailureClass, taskActivityFingerprint, worktreeActivityFingerprint, type ActivityFingerprint } from "./git/worktree-activity.ts";
 import {
+  ignoredInventoryUnchanged,
   worktreeRegistrationBlocker,
   worktreeReturnBlocker,
   type IgnoredReturnInventory,
@@ -8994,14 +8995,15 @@ export class TaskManager {
 
         // The aggregate probe covers the whole task before any provider runs. Per-checkout
         // probes let the provider recheck activity even after a sibling has already returned.
-        const guardReturn = async (path: string, expected?: IgnoredReturnInventory): Promise<string | null> => {
+        // `deleted` names ignored entries this cleanup has already deleted. Everything else must match
+        // the inventory. Every check below still runs for each deletion; `deleted` only spares the
+        // remote another fetch.
+        const guardReturn = async (path: string, expected?: IgnoredReturnInventory, deleted?: ReadonlySet<string>): Promise<string | null> => {
           const refusal = checkOwner();
           if (refusal) return (blocked = refusal);
           const captureIgnored = expected && !worktreeCleanupReportOnly() ? (inventory: IgnoredReturnInventory) =>
-            inventory.fileListDigest === expected.fileListDigest && inventory.roots.length === expected.roots.length &&
-              inventory.roots.every((entry, i) => entry === expected.roots[i])
-              ? null : "checkout ignored work changed during cleanup" : undefined;
-          const safety = await this.backgroundWorktreeSafety(current, path, true, { final: true, preservedLocalWork: backstop, captureIgnored });
+            ignoredInventoryUnchanged(expected, inventory, deleted) ? null : "checkout ignored work changed during cleanup" : undefined;
+          const safety = await this.backgroundWorktreeSafety(current, path, !deleted?.size, { final: true, preservedLocalWork: backstop, captureIgnored });
           if (safety) return (blocked = safety);
           const occupied = await this.backgroundWorktreeOccupancyBlocker(current, path);
           if (occupied) return (blocked = occupied);
@@ -9037,7 +9039,8 @@ export class TaskManager {
             guard: () => guardReturn(path, inventory),
             preserve: async () => {
               const refusal = await preserveDisposableIgnored(path, inventory.roots, () => checkOwner() ??
-                (worktreeCleanupReportOnly() ? "worktree cleanup is report-only" : null));
+                (worktreeCleanupReportOnly() ? "worktree cleanup is report-only" : null),
+              { recheck: (deleted) => guardReturn(path, inventory, deleted) });
               if (refusal) {
                 blocked = refusal;
                 throw new Error(refusal);

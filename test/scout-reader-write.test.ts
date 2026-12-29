@@ -32,7 +32,7 @@ Object.defineProperty(globalThis, "fetch", {
   },
 });
 
-const { uiConfig, PANE_SIZE_REQUEST_TIMEOUT_MS } = await import("../src/web/lib/uiConfig.ts");
+const { uiConfig, PANE_LAYOUT_REQUEST_TIMEOUT_MS } = await import("../src/web/lib/uiConfig.ts");
 const { setScoutHeaderCollapsed, setScoutPromptHeight, toggleScoutHeader } = await import("../src/web/lib/scout-reader.ts");
 const { setSessionRailWidth } = await import("../src/web/lib/session-rail.ts");
 
@@ -67,6 +67,23 @@ test("the full reader toggle flips the value in force, and a refused write puts 
   assert.equal(uiConfig().scoutHeaderCollapsed, true, "drawn before the daemon answers");
 
   writes[0]!.finish(refused());
+  await settle();
+  assert.equal(uiConfig().scoutHeaderCollapsed, false);
+});
+
+test("two quick full reader toggles are sent in turn, so the last choice is the one saved", async () => {
+  writes.length = 0;
+  toggleScoutHeader();
+  toggleScoutHeader();
+  await settle();
+  assert.equal(writes.length, 1, "the second toggle was sent before the first was answered");
+  assert.deepEqual(writes[0]!.body, { scoutHeaderCollapsed: true });
+
+  writes[0]!.finish(ok());
+  await settle();
+  assert.equal(uiConfig().scoutHeaderCollapsed, false, "the first answer undid the later toggle");
+  assert.deepEqual(writes[1]!.body, { scoutHeaderCollapsed: false });
+  writes[1]!.finish(ok());
   await settle();
   assert.equal(uiConfig().scoutHeaderCollapsed, false);
 });
@@ -112,7 +129,7 @@ test("a prompt height write the daemon never answers is taken back, and the next
   await settle();
   assert.equal(writes.length, 1);
 
-  await new Promise((resolve) => setTimeout(resolve, PANE_SIZE_REQUEST_TIMEOUT_MS + 250));
+  await new Promise((resolve) => setTimeout(resolve, PANE_LAYOUT_REQUEST_TIMEOUT_MS + 250));
   await settle();
   assert.equal(uiConfig().scoutPromptHeight, 216);
   assert.equal(writes.length, 2, "an unanswered write held every later size save");

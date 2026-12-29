@@ -11,6 +11,7 @@ import type {
   WorkStreamTaskHistoryPage,
 } from "@shared/work-stream.ts";
 import { newRequestId } from "./request-id.ts";
+import { SystemNotificationRetryResponseSchema, type SystemNotificationFixResponse } from "@shared/system-notifications.ts";
 import { ForceChoices, CleanupCasePageSchema, CleanupHistory, CleanupReceipt, CleanupReview, type CleanupRetryControl, type CleanupPreviewRequest } from "@shared/worktree-automatic-cleanup.ts";
 import {
   RepoSetupChoiceAnswerSchema,
@@ -1987,6 +1988,9 @@ async function request<T extends ActionResult = ActionResult>(
   }
 }
 
+const systemNotificationPath = (id: string, action: "acknowledge" | "fix" | "retry") =>
+  `/api/system-notifications/${encodeURIComponent(id)}/${action}`;
+
 const post = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal }) =>
   request<T>("POST", path, body, options);
 
@@ -3427,6 +3431,26 @@ export const api = {
     post(`/api/reviews/${encodeURIComponent(id)}/snooze`, { delay, meanwhile }),
   /** Answer now: bring a snoozed question back before its time. */
   wakeReview: (id: string) => post(`/api/reviews/${encodeURIComponent(id)}/wake`),
+  acknowledgeSystemNotification: (id: string) => post(systemNotificationPath(id, "acknowledge"), {}),
+  fixSystemNotification: (id: string) => post<ActionResult & Partial<SystemNotificationFixResponse>>(systemNotificationPath(id, "fix"), {}),
+  /**
+   * Run an alert's retry. Not `post`, which reads every 2xx as success: a retry that ran and
+   * failed answers 200 with `ok: false` and why.
+   */
+  retrySystemNotification: async (id: string): Promise<{ ok: boolean; message: string }> => {
+    try {
+      const res = await actionFetch(systemNotificationPath(id, "retry"), {
+        method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+      });
+      const body: unknown = await res.json().catch(() => null);
+      const result = res.ok ? SystemNotificationRetryResponseSchema.safeParse(body).data : undefined;
+      if (result) return { ok: result.ok, message: result.message ?? (result.ok ? "Retry finished." : "Retry failed.") };
+      const { error } = (body ?? {}) as ActionResult;
+      return { ok: false, message: error ?? `HTTP ${res.status}` };
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : String(err) };
+    }
+  },
   /** One review by id, settled or not: the earlier version a revised plan form links to. */
   review: (id: string) => readJson<ReviewItem>(`/api/reviews/${encodeURIComponent(id)}`),
   // --- dispatch (agents) ---

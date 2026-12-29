@@ -100,6 +100,7 @@ import { resolveEvaluatorExecution } from "./ensembles/reviews/execution.ts";
 import { ReviewManager } from "./reviews.ts";
 import { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } from "./tasks.ts";
 import { SystemNotificationService } from "./system-notifications/index.ts";
+import { startSystemNotificationFixture } from "./system-notifications/test-fixture.ts";
 import { QueueManager } from "./queue.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
@@ -1374,6 +1375,7 @@ const systemNotifications = new SystemNotificationService({
   tasks,
 });
 registry.setSystemNotificationsReader(() => systemNotifications.listOpen());
+let stopSystemNotificationFixture: (() => void) | null = null;
 
 const app = buildApp({
   recovery,
@@ -1546,6 +1548,8 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
   try {
     systemNotifications.pruneOldResolved();
     systemNotifications.ingestBootHandoff();
+    // Browser specs only: refused unless the state directory is a temporary one.
+    stopSystemNotificationFixture = startSystemNotificationFixture(systemNotifications, STATE_DIR);
   } catch (error) {
     console.warn("[system-notifications] startup maintenance failed:", error);
   }
@@ -1813,6 +1817,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   pendingTurns.stop();
   fileCommentWalkthrough.stop();
   reports.stop();
+  stopSystemNotificationFixture?.();
   systemNotifications.stop();
   inboxSummaries.stop();
   replies.stop();

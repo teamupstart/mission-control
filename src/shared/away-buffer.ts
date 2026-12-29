@@ -361,6 +361,7 @@ const KIND_ORDER: { kind: AlertKind; one: string; many: string }[] = [
   { kind: "needs-input", one: "needs you", many: "need you" },
   { kind: "review", one: "to review", many: "to review" },
   { kind: "foreman", one: "Foreman ask", many: "Foreman asks" },
+  { kind: "system-alert", one: "system alert", many: "system alerts" },
   { kind: "workflow", one: "workflow update", many: "workflow updates" },
   { kind: "workflow-attention", one: "workflow wait", many: "workflow waits" },
   { kind: "workflow-repeat", one: "review loop", many: "review loops" },

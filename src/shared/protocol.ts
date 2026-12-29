@@ -5201,13 +5201,14 @@ export const UI_CONFIG_DEFAULTS = {
   residentCardNameStyles: [] as readonly ResidentCardNameStyle[],
   keybindings: {},
   /**
-   * `notify` and `reportsInInbox` are the "What notifies you" switches. Every one defaults on,
-   * which is exactly what each kind of item did before the switches existed.
+   * `notify` and `reportsInInbox` are the "What notifies you" switches. Each defaults on, which
+   * is exactly what its kind of item did before the switches existed, except `systemAlerts`: a
+   * desktop alert for Mission Control's own system alerts is opt in.
    */
   alerts: {
     notifications: false,
     sound: true,
-    notify: { blockingQuestions: true, filedQuestions: true, reports: true, stuck: true },
+    notify: { blockingQuestions: true, filedQuestions: true, reports: true, stuck: true, systemAlerts: false },
     reportsInInbox: true,
   },
   /**
@@ -5459,7 +5460,7 @@ export const UiConfigSchema = z.object({
       /**
        * Which kinds of item raise a notification. A switch only stops the
        * notification; the item is still in the inbox. A record stored before these keys existed
-       * parses to every switch on, which is what it already did, so no migration is owed.
+       * parses to its default, which is what it already did, so no migration is owed.
        */
       notify: z
         .object({
@@ -5467,6 +5468,7 @@ export const UiConfigSchema = z.object({
           filedQuestions: z.boolean().default(UI_CONFIG_DEFAULTS.alerts.notify.filedQuestions),
           reports: z.boolean().default(UI_CONFIG_DEFAULTS.alerts.notify.reports),
           stuck: z.boolean().default(UI_CONFIG_DEFAULTS.alerts.notify.stuck),
+          systemAlerts: z.boolean().default(UI_CONFIG_DEFAULTS.alerts.notify.systemAlerts),
         })
         .prefault(UI_CONFIG_DEFAULTS.alerts.notify),
       /**

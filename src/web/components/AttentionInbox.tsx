@@ -65,6 +65,7 @@ import {
 } from "../lib/inbox-split.ts";
 import { WorkflowRunCard } from "./WorkflowRunCard.tsx";
 import { StuckCard } from "./StuckCard.tsx";
+import { SYSTEM_ALERT_GLYPH, SystemAlertCard, type SystemAlertControls } from "./SystemAlertCard.tsx";
 import { LaunchFailureInboxCard } from "./LaunchFailures.tsx";
 import { WorkflowNeedIcon } from "./WorkflowNeed.tsx";
 import { WorktreeCleanupInboxCard } from "./WorktreeCleanupInboxCard.tsx";
@@ -123,6 +124,7 @@ const SECTION_TITLES: Record<AttentionItem["kind"], string> = {
   session_context: "Did not fit",
   parked_finalization: "Stuck finalizations",
   worktree_cleanup: "Worktree cleanup",
+  system_alert: "System alerts",
   launch_failure: "Did not start",
   voice_replies: "Replies",
   agent_reports: "Reports",
@@ -216,6 +218,7 @@ export function AttentionInbox({
   onOpenPath,
   rules,
   workflowRules = rules,
+  systemAlerts,
   initialView = null,
   onOpenInboxSettings,
 }: {
@@ -296,6 +299,8 @@ export function AttentionInbox({
   /** The `inbox-title-bar` flag's controls; absent while the flag is off. */
   rules?: InboxRulesControls;
   workflowRules?: InboxRulesControls;
+  /** What a system alert's card and snoozed row do; absent while `system-notifications` is off. */
+  systemAlerts?: SystemAlertControls;
   /** Restored split-view state when returning from Settings > Inbox. */
   initialView?: InboxViewBookmark | null;
   /** Open Settings > Inbox with a return path back to the current Inbox state. */
@@ -524,6 +529,7 @@ export function AttentionInbox({
         onDismissCases={ids => (ids ? dismiss(item, ids) : dismissEveryCase(item))()}
         onLeave={onClose}
         rules={item.kind === "workflow_run" ? workflowRules : rules}
+        systemAlerts={systemAlerts && { ...systemAlerts, onOpenSettings: (link) => leave(() => systemAlerts.onOpenSettings(link))() }}
         onDismissReport={dismissReport}
       />
       {saysNothingNew(item, refused.get(item.id)?.said) && (
@@ -546,7 +552,8 @@ export function AttentionInbox({
   const [writtenDetail] = useInboxWrittenDetail();
   const [dismissFailureError, setDismissFailureError] = useState<string | null>(null);
   const captureViewRef = useRef<(() => InboxViewBookmark) | null>(null);
-  const snoozedCount = snoozed.length + (fold.snoozedStuck?.length ?? 0) + (fold.snoozedWorkflowRuns?.length ?? 0);
+  const snoozedCount = snoozed.length + (fold.snoozedStuck?.length ?? 0) + (fold.snoozedWorkflowRuns?.length ?? 0)
+    + (fold.snoozedSystemAlerts?.length ?? 0);
   const didNotStart = fold.items.filter((item) => item.kind === "launch_failure").length;
   const emptyText = snoozedCount > 0
     ? "Nothing needs an answer right now. Snoozed questions come back here on their own at the time you chose."
@@ -591,8 +598,8 @@ export function AttentionInbox({
               you less than it has. */}
           <span className="dim">
             {replies
-              ? " · answers, decisions, halts, stuck sessions, turns that did not fit, stuck finalizations, worktree cleanup, replies and reports"
-              : " · answers, decisions, halts, stuck sessions, turns that did not fit, stuck finalizations, worktree cleanup and reports"}
+              ? ` · answers, decisions, halts, stuck sessions, turns that did not fit, stuck finalizations, worktree cleanup, ${systemAlerts ? "system alerts, " : ""}replies and reports`
+              : ` · answers, decisions, halts, stuck sessions, turns that did not fit, stuck finalizations, worktree cleanup${systemAlerts ? ", system alerts" : ""} and reports`}
           </span>
           {fold.toRead > 0 && <span className="dim"> · {fold.toRead} to read</span>}
           {focusedInbox && replyDeliveryFailures.length > 0 && (
@@ -765,7 +772,8 @@ export function AttentionInbox({
         renderEntry={(entry, beginSubmission) => {
           if (entry.type === "item") return itemNode(entry.item, beginSubmission);
           if (entry.type === "snoozed") return <SnoozedInboxRow review={entry.snoozed.review} session={entry.snoozed.session} />;
-          if (entry.type === "snoozedReminder") return <SnoozedReminderInboxRow row={entry.reminder} onShowNow={(entry.reminder.kind === "workflow_run" ? workflowRules : rules)?.onShowNow} />;
+          if (entry.type === "snoozedReminder") return <SnoozedReminderInboxRow row={entry.reminder} onShowNow={
+            (entry.reminder.kind === "workflow_run" ? workflowRules : entry.reminder.kind === "system_alert" ? systemAlerts : rules)?.onShowNow} />;
           return (
             <section aria-label="Opened from a notification">
               {pinnedCard(entry.report)}
@@ -824,7 +832,9 @@ function SplitSubject({ entry }: { entry: InboxSplitEntry }): React.JSX.Element 
     <ItemSubject item={entry.item} />
   </>;
   if (entry.type === "snoozed") return <SessionSubject session={entry.snoozed.session} />;
-  if (entry.type === "snoozedReminder") return <SessionSubject session={entry.reminder.session} />;
+  if (entry.type === "snoozedReminder") return "session" in entry.reminder
+    ? <SessionSubject session={entry.reminder.session} />
+    : <InboxSubjectName subject={{ name: entry.reminder.notification.sourceLabel, colorId: null, glyph: SYSTEM_ALERT_GLYPH }} />;
   return <PinnedSubject report={entry.report} />;
 }
 
@@ -849,6 +859,7 @@ const KIND_GLYPHS: Partial<Record<AttentionItem["kind"], string>> = {
   ensemble_decision: "⧉",
   parked_finalization: "⧉",
   worktree_cleanup: "⑂",
+  system_alert: SYSTEM_ALERT_GLYPH,
   launch_failure: "⊘",
 };
 
@@ -966,6 +977,8 @@ function inboxSubject(item: AttentionItem): string {
       return item.summary.title;
     case "worktree_cleanup":
       return "Worktree cleanup";
+    case "system_alert":
+      return item.notification.sourceLabel;
     case "pipeline_halt":
       return item.run.slug;
     case "agent_reports":
@@ -1047,6 +1060,7 @@ function InboxItem({
   onOpenPath,
   onLeave,
   rules,
+  systemAlerts,
   onDismissReport,
 }: {
   item: AttentionItem;
@@ -1079,6 +1093,7 @@ function InboxItem({
   onLeave: () => void;
   /** The `inbox-title-bar` flag's controls; absent while the flag is off. */
   rules?: InboxRulesControls;
+  systemAlerts?: SystemAlertControls;
   /** A report's Dismiss under the preview; absent while the flag is off. */
   onDismissReport?: (report: ReportItem) => () => void;
 }): React.JSX.Element {
@@ -1371,6 +1386,9 @@ function InboxItem({
           onOpenWorktreeSettings={onOpenWorktreeSettings}
         />
       );
+    case "system_alert":
+      // Acknowledge is its way out, so it draws no Dismiss.
+      return <SystemAlertCard itemId={item.id} notification={item.notification} controls={systemAlerts} onOpenSession={onOpenSession} />;
     case "launch_failure":
       // Draws the launch failure's own actions, Dismiss included, so dismissing here dismisses
       // the failure itself and the board and `did not start` clear with it.

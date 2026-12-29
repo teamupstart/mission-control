@@ -1246,12 +1246,19 @@ function composeGoal(
   return next;
 }
 
+/** Whether any flag that can add the Inbox figures to `reportCountsNow` is on. */
+function inboxFiguresMayPublish(): boolean {
+  return featureEnabled(INBOX_TITLE_BAR_FLAG_ID)
+    || featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID)
+    || featureEnabled(SYSTEM_NOTIFICATIONS_FLAG_ID);
+}
+
 /**
  * Whether an event changes what `reportCountsNow` returns. The session, task and pipeline events
  * move the fleet counts. Under the `inbox-title-bar` flag, every other input of the Inbox fold
  * does too: reviews (a snoozed question the sweep wakes comes back as `review_upsert`), ensemble
  * decisions and stuck finalizations, resident runs, workflow runs (which hold sessions in Idle),
- * reports, dismissals and Stuck snoozes (an expired snooze the sweep clears comes back as
+ * system alerts, reports, dismissals and Stuck snoozes (an expired snooze the sweep clears comes back as
  * `attention_dismissals_changed`), and the UI settings the fold and the Board order read. A
  * session control request is a field of its session, so `session_upsert` carries it. The flag's
  * own change always invalidates, so turning it off drops `inbox` at once.
@@ -1283,9 +1290,11 @@ export function invalidatesReportCounts(event: ServerEvent): boolean {
     case "attention_dismissals_changed":
     case "settings_restored":
     case "worktree_cleanup_changed":
-      return featureEnabled(INBOX_TITLE_BAR_FLAG_ID) || featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
+    case "system_notification_upsert":
+    case "system_notification_remove":
+      return inboxFiguresMayPublish();
     case "settings_config_changed":
-      return event.domain === "ui" && (featureEnabled(INBOX_TITLE_BAR_FLAG_ID) || featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID));
+      return event.domain === "ui" && inboxFiguresMayPublish();
     default:
       return false;
   }
@@ -1984,7 +1993,9 @@ export class Registry extends EventEmitter {
       pipelineRuns: this.listPipelineRuns(),
     });
     if (!featureEnabled(INBOX_TITLE_BAR_FLAG_ID) &&
-        !(featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) && this.workflowRunSummaries().some(run => run.attention))) return counts;
+        !(featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) && this.workflowRunSummaries().some(run => run.attention)) &&
+        // An alert has no session, so `needsYou` alone would leave the tray without it.
+        this.systemNotificationsNow().length === 0) return counts;
     const inbox = this.inboxFiguresNow();
     return inbox ? { ...counts, inbox } : counts;
   }
@@ -2035,6 +2046,7 @@ export class Registry extends EventEmitter {
       focusedInbox: featureEnabled(FOCUSED_INBOX_FLAG_ID),
       ...(stalls ? { stalls } : {}),
       worktreeCleanupAttention: this.worktreeCleanupAttention(),
+      systemNotifications: this.systemNotificationsNow(),
       ui: getUiConfig(false),
       readDismissals: sources.readDismissals,
       readSnoozes: sources.readSnoozes,
@@ -2115,6 +2127,9 @@ export class Registry extends EventEmitter {
       residentRuns: this.listResidentRuns(),
       pipelineRuns: this.listPipelineRuns(),
       pipelineCommissions: this.listPipelineCommissions(),
+      // Absent, not empty, while the flag is off: the alert diff takes the first list it sees as
+      // already known, so turning the flag on never announces alerts raised before it.
+      ...(featureEnabled(SYSTEM_NOTIFICATIONS_FLAG_ID) ? { systemNotifications: this.systemNotificationsNow() } : {}),
     };
   }
 

@@ -32,7 +32,8 @@ import { useAgentName } from "../lib/agent-names.ts";
 import { InboxActionButton } from "./AgentName.tsx";
 import { InboxHead } from "./InboxHead.tsx";
 import { useSessionSubject } from "../lib/inbox-subject.ts";
-import type { SnoozedReminder } from "@shared/inbox/fold.ts";
+import type { SnoozedReminder, SnoozedSystemAlertRow } from "@shared/inbox/fold.ts";
+import { SYSTEM_ALERT_GLYPH } from "./SystemAlertCard.tsx";
 import { STUCK_RULE_LABELS } from "../lib/stall-actions.ts";
 
 /** An alarm clock: the mark every "Remind me later" surface wears. */
@@ -338,52 +339,85 @@ export function SnoozedInboxRow({ review, session }: { review: ReviewItem; sessi
   );
 }
 
+/** Absent draws no Show now. Resolves to why the daemon refused, or null. */
+type OnShowNow = (itemId: string) => Promise<string | null>;
+
 /**
- * A Stuck or workflow reminder on the Inbox's Snoozed tab. Show now
- * clears the snooze through the daemon's sweep path, so the row returns the way an expired one
- * does: the change event, then the refetch.
+ * A row's Show now, or null without `onShowNow`. It clears the snooze through the daemon's sweep
+ * path, so the row returns the way an expired one does: the change event, then the refetch.
  */
-export function SnoozedReminderInboxRow({
-  row,
-  onShowNow,
-}: {
-  row: SnoozedReminder;
-  /** Absent draws no Show now. Resolves to why the daemon refused, or null. */
-  onShowNow?: (itemId: string) => Promise<string | null>;
-}): React.JSX.Element {
+function useShowNow(itemId: string, name: string, onShowNow?: OnShowNow): { button: React.ReactNode; error: React.ReactNode } {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const name = useAgentName(row.session);
-  const subject = useSessionSubject(row.session);
-  const rule = row.kind === "workflow_run" ? row.run.workflowName : STUCK_RULE_LABELS[row.stall.kind];
   const showNow = onShowNow && (() => {
     setBusy(true);
     setErr(null);
-    void onShowNow(row.id).then((error) => {
+    void onShowNow(itemId).then((error) => {
       setBusy(false);
       setErr(error);
     });
   });
+  return {
+    button: showNow && (
+      <InboxActionButton
+        action="show-now"
+        name={name}
+        className="btn"
+        tooltip="Bring this row back now, ahead of its reminder (Cmd+Enter)"
+        dialogDefault
+        disabled={busy}
+        onClick={showNow}
+      />
+    ),
+    error: err && <p className="inbox-line inbox-error" role="alert">{err}</p>,
+  };
+}
+
+/** A reminder on the Inbox's Snoozed tab: a Stuck row, a workflow run or a system alert. */
+export function SnoozedReminderInboxRow({ row, onShowNow }: { row: SnoozedReminder; onShowNow?: OnShowNow }): React.JSX.Element {
+  return row.kind === "system_alert"
+    ? <SnoozedSystemAlert row={row} onShowNow={onShowNow} />
+    : <SnoozedSessionReminder row={row} onShowNow={onShowNow} />;
+}
+
+/** A snoozed system alert, which is about no session. */
+function SnoozedSystemAlert({ row, onShowNow }: { row: SnoozedSystemAlertRow; onShowNow?: OnShowNow }): React.JSX.Element {
+  const { title, sourceLabel, summary } = row.notification;
+  const { button, error } = useShowNow(row.id, title, onShowNow);
+  return (
+    <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${title}`}>
+      <InboxHead
+        subject={{ name: title, colorId: null, glyph: SYSTEM_ALERT_GLYPH }}
+        facts={["Snoozed", "System alert", sourceLabel, <SnoozeWhen key="when" until={row.until} />]}
+        actions={button}
+      />
+      <p className="inbox-line">{summary}</p>
+      {error}
+    </section>
+  );
+}
+
+function SnoozedSessionReminder({
+  row,
+  onShowNow,
+}: {
+  row: Exclude<SnoozedReminder, SnoozedSystemAlertRow>;
+  onShowNow?: OnShowNow;
+}): React.JSX.Element {
+  const name = useAgentName(row.session);
+  const subject = useSessionSubject(row.session);
+  const rule = row.kind === "workflow_run" ? row.run.workflowName : STUCK_RULE_LABELS[row.stall.kind];
+  const { button, error } = useShowNow(row.id, name.name, onShowNow);
   return (
     <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${row.session.name || "(unnamed)"} ${row.kind === "workflow_run" ? rule : "is stuck"}`}>
       <InboxHead
         subject={subject}
         lead={<AgentDot agent={row.session.agent} />}
         facts={["Snoozed", rule, <SnoozeWhen key="when" until={row.until} />]}
-        actions={showNow && (
-          <InboxActionButton
-            action="show-now"
-            name={name.name}
-            className="btn"
-            tooltip="Bring this row back now, ahead of its reminder (Cmd+Enter)"
-            dialogDefault
-            disabled={busy}
-            onClick={showNow}
-          />
-        )}
+        actions={button}
       />
       <p className="inbox-line">{row.kind === "workflow_run" ? row.attention.cause : row.stall.reason}</p>
-      {err && <p className="inbox-line inbox-error" role="alert">{err}</p>}
+      {error}
     </section>
   );
 }

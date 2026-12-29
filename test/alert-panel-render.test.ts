@@ -177,7 +177,7 @@ test("without notification permission the channel is offered but not claimed", (
 // "What notifies you" (`inbox` flag): five switches under the channels, drawn only with the flag
 // on. They are the same switch rows as the channels, so each is reachable by its label.
 const NOTIFY_ON = {
-  notify: { blockingQuestions: true, filedQuestions: true, reports: true, stuck: true },
+  notify: { blockingQuestions: true, filedQuestions: true, reports: true, stuck: true, systemAlerts: false },
   reportsInInbox: true,
 };
 
@@ -185,6 +185,14 @@ test("with the inbox flag off there is no What notifies you group", () => {
   const html = render();
   assert.doesNotMatch(html, /What notifies you/);
   assert.doesNotMatch(html, /Agent reports notify/);
+});
+
+test("System alerts notify is drawn only while system alerts are on, and starts off", () => {
+  assert.doesNotMatch(render({ notifySettings: NOTIFY_ON }), /System alerts notify/);
+  const html = render({ notifySettings: NOTIFY_ON, systemAlerts: true });
+  const button = /<button[^>]*aria-label="System alerts notify"[^>]*>/.exec(html)?.[0] ?? "";
+  assert.match(button, /role="switch"/);
+  assert.match(button, /aria-checked="false"/);
 });
 
 test("with the inbox flag on the group draws five switches, after the channels and before Away mode", () => {

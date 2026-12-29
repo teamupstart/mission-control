@@ -6,13 +6,13 @@ import { test, type TestContext } from "node:test";
 import type { Task } from "../src/shared/types.ts";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import { foldAttention, inboxFigures } from "../src/shared/inbox/index.ts";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, LEFTOVER_CHECKOUTS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, LEFTOVER_CHECKOUTS_FLAG_ID, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import {
-  emptyClassTally, EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE, HELD_PAGE_SIZE, holdingCleanupIssueId,
+  emptyClassTally, EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE, HELD_PAGE_SIZE, IGNORED_EVIDENCE_PAGE_SIZE, holdingCleanupIssueId,
   InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, isInboxCleanableTaskStatus, leftoverCleanupIssueId,
   parseCleanupIssueId, readSweepState, registeredCleanupIssueId, RESTORED_BY_OPERATOR, recordSweep, slotCleanupIssueId, SWEEP_RECORD_LIMIT,
   SweepStateSchema, sweepDay, taskCleanupIssueId, unknownRepoCleanupIssueId, WorktreeCleanupIssueSchema,
-  type SweepRecord, type SweepState, type WorktreeCleanupAttentionState, type WorktreeCleanupIssue,
+  type AutomaticCleanupView, type IgnoredEvidencePage, type SweepRecord, type SweepState, type WorktreeCleanupAttentionState, type WorktreeCleanupIssue,
 } from "../src/shared/worktree-automatic-cleanup.ts";
 import { TASK_STATUSES } from "../src/shared/types.ts";
 import { attentionMoved, DEFAULT_CLEANUP_PREVIEW, finishIssues, sameAttention, taskIssueDraft, NO_PULL_REQUEST, type CleanupPreviewReader } from "../src/server/worktrees/cleanup-attention.ts";
@@ -27,6 +27,8 @@ import {
   classifyOwnedCheckouts, planKey, planLeftovers, planRegisteredLeftovers, sanitizeReason, SWEEP_LEFTOVER_LIMIT, SWEEP_MODE_CHANGED, SweepTallies, WorktreeSweep, type CleanupIssueSink, type SweepFacts, type WorktreeSweepDeps,
 } from "../src/server/worktrees/automatic-cleanup.ts";
 import { HoldingRefusal, WorktreeHolding } from "../src/server/worktrees/holding.ts";
+import { IGNORED_EVIDENCE_MANIFEST, IgnoredEvidenceManifestSchema, writeEvidenceManifest } from "../src/server/worktrees/disposable-ignored.ts";
+import { IgnoredEvidenceStore } from "../src/server/worktrees/ignored-evidence-store.ts";
 import { automaticRegisteredLeftover, linkEscaping } from "../src/server/worktrees/registered-leftover.ts";
 import { reserveWorktreeUse } from "../src/server/worktrees/use-reservation.ts";
 import { worktreeReturnBlocker } from "../src/server/git/worktree-return-safety.ts";
@@ -1622,9 +1624,11 @@ test("past the record limit the oldest sweeps fold forward, so none still inside
 });
 
 test("sweep state that does not parse reads as no history instead of failing the sweep", () => {
-  const empty = { runs: [], recent: [], restored: [], noticeDigest: null, attention: EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE };
+  const empty = { runs: [], recent: [], restored: [], noticeDigest: null, legacyEvidenceDrain: null, attention: EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE };
   assert.deepEqual(readSweepState({ hours: [{ hour: 1 }] }), empty);
   assert.deepEqual(readSweepState(undefined), empty);
+  // Pre-Phase-3 saved state without `legacyEvidenceDrain` defaults safely to null.
+  assert.equal(readSweepState({ runs: [], recent: [], restored: [], noticeDigest: "ok" }).legacyEvidenceDrain, null);
 });
 
 test("a day's totals count every sweep, even past the run summaries the history keeps", async (t) => {
@@ -3562,4 +3566,692 @@ test("recovery keeps a returning occupancy blocker visible after quarantine with
   const restored = checkAsks(0);
   assert.equal(restored.presence, "registered");
   assert.equal(restored.occurrence, changed.occurrence);
+});
+
+// ---- ignored-evidence expiry, legacy gate, pagination, holding protection, and routes ----------
+
+function seedLegacyBatch(evidenceRoot: string, checkoutName: string, createdAt: number, suffix: string): string {
+  const batchDir = join(evidenceRoot, checkoutName, `${createdAt}-${suffix}`);
+  mkdirSync(batchDir, { recursive: true });
+  writeFileSync(join(batchDir, "artifact.log"), `legacy ${checkoutName}\n`);
+  return batchDir;
+}
+
+async function seedManifestedBatch(
+  evidenceRoot: string,
+  checkoutName: string,
+  createdAt: number,
+  suffix: string,
+  originalCheckoutPath: string,
+  state: "held" | "purging" = "held",
+): Promise<string> {
+  const batchDir = join(evidenceRoot, checkoutName, `${createdAt}-${suffix}`);
+  mkdirSync(batchDir, { recursive: true });
+  writeFileSync(join(batchDir, "notes.md"), `manifested ${checkoutName}\n`);
+  await writeEvidenceManifest(batchDir, {
+    version: 1,
+    createdAt,
+    checkoutName,
+    originalCheckoutPath,
+    state,
+  });
+  return batchDir;
+}
+
+function emptyLeftovers(): WorktreeLeftoversView {
+  return {
+    roots: { task: "complete", check: "complete" },
+    owned: 0,
+    bytes: 0,
+    unmeasured: 0,
+    registrations: [],
+    emptyOrdinals: [],
+    entries: [],
+  };
+}
+
+test("ignored-evidence legacy gate blocks unapproved legacy drain in On mode while expiring manifested copies and paginating past 50", async (t) => {
+  const dir = root(t, "evidence-legacy-gate-");
+  const clock = { now: 1_900_000_000_000 };
+  let mode: "on" | "dry-run" | "off" = "on";
+  const area = holding(dir, clock);
+  const evidenceRoot = join(dir, "worktree-ignored-evidence");
+  const store = new IgnoredEvidenceStore({
+    root: evidenceRoot,
+    now: () => clock.now,
+    remove: async (path) => rmSync(path, { recursive: true }),
+    measure: async () => 2048,
+  });
+
+  // Seed 52 overdue legacy copies and 1 overdue manifested copy.
+  const legacyPaths: string[] = [];
+  for (let i = 0; i < 52; i += 1) {
+    const idx = String(i).padStart(2, "0");
+    const ts = clock.now - (10 * DAY) + i * 1000;
+    legacyPaths.push(seedLegacyBatch(evidenceRoot, `legacy-checkout-${idx}`, ts, `00000000-0000-0000-0000-0000000000${idx}`));
+  }
+  const manifestedPath = await seedManifestedBatch(
+    evidenceRoot,
+    "manifested-checkout",
+    clock.now - 12 * DAY,
+    "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    join(dir, "worktrees", "manifested-checkout"),
+  );
+
+  let changedCount = 0;
+  const w = sweepWorld(t, "on", {
+    now: () => clock.now,
+    config: () => ({ mode, holdDays: 3, pauseRetention: false }),
+    holding: area,
+    evidenceCleanupEnabled: () => true,
+    ignoredEvidence: store,
+    leftovers: async () => emptyLeftovers(),
+    facts: () => ({ tasks: [], retention: [], slots: [], liveSessions: [], reportOnlyEligible: "x" }),
+    changed: () => { changedCount += 1; },
+  });
+
+  // First On sweep with legacyEvidenceDrain === null: purges the 1 manifested copy, deletes 0 legacy copies.
+  const firstRun = await w.sweep.run("manual");
+  assert.equal(existsSync(manifestedPath), false, "manifested copy past holdDays is purged");
+  assert.equal(firstRun?.purged.count, 1);
+  assert.equal(firstRun?.purged.bytes, 2048);
+  for (const p of legacyPaths) assert.equal(existsSync(p), true, "every legacy copy remains untouched before approval");
+  assert.ok(
+    firstRun?.skipped.some((s) => s.count === 52 && !s.needsOperator && /await dry-run review/.test(s.reason)),
+    "informational skip explains that legacy copies await dry-run review",
+  );
+
+  // View carries first 50 entries; ignoredEvidencePage paginates all 52 with zero truncation.
+  const view = await w.sweep.view();
+  assert.ok(view.ignoredEvidence);
+  assert.equal(view.ignoredEvidence.dueEntries.length, IGNORED_EVIDENCE_PAGE_SIZE);
+  assert.equal(view.ignoredEvidence.dueCount, 52);
+  assert.equal(view.ignoredEvidence.legacyDueCount, 52);
+  assert.equal(view.ignoredEvidence.legacyPendingApproval, true);
+  assert.match(view.ignoredEvidence.listingFingerprint ?? "", /^[0-9a-f]{64}$/);
+
+  const page1 = await w.sweep.ignoredEvidencePage(0, IGNORED_EVIDENCE_PAGE_SIZE);
+  const page2 = await w.sweep.ignoredEvidencePage(IGNORED_EVIDENCE_PAGE_SIZE, IGNORED_EVIDENCE_PAGE_SIZE);
+  assert.equal(page1.items.length, 50);
+  assert.equal(page1.total, 52);
+  assert.equal(page2.items.length, 2);
+  assert.equal(page2.total, 52);
+  assert.equal(page2.offset, 50);
+  assert.equal(new Set([...page1.items, ...page2.items].map((item) => item.id)).size, 52);
+
+  // Stale / mismatched fingerprint refuses with 409 and changes nothing.
+  const stale = await w.sweep.acknowledgeLegacyEvidenceDrain("0".repeat(64));
+  assert.equal(stale.ok, false);
+  if (!stale.ok) {
+    assert.equal(stale.status, 409);
+    assert.equal(stale.listingFingerprint, view.ignoredEvidence.listingFingerprint);
+  }
+  assert.equal(w.state().legacyEvidenceDrain, null);
+
+  // Valid acknowledgement persists approval and notifies listeners.
+  const beforeChanged = changedCount;
+  const ack = await w.sweep.acknowledgeLegacyEvidenceDrain(view.ignoredEvidence.listingFingerprint!);
+  assert.equal(ack.ok, true);
+  assert.equal(changedCount, beforeChanged + 1);
+  assert.equal(w.state().legacyEvidenceDrain?.listingFingerprint, view.ignoredEvidence.listingFingerprint);
+
+  // Dry run after approval still deletes nothing while reporting all 52 due copies.
+  mode = "dry-run";
+  const dryRun = await w.sweep.run("manual");
+  assert.equal(dryRun?.purged.count, 52);
+  assert.equal(dryRun?.purged.bytes, 52 * 2048);
+  for (const p of legacyPaths) assert.equal(existsSync(p), true);
+
+  // Switching to On drains all 52 legacy copies and clears the persisted approval cleanly.
+  mode = "on";
+  const drainRun = await w.sweep.run("manual");
+  assert.equal(drainRun?.purged.count, 52);
+  assert.equal(drainRun?.purged.bytes, 52 * 2048);
+  for (const p of legacyPaths) assert.equal(existsSync(p), false);
+  assert.deepEqual(readdirSync(evidenceRoot), [], "empty checkout parent directories removed");
+  assert.equal(w.state().legacyEvidenceDrain, null);
+});
+
+test("WorktreeSweep reconciles interrupted ignored-evidence purges only in On mode", async (t) => {
+  const dir = root(t, "evidence-sweep-reconcile-");
+  const clock = { now: 1_900_000_000_000 };
+  let mode: "on" | "dry-run" | "off" = "off";
+  const evidenceRoot = join(dir, "worktree-ignored-evidence");
+  const store = new IgnoredEvidenceStore({
+    root: evidenceRoot,
+    now: () => clock.now,
+    remove: async (path) => rmSync(path, { recursive: true }),
+    measure: async () => 1024,
+  });
+  const interrupted = await seedManifestedBatch(
+    evidenceRoot,
+    "checkout-crashed",
+    clock.now - 5 * DAY,
+    "11111111-2222-3333-4444-555555555555",
+    join(dir, "worktrees", "checkout-crashed"),
+    "purging",
+  );
+  const w = sweepWorld(t, "off", {
+    now: () => clock.now,
+    config: () => ({ mode, holdDays: 3, pauseRetention: false }),
+    holding: holding(dir, clock),
+    evidenceCleanupEnabled: () => true,
+    ignoredEvidence: store,
+    leftovers: async () => emptyLeftovers(),
+    facts: () => ({ tasks: [], retention: [], slots: [], liveSessions: [], reportOnlyEligible: "x" }),
+  });
+
+  // Off: returns null, leaves files untouched.
+  assert.equal(await w.sweep.run("manual"), null);
+  assert.equal(existsSync(interrupted), true);
+
+  // Dry run: leaves files untouched and reports interrupted purge.
+  mode = "dry-run";
+  const dry = await w.sweep.run("manual");
+  assert.equal(existsSync(interrupted), true);
+  assert.equal(dry?.purged.count, 1);
+  assert.ok(dry?.skipped.some((s) => /interrupted ignored-evidence purge/.test(s.reason)));
+
+  // On: finishes purging payload, manifest, batch dir, and empty parent.
+  mode = "on";
+  const on = await w.sweep.run("manual");
+  assert.equal(on?.purged.count, 1);
+  assert.equal(existsSync(interrupted), false);
+  assert.deepEqual(readdirSync(evidenceRoot), []);
+});
+
+test("WorktreeSweep protects companion ignored-evidence copies for restorable held worktrees and fails closed on holding errors", async (t) => {
+  const dir = root(t, "evidence-holding-guard-");
+  const clock = { now: 1_900_000_000_000 };
+  const area = holding(dir, clock);
+  const evidenceRoot = join(dir, "worktree-ignored-evidence");
+  const store = new IgnoredEvidenceStore({
+    root: evidenceRoot,
+    now: () => clock.now,
+    remove: async (path) => rmSync(path, { recursive: true }),
+    measure: async () => 512,
+  });
+
+  // Hold a restorable checkout in worktree-holding.
+  const checkoutPath = join(dir, "worktrees", "shared-checkout");
+  mkdirSync(checkoutPath, { recursive: true });
+  writeFileSync(join(checkoutPath, "code.ts"), "export const x = 1;\n");
+  await area.hold({ source: checkoutPath, originalPath: checkoutPath, kind: "folder", class: "task-checkout", holdMs: 5 * DAY });
+
+  // Seed both a legacy and a manifested companion copy older than holdDays.
+  const companionLegacy = seedLegacyBatch(
+    evidenceRoot,
+    "shared-checkout",
+    clock.now - 10 * DAY,
+    "aaaaaaaa-1111-2222-3333-444444444444",
+  );
+  const companionManifested = await seedManifestedBatch(
+    evidenceRoot,
+    "shared-checkout",
+    clock.now - 9 * DAY,
+    "bbbbbbbb-1111-2222-3333-444444444444",
+    checkoutPath,
+  );
+  const unrelatedManifested = await seedManifestedBatch(
+    evidenceRoot,
+    "unrelated-checkout",
+    clock.now - 9 * DAY,
+    "cccccccc-1111-2222-3333-444444444444",
+    join(dir, "worktrees", "unrelated-checkout"),
+  );
+
+  let failHoldingStuck = false;
+  const guardedHolding = Object.assign(Object.create(Object.getPrototypeOf(area)), area, {
+    list: () => area.list(),
+    listStuck: async () => {
+      if (failHoldingStuck) throw new Error("EACCES: holding unreadable");
+      return area.listStuck();
+    },
+    reconcile: (...args: Parameters<WorktreeHolding["reconcile"]>) => area.reconcile(...args),
+    purgeDue: (...args: Parameters<WorktreeHolding["purgeDue"]>) => area.purgeDue(...args),
+    due: () => area.due(),
+  }) as WorktreeHolding;
+
+  const w = sweepWorld(t, "on", {
+    now: () => clock.now,
+    config: () => ({ mode: "on", holdDays: 3, pauseRetention: false }),
+    holding: guardedHolding,
+    evidenceCleanupEnabled: () => true,
+    ignoredEvidence: store,
+    leftovers: async () => emptyLeftovers(),
+    facts: () => ({ tasks: [], retention: [], slots: [], liveSessions: [], reportOnlyEligible: "x" }),
+  });
+
+  // Fail-closed: if holding.listStuck() throws, sweep purges ZERO evidence copies.
+  failHoldingStuck = true;
+  const blocked = await w.sweep.run("manual");
+  assert.equal(existsSync(unrelatedManifested), true, "fail-closed skips all evidence purges when holding cannot be read");
+  assert.ok(blocked?.errors.some((e) => /holding area could not be read/.test(e)));
+  failHoldingStuck = false;
+
+  // With holding readable: unrelated copy purges, both companions stay protected.
+  const first = await w.sweep.run("manual");
+  assert.equal(first?.purged.count, 1);
+  assert.equal(existsSync(unrelatedManifested), false);
+  assert.equal(existsSync(companionLegacy), true);
+  assert.equal(existsSync(companionManifested), true);
+  const summaryWhileHeld = await w.sweep.ignoredEvidenceSummary();
+  assert.equal(summaryWhileHeld?.protectedCount, 2);
+  assert.equal(summaryWhileHeld?.dueCount, 0);
+
+  // Advance past the held worktree's 5-day hold: holding purges the worktree, then the manifested companion purges.
+  clock.now += 6 * DAY;
+  await w.sweep.run("manual");
+  assert.deepEqual(await area.list(), [], "held worktree purged");
+  assert.equal(existsSync(companionManifested), false, "manifested companion purges once held worktree is gone");
+  assert.equal(existsSync(companionLegacy), true, "legacy companion still requires approval after protection lifts");
+
+  // Approving the newly unprotected legacy companion lets the next On sweep purge it.
+  const afterHold = await w.sweep.ignoredEvidenceSummary();
+  assert.equal(afterHold?.protectedCount, 0);
+  assert.equal(afterHold?.legacyDueCount, 1);
+  assert.equal((await w.sweep.acknowledgeLegacyEvidenceDrain(afterHold!.listingFingerprint!)).ok, true);
+  await w.sweep.run("manual");
+  assert.equal(existsSync(companionLegacy), false);
+});
+
+test("WorktreeSweep enforces mode/flag gate matrix and stops mid-sweep on flag disable", async (t) => {
+  const dir = root(t, "evidence-gate-matrix-");
+  const clock = { now: 1_900_000_000_000 };
+  let autoEnabled = false;
+  let evidenceEnabled = true;
+  let mode: "on" | "dry-run" | "off" = "on";
+  const evidenceRoot = join(dir, "worktree-ignored-evidence");
+
+  const first = await seedManifestedBatch(
+    evidenceRoot,
+    "checkout-1",
+    clock.now - 10 * DAY,
+    "11111111-1111-1111-1111-111111111111",
+    join(dir, "worktrees", "checkout-1"),
+  );
+  const second = await seedManifestedBatch(
+    evidenceRoot,
+    "checkout-2",
+    clock.now - 9 * DAY,
+    "22222222-2222-2222-2222-222222222222",
+    join(dir, "worktrees", "checkout-2"),
+  );
+  // Add a subdirectory inside first so `remove` runs during its purge and flips the flag mid-sweep.
+  mkdirSync(join(first, "sub"), { recursive: true });
+  writeFileSync(join(first, "sub", "f.txt"), "1\n");
+  mkdirSync(join(second, "sub"), { recursive: true });
+  writeFileSync(join(second, "sub", "f.txt"), "2\n");
+
+  let flipDuringRemove = false;
+  const store = new IgnoredEvidenceStore({
+    root: evidenceRoot,
+    now: () => clock.now,
+    measure: async () => 256,
+    remove: async (target) => {
+      rmSync(target, { recursive: true });
+      if (flipDuringRemove) evidenceEnabled = false;
+    },
+  });
+  const w = sweepWorld(t, "on", {
+    now: () => clock.now,
+    enabled: () => autoEnabled,
+    evidenceCleanupEnabled: () => evidenceEnabled,
+    config: () => ({ mode, holdDays: 3, pauseRetention: false }),
+    holding: holding(dir, clock),
+    ignoredEvidence: store,
+    leftovers: async () => emptyLeftovers(),
+    facts: () => ({ tasks: [], retention: [], slots: [], liveSessions: [], reportOnlyEligible: "x" }),
+  });
+
+  // automatic-worktree-cleanup OFF -> skips everything.
+  assert.equal(await w.sweep.run("manual"), null);
+  assert.equal(await w.sweep.ignoredEvidenceSummary(), null);
+  assert.equal((await w.sweep.view()).ignoredEvidence, undefined);
+  assert.equal(existsSync(first), true);
+
+  // automatic-worktree-cleanup ON, worktree-evidence-cleanup OFF -> skips evidence.
+  autoEnabled = true;
+  evidenceEnabled = false;
+  await w.sweep.run("manual");
+  assert.equal((await w.sweep.view()).ignoredEvidence, undefined);
+  assert.equal(existsSync(first), true);
+
+  // Both ON, mode OFF -> skips evidence.
+  evidenceEnabled = true;
+  mode = "off";
+  assert.equal(await w.sweep.run("manual"), null);
+  assert.equal(existsSync(first), true);
+
+  // Both ON, mode ON, flag disabled mid-sweep -> stops after first copy, second copy untouched.
+  mode = "on";
+  flipDuringRemove = true;
+  const partial = await w.sweep.run("manual");
+  assert.equal(partial?.purged.count, 1);
+  assert.equal(existsSync(first), false);
+  assert.equal(existsSync(second), true, "mid-sweep flag disable stops before purging next copy");
+});
+
+test("ignored-evidence HTTP routes enforce feature flags, loopback CSRF, pagination, and 409 fingerprint drift", async (t) => {
+  const { buildApp } = await import("../src/server/routes.ts");
+  const { ReviewManager } = await import("../src/server/reviews.ts");
+  const { TaskManager } = await import("../src/server/tasks.ts");
+  const { QueueManager } = await import("../src/server/queue.ts");
+  const { featureEnabled } = await import("../src/server/feature-flags/index.ts");
+
+  const dir = root(t, "evidence-routes-");
+  const clock = { now: 1_900_000_000_000 };
+  const evidenceRoot = join(dir, "worktree-ignored-evidence");
+  for (let i = 0; i < 52; i += 1) {
+    const idx = String(i).padStart(2, "0");
+    seedLegacyBatch(evidenceRoot, `route-checkout-${idx}`, clock.now - 10 * DAY + i * 1000, `aaaaaaaa-0000-0000-0000-0000000000${idx}`);
+  }
+  const store = new IgnoredEvidenceStore({
+    root: evidenceRoot,
+    now: () => clock.now,
+    remove: async (path) => rmSync(path, { recursive: true }),
+    measure: async () => 1024,
+  });
+  const registry = new Registry();
+  const events: unknown[] = [];
+  registry.subscribe((event) => events.push(event));
+  const w = sweepWorld(t, "dry-run", {
+    now: () => clock.now,
+    enabled: () => featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID),
+    evidenceCleanupEnabled: () => featureEnabled(WORKTREE_EVIDENCE_CLEANUP_FLAG_ID),
+    holding: holding(dir, clock),
+    ignoredEvidence: store,
+    leftovers: async () => emptyLeftovers(),
+    facts: () => ({ tasks: [], retention: [], slots: [], liveSessions: [], reportOnlyEligible: "x" }),
+    changed: () => registry.emitWorktreesChanged("automatic_cleanup"),
+  });
+  const app = buildApp({
+    registry,
+    reviews: new ReviewManager(registry),
+    tasks: new TaskManager(registry),
+    queues: new QueueManager(registry),
+    worktreeSweep: w.sweep,
+  });
+  const loopbackJson = { host: "127.0.0.1:7317", origin: "http://127.0.0.1:7317", "content-type": "application/json" };
+
+  // Flag OFF (preview default): both routes return 404.
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, true);
+  overrideFeatureFlag(t, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID, false);
+  const offGet = await app.request("/api/worktrees/automatic-cleanup/ignored-evidence", { headers: { host: "127.0.0.1:7317" } });
+  assert.equal(offGet.status, 404);
+  const offPost = await app.request("/api/worktrees/automatic-cleanup/acknowledge-legacy-evidence", {
+    method: "POST",
+    headers: loopbackJson,
+    body: JSON.stringify({ listingFingerprint: "a".repeat(64) }),
+  });
+  assert.equal(offPost.status, 404);
+
+  // Enable preview flag, disable automatic-worktree-cleanup: still 404.
+  overrideFeatureFlag(t, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID, true);
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
+  assert.equal((await app.request("/api/worktrees/automatic-cleanup/ignored-evidence", { headers: { host: "127.0.0.1:7317" } })).status, 404);
+
+  // Enable both flags.
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, true);
+
+  // Non-loopback / missing JSON header POST refused with 403.
+  const crossSite = await app.request("/api/worktrees/automatic-cleanup/acknowledge-legacy-evidence", {
+    method: "POST",
+    headers: { host: "127.0.0.1:7317", origin: "https://evil.example", "content-type": "application/json" },
+    body: JSON.stringify({ listingFingerprint: "a".repeat(64) }),
+  });
+  assert.equal(crossSite.status, 403);
+
+  // Query validation on GET.
+  assert.equal((await app.request("/api/worktrees/automatic-cleanup/ignored-evidence?offset=-1", { headers: { host: "127.0.0.1:7317" } })).status, 400);
+  assert.equal((await app.request("/api/worktrees/automatic-cleanup/ignored-evidence?limit=101", { headers: { host: "127.0.0.1:7317" } })).status, 400);
+
+  // Paginated GET across all 52 copies.
+  const r1 = await app.request("/api/worktrees/automatic-cleanup/ignored-evidence?offset=0&limit=50", { headers: { host: "127.0.0.1:7317" } });
+  assert.equal(r1.status, 200);
+  const p1 = await r1.json() as IgnoredEvidencePage;
+  assert.equal(p1.items.length, 50);
+  assert.equal(p1.total, 52);
+  assert.equal(p1.legacyDueCount, 52);
+  assert.equal(p1.legacyPendingApproval, true);
+  assert.match(p1.listingFingerprint ?? "", /^[0-9a-f]{64}$/);
+
+  const r2 = await app.request("/api/worktrees/automatic-cleanup/ignored-evidence?offset=50&limit=50", { headers: { host: "127.0.0.1:7317" } });
+  assert.equal(r2.status, 200);
+  const p2 = await r2.json() as IgnoredEvidencePage;
+  assert.equal(p2.items.length, 2);
+  assert.equal(p2.total, 52);
+
+  // Invalid body returns 400; stale fingerprint returns 409; live fingerprint returns 200 and emits worktrees_changed.
+  const badBody = await app.request("/api/worktrees/automatic-cleanup/acknowledge-legacy-evidence", {
+    method: "POST",
+    headers: loopbackJson,
+    body: JSON.stringify({ listingFingerprint: "not-a-hash" }),
+  });
+  assert.equal(badBody.status, 400);
+
+  const conflict = await app.request("/api/worktrees/automatic-cleanup/acknowledge-legacy-evidence", {
+    method: "POST",
+    headers: loopbackJson,
+    body: JSON.stringify({ listingFingerprint: "f".repeat(64) }),
+  });
+  assert.equal(conflict.status, 409);
+
+  const approved = await app.request("/api/worktrees/automatic-cleanup/acknowledge-legacy-evidence", {
+    method: "POST",
+    headers: loopbackJson,
+    body: JSON.stringify({ listingFingerprint: p1.listingFingerprint }),
+  });
+  assert.equal(approved.status, 200);
+  const approvedBody = await approved.json() as { ok: boolean; listingFingerprint: string; view: AutomaticCleanupView };
+  assert.equal(approvedBody.ok, true);
+  assert.equal(approvedBody.listingFingerprint, p1.listingFingerprint);
+  assert.equal(approvedBody.view.ignoredEvidence?.legacyPendingApproval, false);
+  assert.ok(events.some((e) => (e as { type?: string }).type === "worktrees_changed"));
+});
+
+test("WorktreeSweep refuses legacy drain in On mode when the due legacy set drifts after approval", async (t) => {
+  const dir = root(t, "evidence-purge-drift-");
+  const clock = { now: 1_900_000_000_000 };
+  const evidenceRoot = join(dir, "worktree-ignored-evidence");
+  const store = new IgnoredEvidenceStore({
+    root: evidenceRoot,
+    now: () => clock.now,
+    remove: async (path) => rmSync(path, { recursive: true }),
+    measure: async () => 1024,
+  });
+
+  const batchA = seedLegacyBatch(evidenceRoot, "legacy-a", clock.now - 10 * DAY, "aaaaaaaa-1111-1111-1111-111111111111");
+  const batchB = seedLegacyBatch(evidenceRoot, "legacy-b", clock.now - 9 * DAY, "bbbbbbbb-2222-2222-2222-222222222222");
+
+  const w = sweepWorld(t, "on", {
+    now: () => clock.now,
+    config: () => ({ mode: "on", holdDays: 3, pauseRetention: false }),
+    holding: holding(dir, clock),
+    evidenceCleanupEnabled: () => true,
+    ignoredEvidence: store,
+    leftovers: async () => emptyLeftovers(),
+    facts: () => ({ tasks: [], retention: [], slots: [], liveSessions: [], reportOnlyEligible: "x" }),
+  });
+
+  // Acknowledge the live fingerprint for the initial two overdue legacy copies.
+  const initialSummary = await w.sweep.ignoredEvidenceSummary();
+  assert.equal(initialSummary?.legacyDueCount, 2);
+  assert.equal(initialSummary?.legacyPendingApproval, true);
+  const approvedFingerprint = initialSummary!.listingFingerprint!;
+  const ack = await w.sweep.acknowledgeLegacyEvidenceDrain(approvedFingerprint);
+  assert.equal(ack.ok, true);
+  assert.equal(w.state().legacyEvidenceDrain?.listingFingerprint, approvedFingerprint);
+
+  // A third overdue legacy copy arrives after approval, changing the live fingerprint.
+  const batchC = seedLegacyBatch(evidenceRoot, "legacy-c", clock.now - 8 * DAY, "cccccccc-3333-3333-3333-333333333333");
+  const driftedSummary = await w.sweep.ignoredEvidenceSummary();
+  assert.equal(driftedSummary?.legacyDueCount, 3);
+  assert.equal(driftedSummary?.legacyPendingApproval, true);
+  assert.notEqual(driftedSummary?.listingFingerprint, approvedFingerprint);
+
+  // On sweep re-checks the live fingerprint at purge time: zero deletions, skip reported, stored approval kept.
+  const blockedRun = await w.sweep.run("manual");
+  assert.equal(blockedRun?.purged.count, 0);
+  assert.equal(existsSync(batchA), true, "previously approved copy is kept once the set drifts");
+  assert.equal(existsSync(batchB), true, "previously approved copy is kept once the set drifts");
+  assert.equal(existsSync(batchC), true, "newly added unreviewed legacy copy is never purged");
+  assert.ok(
+    blockedRun?.skipped.some((s) => s.count === 3 && !s.needsOperator && /await dry-run review/.test(s.reason)),
+    "await dry-run review skip is reported for all 3 legacy copies",
+  );
+  assert.equal(
+    w.state().legacyEvidenceDrain?.listingFingerprint,
+    approvedFingerprint,
+    "stored approval is not cleared while legacy copies remain due",
+  );
+
+  // Approving the updated live fingerprint allows the next On sweep to drain all three and clear the approval.
+  const reAck = await w.sweep.acknowledgeLegacyEvidenceDrain(driftedSummary!.listingFingerprint!);
+  assert.equal(reAck.ok, true);
+  const drainRun = await w.sweep.run("manual");
+  assert.equal(drainRun?.purged.count, 3);
+  assert.equal(existsSync(batchA), false);
+  assert.equal(existsSync(batchB), false);
+  assert.equal(existsSync(batchC), false);
+  assert.equal(w.state().legacyEvidenceDrain, null);
+});
+
+test("WorktreeSweep records an error and keeps purging state on mid-purge failure, then completes on retry", async (t) => {
+  const dir = root(t, "evidence-purge-retry-");
+  const clock = { now: 1_900_000_000_000 };
+  const evidenceRoot = join(dir, "worktree-ignored-evidence");
+  let shouldThrow = true;
+  const store = new IgnoredEvidenceStore({
+    root: evidenceRoot,
+    now: () => clock.now,
+    measure: async () => 2048,
+    remove: async (target) => {
+      if (shouldThrow) throw new Error("EIO: disk busy");
+      rmSync(target, { recursive: true });
+    },
+  });
+
+  const batchDir = await seedManifestedBatch(
+    evidenceRoot,
+    "checkout-flaky",
+    clock.now - 10 * DAY,
+    "dddddddd-4444-4444-4444-444444444444",
+    join(dir, "worktrees", "checkout-flaky"),
+  );
+  mkdirSync(join(batchDir, "payload-dir"), { recursive: true });
+  writeFileSync(join(batchDir, "payload-dir", "data.bin"), "payload\n");
+
+  const w = sweepWorld(t, "on", {
+    now: () => clock.now,
+    config: () => ({ mode: "on", holdDays: 3, pauseRetention: false }),
+    holding: holding(dir, clock),
+    evidenceCleanupEnabled: () => true,
+    ignoredEvidence: store,
+    leftovers: async () => emptyLeftovers(),
+    facts: () => ({ tasks: [], retention: [], slots: [], liveSessions: [], reportOnlyEligible: "x" }),
+  });
+
+  // First On sweep fails partway through payload removal: records error, keeps batch journaled as "purging".
+  const failedRun = await w.sweep.run("manual");
+  assert.equal(failedRun?.purged.count, 0);
+  assert.ok(
+    failedRun?.errors.some((e) => e.includes("some ignored-evidence copies could not be purged; they will be retried at the next sweep")),
+    "error tally reports the failed purge",
+  );
+  assert.equal(existsSync(batchDir), true);
+  assert.equal(existsSync(join(batchDir, "payload-dir", "data.bin")), true);
+  const manifest = IgnoredEvidenceManifestSchema.parse(
+    JSON.parse(readFileSync(join(batchDir, IGNORED_EVIDENCE_MANIFEST), "utf8")),
+  );
+  assert.equal(manifest.state, "purging");
+
+  // Second On sweep with working remove reconciles the leftover "purging" batch and removes empty parent.
+  shouldThrow = false;
+  const retryRun = await w.sweep.run("manual");
+  assert.equal(retryRun?.purged.count, 1);
+  assert.equal(retryRun?.purged.bytes, 2048);
+  assert.deepEqual(retryRun?.errors, []);
+  assert.equal(existsSync(batchDir), false);
+  assert.deepEqual(readdirSync(evidenceRoot), []);
+});
+
+test("WorktreeSweep honors exact holdDays boundary in On mode: purges purgeAt === now and keeps younger copies", async (t) => {
+  const dir = root(t, "evidence-hold-boundary-");
+  const clock = { now: 1_900_000_000_000 };
+  const holdDays = 3;
+  const holdMs = holdDays * DAY;
+  const evidenceRoot = join(dir, "worktree-ignored-evidence");
+  const store = new IgnoredEvidenceStore({
+    root: evidenceRoot,
+    now: () => clock.now,
+    remove: async (path) => rmSync(path, { recursive: true }),
+    measure: async () => 512,
+  });
+
+  // Exact boundary (purgeAt === now) and 1 ms inside hold (purgeAt === now + 1) for both manifested and legacy copies.
+  const manifestedDue = await seedManifestedBatch(
+    evidenceRoot,
+    "manifested-at-boundary",
+    clock.now - holdMs,
+    "11111111-aaaa-4444-8888-111111111111",
+    join(dir, "worktrees", "manifested-at-boundary"),
+  );
+  const manifestedYoung = await seedManifestedBatch(
+    evidenceRoot,
+    "manifested-younger",
+    clock.now - holdMs + 1,
+    "22222222-aaaa-4444-8888-222222222222",
+    join(dir, "worktrees", "manifested-younger"),
+  );
+  const legacyDue = seedLegacyBatch(
+    evidenceRoot,
+    "legacy-at-boundary",
+    clock.now - holdMs,
+    "33333333-aaaa-4444-8888-333333333333",
+  );
+  const legacyYoung = seedLegacyBatch(
+    evidenceRoot,
+    "legacy-younger",
+    clock.now - holdMs + 1,
+    "44444444-aaaa-4444-8888-444444444444",
+  );
+
+  const w = sweepWorld(t, "on", {
+    now: () => clock.now,
+    config: () => ({ mode: "on", holdDays, pauseRetention: false }),
+    holding: holding(dir, clock),
+    evidenceCleanupEnabled: () => true,
+    ignoredEvidence: store,
+    leftovers: async () => emptyLeftovers(),
+    facts: () => ({ tasks: [], retention: [], slots: [], liveSessions: [], reportOnlyEligible: "x" }),
+  });
+
+  const before = await w.sweep.ignoredEvidenceSummary();
+  assert.equal(before?.totalCount, 4);
+  assert.equal(before?.dueCount, 2);
+  assert.equal(before?.legacyDueCount, 1);
+  assert.equal(before?.nextPurgeAt, clock.now);
+
+  // Approve the single due legacy copy and run an On sweep.
+  assert.equal((await w.sweep.acknowledgeLegacyEvidenceDrain(before!.listingFingerprint!)).ok, true);
+  const run1 = await w.sweep.run("manual");
+  assert.equal(run1?.purged.count, 2, "only the two exact-boundary copies are purged");
+  assert.equal(run1?.purged.bytes, 1024);
+  assert.equal(existsSync(manifestedDue), false, "manifested copy with purgeAt === now is removed");
+  assert.equal(existsSync(legacyDue), false, "approved legacy copy with purgeAt === now is removed");
+  assert.equal(existsSync(manifestedYoung), true, "manifested copy 1 ms younger than holdDays stays on disk");
+  assert.equal(existsSync(legacyYoung), true, "legacy copy 1 ms younger than holdDays stays on disk even with approval");
+
+  const after = await w.sweep.ignoredEvidenceSummary();
+  assert.equal(after?.totalCount, 2);
+  assert.equal(after?.dueCount, 0);
+  assert.equal(after?.nextPurgeAt, clock.now + 1);
+
+  // Advancing 1 ms brings the two younger copies onto the boundary: manifested purges, newly due legacy awaits approval.
+  clock.now += 1;
+  const run2 = await w.sweep.run("manual");
+  assert.equal(run2?.purged.count, 1);
+  assert.equal(existsSync(manifestedYoung), false);
+  assert.equal(existsSync(legacyYoung), true, "newly due legacy copy requires fresh approval");
 });

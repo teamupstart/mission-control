@@ -507,13 +507,32 @@ export interface InboxWorktreeQuestionAccepted {
   state: WorktreeCleanupAttentionState;
 }
 
-/** Persisted daemon state: a bounded run history, the last day's sweeps, the paths the operator restored, the digest of the last inbox notice, and what needs the operator now. */
+/** Persisted acknowledgement for draining legacy (pre-manifest) ignored-evidence copies. */
+const EvidenceFingerprint = z.string().regex(/^[0-9a-f]{64}$/);
+export const AcknowledgeLegacyEvidenceRequestSchema = z
+  .object({
+    listingFingerprint: EvidenceFingerprint,
+  })
+  .strict();
+export type AcknowledgeLegacyEvidenceRequest = z.infer<typeof AcknowledgeLegacyEvidenceRequestSchema>;
+
+export const LegacyEvidenceDrainStateSchema = z
+  .object({
+    acknowledgedAt: When,
+    listingFingerprint: EvidenceFingerprint,
+  })
+  .strict();
+export type LegacyEvidenceDrainState = z.infer<typeof LegacyEvidenceDrainStateSchema>;
+
+/** Persisted daemon state: a bounded run history, the last day's sweeps, the paths the operator restored, the digest of the last inbox notice, the legacy ignored-evidence drain approval, and what needs the operator now. */
 export const SweepStateSchema = z
   .object({
     runs: z.array(SweepSummarySchema).max(64).default([]),
     recent: z.array(SweepRecordSchema).max(SWEEP_RECORD_LIMIT).default([]),
     restored: z.array(RestoredPathSchema).max(RESTORED_PATH_LIMIT).default([]),
     noticeDigest: z.string().max(128).nullable().default(null),
+    // Absent from state an older daemon wrote: defaults to unapproved so legacy copies never drain unreviewed.
+    legacyEvidenceDrain: LegacyEvidenceDrainStateSchema.nullable().default(null),
     // Absent from state an older daemon wrote, and damaged attention costs only itself: the
     // next sweep rebuilds it, and the run history beside it is kept.
     attention: WorktreeCleanupAttentionStateSchema.default(emptyWorktreeCleanupAttention).catch(emptyWorktreeCleanupAttention),
@@ -558,6 +577,46 @@ export type SweepDay = {
   purged: SweepTally;
 };
 
+/** Ignored-evidence entries per page: the view carries the first page, and `GET .../ignored-evidence?offset=` the rest. */
+export const IGNORED_EVIDENCE_PAGE_SIZE = 50;
+
+/** One due ignored-evidence batch, ready for dry-run inspection or expiry. */
+export interface IgnoredEvidenceDueEntry {
+  id: string;
+  checkoutName: string;
+  batchName: string;
+  createdAt: number;
+  purgeAt: number;
+  bytes: number | null;
+  legacy: boolean;
+  interruptedPurge?: boolean;
+}
+
+/** One page of due ignored-evidence batches, oldest `purgeAt` first. */
+export interface IgnoredEvidencePage {
+  items: IgnoredEvidenceDueEntry[];
+  offset: number;
+  total: number;
+  legacyDueCount: number;
+  legacyPendingApproval: boolean;
+  listingFingerprint: string | null;
+}
+
+/** Summary of `worktree-ignored-evidence` attached to `AutomaticCleanupView` when both cleanup flags are on. */
+export interface IgnoredEvidenceSummary {
+  totalCount: number;
+  totalBytes: number;
+  nextPurgeAt: number | null;
+  protectedCount: number;
+  dueCount: number;
+  dueBytes: number;
+  legacyDueCount: number;
+  legacyPendingApproval: boolean;
+  listingFingerprint: string | null;
+  /** The first `IGNORED_EVIDENCE_PAGE_SIZE` due entries; `dueCount` reports the full total. */
+  dueEntries: IgnoredEvidenceDueEntry[];
+}
+
 export interface AutomaticCleanupView {
   mode: AutomaticCleanupMode;
   holdDays: number;
@@ -568,6 +627,8 @@ export interface AutomaticCleanupView {
   /** The newest `HELD_PAGE_SIZE` held entries; `heldTotal.count` says how many there are in all. */
   held: HeldCheckoutView[];
   heldTotal: SweepTally;
+  /** Present only when both `automatic-worktree-cleanup` and `worktree-evidence-cleanup` are on. */
+  ignoredEvidence?: IgnoredEvidenceSummary;
 }
 
 export function emptyClassTally(): Record<SweepClass, SweepTally> {

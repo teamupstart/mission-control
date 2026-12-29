@@ -25,7 +25,7 @@ import { HoldingRefusal } from "./worktrees/holding.ts";
 import { createDaemonWorktreeInboxCleanup, type WorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
 import { OrdinaryCleanup } from "./worktrees/ordinary-cleanup.ts";
 import { activeRetries, cleanupHistory, cleanupReceipt } from "./worktrees/cleanup-receipts.ts";
-import { CleanupRetryControl, CleanupExecutionRequest, CleanupPreviewRequest, CleanupRequestId, cleanupCaseItemId, cleanupCaseKey, HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, SnoozeCleanupRequest, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
+import { AcknowledgeLegacyEvidenceRequestSchema, CleanupRetryControl, CleanupExecutionRequest, CleanupPreviewRequest, CleanupRequestId, cleanupCaseItemId, cleanupCaseKey, HELD_PAGE_SIZE, IGNORED_EVIDENCE_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, SnoozeCleanupRequest, type HeldPage, type IgnoredEvidencePage } from "@shared/worktree-automatic-cleanup.ts";
 import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
 import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } from "./session-settings-specialized.ts";
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
@@ -471,7 +471,7 @@ import {
   HEADLESS_MODE_FLAG_ID,
   LEFTOVER_CHECKOUTS_FLAG_ID,
   TASK_SOURCE_SYNC_REVIEW_FLAG_ID,
-  AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
+  AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { orderInspectorFindings } from "@shared/inspector-findings.ts";
 import type {
@@ -2546,6 +2546,54 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     } catch (error) {
       if (error instanceof HoldingRefusal) return c.json({ error: error.message }, 409);
       throw error;
+    }
+  });
+
+  // Every due ignored-evidence batch, a page at a time: mirrors `/held` so all 52+ legacy copies
+  // remain inspectable without truncation before the operator approves legacy drain.
+  app.get("/api/worktrees/automatic-cleanup/ignored-evidence", async (c) => {
+    const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID)
+      ?? disabledFeatureResponse(c, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID);
+    if (disabled) return disabled;
+    if (!worktreeSweep) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    const offset = Number(c.req.query("offset") ?? "0");
+    const limit = Number(c.req.query("limit") ?? String(IGNORED_EVIDENCE_PAGE_SIZE));
+    if (!Number.isSafeInteger(offset) || offset < 0) return c.json({ error: "offset must be a whole number from 0" }, 400);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > IGNORED_EVIDENCE_PAGE_SIZE * 2) {
+      return c.json({ error: `limit must be a whole number from 1 through ${IGNORED_EVIDENCE_PAGE_SIZE * 2}` }, 400);
+    }
+    try {
+      return c.json(await worktreeSweep.ignoredEvidencePage(offset, limit) satisfies IgnoredEvidencePage);
+    } catch (error) {
+      const failure = worktreeFailure(error);
+      return c.json(failure.body, failure.status);
+    }
+  });
+
+  // Explicit operator acknowledgement bound to the live due-legacy listing fingerprint.
+  // Legacy copies stay report-only until this succeeds (409 on drift).
+  app.post("/api/worktrees/automatic-cleanup/acknowledge-legacy-evidence", async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
+    const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID)
+      ?? disabledFeatureResponse(c, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID);
+    if (disabled) return disabled;
+    if (!worktreeSweep) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    const parsed = await parseBody(c, AcknowledgeLegacyEvidenceRequestSchema);
+    if (!parsed.ok) return parsed.res;
+    try {
+      const result = await worktreeSweep.acknowledgeLegacyEvidenceDrain(parsed.data.listingFingerprint);
+      if (!result.ok) {
+        return c.json({ error: result.error, listingFingerprint: result.listingFingerprint }, result.status);
+      }
+      return c.json({
+        ok: true,
+        listingFingerprint: result.listingFingerprint,
+        acknowledgedAt: result.acknowledgedAt,
+        view: await worktreeSweep.view(),
+      });
+    } catch (error) {
+      const failure = worktreeFailure(error);
+      return c.json(failure.body, failure.status);
     }
   });
 

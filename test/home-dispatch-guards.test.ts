@@ -321,7 +321,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Work streams Phase 3 adds POST /mcp/work-streams/list, which answers 401 without the MCP token.
   // The cost dashboard adds GET /api/cost/overview, /spending, /breakdown, /prs, /status and /dashboard,
   // and PUT /api/cost/dashboard, which answer 404 with `cost-dashboard` off.
-  assert.equal(others.length, 657);
+  // Worktree ignored-evidence cleanup Phase 3 adds GET /api/worktrees/automatic-cleanup/ignored-evidence
+  // (404 with `worktree-evidence-cleanup` off) and POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence
+  // (403 without a trusted loopback JSON request, then 404 with `worktree-evidence-cleanup` off).
+  assert.equal(others.length, 659);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -388,8 +391,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // lists in its 400 body (no new route).
   // The cost dashboard's seven routes answer 404 with their preview off, and resizing the
   // session rail adds `sessionRailWidth: null` to GET /api/ui/config.
+  // Worktree ignored-evidence cleanup Phase 3 adds GET /api/worktrees/automatic-cleanup/ignored-evidence
+  // (404 with `worktree-evidence-cleanup` off) and POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence
+  // (403 without a trusted loopback JSON request).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "34ae7ebad78f63fa968a4eb635f3b10e9abe67fe93e480775f503671d713c119");
+    "24513f8910ea9f42983ee72aeac78d1a3ef36ded3d1ea5c7b4393659442dc1e2");
 });
 
 function sourceFiles(dir: string): string[] {

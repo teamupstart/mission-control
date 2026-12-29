@@ -1425,11 +1425,17 @@ With recovery off, the card works as follows:
 The settings MCP reads and sets `worktrees.automaticCleanup.mode`,
 `worktrees.automaticCleanup.holdDays` and `worktrees.automaticCleanup.pauseRetention`. It reads `worktrees.automaticCleanup.summary`, which is
 read-only and path-free: the last sweep and the last 24 hours. `GET /api/worktrees` carries the
-same view as `automaticCleanup`, with the newest 50 held entries.
-`GET /api/worktrees/automatic-cleanup/held?offset=&limit=` pages through all of them, newest
-first. `POST /api/worktrees/automatic-cleanup/run` and
-`POST /api/worktrees/automatic-cleanup/held/:id/restore` back **Run now** and **Restore**. The
-automatic cleanup routes answer only while the flag is on. Each sweep writes a `[worktrees]` `automatic_cleanup` JSON event
+same view as `automaticCleanup`, with the newest 50 held entries (and, when
+`worktree-evidence-cleanup` is also on, `ignoredEvidence` with its summary and the first 50 due
+ignored-evidence batches).
+`GET /api/worktrees/automatic-cleanup/held?offset=&limit=` pages through all held entries, newest
+first. `GET /api/worktrees/automatic-cleanup/ignored-evidence?offset=&limit=` pages through all due
+ignored-evidence batches (default 50, max 100), oldest `purgeAt` first.
+`POST /api/worktrees/automatic-cleanup/run`,
+`POST /api/worktrees/automatic-cleanup/held/:id/restore`, and
+`POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence` back **Run now**, **Restore**,
+and explicit legacy ignored-evidence drain approval. The automatic cleanup routes answer only while
+their governing flags are on. Each sweep writes a `[worktrees]` `automatic_cleanup` JSON event
 with its counts, and no paths.
 
 **How it relates to the rest.** [Lease-owned slot state](#lease-owned-slot-state) decides
@@ -2627,8 +2633,43 @@ the remaining relative path in the same evidence batch. A partial move leaves sa
 evidence and leaves the checkout in place for a retry. If the checkout and evidence are on
 different volumes, the rename fails and retention keeps the checkout. Before unforced removal,
 the daemon rechecks publication, occupancy, Git activity and cleanliness. A new ignored file
-holds that attempt. Report-only mode deletes and moves nothing. The evidence stays on disk until
-the operator removes it.
+holds that attempt. Report-only mode deletes and moves nothing.
+
+#### Expiry and legacy backlog drain
+
+Retained copies under `MISSION_HOME/worktree-ignored-evidence/` expire inside the existing
+`WorktreeSweep` using `worktrees.automaticCleanup.holdDays` and its `on`, `dry-run`, and `off`
+modes (no second sweeper is added). Expiry requires **both** `automatic-worktree-cleanup` and
+`worktree-evidence-cleanup` to be on:
+
+| `worktree-evidence-cleanup` | `automatic-worktree-cleanup` | `automaticCleanup.mode` | Manifested copies (`.manifest.json`) | Legacy copies (no manifest) |
+| --- | --- | --- | --- | --- |
+| Off | Any | Any | Disabled (untouched) | Disabled (untouched) |
+| On | Off | Any | Disabled (untouched) | Disabled (untouched) |
+| On | On | `off` | Skipped (untouched) | Skipped (untouched) |
+| On | On | `dry-run` | Reported as due without deleting | Reported as due (paginated) without deleting |
+| On | On | `on` | Purged once past `holdDays` | Report-only until operator approves live `listingFingerprint`; then drained past `holdDays` |
+
+- **Age calculation:** Manifested copies use `createdAt` from `.manifest.json`. Legacy copies (no
+  `.manifest.json`) parse `<epochMs>-` from `<epochMs>-<uuid>` batch names, falling back to batch
+  directory `mtimeMs`. Each copy becomes due at `purgeAt = createdAt + holdDays`.
+- **Companion holding protection:** Any copy whose checkout name matches `basename(originalPath)`
+  or whose recorded `originalCheckoutPath` matches `originalPath` for an active or stuck entry in
+  `worktree-holding` is protected from expiry until that held worktree is purged or restored. If
+  the holding area cannot be read, the sweep fails closed and skips ignored-evidence purging.
+- **Enforced dry-run-first legacy gate:** Pre-existing legacy copies never purge automatically,
+  even when `mode` is `on` and both flags are enabled, until the operator reviews the full
+  paginated listing (`GET /api/worktrees/automatic-cleanup/ignored-evidence?offset=&limit=`, 50
+  entries per page, max 100) and submits `POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence`
+  with the live SHA-256 `listingFingerprint` of the due unprotected legacy set. A stale or changed
+  fingerprint is refused with `409`.
+- **Crash-safe purge recovery:** Before deleting a due copy in `on` mode, the store atomically
+  journals `state: "purging"` into `.manifest.json` and rechecks the mode and flags (reverting
+  cleanly if disabled mid-sweep). Payload files and symlinks are unlinked without following links,
+  subdirectories are removed with `removeTree`, and `.manifest.json`, the batch folder, and empty
+  checkout parent folders are dropped last. A copy left in `state: "purging"` after a crash is
+  resumed on the exclusive cleanup queue only when `on` mode and both flags are active; in
+  `dry-run` and `off` it stays untouched and is reported in `dry-run`.
 
 ## Residents without a repository
 

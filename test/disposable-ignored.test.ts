@@ -30,6 +30,10 @@ const {
   writeEvidenceManifest,
 } = await import("../src/server/worktrees/disposable-ignored.ts");
 const {
+  IgnoredEvidenceStore,
+  parseLegacyBatchTimestamp,
+} = await import("../src/server/worktrees/ignored-evidence-store.ts");
+const {
   isRegenerableIgnoredPath,
   isRegenerableIgnoredSegment,
   REGENERABLE_IGNORED_DIRECTORIES,
@@ -400,4 +404,200 @@ test("live feature flag controls legacy vs filtered behavior and blocker stops d
   assert.equal(await preserveDisposableIgnored(checkoutOn, ["node_modules"], () => null), null);
   assert.equal(existsSync(join(checkoutOn, "node_modules")), false);
   assert.equal(existsSync(join(home, "worktree-ignored-evidence", basename(checkoutOn))), false);
+});
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+test("parseLegacyBatchTimestamp extracts epoch ms from legacy batch names and rejects malformed names", () => {
+  assert.equal(parseLegacyBatchTimestamp("1766950000123-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"), 1_766_950_000_123);
+  assert.equal(parseLegacyBatchTimestamp("1700000000000-1234abcd"), 1_700_000_000_000);
+  assert.equal(parseLegacyBatchTimestamp("manual-backup"), null);
+  assert.equal(parseLegacyBatchTimestamp("12345-aaaaaaaa"), null);
+  assert.equal(parseLegacyBatchTimestamp("1766950000123-short"), null);
+});
+
+test("IgnoredEvidenceStore scans manifested and legacy batches, skips symlinks and corrupt manifests, and computes deterministic fingerprints", async (t) => {
+  const dir = mkCheckout(t, "evidence-store-scan-");
+  const evidenceRoot = join(dir, "worktree-ignored-evidence");
+  const now = Date.now();
+  const holdMs = 3 * DAY_MS;
+
+  // 1. Overdue legacy batch with timestamp in name
+  const oldLegacyTs = now - 5 * DAY_MS;
+  const legacyBatch = join(evidenceRoot, "checkout-a", `${oldLegacyTs}-11111111-2222-3333-4444-555555555555`);
+  mkdirSync(legacyBatch, { recursive: true });
+  writeFileSync(join(legacyBatch, "stale.log"), "legacy\n");
+
+  // 2. Fresh legacy batch with non-timestamp name (falls back to mtime, which is now -> not due)
+  const freshLegacy = join(evidenceRoot, "checkout-b", "custom-batch-folder");
+  mkdirSync(freshLegacy, { recursive: true });
+  writeFileSync(join(freshLegacy, "fresh.log"), "fresh\n");
+
+  // 3. Overdue manifested batch
+  const oldManifestTs = now - 4 * DAY_MS;
+  const manifestedBatch = join(evidenceRoot, "checkout-c", `${oldManifestTs}-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee`);
+  mkdirSync(manifestedBatch, { recursive: true });
+  writeFileSync(join(manifestedBatch, "notes.md"), "manifested\n");
+  await writeEvidenceManifest(manifestedBatch, {
+    version: 1,
+    createdAt: oldManifestTs,
+    checkoutName: "checkout-c",
+    originalCheckoutPath: join(dir, "worktrees", "checkout-c"),
+    state: "held",
+  });
+
+  // 4. Protected manifested batch (matched by originalCheckoutPath)
+  const protectedBatch = join(evidenceRoot, "renamed-slot", `${oldManifestTs}-bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee`);
+  mkdirSync(protectedBatch, { recursive: true });
+  writeFileSync(join(protectedBatch, "keep.md"), "protected\n");
+  const protectedOrigin = join(dir, "worktrees", "held-checkout");
+  await writeEvidenceManifest(protectedBatch, {
+    version: 1,
+    createdAt: oldManifestTs,
+    checkoutName: "renamed-slot",
+    originalCheckoutPath: protectedOrigin,
+    state: "held",
+  });
+
+  // 5. Symlinked slot and corrupt manifest batch: both ignored safely
+  const outside = mkCheckout(t, "evidence-outside-");
+  mkdirSync(join(outside, `${oldLegacyTs}-cccccccc-bbbb-cccc-dddd-eeeeeeeeeeee`), { recursive: true });
+  symlinkSync(outside, join(evidenceRoot, "symlink-slot"));
+  const corruptBatch = join(evidenceRoot, "checkout-d", `${oldLegacyTs}-dddddddd-bbbb-cccc-dddd-eeeeeeeeeeee`);
+  mkdirSync(corruptBatch, { recursive: true });
+  writeFileSync(join(corruptBatch, IGNORED_EVIDENCE_MANIFEST), "{not-json");
+
+  const store = new IgnoredEvidenceStore({
+    root: evidenceRoot,
+    now: () => now,
+    measure: async () => 1024,
+  });
+
+  const scan = await store.scan({
+    holdMs,
+    protectedCheckouts: new Set(),
+    protectedPaths: new Set([protectedOrigin]),
+  });
+  assert.equal(scan.totalCount, 4, "valid batches counted; symlink and corrupt manifest skipped");
+  assert.equal(scan.protectedCount, 1);
+  assert.equal(scan.dueCount, 2, "oldest legacy and manifested batches are due");
+  assert.equal(scan.legacyDueCount, 1);
+  assert.equal(scan.totalBytes, 4096);
+  assert.equal(scan.dueBytes, 2048);
+  assert.equal(scan.nextPurgeAt, oldLegacyTs + holdMs);
+  assert.match(scan.listingFingerprint ?? "", /^[0-9a-f]{64}$/);
+  assert.deepEqual(scan.dueEntries.map((e) => [e.checkoutName, e.legacy]), [
+    ["checkout-a", true],
+    ["checkout-c", false],
+  ]);
+
+  // Same scan yields identical fingerprint; protecting checkout-a clears legacy due set and fingerprint.
+  const scanProtected = await store.scan({
+    holdMs,
+    protectedCheckouts: new Set(["checkout-a"]),
+    protectedPaths: new Set([protectedOrigin]),
+  });
+  assert.equal(scanProtected.legacyDueCount, 0);
+  assert.equal(scanProtected.listingFingerprint, null);
+  assert.equal(scanProtected.protectedCount, 2);
+});
+
+test("IgnoredEvidenceStore reconcile finishes interrupted purges only when allowed and never follows payload symlinks", async (t) => {
+  const dir = mkCheckout(t, "evidence-reconcile-");
+  const evidenceRoot = join(dir, "worktree-ignored-evidence");
+  const external = mkCheckout(t, "evidence-symlink-target-");
+  writeFileSync(join(external, "keep.txt"), "do not delete\n");
+
+  const slotDir = join(evidenceRoot, "checkout-purging");
+  const batchDir = join(slotDir, "1700000000000-11111111-2222-3333-4444-555555555555");
+  mkdirSync(join(batchDir, "nested", "dir"), { recursive: true });
+  writeFileSync(join(batchDir, "nested", "dir", "leftover.txt"), "half purged\n");
+  symlinkSync(external, join(batchDir, "linked-dir"));
+  await writeEvidenceManifest(batchDir, {
+    version: 1,
+    createdAt: 1_700_000_000_000,
+    checkoutName: "checkout-purging",
+    originalCheckoutPath: join(dir, "worktrees", "checkout-purging"),
+    state: "purging",
+  });
+
+  const store = new IgnoredEvidenceStore({
+    root: evidenceRoot,
+    now: () => 1_900_000_000_000,
+    measure: async () => 512,
+  });
+
+  // Dry-run / Off: reconcile leaves files untouched and reports unpurged: 1.
+  const dry = await store.reconcile(() => false);
+  assert.deepEqual(dry, { purged: 0, bytes: 0, unpurged: 1, failed: 0 });
+  assert.equal(existsSync(join(batchDir, "nested", "dir", "leftover.txt")), true);
+  assert.equal(existsSync(join(batchDir, IGNORED_EVIDENCE_MANIFEST)), true);
+
+  // Scan reports the interrupted purge entry with interruptedPurge: true.
+  const scan = await store.scan({
+    holdMs: 30 * DAY_MS,
+    protectedCheckouts: new Set(),
+    protectedPaths: new Set(),
+  });
+  assert.equal(scan.dueCount, 1);
+  assert.equal(scan.dueEntries[0]?.interruptedPurge, true);
+
+  // On: reconcile finishes removing payload, manifest, batch dir, and empty parent checkout dir.
+  const on = await store.reconcile(() => true);
+  assert.deepEqual(on, { purged: 1, bytes: 512, unpurged: 0, failed: 0 });
+  assert.equal(existsSync(batchDir), false);
+  assert.equal(existsSync(slotDir), false, "empty checkout parent directory removed");
+  assert.equal(readFileSync(join(external, "keep.txt"), "utf8"), "do not delete\n", "symlink target untouched");
+});
+
+test("IgnoredEvidenceStore reverts journaling cleanly when allowed flips false mid-purge", async (t) => {
+  const dir = mkCheckout(t, "evidence-revert-");
+  const evidenceRoot = join(dir, "worktree-ignored-evidence");
+  const now = 1_900_000_000_000;
+  const oldTs = now - 10 * DAY_MS;
+
+  // Manifested batch: flips to false right after journaling -> reverts manifest to "held".
+  const manifestedBatch = join(evidenceRoot, "checkout-m", `${oldTs}-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee`);
+  mkdirSync(manifestedBatch, { recursive: true });
+  writeFileSync(join(manifestedBatch, "keep.txt"), "stay\n");
+  await writeEvidenceManifest(manifestedBatch, {
+    version: 1,
+    createdAt: oldTs,
+    checkoutName: "checkout-m",
+    originalCheckoutPath: join(dir, "worktrees", "checkout-m"),
+    state: "held",
+  });
+
+  const store = new IgnoredEvidenceStore({ root: evidenceRoot, now: () => now, measure: async () => 100 });
+  let checks = 0;
+  const mRes = await store.purgeDue({
+    holdMs: 3 * DAY_MS,
+    protectedCheckouts: new Set(),
+    protectedPaths: new Set(),
+    allowLegacy: false,
+    allowed: () => ++checks === 1,
+  });
+  assert.deepEqual(mRes, { count: 0, bytes: 0, failed: 0, skippedLegacy: 0 });
+  assert.equal(readFileSync(join(manifestedBatch, "keep.txt"), "utf8"), "stay\n");
+  assert.equal(
+    IgnoredEvidenceManifestSchema.parse(JSON.parse(readFileSync(join(manifestedBatch, IGNORED_EVIDENCE_MANIFEST), "utf8"))).state,
+    "held",
+  );
+
+  // Legacy batch: flips to false right after journaling -> removes newly created manifest so it stays legacy.
+  rmSync(join(evidenceRoot, "checkout-m"), { recursive: true, force: true });
+  const legacyBatch = join(evidenceRoot, "checkout-l", `${oldTs}-bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee`);
+  mkdirSync(legacyBatch, { recursive: true });
+  writeFileSync(join(legacyBatch, "legacy.txt"), "still legacy\n");
+  checks = 0;
+  const lRes = await store.purgeDue({
+    holdMs: 3 * DAY_MS,
+    protectedCheckouts: new Set(),
+    protectedPaths: new Set(),
+    allowLegacy: true,
+    allowed: () => ++checks === 1,
+  });
+  assert.deepEqual(lRes, { count: 0, bytes: 0, failed: 0, skippedLegacy: 0 });
+  assert.equal(readFileSync(join(legacyBatch, "legacy.txt"), "utf8"), "still legacy\n");
+  assert.equal(existsSync(join(legacyBatch, IGNORED_EVIDENCE_MANIFEST)), false, "reverted legacy batch stays unmanifested");
 });

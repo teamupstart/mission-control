@@ -220,8 +220,17 @@ unrecognised ignored files are moved to `MISSION_HOME/worktree-ignored-evidence/
 atomic `.manifest.json` metadata file, and no empty batch directory is created when every ignored
 entry was regenerable.
 
+Together with `automatic-worktree-cleanup`, the flag also gates expiry of retained
+`worktree-ignored-evidence` copies inside `WorktreeSweep`, the code-enforced legacy backlog drain
+acknowledgement, `AutomaticCleanupView.ignoredEvidence`, and the
+`GET /api/worktrees/automatic-cleanup/ignored-evidence` and
+`POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence` routes. See
+[Expiry and legacy backlog drain](worktrees-and-checks.md#expiry-and-legacy-backlog-drain).
+
 Turning the flag off immediately restores legacy move-all preservation for subsequent disposable
-Git worktree removals without deleting any existing evidence already stored on disk.
+Git worktree removals, stops ignored-evidence expiry and legacy draining, omits
+`AutomaticCleanupView.ignoredEvidence`, and returns `404` from the ignored-evidence routes
+without deleting any existing evidence already stored on disk.
 
 ## Worktree cleanup recovery
 

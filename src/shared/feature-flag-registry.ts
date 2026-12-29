@@ -120,8 +120,10 @@ export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" a
 export const WORKTREE_CLEANUP_RECOVERY_FLAG_ID = "worktree-cleanup-recovery" as const;
 /**
  * The one owner of the Worktree evidence cleanup preview's id: filters recognised regenerable
- * ignored entries at disposable Git worktree removal (later phases extend it to evidence expiry
- * and Settings > Storage breakdowns). See `docs/feature-flags.md` and `docs/worktrees-and-checks.md`.
+ * ignored entries at disposable Git worktree removal and, together with
+ * `automatic-worktree-cleanup`, gates ignored-evidence expiry, legacy backlog drain approval,
+ * and the `ignored-evidence` and `acknowledge-legacy-evidence` routes (Phase 4 extends it to
+ * Settings > Storage breakdowns). See `docs/feature-flags.md` and `docs/worktrees-and-checks.md`.
  */
 export const WORKTREE_EVIDENCE_CLEANUP_FLAG_ID = "worktree-evidence-cleanup" as const;
 
@@ -509,7 +511,7 @@ export const FEATURE_FLAGS = [
   {
     id: WORKTREE_EVIDENCE_CLEANUP_FLAG_ID,
     label: "Worktree evidence cleanup",
-    description: "Delete rebuildable ignored entries on disposable Git worktree removal.",
+    description: "Delete rebuildable ignored entries on disposable Git worktree removal and expire retained ignored-evidence copies in automatic worktree cleanup.",
     stage: "preview",
     sessionSetting: "Only the operator can enable automatic cleanup of removed worktree ignored files and storage breakdowns.",
     keywords: ["storage", "everything else", "worktree", "ignored", "evidence", "cleanup", "node_modules"],

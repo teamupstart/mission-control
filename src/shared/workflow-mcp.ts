@@ -44,7 +44,7 @@ export const WorkflowActionRequestSchema = z.discriminatedUnion("action", [
   runAction("grant-rounds", GrantWorkflowRepairRoundsSchema.strict()),
   runAction("cancel-and-publish", CancelAndPublishSchema),
   runAction("cancel", CancelWorkflowRunSchema.strict()),
-  runAction("retry", RetryWorkflowRunSchema.strict()),
+  runAction("retry", RetryWorkflowRunSchema.extend({ moveToFront: z.literal(true).optional() }).strict()),
   runAction("resubmit", ResubmitWorkflowSchema.strict()),
   runAction("restart-full", RestartFullWorkflowSchema.strict()),
   runAction("prepare-pr", WorkflowRunActionSchema.strict()),
@@ -71,7 +71,7 @@ export const ListWorkflowRunsSchema = z.object({
   session: z.string().min(1).max(200).optional(),
 }).strict();
 
-export const GetWorkflowRunSchema = z.object({ runId: id }).strict();
+export const GetWorkflowRunSchema = z.object({ runId: id, view: z.enum(["full", "compact"]).optional() }).strict();
 export const ReadWorkflowCommandOutputMcpSchema = ReadWorkflowCommandOutputSchema;
 export const WorkflowMcpActionSchema = z.object({ request: WorkflowActionRequestSchema }).strict();
 
@@ -136,7 +136,7 @@ export function workflowRunTooLargeResult(body: string): string {
   } catch { /* not JSON: no choices to keep */ }
   return JSON.stringify({
     code: "workflow_run_detail_too_large",
-    error: "Workflow run detail is too large for MCP. Open this run in the Mission Control dashboard to inspect its details and recovery actions.",
+    error: "Workflow run detail is too large for MCP. Use view=compact with Workflow check controls enabled, or open this run in the Mission Control dashboard to inspect its details and recovery actions.",
     ...(recoveryChoices ? { recoveryChoices } : {}),
     ...(attentionMoves ? { attentionMoves } : {}),
   });

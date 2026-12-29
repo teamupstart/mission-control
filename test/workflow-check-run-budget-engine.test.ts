@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { on } from "node:events";
+import { deferred } from "./helpers/deferred.ts";
 /**
  * The Command run budget, driven through the ENGINE rather than through `runCheck` alone.
  *
@@ -376,6 +377,76 @@ test("a reattached review executes an exhausted check again on the same tree", a
   await waitFor(() => store.getRun("run-reattach")?.status === "waiting_for_session");
   assert.equal(executions, 2);
   assert.equal(gateOutcome(store, next).status, "passed");
+});
+
+test("disabled checks bypass occupied capacity before scheduling, in the queue and during backoff", async () => {
+  const store = seedSubmission("early");
+  const scheduler = createCheckScheduler(1);
+  const slot = await occupyCheckSlot(scheduler);
+  let executions = 0;
+  const engine = new WorkflowEngine(store, () => {}, {
+    checkSchedule: scheduler, runnerFor: scriptedRunner(() => "pass"), resolveExecution: passingExecution,
+    workflowPolicy: () => checkPolicy(), workflowCommand: catalogFor(1),
+    checkDeps: () => ({ execute: async () => { executions++; throw new Error("unexpected execution"); } }),
+  });
+  store.setRunDisabledNodes("run-early", ["gate"]);
+  engine.start();
+  try {
+    engine.activateSubmission("submission-early");
+    await waitFor(() => store.getRun("run-early")?.status === "completed", 1000);
+    for (const id of ["queued", "backoff"]) {
+      seedSubmission(id);
+      if (id === "backoff") store.insertAttempt({
+        id, submissionId: "submission-backoff", nodeId: "gate", attempt: 1, state: "retry_wait",
+        retryAt: Date.now() + 60_000, persona: null, inputFingerprint: id, now: Date.now(),
+      });
+      engine.activateSubmission("submission-" + id);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(scheduler.snapshot().depth, id === "queued" ? 1 : 0);
+      store.setRunDisabledNodes("run-" + id, ["gate"]);
+      engine.wake();
+      await waitFor(() => store.getRun("run-" + id)?.status === "completed", 1000);
+      assert.equal(scheduler.snapshot().depth, 0);
+    }
+    for (const id of ["early", "queued", "backoff"]) {
+      const gate = store.latestAttemptForNode("submission-" + id, "gate");
+      assert.deepEqual(gate?.output, { outcome: "pass", disabled: true });
+      assert.equal(store.listEvents("run-" + id).filter(e => e.kind === "disabled_node_auto_passed").length, 1);
+    }
+  } finally {
+    slot.release();
+    await slot.done;
+    await engine.stop();
+  }
+  assert.equal(executions, 0);
+});
+
+test("disabling a running check preserves the actual command outcome", async () => {
+  const store = seedSubmission("already-running");
+  const hold = deferred();
+  const engine = new WorkflowEngine(store, () => {}, {
+    runnerFor: scriptedRunner(() => "pass"), resolveExecution: passingExecution,
+    workflowPolicy: () => checkPolicy(), workflowCommand: catalogFor(1),
+    checkDeps: () => ({ execute: async () => {
+      await hold.promise;
+      return { kind: "exited", exitCode: 0, output: "actual result", truncatedBytes: 0 };
+    } }),
+  });
+  engine.start();
+  try {
+    const submissionId = "submission-already-running";
+    engine.activateSubmission(submissionId);
+    await waitFor(() => store.latestAttemptForNode(submissionId, "gate")?.state === "running");
+    store.setRunDisabledNodes("run-already-running", ["gate"]);
+    engine.wake();
+    hold.resolve();
+    await waitFor(() => store.getRun("run-already-running")?.status === "completed");
+    assert.equal(gateOutcome(store, submissionId).status, "passed");
+    assert.ok(!store.listEvents("run-already-running").some(event => event.kind === "disabled_node_auto_passed"));
+  } finally {
+    hold.resolve();
+    await engine.stop();
+  }
 });
 
 test("a repair-round gate with a spent budget bypasses occupied command capacity", async () => {

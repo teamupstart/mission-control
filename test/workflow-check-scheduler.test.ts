@@ -33,6 +33,24 @@ test("a limit of two admits two checks and queues the third in arrival order", a
   await Promise.all([a.done, b.done, c.done, d.done]);
 });
 
+test("priority moves one waiter ahead without preemption, withdrawal or duplication", async () => {
+  const schedule = createCheckScheduler(1);
+  const order: string[] = [];
+  const running = holder(schedule, order, "running");
+  const waiting = ["a", "b", "c"].map(attemptId => schedule(async () => {
+    order.push(attemptId);
+  }, { attemptId, withdrawn: () => { order.push("withdrawn"); } }));
+  await tick();
+  assert.equal(schedule.prioritize("c"), true);
+  assert.deepEqual(order, ["running"]);
+  assert.deepEqual([...schedule.snapshot().positions], [["c", 1], ["a", 2], ["b", 3]]);
+  running.release();
+  await Promise.all([running.done, ...waiting]);
+  assert.deepEqual(order, ["running", "c", "a", "b"]);
+  assert.equal(schedule.prioritize("c"), false);
+  assert.equal(schedule.snapshot().active, 0);
+});
+
 test("raising the limit admits every waiter it now has room for, without a release", async () => {
   let limit = 1;
   const schedule = createCheckScheduler(() => limit);

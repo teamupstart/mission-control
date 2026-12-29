@@ -467,11 +467,11 @@ server.registerTool("cost_report", {
 });
 
 server.registerTool("get_workflow_run", {
-  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. The optional stageLedger includes redacted progress and failure evidence. attentionMoves lists the current stop’s ordered moves and describes scoped reruns for operator selection. Only session moves accept trigger_workflow_action. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. When ask is null, follow recoveryChoices.instructions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
+  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. The optional stageLedger includes redacted progress and failure evidence. attentionMoves lists the current stop’s ordered moves and describes scoped reruns for operator selection. Only session moves accept trigger_workflow_action. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. When ask is null, follow recoveryChoices.instructions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. With Workflow check controls enabled, pass view=compact for latest unfinished attempts, disabled nodes, queue depth and position without run history. Use this for oversized runs.",
   inputSchema: GetWorkflowRunSchema,
-}, async ({ runId }) => {
+}, async (input) => {
   try {
-    const res = await http("/mcp/workflows/read", "POST", { runId }, true);
+    const res = await http("/mcp/workflows/read", "POST", input, true);
     const text = await res.text();
     const result = textResult(text, !res.ok);
     // Embedding the HTTP JSON as MCP text escapes it again. Measure the serialized result.
@@ -529,7 +529,7 @@ server.registerTool("configure_workflow_command", {
 });
 
 server.registerTool("trigger_workflow_action", {
-  description: "Execute your own workflow's dashboard controls: grant repair rounds, cancel, cancel-and-publish (preview, detaches this binding and asks the session to push and open or update its PR when work exists, publish: false only to opt out), retry, resubmit (resubmitUnchanged explicitly reviews unchanged work), restart, prepare PR, recheck Inspector, toggle nodes, set/remove Persona feedback, recover/retry/override evidence readiness, retry/resolve delivery, submit a binding (also Run again), reattach, or start a session review. Controlling another session's workflows requires the operator's Control other sessions opt-in on YOUR session. Inspect get_workflow_run first. Reuse the same requestId when retrying the same intent after a lost response; use a new id for a new intent. Confirmations, acknowledgedRisk, delivery target identity, limits and dashboard state checks remain enforced. Failures return without automatic retry or fallback.",
+  description: "Execute your own workflow's dashboard controls: grant repair rounds, cancel, cancel-and-publish (preview, detaches this binding and asks the session to push and open or update its PR when work exists, publish: false only to opt out), retry, resubmit (resubmitUnchanged explicitly reviews unchanged work), restart, prepare PR, recheck Inspector, toggle nodes, set/remove Persona feedback, recover/retry/override evidence readiness, retry/resolve delivery, submit a binding (also Run again), reattach, or start a session review. Controlling another session's workflows requires the operator's Control other sessions opt-in on YOUR session. Inspect get_workflow_run first. With Workflow check controls and a control grant, use set-nodes-disabled on listed commandNodeIds or retry with nodeAttemptId and moveToFront: true when compact status shows canPrioritize. Reuse the same requestId when retrying the same intent after a lost response; use a new id for a new intent. Confirmations, acknowledgedRisk, delivery target identity, limits and dashboard state checks remain enforced. Failures return without automatic retry or fallback.",
   inputSchema: WorkflowMcpActionSchema,
 }, async ({ request }) => {
   try {

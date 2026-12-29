@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
+import { deferred } from "./helpers/deferred.ts";
 import { createServer } from "node:net";
 import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -219,7 +220,7 @@ async function runtimeFixture(
       transcriptPath: null, modelId: null, pid: null });
     return sessionId;
   }
-  function bind(completionPolicy: WorkflowCompletionPolicy = { kind: "none" }, sessionId = session()) {
+  function bind(completionPolicy: WorkflowCompletionPolicy = { kind: "none" }, sessionId = session(), check = false) {
     const key = randomUUID();
     const personaId = `persona-${key}`;
     f.store.insertPersona({ id: personaId, name: personaId, normalizedName: personaId, description: "",
@@ -227,7 +228,8 @@ async function runtimeFixture(
     const created = f.store.insertWorkflow({ id: key, name: key, normalizedName: key, description: "",
       draft: { nodes: [
         { id: "session", kind: "session", position: { x: 0, y: 0 } },
-        { id: "reviewer", kind: "persona", personaId, position: { x: 100, y: 0 } },
+        check ? { id: "reviewer", kind: "check", slot: "test", position: { x: 100, y: 0 } }
+          : { id: "reviewer", kind: "persona", personaId, position: { x: 100, y: 0 } },
         { id: "end", kind: "end", outcome: "Complete", position: { x: 200, y: 0 } },
       ], edges: [
         { id: "start", source: "session", sourcePort: "submitted", target: "reviewer", targetPort: "activate" },
@@ -1144,6 +1146,14 @@ test("MCP returns a readable error for oversized workflow run detail and keeps t
   assert.equal(JSON.parse(error.text).code, "workflow_run_detail_too_large");
   assert.match(error.text, /dashboard/i);
 
+  await f.call("get_workflow_run", { runId: run.id, view: "compact" }, /feature_disabled/);
+  overrideFeatureFlag(t, "workflow-check-controls", true);
+  const compact = await f.call("get_workflow_run", { runId: run.id, view: "compact" });
+  assert.equal(compact.round, 7);
+  assert.equal(compact.submissionId, f.store.latestSubmissionIdentity(run.id)?.id);
+  t.diagnostic(`Compact JSON: ${Buffer.byteLength(JSON.stringify(compact))} bytes.`);
+  assert.ok(Buffer.byteLength(JSON.stringify(compact)) < 4096);
+  assert.equal("submissions" in compact, false);
   const normal = f.seed();
   assert.equal((await f.call("get_workflow_run", { runId: normal.run.id })).run.id, normal.run.id);
   await f.call("get_workflow_run", { runId: "missing-large-run-test" }, /workflow_run_not_found/);
@@ -1158,6 +1168,108 @@ test("MCP mutation paths cannot be redirected with IDs or arbitrary endpoint inp
   assert.equal(workflowActionPath(WorkflowActionRequestSchema.parse({ action: "cancel", runId: hostileId,
     parameters: { requestId: "r" } })), `/api/workflow-runs/${encodeURIComponent(hostileId)}/cancel`);
   assert.equal(WorkflowActionRequestSchema.safeParse({ action: "cancel", runId: "run", path: "/api/tasks", parameters: { requestId: "r" } }).success, false);
+});
+
+test("MCP controllers can inspect, prioritize and disable pending Commands without an Inbox skip", async t => {
+  const { createCheckScheduler } = await import("../src/server/workflows/checks.ts");
+  const scheduler = createCheckScheduler(1);
+  const hold = deferred();
+  const occupant = scheduler(() => hold.promise);
+  const f = await runtimeFixture(t, false, { checkScheduler: scheduler });
+  overrideFeatureFlag(t, WORKFLOW_INBOX_CARDS_FLAG_ID, true);
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: "workflow-inbox-stage-ledger", enabled: true }).ok);
+  try {
+    f.workflows.engine.start();
+    const seed = (state: "queued" | "retry_wait", age: number) => {
+      const { run, submission } = f.seedRun(f.bind(undefined, undefined, true));
+      f.store.setRunState(run.id, "running", "persona_review", null);
+      const attempt = f.store.insertAttempt({ id: randomUUID(), submissionId: submission.id, nodeId: "reviewer",
+        attempt: 1, state, persona: null, inputFingerprint: "fixture", now: Date.now() - age,
+        retryAt: state === "retry_wait" ? Date.now() - age : null });
+      f.workflows.engine.wake();
+      return { runId: run.id, attemptId: attempt.id };
+    };
+    const first = seed("queued", 100);
+    await waitFor(() => scheduler.snapshot().depth === 1, "first check queued");
+    const { runId, attemptId } = seed("retry_wait", 3_600_000);
+    await waitFor(() => scheduler.snapshot().depth === 2, "overdue retry queued");
+    const toggle = { requestId: "switch-once", nodeIds: ["reviewer"], disabled: true };
+    await f.act("set-nodes-disabled", { runId }, toggle, /Use Runs/);
+    assert.ok(applyFeatureFlagIntent({ kind: "flag", id: "workflow-check-controls", enabled: true }).ok);
+    const compact = () => f.call("get_workflow_run", { runId, view: "compact" });
+    const read = await compact();
+    assert.deepEqual(read.queue, { depth: 2, active: 1, limit: 1 });
+    assert.deepEqual(read.commandNodeIds, ["reviewer"]);
+    assert.equal(read.attempts[0].position, 2);
+    assert.ok(read.attempts[0].ageMs >= 3_600_000);
+    assert.ok(read.attempts[0].canPrioritize);
+    assert.ok(read.recovery.operations.includes("retry"));
+    const detail = await f.call("get_workflow_run", { runId });
+    const page = await f.call("list_workflow_runs", { status: "running" });
+    for (const item of [read, detail.summary, detail.run, page.items.find((item: { id: string }) => item.id === runId)]) {
+      assert.ok(item.recovery.operations.includes("set-nodes-disabled"));
+    }
+    f.registry.setSessionControlEnabled(f.caller.id, false);
+    f.registry.setSessionControlEnabled(f.caller.id, true, "read");
+    assert.equal((await compact()).attempts[0].canPrioritize, false);
+    assert.ok(!(await compact()).recovery.operations.includes("set-nodes-disabled"));
+    await f.act("set-nodes-disabled", { runId }, toggle, /Control other sessions/);
+    const priority = { requestId: "move-once", nodeAttemptId: attemptId, moveToFront: true };
+    await f.act("retry", { runId }, priority, /Control other sessions/);
+    f.registry.setSessionControlEnabled(f.caller.id, true);
+    await f.act("retry", { runId: first.runId }, { ...priority, nodeAttemptId: first.attemptId }, /check_not_overdue/);
+    await f.act("retry", { runId: first.runId }, priority, /check_not_overdue/);
+    assert.equal((await f.act("retry", { runId }, priority)).idempotent, false);
+    assert.equal((await f.act("retry", { runId }, priority)).idempotent, true);
+    assert.equal((await compact()).attempts[0].position, 1);
+    assert.equal(f.store.listEvents(runId).filter(e => e.kind === "check_prioritized").length, 1);
+    assert.equal(f.store.getAttempt(attemptId)?.state, "retry_wait");
+    await f.act("set-nodes-disabled", { runId }, { ...toggle, nodeIds: ["reviewer", "session"] }, /Use Runs/);
+    await f.act("set-nodes-disabled", { runId }, { ...toggle, requestId: "recovery-" + runId + ":old" }, /Stage skips/);
+    assert.deepEqual((await compact()).disabledNodeIds, []);
+    await f.act("set-nodes-disabled", { runId }, toggle);
+    await waitFor(() => f.store.getAttempt(attemptId)?.state === "completed", "disabled retry did not complete");
+    assert.deepEqual(f.store.getAttempt(attemptId)?.output, { outcome: "pass", disabled: true });
+    assert.deepEqual((await compact()).disabledNodeIds, ["reviewer"]);
+    assert.equal((await f.act("set-nodes-disabled", { runId }, toggle)).idempotent, true);
+    assert.equal(f.store.listEvents(runId).filter(e => e.kind === "node_disabled").length, 1);
+    assert.equal(scheduler.snapshot().depth, 1);
+    await f.act("set-nodes-disabled", { runId: first.runId }, toggle);
+    await waitFor(() => scheduler.snapshot().depth === 0, "queued check still waiting");
+  } finally {
+    hold.resolve();
+    await occupant;
+  }
+});
+
+test("only operator binding defaults seed new manual and Foreman runs, never active runs", async t => {
+  const f = await runtimeFixture(t);
+  const binding = f.bind(undefined, undefined, true);
+  const update = (disabled: boolean, agent = false, nodeId = "reviewer") =>
+    f.app.request("/api/workflow-bindings/" + binding.id, { method: "PATCH",
+      headers: { host: "localhost", "content-type": "application/json", ...(agent && { "x-harness-token": ensureToken() }) },
+      body: JSON.stringify({ checkDefault: { nodeId, disabled } }) });
+  assert.equal((await update(true)).status, 409);
+  overrideFeatureFlag(t, "workflow-check-controls", true);
+  assert.equal((await update(true, true)).status, 403);
+  assert.equal((await update(true, false, "session")).status, 404);
+  assert.equal((await update(true)).status, 200);
+  const { run } = f.seedRun(binding);
+  assert.deepEqual(run.disabledNodeIds, ["reviewer"]);
+  assert.equal(f.store.listEvents(run.id).filter(event => event.kind === "node_disabled").length, 1);
+  assert.equal((await update(false)).status, 200);
+  assert.deepEqual(f.store.getRun(run.id)?.disabledNodeIds, ["reviewer"]);
+  assert.deepEqual(f.seedRun(f.bind(undefined, undefined, true)).run.disabledNodeIds, []);
+  f.store.setRunState(run.id, "completed", "complete", null);
+  assert.equal((await update(true)).status, 200);
+  const claimed = f.store.claimForemanCompletion({ binding, completionKind: "drain", marker: randomUUID(),
+    expectedWorkCycle: null, summary: "", evidenceFingerprint: "fixture", expectedIntent: null,
+    runId: randomUUID(), submissionId: randomUUID(), retireGuard: false, intent: FIXTURE_RUN_INTENT, now: Date.now() });
+  assert.ok(claimed.run);
+  assert.deepEqual(claimed.run.disabledNodeIds, ["reviewer"]);
+  f.store.setRunState(claimed.run.id, "completed", "complete", null);
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: "workflow-check-controls", enabled: false }).ok);
+  assert.deepEqual(f.seedRun(binding).run.disabledNodeIds, []);
 });
 
 test("MCP persists node toggles and Persona directives, retries infrastructure, and resubmits repairs", async (t) => {

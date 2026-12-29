@@ -19,6 +19,8 @@ agent or directory alone never establishes ownership.
 (1 through 200), and `cursor` filters. Follow its `nextCursor` until it is null.
 `get_workflow_run({runId})` returns the dashboard's run detail, including the binding,
 submissions, deliveries, and current recovery options. Inspect that state before taking an action.
+For [compact status and queue controls](#workflow-check-controls-preview), use
+`get_workflow_run({runId, view: "compact"})` with the preview enabled.
 If the serialized result would fill the MCP stdio buffer, the tool returns
 `workflow_run_detail_too_large` and the connection stays open. Open the run in the Mission Control
 dashboard for its full detail and recovery actions. With the
@@ -95,10 +97,10 @@ and `parameters` using the dashboard's existing request body schema:
 | `cancel-and-publish` | `runId` | [Workflow attention](#workflow-attention-preview) must be on. Omit `publish` for the normal checkout check. Pass `false` only to detach without a PR. |
 | `cancel`, `prepare-pr` | `runId` | None |
 | `recheck-inspector` | `runId` | Optional `retryHead` and `retryAt` together for a failed review, or `recoverStaleGrant` for [legacy grant recovery](#legacy-inspector-grant-recovery) |
-| `retry` | `runId` | Optional `nodeAttemptId` |
+| `retry` | `runId` | Optional `nodeAttemptId`. With [check controls](#workflow-check-controls-preview), pair it with `moveToFront: true` to prioritize an overdue Command. |
 | `resubmit` | `runId` | Optional `resubmitUnchanged` and `evidence` |
 | `restart-full` | `runId` | `confirmation` when required by the server |
-| `set-nodes-disabled` | `runId` | `nodeIds`, `disabled` |
+| `set-nodes-disabled` | `runId` | `nodeIds`, `disabled`. With the Inbox stage ledger on, see [check controls](#workflow-check-controls-preview) for the grant and scope. |
 | `set-persona-directive` | `runId` | `nodeId`, `feedback` |
 | `remove-persona-directive` | `runId` | `nodeId` |
 | `recover-evidence`, `retry-evidence-readiness` | `runId`, `submissionId` | None |
@@ -1542,8 +1544,9 @@ link, sits below the **Workflow Commands** toggle.
 **Settings > Workflows > Check concurrency** sets how many local Commands (typecheck, lint, test
 and the other build slots) the daemon runs at once, across every run. It defaults to 2, accepts 1
 to 16, and is also a `mission_settings` key, `workflows.checkConcurrency`. A Command beyond the
-limit shows **Queued** and is admitted, in the order it asked, as soon as the configured limit
-allows another check to start; hover the chip to read how long it has waited and what for. The
+limit shows **Queued**. Admission follows arrival order unless a controller
+[prioritizes an overdue check](#workflow-check-controls-preview). Hover the chip to read how long
+it has waited and what for. The
 limit applies to a running daemon within a second. A raise admits waiting Commands at once, before
 any check has finished. A lowering never stops one that is already running, and a Command waits
 until fewer checks than the new limit are running, which can take more than one finishing. Each running
@@ -2774,6 +2777,45 @@ can belong to the reviewer that just finished.
 is no such call to retry. Once the cause is fixed, an attached run that allows another manual
 round offers a fresh review in Runs and through MCP `resubmit`. This captures current evidence
 and spends one repair round. A disabled Check still needs an attempt before it can be skipped.
+
+### Workflow check controls (preview)
+
+Enable **Workflow check controls** under **Settings > Feature flags**. In **Runs**, open a
+Command's **•••** menu and choose **Disable for new runs on this binding**. Only the operator
+can set this default. It applies to new manual and Foreman runs of the same binding. To undo
+it, choose **Enable for new runs on this binding**. The current run keeps its own switches.
+Turning off the preview keeps saved defaults but stops applying them to new runs.
+
+**Disable for this run** works with either flag state. When the graph reaches a disabled
+Command, it records the skipped result without waiting for capacity. A queued Command leaves
+the queue and a pending retry skips its backoff. Running and finished work keeps its real
+outcome, including an interrupted Local Inspector review with a reserved execution.
+The review worklist names the Command and marks it **Skipped**. A disabled result lets the
+graph advance and earns no review coverage.
+
+With the preview enabled, agents and residents with **Control other sessions** can use
+`trigger_workflow_action` to switch Commands even with the Inbox stage ledger on. Look for
+`set-nodes-disabled` in `recovery.operations` during capture or execution. Use a fresh request
+ID and one or more IDs from `commandNodeIds`. For example, to disable two Commands, use
+`parameters: {requestId: "pause-builds-1", nodeIds: ["bfr-test", "bfr-lint"], disabled: true}`.
+Set `disabled` to false with a new request ID to restore future executions. Scoped Inbox
+exceptions remain operator decisions. With the ledger on and check controls off, disable
+nodes in Runs. Command catalog writes still require ownership.
+
+Use `get_workflow_run({runId, view: "compact"})` with the usual run read permissions. It
+returns the latest submission ID and round, disabled IDs, Command IDs and each node's latest
+non-completed attempt, without the history or output bodies. The machine-wide `queue` reports
+occupied slots, concurrency limit and waiting count. Each attempt includes `ageMs` since
+creation, `retryAt` in epoch milliseconds and a one-based `position` when waiting for a
+local slot. A null position can mean backoff, a held run or work outside the local queue.
+A due retry can still say `retry_wait` until admitted.
+
+When `canPrioritize` is true, a controller can send `retry` with `nodeAttemptId`,
+`moveToFront: true` and a fresh `requestId`. The attempt must have been eligible for at
+least five minutes, measured from creation or its scheduled retry, whichever is later.
+The daemon records the actor and previous position and moves that same ticket to the front.
+It leaves active work and retry budgets intact. Queue position is live and resets on daemon
+restart. Ordinary retry without this option retains its existing recovery checks.
 
 ### Workflow infrastructure auto-retry (preview)
 

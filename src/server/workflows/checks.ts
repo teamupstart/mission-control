@@ -224,7 +224,16 @@ export interface CheckSlot {
  * held slot handed to `fn`. A scheduler that hands none, such as a test's pass-through, simply
  * keeps the slot for the whole attempt.
  */
-export type CheckScheduler = <T>(fn: (slot?: CheckSlot) => Promise<T>) => Promise<T>;
+type CheckQueueControls = {
+  snapshot(): { active: number; limit: number; depth: number; positions: Map<string, number> };
+  withdraw(attemptId: string): boolean;
+  prioritize(attemptId: string): boolean;
+};
+
+export type CheckScheduler = (<T>(
+  fn: (slot?: CheckSlot) => Promise<T>,
+  ticket?: { attemptId: string; withdrawn: () => T },
+) => Promise<T>) & Partial<CheckQueueControls>;
 
 /**
  * The daemon's scheduler: a `CheckScheduler` whose ceiling can change while it runs.
@@ -236,7 +245,7 @@ export type CheckScheduler = <T>(fn: (slot?: CheckSlot) => Promise<T>) => Promis
  * a session, a settings restore - without each write path having to know this scheduler.
  * `refresh` does the same read at once, for a caller that wants it sooner.
  */
-export type LiveCheckScheduler = CheckScheduler & { refresh(): void };
+export type LiveCheckScheduler = CheckScheduler & CheckQueueControls & { refresh(): void };
 
 /** How often a waiting check looks at the ceiling again. */
 const CEILING_POLL_MS = 1_000;
@@ -251,7 +260,7 @@ export function createCheckScheduler(
 ): LiveCheckScheduler {
   const limit = (): number => usableConcurrency(typeof concurrency === "function" ? concurrency() : concurrency);
   let active = 0;
-  const waiting: Array<() => void> = [];
+  const waiting: Array<{ id?: string; resolve: (admitted: boolean) => void }> = [];
   let poll: ReturnType<typeof setInterval> | null = null;
   // A waiter is admitted by whoever frees capacity, in arrival order, and the slot is counted
   // for it BEFORE it wakes. A woken waiter that re-checked the count on its own could lose the
@@ -260,7 +269,7 @@ export function createCheckScheduler(
     const ceiling = limit();
     while (waiting.length > 0 && active < ceiling) {
       active++;
-      waiting.shift()!();
+      waiting.shift()!.resolve(true);
     }
     if (waiting.length > 0 && !poll) {
       // Unreferenced: a daemon that is stopping must not be held open by a queue.
@@ -271,13 +280,13 @@ export function createCheckScheduler(
       poll = null;
     }
   };
-  const take = (): Promise<void> => {
+  const take = (id?: string): Promise<boolean> => {
     if (waiting.length === 0 && active < limit()) {
       active++;
-      return Promise.resolve();
+      return Promise.resolve(true);
     }
-    return new Promise<void>((resolve) => {
-      waiting.push(resolve);
+    return new Promise<boolean>((resolve) => {
+      waiting.push({ id, resolve });
       admit();
     });
   };
@@ -285,8 +294,11 @@ export function createCheckScheduler(
     active--;
     admit();
   };
-  const schedule = async function schedule<T>(fn: (slot?: CheckSlot) => Promise<T>): Promise<T> {
-    await take();
+  const schedule = async function schedule<T>(
+    fn: (slot?: CheckSlot) => Promise<T>, ticket?: { attemptId: string; withdrawn: () => T },
+  ): Promise<T> {
+    // Only initial admission can be withdrawn. Reacquiring a slot belongs to an already running check.
+    if (!await take(ticket?.attemptId)) return ticket!.withdrawn();
     const state: { held: boolean; taking: Promise<void> | null } = { held: true, taking: null };
     const slot: CheckSlot = {
       release() {
@@ -316,7 +328,27 @@ export function createCheckScheduler(
       }
     }
   };
-  return Object.assign(schedule, { refresh: admit });
+  return Object.assign(schedule, {
+    refresh: admit,
+    snapshot() {
+      const positions = new Map<string, number>();
+      waiting.forEach(({ id }, index) => { if (id) positions.set(id, index + 1); });
+      return { active, limit: limit(), depth: waiting.length, positions };
+    },
+    withdraw(attemptId: string) {
+      const index = waiting.findIndex(entry => entry.id === attemptId);
+      if (index < 0) return false;
+      waiting.splice(index, 1)[0]!.resolve(false);
+      admit();
+      return true;
+    },
+    prioritize(attemptId: string) {
+      const index = waiting.findIndex(entry => entry.id === attemptId);
+      if (index < 0) return false;
+      waiting.unshift(waiting.splice(index, 1)[0]!);
+      return true;
+    },
+  });
 }
 
 /** The sentence a build with no execution runtime gives, in one place so tests can name it. */

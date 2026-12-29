@@ -1330,19 +1330,40 @@ export class WorkflowEngine {
     this.inFlight.add(pending);
   }
 
+  checkQueue() {
+    return this.checkLimit.snapshot?.();
+  }
+
+  prioritizeCheck(attemptId: string): boolean {
+    return this.checkLimit.prioritize?.(attemptId) ?? false;
+  }
+
+  // An interrupted Inspector review already started. A toggle cannot replace its missing aggregate.
+  private disabledCheck(run: WorkflowRun, node: PublishedWorkflowNode, attemptId: string): boolean {
+    return node.kind === "check" && disabledWorkflowMembers(run).includes(node.id)
+      && !(node.slot === "inspector" && this.store.hasInspectorReservation(attemptId));
+  }
+
   private async pump(): Promise<void> {
     if (this.stopped || this.pumping || !liveRun.allowsStart()) return;
     this.pumping = true;
     try {
       const schedulingNow = this.now();
-      const ready = this.store.listRunnableAttempts(schedulingNow);
+      const ready = this.store.listRunnableAttempts(schedulingNow, { scheduled: this.scheduledAttempts });
       for (const attempt of ready) {
-        if (this.scheduledAttempts.has(attempt.id)) continue;
         const resolved = this.resolveAttempt(attempt);
         const target = resolved?.node;
+        const disabled = resolved && this.disabledCheck(resolved.run, resolved.node, attempt.id);
+        if (!disabled && (attempt.retryAt ?? 0) > schedulingNow) continue;
+        if (this.scheduledAttempts.has(attempt.id)) {
+          // A toggle can arrive after admission was requested. Withdrawal settles the
+          // old promise, whose finally wakes a fresh pump to recheck the durable override.
+          if (disabled) this.checkLimit.withdraw?.(attempt.id);
+          continue;
+        }
         // A CodeRabbit reservation can be returned. Let it settle before a sibling in
         // this run decides the allowance is exhausted, without holding a check slot to wait.
-        const codeRabbitRunId = resolved && target?.kind === "check" && target.slot === "coderabbit"
+        const codeRabbitRunId = !disabled && resolved && target?.kind === "check" && target.slot === "coderabbit"
           ? resolved.run.id : null;
         if (codeRabbitRunId && this.scheduledCodeRabbitRuns.has(codeRabbitRunId)) continue;
         // Honor the persisted retry even during backoff or after restart. Otherwise a
@@ -1363,7 +1384,7 @@ export class WorkflowEngine {
         // holds one while it runs. It takes the direct branch below, never the review
         // limiter - `checkLimitHeld` false alone would route it there.
         const skipCheckLimit = resolved && target?.kind === "check"
-          && (!checkTakesSlot(target.slot)
+          && (disabled || !checkTakesSlot(target.slot)
             || (!(target.slot === "inspector" && this.store.hasInspectorReservation(attempt.id))
               && this.checkBudgetAlreadySpent(resolved.run, target)));
         const checkLimitHeld = target?.kind === "check" && !skipCheckLimit;
@@ -1382,7 +1403,10 @@ export class WorkflowEngine {
         // directly prevents a repair round from sitting behind unrelated builds merely to be
         // skipped once a slot opens. `runCheckAttempt` still gates its executor as a race-safe
         // fallback if the budget epoch or catalog changes after this read.
-        const promise = (skipCheckLimit ? run() : checkLimitHeld ? this.checkLimit(run) : this.limit(run))
+        const scheduled = skipCheckLimit ? run() : checkLimitHeld
+          ? this.checkLimit(run, { attemptId: attempt.id, withdrawn: () => {} })
+          : this.limit(run);
+        const promise = scheduled
           .catch(error => {
             if (resolved) this.failAdvancement(resolved.submission, error, attempt.id);
             else workflowLog("error", { event: "attempt_failed", call: attempt.id, error: workflowErrorCode(error) });
@@ -1484,10 +1508,9 @@ export class WorkflowEngine {
     // now, so the set is current; an attempt that already started keeps its real outcome,
     // which is exactly the "has not reached that phase yet" boundary.
     const skipDisabled = (currentRun: WorkflowRun): boolean => {
-      if (!isVerdictNode(node) || !disabledWorkflowMembers(currentRun).includes(node.id)) return false;
-      // An interrupted automatic review already started. A later toggle cannot
-      // supply a pass in place of its missing aggregate.
-      if (isCheck(node) && node.slot === "inspector" && this.store.hasInspectorReservation(initial.id)) return false;
+      if (!isVerdictNode(node)) return false;
+      if (isCheck(node) ? !this.disabledCheck(currentRun, node, initial.id)
+        : !disabledWorkflowMembers(currentRun).includes(node.id)) return false;
       const verdict = disabledVerdict(node);
       if (!verdict) return false;
       this.runSkippedAttempt(initial, submission, currentRun, version, node, verdict);

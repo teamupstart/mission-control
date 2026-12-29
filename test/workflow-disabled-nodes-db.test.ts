@@ -104,6 +104,7 @@ test("the scoped migration preserves pre-upgrade omissions and unknown failures 
   store.setRunDisabledNodes("legacy-run", ["legacy-check"]);
   const db = openDb();
   db.exec(`
+    ALTER TABLE workflow_bindings DROP COLUMN default_disabled_nodes_json;
     DROP TABLE workflow_stage_exceptions;
     ALTER TABLE workflow_node_attempts DROP COLUMN failure_kind;
     INSERT INTO workflow_node_attempts
@@ -130,6 +131,8 @@ test("the scoped migration preserves pre-upgrade omissions and unknown failures 
     } finally {
       backup.close();
     }
+    assert.equal(upgraded.prepare("SELECT count(*) AS n FROM pragma_table_info('workflow_bindings') WHERE name = 'default_disabled_nodes_json'")
+      .get()?.n, 1);
     const reader = new WorkflowStore();
     assert.deepEqual(reader.getRun("legacy-run")?.disabledNodeIds, ["legacy-check"]);
     assert.equal(reader.getAttempt("legacy-attempt")?.failureKind, null);

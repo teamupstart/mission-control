@@ -4577,6 +4577,8 @@ export interface WorkflowDetail {
 }
 
 export interface WorkflowBinding {
+  /** Commands omitted by default on subsequent runs of this binding. */
+  defaultDisabledNodeIds?: string[];
   /** Durable attribution survives session removal and pool reuse. */
   ownerTaskId?: string;
   ownerWorkUnitId?: string;
@@ -4884,7 +4886,7 @@ export type WorkflowRecoveryOperation =
   | "prepare-pr" | "recheck-inspector" | "restart-full" | "cancel" | "run-again";
 
 export interface WorkflowRunRecovery {
-  operations: WorkflowRecoveryOperation[];
+  operations: (WorkflowRecoveryOperation | "set-nodes-disabled")[];
   primary: Exclude<WorkflowRecoveryOperation, "cancel" | "restart-full"> | null;
   triage: "resubmit" | "retry" | "restart-full" | "cancel" | null;
   phaseKnown: boolean;

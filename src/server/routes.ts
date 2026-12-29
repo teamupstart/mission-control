@@ -634,6 +634,9 @@ import type { StorageHealthService } from "./storage-health.ts";
 import type { IdleCachePlanUnavailable, StorageView } from "@shared/storage-health.ts";
 import { StorageLimitsConfigPatchSchema } from "@shared/storage-limits.ts";
 import { getStorageLimitsConfig, setStorageLimitsConfig } from "./storage-limits.ts";
+import { setCostDashboardConfig } from "./cost-dashboard.ts";
+import { costReader } from "./cost-summary/service.ts";
+import { registerCostDashboardRoutes } from "./cost-summary/routes.ts";
 import { planIdleCache } from "./storage-pools.ts";
 import type { StorageUsageMonitor } from "./storage-usage.ts";
 import { DatabaseBackupsSaveRequestSchema } from "@shared/database-backups.ts";
@@ -10776,6 +10779,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     return c.json(costTelemetryStatus());
   });
+  registerCostDashboardRoutes(app, costReader, setCostDashboardConfig);
 
   // --- General telemetry: collection, export destinations and queue health ---
   //
@@ -11306,6 +11310,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     llm: applyLlmSettings,
     shipping: applyShippingSettings,
     cost: setCostConfig,
+    costDashboard: setCostDashboardConfig,
     skills: patch => {
       const result = applySkillsConfig(patch);
       if (result.refused.length) throw new InvalidSettingValue();

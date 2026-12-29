@@ -53,6 +53,7 @@ export const INBOX_SETTINGS_HUB_FLAG_ID = "inbox-settings-hub" as const;
 export const REMOTE_CONTROL_FLAG_ID = "remote-control" as const;
 export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_MCP_AUTHORING_FLAG_ID = "workflow-mcp-authoring" as const;
+export const COST_DASHBOARD_FLAG_ID = "cost-dashboard" as const;
 export const WORK_STREAMS_FLAG_ID = "work-streams" as const;
 export const REPORT_BRIEFS_FLAG_ID = "report-briefs" as const;
 export const REPLY_BRIEFS_FLAG_ID = "reply-briefs" as const;

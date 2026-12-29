@@ -238,6 +238,7 @@ const DOMAINS_APPENDED_SINCE: readonly string[] = [
   "voice",
   "reports",
   "agent-environment",
+  "cost-dashboard",
 ];
 
 test("the terminals backup domain is appended, and every id that existed stays where it was", () => {

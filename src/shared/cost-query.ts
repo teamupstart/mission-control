@@ -1,7 +1,7 @@
 // What the cost dashboard can be asked, and what it answers.
 //
-// One contract for the daemon's routes, the page's address and later readers such as the agent
-// tool. Dimensions come from a fixed list, so no request text ever reaches a query.
+// One contract for the daemon's routes, the page's address and the `cost_report` agent tool.
+// Dimensions come from a fixed list, so no request text ever reaches a query.
 
 import { z } from "zod";
 import { AGENT_IDENTITY } from "./agent.ts";
@@ -51,7 +51,8 @@ const QueryShape = {
   from: DaySchema.optional(),
   to: DaySchema.optional(),
   /** An empty string means "not recorded", or "none". */
-  filters: z.partialRecord(z.enum(COST_FILTERS), ValuesSchema).default({}),
+  filters: z.strictObject(Object.fromEntries(COST_FILTERS.map((filter) => [filter, ValuesSchema.optional()])) as Record<CostFilter, z.ZodOptional<typeof ValuesSchema>>)
+    .default({}),
   /** What counts toward the cost of a pull request. */
   parts: z.array(z.enum(PR_COST_PARTS)).min(1).max(PR_COST_PARTS.length)
     .default(() => [...DEFAULT_PR_COST_PARTS] as PrCostPart[]),
@@ -71,27 +72,39 @@ export type CostQuery = z.output<typeof CostQuerySchema>;
 export const COST_BASES = ["merged", "spent"] as const;
 export type CostBasis = (typeof COST_BASES)[number];
 
-export const CostBreakdownQuerySchema = z.object({
-  ...QueryShape,
+const BreakdownShape = {
   by: z.array(z.enum(COST_DIMENSIONS)).min(1).max(2)
     .refine((by) => new Set(by).size === by.length, "the two dimensions must differ")
     .default(["model"]),
   basis: z.enum(COST_BASES).default("merged"),
-}).refine(validPeriod, PERIOD_ERROR);
+};
+
+export const CostBreakdownQuerySchema = z.object({ ...QueryShape, ...BreakdownShape }).refine(validPeriod, PERIOD_ERROR);
 export type CostBreakdownQuery = z.output<typeof CostBreakdownQuerySchema>;
 
 export const COST_PR_STATES = ["merged", "closed"] as const;
 export const COST_PR_ORDERS = ["cost", "newest", "size"] as const;
 export const COST_PR_PAGE = 25;
 
-export const CostPrsQuerySchema = z.object({
-  ...QueryShape,
+const PrsShape = {
   state: z.enum(COST_PR_STATES).default("merged"),
   order: z.enum(COST_PR_ORDERS).default("cost"),
   offset: z.number().int().min(0).max(1_000_000).default(0),
   limit: z.number().int().min(1).max(100).default(COST_PR_PAGE),
-}).refine(validPeriod, PERIOD_ERROR);
+};
+
+export const CostPrsQuerySchema = z.object({ ...QueryShape, ...PrsShape }).refine(validPeriod, PERIOD_ERROR);
 export type CostPrsQuery = z.output<typeof CostPrsQuerySchema>;
+
+export const COST_REPORT_VIEWS = ["breakdown", "prs"] as const;
+
+/** What the `cost_report` agent tool can ask. Strict, so a misspelled filter is an error and not a wrong answer. */
+export const CostReportQuerySchema = z.strictObject({
+  view: z.enum(COST_REPORT_VIEWS).default("breakdown")
+    .describe("breakdown groups cost by the dimensions in `by`; prs lists single pull requests with their links"),
+  ...QueryShape, ...BreakdownShape, ...PrsShape,
+}).refine(validPeriod, PERIOD_ERROR);
+export type CostReportQuery = z.output<typeof CostReportQuerySchema>;
 
 // ---- Addresses ---------------------------------------------------------------------------
 
@@ -275,6 +288,33 @@ export interface CostPrs {
   total: number;
   offset: number;
   rows: CostPrRow[];
+}
+
+export const COST_ESTIMATE_NOTE = "All dollar figures are API-equivalent estimates, not a bill.";
+
+/**
+ * The `cost_report` tool's answer. Its figures are the dashboard's own. It never holds a title, or
+ * the id of a task or session.
+ */
+export interface CostReport {
+  note: string;
+  view: (typeof COST_REPORT_VIEWS)[number];
+  /** Everything that matched, not only the rows shown. Null for closed pull requests, which have no headline. */
+  total: Omit<CostBreakdownRow, "values">
+    | (Pick<CostOverview, "cost" | "perPr" | "medianPerPr" | "perLine"> & { prs: number }) | null;
+  /** How many rows matched. */
+  matching: number;
+  /** What was left out, in words, or null when nothing was. */
+  cut: string | null;
+  /** The next page's `offset`, for pull requests only. */
+  nextOffset: number | null;
+  /** A breakdown row holds a `value` to filter by and a `label` to show for each dimension. */
+  rows: ((Partial<Record<CostDimension, { value: string; label: string }>> & Omit<CostBreakdownRow, "values">)
+    | Omit<CostPrRow, "key" | "title">)[];
+  /** About every charge in the period, whatever the filters. Shares are from 0 to 1. */
+  quality: { unpricedShare: number; estimatedShare: number; unlinkedShare: number };
+  /** False while past charges are still being read in, so the figures can still rise. */
+  historyComplete: boolean;
 }
 
 /** How complete the stored summary is. */

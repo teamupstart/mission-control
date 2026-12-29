@@ -598,6 +598,7 @@
   "POST /mcp/copilot/progress": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/copilot/settings": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/copilot/show": "401 {\"error\":\"unauthorized\"}",
+  "POST /mcp/cost/report": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/ensembles/submit": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/file-comments/replies": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/guidance-setup/read": "401 {\"error\":\"unauthorized\"}",

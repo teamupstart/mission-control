@@ -213,6 +213,10 @@ Persisted ID tuples are append-only. Never rename, reorder, or reuse values. Thi
   day deleted before it is sealed is lost from the summary. A trigger that marks a ledger row must
   name its index: without one, storing a charge took twenty times as long. See
   [Cost summaries](../database-and-migrations.md#cost-summaries)
+- Exported judges (`USAGE_JUDGES` in `src/shared/usage-judge.ts`) - a label value downstream, so
+  never rename one. A new built-in Persona needs its id in `BUILTIN_JUDGE_IDS`, or its spend is
+  exported as `custom`; `test/builtin-personas.test.ts` holds the two together. Never export an
+  operator's own judge by name or id
 - Usage ledger writer names (`usage_ledger.writer`: `otel`, `driver`, `rollout`, `report`,
   `conductor`) -
   which ingest produced a row, and the only thing that tells Claude's two session writers apart,

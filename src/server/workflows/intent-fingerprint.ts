@@ -67,6 +67,23 @@ export function workflowRunIntentFingerprint(
   });
 }
 
+/**
+ * Older builds could freeze a delivery or a compaction summary as a decision. Discount
+ * only the exact transcript entries identified on this read, before deduplication so a
+ * human copy with the same words still counts. Stored criteria keep their original hash.
+ */
+export function publicationIntentFingerprint(
+  accepted: WorkflowRunIntentSnapshot,
+  excluded?: ReadonlyMap<string, string>,
+): string {
+  if (!excluded?.size) return accepted.fingerprint;
+  const decisions = accepted.decisions.filter(item => item.source.kind !== "transcript" || item.rationale !== null
+    || excluded.get(item.source.id) !== item.decision);
+  return decisions.length === accepted.decisions.length
+    ? accepted.fingerprint
+    : workflowRunIntentFingerprint({ ...accepted, decisions });
+}
+
 /** Complete an intent input by deriving its identity. The one place a snapshot is minted. */
 export function freezeWorkflowRunIntent(
   intent: WorkflowRunIntentInput,

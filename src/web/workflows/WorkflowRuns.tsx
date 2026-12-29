@@ -5690,7 +5690,7 @@ export function WorkflowRuns({
                       "blocked"`, and `blockedPhaseClause` rather than a second lookup, so
                       this row and the Review drawer's cannot disagree about one field. */}
                   {runIsParked(run) && (
-                    <span className="wf-run-row-why">{blockedPhaseClause(run.phase)}</span>
+                    <span className="wf-run-row-why">{run.captureRestartRefusal ?? blockedPhaseClause(run.phase)}</span>
                   )}
                   <span className="wf-run-row-session">{run.noteKey}</span>
                   {run.repoRoot && (

@@ -3397,15 +3397,18 @@ export class WorkflowEngine {
       if (featureEnabled("workflow-persona-model-fallback")) this.recoverBlockedQuota(run);
       if (run.status === "capturing") {
         const submission = this.store.latestSubmission(run.id);
-        if (submission?.status === "capturing") {
-          this.store.setSubmissionState(submission.id, "failed", this.now());
-        }
-        this.store.setRunState(run.id, "blocked", "capture_interrupted", {
-          error: "Evidence capture was interrupted by daemon restart; submit again",
-        }, this.now());
-        this.store.appendEvent(run.id, "capture_interrupted", {
-          submissionId: submission?.id ?? null,
-        }, this.now());
+        const now = this.now();
+        this.store.transact(() => {
+          const interrupted = submission?.status === "capturing";
+          if (interrupted) this.store.setSubmissionState(submission.id, "failed", now);
+          this.store.setRunState(run.id, "blocked", "capture_interrupted", {
+            error: "Evidence capture was interrupted by daemon restart; submit again",
+            ...(interrupted && { restartSubmissionId: submission.id }),
+          }, now);
+          this.store.appendEvent(run.id, "capture_interrupted", {
+            submissionId: submission?.id ?? null,
+          }, now);
+        });
         this.onRunChanged(run.id);
         continue;
       }

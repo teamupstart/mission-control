@@ -30,6 +30,7 @@ const { WorkflowRepositoryArtifactService } = await import("../src/server/workfl
 const { WorkflowCommandArtifactService } = await import("../src/server/workflows/command-artifacts.ts");
 const { WorkflowCheckOutcomeSchema, WorkflowContextSnapshotSchema } = await import("../src/shared/protocol.ts");
 const { createRepositoryReader } = await import("../src/server/workflows/persona-workload/reader.ts");
+const { renumberStoredDevice } = await import("./helpers/renumbered-device.ts");
 
 async function submittedText(launch: ProviderLaunch, signal: AbortSignal) {
   const prefix = "REPOSITORY_MCP_DESCRIPTOR=";
@@ -1487,4 +1488,50 @@ test("startup reclaims parked, completed and failed rounds without an Inspector 
   assert.equal(service.activeSnapshot(failed), null);
   assert.equal(existsSync(join(home, "workflow-repositories", "digests", failedSnapshot.digest)), false);
   assert.equal((await service.reconcile()).deleted, 0);
+});
+
+test("startup after a reboot deletes every snapshot whose runs have all finished and keeps the rest", async t => {
+  const source = repository();
+  t.after(() => rmSync(source.repo, { recursive: true, force: true }));
+  const names = ["completed", "cancelled", "open", "shared-finished", "shared-open"] as const;
+  const store = seed("reboot-completed", source.repo);
+  const service = WorkflowRepositoryArtifactService.forRoot(store);
+  const baseline = service.status().bytes;
+  const snapshots = new Map<string, NonNullable<ReturnType<typeof service.activeSnapshot>>>();
+  for (const name of names) {
+    if (name !== "completed") seed(`reboot-${name}`, source.repo);
+    // The two shared runs submit the same content, so they hold one digest.
+    writeFileSync(join(source.repo, "submitted.txt"), `${name.split("-")[0]} content\n`);
+    await capture(store, `submission-reboot-${name}`, source, false);
+    snapshots.set(name, service.activeSnapshot(`submission-reboot-${name}`)!);
+  }
+  assert.equal(snapshots.get("shared-finished")!.digest, snapshots.get("shared-open")!.digest);
+  for (const [name, status] of [["completed", "completed"], ["cancelled", "cancelled"], ["shared-finished", "completed"]] as const) {
+    store.setSubmissionState(`submission-reboot-${name}`, status);
+    store.setRunState(`run-reboot-${name}`, status, status === "completed" ? "complete" : "binding_archived", null);
+    assert.ok(store.hasActiveRepositoryClaim(`submission-reboot-${name}`), "the daemon stopped before releasing the claim");
+  }
+  const digests = join(home, "workflow-repositories", "digests");
+  const present = (name: string) => existsSync(join(digests, snapshots.get(name)!.digest));
+  store.transact(db => renumberStoredDevice(db, join(home, "workflow-repositories")));
+
+  execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    await WorkflowRepositoryArtifactService.forRoot(new WorkflowStore()).reconcile("startup");
+  `]);
+  assert.deepEqual(names.filter(present), ["open", "shared-finished", "shared-open"]);
+  assert.equal(service.activeSnapshot("submission-reboot-completed"), null);
+  assert.equal(service.activeSnapshot("submission-reboot-cancelled"), null);
+  assert.ok(await service.verify(snapshots.get("open")!, t.signal));
+  assert.ok(await service.verify(snapshots.get("shared-open")!, t.signal));
+
+  // The hourly sweep releases a run that finished without its own cleanup, with no restart.
+  for (const name of ["open", "shared-open"]) {
+    store.setSubmissionState(`submission-reboot-${name}`, "completed");
+    store.setRunState(`run-reboot-${name}`, "completed", "complete", null);
+  }
+  await service.reconcile();
+  assert.deepEqual(names.filter(present), []);
+  assert.equal(service.status().bytes, baseline);
 });

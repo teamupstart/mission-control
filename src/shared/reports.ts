@@ -337,8 +337,15 @@ export const REPORT_BRIEF_GUIDANCE =
   "what they do next; background, extra findings and what you left alone belong in the body. " +
   "Put a Markdown link in the line it belongs to. The body must still make sense without the brief.";
 
-/** The brief as plain lines, for a message or task that restates the report. Empty without one. */
-function briefLines(brief: ReportBrief | undefined): string[] {
+/** What `spoken_reply` says about its `brief` while `reply-briefs` is on. */
+export const REPLY_BRIEF_GUIDANCE =
+  "Send a brief with every final reply: it is what your operator reads first when the reply is long, " +
+  "with the full reply one press away. Give the answer, then what they need to do. Add watchOut only for " +
+  "something that would change what they do next; everything else belongs in the reply. Put a Markdown " +
+  "link in the line it belongs to. The reply must still make sense without the brief.";
+
+/** The brief as plain lines, for a message or task that restates a report or reply. Empty without one. */
+export function briefLines(brief: ReportBrief | undefined): string[] {
   if (!brief) return [];
   return [
     brief.outcome,

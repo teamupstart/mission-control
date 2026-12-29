@@ -264,12 +264,12 @@ class PairReadAbort extends Error {
 }
 
 /** A brief as it is stored and shown: the agent's blanks are "none". */
-function storedBrief(input: PostReportBody["brief"]): ReportBrief | null {
+export function storedBrief(input: PostReportBody["brief"]): ReportBrief | null {
   return input ? { outcome: input.outcome, needsYou: input.needsYou || null, watchOut: input.watchOut || null } : null;
 }
 
-/** The stored brief. An unreadable one reads as none, so the report is shown as written. */
-function briefOf(row: Row): ReportBrief | null {
+/** The stored brief. An unreadable one reads as none, so its report or reply is shown as written. */
+export function briefOf(row: Pick<Row, "brief_json">): ReportBrief | null {
   if (!row.brief_json) return null;
   try {
     const stored = JSON.parse(row.brief_json) as Partial<Record<keyof ReportBrief, unknown>> | null;

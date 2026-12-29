@@ -10,7 +10,6 @@ import { pullRequestRefreshProblem, pullRequestWritingEnabled, resolvePullReques
 import { voiceStateStore } from "./voice/state.ts";
 import { admitWorkStart, admitWorkUpdate } from "./voice/direct-answer-playback.ts";
 import { deliveredAnswerLevel, operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
-import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { completeAndCloseHandler } from "./complete-and-close.ts";
 import { episodeEnded, episodeForTask, episodeHistory } from "./managed-episodes.ts";
@@ -132,7 +131,7 @@ import type { FollowUpTaskPort } from "./follow-ups.ts";
 import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
 import { isRecoveryRequestOfRun, resubmitMoveName } from "@shared/workflow-recovery-moves.ts";
-import { SkipWorkflowStageSchema } from "@shared/protocol.ts";
+import { BriefedSpokenReplyInputSchema, SkipWorkflowStageSchema } from "@shared/protocol.ts";
 import { postRecovery, reattachmentOrigin, workflowAuthorization } from "./workflows/recovery-move.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
 import { registerWorkflowLibraryMcpRoute } from "./workflows/library-mcp.ts";
@@ -6685,7 +6684,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   app.post("/mcp/spoken-reply", requireFeature(VOICE_SPOKEN_REPLIES_FLAG), async c => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
-    const parsed = await parseBody(c, SpokenReplyInputSchema);
+    const parsed = await parseBody(c, BriefedSpokenReplyInputSchema);
     if (!parsed.ok) return c.json({ error: parsed.issues?.[0]?.message ?? parsed.error }, 400);
     const caller = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
     const identity = caller && registry.operatorReplyIdentity(caller);
@@ -6714,7 +6713,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       // Staged: while replies are filed in the inbox, its spoken version and `covers` are kept
       // for filing and Play. The in-memory takeaway speech uses is unchanged.
       replies?.stage(caller, parsed.data.requestId, { takeaway: parsed.data.takeaway, covers: parsed.data.covers,
-        spokenAnswer: parsed.data.spokenAnswer, level: deliveredAnswerLevel(parsed.data.requestId) });
+        spokenAnswer: parsed.data.spokenAnswer, brief: parsed.data.brief, level: deliveredAnswerLevel(parsed.data.requestId) });
       return c.json(proposal);
     }
     if (session && operatorDeliveryPending(caller, registry.taskForSession(caller, session.cwd)?.id ?? null, parsed.data.requestId)) {

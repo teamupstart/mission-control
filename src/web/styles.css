@@ -51642,7 +51642,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   font-size: 12px;
 }
 
-/* A Report or single Reply under `report-briefs` (`InboxReading.tsx`). */
+/* A Report or Reply under `report-briefs` and `reply-briefs` (`InboxReading.tsx`). */
 .inbox-as-written {
   --clip-height: 292px;
 }
@@ -51698,6 +51698,67 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 }
 .report-brief-full > div {
   margin-top: 6px;
+}
+/* A conversation's earlier replies under `reply-briefs`: one line each, opening to the full text.
+   Child selectors, because an opened reply's own headings and lists are inside too. */
+.reply-earlier {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+.reply-earlier > h4 {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.reply-earlier > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.reply-earlier > ul > li > details > summary {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) max-content;
+  align-items: baseline;
+  column-gap: 6px;
+  padding: 4px 0;
+  line-height: 1.5;
+  cursor: pointer;
+  list-style: none;
+}
+.reply-earlier > ul > li > details > summary::-webkit-details-marker {
+  display: none;
+}
+.reply-earlier > ul > li > details > summary::before {
+  content: "›";
+  color: var(--muted);
+  transition: transform 120ms;
+}
+.reply-earlier > ul > li > details[open] > summary::before {
+  transform: rotate(90deg);
+}
+.reply-earlier-line,
+.reply-earlier-needs {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reply-earlier-needs {
+  grid-column: 2;
+  font-size: 12px;
+  color: var(--muted);
+}
+.reply-earlier > ul > li > details[open] > summary > :is(.reply-earlier-line, .reply-earlier-needs) {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.reply-earlier > ul > li > details > :not(summary) {
+  margin-left: 18px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .reply-earlier > ul > li > details > summary::before {
+    transition: none;
+  }
 }
 
 .voice-reply-summary-disclosure {

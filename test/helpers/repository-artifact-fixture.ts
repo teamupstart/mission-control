@@ -95,7 +95,9 @@ export function fixture(t: TestContext, format = "sha1", storage?: RepositoryArt
   service.setActiveRequestLookup(lookup);
   t.after(async () => {
     // Background cleanup writes this root and the shared database; let it finish before the next fixture.
+    // A test can replace the service to simulate a restart, so settle whichever one owns the root now.
     await service.settled();
+    await WorkflowRepositoryArtifactService.forRoot(store, root).settled();
     rmSync(temp, { recursive: true, force: true });
   });
   const write = (name: string, value: string | Buffer) => writeFileSync(join(checkout, name), value);

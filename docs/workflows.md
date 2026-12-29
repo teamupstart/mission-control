@@ -1623,9 +1623,12 @@ continue in the background. The first request is acknowledged with HTTP `202`; r
 request key returns the same row with HTTP `200`. One submission captures one shared snapshot
 for every concurrent Persona. It preserves the raw goal, refined goal when present, human
 decisions and rationale, repository HEAD and diff, transcript evidence, repository standards,
-and prior Persona feedback. Confirmed workflow packets are matched to the transcript turn at
-their durable delivery byte anchor and excluded from both transcript evidence and human decisions,
-including after a daemon restart. A later human turn that repeats the same text remains evidence.
+and prior Persona feedback. Capture uses delivery receipts and transcript anchors from the
+conversation, including earlier runs. It checks the delivered text as the harness records it,
+including Claude's formatting between a slash command and its arguments. Confirmed workflow
+packets and Claude's compaction summaries are excluded before counting transcript slots or
+freezing human decisions. This also applies when adopting an intent. A later human turn that
+repeats a packet has its own message ID and remains a decision.
 Capture freezes the transcript window at a byte offset. Progress and tool events appended
 after that offset stay outside the review, including when capture retries a repository seal.
 A worker establishes the initial file identity, byte offset, and prefix hash together.
@@ -3821,6 +3824,11 @@ on that repository's binding. If the completed publication still matches, Forema
 the claim to it without capturing evidence, running reviewers or repeating the PR action.
 This includes read-only turns prompted by a resident, repeated reports, skipped generations
 and daemon restarts, with or without Inspector. Each claim consumes its own generation once.
+Some earlier releases counted the workflow's own instructions or a compaction summary as
+human decisions. For this comparison only, the daemon discounts an old entry when the current
+transcript read identifies the same automated turn by message ID and decision text. Missing
+proof leaves the entry in the comparison. The original intent, fingerprint and criteria stay
+intact.
 The daemon checks the full commit ID before probing the checkout and again at the claim.
 A different commit, even with the same tree, changed content or unverifiable proof earns a
 fresh review. **Run again** explicitly starts a separate review.

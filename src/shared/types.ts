@@ -5030,6 +5030,8 @@ export interface TranscriptMessage {
    * so it reads unlabelled; readers that count the operator's own words must skip it.
    */
   originUnresolved?: true;
+  /** A harness-generated continuation summary carried on the user channel. */
+  compactionSummary?: true;
   /**
    * True when the agent recorded this user turn as a message it took into a turn already
    * running (Claude Code's `queued_command` attachment), rather than as a turn of its own.
@@ -5127,8 +5129,8 @@ export type DeliveredTurnOrigin = Exclude<TurnOrigin, "remote">;
  * (Goal, Foreman, workflows, retros, the dashboard's "Yours") applies, so a new operator channel
  * is added here rather than at each reader.
  */
-export function operatorTurn(message: Pick<TranscriptMessage, "role" | "origin" | "originUnresolved">): boolean {
-  return message.role === "user" && operatorOrigin(message.origin) && !message.originUnresolved;
+export function operatorTurn(message: Pick<TranscriptMessage, "role" | "origin" | "originUnresolved" | "compactionSummary">): boolean {
+  return message.role === "user" && operatorOrigin(message.origin) && !message.originUnresolved && !message.compactionSummary;
 }
 
 /**

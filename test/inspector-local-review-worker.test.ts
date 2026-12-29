@@ -66,6 +66,17 @@ if (args[0] === "api" && args[1] === "user") {
   const state = load();
   state.sweeps += 1;
   save(state);
+  if (state.failure && state.sweeps === 1) {
+    if (state.reset === undefined) {
+      console.error("gh: " + state.failure);
+    } else {
+      console.log("HTTP/2.0 403 Forbidden");
+      console.log("X-RateLimit-Reset: " + state.reset);
+      console.log("");
+      console.error("gh: " + state.failure + " (HTTP 403)");
+    }
+    process.exit(1);
+  }
   process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: {
     state: "OPEN", headRefOid: state.headSha, headRefName: "feature", headRepository: { nameWithOwner: "mission/control" }, isDraft: false,
     title: "Locally reviewed", body: "", createdAt: "2020-01-01T00:00:00Z",
@@ -109,7 +120,7 @@ const { adoptPr, startInspector } = await import("../src/server/inspector/worker
 const { resetAuthenticatedLogin } = await import("../src/server/inspector/github.ts");
 const { formatMarker } = await import("../src/server/inspector/marker.ts");
 
-interface FakeGithubState { headSha: string; threads: unknown[]; posts: string[]; merges: string[]; sweeps: number }
+interface FakeGithubState { failure?: string; reset?: number; headSha: string; threads: unknown[]; posts: string[]; merges: string[]; sweeps: number }
 
 function writeGithubState(state: Partial<FakeGithubState> = {}): void {
   const tmp = `${statePath}.seed.tmp`;
@@ -556,3 +567,48 @@ for (const [description, recheck] of [
     assert.deepEqual(github().merges, ["head-1"], "the otherwise eligible head merges once both reads match");
   });
 }
+
+for (const [description, resetSeconds, waitMs] of [
+  ["pauses the Inspector without climbing the ladder, then the sweep recovers", 40, 40_000],
+  ["caps the Inspector wait at 90 seconds for a ten-minute reset", 600, 90_000],
+  ["keeps the Inspector wait at five seconds for a TLS handshake timeout", null, 5_000],
+] as const) {
+  test(`GitHub quota ${description}`, async t => {
+    dryRun();
+    const key = adopt(921);
+    openDb().prepare("UPDATE inspector_prs SET fail_count = 9 WHERE key = ?").run(key);
+    const start = Math.ceil(Date.now() / 1000) * 1000;
+    let now = start;
+    t.mock.method(Date, "now", () => now);
+    const reset = resetSeconds === null ? undefined : start / 1000 + resetSeconds;
+    writeGithubState({ failure: reset ? "API rate limit already exceeded" : "TLS handshake timeout", reset });
+    await runOneSweep();
+    assert.partialDeepStrictEqual(getInspectorPr(key), { lastFailKind: "transient", failCount: 9, nextAttemptAt: start + waitMs });
+    now = start + waitMs - 1;
+    await runOneSweep();
+    assert.equal(github().sweeps, 1);
+    now++;
+    if (reset && now < reset * 1000) {
+      await runOneSweep();
+      assert.equal(github().sweeps, 1, "the shared pause still prevents a GitHub call at the cap");
+      assert.partialDeepStrictEqual(getInspectorPr(key), { lastFailKind: "transient", failCount: 9, nextAttemptAt: now + 90_000 });
+      now = reset * 1000;
+    }
+    await runOneSweep();
+    assert.equal(github().sweeps, 2);
+    assert.partialDeepStrictEqual(getInspectorPr(key), { headSha: "head-1", failCount: 0, lastError: null });
+  });
+}
+
+test("GitHub permission refusal still climbs the Inspector ladder to the six-hour ceiling", async () => {
+  dryRun();
+  const key = adopt(922);
+  // This fixture shortens a poll to 25 ms, so the doubling ladder reaches the cap later.
+  openDb().prepare("UPDATE inspector_prs SET fail_count = 20 WHERE key = ?").run(key);
+  writeGithubState({ failure: "Resource not accessible by integration", reset: Math.ceil(Date.now() / 1000) + 60 });
+  const start = Date.now();
+  await runOneSweep();
+  const pr = getInspectorPr(key)!;
+  assert.partialDeepStrictEqual(pr, { lastFailKind: "persistent", failCount: 21 });
+  assert.ok(pr.nextAttemptAt! >= start + 21_600_000);
+});

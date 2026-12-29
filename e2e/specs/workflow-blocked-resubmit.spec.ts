@@ -138,6 +138,23 @@ async function seedFailedRun(
   return { runId, sessionId };
 }
 
+test("a changed PR base explains why the run needs a fresh review and offers resubmission", async ({ dashboard, daemon }) => {
+  const { runId } = await seedFailedRun(dashboard, daemon);
+  // The gate tests drive the two GitHub reads. Start the dashboard on their durable block.
+  const error = "The intended pull request base changed since review. Submit a fresh review before publishing.";
+  withDaemonDb(daemon, db => {
+    db.prepare("UPDATE workflow_submissions SET status='failed' WHERE run_id=?").run(runId);
+    db.prepare("UPDATE workflow_runs SET status='blocked', current_phase='stale_capture', gate_state_json=? WHERE id=?")
+      .run(JSON.stringify({ error, code: "reviewed_base_changed" }), runId);
+  });
+  await dashboard.goto(daemon.baseURL + "/#/runs/" + runId);
+  const header = dashboard.locator("header.wf-run-head");
+  await expect(header).toContainText(error);
+  await expect(header).not.toContainText("nothing was reviewed");
+  await expect(header.getByRole("button", { name: "Preview fresh evidence" })).toBeEnabled();
+  await shoot(header, "07-base-review");
+});
+
 test("a run whose session disappeared explains itself in prose, with no dead controls", async ({
   dashboard,
   daemon,

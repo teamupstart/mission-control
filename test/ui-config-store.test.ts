@@ -45,7 +45,7 @@ test("an unset key reads as the shipped defaults", () => {
   assert.deepEqual(config.alerts, {
     notifications: false,
     sound: true,
-    notify: { blockingQuestions: true, filedQuestions: true, reports: true, stuck: true },
+    notify: { blockingQuestions: true, filedQuestions: true, reports: true, stuck: true, systemAlerts: false },
     reportsInInbox: true,
   });
   assert.deepEqual(config.keybindings, {});

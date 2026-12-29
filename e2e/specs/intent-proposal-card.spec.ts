@@ -76,7 +76,8 @@ test("a replace opens one intent card that holds the workflow, and Accept writes
   const modal = dashboard.getByRole("dialog", { name: "Review request" });
   await expect(modal).toBeVisible();
   await expect(modal.locator(".review-intent")).toHaveCount(1);
-  await expect(modal.getByText(/Summary unavailable/)).toBeVisible();
+  // The fake model gives no summary here, so the card describes the change from the two texts.
+  await expect(modal.getByText("What changes · AI summary unavailable")).toBeVisible();
   await modal.getByText("Advanced", { exact: true }).click();
   await expect(modal.getByText("Your message", { exact: true })).toBeVisible();
   await expect(modal.getByRole("group", { name: "Current intent" })).toContainText(OBJECTIVE);

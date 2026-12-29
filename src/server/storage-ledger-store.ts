@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { StorageCategoryUsageSchema, StoragePoolUsageSchema, StorageReconcileSchema, type StorageReconcile, type StorageReconcileHours } from "@shared/storage-health.ts";
+import { MEASURED_STORAGE_CATEGORY_IDS, StoragePoolUsageSchema, StorageReconcileSchema, type StorageReconcile, type StorageReconcileHours } from "@shared/storage-health.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { getAppConfig, setAppConfig } from "./db.ts";
 import { isPoolSlotKey } from "./storage-unit-key.ts";
@@ -8,9 +8,11 @@ import type { StorageUnit } from "./storage-ledger.ts";
 import type { StorageMeasurement } from "./storage-usage.ts";
 
 const count = z.number().int().nonnegative();
+// Written and read in the original eight categories whatever the page shows, so a daemon rolled
+// back to before `removed-worktrees` still opens this row.
 const savedMeasurement = z.object({
   startedAt: count.optional(), resolvedRoot: z.string().optional(), measuredAt: count, durationMs: count, totalBytes: count, partial: z.string().nullable(),
-  categories: z.array(StorageCategoryUsageSchema), pools: z.array(StoragePoolUsageSchema),
+  categories: z.array(z.object({id: z.enum(MEASURED_STORAGE_CATEGORY_IDS), bytes: count})), pools: z.array(StoragePoolUsageSchema),
   rebuildingWorktrees: z.literal(true).optional(),
   retainedUnitBytes: z.array(z.tuple([z.string(), count])).transform(entries => new Map(entries)).optional(),
   slotBytes: z.array(z.tuple([z.string(), count])).transform(entries => new Map(entries)),
@@ -81,7 +83,7 @@ export class StorageLedgerStore implements LedgerStore {
   }
 
   saveRetainedWalk(measurement: StorageMeasurement, updatedAt: number) {
-    const json = JSON.stringify({...measurement, retainedUnitBytes: measurement.retainedUnitBytes && [...measurement.retainedUnitBytes], slotBytes: [...measurement.slotBytes]});
+    const json = JSON.stringify({...measurement, otherBytes: undefined, retainedUnitBytes: measurement.retainedUnitBytes && [...measurement.retainedUnitBytes], slotBytes: [...measurement.slotBytes]});
     this.db.prepare("INSERT OR REPLACE INTO storage_retained_walk (singleton, updated_at, measurement_json) VALUES (1, ?, ?)").run(updatedAt, json);
   }
 

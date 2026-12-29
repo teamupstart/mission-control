@@ -19,6 +19,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Simpler Worktrees settings](worktrees-and-checks.md#simpler-worktrees-settings-preview) (`worktrees-split-view`),
 [Worktree evidence cleanup](#worktree-evidence-cleanup) (`worktree-evidence-cleanup`),
 [Inbox settings hub](attention-and-alerts.md#focused-inbox) (`inbox-settings-hub`),
+[System alerts](attention-and-alerts.md#system-alerts-preview) (`system-notifications`),
 [Report briefs](#report-briefs) (`report-briefs`),
 [Reply briefs](#reply-briefs) (`reply-briefs`),
 [Scout reader layout](archives.md#giving-the-report-more-room-preview) (`scout-reader-layout`) and
@@ -219,10 +220,15 @@ deletes its [rebuildable ignored files](worktrees-and-checks.md#rebuildable-file
 A recognised folder name is not enough: a folder where Git tracks files, or that holds a Git
 repository, is kept. The files it keeps get a `.manifest.json`, and with
 [automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup) on they
-[expire](worktrees-and-checks.md#when-kept-ignored-files-expire).
+[expire](worktrees-and-checks.md#when-kept-ignored-files-expire). **Settings > Worktrees** lists the
+due copies and offers the approval older ones need.
 
-Turning the flag off takes effect at once: later removals keep every ignored file, and nothing
-already in `worktree-ignored-evidence` is purged.
+On its own, the flag also breaks down **Everything else** in **Settings > Storage > Overview**: a
+**Removed worktrees** row, `workflow-repositories/` counted with workflow evidence, and the ten
+largest remaining entries. See [Storage overview](storage.md#overview).
+
+Turning the flag off takes effect at once: later removals keep every ignored file, nothing
+already in `worktree-ignored-evidence` is purged, and Storage goes back to its eight categories.
 
 ## Worktree cleanup recovery
 
@@ -759,6 +765,7 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `storage-ledger` | default-on | Persists allocated storage usage and full-check schedules across daemon restarts. Off, measurement runs walk-only without reading or updating the ledger | [Saved usage and walk history](storage.md#saved-usage-and-walk-history) |
 | `relayed-goal-amendments` | default-on | Exposes a running implementation session's resolved Goal to verified controllers and lets them propose Goal amendments confirmed in the attention inbox. Off, `read_sessions` omits `goal` and `propose_goal_amendment` is refused | [Confirming a relayed Goal amendment](sessions.md#confirming-a-relayed-goal-amendment) |
 | `worktree-cleanup-recovery` | preview | Inspect, save or delete eligible checkouts in Inbox, one or several at a time, and dismiss them or the card for a period (`POST /api/worktrees/inbox-cleanup/snooze`). Reopen cases in Worktrees. Requires automatic worktree cleanup. | [Cleanup recovery preview](worktrees-and-checks.md#cleanup-recovery-preview) |
+| `system-notifications` | preview | Mission Control's own alerts: the inbox's **System alerts** section, its category in Settings > Inbox, its count in the title bar and tray, its snoozed rows, the Away digest's lines for it, **System alerts notify** in the alerts popover (off until you turn it on), and `POST /api/system-notifications/:id/acknowledge`, `/fix` and `/retry`. Off, the routes answer 404, nothing is drawn, counted or announced, and alerts raised meanwhile are kept for when it is turned on | [System alerts](attention-and-alerts.md#system-alerts-preview) |
 | `worktree-evidence-cleanup` | preview | Deleting recognised rebuildable ignored files, such as `node_modules` and build output, when a finished task's disposable Git checkout is removed, and the `.manifest.json` beside the ignored files it still keeps. With `automatic-worktree-cleanup` on too, copies in `worktree-ignored-evidence` are purged by its sweep after **Keep removed leftovers**; ones from before this preview only after the operator approves the list. Also `ignoredEvidence` in `GET /api/worktrees`, `GET /api/worktrees/automatic-cleanup/ignored-evidence` and `POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence`. Off, the routes answer 404, every ignored file moves to `worktree-ignored-evidence` as before and nothing there is purged | [Rebuildable files](worktrees-and-checks.md#rebuildable-files-preview), [When kept ignored files expire](worktrees-and-checks.md#when-kept-ignored-files-expire) |
 | `automatic-worktree-cleanup` | default-on | The background sweep that runs after every task worktree retention pass and when a task ends, over finished task checkouts, pool slot leases, check worktrees and leftover folders and registrations; moving leftovers into the holding area and purging it after **Keep removed leftovers**; Settings > Worktrees > **Automatic cleanup** with **Run now** and **Restore**; `automaticCleanup` in `GET /api/worktrees`, `POST /api/worktrees/automatic-cleanup/run` and `POST /api/worktrees/automatic-cleanup/held/:id/restore`; the independent retention pause under **Task worktree retention**, the settings keys `worktrees.automaticCleanup.mode`, `.holdDays`, `.pauseRetention` and the read-only `.summary`; the inbox notice; retention's removal of a disposable checkout going to the holding area instead; and a running task whose session is provably gone being settled so retention can return its slot. Off, no sweep runs, the group, keys and routes are gone (404), retention removes checkouts as it always has, and held items stay restorable once it is on again. Not gated: the [checkout use rule](worktrees-and-checks.md#task-worktree-retention) that stopped ancestor folders holding every checkout | [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup) |
 | `pull-request-writing` | default-on | Personal pull request writing instructions editor in Settings > Skills, `/api/skills/pull-request-writing`, and writing selection at publication. Off, new drafts use shipped instructions while keeping any saved personal copy intact | [Edit the Pull Request skill](skills-and-settings.md#edit-the-pull-request-skill) |

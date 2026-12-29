@@ -294,15 +294,16 @@ test("an initial accented French AI summary reply retries into an English summar
   await capture(dashboard, inbox, "english-summary-after-french-retry");
 });
 
-test("a persistently non-English AI summary reply falls back to a deterministic English summary in the Inbox", async ({ dashboard, daemon }) => {
+test("a persistently non-English AI summary reply is replaced by a description of the change in the Inbox", async ({ dashboard, daemon }) => {
   await dashboard.setViewportSize({ width: 1280, height: 720 });
   const current = "Search active backlog tasks";
   const proposed = "Search active backlog tasks and include hibernated tasks";
   const id = await startInboxSession(dashboard, daemon, current);
   await sendReplace(dashboard, daemon, id, proposed);
   const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
-  const sentence = card.getByRole("group", { name: "AI summary" }).getByRole("paragraph");
-  await expect(sentence).toHaveText("Update the session intent with the proposed wording.");
+  await expect(card.getByRole("group", { name: "What changes" }).getByRole("paragraph"))
+    .toHaveText("Changes “Search active backlog tasks” to “Search active backlog tasks and include hibernated tasks”.");
+  await expect(card.getByRole("group", { name: "AI summary" })).toHaveCount(0);
   await capture(dashboard, inbox, "english-summary-deterministic-fallback");
 });
 
@@ -318,7 +319,7 @@ test("a shared-vocabulary French reply on English intents retries into an Englis
   await capture(dashboard, inbox, "english-summary-after-shared-vocab-french");
 });
 
-test("a French reply with a shared pronoun and colon retries into an English summary in the Inbox", async ({ dashboard, daemon }) => {
+test("a French reply after a colon retries into an English summary in the Inbox", async ({ dashboard, daemon }) => {
   await dashboard.setViewportSize({ width: 1280, height: 720 });
   const current = "Keep daily alerts active.";
   const proposed = "Keep daily alerts active with voting.";

@@ -102,7 +102,8 @@ test("Snoozed interleaves workflow and Stuck reminders by return time and retain
   const entries = entriesForTab(inboxSplitEntries(fold, [], null), "snoozed");
   assert.deepEqual(entries.map(entry => {
     assert.equal(entry.type, "snoozedReminder");
-    return [entry.reminder.kind, entry.title, entry.at, entry.reminder.session.id];
+    assert.notEqual(entry.reminder.kind, "system_alert");
+    return [entry.reminder.kind, entry.title, entry.at, "session" in entry.reminder && entry.reminder.session.id];
   }), [
     ["workflow_run", run.workflowName, 2, session.id],
     ["session_stuck", "Silent while working", 1, session.id],

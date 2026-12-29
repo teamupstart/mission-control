@@ -1,4 +1,4 @@
-import type { StorageHealth } from "../src/shared/storage-health.ts";
+import { storageCategoriesFor, type RemovedWorktrees, type StorageHealth } from "../src/shared/storage-health.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createElement } from "react";
@@ -405,4 +405,52 @@ test("a failed walk leaves the last checked line at the earlier successful measu
   assert.match(line, /Updated 2m ago\. Last checked against a full walk 1h ago\./);
   assert.doesNotMatch(line, /matched within/);
   assert.match(line, /Storage walk timed out/);
+});
+
+const REMOVED: RemovedWorktrees = {
+  automaticCleanupMode: "on", holdDays: 3, heldCount: 1, evidenceCount: 53, dueCount: 0, awaitingApprovalCount: 0,
+  nextPurgeAt: NOW + 50 * 60 * 60 * 1_000,
+};
+
+function expandedHealth(removedWorktrees?: RemovedWorktrees): StorageHealth {
+  const health = storageHealthFixture();
+  const sizes = new Map<string, number>(health.usage.categories.map(({ id, bytes }) => [id, bytes]));
+  return {
+    ...health,
+    usage: {
+      ...health.usage,
+      categories: storageCategoriesFor(true).map(({ id }) => ({ id, bytes: id === "removed-worktrees" ? 5 * GIB : sizes.get(id) ?? 0 })),
+      otherEntries: [{ key: "uploads", bytes: 2 * GIB }, { key: "", bytes: GIB }],
+    },
+    ...(removedWorktrees && { removedWorktrees }),
+  };
+}
+
+const rowOf = (html: string, label: string) => text(html.split("<tr>").find((row) => row.includes(`</span>${label}`) || row.includes(`>${label}<`))!);
+
+test("Overview lists Removed worktrees and the breakdown only when the daemon sends them", () => {
+  const before = render("overview");
+  assert.doesNotMatch(before, /Removed worktrees|workflow-repositories|largest entries/);
+  const after = render("overview", { health: expandedHealth(REMOVED) });
+  assert.match(rowOf(after, "Removed worktrees"), /worktree-ignored-evidence, worktree-holding .* 5\.0 GiB .* Keep 3 days .*1 restorable, 53 ignored-file copies Next purge in 2d/);
+  assert.match(after, /storage-seg-removed-worktrees/);
+  assert.match(after, /aria-label="Open Removed worktrees"/);
+  assert.match(rowOf(after, "Workflow evidence and output"), /workflow-evidence, workflow-command-output, workflow-repositories/);
+  assert.match(after, /<button type="button" class="settings-link storage-other-toggle" aria-expanded="false"[^>]*>Show largest entries<\/button>/);
+  assert.doesNotMatch(after, /Largest entries in Everything else/, "collapsed until asked for");
+});
+
+test("Removed worktrees says what automatic cleanup will do with it in every mode", () => {
+  const row = (over: Partial<RemovedWorktrees>) => rowOf(render("overview", { health: expandedHealth({ ...REMOVED, ...over }) }), "Removed worktrees");
+  assert.match(row({ nextPurgeAt: NOW - 1 }), /Next purge at the next sweep/);
+  assert.match(row({ automaticCleanupMode: "dry-run", dueCount: 52, nextPurgeAt: NOW - 1 }), /Keep 3 days .*52 due in Dry run/);
+  assert.match(row({ automaticCleanupMode: "dry-run", dueCount: 52, awaitingApprovalCount: 52, nextPurgeAt: null }), /52 due in Dry run 52 awaiting approval/);
+  assert.match(row({ automaticCleanupMode: "dry-run" }), /Next due in 2d/);
+  assert.match(row({ nextPurgeAt: null, dueCount: 52, awaitingApprovalCount: 52 }), /None scheduled 52 awaiting approval/);
+  for (const automaticCleanupMode of ["off", "disabled"] as const) {
+    assert.match(row({ automaticCleanupMode, nextPurgeAt: null }), /Automatic cleanup off .*None scheduled/);
+  }
+  assert.match(row({ holdDays: 1, heldCount: 0, evidenceCount: 0, nextPurgeAt: null }), /Keep 1 day None/);
+  // Not read yet: neither a limit nor a count is claimed.
+  assert.match(rowOf(render("overview", { health: expandedHealth() }), "Removed worktrees"), /Automatic cleanup hold …/);
 });

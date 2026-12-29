@@ -27,6 +27,7 @@ import {
 } from "../shared/update.ts";
 // The updater asks the same locator as the daemon before it invokes `gh`, so detection and
 // execution retain one absolute identity even when Electron started with a minimal PATH.
+import { gitHubQuota, classifyGitHubFailure, type GitHubTransient } from "../server/github/quota.ts";
 import { locateExecutable } from "../server/executables/locator.ts";
 import { appSourceCommit, bundleShortVersion } from "./bundle-version.ts";
 import { isCommitSha, sourceCommitProblem } from "../shared/update-source.mjs";
@@ -199,6 +200,7 @@ export interface UpdaterPort {
 }
 
 interface CommandResult {
+  transient?: GitHubTransient;
   code: number;
   stdout: string;
   stderr: string;
@@ -304,7 +306,8 @@ export function ghFailure(result: CommandResult): UpdateError {
   // this class is suppressed during background checks precisely because it clears itself. So a
   // 403 has to carry a rate-limit marker of its own to land here; only 429, which GitHub uses
   // for nothing else, is taken on the code.
-  if (/rate limit|HTTP 429|abuse detection|secondary rate/i.test(detail)) {
+  const transient = result.transient ?? classifyGitHubFailure(result);
+  if (transient && transient.kind !== "network") {
     return new UpdateError(
       "GitHub's API rate limit is reached, so updates cannot be checked right now. It resets within the hour and Mission Control will check again on its own.",
       true,
@@ -387,14 +390,15 @@ export async function latestStableRelease(run: GhRunner): Promise<ReleaseInfo | 
 export async function runGh(args: string[]): Promise<CommandResult> {
   const executable = await locateExecutable("gh");
   if (!executable) return { code: 1, stdout: "", stderr: "GitHub CLI was not found.", errorCode: "ENOENT" };
-  return await new Promise((resolve) => {
+  const env = { ...executable.env, GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_DEBUG: "", DEBUG: "" };
+  return gitHubQuota.execute("updater", args, env, argv => new Promise<CommandResult>((resolve) => {
     execFile(
       executable.path,
-      args,
+      argv,
       {
         encoding: "utf8",
         timeout: 30_000,
-        env: {...executable.env, GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_DEBUG: "", DEBUG: ""},
+        env,
         maxBuffer: 2 * 1024 ** 2,
       },
       (error, stdout, stderr) => {
@@ -407,7 +411,7 @@ export async function runGh(args: string[]): Promise<CommandResult> {
         });
       },
     );
-  });
+  }), stderr => ({ code: 1, stdout: "", stderr }));
 }
 
 /** Strip markup and cap release notes before they can cross a UI boundary. */

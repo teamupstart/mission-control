@@ -34,7 +34,7 @@ import { inboxCategoryAvailable } from "@shared/settings-controls.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
 import { HARNESS_LAUNCHED_TASK_KINDS, TASK_KIND_INFO } from "@shared/task.ts";
 import { appConfigRevision } from "./db.ts";
-import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, COST_DASHBOARD_FLAG_ID, FOCUSED_INBOX_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, RESIDENT_CARD_NAMES_FLAG_ID, SCOUT_READER_LAYOUT_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, COST_DASHBOARD_FLAG_ID, FOCUSED_INBOX_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, RESIDENT_CARD_NAMES_FLAG_ID, SCOUT_READER_LAYOUT_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { COPILOT_CONSOLE_DOCKS, COPILOT_CONSOLE_SIZES } from "@shared/copilot-console.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
@@ -236,6 +236,11 @@ const uiFields = [
       label: `Notifications: ${id}`,
       patch: (config, value) => ({ alerts: { ...config.alerts, notify: { ...config.alerts.notify, [id]: value } } }),
     })),
+  uiField("alerts.notify.systemAlerts", "alert-preferences", {
+    label: "Notifications: system alerts",
+    available: () => featureEnabled(SYSTEM_NOTIFICATIONS_FLAG_ID),
+    patch: (config, value) => ({ alerts: { ...config.alerts, notify: { ...config.alerts.notify, systemAlerts: value as boolean } } }),
+  }),
 ];
 
 export function typedSettings(

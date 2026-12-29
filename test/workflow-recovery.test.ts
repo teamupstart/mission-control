@@ -531,6 +531,28 @@ test("the manager restarts an accepted exception in its reserved round without a
   assert.equal(reviewCalls, 1);
 });
 
+test("a stage exception keeps one capture owner across GitHub quota waits", async t => {
+  const { StackDiffBaseError } = await import("../src/server/stacking/diff-base.ts");
+  const fixture = await seedScopedStop(t, "scoped-quota");
+  const operation = reserveScopedRerun(fixture);
+  let reads = 0;
+  const manager = new WorkflowManager(fixture.registry, fixture.store, {
+    resumptionIntervalMs: 25,
+    readContextRaw: async () => {
+      reads++;
+      throw new StackDiffBaseError("rate limit", { kind: "primary", retryAt: Date.now() + 400, skipped: false });
+    },
+    engine: scopedEngine(),
+  });
+  t.after(() => manager.stop());
+  manager.start();
+  await waitFor(() => reads > 0, 8_000);
+  assert.ok(manager.replayHeadlessStageException(operation.runId, operation.requestId, operation.nodeId, () => true)?.ok);
+  await waitFor(() => fixture.store.getRun(operation.runId)?.currentPhase === "capture_error", 8_000);
+  assert.equal(reads, 3, "periodic sweeps and replays must share the original three attempts");
+  assert.equal(fixture.store.getSubmission(operation.submissionId)?.status, "failed");
+});
+
 test("an interrupted sibling reservation resumes when the shared capture lock clears", async (t) => {
   const first = await seedScopedStop(t, "scoped-lock-first");
   const checkout = gitCheckout();

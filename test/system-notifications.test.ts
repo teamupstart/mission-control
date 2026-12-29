@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, afterEach, describe, test } from "node:test";
@@ -12,6 +12,7 @@ const { SYSTEM_NOTIFICATIONS_FLAG_ID } = await import("../src/shared/feature-fla
 const {
   MAX_CONTEXT_BYTES,
   MAX_DETAILS,
+  MAX_FINGERPRINT,
   MAX_SUMMARY,
   MAX_TITLE,
   isSystemAlertSnoozeId,
@@ -203,6 +204,69 @@ describe("SystemNotificationService lifecycle and persistence", () => {
       assert.equal(second.lastSeenAt, 5_000);
       assert.deepEqual(h.service.getStored(first.id)?.context, exactContext);
       assert.equal(h.events.filter((e) => e.type === "system_notification_upsert").length, 2);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("two long fingerprints that share a prefix stay different problems", () => {
+    const h = createHarness({ enabled: true });
+    try {
+      const raise = (fingerprint: string) =>
+        h.service.raise({ source: "disk-guard", key: "main", fingerprint, title: "Failed", summary: "It failed." });
+      const long = "X".repeat(MAX_FINGERPRINT);
+      const first = raise(`${long}A`);
+      assert.equal(first.fingerprint.length, MAX_FINGERPRINT);
+      assert.equal(raise(long).fingerprint, long, "one that fits is stored as it came");
+      raise(`${long}A`);
+      assert.equal(h.service.acknowledge(first.id).ok, true);
+      raise(`${long}A`);
+      assert.equal(h.service.getStored(first.id)?.status, "acknowledged");
+      raise(`${long}B`);
+      assert.equal(h.service.getStored(first.id)?.status, "open");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("a boot handoff file that cannot be read is kept for the next startup", () => {
+    const handoffFile = join(home, "diagnostics", "unreadable-boot.json");
+    const h = createHarness({ enabled: true });
+    try {
+      const claimed = `${handoffFile}.consuming-99999-feedface`;
+      // A directory stands in for the file: reading it fails with EISDIR for every user, root too.
+      mkdirSync(claimed, { recursive: true });
+      assert.equal(h.service.ingestBootHandoff(handoffFile), 0);
+      assert.equal(existsSync(claimed), true);
+      rmSync(claimed, { recursive: true });
+
+      recordBootSystemNotificationFile(
+        { source: "boot-file", key: "denied", fingerprint: "EACCES", title: "Denied", summary: "Unreadable once." },
+        claimed,
+      );
+      if (process.getuid?.() !== 0) {
+        chmodSync(claimed, 0o000);
+        assert.equal(h.service.ingestBootHandoff(handoffFile), 0);
+        chmodSync(claimed, 0o600);
+      }
+      assert.equal(h.service.ingestBootHandoff(handoffFile), 1);
+      assert.equal(existsSync(claimed), false);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("an oversized action body is refused before it is parsed", async () => {
+    const h = createHarness({ enabled: true });
+    try {
+      for (const action of ["acknowledge", "fix", "retry"]) {
+        const res = await h.app.request(`/api/system-notifications/disk-guard:main/${action}`, {
+          method: "POST",
+          headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+          body: `{"pad":"${"x".repeat(2048)}`,
+        });
+        assert.equal(res.status, 413, action);
+      }
     } finally {
       h.cleanup();
     }

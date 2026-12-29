@@ -42,7 +42,8 @@ export class WorkflowAttentionProjector {
 
   constructor(
     private readonly registry: Pick<Registry, "getSession" | "workflowRunSummaries" | "upsertWorkflowRun">,
-    private readonly store: Pick<WorkflowStore, "getRunMetadata" | "runSummary" | "getBinding">,
+    private readonly store: Pick<WorkflowStore, "getRunMetadata" | "runSummary" | "getBinding">
+      & Partial<Pick<WorkflowStore, "completedPullRequestSupersededBy">>,
     private readonly detail: (id: string) => WorkflowRunDetail | null,
     private readonly enabled = () => featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID),
     private readonly now = Date.now,
@@ -184,11 +185,17 @@ export class WorkflowAttentionProjector {
     // Reuse a hard stop's offer between publications. Cleanup still needs its gate to
     // distinguish automatic retries from explicit requests when the threshold changes.
     const offerKey = previous?.need === "hard" ? previous.stopKey : undefined;
-    if (offerKey && run.phase !== WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE) {
+    if (offerKey && run.phase !== WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE && run.phase !== "inspector_pr_closed") {
       return workflowRunAttention(run, { ...ctx, offerKey });
     }
     const metadata = this.store.getRunMetadata(run.id);
     if (!metadata) return null;
+    if (
+      run.phase === "inspector_pr_closed"
+      && this.store.completedPullRequestSupersededBy?.(metadata)
+    ) {
+      return null;
+    }
     const verdict = workflowRunAttention(run, { ...ctx, gateState: metadata.gateState, offerKey });
     if (!verdict || offerKey) return verdict;
     const detail = this.detail(run.id);

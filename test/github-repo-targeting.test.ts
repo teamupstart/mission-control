@@ -104,7 +104,7 @@ const GH_CALLS: Readonly<Record<string, readonly GhCall[]>> = {
     { fn: "update", argv: '["api", "--method", "PUT", `repos/${pr.owner}/${pr.repo}/pulls/${pr.number}/update-branch`, "-f", `expected_head_sha=${head}`]', how: "explicit", why: "owner and name parsed from the PR URL" },
   ],
   "src/server/inspector/github.ts": [
-    { fn: "authenticatedLogin", argv: '["api", "user", "--jq", ".login"]', how: "none", why: "the token's own login" },
+    { fn: "authenticatedLoginResult", argv: '["api", "user", "--jq", ".login"]', how: "none", why: "the token's own login" },
     { fn: "fetchPr", argv: '["api", "graphql", "-f", `query=${PR_QUERY(includeCodeRabbitComments)}`, "-F", `owner=${owner}`, "-F", `name=${repo}`, "-F", `number=${number}`]', how: "explicit", why: "owner and name parsed from the PR URL" },
     { fn: "fetchReviewPage", argv: '["api", "graphql", "-f", `query=${REVIEW_PAGE_QUERY}`, "-F", `owner=${owner}`, "-F", `name=${repo}`, "-F", `number=${number}`, "-F", `before=${before}`]', how: "explicit", why: "owner and name parsed from the PR URL" },
     { fn: "fetchThreadPage", argv: '["api", "graphql", "-f", `query=${THREAD_PAGE_QUERY}`, "-F", `owner=${owner}`, "-F", `name=${repo}`, "-F", `number=${number}`, "-F", `after=${after}`]', how: "explicit", why: "owner and name parsed from the PR URL" },
@@ -194,21 +194,24 @@ const GH_CALLS: Readonly<Record<string, readonly GhCall[]>> = {
 
 /** Each `gh` binary the scanner cannot follow to a call, and why it runs nothing unclassified. */
 const GH_MENTIONS: Readonly<Record<string, readonly GhMention[]>> = {
+  "src/server/github/quota.ts": [
+    { fn: "credential", line: 'const dir = env.GH_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config"), "gh");', why: "the CLI configuration directory name, never an executable" },
+  ],
   "src/server/repo-setup/open-pr.ts": [
     { fn: "findPreviousSetupRun", line: "const listed = await execute(\"gh\", repoSetupPrListArgs(origin.repository), { cwd: repo.path, timeoutMs: options.timeoutMs ?? REPO_SETUP_LOOKUP_TIMEOUT_MS });", why: "the agent setup lookup's runner seam (a test's fake gh); `repoSetupPrListArgs` always carries `--repo github.com/<owner>/<name>` with origin's repository, read by `repoSetupGitHubOrigin`, and no gh call is made without one" },
   ],
   "src/server/repo-setup/guards.ts": [
-    { fn: "repoSetupPrIsDraft", line: "const result = await (deps.run ?? run)(\"gh\", [\"pr\", \"view\", url, \"--json\", \"isDraft\"], { cwd: checkout, timeoutMs: STAGE_TIMEOUT_MS });", why: "the setup Pull Request stage's runner seam; the adopted pull request's URL names the repository" },
+    { fn: "repoSetupPrIsDraft", line: "const result = await (deps.run ?? githubRunner(\"repo-setup\"))(\"gh\", [\"pr\", \"view\", url, \"--json\", \"isDraft\"], { cwd: checkout, timeoutMs: STAGE_TIMEOUT_MS });", why: "the setup Pull Request stage's runner seam; the adopted pull request's URL names the repository" },
     { fn: "mergedPullRequestCommits", line: "const result = await execute(\"gh\", [\"api\", \"--hostname\", \"github.com\", `repos/${repository}/commits/${oid}/pulls`], { cwd: checkout, timeoutMs: STAGE_TIMEOUT_MS });", why: "the default-branch check's runner seam; `api --hostname github.com` on `repos/<owner>/<name>/...` with origin's GitHub repository" },
   ],
   "src/shared/repo-setup.ts": [
     { fn: "repoSetupPrCheckCommand", line: "const argv = [\"gh\", ...repoSetupPrListArgs(repository), \"--jq\", repoSetupPrJqFilter(candidates)];", why: "the agent setup task's first-step command, written into turn one; `repoSetupPrListArgs` carries `--repo github.com/<owner>/<name>` with origin's repository" },
   ],
   "src/server/repo-clone/gh.ts": [
-    { fn: "runGh", line: "return spawnStreaming(ghBin(), args, { ...options, env: { ...GH_ENVIRONMENT, ...options.env } });", why: "the clone service's one gh runner: it adds only the github.com host and no-prompt environment, and every caller names its repository in `args` (`jobs.ts` and `resolve.ts`) or asks about the token alone (`viewer.ts`)" },
+    { fn: "runGh", line: "argv => spawnStreaming(ghBin(), argv, { ...options, env }),", why: "the clone service's one gh runner: it adds only the github.com host and no-prompt environment, and every caller names its repository in `args` (`jobs.ts` and `resolve.ts`) or asks about the token alone (`viewer.ts`)" },
   ],
   "src/main/updater.ts": [
-    { fn: "runGh", line: 'env: {...executable.env, GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_DEBUG: "", DEBUG: ""},', why: "the located gh's child environment, handed to the same `execFile` that runs it" },
+    { fn: "runGh", line: 'const env = { ...executable.env, GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_DEBUG: "", DEBUG: "" };', why: "the located gh's child environment, handed to the same `execFile` that runs it" },
     { fn: "latestRelease", line: "latestRelease: () => latestStableBinary(runGh, options.currentVersion()),", why: "hands `runGh` to `update-binary-release.ts`, whose every call is `api` on `repos/${BINARY_REPO}/...`" },
     { fn: "binaryForCommit", line: "binaryForCommit: (commit) => binaryForCommit(runGh, commit),", why: "hands `runGh` to `update-binary-release.ts`, whose every call is `api` on `repos/${BINARY_REPO}/...`" },
     { fn: "latestReadyAlpha", line: "latestReadyAlpha: (installedCommit, headCommit) => latestReadyAlpha(runGh, installedCommit, headCommit),", why: "hands `runGh` to `update-binary-release.ts`, whose every call is `api` on `repos/${BINARY_REPO}/...`" },
@@ -255,6 +258,7 @@ const GH_MENTIONS: Readonly<Record<string, readonly GhMention[]>> = {
 /** Calls whose first argument is the program they run. A `gh` binary there is a call site. */
 const RUNNERS = new Set([
   "run",
+  "runGitHub",
   "runner",
   "runCommand",
   "capture",
@@ -648,6 +652,13 @@ function ghSites(file: string, source: string, entries: readonly Entry[] = [GH_B
     if (ts.isIdentifier(argv)) {
       const owner = parameterOwner(at, argv.text);
       if (owner) {
+        // The quota tracker passes argument 1 to its runner, optionally appending
+        // --include. Keep following that argument to the original repository target.
+        if (ts.isArrowFunction(owner) && ts.isCallExpression(owner.parent)
+          && owner.parent.expression.getText(tree) === "gitHubQuota.execute"
+          && owner.parent.arguments[3] === owner && owner.parameters[0]?.name.getText(tree) === argv.text) {
+          return argvSite(owner.parent, 1);
+        }
         const wrapper = wrapperOf(owner, argv.text);
         return wrapper ? discover(wrapper) : unread(at);
       }

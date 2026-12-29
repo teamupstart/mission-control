@@ -30,6 +30,36 @@ function disco(over: Partial<DiscoveredSession>): DiscoveredSession {
 
 const PR = "https://github.com/o/r/pull/42";
 
+test("GitHub quota stops PR URL lookups until reset without advancing URL backoff", async t => {
+  const { pollAndReconcilePrs, PrUrlPollState } = await import("../src/server/pr.ts");
+  const { gitHubQuota } = await import("../src/server/github/quota.ts");
+  const registry = new Registry();
+  const state = new PrUrlPollState();
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  let lookups = 0;
+  const tick = () => pollAndReconcilePrs(registry, async () => null, async url => {
+    assert.equal(url, PR);
+    if (++lookups === 1) {
+      await gitHubQuota.execute("pr-poll", ["pr", "view", url], process.env,
+        async () => ({ code: 1, stdout: "", stderr: "gh: API rate limit already exceeded" }),
+        () => assert.fail("unexpected pre-existing pause"));
+    }
+    return "error";
+  }, state, now, async () => null, () => [PR]);
+
+  await tick();
+  assert.equal(lookups, 1);
+  assert.deepEqual(state.due([PR], now), [PR], "the new pause did not charge the URL");
+  now += 59_999;
+  await tick();
+  assert.equal(lookups, 1, "a known pause skips the lookup itself");
+  now++;
+  await tick();
+  assert.equal(lookups, 2);
+  assert.deepEqual(state.due([PR], now), [], "ordinary errors still back off");
+});
+
 function match(over: Partial<PrMatch> = {}): PrMatch {
   const result: PrMatch = {
     url: PR,

@@ -29,6 +29,7 @@ import { openLaunchFailureGroups, type LaunchFailureGroup } from "../launch-fail
 import {
   caseDismissed, CLEANUP_CARD_ITEM_ID, cleanupCaseKey, cleanupSnoozedUntil, type WorktreeCleanupAttentionState,
 } from "../worktree-automatic-cleanup.ts";
+import { systemAlertItemId, type SystemNotification } from "../system-notifications.ts";
 import { stateDisplay, type StateDisplay } from "./tone.ts";
 import { asQuestionAgent, pausedResidentSessionIds, stoppedOnQuestions } from "./questions.ts";
 import { inboxCategoryOn, type InboxCategories, type InboxCategory } from "./categories.ts";
@@ -254,6 +255,18 @@ export type AttentionItem =
     }
   | {
       /**
+       * An open alert Mission Control raised about itself (`system-notifications`): a background
+       * service that failed or needs the operator. One row per alert, counted as 1 in `total`
+       * until it is acknowledged or its service recovers. Claims no session, even once an agent
+       * is fixing it: that session has its own rows.
+       */
+      kind: "system_alert";
+      /** `system-alert:<notification id>` (`systemAlertItemId`), also the item id its snooze is stored under. */
+      id: string;
+      notification: SystemNotification;
+    }
+  | {
+      /**
        * A dispatch that did not start: one open launch-failure group (`openLaunchFailureGroups`),
        * under the `inbox-launch-failures` flag. Claims no session and is never in `total`: the
        * top bar already counts it as `did not start`, and an answer is not what it is owed.
@@ -314,8 +327,8 @@ export type AttentionItem =
  * so the fold builds its rows in whatever order it must and then sorts them by this.
  *
  * A later section is inserted at its fixed place, never appended by push order: Stuck goes
- * directly after Waiting on you, Did not start directly after Stuck finalizations, and Reports
- * after it as the final entry. Snoozed is not a fold kind: the inbox draws it after every fold section, so Reports
+ * directly after Waiting on you, System alerts directly after Worktree cleanup, Did not start
+ * directly after them, and Reports after it as the final entry. Snoozed is not a fold kind: the inbox draws it after every fold section, so Reports
  * always sits immediately before it.
  */
 export const INBOX_SECTION_ORDER = [
@@ -332,6 +345,7 @@ export const INBOX_SECTION_ORDER = [
   "session_context",
   "parked_finalization",
   "worktree_cleanup",
+  "system_alert",
   "launch_failure",
   "voice_replies",
   "agent_reports",
@@ -361,6 +375,7 @@ export const INBOX_CATEGORY_OF_KIND = {
   session_stuck: "stuck",
   session_blocked: "waitingOnYou",
   worktree_cleanup: "worktreeCleanup",
+  system_alert: "systemAlerts",
   voice_replies: "replies",
   agent_reports: "reports",
   session_reviews: null,
@@ -373,7 +388,16 @@ export const INBOX_CATEGORY_OF_KIND = {
 
 export type SnoozedWorkflowRow = Pick<WorkflowRunRow, "kind" | "id" | "session" | "run" | "attention"> & { until: number };
 
-export type SnoozedReminder = SnoozedStuckRow | SnoozedWorkflowRow;
+/**
+ * A system alert a "Remind me later" is holding back: listed on the Snoozed tab with its return
+ * time, never in `items` or `total`. The one reminder with no session behind it.
+ */
+export type SnoozedSystemAlertRow = Pick<Extract<AttentionItem, { kind: "system_alert" }>, "kind" | "id" | "notification"> & {
+  /** When the snooze ends, by the daemon's clock. */
+  until: number;
+};
+
+export type SnoozedReminder = SnoozedStuckRow | SnoozedWorkflowRow | SnoozedSystemAlertRow;
 
 export { workflowItemId, workflowSnoozeId };
 
@@ -422,6 +446,11 @@ export interface AttentionFold {
    */
   toRead: number;
   snoozedWorkflowRuns?: SnoozedWorkflowRow[];
+  /**
+   * The system alerts a snooze is holding back, soonest back first. Absent when there are none,
+   * which includes every fold with the System alerts category off.
+   */
+  snoozedSystemAlerts?: SnoozedSystemAlertRow[];
   /**
    * The Stuck rows a snooze is holding back, soonest back first. Present only on a fold built
    * with `inboxRules`, so every other fold is exactly the one it always was. Empty while the
@@ -526,6 +555,11 @@ export interface AttentionInput {
    */
   worktreeCleanupAttention?: WorktreeCleanupAttentionState;
   /**
+   * Mission Control's open system alerts. Optional, and absent means no System alerts section:
+   * the caller passes them only while `system-notifications` is on.
+   */
+  systemNotifications?: readonly SystemNotification[];
+  /**
    * The inbox categories the operator turned off (`InboxCategories`). A missing key, or no
    * record at all, means on. A category set to `false` leaves its rows out of the list, `total`
    * and `toRead`, without resolving, dismissing or reading anything. Agents' questions are not a
@@ -546,8 +580,9 @@ export interface AttentionInput {
   /**
    * Active Stuck snoozes by item id (`stuck:<sessionId>`), read under `inboxRules` only. A Stuck
    * row is held back while its stall's rule equals the snoozed `rule` and `now < until`; a stall
-   * under any other rule shows the row at once. Worktree cleanup dismissed for a period is held
-   * back here too (`cleanupSnoozedUntil`), with or without `inboxRules`.
+   * under any other rule shows the row at once. Worktree cleanup dismissed for a period
+   * (`cleanupSnoozedUntil`) and a snoozed system alert are held back here too, with or without
+   * `inboxRules`.
    */
   snoozes?: ReadonlyMap<string, { rule: string; until: number }>;
   /**
@@ -633,6 +668,10 @@ export function attentionDismissalKeys(item: AttentionItem): AttentionDismissalK
         .flatMap((issue) => [issue.id, issue.reason, issue.cleanable ? "1" : "0"]);
       return [{ itemId: item.id, occurrence: occurrenceOf(String(item.state.resurfaceRevision), ...sorted) }];
     }
+    case "system_alert":
+      // The inbox's own way out is Acknowledge, which the daemon records on the alert. The occurrence
+      // is the alert's revision, so a row dismissed by key returns when its problem changes.
+      return [{ itemId: item.id, occurrence: String(item.notification.occurrenceRevision) }];
     case "session_control_request":
       // The inbox is the only answer surface. Decline settles the waiting MCP call.
       return [];
@@ -1185,6 +1224,23 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     });
   }
 
+  // (8c) Mission Control's own open alerts, longest open first. A snooze moves one to the Snoozed
+  // tab whichever flags are on; the daemon drops that snooze when the alert's problem changes.
+  const snoozedSystemAlerts: SnoozedSystemAlertRow[] = [];
+  if (inboxCategoryOn(input.categories, "systemAlerts")) {
+    for (const notification of [...(input.systemNotifications ?? [])]
+      .sort((a, b) => a.firstSeenAt - b.firstSeenAt || (a.id < b.id ? -1 : 1))) {
+      const id = systemAlertItemId(notification.id);
+      const snooze = input.snoozes?.get(id);
+      if (snooze?.rule === "system-alert" && (input.now === undefined || input.now < snooze.until)) {
+        snoozedSystemAlerts.push({ kind: "system_alert", id, notification, until: snooze.until });
+      } else {
+        items.push({ kind: "system_alert", id, notification });
+      }
+    }
+    snoozedSystemAlerts.sort((a, b) => a.until - b.until || (a.id < b.id ? -1 : 1));
+  }
+
   // (9) Dispatches that did not start, oldest failure first like every other section.
   if (input.launchFailures) {
     for (const group of openLaunchFailureGroups(input.tasks ?? []).reverse()) {
@@ -1329,6 +1385,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   const extra = {
     ...(replyMembershipRevision !== undefined ? { replyMembershipRevision } : {}),
     ...(snoozedWorkflowRuns.length ? { snoozedWorkflowRuns } : {}),
+    ...(snoozedSystemAlerts.length ? { snoozedSystemAlerts } : {}),
   };
   if (!input.inboxRules) return { items: visible, total, toRead, ...extra };
   snoozedStuck.sort((a, b) => a.until - b.until || (a.id < b.id ? -1 : 1));

@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44994 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44928 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -503,48 +503,48 @@ These are the shipped defaults. Anyone can rebind any of them in Settings > Keyb
 
 |Key|Action|Where|What it does|
 |---|---|---|---|
-|\`c\`|Complete task|selected card|Mark the selected session's task done and close the session.|
+|\`c\`|Complete task|card|Mark the selected session's task done and close the session.|
 |\`⇧L\`|Condense or expand the Line|anywhere|Fold the pipeline strip to one row and give the space to the conversation, or unfold it to read each stage's sentence.|
-|\`⇧T\`|Continue in terminal|selected card|Hand the selected Agent SDK session to a terminal, continuing the same conversation.|
-|\`⇧⇥\`|Cycle permission mode|selected card|Cycle the selected Claude session's permission mode (Shift+Tab).|
-|\`d\`|Delete selected item|selected card|Use the current Delete button on the focused row or active surface.|
+|\`⇧T\`|Continue in terminal|card|Hand the selected Agent SDK session to a terminal, continuing the same conversation.|
+|\`⇧⇥\`|Cycle permission mode|card|Cycle the selected Claude session's permission mode (Shift+Tab).|
+|\`d\`|Delete selected item|card|Use the current Delete button on the focused row or active surface.|
 |\`+\`|Dispatch an agent|anywhere|Open the form to launch or queue a new agent.|
-|\`⌃G\`|Expand the message box|selected card|Open what you are writing in a full-size editor. ⌘Enter or ⌃Enter puts the result back in the send box without sending it.|
-|\`⇧O\`|Find a file|selected card|Search the selected session's checkout and open a file.|
-|\`⌘F\`|Find in conversation|selected card|Search the selected session's conversation, and step between matches.|
+|\`⌃G\`|Expand the message box|card|Open what you are writing in a full-size editor. ⌘Enter or ⌃Enter puts the result back in the send box without sending it.|
+|\`⇧O\`|Find a file|card|Search the selected session's checkout and open a file.|
+|\`⌘F\`|Find in conversation|card|Search the selected session's conversation, and step between matches.|
 |\`/\`|Focus filter|anywhere|Jump to the filter box to narrow the grid.|
-|\`p\`|Focus pane|selected card|Bring the selected session's terminal pane to the front.|
+|\`p\`|Focus pane|card|Bring the selected session's terminal pane to the front.|
 |\`[\`|Fold or unfold the session rail|anywhere|Fold the session list beside an open session down to a strip, giving its width to the conversation and terminal, or unfold it.|
-|\`⌃C\`|Interrupt turn|selected card|Stop what the selected session is doing now and drop its queued messages.|
-|\`k\`|Kill session|selected card|Request termination of the selected session.|
-|\`e\`|Open attention inbox|selected card|Open the inbox from the Board or a conversation, starting at the current conversation's question when available.|
-|\`a\`|Open Codex / Claude|selected card|Focus or reopen the selected session's Codex or Claude conversation.|
+|\`⌃C\`|Interrupt turn|card|Stop what the selected session is doing now and drop its queued messages.|
+|\`k\`|Kill session|card|Request termination of the selected session.|
+|\`e\`|Open attention inbox|card|Open the inbox from the Board or a conversation, starting at the current conversation's question when available.|
+|\`a\`|Open Codex / Claude|card|Focus or reopen the selected session's Codex or Claude conversation.|
 |\`⇧F10\`|Open context menu|anywhere|Show the actions for the focused item or text field.|
-|\`g\`|Open conversation|selected card|Show the selected session's conversation.|
+|\`g\`|Open conversation|card|Show the selected session's conversation.|
 |\`⇧C\`|Open Copilot|anywhere|Open or close the Copilot console, Mission Control's guide. Needs the \`copilot\` flag.|
-|\`⇧D\`|Open diff|selected card|Show the working diff for the selected session.|
-|\`⇧F\`|Open files|selected card|Open the file editor for the expanded or console session.|
+|\`⇧D\`|Open diff|card|Show the working diff for the selected session.|
+|\`⇧F\`|Open files|card|Open the file editor for the expanded or console session.|
 |\`f\`|Open Fleet|anywhere|Show the fleet of running sessions.|
-|\`l\`|Open in Files|selected card|Open the currently displayed diff file in the Files tab.|
+|\`l\`|Open in Files|card|Open the currently displayed diff file in the Files tab.|
 |\`i\`|Open Inbox|anywhere|Open or close the Inbox. In a conversation it opens on that session's first pending item. Needs the \`inbox-title-bar\` flag.|
 |\`w\`|Open Library|anywhere|Open the Library of workflows, Personas and actions.|
 |\`⇧A\`|Open Residents|anywhere|Author resident profiles and launch long-running agents from them.|
 |\`⇧S\`|Open Scouts|anywhere|Search finished investigations and the evidence they kept.|
-|\`⇧I\`|Open session intent|selected card|Show and edit the intent the selected session is judged against. Needs the \`editable-intent\` flag.|
-|\`⇧Y\`|Open session scouts|selected card|Show scout reports published by the selected session.|
-|\`y\`|Open session workflows|selected card|Show the selected session's workflow ladder.|
-|\`t\`|Open terminal|selected card|Open a terminal shell in the selected session's worktree.|
+|\`⇧I\`|Open session intent|card|Show and edit the intent the selected session is judged against. Needs the \`editable-intent\` flag.|
+|\`⇧Y\`|Open session scouts|card|Show scout reports published by the selected session.|
+|\`y\`|Open session workflows|card|Show the selected session's workflow ladder.|
+|\`t\`|Open terminal|card|Open a terminal shell in the selected session's worktree.|
 |\`⇧H\`|Open the Residents drawer or dock|anywhere|Show the live residents and the profiles you can launch: the drawer on the right edge, or the dock beside Foreman when residents live on the Board and Console.|
 |\`r\`|Open Workflow Runs|anywhere|Show live and finished workflow runs.|
-|\`⇧R\`|Rename selected item|selected card|Rename the selected session or archived scout (Shift+R).|
-|\`⌃R\`|Reset checkout|selected card|Reset the selected session's checkout to origin and clear its context.|
-|\`b\`|Return task to backlog|selected card|Stop the selected session's task and put it back in the backlog at the position it had.|
+|\`⇧R\`|Rename selected item|card|Rename the selected session or archived scout (Shift+R).|
+|\`⌃R\`|Reset checkout|card|Reset the selected session's checkout to origin and clear its context.|
+|\`b\`|Return task to backlog|card|Stop the selected session's task and put it back in the backlog at the position it had.|
 |\`]\`|Scouts full reader|anywhere|On Scouts, hide or show the report header. Needs the \`scout-reader-layout\` flag.|
 |\`⌘K\`|Search everything|anywhere|Open the palette over workflows, runs, ensembles, missions and settings.|
-|\`s\`|Send message|selected card|Compose and send a message to the selected session.|
+|\`s\`|Send message|card|Compose and send a message to the selected session.|
 |\`⇧P\`|Toggle Sitrep|anywhere|Open or close the sitrep.|
-|\`q\`|Toggle work queue|selected card|Show or hide the selected session's work queue.|
-|\`v\`|Toggle workflow details|selected card|Show or collapse the selected Board card's full workflow without opening its session detail.|
+|\`q\`|Toggle work queue|card|Show or hide the selected session's work queue.|
+|\`v\`|Toggle workflow details|card|Show or collapse the selected Board card's full workflow without opening its session detail.|
 
 ## Voice commands
 
@@ -1472,7 +1472,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`setup-tours\`|Guided tours in Setup|default-on|Move Help & tours from the Settings sidebar to an illustrated Guided tours tab in Setup.|
 |\`shaper-sign-in\`|Shaper sign-in|preview|Sign a remote shaper in to an OAuth-protected server from Settings > Task shaping.|
 |\`storage-ledger\`|Storage usage ledger|default-on|Restore the last known storage usage and full-check schedule after restarting.|
-|\`system-notifications\`|System alerts|preview|Daemon errors.|
+|\`system-notifications\`|System alerts|preview|Daemon errors, including failed database backups.|
 |\`task-shaping\`|Task shaping|preview|Call registered shapers at dispatch and add the context they return to a worker's first prompt. Register and dry-run them in Settings > Task shaping.|
 |\`task-source-sync-review\`|Task source sync review|preview|Resolve reviews in bulk.|
 |\`trusted-folders\`|Trusted folders|default-on|Trust a whole folder such as ~/code: every repository inside it, at any depth, gets Foreman, Workflows and GitHub Inspector. Never YOLO merges.|
@@ -1913,4 +1913,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "513ea16ec1632ae2104bc2f26a61f7beba31607f44d3fd8d720d1229e8b0c7bd";
+export const COPILOT_DIGEST_HASH = "48efd8a57af471f7fbaae942d480a144cdd4af31d49a002e10fee57b364e9c28";

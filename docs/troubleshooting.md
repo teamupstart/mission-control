@@ -541,7 +541,10 @@ not commit.
   margin is 10% of the database's size or 64 MiB, whichever is larger. The message gives the space
   needed and available. Free up that much, then install the update again. The previous version and
   your data are unchanged. If the startup screen says this instead, free the space and leave the
-  app open: it continues on its own.
+  app open: it continues on its own. After rolling back, the restarted daemon also raises a
+  **Database backup** alert under **System alerts** in the Attention Inbox (while
+  `system-notifications` is on) with **Fix with agent**, **Open backup settings**, **Retry**, and
+  **Acknowledge**; scheduled backup failures raise the same kind of alert automatically.
 - **The outcome says Mission Control could not reopen it automatically.** The previous version
   was restored and verified; only the reopen failed. Open Mission Control from Finder or the Dock.
 - **The update error says LaunchServices still lists an old instance that is still running (pid

@@ -5,6 +5,7 @@ import type { Page, Route } from "@playwright/test";
 import type { WorktreeInventory } from "../../src/shared/worktrees.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 /**
@@ -393,7 +394,8 @@ test("kept ignored files go when their hold ends, and older copies wait for the 
   await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
   const group = dashboard.getByRole("region", { name: "Automatic cleanup" });
   const mode = group.getByLabel("Mode");
-  const status = group.getByRole("status");
+  // The ignored-file section below it has status lines of its own.
+  const status = group.getByRole("status").first();
   const waiting = group.getByRole("list", { name: "Skipped by the last sweep" }).getByRole("listitem")
     .filter({ hasText: "you must approve the list before the first purge" });
   const purged = (count: number) => group.getByText(new RegExp(`\\b${count} purged from holding`));
@@ -445,4 +447,156 @@ test("kept ignored files go when their hold ends, and older copies wait for the 
   expect((await flag(false)).ok()).toBe(true);
   expect((await dashboard.request.get(listUrl)).status()).toBe(404);
   expect(existsSync(recent)).toBe(true);
+});
+
+/** `count` overdue copies from before manifests, oldest first, as a removal once left them. */
+function seedLegacyCopies(home: string, count: number, from = 0): string[] {
+  return Array.from({ length: count }, (_, offset) => {
+    const index = String(from + offset).padStart(2, "0");
+    const createdAt = Date.now() - 10 * 86_400_000 + (from + offset) * 60_000;
+    const path = join(home, "worktree-ignored-evidence", `finished-${index}`, `${createdAt}-00000000-0000-0000-0000-0000000000${index}`);
+    mkdirSync(path, { recursive: true });
+    writeFileSync(join(path, "output.log"), `evidence ${index}\n`);
+    return path;
+  });
+}
+
+/** A checkout still in the holding area, and the overdue copy that has to stay with it. */
+function seedRestorableCompanion(home: string): string {
+  const heldAt = Date.now() - 3_600_000;
+  const id = `${heldAt}-b0000001`;
+  const originalPath = join(home, "worktrees", "companion");
+  mkdirSync(join(home, "worktree-holding", id, "content"), { recursive: true });
+  writeFileSync(join(home, "worktree-holding", id, "content", "notes.md"), "restorable\n");
+  writeFileSync(join(home, "worktree-holding", id, "manifest.json"), JSON.stringify({
+    version: 1, id, kind: "folder", class: "leftover", originalPath, source: originalPath, repoRoot: null,
+    heldAt, purgeAt: heldAt + 3 * 86_400_000, bytes: 4096, state: "held",
+  }));
+  const copy = join(home, "worktree-ignored-evidence", "companion", `${Date.now() - 11 * 86_400_000}-00000000-0000-0000-0000-0000000000ff`);
+  mkdirSync(copy, { recursive: true });
+  writeFileSync(join(copy, "output.log"), "companion\n");
+  return copy;
+}
+
+test("legacy ignored-file copies wait for an approval of the whole reviewed list, then drain around a restorable worktree", async ({ dashboard, daemon }) => {
+  test.setTimeout(6 * 60_000);
+  const legacy = seedLegacyCopies(daemon.home, 52);
+  const companion = seedRestorableCompanion(daemon.home);
+  const left = () => legacy.filter(existsSync).length;
+  await setFeatureFlag(daemon.baseURL, "automatic-worktree-cleanup", true);
+
+  await dashboard.setViewportSize({ width: 1280, height: 1000 });
+  await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
+  const group = dashboard.getByRole("region", { name: "Automatic cleanup" });
+  await expect(group.getByLabel("Mode")).toHaveValue("on");
+  const evidence = dashboard.getByRole("region", { name: "Ignored files from removed worktrees" });
+  await expect(evidence).toHaveCount(0);
+
+  // Turned on while the page is open, the listing arrives without a reload.
+  await setFeatureFlag(daemon.baseURL, "worktree-evidence-cleanup", true);
+  await expect(evidence.getByText(/53 copies kept .* 1 protected while the worktree can still be restored/)).toBeVisible();
+  await expect(evidence.getByText(/52 copies due now, waiting for your approval\./)).toBeVisible();
+
+  // On, a sweep deletes none of them before the approval.
+  const sweep = async () => {
+    const sweeps = async () => ((await (await dashboard.request.get(`${daemon.baseURL}/api/worktrees`)).json()) as WorktreeInventory).automaticCleanup!;
+    const before = (await sweeps()).last?.finishedAt ?? 0;
+    await group.getByRole("button", { name: "Run now" }).click();
+    await expect.poll(async () => (await sweeps()).last?.finishedAt ?? 0, { timeout: SWEEP_MS }).toBeGreaterThan(before);
+  };
+  await sweep();
+  expect(left()).toBe(52);
+  expect(existsSync(companion)).toBe(true);
+
+  // Every copy has to be on screen before the approval is offered.
+  const list = evidence.getByRole("list", { name: "Ignored-file copies due for deletion" });
+  const approve = evidence.getByRole("button", { name: "Approve legacy drain" });
+  await expect(list.getByRole("listitem")).toHaveCount(50);
+  await expect(list.getByRole("listitem").first()).toContainText("finished-00");
+  await expect(evidence.getByText("Showing 50 of 52, oldest first.")).toBeVisible();
+  await expect(approve).toBeDisabled();
+  await shootAround(dashboard, approve, "06-legacy-first-page");
+  await evidence.getByRole("button", { name: "Show more" }).click();
+  await expect(list.getByRole("listitem")).toHaveCount(52);
+  await expect(list.getByRole("listitem").last()).toContainText("finished-51");
+  await expect(list).not.toContainText("companion");
+  await expect(evidence.getByRole("button", { name: "Show more" })).toHaveCount(0);
+  await expect(evidence.getByText(/52 legacy copies \(\d+ KiB\) were made before copies expired by themselves/)).toBeVisible();
+  await expect(approve).toBeEnabled();
+  await shootAround(dashboard, approve, "07-legacy-reviewed");
+
+  // A copy that arrived since is not covered: the daemon refuses, and the list starts over.
+  legacy.push(...seedLegacyCopies(daemon.home, 1, 52));
+  await approve.click();
+  await expect(evidence.getByRole("alert")).toHaveText("The list changed before it was approved, so nothing was approved or deleted. Review the current list again.");
+  await expect(evidence.getByText("Showing 50 of 53, oldest first.")).toBeVisible();
+  await expect(approve).toBeDisabled();
+  expect(left()).toBe(53);
+  await shootAround(dashboard, evidence.getByRole("alert"), "08-legacy-list-changed");
+
+  await evidence.getByRole("button", { name: "Show more" }).click();
+  await expect(list.getByRole("listitem")).toHaveCount(53);
+  await approve.click();
+  await expect(evidence.getByText(/Approved\. 53 legacy copies .* will be deleted at the next sweep/)).toBeVisible();
+  await expect(evidence.getByRole("alert")).toHaveCount(0);
+  await expect(approve).toHaveCount(0);
+  expect(left()).toBe(53);
+  await shootAround(dashboard, evidence.getByText(/^Approved\./), "09-legacy-approved");
+
+  await sweep();
+  expect(left()).toBe(0);
+  expect(readFileSync(join(companion, "output.log"), "utf8")).toBe("companion\n");
+  await expect(list).toHaveCount(0);
+  await expect(evidence.getByText(/1 copy kept .* 1 protected while the worktree can still be restored/)).toBeVisible();
+  await shootAround(dashboard, evidence, "10-legacy-drained");
+
+  await setFeatureFlag(daemon.baseURL, "worktree-evidence-cleanup", false);
+  await expect(evidence).toHaveCount(0);
+  await expect(group).toBeVisible();
+  expect((await dashboard.request.get(`${daemon.baseURL}/api/worktrees/automatic-cleanup/ignored-evidence`)).status()).toBe(404);
+});
+
+test("the split view's Cleanup tab lists and approves the same copies, reached from Storage", async ({ dashboard, daemon }) => {
+  test.setTimeout(4 * 60_000);
+  const legacy = seedLegacyCopies(daemon.home, 51);
+  for (const id of ["automatic-worktree-cleanup", "worktree-evidence-cleanup", "worktrees-split-view"]) await setFeatureFlag(daemon.baseURL, id, true);
+  expect((await dashboard.request.put(`${daemon.baseURL}/api/worktrees/config`, { data: { automaticCleanup: { mode: "dry-run" } } })).ok()).toBe(true);
+
+  await dashboard.setViewportSize({ width: 1280, height: 1000 });
+  await dashboard.goto(`${daemon.baseURL}/#/settings/storage`);
+  await dashboard.getByRole("button", { name: /Measure (now|again)/ }).click();
+  const removed = dashboard.getByRole("row").filter({ has: dashboard.getByRole("rowheader", { name: "Removed worktrees" }) });
+  await expect(removed).toContainText("51 due in Dry run");
+  await expect(removed).toContainText("51 awaiting approval");
+  await removed.getByRole("button", { name: "Open Removed worktrees" }).click();
+  await expect(dashboard.getByRole("tab", { name: /^Cleanup/ })).toHaveAttribute("aria-selected", "true");
+
+  const evidence = dashboard.getByRole("region", { name: "Ignored files from removed worktrees" });
+  await expect(evidence.getByText(/51 copies due now\. Preview only deletes nothing\./)).toBeVisible();
+  const list = evidence.getByRole("list", { name: "Ignored-file copies due for deletion" });
+  const approve = evidence.getByRole("button", { name: "Approve legacy drain" });
+  await expect(list.getByRole("listitem")).toHaveCount(50);
+  await expect(approve).toBeDisabled();
+
+  // Sizes arrive after the list and refresh it, which would also ask again for a page that failed.
+  await expect(list).not.toContainText("Size not measured");
+  // A page that cannot be read keeps the approval back, and can be asked for again.
+  await dashboard.route("**/api/worktrees/automatic-cleanup/ignored-evidence?**", (route) => route.abort(), { times: 1 });
+  await evidence.getByRole("button", { name: "Show more" }).click();
+  await expect(evidence.getByText("More copies could not be loaded.")).toBeVisible();
+  await expect(approve).toBeDisabled();
+  await evidence.getByRole("button", { name: "Try again" }).click();
+  await expect(list.getByRole("listitem")).toHaveCount(51);
+  await expect(approve).toBeEnabled();
+  await shootAround(dashboard, approve, "11-split-reviewed");
+  await approve.click();
+  await expect(evidence.getByText(/Approved\. 51 legacy copies/)).toBeVisible();
+
+  // Approved or not, a preview deletes nothing.
+  await dashboard.getByRole("button", { name: "Preview now" }).click();
+  await expect(dashboard.getByText(/Last preview/)).toBeVisible({ timeout: SWEEP_MS });
+  expect(legacy.every(existsSync)).toBe(true);
+  expect((await dashboard.request.put(`${daemon.baseURL}/api/ui/config`, { data: { skin: "daylight" } })).ok()).toBe(true);
+  await expect(dashboard.locator("html")).toHaveAttribute("data-skin", "daylight");
+  await shootAround(dashboard, evidence.getByText(/^Approved\./), "12-split-approved-daylight");
 });

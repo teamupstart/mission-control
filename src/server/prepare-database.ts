@@ -9,6 +9,7 @@
 // It is the new build's own code because only that build knows its schema version. It answers with
 // one JSON line; anything else is a crash, and the caller decides what that means.
 import { databaseSpaceSentence } from "@shared/database-space.ts";
+import { recordPreMigrationBackupFailureNotification } from "./database-backups/notifications.ts";
 import { backupSpaceShortage } from "./database-backups/space.ts";
 import { checkDatabaseUpgrade, prepareDatabaseUpgrade } from "./database-upgrade.ts";
 import { holdStateLock } from "./state-ownership.ts";
@@ -17,10 +18,21 @@ function answer(value: { result: "ready" | "refused"; message?: string }): void 
   process.stdout.write(`${JSON.stringify({ missionDatabasePreparation: 1, ...value })}\n`);
 }
 
+const isPrepare = process.argv.includes("--prepare");
 try {
-  if (process.argv.includes("--prepare")) {
+  if (isPrepare) {
     const release = holdStateLock();
-    try { prepareDatabaseUpgrade(); } finally { release(); }
+    try {
+      prepareDatabaseUpgrade();
+    } catch (error) {
+      // `--check` is strictly read-only while the current daemon is still open, and a failure
+      // acquiring the state lock is a lock conflict rather than a backup failure. Record only
+      // errors from the backup work itself so the rolled-back daemon notifies the inbox on boot.
+      recordPreMigrationBackupFailureNotification(error, { stage: "prepare-upgrade" });
+      throw error;
+    } finally {
+      release();
+    }
   } else {
     checkDatabaseUpgrade();
   }

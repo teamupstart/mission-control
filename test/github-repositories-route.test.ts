@@ -70,6 +70,9 @@ let clock = T0;
 
 beforeEach(() => {
   applyFeatureFlagIntent({ kind: "flag", id: REPOSITORY_CLONE_FLAG_ID, enabled: true });
+  process.env.GH_CONFIG_DIR = join(root, "normal");
+  delete process.env.GH_TOKEN;
+  delete process.env.GITHUB_TOKEN;
   for (const key of ENV_KEYS) delete process.env[key];
   process.env.FAKE_GH_REPOS = "ada/tool:private acme/widgets:fork acme/api:archived acme/docs";
   process.env.FAKE_GH_ORGS = "acme";
@@ -355,6 +358,7 @@ test("under 50 requests remaining the group pauses until the reset, and calls re
 
 test("a refusal that names a rate limit pauses the group instead of failing it", async () => {
   process.env.FAKE_GH_RATE_LIMITED = "1";
+  process.env.GH_CONFIG_DIR = join(root, "limited");
   const refused = await request("/api/github/repositories?q=widgets");
   assert.equal(refused.status, 200);
   const body = (await refused.json()) as GitHubRepositoriesView;

@@ -570,7 +570,7 @@ test("every class the inbox renders has a rule in the stylesheet", () => {
 
 test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they are derived in", () => {
   // R24: Decisions, Questions from agents, Workflow library approvals, Workflow runs, Session control requests, Parked on a menu, Pipeline lifecycle, Pipeline halts,
-  // Waiting on you, Stuck, Did not fit, Stuck finalizations, Did not start, Replies, Reports.
+  // Waiting on you, Stuck, Did not fit, Stuck finalizations, Worktree cleanup, System alerts, Did not start, Replies, Reports.
   assert.deepEqual([...INBOX_SECTION_ORDER], [
     "ensemble_decision",
     "session_reviews",
@@ -585,6 +585,7 @@ test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they ar
     "session_context",
     "parked_finalization",
     "worktree_cleanup",
+    "system_alert",
     "launch_failure",
     "voice_replies",
     "agent_reports",
@@ -658,6 +659,12 @@ test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they ar
       }],
       pendingQuestion: null, qaHistory: [], savedSelectedIds: null, resurfaceRevision: 0, lastSweepAt: 1,
     },
+    systemNotifications: [{
+      id: "backup:scheduled", source: "backup", key: "scheduled", sourceLabel: "Backup", title: "Backup failed",
+      summary: "Not writable.", details: null, fingerprint: "EACCES", occurrenceRevision: 1, occurrenceCount: 1,
+      firstSeenAt: 1, lastSeenAt: 1, settingsLink: null, canFix: true, canRetry: false, remediationTaskId: null,
+      remediationSessionId: null,
+    }],
   });
   assert.deepEqual(result.items.map((item) => item.kind), [...INBOX_SECTION_ORDER]);
 });
@@ -841,13 +848,14 @@ test("a report claims no session: an amber session with a report is still Waitin
   assert.equal(result.toRead, 1);
 });
 
-test("agent_reports is the final fold kind, after Replies, Did not start, and Worktree cleanup, which follows parked_finalization", () => {
+test("agent_reports is the final fold kind, after Replies, Did not start, System alerts, and Worktree cleanup, which follows parked_finalization", () => {
   const order: readonly string[] = INBOX_SECTION_ORDER;
   assert.equal(order.at(-1), "agent_reports");
   // Replies sit directly before Reports: both are something to read.
   assert.equal(order[order.indexOf("agent_reports") - 1], "voice_replies");
   assert.equal(order[order.indexOf("voice_replies") - 1], "launch_failure");
-  assert.equal(order[order.indexOf("launch_failure") - 1], "worktree_cleanup");
+  assert.equal(order[order.indexOf("launch_failure") - 1], "system_alert");
+  assert.equal(order[order.indexOf("system_alert") - 1], "worktree_cleanup");
   assert.equal(order[order.indexOf("worktree_cleanup") - 1], "parked_finalization");
   // Whether or not a later phase's `session_stuck` is present, nothing follows Reports in the
   // fold, so the inbox's own Snoozed heading is always the next one.

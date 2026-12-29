@@ -3723,12 +3723,12 @@ export type InspectorPrState = (typeof INSPECTOR_PR_STATES)[number];
  *
  * `push-fixable` is a failure that is a property of the head itself, so pushing is the
  * remedy and the only one - a diff too large to hold in memory is declined until the
- * author shrinks it. `empty-response` is a potentially transient turn with no answer:
- * it has a shorter ceiling and a changed prompt may help. `persistent` is everything else: `gh` refused us, the model could
- * not answer in time for a diff nobody has meaningfully changed. Pushing buys nothing
- * there, so those are the failures the push-escape is capped on.
+ * author shrinks it. `empty-response` has a shorter ceiling because a changed prompt
+ * may help. `transient` delays a GitHub retry without incrementing the count.
+ * `persistent` covers other failures, such as denied access or a model timeout.
+ * Only a limited number of pushes can end a persistent wait early.
  */
-export const INSPECTOR_FAIL_KINDS = ["push-fixable", "persistent", "empty-response"] as const;
+export const INSPECTOR_FAIL_KINDS = ["push-fixable", "persistent", "empty-response", "transient"] as const;
 export type InspectorFailKind = (typeof INSPECTOR_FAIL_KINDS)[number];
 
 export const INSPECTOR_SEVERITIES = ["blocker", "major", "minor", "nit"] as const;
@@ -4122,6 +4122,8 @@ export interface InspectionUpdated {
   observedState: "OPEN" | "CLOSED" | "MERGED" | null;
   observedAt: number;
   ledger: InspectorInspection;
+  /** True when the live GitHub read observed CHANGES_REQUESTED, unresolved threads, or incomplete thread pagination. */
+  reviewHold?: boolean;
 }
 
 /**
@@ -4793,7 +4795,11 @@ export type ServerEvent =
    */
   | { type: "settings_status"; status: SettingsStatus }
   /** Content travels with the event so all windows resolve gates without a second fetch. */
-  | { type: "feature_flags"; config: FeatureFlagsConfig; whatsNew?: WhatsNewCard[] }
+  | {
+      type: "feature_flags"; config: FeatureFlagsConfig; whatsNew?: WhatsNewCard[];
+      /** The alerts already open, sent when `system-notifications` turns on so none reads as new. */
+      systemNotifications?: import("./system-notifications.ts").SystemNotification[];
+    }
   | { type: "whats_new_seen"; id: string }
   /**
    * Task shaping's config view (`shapingConfigView`), sent only while the `task-shaping` flag is

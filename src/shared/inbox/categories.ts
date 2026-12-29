@@ -12,6 +12,7 @@ export const INBOX_CATEGORIES = [
   "stuck",
   "waitingOnYou",
   "worktreeCleanup",
+  "systemAlerts",
   "replies",
   "reports",
   "workflowRuns",

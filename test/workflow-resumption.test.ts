@@ -252,6 +252,7 @@ function harness(
   cwd = "/repo",
   parkedReminderMs?: number,
   sourceBase?: string,
+  readBase?: () => Promise<void>,
 ): Harness {
   const registry = new Registry();
   registry.applyDiscovery([discovered({
@@ -306,6 +307,7 @@ function harness(
       };
     },
     readContextRaw: async (_registry, binding, _feedback, _anchors, frozenIntent) => {
+      await readBase?.();
       const raw = {
         // The run's frozen intent when it has one, as the real read does, so a round is judged
         // against the intent its run holds (an applied one included).
@@ -424,14 +426,14 @@ async function personaFeedbackRun(
   resumptionIntervalMs?: number,
   initialProbe?: Partial<Probe>,
   cwd = "/repo",
-  over?: { maxRepairRounds?: number; parkedReminderMs?: number },
+  over?: { maxRepairRounds?: number; parkedReminderMs?: number; readBase?: () => Promise<void> },
 ): Promise<Harness & { runId: string; bindingId: string; agentSessionId: string; paneId: string }> {
   seedVersion(versionId, PERSONA_GRAPH, { kind: "none" }, {
     triggerMode: "manual",
     deliveryMode: "live",
     maxRepairRounds: over?.maxRepairRounds ?? 5,
   }, resumptionPolicy);
-  const h = harness(sessionId, resumptionIntervalMs, cwd, over?.parkedReminderMs);
+  const h = harness(sessionId, resumptionIntervalMs, cwd, over?.parkedReminderMs, undefined, over?.readBase);
   Object.assign(h.probe, initialProbe);
   const paneId = `%${sessionId.length}`;
   const agentSessionId = `agent-${sessionId}`;
@@ -803,6 +805,34 @@ test("auto: a parked persona_feedback round resumes itself once the agent settle
     true,
   );
   await h.manager.stop();
+});
+
+test("automatic capture releases the resumption sweep during a GitHub quota wait", async t => {
+  const { StackDiffBaseError } = await import("../src/server/stacking/diff-base.ts");
+  let reads = 0;
+  const id = "auto-quota";
+  const h = await personaFeedbackRun(id, "v-auto-quota", "auto", undefined, undefined, "/repo", {
+    readBase: async () => {
+      if (++reads === 2) throw new StackDiffBaseError("rate limit", {
+        kind: "primary", retryAt: Date.now() + 1_000, skipped: false,
+      });
+    },
+  });
+  t.after(() => h.manager.stop());
+  h.head.sha = "head-2";
+  reportIdle(h, id, h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  const child = h.store.latestSubmission(h.runId)!;
+  assert.equal(child.round, 2);
+  assert.equal(child.status, "capturing", "the sweep must finish before the retry");
+  const pages = t.mock.method(h.store, "resumptionCandidatePages");
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(pages.mock.callCount(), 1, "another sweep can process candidates during the wait");
+  assert.equal(reads, 2);
+  await h.manager.settleBackgroundWork();
+  assert.equal(reads, 3);
+  assert.notEqual(h.store.getSubmission(child.id)?.status, "capturing");
+  assert.equal(h.store.listEvents(h.runId).some(event => event.kind === "capture_error"), false);
 });
 
 test("auto: a changed tree after reattachment waits for explicit fresh review", async t => {
@@ -4038,4 +4068,82 @@ test("the streak survives writes that keep the run parked, and ends with any wri
   h.store.setRunState(h.runId, "blocked", "capture_interrupted", { error: "interrupted" });
   assert.equal(h.store.resumptionFailureStreak(h.runId)?.kind, "evidence_readiness_resumption_failed");
   await h.manager.stop();
+});
+
+for (const scenario of ["reset", "network", "branch transport", "persistent"] as const) test(
+  `GitHub quota during stacked capture: ${scenario === "persistent" ? "a known pause costs no attempt, then three refusals block" : scenario + " waits and recovers in the same submission"}`,
+  async t => {
+  const persist = scenario === "persistent";
+  const { resolveStackDiffBase } = await import("../src/server/stacking/diff-base.ts");
+  const { seedGitRepo } = await import("./helpers/git-fixture.ts");
+  const { mkTask } = await import("./helpers/session-fixture.ts");
+  const { readFileSync } = await import("node:fs");
+  const cwd = realpathSync(tempDir("stack-capture-"));
+  // The real branch probe fetches and checks the tip against a local origin.
+  const sha = seedGitRepo(cwd, { branch: "parent", config: {
+    "remote.origin.url": ".", "remote.origin.uploadpack": "./serve-parent",
+  } });
+  writeFileSync(join(cwd, "serve-parent"), `#!/bin/sh
+if [ ${scenario === "branch transport" ? 1 : 0} = 1 ] && [ ! -f interrupted ]; then
+  touch interrupted
+  echo 'fatal: Connection reset by peer' >&2
+  exit 128
+fi
+exec git upload-pack "$@"
+`, { mode: 0o755 });
+  const previous = process.env.MISSION_GH_BIN;
+  t.after(() => {
+    if (previous === undefined) delete process.env.MISSION_GH_BIN;
+    else process.env.MISSION_GH_BIN = previous;
+  });
+  process.env.MISSION_GH_BIN = join(cwd, "fake-gh");
+  writeFileSync(process.env.MISSION_GH_BIN, `#!/bin/sh
+echo called >> calls
+if [ ${persist ? 1 : 0} = 1 ] || [ "$(wc -l < calls)" -lt ${scenario === "branch transport" ? 1 : 2} ]; then
+  if [ ${scenario === "network" ? 1 : 0} = 1 ]; then
+    echo 'gh: TLS handshake timeout' >&2
+    exit 1
+  fi
+  printf 'HTTP/2.0 429 Too Many Requests\\nRetry-After: 1\\n\\n'
+  echo 'gh: API rate limit already exceeded (HTTP 429)' >&2
+  exit 1
+fi
+echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","headRefOid":"abc","isDraft":false,"headRefName":"parent"}}}}'
+`, { mode: 0o755 });
+  const sessionId = "stack-quota-" + scenario;
+  const workflowVersionId = "v-" + sessionId;
+  seedVersion(workflowVersionId, PERSONA_GRAPH, { kind: "none" }, {
+    triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 5,
+  }, "manual");
+  const task = mkTask({ repoRoot: cwd, stackParentTaskId: "parent", stackBaseBranch: "parent",
+    stackPrUrl: "https://github.com/acme/repo/pull/77" });
+  const h = harness(sessionId, undefined, cwd, undefined, undefined, async () => {
+    const base = await resolveStackDiffBase({ taskForSession: () => task, workEpisodeForSession: () => null },
+      { id: sessionId, cwd }, cwd);
+    assert.equal(base?.branch, "parent");
+    assert.equal(base.sha, sha);
+  });
+  t.after(() => h.manager.stop());
+  const binding = h.manager.createBinding({ workflowVersionId, sessionId });
+  assert.ok(binding.ok);
+  if (persist) {
+    const { gitHubQuota } = await import("../src/server/github/quota.ts");
+    const rateLimit = { code: 1, stderr: "HTTP 429", stdout: "HTTP/2.0 429 Too Many Requests\nRetry-After: 1\n\n" };
+    await gitHubQuota.execute("cost", ["api", "graphql"], process.env, async () => rateLimit, () => assert.fail("unexpected pause"));
+  }
+  const start = Date.now();
+  const result = await h.manager.submit(binding.value.id, { requestId: "first" });
+  const run = h.store.latestRunForBinding(binding.value.id)!;
+  assert.equal(readFileSync(join(cwd, "calls"), "utf8").trim().split("\n").length, persist ? 3 : 2);
+  assert.ok(Date.now() - start >= (scenario === "network" || scenario === "branch transport" ? 5000 : 1000));
+  assert.equal(result.ok, !persist, JSON.stringify(result));
+  assert.equal(h.store.listEvents(run.id).filter(e => e.kind === "capture_error").length, persist ? 1 : 0);
+  if (persist) {
+    assert.equal(run.currentPhase, "capture_error");
+    const { runRefusedSentence } = await import("../src/web/workflows/run-model.ts");
+    assert.match(runRefusedSentence(h.store.runDetail(run.id)!) ?? "", /3 attempts.*rate limit/i);
+  } else {
+    assert.notEqual(run.status, "blocked");
+    assert.equal(h.store.latestSubmission(run.id)?.round, 1);
+  }
 });

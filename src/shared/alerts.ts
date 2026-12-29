@@ -29,6 +29,7 @@ import { workflowOwnsNextMove, type Stall } from "./stall.ts";
 import type { WorkflowRunRepeatOffender, WorkflowRunSummary } from "./workflow.ts";
 import { liveWorkflowAttention, type WorkflowAttention } from "./workflow-attention.ts";
 import type { WorkflowAlerts } from "./protocol.ts";
+import { systemAlertItemId, type SystemNotification } from "./system-notifications.ts";
 import { blockedPhaseClause } from "./workflow-lifecycle.ts";
 import { ensembleIsTerminal, type EnsembleSummary } from "./ensemble.ts";
 import {
@@ -67,6 +68,11 @@ export type AlertKind =
    */
   | "report"
   /**
+   * Mission Control raised an alert about itself (`system-notifications`), or one it already
+   * raised now reports a different problem. Repeats of the same problem say nothing new.
+   */
+  | "system-alert"
+  /**
    * An achievement unlocked while away. Never raised by `detectAlerts` and never delivered: the
    * daemon folds one per unlock into the open away window, only so the away card's summary
    * counts it. The return digest reads achievements from their own store.
@@ -75,17 +81,19 @@ export type AlertKind =
 export type AlertSeverity = "attention" | "info";
 
 /**
- * Which "What notifies you" switch an alert answers to. Only these four kinds of
+ * Which "What notifies you" switch an alert answers to. Only these kinds of
  * item have a switch; an alert without a class is delivered exactly as `deliverable` decides.
  */
-export type AlertNotifyClass = "blocking-question" | "filed-question" | "report" | "stuck";
+export type AlertNotifyClass = "blocking-question" | "filed-question" | "report" | "stuck" | "system-alert";
 
-/** The four notify switches, as `ui.alerts.notify` stores them. */
+/** The notify switches, as `ui.alerts.notify` stores them. */
 export interface NotifySwitches {
   blockingQuestions: boolean;
   filedQuestions: boolean;
   reports: boolean;
   stuck: boolean;
+  /** Opt in: the one switch that ships off. */
+  systemAlerts: boolean;
 }
 
 const SWITCH_FOR: Record<AlertNotifyClass, keyof NotifySwitches> = {
@@ -93,6 +101,7 @@ const SWITCH_FOR: Record<AlertNotifyClass, keyof NotifySwitches> = {
   "filed-question": "filedQuestions",
   report: "reports",
   stuck: "stuck",
+  "system-alert": "systemAlerts",
 };
 
 export interface Alert {
@@ -114,6 +123,8 @@ export interface Alert {
   notify?: AlertNotifyClass;
   /** The report a `kind === "report"` alert announces, which its notification opens. */
   reportId?: string;
+  /** The alert a `kind === "system-alert"` alert announces, which its notification opens in the inbox. */
+  systemNotificationId?: string;
   /**
    * The display name a `kind === "report"` alert was raised under, the one the report stored when
    * it was posted. The Away digest names who posted from it.
@@ -181,6 +192,12 @@ export interface AlertScope {
    * posted after the previous scope's `takenAt`, so nothing already waiting is announced.
    */
   reports?: readonly ReportItem[];
+  /**
+   * Mission Control's open system alerts. Absent while `system-notifications` is off, exactly as
+   * for `stalls`: the first scope that has them is the baseline, so turning the flag on announces
+   * nothing that was already open.
+   */
+  systemNotifications?: readonly SystemNotification[];
   /**
    * When this scope was read. A report can be posted and stamped between two scopes - between
    * two of the Away watcher's timed reads, or inside one batch of the dashboard's events when an
@@ -262,7 +279,8 @@ export function bufferable(a: Alert): boolean {
  *
  * `notify` null makes this exactly `deliverable`. Otherwise an alert carrying a notify class obeys its switch; a report alert is also held while away, where
  * the return digest summarises it instead (the daemon buffers every alert whatever is delivered
- * here). Every alert without a class is delivered exactly as `deliverable` decides, so a stuck
+ * here). A system alert is opt in, so without switches to read it is never delivered; the inbox
+ * and the digest carry it either way. Every alert without a class is delivered exactly as `deliverable` decides, so a stuck
  * session still breaks through Away mode unless its own switch is off. `muted` holds the author
  * keys whose reports are muted (`report_mutes`); a report alert from one of them is never raised.
  */
@@ -272,6 +290,7 @@ export function shouldDeliver(
   away: boolean,
   muted: ReadonlySet<string> = NO_MUTES,
 ): boolean {
+  if (a.notify === "system-alert" && notify === null) return false;
   if (notify === null || !a.notify) return deliverable(a);
   if (!notify[SWITCH_FOR[a.notify]]) return false;
   // A muted author's report raises nothing, from the moment of the mute. Decided at delivery, so
@@ -668,6 +687,26 @@ export function detectAlerts(prev: AlertScope, next: AlertScope): Alert[] {
       const before = reportsBefore.get(report.id);
       if (before ? before.announcedAs !== null : !unheldReportIsNews(report, prev)) continue;
       alerts.push(reportAlert(report, next.spokenNames));
+    }
+  }
+
+  // system-alert: an alert opened, or its problem changed (`occurrenceRevision` grew). A repeat of
+  // the same problem only raises its count, so it stays quiet.
+  if (prev.systemNotifications && next.systemNotifications) {
+    const revisions = new Map(prev.systemNotifications.map((n) => [n.id, n.occurrenceRevision]));
+    for (const notification of next.systemNotifications) {
+      const known = revisions.get(notification.id);
+      if (known !== undefined && notification.occurrenceRevision <= known) continue;
+      alerts.push({
+        id: systemAlertItemId(notification.id),
+        kind: "system-alert",
+        title: notification.title,
+        body: goalLine(notification.summary, 240),
+        sessionId: null,
+        systemNotificationId: notification.id,
+        notify: "system-alert",
+        severity: "attention",
+      });
     }
   }
 

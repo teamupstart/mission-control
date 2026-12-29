@@ -1,5 +1,5 @@
 import { DISPLAY_ANCHORS, SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COST_DASHBOARD_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COST_DASHBOARD_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
@@ -140,6 +140,12 @@ export const INBOX_CATEGORY_COPY: Record<InboxCategory, {
     description: "Worktrees automatic cleanup skipped because they need your decision.",
     keywords: ["worktree", "cleanup", "dirty", "unpushed", "orphan", "disk"],
     featureFlag: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
+  },
+  systemAlerts: {
+    label: "System alerts",
+    description: "Background failures and problems Mission Control needs your help with, and their snoozed reminders.",
+    keywords: ["system", "alert", "background", "failure", "daemon", "fix with agent"],
+    featureFlag: SYSTEM_NOTIFICATIONS_FLAG_ID,
   },
   replies: {
     label: "Replies",
@@ -1082,7 +1088,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     description: "Whether cleanup runs by itself, only reports what it would do (Dry run) or is off, and how long deleted folders can be restored.",
     category: "worktrees",
     anchor: "worktrees/automatic-cleanup",
-    keywords: ["sweep", "cleanup", "dry run", "holding", "restore", "reclaim", "disk", "retention", "leftover", "lease"],
+    keywords: ["sweep", "cleanup", "dry run", "holding", "restore", "reclaim", "disk", "retention", "leftover", "lease", "ignored files", "legacy drain"],
     kind: "jump",
     backup: backupDomains("worktrees"),
     featureFlag: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,

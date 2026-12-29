@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { WORKFLOW_RUN_PHASES, WORKFLOW_RUN_PHASE_STATUSES } from "../src/shared/workflow-lifecycle.ts";
 import type { WorkflowRunDetail, WorkflowRunSummary } from "../src/shared/workflow.ts";
-import { projectWorkflowRecovery, WORKFLOW_PHASE_RECOVERY, type WorkflowRecoveryContext } from "../src/server/workflows/recovery.ts";
+import { freshReviewCause, projectWorkflowRecovery, WORKFLOW_PHASE_RECOVERY, type WorkflowRecoveryContext } from "../src/server/workflows/recovery.ts";
 import { runNextMove, inspectorGateActions, refusedUnchangedRequestId, runNoMoveReason } from "../src/web/workflows/run-actions.ts";
 import { actionBlockSentence, runPosture, runRemedy, sessionActionRecheckOffered } from "../src/web/workflows/run-model.ts";
 
@@ -174,12 +174,27 @@ test("a session action blocked by a lost session offers a round-free retry, even
 });
 
 for (const phase of ["session_action_blocked", "delivery_refused", "delivery_blocked"]) {
+  test(`a stale review offers only Resubmit or explains the spent budget at ${phase}`, () => {
+    const cause = freshReviewCause("The checkout changed after review. Submit a fresh review before publishing.");
+    const stale = context({ phase, refusedSessionAction: { freshReviewCause: cause } });
+    const d = detail(stale);
+    assert.deepEqual(d.summary.recovery?.operations, ["cancel", "resubmit"]);
+    assert.equal(runNextMove(d)?.kind, "resubmit");
+    assert.equal(runRemedy(d.summary)?.kind, "resubmit");
+    assert.match(runPosture(d)!.sentence, /checkout changed after review.*Resubmit/);
+    assert.equal(runRemedy(d.summary)?.tooltip, runPosture(d)?.sentence);
+    const spent = detail({ ...stale, round: stale.maxRepairRounds + 1 });
+    assert.equal(runNextMove(spent), null);
+    assert.equal(runRemedy(spent.summary), null);
+    assert.match(runPosture(spent)!.sentence, /Resubmit is unavailable.*used every repair round/);
+  });
+
   test(`a session action whose packet was refused offers a round-free resend at ${phase}`, () => {
     // The report: a packet refused because the daemon was stopping left Cancel as the only move.
     const refused = context({
       phase, round: 4, maxRepairRounds: 4,
       latest: { id: "submission", continuationNodeAttemptId: null, mode: "full_workflow", status: "running", triggerSource: "manual", triggerKey: "manual:binding:request" },
-      attempts: [{ state: "error" }], redeliverableSessionAction: true,
+      attempts: [{ state: "error" }], refusedSessionAction: {},
     });
     const recovery = projectWorkflowRecovery(refused);
     assert.deepEqual(recovery.operations, ["cancel", "retry"]);
@@ -198,7 +213,7 @@ for (const phase of ["session_action_blocked", "delivery_refused", "delivery_blo
     const detached = projectWorkflowRecovery({ ...refused, bindingState: "orphaned", sessionId: null });
     assert.ok(!detached.operations.includes("retry"));
     assert.equal(detached.redeliversSessionAction, undefined);
-    assert.ok(!projectWorkflowRecovery({ ...refused, redeliverableSessionAction: false }).operations.includes("retry"));
+    assert.ok(!projectWorkflowRecovery({ ...refused, refusedSessionAction: undefined }).operations.includes("retry"));
   });
 }
 

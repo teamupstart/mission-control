@@ -21,14 +21,16 @@ export function ChecksFailedIcon(): React.JSX.Element {
   );
 }
 
-/** Reporting only: the caller keeps its existing CI warning policy. */
-export function PrChecksStatus({ details, url }: { details?: PrCheckDetails | null; url: string }): React.JSX.Element {
+/** Reporting only: the caller keeps its existing CI warning policy. `label` draws a worded pill. */
+export function PrChecksStatus({ details, url, label }: { details?: PrCheckDetails | null; url: string; label?: string }): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const summary = prCheckSummary(details);
+  // Speech input selects a control by the words on it, so a worded pill's name starts with them.
+  const name = `${label ? `${label}. ` : ""}${summary} - view check results`;
   return <>
     <Tooltip label={`${summary} - view check results`}>
-      <button type="button" className="pr-checks-alert" aria-label={`${summary} - view check results`}
-        onClick={event => { event.stopPropagation(); setOpen(true); }}><ChecksFailedIcon /></button>
+      <button type="button" className={label ? "pr-checks-alert is-worded" : "pr-checks-alert"} aria-label={name}
+        onClick={event => { event.stopPropagation(); setOpen(true); }}><ChecksFailedIcon />{label && <span className="pr-num">{label}</span>}</button>
     </Tooltip>
     {/* The board tile's hover transform must not contain or clip this fixed dialog. */}
     {open && createPortal(<Overlay id={OVERLAY_IDS.prChecks} onClose={() => setOpen(false)}

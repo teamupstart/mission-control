@@ -1,5 +1,6 @@
-import { STORAGE_CATEGORIES, type StorageCategoryId } from "@shared/storage-health.ts";
+import { STORAGE_CATEGORIES, type MeasuredStorageCategoryId } from "@shared/storage-health.ts";
 import type { AccountedListing, DiskUsageListing, StorageMeasurement } from "./storage-usage.ts";
+import { addOtherBytes } from "./storage-categories.ts";
 import { POOLS_ROOT, isPoolSlotKey, storageUnitKey } from "./storage-unit-key.ts";
 
 export interface StorageUnit {
@@ -19,7 +20,8 @@ export function canForgetLedgerSlot(bytes: number | undefined) {
   return bytes === undefined || bytes === 0;
 }
 
-export function categoryOf(key: string): StorageCategoryId {
+/** The category a unit is counted and saved under. What the page shows is `expandedCategories`. */
+export function categoryOf(key: string): MeasuredStorageCategoryId {
   return STORAGE_CATEGORIES.find(category => category.roots.some(root => key === root || key.startsWith(root + "/")))?.id ?? "other";
 }
 
@@ -104,20 +106,22 @@ export class StorageLedger {
   }
 
   fold(measuredAt = 0, durationMs = 0, partial: string | null = null): StorageMeasurement {
-    const sums = new Map<StorageCategoryId, number>();
+    const sums = new Map<MeasuredStorageCategoryId, number>();
     const pools = new Map<string, number>();
     const slotBytes = new Map<string, number>();
+    const otherBytes = new Map<string, number>();
     let totalBytes = 0;
     for (const { key, bytes } of this.entries()) {
       totalBytes += bytes;
       const category = categoryOf(key);
       sums.set(category, (sums.get(category) ?? 0) + bytes);
+      if (category === "other") addOtherBytes(otherBytes, key, bytes);
       const [prefix, pool] = key.split("/");
       if (prefix !== POOLS_ROOT || !pool) continue;
       pools.set(pool, (pools.get(pool) ?? 0) + bytes);
       if (isPoolSlotKey(key)) slotBytes.set(key, bytes);
     }
-    return { measuredAt, durationMs, partial, totalBytes, slotBytes, ...(this.resolvedRoot && {resolvedRoot: this.resolvedRoot}),
+    return { measuredAt, durationMs, partial, totalBytes, slotBytes, otherBytes, ...(this.resolvedRoot && {resolvedRoot: this.resolvedRoot}),
       categories: STORAGE_CATEGORIES.map(({ id }) => ({ id, bytes: sums.get(id) ?? 0 })),
       pools: Array.from(pools, ([name, bytes]) => ({ name, bytes }))
         .sort((a,b) => b.bytes - a.bytes || a.name.localeCompare(b.name)),
@@ -141,7 +145,7 @@ export class StorageLedger {
     let absDriftBytes = 0;
     let keptUnits = 0;
     let adoptedUnits = 0;
-    const byCategory: Partial<Record<StorageCategoryId, number>> = {};
+    const byCategory: Partial<Record<MeasuredStorageCategoryId, number>> = {};
     const differences: { key: string; bytes: number }[] = [];
     const keys = new Set([...walked.keys(), ...rootFiles.keys(), ...this.units.keys()]);
     for (const key of keys) {

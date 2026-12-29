@@ -357,6 +357,12 @@ function everyKind(): AttentionInput {
       resurfaceRevision: 0,
       lastSweepAt: 1000,
     },
+    systemNotifications: [{
+      id: "database-backup:scheduled", source: "database-backup", key: "scheduled", sourceLabel: "Database backup",
+      title: "Scheduled database backup failed", summary: "The backup folder is not writable.", details: null,
+      fingerprint: "EACCES", occurrenceRevision: 1, occurrenceCount: 1, firstSeenAt: 1000, lastSeenAt: 1000,
+      settingsLink: null, canFix: true, canRetry: false, remediationTaskId: null, remediationSessionId: null,
+    }],
   });
 }
 
@@ -400,6 +406,7 @@ const OWNED_ROWS: Record<InboxCategory, { kinds: AttentionItem["kind"][]; ids: s
   stuck: { kinds: ["session_stuck"], ids: ["stuck:s-stuck"] },
   waitingOnYou: { kinds: ["session_blocked"], ids: ["blocked:s-amber"] },
   worktreeCleanup: { kinds: ["worktree_cleanup"], ids: ["worktree-cleanup"] },
+  systemAlerts: { kinds: ["system_alert"], ids: ["system-alert:database-backup:scheduled"] },
   replies: { kinds: ["voice_replies"], ids: ["voice-replies:session:s-amber"] },
   reports: { kinds: ["agent_reports"], ids: ["agent-reports:session:s-amber"] },
 };
@@ -451,9 +458,9 @@ test("each session-owned ask is held by its own session", () => {
     // A turn that did not fit blocks its session until someone changes what it sends.
     "s-overflow": { blocking: 1, stillWorking: 0 },
   });
-  // The ensemble gates, the halt, worktree cleanup, and a card whose requester has gone are counted,
+  // The ensemble gates, the halt, worktree cleanup, a system alert, and a card whose requester has gone are counted,
   // but belong to no session.
-  assert.equal(figures.asks, 14);
+  assert.equal(figures.asks, 15);
 });
 
 test("agents' questions, workflow library approvals, Did not fit and Did not start rows are never filtered, even with every category off", () => {

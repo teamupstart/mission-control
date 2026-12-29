@@ -94,7 +94,7 @@ and `parameters` using the dashboard's existing request body schema:
 | `grant-rounds` | `runId` | `rounds`; with `headless-mode` on only the operator's pick runs it, see [Recovery from a session](#recovery-from-a-session) |
 | `cancel-and-publish` | `runId` | [Workflow attention](#workflow-attention-preview) must be on. Omit `publish` for the normal checkout check. Pass `false` only to detach without a PR. |
 | `cancel`, `prepare-pr` | `runId` | None |
-| `recheck-inspector` | `runId` | Optional `recoverStaleGrant` for [legacy grant recovery](#legacy-inspector-grant-recovery) |
+| `recheck-inspector` | `runId` | Optional `retryHead` and `retryAt` together for a failed review, or `recoverStaleGrant` for [legacy grant recovery](#legacy-inspector-grant-recovery) |
 | `retry` | `runId` | Optional `nodeAttemptId` |
 | `resubmit` | `runId` | Optional `resubmitUnchanged` and `evidence` |
 | `restart-full` | `runId` | `confirmation` when required by the server |
@@ -1044,9 +1044,16 @@ If the old session answers an in-flight delivery after reattachment, the deliver
 receipt. That answer cannot change the new review's state or restart the action.
 The daemon checks the reviewed head and tree again before sending a publication prompt.
 
-An instruction the session positively **refused** was never typed: its driver or pane turned the
-write away. The action blocks as `delivery_refused`, and a restart never sends it again on its
-own, because nobody re-authorized the write. The run's next move is **Send the action again**,
+If the checkout commit or tree changed after review, **Resubmit** starts a fresh review of the
+current checkout and spends one repair round. The run and its MCP recovery choices explain why.
+The same applies when a packet depends on an obsolete instruction, skill command or review.
+A **Retry** request for such a packet records `delivery_retry_refused` without sending it or
+spending a round. If no repair rounds remain, the run explains why Resubmit is unavailable.
+A temporary failure to read the checkout still blocks publication and allows **Retry**.
+Older refusals that reported a changed checkout require a fresh review.
+
+When a session's driver or pane **refused** an instruction, nothing was typed. The action blocks
+as `delivery_refused`, and a restart never sends it again on its own, because nobody re-authorized the write. The run's next move is **Send the action again**,
 offered through `retry`. The Deliveries tab's **Retry** does the same. Both re-arm the same packet,
 return the action to waiting and send the packet once, spending no repair round. They are offered
 on a Live binding, while it still names the session and conversation the packet was addressed
@@ -1186,6 +1193,9 @@ These pushes do not need a failed check or an Inspector finding to explain them.
 Mission Control saves the PR and opening commit for this delivery. Late discovery checks GitHub
 branch history and the original commit's tree. The repository, PR and intended base branch
 must match. Advancing the tip of that branch does not invalidate the verified opening.
+The [Inspector gate](inspector-and-shipping.md#completion-and-status) can follow a verified
+move from a merged stack parent to the default branch. Other confirmed base branch changes
+require a fresh review.
 
 For a final action with `inspector_only`, the opening push can already include changes after
 review. For example, a session can commit the reviewed files, merge main, resolve conflicts
@@ -1990,6 +2000,19 @@ UTF-8 and copied into a submission-owned immutable row with its byte count and d
 changed, missing, oversized, or invalid source blocks the whole run in the historical
 `image_evidence_capture` recovery phase. Explicit retry of a capture fault revives the same
 submission and therefore the same reserved bytes.
+
+When the live GitHub base of a stacked review cannot be read because of a
+[GitHub limit or network failure](inspector-and-shipping.md#github-retries-and-quota-logs),
+capture waits in the same submission and verifies the base again. Automatic
+recovery continues for other runs while it waits. A stage exception keeps its
+original capture and attempt count across sweeps. Waiting on a known pause
+uses no attempt. The same retries cover DNS and other transport failures during
+`git fetch` and `git ls-remote` when verifying the branch tip. These Git reads
+can use a different remote or credential, so they do not pause the GitHub API.
+Missing or mismatched local repository configuration still fails immediately.
+Network failures wait five seconds and then ten seconds. After three failed
+attempts, the run card shows the cause and the usual
+manual recovery remains available. Capture never substitutes a cached base.
 
 A repository snapshot can also block capture. The free-space guard records
 `artifact_storage_space` when a write would cut into the 64 MiB reserve.
@@ -4325,6 +4348,11 @@ After the handoff turn settles, unchanged repository evidence advances the gate 
 observation without spending another Persona round. If PR preparation changed the head, the normal
 full resubmission requirement still applies. The durable adoption also preserves the workflow's
 Shipping veto across a daemon or SDK-session restart before the gate has pinned the PR key.
+For a failed review in backoff, **Retry now** sends the failed head and retry deadline
+(epoch milliseconds) to `recheck-inspector`. If the open PR still has that head and deadline,
+the next Inspector poll may retry it immediately. A stale click cannot clear a newer wait.
+The failure count and the requirement for a fresh verdict remain in force.
+
 **Recheck GitHub Inspector** only appears while the run is in a live gate wait that the
 evaluator can process. It reevaluates the current durable observation and remains waiting until
 GitHub Inspector's normal sweep has seen a new head. GitHub Inspector no longer sweeps a pull
@@ -4361,8 +4389,28 @@ its session stay as they were. A retired record whose last read did not say the 
 finished, or one that is not the pull request the gate pinned, proves nothing, and the run
 keeps waiting until **Check again** reads GitHub.
 
-For a ship or bugfix task stranded by a duplicate automatic review, use **Check again** on the
-**PR closed** run. Recovery requires a fresh GitHub read of the merged head, a complete green
+Once a workflow run on a non-chat task has completed and created or pinned a pull request that
+remains associated with the task (open or merged), subsequent commits or repairs on that pull
+request - CI fixes, review feedback, stacked restacks, or follow-up edits - do not trigger
+another automatic Foreman workflow run. Foreman skips re-verification and `claimCompletion`
+attaches to the completed run as `already_claimed` instead of starting a second run. Operators
+can still start a fresh review explicitly with **Run again**. Chat tasks keep an episode-scoped
+latch so repairs on an open pull request under the same intent do not re-trigger while a new
+human objective still earns its own workflow run.
+
+If an automatic Foreman run reaches **PR closed** (`inspector_pr_closed`) while an earlier run
+on the same binding already completed for that pull request - including runs stranded before
+this change - the daemon suppresses any workflow inbox card for it unconditionally and
+automatically cancels the superseded run (`superseded_by_completed_pr`) at gate evaluation, on
+daemon startup, and on recheck so normal task settlement can finish the merged task, unless a
+safety hold is active (an operator persona directive, an open Inspector finding or ledger error,
+`CHANGES_REQUESTED` or an unresolved GitHub review thread, a session blocker, a pending or
+Inbox-dismissed question, a snoozed plan form, an active/paused/queued/awaiting session, or a
+changed checkout). When a hold is present, no workflow inbox card is raised for the superseded
+run, and the run stays blocked with the merged task running until the hold clears.
+
+For a ship or bugfix task stranded by a duplicate automatic review whose earlier run no longer
+qualifies for automatic superseding, use **Check again** on the **PR closed** run. Recovery requires a fresh GitHub read of the merged head, a complete green
 page of check runs and a successful final check that was running at the preceding handoff
 and finished by the duplicate claim. The daemon compares the two consecutive Foreman claims,
 the delivered CI action and prompt receipts, pinned workflow, intent, completed first-round

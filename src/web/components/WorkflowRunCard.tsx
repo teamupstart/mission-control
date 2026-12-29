@@ -25,6 +25,7 @@ import { Keycap } from "./Keycap.tsx";
 import { RemindLaterPicker } from "./StuckCard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { WorkflowNeedIcon, workflowNeed } from "./WorkflowNeed.tsx";
+import { WorkflowRunPrStatus } from "./WorkflowRunPrStatus.tsx";
 import { StageLedger } from "./WorkflowStageLedger.tsx";
 
 type MoveRequest = NonNullable<WorkflowAttentionMove["request"]>;
@@ -193,6 +194,7 @@ export function WorkflowRunContent({
   return (
     <section className="inbox-item inbox-workflow" aria-label={`Workflow run: ${run.workflowName}`}>
       <InboxHead subject={subject} facts={[run.workflowName, repo]} />
+      <WorkflowRunPrStatus run={run} session={session} />
       <div className={`workflow-stop is-${tone}`} role="group" aria-label="Why this run stopped">
         <div className="workflow-stop-head">
           <WorkflowNeedIcon need={attention.need} />
@@ -211,7 +213,7 @@ export function WorkflowRunContent({
                 <button className="btn btn-primary" type="button" data-dialog-default
                   data-dialog-default-outside-entry aria-keyshortcuts="Meta+Enter Control+Enter"
                   disabled={busy || accepted} onClick={() => void execute(next)}>
-                  Start next round
+                  {next.label}
                   <Keycap chord="cmd+Enter" />
                 </button>
               </Tooltip>

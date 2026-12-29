@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CostDashboardConfig, CostDashboardConfigPatch } from "@shared/cost-dashboard.ts";
-import type { CostBreakdown, CostOverview, CostPrs, CostSpending, CostStatus } from "@shared/cost-query.ts";
+import type { CostBreakdown, CostInsights, CostOverview, CostPrs, CostSpending, CostStatus } from "@shared/cost-query.ts";
 import { api, fetchCostRead } from "./lib/api.ts";
 import { costRequests, type CostView } from "./lib/cost-view.ts";
 import { useSettingsConfigRevision } from "./lib/settings-config-refresh.ts";
@@ -62,6 +62,7 @@ export interface CostDashboardReads {
   spending: CostRead<CostSpending>;
   breakdown: CostRead<CostBreakdown>;
   prs: CostRead<CostPrs>;
+  insights: CostRead<CostInsights>;
 }
 
 /** The dashboard's answers. The summary's generation decides when to ask again, so a quiet hour asks for nothing.
@@ -85,6 +86,7 @@ export function useCostDashboard(view: CostView, settings: string): CostDashboar
     spending: useCostRead(path("spending"), revision, covers),
     breakdown: useCostRead(path("breakdown"), revision),
     prs: useCostRead(path("prs"), revision),
+    insights: useCostRead(path("insights"), revision),
   };
 }
 

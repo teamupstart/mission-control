@@ -120,7 +120,8 @@ export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" a
 export const WORKTREE_CLEANUP_RECOVERY_FLAG_ID = "worktree-cleanup-recovery" as const;
 /**
  * The one owner of the Worktree evidence cleanup flag's id. While it is off, removing a disposable
- * Git checkout moves every ignored file to `worktree-ignored-evidence`. See
+ * Git checkout moves every ignored file to `worktree-ignored-evidence`, and Settings > Storage does
+ * not split up Everything else. See `docs/storage.md#overview` and
  * `docs/worktrees-and-checks.md#ignored-files-in-disposable-git-checkouts`.
  */
 export const WORKTREE_EVIDENCE_CLEANUP_FLAG_ID = "worktree-evidence-cleanup" as const;
@@ -831,8 +832,8 @@ export const FEATURE_FLAGS = [
     id: CODE_BLOCK_COPY_FLAG_ID,
     label: "Copy button on code blocks",
     description:
-      "Add a Copy button to the top-right corner of every fenced code block in the conversation, " +
-      "plans and reports, so a command can be copied without selecting it by hand. Files preview is unchanged.",
+      "Add a Copy button to fenced code blocks in conversations, plans and reports. " +
+      "Files preview is unchanged.",
     stage: "default-on",
     sessionSetting: "Controls the Copy button on fenced code blocks in conversations, plans and reports.",
     keywords: ["copy", "clipboard", "code block", "fence", "command", "markdown"],
@@ -929,10 +930,10 @@ export const FEATURE_FLAGS = [
   {
     id: SYSTEM_NOTIFICATIONS_FLAG_ID,
     label: "System alerts",
-    description: "Daemon errors.",
+    description: "Daemon errors, including failed database backups.",
     stage: "preview",
     sessionSetting: "Only the operator can enable or disable system alerts in Inbox.",
-    keywords: ["system", "alerts", "notifications", "inbox", "daemon", "errors"],
+    keywords: ["system", "alerts", "notifications", "inbox", "daemon", "errors", "database", "backup", "backups"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

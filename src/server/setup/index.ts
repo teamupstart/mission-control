@@ -1,3 +1,4 @@
+import { gitHubQuota } from "../github/quota.ts";
 import { MACOS_TERMINAL_ID } from "@shared/terminal.ts";
 import { shaperSignInsRow } from "./shaper-sign-ins.ts";
 import { noteShaperFolderScan, shaperSignIns as shaperSignInService, shaperSignInEnabled } from "../shaping/sign-in/index.ts";
@@ -247,7 +248,11 @@ async function nodeRuntimeStatus(deps: SetupDeps): Promise<SetupStatus> {
 async function ghAuthStatus(deps: SetupDeps): Promise<SetupStatus> {
   const path = await deps.resolveBinPath(deps.ghBin());
   if (!path) return { state: "missing" };
-  const result = await deps.runCommand(path, ["auth", "status", "--hostname", "github.com"]);
+  const runCommand = (bin: string, args: string[]) => gitHubQuota.execute("setup", args, deps.processEnv?.() ?? process.env,
+    argv => deps.runCommand(bin, argv),
+    stderr => ({ stdout: "", stderr, code: 1, outcomeUnknown: false, overflowed: false }));
+  const result = await runCommand(path, ["auth", "status", "--hostname", "github.com"]);
+  if (result.transient) return { state: "unknown", why: "GitHub authentication could not be checked.", evidence: null };
   const evidence = `${result.stdout}\n${result.stderr}`.trim();
   if (result.outcomeUnknown) {
     return { state: "unknown", why: "GitHub authentication did not finish checking.", evidence: evidence || null };

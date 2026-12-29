@@ -19,7 +19,7 @@ import {
 } from "../src/web/lib/inbox-settings-sections.ts";
 import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 
-const HUB = { "inbox-settings-hub": true, "workflow-inbox-cards": true };
+const HUB = { "inbox-settings-hub": true, "workflow-inbox-cards": true, "system-notifications": true };
 const ALL_ON: FeatureFlagsConfig = { enableAll: true, overrides: {} };
 const flags = (overrides: Record<string, boolean> = {}): FeatureFlagsConfig =>
   ({ enableAll: false, overrides: { ...HUB, ...overrides } });
@@ -67,7 +67,7 @@ test("every Inbox control anchor lives on exactly one page", () => {
 
 test("the cards say what is in effect", () => {
   assert.deepEqual(summary(), {
-    answer: ["7 of 7 shown", "Questions always shown"],
+    answer: ["8 of 8 shown", "Questions always shown"],
     read: ["Both listed", "Files replies not fully spoken", "Kept 7 days"],
     previews: ["Concise", "AI summaries on"],
     workflows: ["Listed", "Stalled after 15 min", "Desktop alerts off"],
@@ -80,7 +80,7 @@ test("the cards say what is in effect", () => {
     automaticSummaries: false,
     workflowRuns: { alerts: "all", stallMinutes: 30 },
   }), {
-    answer: ["5 of 7 shown", "Questions always shown"],
+    answer: ["6 of 8 shown", "Questions always shown"],
     read: ["Replies hidden", "Files every reply", "Kept 1 day", "2 muted"],
     previews: ["Detailed", "AI summaries off"],
     workflows: ["Hidden", "Stalled after 30 min", "Alerts for hard blocks and stalls"],
@@ -139,6 +139,8 @@ test("an anchor whose control is not offered opens no page", () => {
   assert.equal(inboxSectionForAnchor("inbox/workflow-alerts", noTitleBar), "workflows");
   assert.equal(inboxSectionForAnchor("inbox/written-detail", noTitleBar), "previews");
   assert.equal(inboxSectionForAnchor("inbox/replies", flags({ "voice-inbox-replies": false })), null);
+  assert.equal(inboxSectionForAnchor("inbox/systemAlerts", flags()), "answer");
+  assert.equal(inboxSectionForAnchor("inbox/systemAlerts", flags({ "system-notifications": false })), null);
 });
 
 test("the hub keeps Return to Inbox, the voice prerequisites and the mute rules", () => {

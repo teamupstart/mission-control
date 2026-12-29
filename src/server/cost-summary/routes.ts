@@ -38,6 +38,7 @@ export function registerCostDashboardRoutes(
   app.get("/api/cost/spending", enabled, (c) => answer(c, "spending", CostQuerySchema));
   app.get("/api/cost/breakdown", enabled, (c) => answer(c, "breakdown", CostBreakdownQuerySchema));
   app.get("/api/cost/prs", enabled, (c) => answer(c, "prs", CostPrsQuerySchema));
+  app.get("/api/cost/insights", enabled, (c) => answer(c, "insights", CostQuerySchema));
   app.get("/api/cost/status", enabled, (c) => answer(c, "status", CostQuerySchema));
 
   // The `cost_report` agent tool. Fleet totals and no session's content, so the token is enough.

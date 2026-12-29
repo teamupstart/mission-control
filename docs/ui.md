@@ -111,8 +111,9 @@ already set. It is a migration record rather than a setting: Settings and the AP
 
 Two windows on the Shipped stage, and it says which is which: the count is the **week**,
 because a Monday morning would otherwise read as zero on a fleet that shipped four things on
-Friday, while the per-PR figure is **today's** - the only window `FleetCost` offers, and
-dividing a day's spend by a week's pull requests would mean nothing.
+Friday, while the per-PR figure is **today's**. With the
+[cost dashboard](sessions.md#cost-dashboard-preview) on, it is the cost per merged pull request
+over 7 days, and comes first.
 
 **Review shows two attention counts**, such as `1 needs you · 31 stalled`. **Needs you**
 counts runs waiting for operator action outside the blocked state. **Stalled** counts all
@@ -2223,7 +2224,9 @@ itself, so a surface can only show the button by passing the prop. Covered by
 above everything they change, and the whole view is in the address, so Back leaves the page and a
 reload or a copied link reopens the same figures. Figures stay on screen, dimmed, while newer ones
 load. The trend can be read as a table, and its bars take the arrow keys. Colour marks the parts of
-a pull request's cost and nothing else. What each figure means is in
+a pull request's cost and nothing else. Under the headline, each **Insights** card is one control:
+select it to set the filters and the breakdown to what it is about. After a filter changes, a card
+waits for its new figures before it can be selected. What each figure means is in
 [Cost dashboard](sessions.md#cost-dashboard-preview).
 
 ## Tooltips

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { TrendingDown, TrendingUp } from "lucide-react";
 import type { FleetCost, InspectorInspection } from "@shared/types.ts";
-import { costPerPrToday, fmtUsd } from "@shared/cost.ts";
+import { PER_MERGED_PR_TIP, perPrFigure } from "@shared/cost.ts";
 import { ExecutionPage } from "../workflows/ExecutionPage.tsx";
 import { PrLink, SessionRef, sessionHandle } from "./settings-console.tsx";
 // The Line's Shipped drawer draws the same three marks beside the same rows, one click
@@ -130,6 +130,33 @@ function Kpi({
         {children}
       </div>
     </Tooltip>
+  );
+}
+
+/** What one pull request costs: the cost dashboard's figure while it is on, else today's average. */
+export function PerPrKpi({ fleetCost }: { fleetCost: FleetCost | null }): React.JSX.Element {
+  const { basis, text, prs } = perPrFigure(fleetCost);
+  if (basis === "merged") {
+    return (
+      <Kpi
+        label="Per merged PR, 7 days"
+        figure={text ?? "-"}
+        note={text !== null ? `over ${prs} merged, fleet-wide` : fleetCost?.perMergedPr?.merged === 0 ? "none merged in 7 days" : "not measured yet"}
+        tip={`${PER_MERGED_PR_TIP}\nAlways the last 7 days, not this range, and not attributable to any one row.`}
+      />
+    );
+  }
+  return (
+    <Kpi
+      label="Per PR today"
+      figure={text ?? "-"}
+      note={text === null ? "not measured today" : `over ${prs} today, fleet-wide`}
+      tip={
+        text === null
+          ? "Today's estimated fleet spend divided by the pull requests adopted today. Not shown when cost telemetry is off, when part of today's usage is unpriced, or before anything has shipped today."
+          : `Today's estimated API-equivalent fleet spend over the ${prs} pull request${prs === 1 ? "" : "s"} adopted today. A fleet-wide average of one day, not this range, and not attributable to any one row.`
+      }
+    />
   );
 }
 
@@ -302,7 +329,6 @@ export function ShipLogPage({
     () => groupByDay(repo === null ? inRange : inRange.filter((r) => `${r.owner}/${r.repo}` === repo)),
     [inRange, repo],
   );
-  const perPr = costPerPrToday(fleetCost);
 
   const chips = (
     <div className="shiplog-ranges" role="group" aria-label="Range">
@@ -399,20 +425,7 @@ export function ShipLogPage({
                 "Merged counts what GitHub last reported as merged, whoever pressed the button."
               }
             />
-            <Kpi
-              label="Per PR today"
-              figure={perPr === null ? "-" : `≈${fmtUsd(perPr)}`}
-              note={
-                perPr === null
-                  ? "not measured today"
-                  : `over ${fleetCost?.prsToday ?? 0} today, fleet-wide`
-              }
-              tip={
-                perPr === null
-                  ? "Today's estimated fleet spend divided by the pull requests adopted today. Not shown when cost telemetry is off, when part of today's usage is unpriced, or before anything has shipped today."
-                  : `Today's estimated API-equivalent fleet spend over the ${fleetCost?.prsToday ?? 0} pull request${fleetCost?.prsToday === 1 ? "" : "s"} adopted today. A fleet-wide average of one day, not this range, and not attributable to any one row.`
-              }
-            />
+            <PerPrKpi fleetCost={fleetCost} />
             <Kpi
               label="Repos"
               figure={String(summary.repos)}

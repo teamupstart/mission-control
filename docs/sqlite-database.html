@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>220</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>221</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -631,9 +631,10 @@ LIMIT 20;
             </details>
 
             <details class="family">
-              <summary><strong>Foreman</strong><span>4 tables</span></summary>
+              <summary><strong>Foreman</strong><span>5 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>foreman_episodes</code><p>Append-only decision history: situation, captured question or terminal pane, triage evidence, chosen action, delivery, and resolution attribution.</p></div>
+                <div class="table-row"><code>foreman_pr_hold_claims</code><p>Each claim records the pull request, gap fingerprint, conversation and generation before delivery. Foreman skips repeated gaps and limits each pull request to three claims across restarts.</p></div>
                 <div class="table-row"><code>foreman_queues</code><p>One current queue header per stable note key, including checkout reattach hints and wrap-up guards.</p></div>
                 <div class="table-row"><code>foreman_queue_items</code><p>Ordered durable instructions and their propose, send, verify, recover, complete, or escalation lifecycle.</p></div>
                 <div class="table-row"><code>foreman_invites</code><p>Whether Foreman may act in a session, per stable note key: a dispatch or operator grant, or the withdrawn tombstone that beats even the implicit SDK-runtime grant.</p></div>
@@ -999,7 +1000,7 @@ ORDER BY type DESC, name;</code></pre>
           <pre><code><span class="comment"># Validate integrity and current-build forward migration in a disposable copy</span>
 npm run verify:database-backup -- \
   ~/.mission-control/backups/database/&lt;snapshot&gt;.sqlite3</code></pre>
-          <p>The validation command never promotes a backup or replaces live state. A recurring capture failure is logged, recorded, and retried after its backoff. An update takes the pre-migration capture before it replaces the installed app, so a capture that fails rolls the update back; see <a href="database-and-migrations.md#the-backup-an-update-takes">the backup an update takes</a>. Outside an update, a failed pre-migration capture stops startup before schema writes and the startup screen says why, and a later migration failure reports the recovery point without restoring it automatically.</p>
+          <p>The validation command never promotes a backup or replaces live state. A recurring capture failure is logged, recorded, and retried after its backoff, and raises a deduplicated <code>database-backup:scheduled</code> <a href="attention-and-alerts.md#system-alerts-preview">system alert</a> in the Attention Inbox (surfaced while <code>system-notifications</code> is on) that supports acknowledge, retry, backup settings navigation, and agent troubleshooting, and clears automatically when a capture succeeds. An update takes the pre-migration capture before it replaces the installed app, so a capture that fails rolls the update back and records a <code>database-backup:pre-migration</code> boot-handoff alert for the restarted daemon; see <a href="database-and-migrations.md#the-backup-an-update-takes">the backup an update takes</a>. Outside an update, a failed pre-migration capture stops startup before schema writes and the startup screen says why, and a later migration failure reports the recovery point without restoring it automatically.</p>
           <div class="callout danger">
             <strong>Never copy only an open <code>harness.db</code>.</strong>
             <p>Committed pages may still live in <code>harness.db-wal</code>. Promote only a complete candidate that passed validation through the supported offline recovery flow.</p>

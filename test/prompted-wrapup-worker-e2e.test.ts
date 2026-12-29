@@ -3277,9 +3277,14 @@ test("a ship objective that demands a PR still completes at the delivered bounda
 // form is snoozed before the worker's fresh read. The session stays idle and not needs-you, but
 // its plan is unapproved, so the claim is released undelivered and nothing is typed. The plain
 // variant is its control: the same pass, unheld, delivers.
-for (const snoozeAfterClaim of [false, true]) test(snoozeAfterClaim
-  ? "a plan form the operator snoozes after the recovery claim stops the worker's delivery at its fresh check"
-  : "a genuinely unfinished managed ship task receives its held gaps in the same pass", async () => {
+for (const [scenario, title] of [
+  ["pre", "a genuinely unfinished managed ship task receives its held gaps in the same pass"],
+  ["snooze", "a plan form the operator snoozes after the recovery claim stops the worker's delivery at its fresh check"],
+  ["open", "a post-PR hold relays only the blocking gaps once as Foreman"],
+  ["merge", "a post-PR hold skips delivery when the PR merges after the claim"],
+] as const) test(title, async () => {
+  const snoozeAfterClaim = scenario === "snooze";
+  const postPr = scenario === "open" || scenario === "merge";
   // The other half of the boundary: deferring the pull request must not defer anything
   // else. This verifier answers incomplete for a reason that has nothing to do with the
   // PR, so the hold stands - and now says what it believed was missing, which is the state
@@ -3313,6 +3318,7 @@ process.stdin.on("end", () => {
   writeFileSync(log, "");
 
   const session = mkSession(repo, { task: mkTaskSummary({ kind: "ship", workflowId: null }) });
+  if (postPr) Object.assign(session, { prState: "open", prUrl: "https://github.com/o/r/pull/7", prNumber: 7 });
   const stopAt = Date.now() - 120_000;
   let queue = mkQueue(repo);
   let deliveredAt = 0;
@@ -3414,6 +3420,7 @@ process.stdin.on("end", () => {
         updatedAt: Date.now(),
       };
       if (snoozeAfterClaim) snoozed = true;
+      if (scenario === "merge") session.prState = "merged";
       return { status: 200, json: queue };
     }
     if (p === "/api/sessions/s1/queue/ship-recovery/delivery") {
@@ -3460,6 +3467,12 @@ process.stdin.on("end", () => {
   const injects = stub.to("POST", "/api/sessions/s1/inject");
   const deliveries = stub.to("POST", "/api/sessions/s1/queue/ship-recovery/delivery");
   assert.equal(claims.length, 1, `the held gaps did not spend exactly one recovery attempt\n${out}`);
+  if (scenario === "merge") {
+    assert.equal(injects.length, 0, out);
+    assert.equal((deliveries[0]?.body as { delivery?: string })?.delivery, "confirmed_undelivered", out);
+    assert.match(out, /post-PR.*skip.*merged/i);
+    return;
+  }
   if (snoozeAfterClaim) {
     // Selected and claimed while unheld; the worker's fresh read then saw the snoozed plan.
     assert.ok(heldReadsServed > 0, `the worker never re-read the session after the claim\n${out}`);
@@ -3478,6 +3491,13 @@ process.stdin.on("end", () => {
     "the claim must ask the daemon to apply immediate-held policy",
   );
   assert.equal(injects.length, 1, `the held gaps were not delivered exactly once\n${out}`);
+  const injection = injects[0]!.body as { origin: string; text: string; postPrHoldMarker?: string };
+  assert.equal(injection.origin, "foreman");
+  assert.doesNotMatch(injection.text, /helper could be named better/);
+  if (postPr) {
+    assert.equal(injection.postPrHoldMarker, queue.promptedRecovery?.marker);
+    assert.match(out, /post-PR.*sent/i);
+  }
   assert.match(
     (injects[0]!.body as { text?: string }).text ?? "",
     /src\/up\.ts: no test covers the 500 retry/,
@@ -3502,7 +3522,8 @@ process.stdin.on("end", () => {
   assert.equal((episodes[0]!.body as { situation?: string }).situation, "ship-recovery");
   assert.equal(
     (episodes[0]!.body as { question?: string }).question,
-    "Keep managed task moving before its first pull request: held completion gaps.",
+    postPr ? "Relay held completion gaps on an open pull request."
+      : "Keep managed task moving before its first pull request: held completion gaps.",
   );
   assert.equal(stub.calls.filter((c) => c.path.endsWith("/wrapup/asked")).length, 0, out);
   assert.equal(stub.to("POST", "/api/sessions/s1/workflow-completion").length, 0, out);

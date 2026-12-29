@@ -84,6 +84,30 @@ function takeCalls(): string[][] {
 
 const repoOf = (argv: string[]): string | undefined => argv[argv.indexOf("--repo") + 1];
 
+test("GitHub quota during issue auth pauses preflight and delete inspection without requesting login", async t => {
+  const { gitHubQuota } = await import("../src/server/github/quota.ts");
+  const previous = process.env.GH_TOKEN;
+  process.env.GH_TOKEN = "fake-issues-pause";
+  t.after(() => {
+    if (previous === undefined) delete process.env.GH_TOKEN;
+    else process.env.GH_TOKEN = previous;
+  });
+  takeCalls();
+  await gitHubQuota.execute("cost", ["api", "user"], process.env,
+    async () => ({ code: 1, stderr: "HTTP 429", stdout: "" }), () => assert.fail("unexpected pause"));
+  const config = cfg({ repo: "acme/demo" });
+  const ctx = sweepCtx(fork);
+  const ref = { sourceId: "s1", externalId: "acme/demo#7", url: "https://github.com/acme/demo/issues/7" };
+  const preflight = await githubIssues.preflight(config, ctx);
+  const inspection = await githubIssues.inspectDeleteClose!(config, ref, ctx);
+  assert.equal(inspection.reasonCode, "upstream_error");
+  for (const message of [preflight, inspection.unsupportedReason]) {
+    assert.match(message!, /rate limit/i);
+    assert.doesNotMatch(message!, /login|not authenticated/i);
+  }
+  assert.deepEqual(takeCalls(), []);
+});
+
 test("a blank Repository sweeps and preflights origin, never gh's upstream choice", async () => {
   takeCalls();
   assert.equal((await githubIssues.sweep(cfg(), sweepCtx(fork))).error, null);

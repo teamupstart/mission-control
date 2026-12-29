@@ -443,3 +443,18 @@ test("a scheduling baseline from before the handoff marker stays untrusted on up
     assert.equal(row.handed_off, 0);
   } finally { d.close(); }
 });
+
+test("schema 193 gains an empty PR hold budget without rearming consumed work", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`DROP TABLE foreman_pr_hold_claims;
+      INSERT INTO foreman_queues (note_key, prompted_consumed_generation, updated_at) VALUES ('held', 22, 1);
+      PRAGMA user_version = 193;`);
+    upgradeDatabaseToCurrentSchema(d);
+    assert.equal(d.prepare("SELECT COUNT(*) AS n FROM foreman_pr_hold_claims").get()?.n, 0);
+    assert.equal(d.prepare("SELECT prompted_consumed_generation AS n FROM foreman_queues WHERE note_key = 'held'").get()?.n, 22);
+  } finally {
+    d.close();
+  }
+});

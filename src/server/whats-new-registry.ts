@@ -1,6 +1,7 @@
 import {
   ACHIEVEMENTS_FLAG_ID,
   COPILOT_FLAG_ID,
+  COST_DASHBOARD_FLAG_ID,
   GITHUB_KIND_MAPPING_EDITOR_FLAG_ID,
   HERDR_DESKTOP_FLAG_ID,
   INBOX_TITLE_BAR_FLAG_ID,
@@ -12,6 +13,14 @@ import type { WhatsNewCard } from "@shared/whats-new.ts";
 
 // One entry per approved announcement, in display order. Never change or reuse an id.
 export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
+  {
+    id: "cost-dashboard-preview",
+    introducedIn: "2.9.0",
+    featureFlag: COST_DASHBOARD_FLAG_ID,
+    title: "See what a merged pull request costs",
+    body: "Settings > Cost now opens on a dashboard that breaks the cost of your merged pull requests down by model, effort, judge, size and more. Its insight cards point out what is worth looking at, with the numbers behind each one.",
+    action: { label: "Open the cost dashboard", target: "settings/cost" },
+  },
   {
     id: "herdr-desktop-backend-preview",
     introducedIn: "2.8.0",

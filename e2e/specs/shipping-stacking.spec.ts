@@ -476,7 +476,7 @@ test("a finished prerequisite with an open pull request releases a stacked depen
   expect((await row())!.stack!.baseSha).toBe(head);
   const patches = () => recordsIn<{ argv: string[]; input: string }>(daemon.recordDir, (file) => file.startsWith("gh-patch-"));
   await expect.poll(() => patches().length, { timeout: 30_000 }).toBe(1);
-  expect(patches()[0]!.argv).toEqual(["api", "--method", "PATCH", "repos/acme/mission-e2e/pulls/32", "--input", "-"]);
+  expect(patches()[0]!.argv).toEqual(["api", "--method", "PATCH", "repos/acme/mission-e2e/pulls/32", "--input", "-", "--include"]);
   expect(JSON.parse(patches()[0]!.input)).toEqual({ base: "feat/parser-groundwork" });
   await expect.poll(async () => (await row())?.stack?.note).toBe("base moved from main to feat/parser-groundwork");
   // GitHub applies the edit.

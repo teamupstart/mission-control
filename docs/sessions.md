@@ -2539,12 +2539,40 @@ compact **?** help button beside the heading explaining why you review task inte
 or keeping affects Foreman wrap-up and workflow submission.
 When a card is filed, Mission Control asks the [Goal model](models.md) to compare the current
 and proposed wording. All windows share the result. A daemon restart can regenerate it for
-an open card. Identical wording needs no model call. If the proposal becomes stale, the card
-says it is out of date. Mission Control clears any displayed summary and discards late results.
+an open card, and a changed proposal is compared again. Identical wording needs no model call.
+
+The summary is shown only when it reads as English. A reply is refused for a real sign of another
+language: a foreign script or accent, a word from another language, or too many unknown words.
+Version numbers, ids, lists and tool names that an English intent uses are not signs. A refused
+reply gets one retry.
+
+A summary must also use a word the change adds, or name one it takes away and say that it goes.
+When the deploy day moves from Friday to Monday, "Updates the deploy intent" and "Deploys on
+Friday" are not shown. For an intent in another language, the summary must give an id or number
+that changed, if one did. This checks words, not meaning, so it cannot prove a summary is right.
+
+When there is no AI summary, because the model failed, timed out, declined, named no change or
+did not answer in English, the card shows **What changes** instead, marked "AI summary
+unavailable". Mission Control computes it from the two texts: it quotes what is added, removed,
+reworded or moved, puts the new words in bold, and counts whatever does not fit in 280
+characters. A moved sentence names the one it now follows. A long name that does not fit is cut
+around the characters that changed. Text inside a code span is compared exactly, so a glob that
+changes from `src/*` to `src/**` is a change. So is adding or removing a question mark anywhere, or
+checking or unchecking a task-list item, shown as `[x]`. Any other difference in punctuation alone
+is reported as one. A draft with thousands of changed lines is not compared: the card says so and
+points to **Advanced**.
+
+Changed text is quoted in whatever language it is written, with English around it, so an unfamiliar
+tool name or a sentence in another language is never held back. The daemon log records each missing
+summary as `[intent] no AI summary:` with the reason and no intent text.
+
+If the proposal becomes stale, the card says it is out of date. Mission Control clears any
+displayed summary and discards late results.
 
 Open **Advanced** to read the original message or reason, compare the current intent with
 the full proposal, and edit the Markdown source. **Preview** renders the draft and **Edit**
-returns to the editor. Editing or choosing another wording hides the original summary.
+returns to the editor. Editing or choosing another wording replaces the AI summary with
+**What changes** for your draft, updated as you type without a model call.
 You can review and answer while the summary loads or if it fails. A warning about lifting an
 automatic handoff restriction stays visible even with **Advanced** closed.
 
@@ -2700,6 +2728,7 @@ badge** beside its model / thinking / context row, and the topbar grows a **cost
 | **Rate now** | chip and popover | the last hour of that same session estimate |
 | **Tokens today** | popover | session input, output and cache, every tier summed |
 | **Per shipped PR** | popover | today's session estimate over pull requests either agent opened today, with the count it was divided by. Counts only PRs we can [prove we opened](inspector-and-shipping.md#inspector-automated-pr-review) |
+| **Per merged PR, 7 days** | popover, in place of **Per shipped PR** while the [cost dashboard](#cost-dashboard-preview) is on | the dashboard's own headline for the last 7 days, with how many pull requests merged. The Ship log and the Line show the same figure |
 | **Automation** | popover | API-equivalent estimated cost for the Foreman's and GitHub Inspector's own model calls since midnight, with the per-role split printed under it |
 | **Runway** | popover, and the chip's colour | per rate-limit window: how much is used and how long the rest lasts at the pace it has been spent so far. The bar is consumption, the figure beside it is the projection. Each row names the provider whose quota it is, since Claude and Codex report their own |
 
@@ -2993,6 +3022,7 @@ merged in the period, on any day, over how many merged. Coding, Reviews and Fore
 | Section | Answers |
 |---|---|
 | **Cost per merged pull request** | The average, the median, the cost per changed line, each part, and the trend by week or month |
+| **Insights** | What is worth looking at, with the numbers behind it. Select a card to show the figures it is about |
 | **Breakdown** | Cost by any one or two of provider, model, effort, judge, workflow, work stream, repository, task type, size and part. Select a row to filter the page by it. **All spending** counts everything spent in the period, merged or not |
 | **Reviews** | What each workflow and judge cost, how often a review failed, and what each failed review cost. Expand a judge to compare the models it ran on |
 | **Pull requests** | Each merged or closed pull request with its cost, size and review rounds. Open one to see its cost by part and model. An **Outlier** costs more than three times the median for its size, once 20 of that size have a cost in view |
@@ -3004,6 +3034,29 @@ charge, so the two totals differ. **≈** marks a figure that includes charges m
 afterwards, and **Hide estimates** leaves those out. **+** marks a figure that leaves out charges
 with no known price. Every filter is in the address, so a view can be bookmarked or shared between
 windows.
+
+**Insights** has at most one card for each of these, its largest. A rule with too little data shows
+nothing.
+
+| Card | Shown when |
+|---|---|
+| **Effort** | One model's median cost on one size of pull request is at least 25% higher at the higher of two effort levels, with 10 merged pull requests at each |
+| **Models** | Two or more models each did most of the coding on 10 merged pull requests of one size. It names the one with the lowest median |
+| **Judges** | A judge failed fewer than 5% of 50 or more finished reviews. Failing that, a judge costs at least 25% more for each failed review than the cheapest one |
+| **Review rounds** | 10 merged pull requests needed a second round. It counts reviews only, because the coding between rounds is not recorded by round |
+| **Outliers** | A pull request costs more than three times the median for its size |
+
+They look at 90 days or more, because a shorter period rarely has enough pull requests to compare,
+and each card names its days. Selecting a card widens a shorter page to match. A judge's card counts
+its reviews whether or not their work merged, so it opens the breakdown of all spending. Some older spending
+was shared evenly across several pull requests, which would make them look alike. The effort and
+model cards leave out any part of the cost that has some, and say which parts they counted. The
+cards describe what was spent and do not prove a cause: harder work may simply have been given
+more effort.
+
+While the dashboard is on, the Spend popover, the Ship log and the Line all show its cost per merged
+pull request over the last 7 days, read again at most once a minute. They leave it out while past
+charges are still being read, and in a week that merged nothing. Off, they show today's figure.
 
 **Pull request sizes** at the foot of the page sets how many changed lines make a low or a medium
 pull request (300 and 1,200 to start with), and which files do not count, such as lock files and

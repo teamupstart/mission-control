@@ -650,6 +650,13 @@ test("a review with no recorded base commit does not count for a stacked pull re
   assert.equal(await reviewedStackBase(rowOf(key), onParent(BASE_V1), "/repo", seam(g), 4_000), "changed");
 });
 
+test("a stacked review missing the branch needs a fresh review even on the current default tip", async () => {
+  const g = gh();
+  const key = await reviewedStackedRow(g);
+  updateInspectorPr(key, { reviewedBaseRef: null }, 3_500);
+  assert.equal(await reviewedStackBase(rowOf(key), snapshot({ baseSha: BASE_V1 }), "/repo", seam(g), 4_000), "changed");
+});
+
 test("the base-commit check leaves ordinary default-branch pull requests and new heads alone", async () => {
   const g = gh();
   const plain = adopt(childUrl());

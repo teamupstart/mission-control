@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44985 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44977 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -385,8 +385,9 @@ already set. It is a migration record rather than a setting: Settings and the AP
 
 Two windows on the Shipped stage, and it says which is which: the count is the **week**,
 because a Monday morning would otherwise read as zero on a fleet that shipped four things on
-Friday, while the per-PR figure is **today's** - the only window \`FleetCost\` offers, and
-dividing a day's spend by a week's pull requests would mean nothing.
+Friday, while the per-PR figure is **today's**. With the
+[cost dashboard](docs/sessions.md#cost-dashboard-preview) on, it is the cost per merged pull request
+over 7 days, and comes first.
 
 **Review shows two attention counts**, such as \`1 needs you · 31 stalled\`. **Needs you**
 counts runs waiting for operator action outside the blocked state. **Stalled** counts all
@@ -1425,7 +1426,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`automatic-worktree-cleanup\`|Automatic worktree cleanup|default-on|Clean up finished checkouts, idle leases, check residue and leftovers in the background, holding them for a few days.|
 |\`backlog-delete-close-source\`|Close source item when deleting backlog tasks|default-on|When deleting a backlog task imported from a task source such as GitHub Issues or Jira, offer an optional choice to close or resolve the upstream item with an optional reason.|
 |\`bug-fix-inspector\`|Bug Fix Inspector|preview|Offer an optional resident that investigates Mission Control bugs and prepares GitHub issues for approval.|
-|\`code-block-copy\`|Copy button on code blocks|default-on|Add a Copy button to the top-right corner of every fenced code block in the conversation, plans and reports, so a command can be copied without selecting it by hand. Files preview is unchanged.|
+|\`code-block-copy\`|Copy button on code blocks|default-on|Add a Copy button to fenced code blocks in conversations, plans and reports. Files preview is unchanged.|
 |\`copilot\`|Copilot|default-on|Mission Control's built-in guide: ask how to do something and get an answer that cites the docs.|
 |\`cost-dashboard\`|Cost dashboard|preview|Open Settings > Cost on what a merged pull request costs, with filters and breakdowns. Off, cost is still recorded.|
 |\`display-settings-hub\`|Display settings hub|default-on|Organize Settings > Display into a six-card overview hub with focused sub-panels and a sibling switcher.|
@@ -1469,7 +1470,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`setup-tours\`|Guided tours in Setup|default-on|Move Help & tours from the Settings sidebar to an illustrated Guided tours tab in Setup.|
 |\`shaper-sign-in\`|Shaper sign-in|preview|Sign a remote shaper in to an OAuth-protected server from Settings > Task shaping.|
 |\`storage-ledger\`|Storage usage ledger|default-on|Restore the last known storage usage and full-check schedule after restarting.|
-|\`system-notifications\`|System alerts|preview|Daemon errors.|
+|\`system-notifications\`|System alerts|preview|Daemon errors, including failed database backups.|
 |\`task-shaping\`|Task shaping|preview|Call registered shapers at dispatch and add the context they return to a worker's first prompt. Register and dry-run them in Settings > Task shaping.|
 |\`task-source-sync-review\`|Task source sync review|default-on|Resolve reviews in bulk.|
 |\`trusted-folders\`|Trusted folders|default-on|Trust a whole folder such as ~/code: every repository inside it, at any depth, gets Foreman, Workflows and GitHub Inspector. Never YOLO merges.|
@@ -1910,4 +1911,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "a17db03d42f294201af5eed14cdd84562695effe2b075ee6a7a73fb3ae3584c8";
+export const COPILOT_DIGEST_HASH = "a1625c8e55233f1fd108964a083c36353348bbaf45645f94a54b58595fac783f";

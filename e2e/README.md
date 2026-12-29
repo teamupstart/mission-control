@@ -2323,6 +2323,14 @@ then visible either way, so the default-off admission of pipeline workers is cov
 `test/discovery-admission.test.ts` rather than by that spec. `external-sessions-setting.spec.ts`
 covers the setting itself.
 
+**System alerts come from a command file, not a route.** No daemon operation raises one yet, and a
+route that could put words in the operator's inbox would exist on every install. A spec sets
+`daemonEnv: { MISSION_TEST_SYSTEM_NOTIFICATIONS_FIXTURE: "1" }` and appends JSON lines to
+`system-notifications-fixture.jsonl` in the daemon's home to register a mock source, raise, resolve
+and choose what Retry answers. The daemon refuses the fixture, with a log line, unless its state
+directory physically sits in the OS temp directory. See
+`src/server/system-notifications/test-fixture.ts` and `specs/system-notifications.spec.ts`.
+
 **The `daemon` fixture also seeds an off for five inbox flags** (`inbox-title-bar`,
 `inbox-file-previews`, `inbox-launch-failures`, `focused-inbox` and `inbox-scout-reports`, listed as
 `LEGACY_INBOX_FLAGS` in `fixtures/test.ts`), through the same `MISSION_FEATURE_FLAGS_SEED` as

@@ -70,6 +70,7 @@ export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" |
   session_context: "Did not fit",
   parked_finalization: "Stuck finalization",
   worktree_cleanup: "Worktree cleanup",
+  system_alert: "System alert",
   launch_failure: "Did not start",
   voice_replies: "Reply",
   agent_reports: "Report",
@@ -129,7 +130,7 @@ export function entrySubjectKey(entry: InboxSplitEntry): string | null {
     case "snoozed":
       return entry.snoozed.session.id;
     case "snoozedReminder":
-      return entry.reminder.session.id;
+      return "session" in entry.reminder ? entry.reminder.session.id : null;
     case "item": {
       const { item } = entry;
       if ("session" in item) return item.session.id;
@@ -188,6 +189,8 @@ function itemTitle(item: AttentionItem): string {
       const count = item.state.issues.length;
       return `${count} ${count === 1 ? "worktree needs" : "worktrees need"} your decision`;
     }
+    case "system_alert":
+      return item.notification.title;
     case "launch_failure":
       return latestLaunchFailure(item.group).error ?? "The dispatch failed without a reason.";
     case "voice_replies":
@@ -201,6 +204,7 @@ function itemAt(item: AttentionItem): number | null {
   if (item.kind === "workflow_run") return item.attention.since;
   if (item.kind === "session_stuck") return item.stall.since ?? null;
   if (item.kind === "session_context") return item.notice.at;
+  if (item.kind === "system_alert") return item.notification.lastSeenAt;
   if (item.kind === "worktree_cleanup") {
     const earliestDetected = item.state.issues.reduce<number | null>(
       (min, issue) => (min === null || issue.detectedAt < min ? issue.detectedAt : min),
@@ -211,6 +215,18 @@ function itemAt(item: AttentionItem): number | null {
   if (item.kind === "authoring_card") return item.review.createdAt;
   if (item.kind === "launch_failure") return latestLaunchFailure(item.group).launchFailure?.at ?? null;
   return null;
+}
+
+/** A snoozed row's own line: what it is, and when it last had something to say. */
+function reminderLine(reminder: SnoozedReminder): Pick<EntryBase, "title" | "at"> {
+  switch (reminder.kind) {
+    case "workflow_run":
+      return { title: reminder.run.workflowName, at: reminder.attention.since };
+    case "session_stuck":
+      return { title: STUCK_RULE_LABELS[reminder.stall.kind], at: reminder.stall.since ?? null };
+    case "system_alert":
+      return { title: reminder.notification.title, at: reminder.notification.lastSeenAt };
+  }
 }
 
 interface CachedListPreview {
@@ -406,15 +422,14 @@ export function inboxSplitEntries(
     title: entry.review.title,
     at: entry.review.createdAt,
   }));
-  const reminders = [...fold.snoozedStuck ?? [], ...fold.snoozedWorkflowRuns ?? []];
+  const reminders = [...fold.snoozedStuck ?? [], ...fold.snoozedWorkflowRuns ?? [], ...fold.snoozedSystemAlerts ?? []];
   for (const reminder of reminders.sort((a, b) => a.until - b.until)) {
     later.push({
       type: "snoozedReminder",
       key: `snoozed:${reminder.id}`,
       group: "snoozed",
       reminder,
-      title: reminder.kind === "workflow_run" ? reminder.run.workflowName : STUCK_RULE_LABELS[reminder.stall.kind],
-      at: reminder.kind === "workflow_run" ? reminder.attention.since : reminder.stall.since ?? null,
+      ...reminderLine(reminder),
     });
   }
   // One row per report: a notification's report the Reports rows already hold (its chain is

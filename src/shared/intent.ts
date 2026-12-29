@@ -306,7 +306,7 @@ export function distinctIntentAlternatives(proposed: string, alternatives: reado
 
 /** What an intent card shows (`ReviewItem.intentProposal`), hydrated from its stored proposal. */
 export interface IntentProposalDetails {
-  /** One sentence about the original proposal, or null if the model could not summarize it. */
+  /** The model's sentence about the original proposal, or null if it gave none. The card then uses `describeIntentChange`. */
   summary?: string | null;
   /** Only queued or running comparisons are loading. Stale comparisons have no result. */
   summaryState?: "loading" | "stale";

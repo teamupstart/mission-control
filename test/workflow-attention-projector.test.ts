@@ -338,3 +338,48 @@ test("publication changes republish the same stop only after the per-run TTL", a
   projector.flagsChanged();
   assert.equal("publishable" in state.run, false);
 });
+
+test("suppresses inbox attention for a PR-closed block superseded by a completed workflow run", () => {
+  const detail = ladderDetail("spent-clean");
+  detail.run.currentPhase = "inspector_pr_closed";
+  detail.run.triggerSource = "foreman";
+  detail.run.gateState = { prKey: "owner/repo#2739", prUrl: "https://github.com/owner/repo/pull/2739" };
+  let superseded = true;
+  let session = mkSession({ id: "session", agentSessionId: "note", lastActivity: 10, state: "idle" });
+  const run: WorkflowRunSummary = {
+    ...detail.summary,
+    status: "blocked",
+    phase: "inspector_pr_closed",
+    bindingState: "active",
+  };
+  let published = run;
+  const projector = new WorkflowAttentionProjector({
+    getSession: () => session,
+    workflowRunSummaries: () => [published],
+    upsertWorkflowRun: next => { published = next; },
+  }, {
+    getBinding: () => null,
+    runSummary: () => published,
+    getRunMetadata: () => detail.run,
+    completedPullRequestSupersededBy: () => superseded ? {
+      run: { ...detail.run, id: "prior-completed", status: "completed", currentPhase: "complete" },
+      prKey: "owner/repo#2739",
+      prUrl: "https://github.com/owner/repo/pull/2739",
+    } : null,
+  }, () => detail, () => true, () => 110);
+
+  // Superseded PR-closed block never produces a workflow inbox attention card, whether idle or working.
+  assert.equal(projector.stamp(run).attention, null);
+  session = mkSession({ id: "session", agentSessionId: "note", lastActivity: 10, state: "working" });
+  assert.equal(projector.stamp(run).attention, null);
+  session = mkSession({ id: "session", agentSessionId: "note", lastActivity: 10, state: "idle" });
+
+  // An unsuperseded first-run PR-closed block still raises hard attention,
+  // and later becomes suppressed if an earlier completed run supersedes it.
+  superseded = false;
+  const unsuperseded = projector.stamp(run);
+  assert.equal(unsuperseded.attention?.need, "hard");
+  superseded = true;
+  projector.evaluate(run.id);
+  assert.equal(published.attention, null);
+});

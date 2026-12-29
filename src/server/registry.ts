@@ -459,6 +459,7 @@ import type { SettingsRestoredEvent } from "@shared/settings-backups.ts";
 import { refreshScoutPromptTitle } from "./scouts/prompt-journal.ts";
 import { unref } from "./util/timers.ts";
 import { getInspectorConfig } from "./inspector/config.ts";
+import { recoveryPr } from "./foreman/ship-shepherd.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { readStackStanding } from "./stacking/delivery.ts";
 import { stackBrokenReason, type StackStanding } from "@shared/stacking.ts";
@@ -1247,12 +1248,19 @@ function composeGoal(
   return next;
 }
 
+/** Whether any flag that can add the Inbox figures to `reportCountsNow` is on. */
+function inboxFiguresMayPublish(): boolean {
+  return featureEnabled(INBOX_TITLE_BAR_FLAG_ID)
+    || featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID)
+    || featureEnabled(SYSTEM_NOTIFICATIONS_FLAG_ID);
+}
+
 /**
  * Whether an event changes what `reportCountsNow` returns. The session, task and pipeline events
  * move the fleet counts. Under the `inbox-title-bar` flag, every other input of the Inbox fold
  * does too: reviews (a snoozed question the sweep wakes comes back as `review_upsert`), ensemble
  * decisions and stuck finalizations, resident runs, workflow runs (which hold sessions in Idle),
- * reports, dismissals and Stuck snoozes (an expired snooze the sweep clears comes back as
+ * system alerts, reports, dismissals and Stuck snoozes (an expired snooze the sweep clears comes back as
  * `attention_dismissals_changed`), and the UI settings the fold and the Board order read. A
  * session control request is a field of its session, so `session_upsert` carries it. The flag's
  * own change always invalidates, so turning it off drops `inbox` at once.
@@ -1284,9 +1292,11 @@ export function invalidatesReportCounts(event: ServerEvent): boolean {
     case "attention_dismissals_changed":
     case "settings_restored":
     case "worktree_cleanup_changed":
-      return featureEnabled(INBOX_TITLE_BAR_FLAG_ID) || featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
+    case "system_notification_upsert":
+    case "system_notification_remove":
+      return inboxFiguresMayPublish();
     case "settings_config_changed":
-      return event.domain === "ui" && (featureEnabled(INBOX_TITLE_BAR_FLAG_ID) || featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID));
+      return event.domain === "ui" && inboxFiguresMayPublish();
     default:
       return false;
   }
@@ -1780,6 +1790,8 @@ export class Registry extends EventEmitter {
   /** Last fleet figures emitted, so an unchanged recompute doesn't wake every browser. */
   private lastFleetCost: FleetCost | null = null;
   private lastFleetCostAt = 0;
+  /** The cost dashboard's 7-day figure. Kept here so that no fleet read has to work it out. */
+  private perMergedPr: FleetCost["perMergedPr"] = undefined;
   private lastFeatureFlags: FeatureFlagsConfig | null = null;
   /**
    * The last `shaping_config` frame, as canonical JSON, or null for a cleared one. Undefined
@@ -1985,7 +1997,9 @@ export class Registry extends EventEmitter {
       pipelineRuns: this.listPipelineRuns(),
     });
     if (!featureEnabled(INBOX_TITLE_BAR_FLAG_ID) &&
-        !(featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) && this.workflowRunSummaries().some(run => run.attention))) return counts;
+        !(featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) && this.workflowRunSummaries().some(run => run.attention)) &&
+        // An alert has no session, so `needsYou` alone would leave the tray without it.
+        this.systemNotificationsNow().length === 0) return counts;
     const inbox = this.inboxFiguresNow();
     return inbox ? { ...counts, inbox } : counts;
   }
@@ -2036,6 +2050,7 @@ export class Registry extends EventEmitter {
       focusedInbox: featureEnabled(FOCUSED_INBOX_FLAG_ID),
       ...(stalls ? { stalls } : {}),
       worktreeCleanupAttention: this.worktreeCleanupAttention(),
+      systemNotifications: this.systemNotificationsNow(),
       ui: getUiConfig(false),
       readDismissals: sources.readDismissals,
       readSnoozes: sources.readSnoozes,
@@ -2116,6 +2131,9 @@ export class Registry extends EventEmitter {
       residentRuns: this.listResidentRuns(),
       pipelineRuns: this.listPipelineRuns(),
       pipelineCommissions: this.listPipelineCommissions(),
+      // Absent, not empty, while the flag is off: the alert diff takes the first list it sees as
+      // already known, so turning the flag on never announces alerts raised before it.
+      ...(featureEnabled(SYSTEM_NOTIFICATIONS_FLAG_ID) ? { systemNotifications: this.systemNotificationsNow() } : {}),
     };
   }
 
@@ -2438,6 +2456,7 @@ export class Registry extends EventEmitter {
     const placementsWereOn = this.lastFeatureFlags && resolveFeatureFlag(VOICE_SURFACE_PLACEMENT_FLAG, this.lastFeatureFlags);
     const amendmentsWereOn = this.lastFeatureFlags && resolveFeatureFlag(RELAYED_GOAL_FLAG, this.lastFeatureFlags);
     const intentWasOn = this.lastFeatureFlags && resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, this.lastFeatureFlags);
+    const alertsWereOn = this.lastFeatureFlags && resolveFeatureFlag(SYSTEM_NOTIFICATIONS_FLAG_ID, this.lastFeatureFlags);
     this.lastFeatureFlags = { ...config, overrides: { ...config.overrides } };
     const placementsWereActive = Boolean(voiceWasOn && placementsWereOn);
     const placementsAreActive = resolveFeatureFlag(VOICE_FLAG, config) && resolveFeatureFlag(VOICE_SURFACE_PLACEMENT_FLAG, config);
@@ -2445,7 +2464,11 @@ export class Registry extends EventEmitter {
       // Persist any migrated map or reconciled legacy fallback before exposing the newly active preview.
       storedVoiceUi();
     }
-    this.emitEvent({ type: "feature_flags", config, ...whatsNewSnapshot(config) });
+    this.emitEvent({
+      type: "feature_flags", config, ...whatsNewSnapshot(config),
+      ...(!alertsWereOn && resolveFeatureFlag(SYSTEM_NOTIFICATIONS_FLAG_ID, config)
+        ? { systemNotifications: this.systemNotificationsNow() } : {}),
+    });
     if (amendmentsWereOn !== resolveFeatureFlag(RELAYED_GOAL_FLAG, config)) {
       const sessions = new Set(this.pendingReviews().filter(isGoalAmendmentReview).map(review => review.sessionId));
       for (const id of sessions) this.refreshPendingCount(id);
@@ -3326,6 +3349,7 @@ export class Registry extends EventEmitter {
     observedHeadSha: string | null,
     observedState: InspectionUpdated["observedState"],
     observedAt = Date.now(),
+    reviewHold?: boolean,
   ): void {
     const ledger = loadInspectorInspection(prKey);
     if (!ledger) return;
@@ -3336,6 +3360,7 @@ export class Registry extends EventEmitter {
       observedState,
       observedAt,
       ledger,
+      ...(reviewHold !== undefined ? { reviewHold } : {}),
     } satisfies InspectionUpdated);
   }
 
@@ -8932,6 +8957,7 @@ export class Registry extends EventEmitter {
       ...figures,
       // Expired at READ, not on a timer: nothing then depends on a tick having fired,
       // and a snapshot served between recomputes is as honest as an emitted one.
+      ...(this.perMergedPr === undefined ? {} : { perMergedPr: this.perMergedPr }),
       rateLimits: unexpiredRateLimits(this.latestRateLimits, now),
       lastKnownRateLimits: this.latestRateLimits,
       rateLimitSources: [...this.latestRateLimitSources.values()]
@@ -8939,6 +8965,13 @@ export class Registry extends EventEmitter {
         .filter((source) => source.windows.length > 0),
       updatedAt,
     };
+  }
+
+  /** Take the cost dashboard's 7-day figure: undefined while it is off, null while it is not known. */
+  setPerMergedPr(figure: FleetCost["perMergedPr"]): void {
+    if (JSON.stringify(figure) === JSON.stringify(this.perMergedPr)) return;
+    this.perMergedPr = figure;
+    this.recomputeFleetCost(Date.now(), false);
   }
 
   /**
@@ -8963,6 +8996,7 @@ export class Registry extends EventEmitter {
       this.lastFleetCost.estimatedBurnPerHour === fleet.estimatedBurnPerHour &&
       this.lastFleetCost.tokensToday === fleet.tokensToday &&
       this.lastFleetCost.prsToday === fleet.prsToday &&
+      JSON.stringify(this.lastFleetCost.perMergedPr) === JSON.stringify(fleet.perMergedPr) &&
       // Compared through the same `JSON.stringify` shortcut `syncSessionsForCost` uses on
       // `SessionCost`, and for the same reason: the roles array is a handful of flat
       // records built in a fixed order by one SQL ORDER BY, so structural equality and
@@ -14616,7 +14650,9 @@ export class Registry extends EventEmitter {
     // only when the worker happened to read the queue first. A matching historical
     // guard must remain spent even for a direct HTTP consumer.
     bootstrapPromptedConsumedGeneration(input.logicalKey, input.expectedIntent.episodeKey);
+    const pr = input.decision?.outcome === "held" ? recoveryPr(session) : null;
     const consumed = dbConsumePromptedGeneration({
+      heldPrUrl: pr?.refusal ? null : pr?.url,
       noteKey: input.logicalKey,
       sessionCwd: session.cwd,
       generation: input.generation,

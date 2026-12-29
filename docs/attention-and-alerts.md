@@ -789,7 +789,18 @@ their count without settling anything. Desktop notifications for them are off un
 while you were away either way.
 
 Alerts raised while the preview is off are kept, and the open ones appear when you turn it on
-without notifying you. Turning it off hides them. No built-in service raises an alert yet.
+without notifying you. Turning it off hides them.
+
+Built-in sources currently raising system alerts:
+
+- **Database backup (`database-backup`)** - scheduled backup failures (`scheduled`) raise an alert
+  automatically with what failed and why (such as free disk space needed vs available, permission
+  errors, or an invalid backup folder), link to **Settings > Storage > Backups**, support
+  **Retry** (re-running a scheduled capture) and **Fix with agent**, collapse repeats without
+  duplicates, and auto-clear once a scheduled or manual backup succeeds. Pre-migration backup
+  failures during an upgrade (`pre-migration`) are recorded through the early-boot handoff so the
+  rolled-back or next daemon surfaces them in the inbox, where **Retry** re-checks folder
+  writability and disk space and a subsequent successful migration auto-clears the alert.
 
 ### Inbox categories
 

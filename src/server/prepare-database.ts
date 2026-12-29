@@ -9,6 +9,7 @@
 // It is the new build's own code because only that build knows its schema version. It answers with
 // one JSON line; anything else is a crash, and the caller decides what that means.
 import { databaseSpaceSentence } from "@shared/database-space.ts";
+import { recordPreMigrationBackupFailureNotification } from "./database-backups/notifications.ts";
 import { backupSpaceShortage } from "./database-backups/space.ts";
 import { checkDatabaseUpgrade, prepareDatabaseUpgrade } from "./database-upgrade.ts";
 import { holdStateLock } from "./state-ownership.ts";
@@ -17,8 +18,9 @@ function answer(value: { result: "ready" | "refused"; message?: string }): void 
   process.stdout.write(`${JSON.stringify({ missionDatabasePreparation: 1, ...value })}\n`);
 }
 
+const isPrepare = process.argv.includes("--prepare");
 try {
-  if (process.argv.includes("--prepare")) {
+  if (isPrepare) {
     const release = holdStateLock();
     try { prepareDatabaseUpgrade(); } finally { release(); }
   } else {
@@ -27,6 +29,12 @@ try {
   answer({ result: "ready" });
 } catch (error) {
   console.error(error);
+  // `--check` is strictly read-only while the current daemon is still open. Only `--prepare`
+  // holds the state lock during an upgrade; recording its failure in the boot handoff lets the
+  // rolled-back daemon notify the operator in the inbox once it starts back up.
+  if (isPrepare) {
+    recordPreMigrationBackupFailureNotification(error, { stage: "prepare-upgrade" });
+  }
   const shortage = backupSpaceShortage(error);
   answer({ result: "refused", message: shortage ? databaseSpaceSentence(shortage)
     : `The database could not be backed up before upgrading. ${error instanceof Error ? error.message : String(error)}` });

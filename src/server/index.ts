@@ -57,7 +57,7 @@ import type { Context } from "hono";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
-import { CHECK_WORKTREES_DIR, HOST, LOOP_STALL_REPORTS_DIR, PORT, residentLaunchWaitMs, STATE_DIR, WORKTREES_DIR } from "./config.ts";
+import { CHECK_WORKTREES_DIR, DB_PATH, HOST, LOOP_STALL_REPORTS_DIR, PORT, residentLaunchWaitMs, STATE_DIR, WORKTREES_DIR } from "./config.ts";
 import { measureLeftoverBytes, WorktreeLeftovers } from "./worktrees/leftovers.ts";
 import { startLoopWatchdog, type LoopWatchdog } from "./loop-watchdog.ts";
 import { resolveLoopWatchdogConfig, resolveLoopWatchdogTuning } from "./loop-watchdog-policy.ts";
@@ -100,7 +100,7 @@ import { resolveEvaluatorExecution } from "./ensembles/reviews/execution.ts";
 import { ReviewManager } from "./reviews.ts";
 import { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } from "./tasks.ts";
 import { SystemNotificationService } from "./system-notifications/index.ts";
-import { startSystemNotificationFixture } from "./system-notifications/test-fixture.ts";
+import { isDisposableStateDir, startSystemNotificationFixture } from "./system-notifications/test-fixture.ts";
 import { QueueManager } from "./queue.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
@@ -210,6 +210,10 @@ import { SettingsBackupService } from "./settings-backups/service.ts";
 import { startSettingsBackupLoop } from "./settings-backups/loop.ts";
 import { DatabaseBackupService } from "./database-backups/service.ts";
 import { startDatabaseBackupLoop } from "./database-backups/loop.ts";
+import {
+  reconcileDatabaseBackupNotifications,
+  wireDatabaseBackupNotifications,
+} from "./database-backups/notifications.ts";
 import { storagePacing } from "./storage-pacing.ts";
 import { StorageHealthService } from "./storage-health.ts";
 import { getStorageAlertState, getStorageLimitsConfig, setStorageAlertState } from "./storage-limits.ts";
@@ -1149,6 +1153,11 @@ const systemNotifications = new SystemNotificationService({
   registry,
   tasks,
 });
+const stopDatabaseBackupNotifications = wireDatabaseBackupNotifications({
+  backups: databaseBackups,
+  systemNotifications,
+  dbPath: DB_PATH,
+});
 registry.setSystemNotificationsReader(() => systemNotifications.listOpen());
 let stopSystemNotificationFixture: (() => void) | null = null;
 
@@ -1550,6 +1559,12 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
   try {
     systemNotifications.pruneOldResolved();
     systemNotifications.ingestBootHandoff();
+    reconcileDatabaseBackupNotifications({
+      backups: databaseBackups,
+      systemNotifications,
+      dbPath: DB_PATH,
+      ranMigrationOnOpen: databaseMigratedOnOpen(),
+    });
     // Browser specs only: refused unless the state directory is a temporary one.
     stopSystemNotificationFixture = startSystemNotificationFixture(systemNotifications, STATE_DIR);
   } catch (error) {
@@ -1567,7 +1582,13 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
     console.warn(`[mission-control] database backup leftovers were not removed: ${reason}`);
   }
   databaseBackups.startSchedule();
-  stopDatabaseBackups = startDatabaseBackupLoop(databaseBackups);
+  const testBackupWakeRaw = envVar("TEST_DATABASE_BACKUP_WAKE_MS");
+  const testBackupWakeMs = testBackupWakeRaw ? Number.parseInt(testBackupWakeRaw, 10) : NaN;
+  const backupLoopOverrides =
+    Number.isSafeInteger(testBackupWakeMs) && testBackupWakeMs >= 1 && isDisposableStateDir(STATE_DIR)
+      ? { wakeMs: testBackupWakeMs }
+      : {};
+  stopDatabaseBackups = startDatabaseBackupLoop(databaseBackups, backupLoopOverrides);
   // After the shaping events are wired at module load. With either flag off it reads nothing.
   stopShaperSignIns = startShaperSignIns();
   // The first walk waits out startup's own disk work; then one every six hours, and never
@@ -1820,6 +1841,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   fileCommentWalkthrough.stop();
   reports.stop();
   stopSystemNotificationFixture?.();
+  stopDatabaseBackupNotifications();
   systemNotifications.stop();
   inboxSummaries.stop();
   replies.stop();

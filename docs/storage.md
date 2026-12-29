@@ -319,7 +319,8 @@ Expand **Last failure** for the exact error. Failed scheduled backups (and faile
 upgrade backups reported after a rollback) also raise a
 [System alert](attention-and-alerts.md#system-alerts-preview) in the Attention Inbox while the
 `system-notifications` preview is on, with **Acknowledge**, **Retry**, **Open backup settings**,
-and **Fix with agent**, clearing automatically once backups succeed.
+and **Fix with agent**. A successful scheduled or manual backup clears the scheduled alert, while
+a completed migration clears the pre-migration alert.
 
 Both views also warn when more than two backup intervals have passed without a scheduled
 success. On a new installation the clock starts when scheduling begins. Check disk space

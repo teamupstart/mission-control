@@ -22,19 +22,23 @@ const isPrepare = process.argv.includes("--prepare");
 try {
   if (isPrepare) {
     const release = holdStateLock();
-    try { prepareDatabaseUpgrade(); } finally { release(); }
+    try {
+      prepareDatabaseUpgrade();
+    } catch (error) {
+      // `--check` is strictly read-only while the current daemon is still open, and a failure
+      // acquiring the state lock is a lock conflict rather than a backup failure. Record only
+      // errors from the backup work itself so the rolled-back daemon notifies the inbox on boot.
+      recordPreMigrationBackupFailureNotification(error, { stage: "prepare-upgrade" });
+      throw error;
+    } finally {
+      release();
+    }
   } else {
     checkDatabaseUpgrade();
   }
   answer({ result: "ready" });
 } catch (error) {
   console.error(error);
-  // `--check` is strictly read-only while the current daemon is still open. Only `--prepare`
-  // holds the state lock during an upgrade; recording its failure in the boot handoff lets the
-  // rolled-back daemon notify the operator in the inbox once it starts back up.
-  if (isPrepare) {
-    recordPreMigrationBackupFailureNotification(error, { stage: "prepare-upgrade" });
-  }
   const shortage = backupSpaceShortage(error);
   answer({ result: "refused", message: shortage ? databaseSpaceSentence(shortage)
     : `The database could not be backed up before upgrading. ${error instanceof Error ? error.message : String(error)}` });

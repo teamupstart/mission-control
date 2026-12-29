@@ -409,9 +409,17 @@ export function recordPreMigrationBackupFailureNotification(
       }),
       options.bootHandoffPath ?? BOOT_NOTIFICATIONS_PATH,
     );
-  } catch {
+  } catch (handoffError) {
     // A completely full disk or unwritable state directory may refuse the handoff file too.
+    console.warn(
+      `[mission-control] database backup boot-handoff notification was not written: ${rawErrorMessage(handoffError)}`,
+    );
   }
+}
+
+/** Single-quote a filesystem path for POSIX shells so `$var`, backticks, and `$(...)` stay literal. */
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 /**
@@ -454,9 +462,9 @@ export function buildDatabaseBackupFixBrief(
   lines.push(
     "",
     "### Suggested Read-Only Checks First",
-    `- Check available disk space on the backup volume: \`df -h "${dirname(backupDir)}"\`.`,
-    `- Inspect backup directory permissions, type (confirm it is a real directory, not a symlink), and kept copies: \`ls -ld "${dirname(backupDir)}" "${backupDir}" && ls -lh "${backupDir}"\`.`,
-    `- Check the live database and WAL file sizes: \`ls -lh "${dbPath}" "${dbPath}-wal" "${dbPath}-shm" 2>/dev/null || true\`.`,
+    `- Check available disk space on the backup volume: \`df -h ${shellQuote(dirname(backupDir))}\`.`,
+    `- Inspect backup directory permissions, type (confirm it is a real directory, not a symlink), and kept copies: \`ls -ld ${shellQuote(dirname(backupDir))} ${shellQuote(backupDir)} && ls -lh ${shellQuote(backupDir)}\`.`,
+    `- Check the live database and WAL file sizes: \`ls -lh ${shellQuote(dbPath)} ${shellQuote(`${dbPath}-wal`)} ${shellQuote(`${dbPath}-shm`)} 2>/dev/null || true\`.`,
     `- Check what is using space under the Mission Control state directory (worktree pools, old backups, archives, logs) and review recent backup entries in \`daemon.log\`.`,
   );
 

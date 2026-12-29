@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -40,8 +40,10 @@ const {
   DATABASE_BACKUP_PRE_MIGRATION_KEY,
   DATABASE_BACKUP_SCHEDULED_KEY,
   DATABASE_BACKUP_SETTINGS_LINK,
+  buildDatabaseBackupFixBrief,
   classifyDatabaseBackupFailure,
   reconcileDatabaseBackupNotifications,
+  recordPreMigrationBackupFailureNotification,
   wireDatabaseBackupNotifications,
 } = await import("../src/server/database-backups/notifications.ts");
 
@@ -622,5 +624,94 @@ describe("pre-migration database backup notifications during upgrade", () => {
       h.cleanup();
       rmSync(startupState, { recursive: true, force: true });
     }
+  });
+
+  test("a state-lock conflict in prepare-database --prepare refuses without recording a backup failure alert", async () => {
+    const lockedState = realpathSync(tempDir("upgrade-prepare-locked-"));
+    const bootFile = join(lockedState, "diagnostics", "boot-notifications.json");
+    writeOldDatabase(lockedState);
+    const holder = spawn(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        `import { holdStateLock } from ${JSON.stringify(new URL("../src/server/state-ownership.ts", import.meta.url).href)};
+         const release = holdStateLock();
+         process.stdout.write("LOCKED\\n");
+         setTimeout(() => { release(); process.exit(0); }, 30000);`,
+      ],
+      { env: { ...process.env, MISSION_HOME: lockedState }, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let out = "";
+        holder.stdout.on("data", (chunk: Buffer) => {
+          out += chunk.toString("utf8");
+          if (out.includes("LOCKED")) resolve();
+        });
+        holder.once("exit", (code) => reject(new Error(`lock holder exited early (${code})`)));
+      });
+
+      const prep = runPrepareDatabase(lockedState, "prepare");
+      assert.equal(prep.answer?.result, "refused");
+      assert.equal(existsSync(bootFile), false);
+    } finally {
+      holder.kill("SIGKILL");
+      await new Promise((resolve) => holder.once("close", resolve));
+      rmSync(lockedState, { recursive: true, force: true });
+    }
+  });
+
+  test("buildDatabaseBackupFixBrief shell-escapes paths with variable expansion and quotes, and handoff write failures log without throwing", () => {
+    const hostileRoot = "/tmp/$archive/$(id)/o'hare";
+    const brief = buildDatabaseBackupFixBrief({
+      id: "database-backup:scheduled",
+      source: DATABASE_BACKUP_NOTIFICATION_SOURCE,
+      key: DATABASE_BACKUP_SCHEDULED_KEY,
+      sourceLabel: DATABASE_BACKUP_NOTIFICATION_LABEL,
+      status: "open",
+      fingerprint: "permission-denied",
+      acknowledgedFingerprint: null,
+      occurrenceRevision: 1,
+      occurrenceCount: 1,
+      title: "Scheduled database backup failed",
+      summary: "Permission denied",
+      details: null,
+      context: {
+        kind: "scheduled",
+        reasonCode: "permission-denied",
+        backupDir: `${hostileRoot}/backups/database`,
+        dbPath: `${hostileRoot}/harness.db`,
+      },
+      settingsLink: DATABASE_BACKUP_SETTINGS_LINK,
+      canFix: true,
+      remediationTaskId: null,
+      firstSeenAt: 1,
+      lastSeenAt: 1,
+      acknowledgedAt: null,
+      resolvedAt: null,
+    });
+    assert.match(brief, /df -h '\/tmp\/\$archive\/\$\(id\)\/o'\\''hare\/backups'/);
+    assert.match(brief, /ls -lh '\/tmp\/\$archive\/\$\(id\)\/o'\\''hare\/harness\.db'/);
+    assert.doesNotMatch(brief, /df -h "\//);
+
+    const blockedDir = realpathSync(tempDir("handoff-write-fail-"));
+    const fileAsParent = join(blockedDir, "not-a-dir");
+    writeFileSync(fileAsParent, "blocker");
+    const warnings: unknown[][] = [];
+    const origWarn = console.warn;
+    console.warn = (...args: unknown[]) => warnings.push(args);
+    try {
+      recordPreMigrationBackupFailureNotification(new Error("disk full"), {
+        bootHandoffPath: join(fileAsParent, "boot-notifications.json"),
+      });
+    } finally {
+      console.warn = origWarn;
+      rmSync(blockedDir, { recursive: true, force: true });
+    }
+    assert.equal(warnings.length, 1);
+    assert.match(String(warnings[0]?.[0] ?? ""), /boot-handoff notification was not written/);
   });
 });

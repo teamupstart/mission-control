@@ -1552,7 +1552,8 @@ the machine and the repository's pool allow. A CodeRabbit review is not counted:
 on the vendor's side, so it neither waits for a slot nor holds one. CodeRabbit is queued only
 behind another CodeRabbit review of the same run. A Command disabled for the run (including one
 disabled while already queued) or whose per-run execution allowance is already spent also
-bypasses the check queue and settles without waiting for a slot.
+bypasses the check queue and settles without waiting for a slot, except for a Local Inspector
+attempt that already holds an active reservation.
 
 Workflow settings also store binding defaults: Manual or Foreman-complete trigger, Preview
 or Live delivery, and a repair-round limit. Foreman complete plus Live is the default for
@@ -3049,7 +3050,8 @@ running: any round that has not reached it yet, the current one included, record
 verdict that says plainly the gate was disabled, stamps no provider, and appears in the
 timeline as `Disabled node auto passed`. Disabled Commands and Personas settle right away
 without waiting for a check or review slot, including when disabled while already queued behind
-other runs. A gate already running or already finished this
+other runs (except a Local Inspector attempt that already holds an active reservation, which
+still waits for a check slot). A gate already running or already finished this
 round keeps its real outcome - the red row treatment says the gate is switched off going
 forward, while the member's chip stays the viewed round's history: **Disabled** only for
 a gate the round has not reached (or the auto-pass itself), the recorded verdict

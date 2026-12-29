@@ -4255,3 +4255,53 @@ test("WorktreeSweep honors exact holdDays boundary in On mode: purges purgeAt ==
   assert.equal(existsSync(manifestedYoung), false);
   assert.equal(existsSync(legacyYoung), true, "newly due legacy copy requires fresh approval");
 });
+
+test("the Storage summary counts what is held in every mode, and schedules nothing that waits for approval", async (t) => {
+  const dir = root(t, "removed-worktrees-");
+  const clock = { now: 1_900_000_000_000 };
+  const area = holding(dir, clock);
+  const evidenceRoot = join(dir, "worktree-ignored-evidence");
+  let measured = 0;
+  const store = new IgnoredEvidenceStore({
+    root: evidenceRoot, now: () => clock.now,
+    remove: async (path) => rmSync(path, { recursive: true }),
+    measure: async () => { measured += 1; return 512; },
+  });
+  let evidenceOn = true;
+  let cleanupOn = true;
+  let mode: "on" | "dry-run" | "off" = "on";
+  const w = sweepWorld(t, "on", {
+    enabled: () => cleanupOn, now: () => clock.now, holding: area, ignoredEvidence: store,
+    config: () => ({ mode, holdDays: 3, pauseRetention: false }), evidenceCleanupEnabled: () => evidenceOn,
+  });
+  const empty = { holdDays: 3, heldCount: 0, evidenceCount: 0, dueCount: 0, awaitingApprovalCount: 0, nextPurgeAt: null };
+  assert.deepEqual(await w.sweep.removedWorktrees(), { automaticCleanupMode: "on", ...empty });
+
+  // One restorable checkout, two overdue legacy copies and a manifested copy with a day left.
+  const checkout = join(dir, "worktrees", "kept");
+  mkdirSync(checkout, { recursive: true });
+  await area.hold({ source: checkout, originalPath: checkout, kind: "folder", class: "task-checkout", holdMs: 2 * DAY });
+  seedLegacyBatch(evidenceRoot, "legacy-a", clock.now - 10 * DAY, "aaaaaaaa-1111-1111-1111-111111111111");
+  seedLegacyBatch(evidenceRoot, "legacy-b", clock.now - 9 * DAY, "bbbbbbbb-1111-1111-1111-111111111111");
+  await seedManifestedBatch(evidenceRoot, "later", clock.now - 2 * DAY, "cccccccc-1111-1111-1111-111111111111", join(dir, "worktrees", "later"));
+  const counts = { holdDays: 3, heldCount: 1, evidenceCount: 3, dueCount: 2 };
+  assert.deepEqual(await w.sweep.removedWorktrees(),
+    { automaticCleanupMode: "on", ...counts, awaitingApprovalCount: 2, nextPurgeAt: clock.now + DAY });
+  mode = "dry-run";
+  assert.equal((await w.sweep.removedWorktrees())?.automaticCleanupMode, "dry-run");
+  mode = "off";
+  assert.deepEqual(await w.sweep.removedWorktrees(), { automaticCleanupMode: "off", ...counts, awaitingApprovalCount: 2, nextPurgeAt: null });
+  mode = "on";
+  cleanupOn = false;
+  assert.deepEqual(await w.sweep.removedWorktrees(), { automaticCleanupMode: "disabled", ...counts, awaitingApprovalCount: 2, nextPurgeAt: null });
+  cleanupOn = true;
+
+  // Approved, the overdue copies are what goes next.
+  const fingerprint = (await store.scan({ holdMs: 3 * DAY, protectedCheckouts: new Set(), protectedPaths: new Set(), measureBytes: false })).listingFingerprint!;
+  assert.equal((await w.sweep.acknowledgeLegacyEvidenceDrain(fingerprint)).ok, true);
+  assert.deepEqual(await w.sweep.removedWorktrees(),
+    { automaticCleanupMode: "on", ...counts, awaitingApprovalCount: 0, nextPurgeAt: clock.now - 7 * DAY });
+  assert.equal(measured, 0, "Storage has its own sizes: nothing is walked for the counts");
+  evidenceOn = false;
+  assert.equal(await w.sweep.removedWorktrees(), null);
+});

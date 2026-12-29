@@ -15,6 +15,7 @@ import {
   type SweepSummary, type SweepTally, type SweepTrigger, type WorktreeCleanupAttentionState, type WorktreeCleanupIssue,
   type CleanupCase, type RecoveryIssue, type WorktreeCleanupQaExchange,
 } from "@shared/worktree-automatic-cleanup.ts";
+import type { RemovedWorktrees } from "@shared/storage-health.ts";
 import { RETENTION_DAY_MS } from "@shared/worktree-retention.ts";
 import type { TaskWorktreeRetentionRow } from "../db.ts";
 import type { AutomaticLeftoverOutcome } from "./operations.ts";
@@ -1005,6 +1006,36 @@ export class WorktreeSweep {
       legacyPendingApproval,
       listingFingerprint: scan.listingFingerprint,
       dueEntries: scan.dueEntries.slice(0, IGNORED_EVIDENCE_PAGE_SIZE),
+    };
+  }
+
+  /**
+   * What the sweep holds and when the next of it goes, for Settings > Storage, or null while
+   * `worktree-evidence-cleanup` is off. Counts only: the sizes are Storage's own measurement.
+   * Read whatever the sweep's mode or flag, since what is held takes up space either way.
+   */
+  async removedWorktrees(): Promise<RemovedWorktrees | null> {
+    if (!this.deps.evidenceCleanupEnabled?.() || !this.deps.ignoredEvidence) return null;
+    const { mode, holdDays } = this.deps.config();
+    const automaticCleanupMode = this.deps.enabled() ? mode : "disabled";
+    const [held, protection] = await Promise.all([this.deps.holding.list(), this.holdingProtection()]);
+    const scan = await this.deps.ignoredEvidence.scan({ holdMs: holdDays * RETENTION_DAY_MS, ...protection, measureBytes: false });
+    const awaitingApproval = scan.legacyDueCount > 0 && !this.isLegacyDrainApproved(scan.listingFingerprint);
+    const now = this.deps.now();
+    const purges = [
+      ...held.map((item) => item.purgeAt),
+      ...scan.dueEntries.flatMap((entry) => (entry.legacy && awaitingApproval ? [] : [entry.purgeAt])),
+      ...(scan.nextUndueAt === null ? [] : [scan.nextUndueAt]),
+    ];
+    const scheduled = automaticCleanupMode === "on" || automaticCleanupMode === "dry-run";
+    return {
+      automaticCleanupMode,
+      holdDays,
+      heldCount: held.length,
+      evidenceCount: scan.totalCount,
+      dueCount: scan.dueCount + held.filter((item) => item.purgeAt <= now).length,
+      awaitingApprovalCount: awaitingApproval ? scan.legacyDueCount : 0,
+      nextPurgeAt: scheduled && purges.length > 0 ? Math.min(...purges) : null,
     };
   }
 

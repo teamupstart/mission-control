@@ -708,7 +708,9 @@ the flag off brings the layout above back.
   and process details open from its number. Ticked worktrees stay ticked as you move between
   repositories, and one bar deletes them together.
 - **Cleanup** shows what automatic cleanup last did, what it left alone and why, leftover folders and
-  folders that can still be restored. Its tab counts what needs you.
+  folders that can still be restored. While `worktree-evidence-cleanup` is on, it also lists the
+  [ignored files kept from removed worktrees](#expiry-and-legacy-backlog-drain). Its tab counts what
+  needs you.
 - **Settings** holds the defaults for every repository, how long finished work is kept and the
   automatic cleanup mode.
 
@@ -2663,6 +2665,13 @@ modes (no second sweeper is added). Expiry requires **both** `automatic-worktree
   entries per page, max 100) and submits `POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence`
   with the live SHA-256 `listingFingerprint` of the due unprotected legacy set. A stale or changed
   fingerprint is refused with `409`.
+- **Reviewing and approving:** **Ignored files from removed worktrees**, in **Settings > Worktrees >
+  Automatic cleanup** (the **Cleanup** tab with the simpler Worktrees settings on), shows how many
+  copies are kept and their size, how many are protected, when the next is due, and every due copy,
+  oldest first. **Show more** loads 50 at a time. **Approve legacy drain** stays disabled until every
+  copy has been listed. If the list changes before it is approved, nothing is approved or deleted:
+  the list goes back to its first page, says that it changed, and has to be reviewed again. An
+  approval deletes nothing by itself. The next sweep in `on` mode does.
 - **Crash-safe purge recovery:** Before deleting a due copy in `on` mode, the store atomically
   journals `state: "purging"` into `.manifest.json` and rechecks the mode and flags (reverting
   cleanly if disabled mid-sweep). Payload files and symlinks are unlinked without following links,

@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { emptyClassTally, type AutomaticCleanupView } from "../src/shared/worktree-automatic-cleanup.ts";
+import { WORKTREE_EVIDENCE_CLEANUP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { emptyClassTally, type AutomaticCleanupView, type IgnoredEvidenceSummary } from "../src/shared/worktree-automatic-cleanup.ts";
 import { AutomaticCleanupSettings } from "../src/web/components/AutomaticCleanupSettings.tsx";
+import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 
 // Settings > Worktrees > Automatic cleanup's markup: the exact words a person reads for a sweep
 // that skipped what needs them, and the holding area's restore controls.
@@ -76,4 +78,48 @@ test("a holding area larger than one page offers the rest instead of hiding it",
 test("Run now is offered only while the sweep may run", () => {
   assert.match(render(view({ mode: "off" })), /<button type="button" class="btn btn-ghost" disabled="" aria-describedby="[^"]+">Run now<\/button>/);
   assert.match(render(view({ running: true })), /Sweeping…/);
+});
+
+const evidence = (over: Partial<IgnoredEvidenceSummary> = {}): IgnoredEvidenceSummary => {
+  const legacyDueCount = over.legacyDueCount ?? 52;
+  return {
+    totalCount: 54, totalBytes: 54 * 1024 * 1024, nextPurgeAt: NOW - 86_400_000, protectedCount: 1,
+    dueCount: legacyDueCount, dueBytes: legacyDueCount * 1024 * 1024, legacyDueCount, legacyPendingApproval: true, listingFingerprint: "a".repeat(64),
+    dueEntries: Array.from({ length: Math.min(50, legacyDueCount) }, (_, index) => ({
+      id: `checkout-${index}/1-a`, checkoutName: `checkout-${index}`, batchName: "1-a", createdAt: NOW - 10 * 86_400_000,
+      purgeAt: NOW - 7 * 86_400_000, bytes: 1024 * 1024, legacy: true,
+    })),
+    ...over,
+  };
+};
+const renderEvidence = (value: AutomaticCleanupView, on = true) => renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, {
+  value: { enableAll: false, overrides: { [WORKTREE_EVIDENCE_CLEANUP_FLAG_ID]: on } },
+}, createElement(AutomaticCleanupSettings, { view: value, save: async () => ({ ok: true }), refresh: async () => {}, now: NOW })));
+
+test("the ignored-file copies are listed with an approval that waits until every copy was shown", () => {
+  const html = renderEvidence(view({ ignoredEvidence: evidence() }));
+  assert.match(html, /<strong>54 copies<\/strong> kept \(54 MiB\)\. 1 protected while the worktree can still be restored\./);
+  assert.match(html, /52 copies due now, waiting for your approval\./);
+  assert.equal(html.match(/<span class="wt-chip wt-chip-neutral">legacy<\/span>/g)?.length, 50);
+  assert.match(html, /Showing 50 of 52, oldest first\./);
+  assert.match(html, />Show more<\/button>/);
+  assert.match(html, /Show every copy first\./);
+  assert.match(html, /<button[^>]*disabled=""[^>]*>Approve legacy drain<\/button>/);
+
+  const short = renderEvidence(view({ ignoredEvidence: evidence({ legacyDueCount: 2 }) }));
+  assert.match(short, /<strong>2 legacy copies \(2\.0 MiB\)<\/strong> were made before/);
+  assert.doesNotMatch(short, /<button[^>]*disabled=""[^>]*>Approve legacy drain/);
+  assert.doesNotMatch(short, /Show more|Showing/);
+});
+
+test("the ignored-file section says what each mode does, what was approved, and disappears with its flag", () => {
+  assert.match(renderEvidence(view({ mode: "dry-run", ignoredEvidence: evidence() })), /52 copies due now\. Dry run deletes nothing\./);
+  assert.match(renderEvidence(view({ mode: "off", ignoredEvidence: evidence() })), /Automatic cleanup is off, so none is scheduled for deletion\./);
+  const approved = renderEvidence(view({ ignoredEvidence: evidence({ legacyDueCount: 2, legacyPendingApproval: false }) }));
+  assert.match(approved, /<strong>Approved\.<\/strong> 2 legacy copies \(2\.0 MiB\) will be deleted at the next sweep/);
+  assert.doesNotMatch(approved, /Approve legacy drain/);
+  const none = evidence({ totalCount: 1, protectedCount: 0, dueEntries: [], legacyDueCount: 0, legacyPendingApproval: false, listingFingerprint: null });
+  assert.match(renderEvidence(view({ ignoredEvidence: { ...none, nextPurgeAt: NOW + 49 * 3_600_000 } })), /The next is due in 2d\./);
+  assert.doesNotMatch(renderEvidence(view({ ignoredEvidence: evidence() }), false), /Ignored files from removed worktrees/);
+  assert.doesNotMatch(renderEvidence(view()), /Ignored files from removed worktrees/);
 });

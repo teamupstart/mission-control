@@ -226,11 +226,16 @@ acknowledgement, `AutomaticCleanupView.ignoredEvidence`, and the
 `GET /api/worktrees/automatic-cleanup/ignored-evidence` and
 `POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence` routes. See
 [Expiry and legacy backlog drain](worktrees-and-checks.md#expiry-and-legacy-backlog-drain).
+**Settings > Worktrees** lists the copies and offers the approval while both flags are on.
+
+On its own, the flag also breaks down **Everything else** in **Settings > Storage > Overview**: a
+**Removed worktrees** row, `workflow-repositories/` counted with workflow evidence, and the ten
+largest remaining entries. See [Storage overview](storage.md#overview).
 
 Turning the flag off immediately restores legacy move-all preservation for subsequent disposable
 Git worktree removals, stops ignored-evidence expiry and legacy draining, omits
 `AutomaticCleanupView.ignoredEvidence`, and returns `404` from the ignored-evidence routes
-without deleting any existing evidence already stored on disk.
+and puts Storage back to its eight categories, without deleting any existing evidence already stored on disk.
 
 ## Worktree cleanup recovery
 

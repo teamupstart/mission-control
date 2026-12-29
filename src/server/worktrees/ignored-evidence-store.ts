@@ -65,6 +65,8 @@ export interface IgnoredEvidenceScanResult {
   totalCount: number;
   totalBytes: number;
   nextPurgeAt: number | null;
+  /** The earliest `purgeAt` still ahead: what goes next once everything due now is dealt with. */
+  nextUndueAt: number | null;
   protectedCount: number;
   dueCount: number;
   dueBytes: number;
@@ -396,6 +398,7 @@ export class IgnoredEvidenceStore {
 
     let totalBytes = 0;
     let nextPurgeAt: number | null = null;
+    let nextUndueAt: number | null = null;
     let protectedCount = 0;
     let dueBytes = 0;
     let legacyTotalCount = 0;
@@ -429,6 +432,8 @@ export class IgnoredEvidenceStore {
             bytes,
             legacy: batch.legacy,
           });
+        } else if (nextUndueAt === null || batch.purgeAt < nextUndueAt) {
+          nextUndueAt = batch.purgeAt;
         }
       } else {
         // Interrupted purge waiting for On mode.
@@ -457,6 +462,7 @@ export class IgnoredEvidenceStore {
       totalCount: batches.length,
       totalBytes,
       nextPurgeAt,
+      nextUndueAt,
       protectedCount,
       dueCount: dueEntries.length,
       dueBytes,

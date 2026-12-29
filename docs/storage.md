@@ -41,6 +41,31 @@ when that plan deletes nothing. The categories are `STORAGE_CATEGORIES` in
 | Archives | `archives/`, `scouts/` | Not cleaned here |
 | Everything else | whatever no category names | Not cleaned here |
 
+While [Worktree evidence cleanup](feature-flags.md#worktree-evidence-cleanup)
+(`worktree-evidence-cleanup`, a preview) is on, the table takes more out of **Everything else**:
+
+| Category | Entries in the state directory | Limit |
+|---|---|---|
+| Workflow evidence and output | `workflow-evidence/`, `workflow-command-output/`, `workflow-repositories/` | Follows its run |
+| Removed worktrees | `worktree-ignored-evidence/`, `worktree-holding/` | The holding period, such as `Keep 3 days`, or `Automatic cleanup off` |
+
+- The **Removed worktrees** row's Reclaimable column counts the restorable checkouts and the
+  ignored-file copies, and says when the next one is purged. In Dry run it says how many are due
+  instead. Copies that still need the
+  [legacy approval](worktrees-and-checks.md#expiry-and-legacy-backlog-drain) are counted as awaiting
+  approval and never shown as a scheduled purge. It reads "None scheduled" when nothing will be
+  purged. **Open** goes to the list in **Settings > Worktrees**, where copies are reviewed and
+  checkouts restored.
+- **Show largest entries** in the **Everything else** row lists the ten largest files and folders
+  counted there, with their size and share. Files a walk could only count together, and the state
+  directory's own blocks, are one line.
+
+Turning the preview on or off changes every open window at once and starts no walk. Measurements are
+always counted and saved in the eight categories above, and the split is worked out from the same
+measurement each time it is published, so going back to an older version finds nothing saved that it
+cannot read. A measurement an older version saved has no sizes for these folders: until the next walk
+they stay under **Everything else** and Removed worktrees reads 0 B.
+
 While [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts) is on, as it is by default,
 the **Disposable and check worktrees** row's Reclaimable column reads what the leftover folders
 nothing owns take up, such as `1.2 GiB in 14 leftovers`, "at least" while some are still being

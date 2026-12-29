@@ -1082,7 +1082,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     description: "Whether cleanup runs by itself, only reports what it would do (Dry run) or is off, and how long deleted folders can be restored.",
     category: "worktrees",
     anchor: "worktrees/automatic-cleanup",
-    keywords: ["sweep", "cleanup", "dry run", "holding", "restore", "reclaim", "disk", "retention", "leftover", "lease"],
+    keywords: ["sweep", "cleanup", "dry run", "holding", "restore", "reclaim", "disk", "retention", "leftover", "lease", "ignored files", "legacy drain"],
     kind: "jump",
     backup: backupDomains("worktrees"),
     featureFlag: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,

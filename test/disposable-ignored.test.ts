@@ -291,6 +291,27 @@ test("an ignored root .manifest.json refuses without corrupting evidence metadat
     assert.equal(readFileSync(join(checkout, "node_modules", "a.js"), "utf8"), "dep\n");
     assert.equal(existsSync(join(home, "worktree-ignored-evidence", basename(checkout))), false);
   }
+
+  // Reclassified entry whose first segment collides case-insensitively with .manifest.json.
+  const nestedCheckout = mkCheckout(t, "manifest-nested-conflict-");
+  mkdirSync(join(nestedCheckout, ".MANIFEST.JSON"), { recursive: true });
+  writeFileSync(join(nestedCheckout, ".MANIFEST.JSON", "node_modules"), "regular file under .MANIFEST.JSON\n");
+  mkdirSync(join(nestedCheckout, "dist"), { recursive: true });
+  writeFileSync(join(nestedCheckout, "dist", "out.js"), "keep untouched on refusal\n");
+
+  const nestedRefusal = await preserveDisposableIgnored(
+    nestedCheckout,
+    ["dist", ".MANIFEST.JSON/node_modules"],
+    () => null,
+    {
+      filterRegenerable: true,
+      mountPoints: async () => ["/"],
+    },
+  );
+  assert.match(nestedRefusal ?? "", /conflicts with evidence metadata/);
+  assert.equal(readFileSync(join(nestedCheckout, "dist", "out.js"), "utf8"), "keep untouched on refusal\n");
+  assert.equal(readFileSync(join(nestedCheckout, ".MANIFEST.JSON", "node_modules"), "utf8"), "regular file under .MANIFEST.JSON\n");
+  assert.equal(existsSync(join(home, "worktree-ignored-evidence", basename(nestedCheckout))), false);
 });
 
 test("ignored files and subdirectories inside a bare repository under a regenerable folder are preserved instead of deleted", async (t) => {

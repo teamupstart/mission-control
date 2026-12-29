@@ -169,10 +169,6 @@ export async function preserveDisposableIgnored(
       else unrecognised.push(entry);
     }
 
-    if (unrecognised.some(conflictsWithEvidenceManifest)) {
-      return "an ignored checkout path conflicts with evidence metadata";
-    }
-
     let cachedMounts: string[] | null = null;
     const getMountPoints = async (): Promise<string[]> => {
       cachedMounts ??= await (options.mountPoints ?? systemMountPoints)();
@@ -241,6 +237,10 @@ export async function preserveDisposableIgnored(
         continue;
       }
       deletions.push({ source, kind: "file", dev: info.dev, ino: info.ino });
+    }
+
+    if (unrecognised.some(conflictsWithEvidenceManifest)) {
+      return "an ignored checkout path conflicts with evidence metadata";
     }
 
     const remove = options.remove ?? ((target: string) => removeTree(target));

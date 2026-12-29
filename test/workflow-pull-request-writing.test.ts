@@ -35,6 +35,7 @@ const { PullRequestWritingReadResultSchema } = await import("../src/shared/pull-
 const { getInspectorPr, openDb, recordInspectorPrLineage, updateInspectorPr } = await import("../src/server/db.ts");
 const { adoptPr } = await import("../src/server/inspector/worker.ts");
 const { readPullRequestPublication } = await import("../src/server/workflows/pull-request-readback.ts");
+const { resolveCapturedCommit } = await import("../src/server/workflows/commit-id.ts");
 const { readUnchangedRepository } = await import("../src/server/workflows/unchanged-repository.ts");
 const { workflowJson } = await import("../src/server/workflows/store.ts");
 
@@ -1100,7 +1101,8 @@ test("signed publication adopts a remote-only PR head with the reviewed tree des
   assert.equal(git(checkout, "rev-parse", "HEAD"), reviewedHead);
 });
 
-for (const { name, number, legacy, replacement, gated, changedOpening } of [
+for (const { name, number, legacy, replacement, gated, changedOpening, abbreviated } of [
+  { name: "signed gated handoff resolves a legacy abbreviated head for readback and adoption", number: 2731, gated: true, abbreviated: true },
   { name: "signed gated handoff retains unreviewed opening changes and conflict counts with an unfetched main tip, another push and restart",
     number: 3218, gated: true, changedOpening: true },
   { name: "signed gated handoff reuses the opening of an existing PR and returns the unreviewed range for its note", number: 2696, gated: true },
@@ -1131,8 +1133,9 @@ for (const { name, number, legacy, replacement, gated, changedOpening } of [
   const h: Awaited<ReturnType<typeof harness>> = await harness(`signed-post-green-push-${number}`, {
     checkout, pullRequest: true, realLedger: true, repositoryHeadOid: head,
     inspector: gated, inspectorFindingsPolicy: "inspector_only",
+    resolveCommit: resolveCapturedCommit,
     readPostReviewRepairEvidence: async ({ initialOnly, expectedHeadSha, actionDeliveredAt }) => {
-      if (!changedOpening || !initialOnly) { repairReads++; return null; }
+      if ((!changedOpening && !abbreviated) || !initialOnly) { repairReads++; return null; }
       return {
         observedAt: Date.now(),
         pr: { key: `owner/repo#${number}`, headSha: expectedHeadSha, headTreeOid: h.contentTree.oid,
@@ -1146,9 +1149,10 @@ for (const { name, number, legacy, replacement, gated, changedOpening } of [
   });
   t.after(() => h.stop());
   h.contentTree.oid = tree;
+  if (abbreviated) h.captureHead.sha = git("rev-parse", "--short", "HEAD");
   const fixture = await prCreationFixture(h.registry, checkout, { workflows: h.manager, port });
   t.after(() => fixture.close());
-  const { scope } = bindReview(h);
+  const { binding, scope } = bindReview(h);
   const url = `https://github.com/owner/repo/pull/${number}`;
   if (gated && !changedOpening) {
     const before = Date.now() - 60_000;
@@ -1191,6 +1195,19 @@ for (const { name, number, legacy, replacement, gated, changedOpening } of [
   const openingTree = git("rev-parse", "HEAD^{tree}");
   h.contentTree.oid = openingTree;
   write(opening);
+  if (abbreviated) {
+    const reviewed = h.store.latestSubmission(runId)!;
+    const context = WorkflowContextSnapshotSchema.parse(reviewed.context);
+    const pin = context.pullRequestScope;
+    assert.ok(pin);
+    assert.equal(context.evidence.headOid, undefined);
+    assert.equal(context.evidence.headSha, h.captureHead.sha);
+    const read = () => h.manager.pullRequestWriting.readback(binding, { ...reviewed, context: workflowJson(context) },
+      pin, url, head, tree, { inspector: "inspector_only", deliveredAt: Date.now() });
+    assert.equal((await read()).kind, "verified");
+    context.evidence.headSha = tree.slice(0, 12);
+    assert.equal((await read()).kind, "failed", "a tree prefix cannot prove the captured commit");
+  }
   const initial = await publish();
   assert.notEqual(initial.isError, true);
   const openingNote = `The opening push ${opening.slice(0, 12)} included changes after ${head.slice(0, 12)} that are unreviewed by Personas.`

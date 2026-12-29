@@ -464,7 +464,7 @@ export class WorkflowPullRequestWriting {
     const target = parsePrUrl(url);
     let opening: PullRequestReadbackResult | undefined;
     const reviewedHead = finalDelivery?.inspector === "inspector_only"
-      ? capturedHead(WorkflowContextSnapshotSchema.parse(submission.context).evidence) : undefined;
+      ? await resolveReviewedHead(publication.scope.checkout, WorkflowContextSnapshotSchema.parse(submission.context).evidence) : undefined;
     if (finalDelivery && target && reviewedTree && observation.state === "OPEN"
       && (result.kind === "failed" ? result.contentMismatch
         : !await isReviewedTip(publication.scope.checkout, reviewedHead, reviewedTree, observation.headOid))) {
@@ -593,7 +593,7 @@ export class WorkflowPullRequestWriting {
       || !publicationBaseMatches(intendedBase, pr.baseRefName, pr.defaultBranch)) throw refuse();
     const reviewedTreeOid = workflowPublicationTree(context.data.evidence);
     const reviewedHead = handoff.finalPublication && handoff.inspector === "inspector_only"
-      ? capturedHead(context.data.evidence) : undefined;
+      ? await resolveReviewedHead(scope.checkout, context.data.evidence) : undefined;
     const receipt = handoff.finalPublication && this.verifiedAdoption(run.id, handoff.deliveryId, target.key, !!handoff.inspector);
     const checkoutAtPrHead = pr.headSha === checkoutHead.headOid;
     let publishedHead = pr.headSha;
@@ -764,6 +764,13 @@ export class WorkflowPullRequestWriting {
     if (scope === null) return { kind: "unchanged" };
     return { kind: "reviewed", scope };
   }
+}
+
+// Legacy snapshots have only a display SHA. A failed lookup must stay null:
+// undefined would skip the reviewed-commit check for an inspector_only delivery.
+async function resolveReviewedHead(checkout: string, evidence: WorkflowContextSnapshot["evidence"]): Promise<string | null> {
+  if (evidence.headOid !== undefined) return evidence.headOid;
+  return evidence.headSha ? resolveCapturedCommit(checkout, evidence.headSha).catch(() => null) : null;
 }
 
 // A later revert can reproduce the reviewed files. For inspector_only, only the reviewed

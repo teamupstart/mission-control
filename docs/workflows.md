@@ -1190,6 +1190,7 @@ For a final action with `inspector_only`, the opening push can already include c
 review. For example, a session can commit the reviewed files, merge main, resolve conflicts
 and add a test before pushing. If the opening commit differs, Mission Control checks its Git
 history in the issued checkout. It must contain the reviewed commit, even if the files match.
+An abbreviated ID from an older review must resolve to exactly one commit in that checkout.
 For work reviewed before commit, the session's commit must have the exact reviewed files
 and the same parent as the private review snapshot. Unrelated history and a combined commit
 that never contained the reviewed snapshot fail this check.
@@ -1202,7 +1203,9 @@ and unresolved findings still block completion.
 When the opening already contains unreviewed changes, the notice names the last reviewed
 commit and the opening push separately. When Git can replay the latest merge of main
 on the branch since review, the notice counts files changed automatically by main and
-files requiring conflict resolution separately. If GitHub's main tip is newer than the last
+files requiring conflict resolution separately. The merged commit must be on main's
+first-parent history. A side branch merged separately into both branches does not count
+as a merge of main. If GitHub's main tip is newer than the last
 fetch, Mission Control checks the merge parent against the last fetched `origin/main`, or
 the local `main` branch if there is no tracking ref. It replays the original merge parents,
 so later changes on main do not affect either count. This analysis only describes the

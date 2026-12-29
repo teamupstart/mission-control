@@ -28,12 +28,15 @@ async function describeOpeningMerge(cwd: string, reviewed: string, opening: stri
   if (merges?.code !== 0 || !merges.stdout) return;
   const tip = await localMainTip(cwd, main);
   if (!tip) return;
+  // Both branches can merge the same side commit. Only main's first parents
+  // identify main tips that were not already part of the reviewed history.
+  const history = await git(cwd, "rev-list", "--first-parent", `${reviewed}..${tip}`, "--");
+  if (history?.code !== 0) return;
+  const mainTips = new Set(history.stdout.split("\n"));
   for (const row of merges.stdout.split("\n")) {
     const [first, second, extra] = row.split(" ");
     if (!first || !second || extra || !FULL_SHA.test(first) || !FULL_SHA.test(second)) continue;
-    if (second === tip || (await git(cwd, "merge-base", "--is-ancestor", second, tip))?.code === 0) {
-      return describeMerge(cwd, first, second);
-    }
+    if (mainTips.has(second)) return describeMerge(cwd, first, second);
   }
 }
 

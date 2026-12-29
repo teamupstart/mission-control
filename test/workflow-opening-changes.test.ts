@@ -187,6 +187,29 @@ test("opening merge retains both counts when GitHub main advances beyond the las
   assert.throws(() => git("rev-parse", "--verify", "--quiet", baseSha + "^{commit}"), { status: 1 });
 });
 
+test("opening merge counts follow main's first parents when both branches merge the same side commit", async () => {
+  const { checkout, git, write, commit, base, proof } = fixture();
+  const head = commit("Review");
+  const reviewedTree = git("rev-parse", "HEAD^{tree}");
+  git("switch", "-qc", "side", base);
+  write("side-a", "one");
+  write("side-b", "two");
+  commit("Side changes");
+  git("switch", "-q", "main");
+  write("from-main", "main");
+  commit("Main change");
+  git("switch", "-q", "feature");
+  git("merge", "--no-edit", "main");
+  git("merge", "--no-edit", "side");
+  git("switch", "-q", "main");
+  git("merge", "--no-edit", "side");
+  git("switch", "-q", "feature");
+
+  const result = await verifyInitialPublication(proof(reviewedTree), { checkout, head });
+  assert.equal(result.kind, "published");
+  assert.deepEqual(result.openingChanges?.mainMerge, { changedFiles: 1, conflicts: 0 });
+});
+
 test("opening merge of another branch is never labeled main on the strength of its message", async () => {
   const { checkout, git, write, commit, base, proof } = fixture();
   const head = commit("Review");

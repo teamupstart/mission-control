@@ -28,6 +28,7 @@ import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
 import { isWorkStreamId } from "@shared/work-stream.ts";
 import { LESSON_CHANGES, LESSON_STATES, OUTCOME_ORIGINS, OUTCOME_REASONS, RETRO_REPORT_RESULTS, TASK_OUTCOMES } from "@shared/outcome-ledger.ts";
 import { HELD_LINE_KINDS } from "@shared/voice-call-holds.ts";
+import { customWordKey } from "@shared/voice-custom-words.ts";
 import { bindTaskLeaseDispatch } from "./worktrees/owners.ts";
 import { taskHasWorktrees, taskRepoRefs } from "@shared/task-repos.ts";
 import { z } from "zod";
@@ -606,8 +607,9 @@ let checkpointer: WalCheckpointer | undefined;
 // 188: Cost summaries: `usage_ledger.cost_day`, the `cost_*` tables, `spend_shares` and the
 //      triggers that mark them. Created empty; the daemon fills them after startup.
 // 189: the brief an agent wrote with its report, nullable: an older report is shown as written.
-// 190: Screenshots on queued messages (`pending_turns.images_json`).
-export const CURRENT_DATABASE_SCHEMA_VERSION = 190;
+// 190: default Sidekick entry in `app_config.voice.customWords` for existing installs without one.
+// 191: Screenshots on queued messages (`pending_turns.images_json`).
+export const CURRENT_DATABASE_SCHEMA_VERSION = 191;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -622,9 +624,22 @@ function databaseHasPendingMigration(d: DatabaseSync): boolean {
   return databaseSchemaVersion(d) < CURRENT_DATABASE_SCHEMA_VERSION;
 }
 
-function markDatabaseSchemaCurrent(d: DatabaseSync): void {
+function finishDatabaseSchemaUpgrade(d: DatabaseSync): void {
   if (!databaseHasPendingMigration(d)) return;
-  d.exec(`PRAGMA user_version = ${CURRENT_DATABASE_SCHEMA_VERSION};`);
+  // The screenshot branch also used version 190. Commit the column and version together so
+  // an interrupted main-190 upgrade never looks like that branch on the next open.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    // Screenshots ride a queued message as upload IDs, never paths.
+    addColumn(d, "pending_turns", "images_json", "TEXT");
+    d.exec(`PRAGMA user_version = ${CURRENT_DATABASE_SCHEMA_VERSION};`);
+    d.exec("COMMIT;");
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw error;
+  }
 }
 
 export function openDb(): DatabaseSync {
@@ -884,6 +899,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   migrateMockupsSkill(d);
   migrateCodeRabbitFollowUp(d);
   migrateVoiceOnScreenDefaults(d);
+  migrateVoiceDefaultCustomWords(d);
   migrateLessonsBeforeApprovalKeys(d);
   migrateActiveTaskDecisionOwnership(d);
   if (databaseSchemaVersion(d) < 63) {
@@ -894,7 +910,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
     const next = row && withTopLevelLiteral(row.value, "hotkey", '"ctrl+alt+m"', '"cmd+ctrl+alt+v"');
     if (next) d.prepare("UPDATE app_config SET value = ? WHERE key = ?").run(next, key);
   }
-  markDatabaseSchemaCurrent(d);
+  finishDatabaseSchemaUpgrade(d);
 }
 
 /**
@@ -4897,6 +4913,62 @@ export function migrateVoiceOnScreenDefaults(d: DatabaseSync): void {
 }
 
 /**
+ * Schema 190 migration for the default Sidekick custom word in stored `voice` rows.
+ *
+ * Appends `{ word: "Sidekick", heardAs: ["Side Kick"], boost: "strong" }` once to any pre-190
+ * stored `voice` config (or one from the screenshot branch's schema 190) whose `customWords`
+ * array does not already hold a Sidekick entry, without
+ * duplicating or overwriting an operator's existing Sidekick entry. Rows that omit `customWords`
+ * already inherit the default through `StoredVoiceCustomWordsSchema`, and corrupt or at-capacity
+ * lists stay untouched.
+ */
+export function migrateVoiceDefaultCustomWords(d: DatabaseSync): void {
+  // Keep this boundary fixed when CURRENT_DATABASE_SCHEMA_VERSION advances.
+  const version = databaseSchemaVersion(d);
+  const screenshotBranch190 = version === 190 && hasColumn(d, "pending_turns", "images_json");
+  if (version >= 190 && !screenshotBranch190) return;
+  const pre190CustomWordsMax = 100;
+  const sidekickEntry = { word: "Sidekick", heardAs: ["Side Kick"], boost: "strong" as const };
+  const sidekickKey = customWordKey(sidekickEntry.word);
+
+  const voiceEntry = APP_CONFIG_ENTRIES.voice;
+  const voiceRow = d.prepare("SELECT value FROM app_config WHERE key = ?").get(voiceEntry.key) as
+    | { value: string }
+    | undefined;
+  if (!voiceRow) return;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(voiceRow.value);
+  } catch {
+    return;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return;
+  const record = parsed as Record<string, unknown>;
+  if (!Array.isArray(record.customWords)) return;
+  if (record.customWords.length >= pre190CustomWordsMax) return;
+
+  const hasSidekick = record.customWords.some((item) => {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) return false;
+    const word = (item as Record<string, unknown>).word;
+    return typeof word === "string" && customWordKey(word.trim().replace(/\s+/gu, " ")) === sidekickKey;
+  });
+  if (hasSidekick) return;
+
+  let nextVoiceJson: string;
+  try {
+    nextVoiceJson = JSON.stringify({
+      ...record,
+      customWords: [...record.customWords, sidekickEntry],
+    });
+  } catch {
+    // Leave excessively nested blobs untouched rather than aborting startup.
+    return;
+  }
+  d.prepare("UPDATE app_config SET value = ? WHERE key = ?").run(nextVoiceJson, voiceEntry.key);
+}
+
+/**
  * Replace one top-level member's literal value in a JSON object's text, without recursion.
  *
  * A single pass tracks nesting depth and string escapes, so it is safe at any depth. The last
@@ -5015,9 +5087,6 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
     addColumn(d, "operator_request_deliveries", "request_record_id", "TEXT");
     addColumn(d, "operator_request_deliveries", "request_fingerprints", "TEXT");
     addColumn(d, "pending_turns", "operator_fingerprint", "TEXT");
-    // Screenshots riding a queued message, as JSON `[{ uploadId, name }]`: the ids the daemon issued,
-    // never paths, so a recall can hand the chips back and delivery can resolve them again.
-    addColumn(d, "pending_turns", "images_json", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_operator_marker_waiting ON operator_request_deliveries(session_id) WHERE request_fingerprints IS NOT NULL AND request_record_id IS NULL");
     addColumn(d, "operator_request_deliveries", "native_turn_id", "TEXT");
     addColumn(d, "operator_request_deliveries", "cancelled_at", "INTEGER");

@@ -96,8 +96,9 @@ import { normalizePersonaVerdict, parsePersonaVerdictReply, PersonaVerdictMiss, 
 import { workflowErrorCode, workflowLog } from "./log.ts";
 import { scrubRunnerError } from "./context-call-failure.ts";
 import { classifyPersonaTransport, isPersonaProviderRetry, personaTransportCode, personaTransportFailure, PERSONA_INFRASTRUCTURE_COOL_OFFS_MS } from "./persona-transport.ts";
-import { ReviewCredentialMemory } from "./persona-workload/credentials.ts";
-import type { ReviewCredentials } from "./persona-workload/contracts.ts";
+import { inspectorClaudeLogin, type ClaudeLoginSource, type ReviewCredentialMemory } from "./persona-workload/credentials.ts";
+import { inspectorLoginExhausted, InspectorLoginRecovery } from "./local-inspector-login.ts";
+import { InspectorWaitPersisted } from "./local-inspector-recovery.ts";
 import { resolveSubmissionImageInputs } from "./images.ts";
 import { getWorkflowPolicy } from "./config.ts";
 import {
@@ -199,6 +200,7 @@ import type { WorkflowBinding } from "@shared/workflow.ts";
 
 export interface WorkflowEngineOptions {
   repositoryExecutor?: PersonaWorkloadExecutor;
+  claudeLogin?: ClaudeLoginSource;
   /** Inject serial review options for tests. In production, a captured recovery policy selects serial review. */
   serialInspector?: SerialInspectorOptions;
   commandArtifacts?: WorkflowCommandArtifactService;
@@ -586,6 +588,7 @@ export class WorkflowEngine {
   private readonly workflowCommand: (slot: WorkflowCheckSlot) => WorkflowCommandView | null;
   private readonly stackDiffBase: NonNullable<WorkflowEngineOptions["stackDiffBase"]>;
   private readonly repositoryReview: RepositoryReview;
+  private readonly inspectorLogins: InspectorLoginRecovery;
   private readonly serialInspector: WorkflowEngineOptions["serialInspector"];
   private readonly commandArtifacts?: WorkflowCommandArtifactService;
   private stopped = true;
@@ -634,6 +637,9 @@ export class WorkflowEngine {
     this.unresolvedCheckLease = options.unresolvedCheckLease ?? (() => false);
     this.checkCleanupAttention = options.checkCleanupAttention ?? (() => null);
     this.workflowPolicy = options.workflowPolicy ?? getWorkflowPolicy;
+    this.inspectorLogins = new InspectorLoginRecovery(store,
+      () => options.repositoryExecutor ? options.claudeLogin : inspectorClaudeLogin(),
+      this.workflowPolicy, this.now, this.unresolvedCheckLease);
     this.repositoryReview = new RepositoryReview(store, options.repositoryExecutor, this.workflowPolicy);
     this.workflowCommand = options.workflowCommand
       ?? ((slot) => this.store.getWorkflowCommand(slot));
@@ -664,6 +670,7 @@ export class WorkflowEngine {
       }
     });
     this.recover();
+    void this.reconcileInspectorWaits(this.now());
     this.retryPausedInfrastructure(true);
     this.wake();
   }
@@ -734,6 +741,13 @@ export class WorkflowEngine {
       this.store.waitForInspector(id, now, "interruption");
       this.wake();
     }
+    const pending = this.inspectorLogins.sweep(now, this.checkShutdown.signal, id => this.scheduledAttempts.has(id), runId => {
+      this.onRunChanged(runId);
+      this.wake();
+    }).catch(() => workflowLog("warn", { event: "local_inspector_login_check_failed" }))
+      .finally(() => this.inFlight.delete(pending));
+    this.inFlight.add(pending);
+    return pending;
   }
 
   reconcileTerminalRepositoryWorkloads() {
@@ -2342,11 +2356,17 @@ export class WorkflowEngine {
     } : baseDeps;
 
     const inspector = node.slot === "inspector" ? getInspectorConfig() : null;
+    const credentials = inspector ? this.inspectorLogins.credentials(claimed) : undefined;
     let inspectorExecution: ReturnType<typeof liveInspectorExecution> | undefined;
     const resolveInspector = (config: ReturnType<typeof getInspectorConfig>) =>
       inspectorExecution ??= liveInspectorExecution(config);
     const reviewHead = reviewedCommit(submission.prHeadSha, context.data.evidence);
     const automatic = context.data.evidence.localInspectorPolicy !== undefined;
+    if (credentials === null) {
+      this.handleCheckActionRequired(claimed, run.id, inspectorLoginExhausted,
+        automatic ? { inspectorCondition: "snapshot" } : undefined);
+      return;
+    }
     const serial = automatic ? { context: 0 as const } : this.serialInspector;
     const serialAuthorized = () => !signal.aborted && !shutdown.aborted && !localInspectorDenial(
       liveInspectorGrants(automatic, getInspectorConfig()), this.workflowPolicy(), binding.sessionCwd, binding.sessionRepoRoot);
@@ -2356,6 +2376,7 @@ export class WorkflowEngine {
         slot: node.slot,
         localInspector: inspector ? {
           automatic,
+          loginResumed: credentials?.loginResumed,
           reviewer: context.data.evidence.localInspectorPolicy === "reviewer-v1"
             ? { evidence: reviewerEvidence(context.data.evidence, claimed.checkEvidence ?? [], submission.round, reviewHead) } : undefined,
           ...liveInspectorGrants(automatic, inspector),
@@ -2371,6 +2392,9 @@ export class WorkflowEngine {
               stackBase: () => this.stackDiffBase(binding),
             })),
           serial: !serial ? undefined : input => runSerialInspector({
+            credentials,
+            waitForLogin: (callId, timeout, deadline) =>
+              this.inspectorLogins.park(run.id, claimed, callId, credentials!, timeout, deadline),
             store: this.store, review: this.repositoryReview, schedule: this.limit, resolve: () => resolveInspector(inspector),
             signal: AbortSignal.any([signal, shutdown]), ...serial, automatic,
             changed: automatic ? () => this.onRunChanged(run.id) : undefined,
@@ -2381,7 +2405,7 @@ export class WorkflowEngine {
             authorized: serialAuthorized, commandArtifacts: this.commandArtifacts,
           }, input),
           review: (prompt, timeoutMs, offDiffFindings) => this.limit(async () => this.reviewLocally(
-            claimed, submission, run, await resolveInspector(inspector), prompt, timeoutMs, offDiffFindings, AbortSignal.any([signal, shutdown]),
+            claimed, submission, run, await resolveInspector(inspector), prompt, timeoutMs, offDiffFindings, AbortSignal.any([signal, shutdown]), credentials!,
           )),
           retain: findings => {
             if (!findings.length || !this.commandArtifacts) return [];
@@ -2632,7 +2656,7 @@ export class WorkflowEngine {
   private async reviewLocally(
     attempt: WorkflowNodeAttempt, submission: WorkflowSubmission, run: WorkflowRun,
     execution: Awaited<ReturnType<typeof liveInspectorExecution>>, prompt: string, timeoutMs: number,
-    offDiffFindings: ReadonlyMap<string, string>, signal: AbortSignal,
+    offDiffFindings: ReadonlyMap<string, string>, signal: AbortSignal, credentials: ReviewCredentialMemory,
   ) {
     signal.throwIfAborted();
     await this.repositoryReview.confirmCancellations(run.id, attempt.nodeId);
@@ -2650,8 +2674,9 @@ export class WorkflowEngine {
     this.startStepLimit(attempt.id, timeoutMs);
     // The copied access token can be rotated mid-review by another Claude or Codex process. The
     // ledger decides whether a refusal earns a retry with a fresh read, inside the same deadline.
-    const credentials: ReviewCredentials = new ReviewCredentialMemory();
-    for (let call = 1; ; call++) {
+    const priorCalls = this.store.transact(db => Number(db.prepare(
+      "SELECT count(*) AS n FROM workflow_llm_calls WHERE node_attempt_id=? AND purpose='inspector_review'").get(attempt.id)?.n));
+    for (let call = priorCalls + 1; ; call++) {
       const callId = randomUUID();
       this.store.insertLlmCall({
         id: callId, runId: run.id, submissionId: submission.id, nodeAttemptId: attempt.id, purpose,
@@ -2673,7 +2698,7 @@ export class WorkflowEngine {
           spendContext: { ...this.localInspectorSpend(run, submission, attempt), callId },
         }, signal, credentials);
         this.store.finishLlmCall(callId, "succeeded", Buffer.byteLength(raw), null, this.now());
-        if (call > 1) this.noteRefreshedLogin(run.id, attempt, provider, callId, call);
+        if (call > priorCalls + 1) this.noteRefreshedLogin(run.id, attempt, provider, callId, call);
         return raw;
       } catch (error) {
         if (error instanceof LiveRunDraining) {
@@ -2681,7 +2706,16 @@ export class WorkflowEngine {
           throw error;
         }
         const authentication = error instanceof ProviderFailure && error.kind === "authentication";
-        this.store.finishLlmCall(callId, "failed", 0, authentication ? "provider_authentication_required" : "inspector_review_unavailable", this.now());
+        const parked = this.store.transact(() => {
+          this.store.finishLlmCall(callId, "failed", 0, authentication ? "provider_authentication_required" : "inspector_review_unavailable", this.now());
+          if (!authentication || !credentials.loginWait || signal.aborted || Date.now() >= deadline) return false;
+          const current = this.store.latestSubmissionMetadata(run.id);
+          if (this.store.getRunMetadata(run.id)?.status !== "running" || current?.id !== submission.id
+              || current.status !== "running" || this.unresolvedCheckLease(submission.id, attempt.nodeId)) return false;
+          this.inspectorLogins.park(run.id, attempt, callId, credentials, timeoutMs);
+          return true;
+        });
+        if (parked) throw new InspectorWaitPersisted();
         if (!authentication || signal.aborted || Date.now() >= deadline || !credentials.takeRetry()) {
           if (error instanceof RepositoryWorkloadFailure && error.code === "capability_mismatch") {
             throw new Error(localInspectorCapabilityDiagnostic(error.capabilityReason, provider, transport));

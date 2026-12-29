@@ -4628,6 +4628,13 @@ or withdrawing Commands permission, keeps the merge on hold. Restore access
 before retrying. If no repository snapshot was captured or the automatic
 allowance expired, submit fresh evidence. See [recovery limits](repository-review-workloads.md#automatic-recovery-limits).
 
+If a Claude Code login expires too soon, **Runs** shows the hold while Inspector
+waits for a login that can cover the next step. The daemon checks every minute
+for up to 25 minutes and can resume the same submission automatically. Open
+Claude Code or use `/login` to renew sooner. If the wait ends without a usable
+login, the hold remains and Runs asks for a fresh submission. See
+[Local Inspector login recovery](repository-review-workloads.md#local-inspector-login-recovery).
+
 ### Local review replaces the GitHub round
 
 No-Mistakes Review version 23 places the Local Inspector last before the Pull Request action

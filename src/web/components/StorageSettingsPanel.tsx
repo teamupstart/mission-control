@@ -218,7 +218,8 @@ function Problems({
             return (
               <li key={problem.id} className={problem.kind === "storage-limit" ? "is-warn" : undefined}>
                 <div>
-                  <strong>{PROBLEM_KIND_LABEL[problem.kind]}</strong>
+                  <strong>{problem.link.target === "backups" && problem.link.kind === "scheduled"
+                    ? "Scheduled backup needs attention" : PROBLEM_KIND_LABEL[problem.kind]}</strong>
                   <span>{problem.message}</span>
                 </div>
                 <Tooltip label={`Show the ${STORAGE_TABS.find((tab) => tab.id === target.tab)!.label} tab`}>
@@ -615,18 +616,29 @@ function OverviewTab({
   );
 }
 
-function KindStatus({ label, status }: { label: string; status: DatabaseBackupKindStatus }): React.JSX.Element {
+function KindStatus({ label, status, guidance }: {
+  label: string;
+  status: DatabaseBackupKindStatus;
+  guidance?: string;
+}): React.JSX.Element {
   return (
-    <article aria-label={`${label} backups`}>
+    <article aria-label={`${label} backups`} className={guidance ? "is-danger" : undefined}>
       <span>{label}</span>
       <strong>Last success: {when(status.lastSuccessAt)}</strong>
-      {status.lastFailure ? (
+      {guidance && <small className="storage-failure">{guidance}</small>}
+      {status.lastFailure && (guidance ? (
+        <details>
+          <Tooltip label="Show or hide the last scheduled backup error">
+            <summary>Last failure: {when(status.lastFailure.at)}</summary>
+          </Tooltip>
+          <small>{status.lastFailure.message}</small>
+        </details>
+      ) : (
         <small className="storage-failure">
           Last failure: {when(status.lastFailure.at)} - {status.lastFailure.message}
         </small>
-      ) : (
-        <small>No failures recorded</small>
-      )}
+      ))}
+      {!status.lastFailure && !guidance && <small>No failures recorded</small>}
     </article>
   );
 }
@@ -765,9 +777,9 @@ function BackupsTab({
         )}
         <span className="storage-chip">Newest manual copy</span>
         <p>
-          No age or size limit can delete these, so there is always a recent point to restore to. Each
-          kind&apos;s own count still decides how many it keeps: a pre-migration count of 1 keeps only
-          the newest.
+          If a scheduled backup needs more space, Mission Control removes older scheduled copies
+          one at a time and protects the newest verified copy. Age and size limits also protect
+          the copies listed here. Setting a pre-migration count of 1 keeps only the newest.
         </p>
       </div>
 
@@ -826,7 +838,8 @@ function BackupsTab({
       <div className="storage-status-grid" aria-label="Backup status">
         {health ? (
           <>
-            <KindStatus label="Scheduled" status={health.backups.status.scheduled} />
+            <KindStatus label="Scheduled" status={health.backups.status.scheduled}
+              guidance={health.problems.find(({ link }) => link.target === "backups" && link.kind === "scheduled")?.message} />
             <KindStatus label="Manual" status={health.backups.status.manual} />
             <article aria-label="Total backup size">
               <span>Total size</span>

@@ -296,9 +296,11 @@ and history boundary. Its snapshot state reads `released`.
 Publication records the directory's device and inode. macOS can give the same volume another
 device number after a restart, so a recorded device number identifies an entry only until then.
 The inode does not change. For every recorded identity, cleanup requires the recorded inode on
-the disk that holds the artifact store now, and it verifies file contents before removal. A
-replaced directory, changed contents or an entry on another disk is refused, even if that disk
-now has the recorded device number. Startup and each hourly sweep move the device numbers in
+the disk that holds the artifact store now. A replaced directory or an entry on another disk is
+refused, even if that disk now has the recorded device number. For a published snapshot, cleanup
+also verifies file contents and refuses changed ones. Staging and lease directories have no such
+check, because an interrupted capture can stop before it has a manifest to compare with. There
+cleanup relies on the directory identities and the ownership marker. Startup and each hourly sweep move the device numbers in
 SQLite to the store's current one, so a snapshot that an earlier daemon could not delete
 recovers without a manual step. Ownership markers, cleanup ticket names and the staging journal
 keep the number they were written with. There it is a label that connects a ticket to its journal.

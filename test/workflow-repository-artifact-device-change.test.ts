@@ -394,6 +394,24 @@ for (const target of ["the withdrawn directory", "a nested payload directory", "
   });
 }
 
+test("a journal from an earlier device number refuses an owner marker altered in place", async t => {
+  const f = fixture(t);
+  issueInterruptedCleanup(f);
+  stopDaemon(f, "remove", "none", { operation: "removeCleanupPayload" });
+  renumberStoredDevice(f.db, f.root);
+  const parent = join(f.root, "pending");
+  const captured = join(parent, readdirSync(parent).find(name => name.endsWith(".removing"))!);
+  const marker = join(captured, "owner.json"), original = readFileSync(marker, "utf8"), { ino } = lstatSync(marker);
+  const other = { ...JSON.parse(original), nonce: "00000000-0000-4000-8000-000000000000" };
+  writeFileSync(marker, JSON.stringify(other));
+  assert.equal(lstatSync(marker).ino, ino);
+  const service = restartedService(f);
+  assert.equal((await service.reconcile()).deleted, 0);
+  assert.ok(readdirSync(join(captured, "artifact")).length);
+  writeFileSync(marker, original);
+  await assertDrained(f, service);
+});
+
 test("the native journal refuses a directory on another disk that has the recorded number", async () => {
   // /dev is a separate filesystem on macOS and Linux. Record exactly its own identity, below the parent "/".
   const other = lstatSync("/dev", { bigint: true });

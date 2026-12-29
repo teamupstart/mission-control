@@ -708,6 +708,21 @@ what it does. When several moves are equal choices, none is solid. What a skip c
 **Cancel and open PR** ends the review, is printed above the buttons too. Below the panel, the round and
 the repairs used so far show how much budget is left.
 
+Between the card's header and the stop, a row of pills shows the pull request for the repository
+the run reviews, in the board card's colours:
+
+| Pill | Reads |
+| --- | --- |
+| Pull request | **No pull request yet**, or its number with **Open**, **Merged** or **Closed** |
+| CI checks | **CI running**, **CI passing** or **CI failing** with the number of failed checks |
+| GitHub Inspector | **Queued**, **Review pending**, **Clean**, the open findings or **Review failed** |
+
+**CI failing** opens the check results and shows whenever the board card would raise its alarm.
+**CI running** and **CI passing**, which the board card leaves unmarked, show only while the pull
+request is open. The pull request and GitHub Inspector pills open GitHub. A dashed Inspector pill
+is a dry run, and no Inspector pill means it has not adopted the pull request. A branch update in
+progress or blocked is noted beside the pull request.
+
 Choose a recovery move directly. Adjust the extra rounds before granting them, or expand
 a fresh capture to supply evidence. **Open run** goes to Runs. **Cancel and open PR** detaches
 this repository's workflow and asks the session to publish. On a failed run, this action reads

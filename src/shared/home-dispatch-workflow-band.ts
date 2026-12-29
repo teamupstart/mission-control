@@ -102,6 +102,7 @@ export type HomeDispatchWorkflowBandRow = z.infer<typeof HomeDispatchWorkflowBan
 export const HomeDispatchWorkflowBandStageSchema = z.object({
   name: z.string(),
   tone: Tone,
+  statusLabel: z.string().optional(),
   members: z.array(HomeDispatchStageMemberSchema),
   /** One line per member, in the members' order. */
   rows: z.array(HomeDispatchWorkflowBandRowSchema),

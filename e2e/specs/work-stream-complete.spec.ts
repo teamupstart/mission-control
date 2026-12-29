@@ -60,13 +60,21 @@ test("Work streams page: create, edit, 1-48 validation, archived refusal, delete
 
   await nameInput.fill("Temp Scratch");
   await createDialog.getByRole("radio", { name: "Orchid" }).click();
-  // Verify all 6 labelled swatches sit on one compact row.
+  // Verify all 18 labelled swatches sit in a balanced 3-column grid inside the modal without overlap.
   const swatchRadios = createDialog.getByRole("radio");
+  await expect(swatchRadios).toHaveCount(18);
   const firstBox = await swatchRadios.nth(0).boundingBox();
-  const lastBox = await swatchRadios.nth(5).boundingBox();
+  const thirdBox = await swatchRadios.nth(2).boundingBox();
+  const fourthBox = await swatchRadios.nth(3).boundingBox();
+  const lastBox = await swatchRadios.nth(17).boundingBox();
   expect(firstBox).not.toBeNull();
+  expect(thirdBox).not.toBeNull();
+  expect(fourthBox).not.toBeNull();
   expect(lastBox).not.toBeNull();
-  expect(Math.abs(firstBox!.y - lastBox!.y)).toBeLessThan(6);
+  expect(Math.abs(firstBox!.y - thirdBox!.y)).toBeLessThan(4);
+  expect(fourthBox!.y).toBeGreaterThan(firstBox!.y + firstBox!.height - 1);
+  expect(Math.abs(firstBox!.x - fourthBox!.x)).toBeLessThan(4);
+  expect(Math.abs(thirdBox!.x - lastBox!.x)).toBeLessThan(4);
   await shootEvidenceSkins(page, "16-create-modal");
   await createSubmit.click();
   await expect(createDialog).toBeHidden();

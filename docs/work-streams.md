@@ -6,7 +6,7 @@ Work streams is a preview feature behind the **Work streams** (`work-streams`) f
 
 ## Fleet switcher and filtering
 
-When **Work streams** is enabled, Fleet displays an always-on 44px left-column swatch rail on the left edge of the workspace. Hovering or focusing the rail opens a 228px flyout overlay over the canvas edge with zero layout shift. **New stream** and **Manage** sit at the bottom of both. While the closed Copilot console's tab shows on the window's bottom edge, they rise above it, and drop back when the tab is gone. In a short window the swatches scroll so these two controls stay in view.
+When **Work streams** is enabled, Fleet displays an always-on 44px left-column swatch rail on the left edge of the workspace. Hovering or focusing the rail opens a 228px flyout overlay over the canvas edge with zero layout shift. The collapsed rail reserves a matching top open-count header and search trigger so **All streams**, **Default**, and every visible stream swatch keep their vertical position when the flyout opens (including when more than seven open streams are present and the active stream is pinned into the seventh slot). **New stream** and **Manage** sit at the bottom of both. While the closed Copilot console's tab shows on the window's bottom edge, they rise above it, and drop back when the tab is gone. In a short window the swatches scroll so these two controls stay in view.
 
 The rail and its flyout offer:
 

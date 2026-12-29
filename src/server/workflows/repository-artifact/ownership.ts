@@ -5,6 +5,7 @@ import type { RemovalFile } from "../../plans/native.ts";
 import type { WorkflowStore } from "../store.ts";
 import { workflowErrorCode, workflowLog } from "../log.ts";
 import { digestSchema, oid, publishedFilename, sha256, type Manifest, unavailable } from "./format.ts";
+import { parseGuardParts } from "./identity.ts";
 
 const metadata = RepositoryViewFieldsSchema.omit({
   snapshotDigest: true,
@@ -264,37 +265,60 @@ export class RepositoryOwnership {
           FROM workflow_repository_artifacts a LEFT JOIN workflow_repository_manifest_objects m ON m.digest=a.digest
           WHERE a.digest=? AND NOT EXISTS (
             SELECT 1 FROM workflow_repository_digest_removals charge
-            WHERE charge.digest=a.digest AND charge.device=m.published_device AND charge.inode=m.published_inode
+            WHERE charge.digest=a.digest AND charge.inode=m.published_inode
               AND charge.byte_count>0 AND charge.directory_removed=0
           ) AND (
             (m.published_inode IS NULL AND ?) OR
-            (m.published_inode IS NOT NULL AND (m.published_device IS NOT ? OR m.published_inode IS NOT ?)
-              AND (m.published_device IS NOT ? OR m.published_inode IS NOT ?)))`)
+            (m.published_inode IS NOT NULL AND m.published_inode IS NOT ?
+              AND m.published_inode IS NOT ?))`)
           .run(randomUUID(), Date.now(), digest, Number(prior.installedAtMissingName && !prior.rollback),
-            String(published.dev), String(published.ino), prior.rollback?.dev.toString() ?? null, prior.rollback?.ino.toString() ?? null);
+            String(published.ino), prior.rollback?.ino.toString() ?? null);
       }
       this.recordManifestObjects(digest, manifest, published);
-      this.adoptAbandonedPublication(digest, published);
+      this.adoptAbandonedPublication(digest, published, { verifiedRebootRebind: true });
     });
+  }
+  private rebindPublishedDevice(
+    db: Parameters<Parameters<WorkflowStore["transact"]>[0]>[0],
+    digest: string,
+    inode: string,
+    liveDevice: string,
+    expectedDevice?: string | null,
+  ) {
+    db.prepare(`UPDATE workflow_repository_manifest_objects SET published_device=?
+      WHERE digest=? AND published_inode=? AND published_device IS NOT ?
+        AND (? IS NULL OR published_device=?)`)
+      .run(liveDevice, digest, inode, liveDevice, expectedDevice ?? null, expectedDevice ?? null);
   }
   /** Transfer a reservation to the verified publication in the claim transaction.
    * Keep the allocation marker so its pending slot is still protected on replay.
    * A confirmed removal leaves the old manifest identity until cleanup finishes
    * or a new publication supersedes it. The filesystem can reuse that inode first. */
-  adoptAbandonedPublication(digest: string, published: DirectoryIdentity) {
-    return this.store.transact(db => db.prepare(`UPDATE workflow_repository_digest_removals
-      SET rollback_phase='adopted', byte_count=0, cleanup_error=NULL, cleanup_attempted_at=NULL
-      WHERE digest=? AND device=? AND inode=? AND rollback_entry='artifact' AND rollback_nonce IS NOT NULL
-        AND rollback_phase='reserved' AND transit_guard IS NULL AND directory_removed=0 AND EXISTS (
-          SELECT 1 FROM workflow_repository_manifest_objects m JOIN workflow_repository_artifacts a ON a.digest=m.digest
-          WHERE m.digest=workflow_repository_digest_removals.digest AND m.published_device=workflow_repository_digest_removals.device
-            AND m.published_inode=workflow_repository_digest_removals.inode
-            AND NOT EXISTS (
-              SELECT 1 FROM workflow_repository_digest_removals retired
-              WHERE retired.digest=m.digest AND retired.superseded=0 AND retired.directory_removed=1
-                AND retired.device=m.published_device AND retired.inode=m.published_inode
-            ))`)
-      .run(digest, String(published.dev), String(published.ino)).changes > 0);
+  adoptAbandonedPublication(digest: string, published: DirectoryIdentity, options?: { verifiedRebootRebind?: boolean }) {
+    const liveDevice = String(published.dev);
+    const liveInode = String(published.ino);
+    const allowRebind = Number(Boolean(options?.verifiedRebootRebind));
+    return this.store.transact(db => {
+      const adopted = db.prepare(`UPDATE workflow_repository_digest_removals
+        SET rollback_phase='adopted',
+            device=CASE WHEN ? THEN ? ELSE device END,
+            byte_count=0, cleanup_error=NULL, cleanup_attempted_at=NULL
+        WHERE digest=? AND inode=? AND (? OR device=?)
+          AND rollback_entry='artifact' AND rollback_nonce IS NOT NULL
+          AND rollback_phase='reserved' AND transit_guard IS NULL AND directory_removed=0 AND EXISTS (
+            SELECT 1 FROM workflow_repository_manifest_objects m JOIN workflow_repository_artifacts a ON a.digest=m.digest
+            WHERE m.digest=workflow_repository_digest_removals.digest
+              AND m.published_inode=workflow_repository_digest_removals.inode
+              AND (? OR m.published_device=workflow_repository_digest_removals.device)
+              AND NOT EXISTS (
+                SELECT 1 FROM workflow_repository_digest_removals retired
+                WHERE retired.digest=m.digest AND retired.superseded=0 AND retired.directory_removed=1
+                  AND retired.inode=m.published_inode
+              ))`)
+        .run(allowRebind, liveDevice, digest, liveInode, allowRebind, liveDevice, allowRebind).changes > 0;
+      if (adopted && allowRebind) this.rebindPublishedDevice(db, digest, liveInode, liveDevice);
+      return adopted;
+    });
   }
   private recordManifestObjects(digest: string, manifest: Manifest, published?: DirectoryIdentity) {
     const hashes = manifest.objects.map(o => [o.id, o.sha256]);
@@ -330,7 +354,8 @@ export class RepositoryOwnership {
       AND NOT EXISTS (SELECT 1 FROM workflow_repository_artifacts WHERE digest=?)
       AND NOT EXISTS (SELECT 1 FROM workflow_repository_digest_removals WHERE digest=?)`).run(digest, digest, digest));
   }
-  reserveRemoval(digest: string, identity: DirectoryIdentity | undefined, files: RemovalFile[] | undefined) {
+  reserveRemoval(digest: string, identity: DirectoryIdentity | undefined, files: RemovalFile[] | undefined,
+    options?: { verifiedRebootRebind?: boolean }) {
     return this.store.transact(db => {
       if (!this.canRemove(digest)) return null;
       // Commit the directory identity before rename so restart can replay either side.
@@ -338,7 +363,13 @@ export class RepositoryOwnership {
       const device = identity?.dev.toString() ?? published?.published_device ?? null;
       const inode = identity?.ino.toString() ?? published?.published_inode ?? null;
       if (inode === null) unavailable();
-      if (published?.published_inode != null && (device !== published.published_device || inode !== published.published_inode)) unavailable();
+      if (published?.published_inode != null) {
+        if (inode !== published.published_inode) unavailable();
+        if (device !== published.published_device) {
+          if (!options?.verifiedRebootRebind || !identity || device === null) unavailable();
+          this.rebindPublishedDevice(db, digest, String(inode), String(device));
+        }
+      }
       const row = db.prepare(`INSERT INTO workflow_repository_digest_removals(id,digest,device,inode,byte_count)
         SELECT ?,digest,?,?,json_extract(metadata_json,'$.byteCount') FROM workflow_repository_artifacts
         WHERE digest=? RETURNING *`).get(randomUUID(), device, inode, digest);
@@ -366,14 +397,20 @@ export class RepositoryOwnership {
       FROM workflow_repository_digest_removals WHERE quarantined=1`).get()!.bytes));
   }
   reserveCorruptPublication(digest: string, identity: DirectoryIdentity, bytes: number, verifiedManifest: boolean,
-    beforeCommit: (bytes: number) => void) {
+    beforeCommit: (bytes: number) => void, options?: { verifiedRebootRebind?: boolean }) {
     return this.store.transact(db => {
-      const ticket = removal.parse(db.prepare(`INSERT INTO workflow_repository_digest_removals
+      const liveDevice = String(identity.dev);
+      const liveInode = String(identity.ino);
+      const allowRebind = Boolean(options?.verifiedRebootRebind && verifiedManifest);
+      const row = db.prepare(`INSERT INTO workflow_repository_digest_removals
       (id,digest,device,inode,byte_count,quarantined,cleanup_error)
       SELECT ?,a.digest,?,?,max(?,json_extract(a.metadata_json,'$.byteCount')),1,'deletion_failed'
       FROM workflow_repository_artifacts a LEFT JOIN workflow_repository_manifest_objects m ON m.digest=a.digest
-      WHERE a.digest=? AND ((m.published_inode IS NULL AND ?) OR (m.published_device=? AND m.published_inode=?)) RETURNING *`)
-        .get(randomUUID(), String(identity.dev), String(identity.ino), bytes, digest, Number(verifiedManifest), String(identity.dev), String(identity.ino)));
+      WHERE a.digest=? AND ((m.published_inode IS NULL AND ?) OR (m.published_inode=? AND (m.published_device=? OR ?))) RETURNING *`)
+        .get(randomUUID(), liveDevice, liveInode, bytes, digest, Number(verifiedManifest), liveInode, liveDevice, Number(allowRebind));
+      if (!row) unavailable();
+      const ticket = removal.parse(row);
+      if (allowRebind) this.rebindPublishedDevice(db, digest, liveInode, liveDevice);
       beforeCommit(ticket.byte_count);
       return ticket;
     });
@@ -401,13 +438,13 @@ export class RepositoryOwnership {
   // A legacy replay may already have a rollback ticket for a displaced generation.
   // Transfer only accounting records, never a ticket that has begun moving files.
   transferDisplacedCharge(ticket: DigestRemoval) {
-    if (!ticket.rollback_nonce) unavailable();
+    if (!ticket.rollback_nonce || ticket.inode === null) unavailable();
     return this.store.transact(db => {
       const displaced = db.prepare(`DELETE FROM workflow_repository_digest_removals
-        WHERE digest=? AND device=? AND inode=? AND superseded=1 AND detached=0 AND directory_removed=0
+        WHERE digest=? AND inode=? AND superseded=1 AND detached=0 AND directory_removed=0
           AND rollback_nonce IS NULL AND quarantined=0 AND transit_guard IS NULL AND transit_revision=0
           AND NOT EXISTS (SELECT 1 FROM workflow_repository_removal_files f WHERE f.removal_id=workflow_repository_digest_removals.id)
-        RETURNING byte_count`).all(ticket.digest, ticket.device, ticket.inode);
+        RETURNING byte_count`).all(ticket.digest, ticket.inode);
       if (!displaced.length || ticket.rollback_phase === "adopted") return ticket;
       const charge = displaced.reduce((bytes, row) => Math.max(bytes, Number(row.byte_count)), ticket.byte_count);
       return removal.parse(db.prepare("UPDATE workflow_repository_digest_removals SET byte_count=? WHERE id=? RETURNING *").get(charge, ticket.id));
@@ -435,6 +472,28 @@ export class RepositoryOwnership {
   recordRemovalFiles(id: string, files: RemovalFile[], verified: boolean) {
     this.store.transact(db => db.prepare("INSERT INTO workflow_repository_removal_files(removal_id,inventory_json,verified) VALUES(?,?,?)")
       .run(id, JSON.stringify(files), Number(verified)));
+  }
+  replaceRemovalFiles(id: string, files: RemovalFile[], verified: boolean) {
+    this.store.transact(db => {
+      if (!db.prepare("UPDATE workflow_repository_removal_files SET inventory_json=?, verified=? WHERE removal_id=?")
+        .run(JSON.stringify(files), Number(verified), id).changes) unavailable();
+    });
+  }
+  rebindRemovalDevice(id: string, liveDevice: string, liveTransitGuard?: string | null) {
+    return this.store.transact(db => {
+      const existing = db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE id=?").get(id);
+      if (!existing) unavailable();
+      const current = removal.parse(existing);
+      const row = liveTransitGuard === undefined
+        ? db.prepare("UPDATE workflow_repository_digest_removals SET device=? WHERE id=? RETURNING *").get(liveDevice, id)
+        : db.prepare("UPDATE workflow_repository_digest_removals SET device=?, transit_guard=? WHERE id=? RETURNING *")
+          .get(liveDevice, liveTransitGuard, id);
+      if (!row) unavailable();
+      if (current.inode !== null && current.device !== liveDevice) {
+        this.rebindPublishedDevice(db, current.digest, current.inode, liveDevice, current.device);
+      }
+      return removal.parse(row);
+    });
   }
   removalFiles(id: string) {
     const row = this.store.transact(db => db.prepare("SELECT phase,inventory_json,verified FROM workflow_repository_removal_files WHERE removal_id=?").get(id));
@@ -466,7 +525,17 @@ export class RepositoryOwnership {
       WHERE id=? AND transit_guard=? AND transit_revision=? RETURNING id`).get(ticket.id, ticket.transit_guard, ticket.transit_revision));
   }
   hasTransit(guard: string) {
-    return this.store.transact(db => !!db.prepare("SELECT 1 FROM workflow_repository_digest_removals WHERE transit_guard GLOB ? LIMIT 1").get(guard + "/*"));
+    const guardInode = parseGuardParts(guard)?.[0]?.inode;
+    return this.store.transact(db => {
+      const rows = db.prepare("SELECT transit_guard FROM workflow_repository_digest_removals WHERE transit_guard IS NOT NULL").all();
+      return rows.some(row => {
+        const value = String(row.transit_guard);
+        if (value.startsWith(guard + "/")) return true;
+        if (!guardInode) return false;
+        const parts = parseGuardParts(value);
+        return parts !== null && parts.length >= 2 && parts[0]!.inode === guardInode;
+      });
+    });
   }
   confirmDirectoryRemoved(id: string) {
     this.store.transact(db => db.prepare("UPDATE workflow_repository_digest_removals SET directory_removed=1 WHERE id=? AND detached=1").run(id));

@@ -4869,3 +4869,23 @@ read. Expand a query to see the full digest alongside its returned paths and ran
 queries from earlier rounds. The panel also shows denials and truncation. Ranges use an exclusive upper bound.
 A blocked review can be retried against its original captured checkout.
 [Repository review workloads](repository-review-workloads.md)
+
+### Reboot-safe repository snapshot cleanup
+
+Workflow repository snapshots under `MISSION_HOME/workflow-repositories/` are cleaned up
+automatically by the daemon once all claims and reader leases are released. On macOS APFS,
+reboots can reassign volume `st_dev` numbers while keeping persistent `st_ino` values. Cleanup
+binds snapshot, removal-ticket, and lease identities by requiring the live directory to stay on
+the same volume as its parent namespace (`stat.dev === parent.dev`), matching the persisted
+`st_ino`, and re-verifying provenance (`manifest.json` SHA-256 and file contents for digest
+directories; live `owner.json` hard-link identity and marker nonce for `pending/` and `leases/`
+allocations) before rebinding the persisted device number in SQLite and proceeding with removal.
+A replaced folder (different `st_ino`), a cross-volume mount, or tampered snapshot contents are
+refused and left untouched.
+
+No external cleanup LaunchAgent is required. If you previously installed the temporary
+`local.mission-control.workflow-snapshot-cleanup` LaunchAgent, verify that
+`cleanup_pending` rows with `deletion_failed` in `workflow_repository_artifacts` have drained
+to zero after restarting the daemon, then boot out and remove the agent and its script under
+`~/Library/LaunchAgents/local.mission-control.workflow-snapshot-cleanup.plist` and
+`~/.mission-control/maintenance/workflow-snapshot-cleanup.*`.

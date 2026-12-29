@@ -4,6 +4,7 @@ import type { DigestRemoval } from "./ownership.ts";
 import { dirname, join } from "node:path";
 import { isRepositoryCaptureSpaceCode } from "@shared/workflow-lifecycle.ts";
 import type { RepositoryCaptureChanged } from "./format.ts";
+import { sameVolumeInode } from "./identity.ts";
 
 /** Keep output failures distinct from Git reads, which can fail with the same errno. */
 export class RepositorySnapshotWriteError extends Error {
@@ -172,11 +173,12 @@ export class RepositoryArtifactStorage {
       return Math.max(rollback.byte_count, measured);
     };
     if (rollback?.rollback_phase === "reserved" && rollback.rollback_entry === "artifact") {
+      const parentStat = await lstat(path, { bigint: true });
       const staged = await lstat(join(path, "artifact"), { bigint: true }).catch(error => {
         if (error.code !== "ENOENT") throw error;
         return undefined;
       });
-      if (staged && (String(staged.dev) !== rollback.device || String(staged.ino) !== rollback.inode)) return;
+      if (staged && !sameVolumeInode(staged, parentStat.dev, rollback).matched) return;
     }
     const displaced = kind === "pending" ? await pendingBytes("previous") : 0;
     const total = kind === "pending" ? displaced + await pendingBytes("artifact")

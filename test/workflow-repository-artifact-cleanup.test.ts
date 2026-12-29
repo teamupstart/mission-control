@@ -21,6 +21,7 @@ import {
 } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { nativePlanFiles } from "../src/server/plans/native.ts";
+import { stripDeviceFromFileIdentity } from "../src/server/workflows/repository-artifact/identity.ts";
 import { RepositoryArtifactStorage } from "../src/server/workflows/repository-artifact/storage.ts";
 import { RepositoryOwnership } from "../src/server/workflows/repository-artifact/ownership.ts";
 import { cleanupWithSyscallFaults } from "./helpers/repository-cleanup-syscalls.ts";
@@ -1750,5 +1751,293 @@ test("legacy cleanup tickets and tickets with a different nonce cannot remove pa
       rmSync(ticket);
     }
     assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  }
+});
+
+test("abandoned pending allocation and reader lease receipt survive macOS reboot st_dev reassignment", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  f.write("file", "reboot-safe staging and lease");
+
+  // Materialize a reader lease and capture an abandoned pending allocation before seeding stale tickets
+  // (interruptedCapture runs startup reconciliation in a child process).
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  assert.ok(f.activate(snapshot));
+  const candidate = interruptedCapture(f);
+  const lease = await f.service.materialize(f.request(snapshot), signal);
+
+  const pendingParent = realpathSync(join(f.root, "pending"));
+  const pendingPath = join(pendingParent, candidate.id);
+  const pendingStat = lstatSync(pendingPath, { bigint: true });
+  const stalePendingDev = String(pendingStat.dev + 5n);
+  const pendingOwnerPath = join(pendingPath, "owner.json");
+  const pendingMarker = JSON.parse(readFileSync(pendingOwnerPath, "utf8"));
+  pendingMarker.directory.dev = stalePendingDev;
+  if (pendingMarker.sealed) pendingMarker.sealed.device = stalePendingDev;
+  writeFileSync(pendingOwnerPath, JSON.stringify(pendingMarker));
+  const stalePendingTicket = [pendingMarker.id, stalePendingDev, String(pendingStat.ino), pendingMarker.nonce, "cleanup"].join(".");
+  linkSync(pendingOwnerPath, join(pendingParent, stalePendingTicket));
+
+  const leasesParent = realpathSync(join(f.root, "leases"));
+  const leasePath = realpathSync(lease.objectDirectory);
+  const leaseId = basename(leasePath);
+  const leaseStat = lstatSync(leasePath, { bigint: true });
+  const staleLeaseDev = String(leaseStat.dev + 5n);
+  const leaseOwnerPath = join(leasePath, "owner.json");
+  const leaseMarker = JSON.parse(readFileSync(leaseOwnerPath, "utf8"));
+  leaseMarker.directory.dev = staleLeaseDev;
+  leaseMarker.reader.device = staleLeaseDev;
+  writeFileSync(leaseOwnerPath, JSON.stringify(leaseMarker));
+  const staleLeaseReceipt = `${leaseId}.${staleLeaseDev}.${leaseStat.ino}.releasing`;
+  linkSync(leaseOwnerPath, join(leasesParent, staleLeaseReceipt));
+
+  assert.deepEqual(await f.service.reconcile(), { deleted: 2, orphans: 0 });
+  assert.deepEqual(readdirSync(pendingParent), []);
+  assert.deepEqual(readdirSync(leasesParent), []);
+  assert.equal(storage.hasCharge(pendingPath), false);
+  assert.equal(storage.hasCharge(leasePath), false);
+
+  // 3. Refusal: stale reader lease receipt whose directory was replaced (different inode) stays untouched.
+  const secondLease = await f.service.materialize(f.request(snapshot), signal);
+  const secondLeasePath = realpathSync(secondLease.objectDirectory);
+  const secondLeaseId = basename(secondLeasePath);
+  const secondStat = lstatSync(secondLeasePath, { bigint: true });
+  const secondOwnerPath = join(secondLeasePath, "owner.json");
+  const secondMarker = JSON.parse(readFileSync(secondOwnerPath, "utf8"));
+  const staleSecondDev = String(secondStat.dev + 9n);
+  secondMarker.directory.dev = staleSecondDev;
+  secondMarker.reader.device = staleSecondDev;
+  writeFileSync(secondOwnerPath, JSON.stringify(secondMarker));
+  const staleSecondReceipt = `${secondLeaseId}.${staleSecondDev}.${secondStat.ino}.releasing`;
+  linkSync(secondOwnerPath, join(leasesParent, staleSecondReceipt));
+
+  // Replace lease directory with a newly created directory (different inode).
+  const replacedLease = join(f.root, "replaced-lease");
+  cpSync(secondLeasePath, replacedLease, { recursive: true });
+  rmSync(secondLeasePath, { recursive: true });
+  renameSync(replacedLease, secondLeasePath);
+  const replacedLeaseIno = lstatSync(secondLeasePath, { bigint: true }).ino;
+  assert.notEqual(replacedLeaseIno, secondStat.ino);
+
+  const result = await f.service.reconcile();
+  assert.equal(result.deleted, 0);
+  assert.ok(result.orphans >= 1);
+  assert.equal(existsSync(secondLeasePath), true);
+  assert.equal(lstatSync(secondLeasePath, { bigint: true }).ino, replacedLeaseIno);
+});
+
+test("interrupted rollback ticket recovers after macOS reboot st_dev reassignment", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  f.write("file", "rollback payload across reboot");
+
+  const candidate = await f.prepare();
+  const pendingParent = realpathSync(join(f.root, "pending"));
+  const pendingPath = join(pendingParent, candidate.id);
+  const io = nativePlanFiles();
+  let interrupted = false;
+  const restore = interceptRemovalIO(t, {
+    async openRemovalSlotsAsync(...args) {
+      if (!interrupted) {
+        interrupted = true;
+        throw Object.assign(new Error("simulated reboot mid-rollback"), { code: "EIO" });
+      }
+      return io.openRemovalSlotsAsync(...args);
+    },
+  });
+  try {
+    await f.service.discard(candidate);
+    await f.service.settled();
+  } finally { restore(); }
+  assert.ok(interrupted);
+
+  const ticket = f.db.prepare("SELECT id, device, inode FROM workflow_repository_digest_removals WHERE id=?")
+    .get(candidate.id) as { id: string; device: string; inode: string };
+  assert.ok(ticket);
+  const staleDevice = String(BigInt(ticket.device) + 6n);
+  const ownerPath = join(pendingPath, "owner.json");
+  const marker = JSON.parse(readFileSync(ownerPath, "utf8"));
+  marker.directory.dev = staleDevice;
+  if (marker.sealed) marker.sealed.device = staleDevice;
+  writeFileSync(ownerPath, JSON.stringify(marker));
+
+  f.db.prepare("UPDATE workflow_repository_digest_removals SET device=? WHERE id=?").run(staleDevice, ticket.id);
+  const invRow = f.db.prepare("SELECT inventory_json FROM workflow_repository_removal_files WHERE removal_id=?")
+    .get(ticket.id) as { inventory_json: string } | undefined;
+  if (invRow) {
+    const staleInventory = (JSON.parse(invRow.inventory_json) as Array<{ name: string; identity: string }>)
+      .map(entry => ({ name: entry.name, identity: `${staleDevice}:${stripDeviceFromFileIdentity(entry.identity)}` }));
+    f.db.prepare("UPDATE workflow_repository_removal_files SET inventory_json=? WHERE removal_id=?")
+      .run(JSON.stringify(staleInventory), ticket.id);
+  }
+
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(readdirSync(pendingParent), []);
+  assert.deepEqual(f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE id=?").all(ticket.id), []);
+  assert.equal(storage.hasCharge(pendingPath), false);
+});
+
+test("binding cleanup ticket survives macOS reboot st_dev reassignment", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  f.write("file", "binding ticket across reboot");
+
+  const candidate = interruptedCapture(f);
+  const pendingParent = realpathSync(join(f.root, "pending"));
+  const pendingPath = join(pendingParent, candidate.id);
+  const pendingStat = lstatSync(pendingPath, { bigint: true });
+  const staleDev = String(pendingStat.dev + 15n);
+  const ownerPath = join(pendingPath, "owner.json");
+  const marker = JSON.parse(readFileSync(ownerPath, "utf8"));
+  marker.directory.dev = staleDev;
+  if (marker.sealed) marker.sealed.device = staleDev;
+  writeFileSync(ownerPath, JSON.stringify(marker));
+
+  const staleBase = [marker.id, staleDev, String(pendingStat.ino), marker.nonce, "cleanup"].join(".");
+  const captured = join(pendingParent, staleBase + ".removing");
+  const bindingProof = join(pendingParent, staleBase + ".binding");
+  linkSync(ownerPath, bindingProof);
+  renameSync(pendingPath, captured);
+
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(readdirSync(pendingParent), []);
+  assert.equal(storage.hasCharge(pendingPath), false);
+});
+
+test("legacy .recover cleanup ticket survives macOS reboot st_dev reassignment and refuses wrong nonce or inode", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  f.write("file", "legacy recover ticket across reboot");
+
+  const candidate = interruptedCapture(f);
+  const pendingParent = realpathSync(join(f.root, "pending"));
+  const pendingPath = join(pendingParent, candidate.id);
+  const pendingStat = lstatSync(pendingPath, { bigint: true });
+  const staleDev = String(pendingStat.dev + 19n);
+
+  // Strip directory and sealed fields from owner.json to create a legacy pending allocation without allocation identity.
+  const ownerPath = join(pendingPath, "owner.json");
+  const { id, nonce, kind, createdAt } = JSON.parse(readFileSync(ownerPath, "utf8"));
+  writeFileSync(ownerPath, JSON.stringify({ id, nonce, kind, createdAt }));
+
+  // Negative case 1: wrong nonce in stale-device .recover ticket must not be picked up.
+  const wrongNonceTicket = join(pendingParent, [id, staleDev, String(pendingStat.ino), randomUUID(), "cleanup", "recover"].join("."));
+  linkSync(ownerPath, wrongNonceTicket);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.equal(existsSync(pendingPath), true);
+  rmSync(wrongNonceTicket);
+
+  // Negative case 2: wrong inode in stale-device .recover ticket must not be picked up.
+  const wrongInodeTicket = join(pendingParent, [id, staleDev, String(pendingStat.ino + 1n), nonce, "cleanup", "recover"].join("."));
+  linkSync(ownerPath, wrongInodeTicket);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.equal(existsSync(pendingPath), true);
+  rmSync(wrongInodeTicket);
+
+  // Positive case: matching id, inode, and nonce with stale st_dev rebinds to live device and drains cleanly.
+  const validStaleRecoverTicket = join(pendingParent, [id, staleDev, String(pendingStat.ino), nonce, "cleanup", "recover"].join("."));
+  linkSync(ownerPath, validStaleRecoverTicket);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(readdirSync(pendingParent), []);
+  assert.equal(storage.hasCharge(pendingPath), false);
+});
+
+test("cross-volume pending allocation, cleanup ticket, and reader lease receipt are refused", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  f.write("file", "cross-volume allocation guard");
+
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  assert.ok(f.activate(snapshot));
+  const candidate = interruptedCapture(f);
+  const lease = await f.service.materialize(f.request(snapshot), signal);
+  const leaseWithoutReceipt = await f.service.materialize(f.request(snapshot), signal);
+
+  const pendingParent = realpathSync(join(f.root, "pending"));
+  const pendingPath = join(pendingParent, candidate.id);
+  const pendingStat = lstatSync(pendingPath, { bigint: true });
+  const foreignDev = pendingStat.dev + 88n;
+
+  // Give pending/<id> a cleanup ticket whose device matches foreignDev, while pending/ stays on live dev.
+  const pendingOwner = join(pendingPath, "owner.json");
+  const pendingMarker = JSON.parse(readFileSync(pendingOwner, "utf8"));
+  pendingMarker.directory.dev = String(foreignDev);
+  writeFileSync(pendingOwner, JSON.stringify(pendingMarker));
+  const pendingTicket = join(pendingParent, [pendingMarker.id, String(foreignDev), String(pendingStat.ino), pendingMarker.nonce, "cleanup"].join("."));
+  linkSync(pendingOwner, pendingTicket);
+
+  const leasesParent = realpathSync(join(f.root, "leases"));
+  const leasePath = realpathSync(lease.objectDirectory);
+  const leaseId = basename(leasePath);
+  const leaseStat = lstatSync(leasePath, { bigint: true });
+  const leaseOwner = join(leasePath, "owner.json");
+  const leaseMarker = JSON.parse(readFileSync(leaseOwner, "utf8"));
+  leaseMarker.directory.dev = String(foreignDev);
+  leaseMarker.reader.device = String(foreignDev);
+  writeFileSync(leaseOwner, JSON.stringify(leaseMarker));
+  const leaseReceipt = join(leasesParent, `${leaseId}.${foreignDev}.${leaseStat.ino}.releasing`);
+  linkSync(leaseOwner, leaseReceipt);
+
+  // Also test marked() + handoffReaderLease() for an unmarked-ticket cross-volume lease directory.
+  const bareLeasePath = realpathSync(leaseWithoutReceipt.objectDirectory);
+  const bareLeaseId = basename(bareLeasePath);
+  const bareLeaseOwner = join(bareLeasePath, "owner.json");
+  const bareMarker = JSON.parse(readFileSync(bareLeaseOwner, "utf8"));
+  bareMarker.directory.dev = String(foreignDev);
+  bareMarker.reader.device = String(foreignDev);
+  writeFileSync(bareLeaseOwner, JSON.stringify(bareMarker));
+  // Mark bareLeaseId non-live so reconcile() attempts marked() -> handoffReaderLease().
+  (f.service as unknown as { live: Set<string> }).live.delete(bareLeaseId);
+
+  const crossVolumePaths = new Set([pendingPath, leasePath, bareLeasePath]);
+  const fsMod = (await import("node:fs")).default;
+  const fsPromises = (await import("node:fs/promises")).default;
+  const { syncBuiltinESMExports } = await import("node:module");
+  const origLstatSync = fsMod.lstatSync;
+  const origLstat = fsPromises.lstat;
+  const origOpen = fsPromises.open;
+  const mockLstatSync = t.mock.method(fsMod, "lstatSync", (...args: Parameters<typeof origLstatSync>) => {
+    const stat = origLstatSync(...args);
+    if (stat && crossVolumePaths.has(String(args[0])) && (args[1] as { bigint?: boolean } | undefined)?.bigint) {
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { dev: foreignDev });
+    }
+    return stat;
+  });
+  const mockLstat = t.mock.method(fsPromises, "lstat", async (...args: Parameters<typeof origLstat>) => {
+    const stat = await origLstat(...args);
+    if (crossVolumePaths.has(String(args[0])) && (args[1] as { bigint?: boolean } | undefined)?.bigint) {
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { dev: foreignDev });
+    }
+    return stat;
+  });
+  const mockOpen = t.mock.method(fsPromises, "open", async (...args: Parameters<typeof origOpen>) => {
+    const handle = await origOpen(...args);
+    if (crossVolumePaths.has(String(args[0]))) {
+      const origStat = handle.stat.bind(handle);
+      t.mock.method(handle, "stat", async (...statArgs: Parameters<typeof origStat>) => {
+        const stat = await origStat(...statArgs);
+        if ((statArgs[0] as { bigint?: boolean } | undefined)?.bigint) {
+          return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { dev: foreignDev });
+        }
+        return stat;
+      });
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  try {
+    const result = await f.service.reconcile();
+    assert.equal(result.deleted, 0);
+    assert.equal(result.orphans, 3);
+    assert.equal(existsSync(pendingPath), true);
+    assert.equal(existsSync(pendingTicket), true);
+    assert.equal(existsSync(leasePath), true);
+    assert.equal(existsSync(leaseReceipt), true);
+    assert.equal(existsSync(bareLeasePath), true);
+  } finally {
+    mockLstatSync.mock.restore();
+    mockLstat.mock.restore();
+    mockOpen.mock.restore();
+    syncBuiltinESMExports();
   }
 });

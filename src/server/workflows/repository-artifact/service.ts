@@ -50,6 +50,7 @@ import {
   snapshotWriteSync,
 } from "./storage.ts";
 import { DetachedDigestDirectory } from "./detached-directory.ts";
+import { parseRollbackSource, sameVolumeInode } from "./identity.ts";
 
 export { RepositoryCaptureSpaceError };
 
@@ -110,21 +111,32 @@ const ownerFileName = Buffer.from("owner.json");
 const receiptFileName = Buffer.from(".receipt");
 const cleanupTicket = /^([a-f0-9-]{36})\.(\d+)\.(\d+)(?:\.([a-f0-9-]{36}))?\.cleanup(?:\.(?<recover>recover)|\.(?<deletionConfirmed>deletion-confirmed)|\.(?<binding>binding)|\.(?:(?<journal>\d+\.\d+)\.(?:(?<inventory>\d+\.\d+)\.)?)?(?<withdrawn>withdrawn)|\.(?<receiptDev>\d+)\.(?<receiptIno>\d+)\.(?<phase>prepared|confirmed|deleted|retired))?$/;
 
+function formatCleanupTicket(
+  parts: { id: string; dev: bigint | string; ino: bigint | string; nonce?: string; suffix?: string },
+) {
+  const segments = [parts.id, String(parts.dev), String(parts.ino)];
+  if (parts.nonce) segments.push(parts.nonce);
+  segments.push("cleanup");
+  if (parts.suffix) segments.push(parts.suffix);
+  return segments.join(".");
+}
+
 
 
 function removalReceipt(parent: string, ticket: string, nonce?: string) {
   const match = cleanupTicket.exec(ticket) ?? (basename(parent) === "leases" ? leaseTicket.exec(ticket) : null) ?? unavailable();
   const id = z.uuid().parse(match[1]);
+  const parentStat = lstatSync(parent, { bigint: true });
   const proof = join(parent, ticket);
   const linked = lstatSync(proof, { bigint: true });
-  if (!linked.isFile()) unavailable();
+  if (!linked.isFile() || linked.dev !== parentStat.dev) unavailable();
   const marker = markerSchema.parse(JSON.parse(readFileSync(proof, "utf8")));
   if (marker.id !== id || marker.kind !== basename(parent) || (nonce && marker.nonce !== nonce)) unavailable();
   const path = join(parent, id);
   const dir = lstatSync(path, { bigint: true, throwIfNoEntry: false });
   let owner;
   if (dir) {
-    if (!dir.isDirectory() || String(dir.dev) !== match[2] || String(dir.ino) !== match[3]) unavailable();
+    if (!dir.isDirectory() || !sameVolumeInode(dir, parentStat.dev, { device: match[2], inode: match[3] }).matched) unavailable();
     const name = join(path, "owner.json");
     const inside = lstatSync(name, { bigint: true, throwIfNoEntry: false });
     if (inside) {
@@ -167,8 +179,8 @@ async function lstatIfPresent(path: string) {
   }
 }
 
-function matchesTicketDirectory(stat: Awaited<ReturnType<typeof lstatIfPresent>>, ticket: RegExpExecArray) {
-  return stat?.isDirectory() && String(stat.dev) === ticket[2] && String(stat.ino) === ticket[3];
+function matchesTicketDirectory(stat: Awaited<ReturnType<typeof lstatIfPresent>>, parentDev: bigint, ticket: RegExpExecArray) {
+  return Boolean(stat?.isDirectory() && sameVolumeInode(stat, parentDev, { device: ticket[2], inode: ticket[3] }).matched);
 }
 
 function cleanupBase(ticket: string) {
@@ -204,21 +216,24 @@ async function readRemovalTicket(parent: string, ticket: string, nonce?: string)
   const match = cleanupTicket.exec(ticket) ?? unavailable();
   const id = z.uuid().parse(match[1]);
   const proof = join(parent, ticket);
-  const linked = await fs.lstat(proof, { bigint: true });
-  if (!linked.isFile()) unavailable();
+  const [parentStat, linked] = await Promise.all([fs.lstat(parent, { bigint: true }), fs.lstat(proof, { bigint: true })]);
+  if (!linked.isFile() || linked.dev !== parentStat.dev) unavailable();
   const marker = markerSchema.parse(JSON.parse(await fs.readFile(proof, "utf8")));
   const payloadNonce = match[4];
+  const directoryDeviceMatches = !marker.directory
+    || marker.directory.dev === match[2]
+    || match[2] === String(parentStat.dev);
   if (marker.id !== id || marker.kind !== basename(parent)
     || (match.groups?.recover && (marker.directory || !payloadNonce))
     || (match.groups?.deletionConfirmed && (marker.directory || payloadNonce))
-    || (marker.directory && (marker.directory.dev !== match[2] || marker.directory.ino !== match[3]))
+    || (marker.directory && (!directoryDeviceMatches || marker.directory.ino !== match[3]))
     || (payloadNonce !== undefined && marker.nonce !== payloadNonce)
     || (nonce !== undefined && marker.nonce !== nonce)) unavailable();
-  return { match, id, proof, linked, payloadNonce };
+  return { match, id, proof, linked, payloadNonce, parentDev: parentStat.dev };
 }
 
 async function finishRemoval(parent: string, ticket: string, nonce: string | undefined, gate: CleanupGate): Promise<string> {
-  const { match, id, proof, linked, payloadNonce } = await readRemovalTicket(parent, ticket, nonce);
+  const { match, id, proof, linked, payloadNonce, parentDev } = await readRemovalTicket(parent, ticket, nonce);
   if (match.groups?.phase) return finishDirectoryReceipt(parent, ticket, gate);
   const path = join(parent, id);
   if (match.groups?.deletionConfirmed) {
@@ -230,8 +245,18 @@ async function finishRemoval(parent: string, ticket: string, nonce: string | und
       return unavailable();
     return proof;
   }
-  const base = cleanupBase(ticket);
-  const captured = join(parent, base + ".removing");
+  const initialBase = cleanupBase(ticket);
+  let state = { match, base: initialBase, proof, captured: join(parent, initialBase + ".removing") };
+  const rebindTicketToLiveDevice = async (liveDev: bigint, moveCaptured: boolean, suffix?: string) => {
+    if (String(liveDev) === state.match[2]) return;
+    const liveBase = formatCleanupTicket({ id, dev: liveDev, ino: state.match[3]!, nonce: payloadNonce });
+    const liveTicket = suffix ? `${liveBase}.${suffix}` : liveBase;
+    const liveProof = join(parent, liveTicket);
+    const liveCaptured = join(parent, liveBase + ".removing");
+    if (moveCaptured) await renameNoReplaceAsync(state.captured, liveCaptured);
+    await renameNoReplaceAsync(state.proof, liveProof);
+    state = { match: cleanupTicket.exec(liveTicket) ?? unavailable(), base: liveBase, proof: liveProof, captured: liveCaptured };
+  };
   const withdrawn = Boolean(match.groups?.withdrawn || match.groups?.binding);
   const verifyOwner = async (directory: string) => {
     const owner = join(directory, "owner.json");
@@ -240,58 +265,65 @@ async function finishRemoval(parent: string, ticket: string, nonce: string | und
     return inside ? owner : undefined;
   };
 
-  let entry = await lstatIfPresent(captured);
+  let entry = await lstatIfPresent(state.captured);
   if (!withdrawn && !entry && await lstatIfPresent(path)) {
     // Pin the inode across withdrawal. A rename takes whichever entry occupies
     // the public name at the syscall, so verify the captured inode afterwards.
     const pinned = await fs.open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     try {
-      if (!matchesTicketDirectory(await pinned.stat({ bigint: true }), match)) unavailable();
+      const pinnedStat = await pinned.stat({ bigint: true });
+      if (!matchesTicketDirectory(pinnedStat, parentDev, state.match)) unavailable();
       await verifyOwner(path);
+      await rebindTicketToLiveDevice(pinnedStat.dev, false);
       await syncCleanupDirectory(parent); // persist the ticket before moving its directory
-      await renameNoReplaceAsync(path, captured);
-      entry = await fs.lstat(captured, { bigint: true });
+      await renameNoReplaceAsync(path, state.captured);
+      entry = await fs.lstat(state.captured, { bigint: true });
     } finally {
       await pinned.close();
     }
   }
   if (!entry) return unavailable();
-  if (!matchesTicketDirectory(entry, match)) {
+  if (!matchesTicketDirectory(entry, parentDev, state.match)) {
     // Also recover a crash between withdrawal and inspection. Never overwrite
     // another arrival while returning the unexpected entry to its public name.
     if (withdrawn) unavailable();
-    await renameNoReplaceAsync(captured, path);
+    await renameNoReplaceAsync(state.captured, path);
     await syncCleanupDirectory(parent);
     unavailable();
   }
   if (await lstatIfPresent(path)) unavailable();
+  if ((!withdrawn || Boolean(state.match.groups?.binding)) && String(entry.dev) !== state.match[2]) {
+    await verifyOwner(state.captured);
+    await rebindTicketToLiveDevice(entry.dev, true, state.match.groups?.binding ? "binding" : undefined);
+    await syncCleanupDirectory(parent);
+  }
   // Once withdrawal is recorded, a later arrival at the withdrawn name belongs
   // there. Replay must never move it back to the public allocation.
-  let withdrawnProof = withdrawn ? proof : join(parent, base + ".binding");
+  let withdrawnProof = withdrawn ? state.proof : join(parent, state.base + ".binding");
   if (!withdrawn) {
     await syncCleanupDirectory(parent); // persist the move before acknowledging it in the ticket
-    await renameNoReplaceAsync(proof, withdrawnProof);
+    await renameNoReplaceAsync(state.proof, withdrawnProof);
   }
   await syncCleanupDirectory(parent);
-  const identity = [captured, BigInt(match[2]!), BigInt(match[3]!), linked.dev, linked.ino] as const;
+  const identity = [state.captured, BigInt(state.match[2]!), BigInt(state.match[3]!), linked.dev, linked.ino] as const;
   const cleanup = cleanupBinding();
   // Payload removal can start only after both identities are durable in the
   // ticket. Older withdrawn tickets can adopt a surviving sealed inventory,
   // but a missing inventory after withdrawal has no safe reconstruction.
-  const binding = !withdrawn || Boolean(match.groups?.binding);
-  const journal = match.groups?.journal ?? await gate(() => cleanup.bindCleanupJournal(...identity, binding));
-  let inventory = match.groups?.inventory;
+  const binding = !withdrawn || Boolean(state.match.groups?.binding);
+  const journal = state.match.groups?.journal ?? await gate(() => cleanup.bindCleanupJournal(...identity, binding));
+  let inventory = state.match.groups?.inventory;
   if (!inventory) {
     inventory = await gate(() => cleanup.sealCleanupInventory(...identity, journal, binding, Boolean(payloadNonce)));
-    const bound = join(parent, [base, journal, inventory, "withdrawn"].join("."));
+    const bound = join(parent, [state.base, journal, inventory, "withdrawn"].join("."));
     await renameNoReplaceAsync(withdrawnProof, bound);
     await syncCleanupDirectory(parent);
     withdrawnProof = bound;
   }
-  if (await verifyOwner(captured)) {
+  if (await verifyOwner(state.captured)) {
     // A listing can race a rename. The worker resolves each byte name relative
     // to the directory descriptor on which it verified the ticket and owner.
-    for (const name of await fs.readdir(captured, { encoding: "buffer" })) {
+    for (const name of await fs.readdir(state.captured, { encoding: "buffer" })) {
       if (name.equals(ownerFileName) || name.equals(receiptFileName)) continue;
       if (!payloadNonce) unavailable();
       await gate(() => cleanup.removeCleanupPayload(...identity, name, journal, inventory!));
@@ -300,7 +332,7 @@ async function finishRemoval(parent: string, ticket: string, nonce: string | und
   // The worker checks the directory and linked owner on the descriptor used
   // for removal. Only an empty original can advance to the receipt phase.
   const receipt = await gate(() => cleanup.prepareCleanupReceipt(...identity, journal, inventory!));
-  const prepared = base + "." + receipt + ".prepared";
+  const prepared = state.base + "." + receipt + ".prepared";
   await renameNoReplaceAsync(withdrawnProof, join(parent, prepared));
   return finishDirectoryReceipt(parent, prepared, gate);
 }
@@ -433,7 +465,9 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     return { marker, path };
   }
   private async marked(kind: Marker["kind"], id: string, nonce?: string): Promise<VerifiedDirectory> {
-    const path = join(await this.namespace(kind), z.uuid().parse(id));
+    const parent = await this.namespace(kind);
+    const parentStat = await fs.lstat(parent, { bigint: true });
+    const path = join(parent, z.uuid().parse(id));
     const dir = await fs.lstat(path, { bigint: true });
     if (!dir.isDirectory() || await fs.realpath(path) !== path) unavailable();
     const owner = join(path, "owner.json");
@@ -446,10 +480,20 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     const allocation = marker.directory ?? (kind === "leases" && marker.reader
       ? { dev: marker.reader.device, ino: marker.reader.inode } : undefined);
     if (!allocation && kind === "pending") {
-      const ticket = [id, dir.dev, dir.ino, marker.nonce, "cleanup", "recover"].join(".");
-      const linked = await lstatIfPresent(join(dirname(path), ticket));
+      let ticket = formatCleanupTicket({ id, dev: dir.dev, ino: dir.ino, nonce: marker.nonce, suffix: "recover" });
+      let linked = await lstatIfPresent(join(parent, ticket));
+      if (!linked) {
+        const candidate = (await fs.readdir(parent)).find(name => {
+          const m = cleanupTicket.exec(name);
+          return Boolean(m?.groups?.recover && m[1] === id && m[3] === String(dir.ino) && m[4] === marker.nonce);
+        });
+        if (candidate) {
+          ticket = candidate;
+          linked = await lstatIfPresent(join(parent, candidate));
+        }
+      }
       if (linked?.isFile() && linked.dev === ownerStat.dev && linked.ino === ownerStat.ino) {
-        const verified = await this.recoveryProof(dirname(path), ticket, nonce);
+        const verified = await this.recoveryProof(parent, ticket, nonce);
         return { path, ticket, marker, verifyAllocation: verified };
       }
     }
@@ -459,7 +503,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         code: "legacy_pending_identity_required",
       });
     }
-    if (!allocation || allocation.dev !== String(dir.dev) || allocation.ino !== String(dir.ino)) {
+    if (!allocation || !sameVolumeInode(dir, parentStat.dev, { device: allocation.dev, inode: allocation.ino }).matched) {
       if (!this.storage.hasCharge(path)) this.storage.reserveUnmeasured(path);
       return unavailable();
     }
@@ -471,7 +515,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       }
       return [dir.dev, dir.ino, ownerStat.dev, ownerStat.ino];
     };
-    return { path, marker, ticket: id + "." + allocation.dev + "." + allocation.ino + "." + marker.nonce + ".cleanup", verifyAllocation };
+    return { path, marker, ticket: formatCleanupTicket({ id, dev: dir.dev, ino: dir.ino, nonce: marker.nonce }), verifyAllocation };
   }
   private forget(id: string) {
     this.live.delete(id);
@@ -485,14 +529,14 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   }
   private async recoveryProof(parent: string, ticket: string, nonce?: string) {
     const path = join(parent, basename(ticket).split(".")[0]!);
-    const { match, proof, linked } = await readRemovalTicket(parent, ticket, nonce);
+    const { match, proof, linked, parentDev } = await readRemovalTicket(parent, ticket, nonce);
     const verifyAllocation: VerifyAllocation = async () => {
       const [directory, owner, currentProof] = await Promise.all([
         lstatIfPresent(path), lstatIfPresent(join(path, "owner.json")), lstatIfPresent(proof),
       ]);
-      if (!matchesTicketDirectory(directory, match) || owner?.dev !== linked.dev || owner.ino !== linked.ino
+      if (!matchesTicketDirectory(directory, parentDev, match) || owner?.dev !== linked.dev || owner.ino !== linked.ino
         || currentProof?.dev !== linked.dev || currentProof.ino !== linked.ino) unavailable();
-      return [BigInt(match[2]!), BigInt(match[3]!), linked.dev, linked.ino];
+      return [directory!.dev, directory!.ino, linked.dev, linked.ino];
     };
     await verifyAllocation();
     return verifyAllocation;
@@ -537,9 +581,11 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     if (ticket.endsWith(".recover")) {
       const verifyAllocation = await this.recoveryProof(parent, ticket, nonce);
       await syncCleanupDirectory(parent);
-      await verifyAllocation();
-      await renameNoReplaceAsync(join(parent, ticket), join(parent, base));
-      ticket = base;
+      const [liveDev, liveIno] = await verifyAllocation();
+      const match = cleanupTicket.exec(ticket) ?? unavailable();
+      const liveBase = formatCleanupTicket({ id: match[1]!, dev: liveDev, ino: liveIno, nonce: match[4] });
+      await renameNoReplaceAsync(join(parent, ticket), join(parent, liveBase));
+      ticket = liveBase;
     }
     const work = finishRemoval(parent, ticket, nonce, this.withCleanupGate).then(async disposition => {
       // Keep the filesystem proof until the supervisor can distinguish this
@@ -667,9 +713,10 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     const stat = () => lstatIfPresent(dest);
     const entry = await stat();
     if (!retirement) return entry;
+    const parentStat = await fs.lstat(dirname(dest), { bigint: true });
     // Once the reserved directory is removed, the filesystem can reuse its inode number for a new entry.
-    const reserved = (dir: typeof entry) => !retirement.directory_removed && dir
-      && String(dir.dev) === retirement.device && String(dir.ino) === retirement.inode;
+    const reserved = (dir: typeof entry) => !retirement.directory_removed
+      && Boolean(dir && sameVolumeInode(dir, parentStat.dev, retirement).matched);
     // A journaled move can still need to restore an entry at the published name.
     // Otherwise only the reserved inode must leave before verification or installation.
     if (retirement.transit_guard === null && !reserved(entry)) return entry;
@@ -682,8 +729,11 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   private async preparePublication(pending: string, digest: string, recordIntent = false, verifyAllocation?: VerifyAllocation) {
     const retirement = this.ownership.currentRemoval(digest);
     const src = join(pending, "artifact");
-    const dest = join(await this.namespace("digests"), digestSchema.parse(digest));
+    const digestsRoot = await this.namespace("digests");
+    const digestsStat = await fs.lstat(digestsRoot, { bigint: true });
+    const dest = join(digestsRoot, digestSchema.parse(digest));
     const existing = await this.publicationEntry(dest, retirement);
+    if (existing && existing.dev !== digestsStat.dev) unavailable();
     let identity = existing ?? await fs.lstat(src, { bigint: true });
     let suspect: { bytes: number; verifiedManifest: boolean } | undefined;
     const rollback = await lstatIfPresent(join(pending, "previous"));
@@ -744,7 +794,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         if (bounded) bounded(bytes);
         else this.storage.checkTemporary(bytes);
         persistCandidate();
-      });
+      }, { verifiedRebootRebind: existing.dev === digestsStat.dev && suspect.verifiedManifest });
       this.storage.setQuarantinedBytes(this.ownership.quarantineBytes());
       await this.detachReservedDirectory(ticket);
       if (verifyAllocation) await syncCleanupDirectory(dirname(dest));
@@ -819,7 +869,9 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     const allocation = staging.fd;
     let verifiedSource: fs.FileHandle | undefined;
     try {
+      const stagingStat = await staging.stat({ bigint: true });
       const root = await this.namespace("digests", false);
+      const rootStat = root ? await fs.lstat(root, { bigint: true }) : undefined;
       const payload = join(pending, "artifact");
       const published = root && join(root, digest);
       const sourcePath = async () => await lstatIfPresent(payload) ? payload : published;
@@ -836,39 +888,69 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
           await syncCleanupDirectory(this.digestParent(root));
           return null;
         }
-        if (oldSource !== undefined && oldSource !== digest + "/" + identity.dev + "." + identity.ino) unavailable();
+        const sourceParentDev = source === payload ? stagingStat.dev : rootStat?.dev ?? unavailable();
+        if (identity.dev !== sourceParentDev) unavailable();
+        if (oldSource !== undefined) {
+          const parsed = parseRollbackSource(oldSource);
+          if (!parsed || parsed.digest !== digest || !sameVolumeInode(identity, sourceParentDev, parsed).matched) unavailable();
+        }
         const verified = await this.firstPublicationFiles(source, digest, identity);
         verifiedSource = verified.directory;
         ticket = this.ownership.reserveRollback(id, owner.nonce, digest, identity, verified.files, "artifact");
       }
       if (oldSource !== undefined) {
-        if (oldSource !== digest + "/" + ticket.device + "." + ticket.inode) unavailable();
+        const parsed = parseRollbackSource(oldSource);
+        if (!parsed || parsed.digest !== digest || parsed.inode !== ticket.inode) unavailable();
         await verifyAllocation();
         // The durable database reservation now owns this identity. Keep the link
         // as a staging control until the rollback payload is positively retired.
         await renameNoReplaceAsync(sourceRecord, join(pending, "rollback-record"));
         await staging.sync();
       }
-      if (seal && (seal.digest !== digest || seal.device !== ticket.device || seal.inode !== ticket.inode)) unavailable();
+      if (seal && (seal.digest !== digest || seal.inode !== ticket.inode
+        || (seal.device !== ticket.device && ticket.device !== String(stagingStat.dev)))) unavailable();
       const current = published ? await lstatIfPresent(published) : undefined;
-      if (current?.isDirectory() && current.dev.toString() === ticket.device && current.ino.toString() === ticket.inode
-        && this.ownership.adoptAbandonedPublication(digest, current)) return this.ownership.removalById(id) ?? unavailable();
+      const currentMatch = current?.isDirectory() && rootStat
+        ? sameVolumeInode(current, rootStat.dev, ticket) : { matched: false, deviceChanged: false };
+      if (currentMatch.matched) {
+        if (currentMatch.deviceChanged) {
+          const dir = await fs.open(published!, flags);
+          try {
+            const held = await dir.stat({ bigint: true });
+            if (held.dev !== current!.dev || held.ino !== current!.ino) unavailable();
+            await DetachedDigestDirectory.loadRemovalManifest(digest, dir.fd);
+          } finally { await dir.close(); }
+        }
+        if (this.ownership.adoptAbandonedPublication(digest, current!, { verifiedRebootRebind: currentMatch.deviceChanged }))
+          return this.ownership.removalById(id) ?? unavailable();
+      }
       let inventory = this.ownership.removalFiles(id)?.files;
       if (!inventory) {
         if (!seal) return unavailable();
-        const { directory, files } = await this.firstPublicationFiles(await sourcePath() ?? unavailable(), digest,
-          { dev: BigInt(seal.device), ino: BigInt(seal.inode) });
+        const src = await sourcePath() ?? unavailable();
+        const srcStat = await fs.lstat(src, { bigint: true });
+        const srcParentDev = src === payload ? stagingStat.dev : rootStat?.dev ?? unavailable();
+        if (!sameVolumeInode(srcStat, srcParentDev, { device: seal.device, inode: seal.inode }).matched) unavailable();
+        const { directory, files } = await this.firstPublicationFiles(src, digest, srcStat);
         verifiedSource = directory;
         if (files.reduce((sum, file) => sum + file.bytes, 0) !== seal.bytes) unavailable();
+        if (String(srcStat.dev) !== ticket.device) {
+          ticket = this.ownership.rebindRemovalDevice(ticket.id, String(srcStat.dev));
+        }
         inventory = files.map(({ name, identity }) => ({ name, identity }));
         this.ownership.recordRemovalFiles(id, inventory, true);
       }
-      let recovered = DetachedDigestDirectory.open(allocation, "artifact", ticket);
+      let recovered: DetachedDigestDirectory | null;
+      ({ directory: recovered, ticket } = await DetachedDigestDirectory.openVerifiedForRebind(
+        allocation, "artifact", ticket, this.ownership,
+      ));
       if (!recovered) {
         if (this.ownership.hasArtifact(digest) && !this.ownership.currentRemoval(digest)) unavailable();
         const parent = openSync(root ?? unavailable(), flags);
         try {
-          const source = DetachedDigestDirectory.open(parent, digest, ticket) ?? unavailable();
+          const opened = await DetachedDigestDirectory.openVerifiedForRebind(parent, digest, ticket, this.ownership);
+          ticket = opened.ticket;
+          const source = opened.directory ?? unavailable();
           try {
             await verifyAllocation();
             const dev = BigInt(ticket.device!), ino = BigInt(ticket.inode!);
@@ -882,7 +964,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         } finally { closeSync(parent); }
       }
       try {
-        await recovered.checkInventory(inventory);
+        await recovered.checkOrRebindInventory(ticket, this.ownership);
         await staging.sync();
         await syncCleanupDirectory(this.digestParent(root));
         await verifyAllocation();
@@ -928,8 +1010,10 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       // A later claim can own the same digest while the first publication's sealed
       // inode is missing. Its allocation can settle only against that exact generation.
       const seal = !payload && !previousStat && !rollback ? owner.sealed : undefined;
+      const destParentStat = namespace ? await fs.lstat(namespace, { bigint: true }) : undefined;
       const matchesSeal = (dir: { dev: bigint; ino: bigint } | undefined) => !seal ||
-        (seal.digest === digest && seal.device === dir?.dev.toString() && seal.inode === dir?.ino.toString());
+        Boolean(dir && destParentStat && seal.digest === digest
+          && sameVolumeInode(dir, destParentStat.dev, { device: seal.device, inode: seal.inode }).matched);
       const incumbent = dest ? await lstatIfPresent(dest) : undefined;
       if (!matchesSeal(incumbent)) return this.recoverAbandonedPublication(pending, digest, null);
       // An earlier writer could record an intent before discovering foreign entries.
@@ -1163,6 +1247,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     const root = await this.namespace("digests", false);
     if (!root) return;
     const transit = await this.namespace("detaching");
+    await DetachedDigestDirectory.prepareRebootDetach(root, this.removalName(ticket), ticket, transit, this.ownership);
     await DetachedDigestDirectory.withDurableInitialSlots(transit, this.ownership, async slots => {
       const move = async () => {
         const current = this.ownership.removalById(ticket.id) ?? unavailable();
@@ -1185,15 +1270,17 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       // ownership recheck, durable reservation and generation-specific rename serialize.
       const root = await this.namespace("digests", false);
       const source = root && join(root, digestSchema.parse(digest));
+      const rootStat = root ? lstatSync(root, { bigint: true }) : undefined;
       const stat = source ? lstatSync(source, { bigint: true, throwIfNoEntry: false }) : undefined;
       let files: RemovalFile[] | undefined;
       if (source && stat && !this.ownership.currentRemoval(digest)) {
-        if (!stat.isDirectory() || await fs.realpath(source) !== source) unavailable();
+        if (!stat.isDirectory() || stat.dev !== rootStat?.dev || await fs.realpath(source) !== source) unavailable();
         files = await this.inspectRemovalFiles(source, digest, stat);
       }
       const detached = await this.exclusive(async () => {
         if ([...this.readerDigests.values()].includes(digest) || !this.ownership.canRemove(digest)) return null;
         const existing = this.ownership.currentRemoval(digest);
+        let verifiedRebootRebind = false;
         if (!existing) {
           const dir = await this.namespace("digests", false);
           const current = dir ? lstatSync(join(dir, digest), { bigint: true, throwIfNoEntry: false }) : undefined;
@@ -1207,6 +1294,8 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
           if (dir && current && files) {
             const parent = await fs.open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
             try {
+              const parentStat = await parent.stat({ bigint: true });
+              if (current.dev !== parentStat.dev) unavailable();
               const snapshot = DetachedDigestDirectory.open(parent.fd, digest, { device: String(current.dev), inode: String(current.ino) }) ?? unavailable();
               try {
                 // Publication can repair missing leaves in the same inode between inspection and reservation.
@@ -1214,11 +1303,12 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
                   this.scheduleDigestCleanup(digest);
                   return null;
                 }
+                verifiedRebootRebind = true;
               } finally { snapshot.close(); }
             } finally { await parent.close(); }
           }
         }
-        ticket = existing ?? this.ownership.reserveRemoval(digest, stat, files);
+        ticket = existing ?? this.ownership.reserveRemoval(digest, stat, files, { verifiedRebootRebind });
         if (!existing && !stat) unavailable();
         return ticket;
       });
@@ -1249,7 +1339,10 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   private async retireRollbackPayload(path: string, ticket: DigestRemoval) {
     const parent = await fs.open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     try {
-      const directory = DetachedDigestDirectory.open(parent.fd, ticket.rollback_entry, ticket);
+      let directory: DetachedDigestDirectory | null;
+      ({ directory, ticket } = await DetachedDigestDirectory.openVerifiedForRebind(
+        parent.fd, ticket.rollback_entry, ticket, this.ownership,
+      ));
       try {
         let inventory = this.ownership.removalFiles(ticket.id);
         if (!inventory) {
@@ -1265,7 +1358,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
           this.ownership.recordRemovalFiles(ticket.id, files.map(({ name, identity }) => ({ name, identity })), true);
           inventory = this.ownership.removalFiles(ticket.id) ?? unavailable();
         }
-        if (directory && inventory.phase === "reserved") await directory.checkInventory(inventory.files);
+        if (directory && inventory.phase === "reserved") await directory.checkOrRebindInventory(ticket, this.ownership);
         await this.finalizeRemoval(parent, ticket, directory);
       } finally { directory?.close(); }
       await parent.sync();
@@ -1326,8 +1419,11 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
           const name = this.removalName(ticket);
           let directory: DetachedDigestDirectory | null = null;
           if (!ticket.directory_removed) {
-            try { directory = DetachedDigestDirectory.open(parent.fd, name, ticket); }
-            catch (error) {
+            try {
+              ({ directory, ticket } = await DetachedDigestDirectory.openVerifiedForRebind(
+                parent.fd, name, ticket, this.ownership,
+              ));
+            } catch (error) {
               // A confirmed detach may already be in its private slot on restart.
               // Only a verified slot or its recorded receipt can finish that case.
               if (!ticket.detached) throw error;
@@ -1362,9 +1458,11 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   }
   private async handoffReaderLease(path: string, marker: Marker) {
     const reader = marker.reader ?? unavailable();
+    const parent = dirname(path);
+    const parentStat = lstatSync(parent, { bigint: true });
     const { dev, ino } = lstatSync(path, { bigint: true });
-    if (reader.device !== String(dev) || reader.inode !== String(ino)) unavailable();
-    const parent = dirname(path), receipt = `${marker.id}.${dev}.${ino}.releasing`;
+    if (!sameVolumeInode({ dev, ino }, parentStat.dev, reader).matched) unavailable();
+    const receipt = `${marker.id}.${dev}.${ino}.releasing`;
     await fs.link(join(path, "owner.json"), join(parent, receipt));
     await syncCleanupDirectory(parent);
     return { work: this.drainReaderLease(parent, receipt, marker.nonce) };
@@ -1374,12 +1472,15 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     const match = leaseTicket.exec(receipt) ?? unavailable();
     const id = z.uuid().parse(match[1]);
     const [, , device, inode, phase] = match;
+    const parentStat = lstatSync(parent, { bigint: true });
     const proof = join(parent, receipt);
-    if (!lstatSync(proof).isFile()) unavailable();
+    const proofStat = lstatSync(proof, { bigint: true });
+    if (!proofStat.isFile() || proofStat.dev !== parentStat.dev) unavailable();
     const marker = markerSchema.parse(JSON.parse(readFileSync(proof, "utf8")));
     const reader = marker.reader ?? unavailable();
+    const deviceMatches = reader.device === device || device === String(parentStat.dev);
     if (marker.kind !== "leases" || marker.id !== id || (nonce && marker.nonce !== nonce) ||
-        reader.device !== device || reader.inode !== inode || this.ownership.localLease(id)?.group_pid != null) unavailable();
+        !deviceMatches || reader.inode !== inode || this.ownership.localLease(id)?.group_pid != null) unavailable();
     const path = join(parent, id);
     const owner = this.ownership.localLease(id);
     if (owner && (owner.lease_nonce !== marker.nonce || (owner.lease_deleted && phase !== "empty"))) unavailable();
@@ -1389,6 +1490,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     const work = (async () => {
       const namespace = await fs.open(parent, constants.O_DIRECTORY | constants.O_NOFOLLOW);
       try {
+        const namespaceStat = await namespace.stat({ bigint: true });
         let proofName = receipt;
         const verified = removalReceipt(parent, receipt, marker.nonce);
         const io = nativePlanFiles();
@@ -1399,7 +1501,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         try {
           if (directory) {
             const stat = await directory.stat({ bigint: true });
-            if (String(stat.dev) !== device || String(stat.ino) !== inode) unavailable();
+            if (!sameVolumeInode(stat, namespaceStat.dev, { device, inode }).matched) unavailable();
           }
           if (phase === "releasing") {
             if (!directory || !verified.owner) return unavailable();
@@ -1525,16 +1627,16 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     try {
       if (ticket) {
         this.storage.reserveForReplay(path, cleanupBase(ticket[0]));
-        await readRemovalTicket(directory, ticket[0]);
+        const { parentDev } = await readRemovalTicket(directory, ticket[0]);
         const stat = await lstatIfPresent(path);
         const captured = await lstatIfPresent(join(directory, cleanupBase(ticket[0]) + ".removing"));
         if (captured) {
-          if (stat || !matchesTicketDirectory(captured, ticket)) unavailable();
+          if (stat || !matchesTicketDirectory(captured, parentDev, ticket)) unavailable();
           // Keep a conservative charge on the public allocation until supervisor release.
           this.storage.reserveUnmeasured(path);
           return true;
         }
-        if (!matchesTicketDirectory(stat, ticket)) unavailable();
+        if (!matchesTicketDirectory(stat, parentDev, ticket)) unavailable();
         return true;
       }
       await this.marked("leases", id);

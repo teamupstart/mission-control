@@ -26,6 +26,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { nativePlanFiles } from "../src/server/plans/native.ts";
 import { WorkflowRepositoryArtifactService } from "../src/server/workflows/repository-artifact/service.ts";
 import { DetachedDigestDirectory } from "../src/server/workflows/repository-artifact/detached-directory.ts";
+import {
+  fileIdentityDevice,
+  guardInodes,
+  matchGuardKey,
+  sameVolumeInode,
+  stripDeviceFromFileIdentity,
+} from "../src/server/workflows/repository-artifact/identity.ts";
 import { RepositoryOwnership } from "../src/server/workflows/repository-artifact/ownership.ts";
 import { manifestSchema } from "../src/server/workflows/repository-artifact/format.ts";
 import { createRepositoryReader } from "../src/server/workflows/persona-workload/reader.ts";
@@ -2728,4 +2735,779 @@ test("a discard filesystem failure preserves retry, exhaustion and the original 
     if (accepted) await f.discardAndWait(accepted);
   }
   assert.deepEqual(warnings.mock.calls.map(c => c.arguments[0]), Array(4).fill("[workflow] event=repository_digest_cleanup error=EBUSY"));
+});
+
+test("reboot-safe identity helpers enforce same-volume, persistent inode, and consistent guard devices", () => {
+  assert.deepEqual(
+    sameVolumeInode({ dev: 16777229n, ino: 42n }, 16777229n, { device: "16777229", inode: "42" }),
+    { matched: true, deviceChanged: false },
+  );
+  assert.deepEqual(
+    sameVolumeInode({ dev: 16777229n, ino: 42n }, 16777229n, { device: "16777232", inode: "42" }),
+    { matched: true, deviceChanged: true },
+  );
+  // Cross-volume mount must be refused even when inode and persisted device match.
+  assert.deepEqual(
+    sameVolumeInode({ dev: 999n, ino: 42n }, 16777229n, { device: "999", inode: "42" }),
+    { matched: false, deviceChanged: false },
+  );
+  assert.deepEqual(
+    sameVolumeInode({ dev: 999n, ino: 42n }, 16777229n, { device: "16777232", inode: "42" }),
+    { matched: false, deviceChanged: false },
+  );
+  // Replaced directory (different inode) must be refused.
+  assert.deepEqual(
+    sameVolumeInode({ dev: 16777229n, ino: 43n }, 16777229n, { device: "16777232", inode: "42" }),
+    { matched: false, deviceChanged: false },
+  );
+
+  assert.deepEqual(guardInodes("16777232:10/16777232:20/16777232:30"), ["10", "20", "30"]);
+  assert.equal(guardInodes("not-a-guard"), null);
+  assert.deepEqual(
+    matchGuardKey("16777232:10/16777232:20/16777232:30", [
+      { dev: 16777229n, ino: 10n },
+      { dev: 16777229n, ino: 20n },
+      { dev: 16777229n, ino: 30n },
+    ]),
+    { matched: true, deviceChanged: true },
+  );
+  // Cross-volume live descriptor in guard tuple must be refused.
+  assert.deepEqual(
+    matchGuardKey("16777232:10/16777232:20/16777232:30", [
+      { dev: 16777229n, ino: 10n },
+      { dev: 16777229n, ino: 20n },
+      { dev: 888n, ino: 30n },
+    ]),
+    { matched: false, deviceChanged: false },
+  );
+  // Mixed pre-reboot devices in one guard key must be refused.
+  assert.deepEqual(
+    matchGuardKey("16777232:10/16777233:20", [
+      { dev: 16777229n, ino: 10n },
+      { dev: 16777229n, ino: 20n },
+    ]),
+    { matched: false, deviceChanged: false },
+  );
+
+  assert.equal(fileIdentityDevice("16777232:55:128:100:0:99:0"), "16777232");
+  assert.equal(stripDeviceFromFileIdentity("16777232:55:128:100:0:99:0"), "55:128:100:0:99:0");
+});
+
+test("released snapshot drains and rebinds published_device after a macOS reboot reassigns st_dev", async t => {
+  const f = fixture(t);
+  f.write("file", "surviving snapshot across reboot");
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  assert.ok(f.activate(snapshot));
+  const digestDir = join(f.root, "digests", snapshot.digest);
+  const liveStat = lstatSync(digestDir, { bigint: true });
+  const staleDevice = String(liveStat.dev + 3n);
+
+  // Re-promoting the same digest after a reboot must not double-charge a displaced generation.
+  f.db.prepare("UPDATE workflow_repository_manifest_objects SET published_device=? WHERE digest=?")
+    .run(staleDevice, snapshot.digest);
+  const second = await f.service.promote(await f.prepare(), f.submission());
+  assert.ok(f.activate(second));
+  await f.service.settled();
+  assert.equal(
+    f.db.prepare("SELECT published_device FROM workflow_repository_manifest_objects WHERE digest=?").get(snapshot.digest)?.published_device,
+    String(liveStat.dev),
+  );
+  assert.deepEqual(f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").all(snapshot.digest), []);
+  assert.equal(f.service.status().bytes, f.service.activeSnapshot(snapshot.submissionId)!.artifact.byteCount);
+
+  // Release both claims without running automatic cleanup yet, then simulate another reboot.
+  const sched = t.mock.method(f.service, "scheduleDigestCleanup", () => {});
+  try {
+    await f.service.release(snapshot.submissionId);
+    await f.service.release(second.submissionId);
+  } finally { sched.mock.restore(); }
+
+  f.db.prepare("UPDATE workflow_repository_manifest_objects SET published_device=? WHERE digest=?")
+    .run(staleDevice, snapshot.digest);
+  f.db.prepare("UPDATE workflow_repository_artifacts SET state='cleanup_pending', cleanup_error='deletion_failed' WHERE digest=?")
+    .run(snapshot.digest);
+
+  // Observe that reserveRemoval rebinds published_device to the live st_dev in SQLite.
+  let observedReboundDevice: unknown;
+  const io = nativePlanFiles();
+  const restore = interceptRemovalIO(t, {
+    renamePlanEntry(...args) {
+      if (args[1] === snapshot.digest && observedReboundDevice === undefined) {
+        observedReboundDevice = f.db.prepare("SELECT published_device FROM workflow_repository_manifest_objects WHERE digest=?")
+          .get(snapshot.digest)?.published_device;
+      }
+      io.renamePlanEntry(...args);
+    },
+  });
+  try {
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  } finally { restore(); }
+
+  assert.equal(observedReboundDevice, String(liveStat.dev));
+  assert.equal(existsSync(digestDir), false);
+  assert.deepEqual(f.service.artifacts(), []);
+  assert.deepEqual(f.db.prepare("SELECT * FROM workflow_repository_digest_removals").all(), []);
+  assert.equal(await f.settledBytes(), 0);
+});
+
+test("changed st_dev refuses a replaced digest directory with a different inode", async t => {
+  const f = fixture(t);
+  f.write("file", "original snapshot bytes");
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  assert.ok(f.activate(snapshot));
+  const sched = t.mock.method(f.service, "scheduleDigestCleanup", () => {});
+  try { await f.service.release(snapshot.submissionId); } finally { sched.mock.restore(); }
+
+  const digestDir = join(f.root, "digests", snapshot.digest);
+  const originalStat = lstatSync(digestDir, { bigint: true });
+  const staleDevice = String(originalStat.dev + 3n);
+  f.db.prepare("UPDATE workflow_repository_manifest_objects SET published_device=? WHERE digest=?")
+    .run(staleDevice, snapshot.digest);
+
+  // Replace the published directory with a freshly created copy (new st_ino, identical valid files).
+  const replacement = join(f.root, "replacement-copy");
+  cpSync(digestDir, replacement, { recursive: true });
+  for (const name of readdirSync(replacement)) chmodSync(join(replacement, name), 0o400);
+  rmSync(digestDir, { recursive: true });
+  renameSync(replacement, digestDir);
+  const replacementStat = lstatSync(digestDir, { bigint: true });
+  assert.notEqual(replacementStat.ino, originalStat.ino);
+
+  const charge = f.service.status().bytes;
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.equal(f.service.artifacts()[0]?.cleanupError, "deletion_failed");
+  assert.equal(f.service.status().bytes, charge);
+  assert.equal(existsSync(digestDir), true);
+  assert.equal(lstatSync(digestDir, { bigint: true }).ino, replacementStat.ino);
+  assert.equal(
+    f.db.prepare("SELECT published_device FROM workflow_repository_manifest_objects WHERE digest=?").get(snapshot.digest)?.published_device,
+    staleDevice,
+  );
+});
+
+for (const target of ["manifest.json", "object"] as const) {
+  test(`changed st_dev refuses a digest directory with tampered ${target} even when inode matches`, async t => {
+    const f = fixture(t);
+    f.write("file", "authentic snapshot content");
+    const snapshot = await f.service.promote(await f.prepare(), f.submission());
+    assert.ok(f.activate(snapshot));
+    const sched = t.mock.method(f.service, "scheduleDigestCleanup", () => {});
+    try { await f.service.release(snapshot.submissionId); } finally { sched.mock.restore(); }
+
+    const digestDir = join(f.root, "digests", snapshot.digest);
+    const liveStat = lstatSync(digestDir, { bigint: true });
+    const staleDevice = String(liveStat.dev + 5n);
+    f.db.prepare("UPDATE workflow_repository_manifest_objects SET published_device=? WHERE digest=?")
+      .run(staleDevice, snapshot.digest);
+
+    const fileName = target === "manifest.json" ? "manifest.json" : f.git("hash-object", "file");
+    const filePath = join(digestDir, fileName);
+    const tampered = Buffer.from("tampered-foreign-bytes");
+    rmSync(filePath);
+    writeFileSync(filePath, tampered, { mode: 0o400 });
+    assert.equal(lstatSync(digestDir, { bigint: true }).ino, liveStat.ino);
+
+    const charge = f.service.status().bytes;
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.equal(f.service.artifacts()[0]?.cleanupError, "deletion_failed");
+    assert.equal(f.service.status().bytes, charge);
+    assert.deepEqual(readFileSync(filePath), tampered);
+    assert.equal(
+      f.db.prepare("SELECT published_device FROM workflow_repository_manifest_objects WHERE digest=?").get(snapshot.digest)?.published_device,
+      staleDevice,
+    );
+  });
+}
+
+test("cross-volume digest directory is refused even when st_ino matches published_inode", async t => {
+  const f = fixture(t);
+  f.write("file", "cross-volume guard");
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  assert.ok(f.activate(snapshot));
+  const sched = t.mock.method(f.service, "scheduleDigestCleanup", () => {});
+  try { await f.service.release(snapshot.submissionId); } finally { sched.mock.restore(); }
+
+  const digestDir = join(realpathSync(f.root), "digests", snapshot.digest);
+  const liveStat = lstatSync(digestDir, { bigint: true });
+  const foreignDev = liveStat.dev + 99n;
+  f.db.prepare("UPDATE workflow_repository_manifest_objects SET published_device=? WHERE digest=?")
+    .run(String(foreignDev), snapshot.digest);
+
+  const fsMod = (await import("node:fs")).default;
+  const origLstatSync = fsMod.lstatSync;
+  const mock = t.mock.method(fsMod, "lstatSync", (...args: Parameters<typeof origLstatSync>) => {
+    const stat = origLstatSync(...args);
+    if (stat && String(args[0]) === digestDir && (args[1] as { bigint?: boolean } | undefined)?.bigint) {
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { dev: foreignDev });
+    }
+    return stat;
+  });
+  syncBuiltinESMExports();
+  try {
+    const charge = f.service.status().bytes;
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.equal(f.service.artifacts()[0]?.cleanupError, "deletion_failed");
+    assert.equal(f.service.status().bytes, charge);
+    assert.equal(existsSync(digestDir), true);
+    assert.deepEqual(f.db.prepare("SELECT * FROM workflow_repository_digest_removals").all(), []);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("interrupted digest removal ticket with stale device, transit_guard, and file inventory recovers after reboot", async t => {
+  const f = fixture(t);
+  f.write("file", "interrupted removal payload");
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  assert.ok(f.activate(snapshot));
+  const sched = t.mock.method(f.service, "scheduleDigestCleanup", () => {});
+  try { await f.service.release(snapshot.submissionId); } finally { sched.mock.restore(); }
+
+  const io = nativePlanFiles();
+  let interrupted = false;
+  const restore = interceptRemovalIO(t, {
+    async stageRemovalFile(...args) {
+      if (!interrupted) {
+        interrupted = true;
+        throw Object.assign(new Error("simulated reboot mid-removal"), { code: "EIO" });
+      }
+      return io.stageRemovalFile(...args);
+    },
+  });
+  try {
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  } finally { restore(); }
+  assert.ok(interrupted);
+
+  const ticket = f.db.prepare("SELECT id, device, inode, transit_guard FROM workflow_repository_digest_removals WHERE digest=?")
+    .get(snapshot.digest) as { id: string; device: string; inode: string; transit_guard: string };
+  assert.ok(ticket.transit_guard);
+  const liveDevice = ticket.device;
+  const staleDevice = String(BigInt(liveDevice) + 7n);
+  const staleGuard = ticket.transit_guard.split("/").map(part => `${staleDevice}:${part.split(":")[1]}`).join("/");
+
+  const invRow = f.db.prepare("SELECT inventory_json FROM workflow_repository_removal_files WHERE removal_id=?")
+    .get(ticket.id) as { inventory_json: string };
+  const staleInventory = (JSON.parse(invRow.inventory_json) as Array<{ name: string; identity: string }>)
+    .map(entry => ({ name: entry.name, identity: `${staleDevice}:${stripDeviceFromFileIdentity(entry.identity)}` }));
+
+  f.db.prepare("UPDATE workflow_repository_digest_removals SET device=?, transit_guard=? WHERE id=?")
+    .run(staleDevice, staleGuard, ticket.id);
+  f.db.prepare("UPDATE workflow_repository_removal_files SET inventory_json=? WHERE removal_id=?")
+    .run(JSON.stringify(staleInventory), ticket.id);
+
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(f.service.artifacts(), []);
+  assert.deepEqual(f.db.prepare("SELECT * FROM workflow_repository_digest_removals").all(), []);
+  assert.equal(await f.settledBytes(), 0);
+});
+
+test("interrupted digest removal ticket refuses tampered file or replaced directory after reboot", async t => {
+  const f = fixture(t);
+  f.write("file", "protected detached payload");
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  assert.ok(f.activate(snapshot));
+  const sched = t.mock.method(f.service, "scheduleDigestCleanup", () => {});
+  try { await f.service.release(snapshot.submissionId); } finally { sched.mock.restore(); }
+
+  const io = nativePlanFiles();
+  let interrupted = false;
+  const restore = interceptRemovalIO(t, {
+    async openRemovalSlotsAsync(...args) {
+      if (!interrupted) {
+        interrupted = true;
+        throw Object.assign(new Error("simulated reboot right after detach"), { code: "EIO" });
+      }
+      return io.openRemovalSlotsAsync(...args);
+    },
+  });
+  try {
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  } finally { restore(); }
+  assert.ok(interrupted);
+
+  const ticket = f.db.prepare("SELECT id, device, inode FROM workflow_repository_digest_removals WHERE digest=?")
+    .get(snapshot.digest) as { id: string; device: string; inode: string };
+  const retiredPath = join(f.root, "digests", `.removing-${ticket.id}`);
+  assert.equal(existsSync(retiredPath), true);
+  const staleDevice = String(BigInt(ticket.device) + 11n);
+  f.db.prepare("UPDATE workflow_repository_digest_removals SET device=? WHERE id=?").run(staleDevice, ticket.id);
+
+  // Replace the detached directory with a new directory carrying the same files (different inode).
+  const replacement = join(f.root, "detached-replacement");
+  cpSync(retiredPath, replacement, { recursive: true });
+  for (const name of readdirSync(replacement)) chmodSync(join(replacement, name), 0o400);
+  rmSync(retiredPath, { recursive: true });
+  renameSync(replacement, retiredPath);
+  const replacedIno = lstatSync(retiredPath, { bigint: true }).ino;
+  assert.notEqual(String(replacedIno), ticket.inode);
+
+  const charge = f.service.status().bytes;
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.equal(existsSync(retiredPath), true);
+  assert.equal(lstatSync(retiredPath, { bigint: true }).ino, replacedIno);
+  assert.equal(f.service.status().bytes, charge);
+
+  // Also test tampered object content inside a staged removal slot with stale device and inventory_json.
+  f.write("file", "protected staged payload for tamper check");
+  const second = await f.service.promote(await f.prepare(), f.submission());
+  assert.ok(f.activate(second));
+  const sched2 = t.mock.method(f.service, "scheduleDigestCleanup", () => {});
+  try { await f.service.release(second.submissionId); } finally { sched2.mock.restore(); }
+
+  let paused = false;
+  const restore2 = interceptRemovalIO(t, {
+    async stageRemovalFile(...args) {
+      if (!paused) {
+        paused = true;
+        throw Object.assign(new Error("simulated reboot inside removals slot"), { code: "EIO" });
+      }
+      return io.stageRemovalFile(...args);
+    },
+  });
+  try {
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  } finally { restore2(); }
+  assert.ok(paused);
+
+  const secondTicket = f.db.prepare("SELECT id, device, inode, transit_guard FROM workflow_repository_digest_removals WHERE digest=?")
+    .get(second.digest) as { id: string; device: string; inode: string; transit_guard: string };
+  const staleSecondDev = String(BigInt(secondTicket.device) + 13n);
+  const staleSecondGuard = secondTicket.transit_guard.split("/").map(part => `${staleSecondDev}:${part.split(":")[1]}`).join("/");
+  const secondInv = f.db.prepare("SELECT inventory_json FROM workflow_repository_removal_files WHERE removal_id=?")
+    .get(secondTicket.id) as { inventory_json: string };
+  const staleSecondInv = (JSON.parse(secondInv.inventory_json) as Array<{ name: string; identity: string }>)
+    .map(entry => ({ name: entry.name, identity: `${staleSecondDev}:${stripDeviceFromFileIdentity(entry.identity)}` }));
+  f.db.prepare("UPDATE workflow_repository_digest_removals SET device=?, transit_guard=? WHERE id=?")
+    .run(staleSecondDev, staleSecondGuard, secondTicket.id);
+  f.db.prepare("UPDATE workflow_repository_removal_files SET inventory_json=? WHERE removal_id=?")
+    .run(JSON.stringify(staleSecondInv), secondTicket.id);
+
+  // Temporarily open the private removals guard to tamper with the staged object file in place.
+  const guardDir = join(f.root, "removals");
+  chmodSync(guardDir, 0o700);
+  const stagedObj = join(guardDir, "entries", secondTicket.id, f.git("hash-object", "file"));
+  const tamperedBytes = Buffer.from("tampered-staged-bytes");
+  rmSync(stagedObj);
+  writeFileSync(stagedObj, tamperedBytes, { mode: 0o400 });
+  chmodSync(guardDir, 0o600);
+
+  const totalCharge = f.service.status().bytes;
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.equal(f.service.status().bytes, totalCharge);
+  // Pre-reboot transit_guard keeps the private guard directory locked (0o600) while refusal holds.
+  assert.equal(lstatSync(guardDir).mode & 0o777, 0o600);
+  chmodSync(guardDir, 0o700);
+  assert.deepEqual(readFileSync(stagedObj), tamperedBytes);
+});
+
+test("reserveCorruptPublication rebinds stale st_dev only when manifest.json verifies and refuses unverified manifest", async t => {
+  const f = fixture(t);
+  f.write("file", "corrupt publication reboot test");
+  const holder = await f.service.promote(await f.prepare(), f.submission());
+  assert.ok(f.activate(holder));
+  const digestDir = join(f.root, "digests", holder.digest);
+  const liveStat = lstatSync(digestDir, { bigint: true });
+  const staleDevice = String(liveStat.dev + 17n);
+  const objName = f.git("hash-object", "file");
+  const objPath = join(digestDir, objName);
+  const manifestPath = join(digestDir, "manifest.json");
+  const validManifest = readFileSync(manifestPath);
+
+  // Subcase 1: stale st_dev + corrupt manifest.json (verifiedManifest === false) MUST be refused.
+  f.db.prepare("UPDATE workflow_repository_manifest_objects SET published_device=? WHERE digest=?")
+    .run(staleDevice, holder.digest);
+  const corruptManifest = Buffer.from("corrupt-manifest-bytes");
+  rmSync(manifestPath);
+  writeFileSync(manifestPath, corruptManifest, { mode: 0o400 });
+  const unverifiedCandidate = await f.prepare();
+  await assert.rejects(f.service.promote(unverifiedCandidate, f.submission()), { code: "artifact_unavailable" });
+  assert.deepEqual(
+    f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=? AND quarantined=1").all(holder.digest),
+    [],
+  );
+  assert.equal(
+    f.db.prepare("SELECT published_device FROM workflow_repository_manifest_objects WHERE digest=?").get(holder.digest)?.published_device,
+    staleDevice,
+  );
+  assert.deepEqual(readFileSync(manifestPath), corruptManifest);
+  await f.discardAndWait(unverifiedCandidate);
+
+  // Subcase 2: stale st_dev + valid manifest.json + corrupt object file (verifiedManifest === true) MUST rebind & quarantine.
+  rmSync(manifestPath);
+  writeFileSync(manifestPath, validManifest, { mode: 0o400 });
+  const corruptObj = Buffer.from("corrupt-object-bytes-after-reboot");
+  rmSync(objPath);
+  writeFileSync(objPath, corruptObj, { mode: 0o400 });
+  const fresh = await f.service.promote(await f.prepare(), f.submission());
+  assert.ok(f.activate(fresh));
+  const quarantine = f.db.prepare("SELECT id, device, inode, quarantined FROM workflow_repository_digest_removals WHERE digest=? AND quarantined=1")
+    .get(holder.digest) as { id: string; device: string; inode: string; quarantined: number } | undefined;
+  assert.ok(quarantine);
+  assert.equal(quarantine.device, String(liveStat.dev));
+  assert.equal(quarantine.inode, String(liveStat.ino));
+  assert.equal(
+    f.db.prepare("SELECT published_device FROM workflow_repository_manifest_objects WHERE digest=?").get(holder.digest)?.published_device,
+    String(liveStat.dev),
+  );
+  assert.ok(await f.service.verify(fresh, signal));
+  // Ensure test cleanup can traverse detaching/ when a quarantined ticket still holds a transit guard.
+  const detachingDir = join(f.root, "detaching");
+  if (existsSync(detachingDir)) chmodSync(detachingDir, 0o700);
+});
+
+test("rebindPublishedDevice leaves NULL published_inode untouched and guards 5-arg rebind by expectedDevice", async t => {
+  const f = fixture(t);
+  f.write("file", "rebindPublishedDevice null-inode and 5-arg guard");
+  const holder = await f.service.promote(await f.prepare(), f.submission());
+  assert.ok(f.activate(holder));
+  const digestDir = join(f.root, "digests", holder.digest);
+  const liveStat = lstatSync(digestDir, { bigint: true });
+  const ownership = new RepositoryOwnership(f.store);
+
+  // 1. Legacy row with published_inode IS NULL: reserveCorruptPublication with verifiedManifest=true
+  // must NOT invent a published_device on the NULL-inode manifest row.
+  f.db.prepare("UPDATE workflow_repository_manifest_objects SET published_device=NULL, published_inode=NULL WHERE digest=?")
+    .run(holder.digest);
+  const ticket = ownership.reserveCorruptPublication(holder.digest, liveStat, 100, true, () => {}, { verifiedRebootRebind: true });
+  assert.equal(
+    f.db.prepare("SELECT published_device, published_inode FROM workflow_repository_manifest_objects WHERE digest=?")
+      .get(holder.digest)?.published_device,
+    null,
+  );
+  f.db.prepare("DELETE FROM workflow_repository_digest_removals WHERE id=?").run(ticket.id);
+
+  // 2. 5-argument rebindRemovalDevice only updates published_device when published_device matches the ticket's prior device.
+  const priorDev = String(liveStat.dev + 31n);
+  const otherDev = String(liveStat.dev + 32n);
+  f.db.prepare("UPDATE workflow_repository_manifest_objects SET published_device=?, published_inode=? WHERE digest=?")
+    .run(otherDev, String(liveStat.ino), holder.digest);
+  const removalId = randomUUID();
+  f.db.prepare(`INSERT INTO workflow_repository_digest_removals(id, digest, device, inode, byte_count, detached, superseded)
+    VALUES(?, ?, ?, ?, 100, 1, 1)`).run(removalId, holder.digest, priorDev, String(liveStat.ino));
+  ownership.rebindRemovalDevice(removalId, String(liveStat.dev));
+  // Because published_device was otherDev (not priorDev), 5-arg expectedDevice guard leaves it untouched.
+  assert.equal(
+    f.db.prepare("SELECT published_device FROM workflow_repository_manifest_objects WHERE digest=?").get(holder.digest)?.published_device,
+    otherDev,
+  );
+  // When published_device matches the ticket's prior device, 5-arg rebind updates it to liveDev.
+  f.db.prepare("UPDATE workflow_repository_digest_removals SET device=? WHERE id=?").run(otherDev, removalId);
+  ownership.rebindRemovalDevice(removalId, String(liveStat.dev));
+  assert.equal(
+    f.db.prepare("SELECT published_device FROM workflow_repository_manifest_objects WHERE digest=?").get(holder.digest)?.published_device,
+    String(liveStat.dev),
+  );
+});
+
+test("adoptAbandonedPublication rebinds stale st_dev after manifest verification and refuses tampered manifest or retired inode", async t => {
+  const f = fixture(t);
+  f.write("file", "abandoned publication adoption across reboot");
+  const holder = await f.service.promote(await f.prepare(), f.submission());
+  assert.ok(f.activate(holder));
+  const digestDir = join(f.root, "digests", holder.digest);
+  const liveStat = lstatSync(digestDir, { bigint: true });
+  const staleDevice = String(liveStat.dev + 19n);
+
+  // Seed an abandoned pending directory claiming the same digest and inode with a pre-reboot device.
+  const seedAbandoned = (id: string, nonce: string, device: string) => {
+    const pendingDir = join(realpathSync(f.root), "pending", id);
+    mkdirSync(pendingDir, { mode: 0o700, recursive: true });
+    const pendingStat = lstatSync(pendingDir, { bigint: true });
+    const marker = {
+      id,
+      nonce,
+      kind: "pending",
+      createdAt: Date.now(),
+      directory: { dev: device, ino: String(pendingStat.ino) },
+      sealed: { digest: holder.digest, device, inode: String(liveStat.ino), bytes: f.service.activeSnapshot(holder.submissionId)!.artifact.byteCount },
+    };
+    writeFileSync(join(pendingDir, "owner.json"), JSON.stringify(marker), { mode: 0o600 });
+    writeFileSync(join(pendingDir, "promotion"), holder.digest, { mode: 0o600 });
+    f.db.prepare(`INSERT INTO workflow_repository_digest_removals
+      (id, digest, device, inode, byte_count, detached, superseded, rollback_nonce, rollback_entry, rollback_phase)
+      VALUES(?, ?, ?, ?, ?, 1, 1, ?, 'artifact', 'reserved')`)
+      .run(id, holder.digest, device, String(liveStat.ino), marker.sealed.bytes, nonce);
+    return pendingDir;
+  };
+
+  // Subcase 1: retired removal with same inode (even with stale device) blocks adoption.
+  const retiredId = randomUUID();
+  f.db.prepare(`INSERT INTO workflow_repository_digest_removals
+    (id, digest, device, inode, byte_count, detached, directory_removed, superseded)
+    VALUES(?, ?, ?, ?, 10, 1, 1, 0)`).run(retiredId, holder.digest, staleDevice, String(liveStat.ino));
+  f.db.prepare("UPDATE workflow_repository_manifest_objects SET published_device=? WHERE digest=?")
+    .run(staleDevice, holder.digest);
+  const ownership = new RepositoryOwnership(f.store);
+  const blockedId = randomUUID(), blockedNonce = randomUUID();
+  const blockedPending = seedAbandoned(blockedId, blockedNonce, staleDevice);
+  assert.equal(ownership.adoptAbandonedPublication(holder.digest, liveStat, { verifiedRebootRebind: true }), false);
+  f.db.prepare("DELETE FROM workflow_repository_digest_removals WHERE id IN (?, ?)").run(retiredId, blockedId);
+  rmSync(blockedPending, { recursive: true });
+
+  // Subcase 2: stale st_dev + tampered manifest.json -> recoverAbandonedPublication MUST refuse adoption.
+  const manifestPath = join(digestDir, "manifest.json");
+  const validManifest = readFileSync(manifestPath);
+  const tamperedId = randomUUID(), tamperedNonce = randomUUID();
+  const tamperedPending = seedAbandoned(tamperedId, tamperedNonce, staleDevice);
+  rmSync(manifestPath);
+  writeFileSync(manifestPath, Buffer.from("tampered-manifest-blocks-adoption"), { mode: 0o400 });
+  const tamperedResult = await f.service.reconcile();
+  assert.equal(tamperedResult.deleted, 0);
+  assert.ok(tamperedResult.orphans >= 1);
+  assert.equal(
+    f.db.prepare("SELECT rollback_phase FROM workflow_repository_digest_removals WHERE id=?").get(tamperedId)?.rollback_phase,
+    "reserved",
+  );
+  assert.equal(
+    f.db.prepare("SELECT published_device FROM workflow_repository_manifest_objects WHERE digest=?").get(holder.digest)?.published_device,
+    staleDevice,
+  );
+  rmSync(manifestPath);
+  writeFileSync(manifestPath, validManifest, { mode: 0o400 });
+  f.db.prepare("DELETE FROM workflow_repository_digest_removals WHERE id=?").run(tamperedId);
+  rmSync(tamperedPending, { recursive: true });
+
+  // Subcase 3: stale st_dev + valid published manifest -> recoverAbandonedPublication verifies manifest, adopts & rebinds.
+  const adoptId = randomUUID(), adoptNonce = randomUUID();
+  const adoptPending = seedAbandoned(adoptId, adoptNonce, staleDevice);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(existsSync(adoptPending), false);
+  assert.deepEqual(f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE id=?").all(adoptId), []);
+  assert.equal(
+    f.db.prepare("SELECT published_device FROM workflow_repository_manifest_objects WHERE digest=?").get(holder.digest)?.published_device,
+    String(liveStat.dev),
+  );
+  assert.ok(await f.service.verify(holder, signal));
+});
+
+test("rebindInventoryIfNeeded recovers staged sibling files after reboot and refuses a tampered sibling file", async t => {
+  const f = fixture(t);
+  f.write("file", "staged sibling recovery payload");
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  assert.ok(f.activate(snapshot));
+  const sched = t.mock.method(f.service, "scheduleDigestCleanup", () => {});
+  try { await f.service.release(snapshot.submissionId); } finally { sched.mock.restore(); }
+
+  const io = nativePlanFiles();
+  let interrupted = false;
+  const restore = interceptRemovalIO(t, {
+    async unlinkEntryAt(...args) {
+      if (!interrupted && String(args[1]).includes(".file.")) {
+        interrupted = true;
+        throw Object.assign(new Error("simulated reboot during staged unlinks"), { code: "EIO" });
+      }
+      return io.unlinkEntryAt(...args);
+    },
+  });
+  try {
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  } finally { restore(); }
+  assert.ok(interrupted);
+
+  const ticket = f.db.prepare("SELECT id, device, inode, transit_guard FROM workflow_repository_digest_removals WHERE digest=?")
+    .get(snapshot.digest) as { id: string; device: string; inode: string; transit_guard: string };
+  const invRow = f.db.prepare("SELECT phase, inventory_json FROM workflow_repository_removal_files WHERE removal_id=?")
+    .get(ticket.id) as { phase: string; inventory_json: string };
+  assert.equal(invRow.phase, "staged");
+  const staleDevice = String(BigInt(ticket.device) + 23n);
+  const staleGuard = ticket.transit_guard.split("/").map(part => `${staleDevice}:${part.split(":")[1]}`).join("/");
+  const staleInventory = (JSON.parse(invRow.inventory_json) as Array<{ name: string; identity: string }>)
+    .map(entry => ({ name: entry.name, identity: `${staleDevice}:${stripDeviceFromFileIdentity(entry.identity)}` }));
+  f.db.prepare("UPDATE workflow_repository_digest_removals SET device=?, transit_guard=? WHERE id=?")
+    .run(staleDevice, staleGuard, ticket.id);
+  f.db.prepare("UPDATE workflow_repository_removal_files SET inventory_json=? WHERE removal_id=?")
+    .run(JSON.stringify(staleInventory), ticket.id);
+
+  // Tamper with a staged sibling file first: replay MUST refuse and preserve it.
+  const guardDir = join(f.root, "removals");
+  const objName = f.git("hash-object", "file");
+  const stagedSibling = join(guardDir, "entries", `${ticket.id}.file.${objName}`);
+  chmodSync(guardDir, 0o700);
+  const originalBytes = readFileSync(stagedSibling);
+  const tamperedBytes = Buffer.from("tampered-staged-sibling");
+  rmSync(stagedSibling);
+  writeFileSync(stagedSibling, tamperedBytes, { mode: 0o400 });
+  chmodSync(guardDir, 0o600);
+
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  chmodSync(guardDir, 0o700);
+  assert.deepEqual(readFileSync(stagedSibling), tamperedBytes);
+  // Restore original bytes & exact inode identity in inventory_json with stale device prefix, then replay MUST recover.
+  rmSync(stagedSibling);
+  writeFileSync(stagedSibling, originalBytes, { mode: 0o400 });
+  const restoredFd = openSync(stagedSibling, constants.O_RDONLY);
+  let restoredLiveIdentity: string;
+  try { restoredLiveIdentity = io.heldRemovalFileIdentity(restoredFd); } finally { closeSync(restoredFd); }
+  chmodSync(guardDir, 0o600);
+  const restoredStaleInventory = staleInventory.map(entry =>
+    entry.name === objName ? { name: entry.name, identity: `${staleDevice}:${stripDeviceFromFileIdentity(restoredLiveIdentity)}` } : entry,
+  );
+  f.db.prepare("UPDATE workflow_repository_removal_files SET inventory_json=? WHERE removal_id=?")
+    .run(JSON.stringify(restoredStaleInventory), ticket.id);
+
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(f.service.artifacts(), []);
+  assert.deepEqual(f.db.prepare("SELECT * FROM workflow_repository_digest_removals").all(), []);
+  assert.equal(await f.settledBytes(), 0);
+});
+
+test("prepareRebootDetach recovers a snapshot staged in detaching/entries under a legacy two-part transit_guard", async t => {
+  const f = fixture(t);
+  f.write("file", "detaching staged slot recovery");
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  assert.ok(f.activate(snapshot));
+  const sched = t.mock.method(f.service, "scheduleDigestCleanup", () => {});
+  try { await f.service.release(snapshot.submissionId); } finally { sched.mock.restore(); }
+
+  const io = nativePlanFiles();
+  let interrupted = false;
+  const restore = interceptRemovalIO(t, {
+    renamePlanEntry(...args) {
+      // Allow moving digests/<digest> -> detaching/entries/<id>, then abort right before moving to .removing-<id>.
+      if (!interrupted && String(args[2]).startsWith(".removing-")) {
+        interrupted = true;
+        throw Object.assign(new Error("simulated reboot mid-detach in detaching/entries"), { code: "EIO" });
+      }
+      io.renamePlanEntry(...args);
+    },
+  });
+  try {
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  } finally { restore(); }
+  assert.ok(interrupted);
+
+  const ticket = f.db.prepare("SELECT id, device, inode, transit_guard FROM workflow_repository_digest_removals WHERE digest=?")
+    .get(snapshot.digest) as { id: string; device: string; inode: string; transit_guard: string | null };
+  // The snapshot is now staged inside detaching/entries/<id>; seed a legacy two-part guard with stale device.
+  const detachingGuard = join(f.root, "detaching");
+  const detachingEntries = join(detachingGuard, "entries");
+  chmodSync(detachingGuard, 0o700);
+  const guardStat = lstatSync(detachingGuard, { bigint: true });
+  const entriesStat = lstatSync(detachingEntries, { bigint: true });
+  assert.equal(existsSync(join(detachingEntries, ticket.id)), true);
+  chmodSync(detachingGuard, 0o600);
+
+  const staleDevice = String(guardStat.dev + 29n);
+  // Legacy two-part guard format: "<staleDev>:<guardIno>/<staleDev>:<entriesIno>" (no parent component).
+  const legacyTwoPartGuard = `${staleDevice}:${guardStat.ino}/${staleDevice}:${entriesStat.ino}`;
+  const wrongGuard = `${staleDevice}:${guardStat.ino + 1n}/${staleDevice}:${entriesStat.ino}`;
+
+  // Wrong guard inode MUST be refused and keep the staged directory intact.
+  f.db.prepare("UPDATE workflow_repository_digest_removals SET device=?, detached=0, transit_guard=? WHERE id=?")
+    .run(staleDevice, wrongGuard, ticket.id);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  chmodSync(detachingGuard, 0o700);
+  assert.equal(existsSync(join(detachingEntries, ticket.id)), true);
+  chmodSync(detachingGuard, 0o600);
+
+  // Valid legacy two-part guard with stale device MUST rebind via prepareRebootDetach and drain cleanly.
+  f.db.prepare("UPDATE workflow_repository_digest_removals SET device=?, detached=0, transit_guard=? WHERE id=?")
+    .run(staleDevice, legacyTwoPartGuard, ticket.id);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(f.service.artifacts(), []);
+  assert.deepEqual(f.db.prepare("SELECT * FROM workflow_repository_digest_removals").all(), []);
+  assert.equal(await f.settledBytes(), 0);
+});
+
+test("publicationEntry refuses a cross-volume directory matching a reserved removal inode", async t => {
+  const f = fixture(t);
+  f.write("file", "cross-volume publicationEntry guard");
+  const holder = await f.service.promote(await f.prepare(), f.submission());
+  assert.ok(f.activate(holder));
+  const digestDir = join(realpathSync(f.root), "digests", holder.digest);
+  const liveStat = lstatSync(digestDir, { bigint: true });
+  const foreignDev = liveStat.dev + 77n;
+
+  // Seed an active (non-superseded) removal reservation for this digest with foreignDev + real ino.
+  const removalId = randomUUID();
+  f.db.prepare(`INSERT INTO workflow_repository_digest_removals(id, digest, device, inode, byte_count, detached, superseded)
+    VALUES(?, ?, ?, ?, 10, 0, 0)`).run(removalId, holder.digest, String(foreignDev), String(liveStat.ino));
+
+  const fsPromises = (await import("node:fs/promises")).default;
+  const origLstat = fsPromises.lstat;
+  const mock = t.mock.method(fsPromises, "lstat", async (...args: Parameters<typeof origLstat>) => {
+    const stat = await origLstat(...args);
+    if (String(args[0]) === digestDir && (args[1] as { bigint?: boolean } | undefined)?.bigint) {
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { dev: foreignDev });
+    }
+    return stat;
+  });
+  syncBuiltinESMExports();
+  try {
+    const candidate = await f.prepare();
+    await assert.rejects(f.service.promote(candidate, f.submission()), { code: "artifact_unavailable" });
+    // Directory was neither detached nor removed.
+    assert.equal(existsSync(digestDir), true);
+    assert.equal(existsSync(join(f.root, "digests", `.removing-${removalId}`)), false);
+    await f.discardAndWait(candidate);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("finishSlot rebinds a stale-device empty receipt directory after reboot and refuses a non-empty receipt directory", async t => {
+  const f = fixture(t);
+  f.write("file", "receipt directory reboot recovery");
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  assert.ok(f.activate(snapshot));
+  const sched = t.mock.method(f.service, "scheduleDigestCleanup", () => {});
+  try { await f.service.release(snapshot.submissionId); } finally { sched.mock.restore(); }
+
+  const io = nativePlanFiles();
+  let interrupted = false;
+  const restore = interceptRemovalIO(t, {
+    async unlinkEntryAt(...args) {
+      // Interrupt right after replaceEmptyDirectoryAt installed the receipt (directory unlink passes numeric fd).
+      if (!interrupted && typeof args[2] === "number") {
+        interrupted = true;
+        throw Object.assign(new Error("simulated reboot with installed receipt directory"), { code: "EIO" });
+      }
+      return io.unlinkEntryAt(...args);
+    },
+  });
+  try {
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  } finally { restore(); }
+  assert.ok(interrupted);
+
+  const ticket = f.db.prepare("SELECT id, device, inode, receipt_inode, transit_guard FROM workflow_repository_digest_removals WHERE digest=?")
+    .get(snapshot.digest) as { id: string; device: string; inode: string; receipt_inode: string | null; transit_guard: string | null };
+  assert.ok(ticket.receipt_inode);
+  const guardDir = join(f.root, "removals");
+  const receiptDir = join(guardDir, "entries", ticket.id);
+  chmodSync(guardDir, 0o700);
+  const receiptStat = lstatSync(receiptDir, { bigint: true });
+  assert.equal(String(receiptStat.ino), ticket.receipt_inode);
+  const staleDevice = String(receiptStat.dev + 37n);
+  const staleGuard = ticket.transit_guard
+    ? ticket.transit_guard.split("/").map(part => `${staleDevice}:${part.split(":")[1]}`).join("/")
+    : null;
+
+  // Negative case: a receipt directory containing a stray file MUST be refused under a stale st_dev.
+  const strayFile = join(receiptDir, "stray");
+  writeFileSync(strayFile, "must-not-delete");
+  chmodSync(guardDir, 0o600);
+  f.db.prepare("UPDATE workflow_repository_digest_removals SET device=?, transit_guard=?, directory_removed=0 WHERE id=?")
+    .run(staleDevice, staleGuard, ticket.id);
+
+  const charge = f.service.status().bytes;
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.equal(f.service.status().bytes, charge);
+  chmodSync(guardDir, 0o700);
+  assert.equal(readFileSync(strayFile, "utf8"), "must-not-delete");
+  assert.equal(
+    f.db.prepare("SELECT device FROM workflow_repository_digest_removals WHERE id=?").get(ticket.id)?.device,
+    staleDevice,
+  );
+
+  // Positive case: once the receipt directory is empty, finishSlot rebinds the stale device and completes drain.
+  rmSync(strayFile);
+  chmodSync(guardDir, 0o600);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(f.service.artifacts(), []);
+  assert.deepEqual(f.db.prepare("SELECT * FROM workflow_repository_digest_removals").all(), []);
+  assert.equal(await f.settledBytes(), 0);
 });

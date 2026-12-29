@@ -413,7 +413,10 @@ test.describe("overdue waits", () => {
       await capture(page, "awaiting-holds-stall");
 
       // Once expectedBy passes, the wait stops counting and the daemon's stall clock surfaces the run in Inbox.
-      await mark(page, 1).click({ timeout: 45_000 });
+      const stalledButton = mark(page, 1);
+      await expect(stalledButton).toBeVisible({ timeout: 45_000 });
+      expect(Date.now()).toBeGreaterThanOrEqual(expectedBy);
+      await stalledButton.click();
       const stop = card(page).getByRole("group", { name: "Why this run stopped" });
       await expect(stop).toContainText("waiting for the session");
       await expect(page.getByRole("group", { name: "Workflow runs · Stalled" }).getByRole("option")).toHaveCount(1);

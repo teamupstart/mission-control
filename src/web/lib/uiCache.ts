@@ -7,6 +7,7 @@ import {
   BLOCKED_PLACEMENTS,
   seedHiddenDisplayItems,
   seedLineHiddenDefault,
+  seedWorkflowStallDefault,
   TASK_KIND_CARD_STYLES,
   BACKGROUND_AGENTS_STYLES,
   CALL_SIGN_CARD_STYLES,
@@ -270,6 +271,10 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
         : UI_CONFIG_DEFAULTS.inbox.automaticSummaries,
     },
     inboxCategoriesSeeded: raw?.inboxCategoriesSeeded === true,
+    workflowStallDefaultApplied:
+      typeof raw?.workflowStallDefaultApplied === "boolean"
+        ? raw.workflowStallDefaultApplied
+        : UI_CONFIG_DEFAULTS.workflowStallDefaultApplied,
     richText: raw?.richText ?? UI_CONFIG_DEFAULTS.richText,
     keybindingHints: raw?.keybindingHints ?? UI_CONFIG_DEFAULTS.keybindingHints,
     guidedDispatch: raw?.guidedDispatch ?? UI_CONFIG_DEFAULTS.guidedDispatch,
@@ -389,7 +394,7 @@ export function readLegacySettings(): UiConfig | null {
  */
 export function readCache(): UiConfig {
   const raw = parseJson<Partial<UiConfig>>(read(CACHE_KEY));
-  return coerce(seedLineHiddenDefault(seedHiddenDisplayItems(raw)) as Partial<UiConfig> | null);
+  return coerce(seedWorkflowStallDefault(seedLineHiddenDefault(seedHiddenDisplayItems(raw))) as Partial<UiConfig> | null);
 }
 
 /** Mirror the daemon's copy locally, so the next load paints it without waiting. */

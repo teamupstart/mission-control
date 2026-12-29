@@ -400,8 +400,9 @@ export function startAwayWatcher(
    */
   const pruneClearedStallsForSession = (session: Session): void => {
     if (stalls.length === 0) return;
+    const t = now();
     const remaining = stalls.filter(
-      (stall) => stall.sessionId !== session.id || stallStillAppliesToSession(stall, session),
+      (stall) => stall.sessionId !== session.id || stallStillAppliesToSession(stall, session, t),
     );
     if (remaining.length === stalls.length) return;
     stalls = remaining;

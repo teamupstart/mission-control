@@ -604,7 +604,7 @@ export function detectStall(
  * without waiting out the 5-second watcher debounce or poll interval. Exhaustive over
  * `StallKind`: adding a new stall rule requires naming its clearing condition here too.
  */
-export function stallStillAppliesToSession(stall: Stall, session: Session): boolean {
+export function stallStillAppliesToSession(stall: Stall, session: Session, now = Date.now()): boolean {
   if (isSettling(session) || session.pause) return false;
   const activity = quietSince(session);
   switch (stall.kind) {
@@ -625,6 +625,7 @@ export function stallStillAppliesToSession(stall: Stall, session: Session): bool
     case "unfinished-work":
     case "workflow-parked":
       if (session.state === "working" || session.state === "starting") return false;
+      if (hasBlocker(session) || isAwaiting(session, now)) return false;
       if (stall.since !== undefined && activity > stall.since) return false;
       return true;
     case "workflow-unstarted": {
@@ -632,6 +633,7 @@ export function stallStillAppliesToSession(stall: Stall, session: Session): bool
       // `lastActivity` past the completion without the session doing anything. A new turn, or a
       // newer completed generation than the one the row names, is what withdraws it.
       if (session.state !== "idle") return false;
+      if (hasBlocker(session) || isAwaiting(session, now)) return false;
       const facts = stall.facts?.kind === "workflow-unstarted" ? stall.facts : null;
       const cycle = session.workCycle;
       if (!cycle || cycle.active) return false;

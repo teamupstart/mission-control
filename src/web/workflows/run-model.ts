@@ -43,7 +43,7 @@ import {
   workflowRunResumesItself,
 } from "@shared/workflow.ts";
 import type { WorkflowCaptureFailure } from "@shared/workflow-lifecycle.ts";
-import { REVIEWED_BASE_CHANGED_CODE, blockedPhaseClause, decodeWorkflowRunLifecycle, isRetryableRepositoryCaptureCode, workflowCaptureFailure, workflowCheckCleanupBlock, workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
+import { REVIEWED_BASE_CHANGED_CODE, WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS, blockedPhaseClause, decodeWorkflowRunLifecycle, isRetryableRepositoryCaptureCode, workflowCaptureFailure, workflowCheckCleanupBlock, workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
 import { PersonaVerdictSchema } from "@shared/protocol.ts";
 import { relativeTime } from "../lib/format.ts";
 import {
@@ -2104,9 +2104,10 @@ function preparationRecoverySentence(detail: WorkflowRunDetail): string | null {
     status: detail.run.status, phase: detail.run.currentPhase, gateState: detail.run.gateState ?? null,
   });
   if (!recovery) return null;
+  const idleLimitMinutes = Math.round(WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS / 60_000);
   if (recovery.kind === "pr_draft") {
     if (recovery.state === "stalled") {
-      return "Automatic pull request draft repair stopped: the session is idle and no draft was staged within 15 minutes of the repair request. Inspect the delivery and stage the draft before retrying manually.";
+      return `Automatic pull request draft repair stopped: the session is idle and no draft was staged within ${idleLimitMinutes} minutes of the repair request. Inspect the delivery and stage the draft before retrying manually.`;
     }
     if (recovery.state === "exhausted") {
       return `Automatic pull request draft repair stopped after ${recovery.limit} attempts. Stage a valid pull request draft for the current checkout before retrying manually.`;
@@ -2116,7 +2117,7 @@ function preparationRecoverySentence(detail: WorkflowRunDetail): string | null {
     }
     return `Automatic pull request draft repair ${recovery.attempts + 1} of ${recovery.limit} asks the session to stage the required pull request draft. Review will begin in this same round after delivery is confirmed, the draft is staged and the session settles.`;
   }
-  if (recovery.state === "stalled") return "Automatic evidence repair stopped: the session is idle and no new evidence was registered within 15 minutes of the repair request. Inspect the delivery and repair the evidence before retrying manually.";
+  if (recovery.state === "stalled") return `Automatic evidence repair stopped: the session is idle and no new evidence was registered within ${idleLimitMinutes} minutes of the repair request. Inspect the delivery and repair the evidence before retrying manually.`;
   if (recovery.state === "exhausted") return `Automatic evidence ${recovery.kind === "capture" ? "repair" : "mapping recovery"} stopped after ${recovery.limit} attempts. The integrity check remains enforced. Inspect the failure before retrying manually.`;
   if (detail.binding.state !== "active" || detail.binding.deliveryMode !== "live") {
     return "Automatic evidence recovery is paused until this binding is active with live delivery.";

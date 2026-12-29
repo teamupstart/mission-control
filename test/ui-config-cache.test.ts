@@ -165,6 +165,7 @@ test("a written cache round-trips", () => {
     },
     // Seeded, off its default, so only a copied field round-trips it.
     inboxCategoriesSeeded: true,
+    workflowStallDefaultApplied: true,
     richText: false,
     keybindingHints: false,
     guidedDispatch: false,
@@ -381,6 +382,37 @@ test("the Line ships Disabled in a cold cache, migrates pre-upgrade caches once,
   // Malformed values fall back to the shipped default (Disabled).
   store.set("mission-control.ui", JSON.stringify({ lineHidden: "yes", lineHiddenDefaultApplied: true }));
   assert.equal(readCache().lineHidden, true);
+});
+
+test("the workflow stall threshold ships at 30 in a cold cache, migrates saved 15 once, and preserves other values and explicit 15", () => {
+  store.clear();
+  assert.equal(readCache().inbox.workflowRuns.stallMinutes, 30);
+  assert.equal(readCache().workflowStallDefaultApplied, true);
+
+  // Pre-upgrade cache with saved 15 migrates to 30 once while keeping sibling fields.
+  store.set("mission-control.ui", JSON.stringify({
+    inbox: { workflowRuns: { stallMinutes: 15, alerts: "hard" } },
+  }));
+  const migrated = readCache();
+  assert.equal(migrated.inbox.workflowRuns.stallMinutes, 30);
+  assert.equal(migrated.inbox.workflowRuns.alerts, "hard");
+  assert.equal(migrated.workflowStallDefaultApplied, true);
+
+  // Pre-upgrade cache with another chosen value keeps it.
+  store.set("mission-control.ui", JSON.stringify({
+    inbox: { workflowRuns: { stallMinutes: 22, alerts: "all" } },
+  }));
+  const kept = readCache();
+  assert.equal(kept.inbox.workflowRuns.stallMinutes, 22);
+  assert.equal(kept.inbox.workflowRuns.alerts, "all");
+  assert.equal(kept.workflowStallDefaultApplied, true);
+
+  // Post-upgrade cache with explicit 15 survives cold paint.
+  store.set("mission-control.ui", JSON.stringify({
+    inbox: { workflowRuns: { stallMinutes: 15, alerts: "off" } },
+    workflowStallDefaultApplied: true,
+  }));
+  assert.equal(readCache().inbox.workflowRuns.stallMinutes, 15);
 });
 
 test("a skin this build does not ship reads as Default, and a cached one paints first", () => {

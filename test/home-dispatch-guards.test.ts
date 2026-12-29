@@ -398,8 +398,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry}
   // (404 with `system-notifications` off) and adds `system-alert` to POST /api/attention/snoozes' rules.
   // Phase 2 adds `inbox.categories.systemAlerts: true` and `alerts.notify.systemAlerts: false` to GET /api/ui/config.
+  // Raising the default workflow stall threshold from 15 to 30 minutes updates
+  // `inbox.workflowRuns.stallMinutes` to 30 and adds `workflowStallDefaultApplied: true` in GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "912514e60e5105e02ae23254a8a68a161c6b6d7af7a6ba7b7f90abe134e7bc1b");
+    "bcdc1afbd8ea1344894f27325b6d8ce197e3ac61cf7e8e0c00fa129eb563f22b");
 });
 
 function sourceFiles(dir: string): string[] {

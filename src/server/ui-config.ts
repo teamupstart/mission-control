@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import {
   seedHiddenDisplayItems,
   seedLineHiddenDefault,
+  seedWorkflowStallDefault,
   SkinIdSchema,
   UI_CONFIG_DEFAULTS,
   UiConfigSchema,
@@ -263,11 +264,11 @@ export function getUiConfig(persistMigration = true): UiConfig {
   // FIRST PAINT reads, so a migration only the daemon performed would show the old state for
   // one frame and then correct itself. Both run on the raw record, like the ones above, so the
   // absence of their markers still means "written before this build".
-  const migrated = migrateVoicePlacements(seedLineHiddenDefault(
+  const migrated = migrateVoicePlacements(seedWorkflowStallDefault(seedLineHiddenDefault(
     seedHiddenDisplayItems(migrateOnboarding(
       migrateGuidedTour(migrateHiddenLineDensity(migrateRetiredLayout(stored))),
     )),
-  ));
+  )));
   const parsed = UiConfigSchema.parse(migrated);
   const voice = reconcileVoiceForPreview(parsed.voice);
   const config = voice === parsed.voice ? parsed : { ...parsed, voice };

@@ -45,7 +45,7 @@ import { SnoozedInboxRow, SnoozedReminderInboxRow } from "./ReviewSnooze.tsx";
 import { voiceReplyGroupKey } from "@shared/inbox/reply-groups.ts";
 import { ReportCard } from "./ReportCard.tsx";
 import { ReplyCard, ReplyGroupCard, type InboxReplyControls } from "./ReplyCard.tsx";
-import type { ReplyTarget, ReportItem } from "@shared/reports.ts";
+import type { ReplyTarget, ReportItem, ReportSession } from "@shared/reports.ts";
 import type { ReportEntryControls, ReportPublishState } from "../lib/sessionReports.ts";
 import { SessionControlRequestCard } from "./SessionControlRequestCard.tsx";
 import { activePaneDialog } from "@shared/session.ts";
@@ -135,6 +135,8 @@ const SECTION_TITLES: Record<AttentionItem["kind"], string> = {
 export interface InboxReportControls extends ReportEntryControls {
   /** Where a reply to this report can go now (`replyTarget` over the live sessions and runs). */
   targetFor: (report: ReportItem) => ReplyTarget;
+  /** What the header offers for its session (`reportSession`). */
+  sessionFor: (report: ReportItem) => ReportSession;
   /** Reply to it. Resolves to why the daemon refused, or null. */
   onReply: (report: ReportItem, text: string) => Promise<string | null>;
   /** Start, or retry, its follow-up task. Resolves to why it failed, or null. */
@@ -449,6 +451,8 @@ export function AttentionInbox({
       report={report}
       open={reports.openReportId === report.id}
       target={reports.targetFor(report)}
+      session={reports.sessionFor(report)}
+      onOpenSession={(sessionId) => leave(() => onOpenSession(sessionId))()}
       onToggle={() => reports.onToggle(report)}
       onMarkRead={() => markRead(report)}
       onReply={(text) => reports.onReply(report, text)}
@@ -1406,6 +1410,8 @@ function InboxItem({
               report={report}
               open={reports.openReportId === report.id}
               target={reports.targetFor(report)}
+              session={reports.sessionFor(report)}
+              onOpenSession={onOpenSession}
               onToggle={() => reports.onToggle(report)}
               onMarkRead={() => onMarkRead(report)}
               onReply={(text) => reports.onReply(report, text)}

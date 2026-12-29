@@ -2072,7 +2072,7 @@ range). Turning Cancel window **Off** keeps the saved duration so re-enabling it
 | Cancel window (duration or Off) | Listening | `cancelWindow { enabled, seconds }` | on, 4 seconds |
 | When unsure (Ask or Show) | Names & routing > Routing | `whenUnsure` | `show` |
 | Bring Mission Control forward | Names & routing > Routing | `focusBringsForward` | off |
-| Custom words (preview) | Names & routing > Custom words | `customWords [{ word, heardAs, boost }]` | none |
+| Custom words (preview) | Names & routing > Custom words | `customWords [{ word, heardAs, boost }]` | `Sidekick` (heard as `Side Kick`, boost `strong`) |
 | Speak replies aloud | Spoken replies > Playback | `speech.playback` | on |
 | Speech speed | Spoken replies > Playback | `speech.speedIncrease` | See [Speech speed](#speech-speed) |
 | Work started (preview) | Spoken replies > Announcements | `spokenReplies.workStarted` | off |
@@ -2136,7 +2136,10 @@ Say who you focused.
 **Voice custom words** (`voice-custom-words`) is on by default, under Settings > Feature flags >
 Advanced. While it is on, **Custom words** appears as a section pill on the **Names & routing** tab. It
 lists words voice mishears and what speech-to-text writes instead, such as **MySQL** heard as
-“my sequel”. Voice writes the word wherever it hears one of its forms: in dictation into a focused
+“my sequel”. New installs start with **Sidekick** (heard as “Side Kick”, boost **Strong**). Existing
+installs receive that entry once on upgrade if they do not already have a **Sidekick** entry, without
+duplicating or overwriting an existing one; editing or removing it persists across restarts and
+upgrades. Voice writes the word wherever it hears one of its forms: in dictation into a focused
 field, in routed messages, and in the live preview.
 
 - **Add word** opens an editor with **Word**, **Heard as** (up to five forms, separated by

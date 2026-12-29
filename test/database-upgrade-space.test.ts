@@ -106,7 +106,7 @@ test("a volume that fills during the copy is reported as a shortage; any other f
     validate: () => { failed = true; throw full; } });
   assert.throws(() => unreadable.capturePreMigration(), (error: Error) =>
     (error.cause as Error).cause === full && /^Pre-migration database backup failed: .*database or disk is full$/.test(error.message));
-  assert.deepEqual(backupsIn(root), []);
+  assert.deepEqual(readdirSync(join(root, "backups")), [], "a failed capture leaves nothing behind");
 });
 
 test("the check refuses with both figures, writes nothing, and works while a daemon has the database open", async (t) => {

@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44948 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44998 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1467,7 +1467,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`setup-tours\`|Guided tours in Setup|default-on|Move Help & tours from the Settings sidebar to an illustrated Guided tours tab in Setup.|
 |\`shaper-sign-in\`|Shaper sign-in|preview|Sign a remote shaper in to an OAuth-protected server from Settings > Task shaping.|
 |\`storage-ledger\`|Storage usage ledger|default-on|Restore the last known storage usage and full-check schedule after restarting.|
-|\`system-notifications\`|System alerts in Inbox|preview|Show actionable daemon error alerts in To answer with acknowledge, snooze, retry, and troubleshooting actions.|
+|\`system-notifications\`|System alerts in Inbox|preview|Daemon errors in To answer.|
 |\`task-shaping\`|Task shaping|preview|Call registered shapers at dispatch and add the context they return to a worker's first prompt. Register and dry-run them in Settings > Task shaping.|
 |\`task-source-sync-review\`|Task source sync review|preview|Resolve reviews in bulk.|
 |\`trusted-folders\`|Trusted folders|default-on|Trust a whole folder such as ~/code: every repository inside it, at any depth, gets Foreman, Workflows and GitHub Inspector. Never YOLO merges.|
@@ -1490,7 +1490,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`workflow-inbox-cards\`|Workflow attention|preview|Count live workflow blocks, failures and overdue waits under Needs you on the Line.|
 |\`workflow-inbox-stage-ledger\`|Workflow Inbox stage ledger|preview|Stage progress, redacted errors and scoped reruns. Needs Workflow attention.|
 |\`workflow-infrastructure-auto-retry\`|Workflow infrastructure auto-retry|preview|Retry Persona timeouts and connection failures after a cool-off.|
-|\`workflow-mcp-authoring\`|Workflow authoring through MCP|preview|Let sessions read, validate, and edit the workflow library through workflow_library (drafts, unused Personas, custom Session Actions), audited on the session.|
+|\`workflow-mcp-authoring\`|Workflow authoring through MCP|preview|Let sessions read and write the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, dry-run validation, and direct edits to workflow drafts, Personas nothing uses and custom Session Actions, each audited on the session. The workflow builder also shows non-blocking warnings and a read-only Repair resumption setting.|
 |\`workflow-persona-model-fallback\`|Workflow Persona model fallback|default-on|Continue a Persona review on Codex when Claude reaches its account usage limit.|
 |\`workflow-session-recovery\`|Workflow recovery from sessions|default-on|When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.|
 |\`worktree-cleanup-recovery\`|Worktree cleanup recovery|preview|Save or delete completed tasks’ checkouts from Inbox. Dismiss cases for a set time and reopen them in Worktrees.|
@@ -1907,4 +1907,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "e4faf68ac810a0064f1a4681011ccc6826fc011b0de573aa1d3ae6cc31ce5b15";
+export const COPILOT_DIGEST_HASH = "105a3e170776959600de7fcb069e4ad209f300c5450ba5ea8fdb7873e8cfac8c";

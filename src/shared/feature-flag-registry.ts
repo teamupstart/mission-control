@@ -289,7 +289,7 @@ export const FEATURE_FLAGS = [
   {
     id: WORKFLOW_MCP_AUTHORING_FLAG_ID,
     label: "Workflow authoring through MCP",
-    description: "Let sessions read, validate, and edit the workflow library through workflow_library (drafts, unused Personas, custom Session Actions), audited on the session.",
+    description: "Let sessions read and write the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, dry-run validation, and direct edits to workflow drafts, Personas nothing uses and custom Session Actions, each audited on the session. The workflow builder also shows non-blocking warnings and a read-only Repair resumption setting.",
     stage: "preview",
     sessionSetting: "Only the operator can let sessions use the workflow library through MCP.",
     keywords: ["workflow", "mcp", "library", "authoring", "persona", "session action", "validate"],
@@ -888,7 +888,7 @@ export const FEATURE_FLAGS = [
   {
     id: SYSTEM_NOTIFICATIONS_FLAG_ID,
     label: "System alerts in Inbox",
-    description: "Show actionable daemon error alerts in To answer with acknowledge, snooze, retry, and troubleshooting actions.",
+    description: "Daemon errors in To answer.",
     stage: "preview",
     sessionSetting: "Only the operator can enable or disable system alerts in Inbox.",
     keywords: ["system", "alerts", "notifications", "inbox", "daemon", "errors"],

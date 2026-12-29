@@ -63,6 +63,7 @@ export {
   type InboxPreviewReference,
   type InboxWrittenPreview,
 } from "./preview.ts";
+export { replyIsShort, replyLine, replyRow } from "./reply-briefs.ts";
 export {
   comparePairedReplyToReport,
   conversationsShareContinuity,

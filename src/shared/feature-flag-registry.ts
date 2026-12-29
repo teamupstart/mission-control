@@ -120,9 +120,8 @@ export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" a
 export const WORKTREE_CLEANUP_RECOVERY_FLAG_ID = "worktree-cleanup-recovery" as const;
 /**
  * The one owner of the Worktree evidence cleanup preview's id: filters recognised regenerable
- * ignored entries at disposable Git worktree removal, expires ignored-evidence copies in the
- * worktree cleanup sweep, and expands Settings > Storage visibility for removed worktrees and
- * Everything else. See `docs/feature-flags.md` and `docs/worktrees-and-checks.md`.
+ * ignored entries at disposable Git worktree removal (later phases extend it to evidence expiry
+ * and Settings > Storage breakdowns). See `docs/feature-flags.md` and `docs/worktrees-and-checks.md`.
  */
 export const WORKTREE_EVIDENCE_CLEANUP_FLAG_ID = "worktree-evidence-cleanup" as const;
 
@@ -259,6 +258,14 @@ export const WORK_STREAMS_FLAG_ID = "work-streams" as const;
  * the extracted Caveats and References boxes. Off, a stored brief is kept and never drawn.
  */
 export const REPORT_BRIEFS_FLAG_ID = "report-briefs" as const;
+
+/**
+ * The one owner of the Reply briefs preview's id. While it and `focused-inbox` are on, new sessions'
+ * `spoken_reply` asks for a `brief` with the final reply, and the inbox opens a long voice Reply, and
+ * a conversation of several, on that brief. Automatic summaries are not written while it is on.
+ * Off, a stored brief is kept and never drawn. Independent of `report-briefs`.
+ */
+export const REPLY_BRIEFS_FLAG_ID = "reply-briefs" as const;
 
 export const FEATURE_FLAGS = [
   {
@@ -500,7 +507,7 @@ export const FEATURE_FLAGS = [
   {
     id: WORKTREE_EVIDENCE_CLEANUP_FLAG_ID,
     label: "Worktree evidence cleanup",
-    description: "Drop rebuildable ignored files on worktree removal, expire evidence, and break down Storage.",
+    description: "Delete rebuildable ignored entries on disposable Git worktree removal.",
     stage: "preview",
     sessionSetting: "Only the operator can enable automatic cleanup of removed worktree ignored files and storage breakdowns.",
     keywords: ["storage", "everything else", "worktree", "ignored", "evidence", "cleanup", "node_modules"],
@@ -755,8 +762,8 @@ export const FEATURE_FLAGS = [
     label: "Spoken answer length",
     description:
       "Choose how long a spoken answer may be: Brief, Detailed (up to five sentences) or Extended (about eight to ten). " +
-      "Say \"in detail\" to hear a longer answer to one message. Agents write the answer for listening, it plays sentence by sentence, " +
-      "and pressing the talk key stops it. Requires Spoken inbox announcements.",
+      "Say \"in detail\" to hear a longer answer to one message. " +
+      "Pressing the talk key stops it. Requires Spoken inbox announcements.",
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "spoken", "answer", "length", "brief", "detailed", "extended", "in detail", "longer", "sentences", "barge-in"],
@@ -891,6 +898,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Operator only: it changes what new sessions must send with a report.",
     keywords: ["inbox", "report", "reports", "brief", "summary", "caveats", "references", "preview", "replies"],
+  },
+  {
+    id: REPLY_BRIEFS_FLAG_ID,
+    label: "Reply briefs",
+    description: "Long Replies open on their agent's brief. Needs Focused Inbox.",
+    stage: "preview",
+    sessionSetting: "Operator only: it changes what new sessions are asked to send with a reply.",
+    keywords: ["inbox", "reply", "replies", "brief", "summary", "caveats", "references", "conversation", "voice"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

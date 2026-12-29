@@ -275,20 +275,78 @@ test("a symlinked parent directory under checkout refuses safely without deletin
   assert.equal(readFileSync(join(outside, ".build", "keep.txt"), "utf8"), "outside file\n");
 });
 
-test("an ignored root .manifest.json refuses without corrupting evidence metadata", async (t) => {
-  const checkout = mkCheckout(t, "manifest-conflict-");
-  writeFileSync(join(checkout, IGNORED_EVIDENCE_MANIFEST), "{\"custom\":true}\n");
-  mkdirSync(join(checkout, "node_modules"), { recursive: true });
-  writeFileSync(join(checkout, "node_modules", "a.js"), "dep\n");
+test("an ignored root .manifest.json refuses without corrupting evidence metadata (case-insensitively)", async (t) => {
+  for (const name of [IGNORED_EVIDENCE_MANIFEST, ".MANIFEST.JSON"]) {
+    const checkout = mkCheckout(t, "manifest-conflict-");
+    writeFileSync(join(checkout, name), "{\"custom\":true}\n");
+    mkdirSync(join(checkout, "node_modules"), { recursive: true });
+    writeFileSync(join(checkout, "node_modules", "a.js"), "dep\n");
 
-  const refusal = await preserveDisposableIgnored(checkout, ["node_modules", IGNORED_EVIDENCE_MANIFEST], () => null, {
-    filterRegenerable: true,
-    mountPoints: async () => ["/"],
-  });
-  assert.match(refusal ?? "", /conflicts with evidence metadata/);
-  assert.equal(readFileSync(join(checkout, IGNORED_EVIDENCE_MANIFEST), "utf8"), "{\"custom\":true}\n");
-  assert.equal(readFileSync(join(checkout, "node_modules", "a.js"), "utf8"), "dep\n");
-  assert.equal(existsSync(join(home, "worktree-ignored-evidence", basename(checkout))), false);
+    const refusal = await preserveDisposableIgnored(checkout, ["node_modules", name], () => null, {
+      filterRegenerable: true,
+      mountPoints: async () => ["/"],
+    });
+    assert.match(refusal ?? "", /conflicts with evidence metadata/, name);
+    assert.equal(readFileSync(join(checkout, name), "utf8"), "{\"custom\":true}\n");
+    assert.equal(readFileSync(join(checkout, "node_modules", "a.js"), "utf8"), "dep\n");
+    assert.equal(existsSync(join(home, "worktree-ignored-evidence", basename(checkout))), false);
+  }
+});
+
+test("ignored files and subdirectories inside a bare repository under a regenerable folder are preserved instead of deleted", async (t) => {
+  const checkout = mkCheckout(t, "bare-children-");
+  mkdirSync(join(checkout, "dist"), { recursive: true });
+  gitIn(join(checkout, "dist"), "init", "-q", "--bare", "mirror.git");
+  writeFileSync(join(checkout, "dist", "mirror.git", "tracked.txt"), "tracked sibling\n");
+
+  const refusal = await preserveDisposableIgnored(
+    checkout,
+    ["dist/mirror.git/HEAD", "dist/mirror.git/objects", "dist/mirror.git/refs"],
+    () => null,
+    {
+      filterRegenerable: true,
+      mountPoints: async () => ["/"],
+    },
+  );
+  assert.equal(refusal, null);
+  const slotDir = join(home, "worktree-ignored-evidence", basename(checkout));
+  const [batch] = readdirSync(slotDir);
+  assert.ok(batch, "bare repository children were moved to evidence");
+  const batchDir = join(slotDir, batch);
+  assert.ok(existsSync(join(batchDir, "dist", "mirror.git", "HEAD")));
+  assert.ok(existsSync(join(batchDir, "dist", "mirror.git", "objects")));
+  assert.ok(existsSync(join(batchDir, "dist", "mirror.git", "refs")));
+  assert.equal(
+    IgnoredEvidenceManifestSchema.parse(JSON.parse(readFileSync(join(batchDir, IGNORED_EVIDENCE_MANIFEST), "utf8"))).state,
+    "held",
+  );
+});
+
+test("regular files named like regenerable directories are preserved in evidence while files inside regenerable directories are unlinked", async (t) => {
+  const checkout = mkCheckout(t, "file-named-dist-");
+  writeFileSync(join(checkout, "dist"), "plain root file named dist\n");
+  writeFileSync(join(checkout, ".build"), "plain root file named .build\n");
+  mkdirSync(join(checkout, "packages", "a", "dist"), { recursive: true });
+  writeFileSync(join(checkout, "packages", "a", "dist", "bundle.js"), "compiled output\n");
+
+  const refusal = await preserveDisposableIgnored(
+    checkout,
+    ["dist", ".build", "packages/a/dist/bundle.js"],
+    () => null,
+    {
+      filterRegenerable: true,
+      mountPoints: async () => ["/"],
+    },
+  );
+  assert.equal(refusal, null);
+  assert.equal(existsSync(join(checkout, "packages", "a", "dist", "bundle.js")), false, "file inside dist/ was unlinked");
+  const slotDir = join(home, "worktree-ignored-evidence", basename(checkout));
+  const [batch] = readdirSync(slotDir);
+  assert.ok(batch);
+  const batchDir = join(slotDir, batch);
+  assert.equal(readFileSync(join(batchDir, "dist"), "utf8"), "plain root file named dist\n");
+  assert.equal(readFileSync(join(batchDir, ".build"), "utf8"), "plain root file named .build\n");
+  assert.equal(existsSync(join(batchDir, "packages")), false);
 });
 
 test("live feature flag controls legacy vs filtered behavior and blocker stops deletion cleanly", async (t) => {

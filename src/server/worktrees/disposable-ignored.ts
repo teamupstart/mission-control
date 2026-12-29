@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat as fsLstat, mkdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
+import { lstat as fsLstat, mkdir, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { WORKTREE_EVIDENCE_CLEANUP_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -8,7 +8,13 @@ import { featureEnabled } from "../feature-flags/index.ts";
 import { readFailureClass } from "../git/worktree-activity.ts";
 import { removeTree } from "../util/remove-tree.ts";
 import { mountWithin, systemMountPoints } from "./lease-output.ts";
-import { containsNestedRepository, isRegenerableIgnoredPath } from "./orphaned-task-checkout.ts";
+import {
+  containsNestedRepository,
+  isRegenerableIgnoredPath,
+  isRegenerableIgnoredSegment,
+  looksLikeBareRepository,
+  REGENERABLE_IGNORED_PREFIX,
+} from "./orphaned-task-checkout.ts";
 
 export const IGNORED_EVIDENCE_MANIFEST = ".manifest.json" as const;
 
@@ -47,6 +53,36 @@ export async function writeEvidenceManifest(batchDir: string, manifest: IgnoredE
 function isSafeRelativeEntry(entry: string): boolean {
   return !entry.includes("\uFFFD") &&
     !entry.split("/").some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git");
+}
+
+function conflictsWithEvidenceManifest(entry: string): boolean {
+  const first = entry.split("/")[0]?.toLowerCase();
+  return first === IGNORED_EVIDENCE_MANIFEST.toLowerCase();
+}
+
+async function ancestorIsRepository(
+  checkoutPath: string,
+  entry: string,
+  cache: Map<string, boolean | null>,
+): Promise<boolean | null> {
+  const parts = entry.split("/");
+  if (parts.length <= 1) return false;
+  let current = checkoutPath;
+  for (let i = 0; i < parts.length - 1; i++) {
+    current = join(current, parts[i]!);
+    let result = cache.get(current);
+    if (result === undefined) {
+      try {
+        const names = new Set(await readdir(current));
+        result = names.has(".git") || looksLikeBareRepository(names);
+      } catch {
+        result = null;
+      }
+      cache.set(current, result);
+    }
+    if (result !== false) return result;
+  }
+  return false;
 }
 
 async function prepareEvidenceBatch(checkoutPath: string, createdAt: number): Promise<string> {
@@ -133,7 +169,7 @@ export async function preserveDisposableIgnored(
       else unrecognised.push(entry);
     }
 
-    if (unrecognised.includes(IGNORED_EVIDENCE_MANIFEST)) {
+    if (unrecognised.some(conflictsWithEvidenceManifest)) {
       return "an ignored checkout path conflicts with evidence metadata";
     }
 
@@ -143,6 +179,7 @@ export async function preserveDisposableIgnored(
       return cachedMounts;
     };
 
+    const ancestorRepoCache = new Map<string, boolean | null>();
     const deletions: PlannedDeletion[] = [];
     for (const entry of recognised) {
       const held = blocker();
@@ -159,6 +196,11 @@ export async function preserveDisposableIgnored(
         return "an ignored checkout path changed before it could be preserved";
       }
       if (info.isSymbolicLink()) {
+        const insideRepo = await ancestorIsRepository(path, entry, ancestorRepoCache);
+        if (insideRepo !== false) {
+          unrecognised.push(entry);
+          continue;
+        }
         deletions.push({ source, kind: "symlink", dev: info.dev, ino: info.ino });
         continue;
       }
@@ -170,6 +212,11 @@ export async function preserveDisposableIgnored(
         if (mounted !== null) {
           return "another volume is mounted inside an ignored checkout path; nothing was deleted";
         }
+        const insideRepo = await ancestorIsRepository(path, entry, ancestorRepoCache);
+        if (insideRepo !== false) {
+          unrecognised.push(entry);
+          continue;
+        }
         const nested = await containsNestedRepository(source);
         if (nested !== false) {
           unrecognised.push(entry);
@@ -180,6 +227,18 @@ export async function preserveDisposableIgnored(
       }
       if (info.dev !== checkoutStat.dev) {
         return "another volume is mounted at an ignored checkout path; nothing was deleted";
+      }
+      const parts = entry.split("/");
+      const parentRegenerable = parts.slice(0, -1).some(isRegenerableIgnoredSegment);
+      const isTmpFile = parts.at(-1)?.startsWith(REGENERABLE_IGNORED_PREFIX) ?? false;
+      if (!parentRegenerable && !isTmpFile) {
+        unrecognised.push(entry);
+        continue;
+      }
+      const insideRepo = await ancestorIsRepository(path, entry, ancestorRepoCache);
+      if (insideRepo !== false) {
+        unrecognised.push(entry);
+        continue;
       }
       deletions.push({ source, kind: "file", dev: info.dev, ino: info.ino });
     }

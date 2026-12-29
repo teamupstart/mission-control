@@ -196,6 +196,9 @@ test("the snooze body requires a supported row, a known rule and a preset", asyn
     { itemId: "stuck:s-1", rule: "no-such-rule", delay: "1h" },
     { itemId: "stuck:s-1", rule: "silent-working", delay: "3d" },
     { itemId: "stuck:s-1", rule: "silent-working", delay: "1h", until: 1 },
+    // Worktree cleanup has its own route, with its own periods and its own check of what is listed.
+    { itemId: "worktree-cleanup", rule: "worktree-cleanup", delay: "1h" },
+    { itemId: "stuck:s-1", rule: "worktree-cleanup", delay: "1h" },
   ]) {
     const res = await call("POST", "/api/attention/snoozes", body);
     assert.equal(res.status, 400, JSON.stringify(body));

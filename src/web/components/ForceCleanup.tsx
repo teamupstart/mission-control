@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
-  cleanupReasons, type CleanupReceipt, type CleanupReview, type WorktreeCleanupAttentionState,
+  cleanupReasons, ordinaryCleanupBlocker, type CleanupReceipt, type CleanupReview, type WorktreeCleanupAttentionState,
 } from "@shared/worktree-automatic-cleanup.ts";
 import { cancelCleanupReview, executeCleanup, prepareCleanup, readForceChoices } from "../lib/api.ts";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
@@ -46,16 +46,18 @@ function Confirmation({ review, cancel, confirm, running }: {
 }
 
 /**
- * The card's action row for a recovery case, and under it what force removal can reach. Force removal
- * keeps its own selection: a case checked for a check is never carried into a deletion.
+ * The card's action row for its selection, and under it what force removal can reach, with why the
+ * rest cannot be deleted here. Force removal is offered only where the storage allows it, and keeps
+ * its own selection: a case ticked in the list is never carried into it.
  */
-export function ForceCleanup({ state, busy, setBusy, report, summary, note, children }: {
+export function ForceCleanup({ state, busy, setBusy, report, summary, notes, children }: {
   state: WorktreeCleanupAttentionState; busy: boolean; setBusy: (busy: boolean) => void;
   report: (result: CleanupReceipt | string | null) => void;
-  /** What is selected for the ordinary actions, at the start of the row. */
+  /** What is selected for the ordinary actions, at the start of the row. Null while nothing is. */
   summary: ReactNode;
-  note: string;
-  /** The ordinary actions, after the destructive one. */
+  /** What the actions do. */
+  notes: ReactNode;
+  /** The ordinary actions, after the force one. */
   children: ReactNode;
 }) {
   const [choices, setChoices] = useState<Awaited<ReturnType<typeof readForceChoices>>>([]);
@@ -82,13 +84,17 @@ export function ForceCleanup({ state, busy, setBusy, report, summary, note, chil
     });
     return () => { stale = true; };
   }, [state.revision]);
-  const rows = state.issues.filter(issue => !issue.recovery?.checkout).map(issue => ({
-    issue, blocker: choices.find(c => c.id === issue.id && c.generation === issue.recovery?.generation)?.blocker,
-  }));
+  // Until the daemon answers for a case, or when it cannot, the case is not eligible.
+  const rows = state.issues.filter(issue => !issue.recovery?.checkout).map(issue => {
+    const choice = choices.find(c => c.id === issue.id && c.generation === issue.recovery?.generation);
+    return { issue, blocker: choice ? choice.blocker : ordinaryCleanupBlocker(issue) };
+  });
   const eligible = rows.filter(row => row.blocker === null);
   const targets = eligible.flatMap(({ issue }) => selection.includes(issue.id) && issue.recovery
     ? [{ id: issue.id, generation: issue.recovery.generation }] : []);
-  const reasons = [...new Set(rows.map(row => row.blocker))];
+  // The case's own blocker, which its details and the notice after a delete also give.
+  const reasons = [...new Set(rows.map(row => ordinaryCleanupBlocker(row.issue)))];
+  const undeletable = `${rows.length} can’t be deleted here.`;
 
   async function prepare() {
     if (busy || !targets.length) return;
@@ -132,29 +138,29 @@ export function ForceCleanup({ state, busy, setBusy, report, summary, note, chil
   }
 
   return <>
-    <div className="wt-dock-row">
+    {(summary || eligible.length > 0) && <div className="wt-dock-row">
       {summary}
       <span className="inbox-spacer" />
-      {rows.length > 0 && <Tooltip label="Review the selected paths and what will be lost">
+      {eligible.length > 0 && <Tooltip label="Review the selected paths and what will be lost">
         <button className="btn btn-danger-ghost" type="button" ref={opener} disabled={busy || !targets.length}
           onClick={() => void prepare()}>Force remove selected…</button>
       </Tooltip>}
       {children}
-    </div>
+    </div>}
     <div className="wt-dock-notes">
-      <span>{note}</span>
+      {notes}
       {rows.length > 0 && !eligible.length && (reasons.length > 1 ? <details className="wt-dock-scroll">
         <Tooltip label="Show each reason and the paths it affects">
-          <summary>Force removal unavailable: {reasons.length} reasons</summary>
+          <summary>{undeletable} See the {reasons.length} reasons</summary>
         </Tooltip>
         <ul>{reasons.map(reason => {
-          const affected = rows.filter(row => row.blocker === reason);
-          return <li key={reason ?? "unverified"}>
-            <strong>{cleanupReasons[reason ?? "inspection"]} ({affected.length})</strong>
+          const affected = rows.filter(row => ordinaryCleanupBlocker(row.issue) === reason);
+          return <li key={reason}>
+            <strong>{cleanupReasons[reason]} ({affected.length})</strong>
             {affected.map(({ issue }) => <code key={issue.id}>{issue.path || issue.label}</code>)}
           </li>;
         })}</ul>
-      </details> : <span>Force removal unavailable. {cleanupReasons[reasons[0] ?? "inspection"]}</span>)}
+      </details> : <span>{undeletable} {cleanupReasons[reasons[0]!]}</span>)}
     </div>
     {eligible.length > 0 && <div className="wt-force wt-dock-scroll">
       <Tooltip label="Select all eligible worktrees on this page for review">
@@ -165,7 +171,7 @@ export function ForceCleanup({ state, busy, setBusy, report, summary, note, chil
         </label>
       </Tooltip>
       {rows.map(({ issue, blocker }) => <Tooltip key={issue.id}
-        label={blocker === null ? "Include this worktree in the force removal review" : cleanupReasons[blocker ?? "inspection"]}>
+        label={blocker === null ? "Include this worktree in the force removal review" : cleanupReasons[blocker]}>
         <label>
           <input type="checkbox" aria-label={"Force remove " + issue.path} disabled={busy || blocker !== null}
             checked={targets.some(t => t.id === issue.id)}

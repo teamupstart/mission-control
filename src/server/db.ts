@@ -27,6 +27,7 @@ import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
 import { isWorkStreamId } from "@shared/work-stream.ts";
 import { LESSON_CHANGES, LESSON_STATES, OUTCOME_ORIGINS, OUTCOME_REASONS, RETRO_REPORT_RESULTS, TASK_OUTCOMES } from "@shared/outcome-ledger.ts";
 import { HELD_LINE_KINDS } from "@shared/voice-call-holds.ts";
+import { customWordKey } from "@shared/voice-custom-words.ts";
 import { bindTaskLeaseDispatch } from "./worktrees/owners.ts";
 import { taskHasWorktrees, taskRepoRefs } from "@shared/task-repos.ts";
 import { z } from "zod";
@@ -608,6 +609,7 @@ let checkpointer: WalCheckpointer | undefined;
 // 188: Cost summaries: `usage_ledger.cost_day`, the `cost_*` tables, `spend_shares` and the
 //      triggers that mark them. Created empty; the daemon fills them after startup.
 // 189: the brief an agent wrote with its report, nullable: an older report is shown as written.
+// 190: default Sidekick entry in `app_config.voice.customWords` for existing installs without one.
 // The number itself lives in `database-schema-version.ts`.
 export { CURRENT_DATABASE_SCHEMA_VERSION };
 
@@ -884,6 +886,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   migrateMockupsSkill(d);
   migrateCodeRabbitFollowUp(d);
   migrateVoiceOnScreenDefaults(d);
+  migrateVoiceDefaultCustomWords(d);
   migrateLessonsBeforeApprovalKeys(d);
   migrateActiveTaskDecisionOwnership(d);
   if (databaseSchemaVersion(d) < 63) {
@@ -4894,6 +4897,59 @@ export function migrateVoiceOnScreenDefaults(d: DatabaseSync): void {
     } catch {}
     throw error;
   }
+}
+
+/**
+ * Schema 190 migration for the default Sidekick custom word in stored `voice` rows.
+ *
+ * Appends `{ word: "Sidekick", heardAs: ["Side Kick"], boost: "strong" }` once to any pre-190
+ * stored `voice` config whose `customWords` array does not already hold a Sidekick entry, without
+ * duplicating or overwriting an operator's existing Sidekick entry. Rows that omit `customWords`
+ * already inherit the default through `StoredVoiceCustomWordsSchema`, and corrupt or at-capacity
+ * lists stay untouched.
+ */
+export function migrateVoiceDefaultCustomWords(d: DatabaseSync): void {
+  // Keep this boundary fixed when CURRENT_DATABASE_SCHEMA_VERSION advances.
+  if (databaseSchemaVersion(d) >= 190) return;
+  const pre190CustomWordsMax = 100;
+  const sidekickEntry = { word: "Sidekick", heardAs: ["Side Kick"], boost: "strong" as const };
+  const sidekickKey = customWordKey(sidekickEntry.word);
+
+  const voiceEntry = APP_CONFIG_ENTRIES.voice;
+  const voiceRow = d.prepare("SELECT value FROM app_config WHERE key = ?").get(voiceEntry.key) as
+    | { value: string }
+    | undefined;
+  if (!voiceRow) return;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(voiceRow.value);
+  } catch {
+    return;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return;
+  const record = parsed as Record<string, unknown>;
+  if (!Array.isArray(record.customWords)) return;
+  if (record.customWords.length >= pre190CustomWordsMax) return;
+
+  const hasSidekick = record.customWords.some((item) => {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) return false;
+    const word = (item as Record<string, unknown>).word;
+    return typeof word === "string" && customWordKey(word.trim().replace(/\s+/gu, " ")) === sidekickKey;
+  });
+  if (hasSidekick) return;
+
+  let nextVoiceJson: string;
+  try {
+    nextVoiceJson = JSON.stringify({
+      ...record,
+      customWords: [...record.customWords, sidekickEntry],
+    });
+  } catch {
+    // Leave excessively nested blobs untouched rather than aborting startup.
+    return;
+  }
+  d.prepare("UPDATE app_config SET value = ? WHERE key = ?").run(nextVoiceJson, voiceEntry.key);
 }
 
 /**

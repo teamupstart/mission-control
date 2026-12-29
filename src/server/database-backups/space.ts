@@ -35,7 +35,10 @@ export function backupWorkspaceBytes(imageBytes: bigint): bigint {
   return imageBytes * 2n + backupMargin(imageBytes);
 }
 
-/** Too little room for a backup, with the figures a person needs to act on it. */
+/**
+ * Too little room for a backup, with the figures a person needs to act on it. Only an actual
+ * capacity refusal is one, never a failed probe: it also triggers scheduled reclamation.
+ */
 export class InsufficientBackupSpaceError extends Error implements DatabaseSpaceShortage {
   readonly neededBytes: number;
   readonly availableBytes: number;

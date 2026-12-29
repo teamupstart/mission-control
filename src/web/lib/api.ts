@@ -619,6 +619,10 @@ export const askInboxWorktreeQuestion = (
   worktreeRequest<import("@shared/worktree-automatic-cleanup.ts").InboxWorktreeQuestionAccepted>(
     "/api/worktrees/inbox-cleanup/question", "POST", payload);
 
+/** Hide the worktree cleanup card or some of its cases for a period, or bring them back with null. */
+export const snoozeCleanup = (request: import("@shared/worktree-automatic-cleanup.ts").SnoozeCleanupRequest) =>
+  worktreeRequest<Record<string, never>>("/api/worktrees/inbox-cleanup/snooze", "POST", request);
+
 export const dismissWorktreeOperation = (id: string) =>
   worktreeRequest<Record<string, never>>(`/api/worktrees/operations/${encodeURIComponent(id)}/dismiss`, "POST", {});
 

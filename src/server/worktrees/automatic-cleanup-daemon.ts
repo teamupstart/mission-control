@@ -2,7 +2,7 @@ import { cleanupOwned } from "./cleanup-receipts.ts";
 import { join } from "node:path";
 import { canHoldMissingSource, observeCaptureSource } from "./cleanup-cases.ts";
 import { ArchiveCaptureStore, captureSourceRepos, type ArchiveCaptureJob } from "../archives/capture-store.ts";
-import { cleanupDismissals, readCleanupProjection, writeCleanupProjection } from "./cleanup-projection.ts";
+import { cleanupDismissals, cleanupSnoozed, readCleanupProjection, writeCleanupProjection } from "./cleanup-projection.ts";
 import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { readSweepState, sweepDay } from "@shared/worktree-automatic-cleanup.ts";
@@ -63,6 +63,7 @@ export function createDaemonWorktreeSweep(input: {
     readProjection: readCleanupProjection,
     saveProjection: writeCleanupProjection,
     dismissals: cleanupDismissals,
+    snoozed: cleanupSnoozed,
     dismissalsChanged: () => input.registry.emitAttentionDismissalsChanged?.(),
     holdCapture: job => {
       const store = new ArchiveCaptureStore();

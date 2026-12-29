@@ -321,14 +321,14 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 401 without the MCP token.
   // Workflow publication retires POST /mcp/pull-request-draft.
   // Work streams Phase 3 adds POST /mcp/work-streams/list, which answers 401 without the MCP token.
-  // The cost dashboard adds GET /api/cost/overview, /spending, /breakdown, /prs, /status and /dashboard,
+  // Expiring removed worktrees' ignored files adds GET /api/worktrees/automatic-cleanup/ignored-evidence,
+  // which answers 404 with `worktree-evidence-cleanup` off, and POST .../acknowledge-legacy-evidence,
+  // which refuses a request that is not a trusted loopback JSON request with 403.
+  // The cost dashboard adds GET /api/cost/overview, /insights, /spending, /breakdown, /prs, /status and /dashboard,
   // and PUT /api/cost/dashboard, which answer 404 with `cost-dashboard` off.
   // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry},
   // which answer 404 with `system-notifications` off, and `system-alert` joins ATTENTION_SNOOZE_RULES.
-  // Worktree ignored-evidence cleanup Phase 3 adds GET /api/worktrees/automatic-cleanup/ignored-evidence
-  // (404 with `worktree-evidence-cleanup` off) and POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence
-  // (403 without a trusted loopback JSON request, then 404 with `worktree-evidence-cleanup` off).
-  assert.equal(others.length, 662);
+  assert.equal(others.length, 663);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -393,15 +393,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // default model reported in GET /api/foreman/status (triage) and GET /api/llm/status.
   // Recording background jobs adds the eight `job:*` roles to the accepted roles POST /api/usage/automation
   // lists in its 400 body (no new route).
-  // The cost dashboard's seven routes answer 404 with their preview off, and resizing the
+  // The cost dashboard's eight routes answer 404 with their preview off, and resizing the
   // session rail adds `sessionRailWidth: null` to GET /api/ui/config.
   // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry}
   // (404 with `system-notifications` off) and adds `system-alert` to POST /api/attention/snoozes' rules.
-  // Worktree ignored-evidence cleanup Phase 3 adds GET /api/worktrees/automatic-cleanup/ignored-evidence
-  // (404 with `worktree-evidence-cleanup` off) and POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence
-  // (403 without a trusted loopback JSON request).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "c66437b45060e880ad176339cc16a0b3424ac398f7c5a67719f7748ab4b35b53");
+    "aee0b15f83f8f2fb059377dfe8488cf9e12a37b7996ff503f0c524e98753d168");
 });
 
 function sourceFiles(dir: string): string[] {

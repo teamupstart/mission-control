@@ -49,6 +49,24 @@ const ask = (method, params) => new Promise((resolve) => { const id = String(nex
 async function prompt(id, sessionId, text) {
   const stop = /STOP_(\\w+)/.exec(text);
   if (stop) { chunk(sessionId, "partial", "step-1"); return send({ id, result: { stopReason: stop[1], usage } }); }
+  if (text.includes("DENIED_EMPTY")) {
+    const update = (sessionUpdate) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate } } });
+    update("agent_thought_chunk");
+    update("tool_call");
+    update("tool_call_update");
+    const answer = await ask("session/request_permission", { sessionId, options: [{ kind: "reject_once", optionId: "deny" }] });
+    if (answer.outcome.optionId !== "deny") process.exit(1);
+    update("tool_call_update");
+    return send({ id, result: { stopReason: "end_turn", usage } });
+  }
+  if (text.includes("AUTH_EMPTY")) {
+    process.stderr.write("Authentication required for private@example.org");
+    return send({ id, result: { stopReason: "refusal" } });
+  }
+  if (text.includes("QUOTA_EMPTY")) {
+    process.stderr.write("Individual quota reached. private@example.org");
+    return send({ id, result: { stopReason: "end_turn" } });
+  }
   if (text.includes("EMPTY")) return send({ id, result: { stopReason: "end_turn", usage } });
   if (text.includes("DIE")) { chunk(sessionId, "half an answer", "step-1"); process.exit(3); }
   if (text.includes("MULTI")) {
@@ -611,7 +629,7 @@ test("an end_turn with no text is an empty response, and the run still cleans up
   const before = liveStateHomes().length;
   const { value, lines } = await withScriptedAgy({}, () => runner.run("EMPTY", { timeoutMs: 30_000 }));
   assert.ok(value instanceof Error);
-  assert.equal(value.message, "gemini returned an empty response");
+  assert.match(value.message, /empty response.*stopReason=end_turn.*thought=false.*tool=false/);
   assert.ok(lines.some((line) => line.method === "session/close"), "the session was closed");
   assert.equal(liveStateHomes().length, before, "the run's state home is deleted");
 });
@@ -900,4 +918,31 @@ test("the SDK transport refuses a grant and a resume like the headless one", asy
     await assert.rejects(runner.run("x", { reviewConversation: { resume: SESSION_ID } }), /cannot resume/);
   });
   assert.equal(fake.auths.length, 0);
+});
+
+test("one-shot agy diagnoses a denied tool turn without leaking content", async () => {
+  const prompt = "DENIED_EMPTY PRIVATE DATA 🔒";
+  const { value } = await withScriptedAgy({}, () => runner.run(prompt, { timeoutMs: 30_000 }));
+  assert.ok(value instanceof Error);
+  assert.match(value.message, /denied tool request/);
+  assert.match(value.message, /stopReason=end_turn.*thought=true.*tool=true/);
+  assert.ok(value.message.includes(`promptBytes=${Buffer.byteLength(prompt)}`));
+  assert.match(value.message, /model=gemini-4-neon-high.*effort=high/);
+  assert.doesNotMatch(value.message, /PRIVATE|DENIED_EMPTY/);
+});
+
+test("one-shot agy reports quota evidence on stderr without echoing account details", async () => {
+  const { value } = await withScriptedAgy({}, () => runner.run("QUOTA_EMPTY", { timeoutMs: 30_000 }));
+  assert.ok(value instanceof ProviderFailure);
+  assert.equal(value.kind, "token_exhausted");
+  assert.match(value.message, /quota reached/);
+  assert.doesNotMatch(value.message, /private|example|QUOTA_EMPTY/);
+});
+
+test("one-shot agy names a sign-in refusal without echoing stderr", async () => {
+  const { value } = await withScriptedAgy({}, () => runner.run("AUTH_EMPTY", { timeoutMs: 30_000 }));
+  assert.ok(value instanceof ProviderFailure);
+  assert.equal(value.kind, "authentication");
+  assert.match(value.message, /Antigravity: Sign in again/);
+  assert.doesNotMatch(value.message, /private|example|AUTH_EMPTY/);
 });

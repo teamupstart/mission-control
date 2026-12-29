@@ -52,7 +52,7 @@ While [Worktree evidence cleanup](feature-flags.md#worktree-evidence-cleanup)
 - The **Removed worktrees** row's Reclaimable column counts the restorable checkouts and the
   ignored-file copies, and says when the next one is purged. In Dry run it says how many are due
   instead. Copies that still need the
-  [legacy approval](worktrees-and-checks.md#expiry-and-legacy-backlog-drain) are counted as awaiting
+  [legacy approval](worktrees-and-checks.md#when-kept-ignored-files-expire) are counted as awaiting
   approval and never shown as a scheduled purge. It reads "None scheduled" when nothing will be
   purged. **Open** goes to the list in **Settings > Worktrees**, where copies are reviewed and
   checkouts restored.
@@ -74,6 +74,12 @@ repository, and "Not fully listed" instead of either when a worktrees folder cou
 end, so leftovers it holds may be missing. Its **Open** button goes to **Settings > Worktrees > Leftover checkouts**. Storage
 removes nothing there itself: the leftovers are previewed and removed in Settings > Worktrees, as
 the pool-cache [Cleanup](#cleanup) hands its removals to the Worktrees dialog.
+
+Ignored files kept from removed worktrees, in `worktree-ignored-evidence/`, and the worktrees that
+can still be restored, in `worktree-holding/`, are counted under **Everything else**. Storage does
+not clean them. Automatic worktree cleanup purges both after its holding period, the ignored files
+only while [Worktree evidence cleanup](worktrees-and-checks.md#when-kept-ignored-files-expire)
+is on.
 
 The speech model voice addressing downloads lives in `voice/models/`, about 542 MiB for the
 current model, and is counted under **Everything else**. It is removed only by the model manager,

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, ChevronDown } from "lucide-react";
 import type { FleetCost, AccountRateLimitWindow, Session } from "@shared/types.ts";
-import { FIVE_HOUR_MS, SEVEN_DAY_MS, costPerPrToday, projectRunway } from "@shared/cost.ts";
+import { FIVE_HOUR_MS, PER_MERGED_PR_TIP, SEVEN_DAY_MS, perPrFigure, projectRunway } from "@shared/cost.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { isBackgroundSpendRole, spendRoleLabel, type AutomationRoleCost } from "@shared/llm-spend.ts";
 import { costChipText } from "../lib/session-text.ts";
@@ -76,9 +76,17 @@ export function fleetCostHasContent(fleet: FleetCost | null): boolean {
     // chip must not be missing. Without this clause the one figure that had moved would
     // be the one nobody could see.
     automationHasContent(fleet) ||
+    // The week's figure is there on a morning that has spent nothing yet.
+    mergedPrText(fleet) !== null ||
     !!limits?.fiveHour || !!limits?.sevenDay ||
     !!fleet.lastKnownRateLimits?.fiveHour || !!fleet.lastKnownRateLimits?.sevenDay ||
     !!fleet.rateLimitSources?.some((s) => s.windows.length);
+}
+
+/** The cost dashboard's figure as it is written, or null while it is off or has none. */
+function mergedPrText(fleet: FleetCost): string | null {
+  const { basis, text } = perPrFigure(fleet);
+  return basis === "merged" ? text : null;
 }
 
 /** Whether the loops have anything to report today. One predicate, three readers. */
@@ -394,10 +402,10 @@ function SpendStats({ fleet }: { fleet: FleetCost }): React.JSX.Element | null {
     fleet.estimatedCostToday !== null && fleet.estimatedCostToday <= 0 &&
     fleet.estimatedBurnPerHour !== null && fleet.estimatedBurnPerHour <= 0 &&
     fleet.tokensToday <= 0 &&
-    !automationHasContent(fleet)
+    !automationHasContent(fleet) && mergedPrText(fleet) === null
   ) return null;
   const estimated = fleet.estimatedCostToday;
-  const perPr = costPerPrToday(fleet);
+  const perPr = perPrFigure(fleet);
   return (
     <div className="spend-rows">
       {estimated !== null && estimated > 0 && (
@@ -440,14 +448,17 @@ function SpendStats({ fleet }: { fleet: FleetCost }): React.JSX.Element | null {
           tip={`${fleet.tokensToday.toLocaleString("en-US")} tokens since midnight - input, output and cache, every tier summed.`}
         />
       )}
-      {/* Divided by `costPerPrToday` rather than here, because the Ship log's KPI prints
+      {/* Chosen by `perPrFigure` rather than here, because the Ship log's KPI prints
           the same figure and the two must not disagree about when it can be printed at
           all - the refusals (unpriced usage, a day with no adoptions) are the interesting
           half of that fold. */}
-      {perPr !== null && (
+      {perPr.basis === "merged" && perPr.text !== null && (
+        <SpendRow k="Per merged PR, 7 days" v={perPr.text} sub={`· ${perPr.prs} merged`} cost tip={PER_MERGED_PR_TIP} />
+      )}
+      {perPr.basis === "today" && perPr.text !== null && (
         <SpendRow
           k="Per shipped PR"
-          v={`≈${fmtUsd(perPr)}`}
+          v={perPr.text}
           sub={`· ${fleet.prsToday} today`}
           cost
           tip={

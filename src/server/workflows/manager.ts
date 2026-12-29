@@ -308,7 +308,7 @@ import {
   type SessionActionRepositoryFacts,
   type SessionActionCaptureFacts,
 } from "./session-action-adapters.ts";
-import { FULL_SHA, capturedHead, matchesCapturedHead, resolveCapturedCommit, resolveCommitTree } from "./commit-id.ts";
+import { FULL_SHA, InvalidCapturedCommit, capturedHead, matchesCapturedHead, resolveCapturedCommit, resolveCommitTree } from "./commit-id.ts";
 import { captureWorktreeTree } from "../git/worktree-tree.ts";
 import { deliveredCiAction, duplicatePublicationProof } from "./duplicate-publication.ts";
 import { acceptedInspectorRepair, inspectorRepairTriggerKey, type AcceptedInspectorRepair } from "./inspector-repair-proof.ts";
@@ -337,6 +337,7 @@ import {
 } from "./store.ts";
 import { storableRunIntent, workflowJson } from "./store.ts";
 import {
+  REVIEW_REQUIRED,
   canGrantRepairBudget,
   infrastructureRecoveryAvailable,
   inspectorRecoveryCanRecheck,
@@ -360,6 +361,7 @@ import { findingFingerprintAudit } from "./finding-audit.ts";
 import { repeatOffenders } from "./repeat-offender.ts";
 import {
   getInspectorPr,
+  updateInspectorPr,
   getInspectorPrForTarget,
   getQueueRow,
   loadInspectorComments,
@@ -379,7 +381,7 @@ import {
 import { liveInspectorGrants, localInspectorDenial } from "./local-inspector.ts";
 import { getInspectorConfig } from "../inspector/config.ts";
 import { type MergedCiWitness, parsePrUrl, readInspectorBranchActivity, recheckInspectorRecoveryTip } from "../inspector/github.ts";
-import { inspectorPosture } from "@shared/inspector.ts";
+import { inspectorPosture, inspectorRetryTarget } from "@shared/inspector.ts";
 import { resolveWorkflowRetention, WORKFLOW_RETENTION_INTERVAL_MS } from "./retention.ts";
 import { matchPastJudgeSpend } from "./past-judge-spend.ts";
 import { RepositoryCaptureSpaceError, WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
@@ -3935,6 +3937,13 @@ export class WorkflowManager {
     return { ok: true, value: updated };
   }
 
+  /** A refusal is an audit event, never a receipt authorizing a stale recovery request. */
+  refuseStaleDeliveryRetry(runId: string, rejectedRequestId: string, message: string, now = Date.now()): WorkflowRuntimeRefusal {
+    this.store.appendEvent(runId, "delivery_retry_refused", { rejectedRequestId, reason: message, writeAttempted: false }, now);
+    this.publishRun(runId);
+    return { ok: false, reason: "invalid_delivery_state", message };
+  }
+
   retry(
     runId: string,
     input: RetryWorkflowRun,
@@ -3991,10 +4000,11 @@ export class WorkflowManager {
       }
       return { ok: true, value: { run: this.store.getRun(run.id) ?? run, submission } };
     }
-    // A refused action packet is sent again in place: nothing was typed, so one more send
-    // cannot deliver it twice, and no round is spent. See `recoverableRefusedSessionAction`.
-    const refused = this.store.recoverableRefusedSessionAction(run);
+    const refused = this.store.refusedSessionAction(run);
     if (refused && (!input.nodeAttemptId || input.nodeAttemptId === refused.attempt.id)) {
+      if (refused.delivery.freshReviewCause) {
+        return this.refusePacketRetry(refused.delivery, input.requestId, now);
+      }
       if (!this.redeliverRefusedSessionAction(run.id, refused.delivery.id, input.requestId, now)) {
         return {
           ok: false,
@@ -5166,6 +5176,7 @@ export class WorkflowManager {
     runId: string,
     requestId: string,
     now = Date.now(),
+    retry?: { retryHead: string; retryAt: number },
   ): WorkflowRuntimeMutation<WorkflowRun> {
     const run = this.store.getRun(runId);
     if (!run || !this.gateState(run)) {
@@ -5197,9 +5208,19 @@ export class WorkflowManager {
         message: "This GitHub Inspector gate is not waiting in a state a recheck can advance",
       };
     }
-    this.store.appendEvent(run.id, "inspector_recheck_requested", { requestId }, now);
-    this.scheduleGateEvaluation(run.id, null, { refreshPreparedFeedback });
     const gate = this.gateState(run);
+    if (retry) {
+      // Only the failed attempt the operator saw. A normal recheck remains read-only.
+      const pr = gate?.prKey ? getInspectorPr(gate.prKey) : null;
+      const target = inspectorRetryTarget(pr, gate?.targetHeadSha ?? null);
+      if (!pr || run.currentPhase !== "inspector_review_backoff" || run.status !== "waiting_for_inspector"
+          || target?.retryHead !== retry.retryHead || target.retryAt !== retry.retryAt) {
+        return { ok: false, reason: "run_not_waiting", message: "This Inspector attempt changed. Refresh the run." };
+      }
+      updateInspectorPr(pr.key, { nextAttemptAt: null }, now);
+    }
+    this.store.appendEvent(run.id, "inspector_recheck_requested", { requestId, ...retry }, now);
+    this.scheduleGateEvaluation(run.id, null, { refreshPreparedFeedback });
     const grant = gate?.grantObservation;
     // A wait on a retired row is the same dead end as the closed block: only a read of GitHub
     // can say whether the pull request is open again. The evaluation scheduled above holds it
@@ -5438,6 +5459,12 @@ export class WorkflowManager {
     );
   }
 
+  private refusePacketRetry(delivery: WorkflowDelivery, requestId: string, now: number): WorkflowRuntimeRefusal {
+    const message = this.store.runSummary(delivery.runId)?.recovery?.retryRefusal
+      ?? "This packet cannot be sent again from here. Resubmit for a fresh review.";
+    return this.refuseStaleDeliveryRetry(delivery.runId, requestId, message, now);
+  }
+
   async retryDelivery(
     deliveryId: string,
     input: RetryWorkflowDelivery,
@@ -5470,6 +5497,7 @@ export class WorkflowManager {
         current: delivery,
       };
     }
+    if (delivery.freshReviewCause) return this.refusePacketRetry(delivery, input.requestId, now);
     // Refused before anything is recorded, so the same request can be retried after the restart.
     if (this.stopping) {
       return {
@@ -11037,7 +11065,7 @@ export class WorkflowManager {
       ? this.store.getAttempt(delivery.nodeAttemptId) : null;
     if (delivery.kind === "pull_request_draft_capture_repair" || delivery.kind === "pull_request_draft_preflight"
       || hasObsoletePublicationInstructions(delivery.payload, attempt?.sessionAction?.promptMarkdown)) {
-      return "Obsolete PR writing instructions. Start a fresh review.";
+      return REVIEW_REQUIRED.obsolete;
     }
     if (delivery.kind === "evidence_capture_repair") {
       const latest = this.store.latestSubmission(run.id);
@@ -11246,22 +11274,34 @@ export class WorkflowManager {
       const session = this.registry.getSession(delivery.sessionId);
       const checkout = session && binding && workflowCheckoutPath(binding, session);
       if (!snapshot || !checkout) {
-        initialBlock = "The reviewed checkout could not be verified. Submit a fresh review before publishing.";
+        initialBlock = REVIEW_REQUIRED.unverified;
       } else {
+        let lookupFailed = false;
+        const failedLookup = (error: unknown) => {
+          lookupFailed = !(error instanceof InvalidCapturedCommit);
+          return null;
+        };
         const head = snapshot.headOid === undefined && snapshot.headSha
-          ? await (this.options.resolveCommit ?? resolveCapturedCommit)(checkout, snapshot.headSha).catch(() => null)
+          ? await (this.options.resolveCommit ?? resolveCapturedCommit)(checkout, snapshot.headSha).catch(failedLookup)
           : snapshot.headOid;
         // A legacy clean review may have recorded only a commit. Resolve its tree
         // from Git, never from whatever files are in the checkout now.
         const tree = snapshot.contentTreeOid ?? (head && snapshot.headOid === undefined
           && snapshot.workingTreeStatusDigest === workingTreeStatusDigest([])
-          ? await (this.options.resolveCommitTree ?? resolveCommitTree)(checkout, head).catch(() => null) : null);
+          ? await (this.options.resolveCommitTree ?? resolveCommitTree)(checkout, head).catch(failedLookup) : null);
         const current = await (this.options.readPublishedCheckout ?? captureWorktreeTree)(checkout).catch(() => null);
         const still = this.store.getDelivery(delivery.id);
         if (!still || still.state !== delivery.state || this.stopping || this.store.currentRoundReattachment(delivery.runId)) return;
         initialBlock = this.deliveryBlock(still);
         if (!initialBlock && (!current || !head || current.headOid !== head || current.treeOid !== tree)) {
-          initialBlock = "The checkout changed after review. Submit a fresh review before publishing.";
+          // A confirmed mismatch still wins if the other legacy lookup failed.
+          if (current && ((head && current.headOid !== head) || (tree && current.treeOid !== tree))) {
+            initialBlock = REVIEW_REQUIRED.checkoutChanged;
+          } else if (lookupFailed || (!current && head && tree)) {
+            initialBlock = "The checkout could not be read. Retry when it is available.";
+          } else {
+            initialBlock = REVIEW_REQUIRED.unverified;
+          }
         }
       }
     }

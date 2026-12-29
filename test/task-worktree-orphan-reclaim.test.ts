@@ -32,7 +32,7 @@ const { WorktreeHolding } = await import("../src/server/worktrees/holding.ts");
 const { tmuxMultiplexer } = await import("../src/server/terminal/tmux.ts");
 const { herdrMultiplexer } = await import("../src/server/terminal/herdr.ts");
 const {
-  classifyTaskCheckout, orphanedCheckoutFingerprint, proveOrphanedContent, regenerableIgnoredPath, removeOrphanedTaskCheckout,
+  classifyTaskCheckout, orphanedCheckoutFingerprint, proveOrphanedContent, isRegenerableIgnoredPath, regenerableIgnoredDirectory, removeOrphanedTaskCheckout,
 } = await import("../src/server/worktrees/orphaned-task-checkout.ts");
 const {
   createDaemonRetentionObserver, backgroundWorktreeRetentionStatus, RETENTION_WINDOW_MS: WEEK,
@@ -477,13 +477,17 @@ test("the disposable census names a dangling link without authorizing anything",
 });
 
 test("only regenerable ignored directories are tolerated", () => {
-  for (const path of ["node_modules/", "packages/app/node_modules/", "dist/", "dist/app.js", ".build/",
-    "native/voice-listener/.build/", "native/voice-listener/.build/debug/app", "test-results/",
-    ".evidence/", ".pipeline/", ".tmp/", ".tmp-build/", "web/.tmpcache/file"]) {
-    assert.equal(regenerableIgnoredPath(path), true, path);
+  for (const path of ["node_modules/", "packages/app/node_modules/", "dist/", "dist/app.js", "test-results/",
+    ".build/", "native/listener/.build/", ".evidence/", ".pipeline/", ".tmp/", ".tmp-build/", "web/.tmpcache/file"]) {
+    assert.equal(isRegenerableIgnoredPath(path), true, path);
   }
-  for (const path of [".env", "dist", ".build", "secrets/.env", "notes.local.md", "distribution/x", "my-node_modules/"]) {
-    assert.equal(regenerableIgnoredPath(path), false, path);
+  for (const path of [".env", "dist", "secrets/.env", "notes.local.md", "distribution/x", "my-node_modules/", ".build", "build/"]) {
+    assert.equal(isRegenerableIgnoredPath(path), false, path);
+  }
+  // The nearest one on the path, so a dependency folder inside a tracked `dist` is judged by itself.
+  for (const [path, directory] of [["node_modules/", "node_modules"], ["dist/node_modules/", "dist/node_modules"],
+    ["packages/a/dist/app.js", "packages/a/dist"], ["dist/node_modules", "dist"], ["src/dist", null]] as const) {
+    assert.equal(regenerableIgnoredDirectory(path), directory, path);
   }
 });
 

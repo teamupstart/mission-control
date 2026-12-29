@@ -7030,6 +7030,7 @@ const PromptedRecoveryIdentitySchema = z.object({
   decisionGeneration: z.number().int().min(1).nullable(),
   decisionOutcome: z.enum(PROMPTED_COMPLETION_OUTCOMES).nullable(),
   reason: z.enum(PROMPTED_RECOVERY_REASONS),
+  postPr: z.object({ url: z.string().min(1).max(4096), fingerprint: z.string().regex(/^[0-9a-f]{40}$/) }).optional(),
   attempt: z.number().int().min(1).max(PROMPTED_RECOVERY_ATTEMPT_MAX),
   marker: z.string().min(1).max(200),
 });
@@ -7044,7 +7045,11 @@ export const PromptedRecoveryStateSchema = PromptedRecoveryIdentitySchema.extend
   (state) => (state.decisionGeneration === null) === (state.decisionOutcome === null),
   { message: "Recovery decision generation and outcome must be present together" },
 ).refine(
-  (state) => state.attempt === 4
+  (state) => state.postPr
+    ? state.reason === "held_gaps" && state.decisionOutcome === "held"
+      && state.decisionGeneration === state.generation && state.attempt === 1
+      && state.lastDelivery !== "escalated" && state.nextEligibleAt === null
+    : state.attempt === 4
     ? state.lastDelivery === "escalated" && state.nextEligibleAt === null
     : state.lastDelivery !== "escalated" && state.nextEligibleAt !== null,
   { message: "Recovery escalation state contradicts its attempt" },
@@ -7140,6 +7145,8 @@ const GoalAmendmentEditSchema = z.object({
   replacement: z.string().min(1).max(4000),
 }).strict();
 export const InjectPromptSchema = z.object({
+  /** Recheck the claimed PR and live owners at the transport boundary. */
+  postPrHoldMarker: z.string().min(1).max(200).optional(),
   proposeGoalAmendment: GoalAmendmentEditSchema.optional(),
   /** A one-send choice. Omit to check the command in the delivered words, false to suppress it. */
   answerAloud: z.boolean().optional(),
@@ -8965,7 +8972,10 @@ export const RecoverStaleInspectorGrantSchema = z.object({
 export type RecoverStaleInspectorGrant = z.infer<typeof RecoverStaleInspectorGrantSchema>;
 export const RecheckWorkflowInspectorSchema = WorkflowRunActionSchema.extend({
   recoverStaleGrant: RecoverStaleInspectorGrantSchema.optional(),
-});
+  retryHead: z.string().min(1).max(100).optional(),
+  retryAt: z.number().int().positive().optional(),
+}).refine(data => (data.retryHead === undefined) === (data.retryAt === undefined)
+  && !(data.retryHead && data.recoverStaleGrant), "A retry needs a head and a deadline and cannot also recover a grant.");
 
 export const RestartFullWorkflowSchema = WorkflowRunActionSchema.extend({
   confirmation: z.string().max(200).optional(),

@@ -1565,12 +1565,13 @@ export class ForemanClient implements ForemanActions {
     text: string,
     codeRabbit?: import("@shared/code-rabbit.ts").CodeRabbitFollowup,
     stack?: import("@shared/stacking.ts").StackPromptRequest,
+    postPrHoldMarker?: string,
   ): Promise<void> {
     let res: Response;
     try {
       // `origin` is what lets the conversation log say who typed this. Every inject from
       // this client is Foreman's: the human's own replies go through the dashboard.
-      res = await send("POST", `/api/sessions/${enc(id)}/inject`, { text, origin: "foreman", codeRabbit, stack });
+      res = await send("POST", `/api/sessions/${enc(id)}/inject`, { text, origin: "foreman", codeRabbit, stack, postPrHoldMarker });
     } catch (err) {
       throw new InjectError(`inject ${id} -> ${String(err)}`, true);
     }
@@ -1699,14 +1700,17 @@ export class ForemanClient implements ForemanActions {
     if (!res.ok) throw new Error(`consumePromptedGeneration ${sessionId} -> ${res.status}`);
   }
 
-  /** Claim one exact daemon-revalidated pre-PR recovery attempt before injection. */
+  /** Claim one exact daemon-revalidated recovery attempt before injection. */
   async claimShipRecovery(sessionId: string, claim: PromptedRecoveryClaim): Promise<SessionQueue> {
     const res = await send(
       "POST",
       `/api/sessions/${enc(sessionId)}/queue/ship-recovery/claim`,
       claim,
     );
-    if (!res.ok) throw new Error(`claimShipRecovery ${sessionId} -> ${res.status}`);
+    if (!res.ok) {
+      const body = await res.json().catch(() => null) as { error?: string } | null;
+      throw new Error(`claimShipRecovery ${sessionId} -> ${res.status} ${body?.error ?? ""}`);
+    }
     return (await res.json()) as SessionQueue;
   }
 

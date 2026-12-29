@@ -54949,6 +54949,49 @@ div.cost-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
 .cost-filter-values .cost-check { padding: 5px 6px; border-radius: var(--radius-sm); overflow-wrap: anywhere; }
 .cost-filter-values .cost-check:hover { background: var(--surface-hover); }
 
+.cost-insights {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cost-insight {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 13px 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.cost-insight:hover { background: var(--surface-hover); }
+.cost-insight h4 { margin: 0; font-size: 13px; font-weight: 600; line-height: 1.4; }
+.cost-insight h4 button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+/* The whole card is the button's target, and its one name is the finding. */
+.cost-insight h4 button::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.cost-insight h4 button[aria-disabled="true"] { cursor: default; }
+.cost-insight h4 button:focus-visible { outline: none; }
+.cost-insight:focus-within:has(button:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.cost-insight dl { display: grid; gap: 6px; margin: 0; font-size: 12px; }
+.cost-insight dl > div { display: flex; justify-content: space-between; gap: 12px; }
+.cost-insight dt { min-width: 0; overflow-wrap: anywhere; }
+.cost-insight dt small { display: block; font-size: 11px; color: var(--dim); }
+.cost-insight dd { flex: none; margin: 0; font-weight: 500; font-variant-numeric: tabular-nums; }
+.cost-insight > p { margin: auto 0 0; font-size: 11px; line-height: 1.45; color: var(--dim); }
+
 .cost-headline { display: grid; grid-template-columns: minmax(230px, 280px) minmax(0, 1fr); gap: 20px 40px; align-items: start; }
 .cost-hero { display: grid; gap: 14px; }
 .cost-hero > p { margin: 0; }

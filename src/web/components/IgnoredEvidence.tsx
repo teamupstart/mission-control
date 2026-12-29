@@ -27,8 +27,10 @@ const dryRunName = (layout: Props["layout"]) => (layout === "split" ? "Preview o
 /** When the next copy goes, in terms of what has to happen first. */
 function nextPurge(summary: IgnoredEvidenceSummary, mode: AutomaticCleanupMode, layout: Props["layout"], now: number): string {
   if (mode === "off") return "Automatic cleanup is off, so none is scheduled for deletion.";
-  if (summary.nextPurgeAt === null) return "None is scheduled for deletion.";
-  if (summary.nextPurgeAt > now) return `The next is due ${untilTime(summary.nextPurgeAt, now)}.`;
+  // `nextPurgeAt` is the next end date still ahead, so what is already due is said first.
+  if (summary.dueCount === 0) {
+    return summary.nextPurgeAt === null ? "None is scheduled for deletion." : `The next is due ${untilTime(summary.nextPurgeAt, now)}.`;
+  }
   if (mode === "dry-run") return `${copies(summary.dueCount)} due now. ${dryRunName(layout)} deletes nothing.`;
   if (!summary.legacyPendingApproval) return `${copies(summary.dueCount)} due now and deleted at the next sweep.`;
   const going = summary.dueCount - summary.legacyDueCount;
@@ -52,9 +54,11 @@ function IgnoredEvidenceSection({ summary, view, layout, pending, act, refresh, 
   const split = layout === "split";
   const hint = split ? "wtv-note" : "settings-hint";
   const heading = "Ignored files from removed worktrees";
+  // The daemon sizes copies after it lists them, and sends the list again once it has.
+  const sizing = summary.dueEntries.some((entry) => entry.bytes === null);
   const status = (
     <p className={hint} role="status">
-      <strong>{copies(summary.totalCount)}</strong> kept ({formatBytes(summary.totalBytes)}).{" "}
+      <strong>{copies(summary.totalCount)}</strong> kept ({sizing && "at least "}{formatBytes(summary.totalBytes)}).{" "}
       {summary.protectedCount > 0 && <>{summary.protectedCount} protected while the worktree can still be restored. </>}
       {summary.totalCount > 0 && nextPurge(summary, view.mode, layout, now)}
     </p>

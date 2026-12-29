@@ -104,7 +104,10 @@ export const SweepSummarySchema = z
     mode: z.enum(["on", "dry-run"]),
     /** What was returned, removed or moved to the holding area, by class. In Dry run, what would have been. */
     reclaimed: classTally(),
-    /** Held leftovers purged this sweep: the bytes the holding area gave back. */
+    /**
+     * What was purged this sweep, and the bytes it gave back: held leftovers and, with
+     * `worktree-evidence-cleanup` on, expired copies of ignored files. In Dry run, what would be.
+     */
     purged: SweepTallySchema,
     skipped: z.array(SweepSkipSchema).max(64),
     quarantined: z.object({ total: Count, needsOperator: Count }).strict(),
@@ -507,35 +510,24 @@ export interface InboxWorktreeQuestionAccepted {
   state: WorktreeCleanupAttentionState;
 }
 
-/** Persisted acknowledgement for draining legacy (pre-manifest) ignored-evidence copies. */
-const EvidenceFingerprint = z.string().regex(/^[0-9a-f]{64}$/);
-export const AcknowledgeLegacyEvidenceRequestSchema = z
-  .object({
-    listingFingerprint: EvidenceFingerprint,
-  })
-  .strict();
-export type AcknowledgeLegacyEvidenceRequest = z.infer<typeof AcknowledgeLegacyEvidenceRequestSchema>;
+/** Persisted daemon state: a bounded run history, the last day's sweeps, the paths the operator restored, the digest of the last inbox notice, and what needs the operator now. */
+const ListingFingerprintSchema = z.string().regex(/^[0-9a-f]{64}$/);
 
-export const LegacyEvidenceDrainStateSchema = z
-  .object({
-    acknowledgedAt: When,
-    listingFingerprint: EvidenceFingerprint,
-  })
-  .strict();
-export type LegacyEvidenceDrainState = z.infer<typeof LegacyEvidenceDrainStateSchema>;
-
-/** Persisted daemon state: a bounded run history, the last day's sweeps, the paths the operator restored, the digest of the last inbox notice, the legacy ignored-evidence drain approval, and what needs the operator now. */
 export const SweepStateSchema = z
   .object({
     runs: z.array(SweepSummarySchema).max(64).default([]),
     recent: z.array(SweepRecordSchema).max(SWEEP_RECORD_LIMIT).default([]),
     restored: z.array(RestoredPathSchema).max(RESTORED_PATH_LIMIT).default([]),
     noticeDigest: z.string().max(128).nullable().default(null),
-    // Absent from state an older daemon wrote: defaults to unapproved so legacy copies never drain unreviewed.
-    legacyEvidenceDrain: LegacyEvidenceDrainStateSchema.nullable().default(null),
     // Absent from state an older daemon wrote, and damaged attention costs only itself: the
     // next sweep rebuilds it, and the run history beside it is kept.
     attention: WorktreeCleanupAttentionStateSchema.default(emptyWorktreeCleanupAttention).catch(emptyWorktreeCleanupAttention),
+    /**
+     * The operator's approval to purge the older copies of ignored files, for exactly the list
+     * they were shown. Damaged approval reads as none, which keeps every such copy.
+     */
+    legacyEvidenceDrain: z.object({ acknowledgedAt: When, listingFingerprint: ListingFingerprintSchema }).strict()
+      .nullable().default(null).catch(null),
   })
   .strict();
 export type SweepState = z.infer<typeof SweepStateSchema>;
@@ -570,52 +562,64 @@ export interface HeldPage {
   total: number;
 }
 
-/** The last 24 hours of sweeps, for Settings and for `worktrees.automaticCleanup.summary`. */
-export type SweepDay = {
-  sweeps: number;
-  reclaimed: SweepTally;
-  purged: SweepTally;
-};
-
-/** Ignored-evidence entries per page: the view carries the first page, and `GET .../ignored-evidence?offset=` the rest. */
+/** Due copies of ignored files per page: the view carries the first page, the route the rest. */
 export const IGNORED_EVIDENCE_PAGE_SIZE = 50;
 
-/** One due ignored-evidence batch, ready for dry-run inspection or expiry. */
+/** One copy of a removed worktree's ignored files whose hold has passed. */
 export interface IgnoredEvidenceDueEntry {
+  /** `<checkoutName>/<batchName>`, unique in `worktree-ignored-evidence`. */
   id: string;
   checkoutName: string;
   batchName: string;
   createdAt: number;
   purgeAt: number;
+  /** Null until it has been measured, or when it could not be. */
   bytes: number | null;
+  /** Kept with no manifest, so it is purged only once the operator approves the listing. */
   legacy: boolean;
+  /** Its purge started and stopped part-way. The next sweep in On finishes it. */
   interruptedPurge?: boolean;
 }
 
-/** One page of due ignored-evidence batches, oldest `purgeAt` first. */
+/** One page of the due copies, earliest end date first. */
 export interface IgnoredEvidencePage {
   items: IgnoredEvidenceDueEntry[];
   offset: number;
   total: number;
   legacyDueCount: number;
   legacyPendingApproval: boolean;
+  /** Names the exact due legacy copies. The approval sends it back. Null when there are none. */
   listingFingerprint: string | null;
 }
 
-/** Summary of `worktree-ignored-evidence` attached to `AutomaticCleanupView` when both cleanup flags are on. */
+/** The kept copies of ignored files, and what the sweep would purge. Sizes sum what is measured. */
 export interface IgnoredEvidenceSummary {
   totalCount: number;
   totalBytes: number;
+  /** The earliest end date still ahead. Null when nothing is waiting for one. */
   nextPurgeAt: number | null;
+  /** Copies kept past their hold, or not, because their worktree can still be restored. */
   protectedCount: number;
   dueCount: number;
   dueBytes: number;
   legacyDueCount: number;
   legacyPendingApproval: boolean;
   listingFingerprint: string | null;
-  /** The first `IGNORED_EVIDENCE_PAGE_SIZE` due entries; `dueCount` reports the full total. */
+  /** Links, files and unreadable manifests the sweep does not recognise and never removes. */
+  unrecognizedCount: number;
+  /** The first `IGNORED_EVIDENCE_PAGE_SIZE` due copies; `dueCount` says how many there are. */
   dueEntries: IgnoredEvidenceDueEntry[];
 }
+
+/** `POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence`. */
+export const AcknowledgeLegacyEvidenceRequestSchema = z.object({ listingFingerprint: ListingFingerprintSchema }).strict();
+
+/** The last 24 hours of sweeps, for Settings and for `worktrees.automaticCleanup.summary`. */
+export type SweepDay = {
+  sweeps: number;
+  reclaimed: SweepTally;
+  purged: SweepTally;
+};
 
 export interface AutomaticCleanupView {
   mode: AutomaticCleanupMode;
@@ -627,7 +631,7 @@ export interface AutomaticCleanupView {
   /** The newest `HELD_PAGE_SIZE` held entries; `heldTotal.count` says how many there are in all. */
   held: HeldCheckoutView[];
   heldTotal: SweepTally;
-  /** Present only when both `automatic-worktree-cleanup` and `worktree-evidence-cleanup` are on. */
+  /** Present only while `worktree-evidence-cleanup` is on. */
   ignoredEvidence?: IgnoredEvidenceSummary;
 }
 

@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 
-import { FULL_SHA, resolveCapturedCommit, resolveCommitTree } from "../src/server/workflows/commit-id.ts";
+import { FULL_SHA, InvalidCapturedCommit, resolveCapturedCommit, resolveCommitTree } from "../src/server/workflows/commit-id.ts";
 import { tempDir } from "./temp-root.mjs";
 
 /**
@@ -62,6 +62,13 @@ test("a commit tree resolves as content identity rather than commit identity", a
 
 test("an abbreviation resolves to the one commit it names", async () => {
   assert.equal(await resolveCapturedCommit(sha1.repo, sha1.head.slice(0, 8)), sha1.head);
+});
+
+test("a failed Git lookup is distinct from a successful search with no matching commit", async () => {
+  const prefix = sha1.head.slice(0, 8);
+  await assert.rejects(resolveCapturedCommit(join(home, "unavailable"), prefix),
+    error => error instanceof Error && !(error instanceof InvalidCapturedCommit));
+  await assert.rejects(resolveCapturedCommit(sha1.repo, "0".repeat(39)), InvalidCapturedCommit);
 });
 
 test("a 64-hex id in a SHA-1 repository is REFUSED, never short-circuited", async () => {

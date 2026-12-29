@@ -17,7 +17,7 @@ import type {
   WorkflowRunDetail,
   WorkflowSubmission,
 } from "./workflow.ts";
-import { checkTakesSlot, disabledWorkflowMembers, sessionActionContinuationReachesOnlyEnd, wasWorkflowMemberDisabled, workflowRunIsOpen } from "./workflow.ts";
+import { checkTakesSlot, disabledWorkflowMembers, freshReviewNextStep, sessionActionContinuationReachesOnlyEnd, wasWorkflowMemberDisabled, workflowRunIsOpen } from "./workflow.ts";
 import {
   PersonaVerdictSchema,
   SessionActionAttemptStateSchema,
@@ -1202,6 +1202,8 @@ function stageLedgerFailure(
   outcome: WorkflowCheckOutcome | null,
   lifecycle: ReturnType<typeof decodeWorkflowRunLifecycle>["detail"],
   readers: LedgerReaders,
+  freshReviewCause?: string,
+  resubmitRefusal?: string | null,
 ): WorkflowLedgerFailure | null {
   const verdict = PersonaVerdictSchema.safeParse(attempt.verdict).data;
   const output = attemptOutput(attempt);
@@ -1227,11 +1229,12 @@ function stageLedgerFailure(
     : timeout || (infra && lifecycle.failure.transport === "timeout") ? "timeout"
     : commandBlock ? "command_action_required" : "execution_error";
   const reviewSummary = reviewFinding && outcome.slot === "coderabbit" ? outcome.review?.diagnostic : undefined;
-  const description = judgeFinding ? (reviewSummary ?? verdict?.summary ?? outcome?.note ?? "Changes requested.")
+  const description = freshReviewCause ?? (judgeFinding ? (reviewSummary ?? verdict?.summary ?? outcome?.note ?? "Changes requested.")
     : commandFailed ? outcome.exitCode === null ? outcome.note : `The command exited with status ${outcome.exitCode}.`
-    : attempt.error || (commandBlock ? lifecycle.block.error : "") || "The attempt could not finish.";
+    : attempt.error || (commandBlock ? lifecycle.block.error : "") || "The attempt could not finish.");
   const requestedChange = judgeFinding && verdict?.verdict === "fail" ? verdict.requestedChanges[0] : undefined;
-  const nextStep = requestedChange ? judgeBlock
+  const nextStep = freshReviewCause ? freshReviewNextStep(resubmitRefusal)
+    : requestedChange ? judgeBlock
     ? `${requestedChange.title}. This judge reached its repair limit.` : requestedChange.title
     : reviewFinding ? `Repair the blocking ${outcome.slot === "coderabbit" ? "CodeRabbit" : "Local Inspector"} findings.`
     : commandFailed ? "Inspect the command failure and repair the reported issue."
@@ -1291,7 +1294,12 @@ export function workflowStageLedger(detail: WorkflowRunDetail, readers: LedgerRe
     const output = attemptOutput(attempt ?? prior?.attempt);
     const { tone, disabled } = progress;
     const workingDirectory = typeof output?.workingSubpath === "string" ? readers.redact(output.workingSubpath) || "." : null;
-    const failure = attempt && !carried && !disabled ? stageLedgerFailure(attempt, outcome, lifecycle, readers) : null;
+    const freshReviewCause = attempt?.sessionAction && summary.recovery?.retryRefusal
+      ? detail.deliveries.find(delivery => delivery.nodeAttemptId === attempt.id && delivery.freshReviewCause)?.freshReviewCause
+      : undefined;
+    const failure = attempt && !carried && !disabled
+      ? stageLedgerFailure(attempt, outcome, lifecycle, readers, freshReviewCause, summary.recovery?.resubmit?.refusal)
+      : null;
     const codeRabbitError = slot === "coderabbit" && status.tone === "failed" && isRecordedCodeRabbitError(attempt);
     const words = failure && codeRabbitError && failure.reason !== "cleanup_unresolved" ? status.label
       : failure ? {

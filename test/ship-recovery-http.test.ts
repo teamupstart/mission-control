@@ -717,3 +717,80 @@ test("a plan binding switched to Manual while the claim reads the diff refuses t
     workflows.planPublicationContext = original;
   }
 });
+
+test("post-PR holds spend one durable claim per fingerprint and at most three per PR", async () => {
+  const { holdFingerprint } = await import("../src/server/foreman/ship-shepherd.ts");
+  const { sessionId, noteKey, taskId } = seed("-post-pr");
+  const live = () => registry.getSession(sessionId)!;
+  const post = (path: string, body: unknown) => app.request(`/api/sessions/${sessionId}/${path}`, {
+    method: "POST", headers, body: JSON.stringify(body),
+  });
+  const claim = (body: unknown) => post("queue/ship-recovery/claim", body);
+  const hold = (id: string, number = 7) => {
+    const url = `https://github.com/o/r/pull/${number}`;
+    const session = live();
+    Object.assign(session, { prState: "open", prNumber: number, prUrl: url });
+    markWorkCycleActive(noteKey, Date.now());
+    completeWorkCycle(noteKey, Date.now(), Date.now());
+    session.workCycle = workCycleFor(noteKey)!;
+    const generation = session.workCycle.generation;
+    const episodeKey = "intent:1:1";
+    assert.ok(registry.consumePromptedGeneration(sessionId, {
+      logicalKey: noteKey, generation, ask: false, directHandoff: null,
+      expectedIntent: { objective: "Implement the requested fix", objectiveVersion: 1, promptRevision: 1, episodeKey },
+      decision: { outcome: "held", summary: `Review ${generation}`,
+        gaps: [{ id, path: "test/retry.ts", detail: `Fix ${id}`, strikes: generation }] },
+    }));
+    const decision = queues.get(sessionId)!.promptedDecision!;
+    assert.equal(decision.heldPrUrl, url);
+    const identity = {
+      taskId, logicalKey: noteKey, generation, episodeKey, decisionGeneration: generation,
+      decisionOutcome: "held" as const, reason: "held_gaps" as const, attempt: 1,
+      postPr: { url, fingerprint: holdFingerprint(decision) },
+    };
+    return { ...identity, marker: shipRecoveryMarker(identity), deliveryRoute: "immediate-held" as const, payloadSummary: "Fix tests" };
+  };
+  const first = hold("retry");
+  assert.equal((await claim({ ...first, deliveryRoute: "shepherd" })).status, 409);
+  const accepted = await claim(first);
+  assert.equal(accepted.status, 200, await accepted.clone().text());
+  assert.equal(queues.get(sessionId)?.promptedRecovery?.nextEligibleAt, null);
+  assert.equal((await claim(first)).status, 409, "unknown delivery stays spent");
+  const inject = () => post("inject", { origin: "foreman", text: "Fix tests", postPrHoldMarker: first.marker });
+  const runs = workflows.runs;
+  workflows.runs = () => [{ noteKey, sessionId, status: "running" } as ReturnType<typeof runs>[number]];
+  try {
+    assert.match(await (await inject()).text(), /active workflow/);
+  } finally {
+    workflows.runs = runs;
+  }
+  live().state = "working";
+  assert.match(await (await inject()).text(), /no longer idle/);
+  live().state = "idle";
+  live().prState = "closed";
+  assert.match(await (await inject()).text(), /closed/);
+  live().prState = "open";
+  assert.equal((await post("queue/ship-recovery/delivery", { ...first, delivery: "delivered" })).status, 200);
+  assert.equal((await inject()).status, 409, "a resolved claim cannot type again");
+  assert.equal((await claim(hold("flaky"))).status, 200);
+  const duplicate = await claim(hold("retry"));
+  assert.equal(duplicate.status, 409);
+  assert.match(await duplicate.text(), /duplicate held gaps/);
+  assert.equal((await claim(hold("coverage"))).status, 200);
+  const capped = await claim(hold("lint"));
+  assert.equal(capped.status, 409);
+  assert.match(await capped.text(), /limit reached/);
+  const next = hold("retry", 8);
+  assert.equal((await claim(next)).status, 200, "a different PR has its own budget");
+  assert.equal((await post("queue/ship-recovery/delivery", { ...next, delivery: "confirmed_undelivered" })).status, 200);
+  assert.equal(queues.get(sessionId)?.promptedRecovery?.nextEligibleAt, null);
+  assert.equal((await claim(next)).status, 409, "confirmed non-delivery cannot rearm a post-PR hold");
+  const { prHoldRefusal } = await import("../src/server/db.ts");
+  const { DatabaseSync } = await import("node:sqlite");
+  const reader = new DatabaseSync(join(home, "harness.db"), { readOnly: true });
+  try {
+    assert.match(prHoldRefusal(first, reader) ?? "", /duplicate/, "a separate connection sees the durable claim");
+  } finally {
+    reader.close();
+  }
+});

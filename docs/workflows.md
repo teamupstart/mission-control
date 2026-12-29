@@ -94,7 +94,7 @@ and `parameters` using the dashboard's existing request body schema:
 | `grant-rounds` | `runId` | `rounds`; with `headless-mode` on only the operator's pick runs it, see [Recovery from a session](#recovery-from-a-session) |
 | `cancel-and-publish` | `runId` | [Workflow attention](#workflow-attention-preview) must be on. Omit `publish` for the normal checkout check. Pass `false` only to detach without a PR. |
 | `cancel`, `prepare-pr` | `runId` | None |
-| `recheck-inspector` | `runId` | Optional `recoverStaleGrant` for [legacy grant recovery](#legacy-inspector-grant-recovery) |
+| `recheck-inspector` | `runId` | Optional `retryHead` and `retryAt` together for a failed review, or `recoverStaleGrant` for [legacy grant recovery](#legacy-inspector-grant-recovery) |
 | `retry` | `runId` | Optional `nodeAttemptId` |
 | `resubmit` | `runId` | Optional `resubmitUnchanged` and `evidence` |
 | `restart-full` | `runId` | `confirmation` when required by the server |
@@ -1044,9 +1044,16 @@ If the old session answers an in-flight delivery after reattachment, the deliver
 receipt. That answer cannot change the new review's state or restart the action.
 The daemon checks the reviewed head and tree again before sending a publication prompt.
 
-An instruction the session positively **refused** was never typed: its driver or pane turned the
-write away. The action blocks as `delivery_refused`, and a restart never sends it again on its
-own, because nobody re-authorized the write. The run's next move is **Send the action again**,
+If the checkout commit or tree changed after review, **Resubmit** starts a fresh review of the
+current checkout and spends one repair round. The run and its MCP recovery choices explain why.
+The same applies when a packet depends on an obsolete instruction, skill command or review.
+A **Retry** request for such a packet records `delivery_retry_refused` without sending it or
+spending a round. If no repair rounds remain, the run explains why Resubmit is unavailable.
+A temporary failure to read the checkout still blocks publication and allows **Retry**.
+Older refusals that reported a changed checkout require a fresh review.
+
+When a session's driver or pane **refused** an instruction, nothing was typed. The action blocks
+as `delivery_refused`, and a restart never sends it again on its own, because nobody re-authorized the write. The run's next move is **Send the action again**,
 offered through `retry`. The Deliveries tab's **Retry** does the same. Both re-arm the same packet,
 return the action to waiting and send the packet once, spending no repair round. They are offered
 on a Live binding, while it still names the session and conversation the packet was addressed
@@ -4325,6 +4332,11 @@ After the handoff turn settles, unchanged repository evidence advances the gate 
 observation without spending another Persona round. If PR preparation changed the head, the normal
 full resubmission requirement still applies. The durable adoption also preserves the workflow's
 Shipping veto across a daemon or SDK-session restart before the gate has pinned the PR key.
+For a failed review in backoff, **Retry now** sends the failed head and retry deadline
+(epoch milliseconds) to `recheck-inspector`. If the open PR still has that head and deadline,
+the next Inspector poll may retry it immediately. A stale click cannot clear a newer wait.
+The failure count and the requirement for a fresh verdict remain in force.
+
 **Recheck GitHub Inspector** only appears while the run is in a live gate wait that the
 evaluator can process. It reevaluates the current durable observation and remains waiting until
 GitHub Inspector's normal sweep has seen a new head. GitHub Inspector no longer sweeps a pull

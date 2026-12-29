@@ -96,7 +96,6 @@ function input(over: Partial<Parameters<typeof decideShipShepherd>[0]> = {}) {
     humanOwnsSession: false,
     workflowOwnsSession: false,
     workflowEvidenceEligible: false,
-    hasTaskOwnedOpenPr: false,
     planStartsWorkflowOnCompletion: false,
     diffHasChanges: false,
     featureEnabled: true,
@@ -292,7 +291,7 @@ test("all pre-PR owners and authority gates fail closed", () => {
     ["off", { featureEnabled: false }],
     ["human", { humanOwnsSession: true }],
     ["workflow", { workflowOwnsSession: true }],
-    ["pull request", { hasTaskOwnedOpenPr: true }],
+    ["pull request", { session: session({ prState: "open", prUrl: "https://github.com/o/r/pull/1" }) }],
     ["not live", { mayActLive: false }],
     ["queue", { queue: queue({ items: [{ id: "owned" } as SessionQueue["items"][number]] }) }],
     ["pending turn", { session: session({ pendingTurns: [{ id: "turn" } as Session["pendingTurns"][number]] }) }],
@@ -367,7 +366,7 @@ test("immediate held-gap delivery preserves every owner and authority gate", () 
     ["off", { featureEnabled: false }],
     ["human", { humanOwnsSession: true }],
     ["workflow", { workflowOwnsSession: true }],
-    ["pull request", { hasTaskOwnedOpenPr: true }],
+    ["unknown pull request", { session: session({ prState: "open", prUrl: null }) }],
     ["not live", { mayActLive: false }],
     ["pending turn", {
       session: session({
@@ -440,7 +439,7 @@ test("a task-owned pull request suppresses direct-handoff recovery across reposi
   const handoff = decision("direct_handoff");
   const out = decideShipShepherd(input({
     queue: queue({ promptedDecision: handoff }),
-    hasTaskOwnedOpenPr: true,
+    session: session({ prState: "open", prUrl: "https://github.com/o/r/pull/1" }),
   }));
   assert.deepEqual(out, { kind: "skip", why: "a task-owned pull request already exists" });
 });
@@ -1242,4 +1241,52 @@ test("a workflow-owned plan is sent the unstarted continuation under its own han
     assert.match(out.payload ?? "", /commit-and-push rule for artifacts phase tasks reference/);
     assert.doesNotMatch(out.payload ?? "", /Do not commit, push/);
   }
+});
+
+test("only the immediate, idle, unowned hold may relay on an open task PR", () => {
+  const held = queue({ promptedDecision: decision("held") });
+  const open = session({ prState: "open", prUrl: "https://github.com/o/r/pull/7", prNumber: 7 });
+  const current = input({ session: open, queue: held });
+  const relay = decideImmediateHeldGapDelivery(current);
+  const before = decideImmediateHeldGapDelivery(input({ queue: held }));
+  assert.equal(relay.kind, "recover");
+  assert.equal(before.kind, "recover");
+  assert.equal(relay.payload, before.payload);
+  assert.notEqual(relay.marker, before.marker);
+  assert.equal(decideShipShepherd(current).kind, "skip", "no delayed wakeup");
+  assert.equal(decideImmediateHeldGapDelivery({ ...current, workflowOwnsSession: true }).kind, "skip");
+  for (const patch of [
+    { state: "working" as const },
+    { workCycle: { ...open.workCycle!, active: true } },
+    { pendingTurns: [{ id: "pending" } as Session["pendingTurns"][number]] },
+  ]) {
+    assert.equal(decideImmediateHeldGapDelivery({ ...current, session: { ...open, ...patch } }).kind, "skip");
+  }
+});
+
+test("a closed or merged PR cannot fall back to pre-PR recovery", () => {
+  for (const prState of ["closed", "merged"] as const) {
+    const observed = session({ prState, prUrl: "https://github.com/o/r/pull/7" });
+    for (const decide of [decideImmediateHeldGapDelivery, decideShipShepherd]) {
+      const result = decide(input({ session: observed, queue: queue({ promptedDecision: decision("held") }) }));
+      assert.equal(result.kind, "skip");
+      assert.match(result.why, new RegExp(prState));
+    }
+  }
+});
+
+test("an attached PR must still have live feedback and a skipped hold cannot wake later", () => {
+  const url = "https://github.com/o/attached/pull/7";
+  const repo = { primary: false, repoRoot: "/attached", prUrl: url, prState: "open", mergedAt: null,
+    feedback: { prNumber: 7, prChecks: null, inspector: null } };
+  const held = queue({ promptedDecision: { ...decision("held"), heldPrUrl: url } });
+  const attached = session({ task: mkTaskSummary({ kind: "ship", status: "running", repoPrs: [repo] }) });
+  const relay = decideImmediateHeldGapDelivery(input({ session: attached, queue: held }));
+  assert.equal(relay.kind, "recover");
+  assert.equal(relay.postPr?.url, url);
+  for (const pr of [{ ...repo, feedback: null }, { ...repo, mergedAt: NOW }, { ...repo, prUrl: url + "8" }]) {
+    const changed = session({ task: mkTaskSummary({ kind: "ship", status: "running", repoPrs: [pr] }) });
+    assert.equal(decideImmediateHeldGapDelivery(input({ session: changed, queue: held })).kind, "skip");
+  }
+  assert.equal(decideShipShepherd(input({ queue: held })).kind, "skip", "PR disappeared after a missed send");
 });

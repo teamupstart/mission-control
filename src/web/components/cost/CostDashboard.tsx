@@ -8,6 +8,7 @@ import { Tooltip } from "../Tooltip.tsx";
 import { CostSection, Money, ReadError } from "./bits.tsx";
 import { CostBreakdownSection } from "./CostBreakdownSection.tsx";
 import { CostFilters } from "./CostFilters.tsx";
+import { CostInsightsSection } from "./CostInsightsSection.tsx";
 import { CostPrsSection } from "./CostPrsSection.tsx";
 import { CostReviewsSection } from "./CostReviewsSection.tsx";
 import { CostSizeSettings } from "./CostSizeSettings.tsx";
@@ -28,12 +29,12 @@ export function CostDashboardPage({ view, onView, reads, settings, streams }: {
   settings: CostDashboardSettings;
   streams: boolean;
 }): React.JSX.Element {
-  const { status, overview, spending, breakdown, prs } = reads;
+  const { status, overview, spending, breakdown, prs, insights } = reads;
   const nothingYet = status.data !== null && status.data.firstDay === null;
   // The size form waits for the first figures above it, which would push it away from a link to it.
   // Before the first charge there are none, unless past charges are still being read.
   const drawn = useRef(false);
-  drawn.current ||= nothingYet ? status.data!.history.done : [overview, spending, breakdown, prs].every(({ data, error }) => data !== null || error !== null);
+  drawn.current ||= nothingYet ? status.data!.history.done : [overview, spending, breakdown, prs, insights].every(({ data, error }) => data !== null || error !== null);
   return (
     <div className="cost-dashboard">
       {status.error && <ReadError what="the cost summary" error={status.error} retry={status.retry} />}
@@ -52,6 +53,7 @@ export function CostDashboardPage({ view, onView, reads, settings, streams }: {
         <>
           <CostFilters view={view} onView={onView} status={status.data} streams={streams} />
           <Headline read={overview} spending={spending} view={view} onView={onView} />
+          <CostInsightsSection read={insights} view={view} onView={onView} />
           <CostBreakdownSection read={breakdown} view={view} onView={onView} streams={streams} />
           <CostReviewsSection read={spending} />
           <CostPrsSection read={prs} view={view} onView={onView} />

@@ -533,7 +533,7 @@ export const fetchIgnoredEvidencePage = (offset: number, limit: number) =>
 
 /** Approve deleting exactly the legacy copies `listingFingerprint` names; 409 when they changed. */
 export const acknowledgeLegacyEvidenceDrain = (listingFingerprint: string) =>
-  worktreeRequest<{ acknowledgedAt: number }>(
+  worktreeRequest<{ view: import("@shared/worktree-automatic-cleanup.ts").AutomaticCleanupView }>(
     "/api/worktrees/automatic-cleanup/acknowledge-legacy-evidence", "POST", { listingFingerprint });
 
 /** Put one leftover the sweep holds back where it was taken from. */

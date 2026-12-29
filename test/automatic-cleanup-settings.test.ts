@@ -83,7 +83,7 @@ test("Run now is offered only while the sweep may run", () => {
 const evidence = (over: Partial<IgnoredEvidenceSummary> = {}): IgnoredEvidenceSummary => {
   const legacyDueCount = over.legacyDueCount ?? 52;
   return {
-    totalCount: 54, totalBytes: 54 * 1024 * 1024, nextPurgeAt: NOW - 86_400_000, protectedCount: 1,
+    totalCount: 54, totalBytes: 54 * 1024 * 1024, nextPurgeAt: null, protectedCount: 1, unrecognizedCount: 0,
     dueCount: legacyDueCount, dueBytes: legacyDueCount * 1024 * 1024, legacyDueCount, legacyPendingApproval: true, listingFingerprint: "a".repeat(64),
     dueEntries: Array.from({ length: Math.min(50, legacyDueCount) }, (_, index) => ({
       id: `checkout-${index}/1-a`, checkoutName: `checkout-${index}`, batchName: "1-a", createdAt: NOW - 10 * 86_400_000,
@@ -118,6 +118,10 @@ test("the ignored-file section says what each mode does, what was approved, and 
   const approved = renderEvidence(view({ ignoredEvidence: evidence({ legacyDueCount: 2, legacyPendingApproval: false }) }));
   assert.match(approved, /<strong>Approved\.<\/strong> 2 legacy copies \(2\.0 MiB\) will be deleted at the next sweep/);
   assert.doesNotMatch(approved, /Approve legacy drain/);
+  // A copy still inside its hold does not hide the ones already due.
+  assert.match(renderEvidence(view({ ignoredEvidence: evidence({ nextPurgeAt: NOW + 86_400_000 }) })), /52 copies due now, waiting for your approval\./);
+  const [entry] = evidence().dueEntries;
+  assert.match(renderEvidence(view({ ignoredEvidence: evidence({ totalBytes: 0, dueEntries: [{ ...entry!, bytes: null }] }) })), /kept \(at least 0 B\)/);
   const none = evidence({ totalCount: 1, protectedCount: 0, dueEntries: [], legacyDueCount: 0, legacyPendingApproval: false, listingFingerprint: null });
   assert.match(renderEvidence(view({ ignoredEvidence: { ...none, nextPurgeAt: NOW + 49 * 3_600_000 } })), /The next is due in 2d\./);
   assert.doesNotMatch(renderEvidence(view({ ignoredEvidence: evidence() }), false), /Ignored files from removed worktrees/);

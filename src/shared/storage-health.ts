@@ -12,6 +12,7 @@ import {
   type StorageAlertState,
   type StorageLimitsConfig,
 } from "./storage-limits.ts";
+import { AUTOMATIC_CLEANUP_MODES } from "./worktree-automatic-cleanup.ts";
 
 /**
  * What Settings > Storage measures, in the order it lists them, and which state-directory
@@ -20,6 +21,10 @@ import {
  *
  * `cleanup` names the Storage tab whose limit can shrink the category, or null when nothing in
  * Storage removes any of it.
+ *
+ * These eight are also the only categories a saved measurement ever names. While
+ * `worktree-evidence-cleanup` is on, `EXPANDED_STORAGE_CATEGORIES` is what the page shows
+ * instead, worked out from the same measurement as it is published.
  */
 export const STORAGE_CATEGORIES = [
   {
@@ -88,11 +93,58 @@ export const STORAGE_CATEGORIES = [
   },
 ] as const;
 
-export type StorageCategoryId = (typeof STORAGE_CATEGORIES)[number]["id"];
-export const STORAGE_CATEGORY_IDS = STORAGE_CATEGORIES.map((category) => category.id) as [
+/** A category a measurement is counted and saved under. */
+export type MeasuredStorageCategoryId = (typeof STORAGE_CATEGORIES)[number]["id"];
+/** Any category the page can show. */
+export type StorageCategoryId = MeasuredStorageCategoryId | "removed-worktrees";
+
+export interface StorageCategory {
+  id: StorageCategoryId;
+  label: string;
+  roots: readonly string[];
+  description: string;
+  policy: string;
+  cleanup: "pools" | "backups" | null;
+}
+
+/**
+ * The ids a saved measurement may name. An older daemon refuses a row naming any other, so a
+ * category added for display must never join this list while its flag can still be rolled back.
+ */
+export const MEASURED_STORAGE_CATEGORY_IDS = STORAGE_CATEGORIES.map((category) => category.id) as [
+  MeasuredStorageCategoryId,
+  ...MeasuredStorageCategoryId[],
+];
+
+const REMOVED_WORKTREES_CATEGORY: StorageCategory = {
+  id: "removed-worktrees",
+  label: "Removed worktrees",
+  roots: ["worktree-ignored-evidence", "worktree-holding"],
+  description: "Ignored files and restorable checkouts held after worktree removal",
+  policy: "Automatic cleanup hold",
+  cleanup: null,
+};
+
+/** The categories shown while `worktree-evidence-cleanup` is on: what they add leaves `other`. */
+const EXPANDED_STORAGE_CATEGORIES: readonly StorageCategory[] = STORAGE_CATEGORIES.flatMap(
+  (category): StorageCategory[] => {
+    if (category.id === "evidence") return [{ ...category, roots: [...category.roots, "workflow-repositories"] }];
+    return category.id === "worktrees" ? [category, REMOVED_WORKTREES_CATEGORY] : [category];
+  },
+);
+
+/** The categories to show, in order, for the resolved `worktree-evidence-cleanup` flag. */
+export function storageCategoriesFor(expanded: boolean): readonly StorageCategory[] {
+  return expanded ? EXPANDED_STORAGE_CATEGORIES : STORAGE_CATEGORIES;
+}
+
+export const STORAGE_CATEGORY_IDS = EXPANDED_STORAGE_CATEGORIES.map((category) => category.id) as [
   StorageCategoryId,
   ...StorageCategoryId[],
 ];
+
+/** The most entries the Everything else breakdown lists, largest first. */
+export const STORAGE_OTHER_ENTRIES_LIMIT = 10;
 
 /** The most pools one aggregate lists, largest first; the rest are still in the category total. */
 export const STORAGE_USAGE_POOL_LIMIT = 64;
@@ -198,6 +250,15 @@ export const StorageCategoryUsageSchema = z.object({
   bytes: byteCount,
 });
 
+/** One top-level entry of the state directory that no category names. */
+export const StorageOtherEntrySchema = z.object({
+  /** Its name, or `""` for loose files the measurement did not list by name. */
+  key: z.string(),
+  bytes: byteCount,
+});
+
+export type StorageOtherEntry = z.output<typeof StorageOtherEntrySchema>;
+
 /** One native pool directory's measured size. */
 export const StoragePoolUsageSchema = z.object({
   /** The pool directory's name beneath `worktree-pools/`. */
@@ -258,8 +319,10 @@ export const StorageUsageSchema = z.object({
   /** Why the last measurement failed or came back partial, or null. */
   error: z.string().nullable(),
   totalBytes: byteCount.nullable(),
-  /** Every category in `STORAGE_CATEGORIES` order, once measured; empty before. */
-  categories: z.array(StorageCategoryUsageSchema).max(STORAGE_CATEGORIES.length),
+  /** Every category in `storageCategoriesFor` order, once measured; empty before. */
+  categories: z.array(StorageCategoryUsageSchema).max(STORAGE_CATEGORY_IDS.length),
+  /** The largest parts of `other`, largest first. Only while `worktree-evidence-cleanup` is on. */
+  otherEntries: z.array(StorageOtherEntrySchema).max(STORAGE_OTHER_ENTRIES_LIMIT).optional(),
   /** Largest first, at most `STORAGE_USAGE_POOL_LIMIT`. */
   pools: z.array(StoragePoolUsageSchema).max(STORAGE_USAGE_POOL_LIMIT),
 });
@@ -361,6 +424,25 @@ export const StorageBackupCopySchema = z.object({
 
 export type StorageBackupCopy = z.output<typeof StorageBackupCopySchema>;
 
+/** What automatic worktree cleanup holds and when it goes, for the Removed worktrees row. */
+export const RemovedWorktreesSchema = z.object({
+  /** The sweep's mode, or `disabled` while the `automatic-worktree-cleanup` flag is off. */
+  automaticCleanupMode: z.enum([...AUTOMATIC_CLEANUP_MODES, "disabled"]),
+  holdDays: z.number().int().positive(),
+  /** Restorable checkouts and folders in `worktree-holding`. */
+  heldCount: byteCount,
+  /** Copies of ignored files in `worktree-ignored-evidence`. */
+  evidenceCount: byteCount,
+  /** Of both, how many are past their hold. In Dry run, what On would delete. */
+  dueCount: byteCount,
+  /** Due copies from before the manifest, which wait for the operator's approval. */
+  awaitingApprovalCount: byteCount,
+  /** When the next one goes. Null when nothing will: none held, the sweep off, or all waiting. */
+  nextPurgeAt: epochMs.nullable(),
+});
+
+export type RemovedWorktrees = z.output<typeof RemovedWorktreesSchema>;
+
 /**
  * The one storage aggregate: what the backups did, what they keep, and every current
  * problem. The `storage_health` event and `GET /api/storage` carry this same value.
@@ -378,6 +460,8 @@ export const StorageHealthSchema = z.object({
   /** The limits the problems were judged against, so every window shows the same thresholds. */
   limits: StorageLimitsConfigSchema,
   problems: z.array(StorageProblemSchema),
+  /** Only while `worktree-evidence-cleanup` is on, once first read. */
+  removedWorktrees: RemovedWorktreesSchema.optional(),
 });
 
 export type StorageHealth = z.output<typeof StorageHealthSchema>;

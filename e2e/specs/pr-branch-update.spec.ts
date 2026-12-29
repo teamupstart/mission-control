@@ -275,7 +275,7 @@ test("an attached repository PR gets its own guarded update and progress beside 
     .filter(call => call.argv.some(arg => arg.endsWith("/update-branch")));
   await expect.poll(() => writes().length).toBe(1);
   expect(writes()[0]).toEqual({ cwd: attachedWorktree, argv: [
-    "api", "--method", "PUT", "repos/acme/second-repo/pulls/1546/update-branch", "-f", `expected_head_sha=${attached.headRefOid}`,
+    "api", "--method", "PUT", "repos/acme/second-repo/pulls/1546/update-branch", "-f", `expected_head_sha=${attached.headRefOid}`, "--include",
   ] });
   const capture = async (name: string) => {
     if (!process.env.MC_E2E_EVIDENCE) return;

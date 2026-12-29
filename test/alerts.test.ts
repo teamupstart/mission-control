@@ -1037,7 +1037,7 @@ test("shouldDeliver: with the flag off it is exactly deliverable, for every aler
 });
 
 test("shouldDeliver: each switch stops only its own notification; reports are held while away and stuck breaks through", () => {
-  const ALL_ON: NotifySwitches = { blockingQuestions: true, filedQuestions: true, reports: true, stuck: true };
+  const ALL_ON: NotifySwitches = { blockingQuestions: true, filedQuestions: true, reports: true, stuck: true, systemAlerts: true };
   const classed: Array<[Alert, keyof NotifySwitches]> = [
     [{ id: "q", kind: "review", title: "", body: "", sessionId: null, severity: "attention", notify: "blocking-question" }, "blockingQuestions"],
     [{ id: "f", kind: "review", title: "", body: "", sessionId: null, severity: "attention", notify: "filed-question" }, "filedQuestions"],
@@ -1060,7 +1060,7 @@ test("shouldDeliver: each switch stops only its own notification; reports are he
       }
     }
     // Unclassed alerts ignore every switch.
-    const allOff: NotifySwitches = { blockingQuestions: false, filedQuestions: false, reports: false, stuck: false };
+    const allOff: NotifySwitches = { blockingQuestions: false, filedQuestions: false, reports: false, stuck: false, systemAlerts: false };
     for (const a of unclassed) assert.equal(shouldDeliver(a, allOff, away), deliverable(a), `${a.kind} away=${away}`);
   }
 });
@@ -1084,7 +1084,7 @@ test("a report a return digest already counted raises nothing when its stamp lan
 });
 
 test("heldForAway: a report alert is held while this window is away or does not know yet; nothing else is", () => {
-  const ALL_ON: NotifySwitches = { blockingQuestions: true, filedQuestions: true, reports: true, stuck: true };
+  const ALL_ON: NotifySwitches = { blockingQuestions: true, filedQuestions: true, reports: true, stuck: true, systemAlerts: true };
   const report = reportAlertFixture();
   const others: Alert[] = [
     { id: "n", kind: "needs-input", title: "", body: "", sessionId: null, severity: "attention" },
@@ -1124,7 +1124,7 @@ test("a session entering awaiting_review on a new blocking question: both of its
   const after = scope([mkSession({ id: "a", state: "awaiting_review", pendingReviews: 1 })]);
   const alerts = detectAlerts(before, after);
   assert.deepEqual(alerts.map((a) => [a.kind, a.notify]), [["needs-input", "blocking-question"], ["review", "blocking-question"]]);
-  const off: NotifySwitches = { blockingQuestions: false, filedQuestions: true, reports: true, stuck: true };
+  const off: NotifySwitches = { blockingQuestions: false, filedQuestions: true, reports: true, stuck: true, systemAlerts: true };
   assert.deepEqual(alerts.filter((a) => shouldDeliver(a, off, false)), [], "the switch silences the question, not half of it");
   // Flag off: both delivered exactly as before.
   assert.equal(alerts.filter((a) => shouldDeliver(a, null, false)).length, 2);
@@ -1145,7 +1145,7 @@ function reportAlertFixture(): Alert {
 // ---- a muted author (Phase 7) ----
 
 test("shouldDeliver: a muted author's report raises nothing; another author's still does, and no other alert reads mutes", () => {
-  const ALL_ON: NotifySwitches = { blockingQuestions: true, filedQuestions: true, reports: true, stuck: true };
+  const ALL_ON: NotifySwitches = { blockingQuestions: true, filedQuestions: true, reports: true, stuck: true, systemAlerts: true };
   const report = reportAlertFixture();
   assert.equal(report.authorKey, "resident:steve", "the alert carries the key a mute is keyed by");
   const muted = new Set([report.authorKey!]);

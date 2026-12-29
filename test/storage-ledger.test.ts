@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { isCheckoutUnitKey, isPoolSlotKey, isUnitContainer, storageUnitKey } from "../src/server/storage-unit-key.ts";
 import { StorageLedger, type StorageUnit } from "../src/server/storage-ledger.ts";
+import { expandedCategories } from "../src/server/storage-categories.ts";
+import { MEASURED_STORAGE_CATEGORY_IDS, STORAGE_OTHER_ENTRIES_LIMIT, storageCategoriesFor } from "../src/shared/storage-health.ts";
 import { accountRoot, measurementFrom, type DiskUsageListing } from "../src/server/storage-usage.ts";
 
 test("unit keys accept both home spellings and stop at each unit boundary", () => {
@@ -175,4 +177,46 @@ test("partial walk keeps missing units and only prevents decreases for named unr
   assert.equal(result.keptDeltaBytes, 14);
   assert.equal(result.absDriftBytes, 7);
   assert.equal(ledger.fold().totalBytes, 28);
+});
+
+test("the expanded categories split Everything else by its entries without changing any total", () => {
+  const small = Object.fromEntries(Array.from({length: 10}, (_, index) => [`small-${index}`, 1]));
+  const directories = {"": 1000, "worktree-ignored-evidence": 300, "worktree-holding": 200, "workflow-repositories": 100,
+    "workflow-evidence": 50, "worktrees": 10, uploads: 90, logs: 90, backups: 40, "backups/database": 30, ...small};
+  const walk = listing(directories);
+  const files = new Map([["", 4], ["harness.db", 20], ["daemon.log", 86]]);
+  const ledger = new StorageLedger();
+  ledger.adopt(adoptable(walk, files), 1, 2);
+  const folded = ledger.fold(2, 1);
+  assert.deepEqual(folded.categories.map(({id}) => id), [...MEASURED_STORAGE_CATEGORY_IDS]);
+  const measuredOther = folded.categories.find(({id}) => id === "other")!.bytes;
+
+  const {categories, otherEntries} = expandedCategories(folded.categories, folded.otherBytes!);
+  const bytes = Object.fromEntries(categories.map((category) => [category.id, category.bytes]));
+  assert.deepEqual(categories.map(({id}) => id), storageCategoriesFor(true).map(({id}) => id));
+  assert.equal(bytes["removed-worktrees"], 500);
+  assert.equal(bytes.evidence, 150);
+  assert.equal(bytes.worktrees, 10);
+  assert.equal(bytes.other, measuredOther - 600);
+  assert.equal(categories.reduce((sum, category) => sum + category.bytes, 0), folded.totalBytes);
+  // Largest first, ties by name, ten at most, and only what is outside backups/database.
+  assert.equal(otherEntries.length, STORAGE_OTHER_ENTRIES_LIMIT);
+  assert.deepEqual(otherEntries.slice(0, 4).map(({key}) => key), ["logs", "uploads", "daemon.log", "backups"]);
+  assert.equal(otherEntries.find(({key}) => key === "backups")?.bytes, 10);
+  assert.ok(otherEntries.every(({key}) => !key.startsWith("worktree-") && key !== "workflow-repositories"));
+});
+
+test("the expanded categories never move more than Everything else holds, and invent no breakdown", () => {
+  const measured = [{id: "evidence" as const, bytes: 5}, {id: "other" as const, bytes: 10}];
+  const grown = expandedCategories(measured, new Map([["worktree-holding", 8], ["workflow-repositories", 9]]));
+  assert.equal(grown.categories.reduce((sum, {bytes}) => sum + bytes, 0), 15);
+  assert.equal(grown.categories.find(({id}) => id === "other")?.bytes, 0);
+  assert.deepEqual(grown.otherEntries, []);
+  // An older snapshot knows only the total of `other`.
+  const old = expandedCategories(measured, new Map());
+  assert.equal(old.categories.find(({id}) => id === "removed-worktrees")?.bytes, 0);
+  assert.equal(old.categories.find(({id}) => id === "other")?.bytes, 10);
+  assert.deepEqual(old.otherEntries, []);
+  // What the named entries leave over is listed once, without a name.
+  assert.deepEqual(expandedCategories(measured, new Map([["uploads", 4]])).otherEntries, [{key: "", bytes: 6}, {key: "uploads", bytes: 4}]);
 });

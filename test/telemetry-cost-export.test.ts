@@ -301,7 +301,7 @@ test("the running daemon sends what is due, and a failure to send does not stop 
   const until = async (done: () => boolean) => {
     for (const end = Date.now() + 15_000; !done(); await new Promise((resolve) => setTimeout(resolve, 50))) assert.ok(Date.now() < end, "timed out");
   };
-  let stop = startCostSummaries();
+  let stop = startCostSummaries(() => {});
   try {
     await until(() => warned.mock.callCount() > 0);
     charge(db, { conversation: "c12", usd: 1, ts: now });
@@ -310,7 +310,7 @@ test("the running daemon sends what is due, and a failure to send does not stop 
     stop();
     db.exec("DROP TRIGGER refuse_mark");
   }
-  stop = startCostSummaries();
+  stop = startCostSummaries(() => {});
   try {
     await until(() => facts(PR).length > 0);
     assert.equal(facts(PR)[0]!.coding_usd, 6);

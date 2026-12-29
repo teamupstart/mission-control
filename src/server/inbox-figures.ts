@@ -29,6 +29,7 @@ import type { ReplyMute, VoiceReplyItem } from "@shared/voice-replies.ts";
 import { residentMarker, type ResidentRunSummary } from "@shared/residents.ts";
 import { isAwaiting } from "@shared/session.ts";
 import type { Stall } from "@shared/stall.ts";
+import type { SystemNotification } from "@shared/system-notifications.ts";
 import type { MissionReport, ReviewItem, Session, Task } from "@shared/types.ts";
 import type { WorktreeCleanupAttentionState } from "@shared/worktree-automatic-cleanup.ts";
 import { workflowRunIsOpen, type WorkflowRunSummary } from "@shared/workflow.ts";
@@ -61,6 +62,8 @@ export interface InboxFiguresInputs {
   stalls?: readonly Stall[];
   /** Live automatic worktree cleanup attention state. Absent means no worktree cleanup row. */
   worktreeCleanupAttention?: WorktreeCleanupAttentionState;
+  /** Open Mission Control system alerts; empty while `system-notifications` is off. */
+  systemNotifications?: readonly SystemNotification[];
   /** The UI config fields the fold and the Board order read. */
   ui: Pick<UiConfig, "inbox" | "residentPlacement" | "groupBoardByRepo" | "blockedPlacement">;
   /** The stored dismissals (`attention_dismissals`). A throw folds held. */
@@ -212,6 +215,7 @@ function foldInbox(inputs: InboxFiguresInputs): { fold: AttentionFold; held: boo
       now,
       ...(inputs.stalls ? { stalls: inboxStalls(inputs.stalls, stalledDrawn) } : {}),
       ...(inputs.worktreeCleanupAttention ? { worktreeCleanupAttention: inputs.worktreeCleanupAttention } : {}),
+      ...(inputs.systemNotifications ? { systemNotifications: inputs.systemNotifications } : {}),
     });
   }
 

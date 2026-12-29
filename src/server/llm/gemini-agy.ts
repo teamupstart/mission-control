@@ -1,3 +1,5 @@
+import { splitAgyModelId } from "@shared/model.ts";
+import { classifyGeminiFailure } from "../harness/gemini/auth-diagnosis.ts";
 import { liveRun } from "../live-run.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -12,6 +14,7 @@ import {
   AGY_HEADLESS_CLIENT_CAPABILITIES,
   AGY_HEADLESS_MODE,
   agyConfigOptions,
+  agyCurrentModelId,
   agyOfferedModels,
   agyReplyText,
   agyThoughtLevel,
@@ -79,7 +82,8 @@ import { processLifetime } from "../platform/process-lifetime.ts";
 // falls back to the saved Google login here; the `sdk` transport is the API-key route.
 
 const DEFAULT_TIMEOUT_MS = Number(process.env.MISSION_GEMINI_TIMEOUT_MS || 120_000);
-const FAILURE_DETAIL_MAX = 300;
+/** A completed turn with no answer, distinct from a refusal or a transport failure. */
+export class AgyEmptyResponseError extends Error {}
 /** How long agy has to exit after its input closes, before its process group is killed. */
 const CLOSE_GRACE_MS = 2_000;
 /** How long the run waits for agy's last frames after it exits on its own. */
@@ -122,9 +126,9 @@ function hookExitOnce(): void {
   process.on("exit", killLiveAgyRuns);
 }
 
-/** One bounded, single-line diagnostic. Never the reply text, which may repeat the prompt. */
-function safeFailureText(value: string): string {
-  return value.replace(/\s+/g, " ").trim().slice(0, FAILURE_DETAIL_MAX);
+/** Never reflect arbitrary ACP fields into a background job's logs. */
+function diagnosticId(value: unknown): string {
+  return typeof value === "string" && /^[a-z0-9_.-]{1,80}$/i.test(value) ? value : "unknown";
 }
 
 const asRecord = asAgyRecord;
@@ -282,9 +286,14 @@ export async function runAgyOneShot(
   }
   hookExitOnce();
   live.add(child);
-  // Read and discard: agy logs to stderr, and a pipe nobody drains blocks the writer. Its text can
-  // carry account details, so none of it reaches a failure message.
-  child.stderr?.resume();
+  // Drain the pipe and keep only a bounded tail for classification. Never emit its contents.
+  let stderr = "";
+  child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr = (stderr + chunk).slice(-4096);
+  });
+  let thought = false;
+  let tool = false;
+  let denied = false;
 
   const turn: TurnText = { messages: [] };
   let sessionId = "";
@@ -292,6 +301,7 @@ export async function runAgyOneShot(
   const client = new AppServerClient(childTransport(child), {
     request(method: string, id: RequestId, params: unknown) {
       if (method === "session/request_permission") {
+        denied = true;
         client.respond(id, refusePermission(params));
         return;
       }
@@ -303,6 +313,8 @@ export async function runAgyOneShot(
       const body = asRecord(params);
       if (sessionId && body?.sessionId !== sessionId) return;
       const update = asRecord(body?.update);
+      if (update?.sessionUpdate === "agent_thought_chunk") thought = true;
+      if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") tool = true;
       if (update?.sessionUpdate === "agent_message_chunk") appendChunk(turn, update);
       if (update?.sessionUpdate === "config_option_update" && Array.isArray(update.configOptions)) {
         latestConfigOptions = configOptions(update);
@@ -404,9 +416,7 @@ export async function runAgyOneShot(
       if (modes?.currentModeId !== AGY_HEADLESS_MODE) {
         await step("session/set_mode", { sessionId, modeId: AGY_HEADLESS_MODE }, "session/set_mode");
       }
-      let modelId = typeof asRecord(session.models)?.currentModelId === "string"
-        ? asRecord(session.models)!.currentModelId as string
-        : "";
+      let modelId = agyCurrentModelId(session) ?? "";
       const available = offeredModels(session);
       const normalized = opts.model
         ? normalizeHarnessModelSelection("gemini", opts.model, opts.effort ?? null)
@@ -450,15 +460,25 @@ export async function runAgyOneShot(
       // Best effort, and bounded: the answer is already in hand, and an agy that never
       // acknowledges the close must not hold the run until its budget reports a timeout.
       await boundedWait(client.request("session/close", { sessionId }).catch(() => {}), SESSION_CLOSE_WAIT_MS);
-      return { answer, usage };
+      const effort = level ?? latestConfigOptions.find(o => o.id === "thought_level")?.currentValue
+        ?? splitAgyModelId(modelId).effort;
+      return { answer, usage, modelId, effort };
     })().then(
-      ({ answer, usage }) => settle(() => {
+      ({ answer, usage, modelId, effort }) => settle(() => {
         const text = replyText(turn);
         const stop = typeof answer.stopReason === "string" ? answer.stopReason : "";
         // The quota refusal is not an error frame: it is a warning streamed as the reply, on an
         // ordinary `end_turn`, with no usage (`spike-findings.md` answer 15).
-        if (!usage && QUOTA_REFUSAL.test(text)) {
-          reject(new ProviderFailure(`agy: ${safeFailureText(text)}`, "usage_limit_reached", "token_exhausted"));
+        const diagnostic = `stopReason=${diagnosticId(stop)} thought=${thought} tool=${tool} denied=${denied}`
+          + ` promptBytes=${Buffer.byteLength(prompt)} model=${diagnosticId(modelId)} effort=${diagnosticId(effort)}`;
+        const refusal = !text && !usage ? classifyGeminiFailure(stderr).kind : null;
+        if (!usage && (QUOTA_REFUSAL.test(text) || refusal === "quota")) {
+          reject(new ProviderFailure(`Antigravity: Individual quota reached. ${diagnostic}`, "usage_limit_reached", "token_exhausted"));
+          return;
+        }
+        if (refusal === "unsupported-account" || refusal === "signed-out") {
+          const reason = refusal === "signed-out" ? "Sign in again" : "Account unsupported";
+          reject(new ProviderFailure(`Antigravity: ${reason}. ${diagnostic}`, "unauthenticated", "authentication"));
           return;
         }
         if (stop === "max_turn_requests") {
@@ -474,7 +494,8 @@ export async function runAgyOneShot(
           return;
         }
         if (!text) {
-          reject(new Error("gemini returned an empty response"));
+          const reason = denied ? "Gemini returned no text after a denied tool request" : "Gemini returned an empty response";
+          reject(new AgyEmptyResponseError(`${reason}. ${diagnostic}`));
           return;
         }
         resolve(text);

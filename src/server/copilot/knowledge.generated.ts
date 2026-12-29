@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44974 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44984 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -385,8 +385,9 @@ already set. It is a migration record rather than a setting: Settings and the AP
 
 Two windows on the Shipped stage, and it says which is which: the count is the **week**,
 because a Monday morning would otherwise read as zero on a fleet that shipped four things on
-Friday, while the per-PR figure is **today's** - the only window \`FleetCost\` offers, and
-dividing a day's spend by a week's pull requests would mean nothing.
+Friday, while the per-PR figure is **today's**. With the
+[cost dashboard](docs/sessions.md#cost-dashboard-preview) on, it is the cost per merged pull request
+over 7 days, and comes first.
 
 **Review shows two attention counts**, such as \`1 needs you · 31 stalled\`. **Needs you**
 counts runs waiting for operator action outside the blocked state. **Stalled** counts all
@@ -1910,4 +1911,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "7c31acda3dffc3c25a98c7d40712c7bcabd5001a6ace9f4b20cf6e2c5854d66d";
+export const COPILOT_DIGEST_HASH = "d405233f8bc07b62f25b298881a22db865191815e43b9c11c3e8bc0dbf428f38";

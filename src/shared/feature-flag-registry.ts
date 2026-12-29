@@ -120,7 +120,8 @@ export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" a
 export const WORKTREE_CLEANUP_RECOVERY_FLAG_ID = "worktree-cleanup-recovery" as const;
 /**
  * The one owner of the Worktree evidence cleanup flag's id. While it is off, removing a disposable
- * Git checkout moves every ignored file to `worktree-ignored-evidence`. See
+ * Git checkout moves every ignored file to `worktree-ignored-evidence`, and Settings > Storage does
+ * not split up Everything else. See `docs/storage.md#overview` and
  * `docs/worktrees-and-checks.md#ignored-files-in-disposable-git-checkouts`.
  */
 export const WORKTREE_EVIDENCE_CLEANUP_FLAG_ID = "worktree-evidence-cleanup" as const;

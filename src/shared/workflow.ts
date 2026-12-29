@@ -4903,6 +4903,12 @@ export interface WorkflowRunRecovery {
   grantRounds: number;
   /** `retry` re-sends a session action packet that was refused, so nothing was typed. */
   redeliversSessionAction?: boolean;
+  /** Why this refused action needs a new review, including any barrier to Resubmit. */
+  retryRefusal?: string;
+}
+
+export function freshReviewNextStep(refusal: string | null | undefined): string {
+  return refusal ? `Resubmit is unavailable. ${refusal}.` : "Resubmit for a fresh review.";
 }
 
 export interface WorkflowRun {
@@ -5239,6 +5245,8 @@ export interface WorkflowDelivery {
   payloadSha256: string;
   state: WorkflowDeliveryState;
   error: string | null;
+  /** Derived from this refused packet, including refusals saved by earlier daemons. */
+  freshReviewCause?: string;
   createdAt: number;
   updatedAt: number;
   deliveredAt: number | null;
@@ -5619,6 +5627,12 @@ export interface WorkflowRunSummary {
    * intent rereads when it moves.
    */
   intentAdoptionSequence?: number;
+  /**
+   * Durable pull request key (`owner/repo#number`) created or pinned by a completed run,
+   * resolved from the Inspector gate or a completed Pull Request session action. Absent when
+   * the run did not create or pin a pull request.
+   */
+  publishedPrKey?: string;
   bindingState?: WorkflowBindingState;
   /** Latest scheduled retry, in epoch milliseconds. */
   wakeAt?: number | null;

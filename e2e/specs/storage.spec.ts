@@ -8,6 +8,7 @@ import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { openFeatureFlagsAdvanced, setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { tempDir } from "../../test/temp-root.mjs";
 
@@ -2130,4 +2131,102 @@ test("Storage explains timer-based checkout tracking when the platform watcher i
   const health = async () => ((await (await dashboard.request.get(daemon.baseURL + "/api/storage")).json()) as StorageView).health;
   await expect.poll(async () => (await health()).usage.tracking?.watcher).toBe(process.platform === "darwin" ? "live" : "unavailable");
   await expect(dashboard.getByText(/File-change tracking is unavailable/)).toHaveCount(process.platform === "darwin" ? 0 : 1);
+});
+
+test("worktree evidence cleanup splits Everything else in every open window, and back, without another walk", async ({ dashboard, daemon }) => {
+  await withoutFreeSpaceFloor(dashboard, daemon);
+  // Twelve named entries larger than anything the daemon keeps here, plus what the new rows own.
+  const write = (path: string, kib: number) => {
+    mkdirSync(dirname(join(daemon.home, path)), { recursive: true });
+    writeFileSync(join(daemon.home, path), Buffer.alloc(kib * 1024, 1));
+  };
+  for (let index = 1; index <= 12; index++) write(`seeded-${String(index).padStart(2, "0")}/data.bin`, 20_000 + index * 1_000);
+  write("workflow-repositories/repo/pack.bin", 9_000);
+  write(`worktree-ignored-evidence/demo-old/${Date.now() - 86_400_000}-00000000-0000-0000-0000-000000000001/output.log`, 6_000);
+  const heldAt = Date.now() - 60_000;
+  const heldId = `${heldAt}-a0000001`;
+  write(`worktree-holding/${heldId}/content/notes.bin`, 3_000);
+  writeFileSync(join(daemon.home, "worktree-holding", heldId, "manifest.json"), JSON.stringify({
+    version: 1, id: heldId, kind: "folder", class: "leftover", originalPath: join(daemon.home, "worktrees", "held"), source: join(daemon.home, "worktrees", "held"),
+    repoRoot: null, heldAt, purgeAt: heldAt + 3 * 86_400_000, bytes: 3_000 * 1024, state: "held",
+  }));
+
+  await dashboard.setViewportSize({ width: 1440, height: 1500 });
+  await dashboard.goto(`${daemon.baseURL}/#/settings/storage`);
+  await dashboard.getByRole("button", { name: /Measure (now|again)/ }).click();
+  const table = dashboard.getByRole("table", { name: "What is in the state directory" });
+  await expect(table).toBeVisible();
+  const row = (name: string) => table.getByRole("row").filter({ has: dashboard.getByRole("rowheader", { name }) });
+  await expect(table.getByRole("rowheader")).toHaveCount(9);
+  await expect(row("Removed worktrees")).toHaveCount(0);
+  await expect(row("Workflow evidence and output")).not.toContainText("workflow-repositories");
+  await expect(dashboard.getByRole("button", { name: "Show largest entries" })).toHaveCount(0);
+  const view = async () => (await (await dashboard.request.get(`${daemon.baseURL}/api/storage`)).json() as StorageView).health;
+  // The table can show a running estimate first: compare from the finished walk.
+  await expect.poll(async () => { const { usage } = await view(); return usage.measuredAt !== null && !usage.measuring; }).toBe(true);
+  const before = await view();
+  expect(before.usage).not.toHaveProperty("otherEntries");
+  expect(before).not.toHaveProperty("removedWorktrees");
+
+  // Turned on by hand in a second window, the page already open here changes in place.
+  const settings = await dashboard.context().newPage();
+  await openFeatureFlagsAdvanced(settings, daemon.baseURL);
+  const flag = settings.getByRole("button", { name: /^Worktree evidence cleanup:/ });
+  await expect(flag).toHaveAccessibleName("Worktree evidence cleanup: off");
+  await flag.click();
+  await expect(flag).toHaveAccessibleName("Worktree evidence cleanup: on");
+  const removed = row("Removed worktrees");
+  await expect(removed).toContainText("worktree-ignored-evidence, worktree-holding");
+  await expect(removed).toContainText("Keep 3 days");
+  await expect(removed).toContainText("1 restorable, 1 ignored-file copy");
+  await expect(removed).toContainText(/Next purge in (1d|2d|47h|48h)/);
+  await expect(removed).toContainText(/(8\.[89]|9\.\d) MiB/);
+  await expect(row("Workflow evidence and output")).toContainText("workflow-repositories");
+  const after = await view();
+  expect(after.usage.measuredAt).toBe(before.usage.measuredAt);
+  expect(after.usage.reconcile?.sequence).toBe(before.usage.reconcile?.sequence);
+  expect(after.usage.categories.reduce((sum, { bytes }) => sum + bytes, 0)).toBe(after.usage.totalBytes);
+  await shoot(dashboard, "evidence-01-expanded");
+
+  // The breakdown opens under its row, largest first and ten at most, and closes again.
+  const show = row("Everything else").getByRole("button", { name: "Show largest entries" });
+  await expect(show).toHaveAttribute("aria-expanded", "false");
+  await show.click();
+  const hide = row("Everything else").getByRole("button", { name: "Hide largest entries" });
+  await expect(hide).toHaveAttribute("aria-expanded", "true");
+  const entries = dashboard.getByRole("list", { name: "Largest entries in Everything else" }).getByRole("listitem");
+  await expect(entries).toHaveCount(10);
+  for (let index = 0; index < 10; index++) await expect(entries.nth(index)).toContainText(`seeded-${String(12 - index).padStart(2, "0")}`);
+  await expect(entries.first()).toContainText(/3\d MiB\s*\d+%/);
+  await shoot(dashboard, "evidence-02-largest-entries");
+  expect((await dashboard.request.put(`${daemon.baseURL}/api/ui/config`, { data: { skin: "daylight" } })).ok()).toBe(true);
+  await expect(dashboard.locator("html")).toHaveAttribute("data-skin", "daylight");
+  await shoot(dashboard, "evidence-03-daylight");
+  await hide.click();
+  await expect(entries).toHaveCount(0);
+
+  // A changed holding period reaches the row, and cleanup switched off says so.
+  expect((await dashboard.request.put(`${daemon.baseURL}/api/worktrees/config`, { data: { automaticCleanup: { holdDays: 7 } } })).ok()).toBe(true);
+  await expect(removed).toContainText("Keep 7 days");
+  await setFeatureFlag(daemon.baseURL, "automatic-worktree-cleanup", false);
+  await expect(removed).toContainText("Automatic cleanup off");
+  await expect(removed).toContainText("None scheduled");
+  await setFeatureFlag(daemon.baseURL, "automatic-worktree-cleanup", true);
+  await expect(removed).toContainText("Keep 7 days");
+
+  await removed.getByRole("button", { name: "Open Removed worktrees" }).click();
+  await expect(dashboard).toHaveURL(/#\/settings\/worktrees/);
+  await expect(dashboard.getByRole("region", { name: "Ignored files from removed worktrees" })).toContainText("1 copy kept");
+  await dashboard.goto(`${daemon.baseURL}/#/settings/storage`);
+  await expect(removed).toBeVisible();
+
+  await flag.click();
+  await expect(flag).toHaveAccessibleName("Worktree evidence cleanup: off");
+  await expect(removed).toHaveCount(0);
+  await expect(row("Workflow evidence and output")).not.toContainText("workflow-repositories");
+  await expect(dashboard.getByRole("button", { name: "Show largest entries" })).toHaveCount(0);
+  const off = await view();
+  expect(off.usage.categories).toEqual(before.usage.categories);
+  expect(off).not.toHaveProperty("removedWorktrees");
+  await settings.close();
 });

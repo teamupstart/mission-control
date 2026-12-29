@@ -1,11 +1,17 @@
-// Plain, alphabetically sorted modern English and software-engineering lexicon backing the
-// heuristic English prose gate (`isEnglishProse`) for AI intent summaries, with no runtime I/O
-// or external dependencies. Stored as plain space-separated words so audits and additions stay
-// directly readable in diffs. Because this is a deterministic lexicon and cue heuristic rather
-// than a full natural-language parser, valid summaries with out-of-lexicon words can trigger a
-// retry or fallback, and contrived non-English text using only lexicon words and cues cannot be
-// ruled out syntactically.
+// Decides whether text reads as English, for the AI intent summary (`src/server/intent/summary.ts`)
+// and for the description computed from the two intents (`intent-change.ts`). No I/O and no
+// dependencies, so the daemon and the dashboard share it.
+//
+// Text is refused only on a real sign of another language: a foreign script or accent, a word that
+// belongs to another language, or too many words no English list knows. Punctuation, version
+// numbers, ids and how a sentence is put together are never signs. An earlier version wanted an
+// English verb in every fragment between punctuation, and so refused "Sonnet 5.6 and Opus 5.6".
+//
+// It is a word check, not a parser. A phrase in another language made only of English words, such as
+// "action collective possible" beside an English clause, passes.
 
+// Plain, alphabetically sorted English and software words. Space-separated so additions stay
+// readable in diffs.
 const PLAIN_LEXICON_LINES = [
   "a aardvark abac abandon abandonment abbreviate abbreviation abide ability ablation able abnormal",
   "abolish abort about above abracadabra abrupt abscissa absence absent absolute absolutize absorb",
@@ -40,7 +46,7 @@ const PLAIN_LEXICON_LINES = [
   "answerer answerless ant antarctica anthropic anti anticipate anticipation anticipatory anticlockwise",
   "anxious any anybody anyone anything anyway anywhere apache apart apartment apex api apiece apologize",
   "apology apostrophe app apparent appealing appear appearance appease append appendices appendix",
-  "appetite apple applicability applicable application applicator applier appoint appointment",
+  "appetite apple applicability applicable application applicator applier apply appoint appointment",
   "apposition appraise appreciate apprise approach appropriate approvable approval approve approver",
   "approximate approximation april apt aqua aquamarine arbiter arbitrary arbitrate arbitration arc",
   "arcade arch archaeology archetype architect architectural architecture archival archive archivist",
@@ -61,7 +67,7 @@ const PLAIN_LEXICON_LINES = [
   "baby back backdrop backer backfill background backlog backoff backpressure backspace backstop",
   "backtrack backup backward bad badge badger baffling bag bagel baggage bail bake baker balance",
   "balancer baldly ball ballad ballerina ballot bamboo ban banana band bandbox banjo bank banner bar",
-  "bare barer bargain barge bark barley barn barrel barrier barrow barycenter basalt base baseless bash",
+  "bare barer bargain barge bark barley barn barrel barrier barrow barycenter basalt base baseless baseline bash",
   "basic basil basis bask bass bastion batch bate baton battery battle bay bcrypt bdd be beacon beaker",
   "beam bean beanstalk bear bearer beat beaten beautifully because become bed bedrock bee beef beefy",
   "been before beforehand begin beginner begun behalf behave behavior behavioral behind beige belief",
@@ -82,7 +88,7 @@ const PLAIN_LEXICON_LINES = [
   "browse browser brush brushable brushy brute bubble buck bucket bud buddy budge budget buff buffer",
   "bug bugginess buggy build buildable builder built bulk bulky bull bulldoze bullet bullhorn bump",
   "bumpy bunch bundle bundler burden burial burl burn burst bury bus busier business bust busy but butt",
-  "button buy buzz by bye byname bypass bypath bystander bytecode byword cabinet cache cadence cadmium",
+  "button buy buzz by bye byname bypass bypath bystander byte bytecode byword cabinet cache cadence cadmium",
   "cage cake cakey calculate calculation calculator calendar calibrate calibration call callable",
   "callback caller callid calm calmer came camel camera campaign can canary cancel cancelable",
   "cancelation cancellable cancellation cancer candid candidate candy cannot canon canonical",
@@ -96,7 +102,7 @@ const PLAIN_LEXICON_LINES = [
   "cerebra ceremony certain certainty certificate certification certify chain chair chalk chalker",
   "challenge chance chang change changeable changelog channel chapel chapter char character",
   "characteristic charge chargeable charitable charitably chart charter chartreuse chase chat chatter",
-  "chatty cheap cheapen cheat check checkable checkbox checker checkin checkout checkpoint checkrow",
+  "chatty cheap cheapen cheat check checkable checkbox checker checkin checklist checkout checkpoint checkrow",
   "checksum cheer cheerful cheese chemistry cheng cherry chevron chew child children chill chime china",
   "chip chocolate choice choke chokidar choosable choose chooser chopped chopping chord chordal chore",
   "chose chosen chroma chromatic chrome chromium chronological chronology chunk churn ci cidr cipher",
@@ -168,12 +174,12 @@ const PLAIN_LEXICON_LINES = [
   "denote dense density deny denylist depart departure depend dependable dependence dependency",
   "dependent deploy deployment depot deprecate deprecation depreciate deprovision deps depth dequeue derby",
   "deregister derivable derivation derivative derive derogatory descend descendant descendent descent",
-  "describable describe description descriptive deserialization deserialize deserve design designate",
-  "designation designer desirable desire desk despite destination destiny destroy destroyable",
+  "describable describe description descriptive descriptor deserialization deserialize deserve design designate",
+  "designation designer desirable desire desk desktop despite destination destiny destroy destroyable",
   "destruction destructive destructor desugar detach detachable detachment detail detect detectable",
   "detection detector determination determine determiner determinism deterministic detour detune dev",
   "develop developer development deviate deviation device devote diacritic diagnosable diagnose",
-  "diagnosis diagnostic diagonal diagram dial dialect dialogue diameter diamond diarize dice dictate",
+  "diagnosis diagnostic diagonal diagram dial dialect dialog dialogue diameter diamond diarize dice dictate",
   "dictation dictionary did didnt die diff differ difference different differential differentiate",
   "differentiation difficult difficulty dig digest digit digital digraph dilemma diligence dilute dim",
   "dimension dimensional dimensionless dimmer dimmest dimness dip direct direction directional",
@@ -198,11 +204,11 @@ const PLAIN_LEXICON_LINES = [
   "drastically draw drawable drawback drawer drawn dream dress drew drift drill drink drivable drive",
   "driven driver driverless drone drop dropdown drove drown dry dryrun dual duck due duke duly dumb",
   "dummy dump dunder dune dupable dupe duplex duplicable duplicate duplication duplicative durability",
-  "durable durably duration during dusk dust dutch dutifully duty dwarf dying dynamic dynamo each",
+  "durable durably duration during dusk dust dutch dutifully duty dwarf dying dynamic dynamo dynamodb each",
   "eager eagerness ear earl earlier earn earth ease easier easiest east eastern easy eat eaten eats",
   "ecdsa echo eclipse economic economy ecosystem eddy edge edit editable edition editor editorial",
   "editorialize education effect effectful effective effectiveness efficacy efficiency efficient effort",
-  "effortful egg egregious egress egret eight eighteen eighteenth eighth eighty either elaborate",
+  "effortful egg egregious egress egret eight eighteen eighteenth eighth eighty either eks elaborate",
   "elaboration elapse elastic elasticin elect election electrical electron electronic electrostatic",
   "elegance elegant element elephant elevate elevation eleven eleventh elicit elicitation elide",
   "eligibility eligible eliminate elimination elision elixir ellipse ellipsis ellipsoid elliptic",
@@ -216,7 +222,7 @@ const PLAIN_LEXICON_LINES = [
   "enter enterprise entire entirety entitle entitlement entity entrant entropy entry enumerable",
   "enumerate enumeration enumerator env envelop envelope environ environment environmental envoy eof",
   "ephemeral epic episode epoch epsilon equal equality equalizer equate equation equidistant equip",
-  "equivalence equivalent era erasable erase eraser erasure erode err erroneous error escalade escalate",
+  "equivalence equivalent era erasable erase eraser erasure erode err erroneous error esbuild escalade escalate",
   "escapable escape escapee escaper especially essay essence essential establish establishment estate",
   "estimate estimation estimator eternally ether ethic etiquette evade evaluate evaluation evaporate",
   "evasive eve even event eventual ever every everybody everyday everyone everything everywhere evict",
@@ -245,7 +251,7 @@ const PLAIN_LEXICON_LINES = [
   "fixable fixer fixture flag flagless flagon flagrant flagship flak flake flakiness flaky flank flap",
   "flare flash flat flatiron flatten flatter flavor flavour flaw fleet flesh flex flexibility flexible",
   "flick flicker flight fling flint flip float flock flood floor flop flourish flow fluent fluid flush",
-  "flux fly focal focus focusable fogus fold foldable folder folk follow followable follower font foo",
+  "flux fly fmt focal focus focusable fogus fold foldable folder folk follow followable follower font foo",
   "food fool foot footer footnote footprint for forbade forbid forbidden force forcefully forcibly fore",
   "forecast foreclose foreground foreign foreman forensic foresee forest forever forfeits forge",
   "forgeable forgery forget forgetful forgivable forgive forgiveness forgot forgotten fork forkable",
@@ -277,14 +283,14 @@ const PLAIN_LEXICON_LINES = [
   "hardware harm harmful harmless harmlessness harmonious harmonize harmony harness harvest harvester",
   "has hasan hash hasher haste hat hatch hate haunted have haven havent hawser haystack hazard hazel he",
   "head header headless headline headphone headroom headset heal healer health healthcheck healthy heap",
-  "hear heart heartbeat heat heather heavier heavy heavyweight heck hedge heel height hello help helper",
+  "hear heard heart heartbeat heat heather heavier heavy heavyweight heck hedge heel height held hello help helper",
   "helpful hemisphere hence henry her herd here hereby hermetic hero heron hers herself hertz hesitant",
   "hesitate hesitation heuristic hex hey hibernate hibernation hiccup hid hidden hide hierarchical",
   "hierarchy high higher highest highlight highway hijack him himself hinder hing hinge hint hip his",
   "hiss histogram historic historical history hit hittable hive hmac hobby hoist hold holdable holdall",
   "holder holdout hole holiday hollow home homeless homer homework homeworker homogeneous honest",
   "honesty honey honeydew honor honorific hood hook hookless hoop hop hope hopeful hopelessly horizon",
-  "horizontal horsepower hospitality host hostage hostile hostless hostname hot hotel hotfix hour",
+  "horizontal horsepower hospitality host hostage hostile hostless hostname hot hotel hotfix hotkey hour",
   "hourglass house housekeeping hover how however hsm html http hub hue hug huge hull human humanize hunch",
   "hundred hundredfold hundredth hung hunk hunt hurry hurt hush husk hybrid hydrate hydration hydrogen",
   "hygiene hyper hyperbolic hyphen hyphenate hypochondria hypotheses hypothesis hypothesize",
@@ -297,7 +303,7 @@ const PLAIN_LEXICON_LINES = [
   "implication implicit imply import importable importance important importer importless impose",
   "impossible impostor impractical imprecise imprecision improper improve improvement improvise impulse",
   "impure impute in inability inaccessible inaccuracy inaccurate inactive inactivity inadequate",
-  "inadvertently inapplicable inappropriate inboard inbound incapable incapacity incarnation inch",
+  "inadvertently inapplicable inappropriate inboard inbound inbox incapable incapacity incarnation inch",
   "incidence incident incidental include inclusion inclusive incognito incoherence incoherent incoming",
   "incomparable incompatibility incompatible incompatibly incomplete incompleteness inconclusive",
   "inconsistency inconsistent inconvenience incorporate incorrect increase incredibly increment",
@@ -336,7 +342,7 @@ const PLAIN_LEXICON_LINES = [
   "just justification justify jwk jwks jwt kafka kanban karma kebab keen keep keepable keepalive keeper",
   "kept kerberos kern kernel kestrel key keyboard keychain keyframe keyless keynote khaki kick kickback",
   "kicker kid kill killable killer kilo kin kind kindness kinesis king kingdom kiosk kit kitchen kitten",
-  "kitty kms knee knew knife knob knock know knowable knowledge known koala kubernetes lab label labour",
+  "kitty kms knee knew knife knob knock know knowable knowledge known koala kubectl kubernetes lab label labour",
   "lack ladder lag lagoon laid lambda land landmark landscape lane language lantern lap lapse large",
   "larger lark lasso last latch late latency lateness latent later latest latex latitude latter lattice",
   "laugh launch launcher launder laurel lavender law laxity laxness lay layer layery layout laziness",
@@ -370,7 +376,7 @@ const PLAIN_LEXICON_LINES = [
   "meson mess message messy met meta metadata metal metaphor meteor meter method methodology metric mfa",
   "micro microphone microsecond microservice mid middle middleware midnight midway might migrate",
   "migration migrator mild milder mile milestone milk miller million millisecond mime mimic min mind",
-  "mindful mine miner miniature minification minifier minify minimal minimization minimize minimizer",
+  "mindful mine miner miniature minification minifier minify minimal minimap minimization minimize minimizer",
   "minimum minor minority mint minter minus minute mirror mirth misaddress misalignment misassign",
   "misattribute misattribution misbehave miscellaneous mischief misclassification misclassify",
   "misconduct misconfiguration miscount misdescribe misdirect misdirection misfile misfire misfit",
@@ -393,7 +399,7 @@ const PLAIN_LEXICON_LINES = [
   "negotiable negotiate negotiation negotiator neighbor neighborhood neither neon ness nest net nettle",
   "network neural neutral neutralize never nevertheless new newcomer newer newness news newsletter next",
   "nibble nice nicety niche nick nickel nickname night nightingale nil nimbus nine nineteen nineteenth",
-  "ninety ninth nip nitro no noble nobody nod node noise noisy nominal nominate non nonblank",
+  "ninety ninth nip nitro no noble nobody nod node nodegroup noise noisy nominal nominate non nonblank",
   "nonblocking noncanonical noncapture nonce nonconflicting nonconsecutive noncontent noncontiguous",
   "nondeterministic none nonempty nonessential nonetheless nonexistent nonfinite nonfunctional nonhuman",
   "noninteractive nonmember nonnull nonoptional nonportable nonpositive nonrational nonreader",
@@ -446,7 +452,7 @@ const PLAIN_LEXICON_LINES = [
   "pitch pitfall pizza place placeable placeholder placement plain plainer plaintext plaintile plan",
   "planar plane planet planform planner plant plate platform plausible plausibly play playable playback",
   "playbook player playground playlist playwright pleasantry please pledge plenty plot plug pluggable",
-  "plugin plum plumb plural plurality pluralization plus png pocket pod podcast poetry point pointable",
+  "plugin plum plumb plural plurality pluralization plus png pnpm pocket pod podcast poetry point pointable",
   "pointer pointless poison poisonous poke polar pole police policy polish polite politeness political",
   "poll pollable poller pollute pollution poly polyfill polygon polylith polynomial pond pong pony pool",
   "poolroot poor poorer pop popover poppy popular populate population porcelain port portability",
@@ -473,7 +479,7 @@ const PLAIN_LEXICON_LINES = [
   "proportionate proposal propose proposer proprietary prose prospective protect protection protective",
   "proto protobuf protocol proton prototypal prototype prototypically proudly provable provably prove",
   "proven provenance prover provide provider province provision provisional provisioner provoke prow",
-  "proximity proxy prs prunable prune pruner pseudo pseudonym pseudonymize pseudonymous pty pub public",
+  "proximity proxy prs prunable prune pruner pseudo pseudonym pseudonymize pseudonymous psql pty pub public",
   "publication publish publishable publisher pull pulse pump punch punct punctuate punctuation",
   "punctuator punish punt puppet puppeteer purchase purchaser pure purge purify purity purple purport",
   "purpose purposefully pursue push put putt puzzle python qa quad quadrant quadratic quadrilateral",
@@ -519,7 +525,7 @@ const PLAIN_LEXICON_LINES = [
   "renewable renewal renormalize renovate rental rented renumber reobserve reoffer reopen reorder",
   "reorganization reorganize rep repack repaint repair repairable repeal repeat repeatability",
   "repeatable repel repetition repetitive rephrase repin replace replaceability replaceable replacement",
-  "replacer replan replay replica replicate replication repo repoint repopulate report reportable reporter",
+  "replacer replan replay replica replicate replication reply repo repoint repopulate report reportable reporter",
   "repose reposition repositor repository repost represent representable representation representative",
   "reprice reprieve reprint reprocess reproduce reproducer reproducibility reproducible reproduction",
   "republication republish repulsion repurpose reputation request requester requeue requirable require",
@@ -545,14 +551,14 @@ const PLAIN_LEXICON_LINES = [
   "rollback rollforward rollout rook room roomy root rope rose roster rot rotate rotation rotor rough",
   "rougher roughness round rounder roundup rout route router routine rove row rowan rowlock rpc rsa rub",
   "rubber rubric ruby rudimentary rug ruin rule ruleless ruler rumble run runaway runbook rung runnable",
-  "runner runround runway rush rust rusty rutherford sable sabotage sacrifice sacrificial sad safari",
+  "runner runround runtime runway rush rust rusty rutherford sable sabotage sacrifice sacrificial sad safari",
   "safe safeguard safelist safer safety saffron saga sage said sail sake salary sale salmon salt",
   "salvage same sameness saml sample sampler sanction sandbox sanders sandwich sandy sane sang",
   "sanitation sanitize sanitizer sanity sapphire sass sat satellite satisfaction satisfiable satisfy",
   "saturate saturation saturday sauce saute save savepoint saver saw say sayable scaffold scala",
   "scalable scalar scale scan scannable scanner scar scarce scatter scavenge scenario scene schedule",
   "scheduler schema schematic scheme school schoolbook science scientific scientist scim scissor scold",
-  "scope score scoreboard scout scrap scrape scratch screen screeny screwdriver scribble scrim script",
+  "scope score scoreboard scout scrap scrape scratch screen screenshot screeny screwdriver scribble scrim script",
   "scroll scrollable scrollbar scrolly scrub scrubber scrypt sculptor sdk sea seal seam seamless search",
   "searchable searcher season seat sec second secondary secrecy secret section sector secure security",
   "see seed seeder seek seem seemingly seen segment segmentation segregation seize select selectable",
@@ -561,12 +567,12 @@ const PLAIN_LEXICON_LINES = [
   "sent sentence sentinel sentry separable separate separation separator sepia september sequel",
   "sequence sequencer sequential serial serialization serialize serializer series serif serious",
   "servable serve server serverless service serviceable session set setdown setover settable setter",
-  "settle settleable settledness settlement settler setup seven sevenfold seventeen seventeenth seventh",
+  "settings settle settleable settledness settlement settler setup seven sevenfold seventeen seventeenth seventh",
   "seventy sever several severe severity sew sexual sexualize sha shade shader shadow shakable shake",
   "shakeable shall shallow sham shanker shant shap shape shaper sharable shard share shareable sharp",
   "sharpen sharper sharpness shaved she shebang shed sheep sheer sheet shelf shell shelve shepherd",
   "shield shift shifty shim shimmer ship shipment shippable shook shoot shop short shortage shortcoming",
-  "shorten shortener shorter shortfall shorthand shorthead shot should shoulder shouldnt shout shove",
+  "shortcut shorten shortener shorter shortfall shorthand shorthead shot should shoulder shouldnt shout shove",
   "show showable showboard showcase shown shrank shredding shrink shrinkable shrinkage shrug shrunk",
   "shrunken shuffle shuffler shut shutdown shutter shy sibling sick side sidebar sidecar sideways",
   "sienna sierra sieve sight sigil sigma sign signable signal signature signer significance significant",
@@ -593,14 +599,14 @@ const PLAIN_LEXICON_LINES = [
   "stager stagese stagger stainless stake stakeholder stale stalemate staleness staler stall stamp",
   "stance stand standard standardization standardize standstill standup staple stapler star stargazer",
   "stark starry starship start starter startup starty starvation starve stash statable state stateful",
-  "stateless statement static station stationary statistics status stay stderr stdin stdout steady",
+  "stateless statement static station stationary statistics status statusline stay stderr stdin stdout steady",
   "steal stealer steel steer steerable stein stem stemmer stencil step stepper stereo steven stevia",
   "steward stick sticker stickiness sticky still stillstand stitch stock stole stolen stone stood stop",
   "stopa stopblock stopgap stoppable stoppage stopper storable storage store storm story storybook",
   "stoup stow straddle straggler straight straighten straightforward strand strange stranger strategic",
   "strategy stratify stray streak stream streamline street strength strengthen stress stretch strict",
   "stricter strictness stride strider strike string strip stripe strive stroke strong stronger struck",
-  "structural structure stub stubb stubborn stuck student studio study stuff stumble stun stutter style",
+  "structural structure sts stub stubb stubborn stuck student studio study stuff stumble stun stutter style",
   "stylesheet stylistic stylize stylus sub subagent subclass subdividing subdivision subdomain subframe",
   "subgroup subhead subject subjective sublanguage sublicense sublime submission submit submitter",
   "subnet suboptimal subordinate subordination subrange subscribe subscriber subscript subscription",
@@ -627,15 +633,15 @@ const PLAIN_LEXICON_LINES = [
   "telegram telegraph telemetry telepathy telephone tell tellable temp temperature template tempo",
   "temporal temporality temporary tempt temptation ten tenancy tenant tend tense tension tentative",
   "tenth tenure teredo term terminal terminalization terminate termination terminator termini",
-  "terminology terminus ternary terrace territory terror terse tertiary test testable tester text",
-  "textarea textbook textile textual texture than thank that thaw the theater theatrically theft their",
+  "terminology terminus ternary terrace terraform territory terror terse tertiary test testable tester text",
+  "textarea textbook textile textual texture tfstate than thank that thaw the theater theatrically theft their",
   "them thematic theme themselves then theoretical theorize theory there thereafter thereby therefor",
   "therefore thereof thermal these thesis theta they thick thickness thin think thinner thinness third",
   "thirteen thirteenth thirty this thistle thorough thoroughness those though thought thoughtful",
   "thousand thousandfold thrashing thread threat threaten three threshold threw thrice thrift throttle",
   "through throughout throughput throw throwaway thrown thumb thumbnail thumbprint thump thursday thus",
   "tick ticker ticket tidiness tidy tie tied tier tiff tiger tight tighten tighter tilde tile till tilt",
-  "tilty time timeless timer timestamp timezone timothy tin tint tiny tip tired tissue title titler tls",
+  "tilty time timeless timeout timer timestamp timezone timing timothy tin tint tiny tip tired tissue title titler tls",
   "to toast today toe together toggle token tokenizer told tolerable tolerance tolerant tolerate tomato",
   "tombstone toml tomorrow ton tone tonight too took tool toolbar toolbox toolchain toolless tooltip",
   "top topass topaz topic topline topmost topological topology tops torch tore torn tort tortious toss",
@@ -649,7 +655,7 @@ const PLAIN_LEXICON_LINES = [
   "traverse travis tray treat treatment tree tref tremolo trend tri triage trial triangle triangulation",
   "trick trickle tricky trigger trillion trim trio trip triple triplet triplicate trivia trivial",
   "triviality trolling trophy trouble trough true truer trump truncate truncation trunk trust",
-  "trustworthy truth truthful truthfulness truthiness truthy try ts tsdoc tsv ttl tty tub tuck tuesday",
+  "trustworthy truth truthful truthfulness truthiness truthy try ts tsdoc tsv tsx ttl tty tub tuck tuesday",
   "tug tunable tundra tune tunnel turbo turkey turn turnable turner turnkey turnrow turquoise turtle",
   "tutor tutorial tweak tween twelfth twelve twentieth twenty twice twig twin twist twitter two twofold",
   "type typecast typecheck typer typescript typesetting typical typo typographic typography udp uglify",
@@ -732,7 +738,7 @@ const PLAIN_LEXICON_LINES = [
   "verse version versioner versus vertex vertical vertices very vestigial vet veto via viability viable",
   "vibrate vibration vice victim victor victory video view viewable viewer viewpoint viewport village",
   "vim vindication vinyl violate violation violence violet virgin virtual virtualize virus visibility",
-  "visible visibly vision visit visitor visual visualization visualize visualizer vitals vivid",
+  "visible visibly vision visit visitor visual visualization visualize visualizer vitals vitest vivid",
   "vocabulary voice void volatile volt voltage volume voluntary volunteer vote vouch voucher vow vowel",
   "voyager vpc vpn vuln vulnerability vulnerable wade waffle wait waiter waive waiver wake waker wakeup",
   "wal walk walkable walker wall wallet walnut walrus wander want war ward ware warehouse warm warmth",
@@ -758,31 +764,25 @@ export const PLAIN_LEXICON_WORDS: readonly string[] = PLAIN_LEXICON_LINES.flatMa
 
 export const ENGLISH_LEXICON: ReadonlySet<string> = new Set(PLAIN_LEXICON_WORDS);
 
-export const FOREIGN_BLOCKLIST: ReadonlySet<string> = new Set([
-  "aber", "acca", "activer", "actives", "akia", "alan", "algo", "alle", "amir", "anna",
-  "atau", "auch", "avec", "bajo", "bien", "blah", "bosh", "cada", "cand", "carl",
-  "ceci", "cela", "cere", "cern", "chai", "chez", "cise", "como", "cond", "conn",
-  "continuer", "cosh", "curr", "dang", "dann", "dans", "dari", "dass", "dell", "dengan",
-  "deze", "dimanche", "dirk", "doar", "doch", "doit", "donc", "dong", "dopo", "dort",
-  "dove", "eens", "elle", "empt", "entro", "eric", "esta", "este", "etre", "fait",
-  "faut", "fino", "flix", "fora", "forb", "ford", "geen", "hant", "hanya", "harn",
-  "harus", "hexa", "hier", "hist", "ides", "ignorer", "ikke", "ilia", "inte", "invalider",
-  "iter", "jake", "jane", "jean", "jeff", "jest", "jiti", "joey", "josh", "kein",
-  "knut", "kyle", "leur", "lieu", "ling", "luff", "luke", "luna", "maar", "mais",
-  "mani", "marc", "mehr", "mike", "mise", "muss", "naar", "nach", "nein", "nicht",
-  "niet", "noch", "nous", "oder", "ohne", "otra", "otro", "otto", "para", "pari",
-  "pend", "perm", "pero", "pete", "peut", "pino", "poco", "pour", "prima", "purl",
-  "quasi", "quin", "quot", "rand", "resp", "rester", "rien", "salvo", "samp", "sans",
-  "sauf", "scad", "sehr", "sein", "sept", "sess", "sich", "sind", "sinh", "skal",
-  "skel", "soll", "solo", "sont", "sopra", "sora", "sotto", "sous", "stra", "sunt",
-  "tanh", "thon", "tidak", "tobe", "toch", "todo", "toit", "topo", "toto", "tous",
-  "tout", "trig", "troy", "trun", "untuk", "valider", "vela", "vers", "vert", "voor",
-  "vous", "wang", "weer", "weil", "wenn", "wird", "yang", "yate", "zijn",
+// Words that belong to another language and that English technical prose does not use. One is enough
+// to refuse a text, so leave out any that is also English, a name or a common abbreviation ("pour",
+// "sans", "die", "todo"). Matched in lower case, or in capitals from four letters, so "Los Angeles"
+// and "LA" pass.
+export const FOREIGN_WORDS: ReadonlySet<string> = new Set([
+  "aber", "actifs", "activer", "actives", "algo", "alle", "atau", "auch", "avec", "bajo", "bien", "cada",
+  "ceci", "cela", "chez", "como", "continuer", "dann", "dans", "dari", "das", "dass", "debe",
+  "della", "dengan", "der", "des", "deze", "dimanche", "dla", "doar", "doch", "doit", "donc",
+  "dopo", "eens", "een", "el", "elle", "entro", "esta", "este", "etre", "fait", "faut", "geen",
+  "gli", "hanya", "harus", "het", "ignorer", "ikke", "invalider", "jest", "kein", "las", "les",
+  "leur", "los", "maar", "mehr", "mit", "muss", "naar", "nach", "nein", "nel", "nicht", "nie",
+  "niet", "noch", "nous", "nur", "och", "oder", "ohne", "otra", "otro", "para", "pentru", "pero",
+  "peut", "poco", "restent", "rester", "rien", "sauf", "sehr", "senza", "sich", "sind", "skal", "soll",
+  "sono", "sont", "sopra", "sotto", "sous", "sunt", "tidak", "toch", "tous", "tout", "uma", "und",
+  "une", "untuk", "valider", "voor", "vous", "weer", "weil", "wenn", "wird", "yang", "zijn",
 ]);
 
-// Recognized capitalized software, tool, platform, vendor, and marker names (checked before
-// lowercasing so e.g. "Jest" and "TODO" pass while lowercase Polish "jest" and Spanish "todo"
-// stay blocked in prose).
+// Capitalized tool and product names, checked before lowercasing so "Jest" passes while lowercase
+// Polish "jest" does not.
 const CAPITALIZED_TOOL_NAMES: ReadonlySet<string> = new Set([
   "ARIA", "Airflow", "Angular", "Ansible", "Anthropic", "Apple", "Astro", "Babel", "BigQuery",
   "Biome", "Bitbucket", "Bun", "Caddy", "Cargo", "Chai", "Claude", "Cloudflare", "Codex",
@@ -797,6 +797,10 @@ const CAPITALIZED_TOOL_NAMES: ReadonlySet<string> = new Set([
   "Temporal", "Terraform", "TypeScript", "Vercel", "Vite", "Vitest", "Vue", "Webpack", "Windows",
   "Zod",
 ]);
+
+// The test command as people type it: "run jest", "from mocha to `jest`", "jest tests". Elsewhere
+// lowercase "jest" stays a sign of Polish.
+const JEST_COMMAND = /\b(?:run|runs|running|rerun|use|uses|using|with|via|through|by|and|or|to|from|of|in|execute|invoke|install|add|adds|adding|replace|replaces|drop|drops|remove|removes|npx|npm|yarn|pnpm)\s+[*`"“]*jest\b|\bjest[*`"”]*\s+(?:tests?|suites?|configs?|configuration|command|snapshots?|mocks?|coverage|--?[a-z])/gi;
 
 const ENGLISH_CONTRACTIONS: ReadonlySet<string> = new Set([
   "cannot", "can't", "won't", "don't", "doesn't", "didn't", "wouldn't", "couldn't",
@@ -842,11 +846,8 @@ const DERIVATIONAL_SUFFIXES: ReadonlyArray<readonly [string, readonly string[]]>
   ["isations", ["", "e"]],
 ];
 
-// Heuristic English grammatical cues and common action verbs. Some verbs (such as "ignore",
-// "sort", "suspend", "use", and "expire") share forms with other languages; French subject-pronoun
-// clauses like "on ignore" are separately rejected by `FRENCH_ON_VERBS`. Shared short words such
-// as "on", "or", "in", "is", "do", "of", "for", "but", and "and" are omitted so bare foreign
-// clauses are less likely to satisfy the cue check.
+// Common English function words and action verbs. One in the whole text is enough. Short words other
+// languages share, such as "on", "or", "in" and "for", are left out.
 const ENGLISH_CUES: ReadonlySet<string> = new Set([
   "add", "added", "adding", "adds", "after", "all", "allow", "allowed", "allowing", "allows",
   "also", "always", "any", "apply", "approve", "are", "avoid", "be", "before", "between",
@@ -856,67 +857,22 @@ const ENGLISH_CUES: ReadonlySet<string> = new Set([
   "each", "edit", "enable", "enabled", "enabling", "encrypt", "enforce", "every", "exclude",
   "expand", "expire", "extend", "fix", "from", "get", "handle", "has", "have", "hide", "if",
   "ignore", "include", "included", "includes", "including", "increase", "instead", "into", "isn't",
-  "its", "keep", "keeping", "keeps", "link", "load", "log", "make", "may", "merge", "might",
+  "its", "keep", "keeping", "keeps", "let", "limit", "link", "load", "log", "make", "may", "merge", "might",
   "move", "must", "narrow", "never", "new", "not", "notify", "off", "old", "only", "onto", "open", "out",
   "over", "parse", "permit", "permits", "pin", "preserve", "prevent", "publish", "read", "reduce",
-  "reject", "remove", "removed", "removes", "removing", "rename", "render", "replace", "replaced",
-  "replaces", "replacing", "require", "required", "requires", "resolve", "resolves", "restore",
+  "raise", "reject", "remove", "removed", "removes", "removing", "rename", "render", "replace", "replaced",
+  "replaces", "replacing", "report", "require", "required", "requires", "resolve", "resolves", "restore",
   "restrict", "resume", "retain", "retry", "return", "revert", "rewrite", "rotate", "run", "runs",
   "running", "sanitize", "save", "schedule", "search", "select", "send", "sends", "sending", "set",
   "shall", "ship", "shorten", "should", "show", "simplify", "skip", "sort", "start", "stop",
-  "store", "stream", "suspend", "switch", "than", "that", "the", "their", "them", "then", "these",
+  "store", "stream", "support", "suspend", "switch", "than", "that", "the", "their", "them", "then", "these",
   "they", "this", "those", "throttle", "through", "tighten", "to", "turn", "under", "unless",
   "until", "up", "update", "updated", "updates", "updating", "upon", "use", "used", "uses",
   "using", "validate", "verify", "wait", "watch", "when", "where", "whether", "while", "widen",
   "will", "with", "within", "without", "won't", "work", "would", "write",
 ]);
 
-// French present-tense verbs that share spelling with English words in `ENGLISH_CUES` or the
-// lexicon and form French subject-pronoun clauses with "on" (e.g. "on ignore", "on vote",
-// "on suspend", "on expire", "on sort", "on use").
-const FRENCH_ON_VERBS: ReadonlySet<string> = new Set([
-  "expire", "ignore", "sort", "suspend", "use", "vote",
-]);
-
-// Coordinating and subordinating conjunctions that can join an untranslated clause onto an
-// English lead-in without punctuation.
-const CLAUSE_CONJUNCTIONS: ReadonlySet<string> = new Set([
-  "and", "or", "but", "nor", "yet", "so",
-  "while", "whereas", "because", "although", "though",
-  "unless", "until", "if", "when", "whenever", "where", "whether",
-]);
-
-// Determiners that can introduce a coordinated two-word English noun phrase across "and"/"or"
-// when the pair is grounded contiguously in an English source intent (e.g. "in the board column
-// and rail panel").
-const COORDINATING_NP_DETERMINERS: ReadonlySet<string> = new Set([
-  "a", "all", "an", "both", "each", "every", "its", "my", "our", "that", "the", "their", "these",
-  "this", "those", "your",
-]);
-
-// Shared short function words (such as French pronoun "on") that never belong inside an exempt
-// two-word coordinated noun phrase.
-const SHARED_FUNCTION_WORDS: ReadonlySet<string> = new Set([
-  "a", "an", "as", "at", "but", "by", "do", "for", "if", "in", "is", "no", "of", "on", "or", "so",
-  "to",
-]);
-
-// Uniquely English inflectional/derivational endings that distinguish genuine English prose
-// (e.g. "certificates", "publishing", "enabled", "quarterly", "retries") from bare shared-vocabulary
-// Romance phrases (e.g. "Import direct possible.", "Action collective possible.").
 const UNIQUELY_ENGLISH_ENDING = /(?:ing|ed|ly|ness|less|ful|ies|ied|icates|ship|hood|ward|wards)$/u;
-
-// Positive indicators of non-English source intents, kept completely independent of ENGLISH_LEXICON
-// so unlisted English project or product names in a source intent never misclassify it as foreign.
-// Excludes words that also appear in ordinary English or technical text (such as "die", "sin",
-// "con", "van", "del", "est", "com", "med", "du", "au", "il", "og", "det", "sem").
-const FOREIGN_SOURCE_MARKERS: ReadonlySet<string> = new Set([
-  "le", "la", "les", "des", "une", "et", "dans", "pour", "avec", "sans", "sauf", "sont", "aux",
-  "el", "los", "las", "para", "pero", "debe", "der", "das", "und", "mit", "nicht", "nur", "muss",
-  "het", "een", "niet", "voor", "zijn", "gli", "della", "nel", "senza", "sono", "uma", "ikke",
-  "inte", "och", "skal", "doar", "sunt", "pentru", "nie", "jest", "dla", "bez", "tidak", "untuk",
-  "yang", "dengan", "dari",
-]);
 
 const ASCII_URL_SOURCE = "https?:\\/\\/[A-Za-z0-9\\-._~:/?#[\\]@!$&'()*+,;=%]+";
 const ROOT_PATH_SOURCE = "\\/[A-Za-z0-9._-]+(?:\\/[A-Za-z0-9._-]+)*";
@@ -931,7 +887,6 @@ const SHIELDED_TECHNICAL_SPANS = new RegExp(
   `${ASCII_URL_SOURCE}|${ROOT_PATH_SOURCE}|\\b${MULTI_SLASH_PATH_SOURCE}\\b|\\b${KNOWN_DOTTED_SOURCE}\\b`,
   "gi",
 );
-const BARE_HTML_TAG = /<\/?[a-zA-Z][a-zA-Z0-9-]*\s*\/?>/g;
 const SAFE_MARKDOWN_LINK = /!?\[([^\]]+)\]\((?:https?:\/\/|\/)[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+\)/g;
 
 function hasBaseWord(stem: string): boolean {
@@ -939,7 +894,7 @@ function hasBaseWord(stem: string): boolean {
 }
 
 function isInflectedEnglishWord(word: string): boolean {
-  if (FOREIGN_BLOCKLIST.has(word)) return false;
+  if (FOREIGN_WORDS.has(word)) return false;
   if (ENGLISH_LEXICON.has(word)) return true;
   if (word.endsWith("ies") && hasBaseWord(word.slice(0, -3) + "y")) return true;
   if (word.endsWith("es") && (hasBaseWord(word.slice(0, -2)) || hasBaseWord(word.slice(0, -1)))) return true;
@@ -998,56 +953,9 @@ function isEnglishWord(raw: string): boolean {
 const NON_LATIN_LETTER = /(?!\p{Script=Latin})\p{L}/u;
 const NON_ASCII_LATIN = /[À-ÖØ-öø-ÿĀ-ɏḀ-ỿ]/u;
 const NON_ENGLISH_PUNCTUATION = /[«»¡¿„\u3000-\u303F\uFF01-\uFF60]/u;
-const TITLE_CASE_PROPER_NAME = /^[A-Z][a-z]+(?:['’]s)?$/;
-const SHORT_ASCII_ACRONYM = /^[A-Z]{2,5}(?:['’]s|s)?$/;
 
 function normalizeLiteral(value: string): string {
   return value.trim().replace(/[.?!,:;]+$/u, "").trim();
-}
-
-/**
- * Independent source-language detector relying only on positive non-English script, accent,
- * elision, and foreign function-word evidence (never coupled to `ENGLISH_LEXICON`).
- * Requires either strong non-ASCII/elision evidence or at least two lowercase foreign markers
- * outnumbering English cues so a single shared word in an English source intent never
- * misclassifies it as foreign.
- */
-function hasNonEnglishSourceText(text: string): boolean {
-  const withoutSingleTokenLiterals = text
-    .replace(/`[^\s`]+`|"[^\s"]+"|“[^\s”]+”/g, " ")
-    .trim();
-  if (!withoutSingleTokenLiterals) return false;
-  if (
-    NON_LATIN_LETTER.test(withoutSingleTokenLiterals) ||
-    NON_ASCII_LATIN.test(withoutSingleTokenLiterals) ||
-    NON_ENGLISH_PUNCTUATION.test(withoutSingleTokenLiterals)
-  ) {
-    return true;
-  }
-  if (/\b(?:l|d|n|qu)['’][a-z]/iu.test(withoutSingleTokenLiterals)) return true;
-  const rawWords = withoutSingleTokenLiterals.match(/\b[A-Za-z]+\b/g);
-  if (!rawWords) return false;
-  let foreignMarkers = 0;
-  let englishCues = 0;
-  for (const raw of rawWords) {
-    const lower = raw.toLowerCase();
-    if (raw === lower && FOREIGN_SOURCE_MARKERS.has(lower)) {
-      foreignMarkers++;
-    } else if (ENGLISH_CUES.has(lower) || (raw === lower && UNIQUELY_ENGLISH_ENDING.test(lower))) {
-      englishCues++;
-    }
-  }
-  return foreignMarkers >= 2 && foreignMarkers > englishCues;
-}
-
-function isUnlistedProperName(
-  word: string,
-  isAllCapsClause: boolean,
-): boolean {
-  if (isAllCapsClause) return false;
-  const base = word.replace(/['’]s$/u, "");
-  if (FOREIGN_BLOCKLIST.has(base.toLowerCase())) return false;
-  return SHORT_ASCII_ACRONYM.test(word) || TITLE_CASE_PROPER_NAME.test(word);
 }
 
 /**
@@ -1055,7 +963,7 @@ function isUnlistedProperName(
  * Multi-word spans (such as quoted constraints like `"sauf dimanche"`) are never eligible
  * as exempt literals and always stay in prose for full English validation.
  */
-function extractSingleTokenSourceLiterals(sourceTexts: readonly string[]): ReadonlySet<string> {
+function singleTokenLiterals(sourceTexts: readonly string[]): ReadonlySet<string> {
   const literals = new Set<string>();
   const pattern = /`([^`]+)`|"([^"]+)"|“([^”]+)”/g;
   for (const text of sourceTexts) {
@@ -1072,7 +980,7 @@ function extractSingleTokenSourceLiterals(sourceTexts: readonly string[]): Reado
  * Every whitespace token (whether delimited by quotes/backticks or bare) passes through this
  * function once; tokens it declines remain in prose for full English word validation.
  */
-function isExemptToken(rawToken: string, allowedLiterals: ReadonlySet<string> | null): boolean {
+export function isTechnicalToken(rawToken: string, allowedLiterals: ReadonlySet<string>): boolean {
   const trimmed = rawToken
     .replace(/^\*+|\*+$/g, "")
     .replace(/^[([!]+|[),.;:!?\]*]+$/g, "");
@@ -1088,12 +996,13 @@ function isExemptToken(rawToken: string, allowedLiterals: ReadonlySet<string> | 
     delimited = true;
   }
   if (!core) return false;
-  if (delimited && allowedLiterals !== null && allowedLiterals.has(core)) return true;
+  if (delimited && allowedLiterals.has(core)) return true;
   return (
     ASCII_URL_EXACT.test(core) ||
     ROOT_PATH_EXACT.test(core) ||
     MULTI_SLASH_PATH_EXACT.test(core) ||
     KNOWN_DOTTED_IDENTIFIER.test(core) ||
+    /^#?v?\d+(?:[.,:/-]\d+)*%?$/i.test(core) ||
     /^--?[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(core) ||
     /^[a-zA-Z0-9]+_[a-zA-Z0-9_]+$/.test(core) ||
     /^(?:[a-z]+[A-Z][a-zA-Z0-9]*|[A-Z][a-z]+[A-Z][a-zA-Z0-9]*)$/.test(core) ||
@@ -1101,263 +1010,89 @@ function isExemptToken(rawToken: string, allowedLiterals: ReadonlySet<string> | 
   );
 }
 
-/**
- * Shields ASCII URLs, root-relative and multi-segment paths, and known-extension filenames/domains
- * from internal punctuation splits (such as ":" in "https://", "/" in paths, or "." in
- * "ReviewModal.tsx"), then splits on sentence and clause delimiters (`.`, `!`, `?`, `;`, `,`, `:`,
- * `(`, `)`, `[`, `]`, `{`, `}`, `|`, `/`, `—`, `–`, and spaced ` - `) regardless of surrounding
- * whitespace.
- */
-interface ClauseSegment {
-  text: string;
-  precededByComma: boolean;
+const TITLE_CASE = /^\p{Lu}\p{Ll}+(?:['’]s)?$/u;
+const ELISION = /^(?:l|d|n|qu)['’]\p{L}/iu;
+
+/** What the words of a text say about its language. */
+interface LanguageEvidence {
+  /** A foreign script, accent, punctuation mark or word. */
+  foreign: boolean;
+  /** An English function word, common verb or ending. */
+  cue: boolean;
+  known: number;
+  /** Lowercase words on no list. A capitalized one is taken for a name. */
+  unknown: number;
+  /** The opening word is on no list. Its capital says nothing, so it is a name or a foreign word. */
+  strangeOpening: boolean;
 }
 
-function splitIntoClauses(text: string): ClauseSegment[] {
-  const shieldedSpans: string[] = [];
-  const shielded = text.replace(SHIELDED_TECHNICAL_SPANS, (match) => {
-    const index = shieldedSpans.push(match) - 1;
-    return `\uE000${index}\uE001`;
-  });
-  const tokens = shielded.split(/([.!?;,:()[\]{}|/—–]+|\s+-\s+)/);
-  const result: ClauseSegment[] = [];
-  let precededByComma = false;
-  for (let i = 0; i < tokens.length; i++) {
-    const part = tokens[i]!;
-    if (i % 2 === 1) {
-      precededByComma = part.trim() === ",";
-      continue;
-    }
-    const restored = part.replace(/\uE000(\d+)\uE001/g, (_, idx) => shieldedSpans[Number(idx)] ?? "").trim();
-    if (restored) {
-      result.push({ text: restored, precededByComma });
-      precededByComma = false;
-    }
-  }
-  return result;
+function isCue(word: string): boolean {
+  return ENGLISH_CUES.has(word) || ENGLISH_CUES.has(word.replace(/s$/, "")) || UNIQUELY_ENGLISH_ENDING.test(word);
 }
 
-function hasEnglishCue(words: readonly string[]): boolean {
-  return words.some(
-    (word) => ENGLISH_CUES.has(word) || UNIQUELY_ENGLISH_ENDING.test(word),
-  );
-}
-
-function isFrenchOnClause(words: readonly string[]): boolean {
-  return words.length >= 2 && words[0] === "on" && FRENCH_ON_VERBS.has(words[1]!);
-}
-
-function isContiguousPair(first: string, second: string, haystack: readonly string[]): boolean {
-  for (let i = 0; i + 1 < haystack.length; i++) {
-    if (haystack[i] === first && haystack[i + 1] === second) return true;
-  }
-  return false;
-}
-
-interface ClauseWord {
-  lower: string;
-  properName: boolean;
-}
-
-interface ConjunctionSegment {
-  conjunction: string | null;
-  words: ClauseWord[];
-}
-
-function splitOnConjunctions(words: readonly ClauseWord[]): ConjunctionSegment[] {
-  const parts: ConjunctionSegment[] = [];
-  let conjunction: string | null = null;
-  let current: ClauseWord[] = [];
-  for (const word of words) {
-    if (CLAUSE_CONJUNCTIONS.has(word.lower)) {
-      if (current.length > 0) {
-        parts.push({ conjunction, words: current });
-        current = [];
+function languageEvidence(text: string, literals: ReadonlySet<string>, sourceWords: ReadonlySet<string>): LanguageEvidence {
+  const evidence: LanguageEvidence = { foreign: false, cue: false, known: 0, unknown: 0, strangeOpening: false };
+  const prose = text.replace(SAFE_MARKDOWN_LINK, "$1").replace(SHIELDED_TECHNICAL_SPANS, " ")
+    .replace(JEST_COMMAND, (command) => command.replace(/jest/i, "Jest"));
+  let first = true;
+  // Title-cased foreign words in a row ("Sauf Dimanche"). One alone, or only short ones, can be a name.
+  let run: string[] = [];
+  for (const token of prose.split(/\s+/)) {
+    if (!token || isTechnicalToken(token, literals)) continue;
+    if (NON_LATIN_LETTER.test(token) || NON_ENGLISH_PUNCTUATION.test(token)) evidence.foreign = true;
+    for (const word of token.match(/\p{L}+(?:['’]\p{L}+)*/gu) ?? []) {
+      const lower = word.toLowerCase();
+      const opening = first;
+      first = false;
+      if (NON_ASCII_LATIN.test(word)) {
+        // An accented name ("José") is not a sign. The opening word is capitalized either way.
+        if (opening || !TITLE_CASE.test(word)) evidence.foreign = true;
+        continue;
       }
-      conjunction = word.lower;
-    } else {
-      current.push(word);
+      run = TITLE_CASE.test(word) && FOREIGN_WORDS.has(lower) && !CAPITALIZED_TOOL_NAMES.has(word) ? [...run, lower] : [];
+      if (run.length >= 2 && run.some((part) => part.length >= 4)) evidence.foreign = true;
+      const shouted = word.length >= 4 && word === word.toUpperCase();
+      if (CAPITALIZED_TOOL_NAMES.has(word.replace(/['’]s$/u, ""))) evidence.known++;
+      else if (ELISION.test(word) || ((word === lower || shouted) && FOREIGN_WORDS.has(lower))) evidence.foreign = true;
+      else if (isEnglishWord(word)) {
+        evidence.known++;
+        if (isCue(lower)) evidence.cue = true;
+      } else if (sourceWords.has(lower)) continue;
+      else if (word === lower) { if (word.length > 1) evidence.unknown++; }
+      else if (opening) evidence.strangeOpening = true;
     }
   }
-  if (current.length > 0) parts.push({ conjunction, words: current });
-  return parts;
-}
-
-function isDeterminerCoordinatedNounPair(
-  prevWords: readonly string[],
-  conjunction: string | null,
-  words: readonly string[],
-  englishSourceWordLists: readonly (readonly string[])[],
-): boolean {
-  if ((conjunction !== "and" && conjunction !== "or") || words.length !== 2) return false;
-  const [first, second] = words;
-  if (SHARED_FUNCTION_WORDS.has(first!) || SHARED_FUNCTION_WORDS.has(second!)) return false;
-  const det2 = prevWords.length >= 2 ? prevWords[prevWords.length - 2] : undefined;
-  const det3 = prevWords.length >= 3 ? prevWords[prevWords.length - 3] : undefined;
-  if (
-    !(det2 !== undefined && COORDINATING_NP_DETERMINERS.has(det2)) &&
-    !(det3 !== undefined && COORDINATING_NP_DETERMINERS.has(det3))
-  ) {
-    return false;
-  }
-  return englishSourceWordLists.some((sourceWords) => isContiguousPair(first!, second!, sourceWords));
-}
-
-function normalizeSourceWords(text: string): string[] {
-  return text.toLowerCase().replace(/’/g, "'").match(/[a-z]+/g) ?? [];
-}
-
-function isTokenSubsequence(needle: readonly string[], haystack: readonly string[]): boolean {
-  let idx = 0;
-  for (const word of haystack) {
-    if (word === needle[idx]) {
-      idx++;
-      if (idx === needle.length) return true;
-    }
-  }
-  return false;
+  return evidence;
 }
 
 /**
- * Heuristic English prose gate for AI intent summaries.
- *
- * Segmentation and checks:
- * - Ignores bare attribute-less HTML tags (`<em>`) and unwraps Markdown links/images whose
- *   destinations are ASCII URLs or root-relative paths (`[the guide](/guide)` -> `the guide`),
- *   keeping HTML attributes and non-URL link destinations in prose because the Attention Inbox
- *   displays them literally.
- * - Splits the remaining text via `splitIntoClauses`: shields ASCII URLs, root-relative and
- *   multi-segment paths, and known-extension filenames/domains, then splits on `.`, `!`, `?`, `;`,
- *   `,`, `:`, `(`, `)`, `[`, `]`, `{`, `}`, `|`, `/`, `—`, `–`, and spaced ` - ` regardless of
- *   surrounding whitespace.
- * - Exempts tokens approved by the single owner `isExemptToken` (code identifiers, known-extension
- *   filenames/domains, URLs/paths, or single-token literals explicitly delimited in `sourceTexts`).
- * - Rejects non-Latin letters, non-ASCII Latin letters, non-English/CJK punctuation, and any
- *   non-exempt prose word outside `ENGLISH_LEXICON` (plus standard English inflections and
- *   `CAPITALIZED_TOOL_NAMES`), rejecting words in `FOREIGN_BLOCKLIST`. Unlisted ASCII proper names
- *   (TitleCase names and short ASCII acronyms outside all-caps clauses and `FOREIGN_BLOCKLIST`) are
- *   tolerated when recognized English words in the clause are at least as numerous as unlisted
- *   proper names (or for a single proper name in a comma-separated list inside an English sentence).
- * - Applies a cue heuristic requiring every letter-bearing segment (and every sub-clause of 2 or
- *   more words separated by a conjunction in `CLAUSE_CONJUNCTIONS`) to include at least one word in
- *   `ENGLISH_CUES` (a heuristic signal list that omits `"and"` and shared short words like
- *   `"on"`/`"or"`/`"in"`/`"for"`) or a uniquely English inflectional ending (`UNIQUELY_ENGLISH_ENDING`),
- *   while rejecting French `on <verb>` clauses matched by `FRENCH_ON_VERBS`. Two-word `"and"`/`"or"`
- *   tails are also accepted when they pair an unlisted proper name with a known English word (such
- *   as `"and Kotlin support"`) or immediately follow a determiner phrase and appear contiguously in
- *   an English source intent (such as `"in the board column and rail panel"`). Single-word
- *   comma-separated list items (such as `"Kotlin"` in `"Add Java, Kotlin, and Scala support."`)
- *   rely on an English cue elsewhere in the sentence.
- * - When `sourceTexts` contain positive non-English indicators (`hasNonEnglishSourceText`), also
- *   rejects segments whose words form an in-order subsequence echoed from that non-English source.
- *
- * Limits:
- * - This is a deterministic lexicon and heuristic gate rather than a full natural-language parser.
- *   Valid English summaries containing lowercase words outside `ENGLISH_LEXICON`, short delimited
- *   fragments, or ungrounded 2+ word conjunction-joined noun phrases lacking an accepted cue will
- *   trigger the English rewrite or neutral English fallback; conversely, contrived non-English
- *   prose composed exclusively of English-lexicon words that also include a heuristic cue in every
- *   checked segment cannot be distinguished syntactically without external models.
+ * Whether a model's summary reads as English. It needs no sign of another language, and either an
+ * English cue with at least twice as many known words as unknown ones, or only known words.
+ * `sourceTexts` are the two intents: a term an English intent uses is not unknown, and a single
+ * token it quotes may be in any script.
  */
-export function isEnglishProse(text: string, sourceTexts?: readonly string[]): boolean {
+export function isEnglishProse(text: string, sourceTexts: readonly string[] = []): boolean {
   if (!/\p{L}/u.test(text)) return true;
-  const allowedLiterals = sourceTexts?.length ? extractSingleTokenSourceLiterals(sourceTexts) : null;
-  const nonEnglishSourceWordLists = (sourceTexts ?? [])
-    .filter(hasNonEnglishSourceText)
-    .map(normalizeSourceWords);
-  const englishSourceWordLists = nonEnglishSourceWordLists.length === 0
-    ? (sourceTexts ?? []).map(normalizeSourceWords).filter((words) => hasEnglishCue(words))
-    : [];
+  const sourceWords = new Set(sourceTexts.filter((source) => !isForeignText(source)).flatMap((source) => source.toLowerCase().match(/[a-z]+/g) ?? []));
+  const { foreign, cue, known, unknown, strangeOpening } = languageEvidence(text, singleTokenLiterals(sourceTexts), sourceWords);
+  return !foreign && (cue ? known >= unknown * 2 : known > 0 && unknown === 0 && !strangeOpening);
+}
 
-  const normalizedMarkup = text
-    .replace(BARE_HTML_TAG, " ")
-    .replace(SAFE_MARKDOWN_LINK, "$1");
-  const clauses = splitIntoClauses(normalizedMarkup);
-  let totalProseWords = 0;
-  let sentenceHasCue = false;
+const ownEvidence = (text: string) => languageEvidence(text, singleTokenLiterals([text]), new Set());
+// Unknown words are jargon beside an English cue ("Enable karpenter nodepools"), and a sign without one.
+const mostlyUnknown = ({ cue, known, unknown }: LanguageEvidence) => !cue && unknown > known;
 
-  for (const { text: clause, precededByComma } of clauses) {
-    const clauseLetters = clause.replace(/[^A-Za-z]/g, "");
-    const isAllCapsClause = clauseLetters.length >= 4 && clauseLetters === clauseLetters.toUpperCase();
-    const clauseWords: ClauseWord[] = [];
-    let knownEnglishWords = 0;
-    let unlistedProperNames = 0;
-    for (const rawToken of clause.split(/\s+/)) {
-      if (!rawToken || isExemptToken(rawToken, allowedLiterals)) continue;
-      if (NON_LATIN_LETTER.test(rawToken) || NON_ASCII_LATIN.test(rawToken) || NON_ENGLISH_PUNCTUATION.test(rawToken)) {
-        return false;
-      }
-      const words = rawToken.match(/[A-Za-z]+(?:['’-][A-Za-z0-9]+)*/g);
-      if (!words) continue;
-      for (const word of words) {
-        const parts = word.split("-");
-        const lower = word.toLowerCase().replace(/’/g, "'");
-        if (parts.every((part) => /^\d+$/.test(part) || isEnglishWord(part))) {
-          knownEnglishWords++;
-          const isMidClauseProper = !isAllCapsClause && clauseWords.length > 0 && TITLE_CASE_PROPER_NAME.test(word);
-          clauseWords.push({
-            lower,
-            properName: isMidClauseProper || CAPITALIZED_TOOL_NAMES.has(word.replace(/['’]s$/u, "")),
-          });
-        } else if (
-          isUnlistedProperName(word, isAllCapsClause) ||
-          (parts.length > 1 && parts.every((part) =>
-            /^\d+$/.test(part) ||
-            isEnglishWord(part) ||
-            isUnlistedProperName(part, isAllCapsClause)))
-        ) {
-          unlistedProperNames++;
-          clauseWords.push({ lower, properName: true });
-        } else {
-          return false;
-        }
-      }
-    }
-    if (clauseWords.length === 0) continue;
-    totalProseWords += clauseWords.length;
-    const lowered = clauseWords.map((word) => word.lower);
-    if (isFrenchOnClause(lowered)) return false;
+/** Whether an intent is mostly in another language, so its words say nothing about English ones. */
+function isForeignText(text: string): boolean {
+  const evidence = ownEvidence(text);
+  return mostlyUnknown(evidence) || (evidence.foreign && (!evidence.cue || evidence.unknown * 2 >= evidence.known));
+}
 
-    const isSingleCommaListItem = precededByComma && clauseWords.length === 1;
-    if (!isSingleCommaListItem && (knownEnglishWords === 0 || knownEnglishWords < unlistedProperNames)) {
-      return false;
-    }
-
-    const clauseHasCue = hasEnglishCue(lowered);
-    if (clauseHasCue) sentenceHasCue = true;
-
-    const subClauses = splitOnConjunctions(clauseWords);
-    const hasProperNameListTail = precededByComma &&
-      subClauses.length === 1 &&
-      subClauses[0]!.conjunction !== null &&
-      subClauses[0]!.words.length === 2 &&
-      subClauses[0]!.words.some((w) => w.properName) &&
-      subClauses[0]!.words.every((w) => !SHARED_FUNCTION_WORDS.has(w.lower));
-
-    if (!clauseHasCue && !isSingleCommaListItem && !hasProperNameListTail) return false;
-
-    for (let i = 0; i < subClauses.length; i++) {
-      const sub = subClauses[i]!;
-      const subLowered = sub.words.map((w) => w.lower);
-      if (isFrenchOnClause(subLowered)) return false;
-      if (sub.words.length < 2 || hasEnglishCue(subLowered)) continue;
-      const isProperNameTail =
-        (sub.conjunction === "and" || sub.conjunction === "or") &&
-        sub.words.length === 2 &&
-        sub.words.some((w) => w.properName) &&
-        sub.words.every((w) => !SHARED_FUNCTION_WORDS.has(w.lower));
-      if (isProperNameTail) continue;
-      const prevWords = i > 0 ? subClauses[i - 1]!.words.map((w) => w.lower) : [];
-      if (!isDeterminerCoordinatedNounPair(prevWords, sub.conjunction, subLowered, englishSourceWordLists)) {
-        return false;
-      }
-    }
-    if (nonEnglishSourceWordLists.length > 0) {
-      const flatWords = lowered.flatMap((word) => word.match(/[a-z]+/g) ?? []);
-      if (nonEnglishSourceWordLists.some((sourceWords) => isTokenSubsequence(flatWords, sourceWords))) {
-        return false;
-      }
-    }
-  }
-  return totalProseWords > 0 && sentenceHasCue;
+/**
+ * Whether any wording in an intent is in another language. A single token quoted in the text
+ * ("`Привет`") is data and does not count.
+ */
+export function hasForeignWording(text: string): boolean {
+  const evidence = ownEvidence(text);
+  return evidence.foreign || mostlyUnknown(evidence);
 }

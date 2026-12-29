@@ -3,6 +3,7 @@
 // error codes a client can act on (`RepoCloneError`).
 import { classifyGitHubSsoRefusal, ssoRefusalMessage } from "@shared/github-sso.mjs";
 import type { RepoCloneError } from "@shared/repo-clone.ts";
+import { gitHubQuota, type GitHubTransient } from "../github/quota.ts";
 import { ghBin } from "../config.ts";
 import { spawnStreaming, type StreamingSpawnOptions, type StreamingSpawnResult } from "../util/exec.ts";
 
@@ -26,14 +27,21 @@ const GH_ENVIRONMENT: Record<string, string | undefined> = {
   GIT_INDEX_FILE: undefined,
 };
 
-export type GhRun = StreamingSpawnResult;
+export type GhRun = StreamingSpawnResult & { transient?: GitHubTransient };
+
+export function cloneGraphqlPause(): number | null {
+  return gitHubQuota.pause(["api", "graphql"], { ...process.env, ...GH_ENVIRONMENT })?.retryAt ?? null;
+}
 
 /** Run `gh` with the clone service's environment. Resolves with the result; never rejects. */
 export function runGh(
   args: string[],
   options: Omit<StreamingSpawnOptions, "env"> & { env?: Record<string, string | undefined> },
 ): Promise<GhRun> {
-  return spawnStreaming(ghBin(), args, { ...options, env: { ...GH_ENVIRONMENT, ...options.env } });
+  const env = { ...GH_ENVIRONMENT, ...options.env };
+  return gitHubQuota.execute("repo-clone", args, { ...process.env, ...env },
+    argv => spawnStreaming(ghBin(), argv, { ...options, env }),
+    stderr => ({ stdout: "", stderr, code: 1, timedOut: false, notStarted: true, aborted: false, signal: null }));
 }
 
 const AUTH_PATTERN =

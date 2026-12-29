@@ -408,10 +408,58 @@ and the review timeout is 1200 seconds to allow for it.
 Inspector answers waiting follow-ups in order before reviewing the PR. A failed reply ends
 work on that PR for the sweep, so Inspector can observe and process the next PR. Unanswered
 questions stay pending, and the retry wait starts when the failure occurs. Inspector keeps
-observing the PR during backoff, including checking whether a new head can end the wait.
+observing the PR during persistent backoff, including checking whether a new head can end the wait.
 Waiting questions and pending thread resolutions share one queue. Work carried over from the
 previous sweep runs before newly discovered work. A failed operation moves behind the other
 queued work.
+
+### GitHub retries and quota logs
+
+A GitHub rate limit, network timeout, connection reset or server error records a
+`transient` Inspector failure. The PR keeps its previous failure count. Its next
+attempt is due within 90 seconds or at the reset if sooner. The next eligible
+sweep checks the live head again. Permission and SSO refusals still use the
+persistent ladder, which doubles up to six hours. The CLI adapter never replays
+a write. Existing publication and unknown-outcome checks still apply.
+
+The daemon shares GitHub pauses across [workflow capture](workflows.md),
+Inspector, stacking, PR polling, cost tracking, task sources and other GitHub
+adapters. A primary refusal pauses the affected host, credential and API
+resource. A secondary refusal pauses both GraphQL and REST for that credential
+on that host. Mission Control uses GitHub's `Retry-After` or applicable
+`X-RateLimit-Reset` header and waits one minute when no usable time is available.
+A 403 needs evidence of rate limiting. A network failure affects only the
+operation that failed. Stacking schedules a fresh read at reset. Other pollers
+resume on their normal schedule. These pauses are in memory. The desktop updater
+uses the same rules in its own process.
+
+Look for `[github]` in `daemon.log`. At most once a minute during activity, the
+summary groups `calls` by host, credential, resource and component and gives
+`pausedUntil` deadlines in UTC. Credentials appear as the active configured
+login, a token variable name with a short fingerprint, or a configuration
+directory fingerprint if the login is unavailable. No token value is logged.
+Counts cover CLI invocations admitted during the window, including failures.
+A skipped call costs nothing. A single invocation can paginate or use several
+GraphQL points, so the counts do not measure exact point spend or include
+calls made independently by agents or other clients.
+
+### When GitHub Inspector gets no answer
+
+Gemini headless reviews run in an empty workspace. The prompt asks for a verdict from the
+supplied diff and context alone. A request to use a tool can end the turn without a message
+when the runner denies permission. Inspector keeps that denial in place and retries an empty
+answer once in a fresh session. Both calls can consume quota. Two empty answers count as one
+failed attempt. The wait starts at one poll interval (normally 90 seconds), doubles up to 15
+minutes, and ends when Inspector observes a new head. A missing checkout or a GitHub
+permission refusal keeps the usual backoff up to six hours.
+
+**Runs** shows the failure, count and next retry time. **Retry now** makes this head due
+on the next Inspector poll. It leaves the review requirement in force. **Settings → GitHub
+Inspector** shows the same failure in the ledger. Each failed attempt writes one line to
+`daemon.log` with the PR key, count, next attempt time and reason. For an empty agy turn,
+the diagnostic includes the stop reason, thought and tool activity, permission denial, prompt
+size in bytes, model and effort. It omits the prompt, reply, tool arguments and raw stderr.
+An explicit quota or account refusal calls for waiting for quota or restoring access.
 
 ### Whether a finding reached GitHub
 

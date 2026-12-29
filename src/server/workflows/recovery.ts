@@ -1,10 +1,12 @@
 import {
   WORKFLOW_LIMITS,
+  freshReviewNextStep,
   manualWorkflowTriggerRequestId,
   workflowRunGaveUp,
   workflowRunHasNoRepairsLeft,
   workflowRunIsOpen,
   type WorkflowBindingState,
+  type WorkflowDelivery,
   type WorkflowRun,
   type WorkflowCompletionPolicy,
   type WorkflowInspectorGateState,
@@ -85,6 +87,39 @@ export const WORKFLOW_PHASE_RECOVERY = {
   evidence_reconciliation_error: "resume",
 } satisfies Record<WorkflowRunPhase, PhaseRecovery>;
 
+// The delivery row persists the guard's exact error, including String(error) for
+// publication exceptions. Unknown failures (including pane errors) remain retryable.
+export const REVIEW_REQUIRED = {
+  checkoutChanged: "The checkout changed after review. Submit a fresh review before publishing.",
+  unverified: "The reviewed checkout could not be verified. Submit a fresh review before publishing.",
+  obsolete: "Obsolete PR writing instructions. Start a fresh review.",
+  baseChanged: "The intended pull request base changed since review. Submit a fresh review before publishing.",
+  scopeChanged: "The reviewed work belongs to a different work episode or checkout. Start a fresh review.",
+  missingBase: "The reviewed pull request base could not be recovered. Submit a fresh review.",
+  missingCheckout: "The reviewed pull request checkout could not be recovered. Submit a fresh review.",
+  missingScope: "The reviewed publication scope could not be recovered. Submit a fresh review.",
+  missingLegacyCheckout: "The reviewed checkout could not be recovered. Submit a fresh review.",
+} as const;
+
+export function freshReviewCause(error: string | null): string | undefined {
+  switch (error?.replace(/^Error: /, "")) {
+    case REVIEW_REQUIRED.checkoutChanged: return "The checkout changed after review.";
+    case REVIEW_REQUIRED.unverified: return "The reviewed checkout could not be verified.";
+    case REVIEW_REQUIRED.obsolete: return "The pull request instructions are obsolete.";
+    case "required_skill_invocation_stale": return "The required skill command changed.";
+    case "pull_request_review_missing": return "This packet has no current pull request review.";
+    case REVIEW_REQUIRED.baseChanged:
+      return "The pull request base changed after review.";
+    case REVIEW_REQUIRED.scopeChanged:
+    case REVIEW_REQUIRED.missingBase:
+    case REVIEW_REQUIRED.missingCheckout:
+    case REVIEW_REQUIRED.missingScope:
+    case REVIEW_REQUIRED.missingLegacyCheckout:
+      return "The saved review no longer identifies this publication.";
+    default: return undefined;
+  }
+}
+
 export interface WorkflowRecoveryContext {
   status: WorkflowRunStatus;
   phase: string;
@@ -114,9 +149,8 @@ export interface WorkflowRecoveryContext {
    * rounds were used up was `cancel`.
    */
   recoverableSessionAction?: boolean;
-  /** The block is a session action whose packet was refused, so `retry` re-sends it once with no
-   * round spent. See `WorkflowStore.recoverableRefusedSessionAction`. */
-  redeliverableSessionAction?: boolean;
+  /** Only the packet linked to the current blocked action can determine recovery. */
+  refusedSessionAction?: Pick<WorkflowDelivery, "freshReviewCause">;
   recheckablePullRequest?: boolean;
 }
 
@@ -230,7 +264,8 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
   // Ahead of the round budget on purpose: re-observing an action whose session was briefly
   // away is not a repair round, so a run that has spent every round must still be offered it.
   // Resubmission stays listed beside it for the operator who wants fresh evidence instead.
-  const redelivery = c.status === "blocked" && c.redeliverableSessionAction === true;
+  const refused = c.status === "blocked" && active ? c.refusedSessionAction : undefined;
+  const redelivery = !!refused && !refused.freshReviewCause;
   if (active && (sessionActionRecheckAvailable(c) || redelivery)) {
     recovery.operations.push("retry");
     recovery.primary = "retry";
@@ -278,6 +313,14 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
     requestId: unchangedRequestId,
     expectedSubmissionId: c.latest?.id,
   };
+  if (refused?.freshReviewCause) {
+    recovery.retryRefusal = `${refused.freshReviewCause} ${freshReviewNextStep(refusal)}`;
+    if (!refusal) {
+      recovery.operations.push("resubmit");
+      recovery.primary = recovery.triage = "resubmit";
+    }
+    return recovery;
+  }
   if (recovery.primary || refusal || (c.status === "blocked" && policy === "decision")) return recovery;
   recovery.primary = recovery.resubmit.unchanged ? "resubmit-unchanged" : "resubmit";
   recovery.operations.push(recovery.primary);

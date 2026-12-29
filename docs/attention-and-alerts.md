@@ -74,10 +74,13 @@ obligation:
    **Stop retries**. Receipt changes refresh the existing case across windows.
    Countdown ticks create no events. Dismissal stops future checks and keeps
    results in Cleanup history. Reopening never replenishes the budget.
-12. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
+12. **System alerts** - a background service of Mission Control's own that failed or needs your
+   help, while the `system-notifications` preview is on. See
+   [System alerts](#system-alerts-preview).
+13. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
    See [Did not start](#did-not-start). These rows are counted by the top bar's
    **did not start**, never in **to answer**.
-13. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
+14. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
    in the **to answer** count.
 
 The count is the obligations the inbox is showing you, not its rows: a session holding three
@@ -666,6 +669,7 @@ back only when it reports something new, and what counts as new depends on the r
 | Stuck | a different rule fires, what it found changes (another open task, a different number of open queue items, a new round or status of the parked run, a different number of unpushed commits), or the session moved and then stalled again, or Foreman escalated again, even with the same words; minutes passing do not count |
 | Did not fit | the provider refuses another turn as too long |
 | Stuck finalizations | the finalization stops on a different error |
+| System alerts | the service reports a different problem, or recovers and fails again. The row's own way out is **Acknowledge** |
 | Worktree cleanup | Dismissed for a period in the recovery preview, only when that period ends. Dismissed until something changes, a new case appears, you reopen a case, or a dismissed case meets the [rules for a new occurrence](worktrees-and-checks.md#when-a-dismissed-cleanup-case-returns). With the preview off, a new flagged worktree arrives, a skip reason or cleanable state changes, or a read-only Q&A answer returns |
 
 A question's own **Dismiss**, on its card, is a different button: it resolves the question and
@@ -707,6 +711,22 @@ is the way forward, it is the solid button, it comes first, and a sentence above
 what it does. When several moves are equal choices, none is solid. What a skip costs, and that
 **Cancel and open PR** ends the review, is printed above the buttons too. Below the panel, the round and
 the repairs used so far show how much budget is left.
+
+Between the card's header and the stop, a row of pills shows the pull request for the repository
+the run reviews, in the board card's colours:
+
+| Pill | Reads |
+| --- | --- |
+| Pull request | **No pull request yet**, or its number with **Open**, **Merged** or **Closed** |
+| CI checks | **CI running**, **CI passing** or **CI failing**, with the number of failed checks when the check list is complete |
+| GitHub Inspector | **Queued**, **Review pending**, **Clean**, the open findings or **Review failed** |
+
+**CI failing** opens the check results and shows whenever the board card would raise its alarm.
+**CI running** and **CI passing**, which the board card leaves unmarked, show only while the pull
+request is open. The pull request and GitHub Inspector pills open GitHub. A dashed Inspector pill
+is a dry run. No Inspector pill means the Inspector has not adopted the pull request, or an attached
+repository's pull request has closed or merged and its feedback is gone. A branch update in progress
+or blocked is noted beside the pull request.
 
 Choose a recovery move directly. Adjust the extra rounds before granting them, or expand
 a fresh capture to supply evidence. **Open run** goes to Runs. **Cancel and open PR** detaches
@@ -756,6 +776,37 @@ alerts off. Hiding the category, dismissing a stop or snoozing it removes it fro
 Buffered waits still appear as history when no open card represents them. You can change the
 alert level even when Inbox in the title bar is off.
 
+### System alerts (preview)
+
+With `system-notifications` on, a problem in Mission Control itself has a row of its own. No agent
+raised it, so it has no session: the row leads with ◈ and the name of the service that failed. Each
+open alert counts 1 in **to answer**, in the title bar and in the desktop tray, including while
+**Inbox in the title bar** is off. The card says what failed, how often and since when.
+**Show technical details** unfolds what the service reported. The ways to settle it are:
+
+- **Fix with agent** starts one troubleshooting chat with no repository, on a brief the daemon
+  writes, and opens it when it has started. While that session lives the button is
+  **Open session**, so an alert never has two. Not every alert offers it.
+- **Retry** runs what failed again, for a service that supports it. The card says why when it fails
+  again, and the row leaves when it works.
+- A button named by the service, such as **Open backup settings**, opens the setting behind the
+  problem.
+- **Remind me later ▾** moves the alert to **Snoozed** for the time you pick, out of the count.
+  **Show now** brings it back early. A different problem from the same service brings it back at once.
+- **Acknowledge** takes it out of the inbox. The same problem repeating stays quiet. The alert
+  returns for a different problem, or when the service recovers and then fails again.
+
+An alert leaves on its own when its service recovers. A repeat of the same problem raises the count
+on its card and nothing else.
+
+The **System alerts** category in **Settings > Inbox** hides the rows, their snoozed reminders and
+their count without settling anything. Desktop notifications for them are off until you switch on
+[**System alerts notify**](#what-notifies-you). The [Away](#away-mode) digest lists alerts raised
+while you were away either way.
+
+Alerts raised while the preview is off are kept, and the open ones appear when you turn it on
+without notifying you. Turning it off hides them. No built-in service raises an alert yet.
+
 ### Inbox categories
 
 With the `inbox-title-bar` [flag](feature-flags.md#shipped-flags) on, you choose what reaches the
@@ -767,7 +818,7 @@ is inert and the inbox behaves as described above.
 
 **Settings > Inbox** has one checkbox per kind of row: session control requests, parked on a menu,
 ensemble decisions, pipelines, stuck sessions, waiting on you, worktree cleanup (while
-`automatic-worktree-cleanup` is on), replies (while `voice-inbox-replies` is on), reports, and
+`automatic-worktree-cleanup` is on), system alerts (while `system-notifications` is on), replies (while `voice-inbox-replies` is on), reports, and
 **Workflow runs** during the preview. Every one is on until
 you turn it off. A category that is off leaves the list, the tabs and the
 [Inbox mark](#inbox-in-the-title-bar)'s figures, and nothing is
@@ -1116,6 +1167,10 @@ The alerts popover has a **What notifies you** group under **How you're reached*
 | **Agent reports notify** | A report raises no notification. To silence one agent rather than all of them, [mute it](#when-reports-get-chatty). |
 | **Agent reports are listed in the inbox** | Reports leave the inbox's Reports section and the **to read** figure. They stay in each conversation and are not marked read, and a report notification still arrives. |
 | **Stuck sessions notify** | A [stuck session](#stuck-sessions) raises no notification. |
+
+While the `system-notifications` preview is on there is a sixth, **System alerts notify**, which is
+off until you turn it on. On, a new [system alert](#system-alerts-preview) or a different problem on
+an open one raises a notification, and clicking it opens the inbox at that alert.
 
 A notify switch only stops the notification: the item is still in the inbox. Every other alert
 is unchanged.

@@ -9,6 +9,7 @@ import { restoreHeldCheckout, runAutomaticCleanup } from "../lib/api.ts";
 import { relativeTime } from "../lib/format.ts";
 import { useHeldCheckouts } from "../useHeldCheckouts.ts";
 import { useSavedDaysDraft } from "../useWorktrees.ts";
+import { IgnoredEvidence } from "./IgnoredEvidence.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 const MODE_LABELS: Record<AutomaticCleanupMode, string> = { on: "On", "dry-run": "Dry run", off: "Off" };
@@ -138,6 +139,7 @@ export function AutomaticCleanupSettings({ view, save, refresh, now = Date.now()
       <SweepStatus view={view} now={now} />
       <HoldingArea view={view} now={now} pending={pending}
         onRestore={(id) => void act(`restore:${id}`, () => restoreHeldCheckout(id))} />
+      <IgnoredEvidence view={view} layout="classic" pending={pending} act={act} refresh={refresh} now={now} />
     </section>
   );
 }

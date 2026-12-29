@@ -417,6 +417,15 @@ export interface RateLimits {
   updatedAt: number;
 }
 
+/** What the pull requests merged in the last 7 days cost on average, whenever it was spent. */
+export interface MergedPrCost {
+  /** Null when none merged, or when no charge behind them has a known price. */
+  usd: number | null;
+  merged: number;
+  /** Charges with no known price, which `usd` therefore leaves out. */
+  unpriced: number;
+}
+
 /** Fleet-wide estimated usage cost for the topbar strip. */
 export interface FleetCost {
   /**
@@ -441,6 +450,12 @@ export interface FleetCost {
    * the Inspector being enabled, so this counts on every install.
    */
   prsToday: number;
+  /**
+   * The cost dashboard's cost per merged pull request over the last 7 days, which the per-PR
+   * surfaces show in place of today's average. Absent while the dashboard is switched off, and
+   * null while it is on and the figure is not known yet. Read it with `perPrFigure`.
+   */
+  perMergedPr?: MergedPrCost | null;
   rateLimits: RateLimits | null;
   /** Saved Claude windows, including expired readings. Never treat these as current quota. */
   lastKnownRateLimits?: RateLimits | null;
@@ -1983,6 +1998,8 @@ export interface PromptedCompletionDecision {
   gaps: PromptedCompletionGap[];
   /** Consecutive held decisions in this episode, including this one. */
   heldRound?: number;
+  /** PR at hold time. Null means a known but unavailable PR. Absent before publication. */
+  heldPrUrl?: string | null;
   /**
    * Set only on a `retired` decision whose session had an active Foreman Complete binding when
    * the completed diff was found to hold only review artifacts: the retire stopped Foreman's own
@@ -2022,7 +2039,7 @@ export type PromptedRecoveryDeliveryState =
 /**
  * The daemon-owned current recovery projection for one logical session.
  *
- * Attempts 1 through 3 may deliver one instruction. Attempt 4 is the terminal, visible
+ * A post-PR hold gets one claim with no retry. Before a PR, attempts 1 through 3 may deliver one instruction. Attempt 4 is the terminal, visible
  * escalation and never types. A confirmed non-delivery keeps the same attempt number and
  * marker eligible so the worker may safely retry it; an unknown result remains spent.
  */
@@ -2036,12 +2053,14 @@ export interface PromptedRecoveryState {
   decisionGeneration: number | null;
   decisionOutcome: PromptedCompletionOutcome | null;
   reason: PromptedRecoveryReason;
-  /** Deterministic idempotency key derived from task/key/generation/reason/attempt. */
+  /** A one-shot relay on this PR, outside the pre-publication retry budget. */
+  postPr?: { url: string; fingerprint: string };
+  /** Deterministic idempotency key derived from the recovery identity. */
   marker: string;
   /** 1..3 are delivery attempts; 4 is exhaustion escalation. */
   attempt: number;
   claimedAt: number;
-  /** Server-time boundary for the next attempt or escalation; null once escalated. */
+  /** Server-time boundary for the next attempt or escalation, null for one-shot or terminal claims. */
   nextEligibleAt: number | null;
   lastDelivery: PromptedRecoveryDeliveryState;
   /** Bounded one-line description of what was or may have been delivered. */
@@ -3704,11 +3723,12 @@ export type InspectorPrState = (typeof INSPECTOR_PR_STATES)[number];
  *
  * `push-fixable` is a failure that is a property of the head itself, so pushing is the
  * remedy and the only one - a diff too large to hold in memory is declined until the
- * author shrinks it. `persistent` is everything else: `gh` refused us, the model could
- * not answer in time for a diff nobody has meaningfully changed. Pushing buys nothing
- * there, so those are the failures the push-escape is capped on.
+ * author shrinks it. `empty-response` has a shorter ceiling because a changed prompt
+ * may help. `transient` delays a GitHub retry without incrementing the count.
+ * `persistent` covers other failures, such as denied access or a model timeout.
+ * Only a limited number of pushes can end a persistent wait early.
  */
-export const INSPECTOR_FAIL_KINDS = ["push-fixable", "persistent"] as const;
+export const INSPECTOR_FAIL_KINDS = ["push-fixable", "persistent", "empty-response", "transient"] as const;
 export type InspectorFailKind = (typeof INSPECTOR_FAIL_KINDS)[number];
 
 export const INSPECTOR_SEVERITIES = ["blocker", "major", "minor", "nit"] as const;
@@ -4102,6 +4122,8 @@ export interface InspectionUpdated {
   observedState: "OPEN" | "CLOSED" | "MERGED" | null;
   observedAt: number;
   ledger: InspectorInspection;
+  /** True when the live GitHub read observed CHANGES_REQUESTED, unresolved threads, or incomplete thread pagination. */
+  reviewHold?: boolean;
 }
 
 /**
@@ -4773,7 +4795,11 @@ export type ServerEvent =
    */
   | { type: "settings_status"; status: SettingsStatus }
   /** Content travels with the event so all windows resolve gates without a second fetch. */
-  | { type: "feature_flags"; config: FeatureFlagsConfig; whatsNew?: WhatsNewCard[] }
+  | {
+      type: "feature_flags"; config: FeatureFlagsConfig; whatsNew?: WhatsNewCard[];
+      /** The alerts already open, sent when `system-notifications` turns on so none reads as new. */
+      systemNotifications?: import("./system-notifications.ts").SystemNotification[];
+    }
   | { type: "whats_new_seen"; id: string }
   /**
    * Task shaping's config view (`shapingConfigView`), sent only while the `task-shaping` flag is

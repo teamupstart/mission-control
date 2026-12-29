@@ -104,7 +104,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, COST_DASHBOARD_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORK_STREAMS_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, COST_DASHBOARD_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORK_STREAMS_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WORKTREE_CLEANUP_ANCHOR } from "./lib/worktree-view.ts";
 import { WORK_STREAM_COLORS, type WorkStreamSummary } from "@shared/work-stream.ts";
 import {
@@ -152,6 +152,9 @@ import { canMessage, composerUnavailableSentence, messageBlockReason } from "@sh
 import { ReportDocumentReader } from "./components/ReportDocumentReader.tsx";
 import type { ReportPublishState } from "./lib/sessionReports.ts";
 import { AttentionInbox, type InboxReportControls, type PinnedReport } from "./components/AttentionInbox.tsx";
+import type { SystemAlertControls } from "./components/SystemAlertCard.tsx";
+import { isActiveTask } from "@shared/task-status.ts";
+import { systemAlertItemId } from "@shared/system-notifications.ts";
 import { DispatchLayer, type DispatchWorkStreamsProps } from "./components/DispatchModal.tsx";
 import { resolveDispatchOpening, type DispatchRequest } from "./lib/dispatch-mode.ts";
 import { newRequestId } from "./lib/request-id.ts";
@@ -582,6 +585,7 @@ export function App(): React.JSX.Element {
     harnessesRevision,
     worktreesRevision,
     worktreeCleanupAttention,
+    systemNotifications,
     repoCloneRevision,
     storageConfigRevision,
     attentionDismissalsRevision,
@@ -885,6 +889,12 @@ export function App(): React.JSX.Element {
     [repliesOn, voiceReplies, mutedReplySpeakers],
   );
   const workflowInbox = resolveFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID, featureFlags);
+  // Undefined while the flag is off, so neither the fold nor the notifier has the section at all.
+  const systemAlertsOn = resolveFeatureFlag(SYSTEM_NOTIFICATIONS_FLAG_ID, featureFlags);
+  const openSystemAlerts = useMemo(
+    () => (systemAlertsOn ? [...systemNotifications.values()] : undefined),
+    [systemAlertsOn, systemNotifications],
+  );
   const alertScope = useMemo(
     () => ({
       sessions, tasks, reviews, stalls: reportedStalls, workflowRuns, ensembleSummaries, pipelineCommissions, pipelineRuns,
@@ -892,11 +902,12 @@ export function App(): React.JSX.Element {
       // Reports too: a report's announce stamp raises its notification, whether or not reports
       // are listed in the inbox.
       names: residentNames, spokenNames, reports,
+      systemNotifications: openSystemAlerts,
       // When this scope was built, so a report posted and stamped inside one batch of events is
       // still news (see `AlertScope.takenAt`).
       takenAt: Date.now(),
     }),
-    [sessions, tasks, reviews, reportedStalls, workflowRuns, workflowInbox, ensembleSummaries, pipelineCommissions, pipelineRuns, residentNames, spokenNames, reports],
+    [sessions, tasks, reviews, reportedStalls, workflowRuns, workflowInbox, ensembleSummaries, pipelineCommissions, pipelineRuns, residentNames, spokenNames, reports, openSystemAlerts],
   );
   // Who can be addressed by voice, for the fields that check a new name against it.
   const voiceRoster = voice?.roster ?? NO_SPOKEN_NAMES;
@@ -919,6 +930,12 @@ export function App(): React.JSX.Element {
       setInbox(current => !row && !current ? null : {
         focusSessionId: sessionId, dialogTarget: { key: row?.id ?? null },
       });
+    },
+    // An alert that has since cleared opens the inbox saying so, never on another row.
+    onOpenSystemAlert: (id) => {
+      const key = systemAlertItemId(id);
+      const listed = notificationReads.current.attention.items.some((item) => item.id === key);
+      setInbox({ focusSessionId: null, dialogTarget: { key: listed ? key : null } });
     },
     muted: mutedReportAuthors,
   });
@@ -4157,7 +4174,7 @@ export function App(): React.JSX.Element {
   // 404, so asking early logs a console error on every load of an install with the flag off.
   const cleanupRecovery = resolveFeatureFlag(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, featureFlags)
     && resolveFeatureFlag(WORKTREE_CLEANUP_RECOVERY_FLAG_ID, featureFlags);
-  const reminders = inboxRules || workflowInbox || cleanupRecovery;
+  const reminders = inboxRules || workflowInbox || cleanupRecovery || systemAlertsOn;
   const attentionSnoozes = useAttentionSnoozes(attentionDismissalsRevision, reminders && hasSnapshot);
   // Snoozes are set-aside rows like dismissals, so while they are unknown under the preview the
   // inbox holds back as it does for unknown dismissals.
@@ -4525,6 +4542,7 @@ export function App(): React.JSX.Element {
             ...(inboxLaunchFailures ? { launchFailures: true } : {}),
             ...(focusedInbox ? { focusedInbox: true } : {}),
             worktreeCleanupAttention,
+            ...(openSystemAlerts ? { systemNotifications: openSystemAlerts } : {}),
             ...inboxReplies,
           },
     [
@@ -4551,6 +4569,7 @@ export function App(): React.JSX.Element {
       inboxLaunchFailures,
       focusedInbox,
       worktreeCleanupAttention,
+      openSystemAlerts,
       inboxReplies,
     ],
   );
@@ -4609,13 +4628,35 @@ export function App(): React.JSX.Element {
     () => ({ onRemindLater: attentionSnoozes.snooze, onShowNow: attentionSnoozes.showNow }),
     [attentionSnoozes.snooze, attentionSnoozes.showNow],
   );
+  const { snooze: snoozeItem, showNow: showItemNow } = attentionSnoozes;
+  const systemAlertControls = useMemo<SystemAlertControls>(() => ({
+    onFix: async (id) => {
+      const result = await api.fixSystemNotification(id);
+      return result.ok
+        ? { ok: true, taskId: result.task?.id ?? null, sessionId: result.sessionId ?? null }
+        : { ok: false, error: `Could not start an agent: ${result.error ?? "the daemon refused"}` };
+    },
+    taskEnded: (taskId) => {
+      const task = tasksById.get(taskId);
+      return task !== undefined && !isActiveTask(task.status);
+    },
+    onRetry: api.retrySystemNotification,
+    onAcknowledge: async (id) => {
+      const result = await api.acknowledgeSystemNotification(id);
+      return result.ok ? null : `Could not acknowledge: ${result.error ?? "the daemon refused"}`;
+    },
+    onRemindLater: (itemId, delay) => snoozeItem(itemId, "system-alert", delay),
+    onShowNow: showItemNow,
+    onOpenSettings: (link) => openSettingsAnchor(link.category, link.anchor),
+  }), [snoozeItem, showItemNow, openSettingsAnchor, tasksById]);
   // Under the preview, the one `inboxFigures` the title bar reads: the Inbox mark's badge, ring
   // and neutral count, and the Needs you header's dots (its per-session shares).
   const titleBarFigures = useMemo(
     () => (inboxRules ? inboxFigures(attention, { snoozedQuestions: snoozed.length }) : null),
     [inboxRules, attention, snoozed.length],
   );
-  const snoozedFigure = titleBarFigures ? titleBarFigures.snoozed : snoozed.length + (attention.snoozedWorkflowRuns?.length ?? 0);
+  const snoozedFigure = titleBarFigures ? titleBarFigures.snoozed : snoozed.length + (attention.snoozedWorkflowRuns?.length ?? 0)
+    + (attention.snoozedSystemAlerts?.length ?? 0);
   // Under the preview, `need you` and `working` are the Board's own Needs you and Working columns
   // over the whole fleet: every session, unfiltered and with drawer residents in, placed with the
   // same inputs as `stalledDrawn`, so a search or the drawer never changes them.
@@ -7826,6 +7867,7 @@ export function App(): React.JSX.Element {
                   onOpenPath={openSessionPathOnFleet}
                   rules={inboxRules ? inboxRulesControls : undefined}
                   workflowRules={workflowInbox ? inboxRulesControls : undefined}
+                  systemAlerts={systemAlertsOn ? systemAlertControls : undefined}
                   initialView={inbox.restoreView ?? null}
                   onOpenInboxSettings={openInboxSettings}
                 />

@@ -295,8 +295,9 @@ test("reply and follow-up are declared with their spoken forms", () => {
   assert.deepEqual(inboxAction("follow-up").spoken, { named: "{name}, follow up, ...", whileOpen: "reply, ..." });
   assert.equal(inboxAction("follow-up").label, "Start a follow-up task");
   assert.equal(inboxAction("follow-up").clickOnly, null);
-  // Retry is the follow-up action under another label, never an action of its own.
-  assert.equal(actions.some((action) => action.id === "retry" || action.label === "Retry"), false);
+  // A report's Retry is the follow-up action under another label, never an action of its own. The
+  // one declared Retry is a system alert's, which asks the daemon to run a failed operation again.
+  assert.deepEqual(actions.filter((action) => action.id === "retry" || action.label === "Retry").map((action) => action.id), ["retry-system-alert"]);
 });
 
 async function drawCard(

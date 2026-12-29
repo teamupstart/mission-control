@@ -234,9 +234,17 @@ export function consumeBootSystemNotifications(
   }
 
   for (const consumingPath of claimedPaths) {
+    let raw: string;
+    try {
+      raw = readFileSync(consumingPath, "utf8");
+    } catch (error) {
+      // Unreadable is not malformed: leave the file for the next startup to recover.
+      console.warn("[system-notifications] could not read boot handoff file:", error);
+      continue;
+    }
     let parsed: unknown;
     try {
-      parsed = JSON.parse(readFileSync(consumingPath, "utf8"));
+      parsed = JSON.parse(raw);
     } catch (error) {
       console.warn("[system-notifications] ignoring malformed boot handoff file:", error);
       safeUnlink(consumingPath);

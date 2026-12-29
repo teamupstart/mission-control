@@ -20,6 +20,7 @@ import type { WorkflowRunRepeatOffender, WorkflowRunSummary } from "@shared/work
 import type { EnsembleSummary } from "@shared/ensemble.ts";
 import type { PipelineCommission, PipelineRun } from "@shared/pipeline.ts";
 import { mutedAuthorKeys, type ReportItem, type ReportMute } from "@shared/reports.ts";
+import type { SystemNotification } from "@shared/system-notifications.ts";
 import { withCurrentReferenceNames } from "@shared/display-name.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
@@ -38,6 +39,7 @@ const AWAY_INPUT_EVENTS = new Set<ServerEvent["type"]>([
   "pipeline_upsert", "pipeline_remove", "pipeline_commission_upsert", "pipeline_commission_remove",
   "resident_profile_upsert", "resident_profile_remove", "resident_run_upsert", "resident_run_remove",
   "report_upsert", "report_mutes",
+  "system_notification_upsert", "system_notification_remove",
   "feature_flags", "settings_restored",
   // A batch routed to the digest while away: folded below as `achievement` alerts.
   "achievements",
@@ -62,6 +64,8 @@ export interface AwaySource {
     reports?: ReportItem[];
     /** Muted report authors. Their reports are not counted. */
     reportMutes?: ReportMute[];
+    /** Open Mission Control system alerts, absent while their flag is off. */
+    systemNotifications?: SystemNotification[];
   };
 }
 
@@ -294,6 +298,7 @@ export function startAwayWatcher(
           : {}),
         ensembleSummaries: snap.ensembleSummaries ?? [],
         pipelineCommissions: snap.pipelineCommissions,
+        systemNotifications: snap.systemNotifications,
         pipelineRuns: snap.pipelineRuns,
         // Call signs and reference names name an agent only while voice is on, read each pass
         // like the browser's gate, so a toggle names the next alert alike on both sides

@@ -1,0 +1,358 @@
+import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { tempDir } from "./temp-root.mjs";
+
+const home = tempDir("mission-voice-custom-words-upgrade-");
+process.env.MISSION_HOME = home;
+
+const {
+  CURRENT_DATABASE_SCHEMA_VERSION,
+  closeDb,
+  migrateVoiceDefaultCustomWords,
+  openDb,
+  upgradeDatabaseToCurrentSchema,
+} = await import("../src/server/db.ts");
+const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
+const { VOICE_CONFIG_DEFAULTS, VoiceConfigSchema } = await import("../src/shared/voice.ts");
+const { DEFAULT_VOICE_CUSTOM_WORDS, VOICE_CUSTOM_WORDS_MAX } = await import("../src/shared/voice-custom-words.ts");
+
+const SIDEKICK_DEFAULT = { word: "Sidekick", heardAs: ["Side Kick"], boost: "strong" as const };
+
+test.after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
+
+function legacyDatabase(voiceRow: string | undefined, version = 189): DatabaseSync {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL); PRAGMA user_version = ${version};`);
+  if (voiceRow !== undefined) db.prepare("INSERT INTO app_config VALUES ('voice', ?)").run(voiceRow);
+  return db;
+}
+
+function readVoiceRow(db: DatabaseSync): string | undefined {
+  return (db.prepare("SELECT value FROM app_config WHERE key = 'voice'").get() as { value: string } | undefined)?.value;
+}
+
+function resetDiskDb(): string {
+  closeDb();
+  const dbPath = join(home, "harness.db");
+  rmSync(dbPath, { force: true });
+  rmSync(`${dbPath}-wal`, { force: true });
+  rmSync(`${dbPath}-shm`, { force: true });
+  return dbPath;
+}
+
+test("fresh installs start with the Sidekick custom word and keep operator edits or removal across restarts", () => {
+  assert.deepEqual(DEFAULT_VOICE_CUSTOM_WORDS, [SIDEKICK_DEFAULT]);
+  assert.deepEqual(VOICE_CONFIG_DEFAULTS.customWords, [SIDEKICK_DEFAULT]);
+  assert.deepEqual(VoiceConfigSchema.parse({}).customWords, [SIDEKICK_DEFAULT]);
+
+  resetDiskDb();
+  const db = openDb();
+  try {
+    assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 190);
+    assert.equal(
+      (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+      CURRENT_DATABASE_SCHEMA_VERSION,
+    );
+    assert.deepEqual(getVoiceConfig().customWords, [SIDEKICK_DEFAULT]);
+
+    // Removing the default entry persists across restarts.
+    setVoiceConfig({ customWords: [] });
+    assert.deepEqual(getVoiceConfig().customWords, []);
+  } finally {
+    closeDb();
+  }
+
+  openDb();
+  try {
+    assert.deepEqual(getVoiceConfig().customWords, []);
+
+    // Editing the entry also persists across restarts.
+    const edited = [{ word: "Sidekick", heardAs: ["side kick", "psychic"], boost: "normal" as const }];
+    setVoiceConfig({ customWords: edited });
+    assert.deepEqual(getVoiceConfig().customWords, edited);
+  } finally {
+    closeDb();
+  }
+
+  openDb();
+  try {
+    assert.deepEqual(getVoiceConfig().customWords, [
+      { word: "Sidekick", heardAs: ["side kick", "psychic"], boost: "normal" },
+    ]);
+  } finally {
+    closeDb();
+  }
+});
+
+test("schema 190 appends Sidekick once to existing voice rows without one, preserving other words and settings", () => {
+  const cases = [
+    {
+      name: "explicit empty customWords list",
+      voice: {
+        listeningMode: "push-to-talk",
+        separatorWord: "mango",
+        customWords: [],
+      },
+      expectedWords: [SIDEKICK_DEFAULT],
+    },
+    {
+      name: "existing unrelated custom words",
+      voice: {
+        listeningMode: "always-on",
+        customWords: [
+          { word: "MySQL", heardAs: ["my sequel"], boost: "normal" },
+          { word: "Sidekick Pro", heardAs: ["side kick pro"], boost: "gentle" },
+        ],
+      },
+      expectedWords: [
+        { word: "MySQL", heardAs: ["my sequel"], boost: "normal" },
+        { word: "Sidekick Pro", heardAs: ["side kick pro"], boost: "gentle" },
+        SIDEKICK_DEFAULT,
+      ],
+    },
+    {
+      name: "existing row with unrelated legacy/invalid field still migrates customWords",
+      voice: {
+        endOfSpeechMs: 1234,
+        customWords: [{ word: "kubectl", heardAs: ["cube control"], boost: "normal" }],
+      },
+      expectedWords: [
+        { word: "kubectl", heardAs: ["cube control"], boost: "normal" },
+        SIDEKICK_DEFAULT,
+      ],
+    },
+  ];
+
+  for (const scenario of cases) {
+    const db = legacyDatabase(JSON.stringify(scenario.voice), 189);
+    try {
+      upgradeDatabaseToCurrentSchema(db);
+      assert.equal(
+        (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+        CURRENT_DATABASE_SCHEMA_VERSION,
+        scenario.name,
+      );
+      const migrated = JSON.parse(readVoiceRow(db)!) as Record<string, unknown>;
+      assert.deepEqual(migrated, { ...scenario.voice, customWords: scenario.expectedWords }, scenario.name);
+    } finally {
+      db.close();
+    }
+  }
+});
+
+test("schema 190 does not duplicate or overwrite an existing Sidekick entry", () => {
+  const existingCases = [
+    {
+      name: "identical Sidekick entry",
+      raw: JSON.stringify({
+        listeningMode: "always-on",
+        customWords: [SIDEKICK_DEFAULT],
+      }),
+    },
+    {
+      name: "custom Sidekick entry with different case, forms and boost",
+      raw: JSON.stringify({
+        listeningMode: "always-on",
+        customWords: [
+          { word: "MySQL", heardAs: ["my sequel"], boost: "normal" },
+          { word: "sidekick", heardAs: ["side kick", "psychic"], boost: "gentle" },
+        ],
+      }),
+    },
+    {
+      name: "padded uppercase Sidekick word",
+      raw: JSON.stringify({
+        customWords: [{ word: "  SIDEKICK  ", heardAs: ["side kick"], boost: "normal" }],
+      }),
+    },
+  ];
+
+  for (const scenario of existingCases) {
+    const db = legacyDatabase(scenario.raw, 189);
+    try {
+      db.exec(`
+        CREATE TRIGGER forbid_noop_update BEFORE UPDATE ON app_config
+        BEGIN
+          SELECT RAISE(ABORT, 'unexpected app_config update');
+        END;
+      `);
+      upgradeDatabaseToCurrentSchema(db);
+      assert.equal(readVoiceRow(db), scenario.raw, scenario.name);
+    } finally {
+      db.close();
+    }
+  }
+});
+
+test("existing installs without a voice row or omitting customWords get Sidekick and keep later edits or removal", () => {
+  for (const initialVoiceRow of [
+    undefined,
+    JSON.stringify({ listeningMode: "push-to-talk", separatorWord: "tangerine" }),
+    JSON.stringify({ listeningMode: "push-to-talk", separatorWord: "tangerine", customWords: [] }),
+  ]) {
+    const dbPath = resetDiskDb();
+    const seed = new DatabaseSync(dbPath);
+    try {
+      seed.exec("CREATE TABLE app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL); PRAGMA user_version = 189;");
+      if (initialVoiceRow !== undefined) {
+        seed.prepare("INSERT INTO app_config VALUES ('voice', ?)").run(initialVoiceRow);
+      }
+    } finally {
+      seed.close();
+    }
+
+    // Upgrade to current schema: Sidekick default is active.
+    openDb();
+    try {
+      const upgraded = getVoiceConfig();
+      assert.deepEqual(upgraded.customWords, [SIDEKICK_DEFAULT]);
+      if (initialVoiceRow !== undefined) {
+        assert.equal(upgraded.listeningMode, "push-to-talk");
+        assert.equal(upgraded.separatorWord, "tangerine");
+      }
+
+      // Operator edits Sidekick.
+      const edited = [{ word: "Sidekick", heardAs: ["side kick", "sidekicks"], boost: "normal" as const }];
+      setVoiceConfig({ customWords: edited });
+    } finally {
+      closeDb();
+    }
+
+    // Restart: edit survives.
+    openDb();
+    try {
+      assert.deepEqual(getVoiceConfig().customWords, [
+        { word: "Sidekick", heardAs: ["side kick", "sidekicks"], boost: "normal" },
+      ]);
+
+      // Operator removes Sidekick completely.
+      setVoiceConfig({ customWords: [] });
+    } finally {
+      closeDb();
+    }
+
+    // Restart after removal: stays empty.
+    openDb();
+    try {
+      assert.deepEqual(getVoiceConfig().customWords, []);
+    } finally {
+      closeDb();
+    }
+
+    // Simulate a future upgrade path from schema 190 onward: removal still survives.
+    const checkUpgrade = new DatabaseSync(dbPath);
+    try {
+      checkUpgrade.exec("PRAGMA user_version = 190;");
+      upgradeDatabaseToCurrentSchema(checkUpgrade);
+      assert.deepEqual(
+        (JSON.parse(readVoiceRow(checkUpgrade)!) as { customWords: unknown }).customWords,
+        [],
+      );
+    } finally {
+      checkUpgrade.close();
+    }
+  }
+});
+
+test("schema 190 appends Sidekick at 99 words and leaves a 100-word list untouched", () => {
+  // Just under capacity (99 non-Sidekick words): appends Sidekick as the 100th entry.
+  const almostFullList = Array.from({ length: VOICE_CUSTOM_WORDS_MAX - 1 }, (_, index) => ({
+    word: `Word${index}`,
+    heardAs: [`word ${index}`],
+    boost: "normal" as const,
+  }));
+  const almostFullDb = legacyDatabase(JSON.stringify({ customWords: almostFullList }), 189);
+  try {
+    upgradeDatabaseToCurrentSchema(almostFullDb);
+    const migrated = JSON.parse(readVoiceRow(almostFullDb)!) as { customWords: unknown[] };
+    assert.equal(migrated.customWords.length, VOICE_CUSTOM_WORDS_MAX);
+    assert.deepEqual(migrated.customWords, [...almostFullList, SIDEKICK_DEFAULT]);
+    assert.deepEqual(VoiceConfigSchema.parse(migrated).customWords, [...almostFullList, SIDEKICK_DEFAULT]);
+  } finally {
+    almostFullDb.close();
+  }
+
+  // At 100-word capacity without Sidekick: left untouched rather than exceeding max or dropping a word.
+  const fullList = Array.from({ length: VOICE_CUSTOM_WORDS_MAX }, (_, index) => ({
+    word: `Word${index}`,
+    heardAs: [`word ${index}`],
+    boost: "normal",
+  }));
+  const fullRaw = JSON.stringify({ customWords: fullList });
+  const fullDb = legacyDatabase(fullRaw, 189);
+  try {
+    upgradeDatabaseToCurrentSchema(fullDb);
+    assert.equal(readVoiceRow(fullDb), fullRaw);
+  } finally {
+    fullDb.close();
+  }
+});
+
+test("schema 190 never reruns at or past 190 and leaves missing or corrupt rows untouched", (t) => {
+  // Already at 190 with Sidekick removed: never re-added.
+  const removed = JSON.stringify({ listeningMode: "always-on", customWords: [] });
+  const at190 = legacyDatabase(removed, 190);
+  try {
+    upgradeDatabaseToCurrentSchema(at190);
+    assert.equal(readVoiceRow(at190), removed);
+  } finally {
+    at190.close();
+  }
+
+  // Above current schema: guard skips directly and full upgrade refuses without mutating.
+  const future = legacyDatabase(removed, CURRENT_DATABASE_SCHEMA_VERSION + 1);
+  try {
+    migrateVoiceDefaultCustomWords(future);
+    assert.equal(readVoiceRow(future), removed);
+    assert.throws(() => upgradeDatabaseToCurrentSchema(future), /requires a newer Mission Control build/);
+    assert.equal(readVoiceRow(future), removed);
+  } finally {
+    future.close();
+  }
+
+  // Missing, omitted-field, non-array, and malformed JSON stay untouched (fail closed).
+  for (const bad of [
+    undefined,
+    "{",
+    "null",
+    "[]",
+    JSON.stringify({ listeningMode: "always-on" }),
+    JSON.stringify({ customWords: "nonsense" }),
+    JSON.stringify({ customWords: null }),
+  ]) {
+    const db = legacyDatabase(bad, 189);
+    try {
+      upgradeDatabaseToCurrentSchema(db);
+      assert.equal(readVoiceRow(db), bad);
+    } finally {
+      db.close();
+    }
+  }
+
+  // Serialization failure leaves the row untouched without aborting startup.
+  const failingRaw = JSON.stringify({ customWords: [], injectSerializationFailure: true });
+  const realStringify = JSON.stringify;
+  let injectedThrows = 0;
+  t.mock.method(JSON, "stringify", ((value: unknown, replacer?: unknown, space?: unknown) => {
+    if (typeof value === "object" && value !== null && "injectSerializationFailure" in (value as Record<string, unknown>)) {
+      injectedThrows += 1;
+      throw new RangeError("injected serialization failure");
+    }
+    return realStringify(value, replacer as never, space as never);
+  }) as typeof JSON.stringify);
+
+  const failingDb = legacyDatabase(failingRaw, 189);
+  try {
+    upgradeDatabaseToCurrentSchema(failingDb);
+    assert.equal(injectedThrows, 1);
+    assert.equal(readVoiceRow(failingDb), failingRaw);
+  } finally {
+    failingDb.close();
+  }
+});

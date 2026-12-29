@@ -2542,3 +2542,17 @@ time.
 `MC_E2E_EVIDENCE=1` writes `01-active-hours-card.png`, `02-dock-asleep.png`,
 `03-dock-awake-held.png` and `04-dock-asleep-due-inside.png` under
 `e2e/.artifacts/residents-active-hours/`; attach them to the pull request, never commit them.
+
+### Work stream rail hover alignment
+
+`specs/work-stream-rail-alignment.spec.ts` verifies that hovering any visible item on the
+collapsed 44px work stream rail (All streams, Default, each visible stream swatch, and the top
+search trigger) opens the 228px flyout with its matching row directly aligned under the pointer
+(within 1px in top and height), even when an attention pill renders, when more than 7 open
+streams swap an active stream into slot 7, after clearing a prior search query on close, and
+after scrolling the rail in a short `1024x420` window, and verifies that scrolling the open
+flyout preserves its scroll offset across search focus and row mousedown/mouseup so scrolled
+clicks are never lost. It also clicks at the collapsed swatch
+coordinates without moving the mouse to prove the hovered stream is selected. With
+`MC_E2E_EVIDENCE=1`, screenshots land in gitignored
+`e2e/.artifacts/work-stream-rail-alignment/`.

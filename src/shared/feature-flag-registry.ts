@@ -686,9 +686,9 @@ export const FEATURE_FLAGS = [
     id: VOICE_CUSTOM_WORDS_FLAG,
     label: "Voice custom words",
     description:
-      "Teach voice the words it mishears. In Settings > Voice > Names & routing, add a word and what voice wrote instead, " +
-      "such as \"MySQL: my sequel\", and voice writes the word in dictation, routed messages and the live preview. " +
-      "Only whole words you list are replaced, never sound-alikes. The list stays on this machine.",
+      "Teach voice words it mishears. In Settings > Voice > Names & routing, list each word and what voice wrote instead " +
+      "(starts with \"Sidekick: Side Kick\", Strong boost), applied to dictation, routed messages and the live preview. " +
+      "Exact whole words only, never sound-alikes; stays on this machine.",
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "custom words", "vocabulary", "misheard", "spelling", "replace", "dictation", "jargon", "names", "boost"],

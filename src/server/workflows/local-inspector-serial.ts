@@ -52,6 +52,8 @@ export interface SerialInspectorOptions {
 }
 
 interface Runtime extends SerialInspectorOptions {
+  credentials?: ReviewCredentialMemory;
+  waitForLogin?: (callId: string, timeoutMs: number, deadline: number) => void;
   automatic?: boolean;
   changed?: () => void;
   /** The review clock started. Automatic recovery can extend it past the configured timeout. */
@@ -346,7 +348,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
   const questions: string[] = [];
   let omittedQuestions = 0;
   const display = (items: (Content | Child)[]) => reviewer ? reviewerItems(items) : items;
-  const credentials = new ReviewCredentialMemory();
+  const credentials = runtime.credentials ?? new ReviewCredentialMemory();
   const callerDeclarations = new Map<string, ReturnType<typeof indexCallerDeclarations>>();
   const dispositions = new Map<string, Edge[]>();
   let findingCount = 0, findingBytes = 0, reviewed = 0, synthesis = 0;
@@ -525,6 +527,10 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
               if (outcome === "waiting") return new InspectorWaitPersisted();
               if (outcome === "stopped") return failure;
               return new ReviewGap("authorization", unit);
+            }
+            if (auth && credentials.loginWait && runtime.waitForLogin && ledger.recover(id, gap, { kind: "login_wait" })) {
+              runtime.waitForLogin(id, input.timeoutMs, ledger.deadline);
+              return new InspectorWaitPersisted();
             }
             if (auth && credentials.takeRetry() && ledger.recover(id, gap, { kind: "login" })) return "login";
             if (transport && ledger.recover(id, gap, { kind: "transport", error: transport }))

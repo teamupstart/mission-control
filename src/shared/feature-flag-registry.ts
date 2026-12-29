@@ -120,6 +120,13 @@ export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" a
 export const WORKTREE_CLEANUP_RECOVERY_FLAG_ID = "worktree-cleanup-recovery" as const;
 
 /**
+ * The one owner of the worktree evidence cleanup flag's id. While it is off, removing a disposable
+ * Git checkout moves every ignored file to `worktree-ignored-evidence`. See
+ * `docs/worktrees-and-checks.md#ignored-files-in-disposable-git-checkouts`.
+ */
+export const WORKTREE_EVIDENCE_CLEANUP_FLAG_ID = "worktree-evidence-cleanup" as const;
+
+/**
  * The one owner of the title-bar Inbox flag's id. Default-on: an install that never chose gets
  * the Inbox mark and Settings > Inbox, and only a stored off turns it off. See
  * `docs/attention-and-alerts.md#inbox-categories`.
@@ -477,7 +484,7 @@ export const FEATURE_FLAGS = [
   {
     id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
     label: "Automatic worktree cleanup",
-    description: "Clean up finished tasks' checkouts, idle pool leases, check residue and leftover folders in the background, holding removed leftovers for a few days.",
+    description: "Clean up finished tasks' checkouts, idle pool leases, check residue and leftover folders in the background.",
     stage: "default-on",
     sessionSetting: "Removes or returns checkouts in the background once every safety proof passes.",
     keywords: ["worktrees", "cleanup", "sweep", "retention", "leftover", "pool", "storage", "disk"],
@@ -485,10 +492,18 @@ export const FEATURE_FLAGS = [
   {
     id: WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
     label: "Worktree cleanup recovery",
-    description: "Save or delete completed tasks’ checkouts from Inbox. Dismiss cases for a set time and reopen them in Worktrees.",
+    description: "Save, delete or dismiss completed tasks’ checkouts from Inbox, and reopen them in Worktrees.",
     stage: "preview",
     sessionSetting: "Requires automatic worktree cleanup. Delete can cover every selected or listed checkout that is verified.",
     keywords: ["worktrees", "cleanup", "dismiss", "recovery", "inbox"],
+  },
+  {
+    id: WORKTREE_EVIDENCE_CLEANUP_FLAG_ID,
+    label: "Removed worktree file cleanup",
+    description: "Delete dependencies and build output when removing a task's one-off worktree.",
+    stage: "preview",
+    sessionSetting: "Only the operator can turn on deleting ignored files from removed worktrees.",
+    keywords: ["storage", "everything else", "worktree", "ignored", "evidence", "cleanup", "node_modules"],
   },
   {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,

@@ -807,7 +807,7 @@ acknowledgement overrides a blocker.
   [orphaned task checkout](#orphaned-task-checkouts) is compared and with the same ignored-file
   rule; because the task row and its base commit are gone, this can include files the task never
   changed, and over-archiving is the safe side. For a folder with no Git link they are every
-  regular file outside folders named `node_modules`, `dist`, `test-results`, `.evidence`,
+  regular file outside folders named `node_modules`, `dist`, `.build`, `test-results`, `.evidence`,
   `.pipeline` or starting with `.tmp`, which are dropped after a walk proves no repository is
   nested in them. A preview with such files requires the **local-files** acknowledgement. At
   execution the files are published as a [`checkout` archive](archives.md) (source
@@ -2023,8 +2023,8 @@ local-only paths, and a path that is not valid UTF-8 all hold.
 Ignored files follow a deliberately different rule from registered checkouts. A registered
 return holds on any ignored file, because it has no cache-disposal policy. An orphan cannot be
 recovered any other way, so it tolerates ignored entries inside directories named
-`node_modules`, `dist`, `test-results`, `.evidence` or `.pipeline`, or whose name starts with
-`.tmp`, at any depth, after walking each such directory without following links: a nested
+`node_modules`, `dist`, `.build`, `test-results`, `.evidence` or `.pipeline`, or whose name starts
+with `.tmp`, at any depth, after walking each such directory without following links: a nested
 repository inside one, whether a `.git` entry or a bare repository's own `HEAD`, `objects` and
 `refs`, is not regenerable output and holds the checkout. Every other ignored
 entry, such as `.env`, still holds it. As for registered checkouts, ignored content never moves
@@ -2598,16 +2598,54 @@ get the corrected value.
 
 ### Ignored files in disposable Git checkouts
 
-At the retention deadline, guarded cleanup moves the entries Git marks ignored, including
-dependencies, to `MISSION_HOME/worktree-ignored-evidence/<checkout-name>/<timestamp>-<uuid>/`.
+At the retention deadline, guarded cleanup clears the entries Git marks ignored out of the
+checkout. By default it moves every one of them, including dependencies, to
+`MISSION_HOME/worktree-ignored-evidence/<checkout-name>/<timestamp>-<uuid>/`.
 Relative paths and symlink text are preserved. For an absolute symlink pointing into the old
 checkout, strip the checkout directory from the start of the link target and look for the
 remaining relative path in the same evidence batch. A partial move leaves saved entries in
 evidence and leaves the checkout in place for a retry. If the checkout and evidence are on
 different volumes, the rename fails and retention keeps the checkout. Before unforced removal,
 the daemon rechecks publication, occupancy, Git activity and cleanliness. A new ignored file
-holds that attempt. Report-only mode moves nothing. The evidence stays on disk until the operator
-removes it.
+holds that attempt. Report-only mode moves and deletes nothing. The evidence stays on disk until
+the operator removes it.
+
+#### Rebuildable files (preview)
+
+**Removed worktree file cleanup** (`worktree-evidence-cleanup`, under **Settings > Feature flags**)
+deletes rebuildable entries instead of keeping a copy. An entry is rebuildable only when all of this
+holds:
+
+- Git ignores it, and it is, or is inside, a directory named `node_modules`, `dist`, `.build`,
+  `test-results`, `.evidence` or `.pipeline`, or whose name starts with `.tmp`, at any depth.
+- Git tracks no file in that directory. In a repository that commits its `dist`, an ignored file in
+  `dist` is kept.
+- A directory to delete holds no Git repository, whether a `.git` entry or a bare repository. The
+  exception is a `.build` beside a tracked `Package.swift` and holding `workspace-state.json`:
+  Swift Package Manager clones dependencies into `.build/checkouts/<name>` and
+  `.build/repositories/<name>`, and those clones are deleted with it, including any edit made in
+  them. So is a bare repository at `.build/<cache>/repositories/<name>` when
+  `.build/repositories/<name>` exists too, which is where a build that keeps its package cache
+  inside `.build` puts its copy. A repository anywhere else in it, such as a clone's submodule, still keeps the whole folder.
+
+Every other ignored entry is kept: it moves to evidence as before, in a batch with a
+`.manifest.json` that records when it was made and which checkout it came from. A plain file named
+`dist` or `.tmpnotes` is kept too. If everything was rebuildable, no batch is created. A volume
+mounted in a rebuildable directory, or a directory on another volume, holds the checkout before
+anything is deleted. When `node_modules` is a symbolic link, only the link is removed.
+
+Before each deletion the daemon checks the task's ownership, process occupancy, Git activity, the
+remaining ignored entries, report-only mode and the preview flag again. Before the first one it
+also requires the ignored file list to be unchanged. If a check or a deletion fails part-way, the
+checkout and whatever has not been cleared stay in place, and the next attempt takes a new inventory
+and finishes the job. Turning the preview off returns to keeping everything.
+
+The daemon log gets one `ignored_files` line per checkout, with the number of entries and allocated
+bytes deleted and kept. Bytes are `null` when a size could not be measured.
+
+[Restoring a held checkout](#automatic-worktree-cleanup) brings back its tracked files and branch,
+never its ignored files. Reinstall its dependencies and rebuild before using it, and copy anything
+else you need from its evidence batch.
 
 ## Residents without a repository
 

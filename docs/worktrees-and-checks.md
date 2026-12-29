@@ -2670,7 +2670,8 @@ files are still deleted with the worktree instead of kept.
 **A worktree that can still be restored keeps its copy.** While the
 [holding area](#automatic-worktree-cleanup) has an entry for the checkout, in any state, its copy is
 not due, however old it is. The worktree is purged first and the copy at a later sweep. If the holding
-area cannot be read, no copy is purged. Restoring the worktree ends this protection, so copy out any
+area cannot be read, or one of its manifests does not parse, no copy is purged. The holding area is
+read again right before each copy is deleted. Restoring the worktree ends this protection, so copy out any
 ignored files you need when you restore.
 
 **Older copies wait for you.** Copies made before this preview was on have no `.manifest.json` and
@@ -2692,7 +2693,7 @@ modification time when the name has none.
 
 **A purge is crash safe and stays in its folder.** It writes `purging` into the manifest first and
 removes the manifest last. A purge that stopped part-way is finished by the next sweep in On, and
-waits untouched in Dry run and Off. The mode and both flags are asked again before each copy. A
+waits untouched in Dry run and Off, or while its worktree is in the holding area. The mode and both flags are asked again before each copy. A
 symbolic link is removed as a link, never followed. A copy with a volume mounted in it is kept and
 reported.
 

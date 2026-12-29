@@ -139,16 +139,22 @@ export class IgnoredEvidenceStore {
     return this.measuring;
   }
 
-  /** Finish purges that stopped part-way, while `allowed`. Otherwise count them, untouched. */
-  reconcile(allowed: PurgeAllowed): Promise<{ count: number; bytes: number; unpurged: number }> {
+  /**
+   * Finish purges that stopped part-way, while `allowed`. Otherwise count them, untouched. One
+   * whose worktree is in the holding area, or may be, waits uncounted: nobody has to act on it.
+   */
+  reconcile(allowed: PurgeAllowed, origins: EvidencePurgeInput["origins"]): Promise<{ count: number; bytes: number; unpurged: number }> {
     return this.serialized(async () => {
       const result = { count: 0, bytes: 0, unpurged: 0 };
       const { batches } = await this.batches({ holdMs: 0, origins: [] });
       for (const batch of batches) {
         if (!batch.interruptedPurge) continue;
         const bytes = allowed() ? await this.measured(batch) : null;
-        const finished = allowed() && await this.assertInside(batch).then(() => this.remove(batch)).then(() => true, () => false);
-        if (finished) {
+        const inside = allowed() && await this.assertInside(batch).then(() => true, () => false);
+        const current = await origins().catch(() => null);
+        if (!current || protects(current)(batch)) continue;
+        // Asked last: the checks above can take a while, and the operator may have switched to Dry run.
+        if (inside && allowed() && await this.remove(batch).then(() => true, () => false)) {
           result.count += 1;
           result.bytes += bytes ?? 0;
         } else result.unpurged += 1;
@@ -157,7 +163,7 @@ export class IgnoredEvidenceStore {
     });
   }
 
-  /** Purge what is due, asking `allowed` before each copy and again once its intent is written. */
+  /** Purge what is due, asking `allowed` and `origins` before each copy and again once its intent is written. */
   purgeDue(input: EvidencePurgeInput): Promise<EvidencePurgeResult> {
     return this.serialized(async () => {
       const readOrigins = () => input.origins().catch(() => null);
@@ -183,9 +189,16 @@ export class IgnoredEvidenceStore {
         try {
           await this.assertInside(batch);
           await writeEvidenceManifest(batch.path, { ...manifestOf(batch), state: "purging" });
-          if (!input.allowed()) {
+          // The worktree may have been held while the copy was measured and checked.
+          const latest = await readOrigins();
+          if (!latest || !input.allowed()) {
+            result.holdingUnread = !latest;
             await this.putBack(batch);
             break;
+          }
+          if (protects(latest)(batch)) {
+            await this.putBack(batch);
+            continue;
           }
           if (batch.legacy) {
             legacy = legacy.filter((other) => other !== batch);
@@ -209,7 +222,7 @@ export class IgnoredEvidenceStore {
   }
 
   private isDue(batch: Batch): boolean {
-    return batch.interruptedPurge === true || (!batch.protected && batch.purgeAt <= this.deps.now());
+    return !batch.protected && (batch.interruptedPurge === true || batch.purgeAt <= this.deps.now());
   }
 
   /** Every copy, earliest end date first, and the empty folders old enough to tidy away. */
@@ -268,7 +281,7 @@ export class IgnoredEvidenceStore {
           ...(interrupted && { interruptedPurge: true }),
           path, info, manifest, protected: false,
         };
-        batches.push({ ...batch, protected: !interrupted && isProtected(batch) });
+        batches.push({ ...batch, protected: isProtected(batch) });
       }
     }
     batches.sort((a, b) => a.purgeAt - b.purgeAt || compare(a.id, b.id));

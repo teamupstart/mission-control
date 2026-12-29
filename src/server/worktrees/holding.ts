@@ -220,7 +220,7 @@ export class WorktreeHolding {
    * proves nothing resolved, so a caller keeps what it already knew. A missing area is empty.
    */
   listStuck(): Promise<StuckHoldingEntry[]> {
-    return this.serialized(async () => (await this.manifests(true, true))
+    return this.serialized(async () => (await this.manifests(true, "read"))
       .filter((manifest): manifest is Manifest & { state: StuckHoldingEntry["state"] } => manifest.state !== "held")
       .map((manifest) => ({
         id: manifest.id, kind: manifest.kind, class: manifest.class, originalPath: manifest.originalPath,
@@ -232,10 +232,11 @@ export class WorktreeHolding {
   /**
    * Where every entry came from, whatever its state: held, or part-way through a move, a restore
    * or a purge. One pass, so an entry that changes state meanwhile is never missed, and unqueued,
-   * so a long purge does not hold it up. Rejects when the area or a manifest could not be read.
+   * so a long purge does not hold it up. Rejects when the area or a manifest could not be read, or
+   * a manifest does not parse: what that entry protects is unknown.
    */
   async origins(): Promise<string[]> {
-    return (await this.manifests(true, true)).map((manifest) => manifest.originalPath);
+    return (await this.manifests(true, "parsed")).map((manifest) => manifest.originalPath);
   }
 
   async total(): Promise<SweepTally> {
@@ -527,9 +528,10 @@ export class WorktreeHolding {
 
   /**
    * `strict` rethrows a read that failed for any reason but absence, rather than reading it as
-   * no entry. A manifest that was read but does not parse is still skipped.
+   * no entry. With "read", a manifest that was read but does not parse is still skipped; with
+   * "parsed" it throws too.
    */
-  private async manifests(includeAll = false, strict = false): Promise<Manifest[]> {
+  private async manifests(includeAll = false, strict: false | "read" | "parsed" = false): Promise<Manifest[]> {
     let names: string[];
     try {
       names = await readdir(this.deps.root);
@@ -545,7 +547,7 @@ export class WorktreeHolding {
     return found;
   }
 
-  private async readManifest(entry: string, strict = false): Promise<Manifest | null> {
+  private async readManifest(entry: string, strict: false | "read" | "parsed" = false): Promise<Manifest | null> {
     let text: string;
     try {
       text = await readFile(join(entry, MANIFEST), "utf8");
@@ -554,9 +556,9 @@ export class WorktreeHolding {
       return null;
     }
     try {
-      const parsed = ManifestSchema.safeParse(JSON.parse(text));
-      return parsed.success ? parsed.data : null;
-    } catch {
+      return ManifestSchema.parse(JSON.parse(text));
+    } catch (error) {
+      if (strict === "parsed") throw error;
       return null;
     }
   }

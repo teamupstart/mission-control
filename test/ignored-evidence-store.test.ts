@@ -120,6 +120,57 @@ test("legacy copies go only for the exact list approved, and the approval follow
   assert.deepEqual([approval, existsSync(root) && readdirSync(root).length], [null, 0]);
 });
 
+const noOrigins = async () => [];
+
+test("an interrupted purge waits while its worktree is held, or the holding area cannot be read", async (t) => {
+  const { root, store, scan } = area(t);
+  const batch = copy(root, "task", NOW - 10 * DAY, "purging");
+  const origins = ["/state/worktrees/task"];
+  for (const known of [origins, null]) {
+    const seen = await scan(known);
+    assert.deepEqual([seen.due.length, seen.protectedCount], [0, 1]);
+  }
+  const waits = { count: 0, bytes: 0, unpurged: 0 };
+  assert.deepEqual(await store.reconcile(() => true, async () => origins), waits);
+  assert.deepEqual(await store.reconcile(() => true, async () => { throw new Error("EACCES"); }), waits);
+  assert.ok(existsSync(join(batch, "notes/deep/scratch.md")));
+  assert.deepEqual(await store.reconcile(() => true, noOrigins), { count: 1, bytes: 1000, unpurged: 0 });
+  assert.deepEqual(readdirSync(root), []);
+});
+
+test("recovery asks again once its checks are done, and leaves the copy when purging was turned off", async (t) => {
+  let on = true;
+  const { root, store } = area(t, { mountPoints: async () => { on = false; return ["/"]; } });
+  const batch = copy(root, "task", NOW - 10 * DAY, "purging");
+  assert.deepEqual(await store.reconcile(() => on, noOrigins), { count: 0, bytes: 0, unpurged: 1 });
+  assert.ok(existsSync(join(batch, "notes/deep/scratch.md")));
+  assert.equal(JSON.parse(readFileSync(join(batch, IGNORED_EVIDENCE_MANIFEST), "utf8")).state, "purging");
+});
+
+test("a worktree held while its copy is being checked keeps the copy, exactly as it was", async (t) => {
+  let held: string[] = [];
+  const { root, scan, purge } = area(t, { mountPoints: async () => { held = ["/state/worktrees/new", "/state/worktrees/old"]; return ["/"]; } });
+  for (const [name, state] of [["new", "held"], ["old", undefined]] as const) {
+    held = [];
+    const batch = copy(root, name, NOW - 10 * DAY, state);
+    const before = await scan();
+    const result = await purge({ origins: async () => held, approvedLegacy: () => before.listingFingerprint });
+    assert.deepEqual([result.count, result.failed, result.holdingUnread], [0, 0, false], name);
+    assert.ok(existsSync(join(batch, "notes/deep/scratch.md")));
+    assert.equal((await scan()).listingFingerprint, before.listingFingerprint, "a legacy copy gains no manifest");
+    if (state) assert.equal(JSON.parse(readFileSync(join(batch, IGNORED_EVIDENCE_MANIFEST), "utf8")).state, "held");
+  }
+});
+
+test("a holding area that stops answering before a deletion keeps the copy", async (t) => {
+  let checked = false;
+  const { root, purge } = area(t, { mountPoints: async () => { checked = true; return ["/"]; } });
+  const batch = copy(root, "task", NOW - 10 * DAY, "held");
+  const result = await purge({ origins: async () => { if (checked) throw new Error("EACCES"); return []; } });
+  assert.deepEqual([result.count, result.failed, result.holdingUnread], [0, 0, true]);
+  assert.equal(JSON.parse(readFileSync(join(batch, IGNORED_EVIDENCE_MANIFEST), "utf8")).state, "held");
+});
+
 test("a purge that stops part-way is finished only when allowed", async (t) => {
   let crash = true;
   const { root, store, purge, scan } = area(t, {
@@ -131,13 +182,13 @@ test("a purge that stops part-way is finished only when allowed", async (t) => {
   const batch = copy(root, "task", NOW - 10 * DAY, "held");
   assert.deepEqual([(await purge()).failed, (await purge()).count], [1, 0]);
   assert.equal(JSON.parse(readFileSync(join(batch, IGNORED_EVIDENCE_MANIFEST), "utf8")).state, "purging");
-  assert.equal((await scan(["/state/worktrees/task"])).due[0]?.interruptedPurge, true);
+  assert.equal((await scan()).due[0]?.interruptedPurge, true);
 
-  assert.deepEqual(await store.reconcile(() => false), { count: 0, bytes: 0, unpurged: 1 });
+  assert.deepEqual(await store.reconcile(() => false, noOrigins), { count: 0, bytes: 0, unpurged: 1 });
   assert.ok(existsSync(join(batch, "notes/deep/scratch.md")));
-  assert.deepEqual(await store.reconcile(() => true), { count: 0, bytes: 0, unpurged: 1 }, "still failing, still there to retry");
+  assert.deepEqual(await store.reconcile(() => true, noOrigins), { count: 0, bytes: 0, unpurged: 1 }, "still failing, still there to retry");
   crash = false;
-  assert.deepEqual(await store.reconcile(() => true), { count: 1, bytes: 1000, unpurged: 0 });
+  assert.deepEqual(await store.reconcile(() => true, noOrigins), { count: 1, bytes: 1000, unpurged: 0 });
   assert.deepEqual(readdirSync(root), []);
 });
 
@@ -232,7 +283,7 @@ test("a copy that cannot be deleted is reported as failed and retried", { skip: 
   assert.equal((await purge()).failed, 1);
   assert.ok(existsSync(join(locked, "scratch.md")));
   chmodSync(locked, 0o700);
-  assert.equal((await store.reconcile(() => true)).count, 1);
+  assert.equal((await store.reconcile(() => true, noOrigins)).count, 1);
   assert.equal(existsSync(dirname(batch)), false);
 });
 

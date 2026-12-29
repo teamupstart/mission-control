@@ -1118,7 +1118,7 @@ export class WorktreeSweep {
     if (mode === "off") return null;
     const copies = this.evidenceStore();
     const mayPurgeCopies = (): boolean => acting() && this.evidenceStore() !== null;
-    const resumed = copies && await this.deps.exclusive(() => copies.reconcile(mayPurgeCopies)).catch((error) => {
+    const resumed = copies && await this.deps.exclusive(() => copies.reconcile(mayPurgeCopies, () => this.deps.holding.origins())).catch((error) => {
       console.error("[worktrees] kept ignored files reconcile failed:", error);
       return null;
     });

@@ -62,6 +62,40 @@ export function costPerPrToday(fleet: FleetCost | null | undefined): number | nu
   return estimated / fleet.prsToday;
 }
 
+/** The one per-pull-request figure every surface shows, and what to call it. */
+export interface PerPrFigure {
+  /** `merged` is the cost dashboard's figure, `today` the average that is shown without it. */
+  basis: "merged" | "today";
+  label: "per merged PR, 7 days" | "per PR today";
+  /** The figure as it is written, or null when it cannot be said. */
+  text: string | null;
+  /** How many pull requests it is an average of. */
+  prs: number;
+}
+
+export const PER_MERGED_PR_TIP =
+  "Everything ever spent on the pull requests merged in the last 7 days, over how many merged. Coding, reviews and Foreman count, and planning does not. The same figure as Settings > Cost.";
+
+/**
+ * Choose between the cost dashboard's figure and today's average, with the label that belongs to it.
+ *
+ * The two answer different questions, so a missing one is never filled in with the other. As in
+ * `costPerPrToday`, a zero is not shown: it means nothing was recorded, not that shipping was free.
+ */
+export function perPrFigure(fleet: FleetCost | null | undefined): PerPrFigure {
+  const week = fleet?.perMergedPr;
+  if (week === undefined) {
+    const usd = costPerPrToday(fleet);
+    return { basis: "today", label: "per PR today", text: usd === null ? null : `≈${fmtUsd(usd)}`, prs: fleet?.prsToday ?? 0 };
+  }
+  const known = week !== null && week.usd !== null && Number.isFinite(week.usd) && week.usd > 0 && week.merged > 0;
+  return {
+    basis: "merged", label: "per merged PR, 7 days",
+    // The dashboard marks a figure that leaves out charges with no known price the same way.
+    text: known ? `≈${fmtUsd(week.usd)}${week.unpriced > 0 ? "+" : ""}` : null, prs: week?.merged ?? 0,
+  };
+}
+
 /** Where a session's API-equivalent estimate sits, for the chip's colour and rail glyph. */
 export type CostTone = "normal" | "attention" | "danger";
 

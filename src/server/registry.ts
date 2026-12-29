@@ -1780,6 +1780,8 @@ export class Registry extends EventEmitter {
   /** Last fleet figures emitted, so an unchanged recompute doesn't wake every browser. */
   private lastFleetCost: FleetCost | null = null;
   private lastFleetCostAt = 0;
+  /** The cost dashboard's 7-day figure. Kept here so that no fleet read has to work it out. */
+  private perMergedPr: FleetCost["perMergedPr"] = undefined;
   private lastFeatureFlags: FeatureFlagsConfig | null = null;
   /**
    * The last `shaping_config` frame, as canonical JSON, or null for a cleared one. Undefined
@@ -8932,6 +8934,7 @@ export class Registry extends EventEmitter {
       ...figures,
       // Expired at READ, not on a timer: nothing then depends on a tick having fired,
       // and a snapshot served between recomputes is as honest as an emitted one.
+      ...(this.perMergedPr === undefined ? {} : { perMergedPr: this.perMergedPr }),
       rateLimits: unexpiredRateLimits(this.latestRateLimits, now),
       lastKnownRateLimits: this.latestRateLimits,
       rateLimitSources: [...this.latestRateLimitSources.values()]
@@ -8939,6 +8942,13 @@ export class Registry extends EventEmitter {
         .filter((source) => source.windows.length > 0),
       updatedAt,
     };
+  }
+
+  /** Take the cost dashboard's 7-day figure: undefined while it is off, null while it is not known. */
+  setPerMergedPr(figure: FleetCost["perMergedPr"]): void {
+    if (JSON.stringify(figure) === JSON.stringify(this.perMergedPr)) return;
+    this.perMergedPr = figure;
+    this.recomputeFleetCost(Date.now(), false);
   }
 
   /**
@@ -8963,6 +8973,7 @@ export class Registry extends EventEmitter {
       this.lastFleetCost.estimatedBurnPerHour === fleet.estimatedBurnPerHour &&
       this.lastFleetCost.tokensToday === fleet.tokensToday &&
       this.lastFleetCost.prsToday === fleet.prsToday &&
+      JSON.stringify(this.lastFleetCost.perMergedPr) === JSON.stringify(fleet.perMergedPr) &&
       // Compared through the same `JSON.stringify` shortcut `syncSessionsForCost` uses on
       // `SessionCost`, and for the same reason: the roles array is a handful of flat
       // records built in a fixed order by one SQL ORDER BY, so structural equality and

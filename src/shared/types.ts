@@ -417,6 +417,15 @@ export interface RateLimits {
   updatedAt: number;
 }
 
+/** What the pull requests merged in the last 7 days cost on average, whenever it was spent. */
+export interface MergedPrCost {
+  /** Null when none merged, or when no charge behind them has a known price. */
+  usd: number | null;
+  merged: number;
+  /** Charges with no known price, which `usd` therefore leaves out. */
+  unpriced: number;
+}
+
 /** Fleet-wide estimated usage cost for the topbar strip. */
 export interface FleetCost {
   /**
@@ -441,6 +450,12 @@ export interface FleetCost {
    * the Inspector being enabled, so this counts on every install.
    */
   prsToday: number;
+  /**
+   * The cost dashboard's cost per merged pull request over the last 7 days, which the per-PR
+   * surfaces show in place of today's average. Absent while the dashboard is switched off, and
+   * null while it is on and the figure is not known yet. Read it with `perPrFigure`.
+   */
+  perMergedPr?: MergedPrCost | null;
   rateLimits: RateLimits | null;
   /** Saved Claude windows, including expired readings. Never treat these as current quota. */
   lastKnownRateLimits?: RateLimits | null;

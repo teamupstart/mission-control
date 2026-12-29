@@ -1,6 +1,6 @@
 import {
-  COST_FILTERS, CostBreakdownQuerySchema, CostPrsQuerySchema, costQueryInput, costQueryParams,
-  type CostBreakdownQuery, type CostFilter, type CostPrsQuery,
+  COST_FILTERS, CostBreakdownQuerySchema, CostPrsQuerySchema, costQueryInput, costQueryParams, insightRange,
+  type CostBreakdownQuery, type CostFilter, type CostInsightFocus, type CostPrsQuery,
 } from "@shared/cost-query.ts";
 
 /** What Settings > Cost shows. All of it is in the address, so any view can be linked. */
@@ -41,7 +41,7 @@ export function costViewParams({ tab, ...query }: CostView): string {
 }
 
 /** The part of the view every figure depends on, as each request's parameters. */
-export function costRequests(view: CostView): Record<"overview" | "spending" | "breakdown" | "prs", string> {
+export function costRequests(view: CostView): Record<"overview" | "spending" | "breakdown" | "prs" | "insights", string> {
   const { period, from, to, filters, parts, exact, by, basis, state, order, offset, limit } = view;
   const shared = { period, from, to, filters, parts, exact };
   // What was spent does not depend on which parts a pull request is charged for.
@@ -55,6 +55,7 @@ export function costRequests(view: CostView): Record<"overview" | "spending" | "
     spending: address("spending", spent),
     breakdown: address("breakdown", basis === "spent" ? { ...spent, by, basis } : { ...shared, by, basis }),
     prs: address("prs", { ...shared, state, order, offset, limit }),
+    insights: address("insights", shared),
   };
 }
 
@@ -78,6 +79,18 @@ export function hasFilters(view: CostView): boolean {
   return view.exact || COST_FILTERS.some((filter) => view.filters[filter] !== undefined);
 }
 
+/**
+ * The page a finding is about: its filters on top of the page's own, the breakdown that shows the
+ * comparison, and the same days. An insight looks at 90 or more, so a shorter period grows to them,
+ * or the page would not show what the card counted.
+ */
+export function focusOn(view: CostView, { filters, by, basis = "merged" }: CostInsightFocus): CostView {
+  const period: Partial<CostView> = view.period === "7d" || view.period === "30d" ? { period: "90d" }
+    : view.period === "custom" ? insightRange({ from: view.from!, to: view.to! }) : {};
+  // Most insights are about merged pull requests, and the outliers are the most expensive ones.
+  return narrow(view, { ...period, filters: { ...view.filters, ...filters }, ...(by ? { by, basis } : {}), state: "merged", order: "cost" });
+}
+
 /** How a figure is written. A cost per line is a fraction of a cent, which must not become "<$0.01". */
 export function fmtSmallUsd(usd: number | null): string {
   if (usd === null) return "-";
@@ -96,6 +109,13 @@ const MONTH = new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric"
 
 export function fmtDay(day: string): string {
   return DAY.format(new Date(day));
+}
+
+/** Days as a person reads them. All time starts before every day. */
+export function fmtRange({ from, to }: { from: string; to: string }): string {
+  if (from === "") return "all time";
+  const days = Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1;
+  return `${fmtDay(from)} to ${fmtDay(to)}, ${days.toLocaleString("en-US")} days`;
 }
 
 export function fmtBucket(day: string, unit: "week" | "month"): string {

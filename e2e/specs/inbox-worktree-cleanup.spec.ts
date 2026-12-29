@@ -10,8 +10,13 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { dispatch } from "../fixtures/session-control.ts";
 import { expect, test } from "../fixtures/test.ts";
+
+test.beforeEach(async ({ daemon }) => {
+  await setFeatureFlag(daemon.baseURL, "worktrees-split-view", false);
+});
 
 const EVIDENCE = artifactsDir("inbox-worktree-cleanup");
 const SWEEP_MS = 150_000;

@@ -338,7 +338,7 @@ stage folds reports.
 
 ## Work streams
 
-While the `work-streams` preview flag is enabled, the reconnect snapshot carries `workStreams`
+While the `work-streams` flag is enabled (default-on), the reconnect snapshot carries `workStreams`
 (`WorkStreamSnapshot` in `src/shared/work-stream.ts`), bounded by the shared limits in that
 module (`WORK_STREAM_SNAPSHOT_MAX_BYTES`, `WORK_STREAM_SNAPSHOT_OPEN_LIMIT` open summaries
 ordered by `id ASC`, `WORK_STREAM_SNAPSHOT_ARCHIVED_LIMIT` archived summaries ordered by

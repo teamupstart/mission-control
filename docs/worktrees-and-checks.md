@@ -692,12 +692,12 @@ Inventory is an observation, not a second owner database. Open dashboards receiv
 content-free change signal and fetch the bounded view again. They do not receive raw process
 commands, Git diffs, environment values, or unbounded errors.
 
-#### Simpler Worktrees settings (preview)
+#### Simpler Worktrees settings
 
-With **Simpler Worktrees settings** (`worktrees-split-view`) on in **Settings > Feature flags**, the
-same page is split into three tabs. The daemon does exactly what the rest of this section says
-either way: the previews, acknowledgements, background queue and policies are shared, and turning
-the flag off brings the layout above back.
+With **Simpler Worktrees settings** (`worktrees-split-view`, on by default under **Settings >
+Feature flags > Advanced**), the same page is split into three tabs. The daemon does exactly what
+the rest of this section says either way: the previews, acknowledgements, background queue and
+policies are shared, and turning the flag off brings the layout above back.
 
 - **Repositories** lists every repository on the left with a search box and three filters: **All**,
   **Can clean up** and **Needs attention**. Repositories that need a decision come first, including

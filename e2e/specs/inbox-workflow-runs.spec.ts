@@ -254,12 +254,17 @@ test("the Inbox keeps a Persona authentication failure after daemon restart", as
 test("settings, snooze and dismissal follow one stop, then Runs resubmits the next", async ({ dashboard: page, daemon }) => {
   const { runId, sessionId } = await seedRoundLimitedRun(page, daemon);
   await page.goto(daemon.baseURL + "/#/settings/inbox");
+  const sections = page.getByRole("region", { name: "Inbox sections" });
+  const workflowCard = sections.getByRole("button", { name: "Workflow runs", exact: true });
   const category = page.getByRole("checkbox", { name: "Workflow runs", exact: true });
   const minutes = page.getByRole("spinbutton", { name: "Workflow stall threshold in minutes" });
-  await expect(page.getByRole("checkbox", { name: "Stuck sessions" })).toBeVisible();
+  await expect(sections.getByRole("button", { name: "Rows to answer", exact: true })).toBeVisible();
+  await expect(workflowCard).toHaveCount(0);
   await expect(category).toHaveCount(0);
   await expect(minutes).toHaveCount(0);
   await preview(daemon);
+  await expect(workflowCard).toBeVisible();
+  await workflowCard.click();
   await expect(category).toBeChecked();
   await expect(minutes).toHaveValue("15");
   await expect(mark(page, 1)).toBeVisible();
@@ -276,6 +281,7 @@ test("settings, snooze and dismissal follow one stop, then Runs resubmits the ne
   await minutes.press("Enter");
   expect((await saved).ok()).toBe(true);
   await page.reload();
+  await workflowCard.click();
   await expect(minutes).toHaveValue("27");
   await minutes.scrollIntoViewIfNeeded();
   await capture(page, "settings");

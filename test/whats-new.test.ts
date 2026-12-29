@@ -73,18 +73,19 @@ test("the timed live run card waits for its shipping release and needs no featur
   assert.match(card.body, /waiting for your input can keep the run open/);
 });
 
-test("the resident instructions announcement waits for its release and preview", () => {
+test("the resident instructions announcement waits for its release and follows its default-on flag", () => {
   const card = WHATS_NEW_CARDS.find(c => c.id === "resident-standing-instructions-preview");
   assert.ok(card);
   assert.ok(!releasedCards(WHATS_NEW_CARDS, "2.7.0").includes(card));
   assert.ok(releasedCards(WHATS_NEW_CARDS, "2.8.0").includes(card));
-  assert.equal(cardEnabled(card, FEATURE_FLAGS_DEFAULTS), false);
-  const enabled = {
+  assert.equal(cardEnabled(card, FEATURE_FLAGS_DEFAULTS), true);
+  assert.equal(availableCardCategory(card, FEATURE_FLAGS_DEFAULTS), "standing-instructions");
+  const disabled = {
     ...FEATURE_FLAGS_DEFAULTS,
-    overrides: { [RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID]: true },
+    overrides: { [RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID]: false },
   };
-  assert.equal(cardEnabled(card, enabled), true);
-  assert.equal(availableCardCategory(card, enabled), "standing-instructions");
+  assert.equal(cardEnabled(card, disabled), false);
+  assert.equal(availableCardCategory(card, disabled), null);
 });
 
 test("the Herdr Desktop announcement waits for its release and opt-in preview", () => {

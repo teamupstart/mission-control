@@ -647,7 +647,7 @@ delegated sessions from approving a change, not arbitrary shell code running as 
 
 ## Workflow library authoring approvals
 
-A session that edits the workflow library through the `workflow_library` MCP tool (preview
+A session that edits the workflow library through the `workflow_library` MCP tool (default-on
 flag **Workflow authoring through MCP**) writes a draft, a new Persona or a custom Session
 Action directly. Four writes reach live consumers, so the tool only asks for them:
 

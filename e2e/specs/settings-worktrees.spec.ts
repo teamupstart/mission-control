@@ -7,7 +7,14 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+
+// This spec covers the single-scroll Worktrees layout (when `worktrees-split-view` is off);
+// the default-on tabbed layout is covered by `worktrees-split-view.spec.ts`.
+test.beforeEach(async ({ daemon }) => {
+  await setFeatureFlag(daemon.baseURL, "worktrees-split-view", false);
+});
 
 const EVIDENCE = artifactsDir("settings-worktrees");
 

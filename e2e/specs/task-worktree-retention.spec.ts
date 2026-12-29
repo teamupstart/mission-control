@@ -7,8 +7,13 @@ import type { Page } from "@playwright/test";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { hasTmux, paneSession, PANE_AGENT_DAEMON, startPaneAgent } from "../fixtures/pane-agent.ts";
 import { expect, test } from "../fixtures/test.ts";
+
+test.beforeEach(async ({ daemon }) => {
+  await setFeatureFlag(daemon.baseURL, "worktrees-split-view", false);
+});
 
 /**
  * The configured task worktree retention window through a real native checkout.

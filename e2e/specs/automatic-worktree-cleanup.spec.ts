@@ -5,7 +5,12 @@ import type { Page, Route } from "@playwright/test";
 import type { WorktreeInventory } from "../../src/shared/worktrees.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { expect, test } from "../fixtures/test.ts";
+
+test.beforeEach(async ({ daemon }) => {
+  await setFeatureFlag(daemon.baseURL, "worktrees-split-view", false);
+});
 
 /**
  * Settings > Worktrees > Automatic cleanup, against the isolated daemon and real directories:

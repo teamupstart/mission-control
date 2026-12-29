@@ -40,9 +40,18 @@ async function openHub(page: Page, baseURL: string, hash = "#/settings/inbox"): 
   await page.goto(`${baseURL}/${hash}`);
 }
 
-test("the preview switches Settings > Inbox live between one page and the overview, keeping saved values", async ({ dashboard: page, daemon }) => {
+test("the flag switches Settings > Inbox live between the overview and one page, keeping saved values", async ({ dashboard: page, daemon }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(`${daemon.baseURL}/#/settings/inbox`);
+  // On by default: opens on the overview cards.
+  await expect(overview(page)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "What appears right now" })).toHaveCount(0);
+  // Workflow runs is its own preview: its card comes and goes with that flag, live.
+  await expect(overview(page).getByRole("button")).toHaveCount(3);
+  await setFeatureFlag(daemon.baseURL, "workflow-inbox-cards", true);
+  await expect(overview(page).getByRole("button")).toHaveCount(4);
+
+  await setFeatureFlag(daemon.baseURL, "inbox-settings-hub", false);
   await expect(page.getByRole("heading", { name: "What appears right now" })).toBeVisible();
   await expect(overview(page)).toHaveCount(0);
   const stuck = page.getByRole("checkbox", { name: "Stuck sessions" });
@@ -52,10 +61,6 @@ test("the preview switches Settings > Inbox live between one page and the overvi
   await setFeatureFlag(daemon.baseURL, "inbox-settings-hub", true);
   await expect(overview(page)).toBeVisible();
   await expect(page.getByRole("heading", { name: "What appears right now" })).toHaveCount(0);
-  // Workflow runs is its own preview: its card comes and goes with that flag, live.
-  await expect(overview(page).getByRole("button")).toHaveCount(3);
-  await setFeatureFlag(daemon.baseURL, "workflow-inbox-cards", true);
-  await expect(overview(page).getByRole("button")).toHaveCount(4);
   await card(page, "Rows to answer").click();
   await expect(stuck).not.toBeChecked();
   await expect(page).toHaveURL(/#\/settings\/inbox$/);
@@ -68,6 +73,9 @@ test("the preview switches Settings > Inbox live between one page and the overvi
 test("each card shows the saved values, and a change on its page updates the card", async ({ dashboard: page, daemon }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await openHub(page, daemon.baseURL);
+  await expect(card(page, "Previews & summaries")).toHaveAccessibleDescription(/Concise AI summaries not used Open /);
+  // Turn Reply briefs off to exercise the Automatic Inbox summaries on/off pill readout.
+  await setFeatureFlag(daemon.baseURL, "reply-briefs", false);
   await expect(card(page, "Rows to answer")).toHaveAccessibleDescription(/7 of 7 shown Questions always shown Open /);
   await expect(card(page, "Previews & summaries")).toHaveAccessibleDescription(/Concise AI summaries on Open /);
   await expect(card(page, "Workflow runs")).toHaveAccessibleDescription(/Listed Stalled after 15 min Desktop alerts off Open /);

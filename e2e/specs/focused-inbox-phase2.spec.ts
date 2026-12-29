@@ -43,6 +43,8 @@ test("held playback clears its proven duplicate under unspoken, preserves a peer
   test.setTimeout(240_000);
   await enable(daemon);
   await setFlag(daemon, "focused-inbox", true);
+  await setFlag(daemon, "report-briefs", false);
+  await setFlag(daemon, "reply-briefs", false);
   // Typed requests during a call are diverted before handoff, so widen scope to all requests here.
   await api(daemon, "/api/voice/config", { spokenReplies: { replyScope: "all" } }, "PUT");
   const speaker = await beSpeaker(daemon);
@@ -154,6 +156,8 @@ test("D1 preservation guard keeps a Reply visible alongside a bound Report under
   test.setTimeout(240_000);
   await enable(daemon);
   await setFlag(daemon, "focused-inbox", true);
+  await setFlag(daemon, "report-briefs", false);
+  await setFlag(daemon, "reply-briefs", false);
   // Typed requests during a call are diverted before handoff, so widen scope to all requests here.
   await api(daemon, "/api/voice/config", { spokenReplies: { replyScope: "all" } }, "PUT");
   const speaker = await beSpeaker(daemon);
@@ -191,6 +195,8 @@ test("storage failure notice is reachable in an empty Inbox, hides the link when
   test.setTimeout(240_000);
   await enable(daemon);
   await setFlag(daemon, "focused-inbox", true);
+  await setFlag(daemon, "report-briefs", false);
+  await setFlag(daemon, "reply-briefs", false);
   await api(daemon, "/api/voice/config", { spokenReplies: { replyScope: "all" } }, "PUT");
   const speaker = await beSpeaker(daemon);
   const dropTrigger = () => {
@@ -316,6 +322,8 @@ test("reconnecting after a drafted Reply disappears preserves the missing Reply'
   test.setTimeout(240_000);
   await enable(daemon);
   await setFlag(daemon, "focused-inbox", true);
+  await setFlag(daemon, "report-briefs", false);
+  await setFlag(daemon, "reply-briefs", false);
   await api(daemon, "/api/voice/config", { spokenReplies: { replyScope: "all" } }, "PUT");
   const speaker = await beSpeaker(daemon);
   const call = callDetector(daemon);
@@ -383,6 +391,8 @@ test("under focused-inbox and unspoken, a completed paraphrased covers:true repl
   test.setTimeout(240_000);
   await enable(daemon);
   await setFlag(daemon, "focused-inbox", true);
+  await setFlag(daemon, "report-briefs", false);
+  await setFlag(daemon, "reply-briefs", false);
   await api(daemon, "/api/voice/config", { spokenReplies: { replyFiling: "unspoken", replyScope: "voice-and-cued" } }, "PUT");
   const speaker = await beSpeaker(daemon);
   try {

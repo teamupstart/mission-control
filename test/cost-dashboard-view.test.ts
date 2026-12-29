@@ -64,7 +64,7 @@ test("small amounts and axes stay readable", () => {
 const amount = (usd: number | null, rest: Partial<CostAmount> = {}): CostAmount => ({ usd, estimated: 0, unpriced: 0, ...rest });
 const answered = <T,>(data: T | null, rest: Partial<CostRead<T>> = {}): CostRead<T> => ({ data, covers: "/this-view", error: null, loading: false, retry: () => {}, ...rest });
 const status: CostStatus = {
-  generation: 1, waiting: 0, sealedBefore: "", sizes: { known: 1, waiting: 1 }, firstDay: "2026-01-05", history: { done: true, progress: 1 }, names: {},
+  range: { from: "2026-01-01", to: "2026-01-30" }, generation: 1, waiting: 0, sealedBefore: "", sizes: { known: 1, waiting: 1 }, firstDay: "2026-01-05", history: { done: true, progress: 1 }, names: {},
   options: Object.fromEntries(COST_FILTERS.map((filter) => [filter, ["one", "two"]])) as CostStatus["options"],
 };
 const overview: CostOverview = {

@@ -30,13 +30,19 @@ export function SizeForm({ config, save }: { config: CostDashboardConfig; save: 
     sizeBands: { low: Number(low), medium: Number(medium) },
     ignoredPaths: paths.split("\n").map((path) => path.trim()).filter(Boolean),
   };
-  // New values, saved here or elsewhere, replace only the fields nobody has changed since.
+  // Values saved elsewhere replace only the fields nobody has changed. The ones sent from here
+  // replace nothing, because whatever differs from them by now was typed later.
   const [shown, setShown] = useState(config);
+  const [sent, setSent] = useState<CostDashboardConfig | null>(null);
   if (JSON.stringify(config) !== JSON.stringify(shown)) {
+    const follow = (field: (of: CostDashboardConfig) => string, set: (value: string) => void) => {
+      if (field(next) === field(shown) && !(sent && field(config) === field(sent))) set(field(config));
+    };
+    follow(({ sizeBands }) => String(sizeBands.low), setLow);
+    follow(({ sizeBands }) => String(sizeBands.medium), setMedium);
+    follow(({ ignoredPaths }) => ignoredPaths.join("\n"), setPaths);
     setShown(config);
-    if (next.sizeBands.low === shown.sizeBands.low) setLow(String(config.sizeBands.low));
-    if (next.sizeBands.medium === shown.sizeBands.medium) setMedium(String(config.sizeBands.medium));
-    if (next.ignoredPaths.join("\n") === shown.ignoredPaths.join("\n")) setPaths(config.ignoredPaths.join("\n"));
+    setSent(null);
   }
   const parsed = CostDashboardConfigPatchSchema.safeParse(next);
   const problem = parsed.success ? null : parsed.error.issues[0]!;
@@ -48,6 +54,7 @@ export function SizeForm({ config, save }: { config: CostDashboardConfig; save: 
     event.preventDefault();
     if (!parsed.success || saving) return;
     setSaving(true);
+    setSent(next);
     setError(null);
     const failure = await save({
       ...(JSON.stringify(next.sizeBands) !== JSON.stringify(config.sizeBands) ? { sizeBands: next.sizeBands } : {}),

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { CostDashboardConfig, CostDashboardConfigPatch } from "@shared/cost-dashboard.ts";
 import type { CostBreakdown, CostInsights, CostOverview, CostPrs, CostSpending, CostStatus } from "@shared/cost-query.ts";
 import { api, fetchCostRead } from "./lib/api.ts";
-import { costRequests, today, type CostView } from "./lib/cost-view.ts";
+import { costRequests, type CostView } from "./lib/cost-view.ts";
 import { useSettingsConfigRevision } from "./lib/settings-config-refresh.ts";
 
 /** One answer, and whether a newer one is on its way. */
@@ -42,19 +42,18 @@ const POLL_MS = 60_000;
 /** While past charges are read, or a change is worked in. */
 const BUSY_POLL_MS = 5_000;
 
-/** The number of the next check, which waits while nobody can see the page. */
-function usePoll(ms: number): number {
-  const [tick, setTick] = useState(0);
+/** Ask again every so often while somebody can see the page. Null waits: an answer is still on its way. */
+function usePoll(ask: () => void, ms: number | null): void {
   useEffect(() => {
-    const check = () => { if (document.visibilityState === "visible") setTick((count) => count + 1); };
+    if (ms === null) return;
+    const check = () => { if (document.visibilityState === "visible") ask(); };
     const timer = setInterval(check, ms);
     document.addEventListener("visibilitychange", check);
     return () => {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", check);
     };
-  }, [ms]);
-  return tick;
+  }, [ask, ms]);
 }
 
 export interface CostDashboardReads {
@@ -70,12 +69,12 @@ export interface CostDashboardReads {
  *  A new name or a new day changes an answer without a new generation, so either one asks again too.
  *  `settings` is the settings' own revision, because new sizes change the figures at once. */
 export function useCostDashboard(view: CostView, settings: string): CostDashboardReads {
-  const [busy, setBusy] = useState(false);
-  const poll = usePoll(busy ? BUSY_POLL_MS : POLL_MS);
-  const status = useCostRead<CostStatus>("/api/cost/status", `${poll} ${settings}`);
-  const working = status.data !== null && (status.data.waiting > 0 || !status.data.history.done);
-  useEffect(() => setBusy(working), [working]);
-  const revision = `${status.data?.generation ?? ""} ${settings} ${today()} ${JSON.stringify(status.data?.names)}`;
+  const status = useCostRead<CostStatus>("/api/cost/status", settings);
+  const busy = status.data !== null && !status.error && (status.data.waiting > 0 || !status.data.history.done);
+  // Asking again gives up on the last question, so a daemon that never answers would never be reported.
+  usePoll(status.retry, status.loading ? null : busy ? BUSY_POLL_MS : POLL_MS);
+  // The day is the daemon's, whose midnight need not be the browser's.
+  const revision = `${status.data?.generation ?? ""} ${settings} ${status.data?.range.to ?? ""} ${JSON.stringify(status.data?.names)}`;
   const requests = costRequests(view);
   // The generation comes first, so that the figures are not asked for twice.
   const path = (route: keyof typeof requests) => status.data || status.error ? requests[route] : null;

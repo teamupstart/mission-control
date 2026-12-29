@@ -2816,6 +2816,17 @@ a held answer was already verified under `unspoken` before you switched to **Eve
 **Held playback and duplicate clearing** below); if saving or filing fails transiently, storage
 recovery and delivery-failure notices apply as described under **Changes while a line waits**.
 
+**The reply's brief.** While the [Reply briefs](attention-and-alerts.md#focused-inbox) preview
+(`reply-briefs`) is on with Focused Inbox and this preview, `GET /mcp/reports/guidance` also answers
+`replyBrief: true`, and a session started then has a `spoken_reply` that takes an optional `brief`
+and asks for one with every final reply. It has the lines and limits of a report's brief (see
+[Agent reports](sessions.md#agent-reports)): `outcome`, `needsYou`, and optionally `watchOut`. A brief over a limit is
+refused with the limit, and a work update cannot carry one. The request line is unchanged, and a
+session that started earlier keeps its tool, so its Replies show as written. The brief is written
+to be read, so it is never spoken and never affects `covers`. If an agent calls more than once for
+one request, the last brief it sent is kept. It is stored with the Reply, deleted with it, and
+restated in your answer or follow-up task.
+
 **Held playback and duplicate clearing.** When a call holds a spoken direct answer under
 `focused-inbox`, Mission Control attempts to file the written fallback right away (scheduling
 bounded storage recovery if that write fails) and binds server-only proof (request reference,
@@ -2946,7 +2957,7 @@ staging call came while the preview was off and a retry attested a different ver
 spoken is treated as not complete, so its Reply files.
 
 **Stored, and for how long.** Mission Control stores the written reply (at most 64 KiB; a longer
-one keeps its start and says the rest is in the conversation) and the agent's takeaway in
+one keeps its start and says the rest is in the conversation), the agent's takeaway and any brief in
 `voice_replies`, owned by `src/server/voice-replies.ts`. Every row is hard-deleted once its filing
 time, or its staging time for a row never filed, is older than **Keep replies for**, read or not.
 The sweep runs when the daemon starts, every hour and right after the retention changes, with the

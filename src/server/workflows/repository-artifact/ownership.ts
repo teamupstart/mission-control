@@ -106,8 +106,50 @@ export type WorkflowRepositorySnapshot = {
 };
 export const locatorFor = (digest: string) => `repository-v1-${digestSchema.parse(digest)}`;
 
+/** Move a recorded `<device>:<inode>...` identity to the store's current device. */
+const onDevice = (identity: string, device: string) => identity.replace(/^\d+(?=:)/, device);
+
 export class RepositoryOwnership {
+  private device?: string;
+  /** Failure codes already logged for each snapshot by this daemon. */
+  private readonly reported = new Map<string, Set<string>>();
   constructor(private store: WorkflowStore) {}
+
+  /** A volume keeps its inodes across a reboot, but macOS can give it another device
+   * number. Every recorded directory and file was on the store's own volume, because
+   * publication and removal only rename. Reading those records on the store's current
+   * device keeps the inode check and still refuses an entry on any other disk. */
+  adoptDevice(device: string) {
+    if (this.device === device) return;
+    this.store.transact(db => {
+      // Recapturing a snapshot after a reboot used to charge its own directory as a
+      // displaced generation. The published record already accounts for that inode.
+      const duplicates = db.prepare(`DELETE FROM workflow_repository_digest_removals AS r
+        WHERE superseded=1 AND detached=0 AND directory_removed=0 AND quarantined=0
+          AND rollback_nonce IS NULL AND transit_guard IS NULL AND transit_revision=0
+          AND NOT EXISTS (SELECT 1 FROM workflow_repository_removal_files f WHERE f.removal_id=r.id)
+          AND EXISTS (SELECT 1 FROM workflow_repository_manifest_objects m
+            WHERE m.digest=r.digest AND m.published_inode=r.inode AND m.published_device!=r.device)
+        RETURNING digest`).all();
+      for (const row of duplicates) this.forgetUnusedManifest(String(row.digest));
+      db.prepare(`UPDATE workflow_repository_manifest_objects SET published_device=?
+        WHERE published_device!=? AND published_inode IS NOT NULL`).run(device, device);
+      db.prepare("UPDATE workflow_repository_digest_removals SET device=? WHERE device!=? AND inode IS NOT NULL").run(device, device);
+      for (const row of db.prepare("SELECT id,transit_guard FROM workflow_repository_digest_removals WHERE transit_guard IS NOT NULL").all()) {
+        const guard = String(row.transit_guard).split("/").map(part => onDevice(part, device)).join("/");
+        db.prepare("UPDATE workflow_repository_digest_removals SET transit_guard=? WHERE id=?").run(guard, row.id!);
+      }
+      for (const row of db.prepare("SELECT removal_id,inventory_json FROM workflow_repository_removal_files").all()) {
+        let files: RemovalFile[];
+        // An unreadable inventory fails its own removal. It must not stop every other cleanup.
+        try { files = fileInventory.parse(JSON.parse(String(row.inventory_json))); } catch { continue; }
+        files = files.map(file => ({ ...file, identity: onDevice(file.identity, device) }));
+        db.prepare("UPDATE workflow_repository_removal_files SET inventory_json=? WHERE removal_id=?")
+          .run(JSON.stringify(files), row.removal_id!);
+      }
+    });
+    this.device = device;
+  }
   recordLocalLease(workloadId: string, leaseId: string, nonce: string) {
     this.store.transact(db => {
       if (!db.prepare("SELECT 1 FROM workflow_repository_local_owners WHERE workload_id=?").get(workloadId)) return;
@@ -330,6 +372,13 @@ export class RepositoryOwnership {
       AND NOT EXISTS (SELECT 1 FROM workflow_repository_artifacts WHERE digest=?)
       AND NOT EXISTS (SELECT 1 FROM workflow_repository_digest_removals WHERE digest=?)`).run(digest, digest, digest));
   }
+  /** Whether this directory is the recorded publication. A digest without a recorded identity has nothing to compare. */
+  checkPublished(digest: string, identity: DirectoryIdentity) {
+    const published = this.store.transact(db =>
+      db.prepare("SELECT published_device,published_inode FROM workflow_repository_manifest_objects WHERE digest=?").get(digest));
+    if (published?.published_inode != null
+      && (String(identity.dev) !== published.published_device || String(identity.ino) !== published.published_inode)) unavailable();
+  }
   reserveRemoval(digest: string, identity: DirectoryIdentity | undefined, files: RemovalFile[] | undefined) {
     return this.store.transact(db => {
       if (!this.canRemove(digest)) return null;
@@ -485,6 +534,7 @@ export class RepositoryOwnership {
           OR (rollback_entry='artifact' AND rollback_phase='adopted' AND byte_count=0)
         ) RETURNING superseded`).get(ticket.id);
       if (!row) return false;
+      this.reported.delete(row.superseded ? ticket.id : ticket.digest);
       if (row.superseded) this.forgetUnusedManifest(ticket.digest);
       else if (!this.cleanup(ticket.digest)) unavailable();
       return true;
@@ -524,7 +574,11 @@ export class RepositoryOwnership {
     });
   }
   recordDeletionFailure(digest: string, error: unknown, ticket?: DigestRemoval) {
-    workflowLog("warn", { event: "repository_digest_cleanup", error: workflowErrorCode(error) });
+    // Every sweep retries. Report a reason once, and again only after a restart or a success.
+    const snapshot = ticket?.superseded ? ticket.id : digest, code = workflowErrorCode(error);
+    const reported = this.reported.get(snapshot) ?? new Set();
+    if (!reported.has(code)) workflowLog("warn", { event: "repository_digest_cleanup", error: code });
+    this.reported.set(snapshot, reported.add(code));
     this.store.transact(db => {
       const now = Date.now();
       if (ticket) {

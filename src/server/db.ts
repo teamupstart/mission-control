@@ -612,6 +612,7 @@ let checkpointer: WalCheckpointer | undefined;
 // 190: default Sidekick entry in `app_config.voice.customWords` for existing installs without one.
 // 191: Work streams palette expansion: widen `work_streams.color` CHECK constraint to all 18
 //      named work stream colors while preserving all existing work streams and their colors.
+// 192: the brief an agent wrote with its final voice reply, nullable like the report brief in 189.
 // The number itself lives in `database-schema-version.ts`.
 export { CURRENT_DATABASE_SCHEMA_VERSION };
 
@@ -7695,6 +7696,8 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "voice_replies", "summary_epoch", "INTEGER");
     addColumn(d, "voice_replies", "provider_provenance", "TEXT");
     addColumn(d, "voice_replies", "provider_runner", "TEXT");
+    // Schema 192: the agent's own brief (`ReportBrief`), as JSON. Nullable, no backfill.
+    addColumn(d, "voice_replies", "brief_json", "TEXT");
     addColumn(d, "operator_request_deliveries", "scan_generation_json", "TEXT");
     d.exec("COMMIT;");
   } catch (error) {

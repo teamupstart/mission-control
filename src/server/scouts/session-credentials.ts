@@ -3,9 +3,9 @@ import { join } from "node:path";
 import {
   legacySessionScoutCredentialDirectory,
   sessionScoutCredentialDirectory,
+  stateDir,
 } from "@shared/harness-runtime.mjs";
 import { isActiveTask } from "@shared/task-status.ts";
-import { STATE_DIR } from "../config.ts";
 import type { Registry } from "../registry.ts";
 import { isLegacyLaunchHome } from "../terminal/launch-process.ts";
 import { provisionSessionScoutCredential, verifyScoutSubmissionCredential } from "./submission-auth.ts";
@@ -75,7 +75,7 @@ export function maintainScoutSessionCredentials(registry: Registry): () => void 
   };
   const unobserve = registry.onSessionsObserved(() => {
     // Restoration/discovery has completed before old files can be judged stale.
-    const current = sessionScoutCredentialDirectory(STATE_DIR);
+    const current = sessionScoutCredentialDirectory(stateDir());
     reconcileDirectory(current);
     const legacy = legacySessionScoutCredentialDirectory();
     if (legacy !== current) reconcileDirectory(legacy);

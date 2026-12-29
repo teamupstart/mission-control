@@ -16,6 +16,7 @@ export async function prCreationFixture(registry: Registry, home: string, option
   workflows?: WorkflowManager;
 } = {}) {
   // Import after the caller establishes its isolated test home.
+  const { daemonAgentCapabilitiesRoot } = await import("../../src/shared/harness-runtime.mjs");
   const { ReviewManager } = await import("../../src/server/reviews.ts");
   const { QueueManager } = await import("../../src/server/queue.ts");
   const { buildApp } = await import("../../src/server/routes.ts");
@@ -42,6 +43,7 @@ export async function prCreationFixture(registry: Registry, home: string, option
     await client.connect(new StdioClientTransport({ command: process.execPath,
       args: ["--import", "tsx", fileURLToPath(new URL("../../src/mcp/server.ts", import.meta.url))],
       env: { ...process.env, MISSION_HOME: home, MISSION_PORT: String(address.port), MISSION_API_TOKEN: token,
+        MISSION_AGENT_CAPABILITIES_DIR: daemonAgentCapabilitiesRoot(),
         MISSION_SCOUT_SESSION_LOCATOR: locator } as Record<string, string>,
       stderr: "pipe",
     }));

@@ -7,6 +7,7 @@ import {
   runtimeDir,
   scoutSubmissionCredentialPath,
   sessionScoutCredentialPath,
+  stateDir,
 } from "@shared/harness-runtime.mjs";
 import { STATE_DIR } from "../config.ts";
 
@@ -89,10 +90,11 @@ function encode(authority: ScoutSubmissionAuthority): string {
 export function provisionScoutSubmissionCredential(taskId: string, cwd: string): string {
   const canonical = resolve(cwd);
   const token = encode({ taskId, cwd: canonical });
-  mkdirSync(runtimeDir(STATE_DIR), { recursive: true, mode: 0o700 });
+  const home = stateDir();
+  mkdirSync(runtimeDir(home), { recursive: true, mode: 0o700 });
   for (const file of [
     scoutSubmissionCredentialPath(canonical),
-    isolatedScoutSubmissionCredentialPath(canonical, STATE_DIR),
+    isolatedScoutSubmissionCredentialPath(canonical, home),
   ]) {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     const tmp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
@@ -123,8 +125,9 @@ export function provisionSessionScoutCredential(
   if (authority.pid > 0) identities.push(`pid:${authority.pid}`);
 
   const token = encode(authority);
-  mkdirSync(runtimeDir(STATE_DIR), { recursive: true, mode: 0o700 });
-  const paths = identities.map((identity) => sessionScoutCredentialPath(identity, STATE_DIR));
+  const home = stateDir();
+  mkdirSync(runtimeDir(home), { recursive: true, mode: 0o700 });
+  const paths = identities.map((identity) => sessionScoutCredentialPath(identity, home));
   if (options.includeLegacy) {
     for (const identity of identities) {
       const legacy = legacySessionScoutCredentialPath(identity);

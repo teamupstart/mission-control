@@ -348,6 +348,14 @@ export class DatabaseBackupService {
     catch { return false; }
   }
 
+  /** The figures are a courtesy: if they cannot be read, the failure itself is still reported. */
+  private shortageBehind(failure: unknown): unknown {
+    try {
+      return new InsufficientBackupSpaceError(
+        this.availableBytes(), backupWorkspaceBytes(databaseImageBytes(this.source)), "snapshot", { cause: failure });
+    } catch { return failure; }
+  }
+
   /** Only copies older than a known-good recovery point are expendable before publication. */
   private async scheduledReclamationCandidates(): Promise<string[]> {
     const scheduled = this.keptCopies().filter(copy => copy.kind === "scheduled" && Number.isFinite(copy.at));
@@ -794,9 +802,7 @@ export class DatabaseBackupService {
       }
     }
     if (failure !== undefined) {
-      const cause = filled
-        ? new InsufficientBackupSpaceError(this.availableBytes(), backupWorkspaceBytes(databaseImageBytes(this.source)), "snapshot", { cause: failure })
-        : failure;
+      const cause = filled ? this.shortageBehind(failure) : failure;
       throw new Error(`Pre-migration database backup failed: ${errorMessage(failure)}`, { cause });
     }
     this.pruneAfterPublish();

@@ -98,6 +98,14 @@ test("a volume that fills during the copy is reported as a shortage; any other f
     assert.throws(capture(0n, other), (error: Error) => backupSpaceShortage(error) === null && error.message.includes(other.message),
       "a nearly full volume does not turn another failure into a shortage");
   }
+  // A probe that fails while gathering the figures must not hide why the backup failed.
+  const full = failWith("database or disk is full", 13);
+  let failed = false;
+  const unreadable = new DatabaseBackupService(db, { root: join(root, "backups"),
+    availableBytes: () => { if (failed) throw new Error("statfs failed"); return 2n ** 40n; },
+    validate: () => { failed = true; throw full; } });
+  assert.throws(() => unreadable.capturePreMigration(), (error: Error) =>
+    (error.cause as Error).cause === full && /^Pre-migration database backup failed: .*database or disk is full$/.test(error.message));
   assert.deepEqual(backupsIn(root), []);
 });
 

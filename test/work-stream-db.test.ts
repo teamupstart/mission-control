@@ -289,7 +289,7 @@ test("fresh schema and upgrades from schema 170 and immediate predecessor 180 ru
     }
   }
 
-  // Simulate pre-190 database with legacy 6-color CHECK constraint and existing work streams.
+  // Simulate pre-191 database with legacy 6-color CHECK constraint and existing work streams.
   {
     const legacy6 = freshDb();
     try {
@@ -311,7 +311,7 @@ test("fresh schema and upgrades from schema 170 and immediate predecessor 180 ru
         );
         CREATE INDEX idx_work_streams_status_id ON work_streams(status, id);
         CREATE INDEX idx_work_streams_archived_order ON work_streams(archived_at DESC, id DESC) WHERE status = 'archived';
-        PRAGMA user_version = 189;
+        PRAGMA user_version = 190;
       `);
       const existingIds = REPO_PALETTE.map((color, idx) => {
         const id = mintWorkStreamId(1_700_000_001_000 + idx);
@@ -329,7 +329,7 @@ test("fresh schema and upgrades from schema 170 and immediate predecessor 180 ru
         return { id, color };
       });
       // Assign existing tasks to both open and archived legacy work streams and turn on FK checks
-      // to confirm the v190 table rebuild keeps task memberships intact with foreign_key_check clean.
+      // to confirm the v191 table rebuild keeps task memberships intact with foreign_key_check clean.
       legacy6.exec("PRAGMA foreign_keys = ON;");
       legacy6
         .prepare(
@@ -417,7 +417,7 @@ test("fresh schema and upgrades from schema 170 and immediate predecessor 180 ru
     }
   }
 
-  // Verify the v190 palette rebuild is atomic: if the row copy fails mid-rebuild, the entire
+  // Verify the v191 palette rebuild is atomic: if the row copy fails mid-rebuild, the entire
   // rename + table creation rolls back so existing rows are never stranded or hidden behind an
   // empty replacement table, and retrying after clearing the failure upgrades cleanly.
   {
@@ -441,7 +441,7 @@ test("fresh schema and upgrades from schema 170 and immediate predecessor 180 ru
         );
         CREATE INDEX idx_work_streams_status_id ON work_streams(status, id);
         CREATE INDEX idx_work_streams_archived_order ON work_streams(archived_at DESC, id DESC) WHERE status = 'archived';
-        PRAGMA user_version = 189;
+        PRAGMA user_version = 190;
       `);
       const validId = mintWorkStreamId(1_700_000_010_001);
       const invalidId = mintWorkStreamId(1_700_000_010_002);
@@ -471,7 +471,7 @@ test("fresh schema and upgrades from schema 170 and immediate predecessor 180 ru
       // The rename and replacement table must be completely rolled back.
       assert.equal(
         rollbackDb
-          .prepare(`SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'work_streams_before_palette_v190'`)
+          .prepare(`SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'work_streams_before_palette_v191'`)
           .get(),
         undefined,
         "backup table must not remain after rolled-back rebuild",

@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44984 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44942 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1323,13 +1323,10 @@ fail routed somewhere other than Session, a Join fed from two different stages -
 Graph with a banner naming each reason in a sentence. Both views write ordinary draft graphs,
 so a draft moves between them freely and existing workflows need no migration.
 
-There are two add controls, because they answer two different questions. **＋ Stage**, on the
-seam between cards, creates a stage and offers all three things a stage can be: your Personas,
-the check slots, and your addable session actions, grouped. The picker inside an
-evaluation stage adds another *member* to it, so it offers Personas and checks only. A session
-action stage has neither - it holds exactly one action by construction - so its own control
-chooses **which** action it sends. Checks are offered even before you have authored a Persona,
-because the slots are a fixed vocabulary rather than something you configure here.
+Use **＋ Stage** between cards to create a stage from the grouped list of Personas, Check
+slots and available session actions. The picker inside an evaluation stage adds only Personas
+or Checks. Check slots are predefined, so you can add one before creating a Persona.
+A session action stage has its own picker for the single action it sends.
 
 Immediately after End, the Pipeline draws a fixed **GitHub Inspector** footer whenever the workflow's
 final gate is GitHub Inspector. It is a projection of the completion policy and not a stage: it has
@@ -1488,6 +1485,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`voice-spoken-replies\`|Spoken inbox announcements|default-on|Hear direct answers and inbox announcements in each session or resident's own voice. Requires Voice addressing and Speak replies aloud.|
 |\`voice-surface-placement\`|Independent voice surface placement|opt-in preview|Choose separate screen positions for send countdowns, errors and small notices, and the recipient picker in Settings > Voice > On screen.|
 |\`work-streams\`|Work streams|preview|Group tasks and sessions across repositories into named streams, filter the fleet, and archive finished work. Switching this off keeps saved memberships and returns to an undivided fleet.|
+|\`workflow-check-controls\`|Workflow check controls|preview|Set binding defaults, inspect the check queue and let controllers disable or prioritize pending Commands.|
 |\`workflow-decision-recording\`|Workflow decision recording|default-on|Record a decision directly on a live workflow run from the desktop app.|
 |\`workflow-history-retention\`|Workflow history retention|default-on|Expire finished history by age and automatically cancel stale blocked runs.|
 |\`workflow-inbox-cards\`|Workflow attention|preview|Count live workflow blocks, failures and overdue waits under Needs you on the Line.|
@@ -1911,4 +1909,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "d405233f8bc07b62f25b298881a22db865191815e43b9c11c3e8bc0dbf428f38";
+export const COPILOT_DIGEST_HASH = "0414ba9b7b93054bb9bce0d90695fa4d80e6b8fafef662d2154226306fcfe899";

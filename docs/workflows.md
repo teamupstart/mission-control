@@ -845,13 +845,10 @@ fail routed somewhere other than Session, a Join fed from two different stages -
 Graph with a banner naming each reason in a sentence. Both views write ordinary draft graphs,
 so a draft moves between them freely and existing workflows need no migration.
 
-There are two add controls, because they answer two different questions. **＋ Stage**, on the
-seam between cards, creates a stage and offers all three things a stage can be: your Personas,
-the check slots, and your addable session actions, grouped. The picker inside an
-evaluation stage adds another *member* to it, so it offers Personas and checks only. A session
-action stage has neither - it holds exactly one action by construction - so its own control
-chooses **which** action it sends. Checks are offered even before you have authored a Persona,
-because the slots are a fixed vocabulary rather than something you configure here.
+Use **＋ Stage** between cards to create a stage from the grouped list of Personas, Check
+slots and available session actions. The picker inside an evaluation stage adds only Personas
+or Checks. Check slots are predefined, so you can add one before creating a Persona.
+A session action stage has its own picker for the single action it sends.
 
 Immediately after End, the Pipeline draws a fixed **GitHub Inspector** footer whenever the workflow's
 final gate is GitHub Inspector. It is a projection of the completion policy and not a stage: it has

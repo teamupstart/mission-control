@@ -2663,6 +2663,48 @@ function promptedRegisteredEvidence(
  * settled-idle, logical-key, generation, and intent policy in one place. A changed result is
  * discarded without consuming either the observed or newest generation.
  */
+/**
+ * Whether a non-chat task's active workflow has already completed and produced an associated
+ * pull request, so post-PR commits or repairs skip verification instead of starting another
+ * automatic workflow run.
+ *
+ * Single-repo tasks check the primary PR directly; multi-repo tasks skip only when every repo
+ * entry on `task.repoPrs` already has an open or merged PR and a completed run, leaving
+ * partially published multi-repo tasks to the daemon's per-binding claim latch.
+ */
+function prKeyFromUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/.exec(url);
+  return match ? `${match[1]}/${match[2]}#${match[3]}`.toLowerCase() : null;
+}
+
+export async function completedWorkflowPrFor(
+  client: Pick<ForemanClient, "workflowRuns">,
+  session: Session,
+): Promise<boolean> {
+  if (!session.task || session.task.kind === "chat") return false;
+  const repoPrs = session.task.repoPrs ?? [];
+  const hasPrimaryPr = Boolean(session.prUrl && (session.prState === "open" || session.prState === "merged"));
+  if (repoPrs.length === 0 && !hasPrimaryPr) return false;
+  if (repoPrs.some((entry) => !entry.prUrl || (entry.prState !== "open" && entry.prState !== "merged"))) {
+    return false;
+  }
+  if (typeof client.workflowRuns !== "function") return false;
+  const runs = await client.workflowRuns(noteKeyOf(session)).catch(() => null);
+  if (!runs || activeWorkflowOwnsSession(runs)) return false;
+  const completed = runs.filter((run) => run.status === "completed" && run.bindingState === "active" && Boolean(run.publishedPrKey));
+  if (completed.length === 0) return false;
+  const matchesPr = (run: (typeof completed)[number], prUrl: string | null | undefined): boolean => {
+    const expectedKey = prKeyFromUrl(prUrl);
+    return Boolean(expectedKey && run.publishedPrKey?.toLowerCase() === expectedKey);
+  };
+  if (repoPrs.length === 0) {
+    return completed.some((run) => (!run.repoRoot || run.repoRoot === session.repoRoot) && matchesPr(run, session.prUrl));
+  }
+  return repoPrs.every((entry) => completed.some((run) =>
+    (run.repoRoot ?? session.repoRoot) === entry.repoRoot && matchesPr(run, entry.prUrl)));
+}
+
 async function refreshPromptedCandidate(
   client: ForemanClient,
   pcfg: PromptedConfig,
@@ -2686,6 +2728,7 @@ async function refreshPromptedCandidate(
   const bindingAnswer = await automaticBindingFor(client, session);
   if (unreadableReason(bindingAnswer) !== null) return null;
   const automaticBinding = boundAnswer(bindingAnswer);
+  const completedWorkflowPr = await completedWorkflowPrFor(client, session);
   const current = decidePromptedWrapup({
     session,
     bucket: reportBucket(session, sessions),
@@ -2694,6 +2737,7 @@ async function refreshPromptedCandidate(
     cfg: pcfg,
     now: Date.now(),
     automaticBinding,
+    completedWorkflowPr,
   });
   if (
     current.kind !== expected.kind ||
@@ -2757,6 +2801,7 @@ export async function processPromptedWrapup(
   noteBindingHold(session, live, bindingHold);
   if (bindingHold !== null) return false;
   const automaticBinding = boundAnswer(bindingAnswer);
+  const completedWorkflowPr = await completedWorkflowPrFor(client, session);
 
   const candidate = decidePromptedWrapup({
     session,
@@ -2766,6 +2811,7 @@ export async function processPromptedWrapup(
     cfg: pcfg,
     now: Date.now(),
     automaticBinding,
+    completedWorkflowPr,
   });
   notePromptedHold(session, live, candidate);
   if (candidate.kind === "skip") return false;

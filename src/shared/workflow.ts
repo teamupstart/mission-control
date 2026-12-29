@@ -5627,6 +5627,12 @@ export interface WorkflowRunSummary {
    * intent rereads when it moves.
    */
   intentAdoptionSequence?: number;
+  /**
+   * Durable pull request key (`owner/repo#number`) created or pinned by a completed run,
+   * resolved from the Inspector gate or a completed Pull Request session action. Absent when
+   * the run did not create or pin a pull request.
+   */
+  publishedPrKey?: string;
   bindingState?: WorkflowBindingState;
   /** Latest scheduled retry, in epoch milliseconds. */
   wakeAt?: number | null;

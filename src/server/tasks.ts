@@ -2258,12 +2258,13 @@ export class TaskManager {
       return;
     }
     const episode = this.registry.recordedWorkEpisodeForSession(session.id);
-    const latestRun = this.registry.workflowRunSummaries().filter(run => run.sessionId === session.id)
-      .sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id))[0];
-    if (!episode || episode.promptedAt === null || !latestRun || activeWorkflowOwnsSession([latestRun])) return;
+    const sessionRuns = this.registry.workflowRunSummaries().filter(run => run.sessionId === session.id)
+      .sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
+    if (!episode || episode.promptedAt === null || !sessionRuns.length || activeWorkflowOwnsSession(sessionRuns)) return;
+    const promptedAt = episode.promptedAt;
     const promptRevision = this.registry.getGoal(session.id)?.promptRevision ?? null;
-    if (!this.closeMergedSessionDeps.workflowDeliveredCurrentPrompt(
-      latestRun.id, session.id, episode.episodeId, episode.promptedAt, promptRevision)) return;
+    if (!sessionRuns.some(run => this.closeMergedSessionDeps.workflowDeliveredCurrentPrompt(
+      run.id, session.id, episode.episodeId, promptedAt, promptRevision))) return;
     const outcome = this.mergeOutcomeFor(task);
     if (!outcome) return;
     const current = () => {

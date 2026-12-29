@@ -92,6 +92,7 @@ import type {
   GitHubRepositoryIdentity,
   LinkSources,
   PrSnapshot,
+  ThreadPage,
   ThreadSnapshot,
 } from "./github.ts";
 import { transientRetryAt, type GitHubTransient } from "../github/quota.ts";
@@ -114,12 +115,59 @@ const INSPECTOR_REPLY_JSON_SCHEMA = providerJsonSchema(InspectorReplySchema);
 /** How often to look at the adopted PRs. Slow: a review is expensive and a push is not frequent. */
 const POLL_MS = Number(envVar("INSPECTOR_POLL_MS") ?? 90_000);
 
+/**
+ * Resolve whether GitHub reports an active review hold across all review-thread pages.
+ *
+ * Uses the same bounded cursor traversal as `ownedThreadsResolved` so a pull request with
+ * multiple pages of resolved review threads does not stay permanently held on page 1's
+ * `hasNextPage: true`. Fails closed on `CHANGES_REQUESTED`, thread read errors, failed
+ * page reads, missing or repeating cursors, or any unresolved thread on any page.
+ */
+export async function resolveSnapshotReviewHold(
+  cwd: string | null,
+  owner: string,
+  repo: string,
+  number: number,
+  snap: Pick<PrSnapshot, "reviewDecision" | "threadError" | "threadsPageInfo" | "threads">,
+  loadNext: (after: string) => Promise<GhResult<ThreadPage>> = (after) =>
+    fetchThreadPage(cwd, owner, repo, number, after),
+): Promise<boolean> {
+  if (snap.reviewDecision === "CHANGES_REQUESTED" || Boolean(snap.threadError)) return true;
+  let threads = snap.threads;
+  let pageInfo = snap.threadsPageInfo ?? { hasNextPage: false, endCursor: null };
+  const cursors = new Set<string>();
+  while (true) {
+    if (threads.some((thread) => !thread.isResolved)) return true;
+    if (!pageInfo.hasNextPage) return false;
+    const cursor = pageInfo.endCursor;
+    if (!cursor || cursors.has(cursor)) return true;
+    cursors.add(cursor);
+    const next = await loadNext(cursor);
+    if (!next.ok || !next.value || next.value.error) return true;
+    threads = next.value.threads;
+    pageInfo = next.value.pageInfo;
+  }
+}
+
+/** True when GitHub reports unresolved review feedback or incomplete thread data on the PR. */
+export function prSnapshotHasReviewHold(
+  snap: Pick<PrSnapshot, "reviewDecision" | "threadError" | "threadsPageInfo" | "threads">,
+): boolean {
+  return (
+    snap.reviewDecision === "CHANGES_REQUESTED"
+    || Boolean(snap.threadError)
+    || Boolean(snap.threadsPageInfo?.hasNextPage)
+    || snap.threads.some((thread) => !thread.isResolved)
+  );
+}
+
 function notifyInspection(
   registry: Registry,
   prKey: string,
   observedHeadSha: string | null,
   observedState: PrSnapshot["state"] | null,
   observedAt = Date.now(),
+  reviewHold?: boolean,
 ): void {
   // Production Registry always owns this signal. The guard keeps focused worker test
   // doubles from having to implement a callback unrelated to the behavior they exercise.
@@ -128,6 +176,7 @@ function notifyInspection(
     observedHeadSha,
     observedState,
     observedAt,
+    reviewHold,
   );
 }
 
@@ -732,7 +781,7 @@ function recordPrObservation(key: string, s: PrSnapshot, now: number, reopen = f
 
 /** What an on-demand read of one adopted pull request found. */
 export type InspectorReobservation =
-  | { ok: true; state: PrSnapshot["state"]; mergedCiWitness?: PrSnapshot["mergedCiWitness"] }
+  | { ok: true; state: PrSnapshot["state"]; mergedCiWitness?: PrSnapshot["mergedCiWitness"]; reviewHold?: boolean }
   | { ok: false; error: string };
 
 /**
@@ -758,10 +807,22 @@ export async function reobserveInspectorPr(
   if (!snap.ok || !snap.value) {
     return { ok: false, error: snap.error ?? "could not read the pull request" };
   }
+  const reviewHold = await resolveSnapshotReviewHold(
+    inspectorCheckout(pr),
+    pr.owner,
+    pr.repo,
+    pr.number,
+    snap.value,
+  );
   recordPrObservation(prKey, snap.value, now, true);
   registry.refreshInspections();
-  notifyInspection(registry, prKey, snap.value.headSha || null, snap.value.state, now);
-  return { ok: true, state: snap.value.state, ...(snap.value.mergedCiWitness ? { mergedCiWitness: snap.value.mergedCiWitness } : {}) };
+  notifyInspection(registry, prKey, snap.value.headSha || null, snap.value.state, now, reviewHold);
+  return {
+    ok: true,
+    state: snap.value.state,
+    ...(snap.value.mergedCiWitness ? { mergedCiWitness: snap.value.mergedCiWitness } : {}),
+    ...(reviewHold ? { reviewHold: true } : {}),
+  };
 }
 
 /** Run one PR through the whole cycle. Returns true when it did something. */
@@ -2108,7 +2169,7 @@ export function startInspector(registry: Registry, options: InspectorStartOption
           // The row may have been written by an earlier PR in this same sweep.
           const fresh = getInspectorPr(pr.key) ?? pr;
           const observed: {
-            value: { headSha: string; state: PrSnapshot["state"]; at: number } | null;
+            value: { headSha: string; state: PrSnapshot["state"]; at: number; reviewHold: boolean; snapshot: PrSnapshot } | null;
           } = { value: null };
           await limit(() => processPr(
             getInspectorConfig(),
@@ -2116,8 +2177,9 @@ export function startInspector(registry: Registry, options: InspectorStartOption
             Date.now(),
             replyRetryOrder,
             (snapshot, observedAt) => {
-              observed.value = { headSha: snapshot.headSha, state: snapshot.state, at: observedAt };
-              notifyInspection(registry, fresh.key, snapshot.headSha, snapshot.state, observedAt);
+              const reviewHold = prSnapshotHasReviewHold(snapshot);
+              observed.value = { headSha: snapshot.headSha, state: snapshot.state, at: observedAt, reviewHold, snapshot };
+              notifyInspection(registry, fresh.key, snapshot.headSha, snapshot.state, observedAt, reviewHold);
               // CodeRabbit may be delivered while a model review is still running.
               // With this source off, retain Inspector's once-per-sweep refresh.
               if (codeRabbitEnabled()) registry.refreshInspections();
@@ -2129,7 +2191,22 @@ export function startInspector(registry: Registry, options: InspectorStartOption
           // reports the fetched GitHub head; this one carries the resulting durable ledger
           // (including an in-tick Shipping merge that flipped observedState to MERGED).
           const final = finalInspectionObservation(getInspectorPr(fresh.key), observed.value, Date.now());
-          notifyInspection(registry, fresh.key, final.headSha, final.state, final.at);
+          let finalReviewHold = observed.value?.reviewHold;
+          if (
+            observed.value
+            && final.state !== "OPEN"
+            && observed.value.snapshot.threadsPageInfo?.hasNextPage
+            && observed.value.reviewHold
+          ) {
+            finalReviewHold = await resolveSnapshotReviewHold(
+              inspectorCheckout(fresh),
+              fresh.owner,
+              fresh.repo,
+              fresh.number,
+              observed.value.snapshot,
+            );
+          }
+          notifyInspection(registry, fresh.key, final.headSha, final.state, final.at, finalReviewHold);
         }
         // Once per sweep, unconditionally. An earlier version did this only when a PR
         // "advanced", which quietly excluded the states most worth seeing: a PR whose

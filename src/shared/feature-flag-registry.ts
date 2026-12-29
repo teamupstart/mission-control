@@ -254,6 +254,14 @@ export const WORK_STREAMS_FLAG_ID = "work-streams" as const;
 export const REPORT_BRIEFS_FLAG_ID = "report-briefs" as const;
 
 /**
+ * The one owner of the Reply briefs preview's id. While it and `focused-inbox` are on, new sessions'
+ * `spoken_reply` asks for a `brief` with the final reply, and the inbox opens a long voice Reply, and
+ * a conversation of several, on that brief. Automatic summaries are not written while it is on.
+ * Off, a stored brief is kept and never drawn. Independent of `report-briefs`.
+ */
+export const REPLY_BRIEFS_FLAG_ID = "reply-briefs" as const;
+
+/**
  * The one owner of the System alerts preview's id. While on, daemon subsystems can surface
  * actionable system alerts in the Attention Inbox with acknowledge, snooze, retry, and repo-less
  * troubleshooting chat actions. Off, alerts still persist quietly so enabling the flag reveals
@@ -748,8 +756,8 @@ export const FEATURE_FLAGS = [
     label: "Spoken answer length",
     description:
       "Choose how long a spoken answer may be: Brief, Detailed (up to five sentences) or Extended (about eight to ten). " +
-      "Say \"in detail\" to hear a longer answer to one message. Agents write the answer for listening, it plays sentence by sentence, " +
-      "and pressing the talk key stops it. Requires Spoken inbox announcements.",
+      "Say \"in detail\" to hear a longer answer to one message. " +
+      "Pressing the talk key stops it. Requires Spoken inbox announcements.",
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "spoken", "answer", "length", "brief", "detailed", "extended", "in detail", "longer", "sentences", "barge-in"],
@@ -886,9 +894,17 @@ export const FEATURE_FLAGS = [
     keywords: ["inbox", "report", "reports", "brief", "summary", "caveats", "references", "preview", "replies"],
   },
   {
+    id: REPLY_BRIEFS_FLAG_ID,
+    label: "Reply briefs",
+    description: "Long Replies open on their agent's brief. Needs Focused Inbox.",
+    stage: "preview",
+    sessionSetting: "Operator only: it changes what new sessions are asked to send with a reply.",
+    keywords: ["inbox", "reply", "replies", "brief", "summary", "caveats", "references", "conversation", "voice"],
+  },
+  {
     id: SYSTEM_NOTIFICATIONS_FLAG_ID,
-    label: "System alerts in Inbox",
-    description: "Daemon errors in To answer.",
+    label: "System alerts",
+    description: "Daemon errors.",
     stage: "preview",
     sessionSetting: "Only the operator can enable or disable system alerts in Inbox.",
     keywords: ["system", "alerts", "notifications", "inbox", "daemon", "errors"],

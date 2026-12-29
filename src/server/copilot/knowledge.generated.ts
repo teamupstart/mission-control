@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44998 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 45000 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1455,6 +1455,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`pull-request-writing\`|Pull request writing instructions|default-on|Use personal pull request writing instructions and preserve the draft reviewed by a workflow.|
 |\`relayed-goal-amendments\`|Relayed Goal amendments|default-on|Confirm a change to an implementation session's Goal from the attention inbox.|
 |\`remote-control\`|Remote Control|preview|Turn Remote Control on for a running Claude Agent SDK session, so you can open and steer it from claude.ai/code and the Claude phone app. Each switch-on asks you to confirm. Claude terminal sessions get a Send /remote-control button.|
+|\`reply-briefs\`|Reply briefs|preview|Long Replies open on their agent's brief. Needs Focused Inbox.|
 |\`repo-setup\`|Agent setup prompts|preview|Turn on agent setup prompts: a check for each repository's AGENTS.md and memory index, offered in the new-task form and above the Claude Code prompt, with Start (which files the setup task), Not now and Never.|
 |\`report-briefs\`|Report briefs|preview|Reports open on a brief their agent writes; Replies show as written. Needs Focused Inbox.|
 |\`repository-clone\`|Clone repositories from GitHub|default-on|Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry.|
@@ -1467,12 +1468,12 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`setup-tours\`|Guided tours in Setup|default-on|Move Help & tours from the Settings sidebar to an illustrated Guided tours tab in Setup.|
 |\`shaper-sign-in\`|Shaper sign-in|preview|Sign a remote shaper in to an OAuth-protected server from Settings > Task shaping.|
 |\`storage-ledger\`|Storage usage ledger|default-on|Restore the last known storage usage and full-check schedule after restarting.|
-|\`system-notifications\`|System alerts in Inbox|preview|Daemon errors in To answer.|
+|\`system-notifications\`|System alerts|preview|Daemon errors.|
 |\`task-shaping\`|Task shaping|preview|Call registered shapers at dispatch and add the context they return to a worker's first prompt. Register and dry-run them in Settings > Task shaping.|
 |\`task-source-sync-review\`|Task source sync review|preview|Resolve reviews in bulk.|
 |\`trusted-folders\`|Trusted folders|default-on|Trust a whole folder such as ~/code: every repository inside it, at any depth, gets Foreman, Workflows and GitHub Inspector. Never YOLO merges.|
 |\`voice\`|Voice addressing|default-on|Talk to agents by name, with speech recognized on this machine. Explicitly switching Voice on also allows a decision provider or signed-in Codex to receive unclear sentences as text with candidate names or card choices.|
-|\`voice-answer-length\`|Spoken answer length|default-on|Choose how long a spoken answer may be: Brief, Detailed (up to five sentences) or Extended (about eight to ten). Say "in detail" to hear a longer answer to one message. Agents write the answer for listening, it plays sentence by sentence, and pressing the talk key stops it. Requires Spoken inbox announcements.|
+|\`voice-answer-length\`|Spoken answer length|default-on|Choose how long a spoken answer may be: Brief, Detailed (up to five sentences) or Extended (about eight to ten). Say "in detail" to hear a longer answer to one message. Pressing the talk key stops it. Requires Spoken inbox announcements.|
 |\`voice-card-fill\`|Voice card fill without a name|default-on|With a question or plan card focused in the inbox, say your answer without a call sign: "first one A, second one B", "option two", "pick B" or "Postgres" fills that card, and "submit" sends a focused plan. Starting with a call sign still sends a message to that agent.|
 |\`voice-conversation\`|Push-to-talk conversations|preview|Say “talk to Sidekick” or “Sidekick, let’s talk” using the agent’s call sign, or use Conversation on a session. On release, ordinary speech goes straight to the connected session, even with a text field focused. Requires Push-to-talk, Voice addressing, Spoken inbox announcements and playback. Answer questions in the inbox.|
 |\`voice-custom-words\`|Voice custom words|default-on|Teach voice words it mishears. In Settings > Voice > Names & routing, list each word and what voice wrote instead (starts with "Sidekick: Side Kick", Strong boost), applied to dictation, routed messages and the live preview. Exact whole words only, never sound-alikes; stays on this machine.|
@@ -1907,4 +1908,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "105a3e170776959600de7fcb069e4ad209f300c5450ba5ea8fdb7873e8cfac8c";
+export const COPILOT_DIGEST_HASH = "65ccc3aeca410b0ab9bf29c23f2dea04f72650059de8049a83ca6865d07ad714";

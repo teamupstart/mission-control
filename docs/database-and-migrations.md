@@ -685,7 +685,7 @@ and give the reading connection a 64 MB cache.
 
 ### System notifications
 
-Schema version 192 adds `system_notifications` and its status index (`idx_system_notifications_status`)
+Schema version 193 adds `system_notifications` and its status index (`idx_system_notifications_status`)
 to persist daemon-level system alerts across restarts. Rows are uniquely keyed by `(source, dedupe_key)`
 with deterministic primary key `${source}:${dedupe_key}` and status in `('open', 'acknowledged', 'resolved')`.
 Repeating failures collapse in place by incrementing `occurrence_count` and updating `last_seen_at`;

@@ -612,7 +612,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 190: default Sidekick entry in `app_config.voice.customWords` for existing installs without one.
 // 191: Work streams palette expansion: widen `work_streams.color` CHECK constraint to all 18
 //      named work stream colors while preserving all existing work streams and their colors.
-// 192: generic Mission Control system alerts (`system_notifications` table + status index).
+// 192: the brief an agent wrote with its final voice reply, nullable like the report brief in 189.
+// 193: generic Mission Control system alerts (`system_notifications` table + status index).
 // The number itself lives in `database-schema-version.ts`.
 export { CURRENT_DATABASE_SCHEMA_VERSION };
 
@@ -1986,10 +1987,10 @@ function createSchemaObjects(d: DatabaseSync): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_authoring_proposals_open
       ON workflow_authoring_proposals(kind, target_id) WHERE settled_at IS NULL;
 
-    -- Generic Mission Control daemon system alerts (schema 192,
+    -- Generic Mission Control daemon system alerts (schema 193,
     -- src/server/system-notifications/service.ts). Created here rather than in migrate(), so a
     -- fresh database gains the table and its status index inside the single schema transaction
-    -- and an upgrading v191 database adds them atomically on open.
+    -- and an upgrading v192 database adds them atomically on open.
     CREATE TABLE IF NOT EXISTS system_notifications (
       id TEXT PRIMARY KEY,
       source TEXT NOT NULL,
@@ -7726,6 +7727,8 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "voice_replies", "summary_epoch", "INTEGER");
     addColumn(d, "voice_replies", "provider_provenance", "TEXT");
     addColumn(d, "voice_replies", "provider_runner", "TEXT");
+    // Schema 192: the agent's own brief (`ReportBrief`), as JSON. Nullable, no backfill.
+    addColumn(d, "voice_replies", "brief_json", "TEXT");
     addColumn(d, "operator_request_deliveries", "scan_generation_json", "TEXT");
     d.exec("COMMIT;");
   } catch (error) {

@@ -343,12 +343,12 @@ describe("SystemNotificationService lifecycle and persistence", () => {
     }
   });
 
-  test("upgrade from schema v191 adds system_notifications and preserves persistence across reopen", () => {
-    const dbPath = join(home, "upgrade-v191.db");
+  test("upgrade from schema v192 adds system_notifications and preserves persistence across reopen", () => {
+    const dbPath = join(home, "upgrade-v192.db");
     const raw = new DatabaseSync(dbPath);
     try {
       upgradeDatabaseToCurrentSchema(raw);
-      raw.exec("DROP TABLE system_notifications; PRAGMA user_version = 191;");
+      raw.exec("DROP TABLE system_notifications; PRAGMA user_version = 192;");
       assert.equal(
         raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='system_notifications'").get(),
         undefined,

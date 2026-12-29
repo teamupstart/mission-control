@@ -196,6 +196,22 @@ async function smokeDaemon() {
           return;
         }
         console.log("[smoke] read-only workflow worker serves a run page from the build");
+        // So is the cost dashboard's, behind a preview flag that a seed cannot switch on.
+        await fetch(`http://127.0.0.1:${PORT}/api/feature-flags`, {
+          method: "PUT", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ kind: "flag", id: "cost-dashboard", enabled: true }),
+          signal: AbortSignal.timeout(BOOT_TIMEOUT_MS),
+        }).catch(() => null);
+        const cost = await fetch(`http://127.0.0.1:${PORT}/api/cost/overview`, {
+          signal: AbortSignal.timeout(BOOT_TIMEOUT_MS),
+        }).catch(() => null);
+        const costBody = await cost?.text().catch(() => null);
+        if (!cost?.ok || !costBody?.includes('"perPr"')) {
+          fail(`the built cost reader did not serve the dashboard overview: ${cost?.status ?? "no answer"} ${costBody ?? ""}`);
+          console.error(output.trimEnd());
+          return;
+        }
+        console.log(`[smoke] cost reader answers GET /api/cost/overview from the build: ${cost.status} ${costBody}`);
         await smokeForeman(home);
         return;
       }

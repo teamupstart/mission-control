@@ -45,6 +45,10 @@
   --find: #d4a72c;
   /* Remote Control's teal, darkened as Daylight's is to clear 4.5:1 on every surface. */
   --remote: #0b7480;
+  --cost-coding: #257de0;
+  --cost-reviews: #f47230;
+  --cost-foreman: #00b894;
+  --cost-planning: #f2a600;
   /* Gold words on a light page, darkened to clear 4.5:1 on every surface. */
   --achievement-ink: #7a5400;
   --purple: #6d39d1;

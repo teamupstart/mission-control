@@ -319,7 +319,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 401 without the MCP token.
   // Workflow publication retires POST /mcp/pull-request-draft.
   // Work streams Phase 3 adds POST /mcp/work-streams/list, which answers 401 without the MCP token.
-  assert.equal(others.length, 650);
+  // The cost dashboard adds GET /api/cost/overview, /spending, /breakdown, /prs, /status and /dashboard,
+  // and PUT /api/cost/dashboard, which answer 404 with `cost-dashboard` off.
+  assert.equal(others.length, 657);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -384,9 +386,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // default model reported in GET /api/foreman/status (triage) and GET /api/llm/status.
   // Recording background jobs adds the eight `job:*` roles to the accepted roles POST /api/usage/automation
   // lists in its 400 body (no new route).
-  // Resizing the session rail adds `sessionRailWidth: null` to GET /api/ui/config.
+  // The cost dashboard's seven routes answer 404 with their preview off, and resizing the
+  // session rail adds `sessionRailWidth: null` to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "199a6758df16b7c21a99f86b3f23c3b8d8255d25e2ab348590a457f8f65df521");
+    "34ae7ebad78f63fa968a4eb635f3b10e9abe67fe93e480775f503671d713c119");
 });
 
 function sourceFiles(dir: string): string[] {

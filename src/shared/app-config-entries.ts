@@ -1,6 +1,7 @@
 import { SkillsConfigSchema, type SkillsConfig } from "./skills-config.ts";
 import { SESSION_SETTINGS_ACCESS } from "./session-settings-metadata.ts";
 import { FeatureFlagsConfigSchema } from "./feature-flags.ts";
+import { CostDashboardConfigSchema, type CostDashboardConfig } from "./cost-dashboard.ts";
 import { StoredAutomaticCleanupConfigSchema, SweepStateSchema } from "./worktree-automatic-cleanup.ts";
 import { ShapingConfigSchema, ShapingSignInConfigSchema } from "./shaping.ts";
 import { VoiceConfigSchema, type VoiceConfig } from "./voice.ts";
@@ -200,6 +201,11 @@ const costFields = {
   exportIntervalMs: "setting",
   view: "setting",
 } satisfies Record<keyof CostConfig, AppConfigValueClass>;
+
+const costDashboardFields = {
+  sizeBands: "setting",
+  ignoredPaths: "setting",
+} satisfies Record<keyof CostDashboardConfig, AppConfigValueClass>;
 
 const foremanFields = {
   runner: "setting",
@@ -699,6 +705,14 @@ export const APP_CONFIG_ENTRIES = {
     "operational",
     null,
   ),
+  /**
+   * Settings > Cost > Dashboard: the pull request size limits, and the files whose lines do not
+   * count. Not part of `cost`, because saving that one can edit `~/.claude/settings.json`.
+   */
+  costDashboard: {
+    ...fieldsEntry("costDashboard", CostDashboardConfigSchema, "cost-dashboard", costDashboardFields),
+    optionalInSnapshot: true,
+  },
 } as const;
 
 export type AppConfigEntry = (typeof APP_CONFIG_ENTRIES)[keyof typeof APP_CONFIG_ENTRIES];

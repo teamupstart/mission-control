@@ -106,7 +106,7 @@ test("workflow alerts and stall minutes are preview-only, session readable and o
   const { getUiConfig, setUiConfig } = await import("../src/server/ui-config.ts");
   const catalog = typedSettings({
     harnesses: unused, foreman: unused, inspector: unused, llm: unused,
-    shipping: unused, skills: unused, cost: unused, workflows: unused,
+    shipping: unused, skills: unused, cost: unused, costDashboard: unused, workflows: unused,
   })();
   const key = "inbox.workflowRuns.stallMinutes";
   const get = () => dispatchSetting({ operation: "get", key }, catalog, () => null);

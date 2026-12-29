@@ -332,7 +332,14 @@ test("nested squashes require fresh proof at every link and at the fetched defau
         merge === sha(n) ? result : { ok: true, value: true } }), /compare timed out|cannot confirm/);
     }
   }
-  await assert.rejects(resolve({ primaryRepository: async () => null }), /primary repository/);
+  await t.test("a missing or mismatched local primary repository is a permanent refusal", async () => {
+    git(home, "init", "-q", root);
+    const check = () => assert.rejects(resolve({ primaryRepository: defaultStackGitHub.primaryRepository }),
+      error => error instanceof StackDiffBaseError && /primary repository/.test(error.message) && !error.transient);
+    await check();
+    git(root, "remote", "add", "origin", "https://github.com/acme/another.git");
+    await check();
+  });
   await assert.rejects(resolve({ prRefs: async (_, target) => target === url(81)
     ? { ok: true, value: first } : { ok: false, error: "HTTP 403" } }), /HTTP 403/);
   await assert.rejects(resolve({ branchSha: async () => ({ ok: true, value: sha(9) }) }), /differs/);
@@ -444,6 +451,31 @@ test("freshRemoteBranchSha refuses a deleted branch, a bad name, and a disagreem
   const moved = await freshRemoteBranchSha("/repo", "feat/x", fake as never);
   assert.equal(moved.ok, false);
   assert.match(!moved.ok ? moved.reason : "", /moved during the observation/);
+});
+
+test("branch transport retries fetch and tip verification failures without misreading a deletion or permission refusal", async () => {
+  const success = { code: 0, stdout: "", stderr: "", outcomeUnknown: false, overflowed: false };
+  const failed = (stderr: string) => ({ ...success, code: 128, stderr });
+  for (const [verb, problem, kind] of [
+    ["fetch", failed("fatal: unable to access 'https://github.com/a/b/': The requested URL returned error: 429"), "primary"],
+    ["fetch", failed("remote: secondary rate limit"), "secondary"],
+    ["ls-remote", failed("fatal: The requested URL returned error: 503"), "network"],
+    ["ls-remote", { ...failed(""), outcomeUnknown: true, timedOut: true }, "network"],
+    ["ls-remote", failed("fatal: unable to access 'https://github.com/a/rate-limit/': The requested URL returned error: 403"), undefined],
+  ] as const) {
+    const calls: string[] = [];
+    const result = await freshRemoteBranchSha("/repo", "parent", async (_, args) => {
+      calls.push(args[2]!);
+      return args[2] === verb ? problem : success;
+    });
+    assert.ok(!result.ok);
+    assert.equal(result.transient?.kind, kind, problem.stderr);
+    assert.equal(result.code, undefined);
+    assert.deepEqual(calls, verb === "fetch" ? ["fetch"] : ["fetch", "ls-remote"]);
+  }
+  const missing = await freshRemoteBranchSha("/repo", "fix/rate-limit", async (_, args) =>
+    args[2] === "fetch" ? failed("fatal: couldn't find remote ref refs/heads/fix/rate-limit") : success);
+  assert.ok(!missing.ok && missing.code === "branch_missing" && !missing.transient);
 });
 
 test("branch deletion is classified only from a successful empty remote advertisement", async () => {

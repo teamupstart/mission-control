@@ -51,7 +51,8 @@ import {
   UPLOADS_DIR,
   type SavedUpload,
 } from "./uploads.ts";
-import { run, type RunResult } from "./util/exec.ts";
+import { githubRunner } from "./github/quota.ts";
+import type { run, RunResult } from "./util/exec.ts";
 
 const ISSUE_CREATE_TIMEOUT_MS = 20_000;
 /**
@@ -344,7 +345,7 @@ export class ProductIssueService {
   private readonly claims = new Map<string, SubmitClaim>();
 
   constructor(options: ProductIssueServiceOptions = {}) {
-    this.runner = options.runner ?? run;
+    this.runner = options.runner ?? githubRunner("product-issues");
     this.attachments = options.attachments ?? PRODUCT_ISSUE_ATTACHMENTS_DISABLED;
     this.now = options.now ?? Date.now;
     this.target = options.target ?? productIssuesRepo;

@@ -3,6 +3,7 @@ import type { Session, Task } from "@shared/types.ts";
 import { expectedStackBase, parentMergedOffDefault, STACK_DEPTH_LIMITS } from "@shared/stacking.ts";
 import { getInspectorPrForTarget, latestStackedPr } from "../db.ts";
 import { parsePrUrl, type PrRefs } from "../inspector/github.ts";
+import type { GitHubTransient } from "../github/quota.ts";
 import { run } from "../util/exec.ts";
 import { FULL_SHA } from "../workflows/commit-id.ts";
 import { defaultStackGitHub, prInRepositories, type StackGitHub } from "./github.ts";
@@ -33,7 +34,9 @@ export interface StackDiffRegistry {
 }
 
 /** A refresh that could not be made. The diff fails with this rather than using a stale ref. */
-export class StackDiffBaseError extends Error {}
+export class StackDiffBaseError extends Error {
+  constructor(message: string, readonly transient?: GitHubTransient) { super(message); }
+}
 
 /** One git command, always `-C <repository root>`. Injectable so a test can see every call. */
 export type RepoGit = (repoRoot: string, args: readonly string[]) => Promise<{ ok: boolean; stdout: string }>;
@@ -87,9 +90,10 @@ async function worktreeHead(
 async function carriedReviewBase(
   root: string, parentTaskId: string, url: string, current: PrRefs, github: StackGitHub,
 ): Promise<{ branch: string; sha: string }> {
-  const fail = (reason: string): never => {
-    throw new StackDiffBaseError(`stacked base could not be refreshed: ${url}: ${reason}`);
+  const fail = (reason: string, transient?: GitHubTransient): never => {
+    throw new StackDiffBaseError(`stacked base could not be refreshed: ${url}: ${reason}`, transient);
   };
+  // Local git config only. An absent or mismatched identity cannot be retried as a GitHub outage.
   const primary = await github.primaryRepository(root);
   const pr = parsePrUrl(url);
   if (!primary || !pr || !prInRepositories(url, [primary])) return fail("cannot verify the stack's primary repository");
@@ -98,7 +102,7 @@ async function carriedReviewBase(
   const seen = new Set<number>();
   const prove = async (merge: string, head: string) => {
     const result = await github.isAncestor(root, primary.owner, primary.repo, merge, head);
-    if (!result.ok || result.value !== true) fail(result.error ?? `cannot confirm ${merge} in ${head}`);
+    if (!result.ok || result.value !== true) fail(result.error ?? `cannot confirm ${merge} in ${head}`, result.transient);
   };
   while (true) {
     seen.add(currentNumber);
@@ -120,7 +124,7 @@ async function carriedReviewBase(
     }
     if (seen.has(target.number) || seen.size >= STACK_DEPTH_LIMITS.max) return fail("cyclic or overlong stack");
     const next = await github.prRefs(root, stack.parentPrUrl);
-    if (!next.ok || !next.value) return fail(next.error ?? `cannot read ${stack.parentPrUrl}`);
+    if (!next.ok || !next.value) return fail(next.error ?? `cannot read ${stack.parentPrUrl}`, next.transient);
     const carrier = next.value;
     if (carrier.headRepository?.toLowerCase() !== repository || carrier.headRefName !== current.baseRefName
         || carrier.defaultBranch !== current.defaultBranch || !FULL_SHA.test(carrier.headSha)) {
@@ -183,7 +187,7 @@ export async function resolveStackDiffBase(
     const current = await github.prRefs(task.repoRoot, row.url);
     if (!current.ok || !current.value?.baseRefName) {
       throw new StackDiffBaseError(
-        `stacked base could not be refreshed: could not read the current base of ${row.url}: ${current.error ?? "GitHub reported none"}`,
+        `stacked base could not be refreshed: could not read the current base of ${row.url}: ${current.error ?? "GitHub reported none"}`, current.transient,
       );
     }
     branch = current.value.baseRefName;
@@ -209,7 +213,7 @@ export async function resolveStackDiffBase(
       const expected = refs && expectedStackBase(refs, defaultBranch);
       if (!expected || (refs?.state === "MERGED" && !refs.baseRefName)) {
         throw new StackDiffBaseError(
-          `stacked base could not be refreshed: could not resolve the base from parent ${task.stackPrUrl}: ${parent.error ?? "GitHub reported no parent state or base"}`,
+          `stacked base could not be refreshed: could not resolve the base from parent ${task.stackPrUrl}: ${parent.error ?? "GitHub reported no parent state or base"}`, parent.transient,
         );
       }
       branch = expected;
@@ -223,7 +227,7 @@ export async function resolveStackDiffBase(
     tip = await github.branchSha(task.repoRoot, branch);
   }
   if (!tip.ok) {
-    throw new StackDiffBaseError(`stacked base could not be refreshed: ${branch}: ${tip.reason}`);
+    throw new StackDiffBaseError(`stacked base could not be refreshed: ${branch}: ${tip.reason}`, tip.transient);
   }
   if (provenTip && tip.value !== provenTip) {
     throw new StackDiffBaseError(`stacked base could not be refreshed: ${branch} differs from the verified GitHub tip`);

@@ -1,4 +1,5 @@
 import { run } from "../util/exec.ts";
+import { classifyGitHubFailure, type GitHubTransient } from "../github/quota.ts";
 import { FULL_SHA } from "../workflows/commit-id.ts";
 import { isBareRepository } from "../util/git.ts";
 import { isGitBranchName } from "./branch-name.ts";
@@ -21,9 +22,14 @@ import { isGitBranchName } from "./branch-name.ts";
  * wrong: refusing costs an error on a card, guessing costs an agent working from the wrong
  * base and a branch nobody chose.
  */
-export type RemoteProbe<T> =
-  | { ok: true; value: T }
-  | { ok: false; reason: string; outcomeUnknown: boolean; code?: "branch_missing" | "default_sha_mismatch" };
+export type RemoteProbe<T> = { ok: true; value: T } | RemoteFailure;
+type RemoteFailure = {
+  ok: false;
+  reason: string;
+  outcomeUnknown: boolean;
+  code?: "branch_missing" | "default_sha_mismatch";
+  transient?: GitHubTransient;
+};
 
 /** Bounded because these run in front of a dispatch a person is waiting on. */
 const LOCAL_TIMEOUT_MS = 15_000;
@@ -51,7 +57,7 @@ function failure(
   result: Awaited<ReturnType<Run>>,
   timeoutMs: number,
   timeoutCause?: string,
-): RemoteProbe<never> {
+): RemoteFailure {
   const said = result.stderr.trim();
   const unanswered = result.timedOut && timeoutCause
     ? `${timeoutCause}: ${step} timed out after ${timeoutMs / 1000} s`
@@ -66,6 +72,17 @@ function failure(
     // matters as "what is true", that is still an unknown rather than a "no".
     outcomeUnknown: result.outcomeUnknown || result.overflowed,
   };
+}
+
+// Git transport may use SSH, a mirror or a different credential from gh. Reuse
+// the retry policy without charging or pausing a REST or GraphQL bucket. Keep
+// ref names and remote URLs (which can contain "rate-limit") out of diagnostics.
+function branchReadFailure(step: string, result: Awaited<ReturnType<Run>>): RemoteFailure {
+  const problem = failure(step, result, NETWORK_TIMEOUT_MS);
+  const stderr = result.stderr.replace(/(?:refs\/|\w+:\/\/)\S+/g, "");
+  const transient = classifyGitHubFailure({ ...result, stderr, stdout: "" });
+  if (transient) problem.transient = transient;
+  return problem;
 }
 
 /**
@@ -325,7 +342,7 @@ export async function advertisedRemoteBranchSha(root: string, branch: string, ex
   if (problem) return problem;
   const remoteRef = `refs/heads/${branch}`;
   const listed = await execute("git", ["-C", root, "ls-remote", remote, remoteRef], { timeoutMs: NETWORK_TIMEOUT_MS });
-  if (failed(listed)) return failure(`git ls-remote ${remote} ${branch}`, listed, NETWORK_TIMEOUT_MS);
+  if (failed(listed)) return branchReadFailure(`git ls-remote ${remote} ${branch}`, listed);
   let exactRefListed = false;
   for (const line of listed.stdout.split("\n")) {
     const [oid, name] = line.split("\t");
@@ -375,7 +392,8 @@ export async function freshRemoteBranchSha(
       // A fetch error alone cannot distinguish deletion from access/network trouble.
       // Only a successful empty advertisement proves the branch is absent. Keep unknown
       // fetch outcomes as failures, and never classify them by localized stderr text.
-      if (!fetched.outcomeUnknown && !fetched.overflowed) {
+      const problem = branchReadFailure(`git fetch ${remote} ${branch}`, fetched);
+      if (!problem.transient && !problem.outcomeUnknown) {
         const advertised = await execute("git", ["-C", root, "ls-remote", remote, remoteRef], {
           timeoutMs: NETWORK_TIMEOUT_MS,
         });
@@ -383,7 +401,7 @@ export async function freshRemoteBranchSha(
           return { ok: false, reason: `${remote} has no branch ${branch}`, outcomeUnknown: false, code: "branch_missing" };
         }
       }
-      return failure(`git fetch ${remote} ${branch}`, fetched, NETWORK_TIMEOUT_MS);
+      return problem;
     }
   }
   const advertised = await advertisedRemoteBranchSha(root, branch, execute, remote);

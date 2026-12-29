@@ -25,10 +25,12 @@ import { classifyGitHubSsoRefusal, ssoRefusalMessage } from "@shared/github-sso.
 import { ghBin } from "../config.ts";
 import { githubIssueCreateOutcome } from "../github/issue-create.ts";
 import { checkoutGitHubRepository, type CheckoutRepository } from "../github/repository.ts";
-import { run } from "../util/exec.ts";
+import { githubRunner } from "../github/quota.ts";
 import type { RunResult } from "../util/exec.ts";
 import { sanitizeProviderDiagnostic } from "./diagnostic.ts";
 import { repoRootGone } from "./repo-root.ts";
+
+const run = githubRunner("task-sources");
 
 // The first task source, and the proof the interface is the right shape.
 //

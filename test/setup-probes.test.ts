@@ -232,6 +232,16 @@ test("missing, needs-setup, and unknown stay distinct", async () => {
   assert.deepEqual(plugin, { state: "unknown", why: "Claude Code's plugin record could not be read.", evidence: "EACCES" });
 });
 
+test("GitHub quota and network errors leave setup authentication unknown", async () => {
+  for (const stderr of ["TLS handshake timeout", "gh: API rate limit already exceeded (HTTP 403)"]) {
+    const status = await probe("gh-auth", {
+      processEnv: () => ({ GH_TOKEN: "setup-probe-fixture" }),
+      runCommand: async () => stubRun({ code: 1, stdout: "", stderr }),
+    });
+    assert.deepEqual(status, { state: "unknown", why: "GitHub authentication could not be checked.", evidence: null });
+  }
+});
+
 test("gh auth names a token the login shell sets but the desktop launch did not inherit", async () => {
   const loggedOut = async () => stubRun({ stdout: "", stderr: "You are not logged into any GitHub hosts. To log in, run: gh auth login", code: 1 });
   const asked: string[][] = [];

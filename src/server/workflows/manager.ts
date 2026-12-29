@@ -28,7 +28,7 @@ import { publicationRepositoryMatches, type PullRequestReadbackResult } from "./
 import type { LocalReviewMatcher } from "../inspector/worker.ts";
 import { repositoryProbeEvidence, workingTreeStatusDigest, type RepositoryProbeEvidence } from "./repository-probe-evidence.ts";
 import { gitInfo } from "../util/git.ts";
-import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { setImmediate as yieldToEventLoop, setTimeout as delay } from "node:timers/promises";
 import { openCheckoutWatch } from "./checkout-watch.ts";
 import { captureCheckoutRevision, confirmCaptureHandoff, publicationCheckoutRevision, PUBLICATION_REVISION_BUDGET_MS,
   restoreCheckpoint, restoreCheckoutUnchanged } from "./publication-revision.ts";
@@ -388,7 +388,8 @@ import { workflowErrorCode, workflowLog } from "./log.ts";
 import { configuredKindDefaults, kindDefaultRule, type KindDefaultRefusal, type KindDefaultsOf } from "./authoring-rules.ts";
 import { afterCommit } from "./post-commit.ts";
 import { WorkflowCommandArtifactService } from "./command-artifacts.ts";
-import { resolveStackDiffBase } from "../stacking/diff-base.ts";
+import { asGitHubComponent, transientRetryAt } from "../github/quota.ts";
+import { resolveStackDiffBase, StackDiffBaseError } from "../stacking/diff-base.ts";
 import {
   captureSubmissionImages,
   captureSubmissionTextArtifacts,
@@ -1145,6 +1146,7 @@ export class WorkflowManager {
   }>();
   /** Set when `stop()` begins: no packet starts a write after that, and none is refused by it. */
   private stopping = false;
+  private captureShutdown = new AbortController();
   private readonly backgroundTasks = new Set<Promise<void>>();
   private readonly queues: QueueManager;
   private readonly inject: typeof injectPrompt;
@@ -1375,6 +1377,7 @@ export class WorkflowManager {
 
   start(): void {
     this.stopping = false;
+    if (this.captureShutdown.signal.aborted) this.captureShutdown = new AbortController();
     this.registry.setIntentAdoptionWriter?.(this.intentAdoptionWriter);
     if (!this.inspectionUnsubscribe) {
       this.inspectorConfigUnsubscribe = this.registry.onInspectorConfigChanged(rows => {
@@ -1509,6 +1512,7 @@ export class WorkflowManager {
     // Synchronously, before any await: daemon shutdown tears session drivers down while this
     // promise is still pending, and a write begun then would be refused for good.
     this.stopping = true;
+    this.captureShutdown.abort();
     this.registry.setIntentAdoptionWriter?.(this.intentAdoptionWriter, true);
     await this.localPlans?.stop();
     for (const cancel of this.transferWaiters) cancel();
@@ -12255,7 +12259,13 @@ export class WorkflowManager {
     let digest: string | undefined;
     let sealing = false;
     let retryableChange = false;
-    try {
+    let frozenRepository: RepositoryInputs | undefined;
+    let frozenTranscript: WorkflowTranscriptPrefix | undefined;
+    let captureCheckout: string | null | undefined;
+    let failures = 0;
+    // Each retry reacquires the capture lock and repeats the live base check. Carry
+    // the original input pins across the wait just as for a rejected candidate.
+    for (;;) try {
       // A run leaving `waiting_for_session` releases the turn its repair packet was holding.
       // Scheduled before the capture lock rather than after the capture, because a sibling
       // that has been waiting should be offered the pane at the moment this run stops owing
@@ -12357,13 +12367,14 @@ export class WorkflowManager {
       const verifyUnchanged = submission.mode === "full_workflow" && !!version && workflowPreparesPullRequest(version);
       const { base: pullRequestBase, probe, scope: pullRequestScope } =
         await this.pullRequestWriting.capturePublication(binding, version, submission, verifyUnchanged);
-      let frozenRepository: RepositoryInputs | undefined;
+      if (captureCheckout !== undefined && captureCheckout !== checkout) throw new CaptureInputChanged("checkout path");
+      captureCheckout = checkout;
       const pinRepository = (inputs: RepositoryInputs) => {
         const changed = frozenRepository && changedRepositoryInput(frozenRepository, inputs);
         if (changed) throw new CaptureInputChanged(changed);
         frozenRepository ??= inputs;
       };
-      let frozenTranscript: WorkflowTranscriptPrefix | undefined = priorCapture.data?.evidence;
+      frozenTranscript ??= priorCapture.data?.evidence;
       const read = async () => {
         // A retry belongs to the original checkout even if the session or binding moved.
         const currentBinding = this.store.getBinding(binding.id);
@@ -12503,7 +12514,7 @@ export class WorkflowManager {
         sealing = false;
         return prepared.captured;
       };
-      const captured = recovered ? { raw: { ...recovered, coverage: [] } as RawWorkflowContext, context: recovered } : await capture();
+      const captured = recovered ? { raw: { ...recovered, coverage: [] } as RawWorkflowContext, context: recovered } : await asGitHubComponent("capture", capture);
       if (!this.captureIsActive(run.id, submission.id)) {
         return {
           ok: false,
@@ -13278,7 +13289,23 @@ export class WorkflowManager {
       return { ok: true, value: { run: this.store.getRun(run.id)!, submission: disposition === "activate" && !digest ? runnable : this.store.getSubmission(submission.id)! } };
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      let message = error instanceof Error ? error.message : String(error);
+      if (error instanceof StackDiffBaseError && error.transient && this.captureIsActive(run.id, submission.id)) {
+        const failure = error.transient;
+        if (failure.kind === "network" || !failure.skipped) failures++;
+        if (failures < 3) {
+          // captureStableWorkflowContext has already discarded any unaccepted seal.
+          // No lock, checkout watch or ten-minute repository deadline spans the wait.
+          const retryAt = transientRetryAt(failure, Date.now(), failures);
+          const signal = this.captureShutdown.signal;
+          await delay(Math.max(1, retryAt - Date.now()), undefined, { signal }).catch(error => {
+            if (!signal.aborted) throw error;
+          });
+          if (signal.aborted) return { ok: false, reason: "conflict", message: "Capture interrupted by shutdown" };
+          continue;
+        }
+        message = `GitHub capture failed after ${failures} attempts. ${message}`;
+      }
       if (this.captureIsActive(run.id, submission.id)) {
         const imageFailure = error instanceof WorkflowImageEvidenceError;
         const phase = imageFailure ? "image_evidence_capture" : "capture_error";

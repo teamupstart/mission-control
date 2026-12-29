@@ -2537,7 +2537,9 @@ export const CreateWorkStreamSchema = z.object({
 export type CreateWorkStream = z.infer<typeof CreateWorkStreamSchema>;
 
 export const McpCreateWorkStreamSchema = CreateWorkStreamSchema.extend({
-  color: WorkStreamColorSchema.default(WORK_STREAM_COLORS[0]).describe("Optional work stream palette color"),
+  color: WorkStreamColorSchema.default(WORK_STREAM_COLORS[0]).describe(
+    "Optional work stream palette color (one of the 18 named hex swatches; defaults to Coral #e0714a)",
+  ),
 }).strict();
 
 export const UpdateWorkStreamSchema = z

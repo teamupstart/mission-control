@@ -1993,8 +1993,10 @@ submission and therefore the same reserved bytes.
 
 When the live GitHub base of a stacked review cannot be read because of a
 [GitHub limit or network failure](inspector-and-shipping.md#github-retries-and-quota-logs),
-capture waits in the same submission and verifies the base again. Waiting on a
-known pause uses no attempt. The same retries cover transport failures during
+capture waits in the same submission and verifies the base again. Automatic
+recovery continues for other runs while it waits. A stage exception keeps its
+original capture and attempt count across sweeps. Waiting on a known pause
+uses no attempt. The same retries cover DNS and other transport failures during
 `git fetch` and `git ls-remote` when verifying the branch tip. These Git reads
 can use a different remote or credential, so they do not pause the GitHub API.
 Missing or mismatched local repository configuration still fails immediately.

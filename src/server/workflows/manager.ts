@@ -1092,6 +1092,8 @@ export class WorkflowManager {
   private inspectionUnsubscribe: (() => void) | null = null;
   private readonly transferWaiters = new Set<() => void>();
   private readonly captureLocks = new Map<string, Promise<void>>();
+  // A sleeping capture owns its submission but releases the conversation lock.
+  private readonly captureRetryWaits = new Set<string>();
   private readonly gateLocks = new Map<string, Promise<void>>();
   private readonly inspectorRecoveryReads = new Map<string, ReturnType<typeof readInspectorBranchActivity>>();
   private readonly pendingInspectorRecoveryChecks = new Map<string, PendingInspectorRecoveryCheck>();
@@ -3406,6 +3408,7 @@ export class WorkflowManager {
   }
 
   private queueStageException(operation: WorkflowStageException): void {
+    if (this.captureRetryWaits.has(operation.submissionId)) return;
     const run = this.store.getRun(operation.runId);
     const binding = run && this.store.getBinding(run.bindingId);
     const submission = this.store.getSubmission(operation.submissionId);
@@ -9361,7 +9364,7 @@ export class WorkflowManager {
       return;
     }
     this.publishRun(runId);
-    await this.captureAndActivate(binding, this.store.getRun(runId)!, child, undefined, true);
+    await this.captureForResumption(binding, this.store.getRun(runId)!, child);
   }
 
   private async prepareEvidenceReadinessDelivery(submissionId: string): Promise<void> {
@@ -12237,13 +12240,32 @@ export class WorkflowManager {
     });
   }
 
+  // Keep ordinary sweep ordering and error handling. Only a retry wait hands
+  // the original capture (including its pins and attempt count) to the manager.
+  private async captureForResumption(
+    binding: WorkflowBinding, run: WorkflowRun, submission: WorkflowSubmission,
+    previousFingerprint?: string, allowUnchanged = true,
+  ): Promise<void> {
+    let onRetryWait!: () => void;
+    const waiting = new Promise<void>(resolve => { onRetryWait = resolve; });
+    const capture = this.captureAndActivate(binding, run, submission, previousFingerprint, allowUnchanged, { onRetryWait });
+    if (await Promise.race([capture, waiting]) === undefined) {
+      this.trackBackgroundTask(capture.then(() => undefined, error => {
+        workflowLog("error", { event: "resumption_capture_failed", run: run.id,
+          submission: submission.id, error: workflowErrorCode(error) });
+      }));
+    }
+  }
+
   private async captureAndActivate(
     binding: WorkflowBinding,
     run: WorkflowRun,
     submission: WorkflowSubmission,
     previousFingerprint?: string,
     allowUnchanged = false,
-    { expectation, restartResume }: { expectation?: WorkflowCaptureExpectation; restartResume?: boolean } = {},
+    { expectation, restartResume, onRetryWait }: {
+      expectation?: WorkflowCaptureExpectation; restartResume?: boolean; onRetryWait?: () => void;
+    } = {},
   ): Promise<WorkflowRuntimeMutation<WorkflowSubmitResult>> {
     // Preflight can replace the evidence before the first review without opening a repair round.
     const firstPreflight = submission.round === 1 && submission.refinementReason === "evidence_preflight";
@@ -13298,9 +13320,15 @@ export class WorkflowManager {
           // No lock, checkout watch or ten-minute repository deadline spans the wait.
           const retryAt = transientRetryAt(failure, Date.now(), failures);
           const signal = this.captureShutdown.signal;
-          await delay(Math.max(1, retryAt - Date.now()), undefined, { signal }).catch(error => {
+          this.captureRetryWaits.add(submission.id);
+          try {
+            onRetryWait?.();
+            await delay(Math.max(1, retryAt - Date.now()), undefined, { signal });
+          } catch (error) {
             if (!signal.aborted) throw error;
-          });
+          } finally {
+            this.captureRetryWaits.delete(submission.id);
+          }
           if (signal.aborted) return { ok: false, reason: "conflict", message: "Capture interrupted by shutdown" };
           continue;
         }
@@ -14490,7 +14518,7 @@ export class WorkflowManager {
     const captureOwned = this.captureLocks.has(binding.noteKey);
     if (captureOwned && !activating) return;
     const latest = this.store.latestSubmissionMetadata(runId);
-    if (!latest) return;
+    if (!latest || this.captureRetryWaits.has(latest.id)) return;
     if (activating && latest.status === "running") {
       const override = this.store.submissionReadinessOverride(latest.id);
       if (override && this.store.getSubmission(latest.id)?.readiness?.status === "overridden") {
@@ -14528,7 +14556,7 @@ export class WorkflowManager {
       : this.store.resumeCapture(runId, submission.id, ["capture_interrupted"], now);
     if (!resumed?.run) return;
     if (kind === "mapping") this.publishRun(runId);
-    await this.captureAndActivate(binding, resumed.run, resumed.submission, undefined, true);
+    await this.captureForResumption(binding, resumed.run, resumed.submission);
   }
 
   private async captureReadinessRefinement(
@@ -14549,7 +14577,7 @@ export class WorkflowManager {
     this.publishRun(runId);
     const current = this.store.getRun(runId);
     if (!current) return;
-    await this.captureAndActivate(binding, current, reserved.submission, undefined, true);
+    await this.captureForResumption(binding, current, reserved.submission);
   }
 
   private continueExhaustedEvidenceReadiness(
@@ -15036,7 +15064,7 @@ export class WorkflowManager {
       run: run.id,
       submission: created.submission.id,
     });
-    await this.captureAndActivate(
+    await this.captureForResumption(
       binding,
       created.run,
       created.submission,

@@ -459,6 +459,7 @@ test("branch transport retries fetch and tip verification failures without misre
   for (const [verb, problem, kind] of [
     ["fetch", failed("fatal: unable to access 'https://github.com/a/b/': The requested URL returned error: 429"), "primary"],
     ["fetch", failed("remote: secondary rate limit"), "secondary"],
+    ["fetch", failed("fatal: unable to access 'https://github.com/a/b/': Could not resolve host: github.com"), "network"],
     ["ls-remote", failed("fatal: The requested URL returned error: 503"), "network"],
     ["ls-remote", { ...failed(""), outcomeUnknown: true, timedOut: true }, "network"],
     ["ls-remote", failed("fatal: unable to access 'https://github.com/a/rate-limit/': The requested URL returned error: 403"), undefined],

@@ -426,14 +426,14 @@ async function personaFeedbackRun(
   resumptionIntervalMs?: number,
   initialProbe?: Partial<Probe>,
   cwd = "/repo",
-  over?: { maxRepairRounds?: number; parkedReminderMs?: number },
+  over?: { maxRepairRounds?: number; parkedReminderMs?: number; readBase?: () => Promise<void> },
 ): Promise<Harness & { runId: string; bindingId: string; agentSessionId: string; paneId: string }> {
   seedVersion(versionId, PERSONA_GRAPH, { kind: "none" }, {
     triggerMode: "manual",
     deliveryMode: "live",
     maxRepairRounds: over?.maxRepairRounds ?? 5,
   }, resumptionPolicy);
-  const h = harness(sessionId, resumptionIntervalMs, cwd, over?.parkedReminderMs);
+  const h = harness(sessionId, resumptionIntervalMs, cwd, over?.parkedReminderMs, undefined, over?.readBase);
   Object.assign(h.probe, initialProbe);
   const paneId = `%${sessionId.length}`;
   const agentSessionId = `agent-${sessionId}`;
@@ -805,6 +805,34 @@ test("auto: a parked persona_feedback round resumes itself once the agent settle
     true,
   );
   await h.manager.stop();
+});
+
+test("automatic capture releases the resumption sweep during a GitHub quota wait", async t => {
+  const { StackDiffBaseError } = await import("../src/server/stacking/diff-base.ts");
+  let reads = 0;
+  const id = "auto-quota";
+  const h = await personaFeedbackRun(id, "v-auto-quota", "auto", undefined, undefined, "/repo", {
+    readBase: async () => {
+      if (++reads === 2) throw new StackDiffBaseError("rate limit", {
+        kind: "primary", retryAt: Date.now() + 1_000, skipped: false,
+      });
+    },
+  });
+  t.after(() => h.manager.stop());
+  h.head.sha = "head-2";
+  reportIdle(h, id, h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  const child = h.store.latestSubmission(h.runId)!;
+  assert.equal(child.round, 2);
+  assert.equal(child.status, "capturing", "the sweep must finish before the retry");
+  const pages = t.mock.method(h.store, "resumptionCandidatePages");
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(pages.mock.callCount(), 1, "another sweep can process candidates during the wait");
+  assert.equal(reads, 2);
+  await h.manager.settleBackgroundWork();
+  assert.equal(reads, 3);
+  assert.notEqual(h.store.getSubmission(child.id)?.status, "capturing");
+  assert.equal(h.store.listEvents(h.runId).some(event => event.kind === "capture_error"), false);
 });
 
 test("auto: a changed tree after reattachment waits for explicit fresh review", async t => {

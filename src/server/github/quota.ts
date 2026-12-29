@@ -122,7 +122,7 @@ export function classifyGitHubFailure(result: Response, headers = "", graphql = 
   }
   if ((status >= 500 && status < 600)
     || /TLS handshake timeout|connection (?:reset|refused|timed out)|ECONNRESET|ETIMEDOUT|EAI_AGAIN|i\/o timeout/i.test(detail)
-    || /network is unreachable|unexpected EOF|error connecting to api\.github\.com|temporary failure in name resolution/i.test(detail)) {
+    || /network is unreachable|unexpected EOF|error connecting to api\.github\.com|temporary failure in name resolution|could not resolve host:/i.test(detail)) {
     return { kind: "network" };
   }
   return;
@@ -130,6 +130,12 @@ export function classifyGitHubFailure(result: Response, headers = "", graphql = 
 
 export function transientRetryAt(failure: GitHubTransient, now: number, attempt = 1): number {
   return failure.kind === "network" ? now + Math.min(30_000, 5_000 * attempt) : failure.retryAt;
+}
+
+export function githubTransientMessage(failure: GitHubTransient): string {
+  return failure.kind === "network"
+    ? "GitHub is temporarily unavailable. Try again shortly."
+    : `GitHub ${failure.kind} rate limit, paused until ${new Date(failure.retryAt).toISOString()}`;
 }
 
 export class GitHubQuota {
@@ -176,8 +182,7 @@ export class GitHubQuota {
     const resource = resourceOf(args);
     const hold = this.held(id, resource);
     if (hold) {
-      const reason = "GitHub " + hold.kind + " rate limit, paused until " + new Date(hold.retryAt).toISOString();
-      return { ...refused(reason), transient: { ...hold, skipped: true } };
+      return { ...refused(githubTransientMessage(hold)), transient: { ...hold, skipped: true } };
     }
     const key = id + "/" + resource + "/" + (caller.getStore() ?? owner);
     this.counts.set(key, (this.counts.get(key) ?? 0) + 1);

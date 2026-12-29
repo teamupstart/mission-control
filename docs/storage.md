@@ -50,6 +50,12 @@ end, so leftovers it holds may be missing. Its **Open** button goes to **Setting
 removes nothing there itself: the leftovers are previewed and removed in Settings > Worktrees, as
 the pool-cache [Cleanup](#cleanup) hands its removals to the Worktrees dialog.
 
+Ignored files kept from removed worktrees, in `worktree-ignored-evidence/`, and the worktrees that
+can still be restored, in `worktree-holding/`, are counted under **Everything else**. Storage does
+not clean them. Automatic worktree cleanup purges both after its holding period, the ignored files
+only while [Removed worktree file cleanup](worktrees-and-checks.md#when-kept-ignored-files-expire)
+is on.
+
 The speech model voice addressing downloads lives in `voice/models/`, about 542 MiB for the
 current model, and is counted under **Everything else**. It is removed only by the model manager,
 which deletes an old revision once a new one verifies; see

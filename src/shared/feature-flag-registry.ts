@@ -500,7 +500,7 @@ export const FEATURE_FLAGS = [
   {
     id: WORKTREE_EVIDENCE_CLEANUP_FLAG_ID,
     label: "Removed worktree file cleanup",
-    description: "Delete dependencies and build output when removing a task's one-off worktree.",
+    description: "Delete dependencies and build output when removing a task's one-off worktree, and purge its other ignored files once the cleanup holding period ends.",
     stage: "preview",
     sessionSetting: "Only the operator can turn on deleting ignored files from removed worktrees.",
     keywords: ["storage", "everything else", "worktree", "ignored", "evidence", "cleanup", "node_modules"],

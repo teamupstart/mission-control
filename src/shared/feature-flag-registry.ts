@@ -476,7 +476,7 @@ export const FEATURE_FLAGS = [
   {
     id: LEFTOVER_CHECKOUTS_FLAG_ID,
     label: "Leftover checkouts",
-    description: "Review and remove worktree folders, orphaned checkouts and dead Git registrations nothing cleans up.",
+    description: "Review and remove unowned worktree folders, orphans and dead Git registrations.",
     stage: "default-on",
     sessionSetting: "Lets the operator remove ownerless worktree leftovers after a preview.",
     keywords: ["worktrees", "leftover", "orphaned", "cleanup", "prune", "storage"],
@@ -484,7 +484,7 @@ export const FEATURE_FLAGS = [
   {
     id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
     label: "Automatic worktree cleanup",
-    description: "Clean up finished tasks' checkouts, idle pool leases, check residue and leftover folders in the background, holding removed leftovers for a few days.",
+    description: "Clean up finished checkouts, idle leases, check residue and leftovers in the background, holding them for a few days.",
     stage: "default-on",
     sessionSetting: "Removes or returns checkouts in the background once every safety proof passes.",
     keywords: ["worktrees", "cleanup", "sweep", "retention", "leftover", "pool", "storage", "disk"],
@@ -492,7 +492,7 @@ export const FEATURE_FLAGS = [
   {
     id: WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
     label: "Worktree cleanup recovery",
-    description: "Save or delete completed tasks’ checkouts from Inbox. Dismiss cases for a set time and reopen them in Worktrees.",
+    description: "Save or delete completed checkouts from Inbox, dismiss cases, and reopen them in Worktrees.",
     stage: "preview",
     sessionSetting: "Requires automatic worktree cleanup. Delete can cover every selected or listed checkout that is verified.",
     keywords: ["worktrees", "cleanup", "dismiss", "recovery", "inbox"],
@@ -500,7 +500,7 @@ export const FEATURE_FLAGS = [
   {
     id: WORKTREE_EVIDENCE_CLEANUP_FLAG_ID,
     label: "Worktree evidence cleanup",
-    description: "Delete recognised rebuildable dependencies and build output in place when disposable Git worktrees are removed, preserving only unrecognised ignored files with metadata, and enable removed-worktree cleanup and Storage breakdowns.",
+    description: "Drop rebuildable ignored files on worktree removal, expire evidence, and break down Storage.",
     stage: "preview",
     sessionSetting: "Only the operator can enable automatic cleanup of removed worktree ignored files and storage breakdowns.",
     keywords: ["storage", "everything else", "worktree", "ignored", "evidence", "cleanup", "node_modules"],

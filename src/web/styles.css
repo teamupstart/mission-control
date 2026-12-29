@@ -43392,6 +43392,11 @@ body.foreman-sidecar-open .modal-backdrop {
   overflow-wrap: anywhere;
   text-wrap: pretty;
 }
+.intent-summary .intent-summary-note {
+  color: var(--muted);
+  font-size: 12.5px;
+  margin-bottom: 10px;
+}
 .intent-summary strong {
   color: var(--fg-strong);
   font-weight: 650;

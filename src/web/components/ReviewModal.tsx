@@ -4,7 +4,7 @@ import { applyReviewFields } from "../lib/voice-review-draft.ts";
 import { inboxDigest, inboxFields, inboxPin, standingControl, STANDING_LABEL } from "@shared/voice-form-inbox.ts";
 import { VoiceFormSubmission } from "./VoiceFormSubmission.tsx";
 import { authorizeSessionControl } from "../lib/session-control-authorization.ts";
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { Sparkles } from "lucide-react";
 import { Icon } from "./Icon.tsx";
 import {
@@ -15,6 +15,7 @@ import {
   INTENT_PROPOSAL_KEEP,
   type IntentProposalDetails,
 } from "@shared/intent.ts";
+import { describeIntentChange } from "@shared/intent-change.ts";
 import type { PaneDialog, PlanDecisionAnswer, ReviewItem, Session, SessionNoteSummary } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
@@ -868,17 +869,37 @@ function AmendmentField({ label, value }: { label: string; value: string }) {
   return <div><dt>{label}</dt><dd>{value}</dd></div>;
 }
 
-/** Only emphasis is meaningful here. Model text cannot supply links, images or other markup. */
-function IntentChangeSummary({ details: { summary, summaryState }, edited, unchanged }: {
+/**
+ * What the change is, so the card can be answered without opening Advanced: the model's sentence,
+ * or one computed from the two texts when there is none or the draft was edited.
+ * Only emphasis is meaningful here. Model text cannot supply links, images or other markup.
+ */
+function IntentChangeSummary({ details: { summary, summaryState, currentIntent }, text, edited, unchanged }: {
   details: IntentProposalDetails;
+  text: string;
   edited: boolean;
   unchanged: boolean;
 }): React.JSX.Element {
+  const computed = useMemo(() => summary && !edited ? null : describeIntentChange(currentIntent, text),
+    [summary, edited, currentIntent, text]);
   if (summaryState === "stale") return <p>This proposal is out of date. Check the session’s current intent.</p>;
   if (unchanged) return <p>No wording has changed. Open Advanced to edit the proposed intent.</p>;
-  if (edited) return <p>You edited the proposal. Approval will use your wording.</p>;
-  if (summaryState === "loading") return <p>Summarizing the change…</p>;
-  if (!summary) return <p>Summary unavailable. Open Advanced to compare the full text.</p>;
+  if (!edited && summaryState === "loading") return <p>Summarizing the change…</p>;
+  if (edited || !summary) {
+    return (
+      <>
+        {edited && <p className="intent-summary-note">You edited the proposal. Approval will use your wording.</p>}
+        {/* Changes with every keystroke in the editor, so an edited draft is not announced. */}
+        <div role="group" aria-label="What changes" aria-live={edited ? "off" : undefined}>
+          <div className="intent-summary-label">
+            What changes
+            {!edited && summary === null && " · AI summary unavailable"}
+          </div>
+          <p>{computed?.map((part, i) => part.strong ? <strong key={i}>{part.text}</strong> : part.text)}</p>
+        </div>
+      </>
+    );
+  }
   return (
     <div role="group" aria-label="AI summary">
       <div className="intent-summary-label">
@@ -1063,7 +1084,7 @@ function IntentProposalCard({
       </div>
       <div className="review-content intent-card">
         <div className="intent-summary" aria-live="polite">
-          <IntentChangeSummary details={details} edited={edited} unchanged={unchanged} />
+          <IntentChangeSummary details={details} text={text} edited={edited} unchanged={unchanged} />
         </div>
         <details className="intent-advanced" open={expanded} onToggle={(e) => setExpanded(e.currentTarget.open)}>
           <Tooltip label="Compare the full intents and edit the proposed wording">

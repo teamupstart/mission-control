@@ -1,21 +1,42 @@
 import type { CSSProperties } from "react";
-import { WORK_STREAM_COLORS, WORK_STREAM_COLOR_NAMES, workStreamColorLabel, type WorkStreamColor } from "@shared/work-stream.ts";
+import {
+  WORK_STREAM_COLOR_IDS,
+  WORK_STREAM_PALETTE,
+  isWorkStreamColor,
+  workStreamColorLabel,
+  type WorkStreamColor,
+  type WorkStreamColorId,
+} from "@shared/work-stream.ts";
 
 export interface WorkStreamPaletteOption {
+  id: WorkStreamColorId;
   color: WorkStreamColor;
   name: string;
 }
 
-export const WORK_STREAM_PALETTE_OPTIONS: readonly WorkStreamPaletteOption[] = WORK_STREAM_COLORS.map(
-  (color) => ({ color, name: WORK_STREAM_COLOR_NAMES[color] }),
+export const WORK_STREAM_PALETTE_OPTIONS: readonly WorkStreamPaletteOption[] = WORK_STREAM_PALETTE.map(
+  ({ id, color, name }) => ({ id, color, name }),
 );
 
 export function workStreamColorName(color: WorkStreamColor): string {
   return workStreamColorLabel(color);
 }
 
+/**
+ * Resolve a persisted work stream hex to its theme-adaptive CSS custom property
+ * (`var(--ws-color-<id>, <hex>)`), leaving CSS token fallbacks (such as `var(--attention)`)
+ * untouched. Light skins override `--ws-color-*` so every swatch clears 3:1 contrast on light
+ * surfaces while keeping stored hex values unchanged.
+ */
+export function workStreamColorCss(color: string): string {
+  if (isWorkStreamColor(color)) {
+    return `var(--ws-color-${WORK_STREAM_COLOR_IDS[color]}, ${color})`;
+  }
+  return color;
+}
+
 export function workStreamAccentStyle(color: string): CSSProperties {
-  return { "--ws-c": color } as CSSProperties;
+  return { "--ws-c": workStreamColorCss(color) } as CSSProperties;
 }
 
 /** Rotated square swatch representing a named work stream. */
@@ -32,7 +53,7 @@ export function WorkStreamDiamond({
     <span
       className={`ws-diamond${className ? ` ${className}` : ""}`}
       style={{
-        "--ws-c": color,
+        "--ws-c": workStreamColorCss(color),
         width: `${size}px`,
         height: `${size}px`,
       } as CSSProperties}
@@ -55,7 +76,7 @@ export function WorkStreamRing({
     <span
       className={`ws-ring${className ? ` ${className}` : ""}`}
       style={{
-        ...(color ? { "--ws-c": color, borderColor: color } : {}),
+        ...(color ? { "--ws-c": workStreamColorCss(color) } : {}),
         width: `${size}px`,
         height: `${size}px`,
       } as CSSProperties}

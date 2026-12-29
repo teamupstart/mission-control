@@ -14,6 +14,8 @@ import { stateDisplay } from "@shared/inbox/tone.ts";
 import type { Session } from "@shared/types.ts";
 import { workflowRunIsOpen, type WorkflowBindingSummary, type WorkflowRunDetail, type WorkflowRunSummary, type WorkflowSubmission } from "@shared/workflow.ts";
 import {
+  codeRabbitStageStatusLabel,
+  isRecordedCodeRabbitError,
   orderedSubmissions,
   walkWorkflowStages,
   workflowStageProgress,
@@ -21,6 +23,7 @@ import {
   type StageWalkMember,
 } from "@shared/workflow-stage-status.ts";
 import { redactUnverifiedForSession } from "../workflows/session-redaction.ts";
+import { redactStageEvidence } from "../workflows/stage-ledger.ts";
 import { resolveCaller } from "./caller.ts";
 import { sameRepo } from "./inbox.ts";
 import type { HomeDispatchHandler } from "./stub.ts";
@@ -198,7 +201,9 @@ function bandRow(detail: WorkflowRunDetail, name: string, tone: PipelineStatusTo
       tone,
       title: bandText(command ? `$ ${command}` : name),
       meta: [skipped ? "skipped" : status.label, exit, ran].filter(Boolean).join(" · "),
-      note: skipped ? bandNote(outcome.note) : command ? bandNote(name) : null,
+      note: skipped ? bandNote(outcome.note)
+        : isRecordedCodeRabbitError(attempt) ? bandNote(redactStageEvidence(attempt?.error ?? ""))
+        : command ? bandNote(name) : null,
       tail: outcome && (tone === "failed" || tone === "running") ? lastLines(outcome.output, TAIL_LINES) : [],
     };
   }
@@ -248,14 +253,19 @@ export function workflowBandView(detail: WorkflowRunDetail, round: number | unde
   return {
     ...shown,
     current: progress.current,
-    stages: progress.stages.map((stage, i) => ({
-      name: stage.name,
-      tone: stage.tone,
-      members: stage.members,
-      rows: (walk.stages![i]?.members ?? []).map((walked, m) =>
-        bandRow(detail, stage.members[m]?.name ?? "?", stage.members[m]?.tone ?? walked.status.tone, walked, now)),
-      opensPullRequest: walk.stages![i]?.members.some(opensPullRequest) ?? false,
-    })),
+    stages: progress.stages.map((stage, i) => {
+      const walkedStage = walk.stages![i]!;
+      const statusLabel = codeRabbitStageStatusLabel(walkedStage);
+      return {
+        name: stage.name,
+        tone: stage.tone,
+        ...(statusLabel ? { statusLabel } : {}),
+        members: stage.members,
+        rows: walkedStage.members.map((walked, m) =>
+          bandRow(detail, stage.members[m]?.name ?? "?", stage.members[m]?.tone ?? walked.status.tone, walked, now)),
+        opensPullRequest: walkedStage.members.some(opensPullRequest),
+      };
+    }),
   };
 }
 

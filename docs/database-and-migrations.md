@@ -217,7 +217,10 @@ backup, retention, validation, failure-handling, and offline-restore procedure.
 Backup status appears on the Backups tab of **Settings > Storage**: the interval, the count, age
 and size limits, the copies that are always kept, Back up now, the last success and last failure of
 each kind, and the kept copies with their total size. The Overview tab's Problems list names a failing
-capture until a capture of either kind succeeds. See [Storage](storage.md).
+capture until a capture of either kind succeeds. A space failure includes recovery guidance.
+Both tabs warn when more than two intervals have elapsed since the last scheduled success
+or the start of scheduling. A manual success leaves that
+warning in place. See [Storage](storage.md#backups).
 
 ## Recovering the product database
 
@@ -559,6 +562,11 @@ and archived (`archived_at DESC, id DESC`) pagination. It also adds nullable
 and nullable `ensemble_runs.work_stream_id` launch context with no backfill, so existing tasks
 belong to the Default stream (`NULL`). Unlike `work_unit_id`, `work_stream_id` is mutable and
 stamps `first_task_at` once when a task joins a named stream.
+
+Schema version 191 widens the `work_streams.color` `CHECK` constraint from the original six
+`REPO_PALETTE` colors to the 18-color `WORK_STREAM_COLORS` palette by rebuilding the table in
+place inside the migration transaction, preserving all existing work streams and their stored
+colors.
 
 ### Scoped workflow stage exceptions
 

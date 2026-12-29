@@ -260,6 +260,14 @@ export const WORK_STREAMS_FLAG_ID = "work-streams" as const;
  */
 export const REPORT_BRIEFS_FLAG_ID = "report-briefs" as const;
 
+/**
+ * The one owner of the Reply briefs preview's id. While it and `focused-inbox` are on, new sessions'
+ * `spoken_reply` asks for a `brief` with the final reply, and the inbox opens a long voice Reply, and
+ * a conversation of several, on that brief. Automatic summaries are not written while it is on.
+ * Off, a stored brief is kept and never drawn. Independent of `report-briefs`.
+ */
+export const REPLY_BRIEFS_FLAG_ID = "reply-briefs" as const;
+
 export const FEATURE_FLAGS = [
   {
     id: TASK_SOURCE_SYNC_REVIEW_FLAG_ID,
@@ -500,7 +508,7 @@ export const FEATURE_FLAGS = [
   {
     id: WORKTREE_EVIDENCE_CLEANUP_FLAG_ID,
     label: "Removed worktree file cleanup",
-    description: "Delete dependencies and build output when removing a task's one-off worktree, and purge its other ignored files once the cleanup holding period ends.",
+    description: "Clean up removed worktrees' ignored files.",
     stage: "preview",
     sessionSetting: "Only the operator can turn on deleting ignored files from removed worktrees.",
     keywords: ["storage", "everything else", "worktree", "ignored", "evidence", "cleanup", "node_modules"],
@@ -755,8 +763,8 @@ export const FEATURE_FLAGS = [
     label: "Spoken answer length",
     description:
       "Choose how long a spoken answer may be: Brief, Detailed (up to five sentences) or Extended (about eight to ten). " +
-      "Say \"in detail\" to hear a longer answer to one message. Agents write the answer for listening, it plays sentence by sentence, " +
-      "and pressing the talk key stops it. Requires Spoken inbox announcements.",
+      "Say \"in detail\" to hear a longer answer to one message. " +
+      "Pressing the talk key stops it. Requires Spoken inbox announcements.",
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "spoken", "answer", "length", "brief", "detailed", "extended", "in detail", "longer", "sentences", "barge-in"],
@@ -891,6 +899,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Operator only: it changes what new sessions must send with a report.",
     keywords: ["inbox", "report", "reports", "brief", "summary", "caveats", "references", "preview", "replies"],
+  },
+  {
+    id: REPLY_BRIEFS_FLAG_ID,
+    label: "Reply briefs",
+    description: "Long Replies open on their agent's brief. Needs Focused Inbox.",
+    stage: "preview",
+    sessionSetting: "Operator only: it changes what new sessions are asked to send with a reply.",
+    keywords: ["inbox", "reply", "replies", "brief", "summary", "caveats", "references", "conversation", "voice"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

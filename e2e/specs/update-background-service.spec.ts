@@ -58,7 +58,7 @@ function prepare(state: string, root: string) {
   return prepareInPlaceInstall({ descriptor, stateDirectory: state });
 }
 
-test("an update with the background service on stops it, restarts it from the new build before launch, and commits with nothing about the service in the dialog", async ({ dashboard, daemon }) => {
+test("an update with the background service on stops it, restarts it from the new build only after the commit, and commits with nothing about the service in the dialog", async ({ dashboard, daemon }) => {
   const state = realpathSync(daemon.home);
   const root = realpathSync(tempDir("service-update-commit-"));
   try {
@@ -78,7 +78,7 @@ test("an update with the background service on stops it, restarts it from the ne
     const result = await runMigration(plan, ports);
     expect(result.error ?? null).toBeNull();
     expect(result.committed).toBe(true);
-    expect(events).toEqual(["app-exited", "service-stopped", "bundle-empty", "port-free", "service-started-from-new-build", "new-app-launched", "new-app-ready"]);
+    expect(events).toEqual(["app-exited", "service-stopped", "bundle-empty", "port-free", "new-app-launched", "new-app-ready", "service-started-from-new-build"]);
     expect((await recoverMigration(state, {}))?.stage).toBe("complete");
     expect(readUpdateOutcome(updateOutcomePath(state))?.result).toBe("success");
 

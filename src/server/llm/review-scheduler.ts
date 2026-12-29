@@ -57,11 +57,11 @@ export function createReviewScheduler(
       wake();
     }
   };
-  const take = (priority: ReviewPriority, signal?: AbortSignal): Promise<void> => {
+  const take = (priority: ReviewPriority, signal?: AbortSignal): Promise<void> | null => {
     if (signal?.aborted) return Promise.reject(signal.reason ?? new Error("Review wait aborted"));
     if (active < concurrency && waiting.capture.length === 0 && waiting.normal.length === 0) {
       active++;
-      return Promise.resolve();
+      return null;
     }
     return new Promise<void>((resolve, reject) => {
       const queue = waiting[priority];
@@ -90,7 +90,8 @@ export function createReviewScheduler(
     priority: ReviewPriority = "normal",
     options?: ReviewScheduleOptions,
   ): Promise<T> {
-    await take(priority, options?.signal);
+    const wait = take(priority, options?.signal);
+    if (wait) await wait;
     try {
       return await fn();
     } finally {

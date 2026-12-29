@@ -2046,6 +2046,28 @@ test("launch preflight prevents a helper handoff and quit and surfaces the exact
   f.controller.stop();
 });
 
+test("a database backup that would not fit stops the update while this version keeps running, and it can be retried", async (t) => {
+  const shortage = "There is not enough free disk space. Mission Control needs 12.8 GiB to back up its database before upgrading, but only 11.0 GiB is available. Free up at least 1.8 GiB.";
+  const asked: string[] = [];
+  let problem: string | null = shortage;
+  const f = fixture({databaseProblem: async (bundle) => { asked.push(bundle); return problem; }});
+  t.after(() => f.controller.stop());
+  await f.controller.start();
+  await f.controller.check(false);
+  assert.equal(await f.controller.apply(), true);
+  assert.equal(await f.controller.install(), false);
+  assert.equal(asked.length, 1, "the prepared build is asked");
+  assert.equal(f.handoffs.length, 0);
+  assert.ok(!f.events.includes("quit"));
+  assert.ok(f.events.includes(`error-dialog:${shortage} Then install the update again. Your current version is still running.`), f.events.join("\n"));
+  assert.equal(f.controller.getSnapshot().phase, "error");
+  problem = null;
+  await f.controller.check(true);
+  assert.equal(await f.controller.apply(), true);
+  assert.equal(await f.controller.install(), true, "the same update installs once space is free");
+  assert.equal(f.handoffs.length, 1);
+});
+
 test("verified success survives renderer delivery and an unanswered relaunch until acknowledged", async () => {
   const f = fixture();
   f.setOutcome({result: "success", targetVersion: "1.2.4", recordedAt: "2026-08-19T13:30:00.000Z", launchVerified: true});

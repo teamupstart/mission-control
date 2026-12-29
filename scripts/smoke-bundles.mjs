@@ -351,6 +351,41 @@ async function smokeDesktopBackgroundPaths() {
 }
 
 /**
+ * Run the update helper's database step as it ships. The helper runs it before it installs this
+ * build, so a bundle that cannot load would roll back every update while the daemon looked healthy.
+ */
+async function smokeDatabasePreparation() {
+  const home = await mkdtemp(join(tmpdir(), "mc-smoke-"));
+  try {
+    const { DatabaseSync } = await import("node:sqlite");
+    const path = join(home, "harness.db");
+    const old = new DatabaseSync(path);
+    old.exec("CREATE TABLE kept (value TEXT); PRAGMA user_version = 187;");
+    old.close();
+    for (const mode of ["--check", "--prepare"]) {
+      const run = spawnSync(process.execPath, ["dist/server/prepare-database.mjs", mode], {
+        encoding: "utf8", timeout: BOOT_TIMEOUT_MS, env: { ...process.env, MISSION_HOME: home },
+      });
+      if (!run.stdout?.includes('"result":"ready"')) {
+        fail(`the database preparation bundle did not answer ${mode} (status ${run.status}):\n${run.stdout}${run.stderr}`);
+        return;
+      }
+    }
+    if (!existsSync(join(home, "database-prepared.json"))) {
+      fail("the database preparation bundle reported ready without recording a backup");
+      return;
+    }
+    const after = new DatabaseSync(path, { readOnly: true });
+    const version = after.prepare("PRAGMA user_version").get().user_version;
+    after.close();
+    if (version !== 187) fail(`the database preparation bundle migrated the database to ${version}`);
+    else console.log("[smoke] database preparation bundle backs up without migrating");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+}
+
+/**
  * Speak MCP to the bundle and prove it publishes exactly the tools this build declares.
  *
  * This used to spawn the bundle, wait 3s, and pass if it had not exited. That is a liveness
@@ -1028,6 +1063,7 @@ await smokeNativeKeepAwake();
 await smokeNativeKeychain();
 await smokeDesktopBackgroundPaths();
 await smokeDaemon();
+await smokeDatabasePreparation();
 await smokeMcp();
 await smokeSatellitePaths();
 smokeModCalls();

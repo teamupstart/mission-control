@@ -131,6 +131,8 @@ try {
     "merged, by judge and model": breakdown(["judge", "model"], "merged"),
     "spent, by model and effort": breakdown(["model", "effort"], "spent"),
     "spent, by work stream and model": breakdown(["workStream", "model"], "spent"),
+    // At least 90 days, whatever the page shows.
+    "insights": (period) => ["insights", CostQuerySchema.parse({ period })],
     "status and filter values": (period) => ["status", { period }],
   };
   // The dashboard reads on a connection of its own, in a worker that closes when idle. The cache

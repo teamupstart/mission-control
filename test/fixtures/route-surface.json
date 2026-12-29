@@ -47,6 +47,7 @@
   "GET /api/cost/breakdown": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"cost-dashboard\"}",
   "GET /api/cost/config": "200 {\"config\":{\"enabled\":false,\"exportIntervalMs\":15000,\"view\":\"usd\"},\"exporterSilent\":false,\"installed\":\"<installed>\",\"managedRedirect\":null,\"receiving\":false,\"sessionIdDisabled\":false,\"settingsPath\":\"<path>\"}",
   "GET /api/cost/dashboard": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"cost-dashboard\"}",
+  "GET /api/cost/insights": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"cost-dashboard\"}",
   "GET /api/cost/overview": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"cost-dashboard\"}",
   "GET /api/cost/prs": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"cost-dashboard\"}",
   "GET /api/cost/spending": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"cost-dashboard\"}",

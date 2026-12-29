@@ -443,6 +443,25 @@ test("cost per PR divides today's estimate by today's proven PRs, and says by ho
   assert.ok(html.includes("· 6 today"));
 });
 
+test("with the cost dashboard on, the popover shows its 7-day figure and never today's", () => {
+  const html = render(fleet({ perMergedPr: { usd: 7, merged: 3, unpriced: 0 } }));
+  assert.match(html, /Per merged PR, 7 days<\/span><span[^>]*>≈\$7\.00<small>· 3 merged</);
+  assert.ok(!html.includes("Per shipped PR"));
+  assert.match(render(fleet({ perMergedPr: { usd: 7, merged: 3, unpriced: 2 } })), /≈\$7\.00\+/, "a missing price is marked as on the dashboard");
+  // Today's average is known in each of these, and is not a stand-in.
+  for (const perMergedPr of [null, { usd: null, merged: 0, unpriced: 0 }, { usd: null, merged: 2, unpriced: 4 }, { usd: 0, merged: 2, unpriced: 0 }]) {
+    assert.doesNotMatch(render(fleet({ perMergedPr })), /Per merged PR|Per shipped PR/, JSON.stringify(perMergedPr));
+  }
+});
+
+test("the 7-day figure can be read on a morning that has spent nothing yet", () => {
+  const quiet = { estimatedCostToday: 0, estimatedBurnPerHour: 0, tokensToday: 0, prsToday: 0 };
+  assert.equal(fleetCostHasContent(fleet({ ...quiet, perMergedPr: null })), false);
+  const known = fleet({ ...quiet, perMergedPr: { usd: 7, merged: 3, unpriced: 0 } });
+  assert.equal(fleetCostHasContent(known), true);
+  assert.match(render(known), /Per merged PR, 7 days/);
+});
+
 test("a runway meter states the consumption AND the projection, not one of the two", () => {
   // The strip had room for one and pushed the other into a tooltip. "74% used" and "about
   // 41 minutes left" are the same sentence, and a reader given only the first plans around

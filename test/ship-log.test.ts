@@ -4,10 +4,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TrendingDown, TrendingUp } from "lucide-react";
 import type { InspectorInspection } from "../src/shared/types.ts";
-import { costPerPrToday } from "../src/shared/cost.ts";
+import { costPerPrToday, perPrFigure } from "../src/shared/cost.ts";
 import type { FleetCost } from "../src/shared/types.ts";
 import { Icon } from "../src/web/components/Icon.tsx";
-import { ShipLogPage, ShipLogTrendNote } from "../src/web/components/ShipLogPage.tsx";
+import { PerPrKpi, ShipLogPage, ShipLogTrendNote } from "../src/web/components/ShipLogPage.tsx";
 import { PrLink, sessionHandle } from "../src/web/components/settings-console.tsx";
 import {
   PR_STANDINGS,
@@ -521,6 +521,28 @@ test("the per-PR figure is withheld on every reading that would be a lie", () =>
   // Every refusal above is a refusal by this fold, so no caller has to spot a non-finite
   // number for itself - which is the whole reason the division has one home.
   assert.equal(costPerPrToday(fleet({ estimatedCostToday: Number.NaN, prsToday: 3 })), null);
+});
+
+test("the per-PR figure and its label are one choice, and a missing one is never swapped for the other", () => {
+  const fleet = (over: Partial<FleetCost> = {}): FleetCost => ({
+    estimatedCostToday: 40, estimatedBurnPerHour: 1, tokensToday: 10, prsToday: 2, rateLimits: null,
+    automation: { estimatedCostToday: 0, tokensToday: 0, roles: [] }, updatedAt: 0, ...over,
+  });
+  const kpi = (over?: Partial<FleetCost>) => renderToStaticMarkup(createElement(PerPrKpi, { fleetCost: fleet(over) }));
+  const today = { basis: "today", label: "per PR today" }, merged = { basis: "merged", label: "per merged PR, 7 days" };
+  assert.deepEqual(perPrFigure(fleet()), { ...today, text: "≈$20.00", prs: 2 });
+  assert.deepEqual(perPrFigure(fleet({ prsToday: 0 })), { ...today, text: null, prs: 0 });
+  assert.deepEqual(perPrFigure(null), { ...today, text: null, prs: 0 });
+  assert.deepEqual(perPrFigure(fleet({ perMergedPr: { usd: 7, merged: 3, unpriced: 0 } })), { ...merged, text: "≈$7.00", prs: 3 });
+  assert.deepEqual(perPrFigure(fleet({ perMergedPr: { usd: 7, merged: 3, unpriced: 1 } })), { ...merged, text: "≈$7.00+", prs: 3 });
+  assert.deepEqual(perPrFigure(fleet({ perMergedPr: null })), { ...merged, text: null, prs: 0 });
+  assert.deepEqual(perPrFigure(fleet({ perMergedPr: { usd: Number.NaN, merged: 3, unpriced: 0 } })), { ...merged, text: null, prs: 3 });
+
+  assert.match(kpi(), /Per PR today.*≈\$20\.00.*over 2 today, fleet-wide/);
+  assert.match(kpi({ prsToday: 0 }), /Per PR today.*not measured today/);
+  assert.match(kpi({ perMergedPr: { usd: 7, merged: 3, unpriced: 0 } }), /Per merged PR, 7 days.*≈\$7\.00.*over 3 merged, fleet-wide/);
+  assert.match(kpi({ perMergedPr: { usd: null, merged: 0, unpriced: 0 } }), /Per merged PR, 7 days.*none merged in 7 days/);
+  assert.match(kpi({ perMergedPr: null }), /Per merged PR, 7 days.*not measured yet/);
 });
 
 // ---- the page's own frame ----------------------------------------------------------------

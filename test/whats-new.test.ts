@@ -6,7 +6,7 @@ import { RETIRED_WHATS_NEW_CARD_IDS, WHATS_NEW_CARDS } from "../src/server/whats
 import { releasedCards } from "../src/server/whats-new-release.ts";
 import { freshUiConfigSeed, readUiConfigSeed } from "../src/server/ui-config-seed.ts";
 import { parseReleaseVersion } from "../src/shared/update.ts";
-import { FEATURE_FLAGS, HERDR_DESKTOP_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { COST_DASHBOARD_FLAG_ID, FEATURE_FLAGS, HERDR_DESKTOP_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagsConfig } from "../src/shared/feature-flags.ts";
 import { availableCardCategory, cardEnabled, WhatsNewAckAllSchema, type WhatsNewCard } from "../src/shared/whats-new.ts";
 import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG } from "../src/shared/voice.ts";
@@ -96,6 +96,17 @@ test("the Herdr Desktop announcement waits for its release and opt-in preview", 
   const enabled = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [HERDR_DESKTOP_FLAG_ID]: true } };
   assert.equal(cardEnabled(card, enabled), true);
   assert.equal(availableCardCategory(card, enabled), "setup");
+});
+
+test("the cost dashboard announcement waits for its release and preview, and opens Settings > Cost", () => {
+  const card = WHATS_NEW_CARDS.find(c => c.id === "cost-dashboard-preview");
+  assert.ok(card);
+  assert.ok(!releasedCards(WHATS_NEW_CARDS, "2.8.0").includes(card));
+  assert.ok(releasedCards(WHATS_NEW_CARDS, "2.9.0").includes(card));
+  assert.equal(cardEnabled(card, FEATURE_FLAGS_DEFAULTS), false);
+  const enabled = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [COST_DASHBOARD_FLAG_ID]: true } };
+  assert.equal(cardEnabled(card, enabled), true);
+  assert.equal(availableCardCategory(card, enabled), "cost");
 });
 
 test("skipped-version upgrades to 2.6.1 only release the kept 2.6.0 subset and never retired cards", () => {

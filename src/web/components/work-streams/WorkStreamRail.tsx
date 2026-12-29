@@ -187,7 +187,7 @@ export function WorkStreamRail({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       const focusInsideRail = Boolean(containerRef.current?.contains(document.activeElement));
-      if (!focusInsideRail && document.querySelector('[role="dialog"], .resident-band')) return;
+      if (!focusInsideRail && document.querySelector("[role='dialog'], .resident-band")) return;
       e.preventDefault();
       e.stopPropagation();
       moveFocusOutOfFlyout();

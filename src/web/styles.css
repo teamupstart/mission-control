@@ -34999,10 +34999,10 @@ span.line-run-prov {
   padding: 4px 7px;
 }
 /* Rung 5: tighten the row and tab insets so all seven labels, including Intent, fit with
-   the speaker menu and the 44px work-stream rail at 1160px even with Linux's wider fonts. */
+   the speaker menu and the 44px work-stream rail at 1160px even with Linux's wider fonts,
+   while preserving the 4px minimum band gap between toolbar controls. */
 .detail-tabs[data-rung~="5"] {
   padding-inline: 6px;
-  gap: 4px 2px;
 }
 .detail-tabs[data-rung~="5"] .detail-tab {
   padding-inline: 4px;

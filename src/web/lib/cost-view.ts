@@ -59,6 +59,12 @@ export function costRequests(view: CostView): Record<"overview" | "spending" | "
   };
 }
 
+/** The local day, which every period but a custom one ends on. */
+export function today(): string {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+}
+
 /** Change what the figures cover. The list of pull requests starts again at its first page. */
 export function narrow(view: CostView, change: Partial<CostView>): CostView {
   return { ...view, ...change, offset: 0 };

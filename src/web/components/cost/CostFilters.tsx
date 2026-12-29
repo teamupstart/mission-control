@@ -4,7 +4,7 @@ import {
   COST_DIMENSION_LABELS, COST_FILTERS, COST_PART_LABELS, PR_COST_PARTS, addDays, costValueLabel,
   type CostFilter, type CostPeriod, type CostStatus,
 } from "@shared/cost-query.ts";
-import { hasFilters, narrow, withFilter, type CostView } from "../../lib/cost-view.ts";
+import { hasFilters, narrow, today, withFilter, type CostView } from "../../lib/cost-view.ts";
 import { Icon } from "../Icon.tsx";
 import { Tooltip } from "../Tooltip.tsx";
 
@@ -12,11 +12,6 @@ const PERIODS: { value: CostPeriod; label: string }[] = [
   { value: "7d", label: "Last 7 days" }, { value: "30d", label: "Last 30 days" }, { value: "90d", label: "Last 90 days" },
   { value: "all", label: "All time" }, { value: "custom", label: "Custom" },
 ];
-
-function today(): string {
-  const now = new Date();
-  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
-}
 
 /** What the figures cover: the period, any of nine filters, and which parts a pull request pays for. */
 export function CostFilters({ view, onView, status, streams }: {

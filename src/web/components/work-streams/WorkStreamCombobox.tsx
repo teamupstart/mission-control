@@ -6,6 +6,7 @@ import {
   WORK_STREAM_COLORS,
   WORK_STREAM_NAME_MAX,
   validateWorkStreamName,
+  workStreamColorLabel,
   type WorkStreamColor,
   type WorkStreamSummary,
 } from "@shared/work-stream.ts";
@@ -16,7 +17,10 @@ import {
   WORK_STREAM_PALETTE_OPTIONS,
   WorkStreamDiamond,
   WorkStreamRing,
+  workStreamColorCss,
 } from "./palette.tsx";
+
+const INLINE_SWATCH_COLS = 6;
 
 export interface WorkStreamsPickerContext {
   enabled: boolean;
@@ -484,7 +488,10 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
                 </label>
 
                 <div className="ws-inline-field">
-                  <span className="ws-inline-label">Colour</span>
+                  <div className="ws-inline-field-head">
+                    <span className="ws-inline-label">Colour</span>
+                    <span className="ws-inline-color-name">{workStreamColorLabel(newColor)}</span>
+                  </div>
                   <div
                     className="ws-swatch-row"
                     role="radiogroup"
@@ -504,16 +511,20 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
                             aria-label={opt.name}
                             tabIndex={active ? 0 : -1}
                             className={`ws-swatch-dot${active ? " is-selected" : ""}`}
-                            style={{ backgroundColor: opt.color }}
+                            style={{ backgroundColor: workStreamColorCss(opt.color) }}
                             disabled={saving}
                             onClick={() => setNewColor(opt.color)}
                             onKeyDown={(e) => {
                               const count = WORK_STREAM_PALETTE_OPTIONS.length;
                               let nextIdx = -1;
-                              if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+                              if (e.key === "ArrowRight") {
                                 nextIdx = (idx + 1) % count;
-                              } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+                              } else if (e.key === "ArrowLeft") {
                                 nextIdx = (idx - 1 + count) % count;
+                              } else if (e.key === "ArrowDown") {
+                                nextIdx = (idx + INLINE_SWATCH_COLS) % count;
+                              } else if (e.key === "ArrowUp") {
+                                nextIdx = (idx - INLINE_SWATCH_COLS + count) % count;
                               } else if (e.key === "Home") {
                                 nextIdx = 0;
                               } else if (e.key === "End") {

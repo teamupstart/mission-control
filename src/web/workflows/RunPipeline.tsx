@@ -2,7 +2,7 @@ import { useCallback, useMemo } from "react";
 import { CircleDot, MoreHorizontal } from "lucide-react";
 import type {
   SessionActionWaitReason,
-  WorkflowCheckStatus,
+  WorkflowCheckOutcome,
   WorkflowVersion,
 } from "@shared/workflow.ts";
 import {
@@ -33,7 +33,7 @@ import { Tooltip } from "../components/Tooltip.tsx";
 import {
   carriedStageStatus,
   carriedStatus,
-  checkStatus,
+  checkAttemptStatus,
   newestInheritedSource,
   reviewerStatus,
   sessionActionStatus,
@@ -160,7 +160,7 @@ export function RunPipeline({
    * fallback and older callers keep compiling; a caller that omits it simply loses the
    * distinction rather than asserting the wrong half of it.
   */
-  checkOutcomeFor?: (nodeId: string) => WorkflowCheckStatus | null;
+  checkOutcomeFor?: (nodeId: string) => WorkflowCheckOutcome | null;
   /**
    * Node id -> the earlier round's pass this round carries rather than re-earning.
    *
@@ -397,10 +397,9 @@ export function RunPipeline({
                       member.nodeId ? actionWaitFor?.(member.nodeId) ?? null : null,
                     )
                   : member.kind === "check"
-                    ? checkStatus(
+                    ? checkAttemptStatus(
                         member.nodeId ? statuses[member.nodeId] : undefined,
                         member.nodeId ? checkOutcomeFor?.(member.nodeId) ?? null : null,
-                        false,
                         member.slot ?? null,
                         // The same clock the chip's stopwatch reads, so what the tooltip says
                         // agrees with the number beside it and advances with it.

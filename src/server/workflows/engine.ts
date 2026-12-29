@@ -2370,6 +2370,7 @@ export class WorkflowEngine {
     const serial = automatic ? { context: 0 as const } : this.serialInspector;
     const serialAuthorized = () => !signal.aborted && !shutdown.aborted && !localInspectorDenial(
       liveInspectorGrants(automatic, getInspectorConfig()), this.workflowPolicy(), binding.sessionCwd, binding.sessionRepoRoot);
+    const executionError = node.slot === "coderabbit" ? { codeRabbitExecutionError: true as const } : undefined;
     let result: Awaited<ReturnType<typeof runCheck>>;
     try {
       result = await runCheck({
@@ -2475,7 +2476,7 @@ export class WorkflowEngine {
         this.scheduleHostSuspendedCheckRetry(claimed, run.id, reason);
         return;
       }
-      this.handleInfrastructureFailure(claimed, run.id, reason);
+      this.handleInfrastructureFailure(claimed, run.id, reason, false, executionError);
       return;
     }
     const settledHold = result.kind === "action_required" && result.inspectorCondition === "snapshot";
@@ -2508,14 +2509,14 @@ export class WorkflowEngine {
       return;
     }
     if (result.kind === "action_required") {
-      const park = () => this.handleCheckActionRequired(claimed, run.id, result.reason, result);
+      const park = () => this.handleCheckActionRequired(claimed, run.id, result.reason, { ...result, ...executionError });
       if (automatic && node.slot === "inspector") this.store.transact(park);
       else park();
       return;
     }
     if (result.kind === "infrastructure") {
-      const output = result.review || result.commandTimeoutMs || result.workingSubpath !== undefined
-        ? jsonValue({ ...(result.review && { review: result.review }), artifacts: result.artifacts ?? [],
+      const output = executionError || result.review || result.commandTimeoutMs || result.workingSubpath !== undefined
+        ? jsonValue({ ...executionError, ...(result.review && { review: result.review }), artifacts: result.artifacts ?? [],
           ...(result.commandTimeoutMs && { commandTimeoutMs: result.commandTimeoutMs }),
           ...(result.workingSubpath !== undefined && { workingSubpath: result.workingSubpath }) })
         : undefined;
@@ -2581,6 +2582,7 @@ export class WorkflowEngine {
       attemptId: claimed.id,
       slot: node.slot,
       status: checkOutcome.status,
+      ...(checkOutcome.changesRequested ? { changesRequested: true } : {}),
       exitCode: checkOutcome.exitCode,
       headSha: reviewedCommit(submission.prHeadSha, context.data.evidence),
       outputBytes: Buffer.byteLength(checkOutcome.output),
@@ -3153,7 +3155,8 @@ export class WorkflowEngine {
     }
     if (this.infraAttemptsSpent(attempt) >= MAX_INFRA_ATTEMPTS) {
       this.handleCheckActionRequired(attempt, runId,
-        `${result.reason}. Automatic connection retry limit reached (${MAX_INFRA_ATTEMPTS} attempts). Review remains incomplete. Inspect retained output and retry after connectivity recovers. No additional credits were authorized.`, result);
+        `${result.reason}. Automatic connection retry limit reached (${MAX_INFRA_ATTEMPTS} attempts). Review remains incomplete. Inspect retained output and retry after connectivity recovers. No additional credits were authorized.`,
+        { ...result, codeRabbitExecutionError: true });
       return;
     }
     const now = this.now();
@@ -3161,7 +3164,7 @@ export class WorkflowEngine {
     const delay = 30_000 * 2 ** Math.max(0, this.infraAttemptsSpent(attempt) - 1);
     const retryAt = Math.max(now + delay, result.review.retryAt ?? 0) + Math.floor(Math.random() * delay / 2);
     this.store.finishAttempt(attempt.id, { state: "error", error: result.reason,
-      output: jsonValue({ review: result.review, artifacts: result.artifacts ?? [] }) }, now);
+      output: jsonValue({ codeRabbitExecutionError: true, review: result.review, artifacts: result.artifacts ?? [] }) }, now);
     if (this.blockedByUnresolvedLease(attempt, runId, result.reason)) return;
     this.store.insertAttempt({
       id: randomUUID(), submissionId: attempt.submissionId, nodeId: attempt.nodeId,
@@ -3181,7 +3184,7 @@ export class WorkflowEngine {
     attempt: WorkflowNodeAttempt,
     runId: string,
     reason: string,
-    details?: { inspectorCondition?: string; localInspector?: LocalInspectorReview; setup?: boolean; review?: import("@shared/workflow.ts").CodeRabbitReviewSummary; artifacts?: import("@shared/workflow.ts").WorkflowCommandArtifactDescriptor[] },
+    details?: { inspectorCondition?: string; localInspector?: LocalInspectorReview; setup?: boolean; codeRabbitExecutionError?: true; review?: import("@shared/workflow.ts").CodeRabbitReviewSummary; artifacts?: import("@shared/workflow.ts").WorkflowCommandArtifactDescriptor[] },
   ): void {
     const run = this.store.getRun(runId);
     const submission = this.store.getSubmission(attempt.submissionId);
@@ -3193,6 +3196,7 @@ export class WorkflowEngine {
     this.store.finishAttempt(attempt.id, { state: "error", error: reason, output: details ? jsonValue({
       ...(details.inspectorCondition && { inspectorCondition: details.inspectorCondition }),
       ...(details.setup ? { setup: true } : {}),
+      ...(details.codeRabbitExecutionError ? { codeRabbitExecutionError: true } : {}),
       ...(details.localInspector ? { localInspector: LocalInspectorReviewSchema.parse(details.localInspector) } : {}),
       ...(details.review ? { review: details.review } : {}),
       ...(details.artifacts ? { artifacts: details.artifacts } : {}),

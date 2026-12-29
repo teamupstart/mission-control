@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { tempDir } from "./temp-root.mjs";
-import { CostBreakdownQuerySchema, CostPrsQuerySchema, CostQuerySchema, costQueryInput, costQueryParams, costRange, INSPECTOR_JUDGE, UNKNOWN_JUDGE, type CostBreakdownRow } from "../src/shared/cost-query.ts";
+import { COST_FILTERS, CostBreakdownQuerySchema, CostPrsQuerySchema, CostQuerySchema, costQueryInput, costQueryParams, costRange, INSPECTOR_JUDGE, UNKNOWN_JUDGE, type CostBreakdownRow, type CostFilter } from "../src/shared/cost-query.ts";
 
 const home = tempDir("mission-cost-query-");
 process.env.MISSION_HOME = home;
@@ -137,19 +137,32 @@ test("leaving out estimates drops guessed owners, and guessed effort only where 
   assert.deepEqual(costs(breakdown({ by: ["effort"], parts: ["coding"], exact: true }).rows), { "": 10, high: 4 });
 });
 
+/** What the headline's 21 is made of, by each dimension. */
+const BY_FILTER: Record<CostFilter, Record<string, number | null>> = {
+  provider: { codex: 10, claude: 11 },
+  model: { "gpt-5.6-sol": 10, "claude-opus-5-6": 10, "claude-haiku-5-5": 1, mystery: null },
+  effort: { "": 15, high: 6 },
+  judge: { "": 17.5, [INSPECTOR_JUDGE]: 2, skeptic: 1.5 },
+  workflow: { "": 19.5, ship: 1.5 },
+  workStream: { "": 13, checkout: 8 },
+  repository: { "acme/widgets": 21 },
+  taskType: { ship: 20, scout: 1 },
+  size: { high: 12, low: 8, documentation: 1 },
+};
+
+test("each of the nine filters leaves exactly the cost its breakdown row shows", () => {
+  assert.deepEqual(Object.keys(BY_FILTER).sort(), [...COST_FILTERS].sort());
+  for (const [filter, values] of Object.entries(BY_FILTER)) {
+    for (const [value, usd] of Object.entries(values)) {
+      const { cost } = overview({ filters: { [filter]: [value] } });
+      if (usd === null) assert.equal(cost.usd, null, `${filter} ${value}`);
+      else near(cost.usd, usd);
+    }
+  }
+});
+
 test("every dimension adds up to the headline", () => {
-  const expected: Record<string, Record<string, number | null>> = {
-    provider: { codex: 10, claude: 11 },
-    model: { "gpt-5.6-sol": 10, "claude-opus-5-6": 10, "claude-haiku-5-5": 1, mystery: null },
-    effort: { "": 15, high: 6 },
-    judge: { "": 17.5, [INSPECTOR_JUDGE]: 2, skeptic: 1.5 },
-    workflow: { "": 19.5, ship: 1.5 },
-    workStream: { "": 13, checkout: 8 },
-    repository: { "acme/widgets": 21 },
-    taskType: { ship: 20, scout: 1 },
-    size: { high: 12, low: 8, documentation: 1 },
-    part: { coding: 16, reviews: 3.5, foreman: 1.5 },
-  };
+  const expected = { ...BY_FILTER, part: { coding: 16, reviews: 3.5, foreman: 1.5 } };
   for (const [dimension, values] of Object.entries(expected)) {
     const { rows, total, other } = breakdown({ by: [dimension] });
     assert.deepEqual(costs(rows), values, dimension);

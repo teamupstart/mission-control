@@ -1,6 +1,6 @@
 # Automated cleanup of Settings > Storage "Everything else"
 
-**Status:** Proposed plan revision 4 (Grill Round 1 decisions incorporated; post-revision-1 legacy-drain approval gate and pagination submitted for operator re-approval)  
+**Status:** Proposed plan revision 5 (Grill Round 1 decisions incorporated; post-revision-1 legacy-drain approval gate and pagination submitted for operator re-approval; Phase 4 schema and copy reconciled)  
 **Scope:** Small, fast-shipping cleanup fix covering `worktree-ignored-evidence`, stuck `workflow-repositories` snapshots after macOS reboots, and Settings > Storage visibility. Plan only; no files in `~/.mission-control` are modified by planning.
 
 ---
@@ -47,9 +47,9 @@ Every open design choice was settled with the operator before drafting this plan
 | 5 | **Scope of macOS reboot `st_dev` fix in `workflow-repositories`** | Fix **all TypeScript-layer persisted device checks** in `src/server/workflows/repository-artifact/` using same-volume check (`dir.dev === parent.dev`) + persistent `inode` + manifest digest proof on `st_dev` change | Unblocks all 35 stuck snapshots and protects future post-reboot removals and crash-recovery replays without risking native C++ ABI/format changes in `native/state-lock/`. |
 | 6 | **Settings > Storage "Everything else" breakdown UI** | **Expandable disclosure** under the `Everything else` row showing up to the **top 10 entries** (name, allocated size, share) | Keeps the Overview table compact while making any large uncategorized folder immediately inspectable in one click, with zero extra disk walk. |
 
-### Post-revision-1 additions (submitted for operator re-approval in revision 4)
+### Post-revision-1 additions (approved in revision 4, retained in revision 5)
 
-These additions were **not** part of Grill Round 1 or the approved revision 1 root plan. They were added after completion review flagged a cross-phase upgrade gap between Phase 2, Phase 3, and Phase 4 and a 50-item truncation cap, and are submitted here for explicit operator re-approval:
+These additions were **not** part of Grill Round 1 or the approved revision 1 root plan. They were added after completion review flagged a cross-phase upgrade gap between Phase 2, Phase 3, and Phase 4 and a 50-item truncation cap, and were submitted for explicit operator re-approval:
 
 1. **Code-enforced legacy-drain approval gate:** Persisted `legacyEvidenceDrain` acknowledgement in `SweepStateSchema`, a new `POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence` endpoint (bound to `listingFingerprint`, returning `409` on drift), and an **Approve legacy drain** button in Phase 4 (`AutomaticCleanupSettings.tsx` and `worktrees/CleanupTab.tsx`). Because `worktree-evidence-cleanup` is shared across Phases 2-4 and `automaticCleanup.mode` defaults to `"on"`, this prevents an operator who enables the flag after Phase 2 to stop inflow from losing ~50 overdue legacy copies on the first Phase 3 sweep before Phase 4's listing UI ships.
 2. **Full pagination across 52+ due copies:** A new paginated `GET /api/worktrees/automatic-cleanup/ignored-evidence?offset=&limit=` endpoint (`IGNORED_EVIDENCE_PAGE_SIZE = 50`, matching `worktree-holding`) and a **Show more** control in Phase 4 so all 52+ legacy copies are inspectable without truncation.
@@ -172,7 +172,7 @@ No second sweeper is added. `WorktreeSweep` (`src/server/worktrees/automatic-cle
 ### 4.4 Settings > Storage visibility, ledger compatibility, and older clients
 
 - **Category changes (gated on `worktree-evidence-cleanup`):**
-  1. **New category `removed-worktrees` ("Removed worktrees"):** owns `["worktree-ignored-evidence", "worktree-holding"]`. Description: *"Ignored files and restorable checkouts held after worktree removal"*. Limit column: shows the configured hold period (`Keep ${holdDays} days` when automatic cleanup is on, or `Automatic cleanup off`). Reclaimable column: shows held/evidence count and next purge time (e.g., `Next purge in 2 days` or `50 due in Dry run`). **Open** button navigates to Settings > Worktrees > Automatic cleanup (`onNavigate("worktrees", "worktrees/automatic-cleanup")`).
+  1. **New category `removed-worktrees` ("Removed worktrees"):** owns `["worktree-ignored-evidence", "worktree-holding"]`. Description: *"Ignored files and restorable checkouts held after worktree removal"*. Limit column: shows the configured hold period (`Keep ${holdDays} days` when `automaticCleanupMode` is `"on"` or `"dry-run"`, or `Automatic cleanup off` when `"off"` or `"disabled"`). Reclaimable column: shows held/evidence count and next purge time (e.g., `Next purge in 2 days` or `50 due in Dry run`). **Open** button navigates to Settings > Worktrees > Automatic cleanup (`onNavigate("worktrees", "worktrees/automatic-cleanup")`).
   2. **`evidence` ("Workflow evidence and output"):** adds `"workflow-repositories"` alongside `"workflow-evidence"` and `"workflow-command-output"`.
   3. **`other` ("Everything else"):** retains everything no other category names. Under the `Everything else` table row, renders an expandable disclosure button (e.g., `Show largest entries`) that expands inline to list up to the **top 10 entries** (entry key, allocated size, share of total), sorted largest first. After moving `worktree-ignored-evidence`, `worktree-holding`, and `workflow-repositories` out, `Everything else` drops from **118.6 GiB** to ~**2.8 GiB** (`manual-worktree-backups` 1.19 GiB, `voice` 0.67 GiB, `residents` 0.55 GiB, `worktree-cleanup-recovery` 0.21 GiB, `daemon.log` 0.06 GiB, `plans` 0.06 GiB, etc.).
 - **Zero extra disk walk for `otherEntries`:**
@@ -236,7 +236,7 @@ Every phase runs focused `node --test --import ./test/setup-state.mjs --import t
    - Unit tests (`test/storage-ledger.test.ts`, `test/storage-usage.test.ts`): ledger folding with flag OFF (8 categories) vs ON (9 categories: `removed-worktrees`, `workflow-repositories` under `evidence`, top-10 `otherEntries`); upgrading from an old 8-category `storage_retained_walk`; rollback compatibility verifying serialized `storage_retained_walk` still parses cleanly under the legacy 8-category schema.
    - Playwright E2E (`e2e/specs/storage.spec.ts`, `e2e/specs/automatic-worktree-cleanup.spec.ts`):
      - Toggle `worktree-evidence-cleanup` live in Settings > Feature flags (verify Settings > Storage updates without reload and across a second window).
-     - Verify `Removed worktrees` row displays combined `worktree-ignored-evidence` + `worktree-holding` size, hold period, next purge time, and **Open** navigates to Settings > Worktrees > Automatic cleanup.
+     - Verify `Removed worktrees` row displays combined `worktree-ignored-evidence` + `worktree-holding` size, hold period (`Keep ${holdDays} days`), next purge time, and **Open** navigates to Settings > Worktrees > Automatic cleanup.
      - Verify `Workflow evidence and output` includes `workflow-repositories`.
      - Verify `Everything else` disclosure expands to show the top 10 entries largest-first and collapses cleanly.
      - Verify Automatic cleanup with 52 overdue legacy copies in `on` mode deletes zero before approval, **Show more** loads entries 51-52, and approving legacy drain clears eligible copies while keeping a companion `worktree-holding` copy protected.

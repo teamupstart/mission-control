@@ -1,6 +1,6 @@
 # Phased Implementation Plan: Automated cleanup of Settings > Storage "Everything else"
 
-**Source plan:** [plan.md](plan.md) (root plan, `storage-everything-else-cleanup`, revision 4, submitted for operator re-approval)  
+**Source plan:** [plan.md](plan.md) (root plan, `storage-everything-else-cleanup`, revision 5)  
 **Repository:** `mission-control` (all four phases target this single repository)
 
 ---
@@ -15,11 +15,11 @@ All six design decisions from Grill Round 1 and the root plan review approval ar
 4. **Feature flag rollout:** Snapshot reboot fix ships **unconditionally** (bugfix); **one shared `preview` flag** (`worktree-evidence-cleanup`) gates both ignored-evidence cleanup and the Storage Overview category/breakdown changes.
 5. **macOS reboot `st_dev` fix scope:** Fix all TypeScript-layer persisted device checks in `src/server/workflows/repository-artifact/` using live same-volume verification (`dir.dev === parent.dev`) + persistent `st_ino` + verified `manifest.json` SHA-256 digest when `st_dev` changed (leaving `native/state-lock/` C++ unchanged).
 6. **Settings > Storage "Everything else" UI:** Expandable disclosure under the `Everything else` row listing up to the top 10 entries (name, allocated size, share).
-7. **Follow-up approval:** Operator approved revision 1 and selected **Create phased implementation plan** (review `7d239dcc-41b4-4dd1-bc74-6cc12f23c005`). Revision 4 submits the complete phased bundle and the post-revision-1 additions below for operator re-approval.
+7. **Follow-up approval:** Operator approved revision 1 and selected **Create phased implementation plan** (review `7d239dcc-41b4-4dd1-bc74-6cc12f23c005`), and re-approved the phased bundle with the post-revision-1 additions below (review `aacf0a9c-466e-43ac-9713-67d93dfcd1e1`). Revision 5 reconciles the Phase 4 `removedWorktrees` schema and limit-column copy from Plan Validation review.
 
-### Post-revision-1 safety additions (not part of Grill Round 1; submitted for re-approval in revision 4)
+### Post-revision-1 safety additions (not part of Grill Round 1; approved on re-approval)
 
-The following additions were introduced after revision 1 during completion-review repair (not selected in Grill Round 1) and are subject to operator re-approval of revision 4:
+The following additions were introduced after revision 1 during completion-review repair (not selected in Grill Round 1) and approved on re-approval:
 
 - **Persisted legacy-drain acknowledgement gate:** `SweepStateSchema.legacyEvidenceDrain`, `POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence` (`409` on fingerprint drift), and the **Approve legacy drain** control in Phase 4 (`AutomaticCleanupSettings.tsx` and `worktrees/CleanupTab.tsx`), so legacy copies stay report-only in Phase 3 even when both flags are ON and `mode === "on"` until reviewed and confirmed in Phase 4.
 - **Paginated dry-run listing:** `GET /api/worktrees/automatic-cleanup/ignored-evidence?offset=&limit=` (`IGNORED_EVIDENCE_PAGE_SIZE = 50`) and **Show more** in Phase 4 so all 52+ legacy copies are reachable instead of capped at 50.

@@ -12,7 +12,7 @@
 
 Makes every GiB of `Everything else` visible in **Settings > Storage > Overview** and surfaces the complete paginated dry-run listing and explicit legacy-drain approval control for `worktree-ignored-evidence` copies in **Settings > Worktrees > Automatic cleanup** (both classic and split views), all live-gated on the shared `worktree-evidence-cleanup` preview flag without breaking saved storage ledgers, retained walks, or older clients.
 
-- New **Removed worktrees** category (`worktree-ignored-evidence` + `worktree-holding`) with hold period, next purge time, and an **Open** button jumping to Settings > Worktrees > Automatic cleanup.
+- New **Removed worktrees** category (`worktree-ignored-evidence` + `worktree-holding`) with hold period (`Keep ${holdDays} days` or `Automatic cleanup off`), next purge time, and an **Open** button jumping to Settings > Worktrees > Automatic cleanup.
 - `workflow-repositories` moved into **Workflow evidence and output**.
 - Inline expandable disclosure (`Show largest entries`) under **Everything else** showing up to the top 10 entries (name, allocated size, share) with zero extra disk walk.
 - Complete paginated dry-run listing (**Show more** loading 50 at a time across all 52+ copies) and explicit **Approve legacy drain** action bound to `listingFingerprint` in both `AutomaticCleanupSettings.tsx` and `worktrees/CleanupTab.tsx`.
@@ -32,14 +32,14 @@ Makes every GiB of `Everything else` visible in **Settings > Storage > Overview*
 ### In scope
 - Shared storage schema & categories (`src/shared/storage-health.ts`):
   - Add `"removed-worktrees"` category metadata and support flag-aware active category sets (8 legacy categories when `worktree-evidence-cleanup` is OFF; 9 categories with `workflow-repositories` under `evidence` when ON).
-  - Add optional `otherEntries?: Array<{ key: string; bytes: number }>` (max 10) and optional `removedWorktrees?: { holdDays: number; nextPurgeAt: number | null; heldCount: number; evidenceCount: number; automaticCleanupMode: AutomaticCleanupMode | "disabled" }` to `StorageUsageSchema` / `StorageHealthSchema`.
+  - Add optional `otherEntries?: Array<{ key: string; bytes: number }>` (max 10) on `StorageUsageSchema` and optional `removedWorktrees?: { holdDays: number; nextPurgeAt: number | null; heldCount: number; evidenceCount: number; automaticCleanupMode: AutomaticCleanupMode | "disabled" }` on `StorageHealthSchema`.
 - Daemon storage pipeline (`src/server/storage-ledger.ts`, `src/server/storage-usage.ts`, `src/server/storage-ledger-store.ts`, `src/server/retained-storage-walk.ts`, `src/server/storage-health.ts`, `src/server/index.ts`):
   - Compute `categories` and top-10 `otherEntries` dynamically from the live `worktree-evidence-cleanup` flag in both ledger mode (`StorageLedger.fold`) and walk-only mode (`measuredSizes`) with zero extra disk walk.
   - Subscribe `onFeatureFlagsChanged` in `src/server/index.ts` so toggling `worktree-evidence-cleanup` immediately refolds and publishes `storage_health`.
   - Guarantee upgrade AND rollback safety for `storage_retained_walk` (re-fold from `retainedUnitBytes` in memory when flag is ON; serialize persisted `storage_retained_walk.categories` in the legacy 8-category shape while in `preview` stage so an older daemon binary never fails `savedMeasurement.parse()` on rollback).
-  - Wire `removedWorktrees` summary from `WorktreeSweep` + `WorktreeHolding` into `StorageHealthService`.
+  - Wire `removedWorktrees` summary (`{ holdDays, nextPurgeAt, heldCount, evidenceCount, automaticCleanupMode }`, setting `automaticCleanupMode` to `"disabled"` when `automatic-worktree-cleanup` is OFF or to the live `AutomaticCleanupMode` `"on" | "dry-run" | "off"` when ON) from `WorktreeSweep` + `WorktreeHolding` into `StorageHealthService`.
 - Dashboard API & UI (`src/web/lib/api.ts`, `src/web/components/StorageSettingsPanel.tsx`, `src/web/styles.css`, `src/web/components/AutomaticCleanupSettings.tsx`, `src/web/components/worktrees/CleanupTab.tsx`):
-  - Render `Removed worktrees` row with swatch `.storage-seg-removed-worktrees`, hold period, next purge time, and **Open** button (`onNavigate("worktrees", "worktrees/automatic-cleanup")`).
+  - Render `Removed worktrees` row with swatch `.storage-seg-removed-worktrees`, limit text (`Keep ${holdDays} days` when `automaticCleanupMode` is `"on"` or `"dry-run"`, or `Automatic cleanup off` when `"off"` or `"disabled"`), next purge / dry-run due count, and **Open** button (`onNavigate("worktrees", "worktrees/automatic-cleanup")`).
   - Render `workflow-repositories` in `Workflow evidence and output`'s roots caption.
   - Render an accessible expandable disclosure (`Show largest entries` / `Hide largest entries`, using standard semantic `<button aria-expanded>` and no `data-testid`) beneath the `Everything else` row listing up to the top 10 entries (name, size, share).
   - Add API client helpers for `GET /api/worktrees/automatic-cleanup/ignored-evidence?offset=&limit=` and `POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence`.
@@ -78,7 +78,7 @@ Makes every GiB of `Everything else` visible in **Settings > Storage > Overview*
      - When `expanded === true`: returns the 9 categories, inserting `{ id: "removed-worktrees", label: "Removed worktrees", roots: ["worktree-ignored-evidence", "worktree-holding"], description: "Ignored files and restorable checkouts held after worktree removal", policy: "Automatic cleanup hold", cleanup: null }` and adding `"workflow-repositories"` to `evidence.roots`.
    - Include `"removed-worktrees"` in `STORAGE_CATEGORY_IDS` (and export `LEGACY_STORAGE_CATEGORY_IDS` for retained-walk serialization compatibility).
    - Add `STORAGE_OTHER_ENTRIES_LIMIT = 10`, `StorageOtherEntrySchema = z.object({ key: z.string(), bytes: byteCount })`, and optional `otherEntries: z.array(StorageOtherEntrySchema).max(STORAGE_OTHER_ENTRIES_LIMIT).optional()` to `StorageUsageSchema`.
-   - Add optional `removedWorktrees` summary schema (`{ holdDays: number; nextPurgeAt: number | null; heldCount: number; evidenceCount: number; active: boolean }`) on `StorageHealthSchema`.
+   - Add optional `removedWorktrees` summary schema (`{ holdDays: number; nextPurgeAt: number | null; heldCount: number; evidenceCount: number; automaticCleanupMode: AutomaticCleanupMode | "disabled" }`) on `StorageHealthSchema`.
 
 2. **Update daemon storage folding and compatibility (`storage-ledger.ts`, `storage-usage.ts`, `storage-ledger-store.ts`, `retained-storage-walk.ts`, `storage-health.ts`, `index.ts`):**
    - `categoryOf(key, expanded = false)` and `StorageLedger.fold(measuredAt, durationMs, partial, { expanded })`:
@@ -91,14 +91,14 @@ Makes every GiB of `Everything else` visible in **Settings > Storage > Overview*
    - `storage-ledger-store.ts` & `retained-storage-walk.ts`:
      - `saveRetainedWalk`: while `worktree-evidence-cleanup` is a `preview` flag, normalize persisted `categories` to the 8 legacy category IDs (folding `removed-worktrees` into `other` and `workflow-repositories` into `other` in the persisted JSON while retaining exact unit bytes in `retainedUnitBytes`), so rolling back to an older daemon never fails `savedMeasurement.parse()`.
      - `readRetainedWalk` / `RetainedStorageWalk`: when `expanded` is true, re-derive the 9-category view and `otherEntries` from `retainedUnitBytes` in memory (gracefully defaulting missing categories to 0 for older snapshots without `retainedUnitBytes`).
-   - `StorageHealthService`: wire optional `removedWorktrees` provider from `WorktreeSweep` + `WorktreeHolding` when `worktree-evidence-cleanup` is ON.
+   - `StorageHealthService`: wire optional `removedWorktrees` provider from `WorktreeSweep` + `WorktreeHolding` when `worktree-evidence-cleanup` is ON, populating `{ holdDays, nextPurgeAt, heldCount, evidenceCount, automaticCleanupMode }` (where `automaticCleanupMode` is `"disabled"` if `automatic-worktree-cleanup` is OFF, or the live `"on" | "dry-run" | "off"` mode when ON).
 
 3. **Update Settings > Storage UI (`src/web/components/StorageSettingsPanel.tsx` and `src/web/styles.css`):**
    - Read `const expandedStorage = useFeatureFlag(WORKTREE_EVIDENCE_CLEANUP_FLAG_ID);` and render `storageCategoriesFor(expandedStorage)`.
    - Add `.storage-seg-removed-worktrees` color token in `src/web/styles.css` (distinct from existing 8 category colors, accessible in light and dark themes).
    - For the `removed-worktrees` row:
-     - Limit column: `Hold ${holdDays} days` (or `Automatic cleanup off` when disabled/off).
-     - Reclaimable column: show held + evidence count and next purge time (`untilTime(nextPurgeAt, now)` or `None scheduled`).
+     - Limit column: `Keep ${holdDays} days` when `automaticCleanupMode` is `"on"` or `"dry-run"`, or `Automatic cleanup off` when `automaticCleanupMode` is `"off"` or `"disabled"`.
+     - Reclaimable column: show held + evidence count and next purge time (`untilTime(nextPurgeAt, now)`, dry-run due count when `automaticCleanupMode === "dry-run"`, or `None scheduled`).
      - Open button: `Open` (`aria-label="Open Removed worktrees"`), calling `onNavigate("worktrees", "worktrees/automatic-cleanup")`.
    - For the `other` (`Everything else`) row when `expandedStorage` is ON and `usage.otherEntries?.length`:
      - Add an inline toggle button (`Show largest entries` / `Hide largest entries`, `aria-expanded={showOtherEntries}`).
@@ -135,10 +135,11 @@ Makes every GiB of `Everything else` visible in **Settings > Storage > Overview*
 1. **Unit & static rendering tests:**
    - `test/storage-ledger.test.ts`: folding with `expanded: false` (8 categories, no `otherEntries`) vs `expanded: true` (`removed-worktrees` combines `worktree-ignored-evidence` + `worktree-holding`, `workflow-repositories` under `evidence`, `otherEntries` capped at 10 sorted largest-first).
    - `test/storage-usage.test.ts`: live toggling `worktree-evidence-cleanup` refolds without a new disk walk; upgrade from legacy 8-category `storage_retained_walk`; rollback check asserting serialized `storage_retained_walk.categories` parses cleanly under `LEGACY_STORAGE_CATEGORY_IDS`.
-   - `test/storage-settings-panel.test.ts`: static markup checks (`renderToStaticMarkup`) for flag OFF vs ON, `Removed worktrees` row, and `Everything else` disclosure.
+   - `test/storage-health.test.ts`: verify `removedWorktrees` emits `{ holdDays, nextPurgeAt, heldCount, evidenceCount, automaticCleanupMode }` across `"on"`, `"dry-run"`, `"off"`, and `"disabled"`.
+   - `test/storage-settings-panel.test.ts`: static markup checks (`renderToStaticMarkup`) for flag OFF vs ON, `Removed worktrees` row (`Keep ${holdDays} days` for `"on"`/`"dry-run"` and `Automatic cleanup off` for `"off"`/`"disabled"`), and `Everything else` disclosure.
 2. **Playwright E2E tests (`e2e/specs/storage.spec.ts` and `e2e/specs/automatic-worktree-cleanup.spec.ts`):**
    - Live toggle of `worktree-evidence-cleanup` in **Settings > Feature flags** updates **Settings > Storage** in place and syncs to a second open window without reloading (per `docs/feature-flags.md`).
-   - With flag ON: `Removed worktrees` row shows combined size, hold period, next purge, and **Open** navigates to Settings > Worktrees > Automatic cleanup; `Workflow evidence and output` includes `workflow-repositories`; clicking **Show largest entries** under `Everything else` reveals the top 10 entries in descending size order and collapses cleanly.
+   - With flag ON: `Removed worktrees` row shows combined size, `Keep ${holdDays} days`, next purge, and **Open** navigates to Settings > Worktrees > Automatic cleanup; `Workflow evidence and output` includes `workflow-repositories`; clicking **Show largest entries** under `Everything else` reveals the top 10 entries in descending size order and collapses cleanly.
    - In **Settings > Worktrees > Automatic cleanup** (seeded with **52** overdue legacy `worktree-ignored-evidence` copies plus a restorable `worktree-holding` companion, with `mode === "on"` and both flags ON): verify **zero** legacy copies are deleted before approval, **Show more** loads items 51-52 so all 52 are visible, clicking **Approve legacy drain** and running the sweep drains eligible copies while keeping the companion `worktree-holding` copy protected.
    - Select strictly by accessible role/label/text (zero `data-testid` / `getByTestId`); use faked fixtures only (zero model tokens).
 
@@ -179,5 +180,6 @@ After Phase 4 merges and the operator reviews the complete paginated dry-run lis
 
 ## 10. Cross-phase audit record
 
-- **Reconciliation from completion review (added after revision 1; submitted for operator re-approval in revision 4):** Consumes Phase 3's paginated `GET /api/worktrees/automatic-cleanup/ignored-evidence` (**Show more** across all 52+ entries) and explicit `POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence` (`409` stale-list handling) in both `AutomaticCleanupSettings.tsx` and `worktrees/CleanupTab.tsx`, with Playwright E2E verifying 52-copy pagination and zero pre-approval legacy deletion in `On` mode.
+- **Reconciliation from Plan Validation repair (revision 5):** Unified `removedWorktrees` on `StorageHealthSchema` to `{ holdDays, nextPurgeAt, heldCount, evidenceCount, automaticCleanupMode: AutomaticCleanupMode | "disabled" }` across Scope, steps 1-3, and tests, and aligned the Removed worktrees limit-column copy to `Keep ${holdDays} days` (matching `plan.md` Section 4.4).
+- **Reconciliation from completion review (added after revision 1; approved on re-approval):** Consumes Phase 3's paginated `GET /api/worktrees/automatic-cleanup/ignored-evidence` (**Show more** across all 52+ entries) and explicit `POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence` (`409` stale-list handling) in both `AutomaticCleanupSettings.tsx` and `worktrees/CleanupTab.tsx`, with Playwright E2E verifying 52-copy pagination and zero pre-approval legacy deletion in `On` mode.
 - **Whole-set audit:** All 6 Grill Round 1 decisions, the post-revision-1 legacy-drain approval gate and pagination additions, all required test scenarios, feature-flag rules, doc-link checks, and Claude Opus 5.5+ UI assignment are owned by exactly one phase with clean merge boundaries.

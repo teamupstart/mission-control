@@ -88,6 +88,7 @@ import type { KindWorkflowDefaults } from "@shared/task.ts";
 import type { DatabaseBackupsSaveRequest } from "@shared/database-backups.ts";
 import type { IdleCachePlan, StorageView } from "@shared/storage-health.ts";
 import type { StorageLimitsConfigPatch } from "@shared/storage-limits.ts";
+import type { CostDashboardConfigPatch } from "@shared/cost-dashboard.ts";
 import type { ReviewSnoozeDelayId, ReviewSnoozeMeanwhile } from "@shared/review-snooze.ts";
 import type {
   AgentType,
@@ -690,6 +691,24 @@ export const fetchUiConfig = (signal?: AbortSignal) => fetchJsonWithSignal<UiCon
  * another checkout) and a panel showing only the intent would be confidently wrong.
  */
 export const fetchCostConfig = () => fetchJson<CostTelemetryStatus>("/api/cost/config");
+
+const UNANSWERED = "The daemon did not answer in time.";
+/** Far longer than any cost read takes, so only a daemon that has stopped answering reaches it. */
+const COST_READ_REQUEST_MS = 30_000;
+
+/** One of the cost dashboard's reads, with the reason when it fails so the page can say it beside Retry. */
+export async function fetchCostRead<T>(path: string, signal: AbortSignal): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
+  const deadline = AbortSignal.timeout(COST_READ_REQUEST_MS);
+  try {
+    const res = await actionFetch(path, { signal: AbortSignal.any([signal, deadline]) });
+    const body = await res.json().catch(() => null) as (T & { error?: string }) | null;
+    if (res.ok && body !== null) return { ok: true, value: body };
+    if (deadline.aborted) return { ok: false, error: UNANSWERED };
+    return { ok: false, error: body?.error ?? `HTTP ${res.status}` };
+  } catch (error) {
+    return { ok: false, error: deadline.aborted ? UNANSWERED : error instanceof Error ? error.message : String(error) };
+  }
+}
 export const fetchInspectorConfig = () => fetchJson<InspectorConfig>("/api/inspector/config");
 /**
  * The adoption ledger, in one of its two readings.
@@ -2004,6 +2023,9 @@ const UNSTARTED_WORKFLOW_REQUEST_MS = 30_000;
 const put = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal; headers?: Record<string, string> }) =>
   request<T>("PUT", path, body, options);
 const patch = (path: string, body?: unknown) => request("PATCH", path, body);
+
+/** How long saving the cost dashboard's sizes may take before its form can be used again. */
+const COST_SETTINGS_REQUEST_MS = 15_000;
 const del = (path: string) => request("DELETE", path);
 
 /** How long a batch mark-read may wait for the daemon (`markVoiceRepliesReadBatch`). */
@@ -4007,6 +4029,11 @@ export const api = {
   answerNamePrompt: (answer: NamePromptAnswer, signal: AbortSignal) =>
     put<ActionResult & Partial<UiConfigView>>("/api/ui/name-prompt", answer, { signal }),
   setCostConfig: (cfg: CostConfigPatch) => put(`/api/cost/config`, cfg),
+  setCostDashboardConfig: async (patch: CostDashboardConfigPatch): Promise<ActionResult> => {
+    const deadline = AbortSignal.timeout(COST_SETTINGS_REQUEST_MS);
+    const result = await put(`/api/cost/dashboard`, patch, { signal: deadline });
+    return !result.ok && deadline.aborted ? { ok: false, error: UNANSWERED } : result;
+  },
 
   acknowledgeWhatsNew: (id: string) =>
     post<ActionResult & Partial<WhatsNewAcknowledgment>>(`/api/whats-new/${encodeURIComponent(id)}/ack`,

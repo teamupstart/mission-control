@@ -135,6 +135,13 @@
      sections and board columns, none of which should reorder by spend. */
   --cost: var(--purple);
 
+  /* What a pull request's cost is made of, in the order the parts are stacked. Checked for
+     colour-blind separation as a set, so change them together. The light skins restate them. */
+  --cost-coding: #338ced;
+  --cost-reviews: #e76624;
+  --cost-foreman: #00a888;
+  --cost-planning: #d28e05;
+
   /* The resident marker palette, one token per `RESIDENT_MARKER_COLORS` id in
      `@shared/residents.ts` (append-only, and so is this list). A resident's border glow and
      label chip read `--resident`, set inline to one of these, so a profile can only ever
@@ -4438,6 +4445,9 @@ body {
    is no room below, clamped to the top of the window - which is the bar. Its rows are the
    only way to set or clear a backlog filter. */
 .is-desktop .bl-filter-pop,
+/* The cost dashboard's filter menus. Each opens under its button and scrolls with the page,
+   which can carry it up to the bar. */
+.is-desktop .cost-filter-menu,
 /* Foreman's recommendation sidecar. It is offset by `--topbar-h`, so today it starts below
    the bar - which is exactly the "the layout keeps it out of the rectangle" assumption the
    entries above were each added after it failed. It is a scrollable panel whose only control
@@ -54844,4 +54854,223 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 }
 .workflow-fold li {
   margin: 6px 0 0 18px;
+}
+
+/* ---- Settings > Cost, with the cost dashboard on ----
+   Figures lead and controls sit back: one hero number, one chart with colour in it, and tables
+   that all share a grid. Colour names a part of a pull request's cost and nothing else. */
+.cost-tabpanel > .settings-section { max-width: 900px; }
+.cost-tabpanel > .settings-section + .settings-section { margin-top: 26px; }
+/* `relative` holds the hidden text of its figures. Without it they hang from the document, which could then scroll. */
+.cost-dashboard {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 32px;
+  max-width: 1120px;
+}
+.cost-dashboard .settings-hint { margin: 0; max-width: 78ch; }
+.cost-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
+.cost-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-height: 28px;
+}
+.cost-section-head h3,
+.cost-nothing h3 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -0.015em; }
+.cost-section-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; transition: opacity 0.14s ease; }
+.cost-section-body.is-stale { opacity: 0.55; }
+.cost-loading,
+.cost-empty { margin: 0; padding: 14px 0; font-size: 12.5px; color: var(--muted); }
+div.cost-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.cost-empty p { margin: 0; }
+.cost-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  font-size: 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border));
+  border-radius: var(--radius-md);
+}
+.cost-nothing { display: grid; justify-items: start; gap: 10px; padding: 8px 0; font-size: 12.5px; }
+.cost-nothing p { margin: 0; max-width: 64ch; color: var(--muted); }
+.cost-progress { display: grid; gap: 7px; margin: 0; font-size: 12px; color: var(--muted); }
+.cost-progress progress { width: 100%; max-width: 420px; height: 6px; accent-color: var(--working); }
+.cost-note { font-size: 11.5px; color: var(--dim); }
+.cost-money { white-space: nowrap; }
+
+.cost-filters { display: grid; gap: 10px; }
+.cost-filter-row,
+.cost-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.cost-filter-row { gap: 8px 6px; }
+.cost-field { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); }
+.cost-filter-row .cost-field { margin-right: 6px; }
+.cost-choice { margin: 0; padding: 0; border: 0; min-width: 0; }
+.cost-parts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin: 0 14px 0 0;
+  padding: 0;
+  border: 0;
+  font-size: 12px;
+}
+.cost-parts legend { float: left; padding: 0; color: var(--muted); }
+.cost-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
+.cost-check input { flex: none; margin: 0; accent-color: var(--working); }
+.cost-filter { position: relative; }
+.cost-filter-button { display: inline-flex; align-items: center; gap: 5px; max-width: 240px; min-height: 28px; color: var(--muted); }
+.cost-filter-button.is-on { color: var(--fg); border-color: var(--working); }
+.cost-filter-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cost-filter-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  display: grid;
+  gap: 6px;
+  width: max-content;
+  min-width: 180px;
+  max-width: min(320px, 80vw);
+  padding: 8px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--elevation-floating);
+}
+.cost-filter-values { display: grid; max-height: 260px; overflow-y: auto; }
+.cost-filter-values .cost-check { padding: 5px 6px; border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.cost-filter-values .cost-check:hover { background: var(--surface-hover); }
+
+.cost-headline { display: grid; grid-template-columns: minmax(230px, 280px) minmax(0, 1fr); gap: 20px 40px; align-items: start; }
+.cost-hero { display: grid; gap: 14px; }
+.cost-hero > p { margin: 0; }
+.cost-hero-figure { font-size: 56px; font-weight: 600; line-height: 1; letter-spacing: -0.035em; }
+.cost-hero > .cost-hero-label { margin-top: -6px; font-size: 12.5px; color: var(--muted); }
+.cost-facts,
+.cost-part-list { display: grid; gap: 5px; margin: 0; font-size: 12px; }
+.cost-part-list { padding-top: 12px; border-top: 1px solid var(--border-soft); }
+.cost-facts > div,
+.cost-part-list > div { display: flex; justify-content: space-between; gap: 12px; }
+.cost-facts dt,
+.cost-part-list dt { color: var(--muted); }
+.cost-facts dd,
+.cost-part-list dd { margin: 0; font-variant-numeric: tabular-nums; }
+.cost-empty + .cost-facts { max-width: 280px; }
+
+.cost-trend { margin: 0; min-width: 0; }
+.cost-trend figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.cost-trend figcaption .btn { margin-left: auto; }
+.cost-trend figcaption .btn[aria-pressed="true"] { color: var(--fg); background: var(--surface-active); }
+/* The chart is drawn at a usual width first and then measured, which must not widen a narrow page. */
+.cost-plot { overflow: hidden; }
+.cost-trend svg { display: block; }
+.cost-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11.5px; }
+.cost-swatch { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 2px; }
+.cost-swatch.is-coding { background: var(--cost-coding); }
+.cost-swatch.is-reviews { background: var(--cost-reviews); }
+.cost-swatch.is-foreman { background: var(--cost-foreman); }
+.cost-swatch.is-planning { background: var(--cost-planning); }
+.cost-fill.is-coding { fill: var(--cost-coding); }
+.cost-fill.is-reviews { fill: var(--cost-reviews); }
+.cost-fill.is-foreman { fill: var(--cost-foreman); }
+.cost-fill.is-planning { fill: var(--cost-planning); }
+.cost-grid { stroke: var(--border-soft); }
+.cost-axis { font-size: 10.5px; fill: var(--dim); font-variant-numeric: tabular-nums; }
+.cost-column-hit { fill: transparent; }
+.cost-column { outline: none; }
+.cost-column:hover .cost-column-hit { fill: var(--surface-hover); }
+.cost-column:focus-visible .cost-column-hit { fill: var(--surface-active); stroke: var(--focus-ring); }
+.cost-tip { display: grid; gap: 3px; }
+.cost-tip-row { display: flex; align-items: center; }
+.cost-tip-row b { margin-left: auto; padding-left: 16px; font-variant-numeric: tabular-nums; }
+
+/* Positioned, so the hidden words inside a wide table scroll with it instead of widening the page. */
+.cost-table-scroll { position: relative; overflow-x: auto; }
+.cost-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.cost-table th,
+.cost-table td { padding: 7px 14px 7px 0; text-align: left; border-bottom: 1px solid var(--border-soft); vertical-align: baseline; }
+.cost-table tr > :last-child { padding-right: 2px; }
+.cost-table thead th { font-size: 11px; font-weight: 500; color: var(--dim); white-space: nowrap; }
+.cost-table tbody th { min-width: 180px; font-weight: 500; overflow-wrap: anywhere; }
+.cost-table .is-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cost-table small { font-size: 11px; font-weight: 400; color: var(--dim); }
+.cost-table tbody th small { margin-left: 6px; }
+.cost-table .cost-total > * { font-weight: 600; border-bottom: 0; }
+.cost-table .cost-subrow th { padding-left: 20px; font-weight: 400; color: var(--muted); }
+.cost-th-tip { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
+.cost-row-button {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.cost-row-button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.cost-row-button svg { flex: none; align-self: center; color: var(--dim); }
+.cost-share { display: inline-flex; align-items: baseline; justify-content: flex-end; gap: 8px; }
+.cost-share-bar { align-self: center; width: 72px; height: 6px; border-radius: 3px; }
+.cost-share-track { fill: var(--surface-active); }
+.cost-share-fill { fill: var(--neutral); }
+.cost-share-text { min-width: 34px; }
+.cost-badge {
+  margin-right: 8px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  color: var(--attention);
+  border: 1px solid color-mix(in srgb, var(--attention) 45%, var(--border));
+  border-radius: var(--radius-sm);
+}
+.cost-detail > td { background: var(--surface-hover); }
+.cost-detail-grid { display: flex; flex-wrap: wrap; gap: 14px 40px; padding: 6px 14px; font-size: 12px; }
+.cost-detail-grid dl { display: grid; align-content: start; gap: 4px; min-width: 170px; margin: 0; }
+.cost-detail-grid dt { font-size: 11px; color: var(--dim); }
+.cost-detail-grid dd { display: flex; justify-content: space-between; gap: 16px; margin: 0; }
+.cost-detail-grid dd b { font-weight: 500; font-variant-numeric: tabular-nums; }
+.cost-detail-grid a { color: var(--working); }
+.cost-pages { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.cost-pages span { margin-right: auto; }
+.cost-quality { display: grid; gap: 7px; margin: 0; font-size: 12.5px; }
+.cost-quality > div { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 4px 16px; }
+.cost-quality dt { color: var(--muted); }
+.cost-quality dd { margin: 0; }
+
+.cost-sizes { display: grid; gap: 14px; max-width: 620px; }
+.cost-size-limits { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.cost-size-limits input { width: 92px; }
+.cost-paths { display: grid; gap: 6px; font-size: 12px; color: var(--muted); }
+.cost-paths textarea {
+  padding: 8px 10px;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg);
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  resize: vertical;
+}
+.cost-paths code { font-family: var(--mono); font-size: 11px; color: var(--fg); }
+@media (max-width: 900px) {
+  .cost-headline { grid-template-columns: minmax(0, 1fr); }
+  .cost-quality > div { grid-template-columns: minmax(0, 1fr); }
 }

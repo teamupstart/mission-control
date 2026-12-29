@@ -63,6 +63,8 @@ import { useSkills } from "../useSkills.ts";
 import { useInspector } from "../useInspector.ts";
 import { ForemanSettingsPanel } from "./ForemanSettingsPanel.tsx";
 import { CostSettingsPanel } from "./CostSettingsPanel.tsx";
+import { CostTabs } from "./cost/CostTabs.tsx";
+import type { CostView } from "../lib/cost-view.ts";
 import { TelemetrySettingsPanel } from "./TelemetrySettingsPanel.tsx";
 import { useTelemetry } from "../useTelemetry.ts";
 import { RestoreSettingsPanel } from "./RestoreSettingsPanel.tsx";
@@ -95,7 +97,7 @@ import { DisplaySettingsPanel } from "./DisplaySettingsPanel.tsx";
 import { UpdateSettingsPanel } from "./UpdateSettingsPanel.tsx";
 import { BackgroundServicePanel } from "./BackgroundServicePanel.tsx";
 import { DispatchSettingsPanel } from "./DispatchSettingsPanel.tsx";
-import { DISPLAY_SETTINGS_HUB_FLAG_ID, SETUP_TOURS_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { COST_DASHBOARD_FLAG_ID, DISPLAY_SETTINGS_HUB_FLAG_ID, SETUP_TOURS_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { SetupTabs } from "./SetupTabs.tsx";
 import type { TourCatalogEntry } from "../tour/catalog.ts";
 import { SetupPanel } from "./SetupPanel.tsx";
@@ -302,6 +304,8 @@ export function SettingsPage({
   onLeave,
   foreman,
   cost,
+  costView,
+  onCostView,
   llm,
   setup,
   layout,
@@ -389,6 +393,9 @@ export function SettingsPage({
    * would leave the strip on the old choice after an edit, and poll for it twice.
    */
   cost: CostState;
+  /** What the cost dashboard shows, from the address. */
+  costView: CostView;
+  onCostView: (view: CostView) => void;
   llm: LlmState;
   /** App-owned because the first-run banner reads the same uncached machine snapshot. */
   setup: SetupChecksState;
@@ -462,6 +469,7 @@ export function SettingsPage({
   const setupTours = resolveFeatureFlag(SETUP_TOURS_FLAG_ID, flags);
   const displaySettingsHub = resolveFeatureFlag(DISPLAY_SETTINGS_HUB_FLAG_ID, flags);
   const worktreesSplitView = resolveFeatureFlag(WORKTREES_SPLIT_VIEW_FLAG_ID, flags);
+  const costDashboard = resolveFeatureFlag(COST_DASHBOARD_FLAG_ID, flags);
   // Only a practice detour can expose the two read-only rows with Voice off. Keep the
   // full settings panel and its live API readers behind the actual flag.
   const voiceActivation = onReturnToPractice && !resolveFeatureFlag(VOICE_FLAG, flags) ? featureFlagsSettings : undefined;
@@ -548,12 +556,13 @@ export function SettingsPage({
   useEffect(() => {
     if (jump) requestFlash(jump.anchor);
   }, [jump, requestFlash, previewingPreference]);
-  // Replay a Display, Worktrees or Inbox deep link if the flag that picks its layout flips after
+  // Replay a Display, Worktrees, Inbox or Cost deep link if the flag that picks its layout flips after
   // hydration while the operator is there and the initial render already consumed the link.
   const drawnLayout = shown === "display" ? displaySettingsHub
     : shown === "worktrees" ? worktreesSplitView
       : shown === "inbox" ? inboxSettingsHubDrawn(flags)
-        : null;
+        : shown === "cost" ? costDashboard
+          : null;
   const prevLayout = useRef({ shown, drawnLayout });
   useEffect(() => {
     const flipped = prevLayout.current.shown === shown && prevLayout.current.drawnLayout !== drawnLayout;
@@ -903,7 +912,11 @@ export function SettingsPage({
           />
         );
       case "cost":
-        return <CostSettingsPanel state={cost} />;
+        return costDashboard ? (
+          <CostTabs view={costView} onView={onCostView} jump={unhandledJump}>
+            <CostSettingsPanel state={cost} />
+          </CostTabs>
+        ) : <CostSettingsPanel state={cost} />;
       case "telemetry":
         return <TelemetrySettingsPanel state={telemetry} />;
       case "storage":

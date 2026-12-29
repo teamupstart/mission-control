@@ -4,9 +4,12 @@ import { useFeatureFlag } from "../../src/web/useFeatureFlag.ts";
 import { tourCatalog } from "../../src/web/tour/catalog.ts";
 import { availableTourEntries } from "../../src/web/tour/entries.ts";
 import { SettingsPage } from "../../src/web/components/SettingsPage.tsx";
+import { costView } from "../../src/web/lib/cost-view.ts";
 import { useVoiceConfig } from "../../src/web/useVoiceConfig.ts";
 
-export function SettingsPageFixture(props: Omit<ComponentProps<typeof SettingsPage>, "voiceConfig" | "tours">) {
+type Props = ComponentProps<typeof SettingsPage>;
+
+export function SettingsPageFixture(props: Omit<Props, "voiceConfig" | "tours" | "costView" | "onCostView"> & Partial<Pick<Props, "costView">>) {
   const tours = tourCatalog(availableTourEntries({ voice: useFeatureFlag(VOICE_FLAG) }));
-  return createElement(SettingsPage, { ...props, tours, voiceConfig: useVoiceConfig(false) });
+  return createElement(SettingsPage, { costView: costView(), onCostView: () => {}, ...props, tours, voiceConfig: useVoiceConfig(false) });
 }

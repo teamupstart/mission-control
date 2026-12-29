@@ -319,9 +319,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 401 without the MCP token.
   // Workflow publication retires POST /mcp/pull-request-draft.
   // Work streams Phase 3 adds POST /mcp/work-streams/list, which answers 401 without the MCP token.
+  // The cost dashboard adds GET /api/cost/overview, /spending, /breakdown, /prs, /status and /dashboard,
+  // and PUT /api/cost/dashboard, which answer 404 with `cost-dashboard` off.
   // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry},
   // which answer 404 with `system-notifications` off, and `system-alert` joins ATTENTION_SNOOZE_RULES.
-  assert.equal(others.length, 653);
+  assert.equal(others.length, 660);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -386,12 +388,13 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // default model reported in GET /api/foreman/status (triage) and GET /api/llm/status.
   // Recording background jobs adds the eight `job:*` roles to the accepted roles POST /api/usage/automation
   // lists in its 400 body (no new route).
-  // Resizing the session rail adds `sessionRailWidth: null` to GET /api/ui/config.
+  // The cost dashboard's seven routes answer 404 with their preview off, and resizing the
+  // session rail adds `sessionRailWidth: null` to GET /api/ui/config.
   // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry}
   // (404 with `system-notifications` off) and adds `system-alert` to POST /api/attention/snoozes' rules.
   // Phase 2 adds `inbox.categories.systemAlerts: true` and `alerts.notify.systemAlerts: false` to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "a622c600741b2f398642d8ee5840c91d99a7479f5988578765777d6c5583c071");
+    "47000d7ddabbaf20b56bc23572bea5197a67d38346c20455439feebc091a8441");
 });
 
 function sourceFiles(dir: string): string[] {

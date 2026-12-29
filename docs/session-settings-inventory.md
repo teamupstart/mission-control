@@ -114,6 +114,8 @@ follow the dashboard's feature and build gates.
 | `cost-track` | 3 | Protected | Cost owner `enabled` affects external export and user-local Claude settings |
 | `cost-interval` | 3 | Read/write | `cost.exportIntervalMs` reconciles the Claude settings file through the cost owner. |
 | `cost-view` | 2 | Read/write | Cost config `view` |
+| `cost-size-bands` | 2 | Read/write | `costDashboard.sizeBands`, one versioned replacement. Offered while `cost-dashboard` is on |
+| `cost-ignored-paths` | 2 | Read/write | `costDashboard.ignoredPaths`, one versioned list replacement that has pull request lines counted again. Offered while `cost-dashboard` is on |
 | `telemetry-collect` | 3 | Protected | Telemetry collection consent, including any dependent destinations |
 | `telemetry-user` | 3 | Protected | Telemetry export consent, endpoint, headers and credential configuration. Values may be secret. |
 | `telemetry-product` | 3 | Protected | Product analytics consent and destination |

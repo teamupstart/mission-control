@@ -54,6 +54,8 @@ export const SETTINGS_BACKUP_DOMAINS = [
   // format v1 shipped, so a snapshot without it leaves the guidance alone.
   { id: "reports", surface: "settings" },
   { id: "agent-environment", surface: "settings" },
+  // The cost dashboard's pull request sizes and the files it does not count.
+  { id: "cost-dashboard", surface: "settings" },
 ] as const;
 
 export type SettingsBackupDomainId = (typeof SETTINGS_BACKUP_DOMAINS)[number]["id"];

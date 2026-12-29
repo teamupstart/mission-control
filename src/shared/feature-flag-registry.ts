@@ -245,6 +245,8 @@ export const REMOTE_CONTROL_FLAG_ID = "remote-control" as const;
  */
 export const WORK_STREAMS_FLAG_ID = "work-streams" as const;
 
+/** Settings > Cost gains a Dashboard tab. The cost summary behind it is kept whatever this says. */
+export const COST_DASHBOARD_FLAG_ID = "cost-dashboard" as const;
 /**
  * The one owner of the Report briefs preview's id. While it and `focused-inbox` are on, new
  * sessions' `post_report` requires a `brief` the agent writes (what happened, what the operator
@@ -884,6 +886,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can enable or disable Work streams.",
     keywords: ["work stream", "work streams", "stream", "group", "filter", "cross-repo", "archive", "default"],
+  },
+  {
+    id: COST_DASHBOARD_FLAG_ID,
+    label: "Cost dashboard",
+    description: "Open Settings > Cost on what a merged pull request costs, with filters and breakdowns. Off, cost is still recorded.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["cost", "spend", "dashboard", "pull request", "pr", "model", "effort", "judge", "workflow", "breakdown", "usage"],
   },
   {
     id: REPORT_BRIEFS_FLAG_ID,

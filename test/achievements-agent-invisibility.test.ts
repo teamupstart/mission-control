@@ -145,7 +145,7 @@ function listedSettings() {
     ...baseSessionSettings,
     ...typedSettings({
       harnesses: neverWrite, foreman: neverWrite, inspector: neverWrite, llm: neverWrite, shipping: neverWrite,
-      skills: neverWrite, cost: neverWrite, worktrees: neverWrite, storageLimits: neverWrite, backups: neverWrite,
+      skills: neverWrite, cost: neverWrite, costDashboard: neverWrite, worktrees: neverWrite, storageLimits: neverWrite, backups: neverWrite,
       workflows: neverWrite,
     })(),
     ...specializedSettings({ away: neverWrite, repoIndex: neverWrite }),

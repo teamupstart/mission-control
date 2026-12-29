@@ -527,6 +527,16 @@ export const fetchHeldCheckouts = (offset: number, limit: number) =>
   fetchJsonWithSignal<import("@shared/worktree-automatic-cleanup.ts").HeldPage>(
     `/api/worktrees/automatic-cleanup/held?offset=${offset}&limit=${limit}`);
 
+/** Due ignored-file copies from `offset`, oldest first; null when the request failed. */
+export const fetchIgnoredEvidencePage = (offset: number, limit: number) =>
+  fetchJsonWithSignal<import("@shared/worktree-automatic-cleanup.ts").IgnoredEvidencePage>(
+    `/api/worktrees/automatic-cleanup/ignored-evidence?offset=${offset}&limit=${limit}`);
+
+/** Approve deleting exactly the legacy copies `listingFingerprint` names; 409 when they changed. */
+export const acknowledgeLegacyEvidenceDrain = (listingFingerprint: string) =>
+  worktreeRequest<{ view: import("@shared/worktree-automatic-cleanup.ts").AutomaticCleanupView }>(
+    "/api/worktrees/automatic-cleanup/acknowledge-legacy-evidence", "POST", { listingFingerprint });
+
 /** Put one leftover the sweep holds back where it was taken from. */
 export const restoreHeldCheckout = (id: string) =>
   worktreeRequest<{ view: import("@shared/worktree-automatic-cleanup.ts").AutomaticCleanupView }>(

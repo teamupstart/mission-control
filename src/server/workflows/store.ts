@@ -305,6 +305,29 @@ const completedPublicationAction = `action.submission_id = child.parent_submissi
     AND json_extract(action.output_json, '$.continuationSubmissionId') = child.id END`;
 const newestPublicationFirst = "ORDER BY child.round DESC, child.segment DESC LIMIT 1";
 
+/** Durable pull request key (`owner/repo#number`) created or pinned by a workflow run. */
+const runPublishedPrKeySql = (alias: string) => `COALESCE(
+  CASE WHEN json_valid(${alias}.gate_state_json)
+    THEN NULLIF(json_extract(${alias}.gate_state_json, '$.prKey'), '') END,
+  NULLIF(${alias}.inspector_pr_key, ''),
+  (SELECT NULLIF(json_extract(action.output_json, '$.expectation.pullRequestKey'), '')
+     FROM workflow_submissions child
+     JOIN workflow_node_attempts action ON action.id = child.continuation_node_attempt_id
+    WHERE child.run_id = ${alias}.id AND ${completedPublicationAction}
+    ${newestPublicationFirst})
+)`;
+
+/** Durable pull request URL created or pinned by a workflow run. */
+const runPublishedPrUrlSql = (alias: string) => `COALESCE(
+  CASE WHEN json_valid(${alias}.gate_state_json)
+    THEN NULLIF(json_extract(${alias}.gate_state_json, '$.prUrl'), '') END,
+  (SELECT NULLIF(json_extract(action.output_json, '$.expectation.pullRequestUrl'), '')
+     FROM workflow_submissions child
+     JOIN workflow_node_attempts action ON action.id = child.continuation_node_attempt_id
+    WHERE child.run_id = ${alias}.id AND ${completedPublicationAction}
+    ${newestPublicationFirst})
+)`;
+
 // The initial handoff spans End and the following generation. A CI follow-up is
 // valid for its single armed generation. This window controls CI attribution and
 // retention, never whether a retained publication can prove unchanged work.
@@ -503,6 +526,8 @@ const WORKFLOW_RUN_SUMMARY_SELECT = `
          COALESCE(NULLIF(b.repo_root, ''), b.session_repo_root) AS run_repo_root,
          (SELECT MAX(a.sequence) FROM workflow_run_intent_adoptions a WHERE a.run_id = r.id)
            AS intent_adoption_sequence,
+         CASE WHEN r.status = 'completed' THEN ${runPublishedPrKeySql("r")} ELSE NULL END
+           AS published_pr_key,
          d.id AS workflow_id, d.name AS workflow_name, v.version AS workflow_version,
          ${currentRoundSql("r.id")} AS current_round,
          ls.id AS latest_submission_id,
@@ -3287,6 +3312,18 @@ export interface ForemanCompletionStoreInput {
     pendingCi?: () => { prKey: string; headSha: string; observedAt: number; episodeId: string } | null;
     /** The ledger readback that supplied the published head when the action retained none. */
     readback?: { prKey: string; headSha: string; observedAt: number };
+  };
+  /**
+   * A completed run on this binding that already created or pinned an associated pull request.
+   * Subsequent automatic Foreman claims for post-PR commits or repairs attach to that run as
+   * `already_claimed` instead of starting another workflow run.
+   */
+  completedPullRequestLatch?: {
+    runId: string;
+    prKey: string;
+    prUrl: string | null;
+    /** True for chat tasks, which may later start a fresh review for a new human objective. */
+    requireSameIntent: boolean;
   };
   /** Resolved by the manager before the claim is offered. A claim never creates a binding. */
   binding: WorkflowBinding;
@@ -6422,6 +6459,76 @@ export class WorkflowStore {
       observedAt: typeof row.observed_at === "number" ? row.observed_at : null };
   }
 
+  /**
+   * The newest completed run on this binding that created or pinned a pull request.
+   *
+   * Reads durable PR identity from the Inspector gate or a completed Pull Request session
+   * action, independent of evidence retention pruning so historical runs keep their PR proof.
+   */
+  completedPullRequestRun(
+    bindingId: string,
+    options?: { excludeRunId?: string; prKey?: string },
+  ): { run: WorkflowRun; prKey: string; prUrl: string | null } | null {
+    const excludeRunId = options?.excludeRunId ?? null;
+    const expectedKey = options?.prKey?.toLowerCase() ?? null;
+    const rows = this.db.prepare(
+      `SELECT r.*,
+              ${runPublishedPrKeySql("r")} AS resolved_pr_key,
+              ${runPublishedPrUrlSql("r")} AS resolved_pr_url
+         FROM workflow_runs r
+        WHERE r.binding_id = ?
+          AND r.status = 'completed'
+          AND (? IS NULL OR r.id <> ?)
+          AND (
+            (json_valid(r.gate_state_json) AND NULLIF(json_extract(r.gate_state_json, '$.prKey'), '') IS NOT NULL)
+            OR NULLIF(r.inspector_pr_key, '') IS NOT NULL
+            OR EXISTS (
+              SELECT 1
+                FROM workflow_submissions child
+                JOIN workflow_node_attempts action ON action.id = child.continuation_node_attempt_id
+               WHERE child.run_id = r.id
+                 AND ${completedPublicationAction}
+                 AND NULLIF(json_extract(action.output_json, '$.expectation.pullRequestKey'), '') IS NOT NULL
+            )
+          )
+          AND (? IS NULL OR lower(${runPublishedPrKeySql("r")}) = ?)
+        ORDER BY COALESCE(r.completed_at, r.started_at) DESC, r.started_at DESC, r.id DESC
+        LIMIT 16`,
+    ).all(bindingId, excludeRunId, excludeRunId, expectedKey, expectedKey) as Array<
+      Record<string, unknown> & { resolved_pr_key?: unknown; resolved_pr_url?: unknown }
+    >;
+    for (const row of rows) {
+      const prKey = typeof row.resolved_pr_key === "string" && row.resolved_pr_key ? row.resolved_pr_key : null;
+      if (!prKey) continue;
+      if (expectedKey && prKey.toLowerCase() !== expectedKey) continue;
+      let run: WorkflowRun;
+      try {
+        run = parseWorkflowRunRow(this.withIntentAdoption(row));
+      } catch (error) {
+        diagnose(error);
+        continue;
+      }
+      const prUrl = typeof row.resolved_pr_url === "string" && row.resolved_pr_url ? row.resolved_pr_url : null;
+      return { run, prKey, prUrl };
+    }
+    return null;
+  }
+
+  /**
+   * Whether an automatic Foreman run pinned to a pull request is superseded by a completed
+   * run on the same binding for that pull request. Manual runs (`Run again`) are never
+   * auto-superseded.
+   */
+  completedPullRequestSupersededBy(
+    run: Pick<WorkflowRun, "id" | "bindingId" | "triggerSource" | "gateState"> & { inspectorPrKey?: string | null },
+  ): { run: WorkflowRun; prKey: string; prUrl: string | null } | null {
+    if (run.triggerSource !== "foreman") return null;
+    const gate = WorkflowInspectorGateStateSchema.safeParse(run.gateState);
+    const prKey = (gate.success ? gate.data.prKey : null) ?? run.inspectorPrKey ?? null;
+    if (!prKey) return null;
+    return this.completedPullRequestRun(run.bindingId, { excludeRunId: run.id, prKey });
+  }
+
   /** The immediately preceding automatic cycle spent a publication handoff after End.
    * Its action was still the most recent observed prompt when the duplicate started. */
   precedingPublicationClaim(run: WorkflowRun, sessionId: string, noteKey: string) {
@@ -6878,6 +6985,9 @@ export class WorkflowStore {
         // Spread too: absent is a run no intent was applied to, which is nearly every run.
         ...(row.intent_adoption_sequence != null
           ? { intentAdoptionSequence: Number(row.intent_adoption_sequence) }
+          : {}),
+        ...(typeof row.published_pr_key === "string" && row.published_pr_key
+          ? { publishedPrKey: row.published_pr_key }
           : {}),
         status: run.status,
         phase: run.currentPhase,
@@ -9209,7 +9319,21 @@ export class WorkflowStore {
       let created = false;
       let previousFingerprint: string | undefined;
 
-      let comparison = input.publicationComparison;
+      let completedPrLatch = input.completedPullRequestLatch;
+      if (completedPrLatch) {
+        if (run || this.completedPullRequestRun(binding.id)?.run.id !== completedPrLatch.runId) {
+          throw new Error("Workflow publication changed during completion comparison");
+        }
+        if (completedPrLatch.requireSameIntent) {
+          const latched = this.mustRun(completedPrLatch.runId);
+          if (latched.intent?.sourceNoteKey !== noteKey
+            || latched.intent.fingerprint !== workflowRunIntentFingerprint(input.intent)) {
+            completedPrLatch = undefined;
+          }
+        }
+      }
+
+      let comparison = completedPrLatch ? undefined : input.publicationComparison;
       let pendingCi = null;
       let publicationReadback = null;
       if (comparison) {
@@ -9224,7 +9348,14 @@ export class WorkflowStore {
           comparison = undefined;
         }
       }
-      if (comparison && (reusePublication?.() ?? (performance.now() < deadline
+      if (completedPrLatch) {
+        this.db.prepare(
+          `UPDATE workflow_runs SET publication_handoff_generation = NULL
+            WHERE id = ? AND publication_handoff_generation IS NOT NULL`,
+        ).run(completedPrLatch.runId);
+        run = this.mustRun(completedPrLatch.runId);
+        state = "already_claimed";
+      } else if (comparison && (reusePublication?.() ?? (performance.now() < deadline
         && comparison.stillMatches(deadline) && performance.now() < deadline))) {
         // Spend the optional CI handoff once. Each prompted claim still consumes its
         // own generation below, including after the CI window has closed.
@@ -9340,6 +9471,7 @@ export class WorkflowStore {
         marker: input.marker,
         ...(pendingCi ? { pendingCi } : {}),
         ...(publicationReadback ? { publicationReadback } : {}),
+        ...(completedPrLatch ? { completedPullRequestLatch: { prKey: completedPrLatch.prKey, prUrl: completedPrLatch.prUrl } } : {}),
         summary: input.summary,
         evidenceFingerprint: input.evidenceFingerprint,
         expectedWorkCycle: input.expectedWorkCycle,
@@ -15497,11 +15629,19 @@ export class WorkflowStore {
     }
   }
 
-  cancelRun(id: string, reason: string, now = Date.now()): WorkflowRun | null {
+  cancelRun(
+    id: string,
+    reason: string,
+    now = Date.now(),
+    guard?: (run: WorkflowRun) => boolean,
+  ): WorkflowRun | null {
     return this.mutate(() => {
       const run = this.getRun(id);
       if (!run) return null;
-      if (["completed", "cancelled", "failed"].includes(run.status)) return run;
+      if (["completed", "cancelled", "failed"].includes(run.status)) {
+        return guard ? null : run;
+      }
+      if (guard && !guard(run)) return null;
       this.db.prepare(
         // `waiting` is in the set for the reason the other three are: a cancelled run must
         // leave nothing an observer would still pick up. An action attempt left waiting

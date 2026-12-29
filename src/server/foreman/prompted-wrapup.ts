@@ -101,6 +101,12 @@ export interface PromptedInput {
    * hands the same value to the with-diff ask, so the two asks cannot disagree about it.
    */
   automaticBinding: boolean;
+  /**
+   * Whether a completed workflow run has already published an associated pull request for this
+   * session's task, so post-PR commits or repairs must not re-run verification or start another
+   * automatic workflow run.
+   */
+  completedWorkflowPr?: boolean;
 }
 
 /** Step 1's answer: spend a model call on this session, or say why not. */
@@ -333,6 +339,9 @@ export function decidePromptedWrapup(input: PromptedInput): PromptedCandidate {
   //     advances the trigger is armed again.
   if (queue?.promptedDirectHandoff?.episodeKey === episodeKey) {
     return { kind: "skip", why: "Foreman already handed this instruction to direct shipping" };
+  }
+  if (input.completedWorkflowPr) {
+    return { kind: "skip", why: "a completed workflow already published a pull request for this task" };
   }
 
   const logicalKey = session.agentSessionId ?? session.id;

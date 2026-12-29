@@ -9,6 +9,7 @@ import { useHeldCheckouts } from "../../useHeldCheckouts.ts";
 import type { WorktreeActions } from "../../useWorktreeActions.ts";
 import { CleanupCases } from "../CleanupCases.tsx";
 import { CleanupHistoryPanel } from "../CleanupResults.tsx";
+import { IgnoredEvidence } from "../IgnoredEvidence.tsx";
 import { Tooltip } from "../Tooltip.tsx";
 import { LeftoverFolders } from "./LeftoverFolders.tsx";
 import { StatusLabel } from "./parts.tsx";
@@ -174,6 +175,7 @@ export function CleanupTab({ inventory, automatic, leftoversShown, actions, refr
       {view?.last && <LeftAlone last={view.last} shownReasons={shownReasons} onShowAttention={onShowAttention} />}
       {leftovers && <LeftoverFolders leftovers={leftovers} actions={actions} />}
       {view && <RecentlyDeleted view={view} now={now} pending={pending} onRestore={(id) => void act(`restore:${id}`, () => restoreHeldCheckout(id))} />}
+      {view && <IgnoredEvidence view={view} layout="split" pending={pending} act={act} refresh={refresh} now={now} />}
       {automatic && <CleanupCases note="Worktrees waiting for you to decide. They also appear in Inbox. Dismissing one there only hides it. Its files and any unfinished archive stay." />}
       {automatic && <CleanupHistoryPanel />}
     </div>

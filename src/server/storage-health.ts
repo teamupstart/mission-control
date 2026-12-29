@@ -3,6 +3,7 @@ import { databaseBackupStatusFrom, DEFAULT_DATABASE_BACKUPS_CONFIG, type Databas
 import {
   backupFailedProblems,
   STORAGE_PROBLEM_KINDS,
+  type RemovedWorktrees,
   storageAlertConditions,
   storageAlertProblems,
   type StorageBackupCopy,
@@ -35,6 +36,8 @@ interface StorageHealthDeps {
     usage(): StorageUsage;
     volume(): StorageVolume | null;
   };
+  /** What automatic cleanup holds, or null while its category is not shown or not read yet. */
+  removedWorktrees?: () => RemovedWorktrees | null;
   /** The saved limits. Absent: the shipped defaults. */
   limits?: () => StorageLimitsConfig;
   /** Where each warning's occurrence start is kept across restarts. Absent: memory only. */
@@ -148,12 +151,15 @@ export class StorageHealthService {
     problems.sort((left, right) =>
       KIND_ORDER.get(left.kind)! - KIND_ORDER.get(right.kind)! || left.id.localeCompare(right.id));
 
+    const removedWorktrees = this.attempt("removed worktrees", () => this.deps.removedWorktrees?.() ?? null, null);
+
     const health: StorageHealth = {
       backups: { status, copies, totalBytes: backupBytes },
       usage,
       volume,
       limits: { ...limits },
       problems,
+      ...(removedWorktrees && { removedWorktrees }),
     };
     const serialized = JSON.stringify(health);
     if (serialized !== this.last?.serialized) {

@@ -27,7 +27,7 @@ import { requireFeature } from "../feature-flags/index.ts";
 import { isScanUnavailable, listRepos } from "../repos.ts";
 import { loopbackOriginOnly } from "../loopback.ts";
 import { sessionControlCallerRefusal } from "../session-control.ts";
-import { classifyGhFailure, runGh } from "./gh.ts";
+import { classifyGhFailure, cloneGraphqlPause, runGh } from "./gh.ts";
 import { findNamedCheckout, statusForRepoCloneError } from "./resolve.ts";
 import { getRepoCloneViewer, type RepoCloneViewer } from "./viewer.ts";
 
@@ -39,8 +39,6 @@ const SEARCH_TTL_MS = 5 * 60 * 1000;
 export const GITHUB_LIST_TIMEOUT_MS = 8000;
 /** Below this many remaining GraphQL points the module stops asking GitHub until the budget resets. */
 export const GITHUB_BUDGET_FLOOR = 50;
-/** How long a refusal that names a rate limit, with no reset time to read, holds calls back. */
-const RATE_LIMIT_HOLD_MS = 60_000;
 /** GitHub refuses a search query longer than this. */
 const SEARCH_QUERY_MAX = 256;
 /**
@@ -119,8 +117,6 @@ interface Budget {
   spent: number;
 }
 const left = (budget: Budget): number => budget.remaining - budget.spent;
-/** Per login: no call until this time, after a refusal that named a rate limit. */
-const holds = new Map<string, number>();
 /** Per login: GraphQL calls (one point each at least) started and not yet answered, held against the budget. */
 const reserved = new Map<string, number>();
 
@@ -143,22 +139,11 @@ export function forgetGitHubRepositories(): void {
   budgets.clear();
   probes.clear();
   refreshing.clear();
-  holds.clear();
   reserved.clear();
 }
 
-function activeHold(login: string): number | null {
-  const until = holds.get(login);
-  if (until === undefined) return null;
-  if (until <= now()) {
-    holds.delete(login);
-    return null;
-  }
-  return until;
-}
-
 function pausedUntil(login: string): number | null {
-  const hold = activeHold(login);
+  const hold = cloneGraphqlPause();
   let spent: number | null = null;
   const budget = budgets.get(login);
   if (budget) {
@@ -209,7 +194,7 @@ function recordBudget(login: string, remaining: number, resetAt: number): void {
  * the floor, so one search cannot take the budget under it by itself.
  */
 function mayCall(login: string, cost: number): boolean {
-  if (activeHold(login) !== null) return false;
+  if (cloneGraphqlPause() !== null) return false;
   // No budget is known only in the moment a window's reset passes; `establishBudget` runs first.
   const budget = budgets.get(login);
   if (!budget || budget.resetAt <= now()) return false;
@@ -302,8 +287,6 @@ function connection(value: unknown): Connection | null {
   return value !== null && typeof value === "object" && Array.isArray((value as Connection).nodes) ? (value as Connection) : null;
 }
 
-const RATE_LIMIT_PATTERN = /rate limit|HTTP 429|abuse detection/i;
-
 function parseBody(stdout: string): GraphqlBody | null {
   try {
     const parsed: unknown = JSON.parse(stdout);
@@ -390,11 +373,11 @@ async function graphql(login: string, args: string[], mode: "recent" | "search",
   }
 
   const text = [run.stderr, ...messages].join("\n");
-  if (RATE_LIMIT_PATTERN.test(text)) {
+  if (run.transient && run.transient.kind !== "network") {
     return {
       ok: false,
       error: { code: "network", message: "GitHub is rate limiting this account. Search resumes when the limit resets." },
-      holdUntil: now() + RATE_LIMIT_HOLD_MS,
+      holdUntil: run.transient.retryAt,
     };
   }
   return { ok: false, error: classifyGhFailure({ ...run, stderr: text }, "the repository list") };
@@ -478,9 +461,6 @@ function flightFor(key: string, run: (signal: AbortSignal) => Promise<FetchResul
       error: { code: "unknown", message: error instanceof Error ? error.message : String(error) },
     })).then((result) => {
       if (result.ok) onDone(result.answer);
-      else if (result.holdUntil) {
-        holds.set(login, Math.max(result.holdUntil, holds.get(login) ?? 0));
-      }
       return result;
     }).finally(() => {
       if (flights.get(key) === flight) flights.delete(key);
@@ -588,7 +568,7 @@ async function readAnswer(
     // a refusal that only the calls in flight caused ends when they answer, which is soon.
     const budget = budgets.get(login);
     const spent = budget !== undefined && left(budget) - (cost - 1) < GITHUB_BUDGET_FLOOR;
-    const resetAt = activeHold(login) ?? (spent ? budget.resetAt : now() + RESERVATION_RETRY_MS);
+    const resetAt = cloneGraphqlPause() ?? (spent ? budget.resetAt : now() + RESERVATION_RETRY_MS);
     return { ok: true, answer: cached?.answer ?? null, ...(cached && !search ? {} : { until: resetAt }) };
   }
 

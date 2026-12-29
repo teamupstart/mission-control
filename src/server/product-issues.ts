@@ -51,7 +51,8 @@ import {
   UPLOADS_DIR,
   type SavedUpload,
 } from "./uploads.ts";
-import { run, type RunResult } from "./util/exec.ts";
+import { githubRunner, githubTransientMessage, type GitHubRun } from "./github/quota.ts";
+import type { run, RunResult } from "./util/exec.ts";
 
 const ISSUE_CREATE_TIMEOUT_MS = 20_000;
 /**
@@ -73,7 +74,7 @@ export type ProductIssueRunner = (
   bin: string,
   args: string[],
   options?: Parameters<typeof run>[2],
-) => Promise<RunResult>;
+) => Promise<GitHubRun>;
 
 export type ProductIssueAttachmentCapability =
   | { enabled: false }
@@ -344,7 +345,7 @@ export class ProductIssueService {
   private readonly claims = new Map<string, SubmitClaim>();
 
   constructor(options: ProductIssueServiceOptions = {}) {
-    this.runner = options.runner ?? run;
+    this.runner = options.runner ?? githubRunner("product-issues");
     this.attachments = options.attachments ?? PRODUCT_ISSUE_ATTACHMENTS_DISABLED;
     this.now = options.now ?? Date.now;
     this.target = options.target ?? productIssuesRepo;
@@ -837,8 +838,11 @@ export class ProductIssueService {
     code: ProductIssuePreflight["problems"][number]["code"],
     message: string,
     attachments: ProductIssueAttachmentState = this.attachmentState(),
-    diagnostic?: RunResult,
+    diagnostic?: GitHubRun,
   ): ProductIssuePreflight {
+    if (diagnostic?.transient) {
+      return { ready: false, target, attachments, problems: [{ code, message: githubTransientMessage(diagnostic.transient) }] };
+    }
     const sso = diagnostic && ssoRefusal(target, diagnostic);
     if (sso) return { ready: false, target, attachments, problems: [{ code, message: sso }] };
     // Local recovery details only. These never enter the public report body. Keep

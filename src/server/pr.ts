@@ -6,6 +6,7 @@ import type { PrMatch, Registry } from "./registry.ts";
 import type { PrChecks, PrState } from "@shared/types.ts";
 import { unref } from "./util/timers.ts";
 import { recordTelemetryPrMerges, telemetryPrPollTargets } from "./telemetry/index.ts";
+import { asGitHubComponent, githubRunner, gitHubQuota } from "./github/quota.ts";
 import { run } from "./util/exec.ts";
 import { activeStackGitHub } from "./stacking/github.ts";
 import { StackMergeWatch } from "./stacking/merges.ts";
@@ -13,6 +14,8 @@ import { checkDetails } from "./github/check-details.ts";
 import { CHECK_CONTEXTS, rollUpChecks } from "./github/check-rollup.ts";
 import { noteAchievementSignal } from "./achievements/signals.ts";
 import { checkoutGitHubRepository } from "./github/repository.ts";
+
+const runGitHub = githubRunner("pr-poll");
 
 // Keeps each session's PR chip honest by asking `gh` for the pull request on the
 // session's current branch. It is the source of truth behind the chip: it
@@ -144,7 +147,7 @@ export async function queryUniqueOpenPrUrl(cwd: string, branch: string, reposito
   const listOpen = async (base?: string): Promise<unknown> => {
     const args = prListArgs(branch, repository, undefined, "open");
     if (base) args.push("--base", base);
-    const result = await run(ghBin(), args, { cwd, timeoutMs: 8000 });
+    const result = await runGitHub(ghBin(), args, { cwd, timeoutMs: 8000 });
     return result.code === 0 ? JSON.parse(result.stdout) as unknown : null;
   };
   try {
@@ -152,7 +155,7 @@ export async function queryUniqueOpenPrUrl(cwd: string, branch: string, reposito
     // When the base is the default, first try the cheap branch lookup. Multiple matches
     // require GitHub's current default and a server-side base filter before the result limit.
     if (!baseBranch && Array.isArray(rows) && rows.length > 1) {
-      const result = await run(ghBin(), ["repo", "view", repository, "--json", "defaultBranchRef"], { cwd, timeoutMs: 8000 });
+      const result = await runGitHub(ghBin(), ["repo", "view", repository, "--json", "defaultBranchRef"], { cwd, timeoutMs: 8000 });
       if (result.code !== 0) return null;
       const defaultBranch = (JSON.parse(result.stdout) as { defaultBranchRef?: { name?: unknown } } | null)?.defaultBranchRef?.name;
       if (typeof defaultBranch !== "string" || !defaultBranch) return null;
@@ -189,7 +192,7 @@ export async function queryPr(cwd: string, branch: string, episode?: EpisodeSear
     if (episode.headSha) searches.push(`${episode.headSha} created:>=${from}`);
     const candidates: PrCandidate[] = [];
     for (const search of searches) {
-      const result = await run(ghBin(), prListArgs(branch, repo.repo, search), { cwd, timeoutMs: 8000 });
+      const result = await runGitHub(ghBin(), prListArgs(branch, repo.repo, search), { cwd, timeoutMs: 8000 });
       if (result.code !== 0) return "error";
       try {
         const observedAt = Date.now();
@@ -206,7 +209,7 @@ export async function queryPr(cwd: string, branch: string, episode?: EpisodeSear
   }
   const [{ res, observedAt }, head] = await Promise.all([
     checkoutGitHubRepository(cwd).then((repo) =>
-      repo.ok ? run(ghBin(), prListArgs(branch, repo.repo), { cwd, timeoutMs: 8000 }) : null,
+      repo.ok ? runGitHub(ghBin(), prListArgs(branch, repo.repo), { cwd, timeoutMs: 8000 }) : null,
     ).then(res => ({ res, observedAt: Date.now() })),
     run("git", ["rev-parse", "HEAD"], { cwd, timeoutMs: 8000 }),
   ]);
@@ -277,7 +280,7 @@ async function queryHead(dir: string, branch?: string): Promise<string | null> {
 }
 
 async function queryPrUrl(url: string): Promise<PrStateLookup> {
-  const res = await run(ghBin(), ["pr", "view", url, "--json", "state,mergedAt,mergeCommit"], {
+  const res = await runGitHub(ghBin(), ["pr", "view", url, "--json", "state,mergedAt,mergeCommit"], {
     timeoutMs: 8000,
   });
   if (res.code !== 0) return "error";
@@ -398,7 +401,7 @@ const HEAD_CHECKS_QUERY = `query($owner:String!,$name:String!,$number:Int!){
 async function queryHeadChecks(cwd: string, url: string, headSha: string): Promise<unknown[] | null> {
   const parts = /^https?:\/\/[^/]+\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(url);
   if (!parts) return null;
-  const res = await run(ghBin(), ["api", "graphql", "-f", `query=${HEAD_CHECKS_QUERY}`,
+  const res = await runGitHub(ghBin(), ["api", "graphql", "-f", `query=${HEAD_CHECKS_QUERY}`,
     "-F", `owner=${parts[1]}`, "-F", `name=${parts[2]}`, "-F", `number=${parts[3]}`], { cwd, timeoutMs: 8000 });
   if (res.code !== 0) return null;
   try {
@@ -441,7 +444,7 @@ export async function pollAndReconcilePrs(
   const stackGitHub = activeStackGitHub();
   /** True when a merge must not complete anything yet: see the header. */
   const holdsMerge = (url: string, cwd: string | null, taskId: string | null): Promise<boolean> =>
-    stackMerges.holds(url, cwd, taskId, registry, stackGitHub);
+    asGitHubComponent("stacking", () => stackMerges.holds(url, cwd, taskId, registry, stackGitHub));
   /** Every merge observed this tick, landed or not: a parent's merge retargets its children. */
   const sawMerged = new Set<string>();
   const targets = registry.prPollTargets();
@@ -613,7 +616,9 @@ export async function pollAndReconcilePrs(
     dueUrls.filter((url) => !observed.has(url)),
     PR_URL_CONCURRENCY,
     async (url) => {
+      if (gitHubQuota.pause(["pr", "view", url])) return;
       const result = await lookupUrl(url);
+      if (result === "error" && gitHubQuota.pause(["pr", "view", url])) return;
       const merged = result !== "error" && result?.state === "merged" && result.mergedAt !== null;
       // A held merge keeps its URL on the ordinary backoff rather than being dropped as landed.
       const held = merged && await holdsMerge(url, null, null);
@@ -703,7 +708,7 @@ export async function pollAndReconcilePrs(
   // children pointed at the default branch now, instead of on the next Inspector tick.
   for (const url of mergedUrls.keys()) sawMerged.add(url);
   for (const match of repoFound.values()) if (match.state === "merged") sawMerged.add(match.url);
-  await stackMerges.retargetChildren(sawMerged, stackGitHub, now);
+  await asGitHubComponent("stacking", () => stackMerges.retargetChildren(sawMerged, stackGitHub, now));
 }
 
 /**

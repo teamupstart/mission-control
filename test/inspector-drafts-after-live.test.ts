@@ -25,6 +25,7 @@ const project = fileURLToPath(new URL("..", import.meta.url));
 mkdirSync(binDir, { recursive: true });
 process.env.MISSION_HOME = join(temp, "state");
 process.env.MISSION_CLAUDE_BIN = claudePath;
+process.env.MISSION_GH_BIN = ghPath;
 process.env.MISSION_INSPECTOR_POLL_MS = "25";
 process.env.FAKE_GITHUB_STATE = statePath;
 process.env.FAKE_REVIEW_COUNT_PATH = reviewCountPath;
@@ -272,7 +273,9 @@ function byTitle(key: string): Map<string, InspectorComment> {
   return new Map(loadInspectorComments(key).map((r) => [r.title, r]));
 }
 
-beforeEach(() => {
+beforeEach((t) => {
+  // Give each fake account its own quota so a 429 only affects sweeps within this test.
+  process.env.GH_TOKEN = `fake-inspector-${t.name}`;
   openDb().exec("DELETE FROM inspector_prs; DELETE FROM inspector_comments; DELETE FROM app_config");
   resetAuthenticatedLogin();
   delete process.env.FAKE_FIRST_FINDINGS;
@@ -436,14 +439,14 @@ function seedDrafts(key: string, drafts: Draft[]): Map<string, string> {
 const NEW_FINDING = { path: "src/example.ts", line: 1, title: "New live finding", body: "Raised this round.", severity: "major" };
 
 /** The round failed the ordinary way: not finished, nothing pinned, and backed off. */
-function assertRoundFailed(key: string): void {
+function assertRoundFailed(key: string, kind: "persistent" | "transient" = "persistent"): void {
   const pr = getInspectorPr(key)!;
   assert.equal(pr.reviewPosture, "dry-run", "the head was not recorded as reviewed live");
   assert.equal(pr.round, 1);
   assert.ok(pr.lastError, "the failure is reported");
-  // The test polls every 25ms, so the first rung of the ladder has passed by now. What
-  // proves backoff applies is the failure counted and a retry time scheduled.
-  assert.ok(pr.failCount >= 1, "the failure is counted toward backoff");
+  assert.equal(pr.lastFailKind, kind);
+  if (kind === "transient") assert.equal(pr.failCount, 0, "the permanent count stays clear");
+  else assert.ok(pr.failCount >= 1, "the failure is counted toward backoff");
   assert.notEqual(pr.nextAttemptAt, null, "and a retry time is scheduled");
 }
 
@@ -457,13 +460,13 @@ function assertRoundFinished(key: string): void {
   assert.equal(pr.failCount, 0);
 }
 
-const WHOLE_REVIEW_REFUSALS: { name: string; state: Partial<FakeGithubState>; rejectAll?: true }[] = [
-  { name: "a rate limit", state: { forcedStatuses: [429] } },
-  { name: "a server error", state: { forcedStatuses: [502] } },
-  { name: "a 422 on a head that moved", state: { headAfterRefusal: "head-2" }, rejectAll: true },
+const WHOLE_REVIEW_REFUSALS: { name: string; state: Partial<FakeGithubState>; kind: "persistent" | "transient"; rejectAll?: true }[] = [
+  { name: "a rate limit", state: { forcedStatuses: [429] }, kind: "transient" },
+  { name: "a server error", state: { forcedStatuses: [502] }, kind: "transient" },
+  { name: "a 422 on a head that moved", state: { headAfterRefusal: "head-2" }, kind: "persistent", rejectAll: true },
 ];
 for (const scenario of WHOLE_REVIEW_REFUSALS) {
-  test(`whole-review refusal (${scenario.name}): no retry, no refusal counted, today's failure path`, async () => {
+  test(`whole-review refusal (${scenario.name}): no retry, no refusal counted, ${scenario.kind} failure`, async () => {
     process.env.FAKE_FIRST_FINDINGS = JSON.stringify([NEW_FINDING]);
     const key = adopt(710);
     const fps = seedDrafts(key, [{ title: "Draft one" }, { title: "Draft two" }]);
@@ -483,7 +486,7 @@ for (const scenario of WHOLE_REVIEW_REFUSALS) {
       assert.equal(row.postRefusals, 0, `${row.title} counts no refusal`);
       assert.equal(row.lastPostError, null);
     }
-    assertRoundFailed(key);
+    assertRoundFailed(key, scenario.kind);
   });
 }
 
@@ -640,7 +643,7 @@ test("a whole-review refusal partway through isolation stops it, with nothing co
     assert.equal(rows.get(title)!.status, "drafted");
     assert.equal(rows.get(title)!.postRefusals, 0, `${title} counts no refusal`);
   }
-  assertRoundFailed(key);
+  assertRoundFailed(key, "transient");
 });
 
 test("a response lost during isolation never counts as a refusal", async () => {

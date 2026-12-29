@@ -108,7 +108,9 @@ space, the storage limits it was judged against, and the current problems. The d
 `StorageHealthService` recomputes it after every database backup capture and prune, measurement,
 volume check that moved, and limits save, and emits the event only when the result changed. The
 aggregate is bounded: eight categories, at most 64 pools, and no per-slot sizes, which stay in the
-daemon for `GET /api/storage/pool-caches`. The
+daemon for `GET /api/storage/pool-caches`. While `worktree-evidence-cleanup` is on it has nine
+categories, at most ten `otherEntries` and the `removedWorktrees` counts, and is also recomputed when
+the flag or what automatic cleanup holds changes. The
 reconnect snapshot carries the same value as `storageHealth`, or null before the service has
 computed it once, and `GET /api/storage` returns it with the backup config. Settings > Storage
 shows whichever of the two arrived last, so its re-read after a write is not hidden by an older

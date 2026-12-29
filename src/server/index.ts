@@ -19,7 +19,7 @@ import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import { setTerminalPreviewFlagReader } from "./terminal/previews.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID, WORK_STREAMS_FLAG_ID, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WorkStreamManager } from "./work-streams/index.ts";
 import { unstartedProjections } from "./workflow-unstarted.ts";
 import { COPILOT_PROFILE_ID, CopilotSupervisor } from "./copilot/supervisor.ts";
@@ -100,6 +100,7 @@ import { resolveEvaluatorExecution } from "./ensembles/reviews/execution.ts";
 import { ReviewManager } from "./reviews.ts";
 import { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } from "./tasks.ts";
 import { SystemNotificationService } from "./system-notifications/index.ts";
+import { startSystemNotificationFixture } from "./system-notifications/test-fixture.ts";
 import { QueueManager } from "./queue.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
@@ -211,6 +212,7 @@ import { DatabaseBackupService } from "./database-backups/service.ts";
 import { startDatabaseBackupLoop } from "./database-backups/loop.ts";
 import { storagePacing } from "./storage-pacing.ts";
 import { StorageHealthService } from "./storage-health.ts";
+import { RemovedWorktreesStatus } from "./worktrees/removed-worktrees-status.ts";
 import { getStorageAlertState, getStorageLimitsConfig, setStorageAlertState } from "./storage-limits.ts";
 import { StorageLedgerStore } from "./storage-ledger-store.ts";
 import { storageWarnAtBytes } from "@shared/storage-limits.ts";
@@ -475,6 +477,7 @@ const storageUsage: StorageUsageMonitor = new StorageUsageMonitor({
     return warning !== null && limits.limitBytes !== null ? {warning, limit: limits.limitBytes} : null;
   },
   root: STATE_DIR,
+  expandedCategories: () => featureEnabled(WORKTREE_EVIDENCE_CLEANUP_FLAG_ID),
   onChange: () => storageHealth.recompute(),
   // The floor is judged on every free-space check, not only once the reading moves 64 MiB.
   volumeThresholds: () => {
@@ -482,10 +485,13 @@ const storageUsage: StorageUsageMonitor = new StorageUsageMonitor({
     return floor === null ? [] : [floor];
   },
 });
+// Assigned once the sweep it reads exists, below.
+let removedWorktrees: RemovedWorktreesStatus | null = null;
 const storageHealth: StorageHealthService = new StorageHealthService({
   pacing,
   backups: databaseBackups,
   usage: storageUsage,
+  removedWorktrees: () => removedWorktrees?.current() ?? null,
   limits: getStorageLimitsConfig,
   alerts: { read: getStorageAlertState, write: setStorageAlertState },
   publish: (health) => registry.setStorageHealth(health),
@@ -1101,6 +1107,29 @@ worktreeSweep.clearStalePendingOnBoot();
 reports.markLegacyWorktreeCleanupNoticesRead();
 registry.setWorktreeCleanupAttentionReader(() => worktreeSweep.attentionState());
 const stopCleanupAttention = subscribeCleanupAttention(registry, worktreeSweep);
+// Settings > Storage's Removed worktrees row. Every sweep, restore, removal and saved cleanup
+// setting announces `worktrees_changed`, so nothing here needs a timer.
+const heldWorktrees = removedWorktrees = new RemovedWorktreesStatus({
+  enabled: () => featureEnabled(WORKTREE_EVIDENCE_CLEANUP_FLAG_ID),
+  read: () => worktreeSweep.removedWorktrees(),
+  changed: () => storageHealth.recompute(),
+});
+void heldWorktrees.refresh();
+let evidenceCleanup = featureEnabled(WORKTREE_EVIDENCE_CLEANUP_FLAG_ID);
+const stopRemovedWorktrees = registry.subscribe((event) => {
+  if (event.type === "worktrees_changed") {
+    void heldWorktrees.refresh();
+  } else if (event.type === "feature_flags") {
+    const enabled = featureEnabled(WORKTREE_EVIDENCE_CLEANUP_FLAG_ID);
+    if (enabled !== evidenceCleanup) {
+      evidenceCleanup = enabled;
+      // The categories are worked out from the last measurement, so they change without a walk.
+      storageHealth.recompute();
+      // Open Worktrees pages re-read their inventory, which gains or loses the saved copies.
+      registry.emitWorktreesChanged("automatic_cleanup");
+    } else void heldWorktrees.refresh();
+  }
+});
 const worktreeCleanupQa = createDaemonWorktreeCleanupQa({
   worktreeSweep,
   registry,
@@ -1127,7 +1156,7 @@ const stopInspector = startInspector(registry, {
   localReview: (prKey, head) => workflows.inspectorLocalReview(prKey, head),
   afterSweep: sizeSettledPrs,
 });
-const stopCostSummaries = startCostSummaries();
+const stopCostSummaries = startCostSummaries((figure) => registry.setPerMergedPr(figure));
 const stopRuntimeMeta = startRuntimeMetaPoller(registry);
 // Whether each live session has been corrected by its human, which is half of whether the
 // dashboard offers it a retrospective. Its own loop rather than a sixth reader on the meta
@@ -1139,6 +1168,18 @@ const stopAgyQuota = startAgyQuota(registry, FLEET_COST_IDLE_INTERVAL_MS);
 // The refiner files intent cards for judged sessions while `editable-intent` is on.
 const stopGoalRefiner = startGoalRefiner(registry, { intent: refinerIntentHooks(registry, reviews) });
 const stopIntentSummaries = startIntentSummaries(registry);
+// Generic daemon system alerts: persists open/acknowledged/resolved rows in SQLite, links
+// repo-less remediation chats, and publishes SSE updates while `system-notifications` is on.
+// Startup pruning and early-boot handoff ingestion run once this process wins the port below.
+// Before the Away watcher, whose first pass is its baseline: read without this, every alert
+// already open would be counted as new on the next one.
+const systemNotifications = new SystemNotificationService({
+  registry,
+  tasks,
+});
+registry.setSystemNotificationsReader(() => systemNotifications.listOpen());
+let stopSystemNotificationFixture: (() => void) | null = null;
+
 // The repeat-offender derivation is detail-only (it walks a run's submissions and attempts),
 // so it reaches the alert engine on its own channel rather than by widening the SSE summary.
 const away = startAwayWatcher(registry, undefined, {
@@ -1366,15 +1407,6 @@ const managedReturns = new ManagedReturnCoordinator({
 });
 managedReturns.start(Number(envVar("RECOVERY_POLL_MS")) || 30_000);
 
-// Generic daemon system alerts: persists open/acknowledged/resolved rows in SQLite, links
-// repo-less remediation chats, and publishes SSE updates while `system-notifications` is on.
-// Startup pruning and early-boot handoff ingestion run once this process wins the port below.
-const systemNotifications = new SystemNotificationService({
-  registry,
-  tasks,
-});
-registry.setSystemNotificationsReader(() => systemNotifications.listOpen());
-
 const app = buildApp({
   recovery,
   managedReturns,
@@ -1546,6 +1578,8 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
   try {
     systemNotifications.pruneOldResolved();
     systemNotifications.ingestBootHandoff();
+    // Browser specs only: refused unless the state directory is a temporary one.
+    stopSystemNotificationFixture = startSystemNotificationFixture(systemNotifications, STATE_DIR);
   } catch (error) {
     console.warn("[system-notifications] startup maintenance failed:", error);
   }
@@ -1765,6 +1799,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   await databaseBackups.stop();
   await stopShaperSignIns();
   stopLedgerFlag();
+  stopRemovedWorktrees();
   stopStorageUsage();
   stopSettingsBackups();
   stopPoller();
@@ -1813,6 +1848,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   pendingTurns.stop();
   fileCommentWalkthrough.stop();
   reports.stop();
+  stopSystemNotificationFixture?.();
   systemNotifications.stop();
   inboxSummaries.stop();
   replies.stop();

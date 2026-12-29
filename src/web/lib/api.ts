@@ -11,6 +11,7 @@ import type {
   WorkStreamTaskHistoryPage,
 } from "@shared/work-stream.ts";
 import { newRequestId } from "./request-id.ts";
+import { SystemNotificationRetryResponseSchema, type SystemNotificationFixResponse } from "@shared/system-notifications.ts";
 import { ForceChoices, CleanupCasePageSchema, CleanupHistory, CleanupReceipt, CleanupReview, type CleanupRetryControl, type CleanupPreviewRequest } from "@shared/worktree-automatic-cleanup.ts";
 import {
   RepoSetupChoiceAnswerSchema,
@@ -525,6 +526,16 @@ export const runAutomaticCleanup = () =>
 export const fetchHeldCheckouts = (offset: number, limit: number) =>
   fetchJsonWithSignal<import("@shared/worktree-automatic-cleanup.ts").HeldPage>(
     `/api/worktrees/automatic-cleanup/held?offset=${offset}&limit=${limit}`);
+
+/** Due ignored-file copies from `offset`, oldest first; null when the request failed. */
+export const fetchIgnoredEvidencePage = (offset: number, limit: number) =>
+  fetchJsonWithSignal<import("@shared/worktree-automatic-cleanup.ts").IgnoredEvidencePage>(
+    `/api/worktrees/automatic-cleanup/ignored-evidence?offset=${offset}&limit=${limit}`);
+
+/** Approve deleting exactly the legacy copies `listingFingerprint` names; 409 when they changed. */
+export const acknowledgeLegacyEvidenceDrain = (listingFingerprint: string) =>
+  worktreeRequest<{ view: import("@shared/worktree-automatic-cleanup.ts").AutomaticCleanupView }>(
+    "/api/worktrees/automatic-cleanup/acknowledge-legacy-evidence", "POST", { listingFingerprint });
 
 /** Put one leftover the sweep holds back where it was taken from. */
 export const restoreHeldCheckout = (id: string) =>
@@ -2006,6 +2017,21 @@ async function request<T extends ActionResult = ActionResult>(
   }
 }
 
+const systemNotificationPath = (id: string, action: "acknowledge" | "fix" | "retry") =>
+  `/api/system-notifications/${encodeURIComponent(id)}/${action}`;
+
+/** How long Acknowledge and Fix with agent wait for the daemon before the card's controls come back. */
+const SYSTEM_NOTIFICATION_REQUEST_MS = 15_000;
+/** Retry waits longer: the daemon answers only once the failed work has run again. */
+const SYSTEM_NOTIFICATION_RETRY_MS = 120_000;
+const NO_ANSWER_IN_TIME = "the daemon did not answer in time";
+
+async function systemNotificationAction<T extends ActionResult>(id: string, action: "acknowledge" | "fix"): Promise<T> {
+  const signal = AbortSignal.timeout(SYSTEM_NOTIFICATION_REQUEST_MS);
+  const result = await post<T>(systemNotificationPath(id, action), {}, { signal });
+  return result.ok || !signal.aborted ? result : { ...result, error: NO_ANSWER_IN_TIME };
+}
+
 const post = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal }) =>
   request<T>("POST", path, body, options);
 
@@ -3449,6 +3475,30 @@ export const api = {
     post(`/api/reviews/${encodeURIComponent(id)}/snooze`, { delay, meanwhile }),
   /** Answer now: bring a snoozed question back before its time. */
   wakeReview: (id: string) => post(`/api/reviews/${encodeURIComponent(id)}/wake`),
+  acknowledgeSystemNotification: (id: string) => systemNotificationAction<ActionResult>(id, "acknowledge"),
+  fixSystemNotification: (id: string) =>
+    systemNotificationAction<ActionResult & Partial<SystemNotificationFixResponse>>(id, "fix"),
+  /**
+   * Run an alert's retry. Not `post`, which reads every 2xx as success: a retry that ran and
+   * failed answers 200 with `ok: false` and why.
+   */
+  retrySystemNotification: async (id: string): Promise<{ ok: boolean; message: string }> => {
+    const signal = AbortSignal.timeout(SYSTEM_NOTIFICATION_RETRY_MS);
+    try {
+      const res = await actionFetch(systemNotificationPath(id, "retry"), {
+        method: "POST", headers: { "content-type": "application/json" }, body: "{}", signal,
+      });
+      const body: unknown = await res.json().catch(() => null);
+      signal.throwIfAborted();
+      const result = res.ok ? SystemNotificationRetryResponseSchema.safeParse(body).data : undefined;
+      if (result) return { ok: result.ok, message: result.message ?? (result.ok ? "Retry finished." : "Retry failed.") };
+      const { error } = (body ?? {}) as ActionResult;
+      return { ok: false, message: error ?? `HTTP ${res.status}` };
+    } catch (err) {
+      if (signal.aborted) return { ok: false, message: "No answer yet. The retry may still be running, and this alert clears if it works." };
+      return { ok: false, message: err instanceof Error ? err.message : String(err) };
+    }
+  },
   /** One review by id, settled or not: the earlier version a revised plan form links to. */
   review: (id: string) => readJson<ReviewItem>(`/api/reviews/${encodeURIComponent(id)}`),
   // --- dispatch (agents) ---

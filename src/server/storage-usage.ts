@@ -1,4 +1,5 @@
 import { allocatedTreeBytes } from "./allocated-tree-bytes.ts";
+import { addOtherBytes, expandedCategories } from "./storage-categories.ts";
 import { StorageWatch, type ChangeEstimate, type ChangeReport, type WatchState } from "./storage-watch.ts";
 import { RetainedStorageWalk } from "./retained-storage-walk.ts";
 import { StorageWalkSchedule } from "./storage-walk-schedule.ts";
@@ -7,7 +8,7 @@ import { measureUnit, StorageUnitQueue, type UnitMeasurer, type UnitResult } fro
 import { refreshUnitInventory } from "./storage-unit-inventory.ts";
 import type { StorageReason } from "./storage-unit-sink.ts";
 import { priorityDuCommand } from "./storage-du.ts";
-import { canForgetLedgerSlot, StorageLedger, walkedUnitBytes } from "./storage-ledger.ts";
+import { canForgetLedgerSlot, categoryOf, StorageLedger, walkedUnitBytes } from "./storage-ledger.ts";
 import { completedReconcile, unfinishedReconcile, type LedgerStore, type ReconcileResult, type ScheduledReconcile, type UnitChanges } from "./storage-ledger-store.ts";
 import { isUnitContainer, MAX_UNIT_DEPTH, POOLS_ROOT, isCheckoutUnitKey, isPoolSlotKey, storageUnitKey } from "./storage-unit-key.ts";
 import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
@@ -17,7 +18,7 @@ import {
   STORAGE_CATEGORIES,
   STORAGE_USAGE_POOL_LIMIT,
   type StorageReconcile,
-  type StorageCategoryId,
+  type MeasuredStorageCategoryId,
   type StorageUsage,
   type StorageVolume,
 } from "@shared/storage-health.ts";
@@ -81,7 +82,10 @@ export interface StorageMeasurement {
   measuredAt: number;
   durationMs: number;
   totalBytes: number;
-  categories: Array<{ id: StorageCategoryId; bytes: number }>;
+  /** Always the eight saved categories; `usage()` works out the expanded ones from these. */
+  categories: Array<{ id: MeasuredStorageCategoryId; bytes: number }>;
+  /** Top-level entries inside `other`, as far as this measurement names them. Daemon-only, never saved. */
+  otherBytes?: Map<string, number>;
   /** Largest first, every pool. */
   pools: Array<{ name: string; bytes: number }>;
   /**
@@ -149,6 +153,8 @@ export interface StorageUsageDeps {
   leasedUnitPaths?: () => string[];
   storageThresholds?: () => { warning: number; limit: number } | null;
   store?: LedgerStore;
+  /** Whether to show the `worktree-evidence-cleanup` categories, read on every `usage()`. */
+  expandedCategories?: () => boolean;
   /** True only on the daemon launch that created the database. */
   newStateDatabase?: boolean;
   ledgerEnabled?: boolean;
@@ -548,9 +554,9 @@ function retainedUnits(listing: DiskUsageListing) {
   return units;
 }
 
-function measuredSizes(listing: DiskUsageListing, rootFileBytes?: (entry: string) => number | null) {
+function measuredSizes(listing: DiskUsageListing & { rootFiles?: ReadonlyMap<string, number> }, rootFileBytes?: (entry: string) => number | null) {
   const total = listing.directories.get("") ?? 0;
-  const categories: Array<{ id: StorageCategoryId; bytes: number }> = [];
+  const categories: Array<{ id: MeasuredStorageCategoryId; bytes: number }> = [];
   let claimed = 0;
   for (const category of STORAGE_CATEGORIES) {
     if (category.id === "other") continue;
@@ -563,6 +569,14 @@ function measuredSizes(listing: DiskUsageListing, rootFileBytes?: (entry: string
     categories.push({ id: category.id, bytes });
   }
   categories.push({ id: "other", bytes: Math.max(0, total - claimed) });
+  // The same units the ledger would fold. A plain walk counts its root files only together, so
+  // they are named only when an inventory attributed them.
+  const otherBytes = new Map<string, number>();
+  for (const units of [walkedUnitBytes(listing), listing.rootFiles ?? []]) {
+    for (const [key, bytes] of units) {
+      if (categoryOf(key) === "other") addOtherBytes(otherBytes, key, bytes);
+    }
+  }
 
   const pools: Array<{ name: string; bytes: number }> = [];
   const slotBytes = new Map<string, number>();
@@ -578,6 +592,7 @@ function measuredSizes(listing: DiskUsageListing, rootFileBytes?: (entry: string
     categories,
     pools,
     slotBytes,
+    otherBytes,
     partial: listing.partial,
   };
 }
@@ -1399,9 +1414,20 @@ export class StorageUsageMonitor {
       startedAt: this.schedule.startedAt,
       error: this.error ?? last?.partial ?? null,
       totalBytes: last?.totalBytes ?? null,
-      categories: last?.categories ?? [],
+      ...(last && this.deps.expandedCategories?.()
+        ? expandedCategories(last.categories, this.otherBytes(last)) : {categories: last?.categories ?? []}),
       pools: last?.pools.slice(0, STORAGE_USAGE_POOL_LIMIT) ?? [],
     };
+  }
+
+  /** A retained walk moves unit by unit, so only its own unit sizes match its categories. */
+  private otherBytes(last: StorageMeasurement): ReadonlyMap<string, number> {
+    if (!this.retained) return last.otherBytes ?? new Map();
+    const entries = new Map<string, number>();
+    for (const [key, bytes] of last.retainedUnitBytes ?? []) {
+      if (categoryOf(key) === "other") addOtherBytes(entries, key, bytes);
+    }
+    return entries;
   }
 
   volume(): StorageVolume | null {

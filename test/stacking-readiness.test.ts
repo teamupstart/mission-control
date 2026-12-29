@@ -1030,3 +1030,35 @@ test("a wait declared while the parent pull request is read stamps nothing", asy
   assert.equal(s.reads, 1, "the read started before the wait was declared");
   assert.equal(childEdge(w).stackReadyAt ?? null, null, "readiness was stamped for a prerequisite that began awaiting mid-read");
 });
+
+test("GitHub quota pauses stacking through local events and wakes the watcher at reset", async t => {
+  const w = world();
+  const s = script();
+  const github = githubOf(s);
+  const read = github.prRefs;
+  let now = 1_000;
+  const reset = now + 300_000;
+  let calls = 0;
+  github.prRefs = async (...args) => {
+    calls++;
+    return now < reset
+      ? { ok: false, error: "API rate limit exceeded", transient: { kind: "primary", retryAt: reset, skipped: false } }
+      : read(...args);
+  };
+  let wake = () => {};
+  let due = 0;
+  const watcher = new StackReadiness(registryOf(w), () => w.config, github, () => now, {
+    set: (fn, ms) => { wake = fn; due = now + ms; }, clear: () => {},
+  });
+  t.after(() => watcher.stop());
+  await watcher.stampFor("A");
+  assert.equal(due, reset + 1);
+  now += 61_000;
+  await watcher.stampFor("A");
+  assert.equal(calls, 1);
+  now = due;
+  wake();
+  await settle();
+  assert.equal(calls, 2);
+  assert.equal(childEdge(w).stackPrUrl, PARENT_PR);
+});

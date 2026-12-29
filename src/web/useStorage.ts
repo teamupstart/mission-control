@@ -124,10 +124,12 @@ export function useStorage(
 
   // A mode change invalidates reads started before the toggle, even if the walk time ties.
   const mode = live?.usage.tracking?.mode;
+  // So does the category set, which `worktree-evidence-cleanup` changes without a new walk.
+  const categories = live?.usage.categories.length;
   // `configRevision` moves when any window saves the backup config, and on every reconnect.
   useEffect(() => {
     void reload();
-  }, [reload, configRevision, mode]);
+  }, [reload, configRevision, mode, categories]);
 
   useEffect(() => {
     if (live) setHealth((shown) => mergeStorageHealth(shown, live));

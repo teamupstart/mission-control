@@ -25,10 +25,12 @@ import { classifyGitHubSsoRefusal, ssoRefusalMessage } from "@shared/github-sso.
 import { ghBin } from "../config.ts";
 import { githubIssueCreateOutcome } from "../github/issue-create.ts";
 import { checkoutGitHubRepository, type CheckoutRepository } from "../github/repository.ts";
-import { run } from "../util/exec.ts";
+import { githubRunner, githubTransientMessage } from "../github/quota.ts";
 import type { RunResult } from "../util/exec.ts";
 import { sanitizeProviderDiagnostic } from "./diagnostic.ts";
 import { repoRootGone } from "./repo-root.ts";
+
+const run = githubRunner("task-sources");
 
 // The first task source, and the proof the interface is the right shape.
 //
@@ -398,6 +400,7 @@ async function sweep(cfg: GithubIssuesConfig, ctx: SweepContext): Promise<SweepR
  */
 async function preflight(cfg: GithubIssuesConfig, ctx: SweepContext): Promise<string | null> {
   const auth = await run(ghBin(), ["auth", "status"], { cwd: ctx.repoRoot, timeoutMs: 10_000 });
+  if (auth.transient) return githubTransientMessage(auth.transient);
   if (auth.code !== 0) {
     const gone = repoRootGone(auth);
     if (gone) return gone;
@@ -1034,11 +1037,19 @@ async function inspectDeleteClose(
     cwd: ctx.repoRoot,
     timeoutMs: GH_TIMEOUT_MS,
   });
-  if (authRes.code !== 0 && /unknown flag:.*--active/i.test(authRes.stderr || authRes.stdout)) {
+  if (!authRes.transient && authRes.code !== 0 && /unknown flag:.*--active/i.test(authRes.stderr || authRes.stdout)) {
     authRes = await run(ghBin(), ["auth", "status", "--hostname", host], {
       cwd: ctx.repoRoot,
       timeoutMs: GH_TIMEOUT_MS,
     });
+  }
+  if (authRes.transient) {
+    return {
+      supported: false,
+      reasonCode: "upstream_error",
+      unsupportedReason: githubTransientMessage(authRes.transient),
+      destinationLabel,
+    };
   }
   const gone = repoRootGone(authRes);
   if (gone) {

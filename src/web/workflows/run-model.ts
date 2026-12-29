@@ -870,7 +870,16 @@ export function inspectorGateSentence(detail: WorkflowRunDetail): string {
     if (detail.inspectorGate?.state.waitReason === "head_mismatch") {
       return `Inspector gate is waiting: ${inspectorGateHeadLabel(detail)}. Submit the current work for review to continue.`;
     }
-    return gateWaitSentence(detail.inspectorGate?.state.waitReason ?? null);
+    const gate = detail.inspectorGate;
+    const pr = gate?.inspection;
+    if ((gate?.state.waitReason === "review_backoff" || gate?.state.waitReason === "review_error")
+        && pr?.lastError && pr.key === gate.state.prKey && gate.state.targetHeadSha === pr.lastAttemptSha) {
+      const next = pr.nextAttemptAt ? `Automatic retry after ${new Date(pr.nextAttemptAt).toLocaleString()}.`
+        : "Due on the next Inspector poll.";
+      const reason = pr.lastError.replace(/[.\s]+$/, "");
+      return `GitHub Inspector failed ${pr.failCount} ${pr.failCount === 1 ? "time" : "times"}. ${reason}. ${next}`;
+    }
+    return gateWaitSentence(gate?.state.waitReason ?? null);
   }
   switch (condition.kind) {
     case "historical_findings_open":
@@ -1932,6 +1941,9 @@ export function runPosture(detail: WorkflowRunDetail): RunPosture | null {
         : "A session action is running. Nothing is needed from you.");
     }
     case "waiting_for_inspector":
+      if (detail.run.currentPhase === "inspector_review_backoff" || detail.run.currentPhase === "inspector_review_error") {
+        return autoPosture(inspectorGateSentence(detail));
+      }
       return autoPosture("GitHub Inspector reviews the pushed head on its own sweep."
         + " Nothing is needed from you.");
     case "waiting_for_new_head":
@@ -2029,6 +2041,7 @@ export function runPosture(detail: WorkflowRunDetail): RunPosture | null {
           + " Review the draft or record a decision, then resubmit.",
         );
       }
+      if (detail.summary.recovery?.retryRefusal) return yoursPosture(detail.summary.recovery.retryRefusal);
       if (sessionActionRedeliveryOffered(detail)) {
         return yoursPosture("This action's instruction was refused before it reached the session, so"
           + " nothing was typed. Send it again to deliver it once. No repair round is spent.");
@@ -2314,7 +2327,7 @@ const ACTION_BLOCK_SENTENCES: Record<SessionActionBlockCode, string> = {
   required_skill_unavailable: "The skill this action requires is not loaded in the bound session.",
   session_lost: "The bound session was gone before the turn finished.",
   conversation_changed: "The session's conversation was replaced, so the turn cannot be attributed.",
-  delivery_refused: "The session's pane refused the write, so nothing was typed.",
+  delivery_refused: "Delivery was refused before the instruction reached the session.",
   delivery_uncertain: "The write may or may not have landed. Check the pane, then resolve it below.",
   capture_failed: "The turn finished, but fresh evidence could not be captured afterwards.",
   expectation_unmet: "The turn finished without the proof this action's completion requires.",
@@ -3027,7 +3040,7 @@ export interface EventLine {
  * timeline does not.
  */
 const OPAQUE_KEYS = new Set([
-  "nodeId", "edgeId", "submissionId", "runId", "deliveryId", "requestId", "attemptId",
+  "nodeId", "edgeId", "submissionId", "runId", "deliveryId", "requestId", "rejectedRequestId", "attemptId",
   "bindingId", "nodeAttemptId", "triggerKey", "prKey", "fingerprint", "findingFingerprints",
   "priorFindingFingerprints", "marker",
 ]);
@@ -3212,7 +3225,7 @@ export function runTriageSteps(summary: WorkflowRunSummary): RunTriageStep[] {
  */
 export function runTriageSentence(summary: WorkflowRunSummary): string {
   const parts = [runStatusLabel(summary.status)];
-  if (runIsParked(summary)) parts.push(summary.captureRestartRefusal ?? blockedPhaseClause(summary.phase));
+  if (runIsParked(summary)) parts.push(summary.recovery?.retryRefusal ?? summary.captureRestartRefusal ?? blockedPhaseClause(summary.phase));
   const running = summary.activePersonaNames;
   if (running.length > 0) parts.push(`${running.join(", ")} running`);
   const uncertain = summary.uncertainDeliveryCount ?? 0;
@@ -3364,7 +3377,7 @@ export function runRemedy(
     return {
       kind: "resubmit",
       label: "Resubmit",
-      tooltip: "Open the next repair round in the session this binding was reattached to",
+      tooltip: recovery.retryRefusal ?? "Open the next repair round in the session this binding was reattached to",
       path: runPath("resubmit"),
       body: freshReviewParameters(recovery.resubmit?.expectedSubmissionId),
       confirm: null,

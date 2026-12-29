@@ -156,6 +156,15 @@ export function costRange(query: Pick<CostQuery, "period" | "from" | "to">, toda
   return { from: days === undefined ? "" : addDays(today, 1 - days), to: today };
 }
 
+/** The fewest days an insight looks at. A week holds too few pull requests to compare. */
+export const INSIGHT_DAYS = 90;
+
+/** The days insights look at, for a page that shows `range`: the same ones, or the 90 that end with them. */
+export function insightRange(range: { from: string; to: string }): { from: string; to: string } {
+  const from = addDays(range.to, 1 - INSIGHT_DAYS);
+  return { from: range.from < from ? range.from : from, to: range.to };
+}
+
 export function addDays(day: string, days: number): string {
   return new Date(Date.parse(day) + days * 86_400_000).toISOString().slice(0, 10);
 }
@@ -288,6 +297,65 @@ export interface CostPrs {
   total: number;
   offset: number;
   rows: CostPrRow[];
+}
+
+/** What clicking a finding shows: filters to add to the page's own, and how to break the cost down. */
+export interface CostInsightFocus {
+  filters: Partial<Record<CostFilter, string[]>>;
+  by?: CostDimension[];
+  /** What that breakdown counts, when it is not what merged pull requests cost. */
+  basis?: CostBasis;
+}
+
+interface CostFindingBase {
+  /** The dollars it is about, which decides its place. The largest comes first. */
+  effectUsd: number;
+  focus: CostInsightFocus;
+}
+
+/** The merged pull requests one side of a comparison is made of, and their median cost. */
+export interface CostInsightGroup {
+  prs: number;
+  median: CostAmount;
+}
+
+/** Which parts a comparison counts, and which it had to leave out because some of it was shared. */
+export interface CostInsightParts {
+  counted: PrCostPart[];
+  leftOut: PrCostPart[];
+}
+
+export type CostFinding = CostFindingBase & (
+  /** One model costs notably more at a higher effort, on pull requests of one size. */
+  | { rule: "effort"; model: string; size: PrSizeBand; parts: CostInsightParts;
+      lower: CostInsightGroup & { effort: string }; higher: CostInsightGroup & { effort: string };
+      /** Whether the effort of any of them was worked out afterwards. */
+      effortEstimated: boolean }
+  /** The main coding models of one size, cheapest first. */
+  | { rule: "models"; size: PrSizeBand; parts: CostInsightParts; models: (CostInsightGroup & { model: string })[] }
+  /** A judge that hardly ever fails anything, or the one whose failed reviews cost most, against the cheapest. */
+  | { rule: "judges"; kind: "rarelyFails" | "costly"; judge: CostReviewRow; cheapest: CostReviewRow | null }
+  /** What the second and later review rounds cost, on average, on the pull requests that had them. */
+  | { rule: "rounds"; prs: number; merged: number; first: CostAmount; later: CostAmount }
+  /** Pull requests far above the median for their size. */
+  | { rule: "outliers"; prs: number; merged: number; top: CostInsightOutlier[] }
+);
+
+export interface CostInsightOutlier {
+  key: string;
+  number: number;
+  title: string;
+  size: PrSizeBand;
+  cost: CostAmount;
+  medianUsd: number;
+}
+
+export interface CostInsights {
+  /** At least 90 days, even when the page shows fewer. */
+  range: { from: string; to: string };
+  /** At most one for each rule, largest effect first. */
+  findings: CostFinding[];
+  names: CostNames;
 }
 
 export const COST_ESTIMATE_NOTE = "All dollar figures are API-equivalent estimates, not a bill.";

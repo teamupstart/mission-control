@@ -20,10 +20,12 @@ import {
   parseMarker,
 } from "../inspector/marker.ts";
 import type { PullRequestPublicationBase } from "../stacking/lineage.ts";
-import { run } from "../util/exec.ts";
+import { githubRunner } from "../github/quota.ts";
 import { openingChanges, proveReviewedCommit } from "./opening-changes.ts";
 import { FULL_SHA } from "./commit-id.ts";
 import { publicationBaseStatus, publicationRepositoryMatches } from "./pull-request-readback.ts";
+
+const run = githubRunner("workflows");
 
 const GH_TIMEOUT_MS = 30_000;
 const ACTIVITY_PAGE_SIZE = 100;

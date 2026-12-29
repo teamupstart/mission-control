@@ -717,6 +717,36 @@ test("THE DIRECT-SHIPPING LATCH: a handed-off intent episode never ships twice",
   );
 });
 
+test("THE COMPLETED-WORKFLOW PR LATCH: skips verification once a workflow already published a task PR", () => {
+  const afterRepair = mkSession({
+    prUrl: "https://github.com/owner/repo/pull/2739",
+    prState: "open",
+    workCycle: {
+      logicalKey: "agent-1",
+      generation: 3,
+      active: false,
+      completedAt: NOW - 10_000,
+      updatedAt: NOW - 10_000,
+    },
+  });
+  const skipped = decide({
+    session: afterRepair,
+    queue: mkQueue({ promptedConsumedGeneration: 2 }),
+    completedWorkflowPr: true,
+  });
+  assert.equal(skipped.kind, "skip");
+  assert.equal(skipped.kind === "skip" && skipped.why.includes("completed workflow"), true);
+
+  // Without the latch (e.g., before any workflow completes or on an unrelated session),
+  // the settled cycle remains eligible.
+  const eligible = decide({
+    session: afterRepair,
+    queue: mkQueue({ promptedConsumedGeneration: 2 }),
+    completedWorkflowPr: false,
+  });
+  assert.equal(eligible.kind, "check");
+});
+
 test("the prompted consume wire contract constrains the handoff it can authorize", () => {
   const base = {
     logicalKey: "agent-1",

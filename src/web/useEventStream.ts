@@ -1171,6 +1171,9 @@ export function useEventStream(): MissionState {
         case "feature_flags":
           replaceWhatsNew(msg.whatsNew);
           setFeatureFlags(msg.config);
+          if (msg.systemNotifications) {
+            setSystemNotifications(new Map(msg.systemNotifications.map((notification) => [notification.id, notification])));
+          }
           for (const listener of featureFlagsListeners.current) listener(msg.config);
           syncAchievements(resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, msg.config));
           syncTourSignal(resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, msg.config));

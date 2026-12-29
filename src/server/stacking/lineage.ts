@@ -11,6 +11,7 @@ import {
   updateInspectorPr,
 } from "../db.ts";
 import { parsePrUrl, type PrSnapshot } from "../inspector/github.ts";
+import type { GitHubTransient } from "../github/quota.ts";
 import type { StackGitHub } from "./github.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { isGitBranchName } from "../git/branch-name.ts";
@@ -239,7 +240,7 @@ export async function reviewedStackBase(
   dir: string,
   github: StackGitHub,
   now: number,
-): Promise<"current" | "changed" | "unknown"> {
+): Promise<"current" | "changed" | "unknown" | GitHubTransient> {
   const base = snapshot.baseRefName || null;
   const defaultBranch = snapshot.defaultBranch || null;
   const stacked = pr.stack !== null && pr.stack !== undefined;
@@ -256,10 +257,11 @@ export async function reviewedStackBase(
   if (pr.reviewedBaseSha === tip) return "current";
   if (!pr.reviewedBaseSha) return "changed";
   const current = await github.mergeBase(dir, pr.owner, pr.repo, tip, snapshot.headSha);
-  if (!current.ok || !current.value) return "unknown";
+  if (!current.ok || !current.value) return current.transient ?? "unknown";
   // A reviewed tip GitHub no longer knows (force-pushed away and collected) cannot vouch for
   // anything: review again.
   const then = await github.mergeBase(dir, pr.owner, pr.repo, pr.reviewedBaseSha, snapshot.headSha);
+  if (then.transient) return then.transient;
   if (!then.ok || !then.value || then.value !== current.value) return "changed";
   updateInspectorPr(pr.key, { reviewedBaseSha: tip }, now);
   return "current";

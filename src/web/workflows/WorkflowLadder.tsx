@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { inspectorRetry } from "@shared/workflow-recovery-moves.ts";
 import { useNow } from "../useNow.ts";
 import { isRecordedCodeRabbitError, queuedCheckFate } from "@shared/workflow-stage-status.ts";
 import { Check, ChevronDown, Circle, CircleDot, Workflow, X } from "lucide-react";
@@ -1032,7 +1033,7 @@ export function WorkflowLadderPanel({
       onRecheckInspector={() => runPost(
         "recheck-inspector",
         `/api/workflow-runs/${encodeURIComponent(run.id)}/recheck-inspector`,
-        (requestId) => ({ requestId }),
+        (requestId) => ({ requestId, ...inspectorRetry(detail) }),
       )}
       onOpenPr={() => {
         if (prUrl) window.open(prUrl, "_blank", "noopener,noreferrer");

@@ -46,13 +46,13 @@ export interface InboxFigures {
   unreadReports: number;
   /**
    * Snoozed asks, which `asks` never counts: the snoozed questions the caller passes, plus the
-   * Stuck rows a snooze is holding back (`AttentionFold.snoozedStuck`), which the fold lists only
-   * while the Stuck category is on.
+   * Stuck rows, workflow runs and system alerts a snooze is holding back, which the fold lists
+   * only while their category is on.
    */
   snoozed: number;
   /**
    * The asks each session holds, by session id. Only sessions holding at least one ask are
-   * present. A row with no session of its own (an ensemble gate, a pipeline halt) is in `asks`
+   * present. A row with no session of its own (an ensemble gate, a system alert) is in `asks`
    * and in no session's share. A pipeline lifecycle row is in the share of every session of its
    * task, so the shares are a per-session reading, not a partition of `asks`.
    */
@@ -110,6 +110,7 @@ export function inboxFigures(fold: AttentionFold, options: InboxFiguresOptions =
       case "pipeline_halt":
       case "parked_finalization":
       case "worktree_cleanup":
+      case "system_alert":
       case "launch_failure":
       case "voice_replies":
       case "agent_reports":
@@ -121,7 +122,8 @@ export function inboxFigures(fold: AttentionFold, options: InboxFiguresOptions =
     blocking: fold.total - stillWorking,
     stillWorking,
     unreadReports: fold.toRead,
-    snoozed: (options.snoozedQuestions ?? 0) + (fold.snoozedStuck?.length ?? 0) + (fold.snoozedWorkflowRuns?.length ?? 0),
+    snoozed: (options.snoozedQuestions ?? 0) + (fold.snoozedStuck?.length ?? 0) + (fold.snoozedWorkflowRuns?.length ?? 0)
+      + (fold.snoozedSystemAlerts?.length ?? 0),
     bySession,
   };
 }

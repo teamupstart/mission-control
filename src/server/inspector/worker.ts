@@ -21,6 +21,7 @@ import {
   updateInspectorPr,
   upsertInspectorComment,
 } from "../db.ts";
+import { AgyEmptyResponseError } from "../llm/gemini-agy.ts";
 import { createLimiter, runStructured, parseModelReply } from "../llm/structured.ts";
 import { llmRunner } from "../llm/index.ts";
 import { providerJsonSchema } from "../llm/json-schema.ts";
@@ -63,7 +64,7 @@ import { observeClosedStackChildren, observeStackLifecycle, type StackLifecycleC
 import { InspectorReplySchema, planReview } from "./verdict.ts";
 import type { InspectorReply, InspectorVerdict, OurThread } from "./verdict.ts";
 import {
-  authenticatedLogin,
+  authenticatedLoginResult,
   classifyReviewRefusal,
   cleanReviewExists,
   hasBodyOnlyFindings,
@@ -91,8 +92,10 @@ import type {
   GitHubRepositoryIdentity,
   LinkSources,
   PrSnapshot,
+  ThreadPage,
   ThreadSnapshot,
 } from "./github.ts";
+import { transientRetryAt, type GitHubTransient } from "../github/quota.ts";
 import { noteAchievementSignal } from "../achievements/signals.ts";
 
 const INSPECTOR_REPLY_JSON_SCHEMA = providerJsonSchema(InspectorReplySchema);
@@ -112,12 +115,59 @@ const INSPECTOR_REPLY_JSON_SCHEMA = providerJsonSchema(InspectorReplySchema);
 /** How often to look at the adopted PRs. Slow: a review is expensive and a push is not frequent. */
 const POLL_MS = Number(envVar("INSPECTOR_POLL_MS") ?? 90_000);
 
+/**
+ * Resolve whether GitHub reports an active review hold across all review-thread pages.
+ *
+ * Uses the same bounded cursor traversal as `ownedThreadsResolved` so a pull request with
+ * multiple pages of resolved review threads does not stay permanently held on page 1's
+ * `hasNextPage: true`. Fails closed on `CHANGES_REQUESTED`, thread read errors, failed
+ * page reads, missing or repeating cursors, or any unresolved thread on any page.
+ */
+export async function resolveSnapshotReviewHold(
+  cwd: string | null,
+  owner: string,
+  repo: string,
+  number: number,
+  snap: Pick<PrSnapshot, "reviewDecision" | "threadError" | "threadsPageInfo" | "threads">,
+  loadNext: (after: string) => Promise<GhResult<ThreadPage>> = (after) =>
+    fetchThreadPage(cwd, owner, repo, number, after),
+): Promise<boolean> {
+  if (snap.reviewDecision === "CHANGES_REQUESTED" || Boolean(snap.threadError)) return true;
+  let threads = snap.threads;
+  let pageInfo = snap.threadsPageInfo ?? { hasNextPage: false, endCursor: null };
+  const cursors = new Set<string>();
+  while (true) {
+    if (threads.some((thread) => !thread.isResolved)) return true;
+    if (!pageInfo.hasNextPage) return false;
+    const cursor = pageInfo.endCursor;
+    if (!cursor || cursors.has(cursor)) return true;
+    cursors.add(cursor);
+    const next = await loadNext(cursor);
+    if (!next.ok || !next.value || next.value.error) return true;
+    threads = next.value.threads;
+    pageInfo = next.value.pageInfo;
+  }
+}
+
+/** True when GitHub reports unresolved review feedback or incomplete thread data on the PR. */
+export function prSnapshotHasReviewHold(
+  snap: Pick<PrSnapshot, "reviewDecision" | "threadError" | "threadsPageInfo" | "threads">,
+): boolean {
+  return (
+    snap.reviewDecision === "CHANGES_REQUESTED"
+    || Boolean(snap.threadError)
+    || Boolean(snap.threadsPageInfo?.hasNextPage)
+    || snap.threads.some((thread) => !thread.isResolved)
+  );
+}
+
 function notifyInspection(
   registry: Registry,
   prKey: string,
   observedHeadSha: string | null,
   observedState: PrSnapshot["state"] | null,
   observedAt = Date.now(),
+  reviewHold?: boolean,
 ): void {
   // Production Registry always owns this signal. The guard keeps focused worker test
   // doubles from having to implement a callback unrelated to the behavior they exercise.
@@ -126,6 +176,7 @@ function notifyInspection(
     observedHeadSha,
     observedState,
     observedAt,
+    reviewHold,
   );
 }
 
@@ -200,7 +251,7 @@ const MAX_REPLIES_PER_THREAD = 6;
  * largest prompt in the system, a follow-up reply a third of it - and folding them into one
  * `inspector` bucket would answer none of the questions worth asking about either.
  */
-async function inspectorRunOptions(
+async function inspectorCall(
   cfg: InspectorConfig,
   timeoutMs: number,
   cwd: string,
@@ -211,23 +262,44 @@ async function inspectorRunOptions(
   // A full review and a follow-up reply default to different efforts, so the role decides.
   const execution = await liveInspectorExecution(cfg, role === "inspector:reply" ? "reply" : "review");
   const runner = llmRunner(execution.runner.id);
-  return {
-    runner,
-    options: {
-      model: execution.model.id,
-      effort: execution.effort,
-      timeoutMs,
-      role,
-      spendContext,
-      ...(schema ? { schema } : {}),
-      // Claude can enforce Inspector's exact read-tool deny list. Codex currently
-      // cannot, so it reviews the supplied diff without repository tools instead of
-      // silently accepting a weaker grant.
-      ...(runner.sandbox
-        ? { grant: { tools: REVIEW_TOOLS.split(","), cwd, denyPaths: DENY_PATHS } }
-        : {}),
-    },
+  const options = {
+    model: execution.model.id,
+    effort: execution.effort,
+    timeoutMs,
+    role,
+    spendContext,
+    ...(schema ? { schema } : {}),
+    // Invite repository reads only for runners that can enforce the exact deny list.
+    ...(runner.sandbox
+      ? { grant: { tools: REVIEW_TOOLS.split(","), cwd, denyPaths: DENY_PATHS } }
+      : {}),
   } as const;
+  // A permission denial can end agy's turn without a message. Each run starts a new
+  // session and accounts for its own usage. Share one empty retry across parse retries.
+  let retried = false;
+  let failureKind: "persistent" | "empty-response" = "persistent";
+  return {
+    repositoryReads: !!options.grant,
+    get failureKind() { return failureKind; },
+    async run(prompt: string): Promise<string> {
+      let firstEmpty: AgyEmptyResponseError | undefined;
+      for (;;) {
+        try {
+          const text = await runner.run(prompt, options);
+          if (firstEmpty) console.info(`[inspector] ${role} recovered on fresh session: ${firstEmpty.message}`);
+          return text;
+        } catch (error) {
+          if (!(error instanceof AgyEmptyResponseError)) throw error;
+          if (retried) {
+            failureKind = "empty-response";
+            throw error;
+          }
+          retried = true;
+          firstEmpty = error;
+        }
+      }
+    },
+  };
 }
 
 /** The pull request a call is about, and the conversation that opened it when we know. */
@@ -284,6 +356,14 @@ export function backoffMs(failCount: number): number {
  */
 const PUSH_UNPARK_MAX_FAILURES = 3;
 
+// Rows from before empty responses had a distinct kind keep their old deadline until a push or retry.
+type FailureState = Pick<InspectorPr, "failCount" | "lastFailKind"> & Partial<Pick<InspectorPr, "lastError">>;
+const LEGACY_EMPTY_RESPONSE = "The inspector failed: Error: gemini returned an empty response";
+function emptyResponse(pr: FailureState): boolean {
+  if (pr.lastFailKind !== "persistent") return pr.lastFailKind === "empty-response";
+  return pr.lastError === LEGACY_EMPTY_RESPONSE || pr.lastError === `reply failed: ${LEGACY_EMPTY_RESPONSE}`;
+}
+
 /**
  * May a new head skip the wait this PR has earned?
  *
@@ -293,8 +373,9 @@ const PUSH_UNPARK_MAX_FAILURES = 3;
  * cannot escape: either nothing has failed, in which case there is no wait to escape,
  * or a row predates the column and an unnamed class falls under the cap.
  */
-export function pushEndsTheWait(pr: Pick<InspectorPr, "failCount" | "lastFailKind">): boolean {
-  if (pr.lastFailKind === "push-fixable") return true;
+export function pushEndsTheWait(pr: FailureState): boolean {
+  if (pr.lastFailKind === "transient") return false;
+  if (pr.lastFailKind === "push-fixable" || emptyResponse(pr)) return true;
   return pr.failCount < PUSH_UNPARK_MAX_FAILURES;
 }
 
@@ -391,13 +472,14 @@ interface TickState {
  * failure is a property of the HEAD, so climbing the ladder would pay the same cost
  * repeatedly to learn the same thing (hence straight to the ceiling), and the only
  * thing that can change the answer is a new head (hence the uncapped escape in
- * `pushEndsTheWait`). Anything whose cause is outside the diff is `persistent`.
+ * `pushEndsTheWait`). Empty turns instead get a shorter ceiling after a fresh retry.
+ * Transient GitHub failures keep the existing count and their own deadline.
  */
 function noteFailure(
   pr: InspectorPr,
   reason: string,
   tick: TickState,
-  kind: InspectorFailKind = "persistent",
+  failure: Exclude<InspectorFailKind, "transient"> | GitHubTransient = "persistent",
 ): false {
   // Start the wait at the failure itself. A slow call may outlast the entire
   // backoff interval measured from the start of the PR's pass.
@@ -407,11 +489,18 @@ function noteFailure(
   tick.failed = true;
   // The durable count can differ from the snapshot, for example when a completed
   // review resets it before a pending resolution or clean publication fails.
-  const failCount = (getInspectorPr(pr.key)?.failCount ?? pr.failCount) + 1;
-  const wait = kind === "push-fixable" ? BACKOFF_CEILING_MS : backoffMs(failCount);
+  const kind = typeof failure === "string" ? failure : "transient";
+  const failCount = (getInspectorPr(pr.key)?.failCount ?? pr.failCount) + (kind === "transient" ? 0 : 1);
+  const nextAttemptAt = typeof failure !== "string"
+    ? Math.min(now + 90_000, transientRetryAt(failure, now))
+    : failure === "push-fixable" ? now + BACKOFF_CEILING_MS
+    : failure === "empty-response" ? now + Math.min(backoffMs(failCount), 15 * 60_000)
+    : now + backoffMs(failCount);
+  reason = scrubSecrets(reason.replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]")).replace(/\s+/g, " ").trim().slice(0, 500);
+  console.error(`[inspector] ${pr.key} failCount=${failCount} nextAttemptAt=${new Date(nextAttemptAt).toISOString()} ${reason}`);
   updateInspectorPr(
     pr.key,
-    { lastError: reason, failCount, lastFailKind: kind, nextAttemptAt: now + wait },
+    { lastError: reason, failCount, lastFailKind: kind, nextAttemptAt },
     now,
   );
   return false;
@@ -692,7 +781,7 @@ function recordPrObservation(key: string, s: PrSnapshot, now: number, reopen = f
 
 /** What an on-demand read of one adopted pull request found. */
 export type InspectorReobservation =
-  | { ok: true; state: PrSnapshot["state"]; mergedCiWitness?: PrSnapshot["mergedCiWitness"] }
+  | { ok: true; state: PrSnapshot["state"]; mergedCiWitness?: PrSnapshot["mergedCiWitness"]; reviewHold?: boolean }
   | { ok: false; error: string };
 
 /**
@@ -718,10 +807,22 @@ export async function reobserveInspectorPr(
   if (!snap.ok || !snap.value) {
     return { ok: false, error: snap.error ?? "could not read the pull request" };
   }
+  const reviewHold = await resolveSnapshotReviewHold(
+    inspectorCheckout(pr),
+    pr.owner,
+    pr.repo,
+    pr.number,
+    snap.value,
+  );
   recordPrObservation(prKey, snap.value, now, true);
   registry.refreshInspections();
-  notifyInspection(registry, prKey, snap.value.headSha || null, snap.value.state, now);
-  return { ok: true, state: snap.value.state, ...(snap.value.mergedCiWitness ? { mergedCiWitness: snap.value.mergedCiWitness } : {}) };
+  notifyInspection(registry, prKey, snap.value.headSha || null, snap.value.state, now, reviewHold);
+  return {
+    ok: true,
+    state: snap.value.state,
+    ...(snap.value.mergedCiWitness ? { mergedCiWitness: snap.value.mergedCiWitness } : {}),
+    ...(reviewHold ? { reviewHold: true } : {}),
+  };
 }
 
 /** Run one PR through the whole cycle. Returns true when it did something. */
@@ -739,6 +840,7 @@ async function processPr(
   const clock = (): number => now + Math.max(0, Date.now() - sweepRealStart);
   const backedOff = pr.nextAttemptAt !== null && now < pr.nextAttemptAt;
 
+  if (backedOff && pr.lastFailKind === "transient") return false;
   const dir = inspectorCheckout(pr);
   if (!dir) {
     if (codeRabbitEnabled()) failCodeRabbit(pr.key, "The owning checkout is unavailable", now);
@@ -758,7 +860,7 @@ async function processPr(
     if (codeRabbitEnabled()) failCodeRabbit(pr.key, snap.error ?? "Could not read PR", now);
     if (!cfg.enabled) return false;
     if (backedOff) return false;
-    return noteFailure(pr, snap.error ?? "could not read the pull request", tick);
+    return noteFailure(pr, snap.error ?? "could not read the pull request", tick, snap.transient);
   }
   const s = snap.value;
   if (codeRabbitEnabled()) {
@@ -826,9 +928,8 @@ async function processPr(
   // failed round never advances `headSha`, so comparing with that would read every tick
   // as a fresh push and the backoff would never hold at all.
   //
-  // `failCount` is never cleared here either way - it is what the ladder is climbing,
-  // and a push is not an attempt completing. Only a round that actually completes
-  // resets it.
+  // Preserve the permanent-failure ladder across pushes. An empty answer belongs
+  // to the old prompt, so the new head starts fresh in that case.
   //
   // A NULL `lastAttemptSha` is "we cannot name what we last tried", not "the head
   // changed" - checkout lookup and `fetchPr` both fail before it is ever written, so a PR
@@ -838,11 +939,11 @@ async function processPr(
   const pushed = pr.lastAttemptSha !== null && !!s.headSha && s.headSha !== pr.lastAttemptSha;
   const unpark = pushed && pushEndsTheWait(pr);
   if (s.headSha && s.headSha !== pr.lastAttemptSha) {
-    const patch: { lastAttemptSha: string; nextAttemptAt?: number | null } = {
+    updateInspectorPr(pr.key, {
       lastAttemptSha: s.headSha,
-    };
-    if (unpark) patch.nextAttemptAt = null;
-    updateInspectorPr(pr.key, patch, now);
+      ...(unpark ? { nextAttemptAt: null } : {}),
+      ...(unpark && emptyResponse(pr) ? { lastError: null, lastFailKind: null, failCount: 0 } : {}),
+    }, now);
   }
   if (!unpark && backedOff) return false;
 
@@ -854,9 +955,10 @@ async function processPr(
   // its row", which would leave the ledger saying resolved while the real thread stayed
   // open on GitHub. So the whole PR sits this tick out, and it counts as a failure so
   // the backoff applies rather than us re-asking every poll.
-  const login = await authenticatedLogin(dir, now);
+  const account = await authenticatedLoginResult(dir, now);
+  const login = account.value;
   if (!login) {
-    return noteFailure(pr, "could not confirm which GitHub account gh speaks for", tick);
+    return noteFailure(pr, "could not confirm which GitHub account gh speaks for", tick, account.transient);
   }
 
   const rows = existingByFingerprint(pr.key);
@@ -889,6 +991,7 @@ async function processPr(
         cursors.add(pageInfo.endCursor);
         const pageStartedAt = clock();
         const nextPage = await fetchThreadPage(dir, pr.owner, pr.repo, pr.number, pageInfo.endCursor);
+        if (nextPage.transient) return noteFailure(pr, nextPage.error ?? "could not read thread page", tick, nextPage.transient);
         if (!nextPage.ok || !nextPage.value || nextPage.value.error) {
           snapshot = {
             ...snapshot,
@@ -968,7 +1071,7 @@ async function processPr(
         if (rows.get(fingerprint) !== pending) return null;
         const resolved = thread.isResolved ? { ok: true } : await resolveThread(dir, thread.threadId);
         if (!resolved.ok) {
-          noteFailure(pr, "could not resolve the answered thread", tick);
+          noteFailure(pr, "could not resolve the answered thread", tick, resolved.transient);
           return key;
         }
         const resolvedAt = thread.isResolved ? fetchStartedAt : clock();
@@ -1039,7 +1142,9 @@ async function processPr(
   // merge gate and the review reuse below may trust the recorded review.
   let baseReview: "current" | "changed" | "unknown" = "current";
   try {
-    baseReview = await reviewedStackBase(gated, snapshot, dir, activeStackGitHub(), now);
+    const checked = await reviewedStackBase(gated, snapshot, dir, activeStackGitHub(), now);
+    if (typeof checked !== "string") return noteFailure(pr, "GitHub merge base check temporarily unavailable", tick, checked) || acted;
+    baseReview = checked;
   } catch (error) {
     baseReview = "unknown";
     console.error("[inspector] stacked review base check failed:", pr.key, error);
@@ -1190,7 +1295,7 @@ async function answerFollowUp(
     diffTruncated,
   });
 
-  const run = await inspectorRunOptions(
+  const run = await inspectorCall(
     cfg,
     REPLY_TIMEOUT_MS,
     dir,
@@ -1199,7 +1304,7 @@ async function answerFollowUp(
     INSPECTOR_REPLY_JSON_SCHEMA,
   );
   const result = await runStructured<typeof InspectorReplySchema>(
-    (p) => run.runner.run(p, run.options),
+    run.run,
     prompt,
     (raw) => parseModelReply(raw, InspectorReplySchema),
     "The inspector",
@@ -1210,7 +1315,7 @@ async function answerFollowUp(
     throw error;
   });
   if (!result) return false;
-  if (result.kind !== "ok") return noteFailure(pr, `reply failed: ${result.reason}`, tick);
+  if (result.kind !== "ok") return noteFailure(pr, `reply failed: ${result.reason}`, tick, run.failureKind);
   const answer = result.value as InspectorReply;
 
   const reply = scrubSecrets(answer.reply.trim());
@@ -1228,7 +1333,7 @@ async function answerFollowUp(
   ].join("\n");
 
   const res = await replyToComment(dir, pr.owner, pr.repo, pr.number, w.newest.databaseId, body);
-  if (!res.ok) return noteFailure(pr, res.error ?? "reply failed", tick);
+  if (!res.ok) return noteFailure(pr, res.error ?? "reply failed", tick, res.transient);
 
   // Stamp AFTER the send, never before: a failed post that had already recorded the
   // answer would leave someone's question permanently unanswered and invisible.
@@ -1267,7 +1372,7 @@ async function answerFollowUp(
       );
       resolvedThreadIds.add(w.thread.id);
     } else {
-      noteFailure(pr, resolved.error ?? "could not resolve the answered thread", tick);
+      noteFailure(pr, resolved.error ?? "could not resolve the answered thread", tick, resolved.transient);
     }
   }
   return true;
@@ -1294,23 +1399,23 @@ async function publishCleanReview(
 
   const freshStartedAt = clock();
   const fresh = await fetchPr(dir, pr.owner, pr.repo, pr.number);
-  if (!fresh.ok || !fresh.value) return noteFailure(pr, fresh.error ?? "could not confirm current PR head", tick);
+  if (!fresh.ok || !fresh.value) return noteFailure(pr, fresh.error ?? "could not confirm current PR head", tick, fresh.transient);
   if (fresh.value.state !== "OPEN" || fresh.value.headSha !== snapshot.headSha) return false;
   const input = { cwd: dir, owner: pr.owner, repo: pr.repo, number: pr.number, snapshot: fresh.value, login,
     headSha: snapshot.headSha, resolvedThreadIds };
   const pages = linkCapturingLoaders(dir, pr, fresh.value, rows, login, freshStartedAt, clock);
   const threads = await ownedThreadsResolved(input, pages.threads);
-  if (!threads.ok) return noteFailure(pr, threads.error ?? "could not inspect review threads", tick);
+  if (!threads.ok) return noteFailure(pr, threads.error ?? "could not inspect review threads", tick, threads.transient);
   if (!threads.value) return false;
   const bodyOnly = await hasBodyOnlyFindings(input, pages.reviews);
-  if (!bodyOnly.ok) return noteFailure(pr, bodyOnly.error ?? "could not inspect body-only findings", tick);
+  if (!bodyOnly.ok) return noteFailure(pr, bodyOnly.error ?? "could not inspect body-only findings", tick, bodyOnly.transient);
   if (bodyOnly.value) return false;
   const existing = await cleanReviewExists(input, pages.reviews);
-  if (!existing.ok) return noteFailure(pr, existing.error ?? "could not inspect clean reviews", tick);
+  if (!existing.ok) return noteFailure(pr, existing.error ?? "could not inspect clean reviews", tick, existing.transient);
   if (!existing.value) {
     const body = renderCleanReview(formatMarker({ id: randomUUID(), fingerprint: CLEAN_REVIEW_FINGERPRINT, round: pr.round }), pr.round);
     const sent = await postReview(dir, pr.owner, pr.repo, pr.number, body, [], snapshot.headSha);
-    if (!sent.ok) return noteFailure(pr, sent.error ?? "could not post the clean review", tick);
+    if (!sent.ok) return noteFailure(pr, sent.error ?? "could not post the clean review", tick, sent.transient);
   }
   updateInspectorPr(pr.key, { cleanReviewHeadSha: snapshot.headSha, lastError: null,
     failCount: 0, nextAttemptAt: null, lastFailKind: null }, now);
@@ -1345,12 +1450,12 @@ async function reviewRound(
     // the same bytes forever - so it goes straight to the backoff ceiling instead of
     // paying to rediscover that every poll, and a later smaller push cuts that wait
     // short however many times it has already been parked. Any other read failure is
-    // about the network or `gh`, not about this head, so it climbs the ladder normally.
+    // classified by the GitHub adapter.
     return noteFailure(
       pr,
       diffRes.error ?? "could not read the diff",
       tick,
-      diffRes.tooLarge ? "push-fixable" : "persistent",
+      diffRes.tooLarge ? "push-fixable" : diffRes.transient,
     );
   }
   const { diff, truncated } = diffRes.value;
@@ -1384,14 +1489,17 @@ async function reviewRound(
 
   const open = [...rows.values()].filter((c) => c.status !== "resolved");
   if (recovering && !inspectorRecoveryConsent(pr)) return false;
-  let invocation: ReturnType<typeof inspectorRunOptions> | undefined;
+  let call: Awaited<ReturnType<typeof inspectorCall>>;
+  try {
+    call = await inspectorCall(cfg, TIMEOUT_MS, dir, "inspector:review", prSpendContext(pr), INSPECTOR_VERDICT_JSON_SCHEMA);
+  } catch (error) {
+    if (error instanceof LiveRunDraining) return false;
+    return noteFailure(pr, `The inspector failed: ${String(error)}`, tick);
+  }
   const result = await runInspectorReview({
     repoRoot: pr.repoRoot, prTitle: s.title, prBody: s.body,
     diff, diffTruncated: truncated, changedPaths: paths, open, round: pr.round + 1,
-  }, async (prompt) => {
-    const run = await (invocation ??= inspectorRunOptions(cfg, TIMEOUT_MS, dir, "inspector:review", prSpendContext(pr), INSPECTOR_VERDICT_JSON_SCHEMA));
-    return run.runner.run(prompt, run.options);
-  }).catch((error: unknown) => {
+  }, call.run, call.repositoryReads).catch((error: unknown) => {
     if (error instanceof LiveRunDraining) return null;
     throw error;
   });
@@ -1399,14 +1507,14 @@ async function reviewRound(
   if (result.kind !== "ok") {
     // A transient failure must NEVER advance the head sha: doing so would record this
     // push as reviewed and the PR would never be looked at again.
-    return noteFailure(pr, result.reason, tick);
+    return noteFailure(pr, result.reason, tick, call.failureKind);
   }
 
   // A recovery slot is for current content. A push, retarget, or closure during the
   // model call leaves the slot unspent and the next sweep observes the new state.
   if (recovering) {
     const fresh = await fetchPrRefs(dir, pr.owner, pr.repo, pr.number);
-    if (!fresh.ok || !fresh.value) return noteFailure(pr, "could not confirm the recovery review's current head and base", tick);
+    if (!fresh.ok || !fresh.value) return noteFailure(pr, "could not confirm the recovery review's current head and base", tick, fresh.transient);
     if (fresh.value.state !== "OPEN" || fresh.value.headSha !== s.headSha ||
       fresh.value.baseSha !== s.baseSha || fresh.value.baseRefName !== s.baseRefName ||
       !inspectorRecoveryConsent(pr)) return false;
@@ -1429,6 +1537,7 @@ async function reviewRound(
   // Resolve BEFORE posting: the other order raises a fresh comment about an issue and
   // only then closes the old thread for the same issue, which reads as churn.
   let resolutionError: string | null = null;
+  let resolutionFailure: GitHubTransient | undefined;
   for (const r of plan.resolve) {
     if (recovering && !inspectorRecoveryConsent(pr)) return false;
     if (post) {
@@ -1441,6 +1550,7 @@ async function reviewRound(
       }
       const res = await resolveThread(dir, r.threadId);
       if (!res.ok) {
+        resolutionFailure = res.transient;
         resolutionError = res.error ?? "could not resolve the reviewed thread";
         continue;
       }
@@ -1563,6 +1673,7 @@ async function reviewRound(
       lastReviewedAt: now,
       lastError: null,
       failCount: 0,
+      lastFailKind: null,
       nextAttemptAt: null,
     },
     now,
@@ -1577,7 +1688,7 @@ async function reviewRound(
     findings: plan.inline.length + plan.demoted.length,
     ledgerComments: existingByFingerprint(pr.key).size,
   });
-  if (resolutionError) return noteFailure(pr, resolutionError, tick);
+  if (resolutionError) return noteFailure(pr, resolutionError, tick, resolutionFailure);
   await publishCleanReview(getInspectorPr(pr.key)!, dir, s, existingByFingerprint(pr.key),
     post, login, now, clock, tick, resolvedThreadIds);
   return true;
@@ -1644,13 +1755,13 @@ async function publishRound(p: RoundPublication): Promise<boolean> {
   // round's reconciliation to find, so left in `posting` they would be promoted to `open` and
   // never actually said. Everything else stays in `posting` for the live thread read to
   // adjudicate.
-  if (!wasRefused(first)) return noteFailure(pr, first.error ?? "could not post the review", tick);
+  if (!wasRefused(first)) return noteFailure(pr, first.error ?? "could not post the review", tick, first.transient);
 
   const carried = p.planned.filter((row) => p.carried.has(row.fingerprint));
   const fresh = p.planned.filter((row) => !p.carried.has(row.fingerprint));
   if (carried.length === 0 || (await classifyReviewRefusal(first, headUnmoved(p))) === "whole-review") {
     writeRows(p, p.planned, { status: "drafted" });
-    return noteFailure(pr, first.error ?? "could not post the review", tick);
+    return noteFailure(pr, first.error ?? "could not post the review", tick, first.transient);
   }
 
   if (fresh.length > 0) {
@@ -1661,7 +1772,7 @@ async function publishRound(p: RoundPublication): Promise<boolean> {
       // again either way. The new findings follow `wasRefused`, exactly as above.
       writeRows(p, carried, { status: "drafted" });
       if (wasRefused(retry)) writeRows(p, fresh, { status: "drafted" });
-      return noteFailure(pr, retry.error ?? "could not post the review", tick);
+      return noteFailure(pr, retry.error ?? "could not post the review", tick, retry.transient);
     }
     writeRows(p, fresh, confirmedPost(now));
   }
@@ -1723,7 +1834,7 @@ async function pinRefusal(
       settleCharges();
       // This draft may have landed and stays `posting`, for its thread to answer.
       writeRows(p, untried, { status: "drafted" });
-      return noteFailure(pr, res.error ?? "could not post the review", tick);
+      return noteFailure(pr, res.error ?? "could not post the review", tick, res.transient);
     }
     if ((await classifyReviewRefusal(res, headUnmoved(p))) === "validation") {
       charged.push([row, res]);
@@ -1731,7 +1842,7 @@ async function pinRefusal(
     }
     settleCharges();
     writeRows(p, [row, ...untried], { status: "drafted" });
-    return noteFailure(pr, res.error ?? "could not post the review", tick);
+    return noteFailure(pr, res.error ?? "could not post the review", tick, res.transient);
   }
   settleCharges();
   return true;
@@ -2058,7 +2169,7 @@ export function startInspector(registry: Registry, options: InspectorStartOption
           // The row may have been written by an earlier PR in this same sweep.
           const fresh = getInspectorPr(pr.key) ?? pr;
           const observed: {
-            value: { headSha: string; state: PrSnapshot["state"]; at: number } | null;
+            value: { headSha: string; state: PrSnapshot["state"]; at: number; reviewHold: boolean; snapshot: PrSnapshot } | null;
           } = { value: null };
           await limit(() => processPr(
             getInspectorConfig(),
@@ -2066,8 +2177,9 @@ export function startInspector(registry: Registry, options: InspectorStartOption
             Date.now(),
             replyRetryOrder,
             (snapshot, observedAt) => {
-              observed.value = { headSha: snapshot.headSha, state: snapshot.state, at: observedAt };
-              notifyInspection(registry, fresh.key, snapshot.headSha, snapshot.state, observedAt);
+              const reviewHold = prSnapshotHasReviewHold(snapshot);
+              observed.value = { headSha: snapshot.headSha, state: snapshot.state, at: observedAt, reviewHold, snapshot };
+              notifyInspection(registry, fresh.key, snapshot.headSha, snapshot.state, observedAt, reviewHold);
               // CodeRabbit may be delivered while a model review is still running.
               // With this source off, retain Inspector's once-per-sweep refresh.
               if (codeRabbitEnabled()) registry.refreshInspections();
@@ -2079,7 +2191,22 @@ export function startInspector(registry: Registry, options: InspectorStartOption
           // reports the fetched GitHub head; this one carries the resulting durable ledger
           // (including an in-tick Shipping merge that flipped observedState to MERGED).
           const final = finalInspectionObservation(getInspectorPr(fresh.key), observed.value, Date.now());
-          notifyInspection(registry, fresh.key, final.headSha, final.state, final.at);
+          let finalReviewHold = observed.value?.reviewHold;
+          if (
+            observed.value
+            && final.state !== "OPEN"
+            && observed.value.snapshot.threadsPageInfo?.hasNextPage
+            && observed.value.reviewHold
+          ) {
+            finalReviewHold = await resolveSnapshotReviewHold(
+              inspectorCheckout(fresh),
+              fresh.owner,
+              fresh.repo,
+              fresh.number,
+              observed.value.snapshot,
+            );
+          }
+          notifyInspection(registry, fresh.key, final.headSha, final.state, final.at, finalReviewHold);
         }
         // Once per sweep, unconditionally. An earlier version did this only when a PR
         // "advanced", which quietly excluded the states most worth seeing: a PR whose

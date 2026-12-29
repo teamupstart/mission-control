@@ -10,6 +10,7 @@ import {
   type RepoSetupPrSignal,
 } from "@shared/repo-setup.ts";
 import type { Task } from "@shared/types.ts";
+import { githubRunner } from "../github/quota.ts";
 import { run, type RunResult } from "../util/exec.ts";
 import { openPreviousSetupRun, resolveRepoSetupRepo, type RepoSetupRef } from "./state.ts";
 
@@ -102,7 +103,7 @@ export async function findPreviousSetupRun(ref: RepoSetupRef, options: FindPrevi
   if (record.openTask) return { kind: "existing", task: record.openTask };
   const origin = await repoSetupGitHubOrigin(repo.path, options);
   if (!origin.ok) return { kind: "unknown", reason: origin.reason };
-  const execute = options.run ?? run;
+  const execute = options.run ?? githubRunner("repo-setup");
   // Origin's repository, named: gh's own base-repository choice would be a fork's parent.
   const listed = await execute("gh", repoSetupPrListArgs(origin.repository), { cwd: repo.path, timeoutMs: options.timeoutMs ?? REPO_SETUP_LOOKUP_TIMEOUT_MS });
   if (listed.code !== 0 || listed.outcomeUnknown) {

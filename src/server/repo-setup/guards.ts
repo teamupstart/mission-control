@@ -11,6 +11,7 @@ import type { AgentType, Task } from "@shared/types.ts";
 import { sourceRef } from "../diff.ts";
 import { advertisedRemoteDefault } from "../git/remote-default.ts";
 import { skillInvocationForAgent, type RequiredSkillCommand } from "../skills/invoke.ts";
+import { githubRunner } from "../github/quota.ts";
 import { run, type RunResult } from "../util/exec.ts";
 import { findPreviousSetupRun, repoSetupGitHubOrigin, type FindPreviousSetupRunOptions } from "./open-pr.ts";
 import { isRepoSetupTask, repoSetupMergeCommits, repoSetupTaskRepoKey, resolveRepoSetupRepoAsync } from "./state.ts";
@@ -246,7 +247,7 @@ export function repoSetupPullRequestPolicy<T extends { alwaysDraftPr: boolean }>
 
 /** Whether a published setup pull request is a draft, by `gh pr view --json isDraft`. */
 export async function repoSetupPrIsDraft(url: string, checkout: string, deps: Pick<RepoSetupStageDeps, "run"> = {}): Promise<boolean | null> {
-  const result = await (deps.run ?? run)("gh", ["pr", "view", url, "--json", "isDraft"], { cwd: checkout, timeoutMs: STAGE_TIMEOUT_MS });
+  const result = await (deps.run ?? githubRunner("repo-setup"))("gh", ["pr", "view", url, "--json", "isDraft"], { cwd: checkout, timeoutMs: STAGE_TIMEOUT_MS });
   if (result.code !== 0 || result.outcomeUnknown) return null;
   try {
     const parsed = JSON.parse(result.stdout) as { isDraft?: unknown };
@@ -351,7 +352,7 @@ export async function repoSetupReachedDefault(
   if (repository) {
     if (unexcused.length > REPO_SETUP_PR_VERIFY_LIMIT) return "unknown";
     for (const oid of unexcused) {
-      const merges = await mergedPullRequestCommits(execute, checkout, repository, oid, branch);
+      const merges = await mergedPullRequestCommits(deps.run ?? githubRunner("repo-setup"), checkout, repository, oid, branch);
       if (!merges) return "unknown";
       for (const merge of merges) if (!(await bring(merge))) return "unknown";
     }

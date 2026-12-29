@@ -83,3 +83,28 @@ test("a merged pull request is sized with the Inspector on and nothing open to r
   await settle(db);
   assert.equal(await sizedBySweep(2), 12);
 });
+
+test("GitHub quota stops cost reads for other PRs until reset and preserves size failures", async t => {
+  const { gitHubQuota } = await import("../src/server/github/quota.ts");
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  for (const number of [3, 4]) followPr(db, number, { state: "closed", observed_state: "MERGED", merged_at: number });
+  await settle(db);
+  const reset = Math.ceil(now / 1000) + 200;
+  let reads = 0;
+  const read = async () => {
+    reads++;
+    const failed = await gitHubQuota.execute("cost", ["api", "graphql"], process.env, async () => ({
+      code: 1, stderr: "API rate limit exceeded", stdout: `HTTP/2.0 403 Forbidden\nX-RateLimit-Reset: ${reset}\n\n`,
+    }), () => assert.fail("unexpected request during pause"));
+    return { ok: false, transient: failed.transient };
+  };
+  await sizeSettledPrs(() => true, read);
+  now += 90_000;
+  await sizeSettledPrs(() => true, read);
+  assert.equal(reads, 1);
+  assert.equal(db.prepare("SELECT sum(size_failures) AS n FROM cost_prs").get()!.n, 0);
+  now = reset * 1000;
+  await sizeSettledPrs(() => true);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM cost_prs WHERE sized_at IS NULL").get()!.n, 0);
+});

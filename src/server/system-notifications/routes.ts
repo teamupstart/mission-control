@@ -1,4 +1,5 @@
 import type { Context, Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { SYSTEM_NOTIFICATIONS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { SystemNotificationActionBodySchema } from "@shared/system-notifications.ts";
 import { requireFeature } from "../feature-flags/index.ts";
@@ -9,6 +10,12 @@ import type { SystemNotificationService } from "./service.ts";
 
 const SYSTEM_NOTIFICATION_OPERATOR_REFUSAL =
   "Only the operator can acknowledge, retry, or launch troubleshooting for system alerts";
+
+/** Every action body is `{}`, so anything larger is refused before it is read into memory. */
+const actionBodyLimit = bodyLimit({
+  maxSize: 1024,
+  onError: (c) => c.json({ error: "System alert request is too large" }, 413),
+});
 
 function requireOperator(c: Context): Response | null {
   const refusal = operatorRefusal(c, SYSTEM_NOTIFICATION_OPERATOR_REFUSAL);
@@ -32,7 +39,7 @@ export function registerSystemNotificationRoutes(
   const unavailable = (c: Context) =>
     c.json({ error: "System notifications are unavailable in this build" }, 503);
 
-  app.post("/api/system-notifications/:id/acknowledge", gate, async (c) => {
+  app.post("/api/system-notifications/:id/acknowledge", gate, actionBodyLimit, async (c) => {
     if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
     const denied = requireOperator(c);
     if (denied) return denied;
@@ -45,7 +52,7 @@ export function registerSystemNotificationRoutes(
     return c.json({ ok: true });
   });
 
-  app.post("/api/system-notifications/:id/fix", gate, async (c) => {
+  app.post("/api/system-notifications/:id/fix", gate, actionBodyLimit, async (c) => {
     if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
     const denied = requireOperator(c);
     if (denied) return denied;
@@ -63,7 +70,7 @@ export function registerSystemNotificationRoutes(
     });
   });
 
-  app.post("/api/system-notifications/:id/retry", gate, async (c) => {
+  app.post("/api/system-notifications/:id/retry", gate, actionBodyLimit, async (c) => {
     if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
     const denied = requireOperator(c);
     if (denied) return denied;

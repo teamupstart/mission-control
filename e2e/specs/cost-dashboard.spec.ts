@@ -259,6 +259,24 @@ test("a slow answer never mixes two views, and never takes back what was typed",
   await expect(medium).toHaveValue("2500");
 });
 
+test("a new name and a new day reach the figures while the page is open", async ({ dashboard: page, daemon }) => {
+  await setFlag(daemon, "cost-dashboard", true);
+  await seed(daemon);
+  await open(page, daemon, "?by=judge");
+  const judges = section(page, "Breakdown");
+  await expect(judges.getByRole("rowheader", { name: "Skeptic", exact: true })).toBeVisible();
+  // Looking at the page again checks the summary at once, without waiting out the minute.
+  const lookAgain = () => page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  withDaemonDb(daemon, (db) => { db.exec("UPDATE cost_names SET name = 'Doubter', named_at = named_at + 1000 WHERE kind = 'judge' AND key = 'skeptic'"); });
+  await lookAgain();
+  await expect(judges.getByRole("rowheader", { name: "Doubter", exact: true })).toBeVisible();
+
+  const asked = page.waitForRequest((request) => request.url().includes("/api/cost/overview"));
+  await page.clock.setFixedTime(Date.now() + DAY);
+  await lookAgain();
+  await asked;
+});
+
 test("a link or a search opens the tab that holds the setting, and flashes it", async ({ dashboard: page, daemon }) => {
   await setFlag(daemon, "cost-dashboard", true);
   await seed(daemon);

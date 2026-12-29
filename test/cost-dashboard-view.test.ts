@@ -61,7 +61,7 @@ test("small amounts and axes stay readable", () => {
 });
 
 const amount = (usd: number | null, rest: Partial<CostAmount> = {}): CostAmount => ({ usd, estimated: 0, unpriced: 0, ...rest });
-const answered = <T,>(data: T | null, rest: Partial<CostRead<T>> = {}): CostRead<T> => ({ data, stale: false, error: null, loading: false, retry: () => {}, ...rest });
+const answered = <T,>(data: T | null, rest: Partial<CostRead<T>> = {}): CostRead<T> => ({ data, covers: "/this-view", error: null, loading: false, retry: () => {}, ...rest });
 const status: CostStatus = {
   generation: 1, waiting: 0, sealedBefore: "", sizes: { known: 1, waiting: 1 }, firstDay: "2026-01-05", history: { done: true, progress: 1 }, names: {},
   options: Object.fromEntries(COST_FILTERS.map((filter) => [filter, ["one", "two"]])) as CostStatus["options"],
@@ -90,11 +90,12 @@ test("the headline says in words what its marks mean", () => {
 test("the total spent is shown only beside figures for the same view", () => {
   const spending: CostSpending = { total: amount(30), lines: [], reviews: { judges: [], workflows: [] }, names: {},
     quality: { charges: 1, unpriced: 0, unpricedModels: [], unlinkedShare: 0, estimatedShare: 0 } };
-  const shown = (headline: boolean, total: boolean) => text(page({ overview: answered(overview, { stale: headline }), spending: answered(spending, { stale: total }) }));
-  assert.match(shown(false, false), /Spent in the period \$30\.00/);
-  assert.doesNotMatch(shown(false, true), /Spent in the period/);
-  assert.doesNotMatch(shown(true, false), /Spent in the period/);
-  assert.match(shown(true, true), /Spent in the period \$30\.00/, "both are the last view's, and marked as old");
+  const shown = (headline: string, total: string, loading = false) =>
+    text(page({ overview: answered(overview, { covers: headline, loading }), spending: answered(spending, { covers: total, loading }) }));
+  assert.match(shown("/b", "/b"), /Spent in the period \$30\.00/);
+  assert.doesNotMatch(shown("/b", "/a"), /Spent in the period/);
+  assert.match(shown("/a", "/a", true), /Spent in the period \$30\.00/, "both are the last view's, and marked as old");
+  assert.doesNotMatch(shown("/b", "/a", true), /Spent in the period/, "two old answers can be to two different views");
 });
 
 test("every state has its own words", () => {

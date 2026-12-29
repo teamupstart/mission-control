@@ -2,15 +2,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { CostDashboardConfig, CostDashboardConfigPatch } from "@shared/cost-dashboard.ts";
 import type { CostBreakdown, CostOverview, CostPrs, CostSpending, CostStatus } from "@shared/cost-query.ts";
 import { api, fetchCostRead } from "./lib/api.ts";
-import { costRequests, type CostView } from "./lib/cost-view.ts";
+import { costRequests, today, type CostView } from "./lib/cost-view.ts";
 import { useSettingsConfigRevision } from "./lib/settings-config-refresh.ts";
 
 /** One answer, and whether a newer one is on its way. */
 export interface CostRead<T> {
   /** The last answer, which stays on screen while the next one loads. */
   data: T | null;
-  /** Whether that answer is to an earlier question, such as another period. */
-  stale: boolean;
+  /** The charges that answer covers. Two answers with the same value cover the same ones. */
+  covers: string | null;
   /** Why the newest read failed, or null. */
   error: string | null;
   loading: boolean;
@@ -18,8 +18,8 @@ export interface CostRead<T> {
 }
 
 /** Read `path` now, and again whenever it or `revision` changes. Null waits. */
-function useCostRead<T>(path: string | null, revision: string | number): CostRead<T> {
-  const [state, setState] = useState<{ data: T | null; about: string | null; error: string | null; answered: string }>({ data: null, about: null, error: null, answered: "" });
+function useCostRead<T>(path: string | null, revision: string | number, covers = path): CostRead<T> {
+  const [state, setState] = useState<{ data: T | null; covers: string | null; error: string | null; answered: string }>({ data: null, covers: null, error: null, answered: "" });
   const [attempt, setAttempt] = useState(0);
   const request = `${path} ${revision} ${attempt}`;
   useEffect(() => {
@@ -28,14 +28,14 @@ function useCostRead<T>(path: string | null, revision: string | number): CostRea
     void fetchCostRead<T>(path, abort.signal).then((result) => {
       if (abort.signal.aborted) return;
       setState((before) => result.ok
-        ? { data: result.value, about: path, error: null, answered: request }
+        ? { data: result.value, covers, error: null, answered: request }
         : { ...before, error: result.error, answered: request });
     });
     return () => abort.abort();
-  }, [path, request]);
+  }, [path, request, covers]);
   const retry = useCallback(() => setAttempt((count) => count + 1), []);
   const answered = state.answered === request;
-  return { data: state.data, stale: state.data !== null && state.about !== path, error: answered ? state.error : null, loading: !answered, retry };
+  return { data: state.data, covers: state.covers, error: answered ? state.error : null, loading: !answered, retry };
 }
 
 const POLL_MS = 60_000;
@@ -66,6 +66,7 @@ export interface CostDashboardReads {
 }
 
 /** The dashboard's answers. The summary's generation decides when to ask again, so a quiet hour asks for nothing.
+ *  A new name or a new day changes an answer without a new generation, so either one asks again too.
  *  `settings` is the settings' own revision, because new sizes change the figures at once. */
 export function useCostDashboard(view: CostView, settings: string): CostDashboardReads {
   const [busy, setBusy] = useState(false);
@@ -73,13 +74,14 @@ export function useCostDashboard(view: CostView, settings: string): CostDashboar
   const status = useCostRead<CostStatus>("/api/cost/status", `${poll} ${settings}`);
   const working = status.data !== null && (status.data.waiting > 0 || !status.data.history.done);
   useEffect(() => setBusy(working), [working]);
-  const revision = `${status.data?.generation ?? ""} ${settings}`;
+  const revision = `${status.data?.generation ?? ""} ${settings} ${today()} ${JSON.stringify(status.data?.names)}`;
   const requests = costRequests(view);
   // The generation comes first, so that the figures are not asked for twice.
   const path = (route: keyof typeof requests) => status.data || status.error ? requests[route] : null;
   return {
     status,
-    overview: useCostRead(path("overview"), revision),
+    // Its cost depends on the chosen parts too, but the period and filters are the spending's.
+    overview: useCostRead(path("overview"), revision, requests.spending),
     spending: useCostRead(path("spending"), revision),
     breakdown: useCostRead(path("breakdown"), revision),
     prs: useCostRead(path("prs"), revision),

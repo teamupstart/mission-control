@@ -800,6 +800,7 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
       ["changes requested", { reviewDecision: "CHANGES_REQUESTED" }, {}],
       ["unresolved GitHub review thread", { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [thread] } }, {}],
       ["paginated GitHub review threads with failed page-2 read", { reviewThreads: { pageInfo: { hasNextPage: true, endCursor: "cursor-1" }, nodes: [] } }, {}],
+      ["paginated GitHub review threads with schema-invalid page-2 read", { reviewThreads: { pageInfo: { hasNextPage: true, endCursor: "cursor-1" }, nodes: [] } }, { "cursor-1": { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [null] } }],
       ["paginated GitHub review threads with unresolved thread on page 2", { reviewThreads: { pageInfo: { hasNextPage: true, endCursor: "cursor-1" }, nodes: [] } }, { "cursor-1": { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [thread] } }],
       ["paginated GitHub review threads with repeating cursor", { reviewThreads: { pageInfo: { hasNextPage: true, endCursor: "cursor-1" }, nodes: [] } }, { "cursor-1": { pageInfo: { hasNextPage: true, endCursor: "cursor-1" }, nodes: [] } }],
     ] as const) {

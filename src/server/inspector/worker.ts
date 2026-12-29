@@ -141,7 +141,7 @@ export async function resolveSnapshotReviewHold(
     if (!cursor || cursors.has(cursor)) return true;
     cursors.add(cursor);
     const next = await loadNext(cursor);
-    if (!next.ok || !next.value) return true;
+    if (!next.ok || !next.value || next.value.error) return true;
     threads = next.value.threads;
     pageInfo = next.value.pageInfo;
   }

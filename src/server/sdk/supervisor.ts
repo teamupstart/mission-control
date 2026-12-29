@@ -86,6 +86,7 @@ import { prepareSessionSkills, refusedSessionSkills, undeliveredSkillProblem } f
 import {
   cleanupDisposableAgentStateHome,
   createDisposableAgentStateHome,
+  restoreMissingLoopbackToken,
 } from "../agent-subprocess-env.ts";
 import {
   getSdkSession,
@@ -388,6 +389,18 @@ export class SdkSupervisor {
   hasInFlightWork(): boolean {
     return this.startOwnership.size > 0 || this.acceptingTurns.size > 0
       || [...this.unfinishedTurns.values()].some(count => count > 0);
+  }
+
+  /** Restore a missing `loopback-token` file in any live embedded session's disposable home. */
+  restoreLiveLoopbackTokens(): number {
+    let restored = 0;
+    for (const [id, stateHome] of this.stateHomes) {
+      if (restoreMissingLoopbackToken(stateHome)) {
+        restored += 1;
+        console.log(`[launch] restored missing loopback-token for live SDK session ${id}`);
+      }
+    }
+    return restored;
   }
   private acceptingTurns = new Map<string, TurnAcceptance>();
   /** The retiring prefix of unfinishedTurns until the driver reports a cleared binding. */
@@ -3380,4 +3393,26 @@ function restoredBranch(row: SdkSessionRow, task: Task | null | undefined): stri
   if (task && !taskHasRepository(task)) return null;
   const live = gitInfo(row.cwd);
   return live.root ? live.branch : task?.branch ?? null;
+}
+
+/** How often the daemon checks live embedded SDK sessions for missing `loopback-token` files. */
+export const SDK_LOOPBACK_TOKEN_CHECK_INTERVAL_MS = 30_000;
+
+/**
+ * Periodically restore any missing `loopback-token` file in live embedded SDK session homes.
+ * Returns a cleanup callback that stops the interval.
+ */
+export function startSdkLoopbackTokenMaintenance(
+  supervisor: Pick<SdkSupervisor, "restoreLiveLoopbackTokens">,
+  intervalMs = SDK_LOOPBACK_TOKEN_CHECK_INTERVAL_MS,
+): () => void {
+  const timer = setInterval(() => {
+    try {
+      supervisor.restoreLiveLoopbackTokens();
+    } catch (error) {
+      console.error("[launch] could not check live SDK loopback tokens:", error);
+    }
+  }, intervalMs);
+  timer.unref();
+  return () => clearInterval(timer);
 }

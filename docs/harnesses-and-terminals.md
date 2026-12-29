@@ -369,9 +369,13 @@ verify the complete Mission tool vocabulary because there is no persisted launch
 Unmanaged discovered conversations keep native resume semantics without becoming task owners.
 
 One disposable home follows preparation through either terminal backend. Its lease lives
-outside the credential home, beneath the temporary `mission-control-resumes` namespace
-partitioned by canonical daemon state identity. No task, Workflow or SQLite ownership lives
-there. Preparation writes a versioned lease before provisioning secrets. The packaged guard
+outside the credential home, under `<state>/runtime/resumes` (alongside `<state>/runtime/agent-state`
+for ordinary launch homes and `<state>/runtime/agent-capabilities` for session and checkout
+credentials), keeping live session files outside OS temporary directories so macOS `dirhelper`
+never deletes them after three days. Pre-upgrade wrappers and leases under the legacy temporary
+roots remain recognized across upgrades, and missing `loopback-token` or session capability files
+for live sessions are restored automatically without restarting the session. No task, Workflow or
+SQLite ownership lives there. Preparation writes a versioned lease before provisioning secrets. The packaged guard
 must win an immutable claim/revoke decision before reading its launch config or spawning.
 The initial lease record is staged outside the published journal and renamed into place
 before any credentials are created. An interrupted staging write cannot block unrelated resumes.

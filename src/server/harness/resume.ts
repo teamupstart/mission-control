@@ -12,7 +12,7 @@ import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import { shellCommand } from "../terminal/shell.ts";
 import { run } from "../util/exec.ts";
 import { LAUNCH_SCRIPT_FILE } from "../terminal/launch-process.ts";
-import { beginResumeLaunch, createResumeLease, reconcileResumeLeases, resumeLeaseRoot,
+import { beginResumeLaunch, createResumeLease, legacyResumeLeaseRootPath, reconcileResumeLeases, resumeLeaseRoot,
   revokeResumeLease, writeResumeRecord, type ResumeLease } from "../terminal/resume-lease.ts";
 import { harnessFor, resumeArgvFor } from "./index.ts";
 import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -83,7 +83,14 @@ export function managedResumeRoot(): string {
 }
 
 export function recheckManagedResumes() {
-  return reconcileResumeLeases(managedResumeRoot(), Date.now(), preparing);
+  const current = reconcileResumeLeases(managedResumeRoot(), Date.now(), preparing);
+  try {
+    const legacy = legacyResumeLeaseRootPath(STATE_DIR);
+    if (existsSync(legacy)) reconcileResumeLeases(legacy, Date.now(), preparing);
+  } catch {
+    // Legacy temp-dir leases are best-effort cleanup after upgrade and never block current resumes.
+  }
+  return current;
 }
 
 export function resumeConversation(session: Pick<Session, "agent" | "agentSessionId">): string {

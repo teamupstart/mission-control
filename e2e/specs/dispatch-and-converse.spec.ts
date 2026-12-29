@@ -1291,7 +1291,7 @@ test("the dispatched agent resolves normal Mission Control state to a disposable
   expect(record.fleetHome).toBeNull();
   expect(record.harnessHome).toBeNull();
   expect(record.resolvedMissionState).toBe(record.missionHome);
-  expect(record.stateProbe).toContain("mission-control-agent-state");
+  expect(record.stateProbe).toContain(join("runtime", "agent-state"));
   expect(existsSync(record.stateProbe)).toBe(true);
   expect(record.hasMissionApiToken).toBe(false);
   expect(record.missionApiTokenFile).toContain(record.missionHome!);

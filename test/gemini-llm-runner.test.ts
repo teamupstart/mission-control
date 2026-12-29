@@ -134,7 +134,8 @@ async function withScriptedAgy<T>(env: Record<string, string>, run: () => Promis
 
 /** The disposable state homes this process has live: a run's must be gone once it settles. */
 function liveStateHomes(): string[] {
-  return existsSync(DISPOSABLE_STATE_ROOT) ? readdirSync(DISPOSABLE_STATE_ROOT) : [];
+  const root = disposableStateRoot();
+  return existsSync(root) ? readdirSync(root) : [];
 }
 
 const SESSION_ID = "4b0d7c1e-9a51-4d63-8f2a-1c3e5b7d9f01";
@@ -149,7 +150,7 @@ const {
 } = await import("../src/server/llm/gemini-agy.ts");
 const { AGY_MINIMUM_VERSION, resetAgyVersionGate } = await import("../src/server/agy/version.ts");
 const { AppServerError } = await import("../src/server/harness/codex/app-server/client.ts");
-const { DISPOSABLE_STATE_ROOT } = await import("../src/server/terminal/launch-process.ts");
+const { disposableStateRoot } = await import("../src/server/terminal/launch-process.ts");
 const { GEMINI_SDK_NO_CREDENTIAL, geminiAcceptsZeroThinking } = await import("../src/server/llm/gemini-sdk.ts");
 const { LiveRunDraining, withLiveRunAdmission } = await import("../src/server/live-run.ts");
 const { ProviderFailure } = await import("../src/server/llm/provider-failure.ts");

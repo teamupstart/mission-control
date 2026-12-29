@@ -55,6 +55,7 @@ import { codeRabbitSummary } from "./db.ts";
 import { judgeLatePrompt, judgeTurn, recordAutomatedDelivery, recordPersonDelivery } from "./awaiting-attribution.ts";
 import { inspectorSummaryOf } from "@shared/inspector.ts";
 import { homeRecord } from "./terminal/home.ts";
+import { restoreMissingLoopbackToken } from "./agent-subprocess-env.ts";
 import { sessionTransferPage, transferForNote, transferForSource, transferHold, transferRetiredSource,
   adoptedTransferHome, transferSummary, updateSessionTransfer, transferScopeMatches, unresolvedSessionTransfers, type SessionTransfer } from "./session-transfers/store.ts";
 import type { SessionTransferPage } from "@shared/session-transfer.ts";
@@ -63,7 +64,9 @@ import { EMULATOR_IDS } from "@shared/terminal.ts";
 import type { PlanPublicationContext } from "@shared/plan-publication.ts";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
-import { basename } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, resolve, sep } from "node:path";
+import { stateDir } from "@shared/harness-runtime.mjs";
 import { canRenameTerminal } from "./terminal/registry.ts";
 import { WORKFLOW_STEERING_LIMITS, type WorkflowSteeringNote } from "@shared/workflow.ts";
 import { PERMISSION_MODES, SESSION_AWAITING_LIMITS } from "@shared/types.ts";
@@ -1318,12 +1321,36 @@ class ObservationMap<T> extends Map<string, T> {
   }
 }
 
+function isPathInsideStateDir(cwd: string | null): boolean {
+  if (!cwd) return false;
+  const home = stateDir();
+  const roots = new Set<string>([resolve(home)]);
+  try {
+    roots.add(realpathSync(home));
+  } catch {
+    // State dir may not exist on disk yet.
+  }
+  const candidates = [resolve(cwd)];
+  try {
+    candidates.push(realpathSync(cwd));
+  } catch {
+    // Synthetic test paths may not exist on disk.
+  }
+  for (const root of roots) {
+    const prefix = root.endsWith(sep) ? root : root + sep;
+    if (candidates.some((candidate) => candidate === root || candidate.startsWith(prefix))) return true;
+  }
+  return false;
+}
+
 export class Registry extends EventEmitter {
   private readonly sessions = new ObservationMap<Session>((prior, next) =>
     prior?.prUrl !== next.prUrl || prior?.prState !== next.prState ||
     (prior?.state === "exited") !== (next.state === "exited"));
   /** A successful partial lookup (null) is checked again when the wrapper home appears. */
   private readonly checkedWarningHomes = new Map<string, string | null>();
+  /** The launch home observed for each live Mission-launched terminal session. */
+  private readonly missionLaunchHomes = new Map<string, string>();
   /** Accepted steers the agent has not read yet, by note key. See `recordSteeredTurn`. */
   private readonly steered = new Map<string, SteeredTurn[]>();
   /** The last few receipts per note key, for the conversation's "received" label. */
@@ -2834,6 +2861,10 @@ export class Registry extends EventEmitter {
     return this.sessions.get(id);
   }
 
+  missionLaunchHomeForSession(id: string): string | null {
+    return this.missionLaunchHomes.get(id) ?? null;
+  }
+
   /**
    * Detach and retire the failed Engineer host before a recovery launches its replacement.
    * The existing eviction path remains the sole producer of session_remove.
@@ -4076,7 +4107,14 @@ export class Registry extends EventEmitter {
         this.exitTimers.delete(d.syntheticId);
       }
       const prev = this.sessions.get(d.syntheticId);
+      if (d.missionLaunchHome) this.missionLaunchHomes.set(d.syntheticId, d.missionLaunchHome);
       const next = this.mergeDiscovered(prev, d, now, discovered);
+      if (d.missionLaunchHome) {
+        const legacyOwned = Boolean(next.task) || isPathInsideStateDir(next.cwd);
+        if (restoreMissingLoopbackToken(d.missionLaunchHome, undefined, { legacyOwned })) {
+          console.log(`[launch] restored missing loopback-token for live session ${d.syntheticId}`);
+        }
+      }
       this.storeSessionBinding(next);
       // Passive reads can observe a whole turn between sweeps: idle stays idle,
       // but its lifecycle timestamp moved. Delivery subscribers need that edge
@@ -9313,6 +9351,7 @@ export class Registry extends EventEmitter {
     this.hookSubagents.delete(id);
     this.discoveredIdentity.delete(id);
     this.checkedWarningHomes.delete(id);
+    this.missionLaunchHomes.delete(id);
     this.clearSessionEffortTracking(id);
     this.permissionModeFreshnessGuards.delete(id);
     this.statusLineTimestamps.delete(id);

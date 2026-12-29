@@ -90,6 +90,25 @@ export function resolveStateDir(env, home) {
   return join(home, STATE_DIRS[0]);
 }
 
+/**
+ * Persistent per-daemon runtime scratch under the daemon's state directory, outside the
+ * OS temp directory so macOS `dirhelper` (3-day cleanup) never deletes active session
+ * credentials, wrappers, or resume leases.
+ */
+export function runtimeDir(home = stateDir()) {
+  return join(home, "runtime");
+}
+
+/** Where active launches keep their private `session-*` homes. */
+export function agentStateRoot(home = stateDir()) {
+  return join(runtimeDir(home), "agent-state");
+}
+
+/** Previous temp-dir location for `session-*` homes, retained for upgrade recognition and cleanup. */
+export function legacyAgentStateRoot() {
+  return join(tmpdir(), "mission-control-agent-state");
+}
+
 /** Public TLS identity published by the daemon that owns this state home and API port. */
 export function desktopVoiceEndpointPath(home = stateDir(), port = PORT) {
   return join(home, `desktop-voice-${port}.json`);
@@ -150,19 +169,54 @@ export function readToken() {
   }
 }
 
-/** Read a client credential supplied directly to an isolated child, then the normal file. */
-export function readClientToken() {
-  const supplied = process.env[MISSION_API_TOKEN_ENV]?.trim();
-  if (supplied) return supplied;
-  const suppliedFile = process.env[MISSION_API_TOKEN_FILE_ENV]?.trim();
+/**
+ * Resolve the client credential with an explicit error when an isolated launch's supplied
+ * token file (`MISSION_API_TOKEN_FILE`) is missing, unreadable, or empty.
+ */
+export function resolveClientToken(env = process.env) {
+  const supplied = env[MISSION_API_TOKEN_ENV]?.trim();
+  if (supplied) return { ok: true, token: supplied, source: "env" };
+  const suppliedFile = env[MISSION_API_TOKEN_FILE_ENV]?.trim();
   if (suppliedFile) {
     try {
-      return readFileSync(suppliedFile, "utf8").trim();
-    } catch {
-      return "";
+      const token = readFileSync(suppliedFile, "utf8").trim();
+      if (!token) {
+        return {
+          ok: false,
+          token: "",
+          source: "file",
+          path: suppliedFile,
+          code: "EMPTY",
+          message: `Mission Control cannot authenticate: session token file is empty (${suppliedFile}).`,
+        };
+      }
+      return { ok: true, token, source: "file", path: suppliedFile };
+    } catch (error) {
+      const code =
+        error && typeof error === "object" && "code" in error && typeof error.code === "string"
+          ? error.code
+          : "ERR";
+      const detail =
+        code === "ENOENT"
+          ? `session token file is missing (${suppliedFile}). Mission Control restores missing token files automatically for live sessions; retry shortly, or restart the session or Mission Control if this persists.`
+          : `session token file could not be read (${suppliedFile}: ${code}).`;
+      return {
+        ok: false,
+        token: "",
+        source: "file",
+        path: suppliedFile,
+        code,
+        message: `Mission Control cannot authenticate: ${detail}`,
+      };
     }
   }
-  return readToken();
+  return { ok: true, token: readToken(), source: "state" };
+}
+
+/** Read a client credential supplied directly to an isolated child, then the normal file. */
+export function readClientToken() {
+  const resolved = resolveClientToken();
+  return resolved.ok ? resolved.token : "";
 }
 
 /**
@@ -217,16 +271,32 @@ export function scoutSubmissionCredentialPath(cwd) {
   return join(stateDir(), "scout-submission-credentials", key);
 }
 
+/** Capabilities root passed to isolated children whose `MISSION_HOME` is a private `session-*` dir. */
+export const AGENT_CAPABILITIES_DIR_ENV = "MISSION_AGENT_CAPABILITIES_DIR";
+
+/** Daemon-owned agent capabilities directory under the daemon's state home (never reads the child env override). */
+export function daemonAgentCapabilitiesRoot(home = stateDir()) {
+  return join(runtimeDir(home), "agent-capabilities");
+}
+
+/** Client-side agent capabilities root: explicit launch override for isolated children, else state home. */
+export function clientAgentCapabilitiesRoot() {
+  const supplied = process.env[AGENT_CAPABILITIES_DIR_ENV]?.trim();
+  if (supplied) return supplied;
+  return daemonAgentCapabilitiesRoot();
+}
+
 /**
- * State-independent capability path handed to isolated MCP children.
+ * Capability path handed to isolated MCP children, stored under `<state>/runtime/agent-capabilities`
+ * so OS temp cleanup never deletes credentials of long-running sessions.
  *
  * A running MCP child can outlive several task assignments. The daemon replaces this file
- * at each assignment so the child reads the current credential without learning the
- * operator's state directory or inheriting any of its home overrides.
+ * at each assignment so the child reads the current credential without touching the daemon's
+ * database or state files directly.
  */
-export function isolatedScoutSubmissionCredentialPath(cwd) {
+export function isolatedScoutSubmissionCredentialPath(cwd, home = stateDir()) {
   const key = createHash("sha256").update(resolve(cwd)).digest("hex");
-  return join(tmpdir(), "mission-control-agent-capabilities", key);
+  return join(daemonAgentCapabilitiesRoot(home), key);
 }
 
 /** Read this checkout's daemon-issued credential, or "" when none was provisioned. */
@@ -248,14 +318,25 @@ export function readScoutSubmissionCredential(cwd) {
   }
 }
 
-/** Session capabilities live outside the isolated child state home, namespaced by daemon port. */
-export function sessionScoutCredentialDirectory() {
+/** Session capabilities live under `<state>/runtime/agent-capabilities`, namespaced by daemon port. */
+export function sessionScoutCredentialDirectory(home) {
+  const root = home === undefined ? clientAgentCapabilitiesRoot() : daemonAgentCapabilitiesRoot(home);
+  return join(root, `scouts-${PORT}`);
+}
+
+/** Previous temp-dir location for session capabilities, kept so pre-upgrade MCP processes keep working. */
+export function legacySessionScoutCredentialDirectory() {
   return join(tmpdir(), "mission-control-agent-capabilities", `scouts-${PORT}`);
 }
 
-export function sessionScoutCredentialPath(identity) {
+export function sessionScoutCredentialPath(identity, home) {
   const key = createHash("sha256").update(identity).digest("hex");
-  return join(sessionScoutCredentialDirectory(), key);
+  return join(sessionScoutCredentialDirectory(home), key);
+}
+
+export function legacySessionScoutCredentialPath(identity) {
+  const key = createHash("sha256").update(identity).digest("hex");
+  return join(legacySessionScoutCredentialDirectory(), key);
 }
 
 /** OS parent identity or a private SDK launch locator; public session ids grant nothing. */

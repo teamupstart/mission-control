@@ -30,13 +30,17 @@ export function SizeForm({ config, save }: { config: CostDashboardConfig; save: 
     sizeBands: { low: Number(low), medium: Number(medium) },
     ignoredPaths: paths.split("\n").map((path) => path.trim()).filter(Boolean),
   };
-  // New values, saved here or elsewhere, replace only the fields nobody has changed since.
+  // New values, saved here or elsewhere, replace only the fields nobody has changed since they were
+  // shown or, once a save is on its way, since they were sent.
   const [shown, setShown] = useState(config);
+  const [sent, setSent] = useState<CostDashboardConfig | null>(null);
   if (JSON.stringify(config) !== JSON.stringify(shown)) {
+    const last = sent ?? shown;
     setShown(config);
-    if (next.sizeBands.low === shown.sizeBands.low) setLow(String(config.sizeBands.low));
-    if (next.sizeBands.medium === shown.sizeBands.medium) setMedium(String(config.sizeBands.medium));
-    if (next.ignoredPaths.join("\n") === shown.ignoredPaths.join("\n")) setPaths(config.ignoredPaths.join("\n"));
+    setSent(null);
+    if (next.sizeBands.low === last.sizeBands.low) setLow(String(config.sizeBands.low));
+    if (next.sizeBands.medium === last.sizeBands.medium) setMedium(String(config.sizeBands.medium));
+    if (next.ignoredPaths.join("\n") === last.ignoredPaths.join("\n")) setPaths(config.ignoredPaths.join("\n"));
   }
   const parsed = CostDashboardConfigPatchSchema.safeParse(next);
   const problem = parsed.success ? null : parsed.error.issues[0]!;
@@ -48,6 +52,7 @@ export function SizeForm({ config, save }: { config: CostDashboardConfig; save: 
     event.preventDefault();
     if (!parsed.success || saving) return;
     setSaving(true);
+    setSent(next);
     setError(null);
     const failure = await save({
       ...(JSON.stringify(next.sizeBands) !== JSON.stringify(config.sizeBands) ? { sizeBands: next.sizeBands } : {}),
@@ -55,6 +60,7 @@ export function SizeForm({ config, save }: { config: CostDashboardConfig; save: 
     });
     setSaving(false);
     setError(failure);
+    if (failure) setSent(null);
   };
   const reset = (): void => {
     setLow(String(DEFAULT_PR_SIZE_LIMITS.low));

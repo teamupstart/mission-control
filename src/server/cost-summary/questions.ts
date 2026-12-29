@@ -29,6 +29,6 @@ export function answerCost(db: DatabaseSync, question: CostQuestion): CostAnswer
     case "spending": return costSpending(db, question.query, question.scope);
     case "breakdown": return costBreakdown(db, question.query, question.scope);
     case "prs": return costPrs(db, question.query, question.scope);
-    case "status": return costStatus(db);
+    case "status": return costStatus(db, question.scope);
   }
 }

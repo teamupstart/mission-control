@@ -746,7 +746,7 @@ export function costPrs(db: DatabaseSync, query: CostPrsQuery, scope: CostScope)
 // ---- Status ------------------------------------------------------------------------------
 
 /** How complete the summary is, and every value there is to filter it by. */
-export function costStatus(db: DatabaseSync): CostStatus {
+export function costStatus(db: DatabaseSync, scope: CostScope): CostStatus {
   const dims = dimensions(db);
   const column = (sql: string) => rows<[string]>(db, sql).map(([value]) => value);
   const found: Record<CostFilter, Iterable<string>> = {
@@ -766,5 +766,5 @@ export function costStatus(db: DatabaseSync): CostStatus {
     values[filter].sort((a, b) => label(a).localeCompare(label(b)));
   }
   values.size = [...PR_SIZE_BANDS];
-  return { ...costSummaryStatus(db), options: values, names };
+  return { ...costSummaryStatus(db), range: scope.range, options: values, names };
 }

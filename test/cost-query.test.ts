@@ -281,7 +281,8 @@ test("two tasks on one pull request, and one task on two, count each dollar once
 });
 
 test("status lists every value there is to filter by", () => {
-  const { options, names, history } = costStatus(db);
+  const { range, options, names, history } = costStatus(db, { range: { from: "", to: TODAY }, sizes: SIZES });
+  assert.equal(range.to, TODAY);
   assert.equal(history.done, true);
   assert.deepEqual(options.provider, ["claude", "codex"]);
   assert.deepEqual(options.judge, [INSPECTOR_JUDGE, "skeptic", UNKNOWN_JUDGE, ""]);
@@ -292,7 +293,7 @@ test("status lists every value there is to filter by", () => {
 test("a repository is one choice however GitHub spells it, and holds both its tasks and its pull requests", () => {
   // The links say Acme/Widgets, and the plan has no pull request of its own.
   assert.equal(prUrl(1), "https://github.com/Acme/Widgets/pull/1");
-  assert.deepEqual(costStatus(db).options.repository, ["acme/widgets"]);
+  assert.deepEqual(costStatus(db, { range: { from: "", to: TODAY }, sizes: SIZES }).options.repository, ["acme/widgets"]);
   const filters = { repository: ["acme/widgets"] };
   // Everything but the $2.70 that belongs to no task or pull request, with the plan's $6 in it.
   near(spending({ filters }).total.usd, 32);

@@ -443,6 +443,24 @@ A skipped call costs nothing. A single invocation can paginate or use several
 GraphQL points, so the counts do not measure exact point spend or include
 calls made independently by agents or other clients.
 
+### When GitHub Inspector gets no answer
+
+Gemini headless reviews run in an empty workspace. The prompt asks for a verdict from the
+supplied diff and context alone. A request to use a tool can end the turn without a message
+when the runner denies permission. Inspector keeps that denial in place and retries an empty
+answer once in a fresh session. Both calls can consume quota. Two empty answers count as one
+failed attempt. The wait starts at one poll interval (normally 90 seconds), doubles up to 15
+minutes, and ends when Inspector observes a new head. A missing checkout or a GitHub
+permission refusal keeps the usual backoff up to six hours.
+
+**Runs** shows the failure, count and next retry time. **Retry now** makes this head due
+on the next Inspector poll. It leaves the review requirement in force. **Settings → GitHub
+Inspector** shows the same failure in the ledger. Each failed attempt writes one line to
+`daemon.log` with the PR key, count, next attempt time and reason. For an empty agy turn,
+the diagnostic includes the stop reason, thought and tool activity, permission denial, prompt
+size in bytes, model and effort. It omits the prompt, reply, tool arguments and raw stderr.
+An explicit quota or account refusal calls for waiting for quota or restoring access.
+
 ### Whether a finding reached GitHub
 
 Every finding records whether, and when, it was posted. The time is stamped when GitHub

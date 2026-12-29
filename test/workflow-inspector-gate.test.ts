@@ -7210,3 +7210,30 @@ for (const baseRef of ["refs/remotes/origin/HEAD", "main", "refs/tags/v1"]) {
     assert.equal(gateOf(seeded).localReview, undefined);
   });
 }
+
+test("Inspector retry targets one failed head and deadline, preserving the gate and failure count", async t => {
+  const seeded = await seed();
+  const { manager, store, ids, key, head } = seeded;
+  t.after(() => manager.stop());
+  const now = Date.now();
+  const deadline = now + 6 * 60 * 60 * 1000;
+  updateInspectorPr(key, { observedHeadSha: head, observedState: "OPEN", observedAt: now,
+    lastAttemptSha: head, lastError: "provider unavailable", failCount: 10,
+    nextAttemptAt: deadline }, now);
+  signal(seeded, head);
+  await waitFor(() => store.getRun(ids.run)?.currentPhase === "inspector_review_backoff", "expected backoff");
+  assert.ok(manager.recheckInspector(ids.run, "observe").ok);
+  assert.equal(getInspectorPr(key)?.nextAttemptAt, deadline);
+  const retry = { retryHead: head, retryAt: deadline };
+  assert.equal(manager.recheckInspector(ids.run, "old-head", now, { ...retry, retryHead: "old" }).ok, false);
+  assert.equal(manager.recheckInspector(ids.run, "old-deadline", now, { ...retry, retryAt: deadline - 1 }).ok, false);
+  assert.equal(getInspectorPr(key)?.nextAttemptAt, deadline);
+  assert.ok(manager.recheckInspector(ids.run, "retry", now, retry).ok);
+  assert.equal(getInspectorPr(key)?.nextAttemptAt, null);
+  assert.equal(getInspectorPr(key)?.failCount, 10);
+  assert.equal(getInspectorPr(key)?.lastError, "provider unavailable");
+  await waitFor(() => store.getRun(ids.run)?.currentPhase === "inspector_review_error", "retry must still wait for review");
+  updateInspectorPr(key, { nextAttemptAt: deadline + 1 }, now);
+  assert.ok(manager.recheckInspector(ids.run, "retry", now, retry).ok);
+  assert.equal(getInspectorPr(key)?.nextAttemptAt, deadline + 1);
+});

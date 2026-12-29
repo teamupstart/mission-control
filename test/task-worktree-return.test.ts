@@ -1,7 +1,7 @@
 import { reserveWorktreeCleanup } from "../src/server/worktrees/use-reservation.ts";
 import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, type PathLike } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, type PathLike } from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
@@ -11,13 +11,13 @@ import type { Task } from "../src/shared/types.ts";
 import type { TaskManagerStartupDeps } from "../src/server/tasks.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
 import { tempDir } from "./temp-root.mjs";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 
 const home = tempDir("mission-task-return-");
 process.env.MISSION_HOME = home;
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { buildApp } = await import("../src/server/routes.ts");
-const { preserveDisposableIgnored } = await import("../src/server/worktrees/disposable-ignored.ts");
+const { IGNORED_EVIDENCE_MANIFEST, IgnoredEvidenceManifestSchema, preserveDisposableIgnored } = await import("../src/server/worktrees/disposable-ignored.ts");
 const { disposableWorktreeCensus } = await import("../src/server/worktrees/disposable-census.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
@@ -442,6 +442,60 @@ test("due disposable retention preserves ignored files before removing the publi
   assert.ok(batch);
   assert.equal(readFileSync(join(evidence, batch, "node_modules", "local-patch"), "utf8"), "locally patched dependency");
   assert.equal(readFileSync(join(evidence, batch, "private-notes", "draft"), "utf8"), "private local work");
+  assert.equal(existsSync(join(evidence, batch, IGNORED_EVIDENCE_MANIFEST)), false, "flag off preserves legacy layout");
+});
+
+test("with worktree-evidence-cleanup on, due disposable retention deletes regenerable entries in place and manifests only unrecognised files", async (t) => {
+  overrideFeatureFlag(t, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID, true);
+  const w = world(t, { deps: { teardown: teardownWorktree } });
+  mkdirSync(join(w.path, "native", "voice-listener"), { recursive: true });
+  writeFileSync(join(w.path, "native", "voice-listener", "Package.swift"), "// swift\n");
+  writeFileSync(join(w.path, ".gitignore"), "node_modules/\nnative/voice-listener/.build/\nprivate-notes/\n");
+  gitIn(w.path, "add", ".gitignore", "native/voice-listener/Package.swift");
+  gitIn(w.path, "commit", "-m", "ignore dependencies, build output, and notes");
+  gitIn(w.path, "push", "origin", w.primary.branch);
+  mkdirSync(join(w.path, "node_modules", "pkg"), { recursive: true });
+  writeFileSync(join(w.path, "node_modules", "pkg", "index.js"), "rebuildable\n");
+  mkdirSync(join(w.path, "native", "voice-listener", ".build", "debug"), { recursive: true });
+  writeFileSync(join(w.path, "native", "voice-listener", ".build", "debug", "app"), "binary\n");
+  mkdirSync(join(w.path, "private-notes"), { recursive: true });
+  writeFileSync(join(w.path, "private-notes", "draft"), "keep this draft\n");
+
+  await w.observer.runPass();
+  w.state.now += WEEK;
+  assert.deepEqual((await w.observer.runPass()).cleanups, { reclaimed: 1 });
+  assert.equal(existsSync(w.path), false);
+  const evidence = join(home, "worktree-ignored-evidence", w.task.id);
+  const [batch] = readdirSync(evidence);
+  assert.ok(batch);
+  assert.equal(existsSync(join(evidence, batch, "node_modules")), false);
+  assert.equal(existsSync(join(evidence, batch, "native")), false);
+  assert.equal(readFileSync(join(evidence, batch, "private-notes", "draft"), "utf8"), "keep this draft\n");
+  const manifest = IgnoredEvidenceManifestSchema.parse(
+    JSON.parse(readFileSync(join(evidence, batch, IGNORED_EVIDENCE_MANIFEST), "utf8")),
+  );
+  assert.equal(manifest.version, 1);
+  assert.equal(manifest.state, "held");
+  assert.equal(manifest.checkoutName, w.task.id);
+});
+
+test("with worktree-evidence-cleanup on, due disposable retention creates no evidence folder when all ignored entries are regenerable", async (t) => {
+  overrideFeatureFlag(t, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID, true);
+  const w = world(t, { deps: { teardown: teardownWorktree } });
+  writeFileSync(join(w.path, ".gitignore"), "node_modules/\ndist/\n");
+  gitIn(w.path, "add", ".gitignore");
+  gitIn(w.path, "commit", "-m", "ignore regenerable dirs");
+  gitIn(w.path, "push", "origin", w.primary.branch);
+  mkdirSync(join(w.path, "node_modules", "pkg"), { recursive: true });
+  writeFileSync(join(w.path, "node_modules", "pkg", "index.js"), "rebuildable\n");
+  mkdirSync(join(w.path, "dist"), { recursive: true });
+  writeFileSync(join(w.path, "dist", "app.js"), "compiled\n");
+
+  await w.observer.runPass();
+  w.state.now += WEEK;
+  assert.deepEqual((await w.observer.runPass()).cleanups, { reclaimed: 1 });
+  assert.equal(existsSync(w.path), false);
+  assert.equal(existsSync(join(home, "worktree-ignored-evidence", w.task.id)), false);
 });
 
 test("due disposable retention in report-only mode keeps the registered checkout and its ignored files", async (t) => {
@@ -501,6 +555,142 @@ test("due disposable retention keeps moved evidence and the registered checkout 
   assert.equal(readFileSync(join(evidence, batch, moved.directory, moved.file), "utf8"), moved.contents);
   assert.equal(readFileSync(join(w.path, unmoved.directory, unmoved.file), "utf8"), unmoved.contents);
   assert.equal(w.row()?.lastError, "ignored checkout files could not be preserved (EXDEV)");
+});
+
+/** A published checkout with rebuildable output, a linked install and private notes, all ignored. */
+function publishedCheckoutWithRebuildableFiles(t: TestContext, deps: TaskManagerStartupDeps = {}) {
+  overrideFeatureFlag(t, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID, true);
+  const w = world(t, { deps: { teardown: teardownWorktree, ...deps } });
+  writeFileSync(join(w.path, ".gitignore"), "node_modules\ndist/\n.build/\nprivate-notes/\n");
+  gitIn(w.path, "add", ".gitignore");
+  gitIn(w.path, "commit", "-m", "ignore local files");
+  gitIn(w.path, "push", "origin", w.primary.branch);
+  const install = tempDir("mission-main-install-");
+  writeFileSync(join(install, "package"), "the main checkout's install");
+  symlinkSync(install, join(w.path, "node_modules"));
+  for (const file of ["dist/app.js", "native/listener/.build/out.o", "private-notes/draft"]) {
+    mkdirSync(dirname(join(w.path, file)), { recursive: true });
+    writeFileSync(join(w.path, file), `contents of ${file}`);
+  }
+  const evidence = join(home, "worktree-ignored-evidence", w.task.id);
+  const present = () => ["node_modules", "dist/app.js", "native/listener/.build/out.o", "private-notes/draft"]
+    .filter((file) => existsSync(join(w.path, file)));
+  const due = async () => {
+    await w.observer.runPass();
+    w.state.now += WEEK;
+    return (await w.observer.runPass()).cleanups;
+  };
+  return { ...w, install, evidence, present, due };
+}
+
+test("with evidence cleanup on, due retention deletes rebuildable files, keeps the rest and logs both", async (t) => {
+  const log = t.mock.method(console, "info", () => {});
+  const w = publishedCheckoutWithRebuildableFiles(t);
+  assert.deepEqual(await w.due(), { reclaimed: 1 }, w.row()?.lastError ?? "");
+  assert.equal(existsSync(w.path), false);
+  assert.equal(readFileSync(join(w.install, "package"), "utf8"), "the main checkout's install");
+  const [batch] = readdirSync(w.evidence);
+  assert.ok(batch);
+  assert.deepEqual(readdirSync(join(w.evidence, batch)).sort(), [".manifest.json", "private-notes"]);
+  assert.equal(readFileSync(join(w.evidence, batch, "private-notes", "draft"), "utf8"), "contents of private-notes/draft");
+  const [line] = log.mock.calls.map(({ arguments: [text] }) => JSON.parse(String(text).replace("[worktrees] ", "")));
+  assert.equal(line.event, "ignored_files");
+  assert.equal(line.checkout, w.task.id);
+  assert.equal(line.deleted.entries, 3);
+  assert.equal(line.kept.entries, 1);
+  assert.ok(line.deleted.bytes > 0 && line.kept.bytes > 0);
+});
+
+test("with evidence cleanup on, report-only mode deletes nothing", async (t) => {
+  setCleanupPreviewEnv(t, "report-only");
+  const w = publishedCheckoutWithRebuildableFiles(t);
+  assert.deepEqual(await w.due(), { "validation-unknown": 1 });
+  assert.equal(w.present().length, 4);
+  assert.equal(existsSync(w.evidence), false);
+});
+
+for (const change of ["process", "file", "ignored file", "file in a kept folder", "commit"] as const) {
+  test(`with evidence cleanup on, ${change === "ignored file" ? "an" : "a"} ${change} that arrives between deletions stops the rest`, async (t) => {
+    let path = "";
+    let arrived = false;
+    const w = publishedCheckoutWithRebuildableFiles(t, {
+      occupancy: async (paths) => {
+        // Roots are cleared in Git's order, so the build output going is the first deletion.
+        if (path && !arrived && !existsSync(join(path, "dist"))) {
+          arrived = true;
+          if (change === "file") writeFileSync(join(path, "late.txt"), "late work");
+          if (change === "ignored file") {
+            mkdirSync(join(path, "late", "private-notes"), { recursive: true });
+            writeFileSync(join(path, "late", "private-notes", "draft"), "late ignored work");
+          }
+          if (change === "file in a kept folder") writeFileSync(join(path, "private-notes", "late"), "late ignored work");
+          if (change === "commit") gitIn(path, "commit", "--allow-empty", "-m", "late commit");
+        }
+        return new Map(paths.map((entry) => [entry, {
+          status: "known", occupants: change === "process" && arrived ? [{} as never] : [],
+        }]));
+      },
+    });
+    path = w.path;
+    assert.deepEqual(await w.due(), { failed: 1 });
+    assert.equal(arrived, true);
+    assert.match(w.row()?.lastError ?? "", change === "process" ? /process still uses/
+      : change === "ignored file" || change === "file in a kept folder" ? /ignored work changed during cleanup/ : /Git activity changed|unpublished/);
+    assert.deepEqual(w.present(), ["node_modules", "native/listener/.build/out.o", "private-notes/draft"]);
+    if (change === "ignored file") assert.ok(existsSync(join(w.path, "late", "private-notes", "draft")));
+    if (change === "file in a kept folder") assert.ok(existsSync(join(w.path, "private-notes", "late")));
+    assert.equal(w.registry.getTask(w.task.id)?.worktreePath, w.path);
+    assert.equal(existsSync(w.evidence), false);
+  });
+}
+
+test("with evidence cleanup on, an interrupted deletion keeps the checkout and a retry finishes it", async (t) => {
+  const w = publishedCheckoutWithRebuildableFiles(t);
+  writeFileSync(join(w.path, "dist", "second.js"), "more output");
+  // `rm` removes what it can and fails on the folder it may not write to.
+  const locked = join(w.path, "dist", "locked");
+  mkdirSync(locked);
+  writeFileSync(join(locked, "held"), "output");
+  chmodSync(locked, 0o500);
+  t.after(() => { if (existsSync(locked)) chmodSync(locked, 0o700); });
+  assert.deepEqual(await w.due(), { failed: 1 });
+  assert.equal(w.row()?.lastError, "ignored checkout files could not be deleted");
+  assert.equal(existsSync(join(w.path, "dist", "app.js")), false, "part of the folder went");
+  assert.ok(existsSync(join(locked, "held")));
+  assert.equal(readFileSync(join(w.path, "private-notes", "draft"), "utf8"), "contents of private-notes/draft");
+  assert.equal(w.registry.getTask(w.task.id)?.worktreePath, w.path);
+  assert.equal(existsSync(w.evidence), false);
+
+  chmodSync(locked, 0o700);
+  w.state.now += WEEK;
+  assert.deepEqual((await w.observer.runPass()).cleanups, { reclaimed: 1 }, w.row()?.lastError ?? "");
+  assert.equal(existsSync(w.path), false);
+  const [batch] = readdirSync(w.evidence);
+  assert.equal(readFileSync(join(w.evidence, batch!, "private-notes", "draft"), "utf8"), "contents of private-notes/draft");
+  assert.ok(existsSync(join(w.install, "package")));
+});
+
+test("with evidence cleanup on, a held checkout restores without its rebuildable files", async (t) => {
+  const w = publishedCheckoutWithRebuildableFiles(t);
+  const area = new WorktreeHolding({
+    root: join(home, `holding-evidence-${w.task.id}`), now: () => w.state.now, measure: async () => 1,
+    remove: async (path) => rmSync(path, { recursive: true }),
+    git: async (cwd, args) => {
+      const result = await run("git", ["-C", cwd, ...args], { timeoutMs: 60_000 });
+      return { ok: result.code === 0, detail: result.stderr };
+    },
+  });
+  w.manager.useCheckoutHolding({
+    enabled: () => true,
+    hold: async (path, repoRoot, beforeMove) => { await area.hold({ source: path, originalPath: path, kind: "checkout", class: "task-checkout", repoRoot, holdMs: 3 * DAY, beforeMove }); },
+    holdFolder: async (source, originalPath) => { await area.hold({ source, originalPath, kind: "folder", class: "task-checkout", holdMs: 3 * DAY }); },
+  });
+  assert.deepEqual(await w.due(), { reclaimed: 1 }, w.row()?.lastError ?? "");
+  const [held] = await area.list();
+  await area.restore(held!.id);
+  assert.equal(gitIn(w.path, "status", "--porcelain", "--ignored"), "", "a clean checkout with nothing ignored in it");
+  assert.equal(gitIn(w.path, "branch", "--show-current"), w.primary.branch);
+  assert.deepEqual(w.present(), []);
 });
 
 for (const blocker of ["unpublished", "occupied"] as const) {

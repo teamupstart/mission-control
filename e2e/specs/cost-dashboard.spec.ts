@@ -83,6 +83,50 @@ async function seed(daemon: DaemonHandle): Promise<void> {
   await caughtUp();
 }
 
+/**
+ * 37 merged pull requests of one size, enough for every insight to have something to say. Opus
+ * wrote 12 at medium effort for $4 each, 12 at high effort for $7 and one for $40, and Haiku 12
+ * for $1.50. Skeptic sent the high-effort ones back twice, and Style guide passed everything.
+ * They merged 40 days ago, so the page's own 30 days hold none of them.
+ */
+async function seedInsights(daemon: DaemonHandle): Promise<void> {
+  const numbers = Array.from({ length: 37 }, (_, index) => index + 1);
+  withDaemonDb(daemon, (db) => {
+    db.exec("BEGIN IMMEDIATE");
+    for (const number of numbers) {
+      const conversation = `c${number}`, high = number > 12 && number <= 25, haiku = number > 25;
+      addTask(db, `t${number}`);
+      bind(db, `t${number}`, conversation, number);
+      followPr(db, number);
+      charge(db, { conversation, ts: ago(41), usd: number === 25 ? 40 : high ? 7 : haiku ? 1.5 : 4, effort: high ? "high" : "medium",
+        effort_source: high ? "recorded" : "estimated", ...(haiku ? { model_id: "claude-haiku-5-5" } : {}) });
+      for (const round of high ? [1, 2, 3] : [1]) {
+        for (const [judge, name, usd] of [["skeptic", "Skeptic", 0.3], ["style", "Style guide", 0.1]] as const) {
+          const run = `${judge}-${number}-${round}`;
+          charge(db, { role: "workflow:persona", run, usd, ts: ago(41), model_id: "claude-sonnet-5-6" });
+          insertRow(db, "spend_context", { role: "workflow:persona", run_id: run, link: "exact", conversation_key: conversation, workflow_id: "ship",
+            workflow_name: "Ship it", workflow_run_id: `wr${number}`, judge_key: judge, judge_name: name, round, verdict: judge === "skeptic" && high && round < 3 ? "fail" : "pass" });
+        }
+      }
+      mergePr(db, number, ago(40));
+    }
+    db.exec("COMMIT");
+  });
+  const caughtUp = () => expect.poll(() => withDaemonDb(daemon, (db) => db.prepare(
+    "SELECT (SELECT COUNT(*) FROM cost_prs) AS copied, (SELECT COUNT(*) FROM cost_dirty) AS left").get()), { timeout: 20_000 }).toEqual({ copied: 37, left: 0 });
+  await caughtUp();
+  withDaemonDb(daemon, (db) => {
+    db.exec("BEGIN IMMEDIATE");
+    for (const number of numbers) {
+      db.prepare("UPDATE cost_prs SET title = ?, sized_at = 1 WHERE pr_key = ?").run(number === 25 ? "Rebuild the search index" : `Change ${number}`, prKey(number));
+      insertRow(db, "cost_pr_files", { pr_key: prKey(number), files: JSON.stringify([{ path: "src/a.ts", added: 100, removed: 0 }]) });
+      insertRow(db, "cost_dirty", { kind: "pr", day: "", key: prKey(number) });
+    }
+    db.exec("COMMIT");
+  });
+  await caughtUp();
+}
+
 const section = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
 /** The big number, whichever marks it carries. */
 const figure = (headline: Locator, usd: string) => headline.locator(".cost-hero-figure").filter({ hasText: usd });
@@ -180,6 +224,156 @@ test("the dashboard opens on what a merged pull request costs, and follows every
   await expect(page.getByLabel("Export Claude Code usage telemetry to Mission Control", { exact: true })).toBeVisible();
   await expect(page).toHaveURL(/tab=settings/);
   await shoot(page, "settings-tab");
+});
+
+test("the insights point at what stands out, and a card shows the figures behind it", async ({ dashboard: page, daemon }) => {
+  await seedInsights(daemon);
+  await setFlag(daemon, "cost-dashboard", true);
+  await open(page, daemon);
+  const headline = section(page, "Cost per merged pull request"), insights = section(page, "Insights");
+  await expect(headline.getByText("No pull request merged in this period.")).toBeVisible();
+  await expect(insights.getByText(/Patterns in what was spent, and not proof of a cause/)).toBeVisible();
+  const cards = insights.getByRole("listitem");
+  await expect(cards).toHaveCount(5);
+  const effort = cards.filter({ hasText: "more at high effort than at medium" });
+  // $4.40 with its reviews, against $8.20.
+  await expect(effort).toContainText("Opus 5.6 costs 86% more at high effort than at medium, on low-size pull requests");
+  await expect(effort).toContainText("median of 12 PRs");
+  await expect(effort).toContainText("$4.40");
+  await expect(effort).toContainText("$8.20");
+  await expect(effort).toContainText("Some effort levels were worked out afterwards.");
+  await expect(effort).toContainText("90 days");
+  await expect(cards.filter({ hasText: "Haiku 5.5 costs least on low-size pull requests" })).toContainText("$1.90");
+  await expect(cards.filter({ hasText: "Style guide failed none of its 63 reviews" })).toContainText("A low failure rate can also mean the work was good.");
+  await expect(cards.filter({ hasText: "Later review rounds add $0.80" })).toContainText("of 37 merged PRs");
+  await expect(cards.filter({ hasText: "1 pull request cost more than three times the median for its size" })).toContainText("Rebuild the search index");
+  await shoot(insights, "insights");
+
+  // The whole card is the control, not only its words. The page then holds the days it counted.
+  // Forced, because the control lies over the figures it is clicked on.
+  await effort.getByRole("definition").first().click({ force: true });
+  await expect(page).toHaveURL(/period=90d/);
+  await expect(page).toHaveURL(/model=claude-opus-5-6/);
+  await expect(page).toHaveURL(/size=low/);
+  await expect(page.getByRole("button", { name: /^Model: Opus 5\.6/ })).toBeVisible();
+  const breakdown = section(page, "Breakdown");
+  await expect(breakdown.getByRole("combobox", { name: "By" })).toHaveValue("effort");
+  await expect(breakdown.getByRole("row", { name: /high/i })).toBeVisible();
+  await expect(headline.getByText("on average, over 37 merged pull requests")).toBeVisible();
+
+  // And the keyboard reaches it by its finding.
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  const outlier = insights.getByRole("button", { name: /^1 pull request cost more than three times/ });
+  await expect(outlier).toBeEnabled();
+  await outlier.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/size=low/);
+  await expect(table(page, "Pull requests").getByRole("row").nth(1)).toContainText("Rebuild the search index");
+  await expect(table(page, "Pull requests").getByRole("row").nth(1)).toContainText("Outlier");
+});
+
+test("a judge's card opens all of its reviews, and no card acts on filters it was not found for", async ({ dashboard: page, daemon }) => {
+  await seedInsights(daemon);
+  await setFlag(daemon, "cost-dashboard", true);
+  await open(page, daemon, "?period=90d");
+  const insights = section(page, "Insights"), breakdown = section(page, "Breakdown");
+  const style = insights.getByRole("button", { name: "Style guide failed none of its 63 reviews" });
+  await expect(style).toBeEnabled();
+
+  // The next answer is held back, as a slow daemon would. The last cards stay, but cannot be used.
+  let release = (): void => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(/\/api\/cost\/insights\?.*size=low/, async (route) => { await held; await route.continue(); });
+  await page.goto(`${daemon.baseURL}/#/settings/cost?period=90d&size=low`);
+  await expect(style).toBeDisabled();
+  await style.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/size=low/);
+  expect(page.url()).not.toContain("judge=");
+  release();
+  await expect(style).toBeEnabled();
+  await expect(style).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/judge=style/);
+  await expect(breakdown.getByRole("radio", { name: "All spending" })).toBeChecked();
+  // The card's own figures: 63 reviews at $0.10.
+  const total = breakdown.getByRole("row", { name: /^Total/ });
+  await expect(total).toContainText("$6.30");
+  await expect(total).toContainText("63");
+});
+
+test("too little data has no insight, and says so", async ({ dashboard: page, daemon }) => {
+  await seed(daemon);
+  await setFlag(daemon, "cost-dashboard", true);
+  await open(page, daemon);
+  await expect(section(page, "Insights").getByText(/there is not enough data yet/)).toBeVisible();
+  await expect(section(page, "Insights").getByRole("listitem")).toHaveCount(0);
+});
+
+for (const [skin, width] of [["default", 1440], ["daylight", 1440], ["default", 620]] as const) {
+  test(`the insight cards fit a ${width} pixel window in ${skin}`, async ({ dashboard: page, daemon }) => {
+    await seedInsights(daemon);
+    await setFlag(daemon, "cost-dashboard", true);
+    await api(daemon, "/api/ui/config", { skin }, "PUT");
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, daemon, "?period=90d");
+    const insights = section(page, "Insights"), cards = insights.getByRole("listitem");
+    await expect(cards).toHaveCount(5);
+    for (const card of await cards.all()) expect(await card.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    expect(await spill(page)).toBeLessThanOrEqual(0);
+    await page.mouse.move(0, 0);
+    await page.setViewportSize({ width, height: 2400 });
+    await shoot(insights, `insights-${skin}-${width}`);
+    await cards.first().getByRole("button").focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect(page.locator(".tooltip")).toBeVisible();
+    await shoot(insights, `insights-${skin}-${width}-focus`);
+  });
+}
+
+test("the popover, the Ship log and the Line show the dashboard's 7-day figure, and today's without it", async ({ dashboard: page, daemon }) => {
+  await seed(daemon);
+  // $3 today over the one pull request opened today. It also belongs to the one merged this week, which then costs $4.
+  withDaemonDb(daemon, (db) => {
+    db.exec("BEGIN IMMEDIATE");
+    charge(db, { conversation: "c", usd: 3, ts: Date.now() });
+    followPr(db, 5, { adopted_at: Date.now(), updated_at: Date.now() });
+    db.exec("COMMIT");
+  });
+  const shipped = page.getByRole("navigation", { name: "The Line" }).getByRole("button", { name: /^Shipped,/ });
+  const spend = page.getByRole("button", { name: /^Spend - / }), popover = page.getByRole("dialog", { name: "Spend today" });
+  const perPr = popover.locator(".spend-row").filter({ hasText: /Per (shipped|merged) PR/ });
+  const kpi = page.locator(".shiplog-kpi").filter({ hasText: /Per (merged )?PR/ });
+  const visit = async (hash: string) => { await page.goto("about:blank"); await page.goto(`${daemon.baseURL}/${hash}`); };
+
+  await expect(async () => {
+    await visit("#/fleet");
+    await expect(shipped).toHaveAccessibleName(/≈\$3\.00 per PR today/, { timeout: 2_000 });
+  }).toPass({ timeout: 30_000 });
+  await spend.click();
+  await expect(perPr).toHaveText("Per shipped PR≈$3.00· 1 today");
+  await visit("#/shipped");
+  await expect(kpi).toHaveText("Per PR today≈$3.00over 1 today, fleet-wide");
+
+  // Switched on, all three change while the page is open, to the figure the dashboard opens on.
+  await setFlag(daemon, "cost-dashboard", true);
+  await expect(kpi).toHaveText("Per merged PR, 7 days≈$4.00over 1 merged, fleet-wide", { timeout: 15_000 });
+  await shoot(page, "figure-ship-log");
+  await visit("#/fleet");
+  await expect(shipped).toHaveAccessibleName(/≈\$4\.00 per merged PR, 7 days/);
+  await expect(shipped).not.toHaveAccessibleName(/today/);
+  await shoot(page.getByRole("navigation", { name: "The Line" }), "figure-line");
+  await spend.click();
+  await expect(perPr).toHaveText("Per merged PR, 7 days≈$4.00· 1 merged");
+  await shoot(popover, "figure-popover");
+  await open(page, daemon, "?period=7d");
+  await expect(figure(section(page, "Cost per merged pull request"), "$4.00")).toBeVisible();
+
+  await setFlag(daemon, "cost-dashboard", false);
+  await visit("#/fleet");
+  await expect(shipped).toHaveAccessibleName(/≈\$3\.00 per PR today/);
 });
 
 test("a custom day can be typed, and only a finished one is asked for", async ({ dashboard: page, daemon }) => {

@@ -41,6 +41,8 @@ interface Dim extends Record<Exclude<CostDimension, "workStream" | "repository" 
   guessedJudge: boolean;
   guessedEffort: boolean;
   linked: boolean;
+  /** One run's cost, split evenly over whatever it could have been for. */
+  shared: boolean;
 }
 
 function judgeOf(row: { part: string; judge_key: string; workflow_id: string; link: string }): string {
@@ -61,7 +63,7 @@ function dimensions(db: DatabaseSync): Dim[] {
     const guessedOwner = row.link === "matched" || row.link === "shared";
     dims[row.id] = {
       part: row.part, provider: row.provider, model: row.model, effort: row.effort, workflow: row.workflow_id,
-      judge: judgeOf(row), round: row.round, guessedOwner, linked: row.link !== "",
+      judge: judgeOf(row), round: row.round, guessedOwner, linked: row.link !== "", shared: row.link === "shared",
       guessedJudge: row.link === "matched" && row.judge_key !== "", guessedEffort: row.effort_source === "estimated",
     };
   }
@@ -85,7 +87,7 @@ interface Reading {
   estimated: boolean[];
 }
 
-function readDims(dims: Dim[], query: CostQuery, by: readonly CostDimension[], ownerMatters: boolean): Reading {
+function readDims(dims: Dim[], query: CostQuery, by: readonly CostDimension[], ownerMatters: boolean, shared = true): Reading {
   const uses = (...names: CostDimension[]) => names.some((name) => by.includes(name)
     || (name !== "part" && query.filters[name] !== undefined));
   const owner = ownerMatters || uses("workStream", "repository", "taskType", "size");
@@ -93,7 +95,7 @@ function readDims(dims: Dim[], query: CostQuery, by: readonly CostDimension[], o
   const tests = CHARGE_FILTERS.filter((filter) => query.filters[filter]).map((filter) => [filter, wanted(query, filter)] as const);
   const reading: Reading = { keep: [], estimated: [] };
   dims.forEach((dim, id) => {
-    reading.keep[id] = !(query.exact && (dim.guessedOwner || (effort && dim.guessedEffort)))
+    reading.keep[id] = (shared || !dim.shared) && !(query.exact && (dim.guessedOwner || (effort && dim.guessedEffort)))
       && tests.every(([filter, test]) => test(dim[filter]));
     reading.estimated[id] = (owner && dim.guessedOwner) || (judge && dim.guessedJudge) || (effort && dim.guessedEffort);
   });
@@ -210,13 +212,16 @@ function chargesOf(db: DatabaseSync, kind: "task" | "pr", ids: readonly string[]
 // of all pull requests, reading every row in the order it is stored is faster.
 const SCAN_SHARE = 0.25;
 
-/** Everything ever spent on these pull requests: their own charges, and their share of each task's. */
+/**
+ * Everything ever spent on these pull requests: their own charges, and their share of each task's.
+ * `everyDay` reads every row and picks theirs out, for a caller that reads them all anyway.
+ */
 function eachPrCharge(db: DatabaseSync, prs: readonly Pr[], usage: boolean,
-  visit: (pr: number, dim: number, nanos: number, unpriced: number, tokens: number, runs: number) => void): void {
+  visit: (pr: number, dim: number, nanos: number, unpriced: number, tokens: number, runs: number) => void,
+  everyDay = usage && prs.length > rows<[number]>(db, "SELECT COUNT(*) FROM cost_prs")[0]![0] * SCAN_SHARE): void {
   if (prs.length === 0) return;
   const shares = allocations(db, prs);
-  const all = usage ? (rows<[number]>(db, "SELECT COUNT(*) FROM cost_prs")[0]![0]) : Infinity;
-  if (prs.length > all * SCAN_SHARE) {
+  if (everyDay) {
     const own = new Map(prs.map((pr, index) => [pr.key, index]));
     for (const [payers, dims, nanos, unpriced, tokens, runs] of scan(db, { from: "", to: "9999-12-31" })) {
       payers.forEach((payer, row) => {
@@ -285,7 +290,7 @@ function filtersOwner(query: CostQuery): boolean {
 
 // ---- Figures -----------------------------------------------------------------------------
 
-class Tally {
+export class Tally {
   nanos = 0;
   unpriced = 0;
   estimated = 0;
@@ -306,7 +311,7 @@ class Tally {
     return {
       usd: this.nanos === 0 && this.unpriced > 0 ? null : this.nanos / NANOS,
       // Part of a shared charge is still a charge with no price.
-      unpriced: Math.ceil(this.unpriced - 1e-6),
+      unpriced: Math.max(0, Math.ceil(this.unpriced - 1e-6)),
       estimated: this.nanos > 0 ? Math.min(1, this.estimated / this.nanos) : 0,
     };
   }
@@ -316,11 +321,15 @@ function per(amount: CostAmount, count: number): number | null {
   return amount.usd === null || count === 0 ? null : amount.usd / count;
 }
 
-function median(values: Iterable<number>): number | null {
-  const sorted = Float64Array.from(values).sort();
-  if (sorted.length === 0) return null;
-  const middle = sorted.length >> 1;
-  return (sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2) / NANOS;
+/** Zero when there is nothing to take one of. */
+export function medianNanos(values: Iterable<number>): number {
+  const sorted = Float64Array.from(values).sort(), middle = sorted.length >> 1;
+  if (sorted.length === 0) return 0;
+  return sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
+}
+
+function median(values: ArrayLike<number> & Iterable<number>): number | null {
+  return values.length === 0 ? null : medianNanos(values) / NANOS;
 }
 
 /** Pull requests that count toward cost per line: ones with a known size that changed more than documentation. */
@@ -444,12 +453,15 @@ function byCost(a: { cost: CostAmount }, b: { cost: CostAmount }): number {
   return (b.cost.usd ?? 0) - (a.cost.usd ?? 0);
 }
 
-/** What was spent in the period: where it went, what each judge cost, and how good the figures are. */
-export function costSpending(db: DatabaseSync, query: CostQuery, scope: CostScope): CostSpending {
+/**
+ * What was spent in the period: where it went, what each judge cost, and how good the figures are.
+ * `shared` false leaves out runs whose cost was split over what they could have been for.
+ */
+export function costSpending(db: DatabaseSync, query: CostQuery, scope: CostScope, shared = true): CostSpending {
   const dims = dimensions(db), days = scan(db, scope.range);
   const payers = payersOf(db, days, query, scope.sizes);
   // The total does not depend on who pays, so a guessed owner makes only the lines an estimate.
-  const total = readDims(dims, query, [], false), owned = readDims(dims, query, [], true), judged = readDims(dims, query, ["judge"], false);
+  const total = readDims(dims, query, [], false, shared), owned = readDims(dims, query, [], true), judged = readDims(dims, query, ["judge"], false);
   const spent = new Tally(), lines = new Map(COST_SPENT_LINES.map((line) => [line, new Tally()]));
   const workflows = new Map<string, ReviewTally>(), judges = new Map<string, { all: ReviewTally; models: Map<string, ReviewTally> }>();
   /** The tallies each description's reviews count in, or null for a charge that is not a review. */
@@ -690,9 +702,16 @@ export function outlierLimits(prs: readonly { size: PrSizeBand }[], nanos: Array
     // An unknown size is not one size.
     if (size === "unknown") continue;
     const costs = prs.flatMap((pr, index) => pr.size === size && nanos[index]! > 0 ? [nanos[index]!] : []);
-    if (costs.length >= OUTLIER_MIN_PRS) limits[size] = median(costs)! * NANOS * OUTLIER_TIMES;
+    if (costs.length >= OUTLIER_MIN_PRS) limits[size] = medianNanos(costs) * OUTLIER_TIMES;
   }
   return limits;
+}
+
+/** Each pull request's address, number and title, which only the ones shown need. */
+export function prTitles(db: DatabaseSync, keys: readonly string[]): Map<string, [url: string, number: number, title: string]> {
+  return new Map(rows<[string, string, number, string]>(db,
+    "SELECT pr_key, url, number, title FROM cost_prs WHERE pr_key IN (SELECT value FROM json_each(?))", JSON.stringify(keys))
+    .map(([key, ...rest]) => [key, rest]));
 }
 
 /** One page of the period's merged or closed pull requests. */
@@ -726,9 +745,7 @@ export function costPrs(db: DatabaseSync, query: CostPrsQuery, scope: CostScope)
     row.parts.set(dim.part as PrCostPart, (row.parts.get(dim.part as PrCostPart) ?? 0) + nanos);
     row.models.set(dim.model, (row.models.get(dim.model) ?? 0) + nanos);
   });
-  const said = new Map(rows<[string, string, number, string]>(db,
-    "SELECT pr_key, url, number, title FROM cost_prs WHERE pr_key IN (SELECT value FROM json_each(?))",
-    JSON.stringify(shown.map((pr) => pr.key))).map(([key, ...rest]) => [key, rest]));
+  const said = prTitles(db, shown.map((pr) => pr.key));
   return {
     total: prs.length, offset,
     rows: shown.map((pr, index): CostPrRow => {
@@ -741,6 +758,96 @@ export function costPrs(db: DatabaseSync, query: CostPrsQuery, scope: CostScope)
       };
     }),
   };
+}
+
+// ---- Insights ----------------------------------------------------------------------------
+
+/** What one merged pull request spent on coding with one model at one effort. */
+export interface InsightCoding {
+  model: string;
+  effort: string;
+  nanos: number;
+  /** Whether that effort was worked out afterwards. */
+  guessed: boolean;
+  /** Whether the query's filters keep it. */
+  kept: boolean;
+}
+
+/** What the insight rules know about one merged pull request. Its costs are what the query counts. */
+export interface InsightPr {
+  key: string;
+  size: PrSizeBand;
+  parts: Map<CostPart, Tally>;
+  /** The parts with a run whose cost was shared across several pull requests. */
+  shared: Set<CostPart>;
+  /** All of its coding, whatever is filtered: a filter does not change what wrote a pull request. */
+  coding: InsightCoding[];
+  /** Coding charges with no known price, so what did most of the coding is not known either. */
+  codingUnpriced: number;
+  firstRound: Tally;
+  laterRounds: Tally;
+  /** What the later rounds cost, by workflow. Empty when it never needed one. */
+  laterWorkflows: Map<string, number>;
+}
+
+/** Every merged pull request in the period, as the insight rules see it. */
+export function insightPrs(db: DatabaseSync, query: CostQuery, scope: CostScope): InsightPr[] {
+  const dims = dimensions(db), { keep, estimated } = readDims(dims, query, [], true);
+  // Leaving out estimates does not make up for what a shared run would have added.
+  const matches = readDims(dims, { ...query, exact: false }, [], true).keep;
+  const prs = settledPrs(db, "merged", query, scope), chosen = new Set<CostPart>(query.parts);
+  const facts = prs.map(({ key, size }): InsightPr => ({
+    key, size, parts: new Map(), shared: new Set(), coding: [], codingUnpriced: 0,
+    firstRound: new Tally(), laterRounds: new Tally(), laterWorkflows: new Map(),
+  }));
+  eachPrCharge(db, prs, false, (index, id, nanos, unpriced) => {
+    const dim = dims[id]!, pr = facts[index]!;
+    if (dim.part === "coding") {
+      pr.codingUnpriced += unpriced;
+      const same = pr.coding.find((each) => each.model === dim.model && each.effort === dim.effort
+        && each.guessed === dim.guessedEffort && each.kept === keep[id]);
+      if (same) same.nanos += nanos;
+      else pr.coding.push({ model: dim.model, effort: dim.effort, nanos, guessed: dim.guessedEffort, kept: keep[id]! });
+    }
+    if (dim.shared && matches[id] && chosen.has(dim.part)) pr.shared.add(dim.part);
+    if (!keep[id] || !chosen.has(dim.part)) return;
+    held(pr.parts, dim.part, () => new Tally()).add(nanos, unpriced, estimated[id]!);
+    if (dim.part !== "reviews" || dim.round === 0) return;
+    (dim.round > 1 ? pr.laterRounds : pr.firstRound).add(nanos, unpriced, estimated[id]!);
+    if (dim.round > 1) pr.laterWorkflows.set(dim.workflow, (pr.laterWorkflows.get(dim.workflow) ?? 0) + nanos);
+    // The judge rule reads the period's days as well. For all time, those are every day there is.
+  }, scope.range.from === "");
+  return facts;
+}
+
+// ---- Exported telemetry ------------------------------------------------------------------
+
+export interface SettledPrCost {
+  key: string;
+  state: "merged" | "closed";
+  size: PrSizeBand;
+  parts: Record<PrCostPart, CostAmount>;
+}
+
+/** What the longest settled of the pull requests not yet exported cost, by every part. */
+export function settledPrCosts(
+  db: DatabaseSync, due: { settledBefore: number; unsizedBefore: number; limit: number }, sizes: PrSizeLimits,
+): SettledPrCost[] {
+  const prs = rows<PrColumns>(db, `SELECT ${PR_COLUMNS} FROM cost_prs p ${PR_TASK}
+      WHERE p.exported_at IS NULL AND p.state <> 'open' AND p.settled_at <= ? AND (p.sized_at IS NOT NULL OR p.settled_at <= ?)
+      ORDER BY p.settled_at LIMIT ?`, due.settledBefore, due.unsizedBefore, due.limit).map((row) => toPr(row, sizes));
+  if (prs.length === 0) return [];
+  const dims = dimensions(db);
+  const tallies = prs.map(() => Object.fromEntries(PR_COST_PARTS.map((part) => [part, new Tally()])) as Record<PrCostPart, Tally>);
+  eachPrCharge(db, prs, false, (pr, id, nanos, unpriced) => {
+    const { part, guessedOwner } = dims[id]!;
+    // A pull request never pays for overhead or pipelines.
+    tallies[pr]![part as PrCostPart]?.add(nanos, unpriced, guessedOwner);
+  });
+  return prs.map((pr, index) => ({
+    key: pr.key, state: pr.state as "merged" | "closed", size: pr.size,
+    parts: Object.fromEntries(PR_COST_PARTS.map((part) => [part, tallies[index]![part].amount()])) as Record<PrCostPart, CostAmount>,
+  }));
 }
 
 // ---- Status ------------------------------------------------------------------------------

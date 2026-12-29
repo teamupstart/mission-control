@@ -674,6 +674,9 @@ sealed day is never recalculated. If anything is still waiting, nothing is delet
 sweep tries again. A charge that first arrives, or is corrected, after its day is sealed is not in the
 summary, and its raw row goes in the next prune. That takes a report more than 180 days late.
 
+**Exported telemetry.** `cost_prs.exported_at` is set once a pull request's cost has been sent, or
+when it settled before collection was on and never will be. It stays empty while collection is off.
+
 **Pull request sizes.** The GitHub Inspector's loop ends each sweep by asking GitHub what up to 20
 merged or closed pull requests changed. This runs even when the Inspector is off. A size GitHub has not
 given stays `NULL`, which means unknown and not small.

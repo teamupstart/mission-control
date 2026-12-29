@@ -3883,7 +3883,7 @@ export interface TeardownExtensions {
   beforeHomeClose?: () => boolean;
   /** A deferred launch can delete an unused, unchanged fallback branch after returning the tree. */
   deleteFallbackBranch?: boolean;
-  /** Move the preflight's ignored entries to evidence before the strict removal guard. */
+  /** Delete or move to evidence the preflight's ignored entries, before the strict removal guard. */
   disposableIgnored?: (path: string) => { guard: () => Promise<string | null>; preserve: () => Promise<void> } | undefined;
   /** The exact reset plan used to exclude locally preserved files from the archive. */
   retainedUnder?: ReadonlyMap<string, NativeReturnRetention>;

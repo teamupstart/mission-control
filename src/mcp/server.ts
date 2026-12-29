@@ -79,6 +79,7 @@ import {
   readClientToken,
   readSessionScoutSubmissionCredential,
 } from "@shared/harness-runtime.mjs";
+import { CostReportQuerySchema } from "@shared/cost-query.ts";
 import { TASK_REFERENCE_RULE } from "@shared/task-references.ts";
 import { EXTERNAL_LINK_RULE, WRITTEN_EXTERNAL_LINK_RULE } from "@shared/inbox-link-guidance.ts";
 import { taskShapingRead, type TaskShapingRead } from "@shared/shaping.ts";
@@ -445,6 +446,20 @@ server.registerTool("list_workflow_runs", {
 }, async (input) => {
   try {
     const res = await http("/mcp/workflows/list", "POST", input, true);
+    return textResult(await res.text(), !res.ok);
+  } catch (error) {
+    return textResult(String(error), true);
+  }
+});
+
+server.registerTool("cost_report", {
+  description: "Read what Mission Control's work cost, from the same figures as Settings > Cost. Read-only. Every dollar figure is an API-equivalent estimate, not a bill, so call it an estimate when you repeat it. view: breakdown (the default) groups cost by one or two dimensions in `by`. basis: merged counts everything ever spent on the pull requests merged in the period, and gives the cost per merged pull request; basis: spent counts everything spent in the period, merged or not. view: prs lists single pull requests with their links. `parts` chooses what counts toward a pull request's cost; planning is left out unless you add it. To filter, first break down by that dimension and copy a row's `value`. In each cost, usd is null when no price is known, unpriced counts the charges usd leaves out, and estimated is the share, from 0 to 1, that was matched to its owner afterwards. `cut` says when rows were left out. The figures cover all of Mission Control, not only your session.",
+  inputSchema: CostReportQuerySchema,
+}, async (input) => {
+  try {
+    const res = await http("/mcp/cost/report", "POST", input);
+    // The flag is off, or the daemon is older than this tool. Neither is a fault in the question.
+    if (res.status === 404) return textResult("Unavailable: cost reports need the Cost dashboard preview, which a person can switch on in Settings > Feature flags.");
     return textResult(await res.text(), !res.ok);
   } catch (error) {
     return textResult(String(error), true);

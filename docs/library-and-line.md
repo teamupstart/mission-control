@@ -374,8 +374,9 @@ The page has three parts.
 
 - A **KPI row**: how many shipped in the range and how that compares with the range before it
   (with a twelve-week trend line), how many of them merged and at what rate, the same
-  fleet-wide per-pull-request cost figure the [spend chip](sessions.md#cost-telemetry) carries, and how
-  many repositories the range touched.
+  fleet-wide per-pull-request cost figure the [Spend popover](sessions.md#cost-telemetry) carries, and how
+  many repositories the range touched. The cost figure names its own days, today or the last 7, and
+  does not follow the range.
 - A **repository rail**: one row per repository with its count and a merged / open / gone mix
   bar. The rail doubles as the filter - press a repository to narrow the feed to it, press it
   again to come back. The KPI row deliberately does *not* narrow with it, because the context

@@ -3,11 +3,18 @@ import { resolveModelChoice } from "./model-choice.ts";
 import type { ModelChoiceSpec, ResolvedModel } from "./model-choice.ts";
 import type { InspectorConfig } from "./protocol.ts";
 import type { CodeRabbitSummary } from "./code-rabbit.ts";
-import type { InspectorInspection, InspectorSummary } from "./types.ts";
+import type { InspectorInspection, InspectorPr, InspectorSummary } from "./types.ts";
 import { guardProviderModel, providerModelDefault } from "./model.ts";
 import { resolveLlmEffort } from "./llm.ts";
 import type { LlmRunnerId } from "./llm.ts";
 import type { ThinkingLevel } from "./types.ts";
+
+/** A retry can release only the wait earned by the currently observed open head. */
+export function inspectorRetryTarget(pr: InspectorPr | null, head: string | null) {
+  if (!head || !pr?.nextAttemptAt || pr.state !== "open" || pr.observedState !== "OPEN"
+      || pr.observedHeadSha !== head || pr.lastAttemptSha !== head || !pr.lastError) return null;
+  return { retryHead: head, retryAt: pr.nextAttemptAt };
+}
 
 const INSPECTOR_MAX_ROUNDS = 100;
 const INSPECTOR_MAX_COMMENTS_PER_ROUND = 20;

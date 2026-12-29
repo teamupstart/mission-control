@@ -87,7 +87,7 @@ export class WorkflowRecoveryNotifier {
       if (result.kind !== "found") return;
       const choices = recoveryChoicesFor(result.detail, cards, workflowStageLedgerEnabled());
       if (!cards) this.withdrawStale(run.id, questions, choices?.ask ? choices.key : null);
-      if (choices && sessionId) this.noteOnce(sessionId, result.detail, choices);
+      if (choices?.choices.length && sessionId) this.noteOnce(sessionId, result.detail, choices);
     } catch (error) {
       workflowLog("warn", {
         event: "recovery_note_failed",

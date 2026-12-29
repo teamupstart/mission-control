@@ -58,6 +58,21 @@ test("listStuck is empty for a holding area that does not exist yet, and skips a
   assert.deepEqual((await holding.listStuck()).map((entry) => entry.id), ["600-ffffffff"]);
 });
 
+test("origins names every entry, and rejects rather than leave out a manifest that does not parse", async (t) => {
+  const { root, holding } = area(t);
+  assert.deepEqual(await holding.origins(), [], "a holding area that does not exist yet");
+  writeEntry(root, "100-aaaaaaaa", "held");
+  writeEntry(root, "200-bbbbbbbb", "purging");
+  assert.deepEqual(await holding.origins(), ["/state/worktrees/100-aaaaaaaa", "/state/worktrees/200-bbbbbbbb"]);
+  for (const text of ["{ not json", JSON.stringify({ version: 1, id: "300-cccccccc" })]) {
+    mkdirSync(join(root, "300-cccccccc"), { recursive: true });
+    writeFileSync(join(root, "300-cccccccc", "manifest.json"), text);
+    await assert.rejects(holding.origins(), /holding entry 300-cccccccc does not parse/, text);
+  }
+  // The operator's own list still shows what it can.
+  assert.deepEqual((await holding.list()).map((entry) => entry.id), ["100-aaaaaaaa"]);
+});
+
 test("listStuck rejects when the holding area or a manifest cannot be read, rather than reading it as empty", async (t) => {
   const { root, holding } = area(t);
   writeEntry(root, "700-77777777", "moving");

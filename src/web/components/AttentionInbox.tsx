@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
-import { FOCUSED_INBOX_FLAG_ID, REPORT_BRIEFS_FLAG_ID, INBOX_FILE_PREVIEWS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { FOCUSED_INBOX_FLAG_ID, REPLY_BRIEFS_FLAG_ID, REPORT_BRIEFS_FLAG_ID, INBOX_FILE_PREVIEWS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { REPLY_REMOVAL_REASON_LABELS, type VoiceReplyDeliveryFailure, type VoiceReplyItem } from "@shared/voice-replies.ts";
 import { dismissPreservedReplyDraft, usePreservedReplyDrafts } from "../lib/reportDrafts.ts";
 import { PreviewLinksContext } from "./Markdown.tsx";
@@ -469,6 +469,7 @@ export function AttentionInbox({
   );
   const focusedInbox = useFeatureFlag(FOCUSED_INBOX_FLAG_ID);
   const reportBriefs = useFeatureFlag(REPORT_BRIEFS_FLAG_ID);
+  const replyBriefs = useFeatureFlag(REPLY_BRIEFS_FLAG_ID);
   const deepLinkReplyId = extractReplyDeepLinkId(focusEntryKey);
   const augmentedReplies = useMemo<InboxReplyControls | undefined>(
     () =>
@@ -552,7 +553,7 @@ export function AttentionInbox({
     ? "Nothing needs an answer right now. Snoozed questions come back here on their own at the time you chose."
     : "You are all clear. Agents' questions, ensemble decisions and stuck finalizations collect here as they arrive.";
   const pinnedReport = pinned?.status === "ready" ? pinned.report : null;
-  const splitEntries = inboxSplitEntries(fold, snoozed, pinnedReport, { focusedInbox, writtenDetail, reportBriefs });
+  const splitEntries = inboxSplitEntries(fold, snoozed, pinnedReport, { focusedInbox, writtenDetail, reportBriefs, replyBriefs });
   // Decided once per open: a linked Reply the operator then clears is gone, not unavailable.
   const deepLinkListed = deepLinkReplyId !== null && splitEntries.some((entry) => entryHoldsReply(entry, deepLinkReplyId));
   const [deepLinkSeen, setDeepLinkSeen] = useState<string | null>(null);

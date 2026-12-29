@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   FOCUSED_INBOX_FLAG_ID,
+  REPLY_BRIEFS_FLAG_ID,
   GEMINI_INTEGRATION_FLAG_ID,
   INBOX_TITLE_BAR_FLAG_ID,
 } from "../src/shared/feature-flag-registry.ts";
@@ -930,6 +931,44 @@ test("scheduler emits no inbox_reply_summaries_clear events while feature is off
   registry.setReplyMutes([{ sourceKey: r1.author.key, authorName: r1.author.name, mutedAt: clock.now() }]);
   registry.emitAttentionDismissalsChanged();
   assert.equal(clears.length, 0, "disabled scheduler must not broadcast inbox_reply_summaries_clear on unrelated events");
+});
+
+test("while Reply briefs is on, new replies in one conversation make no summary call", async (t) => {
+  withFlags(t, {
+    voice: true, "voice-spoken-replies": true, "voice-inbox-replies": true,
+    [FOCUSED_INBOX_FLAG_ID]: true, [REPLY_BRIEFS_FLAG_ID]: true,
+  });
+  setUiConfig({ inbox: { automaticSummaries: true } });
+  const clock = new FakeClock();
+  const registry = new Registry();
+  const replies = new ReplyManager(registry, { now: clock.now, timers: clock.timers });
+  const listeners = new Set<(reply: VoiceReplyItem) => void>();
+  let calls = 0;
+  const scheduler = new InboxSummaryScheduler(registry, {
+    onReplyFiled: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    replySummaryMetadata: (ids) => replies.replySummaryMetadata(ids),
+  }, {
+    now: clock.now, timers: clock.timers, env: () => ({}), runnerAvailable: () => true, runnerIsolated: () => true,
+    executeModel: async () => { calls++; return { ok: false, cause: "transport" }; },
+  });
+  t.after(() => { scheduler.stop(); replies.stop(); });
+  const fileThree = async (conversationKey: string, summaryEpoch: number) => {
+    for (const n of [1, 2, 3]) {
+      const reply = mkReply({ id: `${conversationKey.slice(5, 7)}-${n}`, conversationKey, filedAt: clock.now() + n, text: `Update ${n}.` });
+      seedFiledReplyRow(reply, { summaryEpoch, providerProvenance: currentRunnerProvenance("claude", {}).provenanceKey, providerRunner: "claude" });
+      registry.upsertVoiceReply(reply);
+      for (const listener of listeners) listener(reply);
+    }
+    await clock.advance(120_000);
+  };
+
+  await fileThree(CONV_A, 1);
+  assert.equal(calls, 0, "Reply briefs on");
+
+  // The same replies in another conversation are summarized once the preview is off.
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: REPLY_BRIEFS_FLAG_ID, enabled: false }).ok);
+  await fileThree("conv:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", syncSummaryActivationState(clock.now()).activeEpoch);
+  assert.ok(calls > 0, "Reply briefs off");
 });
 
 test("scheduler full A6 matrix through clean ReplyManager event seam with fake clock, payload capture, and call counter", async (t) => {

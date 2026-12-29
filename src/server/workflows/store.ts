@@ -6812,6 +6812,7 @@ export class WorkflowStore {
         attempt.sessionAction && attempt.state === "waiting");
       const gateState = inspectorGateState(run);
       const infrastructure = workflowInfrastructureFailure(runLifecycleRecord(run));
+      const interruption = run.currentPhase === "capture_interrupted" && workflowCaptureFailure(runLifecycleRecord(run));
       const infrastructureCause = infrastructure?.transport === "timeout" ? "timed out"
         : infrastructure?.transport === "connection" ? "lost its connection"
         : infrastructure ? `could not finish. ${scrubRunnerError(infrastructure.error).replace(/\s+/g, " ").trim().slice(0, 240)}` : null;
@@ -6877,6 +6878,7 @@ export class WorkflowStore {
         status: run.status,
         phase: run.currentPhase,
         bindingState: recoveryBinding.state,
+        ...(interruption && interruption.code === "capture_restart_refused" && { captureRestartRefusal: interruption.error }),
         wakeAt: wakeAt || null,
         ...(infrastructure && { infrastructureFailure: {
           cause: `${latestAttempts.get(infrastructure.nodeId)?.persona?.name ?? infrastructure.nodeId} ${infrastructureCause}`,

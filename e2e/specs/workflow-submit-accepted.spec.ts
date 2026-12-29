@@ -1,4 +1,5 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 import type { Page } from "@playwright/test";
 
@@ -165,6 +166,52 @@ test("Cmd+Enter respects Workflow Binding validation and evidence guards then su
     console.log("CAPTURED e2e/.artifacts/workflow-submit-accepted/workflow-submit-accepted.png");
   }
 });
+
+for (const changed of [false, true]) {
+  test(`restart ${changed ? "shows why a working tree edit blocked the capture" : "resumes the same capture without a click"}`, async ({ dashboard, daemon }) => {
+    test.setTimeout(90_000);
+    const sessionId = await dispatchSlowContextSession(dashboard, daemon);
+    const { versionId } = await createPublishedWorkflow(daemon, "Restart during evidence capture");
+    await dashboard.goto(`${daemon.baseURL}/#/runs`);
+    await dashboard.reload();
+    await dashboard.getByRole("button", { name: "Bind to a session…" }).click();
+    const dialog = dashboard.getByRole("dialog", { name: "Bind workflow" });
+    await dialog.getByLabel("Session").selectOption(sessionId);
+    await dialog.getByLabel("Published workflow").selectOption(versionId);
+    await expectContentClearsBorder(dialog);
+    const accepted = dashboard.waitForResponse(response => response.status() === 202 && response.url().endsWith("/submit"));
+    await dialog.getByRole("button", { name: "Bind and submit" }).click();
+    const { run } = await (await accepted).json() as { run: { id: string } };
+    const path = `/api/workflow-runs/${run.id}`;
+    const detail = () => api<{
+      run: { status: string };
+      submissions: { id: string; round: number; segment: number;
+        context: { session?: { cwd: string }; evidence?: { contentTreeOid?: string } } }[];
+    }>(daemon, path);
+    await expect.poll(async () => (await detail()).submissions[0]?.context.evidence?.contentTreeOid,
+      { intervals: [100] }).toBeTruthy();
+    const before = await detail();
+    expect(before.run.status).toBe("capturing");
+    await daemon.crash();
+    if (changed) writeFileSync(join(before.submissions[0]!.context.session!.cwd, "downtime.txt"), "new work");
+    await daemon.restart();
+    await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
+    await dashboard.reload();
+    if (changed) {
+      await expect(dashboard.locator(".wf-run-row.active .wf-run-row-why")).toHaveText("Working tree changed", { timeout: 30_000 });
+      await expect(dashboard.locator(".wf-run-head .wf-run-refused")).toContainText("Working tree changed");
+    } else {
+      await expect(dashboard.locator(".wf-run-facts .workflow-chip")).toHaveText("Completed", { timeout: 30_000 });
+    }
+    const after = await detail();
+    expect(after.run.status).toBe(changed ? "blocked" : "completed");
+    expect(after.submissions).toMatchObject([{ id: before.submissions[0]!.id, round: 1, segment: 0 }]);
+    if (process.env.MC_E2E_EVIDENCE) {
+      mkdirSync(EVIDENCE, { recursive: true });
+      await dashboard.screenshot({ path: `${EVIDENCE}restart-${changed ? "tree-changed" : "completed"}.png` });
+    }
+  });
+}
 
 test("binding overrides survive unrelated live workflow updates", async ({ dashboard, daemon }) => {
   const sessionId = await dispatchSlowContextSession(dashboard, daemon);

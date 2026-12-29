@@ -346,7 +346,16 @@ export function readSessionScoutSubmissionCredential(_cwd) {
   const identity = locator ? `session:${locator}` : `pid:${process.ppid}`;
   try {
     return readFileSync(sessionScoutCredentialPath(identity), "utf8").trim();
-  } catch { return ""; /* The Registry may not have observed the process yet. */ }
+  } catch {
+    // A pre-upgrade launch whose MCP child restarted keeps its old MISSION_HOME without
+    // MISSION_AGENT_CAPABILITIES_DIR, so fall back to the legacy temp capability path.
+    if (!process.env[AGENT_CAPABILITIES_DIR_ENV]?.trim()) {
+      try {
+        return readFileSync(legacySessionScoutCredentialPath(identity), "utf8").trim();
+      } catch { /* The Registry may not have observed the process yet. */ }
+    }
+    return ""; /* The Registry may not have observed the process yet. */
+  }
 }
 
 /**

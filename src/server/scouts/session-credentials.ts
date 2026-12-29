@@ -15,6 +15,7 @@ const CREDENTIAL_RECONCILE_INTERVAL_MS = 30_000;
 /** Registry-owned capability projection. No client can mint authority by claiming an id. */
 export function maintainScoutSessionCredentials(registry: Registry): () => void {
   const published = new Map<string, { fingerprint: string; paths: string[] }>();
+  const legacyExternalSessions = new Set<string>();
   function refresh(id: string): void {
     try {
       const session = registry.getSession(id);
@@ -22,7 +23,8 @@ export function maintainScoutSessionCredentials(registry: Registry): () => void 
       const episode = registry.workEpisodeForSession(id);
       if (!episode) return;
       const task = registry.taskForSession(id, session.cwd);
-      const includeLegacy = isLegacyLaunchHome(registry.missionLaunchHomeForSession(id));
+      const includeLegacy = isLegacyLaunchHome(registry.missionLaunchHomeForSession(id))
+        || legacyExternalSessions.has(id);
       const authority = {
         sessionId: id, episodeId: episode.episodeId,
         taskId: task && isActiveTask(task.status) ? task.id : null,
@@ -50,9 +52,10 @@ export function maintainScoutSessionCredentials(registry: Registry): () => void 
     if (event.type === "session_remove") {
       for (const path of published.get(event.id)?.paths ?? []) removeOwned(path, event.id);
       published.delete(event.id);
+      legacyExternalSessions.delete(event.id);
     }
   });
-  const reconcileDirectory = (directory: string): void => {
+  const reconcileDirectory = (directory: string, isLegacy: boolean): void => {
     try {
       for (const name of readdirSync(directory)) {
         if (!/^[a-f0-9]{64}$/.test(name)) continue;
@@ -60,6 +63,7 @@ export function maintainScoutSessionCredentials(registry: Registry): () => void 
         const authority = verifyScoutSubmissionCredential(readFileSync(path, "utf8").trim());
         if (authority?.sessionId) {
           if (registry.getSession(authority.sessionId)) {
+            if (isLegacy) legacyExternalSessions.add(authority.sessionId);
             refresh(authority.sessionId);
             // Retire obsolete public-id locators and previous process locators on upgrade.
             const current = published.get(authority.sessionId);
@@ -76,9 +80,9 @@ export function maintainScoutSessionCredentials(registry: Registry): () => void 
   const unobserve = registry.onSessionsObserved(() => {
     // Restoration/discovery has completed before old files can be judged stale.
     const current = sessionScoutCredentialDirectory(stateDir());
-    reconcileDirectory(current);
+    reconcileDirectory(current, false);
     const legacy = legacySessionScoutCredentialDirectory();
-    if (legacy !== current) reconcileDirectory(legacy);
+    if (legacy !== current) reconcileDirectory(legacy, true);
     for (const id of registry.sessionIds()) refresh(id);
   });
   const timer = setInterval(() => {

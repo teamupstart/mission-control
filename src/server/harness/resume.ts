@@ -129,7 +129,13 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
   if (guardCheck.code !== 0 || guardCheck.stdout.trim() !== "mission-resume-guard-v1") {
     throw new Error("Mission Control's managed resume guard is unusable - run: npm run build");
   }
-  const lease = createResumeLease(managedResumeRoot(), resumeConversation(session), preparing, session.id);
+  const lease = createResumeLease(
+    managedResumeRoot(),
+    resumeConversation(session),
+    preparing,
+    session.id,
+    [legacyResumeLeaseRootPath(STATE_DIR)],
+  );
   const dispose = () => { preparing.delete(lease.id); return revokeResumeLease(lease); };
   try {
     const harness = harnessFor(session.agent);

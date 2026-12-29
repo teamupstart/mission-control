@@ -361,11 +361,17 @@ test("legacy temp-dir cleanup, receipt observation, and resume lease reconciliat
       assert.equal(restoreMissingLoopbackToken(liveLease.home), true);
       assert.equal(readFileSync(join(liveLease.home, "loopback-token"), "utf8").trim(), DAEMON_TOKEN);
 
+      const { managedResumeRoot } = await import("../src/server/harness/resume.ts");
       recheckManagedResumes();
       assert.equal(resumeLeaseStatus(expiredLease).state, "revoked", "expired legacy resume lease was revoked");
       assert.equal(existsSync(expiredLease.home), false, "expired legacy resume home was cleaned up");
       assert.equal(resumeLeaseStatus(liveLease).state, "claimed", "live legacy resume lease stays claimed");
       assert.equal(existsSync(join(liveLease.home, "loopback-token")), true, "live legacy resume token stays intact");
+      assert.throws(
+        () => createResumeLease(managedResumeRoot(), "claude:legacy-live", new Set(), "", [legacyLeaseRoot]),
+        /is claimed/,
+        "admission refuses a duplicate resume while a claimed lease exists in the legacy root",
+      );
     } finally {
       rmSync(legacyLeaseRoot, { recursive: true, force: true });
     }
@@ -424,4 +430,130 @@ test("maintainScoutSessionCredentials restores deleted SDK session capability fi
   rmSync(capabilityFile);
   t.mock.timers.tick(30_000);
   assert.equal(existsSync(capabilityFile), false, "stopped interval no longer rewrites deleted capability file");
+});
+
+test("pre-upgrade restarted MCP children fall back to legacy capability path and external sessions retain legacy credentials until exit", async (t) => {
+  const { openDb } = await import("../src/server/db.ts");
+  const { Registry } = await import("../src/server/registry.ts");
+  const { setTerminalsConfig } = await import("../src/server/terminals-config.ts");
+  const { maintainScoutSessionCredentials } = await import("../src/server/scouts/session-credentials.ts");
+  const { provisionSessionScoutCredential, sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
+  const {
+    AGENT_CAPABILITIES_DIR_ENV,
+    SCOUT_SESSION_LOCATOR_ENV,
+    legacySessionScoutCredentialPath,
+    readSessionScoutSubmissionCredential,
+    sessionScoutCredentialPath,
+  } = await import("../src/shared/harness-runtime.mjs");
+
+  openDb();
+  setTerminalsConfig({ externalSessions: true });
+  t.after(() => { setTerminalsConfig({ externalSessions: false }); });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const registry = new Registry();
+  const stop = maintainScoutSessionCredentials(registry);
+  t.after(stop);
+
+  const extCwd = join(root, "external-legacy-checkout");
+  mkdirSync(extCwd, { recursive: true });
+  const preUpgradeExtId = "proc:ttys5:55111:5000";
+  const postUpgradeExtId = "proc:ttys6:55222:6000";
+  const preLocator = sessionScoutCredentialLocator(preUpgradeExtId);
+  const postLocator = sessionScoutCredentialLocator(postUpgradeExtId);
+
+  // Seed a pre-upgrade daemon-signed legacy file BEFORE the upgraded daemon's first discovery sweep.
+  provisionSessionScoutCredential(
+    {
+      sessionId: preUpgradeExtId,
+      episodeId: "pre-upgrade-episode-1",
+      taskId: null,
+      cwd: extCwd,
+      pid: 55111,
+      agentSessionId: "ext-agent-pre-1",
+    },
+    { includeLegacy: true },
+  );
+  const preLegacyPath = legacySessionScoutCredentialPath(`session:${preLocator}`);
+  const preCurrentPath = sessionScoutCredentialPath(`session:${preLocator}`, state);
+  const postLegacyPath = legacySessionScoutCredentialPath(`session:${postLocator}`);
+  const postCurrentPath = sessionScoutCredentialPath(`session:${postLocator}`, state);
+  assert.equal(existsSync(preLegacyPath), true);
+  assert.equal(existsSync(postLegacyPath), false);
+
+  const externalDiscovered = [
+    {
+      syntheticId: preUpgradeExtId,
+      agent: "claude" as const,
+      name: "pre-upgrade-external",
+      nameSource: "process" as const,
+      cwd: extCwd,
+      gitBranch: null,
+      gitRoot: null,
+      repoRoot: extCwd,
+      pid: 55111,
+      tty: "ttys5",
+      terminals: [],
+      startedAt: 5000,
+      agentSessionId: "ext-agent-pre-1",
+    },
+    {
+      syntheticId: postUpgradeExtId,
+      agent: "claude" as const,
+      name: "post-upgrade-external",
+      nameSource: "process" as const,
+      cwd: extCwd,
+      gitBranch: null,
+      gitRoot: null,
+      repoRoot: extCwd,
+      pid: 55222,
+      tty: "ttys6",
+      terminals: [],
+      startedAt: 6000,
+      agentSessionId: "ext-agent-post-2",
+    },
+  ];
+
+  // First discovery sweep triggers onSessionsObserved reconciliation of the legacy directory:
+  // the pre-upgrade external session retains its legacy credential, while the post-upgrade one
+  // stays exclusively in <state>/runtime/agent-capabilities.
+  registry.applyDiscovery(externalDiscovered);
+  assert.equal(existsSync(preLegacyPath), true, "pre-upgrade external session retained legacy credential across reconciliation");
+  assert.equal(existsSync(preCurrentPath), true, "pre-upgrade external session also has runtime credential");
+  assert.equal(existsSync(postCurrentPath), true, "post-upgrade external session has runtime credential");
+  assert.equal(existsSync(postLegacyPath), false, "post-upgrade external session does not write to legacy temp dir");
+
+  // Simulate a restarted pre-upgrade MCP child: legacy MISSION_HOME with no MISSION_AGENT_CAPABILITIES_DIR.
+  const prevHome = process.env.MISSION_HOME;
+  const prevCapDir = process.env[AGENT_CAPABILITIES_DIR_ENV];
+  const prevLocator = process.env[SCOUT_SESSION_LOCATOR_ENV];
+  try {
+    process.env.MISSION_HOME = join(root, "legacy-session-home-without-runtime");
+    delete process.env[AGENT_CAPABILITIES_DIR_ENV];
+    process.env[SCOUT_SESSION_LOCATOR_ENV] = preLocator;
+    const expected = readFileSync(preLegacyPath, "utf8").trim();
+    assert.equal(
+      readSessionScoutSubmissionCredential(extCwd),
+      expected,
+      "restarted pre-upgrade child falls back to legacy temp capability path when MISSION_AGENT_CAPABILITIES_DIR is unset",
+    );
+
+    // When MISSION_AGENT_CAPABILITIES_DIR is explicitly set (post-upgrade launch), never fall back to $TMPDIR.
+    process.env[AGENT_CAPABILITIES_DIR_ENV] = join(root, "empty-explicit-capabilities");
+    assert.equal(
+      readSessionScoutSubmissionCredential(extCwd),
+      "",
+      "explicit MISSION_AGENT_CAPABILITIES_DIR does not fall back to legacy temp dir",
+    );
+  } finally {
+    process.env.MISSION_HOME = prevHome;
+    if (prevCapDir === undefined) delete process.env[AGENT_CAPABILITIES_DIR_ENV];
+    else process.env[AGENT_CAPABILITIES_DIR_ENV] = prevCapDir;
+    if (prevLocator === undefined) delete process.env[SCOUT_SESSION_LOCATOR_ENV];
+    else process.env[SCOUT_SESSION_LOCATOR_ENV] = prevLocator;
+  }
+
+  // Once the pre-upgrade external session exits and its linger timer completes, its legacy credential is removed.
+  registry.applyDiscovery([]);
+  t.mock.timers.tick(60_000);
+  assert.equal(existsSync(preLegacyPath), false, "exited pre-upgrade external session legacy credential was removed");
 });

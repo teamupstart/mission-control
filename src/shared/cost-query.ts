@@ -290,6 +290,8 @@ export interface CostPrs {
 export interface CostInsightFocus {
   filters: Partial<Record<CostFilter, string[]>>;
   by?: CostDimension[];
+  /** What that breakdown counts, when it is not what merged pull requests cost. */
+  basis?: CostBasis;
 }
 
 interface CostFindingBase {

@@ -3019,7 +3019,8 @@ nothing.
 | **Outliers** | A pull request costs more than three times the median for its size |
 
 They look at 90 days or more, because a shorter period rarely has enough pull requests to compare,
-and each card names its days. Selecting a card widens a shorter page to match. Some older spending
+and each card names its days. Selecting a card widens a shorter page to match. A judge's card counts
+its reviews whether or not their work merged, so it opens the breakdown of all spending. Some older spending
 was shared evenly across several pull requests, which would make them look alike. The effort and
 model cards leave out any part of the cost that has some, and say which parts they counted. The
 cards describe what was spent and do not prove a cause: harder work may simply have been given

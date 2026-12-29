@@ -4,22 +4,24 @@ import {
   type CostAmount, type CostFinding, type CostInsightParts, type CostInsights, type CostNames,
 } from "@shared/cost-query.ts";
 import type { CostRead } from "../../useCostDashboard.ts";
-import { fmtRange, fmtShare, focusOn, type CostView } from "../../lib/cost-view.ts";
+import { costRequests, fmtRange, fmtShare, focusOn, type CostView } from "../../lib/cost-view.ts";
 import { fmtUsd } from "../../lib/format.ts";
 import { Tooltip } from "../Tooltip.tsx";
 import { CostSection, Money } from "./bits.tsx";
 
 /** What stands out, with the numbers behind it. Selecting a card shows the figures it is about. */
 export function CostInsightsSection({ read, view, onView }: { read: CostRead<CostInsights>; view: CostView; onView: (view: CostView) => void }): React.JSX.Element {
+  // While newer cards load, the last ones stay in sight, but what they found is not about this view.
+  const stale = read.covers !== costRequests(view).insights;
   return (
     <CostSection id="insights" title="Insights" read={read}
       hint={`Patterns in what was spent, and not proof of a cause. They look at ${INSIGHT_DAYS} days or more, even when the page shows fewer.`}>
-      {(data) => <InsightCards data={data} onPick={(finding) => onView(focusOn(view, finding.focus))} />}
+      {(data) => <InsightCards data={data} stale={stale} onPick={(finding) => onView(focusOn(view, finding.focus))} />}
     </CostSection>
   );
 }
 
-export function InsightCards({ data: { findings, range, names }, onPick }: { data: CostInsights; onPick: (finding: CostFinding) => void }): React.JSX.Element {
+export function InsightCards({ data: { findings, range, names }, stale = false, onPick }: { data: CostInsights; stale?: boolean; onPick: (finding: CostFinding) => void }): React.JSX.Element {
   if (findings.length === 0) return <p className="cost-empty">Nothing stands out: there is not enough data yet, or no difference is large enough to point out.</p>;
   return (
     <ul className="cost-insights">
@@ -28,8 +30,8 @@ export function InsightCards({ data: { findings, range, names }, onPick }: { dat
         return (
           <li key={finding.rule} className="cost-insight">
             <h4>
-              <Tooltip label={tip}>
-                <button type="button" onClick={() => onPick(finding)}>{title}</button>
+              <Tooltip label={stale ? "Found for the filters before" : tip}>
+                <button type="button" aria-disabled={stale || undefined} onClick={stale ? undefined : () => onPick(finding)}>{title}</button>
               </Tooltip>
             </h4>
             <dl>

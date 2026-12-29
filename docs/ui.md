@@ -2225,7 +2225,8 @@ above everything they change, and the whole view is in the address, so Back leav
 reload or a copied link reopens the same figures. Figures stay on screen, dimmed, while newer ones
 load. The trend can be read as a table, and its bars take the arrow keys. Colour marks the parts of
 a pull request's cost and nothing else. Under the headline, each **Insights** card is one control:
-select it to set the filters and the breakdown to what it is about. What each figure means is in
+select it to set the filters and the breakdown to what it is about. After a filter changes, a card
+waits for its new figures before it can be selected. What each figure means is in
 [Cost dashboard](sessions.md#cost-dashboard-preview).
 
 ## Tooltips

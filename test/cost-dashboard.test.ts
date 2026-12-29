@@ -176,6 +176,25 @@ test("the 7-day figure is the dashboard's own, read once a minute and only while
   }
 });
 
+test("a figure asked for before the dashboard went off and on again is not shown", async () => {
+  enable(true);
+  const published: unknown[] = [], answers: ((value: never) => void)[] = [];
+  const figure = new PerMergedPr((value) => published.push(value), { ask: () => new Promise<never>((resolve) => { answers.push(resolve); }) });
+  const answer = (index: number, perPr: number) => answers[index]!({ perPr, merged: 1, cost: { unpriced: 0 } } as never);
+  const before = figure.refresh(db, NOW);
+  enable(false);
+  figure.followFlag();
+  enable(true);
+  figure.followFlag();
+  const after = figure.refresh(db, NOW + 1_000);
+  assert.equal(answers.length, 2, "back on, it asks at once");
+  answer(1, 6);
+  await after;
+  answer(0, 5);
+  await before;
+  assert.deepEqual(published, [null, undefined, null, { usd: 6, merged: 1, unpriced: 0 }]);
+});
+
 test("once stopped, nothing publishes the 7-day figure again", async () => {
   enable(false);
   const published: unknown[] = [];

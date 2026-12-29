@@ -84,11 +84,11 @@ export function hasFilters(view: CostView): boolean {
  * comparison, and the same days. An insight looks at 90 or more, so a shorter period grows to them,
  * or the page would not show what the card counted.
  */
-export function focusOn(view: CostView, { filters, by }: CostInsightFocus): CostView {
+export function focusOn(view: CostView, { filters, by, basis = "merged" }: CostInsightFocus): CostView {
   const period: Partial<CostView> = view.period === "7d" || view.period === "30d" ? { period: "90d" }
     : view.period === "custom" ? insightRange({ from: view.from!, to: view.to! }) : {};
-  // The insights are about merged pull requests, and its outliers are the most expensive ones.
-  return narrow(view, { ...period, filters: { ...view.filters, ...filters }, ...(by ? { by, basis: "merged" } : {}), state: "merged", order: "cost" });
+  // Most insights are about merged pull requests, and the outliers are the most expensive ones.
+  return narrow(view, { ...period, filters: { ...view.filters, ...filters }, ...(by ? { by, basis } : {}), state: "merged", order: "cost" });
 }
 
 /** How a figure is written. A cost per line is a fraction of a cent, which must not become "<$0.01". */

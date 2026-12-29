@@ -8,7 +8,7 @@ import { rmSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { tempDir } from "./temp-root.mjs";
 import type { PrSizeBand } from "../src/shared/cost-parts.ts";
-import { CostQuerySchema, INSPECTOR_JUDGE, UNKNOWN_JUDGE, costRange, insightRange, type CostFinding, type CostReviewRow } from "../src/shared/cost-query.ts";
+import { CostBreakdownQuerySchema, CostQuerySchema, INSPECTOR_JUDGE, UNKNOWN_JUDGE, costRange, insightRange, type CostFinding, type CostReviewRow } from "../src/shared/cost-query.ts";
 
 const home = tempDir("mission-cost-insights-");
 process.env.MISSION_HOME = home;
@@ -16,7 +16,7 @@ process.env.TZ = "America/New_York";
 
 const live = await import("../src/server/db.ts");
 const { recordPrAnswer } = await import("../src/server/cost-summary/copies.ts");
-const { Tally } = await import("../src/server/cost-summary/query.ts");
+const { Tally, costBreakdown } = await import("../src/server/cost-summary/query.ts");
 const { comparablePrs, costInsights, effortInsight, judgeInsight, modelInsight, outlierInsight, roundsInsight } = await import("../src/server/cost-summary/insights.ts");
 const { addTask, bind, charge, followPr, insertRow, mergePr, prKey, prUrl, settle } = await import("./helpers/cost-fixture.ts");
 type InsightPr = import("../src/server/cost-summary/query.ts").InsightPr;
@@ -117,7 +117,7 @@ test("a judge that rarely fails needs fifty finished reviews, and under one fail
   assert.equal(judgeInsight([judge("a", 49, 0, 10)]), null);
   const found = judgeInsight([judge("a", 50, 0, 10)])!;
   assert.deepEqual([found.kind, found.judge.value, found.effectUsd], ["rarelyFails", "a", 10]);
-  assert.deepEqual(found.focus, { filters: { judge: ["a"] }, by: ["model"] });
+  assert.deepEqual(found.focus, { filters: { judge: ["a"] }, by: ["model"], basis: "spent" });
   assert.equal(judgeInsight([judge("a", 95, 5, 10)]), null, "exactly one in twenty is not under it");
   assert.equal(judgeInsight([judge("a", 96, 4, 10)])!.judge.failed, 4);
   assert.equal(judgeInsight([judge("a", 60, 0, 10), judge("b", 60, 0, 20)])!.judge.value, "b", "the one that cost more");
@@ -264,4 +264,23 @@ test("a judge's shared reviews are not its own", async () => {
   await settle(db);
   const { judge: inspector, kind, effectUsd } = found("judges")!;
   assert.deepEqual([inspector.value, kind, inspector.reviews, inspector.cost.usd, effectUsd], [INSPECTOR_JUDGE, "rarelyFails", 60, 60, 60]);
+});
+
+test("a judge's card opens the reviews it counted, whether or not their work merged", async () => {
+  followPr(db, 99);
+  for (let index = 0; index < 60; index++) {
+    const run = `open-${index}`;
+    charge(db, { role: "workflow:persona", run, usd: 2, ts: at("2026-04-20") });
+    insertRow(db, "spend_context", { role: "workflow:persona", run_id: run, link: "matched", pr_url: prUrl(99), workflow_id: "ship",
+      judge_key: "gentle", judge_name: "Gentle", round: 1, verdict: "pass" });
+  }
+  await settle(db);
+  const { judge: gentle, focus } = found("judges")!;
+  assert.deepEqual([gentle.value, gentle.cost.usd], ["gentle", 120]);
+  const shown = (change: object = {}) => {
+    const query = CostBreakdownQuerySchema.parse({ period: "90d", ...focus, ...change });
+    return costBreakdown(db, query, { range: costRange(query, TODAY), sizes: { low: 300, medium: 1200 } }).total;
+  };
+  assert.deepEqual([shown().cost.usd, shown().runs], [120, 60]);
+  assert.equal(shown({ basis: "merged" }).cost.usd, 0, "none of it is on a merged pull request");
 });

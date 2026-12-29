@@ -155,6 +155,16 @@ test("a card adds its filter to the page's own, over the days it looked at", () 
   const custom = focusOn(costView({ period: "custom", from: "2026-06-01", to: "2026-06-10" }), { filters: {} });
   assert.deepEqual([custom.period, custom.from, custom.to], ["custom", "2026-03-13", "2026-06-10"]);
   assert.deepEqual(focusOn(costView({ basis: "spent" }), { filters: {} }).basis, "spent", "a finding with no comparison leaves the breakdown alone");
+  assert.equal(focusOn(costView(), { filters: { judge: ["a"] }, by: ["model"], basis: "spent" }).basis, "spent", "a judge's reviews count wherever they were");
+});
+
+test("a card found for the last filters waits for its own answer, and a refresh leaves it alone", () => {
+  const view = costView({ filters: { size: ["low"] } });
+  const data: CostInsights = { range: { from: "2026-03-13", to: "2026-06-10" }, names: {},
+    findings: [{ ...base, rule: "judges", kind: "rarelyFails", judge: row, cheapest: null }] };
+  const shown = (covers: string) => page({ insights: answered(data, { covers, loading: true }) }, view);
+  assert.doesNotMatch(shown(costRequests(view).insights), /aria-disabled/);
+  assert.match(shown(costRequests(costView()).insights), /<button[^>]*aria-disabled="true"[^>]*>[^<]*failed 2\.5% of its reviews/);
 });
 
 test("the size form comes after the figures above it, so a link to it stays in place", () => {

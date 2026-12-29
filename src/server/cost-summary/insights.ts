@@ -147,7 +147,8 @@ export function modelInsight(prs: readonly CodedPr[], parts: CostInsightParts): 
 export function judgeInsight(judges: readonly CostReviewRow[]): Finding<"judges"> | null {
   // A review that matched no judge is not one judge's.
   const enough = judges.filter((judge) => judge.value !== UNKNOWN_JUDGE && judge.passed + judge.failed >= MIN_FINISHED_REVIEWS && (judge.cost.usd ?? 0) > 0);
-  const focus = (judge: CostReviewRow) => ({ filters: { judge: [judge.value] }, by: ["model" as const] });
+  // Its reviews count whether or not their work merged, so the breakdown must too.
+  const focus = (judge: CostReviewRow) => ({ filters: { judge: [judge.value] }, by: ["model" as const], basis: "spent" as const });
   const rarely = biggest<"judges">(enough.filter((judge) => judge.failedShare! < RARELY_FAILS)
     .map((judge) => ({ rule: "judges", kind: "rarelyFails", judge, cheapest: null, effectUsd: judge.cost.usd!, focus: focus(judge) })));
   if (rarely) return rarely;

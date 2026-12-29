@@ -29,6 +29,8 @@ type PublishFigure = (figure: FleetCost["perMergedPr"]) => void;
 export class PerMergedPr {
   private readAt = -Infinity;
   private on = false;
+  /** Counts the times the flag changed, so that an answer can tell whether it changed meanwhile. */
+  private changes = 0;
 
   constructor(private readonly publish: PublishFigure, private readonly reader: Pick<CostReader, "ask"> = costReader) {}
 
@@ -37,6 +39,7 @@ export class PerMergedPr {
     const on = featureEnabled(COST_DASHBOARD_FLAG_ID);
     if (on === this.on) return;
     this.on = on;
+    this.changes += 1;
     this.readAt = -Infinity;
     this.publish(on ? null : undefined);
   }
@@ -48,10 +51,12 @@ export class PerMergedPr {
       // A pull request's cost is not all there while past charges are still being read.
       if (!this.on || now - this.readAt < FIGURE_MS || !historyDone(costState(db))) return;
       this.readAt = now;
+      const { changes } = this;
       const { perPr, merged, cost } = await this.reader.ask(
         "overview", CostQuerySchema.parse({ period: "7d" }), getCostDashboardConfig().sizeBands, new Date(now));
-      // The flag can have gone off meanwhile, and nothing would take the figure away again.
-      if (this.on) this.publish({ usd: perPr, merged, unpriced: cost.unpriced });
+      // The flag can have gone off meanwhile, and nothing would take the figure away again. If it is
+      // back on, this figure is from before that, and a new one is asked for.
+      if (this.on && changes === this.changes) this.publish({ usd: perPr, merged, unpriced: cost.unpriced });
     } catch (error) {
       // The last figure stays, and the next minute tries again.
       if (this.on) console.error("[cost] could not read the cost per merged pull request:", error);

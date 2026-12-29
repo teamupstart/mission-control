@@ -263,11 +263,44 @@ test("the insights point at what stands out, and a card shows the figures behind
 
   // And the keyboard reaches it by its finding.
   await page.getByRole("button", { name: "Clear filters" }).click();
-  await insights.getByRole("button", { name: /^1 pull request cost more than three times/ }).focus();
+  const outlier = insights.getByRole("button", { name: /^1 pull request cost more than three times/ });
+  await expect(outlier).toBeEnabled();
+  await outlier.focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/size=low/);
   await expect(table(page, "Pull requests").getByRole("row").nth(1)).toContainText("Rebuild the search index");
   await expect(table(page, "Pull requests").getByRole("row").nth(1)).toContainText("Outlier");
+});
+
+test("a judge's card opens all of its reviews, and no card acts on filters it was not found for", async ({ dashboard: page, daemon }) => {
+  await seedInsights(daemon);
+  await setFlag(daemon, "cost-dashboard", true);
+  await open(page, daemon, "?period=90d");
+  const insights = section(page, "Insights"), breakdown = section(page, "Breakdown");
+  const style = insights.getByRole("button", { name: "Style guide failed none of its 63 reviews" });
+  await expect(style).toBeEnabled();
+
+  // The next answer is held back, as a slow daemon would. The last cards stay, but cannot be used.
+  let release = (): void => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(/\/api\/cost\/insights\?.*size=low/, async (route) => { await held; await route.continue(); });
+  await page.goto(`${daemon.baseURL}/#/settings/cost?period=90d&size=low`);
+  await expect(style).toBeDisabled();
+  await style.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/size=low/);
+  expect(page.url()).not.toContain("judge=");
+  release();
+  await expect(style).toBeEnabled();
+  await expect(style).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/judge=style/);
+  await expect(breakdown.getByRole("radio", { name: "All spending" })).toBeChecked();
+  // The card's own figures: 63 reviews at $0.10.
+  const total = breakdown.getByRole("row", { name: /^Total/ });
+  await expect(total).toContainText("$6.30");
+  await expect(total).toContainText("63");
 });
 
 test("too little data has no insight, and says so", async ({ dashboard: page, daemon }) => {

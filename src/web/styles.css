@@ -54950,6 +54950,7 @@ div.cost-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
 }
 /* The whole card is the button's target, and its one name is the finding. */
 .cost-insight h4 button::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.cost-insight h4 button[aria-disabled="true"] { cursor: default; }
 .cost-insight h4 button:focus-visible { outline: none; }
 .cost-insight:focus-within:has(button:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .cost-insight dl { display: grid; gap: 6px; margin: 0; font-size: 12px; }

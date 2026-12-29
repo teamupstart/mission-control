@@ -10,18 +10,18 @@
 
 ## 1. Outcome and value
 
-Makes every GiB of `Everything else` visible in **Settings > Storage > Overview** and surfaces the dry-run listing of due `worktree-ignored-evidence` copies in **Settings > Worktrees > Automatic cleanup** (both classic and split views), all live-gated on the shared `worktree-evidence-cleanup` preview flag without breaking saved storage ledgers, retained walks, or older clients.
+Makes every GiB of `Everything else` visible in **Settings > Storage > Overview** and surfaces the complete paginated dry-run listing and explicit legacy-drain approval control for `worktree-ignored-evidence` copies in **Settings > Worktrees > Automatic cleanup** (both classic and split views), all live-gated on the shared `worktree-evidence-cleanup` preview flag without breaking saved storage ledgers, retained walks, or older clients.
 
 - New **Removed worktrees** category (`worktree-ignored-evidence` + `worktree-holding`) with hold period, next purge time, and an **Open** button jumping to Settings > Worktrees > Automatic cleanup.
 - `workflow-repositories` moved into **Workflow evidence and output**.
 - Inline expandable disclosure (`Show largest entries`) under **Everything else** showing up to the top 10 entries (name, allocated size, share) with zero extra disk walk.
-- Dry-run / upcoming-purge listing of due `worktree-ignored-evidence` copies in both `AutomaticCleanupSettings.tsx` and `worktrees/CleanupTab.tsx`.
+- Complete paginated dry-run listing (**Show more** loading 50 at a time across all 52+ copies) and explicit **Approve legacy drain** action bound to `listingFingerprint` in both `AutomaticCleanupSettings.tsx` and `worktrees/CleanupTab.tsx`.
 
 ---
 
 ## 2. Entry criteria and direct dependencies
 
-- **Direct dependencies:** Phase 3 merged (supplies `WORKTREE_EVIDENCE_CLEANUP_FLAG_ID` transitively from Phase 2, plus `AutomaticCleanupView.ignoredEvidence` and `WorktreeSweep.ignoredEvidenceSummary()`).
+- **Direct dependencies:** Phase 3 merged (supplies `WORKTREE_EVIDENCE_CLEANUP_FLAG_ID` transitively from Phase 2, plus `AutomaticCleanupView.ignoredEvidence`, `WorktreeSweep.ignoredEvidenceSummary()`, `GET /api/worktrees/automatic-cleanup/ignored-evidence`, and `POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence`).
 - **Concurrency:** Independent of Phase 1 (may run concurrently with Phase 1).
 - **Model requirement:** Must be executed by **Claude Opus 5.5 or higher** (`agent: "claude"`, `model: "claude-opus-5-6"`).
 
@@ -38,13 +38,14 @@ Makes every GiB of `Everything else` visible in **Settings > Storage > Overview*
   - Subscribe `onFeatureFlagsChanged` in `src/server/index.ts` so toggling `worktree-evidence-cleanup` immediately refolds and publishes `storage_health`.
   - Guarantee upgrade AND rollback safety for `storage_retained_walk` (re-fold from `retainedUnitBytes` in memory when flag is ON; serialize persisted `storage_retained_walk.categories` in the legacy 8-category shape while in `preview` stage so an older daemon binary never fails `savedMeasurement.parse()` on rollback).
   - Wire `removedWorktrees` summary from `WorktreeSweep` + `WorktreeHolding` into `StorageHealthService`.
-- Dashboard UI (`src/web/components/StorageSettingsPanel.tsx`, `src/web/styles.css`, `src/web/components/AutomaticCleanupSettings.tsx`, `src/web/components/worktrees/CleanupTab.tsx`):
+- Dashboard API & UI (`src/web/lib/api.ts`, `src/web/components/StorageSettingsPanel.tsx`, `src/web/styles.css`, `src/web/components/AutomaticCleanupSettings.tsx`, `src/web/components/worktrees/CleanupTab.tsx`):
   - Render `Removed worktrees` row with swatch `.storage-seg-removed-worktrees`, hold period, next purge time, and **Open** button (`onNavigate("worktrees", "worktrees/automatic-cleanup")`).
   - Render `workflow-repositories` in `Workflow evidence and output`'s roots caption.
   - Render an accessible expandable disclosure (`Show largest entries` / `Hide largest entries`, using standard semantic `<button aria-expanded>` and no `data-testid`) beneath the `Everything else` row listing up to the top 10 entries (name, size, share).
-  - Render the ignored-evidence summary and bounded dry-run due listing (showing legacy badge, checkout name, size, expiry time) in both `AutomaticCleanupSettings.tsx` and `worktrees/CleanupTab.tsx`.
+  - Add API client helpers for `GET /api/worktrees/automatic-cleanup/ignored-evidence?offset=&limit=` and `POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence`.
+  - Render the ignored-evidence summary, paginated due listing (`Showing N of M`, with **Show more** loading 50 at a time until all 52+ copies are shown, mirroring `held`), and when `legacyPendingApproval` is true, an explicit **Approve legacy drain** button submitting `listingFingerprint` (refreshing the list with an inline notice on `409` stale fingerprint without deleting anything) in both `AutomaticCleanupSettings.tsx` and `worktrees/CleanupTab.tsx`.
 - Unit tests (`test/storage-ledger.test.ts`, `test/storage-usage.test.ts`, `test/storage-health.test.ts`, `test/storage-settings-panel.test.ts`).
-- Playwright E2E specs (`e2e/specs/storage.spec.ts` and `e2e/specs/automatic-worktree-cleanup.spec.ts`) covering live flag toggle (including second-window sync per `docs/feature-flags.md`), Storage Overview categories + `Everything else` disclosure, and Automatic cleanup dry-run listing + drain.
+- Playwright E2E specs (`e2e/specs/storage.spec.ts` and `e2e/specs/automatic-worktree-cleanup.spec.ts`) covering live flag toggle (including second-window sync per `docs/feature-flags.md`), Storage Overview categories + `Everything else` disclosure, and Automatic cleanup paginated dry-run listing (>50 items) + legacy-drain approval + drain.
 - Documentation updates (`docs/storage.md`, `docs/worktrees-and-checks.md`, `docs/feature-flags.md`).
 - **"What's new" card check (per `AGENTS.md`):** Because Phase 4 is the final implementation phase of a planned user-facing feature, ask the operator once (through `request_input`): *"Should this feature get a 'what's new' card?"* and add one entry to `src/server/whats-new-registry.ts` only if they say yes.
 
@@ -59,13 +60,13 @@ Makes every GiB of `Everything else` visible in **Settings > Storage > Overview*
 
 - **Inherited from Phases 2 & 3:**
   - `WORKTREE_EVIDENCE_CLEANUP_FLAG_ID = "worktree-evidence-cleanup"` (`src/shared/feature-flag-registry.ts`).
-  - `AutomaticCleanupView.ignoredEvidence` (`src/shared/worktree-automatic-cleanup.ts`) and `WorktreeSweep.ignoredEvidenceSummary()`.
-- **Storage codebase findings:**
+  - `IGNORED_EVIDENCE_PAGE_SIZE`, `IgnoredEvidencePage`, `AutomaticCleanupView.ignoredEvidence` (`src/shared/worktree-automatic-cleanup.ts`), `WorktreeSweep.ignoredEvidenceSummary()`, `GET /api/worktrees/automatic-cleanup/ignored-evidence`, and `POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence`.
+- **Storage & Worktrees codebase findings:**
   - `STORAGE_CATEGORIES` in `src/shared/storage-health.ts:24-89` is used by `storage-ledger.ts`, `storage-usage.ts`, and `StorageSettingsPanel.tsx`.
   - `storage_units` in SQLite stores raw keys (`worktree-ignored-evidence`, `worktree-holding`, `workflow-repositories` are already depth-1 keys in `src/server/storage-unit-key.ts`), so `StorageLedger.fold()` can map them to either 8 or 9 categories live with zero DB migration.
   - `StorageLedgerStore.readRetainedWalk()` (`src/server/storage-ledger-store.ts:70`) strictly parses `categories: z.array(StorageCategoryUsageSchema)` where `id: z.enum(STORAGE_CATEGORY_IDS)`.
   - `src/web/styles.css:7837-7847` defines `.storage-seg-<id>` swatch and meter bar colors.
-  - Both `src/web/components/AutomaticCleanupSettings.tsx` and `src/web/components/worktrees/CleanupTab.tsx` display `AutomaticCleanupView`.
+  - Both `src/web/components/AutomaticCleanupSettings.tsx` and `src/web/components/worktrees/CleanupTab.tsx` already implement `Showing X of Y` + **Show more** pagination for `worktree-holding`.
 
 ---
 
@@ -103,14 +104,16 @@ Makes every GiB of `Everything else` visible in **Settings > Storage > Overview*
      - Add an inline toggle button (`Show largest entries` / `Hide largest entries`, `aria-expanded={showOtherEntries}`).
      - When expanded, render a compact breakdown row/list directly beneath `Everything else` listing each entry (`key`, `formatBytes(bytes)`, share `%` of `usage.totalBytes`), up to 10 entries, largest first.
 
-4. **Update Settings > Worktrees > Automatic cleanup UI (`src/web/components/AutomaticCleanupSettings.tsx` and `src/web/components/worktrees/CleanupTab.tsx`):**
+4. **Update Settings > Worktrees > Automatic cleanup UI (`src/web/lib/api.ts`, `src/web/components/AutomaticCleanupSettings.tsx`, and `src/web/components/worktrees/CleanupTab.tsx`):**
+   - Add `fetchIgnoredEvidencePage(offset, limit)` and `acknowledgeLegacyEvidenceDrain(listingFingerprint)` in `src/web/lib/api.ts`.
    - When `view.ignoredEvidence` is present (both `automatic-worktree-cleanup` and `worktree-evidence-cleanup` ON):
      - Show total ignored-evidence copies and size, protected count (copies guarded by restorable held worktrees), and next purge time.
-     - When `view.ignoredEvidence.dueCount > 0` (especially in `dry-run` mode!), render a clear **Due for purge** list showing each bounded entry (`checkoutName`, `batchName` / age, `formatBytes(bytes)`, legacy tag, interrupted-purge tag) so the operator can review the exact dry-run listing before switching to **On**.
+     - When `view.ignoredEvidence.dueCount > 0`, render the due list starting with `view.ignoredEvidence.dueEntries` (first 50) plus `Showing N of M` and a **Show more** button calling `fetchIgnoredEvidencePage(items.length)` so every single copy (all 52+ legacy copies) is inspectable before approval.
+     - When `view.ignoredEvidence.legacyPendingApproval && view.ignoredEvidence.listingFingerprint`: render an explicit **Approve legacy drain** control (clearly stating how many legacy copies and bytes will drain on the next `On` sweep, and that copies whose worktrees remain in `worktree-holding` stay protected) calling `acknowledgeLegacyEvidenceDrain(listingFingerprint)`. On `409`, refresh the listing and show an inline message explaining that the list changed and must be reviewed again.
 
 5. **Update documentation (`docs/storage.md`, `docs/worktrees-and-checks.md`, `docs/feature-flags.md`):**
    - Update the category table and Overview prose in `docs/storage.md` (including `Removed worktrees`, `workflow-repositories` under `Workflow evidence and output`, and the `Everything else` top-10 disclosure, gated by `worktree-evidence-cleanup`).
-   - Update `docs/worktrees-and-checks.md` for the Automatic cleanup dry-run listing UI.
+   - Update `docs/worktrees-and-checks.md` for the paginated Automatic cleanup dry-run listing and legacy-drain approval flow.
    - Confirm `docs/feature-flags.md` accurately describes both cleanup and Storage Overview effects of toggling `worktree-evidence-cleanup`.
 
 6. **Ask the operator about a "What's new" card (per `AGENTS.md`):**
@@ -136,7 +139,7 @@ Makes every GiB of `Everything else` visible in **Settings > Storage > Overview*
 2. **Playwright E2E tests (`e2e/specs/storage.spec.ts` and `e2e/specs/automatic-worktree-cleanup.spec.ts`):**
    - Live toggle of `worktree-evidence-cleanup` in **Settings > Feature flags** updates **Settings > Storage** in place and syncs to a second open window without reloading (per `docs/feature-flags.md`).
    - With flag ON: `Removed worktrees` row shows combined size, hold period, next purge, and **Open** navigates to Settings > Worktrees > Automatic cleanup; `Workflow evidence and output` includes `workflow-repositories`; clicking **Show largest entries** under `Everything else` reveals the top 10 entries in descending size order and collapses cleanly.
-   - In **Settings > Worktrees > Automatic cleanup** (seeded with legacy `worktree-ignored-evidence` copies and a restorable `worktree-holding` companion): **Dry run** displays the due listing without deleting files; switching to **On** and running drains eligible copies while keeping the companion copy protected.
+   - In **Settings > Worktrees > Automatic cleanup** (seeded with **52** overdue legacy `worktree-ignored-evidence` copies plus a restorable `worktree-holding` companion, with `mode === "on"` and both flags ON): verify **zero** legacy copies are deleted before approval, **Show more** loads items 51-52 so all 52 are visible, clicking **Approve legacy drain** and running the sweep drains eligible copies while keeping the companion `worktree-holding` copy protected.
    - Select strictly by accessible role/label/text (zero `data-testid` / `getByTestId`); use faked fixtures only (zero model tokens).
 
 **Verification commands:**
@@ -159,7 +162,7 @@ npx playwright test e2e/specs/storage.spec.ts e2e/specs/automatic-worktree-clean
 ## 8. Merge and exit criteria
 
 - All unit tests, `typecheck`, `lint`, `konsistent`, `check-doc-links`, `build`, and focused Playwright E2E specs pass.
-- Runtime visual verification confirms both light and dark rendering of the `Removed worktrees` swatch, `Everything else` expandable disclosure, and Automatic cleanup dry-run listing.
+- Runtime visual verification confirms both light and dark rendering of the `Removed worktrees` swatch, `Everything else` expandable disclosure, and paginated Automatic cleanup dry-run + legacy-drain approval UI.
 - "What's new" card question asked once and honored.
 - No unrelated edits; no files in `~/.mission-control` modified.
 
@@ -167,7 +170,7 @@ npx playwright test e2e/specs/storage.spec.ts e2e/specs/automatic-worktree-clean
 
 ## 9. Downstream handoff
 
-After Phase 4 merges and the operator validates the Dry run listing and On-mode drain on live state:
+After Phase 4 merges and the operator reviews the complete paginated dry-run listing and approves legacy drain on live state:
 - Follow-up PR 1 (per `docs/feature-flags.md`): promote `worktree-evidence-cleanup` from `preview` to `default-on`.
 - Follow-up PR 2: retire `worktree-evidence-cleanup` into `RETIRED_FEATURE_FLAG_IDS` and delete off-state branches.
 - Backlog task **Plan: one automatic worktree lifecycle so worktrees and pools never sprawl** can treat disposable ignored-file filtering, `worktree-ignored-evidence` expiry/drain, reboot-safe snapshot cleanup, and Storage visibility as settled.
@@ -176,5 +179,5 @@ After Phase 4 merges and the operator validates the Dry run listing and On-mode 
 
 ## 10. Cross-phase audit record
 
-- **Reconciliation with Phases 2 & 3:** Consumes `WORKTREE_EVIDENCE_CLEANUP_FLAG_ID` (Phase 2) and `AutomaticCleanupView.ignoredEvidence` + `WorktreeSweep.ignoredEvidenceSummary()` (Phase 3) with zero parallel scanning or duplicate truth.
-- **Whole-set audit:** All 6 Grill Round 1 decisions, all required test scenarios (changed device number, symlinked `node_modules`, unrecognised files, crash mid-purge, restorable held worktree, ledger/older-client compatibility, Playwright E2E), feature-flag rules, doc-link checks, and Claude Opus 5.5+ UI assignment are owned by exactly one phase with clean merge boundaries.
+- **Reconciliation from completion review (revision 3):** Consumes Phase 3's paginated `GET /api/worktrees/automatic-cleanup/ignored-evidence` (**Show more** across all 52+ entries) and explicit `POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence` (`409` stale-list handling) in both `AutomaticCleanupSettings.tsx` and `worktrees/CleanupTab.tsx`, with Playwright E2E verifying 52-copy pagination and zero pre-approval legacy deletion in `On` mode.
+- **Whole-set audit:** All 6 Grill Round 1 decisions, all required test scenarios, enforced dry-run-first legacy safety, feature-flag rules, doc-link checks, and Claude Opus 5.5+ UI assignment are owned by exactly one phase with clean merge boundaries.

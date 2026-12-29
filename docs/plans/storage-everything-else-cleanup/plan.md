@@ -41,7 +41,7 @@ Every open design choice was settled with the operator before drafting this plan
 | # | Decision | Operator's choice | Rationale and tradeoff |
 |---|---|---|---|
 | 1 | **Recognised entries deleted in place at disposable worktree removal** | Reuse existing `REGENERABLE_IGNORED_DIRECTORIES` (`node_modules`, `dist`, `test-results`, `.evidence`, `.pipeline`) + `REGENERABLE_IGNORED_PREFIX` (`.tmp`) **plus `.build`** | Single source of truth shared with orphan reclaim and leftover cleanup; eliminates >99% of observed inflow (including `native/voice-listener/.build` and `.tmp`). Anything not matching stays preserved in `worktree-ignored-evidence`. |
-| 2 | **Legacy backlog drain (`52` existing copies)** | Expire entire legacy copies by existing folder timestamp (`<epochMs>-<uuid>`, fallback `mtime`) + `holdDays`, **skipping any copy whose worktree is still restorable in `worktree-holding`**, with a **dry-run listing first** | Simple, uniform rule with no separate migration clock; operator previews the full drain list in Dry run before switching to On. |
+| 2 | **Legacy backlog drain (`52` existing copies)** | Expire entire legacy copies by existing folder timestamp (`<epochMs>-<uuid>`, fallback `mtime`) + `holdDays`, **skipping any copy whose worktree is still restorable in `worktree-holding`**, with a **dry-run listing first** | Simple, uniform rule with no separate migration clock; enforced in code so legacy copies stay report-only until the operator reviews the complete paginated listing and explicitly confirms legacy drain. |
 | 3 | **Expiry behavior when Automatic worktree cleanup is Off, Dry run, or flag disabled** | Match `worktree-holding` exactly: purge only when `automatic-worktree-cleanup` is ON, the new preview flag is ON, and `mode === "on"`; `dry-run` reports due copies without deleting; `off` or either flag off skips purges | Honors operator safety controls with zero surprise deletions; inflow filtering keeps growth tiny even when purges are paused. |
 | 4 | **Feature flag rollout** | **Snapshot reboot fix unconditional** (bugfix); **one shared `preview` flag** (`worktree-evidence-cleanup`) gates both ignored-evidence cleanup and Storage Overview breakdown | Stops the 36/hour snapshot failure loop immediately while giving all new cleanup and UI surfaces a single preview -> default-on -> retire lifecycle per `docs/feature-flags.md`. |
 | 5 | **Scope of macOS reboot `st_dev` fix in `workflow-repositories`** | Fix **all TypeScript-layer persisted device checks** in `src/server/workflows/repository-artifact/` using same-volume check (`dir.dev === parent.dev`) + persistent `inode` + manifest digest proof on `st_dev` change | Unblocks all 35 stuck snapshots and protects future post-reboot removals and crash-recovery replays without risking native C++ ABI/format changes in `native/state-lock/`. |
@@ -66,8 +66,8 @@ flowchart LR
     A2 -- "No (unrecognised)" --> A4["Move to worktree-ignored-evidence<br/>with .manifest.json (held)"]
     A4 --> A5["Existing WorktreeSweep<br/>(uses worktrees.automaticCleanup.holdDays)"]
     H1["worktree-holding<br/>(restorable checkouts)"] -. "protects companion copy" .-> A5
-    A5 -- "On &amp; past holdDays" --> A6["Journal purging -> removeTree"]
-    A5 -- "Dry run" --> A7["Report due count, bytes &amp; listing"]
+    A5 -- "On &amp; past holdDays<br/>(legacy requires dry-run approval)" --> A6["Journal purging -> removeTree"]
+    A5 -- "Dry run or unapproved legacy" --> A7["Report due count, bytes &amp; paginated listing"]
     A5 -- "Off or flag disabled" --> A8["Skip (keep files)"]
   end
 ```
@@ -142,19 +142,25 @@ No second sweeper is added. `WorktreeSweep` (`src/server/worktrees/automatic-cle
     3. Recheck `acting()` right after journaling; if no longer acting, revert state to `"held"` and stop.
     4. Remove all payload entries inside the batch with `removeTree` (or `unlink` for symlinks/files), remove `.manifest.json`, `rmdir` the batch directory, and `rmdir` `<checkout-name>` if now empty.
     5. On startup/sweep reconcile (on the exclusive cleanup queue, alongside `holding.reconcile`), any batch found in `state: "purging"` is resumed only when `acting()` is true (`on` mode + both flags on); in `dry-run` or `off`, it stays untouched (reported in `dry-run` as an interrupted purge waiting for `on`).
+- **Enforced dry-run-first gate for legacy copies (no accidental drain before review):**
+  - Pre-existing **legacy copies** (batches without `.manifest.json`) stay **report-only** even when `worktree-evidence-cleanup` is ON, `automatic-worktree-cleanup` is ON, and `automaticCleanup.mode === "on"`, until the operator reviews the dry-run listing and explicitly acknowledges legacy drain via `POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence` with the exact `listingFingerprint` of the due legacy set (persisted in `worktreeSweep` state; `409` if the legacy set changed since the listing was read).
+  - This guarantees that an operator who enables `worktree-evidence-cleanup` after Phase 2 to stop the 10 GiB/day inflow (with `mode === "on"`) loses **zero** legacy copies when upgrading to Phase 3 before the Phase 4 listing UI ships.
+  - New **manifested copies** (created after Phase 2 with `.manifest.json`) expire normally on `holdDays` in `on` mode without needing legacy approval.
+- **Complete paginated dry-run listing (no 50-item truncation):**
+  - Mirror `WorktreeHolding`'s `HELD_PAGE_SIZE = 50` pagination (`GET /api/worktrees/automatic-cleanup/held?offset=`):
+    - `AutomaticCleanupView.ignoredEvidence` carries `{ totalCount, totalBytes, nextPurgeAt, protectedCount, dueCount, dueBytes, legacyDueCount, legacyPendingApproval, listingFingerprint, dueEntries }` where `dueEntries` holds the first page of `50` entries (oldest `purgeAt` first) and `dueCount` / `legacyDueCount` report the exact full totals.
+    - `GET /api/worktrees/automatic-cleanup/ignored-evidence?offset=&limit=` paginates through **all** due entries (`50` at a time, so all 52 existing legacy copies or any larger backlog are inspectable via **Show more** with zero truncation).
 - **Flag and mode matrix:**
 
-| `worktree-evidence-cleanup` | `automatic-worktree-cleanup` | `automaticCleanup.mode` | Inflow (at disposable worktree removal) | Sweep expiry / legacy backlog drain |
-|---|---|---|---|---|
-| **OFF** | any | any | Legacy: moves all ignored files to evidence | Disabled (nothing scanned or purged) |
-| **ON** | **OFF** | any | Deletes recognised entries in place; moves unrecognised with manifest | Disabled (keeps existing evidence untouched) |
-| **ON** | **ON** | **`off`** | Deletes recognised entries in place; moves unrecognised with manifest | Skipped (no sweep, nothing purged) |
-| **ON** | **ON** | **`dry-run`** | Deletes recognised entries in place; moves unrecognised with manifest | Lists due copies (count, bytes, bounded dry-run listing) without deleting |
-| **ON** | **ON** | **`on`** | Deletes recognised entries in place; moves unrecognised with manifest | Purges due copies (including eligible legacy copies) respecting `worktree-holding` protection |
+| `worktree-evidence-cleanup` | `automatic-worktree-cleanup` | `automaticCleanup.mode` | Inflow (at disposable worktree removal) | Sweep expiry (manifested) | Legacy backlog drain (no manifest) |
+|---|---|---|---|---|---|
+| **OFF** | any | any | Legacy: moves all ignored files to evidence | Disabled | Disabled |
+| **ON** | **OFF** | any | Deletes recognised entries in place; moves unrecognised with manifest | Disabled (keeps existing evidence untouched) | Disabled |
+| **ON** | **ON** | **`off`** | Deletes recognised entries in place; moves unrecognised with manifest | Skipped (no sweep, nothing purged) | Skipped |
+| **ON** | **ON** | **`dry-run`** | Deletes recognised entries in place; moves unrecognised with manifest | Lists due copies without deleting | Lists all due legacy copies (paginated) without deleting |
+| **ON** | **ON** | **`on`** | Deletes recognised entries in place; moves unrecognised with manifest | Purges due copies respecting `worktree-holding` protection | **Report-only** until operator acknowledges `listingFingerprint`; once acknowledged, drains respecting `worktree-holding` protection |
 
 *(Note: `pauseRetention` / `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` continues to block disposable worktree teardown itself before `preserveDisposableIgnored` runs, unchanged.)*
-
-- **Dry-run listing first:** Extend `AutomaticCleanupView` (`src/shared/worktree-automatic-cleanup.ts`) with an optional `ignoredEvidence` summary (`{ totalCount, totalBytes, nextPurgeAt, protectedCount, dueCount, dueBytes, dueEntries: Array<{ id, checkoutName, batchName, createdAt, purgeAt, bytes, legacy }> }` bounded to 50 entries, newest/oldest sorted deterministically). When the operator enables `worktree-evidence-cleanup` while in **Dry run** mode (or clicks **Run now** in Dry run), Settings > Worktrees > Automatic cleanup displays the exact list of legacy and new evidence copies that **On** would purge, before any deletion happens.
 
 ### 4.4 Settings > Storage visibility, ledger compatibility, and older clients
 
@@ -186,12 +192,12 @@ Each phase is small, merges independently, and can be rolled back on its own wit
 |---|---|---|---|---|
 | **Phase 1** | Reboot-safe workflow snapshot cleanup (unconditional bugfix) + LaunchAgent retirement docs | `src/server/workflows/repository-artifact/{ownership,detached-directory,storage,service}.ts`, `test/workflow-repository-artifact*.test.ts`, `docs/workflows.md` | Standard | Revert PR (no DB migration) |
 | **Phase 2** | Add `worktree-evidence-cleanup` preview flag + delete recognised regenerable entries in place at disposable worktree removal (stop inflow) | `src/shared/feature-flag-registry.ts`, `src/server/worktrees/{orphaned-task-checkout,leftovers,disposable-ignored}.ts`, `src/server/tasks.ts`, `test/task-worktree-return.test.ts`, `test/disposable-ignored.test.ts`, `docs/feature-flags.md`, `docs/worktrees-and-checks.md` | Standard | Toggle flag OFF or revert PR |
-| **Phase 3** | Expire and drain `worktree-ignored-evidence` in existing `WorktreeSweep` (manifest, legacy timestamp parsing, `worktree-holding` protection, crash-safe purge, dry-run listing contract) | `src/shared/worktree-automatic-cleanup.ts`, `src/server/worktrees/{disposable-ignored,automatic-cleanup,automatic-cleanup-daemon}.ts`, `test/worktree-automatic-cleanup.test.ts`, `test/disposable-ignored.test.ts` | Standard | Toggle flag OFF / switch sweep to Dry run or Off / revert PR |
-| **Phase 4** | Settings > Storage new `Removed worktrees` category, `workflow-repositories` under `Workflow evidence and output`, expandable top-10 `Everything else` disclosure, Automatic cleanup dry-run listing UI, Playwright E2E specs, docs | `src/shared/storage-health.ts`, `src/server/{storage-ledger,storage-usage,storage-ledger-store,retained-storage-walk,storage-health,index}.ts`, `src/web/components/{StorageSettingsPanel,AutomaticCleanupSettings}.tsx`, `src/web/components/worktrees/CleanupTab.tsx`, `src/web/styles.css`, `e2e/specs/storage.spec.ts`, `e2e/specs/automatic-worktree-cleanup.spec.ts`, `docs/{storage,worktrees-and-checks,feature-flags}.md` | **Claude Opus 5.5 or higher** (UI work) | Toggle flag OFF or revert PR (rollback-safe retained walk) |
+| **Phase 3** | Expire manifested copies and guard legacy `worktree-ignored-evidence` drain in existing `WorktreeSweep` (manifest, legacy timestamp parsing, `worktree-holding` protection, crash-safe purge, enforced dry-run-first legacy approval gate, paginated listing API) | `src/shared/worktree-automatic-cleanup.ts`, `src/server/worktrees/{disposable-ignored,automatic-cleanup,automatic-cleanup-daemon}.ts`, `src/server/routes.ts`, `test/worktree-automatic-cleanup.test.ts`, `test/disposable-ignored.test.ts` | Standard | Toggle flag OFF / switch sweep to Dry run or Off / revert PR |
+| **Phase 4** | Settings > Storage new `Removed worktrees` category, `workflow-repositories` under `Workflow evidence and output`, expandable top-10 `Everything else` disclosure, paginated Automatic cleanup dry-run listing + legacy-drain approval UI, Playwright E2E specs, docs | `src/shared/storage-health.ts`, `src/server/{storage-ledger,storage-usage,storage-ledger-store,retained-storage-walk,storage-health,index}.ts`, `src/web/components/{StorageSettingsPanel,AutomaticCleanupSettings}.tsx`, `src/web/components/worktrees/CleanupTab.tsx`, `src/web/styles.css`, `e2e/specs/storage.spec.ts`, `e2e/specs/automatic-worktree-cleanup.spec.ts`, `docs/{storage,worktrees-and-checks,feature-flags}.md` | **Claude Opus 5.5 or higher** (UI work) | Toggle flag OFF or revert PR (rollback-safe retained walk) |
 
 ### Post-rollout flag lifecycle (per `docs/feature-flags.md`)
 
-1. **Preview (Phases 2-4):** `worktree-evidence-cleanup` ships with `stage: "preview"`. Operator enables it in Dry run first, inspects the dry-run listing of the 52 legacy copies, then switches to On to drain them.
+1. **Preview (Phases 2-4):** `worktree-evidence-cleanup` ships with `stage: "preview"`. Even if enabled right after Phase 2 with `mode === "on"`, legacy copies remain report-only in Phase 3 until the operator reviews the complete paginated dry-run listing in Phase 4 and clicks to approve legacy drain.
 2. **Default-on (follow-up PR):** Change `stage` from `"preview"` to `"default-on"` after verifying clean operation on live state.
 3. **Retirement (final PR):** Remove the flag definition, add `"worktree-evidence-cleanup"` to `RETIRED_FEATURE_FLAG_IDS`, and remove off-state branches.
 
@@ -214,10 +220,10 @@ Every phase runs focused `node --test --import ./test/setup-state.mjs --import t
    - Disposable worktree with nested `native/voice-listener/.build`, `dist`, `.tmp-run`, `.evidence`, `.pipeline`, `test-results`: all deleted in place via `removeTree`/`unlink`; no empty evidence batch created if nothing else was ignored.
    - Disposable worktree with **unrecognised ignored files** (e.g., `notes/scratch.md`, `docs/mockups/draft.html`, `.env.custom`): moved to `worktree-ignored-evidence/<checkout>/<timestamp>-<uuid>/` with `.manifest.json` (`state: "held"`), never deleted in place.
    - Refusal tests: nested `.git` inside a regenerable directory, mounted volume inside a regenerable directory, `worktreeCleanupReportOnly()` / `pauseRetention`, and `worktree-evidence-cleanup` flag OFF (falls back to legacy move-all).
-3. **Crash part-way through a purge and restorable held worktree (Phase 3):**
+3. **Crash part-way through a purge, restorable held worktree, enforced dry-run gate, and >50 pagination (Phase 3):**
    - **Crash mid-purge:** Seed a batch whose `.manifest.json` is in `state: "purging"` with partial payload remaining -> in `on` mode, next sweep finishes purging it and drops empty parent; in `dry-run` and `off` modes, files remain untouched and `dry-run` reports it without deleting.
    - **Restorable held worktree:** Seed a `worktree-holding` entry (valid `held` manifest) AND a companion `worktree-ignored-evidence` copy older than `holdDays` -> sweep skips the evidence copy while the held worktree is restorable; once the held worktree is purged, the next `on` sweep purges the companion evidence copy.
-   - **Legacy backlog drain + dry-run listing:** Seed legacy copies without `.manifest.json` (timestamps `<epochMs>-<uuid>` older and newer than `holdDays`) -> `dry-run` lists exactly the eligible old copies without deleting a byte; switching to `on` purges them; switching mode/flag mid-sweep halts at the next copy.
+   - **Enforced dry-run-first gate + pagination past 50:** Seed 52 overdue legacy copies (no `.manifest.json`) with both flags ON and `mode === "on"` -> first sweep deletes **zero** legacy copies and reports `legacyPendingApproval: true` with `total: 52`; page 1 returns 50 entries and `offset=50` returns entries 51-52; stale `listingFingerprint` returns `409`; valid acknowledgement unlocks drain on the next `on` sweep while still respecting `dry-run`/`off`/`worktree-holding` and halting mid-sweep on mode/flag change.
    - **Off / flag disabled matrix:** Verify no evidence copy is deleted when `automatic-worktree-cleanup` is OFF, `worktree-evidence-cleanup` is OFF, or `mode === "off"`.
 4. **Storage visibility, ledger compatibility, and Playwright E2E (Phase 4):**
    - Unit tests (`test/storage-ledger.test.ts`, `test/storage-usage.test.ts`): ledger folding with flag OFF (8 categories) vs ON (9 categories: `removed-worktrees`, `workflow-repositories` under `evidence`, top-10 `otherEntries`); upgrading from an old 8-category `storage_retained_walk`; rollback compatibility verifying serialized `storage_retained_walk` still parses cleanly under the legacy 8-category schema.
@@ -226,7 +232,7 @@ Every phase runs focused `node --test --import ./test/setup-state.mjs --import t
      - Verify `Removed worktrees` row displays combined `worktree-ignored-evidence` + `worktree-holding` size, hold period, next purge time, and **Open** navigates to Settings > Worktrees > Automatic cleanup.
      - Verify `Workflow evidence and output` includes `workflow-repositories`.
      - Verify `Everything else` disclosure expands to show the top 10 entries largest-first and collapses cleanly.
-     - Verify Automatic cleanup shows the dry-run listing of due `worktree-ignored-evidence` copies in Dry run mode and clears them in On mode.
+     - Verify Automatic cleanup with 52 overdue legacy copies in `on` mode deletes zero before approval, **Show more** loads entries 51-52, and approving legacy drain clears eligible copies while keeping a companion `worktree-holding` copy protected.
 
 ### Operator post-Phase-1 checklist: retiring the LaunchAgent
 
@@ -256,7 +262,7 @@ rm -f ~/.mission-control/maintenance/workflow-snapshot-cleanup.py ~/.mission-con
   - **What that plan can treat as settled by this plan:**
     1. Disposable worktree teardown deletes recognised regenerable ignored entries (`REGENERABLE_IGNORED_DIRECTORIES` including `.build`, plus `.tmp*`) in place using symlink-safe/mount-safe removal instead of moving them to `worktree-ignored-evidence`.
     2. Unrecognised ignored entries in `worktree-ignored-evidence` carry `.manifest.json` metadata and expire on `worktrees.automaticCleanup.holdDays` through the existing `WorktreeSweep` (protecting copies whose checkouts remain restorable in `worktree-holding`), with no second sweeper.
-    3. The existing `worktree-ignored-evidence` backlog drains under those same rules after dry-run review.
+    3. The existing `worktree-ignored-evidence` backlog drains under those same rules only after operator acknowledgement of the complete paginated dry-run listing.
     4. `workflow-repositories` snapshot deletion is reboot-safe across macOS `st_dev` changes, allowing the external LaunchAgent to be retired.
     5. Settings > Storage categorizes `worktree-ignored-evidence` + `worktree-holding` under **Removed worktrees**, includes `workflow-repositories` under **Workflow evidence and output**, and exposes the top 10 entries of **Everything else** via an expandable disclosure.
 - **Explicitly out of scope (operator's decision):** `manual-worktree-backups` (1.19 GiB), `worktree-cleanup-recovery` (0.21 GiB), and the 349 zero-byte `publication_missing` rows in `workflow_repository_artifacts`.

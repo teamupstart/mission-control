@@ -1,3 +1,4 @@
+import type { OpeningChanges } from "@shared/pull-request-writing.ts";
 import { fetchPr, parsePrUrl, type PrSnapshot } from "../inspector/github.ts";
 import type { PullRequestPublicationBase } from "../stacking/lineage.ts";
 import { FULL_SHA } from "./commit-id.ts";
@@ -5,7 +6,7 @@ import { FULL_SHA } from "./commit-id.ts";
 export interface PullRequestPublicationSource { repository: string; head: string | null }
 interface PullRequestReadbackObservation { headOid: string; state: PrSnapshot["state"]; baseSha?: string; baseRefName?: string }
 export type PullRequestReadbackResult =
-  | (PullRequestReadbackObservation & { kind: "verified"; observedAt: number; headTreeOid?: string; unreviewedHeadOid?: string })
+  | (PullRequestReadbackObservation & { kind: "verified"; observedAt: number; headTreeOid?: string; openingChanges?: OpeningChanges; unreviewedHeadOid?: string })
   | { kind: "unavailable"; detail: string }
   | { kind: "failed"; detail: string; contentMismatch?: boolean; observation?: PullRequestReadbackObservation };
 

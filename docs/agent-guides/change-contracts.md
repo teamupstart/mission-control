@@ -1051,7 +1051,11 @@ A SessionAction is a durable side effect, not an evaluator:
 - When Pull Request leads only to End, including with Inspector, the first full
   `pull_request_adoption_verified` receipt for that delivery and PR pins publication.
   A later head does not replace the published commit or inherit the earlier review.
-  Save the latest observed push separately as `unreviewedHeadOid`. Older ungated receipts
+  A final `inspector_only` opening can differ when the reviewed commit is in its Git history.
+  For a private snapshot, require a commit with the reviewed tree and captured HEAD as its
+  sole parent. Pin `openingChanges` on that receipt, the action expectation and Inspector
+  provenance. Keep the reviewed tree separate from the opening tree and carry the disclosure
+  through repairs. Save the latest observed push separately as `unreviewedHeadOid`. Older ungated receipts
   can leave the head unknown. A historical gated receipt with only a base SHA cannot establish
   the opening. Require the reviewed tree or proof of its original publication in that case.
   Inspector verifies the current head and base independently. The base tip may advance on

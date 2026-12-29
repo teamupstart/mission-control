@@ -673,8 +673,10 @@ Request action uses the verified publication for that delivery, including with I
 receipt pins the original PR and commit, so subsequent pushes cannot replace the content the
 workflow reviewed. Late discovery can establish that original tree from GitHub branch activity.
 Inspector gates verify the live head and require resolution of Inspector findings. Under
-`inspector_only`, the gate checks the current head against fresh GitHub evidence independently
-of why it was pushed. Persona review stays attached to the original tree.
+`inspector_only`, an opening with a different tree can prove the reviewed work through
+[Git ancestry](../workflows.md#repairs-pushed-after-review). The gate checks the current
+head against fresh GitHub evidence independently of why it was pushed. Persona review
+stays attached to the original tree.
 
 The GitHub Inspector stays in the daemon so it is present in packaged Electron builds and its state survives restarts.
 

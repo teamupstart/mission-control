@@ -697,7 +697,7 @@ const pullRequest: SessionActionAdapter = {
         ),
       };
     }
-    if (capture.capturedCommitTreeOid !== expectation.acceptedContentTreeOid) {
+    if (capture.capturedCommitTreeOid !== (expectation.openingChanges?.openingTreeOid ?? expectation.acceptedContentTreeOid)) {
       return {
         kind: "warning",
         warning: pullRequestWarning(

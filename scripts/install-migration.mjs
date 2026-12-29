@@ -552,6 +552,10 @@ export async function runMigration(plan, ports, { policy, lock } = {}) {
       await stopServiceFirst(journal, ports);
       await ports.waitForBundle?.();
       await ports.waitForDaemonExit(journal);
+      // The one step of the new build that can fail on this machine's data, while the previous app
+      // is still installed and the schema still its own. After commitment there is no way back.
+      await ports.prepareDatabase?.(plan);
+      ports.checkpoint?.("database-prepared");
       if (plan.kind === "in-place") journal.retainedSwap = stageInPlaceTarget(plan, publish);
       else if (plan.kind === "rename") stageRenameTarget(plan, publish);
       else stageMigrationTarget(plan, { policy, checkpoint: ports.checkpoint });
@@ -559,8 +563,6 @@ export async function runMigration(plan, ports, { policy, lock } = {}) {
       // A crash after spawning but before recording the PID must never look like
       // an attempt that did not launch. The target also publishes its own identity.
       validateMigrationTarget(plan);
-      // The new build is in place: its service comes back before the app does, so the app attaches to it.
-      await startService(journal, ports, plan.target, "restarted-from-target", plan.source);
       // In an in-place update, every check that can refuse the launch runs before the launch is
       // recorded as intended, so a refusal leaves `target-staged` with nothing spawned. Recovery
       // still proves that, with the same launch scan it runs at `target-launching`, before it
@@ -580,6 +582,12 @@ export async function runMigration(plan, ports, { policy, lock } = {}) {
       ports.checkpoint?.("receipt-renamed");
       publish("receipt-committed");
       if (plan.kind === "rename") retireRenameSource(plan);
+      // Only now: the service's daemon migrates the database as it starts, and a rollback after that
+      // would leave the previous build with a schema it refuses to open. The app is still waiting for
+      // this helper to exit, so it attaches to the service rather than starting a daemon of its own.
+      // It also loads a job that is missing, so a failure here is not the update's.
+      try { await startService(journal, ports, plan.target, "restarted-from-target", plan.source); }
+      catch (error) { ports.log?.(`could not start the background service: ${String(error?.message ?? error)}`); }
       // The target waits until this helper releases the lock before taking repair ownership.
       return { committed: true, journal };
     } catch (error) {

@@ -21,6 +21,7 @@ import { inTransaction, openDb } from "../db.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts";
 import {
   consumeBootSystemNotifications,
+  RaiseSystemNotificationInputSchema,
   type RaiseSystemNotificationInput,
 } from "./boot-handoff.ts";
 import {
@@ -260,87 +261,57 @@ export class SystemNotificationService {
   raise<TContext = Record<string, unknown>>(
     input: RaiseSystemNotificationInput<TContext>,
   ): SystemNotification {
-    if (
-      typeof input.source !== "string" ||
-      typeof input.key !== "string" ||
-      typeof input.fingerprint !== "string" ||
-      typeof input.title !== "string" ||
-      typeof input.summary !== "string"
-    ) {
+    const parsedInput = RaiseSystemNotificationInputSchema.safeParse(input);
+    if (!parsedInput.success) {
       throw new SystemNotificationValidationError(
-        "System notification requires string source, key, fingerprint, title, and summary",
+        `Invalid system notification input: ${parsedInput.error.message}`,
       );
     }
-    if (input.sourceLabel !== undefined && typeof input.sourceLabel !== "string") {
-      throw new SystemNotificationValidationError("System notification sourceLabel must be a string");
-    }
-    if (input.details !== undefined && input.details !== null && typeof input.details !== "string") {
-      throw new SystemNotificationValidationError(
-        "System notification details must be a string or null",
-      );
-    }
-    if (input.canFix !== undefined && typeof input.canFix !== "boolean") {
-      throw new SystemNotificationValidationError("System notification canFix must be a boolean");
-    }
-    if (
-      input.observedAt !== undefined &&
-      (typeof input.observedAt !== "number" || !Number.isFinite(input.observedAt))
-    ) {
-      throw new SystemNotificationValidationError(
-        "System notification observedAt must be a finite number",
-      );
-    }
+    const valid = parsedInput.data;
 
     let id: string;
     try {
-      id = systemNotificationId(input.source, input.key);
+      id = systemNotificationId(valid.source, valid.key);
     } catch (error) {
       throw new SystemNotificationValidationError(
         error instanceof Error ? error.message : String(error),
       );
     }
-    const descriptor = this.sources.getSource(input.source);
+    const descriptor = this.sources.getSource(valid.source);
     const sourceLabel = truncateText(
-      descriptor?.label ?? input.sourceLabel ?? input.source,
+      descriptor?.label ?? valid.sourceLabel ?? valid.source,
       MAX_LABEL,
     );
-    const fingerprint = truncateText(input.fingerprint, MAX_FINGERPRINT);
+    const fingerprint = truncateText(valid.fingerprint, MAX_FINGERPRINT);
     if (!fingerprint) {
       throw new SystemNotificationValidationError(
         `System notification "${id}" requires a non-empty fingerprint`,
       );
     }
-    const title = truncateText(input.title, MAX_TITLE);
+    const title = truncateText(valid.title, MAX_TITLE);
     if (!title) {
       throw new SystemNotificationValidationError(
         `System notification "${id}" requires a non-empty title`,
       );
     }
-    const summary = truncateText(input.summary, MAX_SUMMARY);
+    const summary = truncateText(valid.summary, MAX_SUMMARY);
     if (!summary) {
       throw new SystemNotificationValidationError(
         `System notification "${id}" requires a non-empty summary`,
       );
     }
     const details =
-      input.details !== undefined && input.details !== null && input.details.trim() !== ""
-        ? truncateText(input.details, MAX_DETAILS)
+      valid.details !== undefined && valid.details !== null && valid.details.trim() !== ""
+        ? truncateText(valid.details, MAX_DETAILS)
         : null;
-    const contextJson = serializeContext(input.context);
+    const contextJson = serializeContext(valid.context);
+    const settingsLinkJson =
+      valid.settingsLink !== undefined && valid.settingsLink !== null
+        ? JSON.stringify(valid.settingsLink)
+        : null;
 
-    let settingsLinkJson: string | null = null;
-    if (input.settingsLink !== undefined && input.settingsLink !== null) {
-      const parsed = SystemNotificationSettingsLinkSchema.safeParse(input.settingsLink);
-      if (!parsed.success) {
-        throw new SystemNotificationValidationError(
-          `Invalid settingsLink for system notification "${id}": ${parsed.error.message}`,
-        );
-      }
-      settingsLinkJson = JSON.stringify(parsed.data);
-    }
-
-    const canFix = input.canFix === undefined ? true : input.canFix;
-    const ts = input.observedAt ?? this.now();
+    const canFix = valid.canFix === undefined ? true : valid.canFix;
+    const ts = valid.observedAt ?? this.now();
 
     let shouldPublish = false;
     let shouldClearAttention = false;
@@ -803,16 +774,6 @@ export class SystemNotificationService {
    */
   ingestBootHandoff(filePath: string = this.bootHandoffPath): number {
     return consumeBootSystemNotifications((entry) => {
-      if (
-        typeof entry.source !== "string" ||
-        typeof entry.key !== "string" ||
-        typeof entry.fingerprint !== "string" ||
-        typeof entry.title !== "string" ||
-        typeof entry.summary !== "string"
-      ) {
-        console.warn("[system-notifications] skipping incomplete boot handoff entry");
-        return "drop";
-      }
       try {
         this.raise(entry);
         return "persisted";

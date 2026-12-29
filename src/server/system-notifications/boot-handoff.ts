@@ -1,7 +1,10 @@
 import { randomBytes } from "node:crypto";
 import {
+  closeSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -9,11 +12,34 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import type { SystemNotificationSettingsLink } from "@shared/system-notifications.ts";
+import { z } from "zod";
+import {
+  SystemNotificationSettingsLinkSchema,
+  type SystemNotificationSettingsLink,
+} from "@shared/system-notifications.ts";
 import { BOOT_NOTIFICATIONS_PATH } from "../config.ts";
 
 /** Maximum entries retained in the pre-DB boot buffer or handoff file. */
 export const MAX_BOOT_SYSTEM_NOTIFICATIONS = 32;
+
+/**
+ * Single runtime schema for system notification raise inputs, owned beside `RaiseSystemNotificationInput`
+ * so `SystemNotificationService.raise()` and `ingestBootHandoff()` validate once and classify
+ * malformed entries consistently.
+ */
+export const RaiseSystemNotificationInputSchema = z.object({
+  source: z.string(),
+  key: z.string(),
+  sourceLabel: z.string().optional(),
+  fingerprint: z.string(),
+  title: z.string(),
+  summary: z.string(),
+  details: z.string().nullable().optional(),
+  context: z.unknown().nullable().optional(),
+  settingsLink: SystemNotificationSettingsLinkSchema.nullable().optional(),
+  canFix: z.boolean().optional(),
+  observedAt: z.number().finite().optional(),
+});
 
 /** Input accepted by `SystemNotificationService.raise()` and the pre-DB boot handoff helpers. */
 export interface RaiseSystemNotificationInput<TContext = Record<string, unknown>> {
@@ -56,6 +82,22 @@ export function clearBootSystemNotificationQueue(): void {
   inMemoryBootQueue.length = 0;
 }
 
+function syncDirectoryBestEffort(dir: string): void {
+  let fd: number | null = null;
+  try {
+    fd = openSync(dir, "r");
+    fsyncSync(fd);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    // Directories cannot be synced on every filesystem/platform (e.g. EINVAL, EPERM, EISDIR).
+    if (code !== "EINVAL" && code !== "EPERM" && code !== "EISDIR" && code !== "EBADF") {
+      throw error;
+    }
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
 function writeBootFileAtomic(
   filePath: string,
   entries: readonly RaiseSystemNotificationInput[],
@@ -65,8 +107,15 @@ function writeBootFileAtomic(
   const bounded = entries.slice(-MAX_BOOT_SYSTEM_NOTIFICATIONS);
   const tmpPath = `${filePath}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
   try {
-    writeFileSync(tmpPath, JSON.stringify(bounded, null, 2), { encoding: "utf8", mode: 0o600 });
+    const fd = openSync(tmpPath, "wx", 0o600);
+    try {
+      writeFileSync(fd, JSON.stringify(bounded, null, 2), { encoding: "utf8" });
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(tmpPath, filePath);
+    syncDirectoryBestEffort(dir);
   } catch (error) {
     try {
       unlinkSync(tmpPath);
@@ -94,18 +143,26 @@ export function recordBootSystemNotificationFile(
 }
 
 function readBootFileEntries(filePath: string): RaiseSystemNotificationInput[] {
-  if (!existsSync(filePath)) return [];
+  let raw: string;
   try {
-    const raw = readFileSync(filePath, "utf8");
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (entry): entry is RaiseSystemNotificationInput =>
-        typeof entry === "object" && entry !== null && !Array.isArray(entry),
-    );
-  } catch {
+    raw = readFileSync(filePath, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === "ENOENT") return [];
+    throw error;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    console.warn("[system-notifications] ignoring malformed existing boot handoff file:", error);
     return [];
   }
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(
+    (entry): entry is RaiseSystemNotificationInput =>
+      typeof entry === "object" && entry !== null && !Array.isArray(entry),
+  );
 }
 
 function listRecoverableConsumingFiles(filePath: string): string[] {

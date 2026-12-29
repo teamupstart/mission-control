@@ -859,9 +859,6 @@ const LINE_INPUT_EVENTS = new Set<ServerEvent["type"]>([
   // and the question was asked rather than skipped. The Line folds EXECUTION - what is
   // waiting, running, shipped - and a line comment is authoring state, in the same class as
   // personas and workflow definitions: writing one starts nothing and finishes nothing. The
-  //
-  // `system_notification_upsert` / `system_notification_remove` are DELIBERATELY absent:
-  // daemon system alerts feed the Attention Inbox, not the fleet execution Line.
   // strip reads no store these frames name, so membership would buy a refold per keystroke
   // in a draft comment - the drafts are persisted from the first keystroke - for a fold
   // whose output could not move.
@@ -869,6 +866,9 @@ const LINE_INPUT_EVENTS = new Set<ServerEvent["type"]>([
   // `work_stream_upsert` / `work_stream_remove` are DELIBERATELY absent: the Line reads no
   // work stream state, and task/session execution changes already reach the Line through
   // `task_upsert`, `task_remove`, `session_upsert`, and `session_remove`.
+  //
+  // `system_notification_upsert` / `system_notification_remove` are DELIBERATELY absent:
+  // daemon system alerts feed the Attention Inbox, not the fleet execution Line.
   //
   // What WOULD change the answer is a later phase teaching the Line that a session is
   // blocked on an unanswered review comment. That is attention, not a stage figure, and it

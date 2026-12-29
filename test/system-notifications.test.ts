@@ -343,12 +343,12 @@ describe("SystemNotificationService lifecycle and persistence", () => {
     }
   });
 
-  test("upgrade from schema v191 adds system_notifications and preserves persistence across reopen", () => {
-    const dbPath = join(home, "upgrade-v191.db");
+  test("upgrade from schema v192 adds system_notifications and preserves persistence across reopen", () => {
+    const dbPath = join(home, "upgrade-v192.db");
     const raw = new DatabaseSync(dbPath);
     try {
       upgradeDatabaseToCurrentSchema(raw);
-      raw.exec("DROP TABLE system_notifications; PRAGMA user_version = 191;");
+      raw.exec("DROP TABLE system_notifications; PRAGMA user_version = 192;");
       assert.equal(
         raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='system_notifications'").get(),
         undefined,
@@ -459,6 +459,40 @@ describe("SystemNotificationService lifecycle and persistence", () => {
       writeFileSync(handoffFile, "{not-valid-json", "utf8");
       assert.equal(h.service.ingestBootHandoff(handoffFile), 0);
       assert.equal(existsSync(handoffFile), false);
+
+      // Non-ENOENT read error propagates from recordBootSystemNotificationFile instead of
+      // treating the existing path as an empty handoff and overwriting it.
+      const dirAsFile = join(home, "diagnostics", "handoff-dir-collision");
+      mkdirSync(dirAsFile, { recursive: true });
+      assert.throws(
+        () =>
+          recordBootSystemNotificationFile(
+            {
+              source: "boot-io",
+              key: "eisdir",
+              fingerprint: "IO",
+              title: "IO failure",
+              summary: "Must not swallow non-ENOENT read errors.",
+            },
+            dirAsFile,
+          ),
+        (err: unknown) => (err as NodeJS.ErrnoException | null)?.code === "EISDIR",
+      );
+
+      // Recording over a malformed JSON file still replaces it cleanly.
+      writeFileSync(handoffFile, "{corrupt-json", "utf8");
+      recordBootSystemNotificationFile(
+        {
+          source: "boot-corrupt-replace",
+          key: "k1",
+          fingerprint: "OK",
+          title: "Replaced corrupt handoff",
+          summary: "Malformed JSON is ignored when appending.",
+        },
+        handoffFile,
+      );
+      assert.equal(h.service.ingestBootHandoff(handoffFile), 1);
+      assert.ok(h.service.getStored("boot-corrupt-replace:k1"));
 
       // Leftover `.consuming-*` file from an interrupted startup is recovered on the next boot.
       const interruptedPath = `${handoffFile}.consuming-99999-deadbeef`;

@@ -1,6 +1,6 @@
 import { createServer, request } from "node:http";
 import { launchConflictMessage } from "../../scripts/mac-app-lifecycle.mjs";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
@@ -129,6 +129,49 @@ for (const scenario of ["late readiness", "timeout and retry", "readiness after 
   });
 }
 
+test("a daemon with no room for its upgrade backup says so on the startup screen, and the dashboard opens once there is", async ({ daemon }) => {
+  assertElectronGuiLaunchAllowed();
+  const gate = await gatedDaemon(daemon.baseURL);
+  const reason = join(daemon.home, "database-startup-failure.json");
+  // The file the daemon leaves beside its database; `test/database-upgrade-space.test.ts` has the real daemon write it.
+  const report = (at: number, availableBytes: number) => writeFile(reason, JSON.stringify({
+    schema: 1, at, space: { neededBytes: 13_037_730_000, availableBytes }, message: "Insufficient backup workspace for snapshot",
+  }));
+  let application: ElectronApplication | undefined;
+  try {
+    const windowModule = join(daemon.home, "window.cjs");
+    buildSync({
+      entryPoints: ["src/main/window.ts"], outfile: windowModule,
+      bundle: true, platform: "node", format: "cjs", external: ["electron"],
+      alias: { "@shared": join(process.cwd(), "src/shared") },
+    });
+    await report(Date.now() - 60_000, 1);
+    application = await electron.launch({ args: [
+      fileURLToPath(new URL("../fixtures/desktop-startup.cjs", import.meta.url)),
+      gate.origin, windowModule, join(daemon.home, "electron-profile"), "no space",
+    ] });
+    const page = await application.firstWindow();
+    await expect(page.getByRole("heading", { name: "Starting Mission Control", exact: true })).toBeVisible();
+    await page.waitForTimeout(2_200);
+    await expect(page.getByRole("heading", { name: "Starting Mission Control", exact: true }), "an earlier run's report is not this one's").toBeVisible();
+
+    await report(Date.now(), 11_811_160_064);
+    const alert = page.getByRole("alert");
+    await expect(alert.getByRole("heading", { name: "Not enough disk space to finish upgrading" })).toBeVisible();
+    await expect(alert).toContainText("Mission Control needs 12.2 GiB to back up its database before upgrading, but only 11.0 GiB is available. Free up at least 1.2 GiB.");
+    await expect(alert).toContainText("Your data has not been changed.");
+    await expect(page.getByText("Getting your workspace ready")).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Retry now" })).toBeVisible();
+    await evidence(page, "no-space");
+
+    await rm(reason);
+    await expect(page.getByRole("heading", { name: "Starting Mission Control", exact: true })).toBeVisible();
+    gate.release();
+    await expect(page.getByRole("button", { name: "Dispatch" }).first()).toBeVisible();
+  } finally {
+    try { await application?.close(); } finally { await gate.close(); }
+  }
+});
 
 test("unmanaged launch warning is visible before daemon readiness and renderer failures reach the durable log", async ({daemon}) => {
   assertElectronGuiLaunchAllowed();

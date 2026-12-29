@@ -320,9 +320,9 @@ test('the command-line installer asks the person to quit, stops the service, wai
     resumeService: async () => { ports.events.push('service-start'); return {ok: true, failures: []}; },
   });
   await installBinary(f.args, ports);
-  // The probe of the state lock is held across the swap and let go before either app's service starts, so the
+  // The probe of the state lock is held across the swap and let go before either app or its service starts, so the
   // restarted daemon can take the lock.
-  assert.deepEqual(ports.events, ['say:Quit', 'service-stop', 'probe-acquire', 'probe-release', 'service-start', 'launch']);
+  assert.deepEqual(ports.events, ['say:Quit', 'service-stop', 'probe-acquire', 'probe-release', 'launch', 'service-start']);
 });
 test('the command-line installer stops nothing when the app is still open past the wait', async t => {
   const f = fixture(t);

@@ -100,13 +100,19 @@ export function forgetWorkflowAttention(runId: string, announce: () => void): vo
   if (count) announce();
 }
 
-/** Clear any active snooze or dismissal for a system notification (on resolve, acknowledge, or reopen). */
-export function forgetSystemNotificationAttention(notificationId: string, announce: () => void): void {
+/** Delete any active snooze or dismissal rows for a system notification inside an active DB transaction. */
+export function deleteSystemNotificationAttentionRows(notificationId: string): number {
   const itemId = systemAlertItemId(notificationId);
   const db = openDb();
-  const count = inTransaction(() =>
-    Number(db.prepare("DELETE FROM attention_snoozes WHERE item_id = ?").run(itemId).changes)
-    + Number(db.prepare("DELETE FROM attention_dismissals WHERE item_id = ?").run(itemId).changes));
+  return (
+    Number(db.prepare("DELETE FROM attention_snoozes WHERE item_id = ?").run(itemId).changes) +
+    Number(db.prepare("DELETE FROM attention_dismissals WHERE item_id = ?").run(itemId).changes)
+  );
+}
+
+/** Clear any active snooze or dismissal for a system notification (on resolve, acknowledge, or reopen). */
+export function forgetSystemNotificationAttention(notificationId: string, announce: () => void): void {
+  const count = inTransaction(() => deleteSystemNotificationAttentionRows(notificationId));
   if (count > 0) announce();
 }
 

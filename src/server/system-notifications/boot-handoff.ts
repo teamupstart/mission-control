@@ -141,26 +141,22 @@ function safeUnlink(path: string): void {
  * Each claimed file stays on disk until `handle` has run for every entry:
  * - `"persisted"` counts toward the returned ingested total.
  * - `"drop"` discards permanently malformed entries so they cannot poison future boots.
- * - `"retry"` retains entries for a future startup (re-queued in memory or written back
- *   atomically to `filePath` before removing the claimed `.consuming-*` file).
+ * - `"retry"` retains entries for a future startup by writing them back atomically to `filePath`
+ *   (falling back to the in-memory queue only if the handoff file cannot be written).
  */
 export function consumeBootSystemNotifications(
   handle: (entry: RaiseSystemNotificationInput) => BootHandoffEntryOutcome,
   filePath: string = BOOT_NOTIFICATIONS_PATH,
 ): number {
   let persisted = 0;
+  const inMemoryRetries: RaiseSystemNotificationInput[] = [];
 
   if (inMemoryBootQueue.length > 0) {
     const batch = inMemoryBootQueue.splice(0, inMemoryBootQueue.length);
-    const toRetry: RaiseSystemNotificationInput[] = [];
     for (const entry of batch) {
       const outcome = handle(entry);
       if (outcome === "persisted") persisted++;
-      else if (outcome === "retry") toRetry.push(entry);
-    }
-    if (toRetry.length > 0) {
-      const merged = [...toRetry, ...inMemoryBootQueue].slice(-MAX_BOOT_SYSTEM_NOTIFICATIONS);
-      inMemoryBootQueue.splice(0, inMemoryBootQueue.length, ...merged);
+      else if (outcome === "retry") inMemoryRetries.push(entry);
     }
   }
 
@@ -219,6 +215,21 @@ export function consumeBootSystemNotifications(
         // Leave `consumingPath` on disk so the next startup recovers it.
         console.warn("[system-notifications] could not requeue unpersisted boot handoff entries:", error);
       }
+    }
+  }
+
+  if (inMemoryRetries.length > 0) {
+    try {
+      const existing = readBootFileEntries(filePath);
+      writeBootFileAtomic(filePath, [...inMemoryRetries, ...existing]);
+    } catch (error) {
+      // Fall back to in-memory retention only if the handoff file itself cannot be written.
+      const merged = [...inMemoryRetries, ...inMemoryBootQueue].slice(-MAX_BOOT_SYSTEM_NOTIFICATIONS);
+      inMemoryBootQueue.splice(0, inMemoryBootQueue.length, ...merged);
+      console.warn(
+        "[system-notifications] could not persist retried in-memory boot handoff entries:",
+        error,
+      );
     }
   }
 

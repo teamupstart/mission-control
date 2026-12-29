@@ -15,7 +15,7 @@ import {
 } from "@shared/system-notifications.ts";
 import { isActiveTask } from "@shared/task-status.ts";
 import type { ServerEvent, Task } from "@shared/types.ts";
-import { forgetSystemNotificationAttention } from "../attention-snoozes.ts";
+import { deleteSystemNotificationAttentionRows } from "../attention-snoozes.ts";
 import { BOOT_NOTIFICATIONS_PATH, REMEDIATION_WORKSPACES_DIR, STATE_DIR } from "../config.ts";
 import { inTransaction, openDb } from "../db.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts";
@@ -136,13 +136,11 @@ function serializeContext(context: unknown): string | null {
   return json;
 }
 
-function parseContext(json: string | null): Record<string, unknown> | null {
+function parseContext(json: string | null): unknown {
   if (!json) return null;
   try {
     const parsed: unknown = JSON.parse(json);
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
+    return parsed === undefined ? null : parsed;
   } catch {
     return null;
   }
@@ -159,7 +157,9 @@ function parseSettingsLink(json: string | null): SystemNotificationSettingsLink 
   }
 }
 
-function decodeRow(row: SystemNotificationRow): StoredSystemNotification {
+function decodeRow<TContext = Record<string, unknown>>(
+  row: SystemNotificationRow,
+): StoredSystemNotification<TContext> {
   const status: SystemNotificationStatus =
     row.status === "acknowledged" || row.status === "resolved" ? row.status : "open";
   return {
@@ -175,7 +175,7 @@ function decodeRow(row: SystemNotificationRow): StoredSystemNotification {
     title: row.title,
     summary: row.summary,
     details: row.details,
-    context: parseContext(row.context_json),
+    context: parseContext(row.context_json) as TContext | null,
     settingsLink: parseSettingsLink(row.settings_link_json),
     canFix: Number(row.can_fix) !== 0,
     remediationTaskId: row.remediation_task_id,
@@ -260,6 +260,37 @@ export class SystemNotificationService {
   raise<TContext = Record<string, unknown>>(
     input: RaiseSystemNotificationInput<TContext>,
   ): SystemNotification {
+    if (
+      typeof input.source !== "string" ||
+      typeof input.key !== "string" ||
+      typeof input.fingerprint !== "string" ||
+      typeof input.title !== "string" ||
+      typeof input.summary !== "string"
+    ) {
+      throw new SystemNotificationValidationError(
+        "System notification requires string source, key, fingerprint, title, and summary",
+      );
+    }
+    if (input.sourceLabel !== undefined && typeof input.sourceLabel !== "string") {
+      throw new SystemNotificationValidationError("System notification sourceLabel must be a string");
+    }
+    if (input.details !== undefined && input.details !== null && typeof input.details !== "string") {
+      throw new SystemNotificationValidationError(
+        "System notification details must be a string or null",
+      );
+    }
+    if (input.canFix !== undefined && typeof input.canFix !== "boolean") {
+      throw new SystemNotificationValidationError("System notification canFix must be a boolean");
+    }
+    if (
+      input.observedAt !== undefined &&
+      (typeof input.observedAt !== "number" || !Number.isFinite(input.observedAt))
+    ) {
+      throw new SystemNotificationValidationError(
+        "System notification observedAt must be a finite number",
+      );
+    }
+
     let id: string;
     try {
       id = systemNotificationId(input.source, input.key);
@@ -308,11 +339,12 @@ export class SystemNotificationService {
       settingsLinkJson = JSON.stringify(parsed.data);
     }
 
-    const canFix = input.canFix === undefined ? true : Boolean(input.canFix);
+    const canFix = input.canFix === undefined ? true : input.canFix;
     const ts = input.observedAt ?? this.now();
 
     let shouldPublish = false;
     let shouldClearAttention = false;
+    let attentionCleared = false;
 
     const stored = inTransaction(() => {
       const db = openDb();
@@ -451,14 +483,18 @@ export class SystemNotificationService {
         }
       }
 
+      if (shouldClearAttention) {
+        attentionCleared = deleteSystemNotificationAttentionRows(id) > 0;
+      }
+
       const fresh = db
         .prepare("SELECT * FROM system_notifications WHERE id = ?")
         .get(id) as unknown as SystemNotificationRow;
       return decodeRow(fresh);
     });
 
-    if (shouldClearAttention) {
-      forgetSystemNotificationAttention(id, () => this.registry.emitAttentionDismissalsChanged());
+    if (attentionCleared) {
+      this.registry.emitAttentionDismissalsChanged();
     }
 
     const projected = this.project(stored);
@@ -477,6 +513,7 @@ export class SystemNotificationService {
     const ts = this.now();
     let changed = false;
     let wasOpen = false;
+    let attentionCleared = false;
 
     inTransaction(() => {
       const db = openDb();
@@ -491,12 +528,15 @@ export class SystemNotificationService {
              remediation_task_id = NULL, resolved_at = ?
          WHERE id = ?`,
       ).run(ts, id);
+      attentionCleared = deleteSystemNotificationAttentionRows(id) > 0;
       changed = true;
     });
 
     if (!changed) return false;
 
-    forgetSystemNotificationAttention(id, () => this.registry.emitAttentionDismissalsChanged());
+    if (attentionCleared) {
+      this.registry.emitAttentionDismissalsChanged();
+    }
     if (wasOpen && this.isEnabled()) {
       this.publishRemove(id);
     } else {
@@ -516,6 +556,7 @@ export class SystemNotificationService {
     const ts = this.now();
     let found = false;
     let wasOpen = false;
+    let attentionCleared = false;
 
     inTransaction(() => {
       const db = openDb();
@@ -530,13 +571,16 @@ export class SystemNotificationService {
          SET status = 'acknowledged', acknowledged_fingerprint = ?, acknowledged_at = ?
          WHERE id = ?`,
       ).run(row.fingerprint, ts, id);
+      attentionCleared = deleteSystemNotificationAttentionRows(id) > 0;
     });
 
     if (!found) {
       return { ok: false, status: 404, error: "System notification not found" };
     }
 
-    forgetSystemNotificationAttention(id, () => this.registry.emitAttentionDismissalsChanged());
+    if (attentionCleared) {
+      this.registry.emitAttentionDismissalsChanged();
+    }
     if (wasOpen && this.isEnabled()) {
       this.publishRemove(id);
     } else {
@@ -680,8 +724,11 @@ export class SystemNotificationService {
     try {
       task = this.tasks.createRemediationChat({ title, intent, workspaceDir });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      return { ok: false, status: 503, error: message || "Could not start troubleshooting session" };
+      console.warn(
+        `[system-notifications] could not start remediation chat for "${record.id}":`,
+        error,
+      );
+      return { ok: false, status: 503, error: "Could not start troubleshooting session" };
     }
 
     const updated = this.linkRemediationTask(record.id, task.id);

@@ -417,7 +417,7 @@ describe("repo-less remediation workspace contract", () => {
       assert.equal(failedFix.ok, false);
       if (!failedFix.ok) {
         assert.equal(failedFix.status, 503);
-        assert.match(failedFix.error, /harness launch failed/);
+        assert.equal(failedFix.error, "Could not start troubleshooting session");
       }
       assert.equal(service.getStored(throwingAlert.id)?.remediationTaskId, null);
     } finally {

@@ -416,7 +416,7 @@ describe("SystemNotificationService lifecycle and persistence", () => {
     }
   });
 
-  test("ingestBootHandoff drains in-memory queue and atomic handoff file and survives corruption", () => {
+  test("ingestBootHandoff drains in-memory queue and atomic handoff file and survives corruption", async () => {
     const handoffFile = join(home, "diagnostics", "custom-boot.json");
     const h = createHarness({ enabled: true });
     try {
@@ -506,6 +506,66 @@ describe("SystemNotificationService lifecycle and persistence", () => {
       assert.equal(h.service.ingestBootHandoff(handoffFile), 1);
       assert.equal(existsSync(handoffFile), false);
       assert.ok(h.service.getStored("boot-retry:transient"));
+
+      // In-memory retry spills to the handoff file so it survives process exit, and malformed
+      // optional fields (like non-string details) are dropped instead of retried forever.
+      queueBootSystemNotification({
+        source: "boot-mem-retry",
+        key: "durable",
+        fingerprint: "SQLITE_BUSY",
+        title: "In-memory retry alert",
+        summary: "Must spill to disk on transient error.",
+      });
+      recordBootSystemNotificationFile(
+        {
+          source: "boot-bad-opt",
+          key: "bad-details",
+          fingerprint: "ERR",
+          title: "Bad optional field",
+          summary: "Non-string details should be dropped.",
+          details: {} as unknown as string,
+        },
+        handoffFile,
+      );
+      let failMemOnce = true;
+      h.service.raise = ((input) => {
+        if (input.source === "boot-mem-retry" && failMemOnce) {
+          failMemOnce = false;
+          throw new Error("SQLITE_BUSY: temporary lock");
+        }
+        return originalRaise(input);
+      }) as typeof h.service.raise;
+      assert.equal(h.service.ingestBootHandoff(handoffFile), 0);
+      // Clear in-memory queue to simulate process exit; entry must still persist via handoffFile.
+      clearBootSystemNotificationQueue();
+      assert.equal(existsSync(handoffFile), true);
+      assert.equal(h.service.ingestBootHandoff(handoffFile), 1);
+      assert.equal(existsSync(handoffFile), false);
+      assert.ok(h.service.getStored("boot-mem-retry:durable"));
+      assert.equal(h.service.getStored("boot-bad-opt:bad-details"), null);
+
+      // Generic array contexts survive round-trip through SQLite and reach registered retry handlers.
+      let seenArrayContext: unknown = null;
+      h.service.registerSource<number[]>({
+        id: "array-ctx",
+        label: "Array context source",
+        retry: async (rec) => {
+          seenArrayContext = rec.context;
+          return { ok: true, message: "Seen" };
+        },
+      });
+      const arrayAlert = h.service.raise<number[]>({
+        source: "array-ctx",
+        key: "k1",
+        fingerprint: "ARR",
+        title: "Array context alert",
+        summary: "Stores array context.",
+        context: [1, 2, 3],
+      });
+      assert.deepEqual(h.service.getStored(arrayAlert.id)?.context, [1, 2, 3]);
+      const arrayRetry = await h.service.retry(arrayAlert.id);
+      assert.equal(arrayRetry.ok, true);
+      assert.deepEqual(seenArrayContext, [1, 2, 3]);
     } finally {
       h.cleanup();
     }

@@ -85,7 +85,7 @@ export function workflowRunAttention(run: WorkflowRunSummary, ctx: AttentionCont
     if (automatic && stillProgressing) return null;
     return {
       need: "hard", stopKey: ctx.offerKey ?? recoveryKey(id, phase, round),
-      since: updatedAt, cause: run.infrastructureFailure?.cause ?? blockedPhaseClause(phase),
+      since: updatedAt, cause: run.recovery?.retryRefusal ?? run.infrastructureFailure?.cause ?? blockedPhaseClause(phase),
       ...(automatic && { deferWhileWorking: true }),
     };
   }

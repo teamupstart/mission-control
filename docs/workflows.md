@@ -1103,7 +1103,8 @@ Reviewers judge the work and its evidence without approving each word of the PR.
 Ignore old staging instructions. Refresh the session's tools and skill. In Runs, resubmit
 a waiting draft preflight to capture a fresh segment in the same round. For blocked draft
 capture or exhausted preflight, start a repair round, confirming unchanged work if needed.
-Retry an interrupted capture on the same checkout. Resolve any uncertain delivery first.
+[Startup recovery](#automatic-recovery-before-review) checks interrupted captures on the same
+checkout. Resolve any uncertain delivery before starting a new review.
 If the budget is exhausted or an obsolete packet cannot be retried, cancel the old run and
 start a fresh review. Keep any existing PR on the same branch and verify it before editing.
 No database edits or new PR are needed for recovery.
@@ -2197,7 +2198,8 @@ same fresh budget. Later automatic rounds retain the failed budget until inputs 
 operator intervenes again. Replayed requests and daemon restarts resume the current operation's
 checkpoint rather than resetting its two-execution cap. The resumption observer picks up root
 manual and session submissions with a saved mapping checkpoint, including captures marked
-interrupted during startup. Captures without that checkpoint keep their existing recovery path.
+interrupted during startup. For captures without that checkpoint, see
+[automatic recovery before review](#automatic-recovery-before-review).
 Successful mappings stay cached.
 
 Eligible attached runs expose an explicit evidence recovery action. It reserves one idempotent
@@ -2312,6 +2314,21 @@ first. The handoff is durable, so a restart between continuation and judge activ
 same submission without creating another refinement or recording an operator decision.
 
 ### Automatic recovery before review
+
+**Restart during capture.** After session discovery, Mission Control checks newly interrupted
+evidence captures, including reviews Foreman already claimed. If the same session still owns
+the checkout and both the full Git HEAD and the working tree match the saved capture, it
+resumes the original submission once. This keeps the reserved evidence, round and segment
+and spends no repair round. The run history records `capture_auto_resumed`.
+
+If the checkout changed, the capture stopped before saving its Git identity, or Git cannot
+verify it, the run stays blocked. Runs shows the reason on the card and in the run header.
+A second interruption of that automatic retry also leaves the run blocked. A later restart
+does not reopen a refusal, cancellation or historical block. The manual fresh evidence
+action can still start a new round and spend a repair round.
+
+Session actions, scoped stage exceptions, external submissions and the readiness observer's
+checkpointed mappings and repair operations keep their own recovery paths.
 
 Capture integrity compares each file with its registered byte count and SHA-256 before copying
 it into immutable evidence storage. A new registration id does not replace an earlier id at the

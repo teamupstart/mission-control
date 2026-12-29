@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 
+import { api } from "../fixtures/round-limited-run.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
@@ -31,16 +32,6 @@ async function shoot(target: Page | Locator, name: string): Promise<void> {
   mkdirSync(EVIDENCE, { recursive: true });
   await target.screenshot({ path: `${EVIDENCE}${name}.png` });
   console.log(`CAPTURED e2e/.artifacts/workflow-session-lost-recheck/${name}.png`);
-}
-
-async function api<T>(daemon: DaemonHandle, path: string, body?: unknown): Promise<T> {
-  const response = await fetch(`${daemon.baseURL}${path}`, {
-    method: body === undefined ? "GET" : "POST",
-    headers: { "content-type": "application/json" },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
-  return (await response.json()) as T;
 }
 
 interface RunDetail {
@@ -119,12 +110,11 @@ async function seedWaitingAction(
   return { runId, sessionId };
 }
 
-/**
- * Leave the run exactly as `blockSessionActionAttempt` writes a `session_lost` block, with its
- * binding naming `boundSessionId`.
- */
-function strandAsSessionLost(daemon: DaemonHandle, runId: string, boundSessionId: string): void {
-  const detailText = "The bound session stayed unavailable after this action was sent, so its turn "
+/** Reproduce a persisted action block from an earlier daemon. */
+function strandAction(daemon: DaemonHandle, runId: string, boundSessionId: string, code: "session_lost" | "delivery_refused"): void {
+  const detailText = code === "delivery_refused"
+    ? "The checkout changed after review. Submit a fresh review before publishing."
+    : "The bound session stayed unavailable after this action was sent, so its turn "
     + "could not be observed.";
   const now = Date.now();
   withDaemonDb(daemon, (db) => {
@@ -135,6 +125,12 @@ function strandAsSessionLost(daemon: DaemonHandle, runId: string, boundSessionId
     ).get(runId) as { id: string; node_id: string; output_json: string } | undefined;
     if (!attempt) throw new Error(`no waiting action attempt on ${runId}`);
     const state = JSON.parse(attempt.output_json) as Record<string, unknown>;
+    if (code === "delivery_refused") {
+      db.prepare("UPDATE workflow_deliveries SET state = 'refused', error = ? WHERE node_attempt_id = ?")
+        .run(detailText, attempt.id);
+      db.prepare("UPDATE workflow_bindings SET delivery_mode = 'live' WHERE id = (SELECT binding_id FROM workflow_runs WHERE id = ?)")
+        .run(runId);
+    }
     db.prepare(
       `UPDATE workflow_bindings SET session_id = ?
         WHERE id = (SELECT binding_id FROM workflow_runs WHERE id = ?)`,
@@ -144,15 +140,15 @@ function strandAsSessionLost(daemon: DaemonHandle, runId: string, boundSessionId
           SET state = 'error', output_json = ?, error = ?, finished_at = ?, updated_at = ?
         WHERE id = ?`,
     ).run(
-      JSON.stringify({ ...state, blocked: { code: "session_lost", detail: detailText } }),
-      `session_lost: ${detailText}`, now, now, attempt.id,
+      JSON.stringify({ ...state, blocked: { code, detail: detailText } }),
+      `${code}: ${detailText}`, now, now, attempt.id,
     );
     db.prepare(
       `UPDATE workflow_runs SET status = 'blocked', current_phase = 'session_action_blocked',
               gate_state_json = ?, updated_at = ?
         WHERE id = ?`,
     ).run(
-      JSON.stringify({ nodeId: attempt.node_id, attemptId: attempt.id, code: "session_lost", detail: detailText }),
+      JSON.stringify({ nodeId: attempt.node_id, attemptId: attempt.id, code, detail: detailText }),
       now, runId,
     );
   });
@@ -183,7 +179,7 @@ test("a run blocked by a lost session offers a round-free re-check and leaves th
   daemon,
 }) => {
   const { runId, sessionId } = await seedWaitingAction(dashboard, daemon);
-  strandAsSessionLost(daemon, runId, `${sessionId}-not-restored`);
+  strandAction(daemon, runId, `${sessionId}-not-restored`, "session_lost");
 
   await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
   const header = dashboard.locator("header.wf-run-head");
@@ -256,7 +252,7 @@ test("with every repair round spent, a lost-session block still offers Check the
   daemon,
 }) => {
   const { runId, sessionId } = await seedWaitingAction(dashboard, daemon);
-  strandAsSessionLost(daemon, runId, `${sessionId}-not-restored`);
+  strandAction(daemon, runId, `${sessionId}-not-restored`, "session_lost");
   exhaustRepairRounds(daemon, runId);
 
   // The daemon's own answer: no round left to resubmit with, and the re-check offered anyway.
@@ -309,4 +305,47 @@ test("with every repair round spent, a lost-session block still offers Check the
   expect(after.events.some((event) => event.kind === "session_action_rechecked")).toBe(true);
   await dashboard.mouse.move(0, 0);
   await shoot(header, "13-exhausted-rechecked-still-round-11");
+});
+
+test.describe("Pull Request recovery", () => {
+  test.use({ legacyInbox: false });
+
+  test("a changed checkout offers Resubmit instead of sending the stale PR action again", async ({ dashboard, daemon }) => {
+    const { runId, sessionId } = await seedWaitingAction(dashboard, daemon);
+    strandAction(daemon, runId, sessionId, "delivery_refused");
+    for (const id of ["workflow-inbox-cards", "workflow-inbox-stage-ledger"]) {
+      await api(daemon, "/api/feature-flags", { kind: "flag", id, enabled: true }, "PUT");
+    }
+    // The stale request republishes the seeded stop, without re-arming the packet.
+    const retry = await dashboard.request.post(`${daemon.baseURL}/api/workflow-runs/${runId}/retry`, {
+      data: { requestId: "stale-inbox-retry" },
+    });
+    expect(retry.status()).toBe(409);
+    expect((await retry.json()).error).toContain("The checkout changed after review. Resubmit");
+    await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+    const card = dashboard.getByRole("region", { name: "Workflow run: E2E lost session recheck" });
+    await expect(card).toContainText("The checkout changed after review. Resubmit");
+    await expect(card.getByRole("button", { name: "Resubmit", exact: true })).toBeVisible();
+    await expect(card.getByRole("button", { name: "Attach evidence", exact: true })).toBeVisible();
+    await expect(card).not.toContainText("before retrying");
+    await expect(card.getByRole("button", { name: /Retry refused delivery|Send the action again/ })).toHaveCount(0);
+    await dashboard.mouse.move(0, 0);
+    await shoot(card, "changed-checkout-inbox");
+    await dashboard.keyboard.press("Escape");
+    await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
+    const header = dashboard.locator("header.wf-run-head");
+    await expect(header.getByRole("button", { name: "Resubmit", exact: true })).toBeVisible();
+    await expect(header).toContainText("The checkout changed after review. Resubmit");
+    await expect(header.getByRole("button", { name: "Send the action again" })).toHaveCount(0);
+    await shoot(header, "changed-checkout");
+    await dashboard.getByRole("tab", { name: /^Deliveries/ }).click();
+    const ledger = dashboard.getByRole("tabpanel", { name: /^Deliveries/ });
+    await expect(ledger).toContainText("The checkout changed after review");
+    await expect(ledger.getByRole("button", { name: "Retry refused delivery" })).toHaveCount(0);
+    exhaustRepairRounds(daemon, runId);
+    await dashboard.reload();
+    await expect(header).toContainText("Resubmit is unavailable. This run has used every repair round");
+    await expect(header.getByRole("button", { name: /Resubmit|Send the action again/ })).toHaveCount(0);
+    await shoot(header, "changed-checkout-spent");
+  });
 });

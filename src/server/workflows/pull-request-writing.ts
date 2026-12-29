@@ -38,6 +38,7 @@ import {
 } from "./pull-request-readback.ts";
 import { readPostReviewRepairEvidence, verifyInitialPublication } from "./post-review-repair.ts";
 import { isDeepStrictEqual } from "node:util";
+import { REVIEW_REQUIRED } from "./recovery.ts";
 import type { WorkflowStore } from "./store.ts";
 import type { SessionActionSnapshot, WorkflowBinding, WorkflowContextSnapshot, WorkflowDelivery, WorkflowRun, WorkflowSubmission, WorkflowVersion } from "@shared/workflow.ts";
 
@@ -45,7 +46,7 @@ export class PullRequestPublicationError extends Error {}
 
 export class ReviewedPullRequestBaseChanged extends PullRequestPublicationError {
   constructor() {
-    super("The intended pull request base changed since review. Submit a fresh review before publishing.");
+    super(REVIEW_REQUIRED.baseChanged);
   }
 }
 
@@ -107,7 +108,7 @@ function snapshotBase(submission: WorkflowSubmission): PullRequestReviewBase | u
   const context = submission.context;
   if (!context || typeof context !== "object" || Array.isArray(context) || !Object.hasOwn(context, "pullRequestBase")) return undefined;
   const base = PullRequestReviewBaseSchema.safeParse(context.pullRequestBase);
-  if (!base.success) throw new PullRequestPublicationError("The reviewed pull request base could not be recovered. Submit a fresh review.");
+  if (!base.success) throw new PullRequestPublicationError(REVIEW_REQUIRED.missingBase);
   return base.data;
 }
 
@@ -208,7 +209,7 @@ export class WorkflowPullRequestWriting {
   private requireScope(pin: PullRequestPublicationScope, scope: ReturnType<typeof this.scope>) {
     if (pin.episode !== scope.episode || pin.repoSlot !== scope.repoSlot
         || pin.repoRoot !== scope.repoRoot || pin.checkout !== scope.checkout) {
-      throw new PullRequestPublicationError("The reviewed work belongs to a different work episode or checkout. Start a fresh review.");
+      throw new PullRequestPublicationError(REVIEW_REQUIRED.scopeChanged);
     }
   }
 
@@ -328,7 +329,7 @@ export class WorkflowPullRequestWriting {
       if (!(error instanceof PlanStoreError) && !(error instanceof PullRequestPublicationError)) throw error;
       scope = null;
     }
-    if (!scope && reviewedBase) throw new PullRequestPublicationError("The reviewed pull request checkout could not be recovered. Submit a fresh review.");
+    if (!scope && reviewedBase) throw new PullRequestPublicationError(REVIEW_REQUIRED.missingCheckout);
     return scope ? this.publicationForScope(binding, scope, reviewedBase) : null;
   }
 
@@ -724,7 +725,7 @@ export class WorkflowPullRequestWriting {
     if (!draft) return draft;
     const scope = this.store.legacyPublicationScope(binding.id, submission.runId);
     if (!scope || draft.checkout !== scope.checkout || draft.repoSlot !== scope.repoSlot || draft.repoRoot !== scope.repoRoot) {
-      throw new PullRequestPublicationError("The reviewed publication scope could not be recovered. Submit a fresh review.");
+      throw new PullRequestPublicationError(REVIEW_REQUIRED.missingScope);
     }
     return scope;
   }
@@ -738,7 +739,7 @@ export class WorkflowPullRequestWriting {
       const version = this.store.getWorkflowVersionById(run.workflowVersionId);
       if (!version || !workflowPreparesPullRequest(version)) return { kind: "legacy" };
       const recovered = this.publicationCheckout(binding, snapshotBase(submission));
-      if (!recovered) throw new PullRequestPublicationError("The reviewed checkout could not be recovered. Submit a fresh review.");
+      if (!recovered) throw new PullRequestPublicationError(REVIEW_REQUIRED.missingLegacyCheckout);
       return { kind: "reviewed", scope: recovered.scope };
     }
     if (scope === null) return { kind: "unchanged" };

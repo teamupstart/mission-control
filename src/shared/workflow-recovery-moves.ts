@@ -572,6 +572,7 @@ function grantRoundsMove(detail: WorkflowRunDetail, rounds: number): RunNextMove
 function freshRoundMove(detail: WorkflowRunDetail, resuming: boolean): RunNextMove {
   const preview = detail.binding.deliveryMode !== "live";
   const nextRound = detail.summary.round + 1;
+  const retryRefusal = detail.summary.recovery?.retryRefusal;
   const needsFreshReview = detail.inspectorGate?.state.waitReason === "reviewed_tree_changed";
   return {
     // A new submission, including a refinement in the same round, gives the action a new key.
@@ -587,8 +588,8 @@ function freshRoundMove(detail: WorkflowRunDetail, resuming: boolean): RunNextMo
      * picked up where it left off, which made the round it actually spends look like a bug
      * rather than the documented cost. The action id one line above always knew the number.
      */
-    label: needsFreshReview ? "Review pushed head" : preview ? "Preview fresh evidence" : `Start repair round ${nextRound}`,
-    tooltip: "Re-read the session's current diff and run every reviewer again from the top",
+    label: retryRefusal ? "Resubmit" : needsFreshReview ? "Review pushed head" : preview ? "Preview fresh evidence" : `Start repair round ${nextRound}`,
+    tooltip: retryRefusal ?? "Re-read the session's current diff and run every reviewer again from the top",
     path: runPath(detail, "resubmit"),
     body: freshReviewParameters(detail.summary.recovery?.resubmit?.expectedSubmissionId),
     confirm: {
@@ -766,7 +767,7 @@ function choiceFor(detail: WorkflowRunDetail, move: RunNextMove, role: RecoveryC
   const confirmation = move.confirm;
   const freshResubmit = action === "resubmit" && confirmation?.captureEvidence;
   const nextRound = detail.summary.round + 1;
-  const label = freshResubmit ? `Start repair round ${nextRound} without image uploads` : move.label;
+  const label = freshResubmit && !detail.summary.recovery?.retryRefusal ? `Start repair round ${nextRound} without image uploads` : move.label;
   const base = {
     id: move.id,
     role,
@@ -801,7 +802,8 @@ function judgeSkipChoice(persona: string, role: RecoveryChoice["role"]): Recover
 }
 
 /**
- * The choices a blocked or spent run offers its owning session, or `null` when it offers none.
+ * The choices a blocked or spent run offers its owning session. A stale action with
+ * no affordable review returns instructions alone so MCP can explain the refusal.
  *
  * Built from the moves the dashboard draws (`runNextMove` and `captureAlternativeMove`).
  * The session's fresh resubmit wording describes running without the optional image uploads.
@@ -821,9 +823,13 @@ export function recoveryChoicesFor(detail: WorkflowRunDetail, inboxCards = false
     ...(primary ? [choiceFor(detail, primary, "primary")] : []),
     ...(alternative ? [choiceFor(detail, alternative, "alternative")] : []),
   ];
-  if (choices.length === 0) return null;
   const phase = detail.run.currentPhase;
   const round = detail.summary.round;
+  if (choices.length === 0) {
+    const instructions = detail.summary.recovery?.retryRefusal;
+    const runId = detail.run.id;
+    return instructions ? { runId, phase, round, key: recoveryKey(runId, phase, round), choices, ask: null, instructions } : null;
+  }
   const tag = recoveryOfferTag(detail);
   const key = `${recoveryKey(detail.run.id, phase, round)}:${choices.map((choice) => choice.id.replaceAll(/\s/g, "_")).join("+")}${tag ? `@${tag}` : ""}`;
   if (inboxCards) {
@@ -1079,7 +1085,7 @@ export function workflowAttentionMoves(detail: WorkflowRunDetail, facts: Workflo
         expectedInboxStopKey: stopKey, expectedInboxRevision: revision,
       } };
       moves.push({
-        id: "start-next-round", label: "Start next round", request: guarded, input: null, mode: "session", link: null,
+        id: "start-next-round", label: recovery?.retryRefusal ? "Resubmit" : "Start next round", request: guarded, input: null, mode: "session", link: null,
         nextRound: detail.summary.round + 1,
         explanation: "Captures current evidence and spends one repair round with the currently enabled stages.",
       });
@@ -1088,7 +1094,8 @@ export function workflowAttentionMoves(detail: WorkflowRunDetail, facts: Workflo
       request.parameters.expectedInboxRevision = revision;
     }
     const input = move.confirm?.captureEvidence ? "evidence-packet" : move.kind === "grant-rounds" ? "grant-count" : null;
-    add(move.id, move.kind === "run-again" ? "Run again" : move.label, request, input,
+    const label = nextRound && recovery?.retryRefusal ? "Attach evidence" : move.kind === "run-again" ? "Run again" : move.label;
+    add(move.id, label, request, input,
       input === "evidence-packet" ? "dashboard-only" : "session");
     const offered = moves.find((candidate) => candidate.id === move.id);
     if (offered) offered.explanation = move.tooltip;
@@ -1150,7 +1157,7 @@ export function workflowAttentionMoves(detail: WorkflowRunDetail, facts: Workflo
       for (const delivery of detail.deliveries) {
         const deliveryId = delivery.id;
         const target = sessionId && { expectedSessionId: sessionId, expectedNoteKey: noteKey };
-        if (phase === "delivery_refused" && delivery.state === "refused" && target) {
+        if (phase === "delivery_refused" && delivery.state === "refused" && !delivery.freshReviewCause && target) {
           add(`delivery:${deliveryId}:retry`, "Retry refused delivery", { action: "retry-delivery", deliveryId,
             parameters: { ...target, requestId: key(`retry-${deliveryId}-${delivery.updatedAt}`) } });
         }

@@ -337,6 +337,7 @@ import {
 } from "./store.ts";
 import { storableRunIntent, workflowJson } from "./store.ts";
 import {
+  REVIEW_REQUIRED,
   canGrantRepairBudget,
   infrastructureRecoveryAvailable,
   inspectorRecoveryCanRecheck,
@@ -3935,6 +3936,13 @@ export class WorkflowManager {
     return { ok: true, value: updated };
   }
 
+  /** A refusal is an audit event, never a receipt authorizing a stale recovery request. */
+  refuseStaleDeliveryRetry(runId: string, rejectedRequestId: string, message: string, now = Date.now()): WorkflowRuntimeRefusal {
+    this.store.appendEvent(runId, "delivery_retry_refused", { rejectedRequestId, reason: message, writeAttempted: false }, now);
+    this.publishRun(runId);
+    return { ok: false, reason: "invalid_delivery_state", message };
+  }
+
   retry(
     runId: string,
     input: RetryWorkflowRun,
@@ -3991,10 +3999,11 @@ export class WorkflowManager {
       }
       return { ok: true, value: { run: this.store.getRun(run.id) ?? run, submission } };
     }
-    // A refused action packet is sent again in place: nothing was typed, so one more send
-    // cannot deliver it twice, and no round is spent. See `recoverableRefusedSessionAction`.
-    const refused = this.store.recoverableRefusedSessionAction(run);
+    const refused = this.store.refusedSessionAction(run);
     if (refused && (!input.nodeAttemptId || input.nodeAttemptId === refused.attempt.id)) {
+      if (refused.delivery.freshReviewCause) {
+        return this.refusePacketRetry(refused.delivery, input.requestId, now);
+      }
       if (!this.redeliverRefusedSessionAction(run.id, refused.delivery.id, input.requestId, now)) {
         return {
           ok: false,
@@ -5438,6 +5447,12 @@ export class WorkflowManager {
     );
   }
 
+  private refusePacketRetry(delivery: WorkflowDelivery, requestId: string, now: number): WorkflowRuntimeRefusal {
+    const message = this.store.runSummary(delivery.runId)?.recovery?.retryRefusal
+      ?? "This packet cannot be sent again from here. Resubmit for a fresh review.";
+    return this.refuseStaleDeliveryRetry(delivery.runId, requestId, message, now);
+  }
+
   async retryDelivery(
     deliveryId: string,
     input: RetryWorkflowDelivery,
@@ -5470,6 +5485,7 @@ export class WorkflowManager {
         current: delivery,
       };
     }
+    if (delivery.freshReviewCause) return this.refusePacketRetry(delivery, input.requestId, now);
     // Refused before anything is recorded, so the same request can be retried after the restart.
     if (this.stopping) {
       return {
@@ -11027,7 +11043,7 @@ export class WorkflowManager {
       ? this.store.getAttempt(delivery.nodeAttemptId) : null;
     if (delivery.kind === "pull_request_draft_capture_repair" || delivery.kind === "pull_request_draft_preflight"
       || hasObsoletePublicationInstructions(delivery.payload, attempt?.sessionAction?.promptMarkdown)) {
-      return "Obsolete PR writing instructions. Start a fresh review.";
+      return REVIEW_REQUIRED.obsolete;
     }
     if (delivery.kind === "evidence_capture_repair") {
       const latest = this.store.latestSubmission(run.id);
@@ -11236,7 +11252,7 @@ export class WorkflowManager {
       const session = this.registry.getSession(delivery.sessionId);
       const checkout = session && binding && workflowCheckoutPath(binding, session);
       if (!snapshot || !checkout) {
-        initialBlock = "The reviewed checkout could not be verified. Submit a fresh review before publishing.";
+        initialBlock = REVIEW_REQUIRED.unverified;
       } else {
         const head = snapshot.headOid === undefined && snapshot.headSha
           ? await (this.options.resolveCommit ?? resolveCapturedCommit)(checkout, snapshot.headSha).catch(() => null)
@@ -11251,7 +11267,10 @@ export class WorkflowManager {
         if (!still || still.state !== delivery.state || this.stopping || this.store.currentRoundReattachment(delivery.runId)) return;
         initialBlock = this.deliveryBlock(still);
         if (!initialBlock && (!current || !head || current.headOid !== head || current.treeOid !== tree)) {
-          initialBlock = "The checkout changed after review. Submit a fresh review before publishing.";
+          // Keep the publication gate closed in both cases. A failed probe can recover
+          // on the same evidence, while a confirmed mismatch needs a new review.
+          initialBlock = !current ? "The checkout could not be read. Retry when it is available."
+            : !head || !tree ? REVIEW_REQUIRED.unverified : REVIEW_REQUIRED.checkoutChanged;
         }
       }
     }

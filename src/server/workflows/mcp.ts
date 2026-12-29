@@ -275,6 +275,11 @@ export function registerWorkflowMcpRoutes(
         action: cards ? request.action : undefined,
         stageLedger: workflowStageLedgerEnabled(),
       })) {
+        const refusal = found.detail.summary.recovery?.retryRefusal;
+        if (request.action === "retry" && refusal) {
+          manager.refuseStaleDeliveryRetry(request.runId, request.parameters.requestId, refusal);
+          return c.json({ error: refusal, code: "recovery_offer_stale" }, 409);
+        }
         return c.json({ error: "Already handled: the run no longer offers this move. Read it again with get_workflow_run.",
           code: "recovery_offer_stale" }, 409);
       }

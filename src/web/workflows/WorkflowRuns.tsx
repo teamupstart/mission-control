@@ -2180,9 +2180,9 @@ function DeliveriesPane({
                   {alarming && (
                     <tr className="wf-run-ledger-alert">
                       <td colSpan={7}>
-                        <p className="wf-run-sentence">{view.sentence}</p>
-                        <ErrorLine raw={delivery.error} />
-                        {delivery.state === "refused" && (
+                        <p className="wf-run-sentence">{delivery.freshReviewCause ?? view.sentence}</p>
+                        {!delivery.freshReviewCause && <ErrorLine raw={delivery.error} />}
+                        {delivery.state === "refused" && !delivery.freshReviewCause && (
                           <Tooltip label={sessionBound
                             ? "Retry this packet after a positive delivery refusal"
                             : "The bound session is gone, so there is nowhere to send this packet"}>
@@ -4167,7 +4167,7 @@ export function WorkflowRunView({
           {judgeRepairBlock && <p className="wf-run-why">
             {judgeRepairBlock.persona} reached its limit of {judgeRepairBlock.maxRounds} repair {judgeRepairBlock.maxRounds === 1 ? "round" : "rounds"}.
           </p>}
-          {!judgeRepairBlock && noMoveReason && (
+          {!judgeRepairBlock && !detail.summary.recovery?.retryRefusal && noMoveReason && (
             <p className="wf-run-why">
               <b>{noMoveReason.cause}</b> {noMoveReason.consequence}
             </p>
@@ -5690,7 +5690,7 @@ export function WorkflowRuns({
                       "blocked"`, and `blockedPhaseClause` rather than a second lookup, so
                       this row and the Review drawer's cannot disagree about one field. */}
                   {runIsParked(run) && (
-                    <span className="wf-run-row-why">{run.captureRestartRefusal ?? blockedPhaseClause(run.phase)}</span>
+                    <span className="wf-run-row-why">{run.recovery?.retryRefusal ?? run.captureRestartRefusal ?? blockedPhaseClause(run.phase)}</span>
                   )}
                   <span className="wf-run-row-session">{run.noteKey}</span>
                   {run.repoRoot && (

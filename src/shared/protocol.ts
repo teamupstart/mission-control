@@ -78,6 +78,7 @@ import { RASTER_IMAGE_MIME_TYPES } from "./images.ts";
 import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
 import type { StallKind } from "./stall.ts";
 import { isWorkflowItemId, isWorkflowSnoozeId } from "./inbox/workflow-keys.ts";
+import { isSystemAlertSnoozeId } from "./system-notifications.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { DEFAULT_INBOX_WRITTEN_DETAIL, INBOX_WRITTEN_DETAILS, type InboxWrittenDetail } from "./inbox/written-detail.ts";
 import { DEFAULT_INBOX_AUTOMATIC_SUMMARIES } from "./inbox/automatic-summaries-types.ts";
@@ -2097,7 +2098,8 @@ export const ATTENTION_SNOOZE_RULES = [
   "workflow-unstarted",
   "workflow-run",
   "worktree-cleanup",
-] as const satisfies readonly (StallKind | "workflow-run" | "worktree-cleanup")[];
+  "system-alert",
+] as const satisfies readonly (StallKind | "workflow-run" | "worktree-cleanup" | "system-alert")[];
 /** The rule a reminder hides. */
 export type AttentionSnoozeRule = (typeof ATTENTION_SNOOZE_RULES)[number];
 // Every rule a stall can fire under can be snoozed: a kind missing here fails to compile.
@@ -2115,6 +2117,31 @@ export interface AttentionSnooze {
   snoozedAt: number;
 }
 
+const isStuckSnoozeId = (itemId: string): boolean =>
+  /^stuck:./.test(itemId) && itemId.length <= ATTENTION_DISMISSAL_LIMITS.itemIdLength;
+
+/**
+ * Single per-rule definition for attention snoozes: item-id matcher for `/api/attention/snoozes`
+ * (`null` when a rule uses a dedicated route, such as `worktree-cleanup`) and whether the rule
+ * represents a Stuck session reminder.
+ */
+export const ATTENTION_SNOOZE_RULE_SPECS: Record<
+  AttentionSnoozeRule,
+  {
+    readonly matchesItemId: ((itemId: string) => boolean) | null;
+    readonly isStuck: boolean;
+  }
+> = {
+  escalated: { matchesItemId: isStuckSnoozeId, isStuck: true },
+  "silent-working": { matchesItemId: isStuckSnoozeId, isStuck: true },
+  "unfinished-work": { matchesItemId: isStuckSnoozeId, isStuck: true },
+  "workflow-parked": { matchesItemId: isStuckSnoozeId, isStuck: true },
+  "workflow-unstarted": { matchesItemId: isStuckSnoozeId, isStuck: true },
+  "workflow-run": { matchesItemId: isWorkflowSnoozeId, isStuck: false },
+  "worktree-cleanup": { matchesItemId: null, isStuck: false },
+  "system-alert": { matchesItemId: isSystemAlertSnoozeId, isStuck: false },
+};
+
 /**
  * Remind me later on an Inbox row (`POST /api/attention/snoozes`). The daemon computes `until` from
  * its own clock and the chosen preset, so no browser clock is ever stored. A newer snooze of the
@@ -2127,9 +2154,7 @@ export const SnoozeAttentionItemSchema = z
     delay: z.enum(REVIEW_SNOOZE_DELAY_IDS),
   })
   .strict()
-  .refine(row => row.rule === "workflow-run"
-    ? isWorkflowSnoozeId(row.itemId)
-    : row.rule !== "worktree-cleanup" && /^stuck:./.test(row.itemId) && row.itemId.length <= ATTENTION_DISMISSAL_LIMITS.itemIdLength);
+  .refine((row) => ATTENTION_SNOOZE_RULE_SPECS[row.rule].matchesItemId?.(row.itemId) ?? false);
 export type SnoozeAttentionItem = z.infer<typeof SnoozeAttentionItemSchema>;
 
 /**
@@ -7569,6 +7594,12 @@ export const SessionActionSnapshotSchema = z.object({
  */
 const CommitOidSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
 
+export const OpeningChangesSchema = z.object({
+  reviewedCommitOid: CommitOidSchema,
+  openingTreeOid: CommitOidSchema,
+  mainMerge: z.object({ changedFiles: z.int().nonnegative(), conflicts: z.int().nonnegative() }).optional(),
+});
+
 /**
  * What an adapter may require of a continuation capture, as a CLOSED discriminated union.
  *
@@ -7596,6 +7627,7 @@ export const SessionActionContinuationExpectationSchema = z.discriminatedUnion("
     acceptedContentTreeOid: CommitOidSchema.nullable().optional().default(null),
     mergedContentTreeOid: CommitOidSchema.nullable().optional(),
     verifiedBaseSha: CommitOidSchema.nullable().optional(),
+    openingChanges: OpeningChangesSchema.optional(),
     unreviewedHeadOid: CommitOidSchema.optional(),
     observedAt: z.number().int(),
   }),
@@ -9011,6 +9043,7 @@ export const WorkflowInspectorGateStateSchema = z.object({
     reviewedHeadSha: z.string().min(1).max(100).nullable(),
     reviewedTreeOid: z.string().min(1).max(100),
     initialPushHeadSha: z.string().min(1).max(100),
+    openingChanges: OpeningChangesSchema.optional(),
     publishedTreeOid: z.string().min(1).max(100),
     verifiedHeadSha: z.string().min(1).max(100),
     verifiedBaseRef: z.string().min(1).max(500).nullable(),

@@ -225,6 +225,10 @@ boundary as task creation and editing. They read saved task configuration and du
 request references, including completed tasks. They do not expose session transcripts or
 private session state and do not require the session-control grant below.
 
+The `cost_report` tool (`POST /mcp/cost/report`) needs the daemon token and no session identity, and
+it changes nothing. Any session can read cost for every repository, with links to pull requests. It
+never returns titles, conversation text, or the ids of tasks and sessions.
+
 Task cancellation (`cancel_task`, `POST /mcp/tasks/cancel`) uses the same daemon-token boundary
 as task creation, dispatch and deletion, without a **Control other sessions** grant. See
 [task cancellation](tasks-and-scheduling.md) for cleanup and assigned-session behavior.

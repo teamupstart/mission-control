@@ -2730,7 +2730,7 @@ export type ManualWorktreeRequestView =
 
 export interface Task {
   /** Null or absent on historical tasks means a Git checkout. */
-  workspaceKind?: "resident-workspace" | null;
+  workspaceKind?: "resident-workspace" | "remediation-workspace" | null;
   id: string;
   /**
    * The work unit this task belongs to, `wu_<ULID>` (`isWorkUnitId`, @shared/work-unit.ts), or
@@ -4566,6 +4566,12 @@ export type ServerEvent =
       worktreeCleanupSequence?: number;
       worktreeCleanupAttention?: import("./worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState;
       /**
+       * Open Mission Control system alerts while `system-notifications` is on, bounded by
+       * `MAX_OPEN_SYSTEM_NOTIFICATIONS` (100). Omitted when the preview flag is off or on older
+       * daemons.
+       */
+      systemNotifications?: import("./system-notifications.ts").SystemNotification[];
+      /**
        * The latest committed restore marker, or null when this daemon has restored nothing.
        * Bounded to the same three public scalars as the incremental event. A fresh browser
        * baselines it; a reconnect compares it with the marker seen before the stream gap.
@@ -4605,6 +4611,17 @@ export type ServerEvent =
   | { type: "inbox_reply_summary_remove"; groupKey: string; generation: number; reason?: import("./inbox/automatic-summaries-types.ts").InboxSummaryFallbackReason }
   /** Clear all derived Inbox Reply summaries (e.g. opt-out, flag rollback, or generation reset). */
   | { type: "inbox_reply_summaries_clear"; generation: number }
+  /**
+   * An open Mission Control system alert was raised, updated, or its linked remediation session
+   * changed while `system-notifications` is on. Deliberately absent from `LINE_INPUT_EVENTS`
+   * (the Line folds fleet execution, not daemon health alerts).
+   */
+  | { type: "system_notification_upsert"; notification: import("./system-notifications.ts").SystemNotification }
+  /**
+   * A system alert left the open set (resolved, acknowledged, or `system-notifications` turned
+   * off). Deliberately absent from `LINE_INPUT_EVENTS`.
+   */
+  | { type: "system_notification_remove"; id: string }
   | { type: "task_upsert"; task: Task; source?: "automatic_cleanup_summary" }
   | { type: "task_remove"; id: string }
   /**
@@ -5030,6 +5047,8 @@ export interface TranscriptMessage {
    * so it reads unlabelled; readers that count the operator's own words must skip it.
    */
   originUnresolved?: true;
+  /** A harness-generated continuation summary carried on the user channel. */
+  compactionSummary?: true;
   /**
    * True when the agent recorded this user turn as a message it took into a turn already
    * running (Claude Code's `queued_command` attachment), rather than as a turn of its own.
@@ -5127,8 +5146,8 @@ export type DeliveredTurnOrigin = Exclude<TurnOrigin, "remote">;
  * (Goal, Foreman, workflows, retros, the dashboard's "Yours") applies, so a new operator channel
  * is added here rather than at each reader.
  */
-export function operatorTurn(message: Pick<TranscriptMessage, "role" | "origin" | "originUnresolved">): boolean {
-  return message.role === "user" && operatorOrigin(message.origin) && !message.originUnresolved;
+export function operatorTurn(message: Pick<TranscriptMessage, "role" | "origin" | "originUnresolved" | "compactionSummary">): boolean {
+  return message.role === "user" && operatorOrigin(message.origin) && !message.originUnresolved && !message.compactionSummary;
 }
 
 /**

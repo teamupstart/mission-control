@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44963 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44995 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1469,6 +1469,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`setup-tours\`|Guided tours in Setup|default-on|Move Help & tours from the Settings sidebar to an illustrated Guided tours tab in Setup.|
 |\`shaper-sign-in\`|Shaper sign-in|preview|Sign a remote shaper in to an OAuth-protected server from Settings > Task shaping.|
 |\`storage-ledger\`|Storage usage ledger|default-on|Restore the last known storage usage and full-check schedule after restarting.|
+|\`system-notifications\`|System alerts|preview|Daemon errors.|
 |\`task-shaping\`|Task shaping|preview|Call registered shapers at dispatch and add the context they return to a worker's first prompt. Register and dry-run them in Settings > Task shaping.|
 |\`task-source-sync-review\`|Task source sync review|preview|Resolve reviews in bulk.|
 |\`trusted-folders\`|Trusted folders|default-on|Trust a whole folder such as ~/code: every repository inside it, at any depth, gets Foreman, Workflows and GitHub Inspector. Never YOLO merges.|
@@ -1495,7 +1496,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`workflow-persona-model-fallback\`|Workflow Persona model fallback|default-on|Continue a Persona review on Codex when Claude reaches its account usage limit.|
 |\`workflow-session-recovery\`|Workflow recovery from sessions|default-on|When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.|
 |\`worktree-cleanup-recovery\`|Worktree cleanup recovery|preview|Save or delete completed checkouts from Inbox, dismiss cases, and reopen them in Worktrees.|
-|\`worktree-evidence-cleanup\`|Worktree evidence cleanup|preview|Delete rebuildable ignored entries on disposable Git worktree removal.|
+|\`worktree-evidence-cleanup\`|Worktree evidence cleanup|preview|Delete rebuildable ignored entries on removal and expire retained ignored evidence in automatic cleanup.|
 |\`worktrees-split-view\`|Simpler Worktrees settings|preview|Tabs, search and plain-language actions in Settings > Worktrees.|
 
 ## How do I: recipes
@@ -1909,4 +1910,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "aef946df1f6bd0706c4018d2f661b7e8e96426c2d70ba3286bb06612567942a1";
+export const COPILOT_DIGEST_HASH = "dd6097f07b63abe6fe7a096f0d26c9e9eed8bb0f1ba10603ecb119eb053b7157";

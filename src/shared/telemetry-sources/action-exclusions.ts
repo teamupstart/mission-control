@@ -5,6 +5,7 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/mcp/pull-request-writing", "Scoped writing lookup and optional workflow adoption verification. Writing stays private."],
   ["POST", "/mcp/workflow-library", "actions recorded per operation by WORKFLOW_LIBRARY_ACTIONS: one route carries every workflow_library read and write, so each write records its own workflow.*, persona.* or library.action_* action and reads record none."],
   ["POST", "/mcp/questions/list", "Read-only outstanding-question query for the calling session."],
+  ["POST", "/mcp/cost/report", "Read-only cost query (cost_report), answered from the same summary as the dashboard; changes nothing."],
   ["POST", "/mcp/tasks/list", "Read-only saved-task query with filters and pagination; no task is launched, modified or reordered."],
   ["POST", "/mcp/tasks/get", "Read-only saved-task configuration query; no task is launched, modified or reordered."],
   ["POST", "/mcp/work-streams/create", "Work stream catalogue creation shares the dashboard stream manager and does not create or modify tasks."],

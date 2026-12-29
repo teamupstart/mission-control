@@ -271,6 +271,14 @@ export const REPORT_BRIEFS_FLAG_ID = "report-briefs" as const;
  */
 export const REPLY_BRIEFS_FLAG_ID = "reply-briefs" as const;
 
+/**
+ * The one owner of the System alerts preview's id. While on, daemon subsystems can surface
+ * actionable system alerts in the Attention Inbox with acknowledge, snooze, retry, and repo-less
+ * troubleshooting chat actions. Off, alerts still persist quietly so enabling the flag reveals
+ * any active unresolved problems immediately.
+ */
+export const SYSTEM_NOTIFICATIONS_FLAG_ID = "system-notifications" as const;
+
 export const FEATURE_FLAGS = [
   {
     id: TASK_SOURCE_SYNC_REVIEW_FLAG_ID,
@@ -511,7 +519,7 @@ export const FEATURE_FLAGS = [
   {
     id: WORKTREE_EVIDENCE_CLEANUP_FLAG_ID,
     label: "Worktree evidence cleanup",
-    description: "Delete rebuildable ignored entries on disposable Git worktree removal and expire retained ignored-evidence copies in automatic worktree cleanup.",
+    description: "Delete rebuildable ignored entries on removal and expire retained ignored evidence in automatic cleanup.",
     stage: "preview",
     sessionSetting: "Only the operator can enable automatic cleanup of removed worktree ignored files and storage breakdowns.",
     keywords: ["storage", "everything else", "worktree", "ignored", "evidence", "cleanup", "node_modules"],
@@ -918,6 +926,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Operator only: it changes what new sessions are asked to send with a reply.",
     keywords: ["inbox", "reply", "replies", "brief", "summary", "caveats", "references", "conversation", "voice"],
+  },
+  {
+    id: SYSTEM_NOTIFICATIONS_FLAG_ID,
+    label: "System alerts",
+    description: "Daemon errors.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable or disable system alerts in Inbox.",
+    keywords: ["system", "alerts", "notifications", "inbox", "daemon", "errors"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

@@ -99,6 +99,7 @@ import { recheckManagedResumes } from "./harness/resume.ts";
 import { resolveEvaluatorExecution } from "./ensembles/reviews/execution.ts";
 import { ReviewManager } from "./reviews.ts";
 import { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } from "./tasks.ts";
+import { SystemNotificationService } from "./system-notifications/index.ts";
 import { QueueManager } from "./queue.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
@@ -1365,6 +1366,15 @@ const managedReturns = new ManagedReturnCoordinator({
 });
 managedReturns.start(Number(envVar("RECOVERY_POLL_MS")) || 30_000);
 
+// Generic daemon system alerts: persists open/acknowledged/resolved rows in SQLite, links
+// repo-less remediation chats, and publishes SSE updates while `system-notifications` is on.
+// Startup pruning and early-boot handoff ingestion run once this process wins the port below.
+const systemNotifications = new SystemNotificationService({
+  registry,
+  tasks,
+});
+registry.setSystemNotificationsReader(() => systemNotifications.listOpen());
+
 const app = buildApp({
   recovery,
   managedReturns,
@@ -1373,6 +1383,7 @@ const app = buildApp({
   reviews,
   tasks,
   workStreams,
+  systemNotifications,
   queues,
   away,
   personas,
@@ -1532,6 +1543,12 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
   // Startup recovery changes durable rows, so it starts only after this process wins the
   // loopback port and is therefore the daemon's sole SQLite writer.
   pendingTurns.start();
+  try {
+    systemNotifications.pruneOldResolved();
+    systemNotifications.ingestBootHandoff();
+  } catch (error) {
+    console.warn("[system-notifications] startup maintenance failed:", error);
+  }
   // After the outbox: a delivery it confirms settles the prompt row it was queued as.
   afterWorkSkills.start();
   stopSettingsBackups = startSettingsBackupLoop(settingsBackups);
@@ -1796,6 +1813,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   pendingTurns.stop();
   fileCommentWalkthrough.stop();
   reports.stop();
+  systemNotifications.stop();
   inboxSummaries.stop();
   replies.stop();
   // Before the drivers drain: a stopped SDK child cannot answer the interrupt its driver's

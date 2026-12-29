@@ -32,6 +32,7 @@ const {
   "POST /api/task-sources/:id/sync/resolve": bulkSyncResolve,
   "POST /mcp/work-streams/create": createWorkStream,
   "POST /mcp/work-streams/move-tasks": moveTasksToWorkStream,
+  "POST /mcp/cost/report": costReport,
   ...oracle
 } = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
 
@@ -91,6 +92,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   assert.equal(bulkSyncResolve, '404 {"error":"This feature is disabled.","feature":"task-source-sync-review"}');
   assert.equal(createWorkStream, '401 {"error":"unauthorized"}');
   assert.equal(moveTasksToWorkStream, '401 {"error":"unauthorized"}');
+  assert.equal(costReport, '401 {"error":"unauthorized"}');
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
   assert.equal(pauseCheck, voiceDisabled, "POST /voice/listener/endpoint");
@@ -321,10 +323,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Work streams Phase 3 adds POST /mcp/work-streams/list, which answers 401 without the MCP token.
   // The cost dashboard adds GET /api/cost/overview, /spending, /breakdown, /prs, /status and /dashboard,
   // and PUT /api/cost/dashboard, which answer 404 with `cost-dashboard` off.
+  // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry},
+  // which answer 404 with `system-notifications` off, and `system-alert` joins ATTENTION_SNOOZE_RULES.
   // Worktree ignored-evidence cleanup Phase 3 adds GET /api/worktrees/automatic-cleanup/ignored-evidence
   // (404 with `worktree-evidence-cleanup` off) and POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence
   // (403 without a trusted loopback JSON request, then 404 with `worktree-evidence-cleanup` off).
-  assert.equal(others.length, 659);
+  assert.equal(others.length, 662);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -391,11 +395,13 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // lists in its 400 body (no new route).
   // The cost dashboard's seven routes answer 404 with their preview off, and resizing the
   // session rail adds `sessionRailWidth: null` to GET /api/ui/config.
+  // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry}
+  // (404 with `system-notifications` off) and adds `system-alert` to POST /api/attention/snoozes' rules.
   // Worktree ignored-evidence cleanup Phase 3 adds GET /api/worktrees/automatic-cleanup/ignored-evidence
   // (404 with `worktree-evidence-cleanup` off) and POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence
   // (403 without a trusted loopback JSON request).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "24513f8910ea9f42983ee72aeac78d1a3ef36ded3d1ea5c7b4393659442dc1e2");
+    "c66437b45060e880ad176339cc16a0b3424ac398f7c5a67719f7748ab4b35b53");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -3211,7 +3211,7 @@ export function runTriageSteps(summary: WorkflowRunSummary): RunTriageStep[] {
  */
 export function runTriageSentence(summary: WorkflowRunSummary): string {
   const parts = [runStatusLabel(summary.status)];
-  if (runIsParked(summary)) parts.push(blockedPhaseClause(summary.phase));
+  if (runIsParked(summary)) parts.push(summary.captureRestartRefusal ?? blockedPhaseClause(summary.phase));
   const running = summary.activePersonaNames;
   if (running.length > 0) parts.push(`${running.join(", ")} running`);
   const uncertain = summary.uncertainDeliveryCount ?? 0;

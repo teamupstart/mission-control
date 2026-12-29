@@ -182,19 +182,14 @@ test("post-PR repairs reuse the completed workflow and superseded PR-closed runs
   expect(afterRepair).toMatchObject({ runId: accepted.runId, state: "already_claimed" });
 
   // Seed a legacy follow-on automatic run stranded in blocked/inspector_pr_closed (Round 2)
-  // after PR #2739 merged, to verify no Workflow inbox card appears for it and recheck settles it.
+  // while the PR fixture still reads OPEN to the PR poller, and publish it into the live
+  // Registry BEFORE flipping the PR fixture to MERGED so the 800 ms PR poll cannot settle the
+  // task before the stranded run is visible in memory.
   const completedDetail = await detail(accepted.runId);
   const strandedRunId = randomUUID();
   const strandedSubId = randomUUID();
   const now = Date.now();
   const mergedAt = new Date().toISOString();
-  writeGhPullRequests(daemon.home, [{
-    ...pr,
-    headRefOid: repairHead,
-    headTreeOid: git("rev-parse", "HEAD^{tree}"),
-    state: "MERGED",
-    mergedAt,
-  }]);
   withDaemonDb(daemon, db => {
     db.prepare(`UPDATE inspector_prs SET state = 'closed', observed_state = 'MERGED',
       observed_head_sha = ?, observed_at = ?, merged_at = ? WHERE key = ?`).run(repairHead, now, Date.parse(mergedAt), key);
@@ -234,19 +229,31 @@ test("post-PR repairs reuse the completed workflow and superseded PR-closed runs
     ).run(strandedSubId, strandedRunId, `foreman:${completedDetail.run.bindingId}:prompted:stranded-round-2`, now - 15_000, now - 10_000, now - 10_000);
   });
 
-  // Publish the SQL-seeded stranded run through the live manager. Even while a local hold (persona
-  // directive) is active on the superseded run, the Workflow Inbox card must remain suppressed.
+  // Publish the SQL-seeded stranded run through the live manager while the PR poller still sees
+  // OPEN. Even while a local hold (persona directive) is active on the superseded run, the
+  // Workflow Inbox card must remain suppressed and the run must stay blocked.
   await api(`/api/workflow-runs/${strandedRunId}/set-persona-directive`, {
     nodeId: "review",
     requestId: "publish-stranded-run",
     feedback: "publish seeded run for inbox check",
   });
   await expect.poll(async () => (await detail(strandedRunId)).summary.attention ?? null).toBe(null);
+  expect((await detail(strandedRunId)).run.status).toBe("blocked");
   await api(`/api/workflow-runs/${strandedRunId}/remove-persona-directive`, {
     nodeId: "review",
     requestId: "clear-publish-stranded-run",
   });
   await expect.poll(async () => (await detail(strandedRunId)).summary.attention ?? null).toBe(null);
+  expect((await detail(strandedRunId)).run.status).toBe("blocked");
+
+  // Only after the stranded run is published in memory do we flip the PR fixture to MERGED.
+  writeGhPullRequests(daemon.home, [{
+    ...pr,
+    headRefOid: repairHead,
+    headTreeOid: git("rev-parse", "HEAD^{tree}"),
+    state: "MERGED",
+    mergedAt,
+  }]);
 
   await dashboard.goto(`${daemon.baseURL}/#/fleet`);
   await expect(dashboard.getByRole("button", { name: /^Inbox, 0 to answer/ })).toBeVisible();

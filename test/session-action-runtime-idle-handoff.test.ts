@@ -526,18 +526,18 @@ for (const [index, scenario] of postPrScenarios.entries()) {
       h.head.sha = "published";
       h.runActionTurn();
       const url = `https://github.com/owner/repo/pull/${number}`;
-      const observe = (checks: "pending" | "passing" | "failing" | null, merged = false) => {
+      const observe = (checks: "pending" | "passing" | "failing" | null) => {
         const episode = h.registry.recordedWorkEpisodeForSession(h.sessionId)!;
         h.registry.reconcilePrs(new Map([[h.sessionId, {
           url,
           number,
-          state: merged ? "merged" : "open",
+          state: "open",
           branch: "feature",
           checks,
           episodeId: episode.episodeId,
           agentSessionId: episode.agentSessionId,
           createdAt: episode.startedAt,
-          mergedAt: merged ? Date.now() : null,
+          mergedAt: null,
           headSha: h.full(h.head.sha),
           worktreeHeadSha: h.full(h.head.sha),
         }]]), new Set());
@@ -576,6 +576,18 @@ for (const [index, scenario] of postPrScenarios.entries()) {
       assert.equal(verifications(), 0);
       assert.equal(claims.length, 0);
 
+      if (scenario === "unchanged pending and passing CI") {
+        observe("passing");
+        const passing = h.registry.getSession(h.sessionId)!;
+        assert.equal(
+          await processPromptedWrapup(client, cfg, passing, [passing], h.registry.getQueue(h.sessionId), new Set()),
+          false,
+          "Foreman still skips verification when CI transitions from pending to passing",
+        );
+        assert.equal(verifications(), 0);
+        assert.equal(claims.length, 0);
+      }
+
       // Direct completion claim also attaches to Run 1 as already_claimed without starting a duplicate run.
       const cycle = h.registry.getSession(h.sessionId)!.workCycle!;
       const intent = resolvedSessionIntent(h.registry.getGoal(h.sessionId))!;
@@ -612,10 +624,20 @@ test("superseded PR-closed recovery preserves every safety hold before cancellin
   const { reobserveInspectorPr } = await import("../src/server/inspector/worker.ts");
   const number = 1991;
   const githubRecordPath = join(home, "superseded-holds-pr-record.json");
+  const threadPagesPath = join(home, "superseded-holds-thread-pages.json");
   const fakeGh = join(home, "superseded-holds-gh");
   const previousGh = process.env.MISSION_GH_BIN;
+  writeFileSync(threadPagesPath, JSON.stringify({}));
   writeFileSync(fakeGh, `#!${process.execPath}
 if (!process.argv.includes("graphql") || !process.argv.includes("number=${number}")) process.exit(2);
+const afterArg = process.argv.find(a => a.startsWith("after="));
+if (afterArg) {
+  const pages = JSON.parse(require("node:fs").readFileSync(${JSON.stringify(threadPagesPath)}, "utf8"));
+  const page = pages[afterArg.slice(6)];
+  if (!page) process.exit(1);
+  process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: page } } } }));
+  process.exit(0);
+}
 const pullRequest = JSON.parse(require("node:fs").readFileSync(${JSON.stringify(githubRecordPath)}, "utf8"));
 process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
 `);
@@ -774,17 +796,21 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
         }],
       },
     };
-    for (const [hold, review] of [
-      ["changes requested", { reviewDecision: "CHANGES_REQUESTED" }],
-      ["unresolved GitHub review thread", { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [thread] } }],
-      ["paginated GitHub review threads", { reviewThreads: { pageInfo: { hasNextPage: true, endCursor: "cursor-1" }, nodes: [] } }],
+    for (const [hold, review, pages] of [
+      ["changes requested", { reviewDecision: "CHANGES_REQUESTED" }, {}],
+      ["unresolved GitHub review thread", { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [thread] } }, {}],
+      ["paginated GitHub review threads with failed page-2 read", { reviewThreads: { pageInfo: { hasNextPage: true, endCursor: "cursor-1" }, nodes: [] } }, {}],
+      ["paginated GitHub review threads with unresolved thread on page 2", { reviewThreads: { pageInfo: { hasNextPage: true, endCursor: "cursor-1" }, nodes: [] } }, { "cursor-1": { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [thread] } }],
+      ["paginated GitHub review threads with repeating cursor", { reviewThreads: { pageInfo: { hasNextPage: true, endCursor: "cursor-1" }, nodes: [] } }, { "cursor-1": { pageInfo: { hasNextPage: true, endCursor: "cursor-1" }, nodes: [] } }],
     ] as const) {
       await t.test(`holds the superseded run and merged task with ${hold}`, async () => {
+        writeFileSync(threadPagesPath, JSON.stringify(pages));
         writeFileSync(githubRecordPath, JSON.stringify({ ...githubRecord, ...review }));
         await recheck(`hold-${hold}`);
         assertHeld(hold);
       });
     }
+    writeFileSync(threadPagesPath, JSON.stringify({}));
     writeFileSync(githubRecordPath, JSON.stringify(githubRecord));
 
     await t.test("holds the superseded run and merged task with an open Inspector finding", async () => {
@@ -918,7 +944,15 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
       assert.equal(h.registry.getSession(h.sessionId)?.snoozedPlanForms, 0);
     });
 
-    await t.test("cancels once on concurrent unheld checks and settles the merged task", async () => {
+    await t.test("cancels once on concurrent unheld checks even across paginated all-resolved review threads and settles the merged task", async () => {
+      const resolvedThread = { ...thread, id: "resolved-page-2-thread", isResolved: true };
+      writeFileSync(threadPagesPath, JSON.stringify({
+        "cursor-1": { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [resolvedThread] },
+      }));
+      writeFileSync(githubRecordPath, JSON.stringify({
+        ...githubRecord,
+        reviewThreads: { pageInfo: { hasNextPage: true, endCursor: "cursor-1" }, nodes: [{ ...thread, id: "resolved-page-1-thread", isResolved: true }] },
+      }));
       await Promise.all([recheck("supersede-a"), recheck("supersede-b")]);
       const settled = h.store.getRun(strandedId);
       assert.equal(settled?.status, "cancelled");

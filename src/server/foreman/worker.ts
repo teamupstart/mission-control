@@ -2650,6 +2650,12 @@ function promptedRegisteredEvidence(
  * entry on `task.repoPrs` already has an open or merged PR and a completed run, leaving
  * partially published multi-repo tasks to the daemon's per-binding claim latch.
  */
+function prKeyFromUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/.exec(url);
+  return match ? `${match[1]}/${match[2]}#${match[3]}`.toLowerCase() : null;
+}
+
 export async function completedWorkflowPrFor(
   client: Pick<ForemanClient, "workflowRuns">,
   session: Session,
@@ -2664,13 +2670,17 @@ export async function completedWorkflowPrFor(
   if (typeof client.workflowRuns !== "function") return false;
   const runs = await client.workflowRuns(noteKeyOf(session)).catch(() => null);
   if (!runs || activeWorkflowOwnsSession(runs)) return false;
-  const completed = runs.filter((run) => run.status === "completed" && run.bindingState === "active");
+  const completed = runs.filter((run) => run.status === "completed" && run.bindingState === "active" && Boolean(run.publishedPrKey));
   if (completed.length === 0) return false;
+  const matchesPr = (run: (typeof completed)[number], prUrl: string | null | undefined): boolean => {
+    const expectedKey = prKeyFromUrl(prUrl);
+    return Boolean(expectedKey && run.publishedPrKey?.toLowerCase() === expectedKey);
+  };
   if (repoPrs.length === 0) {
-    return completed.some((run) => !run.repoRoot || run.repoRoot === session.repoRoot);
+    return completed.some((run) => (!run.repoRoot || run.repoRoot === session.repoRoot) && matchesPr(run, session.prUrl));
   }
   return repoPrs.every((entry) => completed.some((run) =>
-    (run.repoRoot ?? session.repoRoot) === entry.repoRoot));
+    (run.repoRoot ?? session.repoRoot) === entry.repoRoot && matchesPr(run, entry.prUrl)));
 }
 
 async function refreshPromptedCandidate(

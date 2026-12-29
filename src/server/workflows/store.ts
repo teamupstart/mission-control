@@ -304,6 +304,29 @@ const completedPublicationAction = `action.submission_id = child.parent_submissi
     AND json_extract(action.output_json, '$.continuationSubmissionId') = child.id END`;
 const newestPublicationFirst = "ORDER BY child.round DESC, child.segment DESC LIMIT 1";
 
+/** Durable pull request key (`owner/repo#number`) created or pinned by a workflow run. */
+const runPublishedPrKeySql = (alias: string) => `COALESCE(
+  CASE WHEN json_valid(${alias}.gate_state_json)
+    THEN NULLIF(json_extract(${alias}.gate_state_json, '$.prKey'), '') END,
+  NULLIF(${alias}.inspector_pr_key, ''),
+  (SELECT NULLIF(json_extract(action.output_json, '$.expectation.pullRequestKey'), '')
+     FROM workflow_submissions child
+     JOIN workflow_node_attempts action ON action.id = child.continuation_node_attempt_id
+    WHERE child.run_id = ${alias}.id AND ${completedPublicationAction}
+    ${newestPublicationFirst})
+)`;
+
+/** Durable pull request URL created or pinned by a workflow run. */
+const runPublishedPrUrlSql = (alias: string) => `COALESCE(
+  CASE WHEN json_valid(${alias}.gate_state_json)
+    THEN NULLIF(json_extract(${alias}.gate_state_json, '$.prUrl'), '') END,
+  (SELECT NULLIF(json_extract(action.output_json, '$.expectation.pullRequestUrl'), '')
+     FROM workflow_submissions child
+     JOIN workflow_node_attempts action ON action.id = child.continuation_node_attempt_id
+    WHERE child.run_id = ${alias}.id AND ${completedPublicationAction}
+    ${newestPublicationFirst})
+)`;
+
 // The initial handoff spans End and the following generation. A CI follow-up is
 // valid for its single armed generation. This window controls CI attribution and
 // retention, never whether a retained publication can prove unchanged work.
@@ -502,6 +525,8 @@ const WORKFLOW_RUN_SUMMARY_SELECT = `
          COALESCE(NULLIF(b.repo_root, ''), b.session_repo_root) AS run_repo_root,
          (SELECT MAX(a.sequence) FROM workflow_run_intent_adoptions a WHERE a.run_id = r.id)
            AS intent_adoption_sequence,
+         CASE WHEN r.status = 'completed' THEN ${runPublishedPrKeySql("r")} ELSE NULL END
+           AS published_pr_key,
          d.id AS workflow_id, d.name AS workflow_name, v.version AS workflow_version,
          ${currentRoundSql("r.id")} AS current_round,
          ls.id AS latest_submission_id,
@@ -6440,19 +6465,38 @@ export class WorkflowStore {
     bindingId: string,
     options?: { excludeRunId?: string; prKey?: string },
   ): { run: WorkflowRun; prKey: string; prUrl: string | null } | null {
-    const rows = (options?.excludeRunId
-      ? this.db.prepare(
-          `SELECT * FROM workflow_runs
-            WHERE binding_id = ? AND status = 'completed' AND id <> ?
-            ORDER BY COALESCE(completed_at, started_at) DESC, started_at DESC, id DESC`,
-        ).all(bindingId, options.excludeRunId)
-      : this.db.prepare(
-          `SELECT * FROM workflow_runs
-            WHERE binding_id = ? AND status = 'completed'
-            ORDER BY COALESCE(completed_at, started_at) DESC, started_at DESC, id DESC`,
-        ).all(bindingId)) as unknown[];
+    const excludeRunId = options?.excludeRunId ?? null;
     const expectedKey = options?.prKey?.toLowerCase() ?? null;
+    const rows = this.db.prepare(
+      `SELECT r.*,
+              ${runPublishedPrKeySql("r")} AS resolved_pr_key,
+              ${runPublishedPrUrlSql("r")} AS resolved_pr_url
+         FROM workflow_runs r
+        WHERE r.binding_id = ?
+          AND r.status = 'completed'
+          AND (? IS NULL OR r.id <> ?)
+          AND (
+            (json_valid(r.gate_state_json) AND NULLIF(json_extract(r.gate_state_json, '$.prKey'), '') IS NOT NULL)
+            OR NULLIF(r.inspector_pr_key, '') IS NOT NULL
+            OR EXISTS (
+              SELECT 1
+                FROM workflow_submissions child
+                JOIN workflow_node_attempts action ON action.id = child.continuation_node_attempt_id
+               WHERE child.run_id = r.id
+                 AND ${completedPublicationAction}
+                 AND NULLIF(json_extract(action.output_json, '$.expectation.pullRequestKey'), '') IS NOT NULL
+            )
+          )
+          AND (? IS NULL OR lower(${runPublishedPrKeySql("r")}) = ?)
+        ORDER BY COALESCE(r.completed_at, r.started_at) DESC, r.started_at DESC, r.id DESC
+        LIMIT 16`,
+    ).all(bindingId, excludeRunId, excludeRunId, expectedKey, expectedKey) as Array<
+      Record<string, unknown> & { resolved_pr_key?: unknown; resolved_pr_url?: unknown }
+    >;
     for (const row of rows) {
+      const prKey = typeof row.resolved_pr_key === "string" && row.resolved_pr_key ? row.resolved_pr_key : null;
+      if (!prKey) continue;
+      if (expectedKey && prKey.toLowerCase() !== expectedKey) continue;
       let run: WorkflowRun;
       try {
         run = parseWorkflowRunRow(this.withIntentAdoption(row));
@@ -6460,23 +6504,7 @@ export class WorkflowStore {
         diagnose(error);
         continue;
       }
-      const gate = WorkflowInspectorGateStateSchema.safeParse(run.gateState);
-      let prKey = (gate.success ? gate.data.prKey : null) ?? run.inspectorPrKey ?? null;
-      let prUrl = gate.success ? gate.data.prUrl : null;
-      if (!prKey) {
-        const pub = this.db.prepare(
-          `SELECT json_extract(action.output_json, '$.expectation.pullRequestKey') AS pr_key,
-                  json_extract(action.output_json, '$.expectation.pullRequestUrl') AS pr_url
-             FROM workflow_submissions child
-            JOIN workflow_node_attempts action ON action.id = child.continuation_node_attempt_id
-            WHERE child.run_id = ? AND ${completedPublicationAction}
-            ${newestPublicationFirst}`,
-        ).get(run.id) as { pr_key?: unknown; pr_url?: unknown } | undefined;
-        if (typeof pub?.pr_key === "string" && pub.pr_key) prKey = pub.pr_key;
-        if (typeof pub?.pr_url === "string" && pub.pr_url) prUrl ??= pub.pr_url;
-      }
-      if (!prKey) continue;
-      if (expectedKey && prKey.toLowerCase() !== expectedKey) continue;
+      const prUrl = typeof row.resolved_pr_url === "string" && row.resolved_pr_url ? row.resolved_pr_url : null;
       return { run, prKey, prUrl };
     }
     return null;
@@ -6952,6 +6980,9 @@ export class WorkflowStore {
         // Spread too: absent is a run no intent was applied to, which is nearly every run.
         ...(row.intent_adoption_sequence != null
           ? { intentAdoptionSequence: Number(row.intent_adoption_sequence) }
+          : {}),
+        ...(typeof row.published_pr_key === "string" && row.published_pr_key
+          ? { publishedPrKey: row.published_pr_key }
           : {}),
         status: run.status,
         phase: run.currentPhase,

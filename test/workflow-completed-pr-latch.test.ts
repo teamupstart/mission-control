@@ -710,4 +710,54 @@ test("Foreman worker completedWorkflowPrFor refusal cases end to end: closed-unm
     assert.ok(activeBinding && activeBinding.id !== bindingId, "a fresh active binding owns the new run");
     assert.notEqual(h.store.latestRunForBinding(activeBinding.id)?.id, runId);
   });
+
+  await t.test("completed run without a PR or pinned to a different PR does not latch an open PR in Foreman worker", async (st) => {
+    const { h, runId } = await completePublishedRun(st, "worker-refusal-unmatched-pr", {
+      taskKind: "ship",
+      prNumber: 2763,
+    });
+    const { client, cfg, claims, verifications } = configurePublicationForeman(st, h);
+    await h.restartDaemon();
+
+    const reconcilePr = (prNumber: number) => {
+      const episode = h.registry.recordedWorkEpisodeForSession(h.sessionId)!;
+      h.registry.reconcilePrs(new Map([[h.sessionId, {
+        url: `https://github.com/owner/repo/pull/${prNumber}`,
+        number: prNumber,
+        state: "open",
+        branch: "feature",
+        checks: "passing",
+        episodeId: episode.episodeId,
+        agentSessionId: episode.agentSessionId,
+        createdAt: episode.startedAt,
+        mergedAt: null,
+        headSha: h.full(h.head.sha),
+        worktreeHeadSha: h.full(h.head.sha),
+      }]]), new Set());
+    };
+
+    // Session opens a different PR (#2799) than the completed run's pinned PR (#2763).
+    reconcilePr(2799);
+    assert.equal(await completedWorkflowPrFor(client, h.registry.getSession(h.sessionId)!), false,
+      "completed run for PR #2763 must not latch a session with PR #2799");
+
+    // Completed run that never created or pinned any PR at all must not latch PR #2763 either.
+    const { openDb } = await import("../src/server/db.ts");
+    openDb().prepare("UPDATE workflow_runs SET inspector_pr_key = NULL, gate_state_json = NULL WHERE id = ?").run(runId);
+    openDb().prepare("UPDATE workflow_node_attempts SET output_json = '{}' WHERE submission_id IN (SELECT id FROM workflow_submissions WHERE run_id = ?)").run(runId);
+    await h.restartDaemon();
+    reconcilePr(2763);
+    assert.equal(await completedWorkflowPrFor(client, h.registry.getSession(h.sessionId)!), false,
+      "completed run without any PR identity must not suppress Foreman wrap-up");
+
+    h.head.sha = "post-review-pr-work";
+    h.contentTree.oid = h.full("post-review-pr-tree");
+    h.runActionTurn();
+    reconcilePr(2763);
+    const session = h.registry.getSession(h.sessionId)!;
+    const advanced = await processPromptedWrapup(client, cfg, session, [session], h.registry.getQueue(h.sessionId), new Set());
+    assert.equal(advanced, true, "Foreman verifies an open PR when the completed run had no PR");
+    assert.equal(verifications(), 1);
+    assert.equal(claims.length, 1);
+  });
 });

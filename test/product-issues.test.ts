@@ -430,6 +430,24 @@ test("preflight distinguishes binary, auth, repository, and label failures", asy
     return { result: await service.preflight(), calls, args };
   }
 
+  for (const [index, check] of ["auth", "repository", "labels"].entries()) {
+    await t.test(`GitHub quota during ${check} gives a retry time instead of login advice`, async () => {
+      const transient = { kind: "primary", retryAt: Date.UTC(2030, 0, 1), skipped: true } as const;
+      const paused = { ...stubRun({ code: 1, stdout: "", stderr: "private diagnostic" }), transient };
+      const { result, calls } = await preflightWith([...Array(index + 1).fill(ok), paused]);
+      assert.equal(calls, index + 2);
+      assert.equal(result.ready, false);
+      const message = result.problems[0]!.message;
+      assert.match(message, /rate limit.*2030-01-01/i);
+      assert.doesNotMatch(message, /login|private diagnostic|not authenticated/i);
+    });
+  }
+  await t.test("a transient network error during auth does not ask for login", async () => {
+    const timeout = { ...stubRun({ code: 1, stdout: "", stderr: "TLS handshake timeout" }), transient: { kind: "network" as const } };
+    const { result } = await preflightWith([ok, timeout]);
+    assert.match(result.problems[0]!.message, /temporarily unavailable/i);
+    assert.doesNotMatch(result.problems[0]!.message, /login/i);
+  });
   await t.test("invalid target", async () => {
     let calls = 0;
     const service = new ProductIssueService({

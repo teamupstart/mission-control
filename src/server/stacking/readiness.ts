@@ -9,6 +9,7 @@ import {
   stackStartEdge,
   withoutStackStamp,
 } from "@shared/stacking.ts";
+import { asGitHubComponent } from "../github/quota.ts";
 import { parsePrUrl } from "../inspector/github.ts";
 import { prInRepositories, type StackGitHub } from "./github.ts";
 
@@ -124,7 +125,7 @@ export class StackReadiness {
   /** Prerequisites with a readiness read in flight, so one pass never forks two. */
   private inFlight = new Set<string>();
   /** Last failed or refused read per prerequisite, keyed with the head it was refused for. */
-  private refused = new Map<string, { at: number; prUrl: string }>();
+  private refused = new Map<string, { at: number; prUrl: string; retryAt?: number }>();
   private scheduled = false;
   private stopped = false;
   /** One pending re-check per prerequisite whose read was refused or deferred. */
@@ -271,16 +272,17 @@ export class StackReadiness {
     const finished = this.finishedEpisode(parent);
     if (!finished) return;
     const memo = this.refused.get(parentId);
-    if (memo && memo.prUrl === finished.prUrl && this.now() - memo.at < RETRY_MS) {
+    const retryAt = memo && (memo.retryAt ?? memo.at + RETRY_MS);
+    if (memo && memo.prUrl === finished.prUrl && retryAt !== undefined && this.now() < retryAt) {
       // The memo skips this read, so make sure something reads once it expires: a pass that
       // lands inside the window (an early timer, or a local event) must not be the last one.
-      if (!this.retries.has(parentId)) this.retryLater(parentId, memo.at + RETRY_MS - this.now() + 1);
+      if (!this.retries.has(parentId)) this.retryLater(parentId, retryAt - this.now() + 1);
       return;
     }
     this.inFlight.add(parentId);
     const startedAt = this.now();
     try {
-      const read = await this.readParent(parent, finished);
+      const read = await asGitHubComponent("stacking", () => this.readParent(parent, finished));
       if (this.stopped) return;
       // A dispatch refused while GitHub answered deferred this prerequisite: its refusal is
       // newer than this read, so it wins, and the pending re-check reads again later.
@@ -290,13 +292,13 @@ export class StackReadiness {
         // Logged once per prerequisite per memo window, so a dependent that never reads as
         // ready has a reason somewhere other than a silent cache.
         console.error(`[stacking] ${parent.title} is not ready to stack on: ${read.error}`);
-        this.refused.set(parentId, { at: this.now(), prUrl: finished.prUrl });
+        this.refused.set(parentId, { at: this.now(), prUrl: finished.prUrl, retryAt: read.retryAt });
         this.verifiedAt.delete(parentId);
         // A definite answer (a draft again, closed, moved out of the primary repository)
         // withdraws stamps it no longer supports. A read that simply failed keeps them: the
         // dispatch revalidates anyway, and a network blip should not unready a whole stack.
         if (read.definite) this.clearStampsOn(parentId);
-        this.retryLater(parentId);
+        this.retryLater(parentId, read.retryAt === undefined ? undefined : read.retryAt - this.now() + 1);
         return;
       }
       this.refused.delete(parentId);
@@ -313,7 +315,7 @@ export class StackReadiness {
         if (task.status !== "backlog") continue;
         const eligibility = stackEligibility(task, byId, config);
         if (!eligibility.ok || eligibility.parent.id !== parentId) continue;
-        const missing = await this.missingMergedPrerequisite(task, byId, read.headSha);
+        const missing = await asGitHubComponent("stacking", () => this.missingMergedPrerequisite(task, byId, read.headSha));
         if (this.stopped) return;
         if (missing) {
           // Waiting on the parent's branch to catch up with a merged sibling, which is a
@@ -384,7 +386,7 @@ export class StackReadiness {
   private async readParent(
     parent: Task,
     finished: FinishedEpisode,
-  ): Promise<{ ok: true; headSha: string; headRefName: string } | { ok: false; error: string; definite: boolean }> {
+  ): Promise<{ ok: true; headSha: string; headRefName: string } | { ok: false; error: string; definite: boolean; retryAt?: number }> {
     const secondary = pendingSecondary(parent, finished);
     if (secondary) return { ok: false, error: secondary, definite: true };
     const primary = await this.github.primaryRepository(parent.repoRoot);
@@ -392,7 +394,10 @@ export class StackReadiness {
       return { ok: false, error: `${finished.prUrl} is not in ${parent.title}'s primary repository`, definite: true };
     }
     const refs = await this.github.prRefs(parent.repoRoot, finished.prUrl);
-    if (!refs.ok || !refs.value) return { ok: false, error: refs.error ?? "could not read the pull request", definite: false };
+    if (!refs.ok || !refs.value) return {
+      ok: false, error: refs.error ?? "could not read the pull request", definite: false,
+      retryAt: refs.transient && refs.transient.kind !== "network" ? refs.transient.retryAt : undefined,
+    };
     const number = stackPrNumber(finished.prUrl);
     if (refs.value.state !== "OPEN") return { ok: false, error: `#${number} is not open`, definite: true };
     if (refs.value.isDraft) return { ok: false, error: `#${number} is still a draft`, definite: true };

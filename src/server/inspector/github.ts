@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { ghBin } from "../config.ts";
-import { run } from "../util/exec.ts";
-import type { RunResult } from "../util/exec.ts";
+import { githubRunner, type GitHubRun, type GitHubTransient } from "../github/quota.ts";
 import { clipUtf8Bytes, utf8Bytes } from "../util/utf8.ts";
 import {
   BODY_ONLY_FINDINGS_MARKER,
@@ -19,6 +18,8 @@ import type { PrFileLines } from "@shared/cost-parts.ts";
 import { scrubSecrets } from "../util/scrub-secrets.ts";
 import { CHECK_CONTEXTS, rollUpChecks } from "../github/check-rollup.ts";
 import { classifyGitHubSsoRefusal, ssoRefusalMessage } from "@shared/github-sso.mjs";
+
+const run = githubRunner("inspector");
 
 // Everything that talks to GitHub, through the `gh` CLI.
 //
@@ -39,6 +40,7 @@ const GIT_OBJECT_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 export const GITHUB_PAGE_SIZE = 100;
 
 export interface GhResult<T> {
+  transient?: GitHubTransient;
   ok: boolean;
   value?: T;
   error?: string;
@@ -86,7 +88,7 @@ export function wasRefused(res: GhResult<unknown>): boolean {
  * `target` is the `owner/repo` the call addressed, named in an SSO refusal. No remedy is
  * offered there: the PR URL chose the repository, so the only fix is authorizing the token.
  */
-function fail<T>(what: string, res: RunResult, target?: string): GhResult<T> {
+function fail<T>(what: string, res: GitHubRun, target?: string): GhResult<T> {
   const refusal = classifyGitHubSsoRefusal(res.stderr);
   const detail = refusal
     ? ssoRefusalMessage({ target: target ?? "the pull request's repository", refusal })
@@ -97,6 +99,7 @@ function fail<T>(what: string, res: RunResult, target?: string): GhResult<T> {
     outcomeUnknown: res.outcomeUnknown,
     tooLarge: res.overflowed,
     stderr: res.stderr,
+    ...(res.transient && { transient: res.transient }),
   };
 }
 
@@ -192,12 +195,17 @@ const LOGIN_FAILURE_TTL_MS = 60_000;
 
 let cachedLogin: string | null = null;
 let loginExpiresAt = 0;
+let loginFailure: GitHubTransient | undefined;
 
 export async function authenticatedLogin(
   cwd: string | null,
   now: number = Date.now(),
 ): Promise<string | null> {
-  if (now < loginExpiresAt) return cachedLogin;
+  return (await authenticatedLoginResult(cwd, now)).value ?? null;
+}
+
+export async function authenticatedLoginResult(cwd: string | null, now: number): Promise<GhResult<string>> {
+  if (now < loginExpiresAt) return cachedLogin ? { ok: true, value: cachedLogin } : { ok: false, transient: loginFailure };
   const res = await run(ghBin(), ["api", "user", "--jq", ".login"], {
     cwd: cwd ?? undefined,
     timeoutMs: GH_TIMEOUT_MS,
@@ -207,7 +215,9 @@ export async function authenticatedLogin(
   // we can no longer confirm is exactly the one we must not act on.
   cachedLogin = login || null;
   loginExpiresAt = now + (login ? LOGIN_TTL_MS : LOGIN_FAILURE_TTL_MS);
-  return cachedLogin;
+  loginFailure = res.transient;
+  if (loginFailure && loginFailure.kind !== "network") loginExpiresAt = Math.min(loginExpiresAt, loginFailure.retryAt);
+  return login ? { ok: true, value: login } : { ok: false, transient: loginFailure };
 }
 
 /** Drop the cached login, success or failure. Exists for tests; the tick never calls it. */
@@ -1347,6 +1357,7 @@ export async function cleanReviewExists(
       return {
         ok: false,
         error: previous.error ?? "could not read an earlier pull request review page",
+        transient: previous.transient,
         outcomeUnknown: previous.outcomeUnknown,
         tooLarge: previous.tooLarge,
       };
@@ -1390,7 +1401,7 @@ export async function hasBodyOnlyFindings(
     cursors.add(cursor);
     const previous = await loadPrevious(cursor);
     if (!previous.ok || !previous.value) {
-      return { ok: false, error: previous.error ?? "could not read an earlier pull request review page" };
+      return { ok: false, transient: previous.transient, error: previous.error ?? "could not read an earlier pull request review page" };
     }
     page = previous.value;
   }
@@ -1439,7 +1450,7 @@ export async function ownedThreadsResolved(
     cursors.add(cursor);
     const next = await loadNext(cursor);
     if (!next.ok || !next.value) {
-      return { ok: false, error: next.error ?? "could not read an additional pull request review-thread page" };
+      return { ok: false, transient: next.transient, error: next.error ?? "could not read an additional pull request review-thread page" };
     }
     threads = next.value.threads;
     pageInfo = next.value.pageInfo;

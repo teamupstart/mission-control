@@ -64,7 +64,7 @@ import { observeClosedStackChildren, observeStackLifecycle, type StackLifecycleC
 import { InspectorReplySchema, planReview } from "./verdict.ts";
 import type { InspectorReply, InspectorVerdict, OurThread } from "./verdict.ts";
 import {
-  authenticatedLogin,
+  authenticatedLoginResult,
   classifyReviewRefusal,
   cleanReviewExists,
   hasBodyOnlyFindings,
@@ -94,6 +94,7 @@ import type {
   PrSnapshot,
   ThreadSnapshot,
 } from "./github.ts";
+import { transientRetryAt, type GitHubTransient } from "../github/quota.ts";
 import { noteAchievementSignal } from "../achievements/signals.ts";
 
 const INSPECTOR_REPLY_JSON_SCHEMA = providerJsonSchema(InspectorReplySchema);
@@ -227,7 +228,7 @@ async function inspectorCall(
   // A permission denial can end agy's turn without a message. Each run starts a new
   // session and accounts for its own usage. Share one empty retry across parse retries.
   let retried = false;
-  let failureKind: InspectorFailKind = "persistent";
+  let failureKind: "persistent" | "empty-response" = "persistent";
   return {
     repositoryReads: !!options.grant,
     get failureKind() { return failureKind; },
@@ -324,6 +325,7 @@ function emptyResponse(pr: FailureState): boolean {
  * or a row predates the column and an unnamed class falls under the cap.
  */
 export function pushEndsTheWait(pr: FailureState): boolean {
+  if (pr.lastFailKind === "transient") return false;
   if (pr.lastFailKind === "push-fixable" || emptyResponse(pr)) return true;
   return pr.failCount < PUSH_UNPARK_MAX_FAILURES;
 }
@@ -422,12 +424,13 @@ interface TickState {
  * repeatedly to learn the same thing (hence straight to the ceiling), and the only
  * thing that can change the answer is a new head (hence the uncapped escape in
  * `pushEndsTheWait`). Empty turns instead get a shorter ceiling after a fresh retry.
+ * Transient GitHub failures keep the existing count and their own deadline.
  */
 function noteFailure(
   pr: InspectorPr,
   reason: string,
   tick: TickState,
-  kind: InspectorFailKind = "persistent",
+  failure: Exclude<InspectorFailKind, "transient"> | GitHubTransient = "persistent",
 ): false {
   // Start the wait at the failure itself. A slow call may outlast the entire
   // backoff interval measured from the start of the PR's pass.
@@ -437,15 +440,18 @@ function noteFailure(
   tick.failed = true;
   // The durable count can differ from the snapshot, for example when a completed
   // review resets it before a pending resolution or clean publication fails.
-  const failCount = (getInspectorPr(pr.key)?.failCount ?? pr.failCount) + 1;
-  const wait = kind === "push-fixable" ? BACKOFF_CEILING_MS
-    : kind === "empty-response" ? Math.min(backoffMs(failCount), 15 * 60_000)
-    : backoffMs(failCount);
+  const kind = typeof failure === "string" ? failure : "transient";
+  const failCount = (getInspectorPr(pr.key)?.failCount ?? pr.failCount) + (kind === "transient" ? 0 : 1);
+  const nextAttemptAt = typeof failure !== "string"
+    ? Math.min(now + 90_000, transientRetryAt(failure, now))
+    : failure === "push-fixable" ? now + BACKOFF_CEILING_MS
+    : failure === "empty-response" ? now + Math.min(backoffMs(failCount), 15 * 60_000)
+    : now + backoffMs(failCount);
   reason = scrubSecrets(reason.replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]")).replace(/\s+/g, " ").trim().slice(0, 500);
-  console.error(`[inspector] ${pr.key} failCount=${failCount} nextAttemptAt=${new Date(now + wait).toISOString()} ${reason}`);
+  console.error(`[inspector] ${pr.key} failCount=${failCount} nextAttemptAt=${new Date(nextAttemptAt).toISOString()} ${reason}`);
   updateInspectorPr(
     pr.key,
-    { lastError: reason, failCount, lastFailKind: kind, nextAttemptAt: now + wait },
+    { lastError: reason, failCount, lastFailKind: kind, nextAttemptAt },
     now,
   );
   return false;
@@ -773,6 +779,7 @@ async function processPr(
   const clock = (): number => now + Math.max(0, Date.now() - sweepRealStart);
   const backedOff = pr.nextAttemptAt !== null && now < pr.nextAttemptAt;
 
+  if (backedOff && pr.lastFailKind === "transient") return false;
   const dir = inspectorCheckout(pr);
   if (!dir) {
     if (codeRabbitEnabled()) failCodeRabbit(pr.key, "The owning checkout is unavailable", now);
@@ -792,7 +799,7 @@ async function processPr(
     if (codeRabbitEnabled()) failCodeRabbit(pr.key, snap.error ?? "Could not read PR", now);
     if (!cfg.enabled) return false;
     if (backedOff) return false;
-    return noteFailure(pr, snap.error ?? "could not read the pull request", tick);
+    return noteFailure(pr, snap.error ?? "could not read the pull request", tick, snap.transient);
   }
   const s = snap.value;
   if (codeRabbitEnabled()) {
@@ -887,9 +894,10 @@ async function processPr(
   // its row", which would leave the ledger saying resolved while the real thread stayed
   // open on GitHub. So the whole PR sits this tick out, and it counts as a failure so
   // the backoff applies rather than us re-asking every poll.
-  const login = await authenticatedLogin(dir, now);
+  const account = await authenticatedLoginResult(dir, now);
+  const login = account.value;
   if (!login) {
-    return noteFailure(pr, "could not confirm which GitHub account gh speaks for", tick);
+    return noteFailure(pr, "could not confirm which GitHub account gh speaks for", tick, account.transient);
   }
 
   const rows = existingByFingerprint(pr.key);
@@ -922,6 +930,7 @@ async function processPr(
         cursors.add(pageInfo.endCursor);
         const pageStartedAt = clock();
         const nextPage = await fetchThreadPage(dir, pr.owner, pr.repo, pr.number, pageInfo.endCursor);
+        if (nextPage.transient) return noteFailure(pr, nextPage.error ?? "could not read thread page", tick, nextPage.transient);
         if (!nextPage.ok || !nextPage.value || nextPage.value.error) {
           snapshot = {
             ...snapshot,
@@ -1001,7 +1010,7 @@ async function processPr(
         if (rows.get(fingerprint) !== pending) return null;
         const resolved = thread.isResolved ? { ok: true } : await resolveThread(dir, thread.threadId);
         if (!resolved.ok) {
-          noteFailure(pr, "could not resolve the answered thread", tick);
+          noteFailure(pr, "could not resolve the answered thread", tick, resolved.transient);
           return key;
         }
         const resolvedAt = thread.isResolved ? fetchStartedAt : clock();
@@ -1072,7 +1081,9 @@ async function processPr(
   // merge gate and the review reuse below may trust the recorded review.
   let baseReview: "current" | "changed" | "unknown" = "current";
   try {
-    baseReview = await reviewedStackBase(gated, snapshot, dir, activeStackGitHub(), now);
+    const checked = await reviewedStackBase(gated, snapshot, dir, activeStackGitHub(), now);
+    if (typeof checked !== "string") return noteFailure(pr, "GitHub merge base check temporarily unavailable", tick, checked) || acted;
+    baseReview = checked;
   } catch (error) {
     baseReview = "unknown";
     console.error("[inspector] stacked review base check failed:", pr.key, error);
@@ -1261,7 +1272,7 @@ async function answerFollowUp(
   ].join("\n");
 
   const res = await replyToComment(dir, pr.owner, pr.repo, pr.number, w.newest.databaseId, body);
-  if (!res.ok) return noteFailure(pr, res.error ?? "reply failed", tick);
+  if (!res.ok) return noteFailure(pr, res.error ?? "reply failed", tick, res.transient);
 
   // Stamp AFTER the send, never before: a failed post that had already recorded the
   // answer would leave someone's question permanently unanswered and invisible.
@@ -1300,7 +1311,7 @@ async function answerFollowUp(
       );
       resolvedThreadIds.add(w.thread.id);
     } else {
-      noteFailure(pr, resolved.error ?? "could not resolve the answered thread", tick);
+      noteFailure(pr, resolved.error ?? "could not resolve the answered thread", tick, resolved.transient);
     }
   }
   return true;
@@ -1327,23 +1338,23 @@ async function publishCleanReview(
 
   const freshStartedAt = clock();
   const fresh = await fetchPr(dir, pr.owner, pr.repo, pr.number);
-  if (!fresh.ok || !fresh.value) return noteFailure(pr, fresh.error ?? "could not confirm current PR head", tick);
+  if (!fresh.ok || !fresh.value) return noteFailure(pr, fresh.error ?? "could not confirm current PR head", tick, fresh.transient);
   if (fresh.value.state !== "OPEN" || fresh.value.headSha !== snapshot.headSha) return false;
   const input = { cwd: dir, owner: pr.owner, repo: pr.repo, number: pr.number, snapshot: fresh.value, login,
     headSha: snapshot.headSha, resolvedThreadIds };
   const pages = linkCapturingLoaders(dir, pr, fresh.value, rows, login, freshStartedAt, clock);
   const threads = await ownedThreadsResolved(input, pages.threads);
-  if (!threads.ok) return noteFailure(pr, threads.error ?? "could not inspect review threads", tick);
+  if (!threads.ok) return noteFailure(pr, threads.error ?? "could not inspect review threads", tick, threads.transient);
   if (!threads.value) return false;
   const bodyOnly = await hasBodyOnlyFindings(input, pages.reviews);
-  if (!bodyOnly.ok) return noteFailure(pr, bodyOnly.error ?? "could not inspect body-only findings", tick);
+  if (!bodyOnly.ok) return noteFailure(pr, bodyOnly.error ?? "could not inspect body-only findings", tick, bodyOnly.transient);
   if (bodyOnly.value) return false;
   const existing = await cleanReviewExists(input, pages.reviews);
-  if (!existing.ok) return noteFailure(pr, existing.error ?? "could not inspect clean reviews", tick);
+  if (!existing.ok) return noteFailure(pr, existing.error ?? "could not inspect clean reviews", tick, existing.transient);
   if (!existing.value) {
     const body = renderCleanReview(formatMarker({ id: randomUUID(), fingerprint: CLEAN_REVIEW_FINGERPRINT, round: pr.round }), pr.round);
     const sent = await postReview(dir, pr.owner, pr.repo, pr.number, body, [], snapshot.headSha);
-    if (!sent.ok) return noteFailure(pr, sent.error ?? "could not post the clean review", tick);
+    if (!sent.ok) return noteFailure(pr, sent.error ?? "could not post the clean review", tick, sent.transient);
   }
   updateInspectorPr(pr.key, { cleanReviewHeadSha: snapshot.headSha, lastError: null,
     failCount: 0, nextAttemptAt: null, lastFailKind: null }, now);
@@ -1378,12 +1389,12 @@ async function reviewRound(
     // the same bytes forever - so it goes straight to the backoff ceiling instead of
     // paying to rediscover that every poll, and a later smaller push cuts that wait
     // short however many times it has already been parked. Any other read failure is
-    // about the network or `gh`, not about this head, so it climbs the ladder normally.
+    // classified by the GitHub adapter.
     return noteFailure(
       pr,
       diffRes.error ?? "could not read the diff",
       tick,
-      diffRes.tooLarge ? "push-fixable" : "persistent",
+      diffRes.tooLarge ? "push-fixable" : diffRes.transient,
     );
   }
   const { diff, truncated } = diffRes.value;
@@ -1442,7 +1453,7 @@ async function reviewRound(
   // model call leaves the slot unspent and the next sweep observes the new state.
   if (recovering) {
     const fresh = await fetchPrRefs(dir, pr.owner, pr.repo, pr.number);
-    if (!fresh.ok || !fresh.value) return noteFailure(pr, "could not confirm the recovery review's current head and base", tick);
+    if (!fresh.ok || !fresh.value) return noteFailure(pr, "could not confirm the recovery review's current head and base", tick, fresh.transient);
     if (fresh.value.state !== "OPEN" || fresh.value.headSha !== s.headSha ||
       fresh.value.baseSha !== s.baseSha || fresh.value.baseRefName !== s.baseRefName ||
       !inspectorRecoveryConsent(pr)) return false;
@@ -1465,6 +1476,7 @@ async function reviewRound(
   // Resolve BEFORE posting: the other order raises a fresh comment about an issue and
   // only then closes the old thread for the same issue, which reads as churn.
   let resolutionError: string | null = null;
+  let resolutionFailure: GitHubTransient | undefined;
   for (const r of plan.resolve) {
     if (recovering && !inspectorRecoveryConsent(pr)) return false;
     if (post) {
@@ -1477,6 +1489,7 @@ async function reviewRound(
       }
       const res = await resolveThread(dir, r.threadId);
       if (!res.ok) {
+        resolutionFailure = res.transient;
         resolutionError = res.error ?? "could not resolve the reviewed thread";
         continue;
       }
@@ -1614,7 +1627,7 @@ async function reviewRound(
     findings: plan.inline.length + plan.demoted.length,
     ledgerComments: existingByFingerprint(pr.key).size,
   });
-  if (resolutionError) return noteFailure(pr, resolutionError, tick);
+  if (resolutionError) return noteFailure(pr, resolutionError, tick, resolutionFailure);
   await publishCleanReview(getInspectorPr(pr.key)!, dir, s, existingByFingerprint(pr.key),
     post, login, now, clock, tick, resolvedThreadIds);
   return true;
@@ -1681,13 +1694,13 @@ async function publishRound(p: RoundPublication): Promise<boolean> {
   // round's reconciliation to find, so left in `posting` they would be promoted to `open` and
   // never actually said. Everything else stays in `posting` for the live thread read to
   // adjudicate.
-  if (!wasRefused(first)) return noteFailure(pr, first.error ?? "could not post the review", tick);
+  if (!wasRefused(first)) return noteFailure(pr, first.error ?? "could not post the review", tick, first.transient);
 
   const carried = p.planned.filter((row) => p.carried.has(row.fingerprint));
   const fresh = p.planned.filter((row) => !p.carried.has(row.fingerprint));
   if (carried.length === 0 || (await classifyReviewRefusal(first, headUnmoved(p))) === "whole-review") {
     writeRows(p, p.planned, { status: "drafted" });
-    return noteFailure(pr, first.error ?? "could not post the review", tick);
+    return noteFailure(pr, first.error ?? "could not post the review", tick, first.transient);
   }
 
   if (fresh.length > 0) {
@@ -1698,7 +1711,7 @@ async function publishRound(p: RoundPublication): Promise<boolean> {
       // again either way. The new findings follow `wasRefused`, exactly as above.
       writeRows(p, carried, { status: "drafted" });
       if (wasRefused(retry)) writeRows(p, fresh, { status: "drafted" });
-      return noteFailure(pr, retry.error ?? "could not post the review", tick);
+      return noteFailure(pr, retry.error ?? "could not post the review", tick, retry.transient);
     }
     writeRows(p, fresh, confirmedPost(now));
   }
@@ -1760,7 +1773,7 @@ async function pinRefusal(
       settleCharges();
       // This draft may have landed and stays `posting`, for its thread to answer.
       writeRows(p, untried, { status: "drafted" });
-      return noteFailure(pr, res.error ?? "could not post the review", tick);
+      return noteFailure(pr, res.error ?? "could not post the review", tick, res.transient);
     }
     if ((await classifyReviewRefusal(res, headUnmoved(p))) === "validation") {
       charged.push([row, res]);
@@ -1768,7 +1781,7 @@ async function pinRefusal(
     }
     settleCharges();
     writeRows(p, [row, ...untried], { status: "drafted" });
-    return noteFailure(pr, res.error ?? "could not post the review", tick);
+    return noteFailure(pr, res.error ?? "could not post the review", tick, res.transient);
   }
   settleCharges();
   return true;

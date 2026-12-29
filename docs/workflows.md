@@ -1998,6 +1998,19 @@ changed, missing, oversized, or invalid source blocks the whole run in the histo
 `image_evidence_capture` recovery phase. Explicit retry of a capture fault revives the same
 submission and therefore the same reserved bytes.
 
+When the live GitHub base of a stacked review cannot be read because of a
+[GitHub limit or network failure](inspector-and-shipping.md#github-retries-and-quota-logs),
+capture waits in the same submission and verifies the base again. Automatic
+recovery continues for other runs while it waits. A stage exception keeps its
+original capture and attempt count across sweeps. Waiting on a known pause
+uses no attempt. The same retries cover DNS and other transport failures during
+`git fetch` and `git ls-remote` when verifying the branch tip. These Git reads
+can use a different remote or credential, so they do not pause the GitHub API.
+Missing or mismatched local repository configuration still fails immediately.
+Network failures wait five seconds and then ten seconds. After three failed
+attempts, the run card shows the cause and the usual
+manual recovery remains available. Capture never substitutes a cached base.
+
 A repository snapshot can also block capture. The free-space guard records
 `artifact_storage_space` when a write would cut into the 64 MiB reserve.
 `ENOSPC` means the filesystem reported that it ran out of space during capture.

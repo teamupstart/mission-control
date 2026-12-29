@@ -9,6 +9,7 @@ import type { UpdateApplyOutcome } from "../src/shared/update.ts";
 import { GRAPHQL_SSO_STDERR, REST_SSO_STDERR, SSO_AUTHORIZE_URL } from "./helpers/github-sso-stderr.ts";
 import {
   detachedUpdateHelperEnvironment,
+  ghFailure,
   latestStableRelease,
   latestMainCommit,
   ALPHA_RECHECK_MS,
@@ -872,6 +873,18 @@ test("rate limiting reads as rate limiting, and does not read as a lapsed creden
     })),
     /cannot check updates here/,
   );
+});
+
+test("GitHub quota controls the updater message without hiding an ordinary 403", () => {
+  const forbidden = { code: 1, stdout: "", stderr: "HTTP 403: Forbidden" };
+  const limited = ghFailure({ ...forbidden, transient: { kind: "primary", retryAt: Date.now() + 60_000, skipped: false } });
+  assert.equal(limited.kind, "gh-rate-limited");
+  assert.match(limited.message, /rate limit is reached/);
+  for (const stderr of [forbidden.stderr, "gh: Could not resolve to a Repository with the name 'acme/rate-limit-svc'"]) {
+    const error = ghFailure({ ...forbidden, stderr });
+    assert.equal(error.kind, "gh-failed");
+    assert.doesNotMatch(error.message, /rate limit/i);
+  }
 });
 
 test("a 403 that is not a rate limit is not reported as one", async () => {

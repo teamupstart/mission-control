@@ -1,11 +1,13 @@
 import { z } from "zod";
 import { ghBin } from "../config.ts";
 import { openDb } from "../db.ts";
-import { run } from "../util/exec.ts";
+import { githubRunner, gitHubQuota } from "./quota.ts";
 import { parsePrUrl, refusalReason } from "../inspector/github.ts";
 import { CHECK_CONTEXTS, rollUpChecks } from "./check-rollup.ts";
 import type { PrBranchUpdate } from "@shared/pr-branch-update.ts";
 import type { Registry } from "../registry.ts";
+
+const run = githubRunner("branch-update");
 
 const Sha = z.string().regex(/^[a-f0-9]{40}$/);
 const UNKNOWN_UPDATE_REASON = "Branch update outcome unknown. GitHub may have accepted the update; check the PR before retrying.";
@@ -115,6 +117,8 @@ export async function reconcileBranchUpdate(
   if (!branchUpdateEligible(pr)) return;
   const fresh = await deps.read(url, cwd);
   if (!fresh || !sameRevision(pr, fresh) || !branchUpdateEligible(fresh) || !stillOwned()) return;
+  // A paused REST call cannot spend the one durable attempt for this head and base.
+  if (gitHubQuota.pause(["api", "repos/"])) return;
   const claim = db.prepare(`INSERT OR IGNORE INTO pr_branch_update_attempts
     (pr_url, head_sha, base_sha, status, reason, attempted_at) VALUES (?, ?, ?, 'updating', NULL, ?)`)
     .run(...args, Date.now());

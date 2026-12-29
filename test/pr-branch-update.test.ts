@@ -47,6 +47,26 @@ test("only GitHub-required, non-draft, otherwise ready PRs qualify", () => {
   const stale = snapshot(); stale.commits.nodes[0]!.commit.oid = "c".repeat(40);
   assert.equal(branchUpdateEligible(stale), false);
 });
+test("GitHub quota preserves the one-shot branch update claim during a REST pause", async t => {
+  const { gitHubQuota } = await import("../src/server/github/quota.ts");
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const reset = Math.ceil(now / 1000) + 300;
+  await gitHubQuota.execute("inspector", ["api", "repos/acme/demo"], process.env, async () => ({
+    code: 1, stdout: `HTTP/2.0 429 Too Many Requests\nX-RateLimit-Reset: ${reset}\n\n`, stderr: "",
+  }), () => assert.fail("unexpected pre-existing pause"));
+  const f = fixture();
+  const claims = () => openDb().prepare("SELECT * FROM pr_branch_update_attempts WHERE pr_url = ?").all(url);
+  await f.tick();
+  assert.equal(f.writes, 0);
+  assert.equal(claims().length, 0);
+  now = reset * 1000;
+  await f.tick();
+  await f.tick();
+  assert.equal(f.writes, 1);
+  assert.equal(claims().length, 1);
+});
+
 test("claims before writing, deduplicates concurrent polls and persists across restart", async () => {
   const f = fixture();
   await Promise.all([f.tick(), f.tick()]);
@@ -89,7 +109,7 @@ if (args[0] === "api" && args[1] === "graphql") {
     const tick = () => reconcileBranchUpdate(url, dir, update => published.push(update), () => true);
     const argv = () => readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
     const guardedUpdate = (head: string) => [
-      "api", "--method", "PUT", "repos/acme/demo/pulls/1545/update-branch", "-f", `expected_head_sha=${head}`,
+      "api", "--method", "PUT", "repos/acme/demo/pulls/1545/update-branch", "-f", `expected_head_sha=${head}`, "--include",
     ];
     await tick();
     await tick();
@@ -250,7 +270,7 @@ if (args[0] === "api" && args[1] === "graphql") {
     const argv = readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
     assert.equal(argv.filter(args => args[1] === "graphql").length, 3, "eligibility is re-read before writing and on the next poll");
     assert.deepEqual(argv.filter(args => args[1] !== "graphql"), [[
-      "api", "--method", "PUT", "repos/acme/demo/pulls/1545/update-branch", "-f", `expected_head_sha=${"a".repeat(40)}`,
+      "api", "--method", "PUT", "repos/acme/demo/pulls/1545/update-branch", "-f", `expected_head_sha=${"a".repeat(40)}`, "--include",
     ]], "the refused update is attempted exactly once, using the expected head guard");
   } finally {
     if (previousGh === undefined) delete process.env.MISSION_GH_BIN;

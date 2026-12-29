@@ -1,6 +1,6 @@
 import { useContext, useRef, useState } from "react";
 import { ListChecks, Mail, MessageSquareText, Workflow, type LucideIcon } from "lucide-react";
-import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, REPORT_BRIEFS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, REPLY_BRIEFS_FLAG_ID, REPORT_BRIEFS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "@shared/inbox/categories.ts";
 import { AUTOMATIC_SUMMARIES_DISCLOSURE } from "@shared/inbox/automatic-summaries.ts";
@@ -40,6 +40,33 @@ const BRIEFS_WRITTEN_DETAIL_DESCRIPTIONS: Record<InboxWrittenDetail, string> = {
   concise: "Shorter list rows and conversation summaries. New sessions target two sentences plus indispensable evidence in Reports.",
   detailed: "Longer list rows and conversation summaries. New sessions add methods, findings, limits, and verification in Reports.",
 };
+/** And while `reply-briefs` is on too, when no conversation is summarized either. */
+const ALL_BRIEFS_WRITTEN_DETAIL_DESCRIPTIONS: Record<InboxWrittenDetail, string> = {
+  concise: "Shorter list rows. New sessions target two sentences plus indispensable evidence in Reports.",
+  detailed: "Longer list rows. New sessions add methods, findings, limits, and verification in Reports.",
+};
+
+/** What Written detail still changes, and the descriptions of its choices, under the brief previews. */
+function writtenDetailText(reportBriefs: boolean, replyBriefs: boolean): { applies: string; descriptions: Record<InboxWrittenDetail, string> } {
+  if (reportBriefs && replyBriefs) {
+    return {
+      applies: "Applies immediately to list rows, and to new sessions' Report writing guidance. Reports and long single Replies open on the agent's brief, a conversation of several Replies opens on the newest one's brief, and everything else shows as written, whichever you choose. ",
+      descriptions: ALL_BRIEFS_WRITTEN_DETAIL_DESCRIPTIONS,
+    };
+  }
+  if (reportBriefs) {
+    return {
+      applies: "Applies immediately to list rows and grouped conversation summaries, and to new sessions' Report writing guidance. Reports open on the agent's brief, and replies and older reports show as written, whichever you choose. ",
+      descriptions: BRIEFS_WRITTEN_DETAIL_DESCRIPTIONS,
+    };
+  }
+  return {
+    applies: replyBriefs
+      ? "Applies immediately to list rows and to Inbox previews for Reports, and to new sessions' Report writing guidance. Long single Replies open on the agent's brief, a conversation of several opens on the newest one's brief, and other Replies show as written, whichever you choose. "
+      : "Applies immediately to Inbox previews for Replies and Reports, and to new sessions' Report writing guidance. ",
+    descriptions: WRITTEN_DETAIL_DESCRIPTIONS,
+  };
+}
 
 const SECTION_ICONS: Record<InboxSettingsSectionId, LucideIcon> = {
   answer: ListChecks,
@@ -228,7 +255,8 @@ export function InboxSettingsPanel({
   );
 
   const focusedInbox = resolveFeatureFlag(FOCUSED_INBOX_FLAG_ID, flags);
-  const reportBriefs = resolveFeatureFlag(REPORT_BRIEFS_FLAG_ID, flags);
+  const replyBriefs = resolveFeatureFlag(REPLY_BRIEFS_FLAG_ID, flags);
+  const detailText = writtenDetailText(resolveFeatureFlag(REPORT_BRIEFS_FLAG_ID, flags), replyBriefs);
   const workflowAlerts = resolveFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID, flags)
     && <WorkflowAlertsControl error={workflowAlertsError} setError={setWorkflowAlertsError} />;
   const workflowThreshold = (
@@ -313,9 +341,7 @@ export function InboxSettingsPanel({
         <div>
           <h4 id="inbox-written-detail-heading">Written detail</h4>
           <p className="settings-hint">
-            {reportBriefs
-              ? "Applies immediately to list rows and grouped conversation summaries, and to new sessions' Report writing guidance. Reports open on the agent's brief, and replies and older reports show as written, whichever you choose. "
-              : "Applies immediately to Inbox previews for Replies and Reports, and to new sessions' Report writing guidance. "}
+            {detailText.applies}
             Running sessions keep their Report guidance. Ordinary
             conversation answers and spoken answer length stay independent.
           </p>
@@ -326,7 +352,7 @@ export function InboxSettingsPanel({
           const selected = writtenDetail === option;
           const inputId = `inbox-written-detail-${option}`;
           const descId = `${inputId}-desc`;
-          const description = (reportBriefs ? BRIEFS_WRITTEN_DETAIL_DESCRIPTIONS : WRITTEN_DETAIL_DESCRIPTIONS)[option];
+          const description = detailText.descriptions[option];
           return (
             <label key={option} htmlFor={inputId} className={`inbox-detail-option${selected ? " is-selected" : ""}`}>
               <Tooltip label={description}>
@@ -359,8 +385,9 @@ export function InboxSettingsPanel({
         <div>
           <h4 id="inbox-automatic-summaries-heading">Automatic summaries</h4>
           <p className="settings-hint">
-            On by default while Focused Inbox is enabled. Separate from Written detail, private
-            announcement wording, and voice routing.
+            {replyBriefs
+              ? "Not used while Reply briefs is on: conversations open on the newest reply, and no summary is written. Your choice applies again when you turn Reply briefs off."
+              : "On by default while Focused Inbox is enabled. Separate from Written detail, private announcement wording, and voice routing."}
           </p>
         </div>
       </div>
@@ -567,7 +594,7 @@ export function InboxSettingsPanel({
             filing: repliesReady ? storedReplies : "paused",
             muted: replyMutes.length + reportMutes.length,
             writtenDetail,
-            automaticSummaries,
+            automaticSummaries: replyBriefs ? "unused" : automaticSummaries,
             workflowRuns: uiConfig.inbox.workflowRuns,
           })}
           sectionForAnchor={(anchor) => inboxSectionForAnchor(anchor, flags)}
@@ -604,7 +631,9 @@ export function InboxSettingsPanel({
           </li>
           <li>
             <strong>Automatic summaries:</strong>{" "}
-            {automaticSummaries
+            {replyBriefs
+              ? "Not used while Reply briefs is on."
+              : automaticSummaries
               ? "On for 2–12 new unread replies per verified conversation using its verified original provider, with local fallback."
               : "Off. Conversation groups stay on the deterministic local preview."}
           </li>

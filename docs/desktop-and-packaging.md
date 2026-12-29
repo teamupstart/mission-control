@@ -696,6 +696,11 @@ and the installed bundle's identity are pinned at acceptance and checked again u
 The target acknowledges its nonce, process, commit, bundle and state home before a daemon,
 SQLite, session restore or agents start. Only then does the helper commit the receipt.
 
+The new build's pre-migration database backup is part of the transaction: the helper runs it after
+the old daemon exits and before it replaces the bundle, with no deadline, and any failure restores
+the previous app. The updater also checks for enough space before the app quits. See
+[the backup an update takes](database-and-migrations.md#the-backup-an-update-takes).
+
 Before commitment, failure stops the exact target process and restores the prior bundle while
 leaving the old receipt bytes intact. A restored in-place journal is archived with its backup
 before relaunch, allowing an older app that understands only protocol 1 to start. After
@@ -926,7 +931,7 @@ operator satellite's next launch runs the new build. The opt-in
 [background service](background-service.md) is the exception to waiting: its daemon and Foreman
 worker run from inside the bundle and launchd keeps them alive, so the install transaction stops
 them after the app exits and before any bundle or port wait, records the jobs it stopped in its
-journal, starts them from the new build before the new app launches, and starts them from the
+journal, starts them from the new build once the update has committed, and starts them from the
 restored app after a rollback or a crash recovery. The new app's readiness check accepts the one
 daemon on the port that the journal, launchd and the process location all name as the service
 restarted from the new build. A holder that is the service is named as such, with the advice to

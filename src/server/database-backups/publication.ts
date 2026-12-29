@@ -159,10 +159,14 @@ export function publishDatabaseBackup(temporary: string, destination: string, op
     (options.selfContain ?? useRollbackJournal)(temporary);
     chmodSync(temporary, 0o600);
     stage = "secret redaction";
-    requireBackupSpace(free(root), lstatSync(temporary, { bigint: true }).size * 2n, stage);
+    const requireOutputSpace = () => {
+      const bytes = lstatSync(temporary, { bigint: true }).size;
+      requireBackupSpace(free(root), bytes, bytes, stage);
+    };
+    requireOutputSpace();
     redactAndRebuild(temporary, copy => {
       stage = "VACUUM INTO";
-      requireBackupSpace(free(root), lstatSync(temporary, { bigint: true }).size * 2n, stage);
+      requireOutputSpace();
       // Write the compacted image beside the staging file. An in-place VACUUM also
       // journals the full original while copying the rebuilt image back over it.
       candidate = temporary + ".vacuum";

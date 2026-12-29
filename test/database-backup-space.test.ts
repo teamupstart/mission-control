@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { DatabaseBackupService, validateDatabaseBackupForRestore } from "../src/server/database-backups/service.ts";
-import { databaseImageBytes } from "../src/server/database-backups/space.ts";
+import { backupWorkspaceBytes, databaseImageBytes } from "../src/server/database-backups/space.ts";
 import { tempDir } from "./temp-root.mjs";
 
 async function fixture(t: TestContext) {
@@ -22,7 +22,7 @@ async function fixture(t: TestContext) {
   const oldest = await service.captureScheduled();
   const middle = await service.captureScheduled();
   const newest = await service.captureScheduled();
-  const required = databaseImageBytes(db) * 3n + 65536n;
+  const required = backupWorkspaceBytes(databaseImageBytes(db));
   const limited = (availableBytes: () => bigint, onlineBackup?: () => Promise<void>) =>
     new DatabaseBackupService(db, { ...options, availableBytes, onlineBackup });
   return { service, root, manual, migration, oldest, middle, newest, required, limited };

@@ -11,13 +11,13 @@ import type { Task } from "../src/shared/types.ts";
 import type { TaskManagerStartupDeps } from "../src/server/tasks.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
 import { tempDir } from "./temp-root.mjs";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 
 const home = tempDir("mission-task-return-");
 process.env.MISSION_HOME = home;
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { buildApp } = await import("../src/server/routes.ts");
-const { preserveDisposableIgnored } = await import("../src/server/worktrees/disposable-ignored.ts");
+const { IGNORED_EVIDENCE_MANIFEST, IgnoredEvidenceManifestSchema, preserveDisposableIgnored } = await import("../src/server/worktrees/disposable-ignored.ts");
 const { disposableWorktreeCensus } = await import("../src/server/worktrees/disposable-census.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
@@ -442,6 +442,60 @@ test("due disposable retention preserves ignored files before removing the publi
   assert.ok(batch);
   assert.equal(readFileSync(join(evidence, batch, "node_modules", "local-patch"), "utf8"), "locally patched dependency");
   assert.equal(readFileSync(join(evidence, batch, "private-notes", "draft"), "utf8"), "private local work");
+  assert.equal(existsSync(join(evidence, batch, IGNORED_EVIDENCE_MANIFEST)), false, "flag off preserves legacy layout");
+});
+
+test("with worktree-evidence-cleanup on, due disposable retention deletes regenerable entries in place and manifests only unrecognised files", async (t) => {
+  overrideFeatureFlag(t, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID, true);
+  const w = world(t, { deps: { teardown: teardownWorktree } });
+  mkdirSync(join(w.path, "native", "voice-listener"), { recursive: true });
+  writeFileSync(join(w.path, "native", "voice-listener", "Package.swift"), "// swift\n");
+  writeFileSync(join(w.path, ".gitignore"), "node_modules/\nnative/voice-listener/.build/\nprivate-notes/\n");
+  gitIn(w.path, "add", ".gitignore", "native/voice-listener/Package.swift");
+  gitIn(w.path, "commit", "-m", "ignore dependencies, build output, and notes");
+  gitIn(w.path, "push", "origin", w.primary.branch);
+  mkdirSync(join(w.path, "node_modules", "pkg"), { recursive: true });
+  writeFileSync(join(w.path, "node_modules", "pkg", "index.js"), "rebuildable\n");
+  mkdirSync(join(w.path, "native", "voice-listener", ".build", "debug"), { recursive: true });
+  writeFileSync(join(w.path, "native", "voice-listener", ".build", "debug", "app"), "binary\n");
+  mkdirSync(join(w.path, "private-notes"), { recursive: true });
+  writeFileSync(join(w.path, "private-notes", "draft"), "keep this draft\n");
+
+  await w.observer.runPass();
+  w.state.now += WEEK;
+  assert.deepEqual((await w.observer.runPass()).cleanups, { reclaimed: 1 });
+  assert.equal(existsSync(w.path), false);
+  const evidence = join(home, "worktree-ignored-evidence", w.task.id);
+  const [batch] = readdirSync(evidence);
+  assert.ok(batch);
+  assert.equal(existsSync(join(evidence, batch, "node_modules")), false);
+  assert.equal(existsSync(join(evidence, batch, "native")), false);
+  assert.equal(readFileSync(join(evidence, batch, "private-notes", "draft"), "utf8"), "keep this draft\n");
+  const manifest = IgnoredEvidenceManifestSchema.parse(
+    JSON.parse(readFileSync(join(evidence, batch, IGNORED_EVIDENCE_MANIFEST), "utf8")),
+  );
+  assert.equal(manifest.version, 1);
+  assert.equal(manifest.state, "held");
+  assert.equal(manifest.checkoutName, w.task.id);
+});
+
+test("with worktree-evidence-cleanup on, due disposable retention creates no evidence folder when all ignored entries are regenerable", async (t) => {
+  overrideFeatureFlag(t, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID, true);
+  const w = world(t, { deps: { teardown: teardownWorktree } });
+  writeFileSync(join(w.path, ".gitignore"), "node_modules/\ndist/\n");
+  gitIn(w.path, "add", ".gitignore");
+  gitIn(w.path, "commit", "-m", "ignore regenerable dirs");
+  gitIn(w.path, "push", "origin", w.primary.branch);
+  mkdirSync(join(w.path, "node_modules", "pkg"), { recursive: true });
+  writeFileSync(join(w.path, "node_modules", "pkg", "index.js"), "rebuildable\n");
+  mkdirSync(join(w.path, "dist"), { recursive: true });
+  writeFileSync(join(w.path, "dist", "app.js"), "compiled\n");
+
+  await w.observer.runPass();
+  w.state.now += WEEK;
+  assert.deepEqual((await w.observer.runPass()).cleanups, { reclaimed: 1 });
+  assert.equal(existsSync(w.path), false);
+  assert.equal(existsSync(join(home, "worktree-ignored-evidence", w.task.id)), false);
 });
 
 test("due disposable retention in report-only mode keeps the registered checkout and its ignored files", async (t) => {

@@ -118,6 +118,13 @@ export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-
  */
 export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" as const;
 export const WORKTREE_CLEANUP_RECOVERY_FLAG_ID = "worktree-cleanup-recovery" as const;
+/**
+ * The one owner of the Worktree evidence cleanup preview's id: filters recognised regenerable
+ * ignored entries at disposable Git worktree removal, expires ignored-evidence copies in the
+ * worktree cleanup sweep, and expands Settings > Storage visibility for removed worktrees and
+ * Everything else. See `docs/feature-flags.md` and `docs/worktrees-and-checks.md`.
+ */
+export const WORKTREE_EVIDENCE_CLEANUP_FLAG_ID = "worktree-evidence-cleanup" as const;
 
 /**
  * The one owner of the title-bar Inbox flag's id. Default-on: an install that never chose gets
@@ -489,6 +496,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Requires automatic worktree cleanup. Delete can cover every selected or listed checkout that is verified.",
     keywords: ["worktrees", "cleanup", "dismiss", "recovery", "inbox"],
+  },
+  {
+    id: WORKTREE_EVIDENCE_CLEANUP_FLAG_ID,
+    label: "Worktree evidence cleanup",
+    description: "Delete recognised rebuildable dependencies and build output in place when disposable Git worktrees are removed, preserving only unrecognised ignored files with metadata, and enable removed-worktree cleanup and Storage breakdowns.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable automatic cleanup of removed worktree ignored files and storage breakdowns.",
+    keywords: ["storage", "everything else", "worktree", "ignored", "evidence", "cleanup", "node_modules"],
   },
   {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,

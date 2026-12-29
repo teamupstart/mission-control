@@ -1,6 +1,6 @@
 import { Fragment, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { COST_PART_LABELS, COST_PR_ORDERS, COST_PR_PAGE, costValueLabel, type CostPrRow, type CostPrs } from "@shared/cost-query.ts";
+import { COST_PART_LABELS, COST_PR_ORDERS, costValueLabel, type CostPrRow, type CostPrs } from "@shared/cost-query.ts";
 import type { CostRead } from "../../useCostDashboard.ts";
 import { fmtDay, type CostView } from "../../lib/cost-view.ts";
 import { fmtUsd } from "../../lib/format.ts";
@@ -28,12 +28,12 @@ export function CostPrsSection({ read, view, onView }: { read: CostRead<CostPrs>
         <Choice legend="Pull requests that" name="cost-pr-state" value={view.state} options={STATES} onChange={(state) => onView({ ...view, state, offset: 0 })} />
       </div>
     )}>
-      {(data) => <PrTable data={data} state={view.state} onPage={(offset) => onView({ ...view, offset })} />}
+      {(data) => <PrTable data={data} state={view.state} limit={view.limit} onPage={(offset) => onView({ ...view, offset })} />}
     </CostSection>
   );
 }
 
-export function PrTable({ data: { total, offset, rows }, state, onPage }: { data: CostPrs; state: CostView["state"]; onPage: (offset: number) => void }): React.JSX.Element {
+export function PrTable({ data: { total, offset, rows }, state, limit, onPage }: { data: CostPrs; state: CostView["state"]; limit: number; onPage: (offset: number) => void }): React.JSX.Element {
   const [open, setOpen] = useState<string | null>(null);
   if (total === 0) return <p className="cost-empty">No {state} pull request matches.</p>;
   const count = (value: number) => value.toLocaleString("en-US");
@@ -65,14 +65,14 @@ export function PrTable({ data: { total, offset, rows }, state, onPage }: { data
           </Fragment>
         ))}
       </CostTable>
-      {total > COST_PR_PAGE && (
+      {total > limit && (
         <nav className="cost-pages" aria-label="Pages of pull requests">
           <span>{count(offset + 1)} to {count(offset + rows.length)} of {count(total)}</span>
           <Tooltip label="Show the previous page">
-            <button type="button" className="btn btn-sm" disabled={offset === 0} onClick={() => onPage(Math.max(0, offset - COST_PR_PAGE))}>Previous</button>
+            <button type="button" className="btn btn-sm" disabled={offset === 0} onClick={() => onPage(Math.max(0, offset - limit))}>Previous</button>
           </Tooltip>
           <Tooltip label="Show the next page">
-            <button type="button" className="btn btn-sm" disabled={offset + rows.length >= total} onClick={() => onPage(offset + COST_PR_PAGE)}>Next</button>
+            <button type="button" className="btn btn-sm" disabled={offset + rows.length >= total} onClick={() => onPage(offset + limit)}>Next</button>
           </Tooltip>
         </nav>
       )}

@@ -42,7 +42,7 @@ export function costViewParams({ tab, ...query }: CostView): string {
 
 /** The part of the view every figure depends on, as each request's parameters. */
 export function costRequests(view: CostView): Record<"overview" | "spending" | "breakdown" | "prs" | "insights", string> {
-  const { period, from, to, filters, parts, exact, by, basis, state, order, offset } = view;
+  const { period, from, to, filters, parts, exact, by, basis, state, order, offset, limit } = view;
   const shared = { period, from, to, filters, parts, exact };
   // What was spent does not depend on which parts a pull request is charged for.
   const spent = { period, from, to, filters, exact };
@@ -54,7 +54,7 @@ export function costRequests(view: CostView): Record<"overview" | "spending" | "
     overview: address("overview", shared),
     spending: address("spending", spent),
     breakdown: address("breakdown", basis === "spent" ? { ...spent, by, basis } : { ...shared, by, basis }),
-    prs: address("prs", { ...shared, state, order, offset }),
+    prs: address("prs", { ...shared, state, order, offset, limit }),
     insights: address("insights", shared),
   };
 }

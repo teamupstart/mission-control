@@ -12,7 +12,7 @@ import { openTargetHash } from "../src/shared/home-dispatch-open.ts";
 import { TOUR_DEMO_LABEL } from "../src/shared/protocol.ts";
 import { TASK_STATUSES, type Session, type Task, type TaskStatus } from "../src/shared/types.ts";
 import { VOICE_PRACTICE_LABEL, VOICE_PRACTICE_TITLES, voicePracticeIntent } from "../src/shared/voice-practice.ts";
-import { WORK_STREAM_COLORS, WORK_STREAM_OPEN_CAP, type WorkStreamSummary } from "../src/shared/work-stream.ts";
+import { WORK_STREAM_COLORS, WORK_STREAM_OPEN_CAP, WORK_STREAM_PALETTE, type WorkStreamSummary } from "../src/shared/work-stream.ts";
 import type { QueueManager } from "../src/server/queue.ts";
 import type { ReviewManager } from "../src/server/reviews.ts";
 import type { CliIo } from "../src/cli/commands/types.ts";
@@ -51,7 +51,8 @@ const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { WorkStreamManager } = await import("../src/server/work-streams/index.ts");
-const { insertWorkStreamRow, getWorkStreamRow } = await import("../src/server/work-streams/store.ts");
+const { insertWorkStreamRow, getWorkStreamRow, resolveWorkStreamSelector } = await import("../src/server/work-streams/store.ts");
+const { paletteRows } = await import("../src/web/lib/palette-index.ts");
 const { ScheduleManager } = await import("../src/server/schedules/manager.ts");
 const scheduleStore = await import("../src/server/schedules/store.ts");
 const { getTaskSourcesConfig, setTaskSourcesConfig } = await import("../src/server/task-sources/config.ts");
@@ -1874,5 +1875,124 @@ test("Editing an unreadable schedule preserves readable workStreamId and fails c
   assert.equal(corruptRefused.ok, false);
   if (!corruptRefused.ok) {
     assert.equal(corruptRefused.error.field, "workStreamId");
+  }
+});
+
+test("all 18 work stream colors carry human-readable names across MCP, selector resolution, command palette, and launcher", async () => {
+  setFlag(WORK_STREAMS_FLAG_ID, true);
+  const { app, token } = setupRuntime();
+  const sampleNew = WORK_STREAM_PALETTE.filter((entry) =>
+    ["crimson", "emerald", "cobalt", "slate"].includes(entry.id),
+  );
+  assert.equal(sampleNew.length, 4);
+
+  const createdSummaries: WorkStreamSummary[] = [];
+  for (const entry of sampleNew) {
+    const res = await mcpReq(app, token, "/mcp/work-streams/create", {
+      name: `Color Check ${entry.name}`,
+      color: entry.color,
+    });
+    assert.equal(res.status, 201, `MCP create failed for ${entry.name}`);
+    const body = (await res.json()) as { stream: WorkStreamSummary };
+    assert.equal(body.stream.color, entry.color);
+    createdSummaries.push(body.stream);
+
+    const resolved = resolveWorkStreamSelector(body.stream.id);
+    assert.equal(resolved.ok, true);
+    if (resolved.ok) {
+      assert.equal(resolved.colorLabel, entry.name.toLowerCase());
+      assert.notEqual(resolved.colorLabel, entry.color);
+    }
+  }
+
+  // Command palette indexes the human-readable color name as a keyword for every new color.
+  const rows = paletteRows({
+    workflows: [],
+    runs: [],
+    ensembles: [],
+    personas: [],
+    sessionActions: [],
+    schedules: [],
+    sessionNames: new Map(),
+    residents: [],
+    settingsBindings: new Map(),
+    featureFlags: {
+      ...FEATURE_FLAGS_DEFAULTS,
+      overrides: { ...FEATURE_FLAGS_DEFAULTS.overrides, [WORK_STREAMS_FLAG_ID]: true },
+    },
+    workStreams: {
+      open: createdSummaries.length,
+      archived: 0,
+      openStreams: createdSummaries,
+      activeFilter: "all",
+    },
+  });
+  for (const entry of sampleNew) {
+    const match = rows.find((r) => r.title === `Filter to Color Check ${entry.name}`);
+    assert.ok(match, `palette row missing for ${entry.name}`);
+    assert.ok(
+      match.keywords?.includes(entry.name.toLowerCase()),
+      `palette keywords for ${entry.name} should include "${entry.name.toLowerCase()}"`,
+    );
+  }
+
+  // Headless launcher step renders the human-readable color name for every new color.
+  const ui = {
+    Box: (props: Record<string, unknown>) => ({ type: "Box", props }),
+    Text: (props: Record<string, unknown>) => ({ type: "Text", props }),
+    Button: (props: Record<string, unknown>) => ({ type: "Button", props }),
+  };
+  const collect = (node: unknown): string => {
+    if (node == null || typeof node === "boolean") return "";
+    if (typeof node === "string" || typeof node === "number") return String(node);
+    if (Array.isArray(node)) return node.map(collect).join("");
+    if (typeof node === "object" && "props" in node) {
+      const children = (node as { props?: { children?: unknown } }).props?.children;
+      return collect(children);
+    }
+    return "";
+  };
+  const choices = {
+    kind: "ship" as const,
+    kindLabel: "Ship",
+    afterWorkApplies: false,
+    afterWork: [],
+    liveEnabled: false,
+    agents: [
+      {
+        value: "claude" as const,
+        label: "Claude",
+        defaultModel: "opus",
+        defaultEffort: null,
+        defaultEfforts: [],
+        models: [{ id: "opus", label: "Opus", efforts: [], defaultEffort: null }],
+      },
+    ],
+    workStreams: createdSummaries.map((s) => ({
+      id: s.id,
+      name: s.name,
+      color: s.color,
+      colorName: s.color,
+      active: 0,
+      needsYou: 0,
+    })),
+  };
+  const repos = {
+    current: { path: repoA, name: "repo-a", refusal: null, trusted: true },
+    nearby: [],
+    truncated: false,
+  };
+  let flow = openFlow("ship");
+  flow = advance(flow, { type: "loaded", choices, repos }).flow;
+  const text = collect(drawSteps(ui as never, { phase: "steps", flow }, 100));
+  for (const entry of sampleNew) {
+    assert.ok(
+      text.includes(entry.name.toLowerCase()),
+      `launcher workStream step should render "${entry.name.toLowerCase()}"`,
+    );
+    assert.ok(
+      !text.includes(entry.color),
+      `launcher workStream step should not leak raw hex "${entry.color}"`,
+    );
   }
 });

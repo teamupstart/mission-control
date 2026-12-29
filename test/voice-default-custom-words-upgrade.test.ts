@@ -3,6 +3,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { WORK_STREAM_COLORS } from "../src/shared/work-stream.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-voice-custom-words-upgrade-");
@@ -294,6 +295,19 @@ test("schema 190 appends Sidekick at 99 words and leaves a 100-word list untouch
   }
 });
 
+function seedQueuedTurn(db: DatabaseSync, imagesJson: string | null): void {
+  db.exec(`CREATE TABLE pending_turns (
+    id TEXT PRIMARY KEY, note_key TEXT NOT NULL, seq INTEGER NOT NULL, text TEXT NOT NULL,
+    state TEXT NOT NULL, revision INTEGER NOT NULL, created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL, claimed_at INTEGER, last_error TEXT
+  );
+  INSERT INTO pending_turns VALUES ('queued', 'note', 0, 'keep waiting', 'queued', 3, 1, 2, NULL, NULL);`);
+  if (imagesJson !== null) {
+    db.exec("ALTER TABLE pending_turns ADD COLUMN images_json TEXT;");
+    db.prepare("UPDATE pending_turns SET images_json = ? WHERE id = 'queued'").run(imagesJson);
+  }
+}
+
 test("both schema 190 variants preserve queued turns and apply only the missing migration", () => {
   const customWords = [{ word: "MySQL", heardAs: ["my sequel"], boost: "normal" }];
   const voice = { listeningMode: "push-to-talk", customWords };
@@ -301,16 +315,7 @@ test("both schema 190 variants preserve queued turns and apply only the missing 
   for (const screenshotBranch of [false, true]) {
     const db = legacyDatabase(JSON.stringify(voice), 190);
     try {
-      db.exec(`CREATE TABLE pending_turns (
-        id TEXT PRIMARY KEY, note_key TEXT NOT NULL, seq INTEGER NOT NULL, text TEXT NOT NULL,
-        state TEXT NOT NULL, revision INTEGER NOT NULL, created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL, claimed_at INTEGER, last_error TEXT
-      );
-      INSERT INTO pending_turns VALUES ('queued', 'note', 0, 'keep waiting', 'queued', 3, 1, 2, NULL, NULL);`);
-      if (screenshotBranch) {
-        db.exec("ALTER TABLE pending_turns ADD COLUMN images_json TEXT;");
-        db.prepare("UPDATE pending_turns SET images_json = ? WHERE id = 'queued'").run(rawImages);
-      }
+      seedQueuedTurn(db, screenshotBranch ? rawImages : null);
 
       upgradeDatabaseToCurrentSchema(db);
       assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, CURRENT_DATABASE_SCHEMA_VERSION);
@@ -330,6 +335,47 @@ test("both schema 190 variants preserve queued turns and apply only the missing 
     }
   }
 });
+
+for (const source of ["main", "screenshot branch"]) {
+  test(`schema 191 from ${source} upgrades queued images and work stream colors without restoring Sidekick`, () => {
+    const voice = JSON.stringify({ listeningMode: "push-to-talk", customWords: [] });
+    const fromMain = source === "main";
+    const imagesJson = fromMain ? null : JSON.stringify([{ uploadId: "shot-1a2b3c4d.png", name: "Screenshot.png" }]);
+    const oldColors = ["#e0714a", "#b9c33a", "#19b3b8", "#7b7ef0", "#cc66e0", "#ee6392"];
+    const colors = fromMain ? WORK_STREAM_COLORS : oldColors;
+    const expandedColor = "#ff4d5a";
+    const existingColor = fromMain ? expandedColor : "#e0714a";
+    const db = legacyDatabase(voice, 191);
+    try {
+      seedQueuedTurn(db, imagesJson);
+      db.exec(`CREATE TABLE work_streams (
+        id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE,
+        color TEXT NOT NULL CHECK(color IN (${colors.map((color) => `'${color}'`).join(",")})),
+        status TEXT NOT NULL CHECK(status IN ('open','archived')), first_task_at INTEGER,
+        created_at INTEGER NOT NULL, archived_at INTEGER, updated_at INTEGER NOT NULL
+      );`);
+      db.prepare("INSERT INTO work_streams VALUES ('stream', 'Payments', 'payments', ?, 'archived', 2, 1, 4, 4)")
+        .run(existingColor);
+
+      upgradeDatabaseToCurrentSchema(db);
+      upgradeDatabaseToCurrentSchema(db);
+      assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, CURRENT_DATABASE_SCHEMA_VERSION);
+      assert.equal(readVoiceRow(db), voice);
+      assert.deepEqual({ ...db.prepare("SELECT id, text, state, revision, images_json FROM pending_turns").get() }, {
+        id: "queued", text: "keep waiting", state: "queued", revision: 3, images_json: imagesJson,
+      });
+      assert.deepEqual({ ...db.prepare("SELECT * FROM work_streams").get() }, {
+        id: "stream", name: "Payments", name_key: "payments", color: existingColor,
+        status: "archived", first_task_at: 2, created_at: 1, archived_at: 4, updated_at: 4,
+      });
+      const setColor = db.prepare("UPDATE work_streams SET color = ? WHERE id = 'stream'");
+      setColor.run(expandedColor);
+      assert.throws(() => setColor.run("#123456"), /CHECK constraint failed/);
+    } finally {
+      db.close();
+    }
+  });
+}
 
 test("the Sidekick migration does not rerun for main schema 190 and leaves missing or corrupt rows untouched", (t) => {
   // Already at 190 with Sidekick removed: never re-added.

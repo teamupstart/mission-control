@@ -741,6 +741,14 @@ export type ModelDiscoverySpec =
  */
 interface HarnessCapabilitiesBase {
   /**
+   * How an image the operator pastes reaches this harness, per session runtime.
+   * `"blocks"`: the driver sends the pixels as native image content, so the agent needs no file
+   * access (`SdkTurn.images`). `"path"`: the image is saved and its absolute path goes into the
+   * prompt for the agent to open with its own file tools. `"none"`: the harness takes neither, and
+   * a composer refuses the attachment before it is sent.
+   */
+  imageInput: Record<SessionRuntime, ImageInputMode>;
+  /**
    * Whether this harness's Agent SDK driver is a process of its own that a pause can stop
    * (`src/server/pause/freezer.ts` freezes the daemon's child). False for a driver that runs
    * inside the daemon, which has nothing to stop: pausing it holds the session - nothing new is
@@ -916,6 +924,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     id: "claude",
     previewFlag: null,
     sdkDriverStoppable: true,
+    imageInput: { terminal: "path", sdk: "blocks" },
     // The list declares what the harness supports; dispatch takes the configured runtime.
     // `"sdk"` here and `HARNESSES.claude.sdk` are one fact in two files
     // (`harness-sdk.test.ts`).
@@ -1112,6 +1121,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     id: "codex",
     previewFlag: null,
     sdkDriverStoppable: true,
+    imageInput: { terminal: "path", sdk: "path" },
     // `codex app-server` JSON-RPC, behind `HARNESSES.codex.sdk` - one fact in two files
     // (`harness-sdk.test.ts`). This list declares support, not a preference order.
     runtimes: ["terminal", "sdk"],
@@ -1312,6 +1322,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     previewFlag: null,
     // Pi's `AgentSessionRuntime` runs inside the daemon (`SdkSupervisor.driverProcessId` is null).
     sdkDriverStoppable: false,
+    imageInput: { terminal: "path", sdk: "blocks" },
     // Both, since Pi's own SDK landed behind `HARNESSES.pi.sdk`. ONE fact in two files
     // (`harness-sdk.test.ts`), and the driver is the package's `AgentSessionRuntime` rather
     // than the `--mode rpc` transport an older phase proposed - see the note on that slot.
@@ -1471,6 +1482,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     previewFlag: GEMINI_INTEGRATION_FLAG_ID,
     // The embedded driver is `agy acp --disable-telemetry`, a daemon-owned child process.
     sdkDriverStoppable: true,
+    imageInput: { terminal: "none", sdk: "blocks" },
     // ACP has no compaction request, so between iterations the driver asks for a summary and
     // continues in a new session seeded with it (`GeminiSdkSession.compact`). No native backstop:
     // agy's own threshold lives in its settings, which Mission Control never writes (D4).
@@ -1595,6 +1607,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // dispatch needs none of them. Droid asks the operator before each call (autonomy "off").
     scopedMissionMcp: { calls: ["report_status", "report_blocker", "clear_blocker"] },
     sdkDriverStoppable: true,
+    imageInput: { terminal: "none", sdk: "path" },
     residentCompaction: null,
     builtinToolAllowlist: null,
     systemResidentSandbox: null,
@@ -1848,6 +1861,13 @@ const RUNTIME_PROSE: Record<SessionRuntime, string> = {
  */
 export function canInterrupt(agent: AgentType, runtime: SessionRuntime): boolean {
   return HARNESS_CAPABILITIES[agent].interrupt?.runtimes.includes(runtime) ?? false;
+}
+
+/** One answer to "how does a pasted image reach this session?". See `HarnessCapabilitiesBase.imageInput`. */
+export type ImageInputMode = "blocks" | "path" | "none";
+
+export function imageInputFor(agent: AgentType, runtime: SessionRuntime): ImageInputMode {
+  return HARNESS_CAPABILITIES[agent].imageInput[runtime];
 }
 
 /**

@@ -2804,9 +2804,17 @@ test("images travel as base64 blocks ahead of the text, when agy accepts them", 
     { type: "text", text: "what is this" },
   ]);
 
+  // An image-only message sends the image alone: an empty text block is not a valid prompt part.
+  const only = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => only) }));
+  const o = await launch(only);
+  await o.handle.send({ text: "", images: [{ path: png, mediaType: null }] } as never);
+  assert.deepEqual((only.calls("session/prompt")[0]!.params as { prompt: unknown }).prompt, [
+    { type: "image", data: "iVBORw==", mimeType: "image/png" },
+  ]);
+
   const blind = new FakeAcp(replies({ initialize: { ...INIT, agentCapabilities: { promptCapabilities: { image: false } } } }));
   const b = await launch(blind);
-  await assert.rejects(b.handle.send({ text: "x", images: [{ path: png, mediaType: null }] } as never), /does not accept images/);
+  await assert.rejects(b.handle.send({ text: "x", images: [{ path: png, mediaType: null }] } as never), /does not accept images in a prompt, so the screenshot was not sent\. Edit the message to remove it\./);
 });
 
 // ---- permissions -----------------------------------------------------------------------

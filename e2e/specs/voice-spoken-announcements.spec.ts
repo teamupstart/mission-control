@@ -648,7 +648,11 @@ test("the conversation composer uses typed spoken requests and direct answers fo
     const attached = page.waitForResponse(response => response.ok() && response.url().endsWith("/inject"));
     await box.press("Enter");
     const attachmentSend = (await attached).request().postDataJSON();
-    expect(attachmentSend.answerCommand).toBe(true);
+    // The screenshot travels as an upload id, so the words are sent as typed and the daemon reads
+    // the command from them; the client states a verdict only when it would differ.
+    expect(attachmentSend.text).toBe("Did CI pass? Answer aloud.");
+    expect(attachmentSend.images).toHaveLength(1);
+    expect(attachmentSend.answerCommand).not.toBe(false);
     expect(attachmentSend.answerAloud).toBeUndefined();
     await edit.click();
     await expect(box).toHaveValue(attachmentSend.text);
@@ -656,7 +660,7 @@ test("the conversation composer uses typed spoken requests and direct answers fo
     await box.fill(correctedText);
     const correction = page.waitForResponse(response => response.ok() && response.url().endsWith("/inject"));
     await box.press("Enter");
-    expect((await correction).request().postDataJSON().answerCommand).toBe(true);
+    expect((await correction).request().postDataJSON().answerCommand).not.toBe(false);
     await edit.click();
     await expect(box).toHaveValue(correctedText);
     await box.fill(correctedText.replace(" Answer aloud.", ""));

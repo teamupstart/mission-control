@@ -1,13 +1,15 @@
 import { liveRun, LiveRunDraining } from "./live-run.ts";
+import { PromptRefusedBeforeSubmit } from "./prompt-refusal.ts";
 import { transferForNote, transferHold } from "./session-transfers/store.ts";
 import { randomUUID } from "node:crypto";
-import type { MessageSendDisposition, PendingTurn, ServerEvent, Session, SdkSendDisposition, SteeredTurn, DeliveredTurnOrigin } from "@shared/types.ts";
+import type { MessageSendDisposition, PendingTurn, PendingTurnImage, ServerEvent, Session, SdkSendDisposition, SteeredTurn, DeliveredTurnOrigin } from "@shared/types.ts";
 import {
   AFTER_WORK_SKILLS_TURN_PREFIX, MESSAGE_INTERRUPT_WATCHDOG_MS, canSteerMessage, deliverySchedule, deliveryStage, idleOnlyTurn,
   assignSteerReceipts, supportsDeliveryAction, type MessageDeliveryAction,
 } from "@shared/message-delivery.ts";
 import { canMessage } from "@shared/pane.ts";
 import { activePaneDialog, settledIdle } from "@shared/session.ts";
+import { resolveUploadImages } from "./uploads.ts";
 import { injectPrompt, interruptPaneSession, type InjectResult } from "./actions.ts";
 import {
   followSpokenConversationKey, prepareSpokenTranscript, reserveSpokenHandoff,
@@ -143,6 +145,18 @@ export interface PendingTurnSubmitResult {
   delivery?: MessageSendDisposition;
   pendingTurn?: PendingTurn;
   error?: string;
+}
+
+/** What a queued message carries besides its words and the authorship prefix. */
+interface QueueMessageOptions {
+  utteranceId?: string;
+  onQueued?: (turnId: string) => void;
+  operatorRequest?: boolean;
+  answerAloud?: boolean;
+  answerCommand?: boolean;
+  handoff?: { runId: string; joinQueue: () => void };
+  scope?: "conversation";
+  images?: readonly PendingTurnImage[];
 }
 
 interface PendingTurnDeps {
@@ -564,17 +578,17 @@ export class PendingTurnManager {
   }
 
   /** Queue one message in the operator's words. */
-  submit(sessionId: string, text: string, operatorRequest = false, answerAloud?: boolean, answerCommand?: boolean): PendingTurnSubmitResult {
-    return this.queueMessage(sessionId, text, "", undefined, undefined, operatorRequest, answerAloud, answerCommand);
+  submit(sessionId: string, text: string, operatorRequest = false, answerAloud?: boolean, answerCommand?: boolean, images?: readonly PendingTurnImage[]): PendingTurnSubmitResult {
+    return this.queueMessage(sessionId, text, "", { operatorRequest, answerAloud, answerCommand, images });
   }
 
   submitResidentHandoff(sessionId: string, text: string, joinQueue: () => void, runId: string): PendingTurnSubmitResult {
-    return this.queueMessage(sessionId, text, "", undefined, undefined, false, undefined, undefined, { runId, joinQueue });
+    return this.queueMessage(sessionId, text, "", { handoff: { runId, joinQueue } });
   }
 
   submitSpoken(sessionId: string, words: string, utteranceId: string, onQueued?: (turnId: string) => void,
     scope?: "conversation"): PendingTurnSubmitResult {
-    return this.queueMessage(sessionId, words, VOICE_TURN_PREFIX, utteranceId, onQueued, true, undefined, undefined, undefined, scope);
+    return this.queueMessage(sessionId, words, VOICE_TURN_PREFIX, { utteranceId, onQueued, operatorRequest: true, scope });
   }
 
   /**
@@ -583,7 +597,7 @@ export class PendingTurnManager {
    * back out under a fresh capture id because a capture id enters the outbox once. Another
    * conversation's row, a typed row, or one this daemon no longer remembers is a typed send.
    */
-  submitRecalled(sessionId: string, text: string, recalledTurnId: string, answerAloud?: boolean, answerCommand?: boolean): PendingTurnSubmitResult {
+  submitRecalled(sessionId: string, text: string, recalledTurnId: string, answerAloud?: boolean, answerCommand?: boolean, images?: readonly PendingTurnImage[]): PendingTurnSubmitResult {
     let recalled = this.recalledSpoken.get(recalledTurnId);
     // Expiry is judged here too: pruning runs only when a later recall is stored.
     if (recalled && this.deps.now() - recalled.at > RECALLED_SPOKEN_TTL_MS) {
@@ -592,12 +606,18 @@ export class PendingTurnManager {
     }
     const session = this.registry.getSession(sessionId);
     if (!recalled || !session || recalled.noteKey !== noteKeyFor(session)) {
-      return this.submit(sessionId, text, true, answerAloud, answerCommand);
+      return this.submit(sessionId, text, true, answerAloud, answerCommand, images);
     }
     // Spent the moment the outbox row commits, before the registry refresh that follows it can
     // throw: a retried send of the same draft must not queue a second voice row.
-    return this.queueMessage(sessionId, text, VOICE_TURN_PREFIX, this.deps.id(),
-      () => { this.recalledSpoken.delete(recalledTurnId); }, true, answerAloud, answerCommand);
+    return this.queueMessage(sessionId, text, VOICE_TURN_PREFIX, {
+      utteranceId: this.deps.id(),
+      onQueued: () => { this.recalledSpoken.delete(recalledTurnId); },
+      operatorRequest: true,
+      answerAloud,
+      answerCommand,
+      images,
+    });
   }
 
   /**
@@ -620,8 +640,8 @@ export class PendingTurnManager {
     // recorded as skipped. A composer send keeps throwing there: its draft survives to retry.
     let queued: string | null = null;
     try {
-      return this.queueMessage(sessionId, text, INTENT_NOTICE_TURN_PREFIX, undefined, (id) => {
-        queued = id;
+      return this.queueMessage(sessionId, text, INTENT_NOTICE_TURN_PREFIX, {
+        onQueued: (id) => { queued = id; },
       });
     } catch (error) {
       if (queued === null) throw error;
@@ -641,8 +661,8 @@ export class PendingTurnManager {
     // unqueued the note, so it is accepted. Failures before insertion still throw and stay retryable.
     let queued: string | null = null;
     try {
-      return this.queueMessage(sessionId, text, WORKFLOW_RECOVERY_NOTE_TURN_PREFIX, undefined, (id) => {
-        queued = id;
+      return this.queueMessage(sessionId, text, WORKFLOW_RECOVERY_NOTE_TURN_PREFIX, {
+        onQueued: (id) => { queued = id; },
       });
     } catch (error) {
       if (queued === null) throw error;
@@ -653,8 +673,9 @@ export class PendingTurnManager {
   }
 
   /** The one queueing path both kinds of message share; `idPrefix` is the authorship mark. */
-  private queueMessage(sessionId: string, text: string, idPrefix: string, utteranceId?: string,
-    onQueued?: (turnId: string) => void, operatorRequest = false, answerAloud?: boolean, answerCommand?: boolean, handoff?: { runId: string; joinQueue: () => void }, scope?: "conversation"): PendingTurnSubmitResult {
+  private queueMessage(sessionId: string, text: string, idPrefix: string,
+    options: QueueMessageOptions = {}): PendingTurnSubmitResult {
+    const { utteranceId, onQueued, operatorRequest = false, answerAloud, answerCommand, handoff, scope, images } = options;
     if (!this.started) {
       return {
         ok: false,
@@ -676,7 +697,7 @@ export class PendingTurnManager {
       };
     }
     const trimmed = text.trim();
-    if (!trimmed) {
+    if (!trimmed && !images?.length) {
       return { ok: false, pasted: false, submitVerified: false, error: "message is empty" };
     }
     const conversationIdentity = scope === "conversation" ? this.registry.operatorReplyIdentity(sessionId) : null;
@@ -686,6 +707,7 @@ export class PendingTurnManager {
     const answerPolicy = scope ?? (operatorRequest ? operatorAnswerPolicy(text, utteranceId === undefined ? "typed" : "voice", answerAloud ?? answerCommand) : null);
     const pendingTurn = createPendingTurn({
       ...(conversationIdentity && { conversationIdentity }),
+      ...(images?.length && { images }),
       joinQueue: handoff?.joinQueue,
       ...(operatorRequest && { operatorTarget: { sessionId, residentTaskId: session.task?.id, answerChoice: answerAloud, answerCommand,
         answerPolicy, answerLevel: scope ? null : operatorAnswerLevel(text, answerPolicy) } }),
@@ -1876,6 +1898,13 @@ export class PendingTurnManager {
       const send = steer ? this.sdk.send.bind(this.sdk) : this.sdk.sendWhenIdle.bind(this.sdk);
       let callerIdentity: string | null = null;
       const input: SdkTurn = { text: turn.text };
+      if (turn.images?.length) {
+        // The ids were validated when the message was queued; they resolve again here because the
+        // file may have expired while the row waited. A refusal is positive non-delivery.
+        const resolved = resolveUploadImages(turn.images.map((image) => image.uploadId));
+        if (!resolved.ok) throw new Error(resolved.error);
+        input.images = resolved.images.map(({ path, mediaType }) => ({ path, mediaType }));
+      }
       const sdkCaps = sdkFor(session.agent);
       const trackGeminiRecoveryProvenance = author === "workflow"
         && isRecoveryNoteText(turn.text)
@@ -2259,10 +2288,10 @@ export class PendingTurnManager {
         );
         // Withdrawn only when the refusal came before the acceptance boundary (see above).
         if (!handoff.acceptanceBoundaryCrossed) withdrawPersonDelivery(personSend);
-      } else if (handoff.acceptanceBoundaryCrossed && !(err instanceof LiveRunDraining)) {
+      } else if (handoff.acceptanceBoundaryCrossed && !(err instanceof LiveRunDraining) && !(err instanceof PromptRefusedBeforeSubmit)) {
         // Once the supervisor crossed its serialized acceptance guard, a thrown
         // transport response is not proof of refusal: Codex may already have written
-        // `turn/start`. A typed drain refusal proves the driver never submitted the turn.
+        // `turn/start`. A typed drain or prompt refusal proves the driver never submitted the turn.
         // Keep fail-closed uncertainty for every other error instead of automatically replaying
         // the same text on the next idle transition. markBoundaryUncertain also carries
         // the row through a concurrent reset.
@@ -2306,6 +2335,9 @@ export class PendingTurnManager {
     let spokenEcho: HumanEchoTicket | null = null;
     const beforeWrite = (): string | null => {
       if (!boundaryCrossed && !liveRun.allowsStart()) return new LiveRunDraining().message;
+      // A terminal pastes text only. A message that moved here from an embedded session with its
+      // screenshots stays queued, with the reason, rather than reaching the agent without them.
+      if (turn.images?.length) return "This conversation is now in a terminal, which cannot take screenshots as image content. Edit the message to remove them.";
       if (this.staleConversation(session.id, turn)) return spokenRefusal = CONVERSATION_ENDED;
       const current = this.registry.getSession(session.id);
       if (

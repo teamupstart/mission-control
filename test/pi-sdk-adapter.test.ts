@@ -473,6 +473,36 @@ test("an image attachment is read and encoded before it reaches Pi", async () =>
   ]);
 });
 
+test("a screenshot queued through the real outbox reaches Pi's image mapper with its bytes and media type", async () => {
+  const { saveImageUpload } = await import("../src/server/uploads.ts");
+  const { Registry } = await import("../src/server/registry.ts");
+  const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
+  const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  const saved = saveImageUpload(new Uint8Array(bytes), "queued.png");
+  const { sdk, handle } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  session.idle = true;
+
+  const registry = new Registry();
+  const registered = registry.registerSdkSession({
+    id: "sdk:pi-outbox-image", agent: "pi", name: "pi outbox image", cwd: "/repo/pi", agentSessionId: "agent:pi-outbox-image",
+  });
+  registry.applyDriverEvent(registered.id, { kind: "state", state: "idle", activity: null });
+  // The supervisor stand-in forwards the outbox's turn to the real Pi driver, as the supervisor does.
+  const supervisor = {
+    send: async (_id: string, turn: never) => handle.send(turn),
+    sendWhenIdle: async (_id: string, turn: never) => handle.sendIfIdle(turn),
+  } as never;
+  const outbox = new PendingTurnManager(registry, supervisor, { idleSettleMs: 0 });
+  outbox.start();
+  const before = session.deliveries.length;
+  const queued = outbox.submit(registered.id, "see it", true, undefined, undefined, [{ uploadId: saved.uploadId, name: "queued.png" }]);
+  assert.ok(queued.ok);
+  for (let attempt = 0; attempt < 200 && session.deliveries.length === before; attempt += 1) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(session.deliveries.at(-1)!.text.includes("see it"), true);
+  assert.deepEqual(session.deliveries.at(-1)!.images, [{ data: bytes.toString("base64"), mimeType: "image/png" }]);
+});
+
 test("expiry while encoding an image prevents the Pi SDK from accepting it", async (t) => {
   const png = join(home, "shot-after-expiry.png");
   writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]));

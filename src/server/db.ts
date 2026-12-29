@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { CodeRabbitRecordSchema, type CodeRabbitRecord } from "./inspector/code-rabbit-state.ts";
 import type { CodeRabbitFinding, CodeRabbitSummary } from "@shared/code-rabbit.ts";
+import { InjectImageSchema } from "@shared/protocol.ts";
 import { TaskPlanInputsSchema, ManagedPlanPolicySchema, PlanIdentitySchema } from "@shared/managed-plans.ts";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import type {
@@ -127,6 +128,7 @@ import type {
   NoteDisposition,
   PaneDialogSummary,
   PendingTurn,
+  PendingTurnImage,
   PendingTurnState,
   PlanDecision,
   PlanDecisionAnswer,
@@ -612,6 +614,7 @@ let checkpointer: WalCheckpointer | undefined;
 // 190: default Sidekick entry in `app_config.voice.customWords` for existing installs without one.
 // 191: Work streams palette expansion: widen `work_streams.color` CHECK constraint to all 18
 //      named work stream colors while preserving all existing work streams and their colors.
+// 192: Screenshots on queued messages (`pending_turns.images_json`).
 // The number itself lives in `database-schema-version.ts`.
 export { CURRENT_DATABASE_SCHEMA_VERSION };
 
@@ -638,9 +641,22 @@ function workStreamsTableSql(): string {
   `;
 }
 
-function markDatabaseSchemaCurrent(d: DatabaseSync): void {
+function finishDatabaseSchemaUpgrade(d: DatabaseSync): void {
   if (!databaseHasPendingMigration(d)) return;
-  d.exec(`PRAGMA user_version = ${CURRENT_DATABASE_SCHEMA_VERSION};`);
+  // The screenshot branch also used version 190. Commit the column and version together so
+  // an interrupted main-190 upgrade never looks like that branch on the next open.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    // Screenshots ride a queued message as upload IDs, never paths.
+    addColumn(d, "pending_turns", "images_json", "TEXT");
+    d.exec(`PRAGMA user_version = ${CURRENT_DATABASE_SCHEMA_VERSION};`);
+    d.exec("COMMIT;");
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw error;
+  }
 }
 
 export function openDb(): DatabaseSync {
@@ -922,7 +938,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
     const next = row && withTopLevelLiteral(row.value, "hotkey", '"ctrl+alt+m"', '"cmd+ctrl+alt+v"');
     if (next) d.prepare("UPDATE app_config SET value = ? WHERE key = ?").run(next, key);
   }
-  markDatabaseSchemaCurrent(d);
+  finishDatabaseSchemaUpgrade(d);
 }
 
 /**
@@ -4913,14 +4929,17 @@ export function migrateVoiceOnScreenDefaults(d: DatabaseSync): void {
  * Schema 190 migration for the default Sidekick custom word in stored `voice` rows.
  *
  * Appends `{ word: "Sidekick", heardAs: ["Side Kick"], boost: "strong" }` once to any pre-190
- * stored `voice` config whose `customWords` array does not already hold a Sidekick entry, without
+ * stored `voice` config (or one from the screenshot branch's schema 190) whose `customWords`
+ * array does not already hold a Sidekick entry, without
  * duplicating or overwriting an operator's existing Sidekick entry. Rows that omit `customWords`
  * already inherit the default through `StoredVoiceCustomWordsSchema`, and corrupt or at-capacity
  * lists stay untouched.
  */
 export function migrateVoiceDefaultCustomWords(d: DatabaseSync): void {
   // Keep this boundary fixed when CURRENT_DATABASE_SCHEMA_VERSION advances.
-  if (databaseSchemaVersion(d) >= 190) return;
+  const version = databaseSchemaVersion(d);
+  const screenshotBranch190 = version === 190 && hasColumn(d, "pending_turns", "images_json");
+  if (version >= 190 && !screenshotBranch190) return;
   const pre190CustomWordsMax = 100;
   const sidekickEntry = { word: "Sidekick", heardAs: ["Side Kick"], boost: "strong" as const };
   const sidekickKey = customWordKey(sidekickEntry.word);
@@ -20631,6 +20650,22 @@ interface PendingTurnRow {
   delivery_mode: string;
   deadline_at: number | null;
   interrupt_attempted_at: number | null;
+  images_json?: string | null;
+}
+
+/** The images stored with a row, or none for a row that has no valid list. */
+function pendingTurnImages(json: string | null | undefined): PendingTurnImage[] {
+  if (!json) return [];
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((entry) => {
+      const image = InjectImageSchema.safeParse(entry);
+      return image.success ? [image.data] : [];
+    });
+  } catch {
+    return [];
+  }
 }
 
 const PENDING_TURN_STATE_SET = new Set<PendingTurnState>(["queued", "sending", "uncertain"]);
@@ -20647,6 +20682,7 @@ function rowToPendingTurn(row: PendingTurnRow): PendingTurn {
     ...(row.spoken_words != null && { spokenWords: row.spoken_words }),
     ...(row.answer_command != null && { answerCommand: !!row.answer_command }),
     ...(row.answer_choice != null && { answerChoice: !!row.answer_choice }),
+    ...(row.images_json ? (() => { const images = pendingTurnImages(row.images_json); return images.length > 0 ? { images } : {}; })() : {}),
     text: row.text,
     state,
     revision: row.revision,
@@ -20709,6 +20745,7 @@ export function createPendingTurn(input: {
   spokenWords?: string;
   spokenSessionId?: string;
   conversationIdentity?: string;
+  images?: readonly PendingTurnImage[];
   id: string;
   noteKey: string;
   text: string;
@@ -20741,9 +20778,9 @@ export function createPendingTurn(input: {
       .get(input.noteKey) as unknown as { seq: number };
     d.prepare(
       `INSERT INTO pending_turns
-         (id, note_key, seq, text, state, revision, created_at, updated_at, claimed_at, last_error, delivery_mode, deadline_at, spoken_words, conversation_identity)
-       VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, NULL, NULL, 'after-turn', NULL, ?, ?)`,
-    ).run(input.id, input.noteKey, row.seq, input.text, input.now, input.now, input.spokenWords ?? null, input.conversationIdentity ?? null);
+         (id, note_key, seq, text, state, revision, created_at, updated_at, claimed_at, last_error, delivery_mode, deadline_at, spoken_words, conversation_identity, images_json)
+       VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, NULL, NULL, 'after-turn', NULL, ?, ?, ?)`,
+    ).run(input.id, input.noteKey, row.seq, input.text, input.now, input.now, input.spokenWords ?? null, input.conversationIdentity ?? null, input.images?.length ? JSON.stringify(input.images) : null);
     if (input.operatorTarget) {
       // The outbox owns the operation ID until a confirmed handoff. A recall drops its
       // recipient binding with the row. Legacy and internally generated rows keep NULL.
@@ -20771,6 +20808,7 @@ export function createPendingTurn(input: {
       ...(input.operatorTarget?.answerChoice !== undefined && { answerChoice: input.operatorTarget.answerChoice }),
       ...(input.operatorTarget?.answerCommand !== undefined && { answerCommand: input.operatorTarget.answerCommand }),
       ...(input.spokenWords != null && { spokenWords: input.spokenWords }),
+      ...(input.images?.length && { images: [...input.images] }),
       text: input.text,
       state: "queued",
       revision: 0,

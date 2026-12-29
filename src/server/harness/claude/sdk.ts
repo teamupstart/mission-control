@@ -314,7 +314,8 @@ function turnContent(turn: SdkTurn): unknown {
   }
   // Text last, mirroring how the interactive composer sends a pasted image followed by the
   // sentence about it - the model reads the instruction after the thing it refers to.
-  blocks.push({ type: "text", text: turn.text });
+  // An image-only message has no words, and the API refuses an empty text block.
+  if (turn.text.trim()) blocks.push({ type: "text", text: turn.text });
   return blocks;
 }
 

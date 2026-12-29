@@ -149,14 +149,10 @@ function remoteControlPlatform(rec: Record<string, unknown>, nested?: Record<str
   return typeof platform === "string" && platform.trim() ? platform.trim() : null;
 }
 
-const CONTINUATION = "This session is being continued from a previous conversation that ran out of context.";
-
-/** Recognize unmarked summaries only at the start of a record with no human sender. */
-function compactionSummary(rec: Record<string, unknown>, text: string): boolean {
-  if (rec.isCompactSummary !== undefined) return rec.isCompactSummary === true;
-  if (rec.turnOrigin === "human" || (rec.origin as { kind?: unknown } | undefined)?.kind === "human") return false;
-  return text === CONTINUATION || text.startsWith(CONTINUATION + "\n") || text.startsWith(CONTINUATION + "\r\n")
-    || text.startsWith(CONTINUATION + " The summary below covers the earlier portion of the conversation.");
+/** Locally typed prompts can lack origin metadata and start with a pasted continuation. */
+function compactionSummary(rec: Record<string, unknown>): boolean {
+  return rec.isCompactSummary === true && rec.turnOrigin !== "human"
+    && (rec.origin as { kind?: unknown } | undefined)?.kind !== "human";
 }
 
 function decodeClaudeRecord(o: unknown): ClaudeRecord | null {
@@ -218,7 +214,7 @@ function decodeClaudeRecord(o: unknown): ClaudeRecord | null {
     : undefined;
   const clientPlatform = rec.type === "user" && role === "user" && !hasToolResult ? remoteControlPlatform(rec) : null;
   return { ...claudeIdentity(rec, role, text), role, text, tools, parentId, final, advisor,
-    ...(role === "user" && !clientPlatform && compactionSummary(rec, text) && { compactionSummary: true as const }),
+    ...(role === "user" && compactionSummary(rec) && { compactionSummary: true as const }),
     ...(generation ? { generation } : {}),
     toolResult: role === "user" && hasToolResult && !conversationText(text), ...(clientPlatform ? { clientPlatform } : {}) };
 }

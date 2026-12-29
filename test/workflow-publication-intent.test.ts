@@ -14,6 +14,7 @@ const { toMessage } = await import("../src/server/harness/claude/transcript.ts")
 const action = { id: "publish", skillId: "pull-request", prompt: "Publish the reviewed work." };
 const continuation = "This session is being continued from a previous conversation that ran out of context. "
   + "The summary below covers the earlier portion of the conversation.\n\nSummary:\nThe PR is ready.";
+const pastedInstruction = continuation + "\n\nAlso change the export format.";
 
 function turn(uuid: string, content: string, extra = {}) {
   return { type: "user", uuid, timestamp: new Date().toISOString(), message: { role: "user", content }, ...extra };
@@ -21,14 +22,20 @@ function turn(uuid: string, content: string, extra = {}) {
 
 test("Foreman and workflow decisions skip compaction but preserve human instructions quoting it", async () => {
   const { recentOperatorMessages } = await import("../src/server/foreman/intent-draft.ts");
+  const { answeredReply } = await import("../src/server/goal/prompt.ts");
   const messages = [
-    turn("summary", continuation),
+    turn("summary", continuation, { isCompactSummary: true }),
     turn("marked", "Shortened summary", { isCompactSummary: true }),
+    turn("pasted", pastedInstruction),
     turn("request", "Please explain this note.\n" + continuation),
+    turn("local", continuation, { turnOrigin: "human", isCompactSummary: true }),
+    turn("human", continuation, { origin: { kind: "human" }, isCompactSummary: true }),
     turn("remote", continuation, { origin: { kind: "human" }, clientPlatform: "android" }),
   ].map(row => toMessage(row)!);
-  assert.deepEqual(humanTranscriptDecisions(messages).map(d => d.source.id), ["request", "remote"]);
+  assert.deepEqual(humanTranscriptDecisions(messages).map(d => d.source.id), ["pasted", "request", "local", "human", "remote"]);
   assert.deepEqual(recentOperatorMessages(messages), messages.slice(2).map(m => m.text));
+  const reply = toMessage({ type: "assistant", message: { role: "assistant", content: "What else should change?" } })!;
+  assert.equal(answeredReply({ messages: [reply, ...messages], truncated: false, headCount: 0 }, pastedInstruction)?.text, reply.text);
 });
 
 // Claude records the invoked skill and its arguments in separately indented tags.
@@ -119,7 +126,7 @@ for (const change of ["new instruction", "same tree at a new commit", "Run again
       assert.ok(again.ok);
       nextId = again.value.run.id;
     } else {
-      if (change === "new instruction") append(path, turn("human", "Also change the export format."));
+      if (change === "new instruction") append(path, turn("human", pastedInstruction));
       else h.head.sha = "other-commit";
       h.reportWorking();
       h.reportIdle(path);
@@ -159,7 +166,7 @@ for (const historical of ["clean", "confirmed", "different id", "different text"
     const packet = await finishAction(h, first, path, 1, true);
     await waitFor(() => h.store.getRun(first)?.status === "completed", "first publication did not complete");
     const bindingId = h.store.getRun(first)!.bindingId;
-    const note = turn("summary", continuation);
+    const note = turn("summary", continuation, { isCompactSummary: true });
     append(path, note);
     if (historical !== "clean") {
       legacy = [historical === "different id" ? { ...packet, uuid: "human" }

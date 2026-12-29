@@ -1626,9 +1626,11 @@ decisions and rationale, repository HEAD and diff, transcript evidence, reposito
 and prior Persona feedback. Capture uses delivery receipts and transcript anchors from the
 conversation, including earlier runs. It checks the delivered text as the harness records it,
 including Claude's formatting between a slash command and its arguments. Confirmed workflow
-packets and Claude's compaction summaries are excluded before counting transcript slots or
-freezing human decisions. This also applies when adopting an intent. A later human turn that
-repeats a packet has its own message ID and remains a decision.
+packets and Claude records marked `isCompactSummary: true` are excluded before counting
+transcript slots or freezing human decisions. Explicit human attribution takes precedence
+over the summary marker. A pasted continuation without the marker remains a human turn,
+even when it starts with Claude's exact preamble. This also applies when adopting an intent.
+A later human turn that repeats a packet has its own message ID and remains a decision.
 Capture freezes the transcript window at a byte offset. Progress and tool events appended
 after that offset stay outside the review, including when capture retries a repository seal.
 A worker establishes the initial file identity, byte offset, and prefix hash together.

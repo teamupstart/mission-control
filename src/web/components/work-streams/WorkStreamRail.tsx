@@ -154,38 +154,54 @@ export function WorkStreamRail({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const onEnter = () => openFlyout();
-    const onLeave = () => {
+    // Ignore touch pointerenter so tapping near the left edge never leaves a hover flyout stuck open.
+    const onEnter = (e: PointerEvent) => {
+      if (e.pointerType === "touch") return;
+      openFlyout();
+    };
+    const onLeave = (e: PointerEvent) => {
+      if (e.pointerType === "touch") return;
       if (!el.contains(document.activeElement)) closeFlyout();
     };
     const onFocusIn = () => openFlyout();
     const onFocusOut = (e: FocusEvent) => {
       if (!el.contains(e.relatedTarget as Node | null)) closeFlyout();
     };
-    el.addEventListener("mouseenter", onEnter);
-    el.addEventListener("mouseleave", onLeave);
+    el.addEventListener("pointerenter", onEnter);
+    el.addEventListener("pointerleave", onLeave);
     el.addEventListener("focusin", onFocusIn);
     el.addEventListener("focusout", onFocusOut);
     return () => {
-      el.removeEventListener("mouseenter", onEnter);
-      el.removeEventListener("mouseleave", onLeave);
+      el.removeEventListener("pointerenter", onEnter);
+      el.removeEventListener("pointerleave", onLeave);
       el.removeEventListener("focusin", onFocusIn);
       el.removeEventListener("focusout", onFocusOut);
     };
   }, [openFlyout, closeFlyout]);
 
-  // Dismiss the canvas-covering flyout on Escape (WCAG 1.4.13 content on hover or focus).
+  // Dismiss the canvas-covering flyout on Escape (WCAG 1.4.13 content on hover or focus) or
+  // any pointer press outside the rail (e.g. touch taps or clicks after a pointer rested at x=0).
+  // Use bubble phase and defer to any open foreground dialog or resident band when focus is outside the rail.
   useEffect(() => {
     if (!flyoutOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const focusInsideRail = Boolean(containerRef.current?.contains(document.activeElement));
+      if (!focusInsideRail && document.querySelector('[role="dialog"], .resident-band')) return;
       e.preventDefault();
       e.stopPropagation();
       moveFocusOutOfFlyout();
       closeFlyout();
     };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    const onPointerDown = (e: PointerEvent) => {
+      if (!containerRef.current?.contains(e.target as Node | null)) closeFlyout();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+    };
   }, [flyoutOpen, moveFocusOutOfFlyout, closeFlyout]);
 
   return (

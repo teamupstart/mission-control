@@ -89,7 +89,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   assert.equal(cleanupRetry, '403 {"error":"forbidden"}');
   assert.equal(cleanupSnooze, '403 {"error":"forbidden"}');
   assert.equal(cleanupExecute, '403 {"error":"forbidden"}');
-  assert.equal(bulkSyncResolve, '404 {"error":"This feature is disabled.","feature":"task-source-sync-review"}');
+  assert.match(bulkSyncResolve ?? "", /^400 \{"error":.*invalid_value.*choice.*reviews/);
   assert.equal(createWorkStream, '401 {"error":"unauthorized"}');
   assert.equal(moveTasksToWorkStream, '401 {"error":"unauthorized"}');
   assert.equal(costReport, '401 {"error":"unauthorized"}');
@@ -398,8 +398,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry}
   // (404 with `system-notifications` off) and adds `system-alert` to POST /api/attention/snoozes' rules.
   // Phase 2 adds `inbox.categories.systemAlerts: true` and `alerts.notify.systemAlerts: false` to GET /api/ui/config.
+  // Promoting eleven preview flags to default-on enables GET/DELETE /api/tasks/:id/source-close,
+  // POST /api/tasks/:id/delete-with-source-close, POST /api/task-sources/:id/sync/resolve, and
+  // adds `brief` to GET /api/reports/guidance in the default build.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "912514e60e5105e02ae23254a8a68a161c6b6d7af7a6ba7b7f90abe134e7bc1b");
+    "fa6ca1f4f9401fbb33cf8459a06f8150dff2f04df2832f1f1af5d2b4a7f84f65");
 });
 
 function sourceFiles(dir: string): string[] {

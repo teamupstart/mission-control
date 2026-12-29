@@ -603,6 +603,7 @@ for (const [index, [scenario, name]] of ([
     const knownCandidate = cachedClosure || closesInFlight || movedHead !== null;
 
     const number = 2126 + index;
+    const verifiesCandidate = (call: string) => call.split(" ").includes(`number=${number}`);
     const key = `owner/repo#${number}`;
     const url = `https://github.com/owner/repo/pull/${number}`;
     const firstMatch = { number, url, headRefOid: publishedHead };
@@ -731,7 +732,7 @@ for (const [index, [scenario, name]] of ([
       }
       if (release) {
         // The lookup returned A and verification is waiting on its GitHub response.
-        await waitFor(() => github.calls().some(call => call.endsWith(` number=${number}`)),
+        await waitFor(() => github.calls().some(verifiesCandidate),
           "the action never started verifying the manual lookup's PR");
         assert.equal(getInspectorPr(key), null);
         assert.equal(h.registry.getSession(h.sessionId)?.prUrl, knownCandidate ? url : null);
@@ -805,7 +806,7 @@ for (const [index, [scenario, name]] of ([
       // Only late discovery needs another read to prove what was originally published.
       const readsPublicationProof = unreviewed || scenario === "remote-head-unconfirmed";
       assert.equal(verificationCalls.length, readsPublicationProof ? 2 : 1, "the action must verify the reported PR before deciding whether to adopt it");
-      assert.ok(github.calls().some(call => call.endsWith(` number=${number}`)));
+      assert.ok(github.calls().some(verifiesCandidate));
     }
     if (closesInFlight || cachedClosure) {
       const observation = h.registry.prObservationFor(h.sessionId);

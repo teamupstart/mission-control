@@ -1,5 +1,3 @@
-import { hasForeignWording, isTechnicalToken } from "./english-prose.ts";
-
 /**
  * What a proposed intent changes, computed from the two texts (docs/sessions.md, "Intent cards").
  *
@@ -17,14 +15,12 @@ export interface SummarySegment {
   strong: boolean;
 }
 
-type Change =
+export type Change =
   | { kind: "added" | "removed"; text: string }
   /** `after` is the sentence it now follows, or null at the start. */
   | { kind: "moved"; text: string; after: string | null }
   | { kind: "replaced"; before: string; after: string }
   | { kind: "reworded"; before: string; after: string; steps: Step[] };
-
-const NO_LITERALS: ReadonlySet<string> = new Set();
 
 /** How much of each change to quote: its most characters, and the unchanged words around a changed one. */
 interface QuoteFit {
@@ -41,6 +37,9 @@ const QUOTE_FITS: readonly QuoteFit[] = [
 /** The most sentence pairs compared for one stretch of changes. This runs as the operator types. */
 const PAIRS_MAX = 20_000;
 
+/** The most items of two lists matched up, multiplied. A draft being edited has no length limit. */
+const MATCHES_MAX = 4_000_000;
+
 /**
  * Text as compared: end punctuation and spacing are never a change of wording. A question mark is,
  * because it turns a statement into a question and one name into a pattern for many.
@@ -53,7 +52,7 @@ const comparable = (text: string) => text.replace(/[\s.,;:!。]+$/, "");
 const SPAN_STARTING = "\uE000";
 const SPAN = "\uE001";
 const CODE_END = "\uE002";
-const withoutMarks = (text: string) => text.replace(/[\uE000-\uE002]/g, "");
+export const withoutMarks = (text: string) => text.replace(/[\uE000-\uE002]/g, "");
 
 /** The sentences of one line as a person reads them, without Markdown markers. Code is kept exactly. */
 function lineSentences(line: string): string[] {
@@ -82,14 +81,17 @@ function sentences(text: string): string[] {
 }
 
 /** `text` is the item as the second list spells it, and `was` as the first does. */
-interface Step {
+export interface Step {
   op: "keep" | "remove" | "add";
   text: string;
   was?: string;
 }
 
-/** Longest common subsequence as one keep, remove or add step per item, in reading order. */
-function diff(a: readonly string[], b: readonly string[]): Step[] {
+/**
+ * Longest common subsequence as one keep, remove or add step per item, in reading order. Null when
+ * the lists are too long to match up.
+ */
+function diff(a: readonly string[], b: readonly string[]): Step[] | null {
   const left = a.map(comparable);
   const right = b.map(comparable);
   let start = 0;
@@ -99,6 +101,7 @@ function diff(a: readonly string[], b: readonly string[]): Step[] {
   while (endA > start && endB > start && left[endA - 1] === right[endB - 1]) { endA--; endB--; }
   const rows = endA - start;
   const width = endB - start + 1;
+  if (rows * width > MATCHES_MAX) return null;
   const lengths = new Uint16Array((rows + 1) * width);
   for (let i = rows - 1; i >= 0; i--) {
     for (let j = width - 2; j >= 0; j--) {
@@ -127,17 +130,19 @@ function diff(a: readonly string[], b: readonly string[]): Step[] {
 function similarity(a: string, b: string): number {
   const left = a.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
   const right = b.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  const unmatched = [...right];
+  const unmatched = new Map<string, number>();
+  for (const word of right) unmatched.set(word, (unmatched.get(word) ?? 0) + 1);
   let shared = 0;
   for (const word of left) {
-    const at = unmatched.indexOf(word);
-    if (at >= 0) { unmatched.splice(at, 1); shared++; }
+    const count = unmatched.get(word) ?? 0;
+    if (count > 0) { unmatched.set(word, count - 1); shared++; }
   }
   return left.length + right.length === 0 ? 0 : (2 * shared) / (left.length + right.length);
 }
 
 function rewording(before: string, after: string): Change {
-  return { kind: "reworded", before, after, steps: diff(before.split(" "), after.split(" ")) };
+  const steps = diff(before.split(" "), after.split(" "));
+  return steps ? { kind: "reworded", before, after, steps } : { kind: "replaced", before, after };
 }
 
 /** Pair each removed sentence with the added one it became. What pairs with nothing stands alone. */
@@ -164,8 +169,10 @@ function pairChanges(removed: string[], added: string[]): Change[] {
   return [...changes, ...left.map((text): Change => ({ kind: "removed", text }))];
 }
 
-function changesBetween(current: string, proposed: string): Change[] {
+/** Every change of wording, those that matter most first. Null when there is too much to compare. */
+export function changesBetween(current: string, proposed: string): Change[] | null {
   const steps = diff(sentences(current), sentences(proposed));
+  if (!steps) return null;
   // A sentence that leaves one place and arrives in another moved. It was neither added nor removed.
   // Each arrival pairs with one departure, so dropping or adding a repeat still shows.
   const count = (op: Step["op"]) => {
@@ -317,14 +324,6 @@ function changedWithin(steps: readonly Step[], side: "remove" | "add", strong: b
   return changedWords(short, side, strong, context);
 }
 
-/** The ids, numbers and acronyms in a text, in order. They read the same in every language. */
-function valuesIn(text: string): string[] {
-  return text.split(/\s+/)
-    .map((token) => withoutMarks(token.replace(/^["'“([]+|["'”)\].,;:!?。]+$/g, "")))
-    .filter((token) => /^[\x21-\x7e]+$/.test(token)
-      && (isTechnicalToken(token, NO_LITERALS) || /\d/.test(token) || /^[A-Z]{2,6}$/.test(token)));
-}
-
 function describe(change: Change, { max, context }: QuoteFit): SummarySegment[] {
   switch (change.kind) {
     case "moved": {
@@ -371,6 +370,7 @@ export function describeIntentChange(current: string | null, proposed: string): 
   if ((current ?? "").trim() === proposed.trim()) return null;
   const unspaced = (text: string) => text.replace(/\s+/g, " ").trim();
   const changes = unspaced(current ?? "") === unspaced(proposed) ? [] : changesBetween(current ?? "", proposed);
+  if (!changes) return [plain("Changes too many lines to list here. Open Advanced to compare the full text.")];
   if (changes.length === 0) return [plain("Changes only spacing, formatting or punctuation. The words stay the same.")];
   for (let shown = Math.min(changes.length, 5); shown > 0; shown--) {
     for (const fit of QUOTE_FITS) {
@@ -380,90 +380,4 @@ export function describeIntentChange(current: string | null, proposed: string): 
     }
   }
   return [plain(changes.length === 1 ? "Changes one sentence." : `Changes ${changes.length} sentences.`)];
-}
-
-// Words a summary can be made of without saying anything about the change.
-const GENERIC_WORDS: ReadonlySet<string> = new Set([
-  "a", "about", "all", "also", "an", "and", "are", "as", "at", "be", "been", "being", "better", "both", "but", "by",
-  "for", "from", "has", "have", "in", "instead", "into", "is", "it", "its", "more", "of", "on", "one", "or",
-  "other", "now", "several", "so", "some", "than", "that", "the", "their", "them", "these", "this", "to", "various",
-  "was", "were", "which", "will", "with",
-  "add", "added", "adding", "adds", "adjust", "adjusts", "align", "aligns", "amend", "amends", "change", "changed", "changes",
-  "clarified", "clarifies", "clarify", "edit", "edits", "expand", "expands", "improve", "improves", "make", "makes",
-  "match", "matches", "modified", "modifies", "modify", "move", "moves", "propose", "proposed", "proposes", "refine", "refines",
-  "reflect", "reflects", "remove", "removed", "removes", "replace", "replaced", "replaces", "revise", "revised", "revises",
-  "reword", "rewords", "rewrite", "rewrites", "update", "updated", "updates",
-  "clearer", "current", "different", "existing", "new", "old", "original", "previous", "specific", "additional",
-  "description", "detail", "details", "goal", "goals", "information", "instructions", "intent", "language", "objective", "objectives",
-  "proposal", "requirement", "requirements", "scope", "sentence", "sentences", "session", "statement", "task", "text", "version",
-  "word", "wording", "words",
-  "accuracy", "accurate", "clarity", "clear", "concise", "consistency", "consistent", "overall", "precise", "precision", "quality",
-  "readability", "slight", "slightly", "minor", "style", "tone",
-]);
-
-/** Whether two words are the same or share a stem, as "notify" and "notifying" do. Numbers and ids must match. */
-function sameStem(a: string, b: string): boolean {
-  const shorter = Math.min(a.length, b.length);
-  const stem = Math.max(4, shorter - 2);
-  if (/\d/.test(a + b)) return a === b;
-  return a === b || (shorter >= 4 && a.slice(0, stem) === b.slice(0, stem));
-}
-
-const NEGATIONS: ReadonlySet<string> = new Set(["no", "never", "cannot", "without", "nor", "neither"]);
-
-/** Words as compared: lower case, with every way of saying "not" read as the same word. */
-function comparedWords(text: string): string[] {
-  return (text.toLowerCase().replace(/n['’]t\b/g, " not").match(/[\p{L}\p{N}]+/gu) ?? [])
-    .map((word) => NEGATIONS.has(word) ? "not" : word);
-}
-
-// Words that say something in the old wording goes away. "longer" is from "no longer".
-const TAKEN_AWAY_WORDS: ReadonlySet<string> = new Set([
-  "not", "longer", "instead", "rather", "away", "remove", "removes", "removed", "removing", "drop", "drops", "dropped", "dropping",
-  "delete", "deletes", "deleted", "omit", "omits", "exclude", "excludes", "stop", "stops", "replace", "replaces", "replaced", "replacing",
-]);
-
-/** The text a change adds, or the text it takes away, without the words a reworded sentence keeps. */
-function changedText(change: Change, side: "add" | "remove"): string {
-  switch (change.kind) {
-    case "reworded": return change.steps.filter((step) => step.op === side).map((step) => step.text).join(" ");
-    case "replaced": return side === "add" ? change.after : change.before;
-    // A moved sentence is still there, so naming it is enough.
-    case "added": case "moved": return side === "add" ? change.text : "";
-    case "removed": return side === "remove" ? change.text : "";
-  }
-}
-
-/**
- * Whether a model's summary says what changed, rather than only that something did. It must use a
- * word the change adds, or name one it takes away and say that it goes: the old wording alone
- * describes the intent as it was, and the subject of a reworded sentence is in both versions. A
- * summary of wording in another language shares few words with it, so there two specific words will
- * do, unless an id or number changed: those read the same in both, so it has to give one. Refusing
- * a fair paraphrase is cheap, because the card then describes the change itself.
- */
-export function namesIntentChange(summary: string, current: string, proposed: string): boolean {
-  const changes = changesBetween(current, proposed);
-  const said = comparedWords(summary);
-  const saidSpecific = said.filter((word) => !GENERIC_WORDS.has(word));
-  // "Update the session intent with the proposed wording" says nothing, whatever words changed.
-  if (saidSpecific.length === 0) return false;
-  const [afterText, beforeText] = (["add", "remove"] as const)
-    .map((side) => changes.map((change) => changedText(change, side)).join(" ")) as [string, string];
-  const after = comparedWords(afterText);
-  const before = comparedWords(beforeText);
-  const [afterWords, beforeWords] = [new Set(after), new Set(before)];
-  const added = [...afterWords].filter((word) => !beforeWords.has(word));
-  const removed = [...beforeWords].filter((word) => !afterWords.has(word));
-  // "all" to "some" changes no specific word, so then any changed word counts.
-  const anySpecific = [...added, ...removed].some((word) => !GENERIC_WORDS.has(word));
-  const uses = (changed: string[]) => (anySpecific ? saidSpecific : said)
-    .some((word) => changed.some((other) => (!anySpecific || !GENERIC_WORDS.has(other)) && sameStem(word, other)));
-  if (uses(added)) return true;
-  // "not" says nothing about the change when the old wording already had it.
-  const old = new Set(comparedWords(current));
-  if (uses(removed) && said.some((word) => TAKEN_AWAY_WORDS.has(word) && !old.has(word))) return true;
-  if (valuesIn(afterText).join(" ") !== valuesIn(beforeText).join(" ")) return false;
-  const texts = changes.flatMap((change) => "text" in change ? [change.text] : [change.before, change.after]);
-  return texts.some(hasForeignWording) && new Set(saidSpecific).size >= 2;
 }

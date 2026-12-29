@@ -2559,7 +2559,8 @@ characters. A moved sentence names the one it now follows. A long name that does
 around the characters that changed. Text inside a code span is compared exactly, so a glob that
 changes from `src/*` to `src/**` is a change. So is adding or removing a question mark anywhere, or
 checking or unchecking a task-list item, shown as `[x]`. Any other difference in punctuation alone
-is reported as one.
+is reported as one. A draft with thousands of changed lines is not compared: the card says so and
+points to **Advanced**.
 
 Changed text is quoted in whatever language it is written, with English around it, so an unfamiliar
 tool name or a sentence in another language is never held back. The daemon log records each missing

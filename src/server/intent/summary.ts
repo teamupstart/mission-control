@@ -1,8 +1,7 @@
 import { sessionSpendContext, type LlmSpendContext } from "@shared/llm-spend.ts";
 import { z } from "zod";
 import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { isEnglishProse } from "@shared/english-prose.ts";
-import { INTENT_SUMMARY_MAX, namesIntentChange } from "@shared/intent-change.ts";
+import { INTENT_SUMMARY_MAX } from "@shared/intent-change.ts";
 import { INTENT_MAX } from "@shared/protocol.ts";
 import type { ReviewItem } from "@shared/types.ts";
 import { envVar } from "../config.ts";
@@ -12,6 +11,8 @@ import { runJobStructured } from "../llm/jobs.ts";
 import { createLimiter, ModelReplyMiss, parseModelReply } from "../llm/structured.ts";
 import type { IntentPair, Registry } from "../registry.ts";
 import { untrustedJsonBlock } from "../review/prompt.ts";
+import { isEnglishProse } from "./english-lexicon.ts";
+import { namesIntentChange } from "./summary-check.ts";
 
 /** How long one comparison may take. The card then describes the change itself. A spec shortens it. */
 const INTENT_SUMMARY_TIMEOUT_MS = Number(envVar("INTENT_SUMMARY_TIMEOUT_MS") ?? 30_000);

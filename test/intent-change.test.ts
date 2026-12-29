@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hasForeignWording, isEnglishProse } from "../src/shared/english-prose.ts";
-import { describeIntentChange, INTENT_SUMMARY_MAX, namesIntentChange } from "../src/shared/intent-change.ts";
+import { hasForeignWording, isEnglishProse } from "../src/server/intent/english-lexicon.ts";
+import { namesIntentChange } from "../src/server/intent/summary-check.ts";
+import { describeIntentChange, INTENT_SUMMARY_MAX } from "../src/shared/intent-change.ts";
 import { INTENT_MAX } from "../src/shared/protocol.ts";
 
 /** The description as text, with changed words in `**`. */
@@ -148,6 +149,19 @@ test("a description stays within the limit and counts what it leaves out", () =>
     assert.ok(length > 0 && length <= INTENT_SUMMARY_MAX, `${length} characters`);
     assert.ok(parts.every((part) => !/\p{Surrogate}/u.test(part.text)));
   }
+});
+
+test("a draft far over the intent limit is described without matching it all up", () => {
+  const before = process.memoryUsage().arrayBuffers;
+  // The editor accepts any length, so a paste can hold tens of thousands of lines.
+  assert.equal(described("1\n".repeat(4_000), "2\n3\n".repeat(25_000)),
+    "Changes too many lines to list here. Open Advanced to compare the full text.");
+  assert.ok(process.memoryUsage().arrayBuffers - before < 50_000_000);
+  // One huge sentence is replaced rather than compared word by word.
+  assert.match(described("a b ".repeat(2_000), "a c ".repeat(25_000))!, /^Replaces “a b .*” with “\*\*a c .*…\*\*”\.$/);
+  // An unchanged start and end cost nothing, so a small edit to a long text is still compared.
+  const long = Array.from({ length: 5_000 }, (_, i) => `Send report ${i}.`).join("\n");
+  assert.equal(described(long, long.replace("report 2500.", "report 2500 on Monday.")), "Changes “Send report 2500” to “Send report 2500 **on Monday**”.");
 });
 
 test("sentences are paired as rewordings up to a limit, and reported as added and removed past it", () => {

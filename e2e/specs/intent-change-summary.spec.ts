@@ -310,14 +310,15 @@ test("editing the draft describes the edit without a model call, and undoing it 
 });
 
 test.describe("a model that never answers", () => {
-  test.use({ daemonEnv: { MISSION_GOAL_POLL_MS: "20", MISSION_GOAL_REFRESH_MS: "20", MISSION_INTENT_SUMMARY_TIMEOUT_MS: "1500" } });
+  test.use({ daemonEnv: { MISSION_GOAL_POLL_MS: "20", MISSION_GOAL_REFRESH_MS: "20", MISSION_INTENT_SUMMARY_TIMEOUT_MS: "6000" } });
 
   test("a comparison that times out leaves a description of the change", async ({ dashboard, daemon }) => {
     // The marker makes the fake model hold the comparison until this file is released, which it never is.
     const { card } = await openCard(dashboard, daemon, {
       current: "Deploy the parser on Friday.", proposed: "Deploy the parser on Monday with E2E_HOLD_INTENT_SUMMARY.", reply: "Never sent.",
     });
-    expect(existsSync(join(daemon.recordDir, "intent-summary-started"))).toBe(true);
+    // Written by the model's own process, so the limit above leaves it time to start on a busy machine.
+    await expect.poll(() => existsSync(join(daemon.recordDir, "intent-summary-started"))).toBe(true);
     expect(existsSync(join(daemon.recordDir, "intent-summary-calls.jsonl"))).toBe(false);
     const summary = card.getByRole("group", { name: "What changes" });
     await expect(card.getByText("AI summary unavailable")).toBeVisible();

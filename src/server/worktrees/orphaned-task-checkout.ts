@@ -39,10 +39,20 @@ import { observeWorktreeLink } from "./orphan.ts";
 
 /** Ignored directories an orphan may carry without holding: every one of them is rebuilt. */
 export const REGENERABLE_IGNORED_DIRECTORIES: readonly string[] = [
-  "node_modules", "dist", "test-results", ".evidence", ".pipeline",
+  "node_modules", "dist", ".build", "test-results", ".evidence", ".pipeline",
 ];
 /** Directory names starting with this are scratch output and are regenerable too. */
 export const REGENERABLE_IGNORED_PREFIX = ".tmp";
+
+/** Whether a single path segment names a recognised regenerable ignored entry. */
+export function isRegenerableIgnoredSegment(name: string): boolean {
+  return REGENERABLE_IGNORED_DIRECTORIES.includes(name) || name.startsWith(REGENERABLE_IGNORED_PREFIX);
+}
+
+/** Whether any segment of a checkout-relative ignored path is a recognised regenerable entry. */
+export function isRegenerableIgnoredPath(relativePath: string): boolean {
+  return relativePath.replace(/\/+$/, "").split("/").some(isRegenerableIgnoredSegment);
+}
 
 const GIT_TIMEOUT_MS = 60_000;
 const GIT_OUTPUT_LIMIT = 64 * 1024 * 1024;
@@ -251,8 +261,7 @@ export function regenerableIgnoredPath(path: string): boolean {
   const directory = path.endsWith("/");
   const parts = path.replace(/\/+$/, "").split("/");
   const directories = directory ? parts : parts.slice(0, -1);
-  return directories.some((part) =>
-    REGENERABLE_IGNORED_DIRECTORIES.includes(part) || part.startsWith(REGENERABLE_IGNORED_PREFIX));
+  return directories.some(isRegenerableIgnoredSegment);
 }
 
 export async function hashFile(path: string): Promise<{ sha256: string; bytes: number }> {

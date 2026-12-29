@@ -477,11 +477,12 @@ test("the disposable census names a dangling link without authorizing anything",
 });
 
 test("only regenerable ignored directories are tolerated", () => {
-  for (const path of ["node_modules/", "packages/app/node_modules/", "dist/", "dist/app.js", "test-results/",
+  for (const path of ["node_modules/", "packages/app/node_modules/", "dist/", "dist/app.js", ".build/",
+    "native/voice-listener/.build/", "native/voice-listener/.build/debug/app", "test-results/",
     ".evidence/", ".pipeline/", ".tmp/", ".tmp-build/", "web/.tmpcache/file"]) {
     assert.equal(regenerableIgnoredPath(path), true, path);
   }
-  for (const path of [".env", "dist", "secrets/.env", "notes.local.md", "distribution/x", "my-node_modules/"]) {
+  for (const path of [".env", "dist", ".build", "secrets/.env", "notes.local.md", "distribution/x", "my-node_modules/"]) {
     assert.equal(regenerableIgnoredPath(path), false, path);
   }
 });

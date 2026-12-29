@@ -175,6 +175,11 @@ dimension therefore has at most the number of shipped ids plus two values, regar
 stored defaults or live model discovery. Token and cost totals stay intact. Source facts and
 session/dispatch traces retain the reported ids for detailed attribution.
 
+A review's `judge` is the id of a judge that ships with Mission Control, `github-inspector`,
+`custom`, or `unknown` when nobody recorded it. A judge you wrote is always `custom`: neither its
+name nor its id leaves this machine. What a pull request cost is exported with its size band and
+outcome, and nothing that says which pull request or repository it was.
+
 Missing or unrecognized harness, runtime, task-kind and effort values are `unknown`. Explicit
 `unsupported` capability evidence stays distinct; neither value is replaced with a real harness,
 runtime, task kind or effort level. A personal session with no task remains `none`.
@@ -415,8 +420,35 @@ was running an hour ago.
 | `mission.session.ended` | `telemetry/sessions.ts` observer, on `session_remove` | `end:<session id>` | A departure during a gap. |
 | `mission.session.kill.requested` | `routes.ts` `POST /api/sessions/:id/kill` | `kill:<session id>:<at>` | An uncaptured request. |
 | `mission.usage.recorded` | `usage.ts`, `spend-ledger.ts`, `registry.ts` - the three ledger writers | The ledger's own conflict target | Rows committed while capture was off. They are deliberately not re-read: a later opt-in may not widen the audience of facts captured before it. |
+| `mission.pr.cost.recorded` | `telemetry/pr-cost.ts`, called by the cost summary's loop (`cost-summary/pr-export.ts`) | A digest of the pull request, once ever | Pull requests that merged or closed while collection was off, or before this event existed. They are marked in `cost_prs.exported_at` without being sent. |
 | `mission.task.outcome` | `telemetry/sessions.ts` observer, on `task_upsert` | `<task id>:<durable observation interval>` | Which intermediate statuses a task passed through while collection was off. The terminal row is recovered on its next publication. |
 | `mission.pr.observed` | `telemetry/pr-observations.ts` | `<task id>:<pr key>:<fact>` | An association made while capture was off. A retained association itself survives restarts in its own table until the late-outcome horizon. |
+
+**What usage and pull requests cost.** `mission.usage.recorded` is at version 2, which adds `judge`
+and `effort`. A version 1 fact still in the journal projects as before: its effort is `unknown`,
+and it adds nothing to review cost, because it cannot say whether it was a review.
+
+| Metric | Labels | Most series |
+| --- | --- | --- |
+| `mission.usage.effort.cost` | `model_id`, `effort` | 186 |
+| `mission.review.cost` | `judge`, `model_id` | 589 |
+| `mission.pr.cost` (histogram, USD) | `size_band`, `outcome` | 10 |
+
+The counts are for the 29 models that ship today, plus `other` and `unknown`. Real use is a small
+part of them, since most judges run on one or two models. All are under the 2,000 series an
+instrument may hold. Under `datadog-lean` they weigh at most 186 + 589 + 20 = 795 of the 1,500
+budget, and past it they fold into overflow series as any metric does. `mission.usage.tokens` and
+`mission.usage.cost` keep their labels and values.
+
+The two usage metrics leave out charges with no known price, because a zero would read as free;
+`mission.usage.cost` still counts those with `cost_basis=unpriced`. `mission.pr.cost` adds up
+coding, reviews and Foreman, as the [cost dashboard](sessions.md#cost-dashboard-preview) does. The
+event carries planning too, as its own fact.
+
+A pull request is sent an hour after it merges or closes, once the cost summary has nothing left to
+recalculate. If GitHub has not given its size, it waits up to a day and is then sent as `unknown`. A
+charge that arrives later is not sent, and neither is a closed pull request that is reopened and
+merged.
 
 Three rules hold this together and are worth stating separately, because each of them is a
 number a dashboard would otherwise get confidently wrong.
@@ -835,7 +867,7 @@ the list, such as a dashboard validator, reads it from there rather than restati
     stay histograms. Every other histogram is exported as a `<name>.sum` counter, in the
     histogram's unit, and a `<name>.count` counter, in `1`. Those still give averages, at 2
     custom metrics per combination instead of a distribution's 9. For the product audience, that
-    is seven histograms. `mission.connection.downtime` is operator-only, so it is split only for a
+    is eight histograms. `mission.connection.downtime` is operator-only, so it is split only for a
     lean destination of your own.
   - **One constant host.** Every metrics batch, and the connection probe, carries the resource
     attribute `datadog.host.name = mission-control`. Without it, Datadog tags each point with

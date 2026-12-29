@@ -1,4 +1,5 @@
 import { workflowModel } from "@shared/telemetry-sources/workflows.ts";
+import type { UsageJudge } from "@shared/usage-judge.ts";
 /**
  * Phase 3's source owner: what was actually KNOWN about a session while it did work.
  *
@@ -575,6 +576,10 @@ export function observeUsageRecorded(input: {
   cacheRead: number;
   cacheWrite: number;
   costUsd: number | null;
+  /** Left out for a session's own spend, which no judge made. */
+  judge?: UsageJudge;
+  /** Null or absent when nothing recorded the level this model ran at. */
+  effort?: ThinkingLevel | null;
   agent?: string;
   sessionId?: string | null;
   conversationId?: string | null;
@@ -600,6 +605,8 @@ export function observeUsageRecorded(input: {
       cache_read: nonNegative(input.cacheRead),
       cache_write: nonNegative(input.cacheWrite),
       cost_usd: input.costUsd === null ? 0 : Math.max(0, input.costUsd),
+      judge: input.judge ?? "none",
+      effort: input.effort ?? "unknown",
     },
     // Not facts, because they are not dimensions of any instrument and a fact schema is the
     // contract a reducer reads. Context is the immutable, content-addressed place for

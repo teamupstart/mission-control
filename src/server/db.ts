@@ -252,7 +252,7 @@ import { parseTaskHibernation } from "@shared/hibernation.ts";
 import { TASK_AUTOMATIC_CLEANUP_DETAIL_LIMIT } from "@shared/types.ts";
 import type { GoalRecentPrompt, ThinkingLevel } from "@shared/types.ts";
 import type { LlmSpendContext } from "@shared/llm-spend.ts";
-import { isAskedModel } from "@shared/model.ts";
+import { billedEffort } from "@shared/model.ts";
 import { parseStackObservation, type StackObservation } from "@shared/stacking.ts";
 import { noteAchievementActivity } from "./achievements/activity.ts";
 import { noteWorkEpisodeMerged } from "./outcome-ledger/merge-signal.ts";
@@ -19941,8 +19941,7 @@ export function recordAutomationUsage(input: {
   try {
     d.exec("BEGIN IMMEDIATE;");
     for (const m of input.models) {
-      // A run billed to one model ran at the level asked, whatever name served it.
-      const effort = asked && (input.models.length === 1 || isAskedModel(m.modelId, effortModel)) ? asked : null;
+      const effort = billedEffort(m.modelId, { effort: asked, model: effortModel, alone: input.models.length === 1 });
       insert.run(
         input.role,
         input.agent,
@@ -20105,7 +20104,7 @@ export function recordDriverSessionUsage(input: {
     for (const m of models) {
       // A provider's own figure wins; otherwise a driver's own valuation is api-equivalent.
       const estimated = m.reportedCostUsd === null ? m.apiEquivalent ?? null : null;
-      const effort = input.effort && isAskedModel(m.modelId, input.effortModel) ? input.effort : null;
+      const effort = billedEffort(m.modelId, { effort: input.effort, model: input.effortModel });
       insert.run(
         input.noteKey,
         input.sessionId,

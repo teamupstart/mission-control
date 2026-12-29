@@ -150,6 +150,30 @@
   --resident-orange: #f0883e;
   --resident-teal: #2fbf9f;
 
+  /* Work stream identity palette: 18 named hues (`WORK_STREAM_PALETTE` in
+     `@shared/work-stream.ts`). Dark skins inherit these tokens (clearing 3:1 contrast on
+     every dark surface including Blueprint cobalt and Neon Dusk violet); light skins
+     override them so every swatch clears 3:1 on light surfaces as well. */
+  --ws-swatch-check: #111111;
+  --ws-color-coral: #e0714a;
+  --ws-color-crimson: #ff4d5a;
+  --ws-color-amber: #ffa01c;
+  --ws-color-gold: #ffe34d;
+  --ws-color-bronze: #b87c44;
+  --ws-color-sand: #e6d4b3;
+  --ws-color-lime: #b9c33a;
+  --ws-color-emerald: #22cc64;
+  --ws-color-mint: #80f5cc;
+  --ws-color-sage: #86ad82;
+  --ws-color-cyan: #19b3b8;
+  --ws-color-sky: #5cc8ff;
+  --ws-color-cobalt: #4292ff;
+  --ws-color-indigo: #7b7ef0;
+  --ws-color-orchid: #cc66e0;
+  --ws-color-rose: #ee6392;
+  --ws-color-mauve: #f2a6c8;
+  --ws-color-slate: #9aaabe;
+
   /* How wide a board column goes when you widen it to read. Sized to the CONTENT, not
      picked round: at 520px a tile's one-line name and a backlog card's blocked chip
      both stop being ellipsed at the lengths this fleet actually produces (a phase
@@ -53411,7 +53435,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   box-shadow: var(--elevation-floating);
   display: flex;
   flex-direction: column;
-  max-height: 360px;
+  max-height: min(400px, calc(100vh - 20px));
   overflow: hidden;
   position: fixed;
   z-index: 1200;
@@ -53597,9 +53621,22 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   gap: 5px;
 }
 
+.ws-inline-field-head {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+}
+
 .ws-inline-label {
   color: var(--muted);
   font-size: 11px;
+  font-weight: 600;
+}
+
+.ws-inline-color-name,
+.ws-color-selected {
+  color: var(--fg);
+  font-size: 11.5px;
   font-weight: 600;
 }
 
@@ -53615,25 +53652,39 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 }
 
 .ws-swatch-row {
-  display: flex;
-  gap: 8px;
+  display: grid;
+  gap: 7px;
+  grid-template-columns: repeat(6, 26px);
+  justify-content: space-between;
+  padding: 2px 1px;
 }
 
 .ws-swatch-dot {
   align-items: center;
   border: 2px solid transparent;
   border-radius: 999px;
-  color: var(--on-attention);
+  color: var(--ws-swatch-check);
   cursor: pointer;
   display: inline-flex;
-  height: 22px;
+  height: 26px;
   justify-content: center;
   padding: 0;
-  width: 22px;
+  transition: transform 110ms ease, box-shadow 110ms ease;
+  width: 26px;
+}
+
+.ws-swatch-dot:hover:not(:disabled) {
+  transform: scale(1.08);
 }
 
 .ws-swatch-dot.is-selected {
-  border-color: var(--fg);
+  border-color: var(--panel);
+  box-shadow: 0 0 0 2px var(--fg);
+}
+
+.ws-swatch-dot:focus-visible {
+  outline: 2px solid var(--working);
+  outline-offset: 2px;
 }
 
 .ws-inline-foot {
@@ -54106,8 +54157,8 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 
 /* Views 16, 17, 18: Work stream modals */
 .ws-form-modal {
-  max-width: 440px;
-  width: min(440px, calc(100vw - 32px));
+  max-width: 460px;
+  width: min(460px, calc(100vw - 32px));
 }
 
 .ws-delete-modal,
@@ -54172,10 +54223,15 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 }
 
 .sw-pill-grid {
-  align-items: center;
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
   gap: 6px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (max-width: 380px) {
+  .sw-pill-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .sw-pill {
@@ -54186,9 +54242,11 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   color: var(--muted);
   cursor: pointer;
   display: inline-flex;
-  font-size: 11px;
-  gap: 5px;
-  padding: 3px 8px;
+  font-size: 11.5px;
+  gap: 6px;
+  justify-content: flex-start;
+  min-width: 0;
+  padding: 4px 9px;
   white-space: nowrap;
 }
 
@@ -54207,8 +54265,14 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 .sw-pill-dot {
   border-radius: 999px;
   flex-shrink: 0;
-  height: 8px;
-  width: 8px;
+  height: 9px;
+  width: 9px;
+}
+
+.sw-pill-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ws-modal-lead {

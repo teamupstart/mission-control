@@ -111,8 +111,8 @@ test("a staged brief is filed with its reply; the last one sent wins, and a call
 test("a database from before reply briefs gains the column with its replies intact and no brief invented", () => {
   openDb().exec(`DELETE FROM voice_replies;
     INSERT INTO voice_replies (request_id, session_id, state, staged_at, confirmed_at, filed_at, written_text)
-      VALUES ('filed-190', 's-1', 'filed', 5, 6, 7, 'CI passed.');
-    ALTER TABLE voice_replies DROP COLUMN brief_json; PRAGMA user_version = 190;`);
+      VALUES ('filed-191', 's-1', 'filed', 5, 6, 7, 'CI passed.');
+    ALTER TABLE voice_replies DROP COLUMN brief_json; PRAGMA user_version = 191;`);
   closeDb();
   assert.deepEqual({ ...openDb().prepare("SELECT written_text, filed_at, brief_json FROM voice_replies").get() as object },
     { written_text: "CI passed.", filed_at: 7, brief_json: null });

@@ -1,7 +1,7 @@
-import type { HomeDispatchInboxItem, HomeDispatchResident } from "@shared/home-dispatch.ts";
+import type { HomeDispatchInboxItem, HomeDispatchResident, HomeDispatchWorkflowCheck } from "@shared/home-dispatch.ts";
 import { AGENT_IDENTITY } from "../../shared/agent.ts";
 import { TASK_KIND_INFO } from "../../shared/task.ts";
-import { WORKFLOW_LEDGER_EVIDENCE_LABELS } from "../../shared/workflow-stage-ledger.ts";
+import { COMMAND_EXECUTION_ERROR_LABEL, WORKFLOW_LEDGER_EVIDENCE_LABELS } from "../../shared/workflow-stage-ledger.ts";
 import { STATE_GLYPH, span, type PaneRole, type PaneSpan } from "../../mod/pane/roles.ts";
 import { clip, plain, wrap } from "../../mod/pane/text.ts";
 import { ENDED_RUN, fit, fitSpans, shortFailureName, workflowLines } from "../../mod/pane/workflow-block.ts";
@@ -114,16 +114,18 @@ const HISTORY_WORDS: Readonly<Record<NonNullable<HomeDispatchInboxItem["history"
 export function historyLine(history: NonNullable<HomeDispatchInboxItem["history"]>, columns: number): PaneSpan[] {
   const { verb, when } = HISTORY_WORDS[history.outcome];
   const passed = history.checks.filter((check) => check.state === "passed").length;
-  const failed = history.checks.filter((check) => check.state === "failed").length;
+  const failed = history.checks.filter((check) => check.state === "failed" && !check.changesRequested).length;
+  const requested = history.checks.filter((check) => check.changesRequested).length;
+  const words = `${passed} passed${failed > 0 ? `, ${failed} failed` : ""}${requested > 0 ? `, changes requested (${requested})` : ""}`;
   const round = history.round !== null ? ` ${when} round ${history.round}` : "";
   // The check totals are what a person acts on, so a long line gives up other words first: the
   // workflow name is cut to a few characters, then the totals are said more briefly. Wording that fits
   // is kept as it is.
   const totals = history.checks.length > 0
     ? [
-        ` · checks ${passed} passed${failed > 0 ? `, ${failed} failed` : ""}`,
-        ` · ${passed} passed${failed > 0 ? `, ${failed} failed` : ""}`,
-        ` · ✓${passed}${failed > 0 ? ` ╳${failed}` : ""}`,
+        ` · checks ${words}`,
+        ` · ${words}`,
+        ` · ✓${passed}${failed > 0 ? ` ╳${failed}` : ""}${requested > 0 ? ` · Changes requested` : ""}`,
       ]
     : [""];
   const MIN_NAME = 8;
@@ -154,13 +156,13 @@ export function prFailuresLine(item: Pick<HomeDispatchInboxItem, "pr" | "run">, 
   const { pr, run } = item;
   const failed = [
     ...(run?.reviewers ?? []).filter((reviewer) => reviewer.state === "failed"),
-    ...(run?.checks ?? []).filter((check) => check.state === "failed"),
+    ...(run?.checks ?? []).filter((check) => check.state === "failed" && !check.changesRequested && !check.codeRabbitError),
   ].map((row) => shortFailureName(plain(row.name)));
   const prPart = pr ? [span(dotted([`#${pr.number}`, pr.checks ? `checks ${pr.checks}` : null]), pr.checks ? PR_CHECKS_ROLE[pr.checks] : "meta")] : [];
   const failedPart = failed.length > 0 ? [span(`╳ ${failed.join(", ")}`, "blocked")] : [];
-  if (prPart.length === 0 && failedPart.length === 0) return null;
-  const joint = prPart.length > 0 && failedPart.length > 0 ? [span(" · ", "meta")] : [];
-  return fitSpans([...prPart, ...joint, ...failedPart], columns);
+  const parts = [prPart, failedPart].filter(part => part.length > 0);
+  if (parts.length === 0) return null;
+  return fitSpans(parts.flatMap((part, index) => index > 0 ? [span(" · ", "meta"), ...part] : part), columns);
 }
 
 // ── Cards ───────────────────────────────────────────────────────────────────
@@ -195,6 +197,24 @@ function coverageLines(run: HomeDispatchInboxItem["run"], columns: number): Pane
   return coverageText(run).flatMap(value => wrap(value, columns).map(line => [span(line, "meta")]));
 }
 
+function codeRabbitStops(run: HomeDispatchInboxItem["run"]): HomeDispatchWorkflowCheck[] {
+  return run?.checks.filter((check) => check.state === "failed" && (check.changesRequested || check.codeRabbitError)) ?? [];
+}
+
+function codeRabbitStatusLines(checks: readonly HomeDispatchWorkflowCheck[], columns: number): PaneSpan[][] {
+  return checks.flatMap((check) => {
+    const status = check.codeRabbitError ? COMMAND_EXECUTION_ERROR_LABEL : "Changes requested";
+    const name = checks.length > 1 ? `CodeRabbit (${plain(check.name)})` : "CodeRabbit";
+    const title = check.codeRabbitError && checks.length === 1 ? `${status} · ${name}` : `${name} · ${status}`;
+    const labels = title.length <= columns ? [title] : [...wrap(name, columns), ...wrap(status, columns)];
+    const cause = check.codeRabbitError?.cause;
+    return [
+      ...labels.map((line) => [span(line, "blocked")]),
+      ...(cause ? wrap(cause, columns).map((line) => [span(line, "meta")]) : []),
+    ];
+  });
+}
+
 export function coverageText(run: HomeDispatchInboxItem["run"]): string[] {
   if (!run?.coverageNotice) return [];
   const counts = run.coverageCounts;
@@ -204,8 +224,8 @@ export function coverageText(run: HomeDispatchInboxItem["run"]): string[] {
 }
 
 /**
- * An active session: task type, model and time running, then its workflow's stages and rounds, then
- * its pull request and what failed.
+ * An active session: task type, model and time running, then its workflow's stages and rounds,
+ * pull request, failures and change requests.
  */
 export function sessionCard(item: HomeDispatchInboxItem, paneColumns: number, fixAware = false): InboxCard {
   const columns = cardColumns(paneColumns);
@@ -223,7 +243,8 @@ export function sessionCard(item: HomeDispatchInboxItem, paneColumns: number, fi
     key: `session:${item.taskId}`,
     label: plain(item.title),
     heading: heading(glyphFor(item.state), item.title, columns),
-    lines: [[span(clip(facts, columns), "meta")], ...workflow, ...coverageLines(item.run, columns), ...(rounds ? [rounds] : []), ...(history ? [history] : []), ...(prFailures ? [prFailures] : [])],
+    lines: [[span(clip(facts, columns), "meta")], ...workflow, ...coverageLines(item.run, columns), ...(rounds ? [rounds] : []), ...(history ? [history] : []), ...(prFailures ? [prFailures] : []),
+      ...codeRabbitStatusLines(codeRabbitStops(item.run), columns)],
     attention: false,
     follow: { taskId: item.taskId, title: item.title },
   };
@@ -319,13 +340,17 @@ export function needsYouCard(item: HomeDispatchInboxItem, paneColumns: number, n
     ? wrap(dotted([plain(ledger ? ledger.cause : stop.cause) + (stop.need === "stall" ? ` for ${durationLabel(now - stop.since)}` : ""), elsewhere(item)]), columns)
       .map(line => [span(line, "blocked")])
     : [facts];
+  const compactChecks = !item.pending && !ledger ? codeRabbitStops(item.run) : [];
+  const repeatsCause = stop && stop.need !== "stall" && !elsewhere(item) && compactChecks.some(
+    (check) => check.codeRabbitError?.cause && plain(check.codeRabbitError.cause) === plain(stop.cause),
+  );
   // A run blocked on its budget shows its rounds, so the fixes under the card read against them.
   const rounds = fixAware && item.run ? roundsLine(item.run, true) : null;
   return {
     key: `needs:${item.taskId}`,
     label: `${plain(item.title)}, needs you`,
     heading: heading(glyphFor("waiting"), item.title, columns),
-    lines: [...description, ...stageEvidence,
+    lines: [...codeRabbitStatusLines(compactChecks, columns), ...(repeatsCause ? [] : description), ...stageEvidence,
       ...coverageLines(item.run, columns), ...(rounds ? [rounds] : []), ...(item.history ? [historyLine(item.history, columns)] : []), ...(question ? [[span(clip(plain(question), columns * QUESTION_LINES), "plain")]] : [])],
     attention: true,
     follow: { taskId: item.taskId, title: item.title },

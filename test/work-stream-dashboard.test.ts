@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { WORK_STREAMS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { FEATURE_FLAGS_DEFAULTS } from "../src/shared/feature-flags.ts";
@@ -6,6 +8,8 @@ import { dispatchForm, voiceForms } from "../src/shared/voice-form-targets.ts";
 import {
   EMPTY_WORK_STREAM_DEFAULT_COUNTS,
   EMPTY_WORK_STREAM_SNAPSHOT,
+  WORK_STREAM_COLORS,
+  WORK_STREAM_PALETTE,
   type WorkStreamDetail,
   type WorkStreamSnapshot,
   type WorkStreamSummary,
@@ -46,6 +50,7 @@ import { createElement } from "react";
 import { withOverlayHost } from "./helpers/overlay-host.ts";
 import { WorkStreamCombobox } from "../src/web/components/work-streams/WorkStreamCombobox.tsx";
 import { WorkStreamFormModal } from "../src/web/components/work-streams/WorkStreamFormModal.tsx";
+import { WorkStreamRing } from "../src/web/components/work-streams/palette.tsx";
 import { WorkStreamRail, orderWorkStreamRailLists } from "../src/web/components/work-streams/WorkStreamRail.tsx";
 import { WorkStreamsPage } from "../src/web/components/work-streams/WorkStreamsPage.tsx";
 import {
@@ -913,7 +918,7 @@ test("orderWorkStreamRailLists aligns visible rail slots with unfiltered flyout 
   assert.ok(flyListMarkup.indexOf("Stream 9") < flyListMarkup.indexOf("Stream 7"));
 });
 
-test("WorkStreamFormModal colour radio group uses roving tabIndex", () => {
+test("WorkStreamFormModal colour radio group renders all 18 named swatches with theme tokens and roving tabIndex", () => {
   const html = renderToStaticMarkup(
     withOverlayHost(
       createElement(WorkStreamFormModal, {
@@ -926,7 +931,25 @@ test("WorkStreamFormModal colour radio group uses roving tabIndex", () => {
   const tabZero = html.match(/role="radio"[^>]*tabIndex="0"|role="radio"[^>]*tabindex="0"/g) ?? [];
   const tabNeg = html.match(/role="radio"[^>]*tabIndex="-1"|role="radio"[^>]*tabindex="-1"/g) ?? [];
   assert.equal(tabZero.length, 1);
-  assert.equal(tabNeg.length, 5);
+  assert.equal(tabNeg.length, WORK_STREAM_COLORS.length - 1);
+  for (const entry of WORK_STREAM_PALETTE) {
+    assert.ok(html.includes(entry.name), `missing human-readable name ${entry.name}`);
+    assert.ok(html.includes(`var(--ws-color-${entry.id}, ${entry.color})`), `missing theme token for ${entry.name}`);
+  }
+});
+
+test("WorkStreamRing binds border color through .ws-ring var(--ws-c, var(--dim)) for theme-adaptive archived rings", () => {
+  const styles = readFileSync(fileURLToPath(new URL("../src/web/styles.css", import.meta.url)), "utf8");
+  const ringRule = /\.ws-ring\s*\{([^}]*)\}/.exec(styles);
+  assert.ok(ringRule, ".ws-ring rule must exist in src/web/styles.css");
+  assert.match(ringRule[1]!, /border:\s*1\.5px solid var\(--ws-c,\s*var\(--dim\)\);/);
+
+  const coloredHtml = renderToStaticMarkup(createElement(WorkStreamRing, { color: "#22cc64", size: 8 }));
+  assert.match(coloredHtml, /--ws-c:var\(--ws-color-emerald, #22cc64\)/);
+  assert.doesNotMatch(coloredHtml, /border-color:/);
+
+  const defaultHtml = renderToStaticMarkup(createElement(WorkStreamRing, { size: 8 }));
+  assert.doesNotMatch(defaultHtml, /--ws-c:/);
 });
 
 test("work stream API requests always configure a deadline AbortSignal and report mutation timeouts safely", async () => {

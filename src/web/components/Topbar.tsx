@@ -134,6 +134,7 @@ export interface TopbarProps {
   selectedUsage?: Pick<Session, "agent" | "cost"> | null;
   costView: "usd" | "plan";
   onOpenCostSettings: () => void;
+  onOpenCostDashboard?: () => void;
   scheduleAttentionCount: number;
   onOpenMissions: () => void;
   foreman: ForemanState;
@@ -300,6 +301,7 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
           selectedUsage={props.selectedUsage}
           view={props.costView}
           onOpenCostSettings={props.onOpenCostSettings}
+          onOpenCostDashboard={props.onOpenCostDashboard}
         />
       )}
       {/* Twelve peers at one weight is what made this bar unreadable, so the

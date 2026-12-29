@@ -2217,6 +2217,15 @@ the blocks are what they were. `Markdown` takes an opt-in `copyButton` prop and 
 itself, so a surface can only show the button by passing the prop. Covered by
 `test/markdown-code-copy.test.ts` and `e2e/specs/code-block-copy.spec.ts`.
 
+### Cost dashboard (preview)
+
+**Settings > Cost** opens on a dashboard while the `cost-dashboard` preview is on. The filters sit
+above everything they change, and the whole view is in the address, so Back leaves the page and a
+reload or a copied link reopens the same figures. Figures stay on screen, dimmed, while newer ones
+load. The trend can be read as a table, and its bars take the arrow keys. Colour marks the parts of
+a pull request's cost and nothing else. What each figure means is in
+[Cost dashboard](sessions.md#cost-dashboard-preview).
+
 ## Tooltips
 
 Every control in the dashboard says what it does on hover. Buttons, links, selects,

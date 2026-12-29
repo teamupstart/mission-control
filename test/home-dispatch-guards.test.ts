@@ -322,7 +322,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Expiring removed worktrees' ignored files adds GET /api/worktrees/automatic-cleanup/ignored-evidence,
   // which answers 404 with `worktree-evidence-cleanup` off, and POST .../acknowledge-legacy-evidence,
   // which refuses a request that is not a trusted loopback JSON request with 403.
-  assert.equal(others.length, 652);
+  // The cost dashboard adds GET /api/cost/overview, /spending, /breakdown, /prs, /status and /dashboard,
+  // and PUT /api/cost/dashboard, which answer 404 with `cost-dashboard` off.
+  assert.equal(others.length, 659);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -387,9 +389,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // default model reported in GET /api/foreman/status (triage) and GET /api/llm/status.
   // Recording background jobs adds the eight `job:*` roles to the accepted roles POST /api/usage/automation
   // lists in its 400 body (no new route).
-  // Resizing the session rail adds `sessionRailWidth: null` to GET /api/ui/config.
+  // The cost dashboard's seven routes answer 404 with their preview off, and resizing the
+  // session rail adds `sessionRailWidth: null` to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "e962b709c73522cfdf601bf1a37d6881028926bb6e10d2d376f61dfac40ac687");
+    "24513f8910ea9f42983ee72aeac78d1a3ef36ded3d1ea5c7b4393659442dc1e2");
 });
 
 function sourceFiles(dir: string): string[] {

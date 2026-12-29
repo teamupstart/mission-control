@@ -1,5 +1,5 @@
 import { DISPLAY_ANCHORS, SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COST_DASHBOARD_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
@@ -76,6 +76,8 @@ export interface SettingsControl {
 
 export const SETUP_TOURS_ANCHOR = "setup/tours";
 export const OPERATOR_NAME_ANCHOR = "setup/your-name";
+/** The Cost settings that sit on its Dashboard tab. The rest are on its Settings tab. */
+export const COST_DASHBOARD_ANCHORS: readonly [string, string] = ["cost/size-bands", "cost/ignored-paths"];
 
 export const SHIPPING_LIFECYCLE_CONTROL = {
   id: "shipping-lifecycle",
@@ -1340,6 +1342,28 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["topbar", "usd", "dollars", "plan", "tokens", "strip"],
     kind: "jump",
     backup: backupDomains("cost"),
+  },
+  {
+    id: "cost-size-bands",
+    label: "Pull request sizes",
+    description: "Changed lines that make a low or medium pull request.",
+    category: "cost",
+    anchor: COST_DASHBOARD_ANCHORS[0],
+    keywords: ["cost dashboard", "pull request", "size", "lines", "low", "medium", "high", "pr"],
+    kind: "jump",
+    featureFlag: COST_DASHBOARD_FLAG_ID,
+    backup: backupDomains("cost-dashboard"),
+  },
+  {
+    id: "cost-ignored-paths",
+    label: "Files that do not count",
+    description: "Files left out of a pull request's size.",
+    category: "cost",
+    anchor: COST_DASHBOARD_ANCHORS[1],
+    keywords: ["cost dashboard", "pull request", "ignore", "generated", "lock file", "snapshot", "vendor", "lines", "pattern"],
+    kind: "jump",
+    featureFlag: COST_DASHBOARD_FLAG_ID,
+    backup: backupDomains("cost-dashboard"),
   },
   {
     id: "telemetry-collect",

@@ -4,7 +4,7 @@
 // receipt is confirmed. Its presence distinguishes our withdrawal from a move
 // by somebody else, including after a process exit.
 std::string PayloadKey(const struct stat& st) {
-  return std::to_string(st.st_dev) + "." + std::to_string(st.st_ino);
+  return std::to_string(RecordedDevice(st.st_dev)) + "." + std::to_string(st.st_ino);
 }
 
 bool IsPayloadKey(const std::string& key) {
@@ -176,7 +176,7 @@ struct PayloadJournal {
       directory = S_ISDIR(st.st_mode);
     }
     if (!directory) return children[parent_key].count(entry.d_name) ? ESTALE : 0;
-    return remember(parent_key, entry.d_name, std::to_string(device) + "." + std::to_string(entry.d_ino));
+    return remember(parent_key, entry.d_name, std::to_string(RecordedDevice(device)) + "." + std::to_string(entry.d_ino));
   }
 
   int returnOccupant(int parent, const std::string& name, const std::string& held, int reason) const {
@@ -326,9 +326,11 @@ int ProcessCleanupPayload(int records, int root, const std::string& name, bool l
     const ssize_t n = readlinkat(root, "rollback-source", bytes, sizeof(bytes));
     if (n >= 0) {
       const std::string record(bytes, n);
-      const auto slash = record.find('/');
+      const auto slash = record.find('/'), dot = record.rfind('.');
       if (n == sizeof(bytes) || slash != 64 || !IsPayloadKey(record.substr(slash + 1))) return ESTALE;
-      if (int error = journal.remember(key, "artifact", record.substr(slash + 1))) return error;
+      // This record can predate the ticket by a reboot. Its source was on the same volume as staging.
+      const auto source = std::to_string(RecordedDevice(st.st_dev)) + record.substr(dot);
+      if (int error = journal.remember(key, "artifact", source)) return error;
     } else if (errno != ENOENT) return errno;
   }
   if (int error = journal.checkParent(root, key)) return error;

@@ -1998,6 +1998,8 @@ export interface PromptedCompletionDecision {
   gaps: PromptedCompletionGap[];
   /** Consecutive held decisions in this episode, including this one. */
   heldRound?: number;
+  /** PR at hold time. Null means a known but unavailable PR. Absent before publication. */
+  heldPrUrl?: string | null;
   /**
    * Set only on a `retired` decision whose session had an active Foreman Complete binding when
    * the completed diff was found to hold only review artifacts: the retire stopped Foreman's own
@@ -2037,7 +2039,7 @@ export type PromptedRecoveryDeliveryState =
 /**
  * The daemon-owned current recovery projection for one logical session.
  *
- * Attempts 1 through 3 may deliver one instruction. Attempt 4 is the terminal, visible
+ * A post-PR hold gets one claim with no retry. Before a PR, attempts 1 through 3 may deliver one instruction. Attempt 4 is the terminal, visible
  * escalation and never types. A confirmed non-delivery keeps the same attempt number and
  * marker eligible so the worker may safely retry it; an unknown result remains spent.
  */
@@ -2051,12 +2053,14 @@ export interface PromptedRecoveryState {
   decisionGeneration: number | null;
   decisionOutcome: PromptedCompletionOutcome | null;
   reason: PromptedRecoveryReason;
-  /** Deterministic idempotency key derived from task/key/generation/reason/attempt. */
+  /** A one-shot relay on this PR, outside the pre-publication retry budget. */
+  postPr?: { url: string; fingerprint: string };
+  /** Deterministic idempotency key derived from the recovery identity. */
   marker: string;
   /** 1..3 are delivery attempts; 4 is exhaustion escalation. */
   attempt: number;
   claimedAt: number;
-  /** Server-time boundary for the next attempt or escalation; null once escalated. */
+  /** Server-time boundary for the next attempt or escalation, null for one-shot or terminal claims. */
   nextEligibleAt: number | null;
   lastDelivery: PromptedRecoveryDeliveryState;
   /** Bounded one-line description of what was or may have been delivered. */

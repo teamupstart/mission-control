@@ -853,6 +853,7 @@ import {
   updateInspectorPr,
   episodeById,
   foremanEpisodeExists,
+  prHoldRefusal,
   recentEpisodes,
   recordEpisode as recordForemanEpisode,
 } from "./db.ts";
@@ -861,10 +862,10 @@ import { FOREMAN_EPISODE_LEDGER } from "@shared/foreman.ts";
 import { foremanMayActLive } from "./foreman/verdict.ts";
 import {
   activeWorkflowOwnsSession,
-  followupPrs,
 } from "./foreman/review-followup.ts";
 import {
   decideImmediateHeldGapDelivery,
+  recoveryPr,
   decideShipShepherd,
   shipRecoveryHumanOwnsSession,
 } from "./foreman/ship-shepherd.ts";
@@ -7851,6 +7852,37 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     let text = parsed.data.text;
     let claim: { id: string; noteKey: string; episodeKey: string; checkout: string } | null = null;
+    const postPrMarker = parsed.data.postPrHoldMarker;
+    const postPrHoldGuard = (): string | null => {
+      if (!postPrMarker) return null;
+      const live = registry.getSession(session.id);
+      const manager = workflowManager();
+      const queue = queues.get(session.id);
+      const recovery = queue?.promptedRecovery;
+      if (origin !== "foreman" || !live || !manager || !queue || !recovery?.postPr
+        || recovery.marker !== postPrMarker || recovery.lastDelivery !== "unknown"
+        || live.task?.id !== recovery.taskId || !isActiveTask(live.task.status)
+        || live.runtime !== session.runtime || paneToken(live) !== paneToken(session)) {
+        return "Post-PR hold claim or session changed";
+      }
+      const pr = recoveryPr(live);
+      if (pr.url !== recovery.postPr.url) return pr.refusal ?? "Task pull request changed";
+      const cycle = live.workCycle;
+      if (!cycle || cycle.logicalKey !== recovery.logicalKey || cycle.generation !== recovery.generation
+        || cycle.active || cycle.completedAt === null || live.state !== "idle" || live.pendingTurns.length
+        || queue.items.length || isAwaiting(live) || shipRecoveryHumanOwnsSession(live, registry.sessionList())) {
+        return "Session is no longer idle or available";
+      }
+      const runs = manager.runs().filter(run => run.noteKey === recovery.logicalKey || run.sessionId === live.id);
+      if (activeWorkflowOwnsSession(runs)) return "An active workflow owns this session";
+      const cfg = getForemanConfig();
+      if (!cfg.enabled || !cfg.keepShipTasksMoving || !foremanMayActLive(cfg, live.cwd, live.repoRoot)) {
+        return "Foreman recovery is no longer authorized";
+      }
+      return foremanWriteRefusal(registry, composerActivity, live, origin)?.error ?? null;
+    };
+    const postPrRefusal = postPrHoldGuard();
+    if (postPrRefusal) return c.json({ error: postPrRefusal, pasted: false }, 409);
     const request = parsed.data.codeRabbit;
     const codeRabbitGuard = (): string | null => {
       if (!request) return null;
@@ -7998,7 +8030,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         text,
         undefined,
         () => (amendment && !amendmentDeliveryCurrent(registry, amendment) ? "The proposed amendment is stale." : null)
-          ?? codeRabbitGuard() ?? stackGuard() ?? foremanBlockedNow(registry, session.id, origin)
+          ?? postPrHoldGuard() ?? codeRabbitGuard() ?? stackGuard() ?? foremanBlockedNow(registry, session.id, origin)
           ?? registry.promptResourceBlockerForSession(session.id),
         origin,
         (sessionId, boundaryAt) => pendingTurns?.retainTerminalSubmission(sessionId, boundaryAt),
@@ -8962,7 +8994,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(queues.get(session.id));
   });
 
-  // Claim one exact pre-PR recovery attempt before Foreman types. The worker's earlier
+  // Claim one exact recovery attempt before Foreman types. The worker's earlier
   // snapshot is never authority: re-read every live owner and the checkout diff here, then
   // let the database compare-and-set the exact current recovery sequence.
   // The unstarted-workflow wrappers' one set of deps. A record write emits no registry event, so
@@ -9022,18 +9054,17 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       (run) => run.noteKey === parsed.data.logicalKey || run.sessionId === session.id,
     );
     const recoveryInput = {
-      session,
-      queue,
+      session: live,
+      queue: queues.get(live.id) ?? null,
       episodeKey: resolvedSessionIntent(registry.getGoal(session.id))?.episodeKey ?? null,
       // The live session, read after the diff: a plan the operator snoozed while it ran holds this.
       humanOwnsSession: shipRecoveryHumanOwnsSession(live, registry.sessionList()),
       workflowOwnsSession: activeWorkflowOwnsSession(runs),
       workflowEvidenceEligible: manager.agentEvidenceBinding(session.id) !== null,
-      hasTaskOwnedOpenPr: followupPrs(session).length > 0,
       planStartsWorkflowOnCompletion: livePlanStartsWorkflow,
       diffHasChanges: diff.filesChanged > 0 || diff.insertions > 0 || diff.deletions > 0,
       featureEnabled: cfg.keepShipTasksMoving,
-      mayActLive: foremanMayActLive(cfg, session.cwd, session.repoRoot),
+      mayActLive: foremanMayActLive(cfg, live.cwd, live.repoRoot),
       recoveryMinutes: cfg.shipRecoveryMinutes,
       unstarted: liveUnstarted,
       now: Date.now(),
@@ -9051,10 +9082,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       || (decision.decision?.generation ?? null) !== parsed.data.decisionGeneration
       || (decision.decision?.outcome ?? null) !== parsed.data.decisionOutcome
     ) {
-      return c.json({ error: "the ship recovery attempt is no longer eligible" }, 409);
+      const error = parsed.data.postPr && decision.kind === "skip" ? decision.why : "the ship recovery attempt is no longer eligible";
+      return c.json({ error }, 409);
     }
     const claimed = registry.claimPromptedRecovery(session.id, parsed.data);
-    if (!claimed) return c.json({ error: "the ship recovery state changed before it could be claimed" }, 409);
+    if (!claimed) return c.json({ error: prHoldRefusal(parsed.data) ?? "the ship recovery state changed before it could be claimed" }, 409);
+    if (parsed.data.postPr) return c.json(claimed);
     // The unstarted-workflow precondition was just sent: arm its countdown. A failed arm costs the
     // auto-submit for this send, never the send itself.
     try {
@@ -9075,6 +9108,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!parsed.ok) return parsed.res;
     const resolved = registry.resolvePromptedRecoveryDelivery(session.id, parsed.data);
     if (!resolved) return c.json({ error: "no matching current ship recovery claim" }, 409);
+    if (parsed.data.postPr) return c.json(resolved);
     try {
       settleUnstartedArmDelivery(unstartedRecordChanged, session, parsed.data);
     } catch (error) {

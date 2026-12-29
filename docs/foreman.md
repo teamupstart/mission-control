@@ -387,8 +387,18 @@ does not wait for that first quiet window. It claims recovery through the same d
 and relays the reviewed blocking-gap payload in the same worker pass. This immediate route uses the
 existing **Keep pre-PR ship tasks moving** switch and every ownership, delivery, live-mode, and
 repository-trust gate above. A task-less session or any session a human owns remains silent. The
-quiet-window shepherd is unchanged and remains the backstop when immediate delivery could not be
-claimed or reached no pane.
+quiet-window shepherd remains the backstop before publication.
+
+**With an open task-owned PR**, Foreman tries once when it records the hold. This can return
+a local test failure to the agent even when PR checks are green. The same switch, permissions
+and Foreman authorship apply. The session must still be idle and free of live workflow runs,
+and the same PR must still be open at delivery. A merged, closed or unconfirmed PR blocks the
+relay. Foreman logs each send or skip and its reason. A skip leaves the session alone. There
+is no later wake-up, countdown or escalation for this hold.
+
+Each PR allows three distinct claims. The same tracked gaps cannot trigger another message
+on that PR, even after a new turn or a restart. An attempt counts once claimed, including
+when delivery fails or is uncertain. The message grants no additional publishing permissions.
 
 Known states use structural instructions: relay the verifier's held gaps, resume an empty
 checkout, or continue an already-authorized direct shipping handoff whose pull request did not
@@ -400,7 +410,7 @@ human. A repeated verification infrastructure failure escalates without a recove
 Transient reviewer or evidence failures claim no recovery attempt. They are recorded on the
 session, retried after a one-minute cooldown, and escalate after three consecutive failures.
 
-Foreman claims each exact recovery in the daemon before typing. A held-gap first send is immediate;
+Before publication, Foreman claims each exact recovery in the daemon before typing. A held-gap first send is immediate;
 other first sends wait for the configured quiet window. Sends two and three retain the fixed
 **40-minute** and **80-minute** intervals. After the third
 send the next due pass records a visible escalation and types nothing. A confirmed non-delivery

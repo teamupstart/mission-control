@@ -2,7 +2,7 @@ import { isActiveTask } from "@shared/task-status.ts";
 import { isPaused } from "@shared/pause.ts";
 import { heldGapRecoveryApplies } from "@shared/plan-publication.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
-import { awaitsOperator, hasBlocker, isAwaiting, settledIdle } from "@shared/session.ts";
+import { awaitsOperator, hasBlocker, isAwaiting, settledIdle, sha1Hex } from "@shared/session.ts";
 import { noteAwaitsYou } from "@shared/foreman.ts";
 import { shipRecoveryMarker } from "@shared/ship-recovery.ts";
 import { workflowEvidenceRegistrationRequired, workflowEvidenceRequirement } from "@shared/task-completion.ts";
@@ -19,6 +19,7 @@ import type {
   Session,
   SessionQueue,
 } from "@shared/types.ts";
+import { followupPrs } from "./review-followup.ts";
 import { hasPane } from "./queue-machine.ts";
 
 /** Fixed safety policy approved for the pre-PR shepherd. */
@@ -37,7 +38,6 @@ export interface ShipShepherdInput {
   artifactAggregateBlocked?: boolean;
   /** Advisory context for a held delivery. Never arms recovery or changes its budget. */
   earlierContinuationEvidence?: boolean;
-  hasTaskOwnedOpenPr: boolean;
   /**
    * A plan task whose `foreman_complete` workflow is started only by Foreman's claim
    * (`planStartsWorkflowOnCompletion`). Read live by the caller; false for every other kind.
@@ -63,6 +63,7 @@ export type ShipShepherdDecision =
   | { kind: "skip"; why: string }
   | {
       kind: "recover";
+      postPr?: PromptedRecoveryState["postPr"];
       reason: Exclude<PromptedRecoveryReason, "verification_failed">;
       generation: number;
       episodeKey: string | null;
@@ -134,6 +135,25 @@ export function shipRecoveryHumanOwnsSession(session: Session, sessions: Session
   return awaitsOperator(session, sessions) || Boolean(session.note && noteAwaitsYou(session.note.disposition));
 }
 
+/** The same primary-first, task-owned open set as PR follow-through. A retracted
+ * observation is not evidence that this task is still before its first PR. */
+export function recoveryPr(session: Session): { url?: string; refusal?: string } {
+  const repos = session.task?.repoPrs ?? [];
+  const open = followupPrs(session).find(pr => !repos.some(repo =>
+    repo.prUrl === pr.url && (repo.mergedAt != null || repo.prState === "merged" || repo.prState === "closed")));
+  if (open) return { url: open.url };
+  if (session.prState || session.prUrl || repos.some(repo => repo.prUrl || repo.prState || repo.mergedAt != null)) {
+    return { refusal: `task pull request is ${session.prState === "merged" || session.prState === "closed" ? session.prState : "not confirmed open"}` };
+  }
+  return {};
+}
+
+/** Tracked gap IDs survive rewording. Order, strike counts and review prose do not identify a new gap. */
+export function holdFingerprint(held: PromptedCompletionDecision): string {
+  const ids = held.gaps.map(gap => JSON.stringify([gap.id, gap.path])).sort();
+  return sha1Hex(JSON.stringify(ids.length ? ids : [held.summary.trim()]));
+}
+
 /**
  * Pure pre-PR shepherd policy. Gate order is policy: cheap authority and ownership
  * refusals precede quiet/diff reasoning, and every actionable branch names one owner.
@@ -185,7 +205,10 @@ function decideShipRecovery(
     return skip("a queue item or pending turn owns the session");
   }
   if (input.workflowOwnsSession) return skip("an active workflow owns the session");
-  if (input.hasTaskOwnedOpenPr) return skip("a task-owned pull request already exists");
+  const pr = recoveryPr(s);
+  if (pr.refusal) return skip(pr.refusal);
+  if (pr.url && timing !== "immediate-held") return skip("a task-owned pull request already exists");
+  if (pr.url && s.state !== "idle") return skip("the session is busy");
   const cycle = s.workCycle;
   if (
     !cycle
@@ -228,6 +251,17 @@ function decideShipRecovery(
   ) {
     return skip("auto-submit is armed for this held completion");
   }
+  const heldPr = cause.decision?.heldPrUrl;
+  if (heldPr !== undefined && heldPr !== pr.url) return skip("the held pull request is no longer open on this task");
+  const postPr = pr.url && cause.reason === "held_gaps" && cause.decision
+    ? { url: pr.url, fingerprint: holdFingerprint(cause.decision) }
+    : undefined;
+  if (pr.url && !postPr) return skip("only a current hold can relay on an open pull request");
+  // The daemon enforces the full PR history. Never inherit the pre-PR retry schedule.
+  const current = queue.promptedRecovery;
+  if (postPr && current?.postPr?.url === postPr.url && current.postPr.fingerprint === postPr.fingerprint) {
+    return skip("duplicate held gaps for this PR");
+  }
   const terminalMarker = shipRecoveryMarker({
     taskId: task.id,
     logicalKey: queue.noteKey,
@@ -243,9 +277,8 @@ function decideShipRecovery(
     return skip("ship recovery is already escalated");
   }
 
-  const current = queue.promptedRecovery;
   let attempt = 1;
-  if (current && recoveryStateMatches(current, {
+  if (!postPr && current && !current.postPr && recoveryStateMatches(current, {
     taskId: task.id,
     logicalKey: queue.noteKey,
     generation: cycle.generation,
@@ -275,6 +308,7 @@ function decideShipRecovery(
     generation: cycle.generation,
     reason: cause.reason,
     attempt,
+    postPr,
   });
   if (cause.reason === "verification_failed") {
     return {
@@ -309,6 +343,7 @@ function decideShipRecovery(
 
   return {
     kind: "recover",
+    ...(postPr ? { postPr } : {}),
     reason: cause.reason,
     generation: cycle.generation,
     episodeKey: input.episodeKey,

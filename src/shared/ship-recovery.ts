@@ -1,5 +1,5 @@
 import { sha1Hex } from "./session.ts";
-import type { PromptedRecoveryReason } from "./types.ts";
+import type { PromptedRecoveryReason, PromptedRecoveryState } from "./types.ts";
 
 /** Deterministic idempotency key shared by the worker, daemon and persisted reader. */
 export function shipRecoveryMarker(input: {
@@ -8,6 +8,7 @@ export function shipRecoveryMarker(input: {
   generation: number;
   reason: PromptedRecoveryReason;
   attempt: number;
+  postPr?: PromptedRecoveryState["postPr"];
 }): string {
   return `ship-recovery:${sha1Hex(JSON.stringify([
     input.taskId,
@@ -15,5 +16,6 @@ export function shipRecoveryMarker(input: {
     input.generation,
     input.reason,
     input.attempt,
+    ...(input.postPr ? [input.postPr.url, input.postPr.fingerprint] : []),
   ]))}`;
 }

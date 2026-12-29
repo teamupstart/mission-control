@@ -95,6 +95,19 @@ test("Local Inspector blocks on denied Commands before claiming an execution or 
   }
 });
 
+test("login recovery cannot skip Inspector after a grant or execution allowance is lost", async () => {
+  const input = preflight();
+  for (const enabled of [false, true]) {
+    const result = await runCheck({
+      ...input, command: { ...input.command!, onBudgetExhausted: "skip" },
+      localInspector: { ...input.localInspector!, loginResumed: true, enabled },
+      reserveRun: () => ({ granted: false, spent: 10 }),
+    });
+    assert.equal(result.kind, "action_required");
+    assert.match(result.reason, enabled ? /allowance is exhausted/ : /permission lost/);
+  }
+});
+
 test("Local Inspector handles Block and Skip for exhaustion and returns a missing-artifact reservation", async () => {
   const input = preflight();
   const cap = { ...input, reserveRun: () => ({ granted: false, spent: 10 }) };

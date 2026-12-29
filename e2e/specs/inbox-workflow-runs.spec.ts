@@ -437,14 +437,16 @@ test.describe("overdue waits", () => {
       const url = "https://github.com/owner/repo/pull/123";
       const hint = "https://github.com/Owner/Repo/pull/123";
       configureFixtureGitHubOrigin(daemon.repo, cwd, "owner/repo");
+      // CodeRabbit can start a PR read with Inspector off. Hold both before adoption so
+      // the first read starts after freshAfter, not just returns after it.
+      await api(daemon, "/api/shipping/config", { codeRabbitAutoResolve: false }, "PUT");
+      await api(daemon, "/api/inspector/config", { enabled: false, mode: "live", repoAllowlist: [daemon.repo] }, "PUT");
       const hook = await page.request.post(daemon.baseURL + "/hooks/Stop", {
         headers: { "x-harness-token": readFileSync(join(daemon.home, "token"), "utf8").trim() },
         data: { agent: session.agent, sessionId: session.agentSessionId ?? session.id, cwd, prCreated: true, prUrl: hint },
       });
       expect(hook.ok()).toBe(true);
       expect((await api<Session[]>(daemon, "/api/sessions")).find(item => item.id === sessionId)?.prUrl).toBe(hint);
-      // Hold the Inspector poller until the stalled card is visible.
-      await api(daemon, "/api/inspector/config", { enabled: false, mode: "live", repoAllowlist: [daemon.repo] }, "PUT");
       withDaemonDb(daemon, db => db.prepare("DELETE FROM inspector_prs WHERE key = ?").run("Owner/Repo#123"));
       await preview(daemon);
       await ledgerPreview(daemon);

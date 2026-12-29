@@ -1,4 +1,4 @@
-import { repositoryCredentialKeys, type ReviewCredentialRequest } from "./credentials.ts";
+import { repositoryCredentialKeys, ReviewCredentialMemory, type ReviewCredentialRequest } from "./credentials.ts";
 import {
   geminiSdkCredentialDigest,
   recordGeminiAuthFailure,
@@ -222,6 +222,7 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
         privateHome,
         {
           credentials: job.sinks?.credentials,
+          signal: job.controller.signal,
           deadline: request.deadline,
           transport: request.execution.transport,
         },
@@ -389,8 +390,11 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
       if (error instanceof LiveRunDraining) result = { status: "failed", code: "live_run_draining" };
       else if (error instanceof ProviderFailure || (result.status === "failed" && result.code === "provider_unavailable"))
         result = repositoryProviderError(error);
-      if (providerLaunched && result.status === "failed" && result.providerFailure === "authentication")
-        job.sinks?.credentials?.reject(result.diagnostic ?? result.code);
+      if (providerLaunched && result.status === "failed" && result.providerFailure === "authentication") {
+        const credentials = job.sinks?.credentials;
+        credentials?.reject(result.diagnostic ?? result.code);
+        if (credentials instanceof ReviewCredentialMemory && credentials.keychainRejected) delete result.diagnostic;
+      }
     } finally {
       clearTimeout(timer);
       clearInterval(auditTimer);

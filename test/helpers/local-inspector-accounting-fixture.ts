@@ -153,7 +153,7 @@ export type Source = ReturnType<typeof repository>;
 // Apple's `/usr/bin/git` is an `xcrun` shim that re-runs developer-dir discovery on every
 // invocation under `withRepositoryGit`'s confined temp `HOME` (taking several seconds per call).
 // Prefer the underlying git binary directly when present on macOS.
-const DEFAULT_GIT_BINARY =
+export const DEFAULT_GIT_BINARY =
   (process.platform === "darwin"
     ? [
         "/Library/Developer/CommandLineTools/usr/bin/git",

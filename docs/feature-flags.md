@@ -17,6 +17,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Work streams](#work-streams) (`work-streams`),
 [Cost dashboard](sessions.md#cost-dashboard-preview) (`cost-dashboard`),
 [Simpler Worktrees settings](worktrees-and-checks.md#simpler-worktrees-settings-preview) (`worktrees-split-view`),
+[Worktree evidence cleanup](#worktree-evidence-cleanup) (`worktree-evidence-cleanup`),
 [Inbox settings hub](attention-and-alerts.md#focused-inbox) (`inbox-settings-hub`),
 [Report briefs](#report-briefs) (`report-briefs`),
 [Reply briefs](#reply-briefs) (`reply-briefs`) and
@@ -206,6 +207,21 @@ Enterprise package recommendations (`enterprise-packages`) stays a preview, by t
 decision: its bundled catalog is Upstart's, so an installation outside Upstart that turned it on by
 default would be shown an Upstart-only package. An untouched installation shows no recommendations
 section.
+
+## Worktree evidence cleanup
+
+[Worktree evidence cleanup](worktrees-and-checks.md#ignored-files-in-disposable-git-checkouts)
+(`worktree-evidence-cleanup`, setting key `featureFlags.worktree-evidence-cleanup`) is a
+`preview` flag controlled only by the operator. While it is on, disposable Git worktree removal
+deletes recognised rebuildable ignored entries (`node_modules`, `dist`, `.build`, `test-results`,
+`.evidence`, `.pipeline`, and `.tmp*`) in place after checking that symlinks are not followed, no
+external volume is mounted beneath the entry, and no Git repository is nested inside it. Only
+unrecognised ignored files are moved to `MISSION_HOME/worktree-ignored-evidence/`, beside an
+atomic `.manifest.json` metadata file, and no empty batch directory is created when every ignored
+entry was regenerable.
+
+Turning the flag off immediately restores legacy move-all preservation for subsequent disposable
+Git worktree removals without deleting any existing evidence already stored on disk.
 
 ## Worktree cleanup recovery
 

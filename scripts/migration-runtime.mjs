@@ -2,13 +2,14 @@ import { spawnBundledUpdateHelper } from "./update-helper-runtime.mjs";
 // OS ports for the relocation protocol. All waits have deadlines; all signals require
 // the recorded process identity, never just a PID that macOS may have reused.
 import { APP_ID, assertSafeAppLaunch, COMMAND_TIMEOUT_MS, findMigrationLaunches, prepareAppLaunch, realMacAppOps, parseLaunchServices, parseAppProcesses, runningRegistrations, updateProgressRequestPath } from "./mac-app-lifecycle.mjs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, linkSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { processIdentity, processIsAlive } from "./update-lock.mjs";
+import { resolveOwnedRuntime } from "../src/shared/owned-runtime.mjs";
 import { DAEMON_LABEL, launchd, resumeService, stopServiceJobs, suspendService } from "./launchd-service.mjs";
 import {
   MIGRATION_ACK, MIGRATION_LAUNCH, MIGRATION_JOURNAL, MIGRATION_TIMEOUT_MS, atomicMigrationJson,
@@ -25,6 +26,56 @@ export async function boundedMigrationWait(predicate, message, { timeout = MIGRA
     await delay(100);
   } while (Date.now() < deadline);
   throw new Error(message);
+}
+
+/** The new build's database step, relative to its app root (`src/server/prepare-database.ts`). */
+const PREPARE_DATABASE_ENTRY = "dist/server/prepare-database.mjs";
+/** Only for the read-only check. A backup has no deadline: see `runDatabasePreparation`. */
+const DATABASE_CHECK_TIMEOUT_MS = 30_000;
+
+/**
+ * Ask `bundle`, the build about to be installed, about the database its migration will change:
+ * `check` whether its backup would fit, or `prepare` that backup. Neither migrates anything.
+ *
+ * It runs that build's own code on that build's own runtime, because only it knows its schema.
+ * Resolves `{result: "ready"}`, `{result: "refused", message}` with a sentence for the person, or
+ * `{result: "unknown", message}` when there was no answer: a crash, or a check that ran out of
+ * time. `{result: "unsupported"}` is a build from before this step existed.
+ *
+ * A backup is judged by whether its process is still running, never by a clock. Copying,
+ * rewriting and validating a large database on a slow disk takes as long as it takes, and a
+ * deadline would roll back an update that was working.
+ */
+export async function runDatabasePreparation({ bundle, stateDirectory, mode, timeout = DATABASE_CHECK_TIMEOUT_MS, runtime }) {
+  const entry = join(bundle, "Contents", "Resources", "app", PREPARE_DATABASE_ENTRY);
+  if (!existsSync(entry)) return { result: "unsupported" };
+  const { command, env: runtimeEnv } = runtime ?? resolveOwnedRuntime({ executable: join(bundle, "Contents", "MacOS", "Mission Control"), kind: "electron" });
+  const env = { ...process.env, ...runtimeEnv, MISSION_HOME: stateDirectory };
+  delete env.NODE_OPTIONS;
+  delete env.NODE_PATH;
+  return new Promise((resolve) => {
+    const child = spawn(command, [entry, `--${mode}`], { env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let expired = false;
+    child.stdout.on("data", (chunk) => { stdout = (stdout + chunk).slice(-64 * 1024); });
+    child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4 * 1024); });
+    const timer = mode === "check" ? setTimeout(() => { expired = true; child.kill("SIGKILL"); }, timeout) : null;
+    const settle = (value) => { if (timer) clearTimeout(timer); resolve(value); };
+    child.once("error", (error) => settle({ result: "unknown", message: `The database step could not start: ${error.message}` }));
+    child.once("close", (code, signal) => {
+      for (const line of stdout.split("\n").reverse()) {
+        let answer;
+        try { answer = JSON.parse(line); } catch { continue; }
+        if (answer?.missionDatabasePreparation !== 1) continue;
+        if (answer.result === "ready") return settle({ result: "ready" });
+        if (answer.result === "refused" && typeof answer.message === "string") return settle({ result: "refused", message: answer.message });
+      }
+      const detail = stderr.trim().split("\n").find((line) => /error/i.test(line)) ?? "";
+      settle({ result: "unknown", message: expired ? "The database check did not finish in time."
+        : `The database step stopped before it finished (${signal ?? `code ${code}`}). ${detail}`.trim() });
+    });
+  });
 }
 
 /** kill(0) also succeeds for an exited child until its parent reaps it. */
@@ -283,7 +334,7 @@ async function stopMigrationProcess(record, plan) {
   }
 }
 
-export function migrationRuntimePorts({ parent, port, inventory, checkpoint, timeout = MIGRATION_TIMEOUT_MS, mac = realMacAppOps(), ld = launchd(), home = process.env.HOME, log, probe }) {
+export function migrationRuntimePorts({ parent, port, inventory, checkpoint, timeout = MIGRATION_TIMEOUT_MS, mac = realMacAppOps(), ld = launchd(), home = process.env.HOME, log, probe, prepareDatabase = runDatabasePreparation }) {
   return {
     inventory, checkpoint, log,
     // The background service's jobs, as the transaction asks for them. The first stop is the only one that asks
@@ -302,6 +353,13 @@ export function migrationRuntimePorts({ parent, port, inventory, checkpoint, tim
         return accepted;
       }, "A background Mission Control daemon is still running. Stop it, then retry the update.", {timeout});
       return accepted;
+    },
+    // The new build's database backup, taken before that build is installed. No answer is as
+    // good as a refusal here: committing would leave a daemon that has to back up on its own.
+    prepareDatabase: async (plan) => {
+      const answer = await prepareDatabase({ bundle: plan.stagedBundle, stateDirectory: plan.stateDirectory, mode: "prepare" });
+      if (answer.result === "unsupported") log?.("this build has no database step; its daemon will back up the database when it starts");
+      else if (answer.result !== "ready") throw new Error(answer.message);
     },
     // Everything that can refuse a launch, before the transaction records one: a refusal here leaves
     // the attempt at `target-staged` with nothing spawned, which recovery then proves by its scan.
@@ -480,7 +538,7 @@ function withdrawLaunchRecord(plan, record) {
 /** Read-only asset check, before a daemon, SQLite, session restore or an agent starts. */
 export function verifyMigrationAssets(bundle) {
   const root = join(bundle, "Contents", "Resources", "app");
-  for (const relative of ["dist/main/index.cjs", "dist/preload/index.cjs", "dist/server/index.mjs", "dist/server/foreman-worker.mjs", "dist/web/index.html", "dist/mcp/server.mjs", "dist/satellites/hook.mjs", "dist/native/state-lock.node", "scripts/apply-update.mjs"]) {
+  for (const relative of ["dist/main/index.cjs", "dist/preload/index.cjs", "dist/server/index.mjs", "dist/server/foreman-worker.mjs", PREPARE_DATABASE_ENTRY, "dist/web/index.html", "dist/mcp/server.mjs", "dist/satellites/hook.mjs", "dist/native/state-lock.node", "scripts/apply-update.mjs"]) {
     if (readFileSync(join(root, relative)).length === 0) throw new Error(`The personal app is missing a required packaged asset: ${relative}`);
   }
   createRequire(join(root, "package.json"))(join(root, "dist/native/state-lock.node"));
@@ -508,8 +566,8 @@ export const MIGRATION_IN_PROGRESS_NOTICE = "Mission Control is installing an up
 export const MIGRATION_RECOVERY_NOTICE = "Mission Control is restoring the previous version after an interrupted update. It will reopen on its own.";
 
 /** The main entry calls this before its ordinary single-instance/redirect decision. */
-/** `verifyAssets`, `portCheck` (launchd, process table, health probe), `spawnRecovery` (the detached recovery helper) and `beforeLaunchRecord` (where a test deschedules a launch just before it records itself) are seams for tests; production uses the defaults. */
-export async function migrationStartupGate({ stateDirectory, runningBundle, nonce, port, policy, timeout = MIGRATION_TIMEOUT_MS, verifyAssets = verifyMigrationAssets, portCheck = {}, spawnRecovery = spawnBundledUpdateHelper, beforeLaunchRecord }) {
+/** `verifyAssets`, `portCheck` (launchd, process table, health probe), `spawnRecovery` (the detached recovery helper) `checkDatabase` (the space check) and `beforeLaunchRecord` (where a test deschedules a launch just before it records itself) are seams for tests; production uses the defaults. */
+export async function migrationStartupGate({ stateDirectory, runningBundle, nonce, port, policy, timeout = MIGRATION_TIMEOUT_MS, verifyAssets = verifyMigrationAssets, portCheck = {}, spawnRecovery = spawnBundledUpdateHelper, beforeLaunchRecord, checkDatabase = runDatabasePreparation }) {
   if (!existsSync(join(stateDirectory, MIGRATION_JOURNAL))) {
     if (nonce) throw new Error("The migration launch has no matching transaction.");
     return { proceed: true, committed: false, fresh: false };
@@ -564,6 +622,14 @@ export async function migrationStartupGate({ stateDirectory, runningBundle, nonc
     if (journal.service?.state === "restarted-from-target") {
       await boundedMigrationWait(async () => !(await daemonPortBlocked({ journal, port, ...portCheck })), "A previous daemon still owns the runtime port. Migration readiness was refused.", { timeout });
     } else if (await migrationPortOccupied(port)) throw new Error("A previous daemon still owns the runtime port. Migration readiness was refused.");
+    // A helper from before the database step installs this build without a backup, so this is the
+    // last point where a shortage can still roll the update back. Copied by a current helper, the
+    // backup already exists and the check says so. Skipped when that older helper has already
+    // started this build's service: its daemon may be writing the very backup this would measure.
+    if (journal.service?.state !== "restarted-from-target") {
+      const database = await checkDatabase({ bundle: plan.target, stateDirectory: plan.stateDirectory, mode: "check" });
+      if (database.result === "refused") throw new Error(`${database.message} The update was not installed.`);
+    }
     const identity = processIdentity(process.pid);
     if (!identity) throw new Error("The personal app could not prove its process identity.");
     atomicMigrationJson(join(stateDirectory, MIGRATION_ACK), {

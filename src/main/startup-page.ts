@@ -1,4 +1,4 @@
-import type { StartupScreen } from "./window-startup.ts";
+import type { StartupProblem, StartupScreen } from "./window-startup.ts";
 import { BASE_URL } from "@shared/harness-runtime.mjs";
 import type { BinaryEnrollment } from "../shared/binary-enrollment.ts";
 import { WINDOW_BACKGROUND_FALLBACK, parseWindowBackground, windowSchemeFor } from "../server/window-background.ts";
@@ -36,14 +36,15 @@ const COPY: Record<StartupScreen, { title: string; description: string }> = {
  * original dark page.
  */
 export function startupPage(
-  screen: StartupScreen,
+  screen: StartupScreen | StartupProblem,
   launchWarning: string | null = null,
   background: string = WINDOW_BACKGROUND_FALLBACK,
 ): string {
   const warning = launchWarning ? escapeText(launchWarning) : null;
-  const { title, description } = COPY[screen];
+  const problem = typeof screen === "string" ? null : screen;
+  const { title, description } = problem ? { title: escapeText(problem.title), description: escapeText(problem.description) } : COPY[screen as StartupScreen];
   const refused = screen === "live-duration-refused";
-  return localShellPage(`${refused ? "" : '<div class="mark" aria-hidden="true"></div>'}<div role="${refused ? "alert" : "status"}"><h1>${title}</h1><p>${description}</p></div>
+  return localShellPage(`${refused || problem ? "" : '<div class="mark" aria-hidden="true"></div>'}<div role="${refused || problem ? "alert" : "status"}"><h1>${title}</h1><p>${description}</p></div>
 ${warning ? `<p class="warning" role="alert">${warning}</p>` : ""}
 ${screen === "starting" || refused ? "" : `<a href="${STARTUP_RETRY_URL}">Retry now</a><p class="hint">If this continues, quit and reopen Mission Control.</p>`}`, false, background);
 }

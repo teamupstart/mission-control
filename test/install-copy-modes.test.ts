@@ -250,3 +250,24 @@ for (const work of [
     assert.doesNotMatch(text, /Close them|retrying|Manual recovery/);
   }
 });
+
+test('the helper says the database is being backed up while it is', async (t) => {
+  const f = fixture(t, false);
+  const plan = prepareInPlaceInstall({descriptor: f.descriptor, stateDirectory: f.stateDirectory});
+  const handoff = join(f.root, 'handoff.json');
+  writeFileSync(handoff, JSON.stringify({plan, parent: {pid: 42, identity: 'parent'}, port: 1}));
+  const logPath = join(f.stateDirectory, 'update.log');
+  const said: string[] = [];
+  const result = await runApplyUpdate({migrationPlan: handoff, sourceApp: plan.source, targetApp: plan.target,
+    sourceClone: plan.oldReceipt.sourceClone!, appPath: f.app, stateDirectory: f.stateDirectory,
+    logPath, targetTag: 'v1.26.0', parentPid: 42, stagedBundle: plan.stagedBundle, stagedRevision: plan.stagedRevision,
+  }, {...realApplyOperations(logPath), showProgress: (message) => { said.push(message); return () => { said.push('closed'); }; },
+    preflightAll: async () => {}, waitForBundle: async () => {},
+    migrationPorts: () => ({...f.ports, prepareDatabase: async () => { said.push('backup'); throw new Error('no room'); }, launchSource: async () => {}}),
+  });
+  assert.equal(result.ok, false);
+  assert.equal(said.length, 4, said.join('\n'));
+  assert.match(said[0]!, /^Waiting for Mission Control/);
+  assert.match(said[1]!, /^Backing up the database before installing the update\. A large database can take several minutes\./);
+  assert.deepEqual(said.slice(2), ['backup', 'closed']);
+});

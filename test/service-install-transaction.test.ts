@@ -71,7 +71,7 @@ function recordingPorts(f: ReturnType<typeof fixture>, {jobs = [FOREMAN_LABEL, D
   return {ports: ports as unknown as MigrationPorts, events};
 }
 
-test('the service is stopped and recorded after the app exits and before any bundle or port wait, then restarted from the new build before it launches', async (t) => {
+test('the service is stopped and recorded after the app exits and before any bundle or port wait, then restarted from the new build only after the update commits', async (t) => {
   const f = fixture(t);
   const {ports, events} = recordingPorts(f);
   const result = await runMigration(f.plan, ports);
@@ -79,9 +79,8 @@ test('the service is stopped and recorded after the app exits and before any bun
   const recorded = '{"state":"stopped","jobs":["com.mission-control.foreman","com.mission-control.daemon"]}';
   assert.deepEqual(events, [
     'parent-gone', 'service-stop',
-    `bundle-empty[${recorded}]`, 'port-free',
+    `bundle-empty[${recorded}]`, 'port-free', 'launch-target', 'ready',
     `service-start:new:${FOREMAN_LABEL},${DAEMON_LABEL}[{"state":"restarted-from-target","jobs":["com.mission-control.foreman","com.mission-control.daemon"]}]`,
-    'launch-target', 'ready',
   ]);
   assert.equal(readMigrationJournal(f.stateDirectory)?.service?.state, 'restarted-from-target');
 });
@@ -99,7 +98,7 @@ test('a service job that will not stop fails the attempt naming it and how to cl
   assert.ok(started > 0 && started < events.indexOf('launch-source'), events.join('\n'));
 });
 
-test('a launch that never confirms readiness stops the service before the rollback waits on the bundle, then starts it from the restored app before it reopens', async (t) => {
+test('a launch that never confirms readiness never starts the service from the new build, then starts it from the restored app before it reopens', async (t) => {
   const f = fixture(t);
   const {ports, events} = recordingPorts(f, {failReady: true});
   ports.stopTarget = async () => { events.push('stop-target'); };
@@ -107,7 +106,7 @@ test('a launch that never confirms readiness stops the service before the rollba
   assert.equal(result.committed, false);
   const after = events.slice(events.indexOf('ready') + 1);
   assert.deepEqual(after.map((event) => event.replace(/\[.*\]$/, '')), [
-    `service-stop-recorded:${FOREMAN_LABEL},${DAEMON_LABEL}`, 'stop-target',
+    'stop-target',
     `service-start:old:${FOREMAN_LABEL},${DAEMON_LABEL}`, 'launch-source',
   ]);
   assert.equal(readFileSync(join(f.app, 'Contents/Info.plist'), 'utf8').includes('1.26.0'), true);
@@ -149,13 +148,7 @@ test('a restore never stops a service its own attempt did not record', async (t)
 });
 
 test('crash recovery of an attempt that did not commit stops the recorded jobs, restores the previous app and starts them from it', async (t) => {
-  const f = fixture(t);
-  const first = recordingPorts(f);
-  (first.ports as {checkpoint?: (stage: string) => void}).checkpoint = (stage) => {
-    if (stage === 'target-launched') throw Object.assign(new Error('crash'), {migrationCrash: true});
-  };
-  await assert.rejects(runMigration(f.plan, first.ports), /crash/);
-  assert.equal(readMigrationJournal(f.stateDirectory)?.service?.state, 'restarted-from-target');
+  const f = await restartedAttempt(t);
   const recovery = recordingPorts(f);
   const journal = await recoverMigration(f.stateDirectory, recovery.ports);
   assert.equal(journal?.stage, 'restored');
@@ -578,6 +571,10 @@ async function listen(): Promise<{server: Server; port: number}> {
 }
 
 /** An attempt that crashed right after the service was restarted from the new build: what the new app's gate reads. */
+/**
+ * A crashed attempt whose service already runs from the new build. This helper starts it only after
+ * the commit; one from an earlier release did so before the launch, and its journal can still be here.
+ */
 async function restartedAttempt(t: test.TestContext) {
   const f = fixture(t);
   const first = recordingPorts(f);
@@ -585,6 +582,8 @@ async function restartedAttempt(t: test.TestContext) {
     if (stage === 'target-launched') throw Object.assign(new Error('crash'), {migrationCrash: true});
   };
   await assert.rejects(runMigration(f.plan, first.ports), /crash/);
+  const journal = readMigrationJournal(f.stateDirectory)!;
+  atomicMigrationJson(join(f.stateDirectory, MIGRATION_JOURNAL), {...journal, service: {...journal.service, state: 'restarted-from-target'}});
   return f;
 }
 
@@ -623,20 +622,6 @@ test('the runtime port wait returns true for the accepted service daemon, false 
 
 // ---------------------------------------------------------------------------------------------------------------
 // A service that will not stop during a restore or a recovery
-
-test('a service that will not stop during a failed-launch rollback is named with how to clear it, the previous app is not reopened, and the journal keeps the restart on record', async (t) => {
-  const f = fixture(t);
-  const {ports, events} = recordingPorts(f, {failReady: true});
-  (ports as unknown as {stopService: unknown}).stopService = async () => ({ok: false, failures: [{label: DAEMON_LABEL, message: 'still loaded'}]});
-  const result = await runMigration(f.plan, ports);
-  assert.equal(result.committed, false);
-  assert.match(result.error ?? '', /the background service daemon did not stop/);
-  assert.ok((result.error ?? '').includes(SERVICE_STOP_ADVICE));
-  assert.match(result.error ?? '', /Manual recovery is required/);
-  assert.ok(!events.includes('launch-source'), 'the previous app is not reopened over a running service');
-  assert.equal(readMigrationJournal(f.stateDirectory)?.service?.state, 'restarted-from-target');
-  assert.match(readFileSync(join(f.stateDirectory, 'update-outcome.json'), 'utf8'), /did not stop/);
-});
 
 test('a service that will not stop during crash recovery fails the recovery with the job named, and nothing is restored', async (t) => {
   const f = await restartedAttempt(t);

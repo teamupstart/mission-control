@@ -1193,6 +1193,9 @@ These pushes do not need a failed check or an Inspector finding to explain them.
 Mission Control saves the PR and opening commit for this delivery. Late discovery checks GitHub
 branch history and the original commit's tree. The repository, PR and intended base branch
 must match. Advancing the tip of that branch does not invalidate the verified opening.
+The [Inspector gate](inspector-and-shipping.md#completion-and-status) can follow a verified
+move from a merged stack parent to the default branch. Other confirmed base branch changes
+require a fresh review.
 
 For a final action with `inspector_only`, the opening push can already include changes after
 review. For example, a session can commit the reviewed files, merge main, resolve conflicts

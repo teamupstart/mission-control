@@ -133,6 +133,7 @@ test("an interrupted purge waits while its worktree is held, or the holding area
   const waits = { count: 0, bytes: 0, unpurged: 0 };
   assert.deepEqual(await store.reconcile(() => true, async () => origins), waits);
   assert.deepEqual(await store.reconcile(() => true, async () => { throw new Error("EACCES"); }), waits);
+  assert.match(String((console.error as unknown as { mock: { calls: { arguments: unknown[] }[] } }).mock.calls.at(-1)?.arguments), /holding area could not be read.*EACCES/);
   assert.ok(existsSync(join(batch, "notes/deep/scratch.md")));
   assert.deepEqual(await store.reconcile(() => true, noOrigins), { count: 1, bytes: 1000, unpurged: 0 });
   assert.deepEqual(readdirSync(root), []);

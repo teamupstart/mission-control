@@ -1001,9 +1001,20 @@ export class WorktreeSweep {
     return this.deps.enabled() && this.deps.evidenceCleanupEnabled?.() ? this.deps.ignoredEvidence ?? null : null;
   }
 
+  /** The holding area error last logged. Views scan often, so each is logged once until it clears. */
+  private holdingError: string | null = null;
+
   /** An unreadable holding area protects every copy, so none reads as due. */
   private async scanEvidence(store: IgnoredEvidenceStore): Promise<EvidenceScan> {
-    return store.scan({ holdMs: this.deps.config().holdDays * RETENTION_DAY_MS, origins: await this.deps.holding.origins().catch(() => null) });
+    const origins = await this.deps.holding.origins().catch((error: unknown) => {
+      if (this.holdingError !== String(error)) {
+        console.error("[worktrees] every copy of ignored files is kept: the holding area could not be read:", error);
+      }
+      this.holdingError = String(error);
+      return null;
+    });
+    if (origins) this.holdingError = null;
+    return store.scan({ holdMs: this.deps.config().holdDays * RETENTION_DAY_MS, origins });
   }
 
   private legacyPending(scan: EvidenceScan): boolean {

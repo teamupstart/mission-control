@@ -151,7 +151,10 @@ export class IgnoredEvidenceStore {
         if (!batch.interruptedPurge) continue;
         const bytes = allowed() ? await this.measured(batch) : null;
         const inside = allowed() && await this.assertInside(batch).then(() => true, () => false);
-        const current = await origins().catch(() => null);
+        const current = await origins().catch((error: unknown) => {
+          console.error("[worktrees] an interrupted purge of kept ignored files waits: the holding area could not be read:", error);
+          return null;
+        });
         if (!current || protects(current)(batch)) continue;
         // Asked last: the checks above can take a while, and the operator may have switched to Dry run.
         if (inside && allowed() && await this.remove(batch).then(() => true, () => false)) {

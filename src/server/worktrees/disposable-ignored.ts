@@ -119,7 +119,7 @@ export async function preserveDisposableIgnored(
         action = "deleted";
         const source = join(path, entry);
         const bytes = await measure(source);
-        const before = await rebuildableState(source, root, swiftPackage, options.mountPoints);
+        const before = await rebuildableState(path, entry, root, swiftPackage, options.mountPoints);
         if (before.repository) throw new Refusal(CHANGED);
         const refused = await options.recheck?.(deleted);
         if (refused) throw new Refusal(refused);
@@ -170,7 +170,7 @@ function assertEntry(entry: string): void {
 
 /** Split the ignored entries by the rule at the top of this file. Reads only. */
 async function partition(
-  path: string, root: BigIntStats, entries: readonly string[], mountPoints?: () => Promise<string[]>,
+  path: string, root: BigIntStats, entries: readonly string[], mountPoints: () => Promise<string[]> = systemMountPoints,
 ): Promise<{ rebuildable: Array<{ entry: string; swiftPackage: boolean }>; kept: string[] }> {
   const directories = new Map<string, string>();
   for (const entry of entries) {
@@ -182,27 +182,37 @@ async function partition(
     if (directory) directories.set(entry, directory);
   }
   const tracked = directories.size ? await trackedPaths(path) : null;
+  // Git can list a folder's files one by one, so this pass reads each folder above them, and the
+  // mount table, once. The checks before each deletion read the mount table again.
+  const repositories = new Map<string, boolean>();
+  let mounts: Promise<string[]> | undefined;
+  const mountsOnce = () => mounts ??= mountPoints();
   const rebuildable: Array<{ entry: string; swiftPackage: boolean }> = [];
   const kept: string[] = [];
   for (const entry of entries) {
     const directory = directories.get(entry);
-    if (!directory || !tracked || tracked.folded.has(directory.toLowerCase()) || await insideRepository(path, entry)) {
+    if (!directory || !tracked || tracked.folded.has(directory.toLowerCase()) || await insideRepository(path, entry, repositories)) {
       kept.push(entry);
       continue;
     }
     const swiftPackage = entry === directory && basename(entry) === ".build" &&
       tracked.files.has(join(dirname(entry), "Package.swift"));
-    if ((await rebuildableState(join(path, entry), root, swiftPackage, mountPoints)).repository) kept.push(entry);
+    if ((await rebuildableState(path, entry, root, swiftPackage, mountsOnce)).repository) kept.push(entry);
     else rebuildable.push({ entry, swiftPackage });
   }
   return { rebuildable, kept };
 }
 
 /** Whether a folder between the checkout and the entry is, or may be, a repository of its own. */
-async function insideRepository(path: string, entry: string): Promise<boolean> {
+async function insideRepository(path: string, entry: string, known: Map<string, boolean>): Promise<boolean> {
   for (let at = dirname(entry); at !== "."; at = dirname(at)) {
-    const names = await readdir(join(path, at)).catch(() => null);
-    if (!names || names.includes(".git") || looksLikeBareRepository(new Set(names))) return true;
+    let repository = known.get(at);
+    if (repository === undefined) {
+      const names = await readdir(join(path, at)).catch(() => null);
+      repository = !names || names.includes(".git") || looksLikeBareRepository(new Set(names));
+      known.set(at, repository);
+    }
+    if (repository) return true;
   }
   return false;
 }
@@ -215,13 +225,18 @@ function sameEntry(a: BigIntStats, b: BigIntStats): boolean {
 
 /** The entry's stats and whether it holds, or may hold, a repository. Refuses a volume boundary. */
 async function rebuildableState(
-  source: string, root: BigIntStats, swiftPackage: boolean, mountPoints: () => Promise<string[]> = systemMountPoints,
+  path: string, entry: string, root: BigIntStats, swiftPackage: boolean, mountPoints: () => Promise<string[]> = systemMountPoints,
 ) {
+  const source = join(path, entry);
   const info = await lstat(source, { bigint: true });
-  if (!info.isDirectory()) return { info, repository: false };
-  if (info.dev !== root.dev || await mountWithin(source, mountPoints) !== null) {
+  // A volume can be mounted above the entry too, and one bind-mounted from the same disk has the
+  // same device number. So the whole top folder is checked, unless the entry is a file or link at
+  // the top itself: a link's target is not what gets deleted.
+  const top = entry.split("/")[0]!;
+  if (info.dev !== root.dev || ((info.isDirectory() || top !== entry) && await mountWithin(join(path, top), mountPoints) !== null)) {
     throw new Refusal("another volume is mounted in an ignored checkout directory");
   }
+  if (!info.isDirectory()) return { info, repository: false };
   const cloned = swiftPackage && await lstat(join(source, "workspace-state.json")).then((state) => state.isFile(), () => false);
   const mirrors = new Set(cloned ? await readdir(join(source, "repositories")).catch(() => []) : []);
   const repository = await containsNestedRepository(source, (directory, bare) => {

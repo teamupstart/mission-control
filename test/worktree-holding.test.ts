@@ -67,7 +67,7 @@ test("origins names every entry, and rejects rather than leave out a manifest th
   for (const text of ["{ not json", JSON.stringify({ version: 1, id: "300-cccccccc" })]) {
     mkdirSync(join(root, "300-cccccccc"), { recursive: true });
     writeFileSync(join(root, "300-cccccccc", "manifest.json"), text);
-    await assert.rejects(holding.origins(), text);
+    await assert.rejects(holding.origins(), /holding entry 300-cccccccc does not parse/, text);
   }
   // The operator's own list still shows what it can.
   assert.deepEqual((await holding.list()).map((entry) => entry.id), ["100-aaaaaaaa"]);

@@ -1575,6 +1575,23 @@ test("Dry run, Off and either preview off purge no copy of ignored files, and an
   assert.ok(existsSync(batch));
 });
 
+test("a view that keeps every copy because of an unreadable holding area logs why, once until it clears", async (t) => {
+  const w = evidenceWorld(t);
+  w.copy("task", 10, "held");
+  const log = t.mock.method(console, "error", () => {});
+  const logged = () => log.mock.calls.filter(({ arguments: [line] }) => /every copy of ignored files is kept/.test(String(line)));
+  const entry = join(w.area.root, "300-cccccccc");
+  for (const round of [1, 2]) {
+    mkdirSync(entry, { recursive: true });
+    writeFileSync(join(entry, "manifest.json"), "{ not json");
+    for (let i = 0; i < 2; i++) assert.equal((await w.sweep.view()).ignoredEvidence?.protectedCount, 1);
+    assert.equal(logged().length, round);
+    assert.match(String(logged().at(-1)?.arguments[1]), /300-cccccccc/);
+    rmSync(entry, { recursive: true });
+    assert.equal((await w.sweep.view()).ignoredEvidence?.protectedCount, 0);
+  }
+});
+
 test("a copy outlives the restorable worktree it came from", async (t) => {
   const w = evidenceWorld(t);
   const checkout = join(w.dir, "worktrees", "task");

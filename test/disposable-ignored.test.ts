@@ -226,6 +226,24 @@ test("a volume mounted in a rebuildable folder refuses before anything is delete
   assert.equal(existsSync(w.evidence), false);
 });
 
+test("a volume mounted above files Git lists one by one refuses, and the mount table is read once to sort them", async (t) => {
+  const files = ["packages/a/dist/app.js", "packages/a/dist/app.css"];
+  const w = checkout(t, files);
+  // A bind mount from the same disk has the checkout's own device number, so only the table shows it.
+  for (const mount of ["packages", "packages/a/dist", "packages/a/dist/app.js"]) {
+    assert.equal(await preserveDisposableIgnored(w.root, files, go, { ...ON, mountPoints: async () => ["/", join(w.root, mount)] }),
+      "another volume is mounted in an ignored checkout directory", mount);
+    for (const file of files) assert.ok(existsSync(join(w.root, file)), file);
+  }
+  let reads = 0;
+  assert.equal(await preserveDisposableIgnored(w.root, files, go, {
+    ...ON, mountPoints: async () => { reads++; return ["/"]; }, recheck: async () => "a process still uses a checkout",
+  }), "a process still uses a checkout");
+  assert.equal(reads, 2, "once to sort the entries, once before the first deletion");
+  assert.equal(await preserveDisposableIgnored(w.root, files, go, ON), null);
+  for (const file of files) assert.equal(existsSync(join(w.root, file)), false, file);
+});
+
 test("a blocker or a failed recheck deletes nothing", async (t) => {
   const w = checkout(t, ["node_modules/dep", "notes"]);
   const entries = ["node_modules", "notes"];

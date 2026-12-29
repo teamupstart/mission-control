@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { HELD_KINDS, SWEEP_CLASSES, type HeldCheckoutView, type HeldKind, type SweepClass, type SweepTally } from "@shared/worktree-automatic-cleanup.ts";
 
@@ -558,7 +558,7 @@ export class WorktreeHolding {
     try {
       return ManifestSchema.parse(JSON.parse(text));
     } catch (error) {
-      if (strict === "parsed") throw error;
+      if (strict === "parsed") throw new Error(`the manifest of holding entry ${basename(entry)} does not parse`, { cause: error });
       return null;
     }
   }

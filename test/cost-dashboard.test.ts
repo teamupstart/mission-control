@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { tempDir } from "./temp-root.mjs";
-import type { CostBreakdown, CostOverview, CostPrs, CostStatus } from "../src/shared/cost-query.ts";
+import type { CostBreakdown, CostInsights, CostOverview, CostPrs, CostStatus } from "../src/shared/cost-query.ts";
+import type { ServerEvent } from "../src/shared/types.ts";
 import { COST_DASHBOARD_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 
 const home = tempDir("mission-cost-dashboard-");
@@ -16,7 +17,7 @@ const { Registry } = await import("../src/server/registry.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { recordPrAnswer } = await import("../src/server/cost-summary/copies.ts");
 const { CostReader } = await import("../src/server/cost-summary/reader.ts");
-const { costReader } = await import("../src/server/cost-summary/service.ts");
+const { costReader, PerMergedPr, startCostSummaries } = await import("../src/server/cost-summary/service.ts");
 const { CostQuerySchema } = await import("../src/shared/cost-query.ts");
 const { updateWorkStreamRow } = await import("../src/server/work-streams/store.ts");
 const { addTask, bind, charge, followPr, insertRow, mergePr, prKey, settle } = await import("./helpers/cost-fixture.ts");
@@ -55,7 +56,7 @@ const put = (body: unknown) => app.request("/api/cost/dashboard", { method: "PUT
 
 test("everything is off with the flag, and Settings > Cost itself is not", async () => {
   enable(false);
-  for (const path of ["overview", "spending", "breakdown", "prs", "status", "dashboard"]) {
+  for (const path of ["overview", "spending", "breakdown", "prs", "insights", "status", "dashboard"]) {
     assert.equal((await get(`/api/cost/${path}`)).status, 404, path);
   }
   assert.equal((await put({ ignoredPaths: [] })).status, 404);
@@ -79,6 +80,8 @@ test("the routes answer from the worker, and refuse what they do not know", asyn
   assert.deepEqual((await get<CostStatus>("/api/cost/status")).body.options.repository, ["acme/widgets"]);
   assert.equal((await get("/api/cost/breakdown?by=size,model&basis=spent")).status, 200);
   assert.equal((await get("/api/cost/spending?provider=claude&provider=codex")).status, 200);
+  const insights = await get<CostInsights>("/api/cost/insights?period=7d");
+  assert.deepEqual([insights.status, insights.body.findings], [200, []], "one pull request is nothing to compare");
   const refused = await get<{ error: string }>("/api/cost/breakdown?by=password");
   assert.equal(refused.status, 400);
   assert.match(refused.body.error, /^by\.0: /);
@@ -127,6 +130,109 @@ test("stopping the reader ends what it was asked, and the next question starts i
   } finally {
     reader.close();
   }
+});
+
+test("the 7-day figure is the dashboard's own, read once a minute and only while the dashboard is on", async (t) => {
+  enable(false);
+  const published: unknown[] = [];
+  let asked = 0;
+  const reader = new CostReader(() => db);
+  const figure = new PerMergedPr((value) => published.push(value), {
+    ask: (...question) => { asked += 1; return reader.ask(...question); },
+  });
+  try {
+    await figure.refresh(db, NOW);
+    assert.deepEqual([asked, published], [0, []], "off, nothing is asked or said");
+    enable(true);
+    figure.followFlag();
+    assert.deepEqual(published, [null], "on, and not known yet");
+    await figure.refresh(db, NOW);
+    const { perPr, merged } = (await get<CostOverview>("/api/cost/overview?period=7d")).body;
+    assert.deepEqual(published.at(-1), { usd: perPr, merged, unpriced: 0 });
+    await figure.refresh(db, NOW + 59_000);
+    assert.equal(asked, 1);
+    await figure.refresh(db, NOW + 60_000);
+    assert.equal(asked, 2);
+
+    // History that is still being read is not a low cost.
+    enable(false);
+    figure.followFlag();
+    assert.equal(published.at(-1), undefined);
+    enable(true);
+    db.exec("UPDATE cost_state SET history_through = history_through + 1");
+    await figure.refresh(db, NOW + 61_000);
+    assert.deepEqual([asked, published.at(-1)], [2, null]);
+    db.exec("UPDATE cost_state SET history_through = history_through - 1");
+    await figure.refresh(db, NOW + 63_000);
+    assert.equal(asked, 3);
+
+    // A failed read keeps the last figure, and says why in the log.
+    const logged = t.mock.method(console, "error", () => {}), known = published.length;
+    t.mock.method(reader, "ask", async () => { throw new Error("worker gone"); });
+    await figure.refresh(db, NOW + 200_000);
+    assert.deepEqual([published.length, logged.mock.callCount()], [known, 1]);
+  } finally {
+    reader.close();
+  }
+});
+
+test("a figure asked for before the dashboard went off and on again is not shown", async () => {
+  enable(true);
+  const published: unknown[] = [], answers: ((value: never) => void)[] = [];
+  const figure = new PerMergedPr((value) => published.push(value), { ask: () => new Promise<never>((resolve) => { answers.push(resolve); }) });
+  const answer = (index: number, perPr: number) => answers[index]!({ perPr, merged: 1, cost: { unpriced: 0 } } as never);
+  const before = figure.refresh(db, NOW);
+  enable(false);
+  figure.followFlag();
+  enable(true);
+  figure.followFlag();
+  const after = figure.refresh(db, NOW + 1_000);
+  assert.equal(answers.length, 2, "back on, it asks at once");
+  answer(1, 6);
+  await after;
+  answer(0, 5);
+  await before;
+  assert.deepEqual(published, [null, undefined, null, { usd: 6, merged: 1, unpriced: 0 }]);
+});
+
+test("once stopped, nothing publishes the 7-day figure again", async () => {
+  enable(false);
+  const published: unknown[] = [];
+  const stop = startCostSummaries((value) => published.push(value));
+  enable(true);
+  enable(false);
+  assert.deepEqual(published, [null, undefined], "running, it follows the flag at once");
+  stop();
+  enable(true);
+  assert.equal(published.length, 2, "stopped, it no longer listens to the flag");
+
+  // A read that was on its way when it stopped says nothing either.
+  const late: unknown[] = [];
+  let answer = (_: never): void => {};
+  const asked = new Promise<never>((resolve) => { answer = resolve; });
+  const figure = new PerMergedPr((value) => late.push(value), { ask: () => asked });
+  const reading = figure.refresh(db, NOW);
+  figure.stop();
+  answer({ perPr: 5, merged: 1, cost: { unpriced: 0 } } as never);
+  await reading;
+  assert.deepEqual(late, [null]);
+});
+
+test("a poll of the fleet's cost reads the stored figure and asks nothing", (t) => {
+  const registry = new Registry(), frames: ServerEvent[] = [];
+  registry.on("event", (event: ServerEvent) => { if (event.type === "cost_fleet") frames.push(event); });
+  const ask = t.mock.method(costReader, "ask");
+  assert.equal("perMergedPr" in registry.snapshot().fleetCost!, false, "off, the field is not there");
+  const figure = { usd: 7, merged: 3, unpriced: 0 };
+  registry.setPerMergedPr(figure);
+  registry.setPerMergedPr({ ...figure });
+  assert.deepEqual(frames.map((frame) => frame.type === "cost_fleet" && frame.fleet.perMergedPr), [figure], "the same figure again is not news");
+  for (let poll = 0; poll < 5; poll++) assert.deepEqual(registry.snapshot().fleetCost!.perMergedPr, figure);
+  assert.equal(ask.mock.callCount(), 0);
+  registry.setPerMergedPr(null);
+  assert.equal(registry.snapshot().fleetCost!.perMergedPr, null);
+  registry.setPerMergedPr(undefined);
+  assert.equal("perMergedPr" in registry.snapshot().fleetCost!, false);
 });
 
 test("the size limits apply at once, and ignored files after a recount", async () => {

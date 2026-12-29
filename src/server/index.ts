@@ -1128,7 +1128,7 @@ const stopInspector = startInspector(registry, {
   localReview: (prKey, head) => workflows.inspectorLocalReview(prKey, head),
   afterSweep: sizeSettledPrs,
 });
-const stopCostSummaries = startCostSummaries();
+const stopCostSummaries = startCostSummaries((figure) => registry.setPerMergedPr(figure));
 const stopRuntimeMeta = startRuntimeMetaPoller(registry);
 // Whether each live session has been corrected by its human, which is half of whether the
 // dashboard offers it a retrospective. Its own loop rather than a sixth reader on the meta

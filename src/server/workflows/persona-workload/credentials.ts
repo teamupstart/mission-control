@@ -1,9 +1,7 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
-import { homedir, userInfo } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { z } from "zod";
 import type { PersonaWorkloadRequest, WorkloadProvider } from "@shared/repository-access.ts";
 import { executableChildEnv } from "../../executables/locator.ts";
@@ -11,6 +9,7 @@ import { geminiSdkCredentialDigest } from "../../llm/gemini-auth-state.ts";
 import { geminiGenAiAuth, GEMINI_SDK_NO_CREDENTIAL } from "../../llm/gemini-sdk.ts";
 import { ProviderFailure } from "../../llm/provider-failure.ts";
 import type { ReviewCredentials } from "./contracts.ts";
+import { readClaudeLogin, refreshClaudeLogin, standardClaudeHome } from "./claude-refresh.ts";
 
 const GEMINI_SDK_API_KEY_ENV_KEYS = ["GEMINI_API_KEY", "GOOGLE_API_KEY"] as const;
 const GEMINI_SDK_VERTEX_ENV_KEYS = [
@@ -97,12 +96,34 @@ type CredentialSource = "login" | readonly string[];
 /** How many fresh reads one review may retry with after its provider refuses a copy. */
 export const REVIEW_CREDENTIAL_RETRIES = 1;
 
+export const KEYCHAIN_PROVIDER = "claude";
+
+export interface ClaudeLoginSource {
+  readClaudeLogin(): Promise<string | null>;
+  refresh(signal: AbortSignal): Promise<void>;
+}
+
+export async function tryClaudeRefresh(source: ClaudeLoginSource, signal: AbortSignal, remaining: number) {
+  if (signal.aborted || remaining <= 0) return;
+  try {
+    await source.refresh(AbortSignal.any([signal, AbortSignal.timeout(Math.min(8_000, remaining))]));
+  } catch {
+    // Process errors and diagnostics are private. Always verify by reading the login again.
+  }
+}
+
 /**
  * Credentials held as digests only. A copy the provider refused is never sent again, so a retry
  * runs only with a credential that changed.
  */
 export class ReviewCredentialMemory implements ReviewCredentials {
-  private copied: { digest: string; source: CredentialSource } | undefined;
+  constructor(readonly claude?: ClaudeLoginSource, private resumed = false) {}
+
+  /** Only a failed Keychain preflight can arm the wait. Null means passive checks only. */
+  loginWait?: { refreshAt: number | null; rejected: boolean };
+  private refreshed = false;
+  private rejectedLogin = false;
+  private copied: { digest: string; keychain: boolean } | undefined;
   private readonly rejected = new Set<string>();
   private retries = 0;
   private refusedSinceRetry = false;
@@ -113,19 +134,25 @@ export class ReviewCredentialMemory implements ReviewCredentials {
   copy(credential: string, source: CredentialSource, provider: Provider): void {
     const digest = createHash("sha256").update(credential).digest("hex");
     if (this.rejected.has(digest)) {
+      if (this.claude && this.rejectedLogin && !this.resumed)
+        this.loginWait = { refreshAt: null, rejected: true };
       throw new ProviderFailure([rejectedCredentialRepair(provider, source), this.refusal].filter(Boolean).join(" "), null, "authentication");
     }
-    this.copied = { digest, source };
+    this.copied = { digest, keychain: !!this.claude && provider === KEYCHAIN_PROVIDER && source === "login" };
   }
 
   /** The provider refused the credential this review last copied. */
   reject(diagnostic: string): void {
     if (!this.copied) return;
     this.rejected.add(this.copied.digest);
-    this.refusal ??= diagnostic;
+    if (this.copied.keychain) this.rejectedLogin = true;
+    else this.refusal ??= diagnostic;
     this.copied = undefined;
     this.refusedSinceRetry = true;
   }
+
+  get keychainRejected() { return this.rejectedLogin; }
+  get loginResumed() { return this.resumed; }
 
   takeRetry(): boolean {
     if (!this.refusedSinceRetry || this.retries >= REVIEW_CREDENTIAL_RETRIES) return false;
@@ -137,20 +164,60 @@ export class ReviewCredentialMemory implements ReviewCredentials {
   get refusedAfterRetry(): boolean {
     return this.retries > 0 && this.refusedSinceRetry;
   }
+
+  resume() {
+    this.resumed = true;
+    this.loginWait = undefined;
+  }
+
+  /** Keep the existing rejection fence in memory across the wait. */
+  async probeLogin(deadline: number) {
+    if (!this.claude) return;
+    try {
+      const login = await parseClaudeLogin(this.claude);
+      if (login.expiresAt === undefined) return;
+      if (login.expiresAt <= deadline) return login.expiresAt;
+      if (!this.rejected.size || !this.rejected.has(createHash("sha256").update(login.accessToken).digest("hex")))
+        return "ready" as const;
+    } catch { /* Never surface a failed lookup or parser diagnostic. */ }
+  }
+
+  async inspectorLogin(deadline: number, signal: AbortSignal) {
+    const source = this.claude!;
+    const refresh = async () => {
+      this.refreshed = true;
+      await tryClaudeRefresh(source, signal, deadline - Date.now());
+    };
+    const mayRefresh = !this.refreshed && !this.resumed;
+    if (mayRefresh && this.rejectedLogin) await refresh();
+    try {
+      let login = await parseClaudeLogin(source);
+      if (mayRefresh && !this.refreshed && login.expiresAt !== undefined && login.expiresAt <= Date.now()) {
+        await refresh();
+        login = await parseClaudeLogin(source);
+      }
+      if (!this.resumed && login.expiresAt !== undefined && login.expiresAt <= deadline) {
+        this.loginWait = { refreshAt: this.refreshed ? null : login.expiresAt, rejected: this.rejectedLogin };
+      }
+      return login;
+    } catch {
+      if (!this.resumed) this.loginWait = { refreshAt: null, rejected: this.rejectedLogin };
+      throw Error();
+    }
+  }
 }
 
-async function readClaudeLogin() {
-  const account = userInfo();
-  if (process.platform !== "darwin" || homedir() !== account.homedir ||
-      (process.env.CLAUDE_CONFIG_DIR && process.env.CLAUDE_CONFIG_DIR !== join(account.homedir, ".claude"))) return null;
-  const { stdout } = await promisify(execFile)("/usr/bin/security",
-    ["find-generic-password", "-s", "Claude Code-credentials", "-a", account.username, "-w"],
-    { timeout: 5000, maxBuffer: 256 * 1024 });
-  return stdout;
+export function inspectorClaudeLogin(): ClaudeLoginSource | undefined {
+  if (credentialKeys.claude.some(key => process.env[key]?.trim()) || !standardClaudeHome()) return;
+  return { readClaudeLogin, refresh: refreshClaudeLogin };
 }
 
 const token = z.string().min(1);
 const claudeLogin = z.object({ claudeAiOauth: z.object({ accessToken: token, expiresAt: z.number().optional() }) });
+async function parseClaudeLogin(source: Pick<ClaudeLoginSource, "readClaudeLogin">) {
+  const raw = await source.readClaudeLogin();
+  return claudeLogin.parse(JSON.parse(raw ?? "null")).claudeAiOauth;
+}
 const codexLogin = z.object({ tokens: z.object({ access_token: token, id_token: token, account_id: token }) });
 
 const DEFAULT_SOURCES = {
@@ -161,6 +228,7 @@ const DEFAULT_SOURCES = {
 /** What one review workload asks of the credential read: its ledger and the deadline it must last until. */
 export interface ReviewCredentialRequest {
   credentials?: ReviewCredentials;
+  signal?: AbortSignal;
   deadline?: number;
   transport?: PersonaWorkloadRequest["execution"]["transport"];
 }
@@ -234,8 +302,9 @@ export async function repositoryProviderEnvironment(
   let tokens: z.infer<typeof codexLogin>["tokens"] | undefined;
   try {
     if (provider === "claude") {
-      const raw = await resolvedOptions.readClaudeLogin();
-      const { claudeAiOauth } = claudeLogin.parse(JSON.parse(raw ?? "null"));
+      const claudeAiOauth = credentials instanceof ReviewCredentialMemory && credentials.claude
+        ? await credentials.inspectorLogin(lastsUntil, review.signal ?? new AbortController().signal)
+        : await parseClaudeLogin(resolvedOptions);
       requireUsable(claudeAiOauth.expiresAt);
       accessToken = claudeAiOauth.accessToken;
     } else {

@@ -211,7 +211,7 @@ export function WorkflowRunContent({
                 <button className="btn btn-primary" type="button" data-dialog-default
                   data-dialog-default-outside-entry aria-keyshortcuts="Meta+Enter Control+Enter"
                   disabled={busy || accepted} onClick={() => void execute(next)}>
-                  Start next round
+                  {next.label}
                   <Keycap chord="cmd+Enter" />
                 </button>
               </Tooltip>

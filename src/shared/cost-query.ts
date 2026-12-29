@@ -1,7 +1,7 @@
 // What the cost dashboard can be asked, and what it answers.
 //
-// One contract for the daemon's routes, the page's address and later readers such as the agent
-// tool. Dimensions come from a fixed list, so no request text ever reaches a query.
+// One contract for the daemon's routes, the page's address and the `cost_report` agent tool.
+// Dimensions come from a fixed list, so no request text ever reaches a query.
 
 import { z } from "zod";
 import { AGENT_IDENTITY } from "./agent.ts";
@@ -51,7 +51,8 @@ const QueryShape = {
   from: DaySchema.optional(),
   to: DaySchema.optional(),
   /** An empty string means "not recorded", or "none". */
-  filters: z.partialRecord(z.enum(COST_FILTERS), ValuesSchema).default({}),
+  filters: z.strictObject(Object.fromEntries(COST_FILTERS.map((filter) => [filter, ValuesSchema.optional()])) as Record<CostFilter, z.ZodOptional<typeof ValuesSchema>>)
+    .default({}),
   /** What counts toward the cost of a pull request. */
   parts: z.array(z.enum(PR_COST_PARTS)).min(1).max(PR_COST_PARTS.length)
     .default(() => [...DEFAULT_PR_COST_PARTS] as PrCostPart[]),
@@ -71,27 +72,39 @@ export type CostQuery = z.output<typeof CostQuerySchema>;
 export const COST_BASES = ["merged", "spent"] as const;
 export type CostBasis = (typeof COST_BASES)[number];
 
-export const CostBreakdownQuerySchema = z.object({
-  ...QueryShape,
+const BreakdownShape = {
   by: z.array(z.enum(COST_DIMENSIONS)).min(1).max(2)
     .refine((by) => new Set(by).size === by.length, "the two dimensions must differ")
     .default(["model"]),
   basis: z.enum(COST_BASES).default("merged"),
-}).refine(validPeriod, PERIOD_ERROR);
+};
+
+export const CostBreakdownQuerySchema = z.object({ ...QueryShape, ...BreakdownShape }).refine(validPeriod, PERIOD_ERROR);
 export type CostBreakdownQuery = z.output<typeof CostBreakdownQuerySchema>;
 
 export const COST_PR_STATES = ["merged", "closed"] as const;
 export const COST_PR_ORDERS = ["cost", "newest", "size"] as const;
 export const COST_PR_PAGE = 25;
 
-export const CostPrsQuerySchema = z.object({
-  ...QueryShape,
+const PrsShape = {
   state: z.enum(COST_PR_STATES).default("merged"),
   order: z.enum(COST_PR_ORDERS).default("cost"),
   offset: z.number().int().min(0).max(1_000_000).default(0),
   limit: z.number().int().min(1).max(100).default(COST_PR_PAGE),
-}).refine(validPeriod, PERIOD_ERROR);
+};
+
+export const CostPrsQuerySchema = z.object({ ...QueryShape, ...PrsShape }).refine(validPeriod, PERIOD_ERROR);
 export type CostPrsQuery = z.output<typeof CostPrsQuerySchema>;
+
+export const COST_REPORT_VIEWS = ["breakdown", "prs"] as const;
+
+/** What the `cost_report` agent tool can ask. Strict, so a misspelled filter is an error and not a wrong answer. */
+export const CostReportQuerySchema = z.strictObject({
+  view: z.enum(COST_REPORT_VIEWS).default("breakdown")
+    .describe("breakdown groups cost by the dimensions in `by`; prs lists single pull requests with their links"),
+  ...QueryShape, ...BreakdownShape, ...PrsShape,
+}).refine(validPeriod, PERIOD_ERROR);
+export type CostReportQuery = z.output<typeof CostReportQuerySchema>;
 
 // ---- Addresses ---------------------------------------------------------------------------
 
@@ -141,6 +154,15 @@ export function costRange(query: Pick<CostQuery, "period" | "from" | "to">, toda
   if (query.period === "custom") return { from: query.from!, to: query.to! };
   const days = PERIOD_DAYS[query.period];
   return { from: days === undefined ? "" : addDays(today, 1 - days), to: today };
+}
+
+/** The fewest days an insight looks at. A week holds too few pull requests to compare. */
+export const INSIGHT_DAYS = 90;
+
+/** The days insights look at, for a page that shows `range`: the same ones, or the 90 that end with them. */
+export function insightRange(range: { from: string; to: string }): { from: string; to: string } {
+  const from = addDays(range.to, 1 - INSIGHT_DAYS);
+  return { from: range.from < from ? range.from : from, to: range.to };
 }
 
 export function addDays(day: string, days: number): string {
@@ -275,6 +297,92 @@ export interface CostPrs {
   total: number;
   offset: number;
   rows: CostPrRow[];
+}
+
+/** What clicking a finding shows: filters to add to the page's own, and how to break the cost down. */
+export interface CostInsightFocus {
+  filters: Partial<Record<CostFilter, string[]>>;
+  by?: CostDimension[];
+  /** What that breakdown counts, when it is not what merged pull requests cost. */
+  basis?: CostBasis;
+}
+
+interface CostFindingBase {
+  /** The dollars it is about, which decides its place. The largest comes first. */
+  effectUsd: number;
+  focus: CostInsightFocus;
+}
+
+/** The merged pull requests one side of a comparison is made of, and their median cost. */
+export interface CostInsightGroup {
+  prs: number;
+  median: CostAmount;
+}
+
+/** Which parts a comparison counts, and which it had to leave out because some of it was shared. */
+export interface CostInsightParts {
+  counted: PrCostPart[];
+  leftOut: PrCostPart[];
+}
+
+export type CostFinding = CostFindingBase & (
+  /** One model costs notably more at a higher effort, on pull requests of one size. */
+  | { rule: "effort"; model: string; size: PrSizeBand; parts: CostInsightParts;
+      lower: CostInsightGroup & { effort: string }; higher: CostInsightGroup & { effort: string };
+      /** Whether the effort of any of them was worked out afterwards. */
+      effortEstimated: boolean }
+  /** The main coding models of one size, cheapest first. */
+  | { rule: "models"; size: PrSizeBand; parts: CostInsightParts; models: (CostInsightGroup & { model: string })[] }
+  /** A judge that hardly ever fails anything, or the one whose failed reviews cost most, against the cheapest. */
+  | { rule: "judges"; kind: "rarelyFails" | "costly"; judge: CostReviewRow; cheapest: CostReviewRow | null }
+  /** What the second and later review rounds cost, on average, on the pull requests that had them. */
+  | { rule: "rounds"; prs: number; merged: number; first: CostAmount; later: CostAmount }
+  /** Pull requests far above the median for their size. */
+  | { rule: "outliers"; prs: number; merged: number; top: CostInsightOutlier[] }
+);
+
+export interface CostInsightOutlier {
+  key: string;
+  number: number;
+  title: string;
+  size: PrSizeBand;
+  cost: CostAmount;
+  medianUsd: number;
+}
+
+export interface CostInsights {
+  /** At least 90 days, even when the page shows fewer. */
+  range: { from: string; to: string };
+  /** At most one for each rule, largest effect first. */
+  findings: CostFinding[];
+  names: CostNames;
+}
+
+export const COST_ESTIMATE_NOTE = "All dollar figures are API-equivalent estimates, not a bill.";
+
+/**
+ * The `cost_report` tool's answer. Its figures are the dashboard's own. It never holds a title, or
+ * the id of a task or session.
+ */
+export interface CostReport {
+  note: string;
+  view: (typeof COST_REPORT_VIEWS)[number];
+  /** Everything that matched, not only the rows shown. Null for closed pull requests, which have no headline. */
+  total: Omit<CostBreakdownRow, "values">
+    | (Pick<CostOverview, "cost" | "perPr" | "medianPerPr" | "perLine"> & { prs: number }) | null;
+  /** How many rows matched. */
+  matching: number;
+  /** What was left out, in words, or null when nothing was. */
+  cut: string | null;
+  /** The next page's `offset`, for pull requests only. */
+  nextOffset: number | null;
+  /** A breakdown row holds a `value` to filter by and a `label` to show for each dimension. */
+  rows: ((Partial<Record<CostDimension, { value: string; label: string }>> & Omit<CostBreakdownRow, "values">)
+    | Omit<CostPrRow, "key" | "title">)[];
+  /** About every charge in the period, whatever the filters. Shares are from 0 to 1. */
+  quality: { unpricedShare: number; estimatedShare: number; unlinkedShare: number };
+  /** False while past charges are still being read in, so the figures can still rise. */
+  historyComplete: boolean;
 }
 
 /** How complete the stored summary is. */

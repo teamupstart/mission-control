@@ -2700,6 +2700,7 @@ badge** beside its model / thinking / context row, and the topbar grows a **cost
 | **Rate now** | chip and popover | the last hour of that same session estimate |
 | **Tokens today** | popover | session input, output and cache, every tier summed |
 | **Per shipped PR** | popover | today's session estimate over pull requests either agent opened today, with the count it was divided by. Counts only PRs we can [prove we opened](inspector-and-shipping.md#inspector-automated-pr-review) |
+| **Per merged PR, 7 days** | popover, in place of **Per shipped PR** while the [cost dashboard](#cost-dashboard-preview) is on | the dashboard's own headline for the last 7 days, with how many pull requests merged. The Ship log and the Line show the same figure |
 | **Automation** | popover | API-equivalent estimated cost for the Foreman's and GitHub Inspector's own model calls since midnight, with the per-role split printed under it |
 | **Runway** | popover, and the chip's colour | per rate-limit window: how much is used and how long the rest lasts at the pace it has been spent so far. The bar is consumption, the figure beside it is the projection. Each row names the provider whose quota it is, since Claude and Codex report their own |
 
@@ -2993,6 +2994,7 @@ merged in the period, on any day, over how many merged. Coding, Reviews and Fore
 | Section | Answers |
 |---|---|
 | **Cost per merged pull request** | The average, the median, the cost per changed line, each part, and the trend by week or month |
+| **Insights** | What is worth looking at, with the numbers behind it. Select a card to show the figures it is about |
 | **Breakdown** | Cost by any one or two of provider, model, effort, judge, workflow, work stream, repository, task type, size and part. Select a row to filter the page by it. **All spending** counts everything spent in the period, merged or not |
 | **Reviews** | What each workflow and judge cost, how often a review failed, and what each failed review cost. Expand a judge to compare the models it ran on |
 | **Pull requests** | Each merged or closed pull request with its cost, size and review rounds. Open one to see its cost by part and model. An **Outlier** costs more than three times the median for its size, once 20 of that size have a cost in view |
@@ -3005,6 +3007,29 @@ afterwards, and **Hide estimates** leaves those out. **+** marks a figure that l
 with no known price. Every filter is in the address, so a view can be bookmarked or shared between
 windows.
 
+**Insights** has at most one card for each of these, its largest. A rule with too little data shows
+nothing.
+
+| Card | Shown when |
+|---|---|
+| **Effort** | One model's median cost on one size of pull request is at least 25% higher at the higher of two effort levels, with 10 merged pull requests at each |
+| **Models** | Two or more models each did most of the coding on 10 merged pull requests of one size. It names the one with the lowest median |
+| **Judges** | A judge failed fewer than 5% of 50 or more finished reviews. Failing that, a judge costs at least 25% more for each failed review than the cheapest one |
+| **Review rounds** | 10 merged pull requests needed a second round. It counts reviews only, because the coding between rounds is not recorded by round |
+| **Outliers** | A pull request costs more than three times the median for its size |
+
+They look at 90 days or more, because a shorter period rarely has enough pull requests to compare,
+and each card names its days. Selecting a card widens a shorter page to match. A judge's card counts
+its reviews whether or not their work merged, so it opens the breakdown of all spending. Some older spending
+was shared evenly across several pull requests, which would make them look alike. The effort and
+model cards leave out any part of the cost that has some, and say which parts they counted. The
+cards describe what was spent and do not prove a cause: harder work may simply have been given
+more effort.
+
+While the dashboard is on, the Spend popover, the Ship log and the Line all show its cost per merged
+pull request over the last 7 days, read again at most once a minute. They leave it out while past
+charges are still being read, and in a week that merged nothing. Off, they show today's figure.
+
 **Pull request sizes** at the foot of the page sets how many changed lines make a low or a medium
 pull request (300 and 1,200 to start with), and which files do not count, such as lock files and
 generated code. Documentation never counts. New limits apply at once. A new file list is worked in
@@ -3012,6 +3037,9 @@ within seconds, without asking GitHub again. Both are also available to sessions
 `costDashboard.sizeBands` and `costDashboard.ignoredPaths`.
 
 After an upgrade the page fills in as past charges are read, and says how far it has got.
+
+A session can ask the same questions with the read-only [`cost_report` tool](#review-channel-mcp).
+Its answers come from the same summary, so they match the page.
 
 ### Remote Control
 
@@ -3673,6 +3701,15 @@ The MCP tools are:
   [Blocked sessions](#blocked-sessions)
 - `clear_blocker(resolution?)` - clear this session's own blocker. A session with none is a
   no-op success
+- `cost_report(view?, period?, from?, to?, by?, basis?, filters?, parts?, exact?, state?, order?, offset?, limit?)` -
+  **read-only** cost figures, the same ones the [cost dashboard](#cost-dashboard-preview) shows.
+  `view: "breakdown"` groups cost by one or two dimensions, and `view: "prs"` lists merged or closed
+  pull requests with their links. Every figure is an API-equivalent estimate, not a bill, and each
+  answer says so. It also gives the share of charges with no known price and the share of cost that
+  is estimated. An answer holds at most 32 KiB: `cut` says when rows were left out, and `nextOffset`
+  asks for more pull requests. It never returns titles, prompts, conversation text, or the ids of
+  tasks and sessions. It covers everything Mission Control has recorded, not only the caller's
+  work. With the **Cost dashboard** preview off it answers that it is unavailable
 - `respond_to_file_comments(commentId, body, addressed?)` - answer one line comment a human
   left on a file, in the thread it was written in (non-blocking). `commentId` is the handle
   the delivered message printed - `MC-a41f.2`, the comment's per-session short id plus which

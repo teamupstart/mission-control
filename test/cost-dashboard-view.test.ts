@@ -7,12 +7,13 @@ import { test } from "node:test";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CostDashboardConfigSchema } from "../src/shared/cost-dashboard.ts";
-import { COST_FILTERS, type CostAmount, type CostBreakdown, type CostOverview, type CostPrs, type CostSpending, type CostStatus } from "../src/shared/cost-query.ts";
+import { COST_FILTERS, type CostAmount, type CostBreakdown, type CostFinding, type CostInsights, type CostOverview, type CostPrs, type CostSpending, type CostStatus } from "../src/shared/cost-query.ts";
 import { CostDashboardPage } from "../src/web/components/cost/CostDashboard.tsx";
+import { InsightCards } from "../src/web/components/cost/CostInsightsSection.tsx";
 import { SizeForm } from "../src/web/components/cost/CostSizeSettings.tsx";
 import { axisTop } from "../src/web/components/cost/CostTrend.tsx";
 import { api, fetchCostRead } from "../src/web/lib/api.ts";
-import { costRequests, costView, costViewParams, fmtSmallUsd, parseCostView, withFilter, type CostView } from "../src/web/lib/cost-view.ts";
+import { costRequests, costView, costViewParams, fmtRange, fmtSmallUsd, focusOn, parseCostView, withFilter, type CostView } from "../src/web/lib/cost-view.ts";
 import { missionRouteHash, parseMissionRoute } from "../src/web/workflows/useWorkflowRoute.ts";
 import type { CostDashboardReads, CostRead } from "../src/web/useCostDashboard.ts";
 
@@ -75,7 +76,7 @@ const overview: CostOverview = {
 function page(reads: Partial<CostDashboardReads> = {}, view: CostView = costView(), streams = false): string {
   return html(createElement(CostDashboardPage, {
     view, onView: () => {}, streams,
-    reads: { status: answered(status), overview: answered<CostOverview>(null), spending: answered(null), breakdown: answered(null), prs: answered(null), ...reads } as CostDashboardReads,
+    reads: { status: answered(status), overview: answered<CostOverview>(null), spending: answered(null), breakdown: answered(null), prs: answered(null), insights: answered(null), ...reads } as CostDashboardReads,
     settings: { config: CostDashboardConfigSchema.parse({}), revision: "", loadError: null, retry: () => {}, save: async () => null },
   }));
 }
@@ -112,8 +113,62 @@ test("every state has its own words", () => {
   assert.match(failed, /is-stale/, "the last figures stay, marked as old");
 });
 
+const group = (usd: number, prs: number, rest: Partial<CostAmount> = {}) => ({ prs, median: amount(usd, rest) });
+const row = { value: "skeptic", reviews: 80, cost: amount(40), passed: 78, failed: 2, perReview: 0.5, failedShare: 0.025, perFailedReview: 20 };
+const card = (finding: CostFinding) => text(html(createElement(InsightCards, {
+  data: { range: { from: "2026-03-13", to: "2026-06-10" }, findings: [finding], names: { judge: { skeptic: "Skeptic", other: "Other" } } }, onPick: () => {} })));
+const base = { effectUsd: 1, focus: { filters: {} } };
+
+test("each card says what it found, with the numbers and counts behind it", () => {
+  const effort = card({ ...base, rule: "effort", model: "claude-opus-5-6", size: "low", parts: { counted: ["coding"], leftOut: ["reviews", "foreman"] },
+    lower: { effort: "medium", ...group(4, 12) }, higher: { effort: "high", ...group(6, 10, { estimated: 0.2 }) }, effortEstimated: true });
+  assert.match(effort, /costs 50% more at high effort than at medium, on low-size pull requests/);
+  assert.match(effort, /Medium effort median of 12 PRs \$4\.00 High effort median of 10 PRs ≈ Estimated \$6\.00/);
+  assert.match(effort, /Coding only: some of the Reviews and Foreman cost is shared evenly/);
+  assert.match(effort, /Some effort levels were worked out afterwards\. Merged Mar 13 to Jun 10, 90 days\./);
+  const models = card({ ...base, rule: "models", size: "documentation", parts: { counted: ["coding"], leftOut: [] }, models: [{ model: "claude-haiku-5-5", ...group(1, 10) }, { model: "claude-opus-5-6", ...group(3, 11) }] });
+  assert.match(models, /costs least on documentation-only pull requests .*median of 10 PRs \$1\.00 .*median of 11 PRs \$3\.00/);
+  assert.doesNotMatch(models, /only: some/);
+  const rare = card({ ...base, rule: "judges", kind: "rarelyFails", judge: row, cheapest: null });
+  assert.match(rare, /Skeptic failed 2\.5% of its reviews Cost 80 reviews \$40\.00 Per failed review 2 of 80 failed \$20\.00 A low failure rate can also mean the work was good\. Reviewed Mar/);
+  assert.match(card({ ...base, rule: "judges", kind: "rarelyFails", judge: { ...row, passed: 80, failed: 0, failedShare: 0, perFailedReview: null }, cheapest: null }), /Skeptic failed none of its 80 reviews/);
+  assert.match(card({ ...base, rule: "judges", kind: "costly", judge: row, cheapest: { ...row, value: "other", perFailedReview: 5 } }),
+    /Skeptic costs most for each review it fails Skeptic, per failed review .*\$20\.00 Other, per failed review .*\$5\.00/);
+  assert.match(card({ ...base, rule: "rounds", prs: 10, merged: 30, first: amount(1), later: amount(2, { estimated: 0.5 }) }),
+    /Later review rounds add about \$2\.00 .*First round average \$1\.00 Second and later average ≈ Estimated \$2\.00 .*of 30 merged PRs 10/);
+  const top = [1, 2, 3].map((number) => ({ key: `k${number}`, number, title: number === 1 ? "" : `Change ${number}`, size: "low" as const, cost: amount(90), medianUsd: 4 }));
+  assert.match(card({ ...base, rule: "outliers", prs: 5, merged: 40, top }), /5 pull requests cost more than three times the median for their size #1 Low, median \$4\.00 \$90\.00 Change 2 .*The 3 largest, out of 40 pull requests/);
+});
+
+test("the insights say what they are, and when there is nothing to say", () => {
+  const none = text(page({ insights: answered<CostInsights>({ range: { from: "", to: "2026-06-10" }, findings: [], names: {} }) }));
+  assert.match(none, /Patterns in what was spent, and not proof of a cause\. They look at 90 days or more/);
+  assert.match(none, /there is not enough data yet/);
+  assert.deepEqual([fmtRange({ from: "", to: "2026-06-10" }), fmtRange({ from: "2026-03-13", to: "2026-06-10" })], ["all time", "Mar 13 to Jun 10, 90 days"]);
+});
+
+test("a card adds its filter to the page's own, over the days it looked at", () => {
+  const view = costView({ period: "7d", filters: { repository: ["acme/widgets"], size: ["low", "high"] }, basis: "spent", state: "closed", order: "newest", offset: 50 });
+  const focused = focusOn(view, { filters: { size: ["low"], model: ["opus"] }, by: ["effort"] });
+  assert.deepEqual(focused, { ...view, period: "90d", filters: { repository: ["acme/widgets"], size: ["low"], model: ["opus"] }, by: ["effort"], basis: "merged", state: "merged", order: "cost", offset: 0 });
+  assert.equal(focusOn(costView({ period: "all" }), { filters: {} }).period, "all");
+  const custom = focusOn(costView({ period: "custom", from: "2026-06-01", to: "2026-06-10" }), { filters: {} });
+  assert.deepEqual([custom.period, custom.from, custom.to], ["custom", "2026-03-13", "2026-06-10"]);
+  assert.deepEqual(focusOn(costView({ basis: "spent" }), { filters: {} }).basis, "spent", "a finding with no comparison leaves the breakdown alone");
+  assert.equal(focusOn(costView(), { filters: { judge: ["a"] }, by: ["model"], basis: "spent" }).basis, "spent", "a judge's reviews count wherever they were");
+});
+
+test("a card found for the last filters waits for its own answer, and a refresh leaves it alone", () => {
+  const view = costView({ filters: { size: ["low"] } });
+  const data: CostInsights = { range: { from: "2026-03-13", to: "2026-06-10" }, names: {},
+    findings: [{ ...base, rule: "judges", kind: "rarelyFails", judge: row, cheapest: null }] };
+  const shown = (covers: string) => page({ insights: answered(data, { covers, loading: true }) }, view);
+  assert.doesNotMatch(shown(costRequests(view).insights), /aria-disabled/);
+  assert.match(shown(costRequests(costView()).insights), /<button[^>]*aria-disabled="true"[^>]*>[^<]*failed 2\.5% of its reviews/);
+});
+
 test("the size form comes after the figures above it, so a link to it stays in place", () => {
-  const all = { overview: answered(overview), spending: answered<CostSpending>(null, { error: "x" }), breakdown: answered<CostBreakdown>(null, { error: "x" }), prs: answered<CostPrs>(null, { error: "x" }) };
+  const all = { overview: answered(overview), spending: answered<CostSpending>(null, { error: "x" }), breakdown: answered<CostBreakdown>(null, { error: "x" }), prs: answered<CostPrs>(null, { error: "x" }), insights: answered<CostInsights>(null, { error: "x" }) };
   assert.match(page(all), /data-anchor="cost\/size-bands"/, "a figure that failed holds nothing up");
   assert.doesNotMatch(page({ ...all, prs: answered<CostPrs>(null, { loading: true }) }), /cost\/size-bands/);
   assert.match(page({ status: answered({ ...status, firstDay: null }) }), /cost\/size-bands/);

@@ -361,6 +361,8 @@ test("a residue's regenerable folders are dropped, a link blocks, and a queued p
   const path = join(w.checksRoot, "attempt-residue");
   mkdirSync(join(path, "node_modules", "pkg"), { recursive: true });
   writeFileSync(join(path, "node_modules", "pkg", "index.js"), "module.exports = 1;\n");
+  mkdirSync(join(path, "native", "voice-listener", ".build", "debug"), { recursive: true });
+  writeFileSync(join(path, "native", "voice-listener", ".build", "debug", "listener"), "binary\n");
   writeFileSync(join(path, "report.html"), "<p>kept</p>\n");
   settle(path);
   const preview = await w.leftovers.preview({ action: "removeLeftovers", entries: ["check/attempt-residue"] }, new Set([path]));

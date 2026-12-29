@@ -187,10 +187,14 @@ pre-PR recovery. When a bound Workflow has parked but is still active, Workflow 
 Once any task-owned pull request appears, the shepherd stops and the existing GitHub Inspector
 findings and CI follow-through path owns later idle periods. It never adds a second PR poller.
 
+At the moment of a new hold, an open task-owned PR still permits one immediate relay of
+the blocking gaps to an idle, unowned session. The [Foreman relay rules](foreman.md) cap
+this at three distinct claims per PR. A skipped post-PR relay has no later retry.
+
 The **Keep pre-PR ship tasks moving** setting governs both immediate held-gap delivery and the
 quiet-window shepherd. It covers `ship`, `bugfix` and `document` tasks, and a repository plan
 whose **Foreman Complete** workflow is started only by Foreman's claim. That plan receives held
-gaps only; see [Foreman](foreman.md). The daemon stores their one current recovery attempt beside the prompted decision. Its identity is task,
+gaps only; see [Foreman](foreman.md). Before publication, the daemon stores their one current recovery attempt beside the prompted decision. Its identity is task,
 logical key, intent episode, reason, and attempt budget. The current work-cycle generation remains
 in each delivery marker, so the worker must claim that exact per-delivery identity through the
 daemon before injection. A positive non-delivery releases only that identity;
@@ -234,6 +238,8 @@ After a Workflow completes its Pull Request action and reaches End, each prompte
 can attach to the latest completed run for that repository. The exact commit, accepted
 content and human intent must still match. This applies across repeated read-only turns,
 skipped generations and restarts while the publication proof is retained.
+The workflow [checks the authorship of transcript decisions](workflows.md#live-repair-delivery-and-foreman-completion)
+so a delivered Pull Request prompt or compaction summary does not change the ask.
 Foreman checks the checkout revision again inside the transaction that claims all repositories
 for the turn. An edit since the evidence probe, or an unavailable revision, starts fresh review. If another
 run supersedes a probed publication, the generation stays available and every repository keeps

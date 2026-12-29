@@ -116,7 +116,6 @@ import {
   advanceFollowupMark,
   decideReviewFollowup,
   foremanSettleMs,
-  followupPrs,
   heldFindingsCount,
   heldSkipReason,
   reviewFollowupPrs,
@@ -169,6 +168,7 @@ import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import type { IntentMismatchTrigger } from "@shared/intent.ts";
 import {
   decideImmediateHeldGapDelivery,
+  recoveryPr,
   decideShipShepherd,
   intentMismatchGate,
   shipRecoveryBrief,
@@ -1593,7 +1593,7 @@ async function heldGapDeliveryProceeds(
 }
 
 /**
- * Keep eligible invited ship sessions moving only until their first task-owned PR.
+ * Pre-PR shepherd and immediate held-gap delivery on either side of publication.
  *
  * The pure policy decides from one observation. The daemon then repeats that decision and
  * compare-and-sets the exact attempt before this process types, so this worker is only the
@@ -1622,9 +1622,14 @@ async function resolveShipRecoveryCandidate(
   deliveryRoute: ShipRecoveryDeliveryRoute,
   /** The pass's unstarted-workflow views; empty when the net is off. */
   views: UnstartedViews = NO_UNSTARTED_VIEWS,
+  onSkip?: (why: string) => void,
 ): Promise<ShipRecoveryCandidate | null> {
+  const skip = (why: string): null => {
+    onSkip?.(why);
+    return null;
+  };
   const task = session.task;
-  if (!task) return null;
+  if (!task) return skip("task no longer bound");
   // A plan qualifies only while its `foreman_complete` workflow is still waiting on Foreman's
   // claim. The ownership read is live, and a failed read holds: it never becomes permission.
   let planStartsWorkflow = false;
@@ -1634,7 +1639,7 @@ async function resolveShipRecoveryCandidate(
   }
   const unstarted = views.get(session.id) ?? null;
   if (!heldGapRecoveryApplies(task.kind, planStartsWorkflow) && !unstartedAdmitsChat(task.kind, unstarted?.autoBound ?? false)) {
-    return null;
+    return skip("task is no longer eligible");
   }
 
   // Queue and Workflow are durable owners outside the card snapshot. Failure to read
@@ -1645,13 +1650,13 @@ async function resolveShipRecoveryCandidate(
     client.goal(session.id).catch(() => null),
     client.workflowEvidence(session.id).catch(() => null),
   ]);
-  if (queue === undefined || queue === null || workflowRuns === undefined || !evidence) return null;
+  if (!queue || !workflowRuns || !evidence) return skip("queue, workflow ownership or evidence unavailable");
 
   // Diff errors also hold. Treating "could not inspect" as empty would route a dirty,
   // ambiguous checkout into the structural empty instruction and erase the only branch
   // that requires judgment.
   const diff = await client.diff(session.id).catch(() => null);
-  if (!diff?.ok) return null;
+  if (!diff?.ok) return skip("checkout diff unavailable");
 
   const previous = continuationSource(goal);
   const input = {
@@ -1663,7 +1668,6 @@ async function resolveShipRecoveryCandidate(
     workflowOwnsSession: activeWorkflowOwnsSession(workflowRuns),
     workflowEvidenceEligible: evidence.registrationEligible,
     artifactAggregateBlocked: evidence.artifactAggregateBlocked,
-    hasTaskOwnedOpenPr: followupPrs(session).length > 0,
     planStartsWorkflowOnCompletion: planStartsWorkflow,
     diffHasChanges: diff.filesChanged > 0 || diff.insertions > 0 || diff.deletions > 0,
     featureEnabled: cfg.keepShipTasksMoving,
@@ -1675,7 +1679,7 @@ async function resolveShipRecoveryCandidate(
   const decision = deliveryRoute === "immediate-held"
     ? decideImmediateHeldGapDelivery(input)
     : decideShipShepherd(input);
-  return decision.kind === "skip" ? null : {
+  return decision.kind === "skip" ? skip(decision.why) : {
     session, task, queue, diff, decision,
     workflowEvidenceEligible: evidence.registrationEligible,
     artifactAggregateBlocked: evidence.artifactAggregateBlocked,
@@ -1837,8 +1841,10 @@ async function deliverShipRecovery(
     600,
   );
   const claim = recoveryClaim(task.id, queue.noteKey, decision, summary, deliveryRoute);
+  const postPr = claim.postPr;
+  const label = postPr ? `post-PR hold generation=${claim.generation}` : "pre-PR recovery";
   const claimedQueue = await client.claimShipRecovery(session.id, claim).catch((err) => {
-    log(`${session.name}: pre-PR recovery claim refused (${String(err)})`);
+    log(`${session.name}: ${label} ${postPr ? "skipped: " : ""}claim refused (${String(err)})`);
     return null;
   });
   if (!claimedQueue) return touched;
@@ -1858,7 +1864,7 @@ async function deliverShipRecovery(
   // injection. Embedded sessions have no pane token: their supervisor handle is the
   // reachable channel, so pane identity is conditional just as it is for queue delivery.
   // Since the claim is already unknown, aborting here must positively release it. A
-  // later pass retries the same identity rather than spending an attempt that sent none.
+  // later pre-PR pass can retry the same identity. A post-PR hold gets no second try.
   const [freshCfg, freshSessions] = await Promise.all([
     client.getConfig().catch(() => null),
     client.sessions().catch(() => null),
@@ -1869,6 +1875,7 @@ async function deliverShipRecovery(
     : null;
   const freshQueue = fresh ? await client.queue(fresh.id).catch(() => null) : null;
   const freshEvidence = fresh ? await client.workflowEvidence(fresh.id).catch(() => null) : null;
+  const freshPr = fresh ? recoveryPr(fresh) : null;
   const settleMs = deliveryRoute === "immediate-held"
     ? 0
     : (freshCfg?.shipRecoveryMinutes ?? 0) * 60_000;
@@ -1892,7 +1899,8 @@ async function deliverShipRecovery(
     || (paneKeyOf(session) !== null && paneKeyOf(fresh) !== paneKeyOf(session))
     || shipRecoveryHumanOwnsSession(fresh, freshSessions)
     || activeWorkflowOwnsSession(freshRuns)
-    || followupPrs(fresh).length > 0
+    || freshPr?.refusal
+    || freshPr?.url !== postPr?.url
     || fresh.pendingTurns.length > 0
     || freshQueue.items.length > 0
     || freshQueue.promptedRecovery?.marker !== claim.marker
@@ -1904,6 +1912,14 @@ async function deliverShipRecovery(
     || !settledIdle(fresh, Date.now(), settleMs)
     || !foremanMayActLive(freshCfg, fresh.cwd, fresh.repoRoot)
   ) {
+    if (postPr) {
+      const why = freshPr?.refusal ?? (freshPr?.url !== postPr.url ? "pull request changed"
+        : !freshRuns ? "workflow ownership unavailable"
+        : activeWorkflowOwnsSession(freshRuns) ? "an active workflow owns the session"
+        : fresh?.state !== "idle" || fresh.workCycle?.active ? "session busy"
+        : "delivery eligibility changed after claim");
+      log(`${session.name}: ${label} skipped: ${why}`);
+    }
     await releaseShipRecovery(client, session.id, claim);
     await recordShipRecovery(client, session, decision, {
       delivery: "confirmed undelivered",
@@ -1914,7 +1930,7 @@ async function deliverShipRecovery(
   }
 
   try {
-    await client.inject(fresh.id, payload!);
+    await client.inject(fresh.id, payload!, undefined, undefined, postPr ? claim.marker : undefined);
   } catch (err) {
     const confirmedUndelivered = err instanceof InjectError && !err.mayHaveLanded;
     if (confirmedUndelivered) {
@@ -1928,7 +1944,8 @@ async function deliverShipRecovery(
       detail: payload!,
       sentText: null,
     });
-    log(`${fresh.name}: pre-PR recovery delivery failed (${String(err)})`);
+    const outcome = postPr ? (confirmedUndelivered ? "skipped" : "delivery unknown") : "delivery failed";
+    log(`${fresh.name}: ${label} ${outcome} (${String(err)})`);
     return touched;
   }
 
@@ -1945,7 +1962,8 @@ async function deliverShipRecovery(
     detail: payload!,
     sentText: payload!,
   });
-  log(`${fresh.name}: sent pre-PR recovery attempt ${decision.attempt}/3 (${reasonLabel(decision.reason)})`);
+  log(postPr ? `${fresh.name}: ${label} sent (${postPr.fingerprint})`
+    : `${fresh.name}: sent pre-PR recovery attempt ${decision.attempt}/3 (${reasonLabel(decision.reason)})`);
   return touched;
 }
 
@@ -2051,6 +2069,7 @@ function recoveryClaim(
     reason: decision.reason,
     attempt: decision.attempt,
     marker: decision.marker,
+    ...(decision.kind === "recover" && decision.postPr ? { postPr: decision.postPr } : {}),
     payloadSummary,
     deliveryRoute,
   };
@@ -2078,13 +2097,15 @@ async function recordShipRecovery(
   },
   options: { requireDurableNote?: boolean } = {},
 ): Promise<void> {
-  const attempt = decision.kind === "escalate" ? "escalation" : `attempt ${decision.attempt}/3`;
+  const postPr = decision.kind === "recover" && decision.postPr;
+  const attempt = postPr ? "one-shot relay" : decision.kind === "escalate" ? "escalation" : `attempt ${decision.attempt}/3`;
+  const label = postPr ? "Post-PR hold" : "Pre-PR recovery";
   const quietMinutes = Math.max(
     0,
     Math.floor((Date.now() - (session.lastActivity ?? session.firstSeen)) / 60_000),
   );
-  const next = recoveryNextLabel(decision, result.delivery);
-  const purpose = `Pre-PR ship recovery: ${reasonLabel(decision.reason)}, ${attempt}, ${result.delivery}, ${next}.`;
+  const next = postPr ? "no retry" : recoveryNextLabel(decision, result.delivery);
+  const purpose = `${postPr ? label : "Pre-PR ship recovery"}: ${reasonLabel(decision.reason)}, ${attempt}, ${result.delivery}, ${next}.`;
   // Keep this presentation rule in the shepherd's pure helper, independently testable
   // from worker orchestration: it decides whether an already-delivered instruction is
   // printed to the operator a second time.
@@ -2109,7 +2130,7 @@ async function recordShipRecovery(
       disposition,
       lastAction: result.delivery === "delivered"
         ? `Sent bounded ${reasonLabel(decision.reason)} recovery ${attempt}`
-        : `Pre-PR recovery ${result.delivery}`,
+        : `${label} ${result.delivery}`,
       handledMarker: decision.marker,
     });
   } catch (err) {
@@ -2120,7 +2141,8 @@ async function recordShipRecovery(
     marker: decision.marker,
     situation: "ship-recovery",
     surface: "terminal",
-    question: `Keep managed task moving before its first pull request: ${reasonLabel(decision.reason)}.`,
+    question: postPr ? "Relay held completion gaps on an open pull request."
+      : `Keep managed task moving before its first pull request: ${reasonLabel(decision.reason)}.`,
     pane: null,
     purpose,
     brief,
@@ -2131,7 +2153,7 @@ async function recordShipRecovery(
     triageReason: null,
     skipReason: null,
     disposition,
-    lastAction: `Pre-PR recovery ${result.delivery}`,
+    lastAction: `${label} ${result.delivery}`,
     sentText: result.sentText,
     sentOption: null,
     sentBy: result.delivery === "delivered" ? "foreman" : null,
@@ -3247,6 +3269,10 @@ export async function processPromptedWrapup(
   ) return false;
 
   if (plan.kind === "hold") {
+    const pr = recoveryPr(current.session);
+    const skipRelay = (why: string) => {
+      if (pr.url || pr.refusal) log(`${session.name}: post-PR hold generation=${current.candidate.generation} skipped: ${why}`);
+    };
     // The verifier judged the intent itself out of date (plan section 4c). The cycle is consumed as
     // held, as for any hold; then, once per episode, the operator is asked instead of the gaps going
     // to recovery. An episode the operator already answered is an ordinary hold, and so is a card the
@@ -3257,6 +3283,7 @@ export async function processPromptedWrapup(
         && (read.state === "open" || (read.state === "none" && await fileIntentMismatchCard(client, cfg, current.session,
           intentGuard, "stale", result.verdict.intentStale.reason, blockingDecisionGaps(trackedDecisionGaps).map(intentGapLine),
           window.messages) !== "not-asked"))) {
+        skipRelay("intent review needs the operator");
         log(`${session.name}: prompted wrap-up held - the intent looks out of date; ${read.state === "none" ? "asked" : "waiting for"} the operator`);
         return true;
       }
@@ -3281,7 +3308,12 @@ export async function processPromptedWrapup(
       const latest = latestSessions
         ? resolveLiveSession(latestSessions, current.candidate.logicalKey)
         : null;
-      if (latest && latestSessions) {
+      if (!latest || !latestSessions) {
+        skipRelay("live session unavailable");
+      } else if (pr.refusal || pr.url !== recoveryPr(latest).url || latest.task?.id !== heldTask.id
+        || latest.workCycle?.generation !== current.candidate.generation) {
+        skipRelay(pr.refusal ?? recoveryPr(latest).refusal ?? "task, PR or generation changed");
+      } else {
         const recovery = await resolveShipRecoveryCandidate(
           client,
           cfg,
@@ -3289,8 +3321,11 @@ export async function processPromptedWrapup(
           latestSessions,
           "immediate-held",
           heldViews,
+          skipRelay,
         );
-        if (recovery && await heldGapDeliveryProceeds(client, cfg, recovery, previews)) {
+        if (recovery && !await heldGapDeliveryProceeds(client, cfg, recovery, previews)) {
+          skipRelay("intent mismatch");
+        } else if (recovery) {
           const payload = recovery.decision.kind === "recover" ? recovery.decision.payload : null;
           const delivered = await deliverShipRecovery(
             client,
@@ -3301,6 +3336,8 @@ export async function processPromptedWrapup(
           for (const id of delivered) touchedThisPass.add(id);
         }
       }
+    } else {
+      skipRelay(cfg.keepShipTasksMoving ? "no eligible managed task" : "recovery disabled");
     }
     log(`${session.name}: prompted wrap-up held - ${oneLine(plan.why)}`);
     return true;

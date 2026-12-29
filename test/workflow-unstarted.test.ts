@@ -113,6 +113,14 @@ test("Live, trusted, invited, task-owned causes 1, 2, 3 and 6 are notices while 
     decisionOutcome: "held", reason: "held_gaps", marker: "m", attempt: 1, claimedAt: COMPLETED,
     nextEligibleAt: null, lastDelivery: "delivered", payloadSummary: "gaps",
   };
+  assert.equal(workflowUnstarted(input({
+    autoSubmitEnabled: true,
+    queue: {
+      consumedGeneration: 1,
+      decision: decision({ outcome: "held", bindingPending: undefined }),
+      recovery: { ...relayed, postPr: { url: "https://github.com/o/r/pull/1", fingerprint: "a".repeat(40) } },
+    },
+  })), null, "a post-PR relay never starts a countdown even if the open observation disappears");
   const cases: [string, Partial<WorkflowUnstartedInput>][] = [
     ["artifact_only", {}],
     ["human_ended", { queue: { consumedGeneration: 1, decision: decision({ bindingPending: undefined, summary: "the linked chat task has no explicit Workflow" }), recovery: null } }],

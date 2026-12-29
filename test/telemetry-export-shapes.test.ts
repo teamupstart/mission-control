@@ -73,7 +73,7 @@ test("the lean shape holds exactly the approved values", () => {
   assert.deepEqual(LEAN.weights, { distribution: 9, sumCount: 2, counter: 1, gauge: 1 });
 });
 
-test("the lean product export has no cohort gauges, four distributions and seven sum-and-count pairs", () => {
+test("the lean product export has no cohort gauges, four distributions and eight sum-and-count pairs", () => {
   const exported = exportedInstruments("datadog-lean", TELEMETRY_METRICS, "product");
   assert.equal(exported.filter((m) => m.name.startsWith("mission.analytics.v1.")).length, 0);
   assert.deepEqual(
@@ -90,6 +90,7 @@ test("the lean product export has no cohort gauges, four distributions and seven
     [...new Set(split.map((m) => m.source))].sort(),
     [
       "mission.daemon.startup.duration",
+      "mission.pr.cost",
       "mission.session.observed.duration",
       "mission.workflow.pickup.duration",
       "mission.workflow.repair.duration",
@@ -111,8 +112,8 @@ test("the lean product export has no cohort gauges, four distributions and seven
 });
 
 test("an operator-only histogram is split for a lean destination of your own", () => {
-  // `mission.connection.downtime` never reaches the product audience, so the approved count of
-  // seven pairs is a product-audience count. Every other audience splits it as well.
+  // `mission.connection.downtime` never reaches the product audience, so the count of
+  // eight pairs is a product-audience count. Every other audience splits it as well.
   const all = exportedInstruments("datadog-lean");
   assert.ok(all.some((m) => m.name === "mission.connection.downtime.sum"));
   assert.ok(!all.some((m) => m.name === "mission.connection.downtime"));

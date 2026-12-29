@@ -25,13 +25,13 @@ import { HoldingRefusal } from "./worktrees/holding.ts";
 import { createDaemonWorktreeInboxCleanup, type WorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
 import { OrdinaryCleanup } from "./worktrees/ordinary-cleanup.ts";
 import { activeRetries, cleanupHistory, cleanupReceipt } from "./worktrees/cleanup-receipts.ts";
-import { CleanupRetryControl, CleanupExecutionRequest, CleanupPreviewRequest, CleanupRequestId, cleanupCaseItemId, cleanupCaseKey, HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, SnoozeCleanupRequest, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
+import { AcknowledgeLegacyEvidenceRequestSchema, IGNORED_EVIDENCE_PAGE_SIZE, type IgnoredEvidencePage, CleanupRetryControl, CleanupExecutionRequest, CleanupPreviewRequest, CleanupRequestId, cleanupCaseItemId, cleanupCaseKey, HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, SnoozeCleanupRequest, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
 import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
 import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } from "./session-settings-specialized.ts";
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isRecoveryRetryAnswer } from "./workflows/grant-authority.ts";
 import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
@@ -67,7 +67,7 @@ import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
 import { registerCallHoldRoutes } from "./voice/held-routes.ts";
 import type { VoiceDecider } from "./voice/decide.ts";
 import { VOICE_FLAG, VOICE_SURFACE_PLACEMENT_FLAG } from "@shared/voice.ts";
-import { isWorkflowSnoozeId } from "@shared/inbox/workflow-keys.ts";
+import type { FeatureFlagId } from "@shared/feature-flags.ts";
 import { inboxDigest, inboxPin } from "@shared/voice-form-inbox.ts";
 import { dispatchForm, dispatchSubmissionDigest, preparedDispatchOperation, VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "@shared/voice-form-targets.ts";
 import { taskShapingForReads } from "./shaping/reads.ts";
@@ -253,7 +253,10 @@ import {
   DispatchSchema,
   DismissLaunchFailuresSchema,
   DismissAttentionItemsSchema,
+  ATTENTION_SNOOZE_RULES,
+  ATTENTION_SNOOZE_RULE_SPECS,
   SnoozeAttentionItemSchema,
+  type AttentionSnoozeRule,
   ATTENTION_DISMISSAL_LIMITS,
   ReportLaunchFailureSchema,
   RetryLaunchFailureSchema,
@@ -471,7 +474,7 @@ import {
   HEADLESS_MODE_FLAG_ID,
   LEFTOVER_CHECKOUTS_FLAG_ID,
   TASK_SOURCE_SYNC_REVIEW_FLAG_ID,
-  AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
+  AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { orderInspectorFindings } from "@shared/inspector-findings.ts";
 import type {
@@ -521,6 +524,7 @@ import {
   type TaskWorkUnitSource,
 } from "./tasks.ts";
 import { mcpCreateWorkStreamSource, registerWorkStreamRoutes, validateExplicitWorkStreamSelection, type WorkStreamManager } from "./work-streams/index.ts";
+import { registerSystemNotificationRoutes, type SystemNotificationService } from "./system-notifications/index.ts";
 import { WORK_STREAM_DEFAULT_NAME } from "@shared/work-stream.ts";
 import { mcpCreateWorkUnitSource } from "./work-unit.ts";
 import { serverTour, tourRecipeFor, VOICE_PRACTICE_RECIPES, type TourOperation, type TourTaskRecipe } from "./tours.ts";
@@ -849,6 +853,7 @@ import {
   updateInspectorPr,
   episodeById,
   foremanEpisodeExists,
+  prHoldRefusal,
   recentEpisodes,
   recordEpisode as recordForemanEpisode,
 } from "./db.ts";
@@ -857,10 +862,10 @@ import { FOREMAN_EPISODE_LEDGER } from "@shared/foreman.ts";
 import { foremanMayActLive } from "./foreman/verdict.ts";
 import {
   activeWorkflowOwnsSession,
-  followupPrs,
 } from "./foreman/review-followup.ts";
 import {
   decideImmediateHeldGapDelivery,
+  recoveryPr,
   decideShipShepherd,
   shipRecoveryHumanOwnsSession,
 } from "./foreman/ship-shepherd.ts";
@@ -1724,6 +1729,8 @@ export interface RouteDeps {
   voiceDecider?: VoiceDecider;
   /** Work streams manager (Phase 1); mounts `/api/work-streams/*` behind `work-streams`. */
   workStreams?: WorkStreamManager;
+  /** Generic daemon system alerts service; mounts `/api/system-notifications/*` behind `system-notifications`. */
+  systemNotifications?: SystemNotificationService;
 }
 
 /**
@@ -1788,6 +1795,7 @@ export const ROUTE_DEP_NAMES = [
   "voiceDecider",
   "repoSetupFiler",
   "workStreams",
+  "systemNotifications",
 ] as const satisfies readonly (keyof RouteDeps)[];
 
 export type RouteDepName = (typeof ROUTE_DEP_NAMES)[number];
@@ -2142,6 +2150,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     systemDefaultTerminal,
     voiceDecider,
     workStreams,
+    systemNotifications,
   } = resolveRouteDeps(deps);
   const app = new Hono();
   const composerActivity = new ComposerActivityTracker();
@@ -2547,6 +2556,38 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (error instanceof HoldingRefusal) return c.json({ error: error.message }, 409);
       throw error;
     }
+  });
+
+  // The due copies of removed worktrees' ignored files, a page at a time, and the operator's
+  // approval of the ones kept from before copies had an end date. Both need both previews.
+  const evidenceDisabled = (c: Context) => disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID)
+    ?? disabledFeatureResponse(c, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID);
+  app.get("/api/worktrees/automatic-cleanup/ignored-evidence", async (c) => {
+    const disabled = evidenceDisabled(c);
+    if (disabled) return disabled;
+    const offset = Number(c.req.query("offset") ?? "0");
+    const limit = Number(c.req.query("limit") ?? String(IGNORED_EVIDENCE_PAGE_SIZE));
+    if (!Number.isSafeInteger(offset) || offset < 0) return c.json({ error: "offset must be a whole number from 0" }, 400);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > IGNORED_EVIDENCE_PAGE_SIZE * 2) {
+      return c.json({ error: `limit must be a whole number from 1 through ${IGNORED_EVIDENCE_PAGE_SIZE * 2}` }, 400);
+    }
+    const page = await worktreeSweep?.ignoredEvidencePage(offset, limit).catch(() => null);
+    if (!page) return c.json({ error: "the ignored files kept from removed worktrees could not be listed" }, 503);
+    return c.json(page satisfies IgnoredEvidencePage);
+  });
+
+  app.post("/api/worktrees/automatic-cleanup/acknowledge-legacy-evidence", async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
+    const disabled = evidenceDisabled(c);
+    if (disabled) return disabled;
+    if (!worktreeSweep) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    const parsed = await parseBody(c, AcknowledgeLegacyEvidenceRequestSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = await worktreeSweep.acknowledgeLegacyEvidenceDrain(parsed.data.listingFingerprint);
+    if (!result.ok) {
+      return c.json({ error: result.status === 409 ? "the list changed since you read it; review it again before approving" : "worktree evidence cleanup is off" }, result.status);
+    }
+    return c.json({ view: await worktreeSweep.view() });
   });
 
   const cleanupEnabled = () => featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID)
@@ -4255,7 +4296,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   postRecovery(app, "recheck-inspector", runRecovery(RecheckWorkflowInspectorSchema,
     (manager, id, data) => data.recoverStaleGrant
       ? manager.recoverStaleInspectorGrant(id, data.requestId, data.recoverStaleGrant)
-      : manager.recheckInspector(id, data.requestId),
+      : manager.recheckInspector(id, data.requestId, Date.now(), data.retryHead && data.retryAt
+        ? { retryHead: data.retryHead, retryAt: data.retryAt } : undefined),
     (manager, run) => ({ run: manager.presentRun(run) })));
   postRecovery(app, "skip-stage", runRecovery(SkipWorkflowStageSchema,
     (manager, id, data, c) => {
@@ -7811,6 +7853,37 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     let text = parsed.data.text;
     let claim: { id: string; noteKey: string; episodeKey: string; checkout: string } | null = null;
+    const postPrMarker = parsed.data.postPrHoldMarker;
+    const postPrHoldGuard = (): string | null => {
+      if (!postPrMarker) return null;
+      const live = registry.getSession(session.id);
+      const manager = workflowManager();
+      const queue = queues.get(session.id);
+      const recovery = queue?.promptedRecovery;
+      if (origin !== "foreman" || !live || !manager || !queue || !recovery?.postPr
+        || recovery.marker !== postPrMarker || recovery.lastDelivery !== "unknown"
+        || live.task?.id !== recovery.taskId || !isActiveTask(live.task.status)
+        || live.runtime !== session.runtime || paneToken(live) !== paneToken(session)) {
+        return "Post-PR hold claim or session changed";
+      }
+      const pr = recoveryPr(live);
+      if (pr.url !== recovery.postPr.url) return pr.refusal ?? "Task pull request changed";
+      const cycle = live.workCycle;
+      if (!cycle || cycle.logicalKey !== recovery.logicalKey || cycle.generation !== recovery.generation
+        || cycle.active || cycle.completedAt === null || live.state !== "idle" || live.pendingTurns.length
+        || queue.items.length || isAwaiting(live) || shipRecoveryHumanOwnsSession(live, registry.sessionList())) {
+        return "Session is no longer idle or available";
+      }
+      const runs = manager.runs().filter(run => run.noteKey === recovery.logicalKey || run.sessionId === live.id);
+      if (activeWorkflowOwnsSession(runs)) return "An active workflow owns this session";
+      const cfg = getForemanConfig();
+      if (!cfg.enabled || !cfg.keepShipTasksMoving || !foremanMayActLive(cfg, live.cwd, live.repoRoot)) {
+        return "Foreman recovery is no longer authorized";
+      }
+      return foremanWriteRefusal(registry, composerActivity, live, origin)?.error ?? null;
+    };
+    const postPrRefusal = postPrHoldGuard();
+    if (postPrRefusal) return c.json({ error: postPrRefusal, pasted: false }, 409);
     const request = parsed.data.codeRabbit;
     const codeRabbitGuard = (): string | null => {
       if (!request) return null;
@@ -7958,7 +8031,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         text,
         undefined,
         () => (amendment && !amendmentDeliveryCurrent(registry, amendment) ? "The proposed amendment is stale." : null)
-          ?? codeRabbitGuard() ?? stackGuard() ?? foremanBlockedNow(registry, session.id, origin)
+          ?? postPrHoldGuard() ?? codeRabbitGuard() ?? stackGuard() ?? foremanBlockedNow(registry, session.id, origin)
           ?? registry.promptResourceBlockerForSession(session.id),
         origin,
         (sessionId, boundaryAt) => pendingTurns?.retainTerminalSubmission(sessionId, boundaryAt),
@@ -8922,7 +8995,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(queues.get(session.id));
   });
 
-  // Claim one exact pre-PR recovery attempt before Foreman types. The worker's earlier
+  // Claim one exact recovery attempt before Foreman types. The worker's earlier
   // snapshot is never authority: re-read every live owner and the checkout diff here, then
   // let the database compare-and-set the exact current recovery sequence.
   // The unstarted-workflow wrappers' one set of deps. A record write emits no registry event, so
@@ -8982,18 +9055,17 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       (run) => run.noteKey === parsed.data.logicalKey || run.sessionId === session.id,
     );
     const recoveryInput = {
-      session,
-      queue,
+      session: live,
+      queue: queues.get(live.id) ?? null,
       episodeKey: resolvedSessionIntent(registry.getGoal(session.id))?.episodeKey ?? null,
       // The live session, read after the diff: a plan the operator snoozed while it ran holds this.
       humanOwnsSession: shipRecoveryHumanOwnsSession(live, registry.sessionList()),
       workflowOwnsSession: activeWorkflowOwnsSession(runs),
       workflowEvidenceEligible: manager.agentEvidenceBinding(session.id) !== null,
-      hasTaskOwnedOpenPr: followupPrs(session).length > 0,
       planStartsWorkflowOnCompletion: livePlanStartsWorkflow,
       diffHasChanges: diff.filesChanged > 0 || diff.insertions > 0 || diff.deletions > 0,
       featureEnabled: cfg.keepShipTasksMoving,
-      mayActLive: foremanMayActLive(cfg, session.cwd, session.repoRoot),
+      mayActLive: foremanMayActLive(cfg, live.cwd, live.repoRoot),
       recoveryMinutes: cfg.shipRecoveryMinutes,
       unstarted: liveUnstarted,
       now: Date.now(),
@@ -9011,10 +9083,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       || (decision.decision?.generation ?? null) !== parsed.data.decisionGeneration
       || (decision.decision?.outcome ?? null) !== parsed.data.decisionOutcome
     ) {
-      return c.json({ error: "the ship recovery attempt is no longer eligible" }, 409);
+      const error = parsed.data.postPr && decision.kind === "skip" ? decision.why : "the ship recovery attempt is no longer eligible";
+      return c.json({ error }, 409);
     }
     const claimed = registry.claimPromptedRecovery(session.id, parsed.data);
-    if (!claimed) return c.json({ error: "the ship recovery state changed before it could be claimed" }, 409);
+    if (!claimed) return c.json({ error: prHoldRefusal(parsed.data) ?? "the ship recovery state changed before it could be claimed" }, 409);
+    if (parsed.data.postPr) return c.json(claimed);
     // The unstarted-workflow precondition was just sent: arm its countdown. A failed arm costs the
     // auto-submit for this send, never the send itself.
     try {
@@ -9035,6 +9109,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!parsed.ok) return parsed.res;
     const resolved = registry.resolvePromptedRecoveryDelivery(session.id, parsed.data);
     if (!resolved) return c.json({ error: "no matching current ship recovery claim" }, 409);
+    if (parsed.data.postPr) return c.json(resolved);
     try {
       settleUnstartedArmDelivery(unstartedRecordChanged, session, parsed.data);
     } catch (error) {
@@ -11700,6 +11775,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   if (workStreams) {
     registerWorkStreamRoutes(app, workStreams, tasks);
   }
+  registerSystemNotificationRoutes(app, systemNotifications);
 
   app.post("/api/tasks", async (c) => {
     const voiceClaim = c.req.header(VOICE_FORM_CLAIM_HEADER);
@@ -11877,11 +11953,33 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ ok: true, claimed });
   });
 
-  // Stuck, Workflow runs and worktree cleanup share the reminder clock. Each preview can be enabled alone.
+  // Stuck, Workflow runs, worktree cleanup, and system alerts share the reminder clock. Each preview can be enabled alone.
+  // One exhaustive table owns each rule's feature gate and pairs with ATTENTION_SNOOZE_RULE_SPECS for item ids and Unstuck eligibility.
+  const SNOOZE_RULE_GATES: Record<
+    AttentionSnoozeRule,
+    { readonly flagId: FeatureFlagId; readonly isEnabled?: () => boolean }
+  > = {
+    escalated: { flagId: INBOX_TITLE_BAR_FLAG_ID },
+    "silent-working": { flagId: INBOX_TITLE_BAR_FLAG_ID },
+    "unfinished-work": { flagId: INBOX_TITLE_BAR_FLAG_ID },
+    "workflow-parked": { flagId: INBOX_TITLE_BAR_FLAG_ID },
+    "workflow-unstarted": { flagId: INBOX_TITLE_BAR_FLAG_ID },
+    "workflow-run": { flagId: WORKFLOW_INBOX_CARDS_FLAG_ID },
+    "worktree-cleanup": { flagId: WORKTREE_CLEANUP_RECOVERY_FLAG_ID, isEnabled: cleanupEnabled },
+    "system-alert": { flagId: SYSTEM_NOTIFICATIONS_FLAG_ID },
+  };
+  const SNOOZE_RULE_ENTRIES = ATTENTION_SNOOZE_RULES.map((rule) => ({
+    rule,
+    ...SNOOZE_RULE_GATES[rule],
+    ...ATTENTION_SNOOZE_RULE_SPECS[rule],
+  }));
   const requireSnoozes: MiddlewareHandler = (c, next) =>
-    featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) || cleanupEnabled() ? next() : requireFeature(INBOX_TITLE_BAR_FLAG_ID)(c, next);
-  const snoozeGate = (workflow: boolean) => workflow
-    ? WORKFLOW_INBOX_CARDS_FLAG_ID : INBOX_TITLE_BAR_FLAG_ID;
+    SNOOZE_RULE_ENTRIES.some((entry) => (entry.isEnabled ? entry.isEnabled() : featureEnabled(entry.flagId)))
+      ? next()
+      : requireFeature(INBOX_TITLE_BAR_FLAG_ID)(c, next);
+  const snoozeGateForRule = (rule: AttentionSnoozeRule) => SNOOZE_RULE_GATES[rule].flagId;
+  const snoozeGateForItemId = (itemId: string) =>
+    SNOOZE_RULE_ENTRIES.find((entry) => entry.matchesItemId?.(itemId))?.flagId ?? INBOX_TITLE_BAR_FLAG_ID;
   app.get("/api/attention/snoozes", requireSnoozes, (c) =>
     c.json({ snoozes: listAttentionSnoozes() }));
   // Both writes are the operator's alone, by the test the question snooze routes use: an
@@ -11891,7 +11989,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_REMINDER }, 403);
     const parsed = await parseBody(c, SnoozeAttentionItemSchema);
     if (!parsed.ok) return parsed.res;
-    const disabled = disabledFeatureResponse(c, snoozeGate(parsed.data.rule === "workflow-run"));
+    const disabled = disabledFeatureResponse(c, snoozeGateForRule(parsed.data.rule));
     if (disabled) return disabled;
     const now = Date.now();
     const snooze = snoozeAttentionItem({
@@ -11902,13 +12000,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     });
     registry.emitAttentionDismissalsChanged();
     // Unstuck: the operator asking to be reminded about a Stuck row later.
-    if (parsed.data.rule !== "workflow-run" && achievementOperatorRequest(c)) noteAchievementSignal({ type: "achieved", key: "unstuck" });
+    if (ATTENTION_SNOOZE_RULE_SPECS[parsed.data.rule].isStuck && achievementOperatorRequest(c)) {
+      noteAchievementSignal({ type: "achieved", key: "unstuck" });
+    }
     return c.json({ ok: true, snooze });
   });
   // Show now: the same clear-and-broadcast path the sweep takes when a snooze falls due.
   app.delete("/api/attention/snoozes/:itemId", requireSnoozes, (c) => {
     if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_REMINDER }, 403);
-    const disabled = disabledFeatureResponse(c, snoozeGate(isWorkflowSnoozeId(c.req.param("itemId"))));
+    const disabled = disabledFeatureResponse(c, snoozeGateForItemId(c.req.param("itemId")));
     if (disabled) return disabled;
     const cleared = releaseAttentionSnoozes({ itemId: c.req.param("itemId") }, () => registry.emitAttentionDismissalsChanged());
     return c.json({ ok: true, cleared });

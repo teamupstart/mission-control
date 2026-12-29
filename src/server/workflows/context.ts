@@ -64,7 +64,7 @@ import { clipUtf8Bytes } from "../util/utf8.ts";
 import { clampPrompt } from "../util/prompt-text.ts";
 import { loadPersistedGeminiRecoveryEvidence, loadResolvedWorkflowReviews } from "../db.ts";
 import { isTestStateIsolationError } from "../state/isolation.ts";
-import { sdkFor, sessionMessages, transcriptFor } from "../harness/index.ts";
+import { matchesDeliveredText, sdkFor, sessionMessages, transcriptFor } from "../harness/index.ts";
 import type { TranscriptWindow } from "../harness/types.ts";
 import { readRange, type TranscriptByteView, type TranscriptSource } from "../util/file-tail.ts";
 import { openVerifiedTranscriptView, prepareInitialTranscriptCut, readFrozenTranscriptPrefix, transcriptFileIdentity, type TranscriptHandoff } from "../transcript-boundary.ts";
@@ -491,7 +491,7 @@ export function terminalSubmissionBoundary(transcript: ReturnType<typeof session
 }
 
 /** A verified submit and its prompt hook must identify a single new turn in the same file. */
-export function confirmedTerminalWorkflowTurn(boundary: ReturnType<typeof terminalSubmissionBoundary>, fingerprint: string) {
+export function confirmedTerminalWorkflowTurn(boundary: ReturnType<typeof terminalSubmissionBoundary>, session: Session, payload: string) {
   const confirmedAt = Date.now();
   if (!boundary || boundary.hookAt === null || boundary.hookAt < boundary.at || boundary.hookAt > confirmedAt) return null;
   const { transcript: { path, read }, fileId, offset } = boundary;
@@ -504,7 +504,7 @@ export function confirmedTerminalWorkflowTurn(boundary: ReturnType<typeof termin
     const users = page.messages.filter(m => m.role === "user");
     const turn = users[0];
     if (users.length !== 1 || !turn || turn.ts < boundary.at || turn.ts > confirmedAt
-      || injectionFingerprint(turn.text) !== fingerprint) return null;
+      || turn.origin === "remote" || !matchesDeliveredText(session, payload, turn.text)) return null;
     return { path, fileId, id: turn.id, ts: turn.ts };
   } catch {
     return null;
@@ -1342,6 +1342,8 @@ interface WorkflowTranscriptTurnIdentity {
   id: string;
   ts: number;
   payloadFingerprint: string;
+  /** For an exact native turn only. Timestamp fallback still requires an exact fingerprint. */
+  payload?: string;
 }
 
 /**
@@ -1444,7 +1446,7 @@ function deliveredWorkflowTurnIdentities(
     const payloadFingerprint = injectionFingerprint(delivery.payload);
     if (delivery.turn) {
       if (delivery.turn.fileId && fileIdentity !== delivery.turn.fileId) continue;
-      identities.push({ ...delivery.turn, payloadFingerprint });
+      identities.push({ ...delivery.turn, payloadFingerprint, payload: delivery.payload });
       continue;
     }
     if (delivery.pendingDispatchedTurn) {
@@ -1467,11 +1469,11 @@ function deliveredWorkflowTurnIdentities(
       ? located.read.after(bytesPath, delivery.transcriptAnchor, 12)
       : located.read.before(bytesPath, delivery.transcriptAnchor, 12);
     const matches = page.messages.filter(message =>
-      message.role === "user" && injectionFingerprint(message.text) === payloadFingerprint);
+      message.role === "user" && message.origin !== "remote" && matchesDeliveredText(session, delivery.payload, message.text));
     // An old end offset alone cannot tell a packet from a verbatim human repeat before it.
     const match = matches.length === 1 || (delivery.beforeSend && delivery.transcriptPath) ? matches[0] : undefined;
     if (!match || (delivery.legacySend && (match.ts <= 0 || match.ts < delivery.legacySend.start || match.ts > delivery.legacySend.end))) continue;
-    identities.push({ id: match.id, ts: match.ts, payloadFingerprint });
+    identities.push({ id: match.id, ts: match.ts, payloadFingerprint: injectionFingerprint(match.text) });
   }
   // Resolve turn-level delivery evidence recorded for Gemini workflow recovery notes BEFORE windowing.
   for (const entry of recoveryNotePendingDescriptors(session, located.path, fileIdentity)) {
@@ -2344,8 +2346,8 @@ export function workflowCheckoutPath(
 const MAX_RECOVERY_WINDOW_PADDING = 16;
 
 /**
- * Build a stateless message filter that drops empty tool-only turns and durably identified
- * workflow packets BEFORE `window()` counts its opening and recent slots.
+ * Drop empty tool-only turns, compaction summaries and identified workflow packets
+ * BEFORE `window()` counts its opening and recent slots.
  *
  * Recovery notes are intentionally NOT dropped per-slice here: in a >512 KiB split window,
  * filtering head and tail independently would spend the same delivery budget twice or consume
@@ -2361,36 +2363,36 @@ function workflowWindowFilter(
   deliveredWorkflowAnchors: readonly DeliveredWorkflowTranscriptAnchor[],
   excludedTurnIds: Set<string>,
   geminiRecoveryProvenance: boolean,
+  excludedDecisions?: Map<string, string>,
 ): (message: TranscriptMessage) => boolean {
-  const exactById = new Map<string, Set<string>>();
+  const exactById = new Map<string, WorkflowTranscriptTurnIdentity[]>();
   for (const turn of deliveredTurns) {
-    let set = exactById.get(turn.id);
-    if (!set) {
-      set = new Set();
-      exactById.set(turn.id, set);
-    }
-    set.add(turn.payloadFingerprint);
+    const turns = exactById.get(turn.id) ?? [];
+    turns.push(turn);
+    exactById.set(turn.id, turns);
   }
   const nativeReceipts = new Map<string, string>();
   for (const delivery of deliveredWorkflowAnchors) {
     if (delivery.clientMessageId && (!delivery.transcriptPath || delivery.transcriptPath === located?.path)) {
-      nativeReceipts.set(delivery.clientMessageId, injectionFingerprint(delivery.payload));
+      nativeReceipts.set(delivery.clientMessageId, delivery.payload);
     }
   }
   return (message: TranscriptMessage): boolean => {
     if (!hasWorkflowTranscriptContent(message)) return false;
-    if (message.role === "user" && message.text) {
+    if (message.role === "user" && message.origin !== "remote") {
+      const payload = nativeReceipts.get(message.clientMessageId ?? message.id);
+      const exact = exactById.get(message.id)?.some(turn => turn.payload !== undefined
+        ? matchesDeliveredText(session, turn.payload, message.text)
+        : turn.payloadFingerprint === injectionFingerprint(message.text));
+      if (exact) excludedTurnIds.add(message.id);
+      if (message.compactionSummary || exact || (payload !== undefined && matchesDeliveredText(session, payload, message.text))) {
+        // The same bounded text an older freeze could have stored. Only the current
+        // claim uses this proof, and only for the exact record excluded on this read.
+        excludedDecisions?.set(message.id, clipUtf8Bytes(message.text.trim(), MAX_DECISION_TEXT));
+        return false;
+      }
       if (!geminiRecoveryProvenance && isRecoveryNoteText(message.text) && originOf(session.id, message.text) === "workflow") {
         return false;
-      }
-      const fingerprint = injectionFingerprint(message.text);
-      if (exactById.get(message.id)?.has(fingerprint)) {
-        excludedTurnIds.add(message.id);
-        return false;
-      }
-      if (nativeReceipts.size) {
-        const expected = nativeReceipts.get(message.clientMessageId ?? message.id);
-        if (expected !== undefined && expected === fingerprint) return false;
       }
     }
     return true;
@@ -2469,7 +2471,6 @@ function filterContextTranscript(
   session: Session,
   located: ReturnType<typeof sessionMessages>,
   transcriptMessages: TranscriptMessage[],
-  deliveredWorkflowAnchors: readonly DeliveredWorkflowTranscriptAnchor[],
   headCount: number,
   resolvedDeliveredTurns: readonly WorkflowTranscriptTurnIdentity[],
   skipLiveRecoveryExclusion = false,
@@ -2481,21 +2482,11 @@ function filterContextTranscript(
     skipLiveRecoveryExclusion,
     { key: noteKeyFor(session), transcript: located },
   );
-  const nativeReceipts = new Map<string, string>();
-  for (const delivery of deliveredWorkflowAnchors) {
-    if (delivery.clientMessageId && (!delivery.transcriptPath || delivery.transcriptPath === located?.path)) {
-      nativeReceipts.set(delivery.clientMessageId, injectionFingerprint(delivery.payload));
-    }
-  }
   const messages: TranscriptMessage[] = [];
   let retainedHeadCount = 0;
   for (let index = 0; index < attributed.length; index += 1) {
     const message = attributed[index]!;
     if (message.origin === "workflow") continue;
-    if (message.role === "user" && nativeReceipts.size) {
-      const fingerprint = nativeReceipts.get(message.clientMessageId ?? message.id);
-      if (fingerprint !== undefined && fingerprint === injectionFingerprint(message.text)) continue;
-    }
     messages.push(message);
     if (index < headCount && hasWorkflowTranscriptContent(message)) retainedHeadCount += 1;
   }
@@ -2524,6 +2515,7 @@ function buildWorkflowTranscriptWindow(
   attribution: ResolvedWorkflowTurnAttribution,
   bytesPath: TranscriptSource,
   through?: number,
+  excludedDecisions?: Map<string, string>,
 ): TranscriptWindow {
   const { identities: deliveredTurns, unresolvedPending } = attribution;
   const geminiRecoveryProvenance = hasGeminiRecoveryProvenance(session);
@@ -2535,6 +2527,7 @@ function buildWorkflowTranscriptWindow(
     deliveredWorkflowAnchors,
     excludedTurnIds,
     geminiRecoveryProvenance,
+    excludedDecisions,
   );
   const recoveryPadding = geminiRecoveryProvenance
     ? Math.min(MAX_RECOVERY_WINDOW_PADDING, totalUnanchoredWorkflowRecoveryNotes(session.id))
@@ -2569,7 +2562,6 @@ function buildWorkflowTranscriptWindow(
     session,
     located,
     window.messages,
-    deliveredWorkflowAnchors,
     window.headCount,
     remainingDeliveredTurns,
     geminiRecoveryProvenance,
@@ -2586,11 +2578,10 @@ function readWorkflowTranscriptWindow(
   session: Session,
   located: ReturnType<typeof sessionMessages>,
   deliveredWorkflowAnchors: readonly DeliveredWorkflowTranscriptAnchor[],
-  source?: TranscriptSource,
-  through?: number,
+  excludedDecisions?: Map<string, string>,
 ): TranscriptWindow {
   if (!located) return { messages: [], truncated: false, headCount: 0 };
-  const bytesPath = source ?? located.path;
+  const bytesPath = located.path;
   const unresolvedPending: UnresolvedPendingTurnFilter[] = [];
   const identities = deliveredWorkflowTurnIdentities(
     session,
@@ -2605,7 +2596,8 @@ function readWorkflowTranscriptWindow(
     deliveredWorkflowAnchors,
     { identities, unresolvedPending },
     bytesPath,
-    through,
+    undefined,
+    excludedDecisions,
   );
 }
 
@@ -2710,6 +2702,8 @@ export function readWorkflowIntentSnapshot(
    * which reads the stored Goal as it always has.
    */
   next?: WorkflowIntentSnapshotOverride,
+  /** Ephemeral proof for comparing an older publication. Never persisted in the snapshot. */
+  excludedDecisions?: Map<string, string>,
 ): WorkflowRunIntentSnapshot | null {
   const session = binding.sessionId ? registry.getSession(binding.sessionId) : undefined;
   if (!session || !compatibleSession(binding, session)) return null;
@@ -2718,6 +2712,7 @@ export function readWorkflowIntentSnapshot(
     session,
     located,
     deliveredWorkflowAnchors,
+    excludedDecisions,
   );
   const goal = next ? next.goal : registry.getGoal(session.id);
   const pending = next?.steering ?? [];

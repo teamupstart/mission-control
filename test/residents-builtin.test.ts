@@ -27,7 +27,7 @@ const { BUILTIN_PERSONAS } = await import("../src/server/workflows/builtin-perso
 const { BUILTIN_RESIDENTS, builtinResidentProfileId, builtinResidentsFrom } =
   await import("../src/server/residents/builtin-residents.ts");
 const { BUILTIN_RESIDENT_SOURCES } = await import("../src/server/residents/builtin-residents.generated.ts");
-const { RESIDENT_LIMITS, ResidentProfileRevisionSchema, residentProfileChoiceName } = await import("../src/shared/residents.ts");
+const { RESIDENT_LIMITS, ResidentProfileRevisionSchema, isSystemResident, residentProfileChoiceName } = await import("../src/shared/residents.ts");
 const { MODEL_CATALOG } = await import("../src/shared/model.ts");
 const { standardTokenPrice } = await import("../src/shared/codex-pricing.ts");
 
@@ -101,6 +101,25 @@ test("Agent Shepherd ships as a launchable built-in whose whole role is its docu
   assert.equal(shepherd.settings.mcp.nativeSources, "all");
   assert.equal(settings("Custom resident").loop.spendCapUsd, 20, "ordinary profiles keep the general default");
   assert.equal(manager().settingsProblem(shepherd.settings), null, "the shipped settings are launchable");
+});
+
+test("Agent Shepherd prompt and configuration cover open pull request conflicts and unresolved comments", () => {
+  const shepherd = BUILTIN_RESIDENTS.find((builtin) => builtin.id === SHEPHERD);
+  assert.ok(shepherd, "Agent Shepherd is in the catalog");
+  const prompt = shepherd.settings.instructions.markdown;
+  assert.match(prompt, /## Open pull requests/);
+  assert.match(prompt, /open pull requests.*merge conflicts and unresolved comments/s);
+  assert.match(prompt, /control_session/);
+  assert.match(prompt, /already working on the same conflict or comment/);
+  assert.match(prompt, /RESIDENT_STATE_DIR/);
+  assert.match(prompt, /no live session owns it:[\s\S]*request_input/);
+  // Configuration check: Agent Shepherd is an ordinary looping resident (not a restricted system
+  // resident) with all native MCP sources and session control, so it can inspect PRs with `gh` or
+  // native GitHub tools and prompt responsible sessions.
+  assert.equal(isSystemResident({ profileId: shepherd.id, settings: shepherd.settings }), false);
+  assert.equal(shepherd.settings.loop.enabled, true);
+  assert.equal(shepherd.settings.mcp.nativeSources, "all");
+  assert.equal(shepherd.settings.authority.controlOtherSessions, true);
 });
 
 test("Bug Fix Inspector ships with a fixed 45-minute cadence and rolling $20 guardrail", () => {

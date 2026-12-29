@@ -646,6 +646,19 @@ through a fresh tool-less call and records spend under `foreman:ship-recovery`. 
 post-checked against the pre-PR authority boundary. No recovery model can add repository scope or
 authorize commit, push, pull-request creation, merge, cleanup, another task, or a human answer.
 
+### Immediate holds after publication
+
+The daemon pins the task-owned PR observation on a held decision. Only the immediate route
+can relay that hold. The worker and daemon use the same primary-first open PR projection
+as review follow-through and recheck ownership through the final transport write guard.
+A closed, merged or disappeared PR cannot turn the hold into a delayed pre-PR recovery.
+The existing recovery marker additionally binds the PR URL and a fingerprint of sorted
+tracked gap IDs and paths, falling back to the summary for a hold without structured gaps.
+The claim transaction reserves one of three slots per canonical PR in `foreman_pr_hold_claims`.
+A unique conversation and generation prevent replay and a unique PR and fingerprint prevent
+duplicates across generations. These claims have no next eligibility, including after a
+confirmed non-delivery. They never arm workflow auto-submit.
+
 ## GitHub Inspector and PR provenance
 
 The workflow's Code Quality Judge and GitHub Inspector have different owners. Code Quality Judge
@@ -673,8 +686,10 @@ Request action uses the verified publication for that delivery, including with I
 receipt pins the original PR and commit, so subsequent pushes cannot replace the content the
 workflow reviewed. Late discovery can establish that original tree from GitHub branch activity.
 Inspector gates verify the live head and require resolution of Inspector findings. Under
-`inspector_only`, the gate checks the current head against fresh GitHub evidence independently
-of why it was pushed. Persona review stays attached to the original tree.
+`inspector_only`, an opening with a different tree can prove the reviewed work through
+[Git ancestry](../workflows.md#repairs-pushed-after-review). The gate checks the current
+head against fresh GitHub evidence independently of why it was pushed. Persona review
+stays attached to the original tree.
 
 The GitHub Inspector stays in the daemon so it is present in packaged Electron builds and its state survives restarts.
 

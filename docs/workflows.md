@@ -94,7 +94,7 @@ and `parameters` using the dashboard's existing request body schema:
 | `grant-rounds` | `runId` | `rounds`; with `headless-mode` on only the operator's pick runs it, see [Recovery from a session](#recovery-from-a-session) |
 | `cancel-and-publish` | `runId` | [Workflow attention](#workflow-attention-preview) must be on. Omit `publish` for the normal checkout check. Pass `false` only to detach without a PR. |
 | `cancel`, `prepare-pr` | `runId` | None |
-| `recheck-inspector` | `runId` | Optional `recoverStaleGrant` for [legacy grant recovery](#legacy-inspector-grant-recovery) |
+| `recheck-inspector` | `runId` | Optional `retryHead` and `retryAt` together for a failed review, or `recoverStaleGrant` for [legacy grant recovery](#legacy-inspector-grant-recovery) |
 | `retry` | `runId` | Optional `nodeAttemptId` |
 | `resubmit` | `runId` | Optional `resubmitUnchanged` and `evidence` |
 | `restart-full` | `runId` | `confirmation` when required by the server |
@@ -1044,9 +1044,16 @@ If the old session answers an in-flight delivery after reattachment, the deliver
 receipt. That answer cannot change the new review's state or restart the action.
 The daemon checks the reviewed head and tree again before sending a publication prompt.
 
-An instruction the session positively **refused** was never typed: its driver or pane turned the
-write away. The action blocks as `delivery_refused`, and a restart never sends it again on its
-own, because nobody re-authorized the write. The run's next move is **Send the action again**,
+If the checkout commit or tree changed after review, **Resubmit** starts a fresh review of the
+current checkout and spends one repair round. The run and its MCP recovery choices explain why.
+The same applies when a packet depends on an obsolete instruction, skill command or review.
+A **Retry** request for such a packet records `delivery_retry_refused` without sending it or
+spending a round. If no repair rounds remain, the run explains why Resubmit is unavailable.
+A temporary failure to read the checkout still blocks publication and allows **Retry**.
+Older refusals that reported a changed checkout require a fresh review.
+
+When a session's driver or pane **refused** an instruction, nothing was typed. The action blocks
+as `delivery_refused`, and a restart never sends it again on its own, because nobody re-authorized the write. The run's next move is **Send the action again**,
 offered through `retry`. The Deliveries tab's **Retry** does the same. Both re-arm the same packet,
 return the action to waiting and send the packet once, spending no repair round. They are offered
 on a Live binding, while it still names the session and conversation the packet was addressed
@@ -1103,7 +1110,8 @@ Reviewers judge the work and its evidence without approving each word of the PR.
 Ignore old staging instructions. Refresh the session's tools and skill. In Runs, resubmit
 a waiting draft preflight to capture a fresh segment in the same round. For blocked draft
 capture or exhausted preflight, start a repair round, confirming unchanged work if needed.
-Retry an interrupted capture on the same checkout. Resolve any uncertain delivery first.
+[Startup recovery](#automatic-recovery-before-review) checks interrupted captures on the same
+checkout. Resolve any uncertain delivery before starting a new review.
 If the budget is exhausted or an obsolete packet cannot be retried, cancel the old run and
 start a fresh review. Keep any existing PR on the same branch and verify it before editing.
 No database edits or new PR are needed for recovery.
@@ -1183,15 +1191,37 @@ tests can change the head before discovery, during verification or while Inspect
 These pushes do not need a failed check or an Inspector finding to explain them.
 
 Mission Control saves the PR and opening commit for this delivery. Late discovery checks GitHub
-branch history and the original commit's tree. A different repository, another PR or a proven
-mismatch with the reviewed content cannot satisfy that publication. Missing proof leaves the
-action waiting. The intended base branch must still match. Advancing the tip of that branch
-does not invalidate the verified opening.
+branch history and the original commit's tree. The repository, PR and intended base branch
+must match. Advancing the tip of that branch does not invalidate the verified opening.
+
+For a final action with `inspector_only`, the opening push can already include changes after
+review. For example, a session can commit the reviewed files, merge main, resolve conflicts
+and add a test before pushing. If the opening commit differs, Mission Control checks its Git
+history in the issued checkout. It must contain the reviewed commit, even if the files match.
+An abbreviated ID from an older review must resolve to exactly one commit in that checkout.
+For work reviewed before commit, the session's commit must have the exact reviewed files
+and the same parent as the private review snapshot. Unrelated history and a combined commit
+that never contained the reviewed snapshot fail this check.
+
+This proves the reviewed work appeared in history. Later commits can change or even undo
+it. Those changes remain unreviewed by Personas. GitHub Inspector reviews the current PR
+and unresolved findings still block completion.
 
 **Runs** shows the opening commit and the latest observed push on the Pull Request action.
-The Inspector details show the range as it advances during review. The publishing session is
-asked to put the same review boundary in the PR note, update the latest commit after a push
-and verify the note on GitHub. For example, “Changes after `abc123456789` through `def123456789`
+When the opening already contains unreviewed changes, the notice names the last reviewed
+commit and the opening push separately. When Git can replay the latest merge of main
+on the branch since review, the notice counts files changed automatically by main and
+files requiring conflict resolution separately. The merged commit must be on main's
+first-parent history. A side branch merged separately into both branches does not count
+as a merge of main. If GitHub's main tip is newer than the last
+fetch, Mission Control checks the merge parent against the last fetched `origin/main`, or
+the local `main` branch if there is no tracking ref. It replays the original merge parents,
+so later changes on main do not affect either count. This analysis only describes the
+merge and never decides whether to accept the push. The opening notice remains visible even when
+a later push restores the reviewed files before Mission Control discovers the PR.
+The Inspector details retain the opening notice as review advances. The publishing session
+reads the requirements with the PR URL, puts the same review boundary in the PR note,
+updates the latest commit after a push and verifies the note on GitHub. For example, “Changes after `abc123456789` through `def123456789`
 are unreviewed by Personas.” That distinction remains visible after Inspector clears the PR.
 
 | What follows Pull Request | How later pushes affect the run |
@@ -1623,9 +1653,14 @@ continue in the background. The first request is acknowledged with HTTP `202`; r
 request key returns the same row with HTTP `200`. One submission captures one shared snapshot
 for every concurrent Persona. It preserves the raw goal, refined goal when present, human
 decisions and rationale, repository HEAD and diff, transcript evidence, repository standards,
-and prior Persona feedback. Confirmed workflow packets are matched to the transcript turn at
-their durable delivery byte anchor and excluded from both transcript evidence and human decisions,
-including after a daemon restart. A later human turn that repeats the same text remains evidence.
+and prior Persona feedback. Capture uses delivery receipts and transcript anchors from the
+conversation, including earlier runs. It checks the delivered text as the harness records it,
+including Claude's formatting between a slash command and its arguments. Confirmed workflow
+packets and Claude records marked `isCompactSummary: true` are excluded before counting
+transcript slots or freezing human decisions. Explicit human attribution takes precedence
+over the summary marker. A pasted continuation without the marker remains a human turn,
+even when it starts with Claude's exact preamble. This also applies when adopting an intent.
+A later human turn that repeats a packet has its own message ID and remains a decision.
 Capture freezes the transcript window at a byte offset. Progress and tool events appended
 after that offset stay outside the review, including when capture retries a repository seal.
 A worker establishes the initial file identity, byte offset, and prefix hash together.
@@ -2197,7 +2232,8 @@ same fresh budget. Later automatic rounds retain the failed budget until inputs 
 operator intervenes again. Replayed requests and daemon restarts resume the current operation's
 checkpoint rather than resetting its two-execution cap. The resumption observer picks up root
 manual and session submissions with a saved mapping checkpoint, including captures marked
-interrupted during startup. Captures without that checkpoint keep their existing recovery path.
+interrupted during startup. For captures without that checkpoint, see
+[automatic recovery before review](#automatic-recovery-before-review).
 Successful mappings stay cached.
 
 Eligible attached runs expose an explicit evidence recovery action. It reserves one idempotent
@@ -2312,6 +2348,21 @@ first. The handoff is durable, so a restart between continuation and judge activ
 same submission without creating another refinement or recording an operator decision.
 
 ### Automatic recovery before review
+
+**Restart during capture.** After session discovery, Mission Control checks newly interrupted
+evidence captures, including reviews Foreman already claimed. If the same session still owns
+the checkout and both the full Git HEAD and the working tree match the saved capture, it
+resumes the original submission once. This keeps the reserved evidence, round and segment
+and spends no repair round. The run history records `capture_auto_resumed`.
+
+If the checkout changed, the capture stopped before saving its Git identity, or Git cannot
+verify it, the run stays blocked. Runs shows the reason on the card and in the run header.
+A second interruption of that automatic retry also leaves the run blocked. A later restart
+does not reopen a refusal, cancellation or historical block. The manual fresh evidence
+action can still start a new round and spend a repair round.
+
+Session actions, scoped stage exceptions, external submissions and the readiness observer's
+checkpointed mappings and repair operations keep their own recovery paths.
 
 Capture integrity compares each file with its registered byte count and SHA-256 before copying
 it into immutable evidence storage. A new registration id does not replace an earlier id at the
@@ -3821,6 +3872,11 @@ on that repository's binding. If the completed publication still matches, Forema
 the claim to it without capturing evidence, running reviewers or repeating the PR action.
 This includes read-only turns prompted by a resident, repeated reports, skipped generations
 and daemon restarts, with or without Inspector. Each claim consumes its own generation once.
+Some earlier releases counted the workflow's own instructions or a compaction summary as
+human decisions. For this comparison only, the daemon discounts an old entry when the current
+transcript read identifies the same automated turn by message ID and decision text. Missing
+proof leaves the entry in the comparison. The original intent, fingerprint and criteria stay
+intact.
 The daemon checks the full commit ID before probing the checkout and again at the claim.
 A different commit, even with the same tree, changed content or unverifiable proof earns a
 fresh review. **Run again** explicitly starts a separate review.
@@ -4015,14 +4071,12 @@ Inspector key. If casing left a run waiting for PR adoption, the next Inspector 
 **Check again** can resume it through the ordinary repository and exact-head checks.
 
 Gate entry records the local committed HEAD, then waits for a normal GitHub Inspector sweep observed
-after entry. It does not start a second GitHub poller. The observed PR must still be open, its
-remote head must equal that captured HEAD, and its complete Git tree must match the submission's
-publication tree. Required changes need commit, push, and a fresh full submission. Local report
-artifacts can remain uncommitted under the publication policy below. A pre-pin mismatch waits for
-GitHub Inspector to observe the captured committed head; a
-push after pinning requires a fresh full submission. A stale ledger timestamp or reviewed head
-alone, including one loaded after a daemon restart, cannot satisfy the gate; the next normal
-GitHub Inspector observation must first prove which head is current.
+after entry. It does not start a second GitHub poller. The observed PR must still be open.
+With `inspector_only`, [verified publication](#repairs-pushed-after-review) lets Inspector
+follow changes beyond the reviewed commit, including changes in the opening push.
+The `restart_workflow` policy still requires a fresh submission for changed content.
+A stale ledger timestamp or reviewed head alone, including one loaded after a daemon
+restart, cannot satisfy the gate. GitHub Inspector must establish which head is current.
 
 ### Publication content and local artifacts
 
@@ -4052,9 +4106,9 @@ The same view shows how many local artifacts were retained outside Git.
 
 The PR action compares the accepted publication tree with the complete published commit tree.
 Inspector also compares the complete tree when deciding completion. A shipping-only continuation
-must still match its parent's accepted publication tree; recapturing a packaging result does not
-review newly added or omitted code. This check also runs for continuations captured before
-publication proofs existed. For a legacy capture without publication proof, Inspector compares
+retains its parent's accepted publication tree even when [Inspector follows additional
+changes](#repairs-pushed-after-review). Recapturing a packaging result cannot grant Persona
+review to new code. For a legacy capture without publication proof, Inspector compares
 its full content tree instead. A missing accepted or captured tree requires a fresh full
 review before completion. Neither comparison filters the PR tree,
 so missing deliverables and unexpected committed content remain visible. Check nodes verify that
@@ -4278,6 +4332,11 @@ After the handoff turn settles, unchanged repository evidence advances the gate 
 observation without spending another Persona round. If PR preparation changed the head, the normal
 full resubmission requirement still applies. The durable adoption also preserves the workflow's
 Shipping veto across a daemon or SDK-session restart before the gate has pinned the PR key.
+For a failed review in backoff, **Retry now** sends the failed head and retry deadline
+(epoch milliseconds) to `recheck-inspector`. If the open PR still has that head and deadline,
+the next Inspector poll may retry it immediately. A stale click cannot clear a newer wait.
+The failure count and the requirement for a fresh verdict remain in force.
+
 **Recheck GitHub Inspector** only appears while the run is in a live gate wait that the
 evaluator can process. It reevaluates the current durable observation and remains waiting until
 GitHub Inspector's normal sweep has seen a new head. GitHub Inspector no longer sweeps a pull

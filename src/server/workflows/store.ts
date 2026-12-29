@@ -37,7 +37,7 @@ import type { PlanPublicationContext } from "@shared/plan-publication.ts";
 import { INTENT_SURFACES, isIntentActor, type IntentActor, type IntentSurface } from "@shared/intent.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { repositoryCaptureRetryAvailable, projectWorkflowRecovery } from "./recovery.ts";
+import { freshReviewCause, repositoryCaptureRetryAvailable, projectWorkflowRecovery } from "./recovery.ts";
 import { isPersonaProviderRetry, PERSONA_INFRASTRUCTURE_COOL_OFFS_MS, PERSONA_PROVIDER_RETRY_CODES } from "./persona-transport.ts";
 import { noteDiscardedWorkflowReceipt, WORKFLOW_TRANSCRIPT_ANCHOR_LIMIT } from "../delivery-ledgers.ts";
 import type { DeliveredWorkflowTranscriptAnchor } from "./context.ts";
@@ -236,6 +236,7 @@ import type {
 } from "@shared/workflow.ts";
 import {
   freezeWorkflowRunIntent,
+  publicationIntentFingerprint,
   workflowRunIntentFingerprint,
   type WorkflowRunIntentInput,
 } from "./intent-fingerprint.ts";
@@ -2651,6 +2652,7 @@ export function parseWorkflowDeliveryRow(value: unknown): WorkflowDelivery {
     payloadSha256: row.payload_sha256,
     state: row.state,
     error: row.error,
+    ...(row.kind === "session_action" && row.state === "refused" && { freshReviewCause: freshReviewCause(row.error) }),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     deliveredAt: row.delivered_at,
@@ -3297,6 +3299,8 @@ export type WorkflowContinuationReservation =
     };
 
 export interface ForemanCompletionStoreInput {
+  /** Exact non-human transcript records excluded during the current freeze, by native id. */
+  excludedDecisions?: ReadonlyMap<string, string>;
   continuationStillMatches?: (deadline: number) => boolean;
   /** Includes targets without a publication of their own when a sibling's probe yielded. */
   expectedLatestRunId?: string | null;
@@ -6919,6 +6923,7 @@ export class WorkflowStore {
         attempt.sessionAction && attempt.state === "waiting");
       const gateState = inspectorGateState(run);
       const infrastructure = workflowInfrastructureFailure(runLifecycleRecord(run));
+      const interruption = run.currentPhase === "capture_interrupted" && workflowCaptureFailure(runLifecycleRecord(run));
       const infrastructureCause = infrastructure?.transport === "timeout" ? "timed out"
         : infrastructure?.transport === "connection" ? "lost its connection"
         : infrastructure ? `could not finish. ${scrubRunnerError(infrastructure.error).replace(/\s+/g, " ").trim().slice(0, 240)}` : null;
@@ -6987,6 +6992,7 @@ export class WorkflowStore {
         status: run.status,
         phase: run.currentPhase,
         bindingState: recoveryBinding.state,
+        ...(interruption && interruption.code === "capture_restart_refused" && { captureRestartRefusal: interruption.error }),
         wakeAt: wakeAt || null,
         ...(infrastructure && { infrastructureFailure: {
           cause: `${latestAttempts.get(infrastructure.nodeId)?.persona?.name ?? infrastructure.nodeId} ${infrastructureCause}`,
@@ -7021,7 +7027,7 @@ export class WorkflowStore {
           bindingHasOtherRun: Boolean(row.binding_has_other_run),
           recoverableInspectorFeedback: this.recoverableInspectorFeedback(run) !== null,
           recoverableSessionAction: this.recoverableLostSessionAction(run) !== null,
-          redeliverableSessionAction: this.recoverableRefusedSessionAction(run) !== null,
+          refusedSessionAction: this.refusedSessionAction(run)?.delivery,
           recheckablePullRequest: this.sessionActionPullRequestRecheck(run, {
             submissionId: typeof row.latest_submission_id === "string" ? row.latest_submission_id : null,
             attempts, binding: recoveryBinding,
@@ -9338,7 +9344,9 @@ export class WorkflowStore {
         // The manager froze the current ask after the async checkout probe. This also
         // catches new human decisions that did not advance the Goal's prompt revision.
         if (latest.evidencePrunedAt !== null || latest.intent?.sourceNoteKey !== noteKey
-          || latest.intent.fingerprint !== workflowRunIntentFingerprint(input.intent)) comparison = undefined;
+          || publicationIntentFingerprint(latest.intent, input.excludedDecisions) !== workflowRunIntentFingerprint(input.intent)) {
+          comparison = undefined;
+        }
       }
       if (completedPrLatch) {
         this.db.prepare(
@@ -11842,9 +11850,8 @@ export class WorkflowStore {
     });
   }
 
-  /** The refused session-action packet a blocked run may send again on operator authority, or null.
-   * A refusal proves nothing was typed, so one more send of the same row cannot deliver it twice. */
-  recoverableRefusedSessionAction(
+  /** Find the current positively unsent packet. Its refusal determines whether it can be sent again. */
+  refusedSessionAction(
     run: WorkflowRunMetadata,
   ): { attempt: WorkflowNodeAttempt; delivery: WorkflowDelivery } | null {
     if (run.status !== "blocked") return null;
@@ -11866,14 +11873,17 @@ export class WorkflowStore {
         : typeof detail?.deliveryId === "string" && detail.deliveryId !== parsed.data.deliveryId) continue;
       const delivery = this.getDelivery(parsed.data.deliveryId);
       if (delivery?.state !== "refused" || delivery.nodeAttemptId !== attempt.id) continue;
-      // The prepared packet's skill prefix no longer matches its library: these bytes can never send.
-      if (delivery.error === "required_skill_invocation_stale") continue;
       if (delivery.sessionId !== binding.sessionId || delivery.noteKey !== binding.noteKey) continue;
       if (this.listDeliveriesForAttempt(attempt.id).some((other) => other.id !== delivery.id
         && ["prepared", "sending", "delivered", "uncertain"].includes(other.state))) continue;
       return { attempt, delivery };
     }
     return null;
+  }
+
+  recoverableRefusedSessionAction(run: WorkflowRunMetadata) {
+    const found = this.refusedSessionAction(run);
+    return found?.delivery.freshReviewCause ? null : found;
   }
 
   /** Return a refused action to `awaiting_send` and its same packet row to `prepared`, in one

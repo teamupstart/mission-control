@@ -20,6 +20,7 @@ import assert from "node:assert/strict";
 import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE } from "../src/shared/workflow-lifecycle.ts";
+import { resolveCapturedCommit } from "../src/server/workflows/commit-id.ts";
 import { prCreationFixture } from "./helpers/pr-creation-fixture.ts";
 import {
   home,
@@ -1716,7 +1717,7 @@ test("a refused packet whose skill invocation went stale is never offered for re
     });
     assert.equal(fromDeliveries.ok, false);
     assert.equal(!fromDeliveries.ok && fromDeliveries.reason, "invalid_delivery_state");
-    assert.match(!fromDeliveries.ok ? fromDeliveries.message : "", /cannot be sent again from here/);
+    assert.match(!fromDeliveries.ok ? fromDeliveries.message : "", /Resubmit/);
     assert.equal(h.store.getDelivery(delivery.id)?.state, "refused");
     assert.deepEqual(h.injected, []);
   } finally {
@@ -1843,10 +1844,45 @@ test("a run an older build parked at delivery_blocked after retrying a refused a
   }
 });
 
+async function staleReviewRoutes(t: TestContext, h: Harness, runId: string) {
+  const app = buildApp({ registry: h.registry, reviews: new ReviewManager(h.registry), tasks: new TaskManager(h.registry),
+    queues: new QueueManager(h.registry), workflows: h.manager });
+  const { ensureToken } = await import("../src/server/auth.ts");
+  const { maintainScoutSessionCredentials } = await import("../src/server/scouts/session-credentials.ts");
+  const { sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
+  const { sessionScoutCredentialPath } = await import("../src/shared/harness-runtime.mjs");
+  t.after(maintainScoutSessionCredentials(h.registry));
+  h.registry.renameSession(h.sessionId, "Stale approval");
+  const credential = readFileSync(sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(h.sessionId)}`), "utf8").trim();
+  const headers = { host: "localhost", "content-type": "application/json" };
+  const mcp = (path: string, body: unknown) => app.request(`/mcp/workflows/${path}`, {
+    method: "POST", headers: { ...headers, "x-harness-token": ensureToken(), "x-mission-scout-credential": credential },
+    body: JSON.stringify(body),
+  });
+  return {
+    read: async () => {
+      const response = await mcp("read", { runId });
+      assert.equal(response.status, 200);
+      return await response.json() as {
+        summary: import("../src/shared/workflow.ts").WorkflowRunSummary;
+        recoveryChoices: import("../src/shared/workflow-recovery-moves.ts").RecoveryChoices;
+        attentionMoves: import("../src/shared/workflow-recovery-moves.ts").WorkflowAttentionMove[];
+      };
+    },
+    retry: () => mcp("act", { request: { action: "retry", runId, parameters: { requestId: `recovery-${runId}:old-retry` } } }),
+    dashboardRetry: () => app.request(`/api/workflow-runs/${runId}/retry`, {
+      method: "POST", headers, body: JSON.stringify({ requestId: "stale-dashboard" }),
+    }),
+  };
+}
+
 for (const changed of ["head", "tree"] as const) {
-  test(`a Pull Request prompt is refused when the ${changed} moves after review`, async t => {
+  test(`a changed ${changed} blocks PR delivery, refuses dashboard and MCP Retry, and offers Resubmit until rounds run out`, async t => {
+    const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+    const { WORKFLOW_INBOX_CARDS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+    overrideFeatureFlag(t, WORKFLOW_INBOX_CARDS_FLAG_ID, true);
     const h = await harness(`publication-moved-${changed}`, {
-      pullRequest: true,
+      pullRequest: true, maxRepairRounds: 1,
       readPublishedCheckout: async () => ({
         headOid: h.full(changed === "head" ? "unexpected" : "head-1"),
         treeOid: h.full(changed === "tree" ? "unexpected" : "reviewed-tree"),
@@ -1857,9 +1893,123 @@ for (const changed of ["head", "tree"] as const) {
     const runId = await runToAction(h);
     await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "refused"), "stale action was not refused");
     assert.match(JSON.stringify(h.store.listEvents(runId).find(e => e.kind === "delivery_refused")), /checkout changed after review/);
+    const delivery = h.store.listDeliveries(runId)[0]!;
+    const reason = "The checkout changed after review. Resubmit for a fresh review.";
+    assert.equal(h.store.runSummary(runId)?.recovery?.primary, "resubmit", "even before the action sweep");
+    await h.manager.sweepSessionActions(SETTLED());
+    const recovery = h.store.runSummary(runId)!.recovery!;
+    assert.deepEqual(recovery.operations, ["cancel", "resubmit"]);
+    assert.equal(recovery.primary, "resubmit");
+    assert.equal(recovery.triage, "resubmit");
+    assert.equal(recovery.redeliversSessionAction, undefined);
+    const routes = await staleReviewRoutes(t, h, runId);
+    const { recoveryChoices, attentionMoves, summary } = await routes.read();
+    const choice = recoveryChoices.choices[0]!;
+    assert.equal(choice.kind, "resubmit");
+    assert.equal(choice.explanation, reason);
+    assert.equal(attentionMoves[0]?.request?.action, "resubmit");
+    assert.equal(summary.attention?.cause, reason);
+
+    for (const response of [await routes.dashboardRetry(), await routes.retry()]) {
+      assert.equal(response.status, 409);
+      assert.equal((await response.json()).error, reason);
+    }
+    const direct = await h.manager.retryDelivery(delivery.id, {
+      requestId: "stale-packet", expectedSessionId: delivery.sessionId, expectedNoteKey: delivery.noteKey,
+    });
+    assert.equal(direct.ok, false);
+    assert.equal(direct.message, reason);
+    assert.equal(h.store.rearmRefusedSessionAction({ runId, deliveryId: delivery.id, requestId: null, now: Date.now() }), null);
+    assert.deepEqual(h.store.getDelivery(delivery.id), delivery);
+    const events = h.store.listEvents(runId);
+    assert.equal(events.filter(e => e.kind === "delivery_retry_refused").length, 3);
+    assert.ok(!events.some(e => e.kind === "session_action_redelivery_armed"));
+    assert.equal(events.filter(e => e.kind === "delivery_refused").length, 1);
+    assert.deepEqual(h.injected, []);
+
+    // The next review is legal. A second mismatch on that last round has no Retry or Resubmit.
+    assert.equal(choice.mode, "session");
+    const fresh = await h.manager.resubmit(runId, choice.request.parameters);
+    assert.equal(fresh.ok, true);
+    await waitFor(() => h.store.listDeliveries(runId).filter(d => d.state === "refused").length === 2, "no second block");
+    await h.manager.sweepSessionActions(SETTLED());
+    const spent = h.store.runSummary(runId)!.recovery!;
+    assert.deepEqual(spent.operations, ["cancel"]);
+    assert.equal(spent.primary, null);
+    assert.equal(spent.triage, null);
+    assert.match(spent.resubmit!.refusal!, /used every repair round/);
+    const { recoveryChoices: explanation } = await routes.read();
+    assert.deepEqual(explanation.choices, []);
+    assert.equal(explanation.ask, null);
+    assert.match(explanation.instructions, /Resubmit is unavailable.*used every repair round/);
+    const retry = h.manager.retry(runId, { requestId: "spent" });
+    assert.equal(retry.ok, false);
+    assert.match(retry.message, /used every repair round/);
     assert.deepEqual(h.injected, []);
   });
 }
+
+for (const probe of ["checkout", "legacy commit", "legacy tree"]) test(`a temporary ${probe} read failure can retry the same PR action without a round`, async t => {
+  let readable = false;
+  const h = await harness(`publication-read-error-${probe}`, {
+    pullRequest: true,
+    omitContentTree: probe === "legacy tree",
+    resolveCommit: async (_root, sha) => {
+      if (!readable && probe === "legacy commit") throw new Error("temporary commit lookup failure");
+      return h.full(sha);
+    },
+    resolveCommitTree: async () => {
+      if (!readable && probe === "legacy tree") throw new Error("temporary tree lookup failure");
+      return h.full("reviewed-tree");
+    },
+    readPublishedCheckout: async () => {
+      if (!readable && probe === "checkout") throw new Error("temporary read error");
+      return { headOid: h.full("head-1"), treeOid: h.full("reviewed-tree"),
+        publicationTreeOid: h.full("reviewed-tree"), unpublishedPaths: [] };
+    },
+  });
+  t.after(() => h.stop());
+  const runId = await runToAction(h);
+  await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "refused"), "no refusal");
+  await h.manager.sweepSessionActions(SETTLED());
+  assert.deepEqual(h.injected, []);
+  assert.match(h.store.listDeliveries(runId)[0]!.error!, /could not be read/);
+  assert.equal(h.store.runSummary(runId)?.recovery?.primary, "retry");
+  assert.equal(h.store.runSummary(runId)?.recovery?.triage, "retry");
+  readable = true;
+  assert.equal(h.manager.retry(runId, { requestId: "retry-read" }).ok, true);
+  await waitFor(() => h.store.listDeliveries(runId)[0]?.state === "delivered", "not delivered");
+  assert.equal(h.store.currentRound(runId), 1);
+  assert.equal(h.injected.length, 1);
+});
+
+test("an invalid legacy commit still requires review even when the checkout is readable", async t => {
+  const h = await harness("invalid-legacy-commit", { pullRequest: true, resolveCommit: resolveCapturedCommit });
+  t.after(() => h.stop());
+  h.head.sha = "not-a-commit";
+  const runId = await runToAction(h);
+  await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "refused"), "no refusal");
+  assert.match(h.store.listDeliveries(runId)[0]!.error!, /could not be verified/);
+  assert.equal(h.store.runSummary(runId)?.recovery?.primary, "resubmit");
+  assert.deepEqual(h.injected, []);
+});
+
+test("a changed head still requires review when the legacy tree lookup fails", async t => {
+  const h = await harness("changed-head-tree-error", {
+    pullRequest: true, omitContentTree: true,
+    resolveCommitTree: async () => { throw new Error("temporary tree lookup failure"); },
+    readPublishedCheckout: async () => ({
+      headOid: h.full("unexpected"), treeOid: h.contentTree.oid,
+      publicationTreeOid: h.contentTree.oid, unpublishedPaths: [],
+    }),
+  });
+  t.after(() => h.stop());
+  const runId = await runToAction(h);
+  await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "refused"), "no refusal");
+  assert.match(h.store.listDeliveries(runId)[0]!.error!, /checkout changed after review/);
+  assert.equal(h.store.runSummary(runId)?.recovery?.primary, "resubmit");
+  assert.deepEqual(h.injected, []);
+});
 
 test("a run whose session closed names reattach as its way out, and reattaching resumes it", async () => {
   const options: HarnessOptions = { refuseInject: true, pullRequest: true };
@@ -2177,7 +2327,7 @@ for (const submitVerified of [false, true]) test(`a paste without a native recei
   } finally { await h.stop(); }
 });
 
-for (const mode of ["packet echo", "hook before append", "human copy", "competing human send", "two matching turns"] as const) {
+for (const mode of ["packet echo", "skill echo", "hook before append", "human copy", "competing human send", "two matching turns"] as const) {
   test(`verified terminal submission freezes only a corroborated native turn after restart: ${mode}`, async () => {
     const { bindSession } = await import("../src/server/terminal/registry.ts");
     const { stubRun } = await import("../src/server/util/exec.ts");
@@ -2193,6 +2343,7 @@ for (const mode of ["packet echo", "hook before append", "human copy", "competin
     let entered = false;
     const h = await harness(sessionId, {
       pullRequest: true,
+      actions: mode === "skill echo" ? [{ id: "publish", skillId: "pull-request", prompt: "Publish." }] : undefined,
       terminal: {
         pane: session => bindSession(session, async (_bin, args, opts) => {
           if (args.includes("load-buffer") && opts?.input) packet = opts.input;
@@ -2202,7 +2353,12 @@ for (const mode of ["packet echo", "hook before append", "human copy", "competin
               const live = h.registry.getSession(sessionId)!;
               noteOtherSend({ key: live.agentSessionId!, transcript: sessionMessages(live) }, packet);
             }
-            if (mode !== "hook before append") append(mode === "human copy" || mode === "competing human send" ? "human" : "packet", packet);
+            if (mode === "skill echo") {
+              append("packet", packet.replace("/mission-pull-request\n\n",
+                "<command-name>/mission-pull-request</command-name>\n        <command-args>") + "</command-args>");
+            } else if (mode !== "hook before append") {
+              append(mode === "human copy" || mode === "competing human send" ? "human" : "packet", packet);
+            }
             if (mode !== "human copy") {
               h.registry.applyHook({ agent: "claude", event: "UserPromptSubmit", sessionId: `agent-${sessionId}`,
                 cwd: "/repo", transcriptPath: path, env: { tmuxPane: `%${sessionId.length}` }, prompt: packet, ts: Date.now() });
@@ -2229,7 +2385,7 @@ for (const mode of ["packet echo", "hook before append", "human copy", "competin
       forgetInjections(h.sessionId);
       const binding = h.store.getBinding(h.store.getRun(run)!.bindingId)!;
       const anchors = h.store.listDeliveredTranscriptAnchors(h.sessionId, binding.noteKey);
-      const observed = mode === "packet echo" || mode === "hook before append";
+      const observed = mode === "packet echo" || mode === "skill echo" || mode === "hook before append";
       assert.equal(anchors[0]?.turn?.id, observed ? "packet" : undefined);
       const ids = readWorkflowIntentSnapshot(h.registry, binding, anchors)!.decisions
         .filter(d => d.source.kind === "transcript").map(d => d.source.id);

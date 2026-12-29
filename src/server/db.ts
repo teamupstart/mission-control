@@ -199,7 +199,7 @@ import { shipRecoveryMarker } from "@shared/ship-recovery.ts";
 import { clampPrompt, clampPromptWithin } from "./util/prompt-text.ts";
 import { isInspectorLegacyPosted } from "@shared/inspector-findings.ts";
 import { INSPECTOR_MAX_EXTRA_REVIEWS } from "@shared/inspector.ts";
-import { nextShipRecoveryAt } from "./foreman/ship-shepherd.ts";
+import { holdFingerprint, nextShipRecoveryAt, SHIP_RECOVERY_ATTEMPT_LIMIT } from "./foreman/ship-shepherd.ts";
 import { readPersistedEnum } from "@shared/schedules.ts";
 import {
   TASK_SOURCE_CLOSE_STATUSES,
@@ -252,7 +252,7 @@ import { parseTaskHibernation } from "@shared/hibernation.ts";
 import { TASK_AUTOMATIC_CLEANUP_DETAIL_LIMIT } from "@shared/types.ts";
 import type { GoalRecentPrompt, ThinkingLevel } from "@shared/types.ts";
 import type { LlmSpendContext } from "@shared/llm-spend.ts";
-import { isAskedModel } from "@shared/model.ts";
+import { billedEffort } from "@shared/model.ts";
 import { parseStackObservation, type StackObservation } from "@shared/stacking.ts";
 import { noteAchievementActivity } from "./achievements/activity.ts";
 import { noteWorkEpisodeMerged } from "./outcome-ledger/merge-signal.ts";
@@ -613,6 +613,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 191: Work streams palette expansion: widen `work_streams.color` CHECK constraint to all 18
 //      named work stream colors while preserving all existing work streams and their colors.
 // 192: the brief an agent wrote with its final voice reply, nullable like the report brief in 189.
+// 193: generic Mission Control system alerts (`system_notifications` table + status index).
+// 194: bounded Foreman hold claims per task-owned pull request.
 // The number itself lives in `database-schema-version.ts`.
 export { CURRENT_DATABASE_SCHEMA_VERSION };
 
@@ -1986,6 +1988,36 @@ function createSchemaObjects(d: DatabaseSync): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_authoring_proposals_open
       ON workflow_authoring_proposals(kind, target_id) WHERE settled_at IS NULL;
 
+    -- Generic Mission Control daemon system alerts (schema 193,
+    -- src/server/system-notifications/service.ts). Created here rather than in migrate(), so a
+    -- fresh database gains the table and its status index inside the single schema transaction
+    -- and an upgrading v192 database adds them atomically on open.
+    CREATE TABLE IF NOT EXISTS system_notifications (
+      id TEXT PRIMARY KEY,
+      source TEXT NOT NULL,
+      dedupe_key TEXT NOT NULL,
+      source_label TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('open', 'acknowledged', 'resolved')),
+      fingerprint TEXT NOT NULL,
+      acknowledged_fingerprint TEXT,
+      occurrence_revision INTEGER NOT NULL DEFAULT 1,
+      occurrence_count INTEGER NOT NULL DEFAULT 1,
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      details TEXT,
+      context_json TEXT,
+      settings_link_json TEXT,
+      can_fix INTEGER NOT NULL DEFAULT 1,
+      remediation_task_id TEXT,
+      first_seen_at INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL,
+      acknowledged_at INTEGER,
+      resolved_at INTEGER,
+      UNIQUE(source, dedupe_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_system_notifications_status
+      ON system_notifications(status, last_seen_at DESC);
+
     -- repo_root is WHICH CHECKOUT this binding reviews, and the second column of the
     -- active-binding key. Empty string means "the session's own checkout" - every row ever
     -- written, and every single-repo binding still. A non-empty value names a secondary
@@ -3199,12 +3231,22 @@ function createSchemaObjects(d: DatabaseSync): void {
       -- one more thing for a reader to reconcile. See toPromptedDecision below, which
       -- refuses a payload whose logical key or generation is not this row's own.
       prompted_decision TEXT,
-      -- Current bounded pre-PR recovery projection. History remains in foreman_episodes.
+      -- Current bounded recovery projection. History remains in foreman_episodes.
       prompted_recovery TEXT,
       -- The unstarted-workflow safety net's record for this conversation, one JSON object
       -- (WorkflowAutoSubmitRecordSchema). Written only by the daemon's submit transaction.
       workflow_auto_submit TEXT,
       updated_at      INTEGER NOT NULL
+    );
+
+    -- No transcript or payload. A new intent or recovery projection cannot reset a PR's budget.
+    CREATE TABLE IF NOT EXISTS foreman_pr_hold_claims (
+      pr_key TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,
+      note_key TEXT NOT NULL,
+      generation INTEGER NOT NULL,
+      PRIMARY KEY (pr_key, fingerprint),
+      UNIQUE (note_key, generation)
     );
 
     CREATE TABLE IF NOT EXISTS foreman_queue_items (
@@ -10655,7 +10697,10 @@ function rowToTask(
     sourceParent: parseSourceParent(r.source_parent),
     ...(sourceClose && r.status === "backlog" ? { sourceClose } : {}),
     repoRoot: r.repo_root,
-    workspaceKind: r.workspace_kind === "resident-workspace" ? r.workspace_kind : null,
+    workspaceKind:
+      r.workspace_kind === "resident-workspace" || r.workspace_kind === "remediation-workspace"
+        ? r.workspace_kind
+        : null,
     pipelineRun:
       r.pipeline_provider && isPipelineProviderId(r.pipeline_provider) && r.pipeline_slug
         ? { provider: r.pipeline_provider, repoRoot: r.repo_root, slug: r.pipeline_slug }
@@ -19907,8 +19952,7 @@ export function recordAutomationUsage(input: {
   try {
     d.exec("BEGIN IMMEDIATE;");
     for (const m of input.models) {
-      // A run billed to one model ran at the level asked, whatever name served it.
-      const effort = asked && (input.models.length === 1 || isAskedModel(m.modelId, effortModel)) ? asked : null;
+      const effort = billedEffort(m.modelId, { effort: asked, model: effortModel, alone: input.models.length === 1 });
       insert.run(
         input.role,
         input.agent,
@@ -20071,7 +20115,7 @@ export function recordDriverSessionUsage(input: {
     for (const m of models) {
       // A provider's own figure wins; otherwise a driver's own valuation is api-equivalent.
       const estimated = m.reportedCostUsd === null ? m.apiEquivalent ?? null : null;
-      const effort = input.effort && isAskedModel(m.modelId, input.effortModel) ? input.effort : null;
+      const effort = billedEffort(m.modelId, { effort: input.effort, model: input.effortModel });
       insert.run(
         input.noteKey,
         input.sessionId,
@@ -21456,6 +21500,8 @@ function toPromptedDecision(r: QueueRow): PromptedCompletionDecision | null {
     outcome: reason.data.outcome,
     summary: reason.data.summary,
     gaps: reason.data.gaps,
+    ...(reason.data.outcome === "held" && d.heldPrUrl !== undefined
+      ? { heldPrUrl: typeof d.heldPrUrl === "string" ? d.heldPrUrl : null } : {}),
     ...(hasHeldRound ? { heldRound: d.heldRound as number } : {}),
     ...(bindingPending ? { bindingPending: true as const } : {}),
     decidedAt: d.decidedAt,
@@ -21761,6 +21807,7 @@ export interface ConsumePromptedGenerationInput {
    * generation is precisely the state `toPromptedDecision` refuses to return.
    */
   decision: PromptedCompletionDisposition | null;
+  heldPrUrl?: string | null;
   now: number;
 }
 
@@ -21802,6 +21849,7 @@ export function consumePromptedGeneration(
       outcome: input.decision.outcome,
       summary: input.decision.summary,
       gaps: input.decision.gaps,
+      ...(input.decision.outcome === "held" && input.heldPrUrl !== undefined ? { heldPrUrl: input.heldPrUrl } : {}),
       ...(heldRound !== undefined ? { heldRound } : {}),
       ...(input.decision.bindingPending ? { bindingPending: true as const } : {}),
       decidedAt: input.now,
@@ -22307,7 +22355,20 @@ export function refuseInterruptedWorkflowUnstartedSubmits(now: number, d: Databa
 }
 
 /**
- * Claim one exact pre-PR recovery attempt before injection.
+ * Explain a refused one-shot relay. The same check runs inside the claim transaction.
+ */
+export function prHoldRefusal(input: PromptedRecoveryClaim, d: DatabaseSync = openDb()): string | null {
+  const { postPr } = input;
+  if (!postPr) return null;
+  const rows = d.prepare(`SELECT fingerprint FROM foreman_pr_hold_claims WHERE pr_key = ?`)
+    .all(pullRequestKey(postPr.url));
+  if (rows.some(row => row.fingerprint === postPr.fingerprint)) return "duplicate held gaps for this PR";
+  if (rows.length >= SHIP_RECOVERY_ATTEMPT_LIMIT) return "PR hold relay limit reached";
+  return null;
+}
+
+/**
+ * Claim one exact recovery attempt before injection.
  *
  * This is the durable CAS half only. The Registry/route boundary re-resolves task,
  * authorization, human, queue, Workflow, PR and idle ownership before it calls here. This
@@ -22369,12 +22430,24 @@ export function claimPromptedRecovery(
       && previous.decisionGeneration === input.decisionGeneration
       && previous.decisionOutcome === input.decisionOutcome;
     const sameSequence = previous !== null
+      && !previous.postPr
       && previous.taskId === input.taskId
       && previous.logicalKey === input.logicalKey
       && previous.reason === input.reason
       && (sameEpisodeSequence || sameLegacySequence);
     let allowed = false;
-    if (!sameSequence) {
+    if (input.postPr) {
+      // Reserve before injection. Even an unknown delivery or crash spends this one opportunity.
+      allowed = input.deliveryRoute === "immediate-held" && input.attempt === 1
+        && input.reason === "held_gaps" && decision?.outcome === "held"
+        && decision.generation === input.generation && decision.heldPrUrl === input.postPr.url
+        && holdFingerprint(decision) === input.postPr.fingerprint && !prHoldRefusal(input, d)
+        && d.prepare(`INSERT OR IGNORE INTO foreman_pr_hold_claims
+            (pr_key, fingerprint, note_key, generation) VALUES (?, ?, ?, ?)`)
+          .run(pullRequestKey(input.postPr.url), input.postPr.fingerprint, input.logicalKey, input.generation).changes === 1;
+    } else if (decision?.heldPrUrl !== undefined) {
+      allowed = false;
+    } else if (!sameSequence) {
       allowed = input.attempt === 1
         || (input.attempt === 4 && input.reason === "verification_failed");
     } else if (previous.lastDelivery !== "escalated") {
@@ -22409,7 +22482,8 @@ export function claimPromptedRecovery(
       attempt: input.attempt,
       payloadSummary: input.payloadSummary,
       claimedAt: now,
-      nextEligibleAt: input.attempt === 4 ? null : nextShipRecoveryAt(input.attempt, now),
+      ...(input.postPr ? { postPr: input.postPr } : {}),
+      nextEligibleAt: input.postPr || input.attempt === 4 ? null : nextShipRecoveryAt(input.attempt, now),
       lastDelivery: input.attempt === 4 ? "escalated" : "unknown",
     };
     const parsed = PromptedRecoveryStateSchema.safeParse(next);
@@ -22468,7 +22542,7 @@ export function resolvePromptedRecoveryDelivery(
     const next: PromptedRecoveryState = {
       ...current,
       lastDelivery: desired,
-      nextEligibleAt: desired === "confirmed_undelivered" ? now : current.nextEligibleAt,
+      nextEligibleAt: !current.postPr && desired === "confirmed_undelivered" ? now : current.nextEligibleAt,
     };
     d.prepare(
       `UPDATE foreman_queues SET prompted_recovery = ?, updated_at = ? WHERE note_key = ?`,

@@ -1,4 +1,4 @@
-import { unreviewedPushNote } from "@shared/pull-request-writing.ts";
+import { unreviewedPushNote, type OpeningChanges } from "@shared/pull-request-writing.ts";
 import { stageExceptionOffer, stageExceptionReceipt, stageExceptionReplay, workflowCoverageNotice, type WorkflowStageException } from "@shared/workflow-stage-exceptions.ts";
 import type { SkipWorkflowStage } from "@shared/protocol.ts";
 import { workflowStageLedgerEnabled } from "./stage-ledger.ts";
@@ -309,7 +309,7 @@ import {
   type SessionActionRepositoryFacts,
   type SessionActionCaptureFacts,
 } from "./session-action-adapters.ts";
-import { FULL_SHA, capturedHead, matchesCapturedHead, resolveCapturedCommit, resolveCommitTree } from "./commit-id.ts";
+import { FULL_SHA, InvalidCapturedCommit, capturedHead, matchesCapturedHead, resolveCapturedCommit, resolveCommitTree } from "./commit-id.ts";
 import { captureWorktreeTree } from "../git/worktree-tree.ts";
 import { deliveredCiAction, duplicatePublicationProof } from "./duplicate-publication.ts";
 import { acceptedInspectorRepair, inspectorRepairTriggerKey, type AcceptedInspectorRepair } from "./inspector-repair-proof.ts";
@@ -338,6 +338,7 @@ import {
 } from "./store.ts";
 import { storableRunIntent, workflowJson } from "./store.ts";
 import {
+  REVIEW_REQUIRED,
   canGrantRepairBudget,
   infrastructureRecoveryAvailable,
   inspectorRecoveryCanRecheck,
@@ -361,6 +362,7 @@ import { findingFingerprintAudit } from "./finding-audit.ts";
 import { repeatOffenders } from "./repeat-offender.ts";
 import {
   getInspectorPr,
+  updateInspectorPr,
   getInspectorPrForTarget,
   getQueueRow,
   loadInspectorComments,
@@ -380,7 +382,7 @@ import {
 import { liveInspectorGrants, localInspectorDenial } from "./local-inspector.ts";
 import { getInspectorConfig } from "../inspector/config.ts";
 import { type MergedCiWitness, parsePrUrl, readInspectorBranchActivity, recheckInspectorRecoveryTip } from "../inspector/github.ts";
-import { inspectorPosture } from "@shared/inspector.ts";
+import { inspectorPosture, inspectorRetryTarget } from "@shared/inspector.ts";
 import { resolveWorkflowRetention, WORKFLOW_RETENTION_INTERVAL_MS } from "./retention.ts";
 import { matchPastJudgeSpend } from "./past-judge-spend.ts";
 import { RepositoryCaptureSpaceError, WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
@@ -893,6 +895,22 @@ function inspectorPrRetiredClosed(
     && (state.prUrl === null || ledger.url === state.prUrl)
     && ledger.state === "closed"
     && (inspectorStateSaysClosed(ledger.observedState) || ledger.mergedAt !== null);
+}
+
+function captureInterruption(run: WorkflowRunMetadata) {
+  return run.currentPhase === "capture_interrupted"
+    ? workflowCaptureFailure({ status: run.status, phase: run.currentPhase, gateState: run.gateState })
+    : null;
+}
+
+/** Which reservations have their own readiness observer, independent of startup recovery? */
+function readinessCaptureKind(submission: Pick<WorkflowSubmission, "segment" | "triggerSource" | "refinementReason">) {
+  if (submission.triggerSource !== "session" && submission.triggerSource !== "manual") return null;
+  if (submission.segment === 0 && submission.refinementReason === null) return "mapping";
+  const reason = submission.refinementReason;
+  if (submission.triggerSource === "session" && (reason === "evidence_capture_repair" || reason === "evidence_recovery"
+    || reason === "pull_request_draft_preflight" || reason === "pull_request_draft_capture")) return "repair";
+  return null;
 }
 
 const MANUAL_CAPTURE_RESUMABLE_PHASES = ["image_evidence_capture", "capture_interrupted"] as const;
@@ -2102,6 +2120,7 @@ export class WorkflowManager {
   private freezeRunIntent(
     binding: WorkflowBinding,
     now: number,
+    excludedDecisions?: Map<string, string>,
   ): WorkflowRunIntentSnapshot | null {
     // The daemon is the only writer, and the snapshot reads synchronously in this turn.
     const decisionOrderAtFreeze = workflowDecisionRecordingOrder();
@@ -2110,6 +2129,8 @@ export class WorkflowManager {
       binding,
       this.store.listDeliveredTranscriptAnchors(binding.sessionId ?? "", binding.noteKey),
       now,
+      undefined,
+      excludedDecisions,
     );
     return snapshot && { ...snapshot, decisionOrderAtFreeze };
   }
@@ -3917,6 +3938,13 @@ export class WorkflowManager {
     return { ok: true, value: updated };
   }
 
+  /** A refusal is an audit event, never a receipt authorizing a stale recovery request. */
+  refuseStaleDeliveryRetry(runId: string, rejectedRequestId: string, message: string, now = Date.now()): WorkflowRuntimeRefusal {
+    this.store.appendEvent(runId, "delivery_retry_refused", { rejectedRequestId, reason: message, writeAttempted: false }, now);
+    this.publishRun(runId);
+    return { ok: false, reason: "invalid_delivery_state", message };
+  }
+
   retry(
     runId: string,
     input: RetryWorkflowRun,
@@ -3973,10 +4001,11 @@ export class WorkflowManager {
       }
       return { ok: true, value: { run: this.store.getRun(run.id) ?? run, submission } };
     }
-    // A refused action packet is sent again in place: nothing was typed, so one more send
-    // cannot deliver it twice, and no round is spent. See `recoverableRefusedSessionAction`.
-    const refused = this.store.recoverableRefusedSessionAction(run);
+    const refused = this.store.refusedSessionAction(run);
     if (refused && (!input.nodeAttemptId || input.nodeAttemptId === refused.attempt.id)) {
+      if (refused.delivery.freshReviewCause) {
+        return this.refusePacketRetry(refused.delivery, input.requestId, now);
+      }
       if (!this.redeliverRefusedSessionAction(run.id, refused.delivery.id, input.requestId, now)) {
         return {
           ok: false,
@@ -5148,6 +5177,7 @@ export class WorkflowManager {
     runId: string,
     requestId: string,
     now = Date.now(),
+    retry?: { retryHead: string; retryAt: number },
   ): WorkflowRuntimeMutation<WorkflowRun> {
     const run = this.store.getRun(runId);
     if (!run || !this.gateState(run)) {
@@ -5179,8 +5209,18 @@ export class WorkflowManager {
         message: "This GitHub Inspector gate is not waiting in a state a recheck can advance",
       };
     }
-    this.store.appendEvent(run.id, "inspector_recheck_requested", { requestId }, now);
     const gate = this.gateState(run);
+    if (retry) {
+      // Only the failed attempt the operator saw. A normal recheck remains read-only.
+      const pr = gate?.prKey ? getInspectorPr(gate.prKey) : null;
+      const target = inspectorRetryTarget(pr, gate?.targetHeadSha ?? null);
+      if (!pr || run.currentPhase !== "inspector_review_backoff" || run.status !== "waiting_for_inspector"
+          || target?.retryHead !== retry.retryHead || target.retryAt !== retry.retryAt) {
+        return { ok: false, reason: "run_not_waiting", message: "This Inspector attempt changed. Refresh the run." };
+      }
+      updateInspectorPr(pr.key, { nextAttemptAt: null }, now);
+    }
+    this.store.appendEvent(run.id, "inspector_recheck_requested", { requestId, ...retry }, now);
     const isClosedBlock = run.status === "blocked" && run.currentPhase === "inspector_pr_closed";
     if (isClosedBlock && gate && !this.options.reobservePullRequest) {
       // Without a GitHub re-observer (focused local tests), still enforce all local and checkout holds.
@@ -5438,6 +5478,12 @@ export class WorkflowManager {
     );
   }
 
+  private refusePacketRetry(delivery: WorkflowDelivery, requestId: string, now: number): WorkflowRuntimeRefusal {
+    const message = this.store.runSummary(delivery.runId)?.recovery?.retryRefusal
+      ?? "This packet cannot be sent again from here. Resubmit for a fresh review.";
+    return this.refuseStaleDeliveryRetry(delivery.runId, requestId, message, now);
+  }
+
   async retryDelivery(
     deliveryId: string,
     input: RetryWorkflowDelivery,
@@ -5470,6 +5516,7 @@ export class WorkflowManager {
         current: delivery,
       };
     }
+    if (delivery.freshReviewCause) return this.refusePacketRetry(delivery, input.requestId, now);
     // Refused before anything is recorded, so the same request can be retried after the restart.
     if (this.stopping) {
       return {
@@ -5897,7 +5944,8 @@ export class WorkflowManager {
       assertTargetsCurrent(session);
     }
     // One conversation supplies the frozen ask and one generation to all its repositories.
-    const intent = this.freezeRunIntent(anchor, now);
+    const excludedDecisions = comparisons.length ? new Map<string, string>() : undefined;
+    const intent = this.freezeRunIntent(anchor, now, excludedDecisions);
     if (!intent) return { claimed: false, reason: "no_binding" };
     const inputs: ForemanCompletionStoreInput[] = targets.map((binding, index) => ({
       binding,
@@ -5907,6 +5955,7 @@ export class WorkflowManager {
       } : {}),
       completedPullRequestLatch: completedPrLatches[index] ?? undefined,
       publicationComparison: comparisons.find(comparison => comparison.bindingId === binding.id),
+      excludedDecisions,
       completionKind: claim.completionKind,
       marker: claim.marker,
       expectedWorkCycle: claim.expectedWorkCycle,
@@ -5935,6 +5984,9 @@ export class WorkflowManager {
       if (!stored.run) continue;
       this.publishRun(stored.run.id);
       if (!stored.submission) continue;
+      // A replay of the spent claim is a receipt, not permission to bypass a restart check.
+      const interruption = captureInterruption(stored.run);
+      if (interruption?.restartSubmissionId || interruption?.code === "capture_restart_refused") continue;
       const prepared = this.resumeReservedCapture(stored.binding, stored.run, stored.submission, now)
         ?? (stored.created ? {
           binding: stored.binding, run: stored.run, submission: stored.submission,
@@ -6953,7 +7005,7 @@ export class WorkflowManager {
         false,
         // The PINNED expectation, not the supplied one: they are equal by the check above,
         // and reading the durable copy is what makes that true by construction.
-        pinned,
+        { expectation: pinned },
       );
     }
     // A lost refusal must not become permission to recapture on a later wake.
@@ -7023,7 +7075,7 @@ export class WorkflowManager {
       created.submission,
       undefined,
       false,
-      expectation.data,
+      { expectation: expectation.data },
     );
   }
 
@@ -7654,6 +7706,7 @@ export class WorkflowManager {
     actionDeliveredAt: number;
     minimumObservedAt: number;
     openingHeadSha?: string | null;
+    openingChanges?: OpeningChanges;
   }): Promise<PostReviewRepairVerdict | null> {
     const reader = this.options.readPostReviewRepairEvidence ?? readPostReviewRepairEvidence;
     const remote = await reader({
@@ -7665,7 +7718,7 @@ export class WorkflowManager {
     }).catch(() => null);
     if (!remote) return null;
     if (input.openingHeadSha) {
-      return verifyInspectorHead({ ...remote, ...input, expectedPrKey: input.prKey }, input.openingHeadSha);
+      return verifyInspectorHead({ ...remote, ...input, expectedPrKey: input.prKey }, input.openingHeadSha, input.openingChanges);
     }
     const { triggers, cleanEventTimesByHead } = this.postReviewInspectorTriggers(
       input.runId,
@@ -7756,6 +7809,7 @@ export class WorkflowManager {
       reviewedHeadSha: prior?.reviewedHeadSha ?? origin.reviewedHeadSha,
       reviewedTreeOid: prior?.reviewedTreeOid ?? origin.reviewedTreeOid,
       initialPushHeadSha: verdict.initialPushHeadSha,
+      openingChanges: prior?.openingChanges ?? verdict.openingChanges,
       publishedTreeOid: publishedTreeOid ?? prior?.publishedTreeOid ?? verdict.headTreeOid,
       verifiedHeadSha: verdict.headSha,
       verifiedBaseRef: verdict.baseRefName,
@@ -8014,6 +8068,7 @@ export class WorkflowManager {
       expectedBase,
       expectedBaseRefName: state.postReviewRepair?.verifiedBaseRef ?? ledger.baseRefName ?? null,
       openingHeadSha: opening?.expectedHeadOid,
+      openingChanges: opening?.openingChanges,
       expectedBaseSha: opening ? reviewedBase : state.postReviewRepair?.verifiedBaseSha
         ?? this.publicationVerifiedBaseSha(run.id, origin.publishedSubmission, state.prKey) ?? reviewedBase,
       expectedPublishedTreeOid,
@@ -8878,9 +8933,11 @@ export class WorkflowManager {
       const accepted = parent ? WorkflowContextSnapshotSchema.safeParse(parent.context) : null;
       const acceptedTree = accepted?.success
         ? workflowPublicationTree(accepted.data.evidence) : null;
+      // A later push may restore the reviewed tree. Keep the original disclosure
+      // and verify the current head through the same Inspector path in that case.
       if (publishedTree && publishedTree === workflowPublicationTree(fullContext.data.evidence)
         && shippingOnlyContinuation && parent && accepted?.success && acceptedTree
-        && publishedTree !== acceptedTree) {
+        && (publishedTree !== acceptedTree || (publication?.kind === "pull_request" && publication.openingChanges))) {
         let acceptedRepair: Extract<PostReviewRepairVerdict, { kind: "accepted" }> | null = null;
         let rejectedRepair: Extract<PostReviewRepairVerdict, { kind: "rejected" }> | null = null;
         if (version.completionPolicy.onFindings === "inspector_only" && state.prKey && state.prUrl) {
@@ -9299,8 +9356,8 @@ export class WorkflowManager {
     if (!state.prUrl || !state.targetHeadSha) return;
     const summary = this.store.runSummary(run.id);
     if (!summary) return;
-    const opening = state.postReviewRepair?.initialPushHeadSha
-      ?? (state.prKey && this.verifiedOpening(submission, state.prKey)?.expectedHeadOid);
+    const receipt = state.prKey ? this.verifiedOpening(submission, state.prKey) : null;
+    const opening = state.postReviewRepair?.initialPushHeadSha ?? receipt?.expectedHeadOid;
     const rendered = renderInspectorFeedback({
       workflowName: summary.workflowName,
       workflowVersion: version.version,
@@ -9314,7 +9371,8 @@ export class WorkflowManager {
       policy,
       findings,
       freshPublishedReview: workflowInspectorGateNeedsFreshReview(state),
-      reviewNote: opening ? unreviewedPushNote(opening, state.targetHeadSha) : undefined,
+      reviewNote: opening ? unreviewedPushNote(opening, state.targetHeadSha,
+        state.postReviewRepair?.openingChanges ?? receipt?.openingChanges) : undefined,
       workflowEvidence: versionSupportsWorkflowEvidence(version),
     });
     const deliveryId = randomUUID();
@@ -10471,9 +10529,10 @@ export class WorkflowManager {
     // A verified final publication survives a session parking on follow-up work. A
     // poll hint or an unverified adoption cannot release a blocked publication.
     const finalPublication = snapshot.completion.kind === "pull_request" && publicationEndsWorkflow(resolved.version, attempt.nodeId);
-    const inspector = resolved.version.completionPolicy.kind === "inspector";
+    const policy = resolved.version.completionPolicy;
+    const inspector = policy.kind === "inspector" ? policy.onFindings : null;
     const publicationReceipts = () => finalPublication
-      ? [...this.pullRequestWriting.verifiedAdoptions(run.id, delivery.id, inspector)]
+      ? [...this.pullRequestWriting.verifiedAdoptions(run.id, delivery.id, !!inspector)]
       : [];
     const adoptedForReceipt = (rows: readonly SessionActionAdoptedPullRequest[], key: string) =>
       rows.find(pr => pr.key.toLowerCase() === key.toLowerCase());
@@ -10711,7 +10770,7 @@ export class WorkflowManager {
     if (publication.kind === "pull_request") {
       let readback: PullRequestReadbackResult | null;
       // Branch discovery above can itself have verified this delivery since the sweep began.
-      const adoption = this.pullRequestWriting.verifiedAdoption(run.id, delivery.id, publication.pullRequestKey, inspector && finalPublication);
+      const adoption = this.pullRequestWriting.verifiedAdoption(run.id, delivery.id, publication.pullRequestKey, !!inspector && finalPublication);
       const earliestAdoptionBaseSha = adoption?.baseSha;
       if (!finalPublication && earliestAdoptionBaseSha && publication.verifiedBaseSha && publication.verifiedBaseSha !== earliestAdoptionBaseSha) {
         this.blockSessionAction(attempt.id, "capture_failed", "The pull request base commit changed during publication verification.", now);
@@ -10728,12 +10787,11 @@ export class WorkflowManager {
           // No later push can change what this delivery published. Never credit the
           // live head for a historical receipt which only recorded the base.
           expectation = { ...publication, expectedHeadOid: adoption.headSha, observedAt: adoption.observedAt,
-            verifiedBaseSha: adoption.baseSha };
-          if (publication.expectedHeadOid !== adoption.headSha) {
-            warnings = [];
-            if (adoption.headSha && publication.expectedHeadOid && FULL_SHA.test(publication.expectedHeadOid)) {
-              expectation.unreviewedHeadOid = publication.expectedHeadOid;
-            }
+            verifiedBaseSha: adoption.baseSha, ...(adoption.openingChanges && { openingChanges: adoption.openingChanges }) };
+          if (adoption.openingChanges || publication.expectedHeadOid !== adoption.headSha) warnings = [];
+          if (adoption.headSha && publication.expectedHeadOid && publication.expectedHeadOid !== adoption.headSha
+            && FULL_SHA.test(publication.expectedHeadOid)) {
+            expectation.unreviewedHeadOid = publication.expectedHeadOid;
           }
           readback = null;
         } else {
@@ -10845,15 +10903,19 @@ export class WorkflowManager {
       // A creation hook supplies a ledger row, but only a verified tree establishes
       // publication. Preserve that proof across a restart during continuation capture.
       if (finalPublication && readback?.kind === "verified" && readback.headTreeOid
-        && readback.headTreeOid === publication.acceptedContentTreeOid && !publication.mergedContentTreeOid) {
+        && readback.headTreeOid === (readback.openingChanges?.openingTreeOid ?? publication.acceptedContentTreeOid)
+        && !publication.mergedContentTreeOid) {
         this.pullRequestWriting.recordAdoption(run.id, delivery.id, publication.pullRequestKey,
-          readbackVerifiedBaseSha, readback.headOid);
-        if (readback.unreviewedHeadOid || (publication.expectedHeadOid && repository?.headOid === readback.headOid)) warnings = [];
+          readbackVerifiedBaseSha, readback.headOid, readback.openingChanges);
+        if (readback.openingChanges || readback.unreviewedHeadOid
+          || (publication.expectedHeadOid && repository?.headOid === readback.headOid)) warnings = [];
       }
-      if (readback?.kind === "verified" && (readback.headOid !== publication.expectedHeadOid || readback.unreviewedHeadOid)) {
+      if (readback?.kind === "verified"
+        && (readback.headOid !== publication.expectedHeadOid || readback.unreviewedHeadOid || readback.openingChanges)) {
         expectation = {
           ...publication,
           expectedHeadOid: readback.headOid,
+          ...(readback.openingChanges && { openingChanges: readback.openingChanges }),
           ...(readback.unreviewedHeadOid ? { unreviewedHeadOid: readback.unreviewedHeadOid } : {}),
           ...(readbackVerifiedBaseSha ? { verifiedBaseSha: readbackVerifiedBaseSha } : {}),
           observedAt: readback.observedAt,
@@ -11337,7 +11399,7 @@ export class WorkflowManager {
       ? this.store.getAttempt(delivery.nodeAttemptId) : null;
     if (delivery.kind === "pull_request_draft_capture_repair" || delivery.kind === "pull_request_draft_preflight"
       || hasObsoletePublicationInstructions(delivery.payload, attempt?.sessionAction?.promptMarkdown)) {
-      return "Obsolete PR writing instructions. Start a fresh review.";
+      return REVIEW_REQUIRED.obsolete;
     }
     if (delivery.kind === "evidence_capture_repair") {
       const latest = this.store.latestSubmission(run.id);
@@ -11546,22 +11608,34 @@ export class WorkflowManager {
       const session = this.registry.getSession(delivery.sessionId);
       const checkout = session && binding && workflowCheckoutPath(binding, session);
       if (!snapshot || !checkout) {
-        initialBlock = "The reviewed checkout could not be verified. Submit a fresh review before publishing.";
+        initialBlock = REVIEW_REQUIRED.unverified;
       } else {
+        let lookupFailed = false;
+        const failedLookup = (error: unknown) => {
+          lookupFailed = !(error instanceof InvalidCapturedCommit);
+          return null;
+        };
         const head = snapshot.headOid === undefined && snapshot.headSha
-          ? await (this.options.resolveCommit ?? resolveCapturedCommit)(checkout, snapshot.headSha).catch(() => null)
+          ? await (this.options.resolveCommit ?? resolveCapturedCommit)(checkout, snapshot.headSha).catch(failedLookup)
           : snapshot.headOid;
         // A legacy clean review may have recorded only a commit. Resolve its tree
         // from Git, never from whatever files are in the checkout now.
         const tree = snapshot.contentTreeOid ?? (head && snapshot.headOid === undefined
           && snapshot.workingTreeStatusDigest === workingTreeStatusDigest([])
-          ? await (this.options.resolveCommitTree ?? resolveCommitTree)(checkout, head).catch(() => null) : null);
+          ? await (this.options.resolveCommitTree ?? resolveCommitTree)(checkout, head).catch(failedLookup) : null);
         const current = await (this.options.readPublishedCheckout ?? captureWorktreeTree)(checkout).catch(() => null);
         const still = this.store.getDelivery(delivery.id);
         if (!still || still.state !== delivery.state || this.stopping || this.store.currentRoundReattachment(delivery.runId)) return;
         initialBlock = this.deliveryBlock(still);
         if (!initialBlock && (!current || !head || current.headOid !== head || current.treeOid !== tree)) {
-          initialBlock = "The checkout changed after review. Submit a fresh review before publishing.";
+          // A confirmed mismatch still wins if the other legacy lookup failed.
+          if (current && ((head && current.headOid !== head) || (tree && current.treeOid !== tree))) {
+            initialBlock = REVIEW_REQUIRED.checkoutChanged;
+          } else if (lookupFailed || (!current && head && tree)) {
+            initialBlock = "The checkout could not be read. Retry when it is available.";
+          } else {
+            initialBlock = REVIEW_REQUIRED.unverified;
+          }
         }
       }
     }
@@ -12350,7 +12424,7 @@ export class WorkflowManager {
         }
       } else {
         if (uncontested) {
-          terminalTurn = confirmedTerminalWorkflowTurn(submitBoundary, receipt.fingerprint);
+          terminalTurn = confirmedTerminalWorkflowTurn(submitBoundary, session, sending.payload);
         }
         submitState.closed = true;
       }
@@ -12539,7 +12613,7 @@ export class WorkflowManager {
     submission: WorkflowSubmission,
     previousFingerprint?: string,
     allowUnchanged = false,
-    expectation?: WorkflowCaptureExpectation,
+    { expectation, restartResume }: { expectation?: WorkflowCaptureExpectation; restartResume?: boolean } = {},
   ): Promise<WorkflowRuntimeMutation<WorkflowSubmitResult>> {
     // Preflight can replace the evidence before the first review without opening a repair round.
     const firstPreflight = submission.round === 1 && submission.refinementReason === "evidence_preflight";
@@ -12814,9 +12888,11 @@ export class WorkflowManager {
       }
       const checkpoint = priorCapture.data?.evidence;
       const current = captured?.context.evidence;
-      const publicationChanged = !recovered && checkpoint?.publication && current && (
+      // The startup probe precedes the capture lock. Recheck its HEAD and tree even
+      // for checkpoints that predate publication proofs.
+      const publicationChanged = !recovered && checkpoint && (restartResume || checkpoint.publication) && current && (
         !matchesCapturedHead(checkpoint, current) || checkpoint.contentTreeOid !== current.contentTreeOid
-        || checkpoint.publication.treeOid !== current.publication?.treeOid
+        || (checkpoint.publication && checkpoint.publication.treeOid !== current.publication?.treeOid)
       );
       if (!captured || publicationChanged) {
         const message = publicationChanged
@@ -13983,6 +14059,85 @@ export class WorkflowManager {
     return true;
   }
 
+  /** Only the engine's interrupted reservation can authorize a restart check. A transfer
+   * hold, an old block, and a refused check all share the phase but carry no such marker. */
+  private recoverInterruptedCaptures(): void {
+    for (const run of this.store.listOpenRunMetadata(["blocked"], "capture_interrupted")) {
+      const id = captureInterruption(run)?.restartSubmissionId;
+      if (!id) continue;
+      this.trackBackgroundTask(this.recoverInterruptedCapture(run.id, id).catch(error => {
+        workflowLog("error", { event: "capture_restart_failed", run: run.id, submission: id,
+          message: resumptionFailureMessage(error) });
+      }));
+    }
+  }
+
+  private async recoverInterruptedCapture(runId: string, id: string): Promise<void> {
+    const run = this.store.getRun(runId);
+    const submission = this.store.latestSubmission(runId);
+    if (!run || externallySourced(run) || submission?.id !== id || submission.status !== "failed"
+      || submission.mode !== "full_workflow" || submission.continuationNodeAttemptId
+      || this.store.stageExceptionForSubmission(id)) return;
+    const snapshot = WorkflowContextSnapshotSchema.safeParse(submission.context).data;
+    const receipt = `capture-auto-resumed:${id}`;
+    const repeated = this.store.latestEvent(runId, "capture_auto_resumed")?.eventId === receipt;
+    const readiness = readinessCaptureKind(submission);
+    if (!repeated && (readiness === "repair" || (readiness === "mapping" && snapshot?.reconciliation))) return;
+
+    const checkoutFor = (binding: WorkflowBinding | null) => {
+      const session = binding?.sessionId && this.registry.getSession(binding.sessionId);
+      if (!binding || binding.state !== "active" || !session || transferForNote(binding.noteKey)
+        || !this.ownsWorkflowCheckout(binding, session)
+        || this.store.bindingOwnerRefusal(binding, session.id, binding.noteKey)) return null;
+      return workflowCheckoutPath(binding, session);
+    };
+    const binding = this.store.getBinding(run.bindingId);
+    const checkout = checkoutFor(binding);
+    const head = snapshot && capturedHead(snapshot.evidence);
+    const tree = snapshot?.evidence.contentTreeOid;
+    let refusal: string | null = null;
+    if (repeated) {
+      refusal = "Automatic resume was interrupted";
+    } else if (!head || !FULL_SHA.test(head) || !tree || !FULL_SHA.test(tree)) {
+      refusal = "Missing saved HEAD or working tree";
+    } else if (!checkout || checkout !== snapshot?.session.cwd) {
+      refusal = "Cannot verify the original checkout";
+    } else {
+      const current = await (this.options.readPublishedCheckout ?? captureWorktreeTree)(checkout).catch(() => null);
+      if (!current?.headOid || !current.treeOid) refusal = "Cannot verify HEAD or working tree";
+      else if (current.headOid !== head) refusal = "HEAD changed";
+      else if (current.treeOid !== tree) refusal = "Working tree changed";
+    }
+
+    // Git yielded. Recheck ownership and the exact stop, then commit the receipt with
+    // Resubmit's compare-and-set. A second daemon death cannot spend the retry twice.
+    const resumed = this.store.transact(() => {
+      const current = this.store.getRun(runId);
+      if (this.stopping || current?.status !== "blocked" || current.currentPhase !== "capture_interrupted"
+        || captureInterruption(current)?.restartSubmissionId !== id) return;
+      const latest = this.store.latestSubmissionMetadata(runId);
+      if (latest?.id !== id || latest.status !== "failed") return;
+      const owner = this.store.getBinding(current.bindingId);
+      const now = Date.now();
+      if (!refusal && owner && owner.sessionId === binding?.sessionId && checkoutFor(owner) === checkout) {
+        const prepared = this.resumeReservedCapture(owner, current, submission, now);
+        if (prepared) {
+          this.store.appendEvent(runId, "capture_auto_resumed", { submissionId: id }, now, receipt);
+          return prepared;
+        }
+      }
+      this.store.setRunState(runId, "blocked", "capture_interrupted", {
+        code: "capture_restart_refused", error: refusal ?? "Cannot verify the original reservation",
+      }, now);
+      return null;
+    });
+    if (resumed === undefined) return;
+    this.publishRunContained(runId);
+    if (resumed) await this.captureAndActivate(
+      resumed.binding, resumed.run, resumed.submission, resumed.previousFingerprint, false, { restartResume: true },
+    );
+  }
+
   private resumeStageExceptions(): void {
     for (const submissionId of this.store.pendingStageExceptions()) {
       const operation = this.store.stageExceptionForSubmission(submissionId);
@@ -13996,6 +14151,7 @@ export class WorkflowManager {
     this.engine.start();
     this.resumeStageExceptions();
     this.recoverSessionActions();
+    this.recoverInterruptedCaptures();
     // A run blocked as `session_lost` before this daemon started - by the restart that brought
     // it here, or by a build that blocked on the first sample - is re-checked now that
     // discovery knows which sessions are back.
@@ -14706,15 +14862,11 @@ export class WorkflowManager {
         latest.triggerSource === "manual", now);
     }
 
-    const root = latest.segment === 0 && latest.refinementReason === null;
-    const repair = latest.refinementReason === "evidence_capture_repair"
-      || latest.refinementReason === "evidence_recovery"
-      || latest.refinementReason === "pull_request_draft_preflight"
-      || latest.refinementReason === "pull_request_draft_capture";
-    if (!root && !(repair && latest.triggerSource === "session")) return;
+    const kind = readinessCaptureKind(latest);
+    if (!kind || captureInterruption(run)?.code === "capture_restart_refused") return;
     const submission = this.store.getSubmission(latest.id);
-    if (!submission || (repair && !this.automaticEvidencePreparation(binding, submission))) return;
-    if (root) {
+    if (!submission || (kind === "repair" && !this.automaticEvidencePreparation(binding, submission))) return;
+    if (kind === "mapping") {
       // Only a root with an interrupted mapping checkpoint can resume in place.
       const checkpoint = WorkflowContextSnapshotSchema.safeParse(submission.context);
       if (!checkpoint.success || !checkpoint.data.reconciliation) return;
@@ -14723,7 +14875,7 @@ export class WorkflowManager {
       ? { run: this.store.getRun(runId), submission }
       : this.store.resumeCapture(runId, submission.id, ["capture_interrupted"], now);
     if (!resumed?.run) return;
-    if (root) this.publishRun(runId);
+    if (kind === "mapping") this.publishRun(runId);
     await this.captureAndActivate(binding, resumed.run, resumed.submission, undefined, true);
   }
 

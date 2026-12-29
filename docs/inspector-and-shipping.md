@@ -22,23 +22,25 @@ head saying the pull request is safe to merge.
 ### Completion and status
 
 The Pull Request action and the Inspector gate answer different questions. A final action
-verifies that the right PR published the Persona-reviewed tree. Inspector checks the **current
+verifies that the right PR published the reviewed work. Inspector checks the **current
 head**. The gate can recover the same open PR in the same repository from its adoption ledger
 if the session loses its PR association. A stacked base is eligible.
 
-With `inspector_only`, a verified opening lets the gate follow later pushes, even while a review
+With `inspector_only`, the opening can contain changes after a [proven reviewed
+commit](workflows.md#repairs-pushed-after-review). Inspector reviews those changes just as
+it reviews later pushes. The gate follows later pushes even while a review
 or repair round is in progress. The gate checks the current PR, source repository, head, tree
 and intended base branch. A new commit on that base branch is allowed. If the base changes
 during a read or the result conflicts with Inspector's reviewed base, the gate waits for fresh
 proof. A clean review of a superseded head cannot clear a newer one.
 
 The gate records the opening and the current head separately in `postReviewRepair`. **Runs**
-and the [PR note](workflows.md#repairs-pushed-after-review) identify the later changes as
-unreviewed by Personas. A merge of main, review fix or test change needs no explanation from
+and the [PR note](workflows.md#repairs-pushed-after-review) identify changes after the
+reviewed commit as unreviewed by Personas, including any in the opening push. A merge of main, review fix or test change needs no explanation from
 CI or a posted finding. The same rule applies to larger changes. Local Inspector cannot clear
 a changed tree. GitHub Inspector findings remain actionable throughout the wait.
 
-For these later pushes, the gate requires all of the following before completion.
+For these changes, the gate requires all of the following before completion.
 
 - The pinned PR is still open at the verified head and current base.
 - GitHub CI is passing on that head.
@@ -410,6 +412,24 @@ observing the PR during backoff, including checking whether a new head can end t
 Waiting questions and pending thread resolutions share one queue. Work carried over from the
 previous sweep runs before newly discovered work. A failed operation moves behind the other
 queued work.
+
+### When GitHub Inspector gets no answer
+
+Gemini headless reviews run in an empty workspace. The prompt asks for a verdict from the
+supplied diff and context alone. A request to use a tool can end the turn without a message
+when the runner denies permission. Inspector keeps that denial in place and retries an empty
+answer once in a fresh session. Both calls can consume quota. Two empty answers count as one
+failed attempt. The wait starts at one poll interval (normally 90 seconds), doubles up to 15
+minutes, and ends when Inspector observes a new head. A missing checkout or GitHub access
+failure keeps the usual backoff up to six hours.
+
+**Runs** shows the failure, count and next retry time. **Retry now** makes this head due
+on the next Inspector poll. It leaves the review requirement in force. **Settings → GitHub
+Inspector** shows the same failure in the ledger. Each failed attempt writes one line to
+`daemon.log` with the PR key, count, next attempt time and reason. For an empty agy turn,
+the diagnostic includes the stop reason, thought and tool activity, permission denial, prompt
+size in bytes, model and effort. It omits the prompt, reply, tool arguments and raw stderr.
+An explicit quota or account refusal calls for waiting for quota or restoring access.
 
 ### Whether a finding reached GitHub
 

@@ -417,6 +417,15 @@ export interface RateLimits {
   updatedAt: number;
 }
 
+/** What the pull requests merged in the last 7 days cost on average, whenever it was spent. */
+export interface MergedPrCost {
+  /** Null when none merged, or when no charge behind them has a known price. */
+  usd: number | null;
+  merged: number;
+  /** Charges with no known price, which `usd` therefore leaves out. */
+  unpriced: number;
+}
+
 /** Fleet-wide estimated usage cost for the topbar strip. */
 export interface FleetCost {
   /**
@@ -441,6 +450,12 @@ export interface FleetCost {
    * the Inspector being enabled, so this counts on every install.
    */
   prsToday: number;
+  /**
+   * The cost dashboard's cost per merged pull request over the last 7 days, which the per-PR
+   * surfaces show in place of today's average. Absent while the dashboard is switched off, and
+   * null while it is on and the figure is not known yet. Read it with `perPrFigure`.
+   */
+  perMergedPr?: MergedPrCost | null;
   rateLimits: RateLimits | null;
   /** Saved Claude windows, including expired readings. Never treat these as current quota. */
   lastKnownRateLimits?: RateLimits | null;
@@ -1983,6 +1998,8 @@ export interface PromptedCompletionDecision {
   gaps: PromptedCompletionGap[];
   /** Consecutive held decisions in this episode, including this one. */
   heldRound?: number;
+  /** PR at hold time. Null means a known but unavailable PR. Absent before publication. */
+  heldPrUrl?: string | null;
   /**
    * Set only on a `retired` decision whose session had an active Foreman Complete binding when
    * the completed diff was found to hold only review artifacts: the retire stopped Foreman's own
@@ -2022,7 +2039,7 @@ export type PromptedRecoveryDeliveryState =
 /**
  * The daemon-owned current recovery projection for one logical session.
  *
- * Attempts 1 through 3 may deliver one instruction. Attempt 4 is the terminal, visible
+ * A post-PR hold gets one claim with no retry. Before a PR, attempts 1 through 3 may deliver one instruction. Attempt 4 is the terminal, visible
  * escalation and never types. A confirmed non-delivery keeps the same attempt number and
  * marker eligible so the worker may safely retry it; an unknown result remains spent.
  */
@@ -2036,12 +2053,14 @@ export interface PromptedRecoveryState {
   decisionGeneration: number | null;
   decisionOutcome: PromptedCompletionOutcome | null;
   reason: PromptedRecoveryReason;
-  /** Deterministic idempotency key derived from task/key/generation/reason/attempt. */
+  /** A one-shot relay on this PR, outside the pre-publication retry budget. */
+  postPr?: { url: string; fingerprint: string };
+  /** Deterministic idempotency key derived from the recovery identity. */
   marker: string;
   /** 1..3 are delivery attempts; 4 is exhaustion escalation. */
   attempt: number;
   claimedAt: number;
-  /** Server-time boundary for the next attempt or escalation; null once escalated. */
+  /** Server-time boundary for the next attempt or escalation, null for one-shot or terminal claims. */
   nextEligibleAt: number | null;
   lastDelivery: PromptedRecoveryDeliveryState;
   /** Bounded one-line description of what was or may have been delivered. */
@@ -2730,7 +2749,7 @@ export type ManualWorktreeRequestView =
 
 export interface Task {
   /** Null or absent on historical tasks means a Git checkout. */
-  workspaceKind?: "resident-workspace" | null;
+  workspaceKind?: "resident-workspace" | "remediation-workspace" | null;
   id: string;
   /**
    * The work unit this task belongs to, `wu_<ULID>` (`isWorkUnitId`, @shared/work-unit.ts), or
@@ -3704,11 +3723,12 @@ export type InspectorPrState = (typeof INSPECTOR_PR_STATES)[number];
  *
  * `push-fixable` is a failure that is a property of the head itself, so pushing is the
  * remedy and the only one - a diff too large to hold in memory is declined until the
- * author shrinks it. `persistent` is everything else: `gh` refused us, the model could
+ * author shrinks it. `empty-response` is a potentially transient turn with no answer:
+ * it has a shorter ceiling and a changed prompt may help. `persistent` is everything else: `gh` refused us, the model could
  * not answer in time for a diff nobody has meaningfully changed. Pushing buys nothing
  * there, so those are the failures the push-escape is capped on.
  */
-export const INSPECTOR_FAIL_KINDS = ["push-fixable", "persistent"] as const;
+export const INSPECTOR_FAIL_KINDS = ["push-fixable", "persistent", "empty-response"] as const;
 export type InspectorFailKind = (typeof INSPECTOR_FAIL_KINDS)[number];
 
 export const INSPECTOR_SEVERITIES = ["blocker", "major", "minor", "nit"] as const;
@@ -4568,6 +4588,12 @@ export type ServerEvent =
       worktreeCleanupSequence?: number;
       worktreeCleanupAttention?: import("./worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState;
       /**
+       * Open Mission Control system alerts while `system-notifications` is on, bounded by
+       * `MAX_OPEN_SYSTEM_NOTIFICATIONS` (100). Omitted when the preview flag is off or on older
+       * daemons.
+       */
+      systemNotifications?: import("./system-notifications.ts").SystemNotification[];
+      /**
        * The latest committed restore marker, or null when this daemon has restored nothing.
        * Bounded to the same three public scalars as the incremental event. A fresh browser
        * baselines it; a reconnect compares it with the marker seen before the stream gap.
@@ -4607,6 +4633,17 @@ export type ServerEvent =
   | { type: "inbox_reply_summary_remove"; groupKey: string; generation: number; reason?: import("./inbox/automatic-summaries-types.ts").InboxSummaryFallbackReason }
   /** Clear all derived Inbox Reply summaries (e.g. opt-out, flag rollback, or generation reset). */
   | { type: "inbox_reply_summaries_clear"; generation: number }
+  /**
+   * An open Mission Control system alert was raised, updated, or its linked remediation session
+   * changed while `system-notifications` is on. Deliberately absent from `LINE_INPUT_EVENTS`
+   * (the Line folds fleet execution, not daemon health alerts).
+   */
+  | { type: "system_notification_upsert"; notification: import("./system-notifications.ts").SystemNotification }
+  /**
+   * A system alert left the open set (resolved, acknowledged, or `system-notifications` turned
+   * off). Deliberately absent from `LINE_INPUT_EVENTS`.
+   */
+  | { type: "system_notification_remove"; id: string }
   | { type: "task_upsert"; task: Task; source?: "automatic_cleanup_summary" }
   | { type: "task_remove"; id: string }
   /**
@@ -5032,6 +5069,8 @@ export interface TranscriptMessage {
    * so it reads unlabelled; readers that count the operator's own words must skip it.
    */
   originUnresolved?: true;
+  /** A harness-generated continuation summary carried on the user channel. */
+  compactionSummary?: true;
   /**
    * True when the agent recorded this user turn as a message it took into a turn already
    * running (Claude Code's `queued_command` attachment), rather than as a turn of its own.
@@ -5129,8 +5168,8 @@ export type DeliveredTurnOrigin = Exclude<TurnOrigin, "remote">;
  * (Goal, Foreman, workflows, retros, the dashboard's "Yours") applies, so a new operator channel
  * is added here rather than at each reader.
  */
-export function operatorTurn(message: Pick<TranscriptMessage, "role" | "origin" | "originUnresolved">): boolean {
-  return message.role === "user" && operatorOrigin(message.origin) && !message.originUnresolved;
+export function operatorTurn(message: Pick<TranscriptMessage, "role" | "origin" | "originUnresolved" | "compactionSummary">): boolean {
+  return message.role === "user" && operatorOrigin(message.origin) && !message.originUnresolved && !message.compactionSummary;
 }
 
 /**

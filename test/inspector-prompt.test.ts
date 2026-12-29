@@ -315,7 +315,7 @@ test("the GitHub review prompt stays byte-identical with the local subject avail
     standards: { docs: [{ path: "AGENTS.md", realPath: "/repo/AGENTS.md", text: "House rules", truncated: false }], truncated: false },
     prTitle: "Verify published content", prBody: "Check the updated file.",
     diff: "diff --git a/app.ts b/app.ts\n", diffTruncated: false, changedPaths: ["app.ts"], open: [], round: 2,
-  });
+  }, true);
   assert.equal(createHash("sha256").update(prompt).digest("hex"),
     "f0787a359c906bd25b54e7d82ea7fb8fe220dfc4133c68cb7d4e620872537644");
 });
@@ -349,4 +349,11 @@ test("the local policy distinguishes new findings from carried issues outside th
   assert.doesNotMatch(prompt, /GitHub|pull request|\bpush\b/);
   assert.equal(prompted.has(finding.fingerprint), true);
   assert.equal(prompted.has(advisory.at(-1)!.fingerprint), false);
+});
+
+test("GitHub review invites repository reads only with a tool grant", () => {
+  const diffOnly = buildReviewPrompt(input(), false);
+  assert.match(diffOnly, /Do not call tools or read files/);
+  assert.doesNotMatch(diffOnly, /You may read files|only the diff is usually not enough/);
+  assert.match(buildReviewPrompt(input(), true), /You may read files/);
 });

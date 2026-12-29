@@ -5,7 +5,8 @@ import { isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/h
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import type { SystemNotification } from "@shared/system-notifications.ts";
 import type { WorkStreamSnapshot } from "@shared/work-stream.ts";
 import type { WorkStreamManager } from "./work-streams/manager.ts";
 import { getSessionBoundTask } from "./work-streams/store.ts";
@@ -184,6 +185,7 @@ import type {
   WorkflowSummary,
 } from "@shared/workflow.ts";
 import {
+  billedEffort,
   effectiveContextWindow,
   isLongContext,
   modelLabel,
@@ -457,6 +459,7 @@ import type { SettingsRestoredEvent } from "@shared/settings-backups.ts";
 import { refreshScoutPromptTitle } from "./scouts/prompt-journal.ts";
 import { unref } from "./util/timers.ts";
 import { getInspectorConfig } from "./inspector/config.ts";
+import { recoveryPr } from "./foreman/ship-shepherd.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { readStackStanding } from "./stacking/delivery.ts";
 import { stackBrokenReason, type StackStanding } from "@shared/stacking.ts";
@@ -865,6 +868,9 @@ const LINE_INPUT_EVENTS = new Set<ServerEvent["type"]>([
   // `work_stream_upsert` / `work_stream_remove` are DELIBERATELY absent: the Line reads no
   // work stream state, and task/session execution changes already reach the Line through
   // `task_upsert`, `task_remove`, `session_upsert`, and `session_remove`.
+  //
+  // `system_notification_upsert` / `system_notification_remove` are DELIBERATELY absent:
+  // daemon system alerts feed the Attention Inbox, not the fleet execution Line.
   //
   // What WOULD change the answer is a later phase teaching the Line that a session is
   // blocked on an unanswered review comment. That is attention, not a stage figure, and it
@@ -1775,6 +1781,8 @@ export class Registry extends EventEmitter {
   /** Last fleet figures emitted, so an unchanged recompute doesn't wake every browser. */
   private lastFleetCost: FleetCost | null = null;
   private lastFleetCostAt = 0;
+  /** The cost dashboard's 7-day figure. Kept here so that no fleet read has to work it out. */
+  private perMergedPr: FleetCost["perMergedPr"] = undefined;
   private lastFeatureFlags: FeatureFlagsConfig | null = null;
   /**
    * The last `shaping_config` frame, as canonical JSON, or null for a cleared one. Undefined
@@ -1851,6 +1859,11 @@ export class Registry extends EventEmitter {
    */
   private worktreeCleanupSequence = 0;
   private worktreeCleanupAttentionReader: (() => WorktreeCleanupAttentionState) | null = null;
+  /**
+   * Reads open Mission Control system alerts live from `SystemNotificationService`.
+   * The service owns SQLite persistence and flag gating; the registry never holds a second copy.
+   */
+  private systemNotificationsReader: (() => SystemNotification[]) | null = null;
   /** Last Line fold emitted, for the same reason as the two above. */
   private lastLineSummary: LineSummary | null = null;
   private lastLineSummaryAt = 0;
@@ -2155,6 +2168,7 @@ export class Registry extends EventEmitter {
     storageHealth: StorageHealth | null;
     worktreeCleanupSequence: number;
     worktreeCleanupAttention: WorktreeCleanupAttentionState;
+    systemNotifications?: SystemNotification[];
     latestSettingsRestore: SettingsRestoredEvent | null;
   } {
     const featureFlags = getFeatureFlagsConfig();
@@ -2225,6 +2239,7 @@ export class Registry extends EventEmitter {
       storageHealth: this.storageHealth,
       worktreeCleanupSequence: this.worktreeCleanupSequence,
       worktreeCleanupAttention: this.worktreeCleanupAttention(),
+      ...(featureEnabled(SYSTEM_NOTIFICATIONS_FLAG_ID) ? { systemNotifications: this.systemNotificationsNow() } : {}),
       latestSettingsRestore: this.latestSettingsRestore,
     };
   }
@@ -2281,6 +2296,34 @@ export class Registry extends EventEmitter {
   /** Register the live reader of automatic worktree cleanup's attention state. */
   setWorktreeCleanupAttentionReader(read: () => WorktreeCleanupAttentionState): void {
     this.worktreeCleanupAttentionReader = read;
+  }
+
+  /** Register the live reader of open Mission Control system alerts. */
+  setSystemNotificationsReader(read: (() => SystemNotification[]) | null): void {
+    this.systemNotificationsReader = read;
+  }
+
+  /** Open Mission Control system alerts, or empty while `system-notifications` is off. */
+  systemNotificationsNow(): SystemNotification[] {
+    if (!this.systemNotificationsReader || !featureEnabled(SYSTEM_NOTIFICATIONS_FLAG_ID)) {
+      return [];
+    }
+    try {
+      return this.systemNotificationsReader();
+    } catch (error) {
+      console.error("[system-notifications] open alerts could not be read:", error);
+      return [];
+    }
+  }
+
+  /** Broadcast an open or updated system alert to connected SSE clients. */
+  upsertSystemNotification(notification: SystemNotification): void {
+    this.emitEvent({ type: "system_notification_upsert", notification });
+  }
+
+  /** Broadcast removal of a system alert from connected SSE clients. */
+  removeSystemNotification(id: string): void {
+    this.emitEvent({ type: "system_notification_remove", id });
   }
 
   /** What automatic worktree cleanup flagged for the operator: the empty state while its flag is off. */
@@ -8741,6 +8784,7 @@ export class Registry extends EventEmitter {
         cacheRead: model.cacheRead,
         cacheWrite: model.cacheWrite,
         costUsd: model.reportedCostUsd ?? estimated?.costUsd ?? null,
+        effort: billedEffort(model.modelId, { effort: s.meta?.thinkingLevel, model: s.meta?.modelId }),
         agent: s.agent,
         sessionId: s.id,
         conversationId: s.agentSessionId,
@@ -8893,6 +8937,7 @@ export class Registry extends EventEmitter {
       ...figures,
       // Expired at READ, not on a timer: nothing then depends on a tick having fired,
       // and a snapshot served between recomputes is as honest as an emitted one.
+      ...(this.perMergedPr === undefined ? {} : { perMergedPr: this.perMergedPr }),
       rateLimits: unexpiredRateLimits(this.latestRateLimits, now),
       lastKnownRateLimits: this.latestRateLimits,
       rateLimitSources: [...this.latestRateLimitSources.values()]
@@ -8900,6 +8945,13 @@ export class Registry extends EventEmitter {
         .filter((source) => source.windows.length > 0),
       updatedAt,
     };
+  }
+
+  /** Take the cost dashboard's 7-day figure: undefined while it is off, null while it is not known. */
+  setPerMergedPr(figure: FleetCost["perMergedPr"]): void {
+    if (JSON.stringify(figure) === JSON.stringify(this.perMergedPr)) return;
+    this.perMergedPr = figure;
+    this.recomputeFleetCost(Date.now(), false);
   }
 
   /**
@@ -8924,6 +8976,7 @@ export class Registry extends EventEmitter {
       this.lastFleetCost.estimatedBurnPerHour === fleet.estimatedBurnPerHour &&
       this.lastFleetCost.tokensToday === fleet.tokensToday &&
       this.lastFleetCost.prsToday === fleet.prsToday &&
+      JSON.stringify(this.lastFleetCost.perMergedPr) === JSON.stringify(fleet.perMergedPr) &&
       // Compared through the same `JSON.stringify` shortcut `syncSessionsForCost` uses on
       // `SessionCost`, and for the same reason: the roles array is a handful of flat
       // records built in a fixed order by one SQL ORDER BY, so structural equality and
@@ -14577,7 +14630,9 @@ export class Registry extends EventEmitter {
     // only when the worker happened to read the queue first. A matching historical
     // guard must remain spent even for a direct HTTP consumer.
     bootstrapPromptedConsumedGeneration(input.logicalKey, input.expectedIntent.episodeKey);
+    const pr = input.decision?.outcome === "held" ? recoveryPr(session) : null;
     const consumed = dbConsumePromptedGeneration({
+      heldPrUrl: pr?.refusal ? null : pr?.url,
       noteKey: input.logicalKey,
       sessionCwd: session.cwd,
       generation: input.generation,

@@ -394,6 +394,7 @@ function unstartedCause(
 /** A held generation counts once at least one gap relay was delivered, or may have been. */
 function heldGapsRelayed(recovery: PromptedRecoveryState | null, generation: number): boolean {
   return recovery !== null
+    && !recovery.postPr
     && recovery.reason === "held_gaps"
     && recovery.decisionGeneration === generation
     && recovery.lastDelivery !== "confirmed_undelivered";

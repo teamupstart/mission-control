@@ -141,15 +141,8 @@ test("a working session draws no row, and a stale row stops applying once work r
     id: "wait-1", what: "CI checks", wakeSource: "monitor" as const,
     startedAt: COMPLETED, updatedAt: COMPLETED, expectedBy: now + MIN, referenceUrl: null, details: null,
   };
-  const blocker = {
-    id: "blk-1", kind: "dependency" as const, reason: "Waiting on API", waitingOn: "Platform",
-    resumeWhen: "API is live", details: null, referenceUrl: null,
-    startedAt: COMPLETED, updatedAt: COMPLETED, checkedAt: null, reply: null,
-  };
   assert.equal(stallStillAppliesToSession(st, session({ awaiting }), now + MIN - 1), false);
   assert.equal(stallStillAppliesToSession(st, session({ awaiting }), now + MIN), true);
-  assert.equal(stallStillAppliesToSession(st, session({ blocker }), now + MIN), false);
-  assert.equal(stallStillAppliesToSession(st, session({ blocker: null }), now + MIN), true);
 });
 
 test("the fingerprint is stable across the episode and changes with it", () => {

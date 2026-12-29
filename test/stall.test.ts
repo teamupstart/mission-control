@@ -799,7 +799,7 @@ test("stallStillAppliesToSession shares detectStall's clearing rules across ever
   assert.equal(stallStillAppliesToSession(silent, { ...workingBase, state: "idle" }), false);
   assert.equal(stallStillAppliesToSession(silent, { ...workingBase, lastActivity: 101 }), false);
 
-  // Idle stalls clear on working, starting, active declared wait, blocker, or activity past `since`.
+  // Idle stalls clear on working, starting, active declared wait, or activity past `since`.
   const taskIdle = mkSession({ state: "idle", lastActivity: 100, firstSeen: 100, task: mkTask({ id: "t1" }) });
   const unfinished = one(taskIdle, 100 + TH.unfinishedMs)!;
   assert.equal(unfinished.kind, "unfinished-work");
@@ -811,21 +811,12 @@ test("stallStillAppliesToSession shares detectStall's clearing rules across ever
     id: "wait-1", what: "CI checks", wakeSource: "monitor" as const,
     startedAt: 100, updatedAt: 100, expectedBy: 500, referenceUrl: null, details: null,
   };
-  const blocker = {
-    id: "blk-1", kind: "dependency" as const, reason: "Needs #1402", waitingOn: "Platform",
-    resumeWhen: "#1402 merges", details: null, referenceUrl: null,
-    startedAt: 100, updatedAt: 100, checkedAt: null, reply: null,
-  };
   assert.equal(stallStillAppliesToSession(unfinished, { ...taskIdle, awaiting }, 499), false);
   assert.equal(stallStillAppliesToSession(unfinished, { ...taskIdle, awaiting }, 500), true);
-  assert.equal(stallStillAppliesToSession(unfinished, { ...taskIdle, blocker }, 500), false);
-  assert.equal(stallStillAppliesToSession(unfinished, { ...taskIdle, blocker: null }, 500), true);
   const parked = one(mkSession({ state: "idle", lastActivity: 100, firstSeen: 100 }), 100 + TH.unfinishedMs, TH, [mkRun()])!;
   assert.equal(parked.kind, "workflow-parked");
   assert.equal(stallStillAppliesToSession(parked, { ...taskIdle, awaiting }, 499), false);
   assert.equal(stallStillAppliesToSession(parked, { ...taskIdle, awaiting }, 500), true);
-  assert.equal(stallStillAppliesToSession(parked, { ...taskIdle, blocker }, 500), false);
-  assert.equal(stallStillAppliesToSession(parked, { ...taskIdle, blocker: null }, 500), true);
 });
 
 test("a parked run hands its own stall to workflow attention without hiding another run", () => {

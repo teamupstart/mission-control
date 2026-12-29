@@ -625,7 +625,7 @@ export function stallStillAppliesToSession(stall: Stall, session: Session, now =
     case "unfinished-work":
     case "workflow-parked":
       if (session.state === "working" || session.state === "starting") return false;
-      if (hasBlocker(session) || isAwaiting(session, now)) return false;
+      if (isAwaiting(session, now)) return false;
       if (stall.since !== undefined && activity > stall.since) return false;
       return true;
     case "workflow-unstarted": {
@@ -633,7 +633,7 @@ export function stallStillAppliesToSession(stall: Stall, session: Session, now =
       // `lastActivity` past the completion without the session doing anything. A new turn, or a
       // newer completed generation than the one the row names, is what withdraws it.
       if (session.state !== "idle") return false;
-      if (hasBlocker(session) || isAwaiting(session, now)) return false;
+      if (isAwaiting(session, now)) return false;
       const facts = stall.facts?.kind === "workflow-unstarted" ? stall.facts : null;
       const cycle = session.workCycle;
       if (!cycle || cycle.active) return false;

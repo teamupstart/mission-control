@@ -118,6 +118,12 @@ export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-
  */
 export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" as const;
 export const WORKTREE_CLEANUP_RECOVERY_FLAG_ID = "worktree-cleanup-recovery" as const;
+/**
+ * The one owner of the Worktree evidence cleanup flag's id. While it is off, removing a disposable
+ * Git checkout moves every ignored file to `worktree-ignored-evidence`. See
+ * `docs/worktrees-and-checks.md#ignored-files-in-disposable-git-checkouts`.
+ */
+export const WORKTREE_EVIDENCE_CLEANUP_FLAG_ID = "worktree-evidence-cleanup" as const;
 
 /**
  * The one owner of the title-bar Inbox flag's id. Default-on: an install that never chose gets
@@ -487,7 +493,7 @@ export const FEATURE_FLAGS = [
   {
     id: LEFTOVER_CHECKOUTS_FLAG_ID,
     label: "Leftover checkouts",
-    description: "Review and remove worktree folders, orphaned checkouts and dead Git registrations nothing cleans up.",
+    description: "Review and remove unowned worktree folders, orphans and dead Git registrations.",
     stage: "default-on",
     sessionSetting: "Lets the operator remove ownerless worktree leftovers after a preview.",
     keywords: ["worktrees", "leftover", "orphaned", "cleanup", "prune", "storage"],
@@ -495,7 +501,7 @@ export const FEATURE_FLAGS = [
   {
     id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
     label: "Automatic worktree cleanup",
-    description: "Clean up finished tasks' checkouts, idle pool leases, check residue and leftover folders in the background, holding removed leftovers for a few days.",
+    description: "Clean up finished checkouts, idle leases, check residue and leftovers in the background, holding them for a few days.",
     stage: "default-on",
     sessionSetting: "Removes or returns checkouts in the background once every safety proof passes.",
     keywords: ["worktrees", "cleanup", "sweep", "retention", "leftover", "pool", "storage", "disk"],
@@ -503,10 +509,18 @@ export const FEATURE_FLAGS = [
   {
     id: WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
     label: "Worktree cleanup recovery",
-    description: "Save or delete completed tasks’ checkouts from Inbox. Dismiss cases for a set time and reopen them in Worktrees.",
+    description: "Save or delete completed checkouts from Inbox, dismiss cases, and reopen them in Worktrees.",
     stage: "preview",
     sessionSetting: "Requires automatic worktree cleanup. Delete can cover every selected or listed checkout that is verified.",
     keywords: ["worktrees", "cleanup", "dismiss", "recovery", "inbox"],
+  },
+  {
+    id: WORKTREE_EVIDENCE_CLEANUP_FLAG_ID,
+    label: "Worktree evidence cleanup",
+    description: "Clean up removed worktrees' ignored files.",
+    stage: "preview",
+    sessionSetting: "Only the operator can turn on deleting ignored files from removed worktrees.",
+    keywords: ["storage", "everything else", "worktree", "ignored", "evidence", "cleanup", "node_modules"],
   },
   {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,

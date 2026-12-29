@@ -213,6 +213,10 @@ Persisted ID tuples are append-only. Never rename, reorder, or reuse values. Thi
   day deleted before it is sealed is lost from the summary. A trigger that marks a ledger row must
   name its index: without one, storing a charge took twenty times as long. See
   [Cost summaries](../database-and-migrations.md#cost-summaries)
+- Exported judges (`USAGE_JUDGES` in `src/shared/usage-judge.ts`) - a label value downstream, so
+  never rename one. A new built-in Persona needs its id in `BUILTIN_JUDGE_IDS`, or its spend is
+  exported as `custom`; `test/builtin-personas.test.ts` holds the two together. Never export an
+  operator's own judge by name or id
 - Usage ledger writer names (`usage_ledger.writer`: `otel`, `driver`, `rollout`, `report`,
   `conductor`) -
   which ingest produced a row, and the only thing that tells Claude's two session writers apart,
@@ -1047,7 +1051,11 @@ A SessionAction is a durable side effect, not an evaluator:
 - When Pull Request leads only to End, including with Inspector, the first full
   `pull_request_adoption_verified` receipt for that delivery and PR pins publication.
   A later head does not replace the published commit or inherit the earlier review.
-  Save the latest observed push separately as `unreviewedHeadOid`. Older ungated receipts
+  A final `inspector_only` opening can differ when the reviewed commit is in its Git history.
+  For a private snapshot, require a commit with the reviewed tree and captured HEAD as its
+  sole parent. Pin `openingChanges` on that receipt, the action expectation and Inspector
+  provenance. Keep the reviewed tree separate from the opening tree and carry the disclosure
+  through repairs. Save the latest observed push separately as `unreviewedHeadOid`. Older ungated receipts
   can leave the head unknown. A historical gated receipt with only a base SHA cannot establish
   the opening. Require the reviewed tree or proof of its original publication in that case.
   Inspector verifies the current head and base independently. The base tip may advance on

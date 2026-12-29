@@ -1184,15 +1184,37 @@ tests can change the head before discovery, during verification or while Inspect
 These pushes do not need a failed check or an Inspector finding to explain them.
 
 Mission Control saves the PR and opening commit for this delivery. Late discovery checks GitHub
-branch history and the original commit's tree. A different repository, another PR or a proven
-mismatch with the reviewed content cannot satisfy that publication. Missing proof leaves the
-action waiting. The intended base branch must still match. Advancing the tip of that branch
-does not invalidate the verified opening.
+branch history and the original commit's tree. The repository, PR and intended base branch
+must match. Advancing the tip of that branch does not invalidate the verified opening.
+
+For a final action with `inspector_only`, the opening push can already include changes after
+review. For example, a session can commit the reviewed files, merge main, resolve conflicts
+and add a test before pushing. If the opening commit differs, Mission Control checks its Git
+history in the issued checkout. It must contain the reviewed commit, even if the files match.
+An abbreviated ID from an older review must resolve to exactly one commit in that checkout.
+For work reviewed before commit, the session's commit must have the exact reviewed files
+and the same parent as the private review snapshot. Unrelated history and a combined commit
+that never contained the reviewed snapshot fail this check.
+
+This proves the reviewed work appeared in history. Later commits can change or even undo
+it. Those changes remain unreviewed by Personas. GitHub Inspector reviews the current PR
+and unresolved findings still block completion.
 
 **Runs** shows the opening commit and the latest observed push on the Pull Request action.
-The Inspector details show the range as it advances during review. The publishing session is
-asked to put the same review boundary in the PR note, update the latest commit after a push
-and verify the note on GitHub. For example, “Changes after `abc123456789` through `def123456789`
+When the opening already contains unreviewed changes, the notice names the last reviewed
+commit and the opening push separately. When Git can replay the latest merge of main
+on the branch since review, the notice counts files changed automatically by main and
+files requiring conflict resolution separately. The merged commit must be on main's
+first-parent history. A side branch merged separately into both branches does not count
+as a merge of main. If GitHub's main tip is newer than the last
+fetch, Mission Control checks the merge parent against the last fetched `origin/main`, or
+the local `main` branch if there is no tracking ref. It replays the original merge parents,
+so later changes on main do not affect either count. This analysis only describes the
+merge and never decides whether to accept the push. The opening notice remains visible even when
+a later push restores the reviewed files before Mission Control discovers the PR.
+The Inspector details retain the opening notice as review advances. The publishing session
+reads the requirements with the PR URL, puts the same review boundary in the PR note,
+updates the latest commit after a push and verifies the note on GitHub. For example, “Changes after `abc123456789` through `def123456789`
 are unreviewed by Personas.” That distinction remains visible after Inspector clears the PR.
 
 | What follows Pull Request | How later pushes affect the run |
@@ -4042,14 +4064,12 @@ Inspector key. If casing left a run waiting for PR adoption, the next Inspector 
 **Check again** can resume it through the ordinary repository and exact-head checks.
 
 Gate entry records the local committed HEAD, then waits for a normal GitHub Inspector sweep observed
-after entry. It does not start a second GitHub poller. The observed PR must still be open, its
-remote head must equal that captured HEAD, and its complete Git tree must match the submission's
-publication tree. Required changes need commit, push, and a fresh full submission. Local report
-artifacts can remain uncommitted under the publication policy below. A pre-pin mismatch waits for
-GitHub Inspector to observe the captured committed head; a
-push after pinning requires a fresh full submission. A stale ledger timestamp or reviewed head
-alone, including one loaded after a daemon restart, cannot satisfy the gate; the next normal
-GitHub Inspector observation must first prove which head is current.
+after entry. It does not start a second GitHub poller. The observed PR must still be open.
+With `inspector_only`, [verified publication](#repairs-pushed-after-review) lets Inspector
+follow changes beyond the reviewed commit, including changes in the opening push.
+The `restart_workflow` policy still requires a fresh submission for changed content.
+A stale ledger timestamp or reviewed head alone, including one loaded after a daemon
+restart, cannot satisfy the gate. GitHub Inspector must establish which head is current.
 
 ### Publication content and local artifacts
 
@@ -4079,9 +4099,9 @@ The same view shows how many local artifacts were retained outside Git.
 
 The PR action compares the accepted publication tree with the complete published commit tree.
 Inspector also compares the complete tree when deciding completion. A shipping-only continuation
-must still match its parent's accepted publication tree; recapturing a packaging result does not
-review newly added or omitted code. This check also runs for continuations captured before
-publication proofs existed. For a legacy capture without publication proof, Inspector compares
+retains its parent's accepted publication tree even when [Inspector follows additional
+changes](#repairs-pushed-after-review). Recapturing a packaging result cannot grant Persona
+review to new code. For a legacy capture without publication proof, Inspector compares
 its full content tree instead. A missing accepted or captured tree requires a fresh full
 review before completion. Neither comparison filters the PR tree,
 so missing deliverables and unexpected committed content remain visible. Check nodes verify that

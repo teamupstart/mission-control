@@ -38,6 +38,21 @@ test("removes a whole tree and proves nothing is left", async (t) => {
   assert.equal(existsSync(path), false);
 });
 
+test("oneFileSystem has the platform's rm refuse other volumes, and only when asked", async (t) => {
+  const root = scratch(t);
+  const args = join(root, "args");
+  const recording = join(root, "recording-rm");
+  writeFileSync(recording, `#!/bin/sh\necho "$@" >> ${JSON.stringify(args)}\nexec /bin/rm "$@"\n`, { mode: 0o755 });
+  const path = tree(root);
+  await removeTree(path, { executable: recording, oneFileSystem: true });
+  assert.equal(existsSync(path), false, "the platform's rm accepts the flag");
+  tree(root);
+  await removeTree(path, { executable: recording });
+  assert.deepEqual(readFileSync(args, "utf8").trim().split("\n"), [
+    `-rf ${process.platform === "darwin" ? "-x" : "--one-file-system"} -- ${path}`, `-rf -- ${path}`,
+  ]);
+});
+
 test("never follows a symbolic link, at the path or inside the tree", async (t) => {
   const root = scratch(t);
   const outside = join(root, "outside");

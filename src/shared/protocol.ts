@@ -7596,6 +7596,12 @@ export const SessionActionSnapshotSchema = z.object({
  */
 const CommitOidSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
 
+export const OpeningChangesSchema = z.object({
+  reviewedCommitOid: CommitOidSchema,
+  openingTreeOid: CommitOidSchema,
+  mainMerge: z.object({ changedFiles: z.int().nonnegative(), conflicts: z.int().nonnegative() }).optional(),
+});
+
 /**
  * What an adapter may require of a continuation capture, as a CLOSED discriminated union.
  *
@@ -7623,6 +7629,7 @@ export const SessionActionContinuationExpectationSchema = z.discriminatedUnion("
     acceptedContentTreeOid: CommitOidSchema.nullable().optional().default(null),
     mergedContentTreeOid: CommitOidSchema.nullable().optional(),
     verifiedBaseSha: CommitOidSchema.nullable().optional(),
+    openingChanges: OpeningChangesSchema.optional(),
     unreviewedHeadOid: CommitOidSchema.optional(),
     observedAt: z.number().int(),
   }),
@@ -9038,6 +9045,7 @@ export const WorkflowInspectorGateStateSchema = z.object({
     reviewedHeadSha: z.string().min(1).max(100).nullable(),
     reviewedTreeOid: z.string().min(1).max(100),
     initialPushHeadSha: z.string().min(1).max(100),
+    openingChanges: OpeningChangesSchema.optional(),
     publishedTreeOid: z.string().min(1).max(100),
     verifiedHeadSha: z.string().min(1).max(100),
     verifiedBaseRef: z.string().min(1).max(500).nullable(),

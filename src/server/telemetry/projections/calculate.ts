@@ -294,7 +294,8 @@ export function calculateAnalytics(state: AnalyticalState, now: number, quality:
       add([target], "model_observations");
       if (!["unknown", "unsupported"].includes(text(fact, key))) add([target], "known_model");
     }
-    for (const key of ["author_effort", "reviewer_effort", "effort"]) if (key in fact.values) {
+    // Usage names an effort too, but these counts cover observations of what a session or review ran.
+    if (fact.kind !== "usage.recorded") for (const key of ["author_effort", "reviewer_effort", "effort"]) if (key in fact.values) {
       add([target], "effort_observations");
       if (!["unknown", "unsupported"].includes(text(fact, key))) add([target], "known_effort");
     }
@@ -307,7 +308,8 @@ export function calculateAnalytics(state: AnalyticalState, now: number, quality:
       if (between(fact, cohortStart, cohortEnd)) add([get("usage")], "unattributed");
       continue;
     }
-    const targets = [get("usage"), get("usage", "work_role", text(fact, "usage_origin")), get("usage", "cost_basis", text(fact, "cost_basis"))];
+    const targets = [get("usage"), get("usage", "work_role", text(fact, "usage_origin")), get("usage", "cost_basis", text(fact, "cost_basis")),
+      get("usage", "effort", text(fact, "effort"))];
     add(targets, "attributed");
     for (const field of ["input", "output", "reasoning_output", "cache_read", "cache_write"]) add(targets, field, number(fact, field));
     add(targets, fact.values.cost_basis === "unpriced" ? "unpriced" : "priced");

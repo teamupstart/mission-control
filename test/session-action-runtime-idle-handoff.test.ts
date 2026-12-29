@@ -11,6 +11,7 @@ import { mkTask } from "./helpers/session-fixture.ts";
 import {
   home,
   TaskManager,
+  WorkflowStore,
   processPromptedWrapup,
   sessionMessages,
   LocalArtifactChangedError,
@@ -925,6 +926,428 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
       assert.equal(h.store.listEvents(strandedId).filter(e => e.kind === "workflow_run_superseded_by_completed_pr").length, 1);
       await waitFor(() => h.registry.getTask(taskId)?.status === "done", "merged task did not settle once unheld");
     });
+  } finally {
+    await h.stop();
+  }
+});
+
+for (const [index, scenario] of (["unchanged", "changed checkout", "same-tree head race", "failing CI"] as const).entries()) {
+  test(`publicationComparison on a non-latched taskless session: ${scenario}`, async t => {
+    const { getInspectorConfig, setInspectorConfig } = await import("../src/server/inspector/config.ts");
+    const { enabled, mode, repoAllowlist } = getInspectorConfig();
+    setInspectorConfig({ enabled: true, mode: "live", repoAllowlist: ["/repo"] });
+    t.after(() => setInspectorConfig({ enabled, mode, repoAllowlist }));
+    const number = 2050 + index;
+    const h: Harness = await harness(`non-latched-pub-comparison-${scenario.replaceAll(" ", "-")}`, {
+      pullRequest: true,
+      inspector: true,
+      probeEvidence: true,
+      trackCiFailures: () => true,
+      evidenceReadinessPolicy: "criterion_mapped_v1",
+    });
+    try {
+      h.head.sha = "published";
+      const runId = await runToAction(h, true, "intent:1:1");
+      await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "delivered"), "no publication");
+      const publication = h.store.listDeliveries(runId).find(d => d.state === "delivered")!;
+      h.reportPrompt(publication.payload);
+      h.runActionTurn();
+      const url = `https://github.com/owner/repo/pull/${number}`;
+      const observe = (checks: "pending" | "passing" | "failing") => {
+        const episode = h.registry.recordedWorkEpisodeForSession(h.sessionId)!;
+        h.registry.reconcilePrs(new Map([[h.sessionId, {
+          url,
+          number,
+          state: "open",
+          branch: "feature",
+          checks,
+          episodeId: episode.episodeId,
+          agentSessionId: episode.agentSessionId,
+          createdAt: episode.startedAt,
+          mergedAt: null,
+          headSha: h.full("published"),
+          worktreeHeadSha: h.full("published"),
+        }]]), new Set());
+      };
+      h.adoptPr({ key: `owner/repo#${number}`, url, number });
+      await h.manager.sweepSessionActions(SETTLED());
+      await waitFor(() => h.store.listEvents(runId).some(e => e.kind === "inspector_gate_entered"), "no gate");
+      await observeCleanInspectorReview(h, number, h.full("published"), Date.now());
+      await waitFor(() => h.store.getRun(runId)?.status === "completed", "no clean review");
+      const submissions = h.store.listSubmissions(runId).map(s => s.id);
+      const bindingId = h.store.getRun(runId)!.bindingId;
+
+      const claimNow = async () => {
+        const cycle = h.registry.getSession(h.sessionId)!.workCycle!;
+        const intent = resolvedSessionIntent(h.registry.getGoal(h.sessionId))!;
+        const heldAt = performance.now();
+        const clock = t.mock.method(performance, "now", () => heldAt);
+        try {
+          return await h.manager.claimCompletion(h.sessionId, promptedCompletionClaim({
+            noteKey: cycle.logicalKey,
+            workCycle: { logicalKey: cycle.logicalKey, generation: cycle.generation },
+            intent,
+            headSha: h.head.sha,
+            transcriptAnchor: cycle.generation * 100,
+            summary: `Follow-up turn for ${scenario}.`,
+          }));
+        } finally {
+          clock.mock.restore();
+        }
+      };
+
+      // Pending CI turn on an unchanged checkout renews the publication handoff without starting a new run.
+      h.runActionTurn();
+      observe(scenario === "failing CI" ? "failing" : "pending");
+      if (scenario === "failing CI") {
+        // Failing CI does not renew the handoff: a subsequent repair turn earns a fresh review.
+        const first = await claimNow();
+        assert.deepEqual(first, { claimed: true, runId, submissionId: null, state: "already_claimed" });
+        const receipt = h.store.listEvents(runId).filter(e => e.kind === "workflow_completion_claimed").at(-1)!;
+        assert.equal(Object.hasOwn(receipt.payload as object, "pendingCi"), false, "failing CI must not renew pendingCi");
+        h.head.sha = "ci-fix";
+        h.contentTree.oid = h.full("ci-fix-tree");
+        h.runActionTurn();
+        observe("passing");
+        const second = await claimNow();
+        assert.equal(second.claimed, true);
+        assert.equal(second.state, "started");
+        assert.notEqual(second.runId, runId);
+        await waitFor(() => h.store.latestSubmission(second.runId)?.status === "waiting_for_evidence_readiness",
+          "failing CI repair must require fresh evidence");
+        return;
+      }
+
+      const pendingClaim = await claimNow();
+      assert.deepEqual(pendingClaim, { claimed: true, runId, submissionId: null, state: "already_claimed" });
+      const pendingReceipt = h.store.listEvents(runId).filter(e => e.kind === "workflow_completion_claimed").at(-1)!;
+      assert.equal(Object.hasOwn(pendingReceipt.payload as object, "pendingCi"), true);
+
+      if (scenario === "changed checkout") h.contentTree.oid = h.full("edited");
+      if (scenario === "same-tree head race") {
+        h.captureHead.sha = h.head.sha;
+        h.head.sha = "published-other";
+      }
+      h.runActionTurn();
+      observe("passing");
+      const passingClaim = await claimNow();
+      if (scenario === "unchanged") {
+        assert.deepEqual(passingClaim, { claimed: true, runId, submissionId: null, state: "already_claimed" });
+        assert.equal(h.store.latestRunForBinding(bindingId)?.id, runId);
+        assert.deepEqual(h.store.listSubmissions(runId).map(s => s.id), submissions);
+        return;
+      }
+      assert.equal(passingClaim.claimed, true);
+      assert.equal(passingClaim.state, "started");
+      assert.notEqual(passingClaim.runId, runId, `${scenario} must start a fresh review`);
+      await waitFor(() => h.store.latestSubmission(passingClaim.runId)?.status === "waiting_for_evidence_readiness",
+        `${scenario} must require fresh evidence`);
+    } finally {
+      await h.stop();
+    }
+  });
+}
+
+test("recoverMergedDuplicate fallback boundaries: CI-window bounds, merge-offset bounds, invalid CI histories, and late decision", async t => {
+  const { getInspectorConfig, setInspectorConfig } = await import("../src/server/inspector/config.ts");
+  const { enabled, mode, repoAllowlist } = getInspectorConfig();
+  setInspectorConfig({ enabled: true, mode: "live", repoAllowlist: ["/repo"] });
+  t.after(() => setInspectorConfig({ enabled, mode, repoAllowlist }));
+
+  const { mergedCiWitness } = await import("../src/server/inspector/github.ts");
+  const { reobserveInspectorPr } = await import("../src/server/inspector/worker.ts");
+  const number = 2070;
+  const githubRecordPath = join(home, "recover-duplicate-boundaries-pr.json");
+  const fakeGh = join(home, "recover-duplicate-boundaries-gh");
+  const previousGh = process.env.MISSION_GH_BIN;
+  writeFileSync(fakeGh, `#!${process.execPath}
+if (!process.argv.includes("graphql") || !process.argv.includes("number=${number}")) process.exit(2);
+const pullRequest = JSON.parse(require("node:fs").readFileSync(${JSON.stringify(githubRecordPath)}, "utf8"));
+process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
+`);
+  chmodSync(fakeGh, 0o755);
+  process.env.MISSION_GH_BIN = fakeGh;
+  t.after(() => {
+    if (previousGh === undefined) delete process.env.MISSION_GH_BIN;
+    else process.env.MISSION_GH_BIN = previousGh;
+  });
+
+  let afterProbe: (() => void) | undefined;
+  const h: Harness = await harness("recover-duplicate-boundaries", {
+    pullRequest: true,
+    inspector: true,
+    probeEvidence: true,
+    afterEvidenceProbe: () => afterProbe?.(),
+    reobservePullRequest: prKey => reobserveInspectorPr(h.registry, prKey),
+    trackCiFailures: () => true,
+    evidenceReadinessPolicy: "off",
+  });
+  try {
+    const taskId = `task-${h.sessionId}`;
+    h.registry.upsertTask(mkTask({
+      id: taskId,
+      kind: "bugfix",
+      status: "running",
+      sessionId: h.sessionId,
+      branch: "feature",
+      worktreePath: "/repo",
+      dispatchedAt: Date.now(),
+      workflowId: h.store.getWorkflowVersionById(h.versionId)!.workflowId,
+    }));
+    h.registry.bindTaskToWorkEpisode(taskId, h.sessionId);
+
+    h.head.sha = "published";
+    const head = h.full(h.head.sha);
+    h.commitTrees.set(head, h.contentTree.oid);
+
+    const runId = await runToAction(h, true, "intent:1:1");
+    await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "delivered"), "no publication");
+    const publication = h.store.listDeliveries(runId).find(d => d.state === "delivered")!;
+    h.reportPrompt(publication.payload);
+    h.runActionTurn();
+
+    const key = `owner/repo#${number}`;
+    const url = `https://github.com/owner/repo/pull/${number}`;
+    const observe = (checks: "pending" | "passing", merged = false) => {
+      const episode = h.registry.recordedWorkEpisodeForSession(h.sessionId)!;
+      h.registry.reconcilePrs(new Map([[h.sessionId, {
+        url,
+        number,
+        state: merged ? "merged" : "open",
+        branch: "feature",
+        checks,
+        episodeId: episode.episodeId,
+        agentSessionId: episode.agentSessionId,
+        createdAt: episode.startedAt,
+        mergedAt: merged ? Date.now() : null,
+        headSha: head,
+        worktreeHeadSha: head,
+      }]]), new Set());
+    };
+    observe("pending");
+    h.adoptPr({ key, url, number });
+    await h.manager.sweepSessionActions(SETTLED());
+    await waitFor(() => h.store.listEvents(runId).some(e => e.kind === "inspector_gate_entered"), "no gate");
+    await observeCleanInspectorReview(h, number, head, Date.now());
+    await waitFor(() => h.store.getRun(runId)?.status === "completed", "initial run did not complete");
+
+    const { client, cfg } = configurePublicationForeman(t, h);
+    await h.restartDaemon();
+
+    // Bypass the completed-PR latch and auto-supersede so this test exercises the legacy
+    // recoverMergedDuplicate fallback path end to end.
+    const disableLatch = t.mock.method(WorkflowStore.prototype, "completedPullRequestRun", () => null);
+    const disableSupersede = t.mock.method(WorkflowStore.prototype, "completedPullRequestSupersededBy", () => null);
+    const disableWorkerLatch = t.mock.method(client, "workflowRuns", async () => []);
+    try {
+      // Turn 1 (pending CI): renews the publication handoff on Run 1.
+      const ciStarted = Date.now() - 100;
+      h.runActionTurn();
+      observe("pending");
+      {
+        const heldAt = performance.now();
+        const clock = t.mock.method(performance, "now", () => heldAt);
+        try {
+          const s = h.registry.getSession(h.sessionId)!;
+          assert.equal(await processPromptedWrapup(client, cfg, s, [s], h.registry.getQueue(h.sessionId), new Set()), true);
+        } finally {
+          clock.mock.restore();
+        }
+      }
+      const handoff = h.store.listEvents(runId).findLast(event => event.kind === "workflow_completion_claimed");
+      assert.ok(handoff);
+
+      // Turn 2 (passing CI, reproducing legacy missed publication lookup): starts a duplicate run.
+      await new Promise<void>(resolve => setTimeout(resolve, 10));
+      h.runActionTurn();
+      observe("passing");
+      {
+        const missing = t.mock.method(WorkflowStore.prototype, "acceptedPublication", () => null);
+        try {
+          const s = h.registry.getSession(h.sessionId)!;
+          assert.equal(await processPromptedWrapup(client, cfg, s, [s], h.registry.getQueue(h.sessionId), new Set()), true);
+        } finally {
+          missing.mock.restore();
+        }
+      }
+
+      const bindingId = h.store.getRun(runId)!.bindingId;
+      const latest = h.store.latestRunForBinding(bindingId)!;
+      assert.notEqual(latest.id, runId, "duplicate run started");
+      assert.ok(handoff.timestamp < latest.startedAt);
+      await waitFor(() => h.store.listDeliveries(latest.id).some(d => d.kind === "session_action" && d.state === "delivered"), "duplicate PR action");
+      const dupPacket = h.store.listDeliveries(latest.id).find(d => d.kind === "session_action")!;
+      h.reportPrompt(dupPacket.payload);
+      h.runActionTurn();
+
+      const { updateInspectorPr } = await import("../src/server/db.ts");
+      const mergeTime = Date.now();
+      observe("passing", true);
+      updateInspectorPr(key, { state: "closed", observedState: "MERGED", observedAt: mergeTime, mergedAt: mergeTime }, mergeTime);
+      h.registry.inspectionUpdated(key, head, "MERGED", mergeTime);
+      h.runActionTurn();
+      await h.manager.sweepSessionActions(SETTLED());
+      await waitFor(() => h.store.getRun(latest.id)?.currentPhase === "inspector_pr_closed", "duplicate held after merge");
+
+      const tasks = new TaskManager(h.registry, {
+        mergedPublicationCoversCheckout: async () => true,
+      });
+      t.after(() => tasks.stop());
+      h.reportIdle();
+      assert.equal(h.registry.getTask(taskId)?.status, "running");
+
+      const recheck = async (requestId: string) => {
+        assert.equal(h.manager.recheckInspector(latest.id, requestId).ok, true);
+        await h.settle();
+      };
+      const baseCheck = {
+        __typename: "CheckRun",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        startedAt: new Date(ciStarted).toISOString(),
+        completedAt: new Date(latest.startedAt - 1).toISOString(),
+      };
+      const makeRecord = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+        state: "MERGED",
+        headRefName: "feature",
+        headRefOid: head,
+        mergedAt: new Date(latest.startedAt + 1000).toISOString(),
+        isDraft: false,
+        reviewDecision: "APPROVED",
+        reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+        commits: {
+          nodes: [{
+            commit: {
+              oid: head,
+              statusCheckRollup: {
+                state: "SUCCESS",
+                contexts: { pageInfo: { hasNextPage: false }, nodes: [baseCheck] },
+              },
+            },
+          }],
+        },
+        ...overrides,
+      });
+      const ciHistory = (nodes: Array<Record<string, unknown>>, rollupState = "SUCCESS", hasNextPage = false, commitOid = head): Record<string, unknown> =>
+        makeRecord({
+          commits: {
+            nodes: [{
+              commit: {
+                oid: commitOid,
+                statusCheckRollup: {
+                  state: rollupState,
+                  contexts: { pageInfo: { hasNextPage }, nodes },
+                },
+              },
+            }],
+          },
+        });
+      const assertHeld = (label: string) => {
+        const held = h.store.getRun(latest.id);
+        assert.equal(held?.status, "blocked", `${label}: stays blocked`);
+        assert.equal(held?.currentPhase, "inspector_pr_closed", `${label}: stays inspector_pr_closed`);
+        assert.equal(h.registry.getTask(taskId)?.status, "running", `${label}: task stays running`);
+        assert.equal(h.store.listEvents(latest.id).some(e => e.kind === "duplicate_publication_recovered"), false);
+      };
+
+      await t.test("holds when green CI belongs to another commit", async () => {
+        writeFileSync(githubRecordPath, JSON.stringify(ciHistory([baseCheck], "SUCCESS", false, h.full("other-commit"))));
+        await recheck("wrong-commit");
+        assertHeld("wrong commit");
+      });
+
+      await t.test("holds with FAILURE rollup, paginated/NEUTRAL/SKIPPED/IN_PROGRESS/neutral-after-success CI histories", async () => {
+        const earlier = { ...baseCheck, completedAt: new Date(latest.startedAt - 2).toISOString() };
+        const cases: Array<[string, Record<string, unknown>]> = [
+          ["failure-rollup", ciHistory([baseCheck], "FAILURE")],
+          ["paginated", ciHistory([baseCheck], "SUCCESS", true)],
+          ["neutral", ciHistory([{ ...baseCheck, conclusion: "NEUTRAL" }])],
+          ["skipped", ciHistory([{ ...baseCheck, conclusion: "SKIPPED" }])],
+          ["in-progress", ciHistory([{ ...earlier, status: "IN_PROGRESS" }, baseCheck])],
+          ["neutral-after-success", ciHistory([earlier, { ...baseCheck, conclusion: "NEUTRAL" }])],
+        ];
+        for (const [label, record] of cases) {
+          writeFileSync(githubRecordPath, JSON.stringify(record));
+          await recheck(`invalid-ci-${label}`);
+          assertHeld(label);
+        }
+      });
+
+      await t.test("holds when successful CI starts 1 ms after handoff or finishes 1 ms after duplicate claim", async () => {
+        for (const [label, timing] of [
+          ["starts-after-handoff", { startedAt: new Date(handoff.timestamp + 1).toISOString() }],
+          ["finishes-after-claim", { completedAt: new Date(latest.startedAt + 1).toISOString() }],
+        ] as const) {
+          const history = ciHistory([{ ...baseCheck, ...timing }]);
+          assert.ok(mergedCiWitness(history), "GitHub supplied a valid green witness");
+          writeFileSync(githubRecordPath, JSON.stringify(history));
+          await recheck(label);
+          assertHeld(label);
+        }
+      });
+
+      await t.test("holds when a late human decision lands in the transcript during the recovery probe", async () => {
+        const transcriptPath = join(home, "late-recovery-decision.jsonl");
+        writeFileSync(transcriptPath, "");
+        h.reportIdle(transcriptPath);
+        writeFileSync(githubRecordPath, JSON.stringify(makeRecord()));
+        let appended = false;
+        afterProbe = () => {
+          afterProbe = undefined;
+          appendFileSync(transcriptPath, JSON.stringify({
+            type: "user",
+            uuid: "late-human-instruction",
+            timestamp: new Date().toISOString(),
+            message: { role: "user", content: "Wait for my audit before closing." },
+          }) + "\n");
+          appended = true;
+        };
+        await recheck("late-human-decision");
+        assert.equal(appended, true, "transcript changed while the recovery probe was outstanding");
+        assertHeld("late human decision");
+        // Restore clean transcript before testing the merge-offset and inclusive CI boundaries.
+        writeFileSync(transcriptPath, "");
+        h.reportIdle(transcriptPath);
+      });
+
+      await t.test("enforces merge-offset boundaries (-1 ms, 0 ms held; +1 ms at inclusive CI bounds recovers and settles)", async () => {
+        const inclusiveCheck = {
+          ...baseCheck,
+          startedAt: new Date(handoff.timestamp).toISOString(),
+          completedAt: new Date(latest.startedAt).toISOString(),
+        };
+        const recoveryEvents = () => h.store.listEvents(latest.id).filter(e => e.kind === "duplicate_publication_recovered");
+        for (const [offset, timing] of [[-1, "1 ms before"], [0, "at"], [1, "1 ms after"]] as const) {
+          const mergedAt = latest.startedAt + offset;
+          const check: Record<string, unknown> = offset <= 0
+            ? { ...baseCheck, startedAt: new Date(handoff.timestamp).toISOString(), completedAt: new Date(latest.startedAt - 2).toISOString() }
+            : inclusiveCheck;
+          const history: Record<string, unknown> = { ...ciHistory([check]), mergedAt: new Date(mergedAt).toISOString() };
+          assert.equal(mergedCiWitness(history)?.mergedAt, mergedAt, `valid witness ${timing} duplicate claim`);
+          writeFileSync(githubRecordPath, JSON.stringify(history));
+          await recheck(`merge-offset-${offset}`);
+          if (offset <= 0) {
+            assertHeld(`merge ${timing} duplicate claim`);
+          } else {
+            assert.equal(h.store.getRun(latest.id)?.status, "completed");
+            const events = recoveryEvents();
+            assert.equal(events.length, 1);
+            assert.partialDeepStrictEqual(events[0]!.payload, {
+              acceptedRunId: runId,
+              handoffAt: handoff.timestamp,
+              startedAt: handoff.timestamp,
+              finishedAt: latest.startedAt,
+              mergedAt,
+            });
+            await waitFor(() => h.registry.getTask(taskId)?.status === "done", "recovered merged task did not settle");
+          }
+        }
+      });
+    } finally {
+      disableWorkerLatch.mock.restore();
+      disableSupersede.mock.restore();
+      disableLatch.mock.restore();
+    }
   } finally {
     await h.stop();
   }

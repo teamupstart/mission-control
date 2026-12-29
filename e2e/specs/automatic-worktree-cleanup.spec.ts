@@ -349,3 +349,100 @@ test("a holding area larger than one page shows the rest on request, and its old
   expect(page.items.map((item) => item.originalPath)).toEqual([originals[2], originals[1]]);
   expect((await dashboard.request.get(`${daemon.baseURL}/api/worktrees/automatic-cleanup/held?offset=-1`)).status()).toBe(400);
 });
+
+test("kept ignored files go when their hold ends, and older copies wait for the operator's approval", async ({ dashboard, daemon }) => {
+  test.setTimeout(6 * 60_000);
+  const flag = (enabled: boolean) => dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "worktree-evidence-cleanup", enabled },
+  });
+  const listUrl = `${daemon.baseURL}/api/worktrees/automatic-cleanup/ignored-evidence`;
+  const approve = (listingFingerprint: string) => dashboard.request.post(
+    `${daemon.baseURL}/api/worktrees/automatic-cleanup/acknowledge-legacy-evidence`, { data: { listingFingerprint } });
+  expect((await dashboard.request.get(listUrl)).status(), "off by default").toBe(404);
+  expect((await approve("0".repeat(64))).status()).toBe(404);
+
+  // 52 copies from before copies had a manifest, one new copy past its hold, one still inside it,
+  // and one whose worktree is still in the holding area.
+  const day = 86_400_000;
+  const now = Date.now();
+  const evidence = join(daemon.home, "worktree-ignored-evidence");
+  const copy = (name: string, age: number, manifest: boolean): string => {
+    const createdAt = now - age * day;
+    const batch = join(evidence, name, `${createdAt}-00000000-0000-4000-8000-000000000000`);
+    mkdirSync(join(batch, "notes"), { recursive: true });
+    writeFileSync(join(batch, "notes", "scratch.md"), `${name}\n`);
+    if (manifest) writeFileSync(join(batch, ".manifest.json"), JSON.stringify({
+      version: 1, createdAt, checkoutName: name, originalCheckoutPath: join(daemon.home, "worktrees", name), state: "held",
+    }));
+    return batch;
+  };
+  const older = Array.from({ length: 52 }, (_, i) => copy(`older-${String(i).padStart(2, "0")}`, 10 + i, false));
+  const expired = copy("expired", 4, true);
+  const recent = copy("recent", 1, true);
+  const restorable = copy("restorable", 10, false);
+  const heldId = `${now}-abcdef01`;
+  const heldPath = join(daemon.home, "worktrees", "restorable");
+  mkdirSync(join(daemon.home, "worktree-holding", heldId, "content"), { recursive: true });
+  writeFileSync(join(daemon.home, "worktree-holding", heldId, "manifest.json"), JSON.stringify({
+    version: 1, id: heldId, kind: "folder", class: "task-checkout", originalPath: heldPath, source: heldPath, repoRoot: null,
+    heldAt: now, purgeAt: now + 3 * day, bytes: 4096, state: "held",
+  }));
+  expect((await flag(true)).ok()).toBe(true);
+
+  await dashboard.setViewportSize({ width: 1280, height: 1400 });
+  await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
+  const group = dashboard.getByRole("region", { name: "Automatic cleanup" });
+  const mode = group.getByLabel("Mode");
+  const status = group.getByRole("status");
+  const waiting = group.getByRole("list", { name: "Skipped by the last sweep" }).getByRole("listitem")
+    .filter({ hasText: "you must approve the list before the first purge" });
+  const purged = (count: number) => group.getByText(new RegExp(`\\b${count} purged from holding`));
+  const sweep = async () => {
+    await group.getByRole("button", { name: "Run now" }).click();
+    await expect(group.getByRole("button", { name: "Run now" })).toBeEnabled({ timeout: SWEEP_MS });
+  };
+
+  // Dry run lists the older copies as waiting and purges nothing.
+  await mode.selectOption("dry-run");
+  await expect(mode).toHaveValue("dry-run");
+  await sweep();
+  await expect(status).toContainText("Dry run: nothing was removed", { timeout: SWEEP_MS });
+  await expect(waiting).toContainText("52");
+  expect([...older, expired, recent, restorable].every(existsSync)).toBe(true);
+
+  // On purges only the copy with a manifest.
+  await mode.selectOption("on");
+  await expect(mode).toHaveValue("on");
+  await sweep();
+  await expect(status).not.toContainText("Dry run", { timeout: SWEEP_MS });
+  await expect(waiting).toContainText("52");
+  await expect(purged(1)).toBeVisible();
+  expect(existsSync(expired)).toBe(false);
+  expect([...older, recent, restorable].every(existsSync)).toBe(true);
+  await shootAround(dashboard, waiting, "06-older-copies-wait-for-approval");
+
+  // Every copy, with its end date, can be read before approving. A stale list is refused.
+  type Listing = { items: Array<{ id: string; purgeAt: number }>; total: number; legacyPendingApproval: boolean; listingFingerprint: string };
+  const page = async (offset: number) => (await (await dashboard.request.get(`${listUrl}?offset=${offset}`)).json()) as Listing;
+  const [first, second] = [await page(0), await page(50)];
+  expect([first.items.length, second.items.length, first.total]).toEqual([50, 2, 52]);
+  expect(first).toMatchObject({ legacyPendingApproval: true });
+  expect(new Set([...first.items, ...second.items].map((item) => item.id)).size).toBe(52);
+  expect(first.items.every((item) => item.purgeAt < now)).toBe(true);
+  expect((await dashboard.request.get(`${listUrl}?limit=101`)).status()).toBe(400);
+  expect((await approve("not-a-fingerprint")).status()).toBe(400);
+  expect((await approve("0".repeat(64))).status()).toBe(409);
+  expect((await approve(first.listingFingerprint)).ok()).toBe(true);
+  expect(older.every(existsSync)).toBe(true);
+
+  await sweep();
+  await expect(purged(53)).toBeVisible({ timeout: SWEEP_MS });
+  await expect(waiting).toHaveCount(0);
+  expect(readdirSync(evidence).sort()).toEqual(["recent", "restorable"]);
+  expect(existsSync(join(restorable, "notes", "scratch.md"))).toBe(true);
+  await shootAround(dashboard, purged(53), "07-approved-copies-purged");
+
+  expect((await flag(false)).ok()).toBe(true);
+  expect((await dashboard.request.get(listUrl)).status()).toBe(404);
+  expect(existsSync(recent)).toBe(true);
+});

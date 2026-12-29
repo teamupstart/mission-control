@@ -229,6 +229,15 @@ export class WorktreeHolding {
       })));
   }
 
+  /**
+   * Where every entry came from, whatever its state: held, or part-way through a move, a restore
+   * or a purge. One pass, so an entry that changes state meanwhile is never missed, and unqueued,
+   * so a long purge does not hold it up. Rejects when the area or a manifest could not be read.
+   */
+  async origins(): Promise<string[]> {
+    return (await this.manifests(true, true)).map((manifest) => manifest.originalPath);
+  }
+
   async total(): Promise<SweepTally> {
     const held = await this.list();
     return { count: held.length, bytes: held.reduce((sum, item) => sum + (item.bytes ?? 0), 0) };

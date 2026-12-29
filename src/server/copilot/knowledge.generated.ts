@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44998 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44996 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1494,7 +1494,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`workflow-persona-model-fallback\`|Workflow Persona model fallback|default-on|Continue a Persona review on Codex when Claude reaches its account usage limit.|
 |\`workflow-session-recovery\`|Workflow recovery from sessions|default-on|When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.|
 |\`worktree-cleanup-recovery\`|Worktree cleanup recovery|preview|Save, delete or dismiss completed tasks’ checkouts from Inbox, and reopen them in Worktrees.|
-|\`worktree-evidence-cleanup\`|Removed worktree file cleanup|preview|Delete removed worktrees' dependencies and builds.|
+|\`worktree-evidence-cleanup\`|Removed worktree file cleanup|preview|Clean up removed worktrees' ignored files.|
 |\`worktrees-split-view\`|Simpler Worktrees settings|preview|Tabs, search and plain-language actions in Settings > Worktrees.|
 
 ## How do I: recipes
@@ -1908,4 +1908,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "2855a6655b3fcfded6f75bbe3c70d50fc98dded53545faed2cc1f3999a5d9d08";
+export const COPILOT_DIGEST_HASH = "a325c73d8df2d3a291e0b4f8c2a843dd935d8d082f1fe4f95e08afb1a5e93157";

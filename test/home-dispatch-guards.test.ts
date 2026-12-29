@@ -319,7 +319,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 401 without the MCP token.
   // Workflow publication retires POST /mcp/pull-request-draft.
   // Work streams Phase 3 adds POST /mcp/work-streams/list, which answers 401 without the MCP token.
-  assert.equal(others.length, 650);
+  // Expiring removed worktrees' ignored files adds GET /api/worktrees/automatic-cleanup/ignored-evidence,
+  // which answers 404 with `worktree-evidence-cleanup` off, and POST .../acknowledge-legacy-evidence,
+  // which refuses a request that is not a trusted loopback JSON request with 403.
+  assert.equal(others.length, 652);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -386,7 +389,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // lists in its 400 body (no new route).
   // Resizing the session rail adds `sessionRailWidth: null` to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "199a6758df16b7c21a99f86b3f23c3b8d8255d25e2ab348590a457f8f65df521");
+    "e962b709c73522cfdf601bf1a37d6881028926bb6e10d2d376f61dfac40ac687");
 });
 
 function sourceFiles(dir: string): string[] {

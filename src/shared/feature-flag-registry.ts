@@ -508,7 +508,7 @@ export const FEATURE_FLAGS = [
   {
     id: WORKTREE_EVIDENCE_CLEANUP_FLAG_ID,
     label: "Removed worktree file cleanup",
-    description: "Delete removed worktrees' dependencies and builds.",
+    description: "Clean up removed worktrees' ignored files.",
     stage: "preview",
     sessionSetting: "Only the operator can turn on deleting ignored files from removed worktrees.",
     keywords: ["storage", "everything else", "worktree", "ignored", "evidence", "cleanup", "node_modules"],

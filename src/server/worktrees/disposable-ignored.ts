@@ -30,6 +30,9 @@ import { answered, containsNestedRepository, regenerableIgnoredDirectory } from 
 //
 // Whatever fails 1, 2 or the repository check is kept. A volume boundary refuses the removal.
 
+/** Where kept entries go, as `<checkout-name>/<timestamp>-<uuid>/`. `IgnoredEvidenceStore` expires them. */
+export const WORKTREE_IGNORED_EVIDENCE_DIR = join(STATE_DIR, "worktree-ignored-evidence");
+
 /** The file that describes one batch, beside the entries it holds. */
 export const IGNORED_EVIDENCE_MANIFEST = ".manifest.json";
 
@@ -246,7 +249,7 @@ async function moveToEvidence(
   settled?: (batch: string, moved: number) => Promise<void>,
 ): Promise<void> {
   const state = await realpath(STATE_DIR);
-  const evidence = join(state, "worktree-ignored-evidence");
+  const evidence = join(state, basename(WORKTREE_IGNORED_EVIDENCE_DIR));
   const slot = join(evidence, basename(path));
   for (const dir of [evidence, slot]) {
     await mkdir(dir, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {

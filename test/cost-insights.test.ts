@@ -8,7 +8,7 @@ import { rmSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { tempDir } from "./temp-root.mjs";
 import type { PrSizeBand } from "../src/shared/cost-parts.ts";
-import { CostQuerySchema, UNKNOWN_JUDGE, costRange, insightRange, type CostFinding, type CostReviewRow } from "../src/shared/cost-query.ts";
+import { CostQuerySchema, INSPECTOR_JUDGE, UNKNOWN_JUDGE, costRange, insightRange, type CostFinding, type CostReviewRow } from "../src/shared/cost-query.ts";
 
 const home = tempDir("mission-cost-insights-");
 process.env.MISSION_HOME = home;
@@ -257,11 +257,11 @@ test("a judge's shared reviews are not its own", async () => {
     const run = `shared-${index}`;
     charge(db, { role: "inspector:review", run, usd: 50, ts: at("2026-04-20") });
     insertRow(db, "spend_shares", { role: "inspector:review", run_id: run, kind: "pr", key: prKey(1), share: 1 });
-    charge(db, { role: "workflow:persona", run: `more-${index}`, usd: 1, ts: at("2026-04-20") });
-    insertRow(db, "spend_context", { role: "workflow:persona", run_id: `more-${index}`, link: "matched", pr_url: prUrl(2), workflow_id: "ship",
-      judge_key: "gentle", judge_name: "Gentle", round: 1, verdict: "pass" });
+    // The same judge's own reviews, enough of them for a card.
+    charge(db, { role: "inspector:review", run: `own-${index}`, usd: 1, ts: at("2026-04-20") });
+    insertRow(db, "spend_context", { role: "inspector:review", run_id: `own-${index}`, link: "matched", pr_url: prUrl(2), verdict: "pass" });
   }
   await settle(db);
-  const { judge: gentle, kind, effectUsd } = found("judges")!;
-  assert.deepEqual([gentle.value, kind, gentle.reviews, effectUsd], ["gentle", "rarelyFails", 60, 60]);
+  const { judge: inspector, kind, effectUsd } = found("judges")!;
+  assert.deepEqual([inspector.value, kind, inspector.reviews, inspector.cost.usd, effectUsd], [INSPECTOR_JUDGE, "rarelyFails", 60, 60, 60]);
 });

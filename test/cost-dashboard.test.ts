@@ -17,7 +17,7 @@ const { Registry } = await import("../src/server/registry.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { recordPrAnswer } = await import("../src/server/cost-summary/copies.ts");
 const { CostReader } = await import("../src/server/cost-summary/reader.ts");
-const { costReader, PerMergedPr } = await import("../src/server/cost-summary/service.ts");
+const { costReader, PerMergedPr, startCostSummaries } = await import("../src/server/cost-summary/service.ts");
 const { CostQuerySchema } = await import("../src/shared/cost-query.ts");
 const { updateWorkStreamRow } = await import("../src/server/work-streams/store.ts");
 const { addTask, bind, charge, followPr, insertRow, mergePr, prKey, settle } = await import("./helpers/cost-fixture.ts");
@@ -174,6 +174,29 @@ test("the 7-day figure is the dashboard's own, read once a minute and only while
   } finally {
     reader.close();
   }
+});
+
+test("once stopped, nothing publishes the 7-day figure again", async () => {
+  enable(false);
+  const published: unknown[] = [];
+  const stop = startCostSummaries((value) => published.push(value));
+  enable(true);
+  enable(false);
+  assert.deepEqual(published, [null, undefined], "running, it follows the flag at once");
+  stop();
+  enable(true);
+  assert.equal(published.length, 2, "stopped, it no longer listens to the flag");
+
+  // A read that was on its way when it stopped says nothing either.
+  const late: unknown[] = [];
+  let answer = (_: never): void => {};
+  const asked = new Promise<never>((resolve) => { answer = resolve; });
+  const figure = new PerMergedPr((value) => late.push(value), { ask: () => asked });
+  const reading = figure.refresh(db, NOW);
+  figure.stop();
+  answer({ perPr: 5, merged: 1, cost: { unpriced: 0 } } as never);
+  await reading;
+  assert.deepEqual(late, [null]);
 });
 
 test("a poll of the fleet's cost reads the stored figure and asks nothing", (t) => {

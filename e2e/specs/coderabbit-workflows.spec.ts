@@ -8,55 +8,8 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import type { Page } from "@playwright/test";
 import { WORKFLOW_EXECUTION_LIMITS, type WorkflowCommandView, type WorkflowRunDetail } from "../../src/shared/workflow.ts";
 
-async function api<T>(d:DaemonHandle,path:string,body?:unknown,method?:string):Promise<T>{
- const r=await fetch(`${d.baseURL}${path}`,{method:method??(body===undefined?"GET":"POST"),headers:{"content-type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});
- if(!r.ok)throw new Error(`${path}: ${r.status} ${await r.text()}`);return await r.json() as T;
-}
+import { api, detail, git, start, yaml } from "../fixtures/coderabbit-workflow.ts";
 
-function git(d:DaemonHandle,...args:string[]){return execFileSync("git",["-C",d.repo,...args],{encoding:"utf8"}).trim();}
-function yaml(d:DaemonHandle,source:string|null){
- if(source!==null)writeFileSync(join(d.repo,".coderabbit.yaml"),source);
- git(d,"add",".");git(d,"-c","user.name=Fixture","-c","user.email=fixture@example.com","-c","commit.gpgsign=false","commit","--allow-empty","-qm","CodeRabbit fixture");
-}
-async function dispatch(page:Page,d:DaemonHandle){
- await page.getByRole("button",{name:"Dispatch"}).click();const dialog=page.getByRole("dialog",{name:"Dispatch an agent"});
- await dialog.getByPlaceholder("search repos or type a path…").fill(d.repo);await page.keyboard.press("Escape");
- await dialog.getByPlaceholder("What should this agent do?").fill("Hold the CodeRabbit workflow fixture");
- await dialog.locator("select").filter({hasText:"finish without a Workflow"}).selectOption("__none");
- await dialog.getByRole("button",{name:"Dispatch now"}).click();await expect(dialog).toBeHidden();
- let id="";await expect.poll(async()=>{const ss=await api<Array<{id:string;state:string}>>(d,"/api/sessions");const s=ss.find(s=>s.state!=="exited");id=s?.id??"";return s?.state;}).toBe("idle");return id;
-}
-async function start(page:Page,d:DaemonHandle, options:{group?:boolean;maxRuns?:number;checks?:boolean; builtIn?:boolean;version?:number;missingBase?:boolean}={}){
- const base=git(d,"rev-parse","HEAD~1");git(d,"update-ref","refs/remotes/origin/main",base);git(d,"symbolic-ref","refs/remotes/origin/HEAD","refs/remotes/origin/main");
- const sessionId=await dispatch(page,d);
- // Dispatch can lease a pre-existing branch. The submission must inspect that checkout,
- // so author the fixture configuration there, just as the owning session would.
- const session=(await api<Array<{id:string;cwd:string}>>(d,"/api/sessions")).find(s=>s.id===sessionId)!;
- let source:string|null=null;try{source=readFileSync(join(d.repo,".coderabbit.yaml"),"utf8");}catch{/* absent */}
- if(source!==null){
-  writeFileSync(join(session.cwd,".coderabbit.yaml"),source);
-  execFileSync("git",["-C",session.cwd,"add",".coderabbit.yaml"]);
-  execFileSync("git",["-C",session.cwd,"-c","user.name=Fixture","-c","user.email=fixture@example.com","-c","commit.gpgsign=false","commit","--allow-empty","-qm","Captured CodeRabbit fixture"]);
- }
- // Dispatch can refresh the observed default while preparing its worktree.
- if(options.missingBase)git(d,"symbolic-ref","--delete","refs/remotes/origin/HEAD");
-
- await api(d,"/api/workflows/config",{liveEnabled:true,checksEnabled:options.checks??true,repoAllowlist:[d.repo],defaultWorkflowId:null,checkCommands:[]},"PUT");
- if(options.maxRuns){const command=await api<Record<string,unknown>>(d,"/api/workflow-commands/coderabbit");await api(d,"/api/workflow-commands/coderabbit",{...command,expectedRevision:command.revision,maxRuns:options.maxRuns},"PUT");}
- const nodes=[{id:"s",kind:"session",position:{x:0,y:0}},{id:"cr",kind:"check",slot:"coderabbit",position:{x:200,y:0}},{id:"e",kind:"end",outcome:"Approved",position:{x:600,y:0}}];
- const edges=[{id:"a",source:"s",sourcePort:"submitted",target:"cr",targetPort:"activate"},{id:"p",source:"cr",sourcePort:"pass",target:"e",targetPort:"terminal"},{id:"f",source:"cr",sourcePort:"fail",target:"s",targetPort:"return_for_changes"}];
- if(options.group){nodes.push({id:"cr2",kind:"check",slot:"coderabbit",position:{x:200,y:200}},{id:"join",kind:"all_pass",position:{x:400,y:100}} as never);
-  edges[1].target="join";edges[1].targetPort="result";edges[2].target="join";edges[2].targetPort="result";
-  edges.push({id:"a2",source:"s",sourcePort:"submitted",target:"cr2",targetPort:"activate"},{id:"p2",source:"cr2",sourcePort:"pass",target:"join",targetPort:"result"},{id:"f2",source:"cr2",sourcePort:"fail",target:"join",targetPort:"result"},{id:"jp",source:"join",sourcePort:"pass",target:"e",targetPort:"terminal"},{id:"jf",source:"join",sourcePort:"fail",target:"s",targetPort:"return_for_changes"});
- }
- let versionId:string;
- if(options.builtIn){const versions=await api<Array<{id:string}>>(d,"/api/workflows/builtin-workflow:no-mistakes-review/versions");versionId=options.version ? versions.find(v=>v.id.endsWith(`@${options.version}`))!.id : versions[0]!.id;}
- else {const w=await api<{workflow:{id:string}}>(d,"/api/workflows",{name:"Arbitrary CodeRabbit workflow",draft:{nodes,edges}});const p=await api<{version:{id:string}}>(d,`/api/workflows/${w.workflow.id}/publish`,{expectedDraftRevision:1});versionId=p.version.id;}
- const b=await api<{id:string}>(d,"/api/workflow-bindings",{workflowVersionId:versionId,sessionId,deliveryMode:"preview"});
- const r=await api<{run:{id:string}}>(d,`/api/workflow-bindings/${b.id}/submit`,{requestId:"cr-initial"});
- return {id:r.run.id,bindingId:b.id,sessionId,cwd:session.cwd};
-}
-const detail=(d:DaemonHandle,id:string)=>api<WorkflowRunDetail>(d,`/api/workflow-runs/${id}`);
 async function shot(page:Page,name:string){if(!process.env.MC_E2E_EVIDENCE)return;const dir=artifactsDir("coderabbit-workflows");mkdirSync(dir,{recursive:true});await page.screenshot({path:`${dir}${name}.png`,fullPage:true,mask:[page.locator(".wf-run-worklist-row-line").filter({hasText:/^\/(?:Users|home|private|tmp)\//})]});}
 
 test.describe("pooled CodeRabbit cleanup", () => {
@@ -791,16 +744,15 @@ for (const exitCode of [0, 2] as const) {
   const delivered = (await detail(daemon, r.id)).deliveries.map(delivery => delivery.payload).join("\n");
   expect(delivered).toContain("Synthetic major verified");
   expect(delivered).not.toMatch(/unverified|could not verify|Synthetic unverified/i);
-  // The card reports the exit code that was recorded, in the row and in the detail, and does not say "non-zero".
+  // The same check that routed the repair shows its recorded exit code in Runs.
   await dashboard.goto(daemon.baseURL + "/#/runs/" + r.id);
+  await dashboard.locator(".wf-run-worklist-row").filter({ hasText: "Command · coderabbit" }).click();
   const card = dashboard.getByRole("main").locator(".wf-run-check").filter({ hasText: "Command · coderabbit" });
-  await expect(card.locator(".workflow-chip").first()).toHaveText("Failed");
+  await expect(card.locator(".workflow-chip").first()).toHaveText("Changes requested");
   await expect(card).toContainText("exit " + exitCode);
   const sentence = card.locator(".wf-run-check-sentence");
   await expect(sentence).toContainText("exited with code " + exitCode);
-  await expect(sentence).toContainText("A verified finding at or above the threshold, not the exit code, failed this review");
+  await expect(sentence).toContainText("The review completed with verified findings at or above the threshold.");
   await expect(sentence).not.toContainText("non-zero");
-  await sentence.scrollIntoViewIfNeeded();
-  await shotUnverified(dashboard, "after-failed-exit-" + exitCode);
  });
 }

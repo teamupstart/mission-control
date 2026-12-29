@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44967 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44948 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -195,9 +195,9 @@ nodes, with recovery and a visible run history.
 
 #### [Work stream](docs/feature-flags.md#work-streams)
 
-A work stream is a named operator-managed group of tasks and their sessions across any number
-of repositories, with durable membership (\`tasks.work_stream_id\`), Default fallback (\`NULL\`),
-and archive/reopen lifecycle behind the \`work-streams\` preview flag.
+A named, colour-coded (18 palette colours) group of tasks and sessions across repositories,
+with durable membership (\`tasks.work_stream_id\`), Default fallback (\`NULL\`), and
+archive/reopen lifecycle behind \`work-streams\`.
 
 #### [Worktree](docs/worktrees-and-checks.md#isolated-worktrees)
 
@@ -1475,7 +1475,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`voice-answer-length\`|Spoken answer length|default-on|Choose how long a spoken answer may be: Brief, Detailed (up to five sentences) or Extended (about eight to ten). Say "in detail" to hear a longer answer to one message. Agents write the answer for listening, it plays sentence by sentence, and pressing the talk key stops it. Requires Spoken inbox announcements.|
 |\`voice-card-fill\`|Voice card fill without a name|default-on|With a question or plan card focused in the inbox, say your answer without a call sign: "first one A, second one B", "option two", "pick B" or "Postgres" fills that card, and "submit" sends a focused plan. Starting with a call sign still sends a message to that agent.|
 |\`voice-conversation\`|Push-to-talk conversations|preview|Say “talk to Sidekick” or “Sidekick, let’s talk” using the agent’s call sign, or use Conversation on a session. On release, ordinary speech goes straight to the connected session, even with a text field focused. Requires Push-to-talk, Voice addressing, Spoken inbox announcements and playback. Answer questions in the inbox.|
-|\`voice-custom-words\`|Voice custom words|default-on|Teach voice the words it mishears. In Settings > Voice > Names & routing, add a word and what voice wrote instead, such as "MySQL: my sequel", and voice writes the word in dictation, routed messages and the live preview. Only whole words you list are replaced, never sound-alikes. The list stays on this machine.|
+|\`voice-custom-words\`|Voice custom words|default-on|Teach voice words it mishears. In Settings > Voice > Names & routing, list each word and what voice wrote instead (starts with "Sidekick: Side Kick", Strong boost), applied to dictation, routed messages and the live preview. Exact whole words only, never sound-alikes; stays on this machine.|
 |\`voice-first-preview-hold\`|Voice first-preview hold|default-on|In Always-on listening, wait until a phrase holds 300 ms of voiced audio before showing its first live words, so room noise and typing stop flashing words like "Okay" or "Mm-hmm". What is sent, and to whom, is unchanged. Applies to the macOS listener.|
 |\`voice-form-fill\`|Voice form fill|opt-in preview|Requires Voice addressing. Say “Dispatch”, “Inbox” or “Settings” outside an editor. You can also open visible pages by voice. On pauses, model providers can receive your speech, task description, labels, kind, repository choices, selected model and effort, selected questions, options, draft answers and visible setting names. Navigation never sends setting values or submits a form. Voice recognizes the opening keyword and complete standalone send commands locally. If you pause before finishing a send command, a provider may receive the partial speech. Inferred sends show a two-second countdown you can stop.|
 |\`voice-inbox-replies\`|Voice replies in the inbox|default-on|File a voice request's written reply in the inbox when it was not fully spoken. Play it, mark it read, mute its agent, answer it or start a follow-up task. Its text is deleted after the retention you choose. Requires Spoken inbox announcements.|
@@ -1907,4 +1907,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "a8ae2bc91830a9b742fedc672f9f742ad07466771891bee33867415c818ee0cb";
+export const COPILOT_DIGEST_HASH = "e4faf68ac810a0064f1a4681011ccc6826fc011b0de573aa1d3ae6cc31ce5b15";

@@ -3,6 +3,7 @@ import { SYSTEM_NOTIFICATIONS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { SystemNotificationActionBodySchema } from "@shared/system-notifications.ts";
 import { requireFeature } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
+import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { operatorRefusal } from "../operator-policy.ts";
 import type { SystemNotificationService } from "./service.ts";
 
@@ -32,6 +33,7 @@ export function registerSystemNotificationRoutes(
     c.json({ error: "System notifications are unavailable in this build" }, 503);
 
   app.post("/api/system-notifications/:id/acknowledge", gate, async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
     const denied = requireOperator(c);
     if (denied) return denied;
     if (!systemNotifications) return unavailable(c);
@@ -44,6 +46,7 @@ export function registerSystemNotificationRoutes(
   });
 
   app.post("/api/system-notifications/:id/fix", gate, async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
     const denied = requireOperator(c);
     if (denied) return denied;
     if (!systemNotifications) return unavailable(c);
@@ -61,6 +64,7 @@ export function registerSystemNotificationRoutes(
   });
 
   app.post("/api/system-notifications/:id/retry", gate, async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
     const denied = requireOperator(c);
     if (denied) return denied;
     if (!systemNotifications) return unavailable(c);

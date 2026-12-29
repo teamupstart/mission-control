@@ -246,7 +246,13 @@ export async function runFakeRepositoryReview(provider, argv) {
           terminal_reason: "budget_exhausted", errors: ["usage limit reached"] });
         return;
       }
-      const answer = await review(config.mcpServers.repository, JSON.stringify(frame));
+      // The serial assignment is a JSON line in the prompt. Serializing the
+      // surrounding SDK frame again escapes both its quotes and line breaks.
+      const content = frame.message?.content;
+      const prompt = Array.isArray(content)
+        ? content.filter(block => block?.type === "text").map(block => block.text).join("\n")
+        : content;
+      const answer = await review(config.mcpServers.repository, prompt);
       emit({ type: "result", subtype: "success", session_id: "fixture", is_error: false, result: JSON.stringify(answer),
         structured_output: answer, usage: { input_tokens: 12, output_tokens: 5 }, total_cost_usd: 0 });
       return;

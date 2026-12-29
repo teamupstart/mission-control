@@ -2541,7 +2541,9 @@ export const CreateWorkStreamSchema = z.object({
 export type CreateWorkStream = z.infer<typeof CreateWorkStreamSchema>;
 
 export const McpCreateWorkStreamSchema = CreateWorkStreamSchema.extend({
-  color: WorkStreamColorSchema.default(WORK_STREAM_COLORS[0]).describe("Optional work stream palette color"),
+  color: WorkStreamColorSchema.default(WORK_STREAM_COLORS[0]).describe(
+    "Optional work stream palette color (one of the 18 named hex swatches; defaults to Coral #e0714a)",
+  ),
 }).strict();
 
 export const UpdateWorkStreamSchema = z
@@ -9341,6 +9343,7 @@ export const CodeRabbitReviewSummarySchema = z.object({
 
 /** What a Check node recorded, read back out of `workflow_node_attempts.output_json`. */
 export const WorkflowCheckOutcomeSchema = z.object({
+  changesRequested: z.literal(true).optional(),
   localInspector: LocalInspectorReviewSchema.optional(),
   review: CodeRabbitReviewSummarySchema.optional(),
   warning: z.string().max(2000).optional(),

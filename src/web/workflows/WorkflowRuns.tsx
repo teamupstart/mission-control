@@ -3,7 +3,7 @@ import { WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_STAGE_LEDGER_FLAG_ID } from "@sh
 import { ArrowLeft, ArrowRight, X } from "lucide-react";
 import { Icon } from "../components/Icon.tsx";
 import { stageExceptionReceipt, workflowCoverageNotice } from "@shared/workflow-stage-exceptions.ts";
-import { judgeRepairSkipped, queuedCheckFate } from "@shared/workflow-stage-status.ts";
+import { isRecordedCodeRabbitError, judgeRepairSkipped, queuedCheckFate } from "@shared/workflow-stage-status.ts";
 import { LocalInspectorReviewSchema } from "@shared/inspector-review.ts";
 import { workflowCommandName } from "@shared/workflow.ts";
 import {
@@ -106,7 +106,7 @@ import {
   checkHandBackNote,
   checkOutcomeOf,
   checkStatus,
-  hasUnverifiedWarning,
+  checkAttemptStatus,
   checkOutcomeSentence,
   completionClaimOutcomeSentences,
   completionClaimStatus,
@@ -368,12 +368,7 @@ function EvidenceList({ evidence }: { evidence: EvidenceRef[] }): React.JSX.Elem
  * entitled to, and the four labels are unchanged.
  */
 const checkChip = (outcome: WorkflowCheckOutcome): PipelineStatus =>
-  checkStatus(
-    outcome.status === "failed" ? "fail" : "pass",
-    outcome.status,
-    hasUnverifiedWarning(outcome),
-    outcome.slot,
-  );
+  checkAttemptStatus(outcome.status === "failed" ? "fail" : "pass", outcome, outcome.slot);
 
 interface RetainedOutputState {
   text: string;
@@ -821,17 +816,26 @@ function AttemptCard({
   runId,
   attempt,
   name,
+  checkSlot,
 }: {
   runId: string;
   attempt: WorkflowNodeAttempt;
   name: string;
+  checkSlot: WorkflowCheckSlot | null;
 }): React.JSX.Element {
   const access = useFrozenAccessLabel(attempt);
+  const commandError = checkSlot === "coderabbit" && isRecordedCodeRabbitError(attempt)
+    ? checkStatus(attempt.state) : null;
   return (
     <article className="wf-run-card wf-run-attempt">
       <header className="wf-run-card-head">
         <strong>{name}</strong>
-        <span>{attemptStateLabel(attempt.state)} · attempt {attempt.attempt}</span>
+        {commandError ? (
+          <>
+            <span className={`workflow-chip workflow-${commandError.tone}`}>{commandError.label}</span>
+            <span>attempt {attempt.attempt}</span>
+          </>
+        ) : <span>{attemptStateLabel(attempt.state)} · attempt {attempt.attempt}</span>}
       </header>
       <p className="wf-run-meta">
         {[
@@ -1623,6 +1627,7 @@ function RunWorklist({
                   runId={detail.run.id}
                   attempt={selected.attempt}
                   name={selected.name}
+                  checkSlot={selected.checkSlot ?? null}
                 />
               )}
               {selected.kind === "change" && (
@@ -4496,8 +4501,8 @@ export function WorkflowRunView({
             const attempt = latestAttemptByNode.get(nodeId);
             const previous = inheritedOutcomes.get(nodeId)?.attempt;
             return attempt
-              ? checkOutcomeOf(attempt)?.status ?? null
-              : previous ? checkOutcomeOf(previous)?.status ?? null : null;
+              ? checkOutcomeOf(attempt)
+              : previous ? checkOutcomeOf(previous) : null;
           }}
           inherited={inherited}
           elapsed={elapsedByNode}

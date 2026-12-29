@@ -424,4 +424,61 @@ describe("repo-less remediation workspace contract", () => {
       service.stop();
     }
   });
+
+  test("startFix recovers an existing active unlinked remediation task for the same alert without spawning a duplicate", async () => {
+    openDb().exec("DELETE FROM system_notifications");
+    setFlag(SYSTEM_NOTIFICATIONS_FLAG_ID, true);
+
+    const registry = new Registry();
+    const tasks = new TaskManager(registry);
+    let createCalls = 0;
+    tasks.createRemediationChat = () => {
+      createCalls++;
+      throw new Error("should not create a duplicate task");
+    };
+
+    const remediationRoot = join(home, "remediation-recover");
+    const service = new SystemNotificationService({
+      registry,
+      tasks,
+      remediationWorkspacesDir: remediationRoot,
+      stateDir: process.env.MISSION_HOME!,
+    });
+
+    try {
+      const { ensureRemediationWorkspace } = await import(
+        "../src/server/system-notifications/remediation.ts"
+      );
+      const alert = service.raise({
+        source: "recover-src",
+        key: "k1",
+        fingerprint: "ERR",
+        title: "Recoverable link alert",
+        summary: "Task exists without stored link.",
+      });
+      const wsDir = ensureRemediationWorkspace(alert.id, remediationRoot);
+      const existingTask = sampleTask({
+        id: "preexisting-remediation-task",
+        kind: "chat",
+        workspaceKind: "remediation-workspace",
+        repoRoot: wsDir,
+        status: "running",
+        sessionId: "sdk:recovered-1",
+      });
+      registry.upsertTask(existingTask);
+      assert.equal(service.getStored(alert.id)?.remediationTaskId, null);
+
+      const recovered = await service.startFix(alert.id);
+      assert.equal(createCalls, 0);
+      assert.equal(recovered.ok, true);
+      if (recovered.ok) {
+        assert.equal(recovered.existing, true);
+        assert.equal(recovered.task.id, existingTask.id);
+        assert.equal(recovered.sessionId, "sdk:recovered-1");
+      }
+      assert.equal(service.getStored(alert.id)?.remediationTaskId, existingTask.id);
+    } finally {
+      service.stop();
+    }
+  });
 });

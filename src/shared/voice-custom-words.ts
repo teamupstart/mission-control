@@ -32,6 +32,20 @@ export const VOICE_CUSTOM_WORD_BOOST_LABEL: Record<VoiceCustomWordBoost, string>
 };
 
 /**
+ * Shipped default custom words: speech-to-text often splits the built-in Sidekick resident's name.
+ * New installs start with this list, and existing installs receive it once on upgrade if they do
+ * not already have a Sidekick entry.
+ */
+export const DEFAULT_VOICE_CUSTOM_WORDS = [
+  { word: "Sidekick", heardAs: ["Side Kick"], boost: "strong" },
+] as const satisfies readonly { readonly word: string; readonly heardAs: readonly string[]; readonly boost: VoiceCustomWordBoost }[];
+
+/** Fresh mutable copies of the shipped default custom words. */
+export function defaultVoiceCustomWords(): VoiceCustomWord[] {
+  return DEFAULT_VOICE_CUSTOM_WORDS.map(({ word, heardAs, boost }) => ({ word, heardAs: [...heardAs], boost }));
+}
+
+/**
  * Words a custom word never rewrites, and is never written as: "cancel" and the focus command's
  * verbs, read from the command grammar's own list (`src/shared/voice-focus-verbs.ts`), so a new
  * verb is guarded the moment the grammar knows it. A form holding one would erase a spoken control
@@ -130,7 +144,8 @@ export const VoiceCustomWordListSchema = z.array(VoiceCustomWordSchema).max(VOIC
 
 /**
  * The list as stored. Tolerant, like the rest of the voice config: an entry a later build would
- * refuse is dropped on its own, so one bad word never costs the others.
+ * refuse is dropped on its own, so one bad word never costs the others. An absent field inherits
+ * the shipped defaults; an explicit empty array stays empty.
  */
 export const StoredVoiceCustomWordsSchema = z.array(z.unknown()).catch([]).transform((items) => {
   const kept: VoiceCustomWord[] = [];
@@ -141,7 +156,7 @@ export const StoredVoiceCustomWordsSchema = z.array(z.unknown()).catch([]).trans
     if (kept.length === VOICE_CUSTOM_WORDS_MAX) break;
   }
   return kept;
-}).default([]);
+}).default(defaultVoiceCustomWords);
 
 /**
  * The custom words as a listener directive carries them, to a listener whose hello sets

@@ -1,6 +1,14 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
 import type { SystemNotificationSettingsLink } from "@shared/system-notifications.ts";
 import { BOOT_NOTIFICATIONS_PATH } from "../config.ts";
 
@@ -24,6 +32,9 @@ export interface RaiseSystemNotificationInput<TContext = Record<string, unknown>
   observedAt?: number;
 }
 
+/** Per-entry outcome during durable boot-handoff consumption. */
+export type BootHandoffEntryOutcome = "persisted" | "drop" | "retry";
+
 const inMemoryBootQueue: RaiseSystemNotificationInput[] = [];
 
 /**
@@ -45,6 +56,25 @@ export function clearBootSystemNotificationQueue(): void {
   inMemoryBootQueue.length = 0;
 }
 
+function writeBootFileAtomic(
+  filePath: string,
+  entries: readonly RaiseSystemNotificationInput[],
+): void {
+  const dir = dirname(filePath);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const bounded = entries.slice(-MAX_BOOT_SYSTEM_NOTIFICATIONS);
+  const tmpPath = `${filePath}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+  try {
+    writeFileSync(tmpPath, JSON.stringify(bounded, null, 2), { encoding: "utf8", mode: 0o600 });
+    renameSync(tmpPath, filePath);
+  } catch (error) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {}
+    throw error;
+  }
+}
+
 /**
  * Persist a pre-DB system notification into `$MISSION_HOME/diagnostics/boot-notifications.json`
  * via an atomic write-and-rename so early-boot failures survive a restart or pre-DB helper exit.
@@ -53,26 +83,14 @@ export function recordBootSystemNotificationFile(
   input: RaiseSystemNotificationInput,
   filePath: string = BOOT_NOTIFICATIONS_PATH,
 ): void {
-  const dir = dirname(filePath);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const existing = readBootFileEntries(filePath);
-  const next: RaiseSystemNotificationInput[] = [
+  writeBootFileAtomic(filePath, [
     ...existing,
     {
       ...input,
       observedAt: input.observedAt ?? Date.now(),
     },
-  ].slice(-MAX_BOOT_SYSTEM_NOTIFICATIONS);
-  const tmpPath = `${filePath}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
-  try {
-    writeFileSync(tmpPath, JSON.stringify(next, null, 2), { encoding: "utf8", mode: 0o600 });
-    renameSync(tmpPath, filePath);
-  } catch (error) {
-    try {
-      unlinkSync(tmpPath);
-    } catch {}
-    throw error;
-  }
+  ]);
 }
 
 function readBootFileEntries(filePath: string): RaiseSystemNotificationInput[] {
@@ -90,60 +108,134 @@ function readBootFileEntries(filePath: string): RaiseSystemNotificationInput[] {
   }
 }
 
+function listRecoverableConsumingFiles(filePath: string): string[] {
+  const dir = dirname(filePath);
+  if (!existsSync(dir)) return [];
+  const prefix = `${basename(filePath)}.consuming-`;
+  try {
+    return readdirSync(dir)
+      .filter((name) => name.startsWith(prefix))
+      .sort()
+      .map((name) => join(dir, name));
+  } catch (error) {
+    console.warn("[system-notifications] could not scan boot handoff directory:", error);
+    return [];
+  }
+}
+
+function safeUnlink(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code !== "ENOENT") {
+      console.warn("[system-notifications] could not remove consumed boot handoff file:", error);
+    }
+  }
+}
+
 /**
- * Drain both the in-process boot buffer and any persisted boot-notifications handoff file.
- * Deletes the handoff file atomically via rename-then-unlink and never throws on corruption.
+ * Durably consume both the in-process boot buffer and any persisted boot-notifications handoff
+ * files (including leftover `.consuming-*` files from an interrupted earlier startup).
+ *
+ * Each claimed file stays on disk until `handle` has run for every entry:
+ * - `"persisted"` counts toward the returned ingested total.
+ * - `"drop"` discards permanently malformed entries so they cannot poison future boots.
+ * - `"retry"` retains entries for a future startup (re-queued in memory or written back
+ *   atomically to `filePath` before removing the claimed `.consuming-*` file).
  */
-export function drainBootSystemNotifications(
+export function consumeBootSystemNotifications(
+  handle: (entry: RaiseSystemNotificationInput) => BootHandoffEntryOutcome,
   filePath: string = BOOT_NOTIFICATIONS_PATH,
-): RaiseSystemNotificationInput[] {
-  const drained: RaiseSystemNotificationInput[] = [];
+): number {
+  let persisted = 0;
 
   if (inMemoryBootQueue.length > 0) {
-    drained.push(...inMemoryBootQueue.splice(0, inMemoryBootQueue.length));
+    const batch = inMemoryBootQueue.splice(0, inMemoryBootQueue.length);
+    const toRetry: RaiseSystemNotificationInput[] = [];
+    for (const entry of batch) {
+      const outcome = handle(entry);
+      if (outcome === "persisted") persisted++;
+      else if (outcome === "retry") toRetry.push(entry);
+    }
+    if (toRetry.length > 0) {
+      const merged = [...toRetry, ...inMemoryBootQueue].slice(-MAX_BOOT_SYSTEM_NOTIFICATIONS);
+      inMemoryBootQueue.splice(0, inMemoryBootQueue.length, ...merged);
+    }
   }
 
+  // Recover any leftover `.consuming-*` files left by an earlier interrupted startup first,
+  // then atomically claim the active handoff file if present.
+  const claimedPaths = listRecoverableConsumingFiles(filePath);
   if (existsSync(filePath)) {
     const consumingPath = `${filePath}.consuming-${process.pid}-${randomBytes(4).toString("hex")}`;
-    let claimed = false;
     try {
       renameSync(filePath, consumingPath);
-      claimed = true;
+      claimedPaths.push(consumingPath);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
       if (code !== "ENOENT") {
         console.warn("[system-notifications] could not claim boot handoff file:", error);
       }
     }
-    if (claimed) {
+  }
+
+  for (const consumingPath of claimedPaths) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(consumingPath, "utf8"));
+    } catch (error) {
+      console.warn("[system-notifications] ignoring malformed boot handoff file:", error);
+      safeUnlink(consumingPath);
+      continue;
+    }
+
+    if (!Array.isArray(parsed)) {
+      console.warn("[system-notifications] ignoring non-array boot handoff file");
+      safeUnlink(consumingPath);
+      continue;
+    }
+
+    const toRetry: RaiseSystemNotificationInput[] = [];
+    for (const entry of parsed.slice(-MAX_BOOT_SYSTEM_NOTIFICATIONS)) {
+      if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+        console.warn("[system-notifications] skipping non-object entry in boot handoff file");
+        continue;
+      }
+      const outcome = handle(entry as RaiseSystemNotificationInput);
+      if (outcome === "persisted") persisted++;
+      else if (outcome === "retry") toRetry.push(entry as RaiseSystemNotificationInput);
+    }
+
+    if (toRetry.length === 0) {
+      safeUnlink(consumingPath);
+    } else {
       try {
-        const raw = readFileSync(consumingPath, "utf8");
-        const parsed: unknown = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          for (const entry of parsed.slice(-MAX_BOOT_SYSTEM_NOTIFICATIONS)) {
-            if (typeof entry === "object" && entry !== null && !Array.isArray(entry)) {
-              drained.push(entry as RaiseSystemNotificationInput);
-            } else {
-              console.warn("[system-notifications] skipping non-object entry in boot handoff file");
-            }
-          }
-        } else {
-          console.warn("[system-notifications] ignoring non-array boot handoff file");
-        }
+        // Merge unpersisted entries ahead of any newer entries written to `filePath` meanwhile.
+        const newer = readBootFileEntries(filePath);
+        writeBootFileAtomic(filePath, [...toRetry, ...newer]);
+        safeUnlink(consumingPath);
       } catch (error) {
-        console.warn("[system-notifications] ignoring malformed boot handoff file:", error);
-      } finally {
-        try {
-          unlinkSync(consumingPath);
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException | null)?.code;
-          if (code !== "ENOENT") {
-            console.warn("[system-notifications] could not remove consumed boot handoff file:", error);
-          }
-        }
+        // Leave `consumingPath` on disk so the next startup recovers it.
+        console.warn("[system-notifications] could not requeue unpersisted boot handoff entries:", error);
       }
     }
   }
 
+  return persisted;
+}
+
+/**
+ * Drain both the in-process boot buffer and any persisted boot-notifications handoff files,
+ * returning all valid candidate entries and removing consumed files.
+ */
+export function drainBootSystemNotifications(
+  filePath: string = BOOT_NOTIFICATIONS_PATH,
+): RaiseSystemNotificationInput[] {
+  const drained: RaiseSystemNotificationInput[] = [];
+  consumeBootSystemNotifications((entry) => {
+    drained.push(entry);
+    return "persisted";
+  }, filePath);
   return drained;
 }

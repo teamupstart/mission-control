@@ -4567,9 +4567,9 @@ while genuine review errors (such as missing permission, provider auth failures 
 errors) read **Command failed to run** and fold the stage to **Failed** on the pipeline,
 worklist, ladder, board peek and headless band (and **Action required**, **Timed out** or
 **Execution error**, with the stage **Blocked**, in the stage ledger). Deterministic
-Commands (`typecheck`, `lint`, `test`, `build`, `documentation`, `coderabbit`) keep **Failed**.
-The session can
-repair and resubmit before the workflow opens a pull request or runs CI. The workflow's repair
+Commands such as `typecheck`, `lint`, `test`, `build` and `documentation` still show **Failed**
+for a failing result. The CodeRabbit review Command can also request changes.
+The session can repair and resubmit before the workflow opens a pull request or runs CI. The workflow's repair
 limit applies to those rounds. A repository review spends an execution once its provider
 returns a response, even if the stage then rejects that response: a malformed verdict, a verdict
 without a verified repository query, a failed audit, an interruption, or findings that cannot be
@@ -4627,6 +4627,13 @@ skipped review qualifies for the GitHub review replacement. Turning off either p
 or withdrawing Commands permission, keeps the merge on hold. Restore access
 before retrying. If no repository snapshot was captured or the automatic
 allowance expired, submit fresh evidence. See [recovery limits](repository-review-workloads.md#automatic-recovery-limits).
+
+If a Claude Code login expires too soon, **Runs** shows the hold while Inspector
+waits for a login that can cover the next step. The daemon checks every minute
+for up to 25 minutes and can resume the same submission automatically. Open
+Claude Code or use `/login` to renew sooner. If the wait ends without a usable
+login, the hold remains and Runs asks for a fresh submission. See
+[Local Inspector login recovery](repository-review-workloads.md#local-inspector-login-recovery).
 
 ### Local review replaces the GitHub round
 
@@ -4759,10 +4766,16 @@ repair. A review can also finish with findings CodeRabbit could not verify (CLI 
 `complete` event then reports `gate.status: incomplete` and an `unverifiedFindings` count, beside
 `unverified_finding` events that carry a file, line range and comment but no severity. Verified
 findings decide that review exactly as they decide any other: at or above the severity threshold
-it fails and the owning session is handed those findings to repair, otherwise it passes. It passes
-**with a warning**, never as a clean pass: the run card shows **Passed with warning**, says how many
-findings could not be verified (with stronger wording when nothing at all was verified), and no
-execution is spent on a retry. Unverified findings are for the operator only. They are retained in
+the Command shows **Changes requested** and the owning session receives the verified findings
+to repair. A stage with change requests and no failures shows **Changes requested**. An operationally
+incomplete review or CLI error shows **Command failed to run** with its recorded cause, including in
+the compact headless Inbox. When multiple CodeRabbit checks need attention, the Inbox names each
+check alongside its status and any recorded cause. A stage with any failed member shows **Failed**.
+Historical errors keep their original Inbox labels and Runs attempt headers. If no verified finding
+reaches the threshold and some findings could not be verified, the review passes **with a warning**.
+The run card shows **Passed with warning** and says how many findings could not be verified, with
+stronger wording when nothing was verified. No execution is spent on a retry. Unverified findings
+are for the operator only. They are retained in
 the findings stream as `unverified, may be wrong` rows, listed in a labelled block on the card, and
 never counted toward the gate or the threshold. They never start a repair round, and they are kept
 out of everything the owning session or a Persona reads: the verdict, its summary, the check evidence,

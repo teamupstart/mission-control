@@ -23,7 +23,7 @@ export async function bundleWhatsNewReleaseDaemon(daemonBundle: string, version:
   } });
 }
 
-async function bundleDaemon(daemonBundle: string, plugin: Plugin) {
+export async function bundleDaemon(daemonBundle: string, plugin: Plugin) {
   await bundle({
     absWorkingDir: root, entryPoints: ["src/server/index.ts"], outfile: daemonBundle,
     bundle: true, platform: "node", format: "esm", target: "node22",

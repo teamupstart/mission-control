@@ -20,7 +20,7 @@ import { BOOT_NOTIFICATIONS_PATH, REMEDIATION_WORKSPACES_DIR, STATE_DIR } from "
 import { inTransaction, openDb } from "../db.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts";
 import {
-  drainBootSystemNotifications,
+  consumeBootSystemNotifications,
   type RaiseSystemNotificationInput,
 } from "./boot-handoff.ts";
 import {
@@ -61,8 +61,12 @@ interface SystemNotificationRow {
   resolved_at: number | null;
 }
 
+/** Deterministic input-validation error (non-retryable during boot-handoff ingestion). */
+export class SystemNotificationValidationError extends Error {}
+
 export interface SystemNotificationRegistryPort {
   getTask(id: string): Task | undefined;
+  listTasks(): Task[];
   upsertSystemNotification(notification: SystemNotification): void;
   removeSystemNotification(id: string): void;
   emitAttentionDismissalsChanged(): void;
@@ -256,7 +260,14 @@ export class SystemNotificationService {
   raise<TContext = Record<string, unknown>>(
     input: RaiseSystemNotificationInput<TContext>,
   ): SystemNotification {
-    const id = systemNotificationId(input.source, input.key);
+    let id: string;
+    try {
+      id = systemNotificationId(input.source, input.key);
+    } catch (error) {
+      throw new SystemNotificationValidationError(
+        error instanceof Error ? error.message : String(error),
+      );
+    }
     const descriptor = this.sources.getSource(input.source);
     const sourceLabel = truncateText(
       descriptor?.label ?? input.sourceLabel ?? input.source,
@@ -264,15 +275,21 @@ export class SystemNotificationService {
     );
     const fingerprint = truncateText(input.fingerprint, MAX_FINGERPRINT);
     if (!fingerprint) {
-      throw new Error(`System notification "${id}" requires a non-empty fingerprint`);
+      throw new SystemNotificationValidationError(
+        `System notification "${id}" requires a non-empty fingerprint`,
+      );
     }
     const title = truncateText(input.title, MAX_TITLE);
     if (!title) {
-      throw new Error(`System notification "${id}" requires a non-empty title`);
+      throw new SystemNotificationValidationError(
+        `System notification "${id}" requires a non-empty title`,
+      );
     }
     const summary = truncateText(input.summary, MAX_SUMMARY);
     if (!summary) {
-      throw new Error(`System notification "${id}" requires a non-empty summary`);
+      throw new SystemNotificationValidationError(
+        `System notification "${id}" requires a non-empty summary`,
+      );
     }
     const details =
       input.details !== undefined && input.details !== null && input.details.trim() !== ""
@@ -284,7 +301,7 @@ export class SystemNotificationService {
     if (input.settingsLink !== undefined && input.settingsLink !== null) {
       const parsed = SystemNotificationSettingsLinkSchema.safeParse(input.settingsLink);
       if (!parsed.success) {
-        throw new Error(
+        throw new SystemNotificationValidationError(
           `Invalid settingsLink for system notification "${id}": ${parsed.error.message}`,
         );
       }
@@ -623,6 +640,39 @@ export class SystemNotificationService {
 
     const descriptor = this.sources.getSource(record.source);
     const workspaceDir = ensureRemediationWorkspace(record.id, this.remediationWorkspacesDir);
+
+    // Recover an existing active remediation chat targeting this alert's deterministic workspace
+    // if a prior launch created the task but crashed or failed before persisting `remediation_task_id`.
+    const unlinkedActive = this.registry
+      .listTasks()
+      .find(
+        (candidate) =>
+          candidate.kind === "chat" &&
+          candidate.workspaceKind === "remediation-workspace" &&
+          candidate.repoRoot === workspaceDir &&
+          isActiveTask(candidate.status),
+      );
+    if (unlinkedActive) {
+      try {
+        const relinked = this.linkRemediationTask(record.id, unlinkedActive.id);
+        if (relinked && relinked.status === "open" && this.isEnabled()) {
+          this.publishUpsert(this.project(relinked, unlinkedActive));
+        }
+      } catch (error) {
+        console.warn(
+          `[system-notifications] could not persist recovered remediation link for "${record.id}":`,
+          error,
+        );
+      }
+      return {
+        ok: true,
+        status: 200,
+        task: unlinkedActive,
+        sessionId: unlinkedActive.sessionId ?? null,
+        existing: true,
+      };
+    }
+
     const intent = buildRemediationBrief(record, descriptor, { stateDir: this.stateDir });
     const title = remediationTaskTitle(record);
 
@@ -634,17 +684,7 @@ export class SystemNotificationService {
       return { ok: false, status: 503, error: message || "Could not start troubleshooting session" };
     }
 
-    const updated = inTransaction(() => {
-      const db = openDb();
-      db.prepare("UPDATE system_notifications SET remediation_task_id = ? WHERE id = ?").run(
-        task.id,
-        record.id,
-      );
-      const fresh = db
-        .prepare("SELECT * FROM system_notifications WHERE id = ?")
-        .get(record.id) as unknown as SystemNotificationRow | undefined;
-      return fresh ? decodeRow(fresh) : null;
-    });
+    const updated = this.linkRemediationTask(record.id, task.id);
 
     if (updated && updated.status === "open" && this.isEnabled()) {
       this.publishUpsert(this.project(updated, task));
@@ -657,6 +697,20 @@ export class SystemNotificationService {
       sessionId: task.sessionId ?? null,
       existing: false,
     };
+  }
+
+  private linkRemediationTask(notificationId: string, taskId: string): StoredSystemNotification | null {
+    return inTransaction(() => {
+      const db = openDb();
+      db.prepare("UPDATE system_notifications SET remediation_task_id = ? WHERE id = ?").run(
+        taskId,
+        notificationId,
+      );
+      const fresh = db
+        .prepare("SELECT * FROM system_notifications WHERE id = ?")
+        .get(notificationId) as unknown as SystemNotificationRow | undefined;
+      return fresh ? decodeRow(fresh) : null;
+    });
   }
 
   /** Read one stored record by id (for diagnostics and tests). */
@@ -696,30 +750,37 @@ export class SystemNotificationService {
 
   /**
    * Ingest notifications queued before `openDb()` / service construction (both in-memory buffer
-   * and `$MISSION_HOME/diagnostics/boot-notifications.json`). Logs and skips malformed entries.
+   * and `$MISSION_HOME/diagnostics/boot-notifications.json`, plus any leftover `.consuming-*`
+   * files from an interrupted earlier startup). Permanently malformed entries are logged and
+   * dropped; transient persistence errors keep entries recoverable for the next attempt.
    */
   ingestBootHandoff(filePath: string = this.bootHandoffPath): number {
-    const entries = drainBootSystemNotifications(filePath);
-    let ingested = 0;
-    for (const entry of entries) {
-      try {
-        if (
-          typeof entry.source !== "string" ||
-          typeof entry.key !== "string" ||
-          typeof entry.fingerprint !== "string" ||
-          typeof entry.title !== "string" ||
-          typeof entry.summary !== "string"
-        ) {
-          console.warn("[system-notifications] skipping incomplete boot handoff entry");
-          continue;
-        }
-        this.raise(entry);
-        ingested++;
-      } catch (error) {
-        console.warn("[system-notifications] skipping invalid boot handoff entry:", error);
+    return consumeBootSystemNotifications((entry) => {
+      if (
+        typeof entry.source !== "string" ||
+        typeof entry.key !== "string" ||
+        typeof entry.fingerprint !== "string" ||
+        typeof entry.title !== "string" ||
+        typeof entry.summary !== "string"
+      ) {
+        console.warn("[system-notifications] skipping incomplete boot handoff entry");
+        return "drop";
       }
-    }
-    return ingested;
+      try {
+        this.raise(entry);
+        return "persisted";
+      } catch (error) {
+        if (error instanceof SystemNotificationValidationError) {
+          console.warn("[system-notifications] skipping invalid boot handoff entry:", error);
+          return "drop";
+        }
+        console.warn(
+          "[system-notifications] retaining boot handoff entry after transient persistence error:",
+          error,
+        );
+        return "retry";
+      }
+    }, filePath);
   }
 
   private project(stored: StoredSystemNotification, knownTask?: Task): SystemNotification {

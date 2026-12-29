@@ -1,9 +1,11 @@
 export {
   MAX_BOOT_SYSTEM_NOTIFICATIONS,
   clearBootSystemNotificationQueue,
+  consumeBootSystemNotifications,
   drainBootSystemNotifications,
   queueBootSystemNotification,
   recordBootSystemNotificationFile,
+  type BootHandoffEntryOutcome,
   type RaiseSystemNotificationInput,
 } from "./boot-handoff.ts";
 export {

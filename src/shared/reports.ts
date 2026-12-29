@@ -506,6 +506,47 @@ export function replyTarget(
   return report.repository ? { kind: "gone" } : { kind: "gone-no-repository" };
 }
 
+/** What a report's header offers for the session behind it. */
+export type ReportSession =
+  | { kind: "none" }
+  | { kind: "open"; sessionId: string }
+  | { kind: "ended" }
+  | { kind: "resident-not-running" };
+
+/**
+ * The session **Open session** shows for a report: the one a reply would reach, else one that is
+ * still running but cannot take a message, since opening it needs no composer. Mission Control's
+ * own notices have no session.
+ */
+export function reportSession(
+  report: Pick<ReportItem, "sessionId" | "repository" | "author">,
+  sessions: readonly ReplyTargetSession[],
+  residentRuns: readonly Pick<ResidentRunSummary, "profileId" | "taskId">[],
+): ReportSession {
+  const target = replyTarget(report, sessions, residentRuns);
+  switch (target.kind) {
+    case "notice":
+      return { kind: "none" };
+    case "live":
+    case "unreachable":
+      return { kind: "open", sessionId: target.sessionId };
+    case "gone":
+    case "gone-no-repository":
+      return { kind: "ended" };
+    case "resident-not-running": {
+      // `replyTarget` reads a resident whose run cannot take a message the same as one with no run.
+      const taskIds = new Set(residentRuns
+        .filter((run) => run.profileId === report.author.residentProfileId)
+        .map((run) => run.taskId));
+      const up = sessions.filter((session) => session.state !== "exited");
+      // The session that filed it first, whatever order the two are listed in.
+      const running = up.find((session) => session.id === report.sessionId)
+        ?? up.find((session) => session.task && taskIds.has(session.task.id));
+      return running ? { kind: "open", sessionId: running.id } : { kind: "resident-not-running" };
+    }
+  }
+}
+
 /** Why a reply cannot be delivered, for a target that is not live. */
 export function replyRefusal(target: Exclude<ReplyTarget, { kind: "live" }>, name: string): string {
   switch (target.kind) {

@@ -343,12 +343,12 @@ describe("SystemNotificationService lifecycle and persistence", () => {
     }
   });
 
-  test("upgrade from schema v189 adds system_notifications and preserves persistence across reopen", () => {
-    const dbPath = join(home, "upgrade-v189.db");
+  test("upgrade from schema v191 adds system_notifications and preserves persistence across reopen", () => {
+    const dbPath = join(home, "upgrade-v191.db");
     const raw = new DatabaseSync(dbPath);
     try {
       upgradeDatabaseToCurrentSchema(raw);
-      raw.exec("DROP TABLE system_notifications; PRAGMA user_version = 189;");
+      raw.exec("DROP TABLE system_notifications; PRAGMA user_version = 191;");
       assert.equal(
         raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='system_notifications'").get(),
         undefined,
@@ -459,6 +459,53 @@ describe("SystemNotificationService lifecycle and persistence", () => {
       writeFileSync(handoffFile, "{not-valid-json", "utf8");
       assert.equal(h.service.ingestBootHandoff(handoffFile), 0);
       assert.equal(existsSync(handoffFile), false);
+
+      // Leftover `.consuming-*` file from an interrupted startup is recovered on the next boot.
+      const interruptedPath = `${handoffFile}.consuming-99999-deadbeef`;
+      writeFileSync(
+        interruptedPath,
+        JSON.stringify([
+          {
+            source: "boot-recover",
+            key: "interrupted",
+            fingerprint: "CRASH",
+            title: "Interrupted boot alert",
+            summary: "Survived mid-ingest crash.",
+          },
+        ]),
+        "utf8",
+      );
+      assert.equal(h.service.ingestBootHandoff(handoffFile), 1);
+      assert.equal(existsSync(interruptedPath), false);
+      assert.ok(h.service.getStored("boot-recover:interrupted"));
+
+      // Transient persistence failure retains valid entries on disk so a later startup persists them.
+      recordBootSystemNotificationFile(
+        {
+          source: "boot-retry",
+          key: "transient",
+          fingerprint: "SQLITE_BUSY",
+          title: "Transient failure alert",
+          summary: "Must not be lost if SQLite fails once.",
+        },
+        handoffFile,
+      );
+      const originalRaise = h.service.raise.bind(h.service);
+      let failOnce = true;
+      h.service.raise = ((input) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error("SQLITE_BUSY: database is locked");
+        }
+        return originalRaise(input);
+      }) as typeof h.service.raise;
+      assert.equal(h.service.ingestBootHandoff(handoffFile), 0);
+      assert.equal(existsSync(handoffFile), true);
+      assert.equal(h.service.getStored("boot-retry:transient"), null);
+
+      assert.equal(h.service.ingestBootHandoff(handoffFile), 1);
+      assert.equal(existsSync(handoffFile), false);
+      assert.ok(h.service.getStored("boot-retry:transient"));
     } finally {
       h.cleanup();
     }
@@ -622,6 +669,30 @@ describe("HTTP routes, single-flight retry, snooze routes, and feature flag gati
         "x-harness-token": "agent-token",
       });
       assert.equal(agentRes.status, 403);
+
+      // Cross-site Origin and non-JSON Content-Type are rejected with 403 before body parsing.
+      for (const action of ["acknowledge", "fix", "retry"]) {
+        const crossOrigin = await h.app.request(`/api/system-notifications/retryable:job/${action}`, {
+          method: "POST",
+          headers: {
+            host: "127.0.0.1:7317",
+            origin: "https://evil.example",
+            "content-type": "application/json",
+          },
+          body: "{}",
+        });
+        assert.equal(crossOrigin.status, 403);
+
+        const textPlain = await h.app.request(`/api/system-notifications/retryable:job/${action}`, {
+          method: "POST",
+          headers: {
+            host: "127.0.0.1:7317",
+            "content-type": "text/plain",
+          },
+          body: "{}",
+        });
+        assert.equal(textPlain.status, 403);
+      }
 
       // Unexpected body field rejected with 400 by strict parseBody.
       const badBody = await req(

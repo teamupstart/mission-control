@@ -145,9 +145,9 @@ nodes, with recovery and a visible run history.
 
 ## [Work stream](feature-flags.md#work-streams)
 
-A work stream is a named operator-managed group of tasks and their sessions across any number
-of repositories, with durable membership (`tasks.work_stream_id`), Default fallback (`NULL`),
-and archive/reopen lifecycle behind the `work-streams` preview flag.
+A named, colour-coded (18 palette colours) group of tasks and sessions across repositories,
+with durable membership (`tasks.work_stream_id`), Default fallback (`NULL`), and
+archive/reopen lifecycle behind `work-streams`.
 
 ## [Worktree](worktrees-and-checks.md#isolated-worktrees)
 

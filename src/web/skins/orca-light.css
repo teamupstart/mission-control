@@ -66,6 +66,27 @@
   --resident-orange: #b04a00;
   --resident-teal: #0b7a68;
 
+  /* Work stream identity palette: deepened to clear 3:1 contrast on white surfaces. */
+  --ws-swatch-check: #ffffff;
+  --ws-color-coral: #cc4a20;
+  --ws-color-crimson: #bd1125;
+  --ws-color-amber: #ad6400;
+  --ws-color-gold: #857000;
+  --ws-color-bronze: #663912;
+  --ws-color-sand: #806f54;
+  --ws-color-lime: #5c7400;
+  --ws-color-emerald: #128036;
+  --ws-color-mint: #00826c;
+  --ws-color-sage: #52694d;
+  --ws-color-cyan: #00758c;
+  --ws-color-sky: #0972cc;
+  --ws-color-cobalt: #123c99;
+  --ws-color-indigo: #5544d6;
+  --ws-color-orchid: #9924b3;
+  --ws-color-rose: #c92059;
+  --ws-color-mauve: #8f4a6b;
+  --ws-color-slate: #47586b;
+
   --radius: 8px;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 8px 24px rgba(0, 0, 0, 0.08);
 

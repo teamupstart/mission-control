@@ -308,9 +308,10 @@ const PUSH_UNPARK_MAX_FAILURES = 3;
 
 // Rows from before empty responses had a distinct kind keep their old deadline until a push or retry.
 type FailureState = Pick<InspectorPr, "failCount" | "lastFailKind"> & Partial<Pick<InspectorPr, "lastError">>;
+const LEGACY_EMPTY_RESPONSE = "The inspector failed: Error: gemini returned an empty response";
 function emptyResponse(pr: FailureState): boolean {
-  return pr.lastFailKind === "empty-response"
-    || (pr.lastFailKind === "persistent" && pr.lastError === "The inspector failed: Error: gemini returned an empty response");
+  if (pr.lastFailKind !== "persistent") return pr.lastFailKind === "empty-response";
+  return pr.lastError === LEGACY_EMPTY_RESPONSE || pr.lastError === `reply failed: ${LEGACY_EMPTY_RESPONSE}`;
 }
 
 /**

@@ -743,10 +743,17 @@ for (const { model, whole } of [
   });
 }
 
-test("empty Inspector replies retry once per attempt, count once, log safely and release on push", async t => {
+test("a push releases legacy empty Gemini reviews and follow-ups but keeps other persistent waits", async () => {
   const { pushEndsTheWait } = await import("../src/server/inspector/worker.ts");
-  assert.ok(pushEndsTheWait({ failCount: 10, lastFailKind: "persistent",
-    lastError: "The inspector failed: Error: gemini returned an empty response" }), "a push releases a pre-upgrade wait");
+  const releases = (lastError: string) => pushEndsTheWait({ failCount: 10, lastFailKind: "persistent", lastError });
+  const empty = "The inspector failed: Error: gemini returned an empty response";
+  assert.ok(releases(empty));
+  assert.ok(releases(`reply failed: ${empty}`));
+  assert.equal(releases("reply failed: The inspector failed: Error: gh access revoked"), false);
+  assert.equal(releases(`other failure: ${empty}`), false);
+});
+
+test("empty Inspector replies retry once per attempt, count once, log safely and release on push", async t => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   applyFeatureFlagIntent({ kind: "flag", id: "gemini-integration", enabled: true });
   process.env.MISSION_AGY_BIN = fileURLToPath(new URL("../e2e/fixtures/fake-agy.mjs", import.meta.url));

@@ -18,6 +18,7 @@ import {
   checkStatusView,
   deliveryStateView,
   endStatus,
+  errorView,
   gateSummaryStatus,
   inspectorGateSentence,
   inspectorGateHeadLabel,
@@ -119,7 +120,13 @@ function projectWorkflowLadderStages(
           : member.kind === "session_action" ? "Missing session action" : "Missing persona";
       const verdict = attempt ? verdictOf(attempt) : null;
       if (sentence === null && verdict?.verdict === "fail") {
-        sentence = `${name}: ${verdict.summary}`;
+        const summary = outcome?.changesRequested ? outcome.review?.diagnostic ?? verdict.summary : verdict.summary;
+        sentence = `${name}: ${summary}`;
+      }
+      if (sentence === null && member.kind === "check" && member.slot === "coderabbit"
+          && attempt?.state === "error" && !status.degraded) {
+        const cause = errorView(attempt.error)?.sentence;
+        if (cause) sentence = `${name}: ${cause}`;
       }
       // The peek shows ONE sentence, and a running action's is the most useful thing on the
       // tile: the stage is moving, so no failure sentence exists to claim the slot, and

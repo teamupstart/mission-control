@@ -341,6 +341,14 @@ export const HOME_DISPATCH_STAGE_TONES = ["passed", "running", "waiting", "stopp
 export type HomeDispatchStageTonesComplete = AssertNever<Exclude<PipelineStatusTone, (typeof HOME_DISPATCH_STAGE_TONES)[number]>>;
 
 /** One reviewer, check or session action of a stage. */
+const HomeDispatchWorkflowCheckSchema = z.object({
+  name: z.string(),
+  state: z.enum(["passed", "running", "failed", "pending"]),
+  changesRequested: z.literal(true).optional(),
+  codeRabbitError: z.object({ cause: z.string().nullable() }).optional(),
+});
+export type HomeDispatchWorkflowCheck = z.infer<typeof HomeDispatchWorkflowCheckSchema>;
+
 export const HomeDispatchStageMemberSchema = z.object({
   name: z.string(),
   kind: z.enum(["reviewer", "check", "action"]),
@@ -521,10 +529,7 @@ export const HomeDispatchInboxItemSchema = z.object({
     coverageNotice: Text.optional(),
     coverageCounts: z.object({ earned: Count, carried: Count, failed: Count, skipped: Count, unrun: Count }).optional(),
     stageLedgerState: WorkflowLedgerEvidenceStateSchema.optional(),
-    checks: z.array(z.object({
-      name: z.string(),
-      state: z.enum(["passed", "running", "failed", "pending"]),
-    })),
+    checks: z.array(HomeDispatchWorkflowCheckSchema),
     blockedReason: z.string().nullable(),
     attention: z.object({
       need: z.enum(["hard", "owed", "stall", "failed"]),
@@ -571,10 +576,7 @@ export const HomeDispatchInboxItemSchema = z.object({
     version: Count,
     outcome: z.enum(["completed", "failed", "cancelled", "replaced"]),
     round: Count.nullable(),
-    checks: z.array(z.object({
-      name: z.string(),
-      state: z.enum(["passed", "running", "failed", "pending"]),
-    })),
+    checks: z.array(HomeDispatchWorkflowCheckSchema),
   }).optional(),
   pending: z.object({
     reviewId: Text,

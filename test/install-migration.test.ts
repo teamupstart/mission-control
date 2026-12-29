@@ -544,26 +544,26 @@ function withService(f: ReturnType<typeof fixture>) {
   });
 }
 
-test('relocation stops and records the service before the waits and restarts it from the target before launch', async (t) => {
+test('relocation stops and records the service before the waits and restarts it from the target only after the commit', async (t) => {
   const f = fixture(t);
   withService(f);
   const result = await runMigration(f.plan, f.ports, {policy: f.policy});
   assert.equal(result.committed, true, result.error);
-  assert.deepEqual(f.events, ['parent-gone', 'service-stop', 'bundle-empty:stopped', 'daemon-gone', 'service-start:restarted-from-target', 'launch-target', 'ready']);
+  assert.deepEqual(f.events, ['parent-gone', 'service-stop', 'bundle-empty:stopped', 'daemon-gone', 'launch-target', 'ready', 'service-start:restarted-from-target']);
 });
 
-test('a failed relocation stops the service before the rollback and starts it from the retained source before it reopens', async (t) => {
+test('a failed relocation never starts the service from the target and starts it from the retained source before it reopens', async (t) => {
   const f = fixture(t);
   withService(f);
   f.ports.waitForReady = async () => { throw new Error('target exited'); };
   const result = await runMigration(f.plan, f.ports, {policy: f.policy});
   assert.equal(result.committed, false);
   assert.deepEqual(f.events.slice(f.events.indexOf('launch-target')), ['launch-target',
-    'service-stop-recorded:restarted-from-target', 'stop-target', 'service-start:restarted-from-source', 'launch-source']);
+    'stop-target', 'service-start:restarted-from-source', 'launch-source']);
   assert.equal(readMigrationJournal(f.stateDirectory, f.policy)?.service?.state, 'restarted-from-source');
 });
 
-test('crash recovery of an uncommitted relocation stops the recorded jobs and starts them from the source', async (t) => {
+test('crash recovery of an uncommitted relocation starts the recorded jobs from the source', async (t) => {
   const f = fixture(t);
   withService(f);
   f.ports.checkpoint = (stage) => { if (stage === 'target-launched') throw Object.assign(new Error('crash'), {migrationCrash: true}); };
@@ -573,5 +573,5 @@ test('crash recovery of an uncommitted relocation stops the recorded jobs and st
   const journal = await recoverMigration(f.stateDirectory, f.ports, {policy: f.policy});
   assert.equal(journal?.stage, 'restored');
   assert.deepEqual(f.events.filter((e) => e.startsWith('service-') || e === 'launch-source'),
-    ['service-stop-recorded:restarted-from-target', 'service-start:restarted-from-source', 'launch-source']);
+    ['service-start:restarted-from-source', 'launch-source']);
 });

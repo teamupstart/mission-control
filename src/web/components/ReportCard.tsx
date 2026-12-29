@@ -304,7 +304,7 @@ export function ReportCard({
               <InlineLinks text={report.title} />
             </p>
           )}
-          <InboxWrittenPreview key={report.id} id={`report-${report.id}`} markdown={report.body} brief={report.brief} author={author} />
+          <InboxWrittenPreview noun="report" key={report.id} id={`report-${report.id}`} markdown={report.body} brief={report.brief} author={author} />
           {reportHref && (
             <p className="agent-report-link">
               <Tooltip label="Open the link the agent attached, in your browser">
@@ -545,6 +545,7 @@ function PairedReplySection({
           {showOriginal && (
             <div id={originalId} className="agent-report-additional-original">
               <InboxWrittenPreview
+                noun="reply"
                 key={`paired-orig-${reply.id}`}
                 id={`paired-orig-${reply.id}`}
                 markdown={reply.text}
@@ -559,6 +560,7 @@ function PairedReplySection({
       {comparison.kind === "unique-details" && (
         <div className="agent-report-additional-content">
           <InboxWrittenPreview
+            noun="reply"
             key={`paired-unique-${reply.id}`}
             id={`paired-unique-${reply.id}`}
             markdown={comparison.uniqueText!}
@@ -569,6 +571,7 @@ function PairedReplySection({
             <div id={originalId} className="agent-report-additional-original">
               <span className="inbox-written-preview-label">Original reply</span>
               <InboxWrittenPreview
+                noun="reply"
                 key={`paired-full-${reply.id}`}
                 id={`paired-full-${reply.id}`}
                 markdown={reply.text}
@@ -582,6 +585,7 @@ function PairedReplySection({
       {comparison.kind === "full-original" && (
         <div className="agent-report-additional-content">
           <InboxWrittenPreview
+            noun="reply"
             key={`paired-reply-${reply.id}`}
             id={`paired-reply-${reply.id}`}
             markdown={reply.text}

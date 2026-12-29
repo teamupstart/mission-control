@@ -6,8 +6,8 @@ import { InboxActionButton } from "./AgentName.tsx";
 import { InlineLinks } from "./InlineLinks.tsx";
 import { PlanView } from "./PlanView.tsx";
 
-// How a Report or a single Reply reads under `report-briefs`. Nothing here picks sentences out of
-// the text: a report leads with the brief its agent wrote, and everything else is shown as written.
+// How a Report or a Reply reads under `report-briefs` and `reply-briefs`. Nothing here picks sentences
+// out of the text: it leads with the brief its agent wrote, or is shown as written.
 
 /** Pixels hidden by a clip before it is worth offering: never a button that reveals one line. */
 const MIN_HIDDEN_PX = 60;
@@ -72,8 +72,9 @@ export function AsWritten({ id, markdown, author }: {
   );
 }
 
-/** A report's brief, with the full report one press away beneath it. */
-export function BriefedReport({ id, brief, markdown, author }: {
+/** A report's or a reply's brief, with the full text one press away beneath it. */
+export function Briefed({ noun, id, brief, markdown, author }: {
+  noun: "report" | "reply";
   id: string;
   brief: ReportBrief;
   markdown: string;
@@ -99,9 +100,9 @@ export function BriefedReport({ id, brief, markdown, author }: {
         <InboxActionButton
           action="toggle-full-text"
           name={author}
-          label={expanded ? "Hide full report" : "Full report"}
+          label={expanded ? `Hide full ${noun}` : `Full ${noun}`}
           className="btn btn-ghost inbox-reading-toggle"
-          tooltip={expanded ? "Hide the full report and keep the brief" : "Show the full report under the brief. Does not mark it read"}
+          tooltip={expanded ? `Hide the full ${noun} and keep the brief` : `Show the full ${noun} under the brief. Does not mark it read`}
           ariaExpanded={expanded}
           ariaControls={expanded ? id : undefined}
           onClick={() => setExpanded((current) => !current)}

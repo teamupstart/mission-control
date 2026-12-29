@@ -2,6 +2,7 @@ import { test as base, expect, type Page } from "@playwright/test";
 
 import { startBrowserCoverage } from "./coverage.ts";
 import { FIXTURE_FEATURE_FLAGS_SEED, startDaemon, type DaemonHandle } from "./daemon.ts";
+import { waitForDashboardReady } from "./dashboard-ready.ts";
 
 /** The default-on inbox flags the `daemon` fixture seeds off unless a spec sets `legacyInbox: false`. */
 export const LEGACY_INBOX_FLAGS = ["inbox-title-bar", "inbox-file-previews", "inbox-launch-failures", "focused-inbox", "inbox-scout-reports"] as const;
@@ -258,6 +259,12 @@ export const test = base.extend<{
       if (legacyInbox && !shippedFlagDefaults && daemonEnv.MISSION_FEATURE_FLAGS_SEED === undefined) {
         await waitForSeededFlags(page);
       }
+      // The bar is drawn before the daemon's first snapshot, with every default-on control, and
+      // moves when the stored flags arrive, whatever the seed. Hand the page over only after that,
+      // so no spec's first press lands on a moving button. Under the fixture's own seed the line
+      // above has already bounded it. A spec's own seed was never waited for, so this wait has no
+      // deadline of its own and adds none to that spec.
+      await waitForDashboardReady(page);
       await provide(page);
     } finally {
       if (stopCoverage) await stopCoverage();

@@ -10,6 +10,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { openDisplaySection } from "../fixtures/display-items.ts";
 import { openRepositorySetup } from "../fixtures/setup-panel.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { enableVoice } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
@@ -18,6 +19,7 @@ const ACCESS_ENDPOINT = "/api/session-settings-access";
 const ACCESS_LABEL = "Allow sessions to access Mission Control settings";
 
 async function openDisplay(page: Page) {
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: /^Settings\b/ }).click();
   await page.getByRole("tab", { name: "Display", exact: true }).click();
   await openDisplaySection(page, "Theme & layout");
@@ -25,6 +27,7 @@ async function openDisplay(page: Page) {
 }
 
 async function openTrust(page: Page) {
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: /^Settings\b/ }).click();
   await page.getByRole("tab", { name: "Trust", exact: true }).click();
   return page.getByRole("checkbox", { name: ACCESS_LABEL });

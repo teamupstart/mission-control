@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { join, sep } from "node:path";
 import ts from "typescript";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import type { Page } from "@playwright/test";
@@ -298,6 +299,7 @@ test("a fixture harness with no multi-repo capability still hides the control", 
     }
   });
   await dashboard.reload();
+  await waitForDashboardReady(dashboard);
   await dashboard.getByRole("button", { name: "Dispatch" }).click();
   expect(replaced, "the fixture actually removed Pi's capability").toBe(true);
   const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });

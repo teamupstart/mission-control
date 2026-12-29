@@ -10,6 +10,7 @@ import {
   seedConductorRun,
   writeConductorProjects,
 } from "../fixtures/conductor.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 import { CONDUCTOR_INTEGRATION_ENABLED } from "../../src/shared/conductor-integration.ts";
@@ -111,6 +112,7 @@ test("a commissioned Pipeline card is immediate and an authoring checkout is not
   const authoring = join(daemon.repo, ".worktrees", "engineer-card-gap");
   mkdirSync(join(authoring, ".pipeline"), { recursive: true });
 
+  await waitForDashboardReady(dashboard);
   await dashboard.getByRole("button", { name: "Dispatch" }).click();
   const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
   await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
@@ -593,6 +595,7 @@ test("a recoverable Engineer land refusal is visible everywhere until provider r
   const evidenceDir = join("e2e", ".artifacts", "conductor-planning-continuity");
   mkdirSync(evidenceDir, { recursive: true });
 
+  await waitForDashboardReady(dashboard);
   await dashboard.getByRole("button", { name: "Dispatch" }).click();
   const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
   await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);

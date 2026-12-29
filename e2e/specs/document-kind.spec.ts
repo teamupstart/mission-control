@@ -1,4 +1,5 @@
 import { mkdirSync } from "node:fs";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
@@ -112,6 +113,7 @@ test("document tasks use their saved model settings in Dispatch", async ({ dashb
   await expect.poll(async () => (await (await fetch(`${daemon.baseURL}/api/harnesses/config`)).json()).kindDefaults.document.agent).toBe("codex");
   await dashboard.reload();
   await expect(agent).toHaveValue("codex");
+  await waitForDashboardReady(dashboard);
   await dashboard.getByRole("button", { name: "Dispatch" }).click();
   const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
   await expectContentClearsBorder(dialog);

@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { openDisplaySection } from "../fixtures/display-items.ts";
@@ -114,6 +115,7 @@ test("a skin repaints the dashboard behind Settings at once, persists, and a ref
   const sameDocument = (): Promise<boolean> =>
     page.evaluate(() => (window as Window & { __skinProbe?: true }).__skinProbe === true);
 
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("tab", { name: "Display" }).click();
   await openDisplaySection(page, "Theme & layout");
@@ -191,6 +193,7 @@ test("a skin repaints the dashboard behind Settings at once, persists, and a ref
   await shoot(page, "daylight-board");
 
   // A modal on the skin: the Dispatch form sits on Daylight's white panel.
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();
@@ -235,6 +238,7 @@ async function chrome(page: Page): Promise<{
 }
 
 async function openDisplaySettings(page: Page): Promise<ReturnType<Page["getByRole"]>> {
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("tab", { name: "Display" }).click();
   await openDisplaySection(page, "Theme & layout");
@@ -416,6 +420,7 @@ interface DialogPaint {
 }
 
 async function dispatchDialogPaint(page: Page): Promise<DialogPaint> {
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();
@@ -568,6 +573,7 @@ test("shared controls resolve per skin: a small button's fill and hairline, its 
   // A full-size `.btn` holds 28px, whatever its variant: the Dispatch dialog's ghost Cancel and primary.
   await page.mouse.move(0, 0);
   await page.getByRole("button", { name: "← Fleet" }).click();
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   for (const label of ["Cancel", "Dispatch now"]) {
@@ -670,6 +676,7 @@ test.describe("Neon Dusk", () => {
     expect(glow, "the glow token resolved to nothing").not.toBe("none");
 
     // ---- a fake agent on the board (no model, no tokens), then parked on a permission prompt ----
+    await waitForDashboardReady(page);
     await page.getByRole("button", { name: "Dispatch", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
     await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
@@ -739,6 +746,7 @@ test.describe("Neon Dusk", () => {
     // The Dispatch form's repo field, which the form focuses as it opens: the topbar's own
     // filter has folded into an icon by now, because the pulse grew a "need you" segment and
     // the measured ladder made room for it, and guided mode keeps the task field for step two.
+    await waitForDashboardReady(page);
     await page.getByRole("button", { name: "Dispatch", exact: true }).click();
     const form = page.getByRole("dialog", { name: "Dispatch an agent" });
     const field = form.getByPlaceholder("search repos or type a path…");

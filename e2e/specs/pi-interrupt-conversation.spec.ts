@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
@@ -55,6 +56,7 @@ for (const view of ["chat", "terminal"] as const) {
       data: { conversationView: view },
     })).ok()).toBe(true);
     await dashboard.reload();
+    await waitForDashboardReady(dashboard);
     await dashboard.getByRole("button", { name: "Dispatch" }).click();
     const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
     await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);

@@ -3,7 +3,7 @@ import { performance } from "node:perf_hooks";
 import { multiGbHistory, peerNotes, seedHistory, workflowCount } from "../../test/helpers/daemon-history-fixture.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
-import { expect, test } from "../fixtures/test.ts";
+import { expect, test, waitForSeededFlags } from "../fixtures/test.ts";
 
 test.use({ daemonEnv: { NODE_DEBUG: "worker" } });
 
@@ -77,6 +77,10 @@ test("Settings stays usable when the initial dashboard snapshot has no fleet tot
   await page.route("**/events", route => route.fulfill({ contentType: "text/event-stream",
     body: `data: ${JSON.stringify({ ...snapshot, fleetCost: null })}\n\n` }));
   await page.reload();
+  // This stream is one frame and then closed, so the bar never reads as live: wait for the
+  // snapshot's flags instead, which is what stops the gear moving under the press.
+  await page.getByRole("button", { name: "Dispatch", exact: true }).waitFor();
+  await waitForSeededFlags(page);
   await page.getByRole("button", { name: /^Settings(?:$| -)/ }).click();
   await page.getByRole("tab", { name: /Telemetry/ }).click();
   await expect(page.getByText("Collect telemetry on this machine")).toBeVisible();

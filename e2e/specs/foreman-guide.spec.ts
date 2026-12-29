@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 // The same guide must be reachable from each operating surface, without changing
@@ -93,6 +94,7 @@ for (const surface of ["dropdown", "settings"] as const) {
     if (surface === "settings") {
       await dashboard.goto(`${daemon.baseURL}/#/settings/foreman`);
     } else {
+      await waitForDashboardReady(dashboard);
       await dashboard.getByRole("button", { name: /Foreman - the auto-responder/ }).click();
     }
     const source = surface === "dropdown"

@@ -9,6 +9,7 @@ import {
   userAppPath,
 } from "../../src/main/install-identity.ts";
 import type { UpdateSnapshot } from "../../src/shared/update.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 /**
@@ -141,6 +142,7 @@ test("a copy that is not the installed app says so, and update copy names no fix
   };
 
   // 1. The update setting explains the mismatch and offers no check that could not act.
+  await waitForDashboardReady(dashboard);
   await dashboard.getByRole("button", { name: "Settings" }).click();
   await dashboard.getByRole("tab", { name: "Setup" }).click();
   const panel = dashboard.getByRole("region", { name: "Application updates" });

@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44960 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44980 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1469,6 +1469,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`setup-tours\`|Guided tours in Setup|default-on|Move Help & tours from the Settings sidebar to an illustrated Guided tours tab in Setup.|
 |\`shaper-sign-in\`|Shaper sign-in|preview|Sign a remote shaper in to an OAuth-protected server from Settings > Task shaping.|
 |\`storage-ledger\`|Storage usage ledger|default-on|Restore the last known storage usage and full-check schedule after restarting.|
+|\`system-notifications\`|System alerts|preview|Daemon errors.|
 |\`task-shaping\`|Task shaping|preview|Call registered shapers at dispatch and add the context they return to a worker's first prompt. Register and dry-run them in Settings > Task shaping.|
 |\`task-source-sync-review\`|Task source sync review|preview|Resolve reviews in bulk.|
 |\`trusted-folders\`|Trusted folders|default-on|Trust a whole folder such as ~/code: every repository inside it, at any depth, gets Foreman, Workflows and GitHub Inspector. Never YOLO merges.|
@@ -1909,4 +1910,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "7bad83704350b523ef58175e27b642bd1862632be9f6d4d1babadfb457cf127a";
+export const COPILOT_DIGEST_HASH = "c71b5676e9e7a6040cfa16e8c9b5c9fb6b92d42ae91cb5beff297d7e9a3ba6c0";

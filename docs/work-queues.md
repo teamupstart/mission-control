@@ -234,6 +234,8 @@ After a Workflow completes its Pull Request action and reaches End, each prompte
 can attach to the latest completed run for that repository. The exact commit, accepted
 content and human intent must still match. This applies across repeated read-only turns,
 skipped generations and restarts while the publication proof is retained.
+The workflow [checks the authorship of transcript decisions](workflows.md#live-repair-delivery-and-foreman-completion)
+so a delivered Pull Request prompt or compaction summary does not change the ask.
 Foreman checks the checkout revision again inside the transaction that claims all repositories
 for the turn. An edit since the evidence probe, or an unavailable revision, starts fresh review. If another
 run supersedes a probed publication, the generation stays available and every repository keeps

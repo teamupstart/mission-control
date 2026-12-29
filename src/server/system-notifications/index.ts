@@ -1,5 +1,6 @@
 export {
   MAX_BOOT_SYSTEM_NOTIFICATIONS,
+  RaiseSystemNotificationInputSchema,
   clearBootSystemNotificationQueue,
   consumeBootSystemNotifications,
   drainBootSystemNotifications,

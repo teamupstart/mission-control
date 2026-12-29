@@ -9,11 +9,34 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import type { SystemNotificationSettingsLink } from "@shared/system-notifications.ts";
+import { z } from "zod";
+import {
+  SystemNotificationSettingsLinkSchema,
+  type SystemNotificationSettingsLink,
+} from "@shared/system-notifications.ts";
 import { BOOT_NOTIFICATIONS_PATH } from "../config.ts";
 
 /** Maximum entries retained in the pre-DB boot buffer or handoff file. */
 export const MAX_BOOT_SYSTEM_NOTIFICATIONS = 32;
+
+/**
+ * Single runtime schema for system notification raise inputs, owned beside `RaiseSystemNotificationInput`
+ * so `SystemNotificationService.raise()` and `ingestBootHandoff()` validate once and classify
+ * malformed entries consistently.
+ */
+export const RaiseSystemNotificationInputSchema = z.object({
+  source: z.string(),
+  key: z.string(),
+  sourceLabel: z.string().optional(),
+  fingerprint: z.string(),
+  title: z.string(),
+  summary: z.string(),
+  details: z.string().nullable().optional(),
+  context: z.unknown().nullable().optional(),
+  settingsLink: SystemNotificationSettingsLinkSchema.nullable().optional(),
+  canFix: z.boolean().optional(),
+  observedAt: z.number().finite().optional(),
+});
 
 /** Input accepted by `SystemNotificationService.raise()` and the pre-DB boot handoff helpers. */
 export interface RaiseSystemNotificationInput<TContext = Record<string, unknown>> {

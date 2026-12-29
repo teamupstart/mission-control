@@ -68,8 +68,7 @@ import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
 import { registerCallHoldRoutes } from "./voice/held-routes.ts";
 import type { VoiceDecider } from "./voice/decide.ts";
 import { VOICE_FLAG, VOICE_SURFACE_PLACEMENT_FLAG } from "@shared/voice.ts";
-import { isWorkflowSnoozeId } from "@shared/inbox/workflow-keys.ts";
-import { isSystemAlertSnoozeId } from "@shared/system-notifications.ts";
+import type { FeatureFlagId } from "@shared/feature-flags.ts";
 import { inboxDigest, inboxPin } from "@shared/voice-form-inbox.ts";
 import { dispatchForm, dispatchSubmissionDigest, preparedDispatchOperation, VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "@shared/voice-form-targets.ts";
 import { taskShapingForReads } from "./shaping/reads.ts";
@@ -255,7 +254,10 @@ import {
   DispatchSchema,
   DismissLaunchFailuresSchema,
   DismissAttentionItemsSchema,
+  ATTENTION_SNOOZE_RULES,
+  ATTENTION_SNOOZE_RULE_SPECS,
   SnoozeAttentionItemSchema,
+  type AttentionSnoozeRule,
   ATTENTION_DISMISSAL_LIMITS,
   ReportLaunchFailureSchema,
   RetryLaunchFailureSchema,
@@ -11881,24 +11883,32 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   // Stuck, Workflow runs, worktree cleanup, and system alerts share the reminder clock. Each preview can be enabled alone.
+  // One exhaustive table owns each rule's feature gate and pairs with ATTENTION_SNOOZE_RULE_SPECS for item ids and Unstuck eligibility.
+  const SNOOZE_RULE_GATES: Record<
+    AttentionSnoozeRule,
+    { readonly flagId: FeatureFlagId; readonly isEnabled?: () => boolean }
+  > = {
+    escalated: { flagId: INBOX_TITLE_BAR_FLAG_ID },
+    "silent-working": { flagId: INBOX_TITLE_BAR_FLAG_ID },
+    "unfinished-work": { flagId: INBOX_TITLE_BAR_FLAG_ID },
+    "workflow-parked": { flagId: INBOX_TITLE_BAR_FLAG_ID },
+    "workflow-unstarted": { flagId: INBOX_TITLE_BAR_FLAG_ID },
+    "workflow-run": { flagId: WORKFLOW_INBOX_CARDS_FLAG_ID },
+    "worktree-cleanup": { flagId: WORKTREE_CLEANUP_RECOVERY_FLAG_ID, isEnabled: cleanupEnabled },
+    "system-alert": { flagId: SYSTEM_NOTIFICATIONS_FLAG_ID },
+  };
+  const SNOOZE_RULE_ENTRIES = ATTENTION_SNOOZE_RULES.map((rule) => ({
+    rule,
+    ...SNOOZE_RULE_GATES[rule],
+    ...ATTENTION_SNOOZE_RULE_SPECS[rule],
+  }));
   const requireSnoozes: MiddlewareHandler = (c, next) =>
-    featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID)
-    || featureEnabled(SYSTEM_NOTIFICATIONS_FLAG_ID)
-    || cleanupEnabled()
+    SNOOZE_RULE_ENTRIES.some((entry) => (entry.isEnabled ? entry.isEnabled() : featureEnabled(entry.flagId)))
       ? next()
       : requireFeature(INBOX_TITLE_BAR_FLAG_ID)(c, next);
-  const snoozeGateForRule = (rule: string) =>
-    rule === "workflow-run"
-      ? WORKFLOW_INBOX_CARDS_FLAG_ID
-      : rule === "system-alert"
-        ? SYSTEM_NOTIFICATIONS_FLAG_ID
-        : INBOX_TITLE_BAR_FLAG_ID;
+  const snoozeGateForRule = (rule: AttentionSnoozeRule) => SNOOZE_RULE_GATES[rule].flagId;
   const snoozeGateForItemId = (itemId: string) =>
-    isWorkflowSnoozeId(itemId)
-      ? WORKFLOW_INBOX_CARDS_FLAG_ID
-      : isSystemAlertSnoozeId(itemId)
-        ? SYSTEM_NOTIFICATIONS_FLAG_ID
-        : INBOX_TITLE_BAR_FLAG_ID;
+    SNOOZE_RULE_ENTRIES.find((entry) => entry.matchesItemId?.(itemId))?.flagId ?? INBOX_TITLE_BAR_FLAG_ID;
   app.get("/api/attention/snoozes", requireSnoozes, (c) =>
     c.json({ snoozes: listAttentionSnoozes() }));
   // Both writes are the operator's alone, by the test the question snooze routes use: an
@@ -11919,11 +11929,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     });
     registry.emitAttentionDismissalsChanged();
     // Unstuck: the operator asking to be reminded about a Stuck row later.
-    if (
-      parsed.data.rule !== "workflow-run"
-      && parsed.data.rule !== "system-alert"
-      && achievementOperatorRequest(c)
-    ) {
+    if (ATTENTION_SNOOZE_RULE_SPECS[parsed.data.rule].isStuck && achievementOperatorRequest(c)) {
       noteAchievementSignal({ type: "achieved", key: "unstuck" });
     }
     return c.json({ ok: true, snooze });

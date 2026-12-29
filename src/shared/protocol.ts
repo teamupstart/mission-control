@@ -2102,6 +2102,31 @@ export interface AttentionSnooze {
   snoozedAt: number;
 }
 
+const isStuckSnoozeId = (itemId: string): boolean =>
+  /^stuck:./.test(itemId) && itemId.length <= ATTENTION_DISMISSAL_LIMITS.itemIdLength;
+
+/**
+ * Single per-rule definition for attention snoozes: item-id matcher for `/api/attention/snoozes`
+ * (`null` when a rule uses a dedicated route, such as `worktree-cleanup`) and whether the rule
+ * represents a Stuck session reminder.
+ */
+export const ATTENTION_SNOOZE_RULE_SPECS: Record<
+  AttentionSnoozeRule,
+  {
+    readonly matchesItemId: ((itemId: string) => boolean) | null;
+    readonly isStuck: boolean;
+  }
+> = {
+  escalated: { matchesItemId: isStuckSnoozeId, isStuck: true },
+  "silent-working": { matchesItemId: isStuckSnoozeId, isStuck: true },
+  "unfinished-work": { matchesItemId: isStuckSnoozeId, isStuck: true },
+  "workflow-parked": { matchesItemId: isStuckSnoozeId, isStuck: true },
+  "workflow-unstarted": { matchesItemId: isStuckSnoozeId, isStuck: true },
+  "workflow-run": { matchesItemId: isWorkflowSnoozeId, isStuck: false },
+  "worktree-cleanup": { matchesItemId: null, isStuck: false },
+  "system-alert": { matchesItemId: isSystemAlertSnoozeId, isStuck: false },
+};
+
 /**
  * Remind me later on an Inbox row (`POST /api/attention/snoozes`). The daemon computes `until` from
  * its own clock and the chosen preset, so no browser clock is ever stored. A newer snooze of the
@@ -2114,11 +2139,7 @@ export const SnoozeAttentionItemSchema = z
     delay: z.enum(REVIEW_SNOOZE_DELAY_IDS),
   })
   .strict()
-  .refine(row => row.rule === "workflow-run"
-    ? isWorkflowSnoozeId(row.itemId)
-    : row.rule === "system-alert"
-      ? isSystemAlertSnoozeId(row.itemId)
-      : row.rule !== "worktree-cleanup" && /^stuck:./.test(row.itemId) && row.itemId.length <= ATTENTION_DISMISSAL_LIMITS.itemIdLength);
+  .refine((row) => ATTENTION_SNOOZE_RULE_SPECS[row.rule].matchesItemId?.(row.itemId) ?? false);
 export type SnoozeAttentionItem = z.infer<typeof SnoozeAttentionItemSchema>;
 
 /**

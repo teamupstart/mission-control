@@ -1,5 +1,5 @@
 import type { WorkflowAttention } from "./workflow-attention.ts";
-import type { PullRequestPublicationScope, PullRequestDraft, PullRequestDraftContestation, PullRequestReviewBase } from "./pull-request-writing.ts";
+import type { OpeningChanges, PullRequestPublicationScope, PullRequestDraft, PullRequestDraftContestation, PullRequestReviewBase } from "./pull-request-writing.ts";
 import type { LlmSpendModelUsage } from "./llm-spend.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalInspectorReview } from "./inspector-review.ts";
 import type { WorkflowFindingReason } from "./workflow-reasons.ts";
@@ -1892,6 +1892,7 @@ export type SessionActionContinuationExpectation =
       acceptedContentTreeOid?: string | null;
       /** Historical merge satisfaction requires this tree at continuation capture too. */
       mergedContentTreeOid?: string | null;
+      openingChanges?: OpeningChanges;
       /** Tip seen beyond the verified publication at handoff. Later observations belong to Inspector. */
       unreviewedHeadOid?: string;
       /** Historical base at publication. Inspector verifies the current base independently. */
@@ -2957,7 +2958,7 @@ export interface WorkflowInspectorGateState {
   };
   /**
    * The original reviewed tree and the later head checked by GitHub Inspector.
-   * Changes after initialPushHeadSha remain unreviewed by Personas, including when
+   * Opening changes and later pushes remain unreviewed by Personas, including when
    * Inspector clears them. This can exist before CI or Inspector has finished.
    */
   postReviewRepair?: {
@@ -2965,6 +2966,7 @@ export interface WorkflowInspectorGateState {
     reviewedHeadSha: string | null;
     reviewedTreeOid: string;
     initialPushHeadSha: string;
+    openingChanges?: OpeningChanges;
     publishedTreeOid: string;
     verifiedHeadSha: string;
     verifiedBaseRef: string | null;

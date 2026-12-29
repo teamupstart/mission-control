@@ -66,6 +66,8 @@ const { BUILTIN_WORKFLOWS } = await import("../src/server/workflows/builtin-work
 const { personaReviewInput, personaReviewInputDigest } = await import("../src/server/workflows/persona-contract.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { runSupervisedCheck } = await import("../src/server/workflows/check-supervisor.ts");
+const { createCheckScheduler } = await import("../src/server/workflows/checks.ts");
+const { createReviewScheduler } = await import("../src/server/llm/review-scheduler.ts");
 const { liveCheckGroupCount } = await import("../src/server/workflows/check-group.ts");
 const { checkRuntimeSupport } = await import("../src/server/workflows/check-identity.ts");
 const { claudeRunner, configureClaudeRunnerTransport } = await import(
@@ -4219,6 +4221,406 @@ test("a disabled check auto-passes without reaching the execution runtime", asyn
     .find((attempt) => attempt.nodeId === "gate")!;
   assert.equal(gate.state, "completed");
   assert.deepEqual(gate.output, { outcome: "pass", disabled: true });
+});
+
+test("a pre-disabled check settles immediately while the only check slot is occupied", async () => {
+  const singleCheckGraph: PublishedWorkflowGraph = {
+    nodes: [
+      { id: "session", kind: "session", position: { x: 0, y: 0 } },
+      { id: "gate", kind: "check", slot: "test", position: { x: 100, y: 0 } },
+      { id: "end", kind: "end", outcome: "Complete", position: { x: 300, y: 0 } },
+    ],
+    edges: [
+      { id: "s-gate", source: "session", sourcePort: "submitted", target: "gate", targetPort: "activate" },
+      { id: "gate-pass", source: "gate", sourcePort: "pass", target: "end", targetPort: "terminal" },
+      { id: "gate-fail", source: "gate", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+    ],
+  };
+  const schedule = createCheckScheduler(1);
+  const occupied = deferred();
+  const releaseSlot = deferred();
+  const occupant = schedule(async () => {
+    occupied.resolve();
+    await releaseSlot.promise;
+  });
+  await occupied.promise;
+
+  const store = seedSubmission("disable-check-occupied-pre", singleCheckGraph);
+  store.setRunDisabledNodes("run-disable-check-occupied-pre", ["gate"], [], 4);
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 3,
+    checkSchedule: schedule,
+    runnerFor: passingRunner,
+    resolveExecution: passingExecution,
+    retryBaseMs: 1,
+    workflowPolicy: () => checkPolicy({ checkConcurrency: 1 }),
+    workflowCommand: checkCatalog(),
+    checkDeps: () => ({
+      execute: async () => {
+        throw new Error("a disabled check must never reach the execution runtime");
+      },
+    }),
+  });
+  engine.start();
+  try {
+    engine.activateSubmission("submission-disable-check-occupied-pre");
+    await waitFor(() => store.getRun("run-disable-check-occupied-pre")?.status === "completed");
+    const gate = store.listAttempts("submission-disable-check-occupied-pre")
+      .find((attempt) => attempt.nodeId === "gate")!;
+    assert.equal(gate.state, "completed");
+    assert.deepEqual(gate.output, { outcome: "pass", disabled: true });
+  } finally {
+    releaseSlot.resolve();
+    await occupant;
+    await engine.stop();
+  }
+});
+
+test("disabling an already-queued check settles it immediately while the only check slot is held", async () => {
+  const singleCheckGraph: PublishedWorkflowGraph = {
+    nodes: [
+      { id: "session", kind: "session", position: { x: 0, y: 0 } },
+      { id: "gate", kind: "check", slot: "test", position: { x: 100, y: 0 } },
+      { id: "end", kind: "end", outcome: "Complete", position: { x: 300, y: 0 } },
+    ],
+    edges: [
+      { id: "s-gate", source: "session", sourcePort: "submitted", target: "gate", targetPort: "activate" },
+      { id: "gate-pass", source: "gate", sourcePort: "pass", target: "end", targetPort: "terminal" },
+      { id: "gate-fail", source: "gate", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+    ],
+  };
+  const schedule = createCheckScheduler(1);
+  const firstStarted = deferred();
+  const releaseFirst = deferred();
+  const executed: string[] = [];
+  const store = new WorkflowStore();
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 3,
+    checkSchedule: schedule,
+    runnerFor: passingRunner,
+    resolveExecution: passingExecution,
+    retryBaseMs: 1,
+    workflowPolicy: () => checkPolicy({ checkConcurrency: 1 }),
+    workflowCommand: checkCatalog(),
+    checkDeps: ({ runId }) => ({
+      checkoutSubpath: async () => null,
+      execute: async () => {
+        executed.push(runId ?? "");
+        if (runId === "run-disable-check-queued-holder") {
+          firstStarted.resolve();
+          await releaseFirst.promise;
+        }
+        return { kind: "exited", exitCode: 0, output: "ok", truncatedBytes: 0 };
+      },
+    }),
+  });
+  engine.start();
+  try {
+    seedSubmission("disable-check-queued-holder", singleCheckGraph);
+    seedSubmission("disable-check-queued-waiter", singleCheckGraph);
+    engine.activateSubmission("submission-disable-check-queued-holder");
+    await firstStarted.promise;
+
+    engine.activateSubmission("submission-disable-check-queued-waiter");
+    await waitFor(() =>
+      store.latestAttemptForNode("submission-disable-check-queued-waiter", "gate")?.state === "queued");
+    // Give `pump()` a turn so the waiter is already parked inside `checkLimit`.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(
+      store.latestAttemptForNode("submission-disable-check-queued-waiter", "gate")?.state,
+      "queued",
+    );
+
+    // Simulate "Disable for this run" while the check is queued behind the held slot.
+    store.setRunDisabledNodes("run-disable-check-queued-waiter", ["gate"], [], 10);
+    engine.wake();
+
+    await waitFor(() => store.getRun("run-disable-check-queued-waiter")?.status === "completed");
+    const waiterGate = store.latestAttemptForNode("submission-disable-check-queued-waiter", "gate")!;
+    assert.equal(waiterGate.state, "completed");
+    assert.deepEqual(waiterGate.output, { outcome: "pass", disabled: true });
+    assert.deepEqual(executed, ["run-disable-check-queued-holder"]);
+    assert.equal(store.getRun("run-disable-check-queued-holder")?.status, "running");
+
+    releaseFirst.resolve();
+    await waitFor(() => store.getRun("run-disable-check-queued-holder")?.status === "completed");
+    await waitFor(() => !engine.hasInFlightWork());
+  } finally {
+    releaseFirst.resolve();
+    await engine.stop();
+  }
+});
+
+test("a disabled Local Inspector attempt with an existing reservation still waits for a check slot", async () => {
+  const inspectorGraph: PublishedWorkflowGraph = {
+    nodes: [
+      { id: "session", kind: "session", position: { x: 0, y: 0 } },
+      { id: "inspect", kind: "check", slot: "inspector", position: { x: 100, y: 0 } },
+      { id: "end", kind: "end", outcome: "Complete", position: { x: 300, y: 0 } },
+    ],
+    edges: [
+      { id: "s-inspect", source: "session", sourcePort: "submitted", target: "inspect", targetPort: "activate" },
+      { id: "inspect-pass", source: "inspect", sourcePort: "pass", target: "end", targetPort: "terminal" },
+      { id: "inspect-fail", source: "inspect", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+    ],
+  };
+  const schedule = createCheckScheduler(1);
+  const occupied = deferred();
+  const releaseSlot = deferred();
+  const occupant = schedule(async () => {
+    occupied.resolve();
+    await releaseSlot.promise;
+  });
+  await occupied.promise;
+
+  const store = new WorkflowStore();
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 3,
+    checkSchedule: schedule,
+    runnerFor: passingRunner,
+    resolveExecution: passingExecution,
+    retryBaseMs: 1,
+    workflowPolicy: () => checkPolicy({ checkConcurrency: 1 }),
+    workflowCommand: checkCatalog(),
+  });
+  engine.start();
+  try {
+    seedSubmission("disable-inspector-reserved", inspectorGraph);
+    store.setRunState("run-disable-inspector-reserved", "running", "persona_review", null, 3);
+    const attemptId = randomUUID();
+    store.insertAttempt({
+      id: attemptId,
+      submissionId: "submission-disable-inspector-reserved",
+      nodeId: "inspect",
+      attempt: 1,
+      state: "queued",
+      persona: null,
+      inputFingerprint: "fp-inspector-reserved",
+      now: 4,
+    });
+    // Record an existing Inspector reservation on this attempt (as an interrupted automatic review leaves).
+    openDb().prepare("UPDATE workflow_node_attempts SET check_run_slot = 'inspector' WHERE id = ?").run(attemptId);
+    store.setRunDisabledNodes("run-disable-inspector-reserved", ["inspect"], [], 5);
+    engine.wake();
+
+    await new Promise<void>((resolve) => setTimeout(resolve, 60));
+    // Must stay queued behind the held slot instead of bypassing `checkLimit` or auto-passing.
+    assert.equal(store.getAttempt(attemptId)?.state, "queued");
+  } finally {
+    releaseSlot.resolve();
+    await occupant;
+    await engine.stop();
+  }
+});
+
+test("a pre-disabled Persona settles immediately while the only review slot is occupied", async () => {
+  const singlePersonaGraph: PublishedWorkflowGraph = {
+    nodes: [
+      { id: "session", kind: "session", position: { x: 0, y: 0 } },
+      { id: "p1", kind: "persona", persona: persona("p1", "Reviewer", "claude", "PASS_PERSONA"), position: { x: 100, y: 0 } },
+      { id: "end", kind: "end", outcome: "Complete", position: { x: 300, y: 0 } },
+    ],
+    edges: [
+      { id: "s-p1", source: "session", sourcePort: "submitted", target: "p1", targetPort: "activate" },
+      { id: "p1-pass", source: "p1", sourcePort: "pass", target: "end", targetPort: "terminal" },
+      { id: "p1-fail", source: "p1", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+    ],
+  };
+  const reviewSchedule = createReviewScheduler(1);
+  const occupied = deferred();
+  const releaseSlot = deferred();
+  const occupant = reviewSchedule(async () => {
+    occupied.resolve();
+    await releaseSlot.promise;
+  });
+  await occupied.promise;
+
+  const store = seedSubmission("disable-persona-occupied-pre", singlePersonaGraph);
+  store.setRunDisabledNodes("run-disable-persona-occupied-pre", ["p1"], [], 4);
+  const engine = new WorkflowEngine(store, () => {}, {
+    schedule: reviewSchedule,
+    runnerFor: (id) => ({
+      ...passingRunner(id),
+      async run() {
+        throw new Error("a disabled Persona must never reach the LLM runner");
+      },
+    }),
+    resolveExecution: passingExecution,
+    retryBaseMs: 1,
+  });
+  engine.start();
+  try {
+    engine.activateSubmission("submission-disable-persona-occupied-pre");
+    await waitFor(() => store.getRun("run-disable-persona-occupied-pre")?.status === "completed");
+    const skipped = store.latestAttemptForNode("submission-disable-persona-occupied-pre", "p1")!;
+    assert.equal(skipped.state, "completed");
+    assert.equal(skipped.runner, null);
+    assert.deepEqual(skipped.output, { outcome: "pass", disabled: true });
+  } finally {
+    releaseSlot.resolve();
+    await occupant;
+    await engine.stop();
+  }
+});
+
+test("disabling an already-queued Persona settles it immediately while the only review slot is held", async () => {
+  const singlePersonaGraph: PublishedWorkflowGraph = {
+    nodes: [
+      { id: "session", kind: "session", position: { x: 0, y: 0 } },
+      { id: "p1", kind: "persona", persona: persona("p1", "Reviewer", "claude", "PASS_PERSONA"), position: { x: 100, y: 0 } },
+      { id: "end", kind: "end", outcome: "Complete", position: { x: 300, y: 0 } },
+    ],
+    edges: [
+      { id: "s-p1", source: "session", sourcePort: "submitted", target: "p1", targetPort: "activate" },
+      { id: "p1-pass", source: "p1", sourcePort: "pass", target: "end", targetPort: "terminal" },
+      { id: "p1-fail", source: "p1", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+    ],
+  };
+  const reviewSchedule = createReviewScheduler(1);
+  const firstStarted = deferred();
+  const releaseFirst = deferred();
+  let runnerCalls = 0;
+  const store = new WorkflowStore();
+  const engine = new WorkflowEngine(store, () => {}, {
+    schedule: reviewSchedule,
+    runnerFor: (id) => ({
+      ...passingRunner(id),
+      async run() {
+        runnerCalls += 1;
+        firstStarted.resolve();
+        await releaseFirst.promise;
+        return JSON.stringify({
+          verdict: "pass",
+          summary: "Approved",
+          approvalDetails: { reason: "Intent is met", evidence: [] },
+          confidence: 0.9,
+        });
+      },
+    }),
+    resolveExecution: passingExecution,
+    retryBaseMs: 1,
+  });
+  engine.start();
+  try {
+    seedSubmission("disable-persona-queued-holder", singlePersonaGraph);
+    seedSubmission("disable-persona-queued-waiter", singlePersonaGraph);
+    engine.activateSubmission("submission-disable-persona-queued-holder");
+    await firstStarted.promise;
+
+    engine.activateSubmission("submission-disable-persona-queued-waiter");
+    await waitFor(() =>
+      store.latestAttemptForNode("submission-disable-persona-queued-waiter", "p1")?.state === "queued");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(
+      store.latestAttemptForNode("submission-disable-persona-queued-waiter", "p1")?.state,
+      "queued",
+    );
+
+    store.setRunDisabledNodes("run-disable-persona-queued-waiter", ["p1"], [], 10);
+    engine.wake();
+
+    await waitFor(() => store.getRun("run-disable-persona-queued-waiter")?.status === "completed");
+    const waiterAttempt = store.latestAttemptForNode("submission-disable-persona-queued-waiter", "p1")!;
+    assert.equal(waiterAttempt.state, "completed");
+    assert.equal(waiterAttempt.runner, null);
+    assert.deepEqual(waiterAttempt.output, { outcome: "pass", disabled: true });
+    assert.equal(runnerCalls, 1);
+    assert.equal(store.getRun("run-disable-persona-queued-holder")?.status, "running");
+
+    releaseFirst.resolve();
+    await waitFor(() => store.getRun("run-disable-persona-queued-holder")?.status === "completed");
+    await waitFor(() => !engine.hasInFlightWork());
+  } finally {
+    releaseFirst.resolve();
+    await engine.stop();
+  }
+});
+
+test("a Persona skipped by judge repair limit settles immediately while the only review slot is occupied", async () => {
+  const singlePersonaGraph: PublishedWorkflowGraph = {
+    nodes: [
+      { id: "session", kind: "session", position: { x: 0, y: 0 } },
+      { id: "p1", kind: "persona", persona: persona("p1", "Reviewer", "claude", "PASS_PERSONA"), position: { x: 100, y: 0 } },
+      { id: "end", kind: "end", outcome: "Complete", position: { x: 300, y: 0 } },
+    ],
+    edges: [
+      { id: "s-p1", source: "session", sourcePort: "submitted", target: "p1", targetPort: "activate" },
+      { id: "p1-pass", source: "p1", sourcePort: "pass", target: "end", targetPort: "terminal" },
+      { id: "p1-fail", source: "p1", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+    ],
+  };
+  const reviewSchedule = createReviewScheduler(1);
+  const occupied = deferred();
+  const releaseSlot = deferred();
+  const occupant = reviewSchedule(async () => {
+    occupied.resolve();
+    await releaseSlot.promise;
+  });
+  await occupied.promise;
+
+  const store = seedSubmission("repair-limit-skip-occupied", singlePersonaGraph);
+  // Seed a prior completed attempt carrying `judgeRepairSkip` without disabling the node,
+  // isolating the `skippedJudgeRepairLimit` bypass path in `shouldSkipLimiter()` and `runAttempt()`.
+  const priorAttemptId = randomUUID();
+  store.insertAttempt({
+    id: priorAttemptId,
+    submissionId: "submission-repair-limit-skip-occupied",
+    nodeId: "p1",
+    attempt: 1,
+    state: "completed",
+    persona: null,
+    inputFingerprint: "fp-prior-skip",
+    now: 4,
+  });
+  store.finishAttempt(priorAttemptId, {
+    state: "completed",
+    verdict: { verdict: "pass", summary: "Skipped", approvalDetails: { reason: "Skipped", evidence: [] }, confidence: 1 },
+    output: { outcome: "pass", judgeRepairSkip: 1 },
+  }, 5);
+  assert.equal(store.skippedJudgeRepairLimit("run-repair-limit-skip-occupied", "p1"), 1);
+
+  const repair = store.createRepairSubmission({
+    id: "submission-repair-limit-skip-occupied-r2",
+    runId: "run-repair-limit-skip-occupied",
+    round: 2,
+    triggerSource: "manual",
+    triggerKey: "manual:repair-limit-skip-occupied:round-2",
+    context: {},
+    evidence: {},
+    now: 10,
+  });
+  store.updateSubmissionCapture(repair.submission.id, {
+    context: workflowJson(context),
+    evidence: workflowJson(context.evidence),
+    fingerprint: "fp-repair-limit-skip-occupied-r2",
+    status: "running",
+  }, 11);
+
+  const engine = new WorkflowEngine(store, () => {}, {
+    schedule: reviewSchedule,
+    runnerFor: (id) => ({
+      ...passingRunner(id),
+      async run() {
+        throw new Error("a repair-limit-skipped Persona must never reach the LLM runner");
+      },
+    }),
+    resolveExecution: passingExecution,
+    retryBaseMs: 1,
+  });
+  engine.start();
+  try {
+    engine.activateSubmission(repair.submission.id);
+    await waitFor(() => store.getRun("run-repair-limit-skip-occupied")?.status === "completed");
+    await waitFor(() => !engine.hasInFlightWork());
+    const skipped = store.latestAttemptForNode(repair.submission.id, "p1")!;
+    assert.equal(skipped.state, "completed");
+    assert.equal(skipped.runner, null);
+    assert.deepEqual(skipped.output, { outcome: "pass", judgeRepairSkip: 1 });
+  } finally {
+    releaseSlot.resolve();
+    await occupant;
+    await engine.stop();
+  }
 });
 
 /**

@@ -305,7 +305,9 @@ test("a conversation opens on the newest brief, with each earlier reply on one l
   assert.ok(replyIsShort(SHORT));
   assert.ok(html.includes(BRIEF.outcome));
   assert.match(html, />Full reply</);
-  assert.ok(html.indexOf("The certificate works.") < html.indexOf("The build failed."), "newest first");
+  const [later, earliest] = [html.indexOf("The certificate works."), html.indexOf("The build failed.")];
+  assert.ok(later >= 0 && earliest >= 0, "both earlier replies are listed");
+  assert.ok(later < earliest, "newest first");
   assert.match(html, /For you: Add a certificate\./);
   assert.match(html, /<details>/);
   assert.match(html, />Mark 3 read</);

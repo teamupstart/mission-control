@@ -20,6 +20,7 @@ import assert from "node:assert/strict";
 import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE } from "../src/shared/workflow-lifecycle.ts";
+import { resolveCapturedCommit } from "../src/server/workflows/commit-id.ts";
 import { prCreationFixture } from "./helpers/pr-creation-fixture.ts";
 import {
   home,
@@ -1948,12 +1949,21 @@ for (const changed of ["head", "tree"] as const) {
   });
 }
 
-test("a temporary checkout read failure can retry the same PR action without a round", async t => {
+for (const probe of ["checkout", "legacy commit", "legacy tree"]) test(`a temporary ${probe} read failure can retry the same PR action without a round`, async t => {
   let readable = false;
-  const h = await harness("publication-read-error", {
+  const h = await harness(`publication-read-error-${probe}`, {
     pullRequest: true,
+    omitContentTree: probe === "legacy tree",
+    resolveCommit: async (_root, sha) => {
+      if (!readable && probe === "legacy commit") throw new Error("temporary commit lookup failure");
+      return h.full(sha);
+    },
+    resolveCommitTree: async () => {
+      if (!readable && probe === "legacy tree") throw new Error("temporary tree lookup failure");
+      return h.full("reviewed-tree");
+    },
     readPublishedCheckout: async () => {
-      if (!readable) throw new Error("temporary read error");
+      if (!readable && probe === "checkout") throw new Error("temporary read error");
       return { headOid: h.full("head-1"), treeOid: h.full("reviewed-tree"),
         publicationTreeOid: h.full("reviewed-tree"), unpublishedPaths: [] };
     },
@@ -1962,6 +1972,7 @@ test("a temporary checkout read failure can retry the same PR action without a r
   const runId = await runToAction(h);
   await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "refused"), "no refusal");
   await h.manager.sweepSessionActions(SETTLED());
+  assert.deepEqual(h.injected, []);
   assert.match(h.store.listDeliveries(runId)[0]!.error!, /could not be read/);
   assert.equal(h.store.runSummary(runId)?.recovery?.primary, "retry");
   assert.equal(h.store.runSummary(runId)?.recovery?.triage, "retry");
@@ -1970,6 +1981,34 @@ test("a temporary checkout read failure can retry the same PR action without a r
   await waitFor(() => h.store.listDeliveries(runId)[0]?.state === "delivered", "not delivered");
   assert.equal(h.store.currentRound(runId), 1);
   assert.equal(h.injected.length, 1);
+});
+
+test("an invalid legacy commit still requires review even when the checkout is readable", async t => {
+  const h = await harness("invalid-legacy-commit", { pullRequest: true, resolveCommit: resolveCapturedCommit });
+  t.after(() => h.stop());
+  h.head.sha = "not-a-commit";
+  const runId = await runToAction(h);
+  await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "refused"), "no refusal");
+  assert.match(h.store.listDeliveries(runId)[0]!.error!, /could not be verified/);
+  assert.equal(h.store.runSummary(runId)?.recovery?.primary, "resubmit");
+  assert.deepEqual(h.injected, []);
+});
+
+test("a changed head still requires review when the legacy tree lookup fails", async t => {
+  const h = await harness("changed-head-tree-error", {
+    pullRequest: true, omitContentTree: true,
+    resolveCommitTree: async () => { throw new Error("temporary tree lookup failure"); },
+    readPublishedCheckout: async () => ({
+      headOid: h.full("unexpected"), treeOid: h.contentTree.oid,
+      publicationTreeOid: h.contentTree.oid, unpublishedPaths: [],
+    }),
+  });
+  t.after(() => h.stop());
+  const runId = await runToAction(h);
+  await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "refused"), "no refusal");
+  assert.match(h.store.listDeliveries(runId)[0]!.error!, /checkout changed after review/);
+  assert.equal(h.store.runSummary(runId)?.recovery?.primary, "resubmit");
+  assert.deepEqual(h.injected, []);
 });
 
 test("a run whose session closed names reattach as its way out, and reattaching resumes it", async () => {

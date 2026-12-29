@@ -4102,6 +4102,8 @@ export interface InspectionUpdated {
   observedState: "OPEN" | "CLOSED" | "MERGED" | null;
   observedAt: number;
   ledger: InspectorInspection;
+  /** True when the live GitHub read observed CHANGES_REQUESTED, unresolved threads, or incomplete thread pagination. */
+  reviewHold?: boolean;
 }
 
 /**

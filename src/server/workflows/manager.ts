@@ -81,6 +81,7 @@ import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "@shared/builtin-workflow.ts";
 import { continuationSource, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import { resolveSessionRuntime } from "@shared/harness-capabilities.ts";
 import type { AgentType, Session, SessionRuntime, Task } from "@shared/types.ts";
+import { heldBySnoozedPlan } from "@shared/async-input.ts";
 import { agentActive, awaitsOperator, hasBlocker, isAwaiting, reportBucket, settledIdle } from "@shared/session.ts";
 import { taskRepoStatuses, type TaskRepoRef } from "@shared/task-repos.ts";
 import type {
@@ -600,7 +601,7 @@ export interface WorkflowManagerOptions {
    */
   reobservePullRequest?: (
     prKey: string,
-  ) => Promise<{ ok: true; state: "OPEN" | "CLOSED" | "MERGED"; mergedCiWitness?: MergedCiWitness } | { ok: false; error: string }>;
+  ) => Promise<{ ok: true; state: "OPEN" | "CLOSED" | "MERGED"; mergedCiWitness?: MergedCiWitness; reviewHold?: boolean } | { ok: false; error: string }>;
   /**
    * Read fresh GitHub PR, branch push activity, and per-commit check evidence for Option 2
    * post-review repair attribution. Injectable so workflow tests can drive the gate without
@@ -5179,19 +5180,27 @@ export class WorkflowManager {
       };
     }
     this.store.appendEvent(run.id, "inspector_recheck_requested", { requestId }, now);
-    this.scheduleGateEvaluation(run.id, null, { refreshPreparedFeedback });
     const gate = this.gateState(run);
+    const isClosedBlock = run.status === "blocked" && run.currentPhase === "inspector_pr_closed";
+    if (isClosedBlock && gate && !this.options.reobservePullRequest) {
+      // Without a GitHub re-observer (focused local tests), still enforce all local and checkout holds.
+      this.trackBackgroundTask(
+        this.supersedeClosedPrRunIfCompleted(run, gate, now).then(() => {}),
+      );
+      return { ok: true, value: this.store.getRun(run.id) ?? run };
+    }
+    this.scheduleGateEvaluation(run.id, null, { refreshPreparedFeedback });
     const grant = gate?.grantObservation;
     // A wait on a retired row is the same dead end as the closed block: only a read of GitHub
     // can say whether the pull request is open again. The evaluation scheduled above holds it
     // as closed first, so the read's answer reaches the block like any other.
     const retiredWait = (run.status === "waiting_for_inspector" || run.status === "waiting_for_new_head") && !grant
       && gate?.prKey != null && getInspectorPr(gate.prKey)?.state === "closed";
-    if (gate?.prKey && ((run.status === "blocked" && run.currentPhase === "inspector_pr_closed")
+    if (gate?.prKey && (isClosedBlock
         || retiredWait
         || (run.status === "waiting_for_new_head" && grant && !grant.verifiedHeadSha))) {
       void this.reobserveGatePullRequest(run.id, gate.prKey, grant?.requestedAt,
-        run.currentPhase === "inspector_pr_closed" ? requestId : undefined);
+        isClosedBlock ? requestId : undefined);
     }
     return { ok: true, value: run };
   }
@@ -5217,9 +5226,19 @@ export class WorkflowManager {
       }))
       .then(async (result) => {
         if (result.ok) {
-          if (recoveryRequestId && result.state === "MERGED" && result.mergedCiWitness) {
+          if (recoveryRequestId && (result.state === "MERGED" || result.state === "CLOSED")) {
             try {
-              await this.recoverMergedDuplicate(runId, prKey, result.mergedCiWitness);
+              const currentRun = this.store.getRun(runId);
+              const currentGate = currentRun ? this.gateState(currentRun) : null;
+              const superseded = currentRun && currentGate
+                && currentRun.status === "blocked" && currentRun.currentPhase === "inspector_pr_closed"
+                ? await this.supersedeClosedPrRunIfCompleted(currentRun, currentGate, Date.now(), {
+                    reviewHold: result.reviewHold === true,
+                  })
+                : false;
+              if (!superseded && result.state === "MERGED" && result.mergedCiWitness) {
+                await this.recoverMergedDuplicate(runId, prKey, result.mergedCiWitness);
+              }
               if (this.store.getRun(runId)?.currentPhase === "inspector_pr_closed") {
                 this.store.appendEvent(runId, "duplicate_publication_recovery_held", { prKey, requestId: recoveryRequestId });
                 this.publishRun(runId);
@@ -5827,6 +5846,9 @@ export class WorkflowManager {
     // independently, then revalidate ownership before spending the shared generation.
     const primaryCheckout = workflowCheckoutPath(anchor, session);
     const latestRuns = claim.completionKind === "prompted" ? targets.map(target => this.store.latestRunForBinding(target.id)) : [];
+    const completedPrLatches = claim.completionKind === "prompted"
+      ? targets.map(target => this.completedPullRequestLatch(target, session, claim))
+      : [];
     // Every repository target, including a secondary worktree, must still belong to this
     // conversation's binding after any await, or the store would act on a stale checkout.
     const assertTargetsCurrent = (current: Session) => {
@@ -5842,10 +5864,12 @@ export class WorkflowManager {
     // A completed publication whose action kept no usable published head gets one bounded
     // readback first. It awaits Git and GitHub, so it runs before the synchronous budget starts,
     // and the session and every target's ownership are re-read afterwards on every path.
-    const readbacks = latestRuns.length
-      ? await Promise.all(targets.map((target, i) => this.publicationReadback(target, latestRuns[i] ?? null, session, claim)))
+    const needsReadback = latestRuns.length > 0 && targets.some((_, i) => !completedPrLatches[i]);
+    const readbacks = needsReadback
+      ? await Promise.all(targets.map((target, i) =>
+          completedPrLatches[i] ? Promise.resolve(null) : this.publicationReadback(target, latestRuns[i] ?? null, session, claim)))
       : [];
-    if (latestRuns.length) {
+    if (needsReadback) {
       session = this.currentCompletionSession(sessionId, claim);
       // The store does not see a blocker or a declared wait; one raised during the readback
       // must keep the generation armed, exactly as the probe path below already requires.
@@ -5856,7 +5880,9 @@ export class WorkflowManager {
     }
     const deadline = performance.now() + PUBLICATION_REVISION_BUDGET_MS;
     const probes = targets.flatMap((target, i) =>
-      this.publicationComparison(target, latestRuns[i] ?? null, session, claim, deadline, readbacks[i] ?? null) ?? []);
+      completedPrLatches[i]
+        ? []
+        : this.publicationComparison(target, latestRuns[i] ?? null, session, claim, deadline, readbacks[i] ?? null) ?? []);
     // Only synchronous work consumes the daemon's blocking budget. The asynchronous
     // evidence capture can legitimately take seconds on an unchanged repository.
     const remainingVerificationMs = Math.max(0, deadline - performance.now());
@@ -5875,10 +5901,11 @@ export class WorkflowManager {
     if (!intent) return { claimed: false, reason: "no_binding" };
     const inputs: ForemanCompletionStoreInput[] = targets.map((binding, index) => ({
       binding,
-      ...(probes.length ? { expectedLatestRunId: latestRuns[index]?.id ?? null } : {}),
+      ...(probes.length || completedPrLatches.some(Boolean) ? { expectedLatestRunId: latestRuns[index]?.id ?? null } : {}),
       ...(claim.expectedContinuationPacket ? { continuationStillMatches: (deadline: number) =>
         validated !== null && this.continuationStillMatches(sessionId, validated.packet, validated.checkoutRevision, deadline),
       } : {}),
+      completedPullRequestLatch: completedPrLatches[index] ?? undefined,
       publicationComparison: comparisons.find(comparison => comparison.bindingId === binding.id),
       completionKind: claim.completionKind,
       marker: claim.marker,
@@ -5986,6 +6013,309 @@ export class WorkflowManager {
       || !this.store.deliveredActionOwnsPrompt(run.id, session.id, episode.episodeId, episode.promptedAt,
         this.registry.getGoal(session.id)?.promptRevision ?? null, actionId)) return null;
     return observed.checks === session.prChecks ? observed : null;
+  }
+
+  /**
+   * Whether a completed run's pull request is still associated with this binding's task/session
+   * (open or merged, not closed without merging with no active replacement).
+   */
+  private associatedPullRequestForBinding(
+    binding: WorkflowBinding,
+    session: Session,
+    task: Task,
+    prKey: string,
+  ): boolean {
+    const closedUnmerged = (urlOrKey: string | null | undefined): boolean => {
+      if (!urlOrKey) return false;
+      const key = urlOrKey.includes("://") ? parsePrUrl(urlOrKey)?.key : urlOrKey;
+      const row = key ? getInspectorPr(key) : null;
+      return row !== null && row.state === "closed" && row.observedState === "CLOSED" && row.mergedAt === null;
+    };
+    if (!binding.repoRoot) {
+      const primary = primaryRepoPrForTask(task.id);
+      if (primary.prUrl && !closedUnmerged(primary.prUrl) && (primary.mergedAt !== null || primary.prState !== "closed")) {
+        return true;
+      }
+      if (session.prUrl && !closedUnmerged(session.prUrl) && (session.prState === "open" || session.prState === "merged")) {
+        return true;
+      }
+    } else {
+      const extra = task.extraRepos.find(
+        (repo) => repo.repoRoot === binding.repoRoot || repo.worktreePath === binding.repoRoot,
+      );
+      if (extra?.prUrl && !closedUnmerged(extra.prUrl) && (extra.mergedAt !== null || extra.prState !== "closed")) {
+        return true;
+      }
+      const episode = this.registry.recordedWorkEpisodeForSession(session.id);
+      const episodePr = episode ? workEpisodeRepoPr(episode.episodeId, binding.repoRoot) : null;
+      if (episodePr?.prUrl && !closedUnmerged(episodePr.prUrl) && (episodePr.mergedAt !== null || episodePr.prState !== "closed")) {
+        return true;
+      }
+    }
+    const ledger = getInspectorPr(prKey);
+    return ledger !== null && !closedUnmerged(prKey);
+  }
+
+  /**
+   * Latch automatic Foreman re-triggering once a completed workflow on this binding has an
+   * associated pull request.
+   *
+   * For non-chat tasks, a single task owns one PR per repository: post-PR commits and repairs
+   * (CI fixes, review feedback, stacked restacks, or follow-up edits) never start another
+   * automatic workflow run; the operator can still click Run again manually. Chat tasks keep
+   * an episode-scoped latch so repairs on an open PR do not re-trigger while a new human
+   * objective still earns its own workflow run.
+   */
+  private completedPullRequestLatch(
+    binding: WorkflowBinding,
+    session: Session,
+    claim: WorkflowCompletionClaim,
+  ): NonNullable<ForemanCompletionStoreInput["completedPullRequestLatch"]> | null {
+    if (claim.completionKind !== "prompted" || this.store.activeRunForBinding(binding.id)) return null;
+    const task = session.task ? this.registry.getTask(session.task.id) : null;
+    if (!task) return null;
+    const completed = this.store.completedPullRequestRun(binding.id);
+    if (!completed || !this.associatedPullRequestForBinding(binding, session, task, completed.prKey)) return null;
+    if (task.kind === "chat") {
+      const source = completed.run.intent?.intentSource;
+      if (!claim.expectedIntent || !source
+        || source.objectiveVersion !== claim.expectedIntent.objectiveVersion
+        || source.resolvedPromptRevision !== source.promptRevision
+        || !sessionGoalSteeringCovers(binding.noteKey, source.promptRevision, claim.expectedIntent.promptRevision)) {
+        return null;
+      }
+      return {
+        runId: completed.run.id,
+        prKey: completed.prKey,
+        prUrl: completed.prUrl,
+        requireSameIntent: true,
+      };
+    }
+    return {
+      runId: completed.run.id,
+      prKey: completed.prKey,
+      prUrl: completed.prUrl,
+      requireSameIntent: false,
+    };
+  }
+
+  /**
+   * Synchronous local safety holds that must keep a superseded closed-PR run blocked (and any
+   * merged task running) until resolved: operator persona directives, open Inspector findings or
+   * ledger errors, session blockers, pending or Inbox-dismissed questions, snoozed plan forms,
+   * paused/awaiting/queued/active sessions, and known-dirty worktrees.
+   */
+  private supersededClosedPrLocalHold(
+    run: WorkflowRun,
+    state: WorkflowInspectorGateState,
+    now: number,
+  ): string | null {
+    if ((run.personaDirectives?.length ?? 0) > 0) return "persona_directive";
+    if (this.store.listAttemptsForRun(run.id).some((attempt) => Boolean(attempt.operatorDirective))) {
+      return "persona_directive";
+    }
+    if (state.findingFingerprints.length > 0) return "open_inspector_finding";
+    const prKey = state.prKey ?? run.inspectorPrKey;
+    const ledger = prKey ? getInspectorPr(prKey) : null;
+    if (ledger?.lastError) return "inspector_ledger_error";
+    if (prKey && loadInspectorComments(prKey).some((finding) => finding.status !== "resolved")) {
+      return "open_inspector_finding";
+    }
+    const binding = this.store.getBinding(run.bindingId);
+    if (!binding || binding.state !== "active") return "binding_inactive";
+    if (this.registry.hasBlockerForKey(binding.noteKey)) return "session_blocker";
+    const session = binding.sessionId ? this.registry.getSession(binding.sessionId) : null;
+    if (session) {
+      if (noteKeyFor(session) !== binding.noteKey) return "session_mismatched";
+      const task = session.task?.id ? this.registry.getTask(session.task.id) : null;
+      if (task && task.sessionId !== session.id) return "task_reassigned";
+      if (hasBlocker(session)) return "session_blocker";
+      if (isAwaiting(session, now)) return "session_awaiting";
+      if (isPaused(session)) return "session_paused";
+      if ((session.queue?.openCount ?? 0) > 0) return "session_queued_input";
+      if (heldBySnoozedPlan(session)) return "snoozed_plan";
+      if (awaitsOperator(session, this.registry.sessionList()) || this.registry.completionHeldByQuestion(session)) {
+        return "pending_question";
+      }
+      if (agentActive(session)) return "session_active";
+    }
+    return null;
+  }
+
+  /**
+   * Cancel a follow-on automatic run pinned to a closed/merged pull request when an earlier run
+   * on the same binding already completed for that pull request, provided no safety hold applies
+   * (GitHub review hold, open Inspector finding, operator directive, blocker, pending/dismissed
+   * question, snoozed plan form, or changed checkout). Prevents superseded PR-closed inbox cards
+   * and unblocks merged-task settlement without bypassing operator holds.
+   */
+  private async supersedeClosedPrRunIfCompleted(
+    run: WorkflowRun,
+    state: WorkflowInspectorGateState,
+    now: number,
+    options?: { reviewHold?: boolean },
+  ): Promise<boolean> {
+    const prior = this.store.completedPullRequestSupersededBy({
+      id: run.id,
+      bindingId: run.bindingId,
+      triggerSource: run.triggerSource,
+      gateState: state as unknown as WorkflowJson,
+      inspectorPrKey: state.prKey ?? run.inspectorPrKey,
+    });
+    if (!prior) return false;
+    if (options?.reviewHold === true) return false;
+    if (options?.reviewHold === undefined && this.options.reobservePullRequest) return false;
+    if (this.supersededClosedPrLocalHold(run, state, now) !== null) return false;
+
+    const binding = this.store.getBinding(run.bindingId);
+    if (!binding) return false;
+    const session = binding.sessionId ? this.registry.getSession(binding.sessionId) : null;
+    const checkout = (session ? workflowCheckoutPath(binding, session) : null) ?? binding.sessionCwd;
+    const prKey = state.prKey ?? run.inspectorPrKey ?? prior.prKey;
+    const ledger = prKey ? getInspectorPr(prKey) : null;
+    const expectedHeadSha = ledger?.observedHeadSha ?? state.observedHeadSha ?? state.targetHeadSha ?? run.inspectorHeadSha;
+
+    const priorSubmission = this.store.latestSubmission(prior.run.id);
+    const priorEvidence = priorSubmission ? repositoryProbeEvidence(priorSubmission.context) : null;
+    const latestSubmission = this.store.latestSubmission(run.id);
+    const latestEvidence = latestSubmission ? repositoryProbeEvidence(latestSubmission.context) : null;
+    const artifacts = priorEvidence?.publication?.localArtifacts ?? [];
+    const revision = this.options.publicationCheckoutRevision ?? publicationCheckoutRevision;
+
+    let before: string | null = null;
+    let until = 0;
+    if (checkout) {
+      if (!expectedHeadSha) return false;
+      const deadline = performance.now() + PUBLICATION_REVISION_BUDGET_MS;
+      before = revision(checkout, artifacts, deadline, expectedHeadSha);
+      if (!before) return false;
+      const remaining = deadline - performance.now();
+      const [probe, head, currentTree, expectedTree] = await Promise.all([
+        this.probeRepository(binding, priorEvidence).catch(() => null),
+        (this.options.readRepositoryHead ?? readWorkflowRepositoryHead)(checkout).catch(() => null),
+        (this.options.readPublishedCheckout ?? captureWorktreeTree)(checkout, { localArtifacts: artifacts }).catch(() => null),
+        (this.options.resolveCommitTree ?? resolveCommitTree)(checkout, expectedHeadSha).catch(() => null),
+      ]);
+      if (!head || head.headOid !== expectedHeadSha) return false;
+      if (ledger?.headRefName && head.branch && head.branch !== ledger.headRefName) return false;
+      if (
+        !currentTree
+        || currentTree.headOid !== expectedHeadSha
+        || !expectedTree
+        || currentTree.publicationTreeOid !== expectedTree
+        || currentTree.unpublishedPaths.length > 0
+      ) {
+        return false;
+      }
+      if (!probe || probe.workingTreeStatus.length > 0) return false;
+      if (priorEvidence && !prior.run.evidencePrunedAt && priorEvidence.contentTreeOid) {
+        const priorCaptured = capturedHead(priorEvidence);
+        const priorHeadOid = priorCaptured
+          ? await (this.options.resolveCommit ?? resolveCapturedCommit)(checkout, priorCaptured).catch(() => null)
+          : null;
+        if (priorHeadOid === expectedHeadSha && (!probe.contentTreeOid || !probeMatchesRepositoryContent(probe, priorEvidence))) {
+          return false;
+        }
+      }
+      if (latestEvidence?.contentTreeOid) {
+        const latestCaptured = capturedHead(latestEvidence);
+        const latestHeadOid = latestCaptured
+          ? await (this.options.resolveCommit ?? resolveCapturedCommit)(checkout, latestCaptured).catch(() => null)
+          : null;
+        if (latestHeadOid === expectedHeadSha && (!probe.contentTreeOid || !probeMatchesRepositoryContent(probe, latestEvidence))) {
+          return false;
+        }
+      }
+      until = performance.now() + remaining;
+    }
+
+    const cancelledAt = Date.now();
+    const running = this.runningAttemptIds(run.id);
+    const cancelled = this.store.cancelRun(run.id, "superseded_by_completed_pr", cancelledAt, (freshRun) => {
+      const freshState = this.gateState(freshRun);
+      if (!freshState) return false;
+      if (this.supersededClosedPrLocalHold(freshRun, freshState, cancelledAt) !== null) return false;
+      if (checkout && expectedHeadSha && before) {
+        if (revision(checkout, artifacts, until, expectedHeadSha) !== before) return false;
+        if (performance.now() >= until) return false;
+      }
+      return true;
+    });
+    if (!cancelled) return false;
+    if (running.length > 0) this.engine.stopCheckAttempts(running);
+    this.store.appendEvent(run.id, "workflow_run_superseded_by_completed_pr", {
+      priorRunId: prior.run.id,
+      prKey: prior.prKey,
+      prUrl: state.prUrl ?? prior.prUrl,
+    }, cancelledAt);
+    this.publishRun(run.id);
+    return true;
+  }
+
+  private reconcileSupersededClosedPrRuns(now = Date.now()): void {
+    for (const meta of this.store.listOpenRunMetadata(["blocked"], "inspector_pr_closed")) {
+      const run = this.store.getRun(meta.id);
+      const state = run ? this.gateState(run) : null;
+      if (!run || !state) continue;
+      if (!this.store.completedPullRequestSupersededBy(meta)) continue;
+      if (this.supersededClosedPrLocalHold(run, state, now) !== null) continue;
+      const task = (async () => {
+        if (this.options.reobservePullRequest) {
+          if (!state.prKey) return;
+          const reobserved = await this.options.reobservePullRequest(state.prKey).catch(() => ({
+            ok: false as const,
+            error: "reobserve_failed",
+          }));
+          if (!reobserved.ok || reobserved.state === "OPEN" || reobserved.reviewHold) return;
+          const freshRun = this.store.getRun(run.id);
+          const freshState = freshRun ? this.gateState(freshRun) : null;
+          if (!freshRun || !freshState || freshRun.status !== "blocked" || freshRun.currentPhase !== "inspector_pr_closed") return;
+          await this.supersedeClosedPrRunIfCompleted(freshRun, freshState, Date.now(), { reviewHold: false });
+          return;
+        }
+        await this.supersedeClosedPrRunIfCompleted(run, state, now);
+      })();
+      this.trackBackgroundTask(task);
+    }
+  }
+
+  private async trySupersedeOnGateClose(
+    run: WorkflowRun,
+    state: WorkflowInspectorGateState,
+    observation: InspectionUpdated | null,
+    now: number,
+  ): Promise<boolean> {
+    // When a closed-PR block is already held and GitHub re-observation is wired,
+    // `reobserveGatePullRequest` owns the post-read supersede/recovery check.
+    if (run.status === "blocked" && run.currentPhase === "inspector_pr_closed" && this.options.reobservePullRequest) {
+      return false;
+    }
+    if (!this.options.reobservePullRequest || observation?.reviewHold !== undefined) {
+      return this.supersedeClosedPrRunIfCompleted(run, state, now, {
+        reviewHold: observation?.reviewHold,
+      });
+    }
+    if (!state.prKey) return false;
+    const prior = this.store.completedPullRequestSupersededBy({
+      id: run.id,
+      bindingId: run.bindingId,
+      triggerSource: run.triggerSource,
+      gateState: state as unknown as WorkflowJson,
+      inspectorPrKey: state.prKey,
+    });
+    if (!prior || this.supersededClosedPrLocalHold(run, state, now) !== null) return false;
+    const reobserved = await this.options.reobservePullRequest(state.prKey).catch(() => ({
+      ok: false as const,
+      error: "reobserve_failed",
+    }));
+    if (!reobserved.ok) return false;
+    if (reobserved.state === "OPEN") return true;
+    const freshRun = this.store.getRun(run.id);
+    const freshState = freshRun ? this.gateState(freshRun) : null;
+    if (!freshRun || !freshState || runIsTerminal(freshRun)) return true;
+    return this.supersedeClosedPrRunIfCompleted(freshRun, freshState, Date.now(), {
+      reviewHold: reobserved.reviewHold === true,
+    });
   }
 
   /**
@@ -7993,6 +8323,7 @@ export class WorkflowManager {
       // snapshot, so a row a re-read has since un-retired is never treated as closed.
       const retired = getInspectorPr(state.prKey!);
       if (retired && inspectorPrRetiredClosed(retired, state)) {
+        if (await this.trySupersedeOnGateClose(run, state, observation, now)) return;
         // When the finish was recorded: GitHub's closed or merged read, else Shipping's merge.
         const closedAt = inspectorStateSaysClosed(retired.observedState) ? retired.observedAt : retired.mergedAt;
         this.transitionInspectorGate(
@@ -8039,6 +8370,7 @@ export class WorkflowManager {
       ledger.state === "closed"
       || (observation?.prKey === state.prKey && inspectorStateSaysClosed(observation.observedState))
     ) {
+      if (await this.trySupersedeOnGateClose(run, state, observation, now)) return;
       this.transitionInspectorGate(
         run,
         state,
@@ -13666,6 +13998,7 @@ export class WorkflowManager {
     // it here, or by a build that blocked on the first sample - is re-checked now that
     // discovery knows which sessions are back.
     this.recheckLostSessionActions();
+    this.reconcileSupersededClosedPrRuns();
     this.evaluateRetiredGateWaits();
     this.lastRecoveryAt = Date.now();
     workflowLog("info", { event: "recovery_complete", at: this.lastRecoveryAt });

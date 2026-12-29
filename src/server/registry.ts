@@ -3286,6 +3286,7 @@ export class Registry extends EventEmitter {
     observedHeadSha: string | null,
     observedState: InspectionUpdated["observedState"],
     observedAt = Date.now(),
+    reviewHold?: boolean,
   ): void {
     const ledger = loadInspectorInspection(prKey);
     if (!ledger) return;
@@ -3296,6 +3297,7 @@ export class Registry extends EventEmitter {
       observedState,
       observedAt,
       ledger,
+      ...(reviewHold !== undefined ? { reviewHold } : {}),
     } satisfies InspectionUpdated);
   }
 

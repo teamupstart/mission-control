@@ -4314,8 +4314,28 @@ its session stay as they were. A retired record whose last read did not say the 
 finished, or one that is not the pull request the gate pinned, proves nothing, and the run
 keeps waiting until **Check again** reads GitHub.
 
-For a ship or bugfix task stranded by a duplicate automatic review, use **Check again** on the
-**PR closed** run. Recovery requires a fresh GitHub read of the merged head, a complete green
+Once a workflow run on a non-chat task has completed and created or pinned a pull request that
+remains associated with the task (open or merged), subsequent commits or repairs on that pull
+request - CI fixes, review feedback, stacked restacks, or follow-up edits - do not trigger
+another automatic Foreman workflow run. Foreman skips re-verification and `claimCompletion`
+attaches to the completed run as `already_claimed` instead of starting a second run. Operators
+can still start a fresh review explicitly with **Run again**. Chat tasks keep an episode-scoped
+latch so repairs on an open pull request under the same intent do not re-trigger while a new
+human objective still earns its own workflow run.
+
+If an automatic Foreman run reaches **PR closed** (`inspector_pr_closed`) while an earlier run
+on the same binding already completed for that pull request - including runs stranded before
+this change - the daemon suppresses any workflow inbox card for it unconditionally and
+automatically cancels the superseded run (`superseded_by_completed_pr`) at gate evaluation, on
+daemon startup, and on recheck so normal task settlement can finish the merged task, unless a
+safety hold is active (an operator persona directive, an open Inspector finding or ledger error,
+`CHANGES_REQUESTED` or an unresolved GitHub review thread, a session blocker, a pending or
+Inbox-dismissed question, a snoozed plan form, an active/paused/queued/awaiting session, or a
+changed checkout). When a hold is present, no workflow inbox card is raised for the superseded
+run, and the run stays blocked with the merged task running until the hold clears.
+
+For a ship or bugfix task stranded by a duplicate automatic review whose earlier run no longer
+qualifies for automatic superseding, use **Check again** on the **PR closed** run. Recovery requires a fresh GitHub read of the merged head, a complete green
 page of check runs and a successful final check that was running at the preceding handoff
 and finished by the duplicate claim. The daemon compares the two consecutive Foreman claims,
 the delivered CI action and prompt receipts, pinned workflow, intent, completed first-round

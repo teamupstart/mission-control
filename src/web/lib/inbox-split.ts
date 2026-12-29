@@ -2,8 +2,10 @@ import { blockedSessionItemId, type SnoozedReminder } from "@shared/inbox/fold.t
 import { repoLeaf } from "./format.ts";
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
 import { inboxListPreview, inboxListSnippet } from "@shared/inbox/preview.ts";
+import { replyRow } from "@shared/inbox/reply-briefs.ts";
 import {
   buildReplyGroupLocalSummary,
+  byFilingOrder,
   replyBatchSnapshotToken,
   voiceReplyGroupCardKey,
   voiceReplyGroupKey,
@@ -259,8 +261,22 @@ export function cachedReplyGroupSummary(
   return summary;
 }
 
+const replyRowCache = new Map<string, ReturnType<typeof replyRow>>();
+
+/** `replyRow`, cached as the summaries are. A filed reply's brief never changes, so the token covers it. */
+function cachedReplyRow(groupKey: string, snapshotToken: string, replies: readonly VoiceReplyItem[], detail: InboxWrittenDetail) {
+  const cacheKey = `${groupKey}|${snapshotToken}|${detail}`;
+  const hit = replyRowCache.get(cacheKey);
+  if (hit) return hit;
+  const row = replyRow(replies, detail);
+  if (replyRowCache.size >= MAX_GROUP_SUMMARY_CACHE) replyRowCache.delete(replyRowCache.keys().next().value!);
+  replyRowCache.set(cacheKey, row);
+  return row;
+}
+
 /** Clear cached group summaries (e.g. on preview shutdown or reconnect). */
 export function clearReplyGroupSummaryCache(): void {
+  replyRowCache.clear();
   groupSummaryCache.clear();
 }
 
@@ -272,11 +288,12 @@ export function inboxSplitEntries(
   fold: AttentionFold,
   snoozed: readonly SnoozedQuestion[],
   pinned: ReportItem | null,
-  options?: { focusedInbox?: boolean; writtenDetail?: InboxWrittenDetail; reportBriefs?: boolean },
+  options?: { focusedInbox?: boolean; writtenDetail?: InboxWrittenDetail; reportBriefs?: boolean; replyBriefs?: boolean },
 ): InboxSplitEntry[] {
   const focusedInbox = options?.focusedInbox === true;
   const writtenDetail = options?.writtenDetail ?? DEFAULT_INBOX_WRITTEN_DETAIL;
   const reportBriefs = focusedInbox && options?.reportBriefs === true;
+  const replyBriefs = focusedInbox && options?.replyBriefs === true;
   const answer: InboxSplitEntry[] = [];
   const elsewhere: InboxSplitEntry[] = [];
   const notices: InboxSplitEntry[] = [];
@@ -305,15 +322,22 @@ export function inboxSplitEntries(
         const groupKey = item.groupKey ?? voiceReplyGroupKey(item.replies[0]!);
         const cardKey = item.conversationGrouped ? item.id : voiceReplyGroupCardKey(groupKey);
         const snapshotToken = item.snapshotToken ?? replyBatchSnapshotToken(groupKey, item.replies);
-        const summary = cachedReplyGroupSummary(groupKey, snapshotToken, item.replies, writtenDetail, reportBriefs);
+        const ordered = [...item.replies].sort(byFilingOrder);
+        let row: ReturnType<typeof replyRow>;
+        if (replyBriefs) {
+          row = cachedReplyRow(groupKey, snapshotToken, ordered, writtenDetail);
+        } else {
+          const { listTitle, listPreview } = cachedReplyGroupSummary(groupKey, snapshotToken, item.replies, writtenDetail, reportBriefs);
+          row = { title: listTitle, preview: listPreview };
+        }
         read.push({
           type: "item",
           key: cardKey,
           group: "read",
           item: { ...item, groupKey, conversationGrouped: true, snapshotToken },
-          title: summary.listTitle,
-          ...(summary.listPreview ? { preview: summary.listPreview } : {}),
-          at: summary.latest.reply.filedAt,
+          title: row.title,
+          ...(row.preview ? { preview: row.preview } : {}),
+          at: ordered.at(-1)!.filedAt,
           position: item.replies.length > 1 ? `${item.replies.length} unread replies` : null,
           unread: true,
           aliases: item.replies.map((reply) => "voice-reply:" + reply.id),

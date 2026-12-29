@@ -7,11 +7,34 @@ struct CleanupFd {
   CleanupFd& operator=(const CleanupFd&) = delete;
 };
 
+// macOS can give a volume another device number at each boot. Every key in a
+// cleanup journal uses the number recorded in its ticket, so while a worker
+// replays that ticket it reads the store's current device as the recorded one.
+// Any other disk maps to a value no key can hold, including a disk that has
+// since been given the recorded number.
+struct DeviceScope {
+  static constexpr uint64_t kOtherDisk = UINT64_MAX;
+  static thread_local const DeviceScope* active;
+  const uint64_t current, recorded;
+  DeviceScope(const struct stat& store, uint64_t ticket)
+      : current(static_cast<uint64_t>(store.st_dev)), recorded(ticket) { active = this; }
+  ~DeviceScope() { active = nullptr; }
+  DeviceScope(const DeviceScope&) = delete;
+  DeviceScope& operator=(const DeviceScope&) = delete;
+};
+thread_local const DeviceScope* DeviceScope::active = nullptr;
+
+uint64_t RecordedDevice(dev_t device) {
+  const auto value = static_cast<uint64_t>(device);
+  if (!DeviceScope::active) return value;
+  return value == DeviceScope::active->current ? DeviceScope::active->recorded : DeviceScope::kOtherDisk;
+}
+
 struct CleanupIdentity {
   uint64_t dev, ino;
   std::string key() const { return std::to_string(dev) + "." + std::to_string(ino); }
   bool sameInode(const struct stat& st) const {
-    return static_cast<uint64_t>(st.st_dev) == dev && st.st_ino == ino;
+    return RecordedDevice(st.st_dev) == dev && st.st_ino == ino;
   }
   bool matches(const struct stat& st) const {
     return S_ISDIR(st.st_mode) && sameInode(st);
@@ -297,7 +320,9 @@ int CleanPayload(CleanupPayloadWork& job) {
   if (slash == std::string::npos) return EINVAL;
   const auto captured = job.path.substr(slash + 1);
   CleanupFd parent(open(job.path.substr(0, slash).c_str(), kCleanupDirectory));
-  if (parent.fd < 0) return errno;
+  struct stat store;
+  if (parent.fd < 0 || fstat(parent.fd, &store) < 0) return errno;
+  const DeviceScope scope(store, job.directory.dev);
   CleanupFd dir(openat(parent.fd, captured.c_str(), kCleanupDirectory));
   if (int error = CheckDirectoryIdentity(dir.fd, job.directory)) return error;
   struct stat marker;
@@ -698,7 +723,9 @@ int CommitCleanupReceipt(const CleanupReceiptWork& job, int parent, int work) {
 
 int FinishCleanupInWorker(const CleanupReceiptWork& job) {
   CleanupFd parent(open(job.parent.c_str(), kCleanupDirectory));
-  if (parent.fd < 0) return errno;
+  struct stat store;
+  if (parent.fd < 0 || fstat(parent.fd, &store) < 0) return errno;
+  const DeviceScope scope(store, job.original.dev);
   return WithCleanupEntries(parent.fd, [&](int work) {
     return CommitCleanupReceipt(job, parent.fd, work);
   });

@@ -11,6 +11,7 @@ import { availableCardCategory, type WhatsNewCard } from "@shared/whats-new.ts";
 import type { Stall } from "@shared/stall.ts";
 import { useNow } from "./useNow.ts";
 import { anyAwaiting, awaitingSessionIds, keepAwaitingIds, NO_AWAITING_SESSIONS } from "./lib/awaiting.ts";
+import { costView } from "./lib/cost-view.ts";
 import { RecentlyHeard } from "./components/RecentlyHeard.tsx";
 import { HeldReplies } from "./components/HeldReplies.tsx";
 import { useVoiceSurface, VoiceCardOutlet, voicePortal } from "./components/VoiceFloatingSurface.tsx";
@@ -103,7 +104,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORK_STREAMS_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, COST_DASHBOARD_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORK_STREAMS_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WORKTREE_CLEANUP_ANCHOR } from "./lib/worktree-view.ts";
 import { WORK_STREAM_COLORS, type WorkStreamSummary } from "@shared/work-stream.ts";
 import {
@@ -636,6 +637,7 @@ export function App(): React.JSX.Element {
   const achievementsFlag = resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, featureFlags);
   const worktreesSplitView = resolveFeatureFlag(WORKTREES_SPLIT_VIEW_FLAG_ID, featureFlags);
   const workStreamsOn = resolveFeatureFlag(WORK_STREAMS_FLAG_ID, featureFlags);
+  const costDashboardOn = resolveFeatureFlag(COST_DASHBOARD_FLAG_ID, featureFlags);
   const disabledAchievementsRoute = requestedRoute.page === "achievements" && hasSnapshot && !achievementsFlag;
   const disabledWorkStreamsRoute = requestedRoute.page === "work-streams" && hasSnapshot && !workStreamsOn;
   const route = disabledVoiceRoute || disabledAchievementsRoute || disabledWorkStreamsRoute ? VOICE_DISABLED_ROUTE : requestedRoute;
@@ -6877,7 +6879,8 @@ export function App(): React.JSX.Element {
           fleetCost={fleetCost}
           selectedUsage={route.page === "fleet" ? detailSession ?? selected : null}
           costView={cost.status?.config.view ?? "usd"}
-          onOpenCostSettings={() => navigate({ page: "settings", category: "cost" })}
+          onOpenCostSettings={() => navigate({ page: "settings", category: "cost", ...(costDashboardOn ? { cost: costView({ tab: "settings" }) } : {}) })}
+          onOpenCostDashboard={costDashboardOn ? () => navigate({ page: "settings", category: "cost" }) : undefined}
           scheduleAttentionCount={scheduleAttentionCount}
           onOpenMissions={openMissions}
           foreman={foreman}
@@ -7216,6 +7219,9 @@ export function App(): React.JSX.Element {
               onLeave={() => { if (!isOverlayOpen()) navigate({ page: "fleet" }); }}
               foreman={foreman}
               cost={cost}
+              costView={route.page === "settings" && route.cost ? route.cost : costView()}
+              // One entry in the history however often a filter changes, so Back leaves the page.
+              onCostView={(view) => replace({ page: "settings", category: "cost", cost: view })}
               llm={llm}
               setup={setup}
               layout={layout}

@@ -446,6 +446,11 @@ export function readCopilotManifest(root = repoRoot): CopilotManifest {
   return CopilotManifestSchema.parse(JSON.parse(readFileSync(join(root, "copilot", "manifest.json"), "utf8")));
 }
 
+/** Table rows without the spaces that only line up their source. A model reads both the same, and the digest is capped. */
+function unpadTables(text: string): string {
+  return text.replaceAll(/^\|.*\|$/gm, (row) => row.replaceAll(/ *(?<!\\)\| */g, "|"));
+}
+
 /**
  * The digest and the module that carries it. Throws `CopilotKnowledgeError` when a source is
  * missing, a recipe citation does not resolve, a section is over its budget, or the whole is over
@@ -467,7 +472,7 @@ export function renderCopilotKnowledge(options: CopilotKnowledgeOptions = {}): C
       : "registry" in source
         ? renderRegistry(source.registry, root, docs)
         : renderRecipes(root, problems);
-    const text = `## ${section.title}\n\n${body}`;
+    const text = `## ${section.title}\n\n${unpadTables(body)}`;
     const tokens = estimateCopilotTokens(text);
     reports.push({ id: section.id, tokens, budgetTokens: section.budgetTokens });
     if (tokens > section.budgetTokens) {

@@ -14,7 +14,7 @@ export const SETTINGS_BACKUP_LIMITS = {
   fileBytes: 16 * 1024 * 1024,
   ownedFiles: 512,
   listResults: 128,
-  domains: 32,
+  domains: 64,
   entriesPerCatalog: 5_000,
   errorCharacters: 500,
   previewItems: 64,

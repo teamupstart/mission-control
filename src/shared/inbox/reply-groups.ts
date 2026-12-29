@@ -242,7 +242,8 @@ export interface ProjectReplyGroupsInput {
   replyExpiresBefore?: number;
 }
 
-const byFilingOrder = (a: VoiceReplyItem, b: VoiceReplyItem): number =>
+/** Replies in the order they were filed, oldest first. */
+export const byFilingOrder = (a: VoiceReplyItem, b: VoiceReplyItem): number =>
   a.filedAt - b.filedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 /**

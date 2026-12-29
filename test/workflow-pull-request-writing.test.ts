@@ -35,6 +35,7 @@ const { PullRequestWritingReadResultSchema } = await import("../src/shared/pull-
 const { getInspectorPr, openDb, recordInspectorPrLineage, updateInspectorPr } = await import("../src/server/db.ts");
 const { adoptPr } = await import("../src/server/inspector/worker.ts");
 const { readPullRequestPublication } = await import("../src/server/workflows/pull-request-readback.ts");
+const { resolveCapturedCommit } = await import("../src/server/workflows/commit-id.ts");
 const { readUnchangedRepository } = await import("../src/server/workflows/unchanged-repository.ts");
 const { workflowJson } = await import("../src/server/workflows/store.ts");
 
@@ -1100,7 +1101,10 @@ test("signed publication adopts a remote-only PR head with the reviewed tree des
   assert.equal(git(checkout, "rev-parse", "HEAD"), reviewedHead);
 });
 
-for (const { name, number, legacy, replacement, gated } of [
+for (const { name, number, legacy, replacement, gated, changedOpening, abbreviated } of [
+  { name: "signed gated handoff resolves a legacy abbreviated head for readback and adoption", number: 2731, gated: true, abbreviated: true },
+  { name: "signed gated handoff retains unreviewed opening changes and conflict counts with an unfetched main tip, another push and restart",
+    number: 3218, gated: true, changedOpening: true },
   { name: "signed gated handoff reuses the opening of an existing PR and returns the unreviewed range for its note", number: 2696, gated: true },
   { name: "signed final publication survives a post-green session push and a parked publisher without another review", number: 2691 },
   { name: "a parked publisher with a base-only publication receipt recovers after restart without crediting a new head", number: 2693, legacy: true },
@@ -1116,25 +1120,41 @@ for (const { name, number, legacy, replacement, gated } of [
   };
   git("init", "--quiet", "--initial-branch=feature");
   git("remote", "add", "origin", "https://github.com/owner/repo.git");
+  if (changedOpening) commit("Base");
   const head = commit("Reviewed work");
   const tree = git("rev-parse", "HEAD^{tree}");
+  // GitHub has already advanced past the main commit available to the publisher.
+  const baseSha = "b".repeat(40);
   allowFixtureCheckout(t, checkout);
   preview(true);
   t.after(() => preview(false));
   const github = fakeGithubReadback(t);
   let repairReads = 0;
-  const h = await harness(`signed-post-green-push-${number}`, {
+  const h: Awaited<ReturnType<typeof harness>> = await harness(`signed-post-green-push-${number}`, {
     checkout, pullRequest: true, realLedger: true, repositoryHeadOid: head,
     inspector: gated, inspectorFindingsPolicy: "inspector_only",
-    readPostReviewRepairEvidence: async () => { repairReads++; return null; },
+    resolveCommit: resolveCapturedCommit,
+    readPostReviewRepairEvidence: async ({ initialOnly, expectedHeadSha, actionDeliveredAt }) => {
+      if ((!changedOpening && !abbreviated) || !initialOnly) { repairReads++; return null; }
+      return {
+        observedAt: Date.now(),
+        pr: { key: `owner/repo#${number}`, headSha: expectedHeadSha, headTreeOid: h.contentTree.oid,
+          state: "OPEN", headRefName: "feature", headRepository: "owner/repo", baseRefName: "main",
+          baseSha, defaultBranch: "main", createdAt: actionDeliveredAt + 5000, checks: "pending" },
+        refUpdates: [{ id: 1, ref: "refs/heads/feature", before: "0".repeat(40), after: expectedHeadSha,
+          changedAt: actionDeliveredAt + 3000, activityType: "branch_creation" }],
+        commits: new Map([[expectedHeadSha, { oid: expectedHeadSha, treeOid: h.contentTree.oid, ciFailures: [] }]]),
+      };
+    },
   });
   t.after(() => h.stop());
   h.contentTree.oid = tree;
+  if (abbreviated) h.captureHead.sha = git("rev-parse", "--short", "HEAD");
   const fixture = await prCreationFixture(h.registry, checkout, { workflows: h.manager, port });
   t.after(() => fixture.close());
-  const { scope } = bindReview(h);
+  const { binding, scope } = bindReview(h);
   const url = `https://github.com/owner/repo/pull/${number}`;
-  if (gated) {
+  if (gated && !changedOpening) {
     const before = Date.now() - 60_000;
     assert.ok(adoptPr(url, { sessionId: h.sessionId, cwd: checkout, repoRoot: checkout }, "hook", before));
     updateInspectorPr(`owner/repo#${number}`, { observedHeadSha: head, observedState: "OPEN", headRefName: "feature", observedAt: before }, before);
@@ -1150,7 +1170,7 @@ for (const { name, number, legacy, replacement, gated } of [
   } });
   const write = (sha: string, baseRefName = "main") => github.write({
     state: "OPEN", title: "Fix cleanup", body: "", headRefName: "feature", headRefOid: sha,
-    headRepository: { nameWithOwner: "owner/repo" }, baseRefName, baseRefOid: "b".repeat(40),
+    headRepository: { nameWithOwner: "owner/repo" }, baseRefName, baseRefOid: baseSha,
     repository: { defaultBranchRef: { name: "main" } },
     commits: { nodes: [{ commit: { oid: sha, tree: { oid: h.contentTree.oid }, statusCheckRollup: { state: "SUCCESS" } } }] },
   });
@@ -1161,8 +1181,38 @@ for (const { name, number, legacy, replacement, gated } of [
     const observedAt = Date.now();
     updateInspectorPr("owner/repo#2694", { state: "closed", observedState: "CLOSED", observedAt }, observedAt);
   }
-  write(head);
-  assert.notEqual((await publish()).isError, true);
+  if (changedOpening) {
+    git("switch", "-qc", "main", "HEAD^");
+    writeFileSync(join(checkout, "main.txt"), "From main");
+    git("add", "main.txt");
+    commit("Changed by main");
+    git("switch", "-q", "feature");
+    assert.throws(() => git("-c", "user.name=Fixture", "-c", "user.email=test@example.com", "merge", "--no-edit", "main"), { status: 1 });
+    commit("Resolve conflict");
+  }
+  const opening = changedOpening ? commit("Extra edit before opening") : head;
+  h.head.sha = opening;
+  const openingTree = git("rev-parse", "HEAD^{tree}");
+  h.contentTree.oid = openingTree;
+  write(opening);
+  if (abbreviated) {
+    const reviewed = h.store.latestSubmission(runId)!;
+    const context = WorkflowContextSnapshotSchema.parse(reviewed.context);
+    const pin = context.pullRequestScope;
+    assert.ok(pin);
+    assert.equal(context.evidence.headOid, undefined);
+    assert.equal(context.evidence.headSha, h.captureHead.sha);
+    const read = () => h.manager.pullRequestWriting.readback(binding, { ...reviewed, context: workflowJson(context) },
+      pin, url, head, tree, { inspector: "inspector_only", deliveredAt: Date.now() });
+    assert.equal((await read()).kind, "verified");
+    context.evidence.headSha = tree.slice(0, 12);
+    assert.equal((await read()).kind, "failed", "a tree prefix cannot prove the captured commit");
+  }
+  const initial = await publish();
+  assert.notEqual(initial.isError, true);
+  const openingNote = `The opening push ${opening.slice(0, 12)} included changes after ${head.slice(0, 12)} that are unreviewed by Personas.`
+    + " The latest merge of main included 1 file changed by main and 1 file with conflict resolutions.";
+  if (changedOpening) assert.ok(JSON.stringify(initial.content).includes(openingNote));
   const pushed = commit("Address review comments");
   h.head.sha = pushed;
   h.contentTree.oid = git("rev-parse", "HEAD^{tree}");
@@ -1176,7 +1226,10 @@ for (const { name, number, legacy, replacement, gated } of [
   write(pushed);
   const updated = await publish();
   assert.notEqual(updated.isError, true);
-  if (!legacy) assert.ok(JSON.stringify(updated.content).includes(
+  if (changedOpening) {
+    assert.ok(JSON.stringify(updated.content).includes(openingNote));
+    assert.ok(JSON.stringify(updated.content).includes(pushed.slice(0, 12)));
+  } else if (!legacy) assert.ok(JSON.stringify(updated.content).includes(
     `Changes after ${head.slice(0, 12)} through ${pushed.slice(0, 12)} are unreviewed by Personas.`));
   assert.equal(repairReads, 0, "later pushes need no CI or comment attribution");
   assert.equal((await publish("https://github.com/owner/repo/pull/2692")).isError, true, "another PR cannot use this receipt");
@@ -1184,7 +1237,7 @@ for (const { name, number, legacy, replacement, gated } of [
   assert.equal(h.store.listEvents(runId).some(e => e.kind === "pull_request_repair_verified"), false);
   assert.ok(h.registry.reportBlocker(h.sessionId, { kind: "dependency", reason: "Cannot verify review repair",
     waitingOn: "Mission Control", resumeWhen: "Proof restored", referenceUrl: null, details: null }).ok);
-  if (legacy) await h.restartWorkflowManager();
+  if (legacy || changedOpening) await h.restartWorkflowManager();
   h.reportIdle();
   github.fail();
   await h.manager.sweepSessionActions(SETTLED());
@@ -1197,7 +1250,9 @@ for (const { name, number, legacy, replacement, gated } of [
   assert.equal(h.injected.length, 1);
   assert.ok(h.registry.getBlocker(h.sessionId));
   assert.partialDeepStrictEqual(h.store.getAttempt(attemptId), { state: "completed", output: {
-    expectation: { pullRequestUrl: url, expectedHeadOid: legacy ? null : head, acceptedContentTreeOid: tree,
+    expectation: { pullRequestUrl: url, expectedHeadOid: legacy ? null : opening, acceptedContentTreeOid: tree,
+      ...(changedOpening ? { openingChanges: { reviewedCommitOid: head, openingTreeOid: openingTree,
+        mainMerge: { changedFiles: 1, conflicts: 1 } } } : {}),
       ...(!legacy ? { unreviewedHeadOid: pushed } : {}) }, warnings: [],
   } });
 });

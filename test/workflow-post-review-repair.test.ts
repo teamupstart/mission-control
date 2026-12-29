@@ -3053,7 +3053,7 @@ test("a repair pushed to a pull request published from another branch is still a
   assert.equal(verifyPostReviewRepairProof({ ...base, pr: { ...base.pr, headRefName: "fix/published" } }).kind, "rejected");
 });
 
-test("late PR discovery pins the opening across a merge of main or review fix, rejects wrong identity or tree and retries missing proof", async (t) => {
+test("late PR discovery retains opening changes across reverts, main merges and review fixes, rejects wrong identity or tree and retries missing proof", async (t) => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { updateInspectorPr } = await import("../src/server/db.ts");
   const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
@@ -3064,7 +3064,7 @@ test("late PR discovery pins the opening across a merge of main or review fix, r
   t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "pull-request-writing", enabled: false }); });
 
   const validBaseSha = "bb".repeat(20);
-  for (const scenario of ["merge-main", "review-fix", "ok", "wrong-pr", "wrong-repo", "missing-live-base", "stale-proof", "after-ci-failure", "post-green", "wrong-opening", "restart-policy"] as const) {
+  for (const scenario of ["opening-reverted", "opening-edit", "merge-main", "review-fix", "ok", "wrong-pr", "wrong-repo", "missing-live-base", "stale-proof", "after-ci-failure", "post-green", "wrong-opening", "restart-policy"] as const) {
     const allowAttribution = scenario === "ok" || scenario === "after-ci-failure";
     const noPolicy = scenario === "after-ci-failure" || scenario === "post-green";
     const checkout = tempDir(`post-review-readback-${scenario}-`);
@@ -3087,7 +3087,7 @@ test("late PR discovery pins the opening across a merge of main or review fix, r
       const prFile = join(ghDir, "pr.json");
       const callsFile = join(ghDir, "calls.txt");
       writeFileSync(callsFile, "");
-      const numberByScenario = { "merge-main": 2420, "review-fix": 2473, "wrong-pr": 2471, "wrong-repo": 2472, ok: 2421, "missing-live-base": 2422, "stale-proof": 2423,
+      const numberByScenario = { "opening-reverted": 3220, "opening-edit": 3219, "merge-main": 2420, "review-fix": 2473, "wrong-pr": 2471, "wrong-repo": 2472, ok: 2421, "missing-live-base": 2422, "stale-proof": 2423,
         "after-ci-failure": 2424, "post-green": 2425, "restart-policy": 2426, "wrong-opening": 2427 };
       const number = numberByScenario[scenario];
       const key = `owner/repo#${number}`;
@@ -3105,6 +3105,8 @@ process.exit(1);
       process.env.MISSION_GH_BIN = fakeGh;
 
       let deliveryTime = 0;
+      let openingHead = reviewedHead;
+      let openingTree = reviewedTree;
       let repairedHead = "";
       let repairedTree = "";
       const candidate = { title: "fix(workflow): verify moved publication readback", body: "## Summary\n\nCovers moved head readback." };
@@ -3136,11 +3138,13 @@ process.exit(1);
             checks: "passing",
           },
           refUpdates: [
-            { id: 2, ref: "refs/heads/feature", before: reviewedHead, after: repairedHead, changedAt: baseAt + 25_000, activityType: "push" },
-            { id: 1, ref: "refs/heads/feature", before: ZERO_SHA, after: reviewedHead, changedAt: baseAt + 4_000, activityType: "branch_creation" },
+            ...(openingHead === repairedHead ? [] : [
+              { id: 2, ref: REF, before: openingHead, after: repairedHead, changedAt: baseAt + 25_000, activityType: "push" as const },
+            ]),
+            { id: 1, ref: REF, before: ZERO_SHA, after: openingHead, changedAt: baseAt + 4_000, activityType: "branch_creation" },
           ],
           commits: new Map([
-            [reviewedHead, { oid: reviewedHead, treeOid: scenario === "wrong-opening" ? repairedTree : reviewedTree, ciFailures: allowAttribution ? [{ startedAt: baseAt + 10_000, completedAt: baseAt + 15_000, branchName: BRANCH, repository: "owner/repo", pullRequestNumbers: [number] }] : [] }],
+            [openingHead, { oid: openingHead, treeOid: scenario === "wrong-opening" ? repairedTree : openingTree, ciFailures: allowAttribution ? [{ startedAt: baseAt + 10_000, completedAt: baseAt + 15_000, branchName: BRANCH, repository: "owner/repo", pullRequestNumbers: [number] }] : [] }],
             [repairedHead, { oid: repairedHead, treeOid: repairedTree, ciFailures: [] }],
           ]),
         };
@@ -3168,6 +3172,11 @@ process.exit(1);
       writeFileSync(join(checkout, "app.ts"), "export const v = 2;\n");
       git("add", "app.ts");
       git(...author, "commit", "--quiet", "-m", "Address review feedback");
+    }
+    if (scenario === "opening-edit" || scenario === "opening-reverted") {
+      openingHead = git("rev-parse", "HEAD");
+      openingTree = git("rev-parse", "HEAD^{tree}");
+      if (scenario === "opening-reverted") git(...author, "revert", "--no-edit", "HEAD");
     }
     repairedHead = git("rev-parse", "HEAD");
     repairedTree = git("rev-parse", "HEAD^{tree}");
@@ -3230,9 +3239,12 @@ process.exit(1);
       assert.equal(attempt.state, "completed", JSON.stringify(run.gateState));
       const completed = SessionActionCompletedOutputSchema.parse(attempt.output);
       assert.ok(completed.expectation?.kind === "pull_request");
-      assert.equal(completed.expectation.expectedHeadOid, reviewedHead);
+      assert.equal(completed.expectation.expectedHeadOid, openingHead);
       assert.equal(completed.expectation.acceptedContentTreeOid, reviewedTree);
-      assert.equal(completed.expectation.unreviewedHeadOid, repairedHead);
+      if (openingHead !== reviewedHead) {
+        assert.deepEqual(completed.expectation.openingChanges, { reviewedCommitOid: reviewedHead, openingTreeOid: openingTree });
+      }
+      if (openingHead !== repairedHead) assert.equal(completed.expectation.unreviewedHeadOid, repairedHead);
       assert.equal(h.store.listEvents(runId).some(e => e.kind === "pull_request_repair_verified"), false);
       if (noPolicy) {
         assert.equal(run.status, "completed");
@@ -3244,7 +3256,8 @@ process.exit(1);
           await observeCleanInspectorReview(h, number, repairedHead, at);
           await waitFor(() => h.store.getRun(runId)?.status === "completed", scenario + " did not clear after Inspector reviewed the current head");
           const gate = WorkflowInspectorGateStateSchema.parse(h.store.getRun(runId)?.gateState);
-          assert.equal(gate.postReviewRepair?.initialPushHeadSha, reviewedHead);
+          assert.equal(gate.postReviewRepair?.initialPushHeadSha, openingHead);
+          assert.deepEqual(gate.postReviewRepair?.openingChanges, completed.expectation.openingChanges);
           assert.equal(gate.postReviewRepair?.verifiedHeadSha, repairedHead);
           assert.equal(gate.postReviewRepair?.reviewedTreeOid, reviewedTree);
         }
@@ -6188,7 +6201,9 @@ test("earlier pull_request_repair_verified event on the same PR does not leak it
   }
 });
 
-for (const repairRound of [true, false]) test(repairRound
+for (const scenario of ["changed opening", "repair", "review"]) test(scenario === "changed opening"
+  ? "unreviewed opening changes survive an unresolved Inspector finding, repair push and clean review"
+  : scenario === "repair"
   ? "a test-only push during an Inspector repair round completes on fresh proof after main advances"
   : "a test-only push during Inspector review needs a clean review of the new head and green CI", async (t) => {
   const { updateInspectorPr, upsertInspectorComment } = await import("../src/server/db.ts");
@@ -6216,7 +6231,9 @@ for (const repairRound of [true, false]) test(repairRound
   const ghDir = tempDir("unchanged-pub-base-pin-gh-");
   const fakeGh = join(ghDir, "gh");
   const prFile = join(ghDir, "pr.json");
-  const number = repairRound ? 2463 : 2474;
+  const changedOpening = scenario === "changed opening";
+  const repairRound = scenario !== "review";
+  const number = changedOpening ? 3217 : repairRound ? 2463 : 2474;
   const key = `owner/repo#${number}`;
   const url = `https://github.com/owner/repo/pull/${number}`;
   writeFileSync(fakeGh, `#!${process.execPath}
@@ -6241,6 +6258,8 @@ process.exit(1);
   });
 
   let deliveryTime = 0;
+  let openingHead = reviewedHead;
+  let openingTree = reviewedTree;
   let repairedHead = "";
   let repairedTree = "";
   let checks: "pending" | "passing" = "pending";
@@ -6252,20 +6271,21 @@ process.exit(1);
     inspectorFindingsPolicy: "inspector_only",
     realLedger: true,
     repositoryHeadOid: reviewedHead,
-    readPostReviewRepairEvidence: async ({ expectedHeadSha, actionDeliveredAt, currentOnly }) => {
-      assert.ok(currentOnly, "the repair round must reuse the verified opening");
+    readPostReviewRepairEvidence: async ({ expectedHeadSha, actionDeliveredAt, currentOnly, initialOnly }) => {
+      assert.ok(currentOnly || (changedOpening && initialOnly), "the repair round must reuse the verified opening");
       const baseAt = deliveryTime || actionDeliveredAt;
       return {
         observedAt: Date.now(),
         pr: {
-          key, state: "OPEN", headSha: expectedHeadSha, headTreeOid: repairedTree,
+          key, state: "OPEN", headSha: expectedHeadSha, headTreeOid: repairedTree || openingTree,
           headRefName: "feature", headRepository: "owner/repo",
-          baseRefName: "main", baseSha: BASE_B, defaultBranch: "main",
+          baseRefName: "main", baseSha: repairedHead ? BASE_B : BASE_A, defaultBranch: "main",
           createdAt: baseAt + 5_000, checks,
         },
         // Earlier push history is no longer needed once this delivery proved its opening.
-        refUpdates: [],
-        commits: new Map(),
+        refUpdates: initialOnly ? [{ id: 1, ref: REF, before: ZERO_SHA, after: openingHead,
+          changedAt: baseAt + 3000, activityType: "branch_creation" }] : [],
+        commits: initialOnly ? new Map([[openingHead, { oid: openingHead, treeOid: openingTree, ciFailures: [] }]]) : new Map(),
         remoteInspectorStatus: CLEAN_REMOTE_INSPECTOR_STATUS,
       };
     },
@@ -6278,12 +6298,17 @@ process.exit(1);
   deliveryTime = h.store.listDeliveries(runId).find((d) => d.state === "delivered")!.deliveredAt!;
   const attemptId = waitingActionAttemptId(h, runId);
 
-  // Publish the ORIGINAL unchanged reviewed head on BASE_A (no post-review repair yet).
+  if (changedOpening) {
+    writeFileSync(join(checkout, "app.ts"), "export const v = 2;\n");
+    git(...author, "commit", "-qam", "Edit before opening");
+    h.head.sha = openingHead = git("rev-parse", "HEAD");
+    h.contentTree.oid = openingTree = git("rev-parse", "HEAD^{tree}");
+  }
   writeFileSync(prFile, JSON.stringify({
     data: {
       repository: {
         pullRequest: {
-          state: "OPEN", headRefOid: reviewedHead, headRefName: "feature",
+          state: "OPEN", headRefOid: openingHead, headRefName: "feature",
           headRepository: { nameWithOwner: "owner/repo" }, isDraft: false,
           title: "Unchanged Reviewed PR", body: "Body",
           createdAt: new Date(deliveryTime + 5_000).toISOString(),
@@ -6293,7 +6318,7 @@ process.exit(1);
           commits: {
             nodes: [{
               commit: {
-                oid: reviewedHead, tree: { oid: reviewedTree },
+                oid: openingHead, tree: { oid: openingTree },
                 statusCheckRollup: { state: "PENDING", contexts: { pageInfo: { hasNextPage: false }, nodes: [] } },
               },
             }],
@@ -6313,26 +6338,34 @@ process.exit(1);
     "gate never entered for unchanged head",
   );
 
-  // Confirm the completed publication handoff pinned verifiedBaseSha = BASE_A even though the tree matched.
+  // Pin the original publication independently of the eventual repair.
   const completedAttempt = h.store.getAttempt(attemptId);
   const completedOutput = SessionActionCompletedOutputSchema.parse(completedAttempt?.output);
   assert.equal(completedOutput.expectation?.kind, "pull_request");
   if (completedOutput.expectation?.kind === "pull_request") {
     assert.equal(completedOutput.expectation.verifiedBaseSha, BASE_A);
+    if (changedOpening) assert.deepEqual(completedOutput.expectation.openingChanges,
+      { reviewedCommitOid: reviewedHead, openingTreeOid: openingTree });
   }
 
   const postedAt = deliveryTime + 10_000;
   const finding = {
-    id: "needs-test", prKey: key, fingerprint: "needs-test", path: "app.ts", line: 1,
+    id: `needs-test-${number}`, prKey: key, fingerprint: "needs-test", path: "app.ts", line: 1,
     title: "Missing test", body: "Cover the return value.", severity: "major" as const, round: 1,
     replies: 0, answeredCommentId: null, createdAt: postedAt, updatedAt: postedAt, postedAt,
     githubUrl: url + "#discussion_r42",
   };
   if (repairRound) {
     upsertInspectorComment({ ...finding, status: "open" });
-    await observeCleanInspectorReview(h, number, reviewedHead, postedAt, false);
+    await observeCleanInspectorReview(h, number, openingHead, postedAt, false);
     await waitFor(() => h.store.getRun(runId)?.status === "waiting_for_new_head", "unresolved finding did not block");
     assert.equal(h.store.getRun(runId)?.currentPhase, "inspector_findings");
+    if (changedOpening) {
+      const gate = WorkflowInspectorGateStateSchema.parse(h.store.getRun(runId)?.gateState);
+      assert.equal(gate.postReviewRepair?.openingChanges?.reviewedCommitOid, reviewedHead);
+      const packet = h.store.listDeliveries(runId).find(d => d.kind === "inspector_feedback");
+      assert.match(packet?.payload ?? "", /opening push.*unreviewed by Personas/);
+    }
   }
 
   // Now main advances from BASE_A to BASE_B BEFORE the test-only push arrives,
@@ -6377,7 +6410,9 @@ process.exit(1);
   await observeCleanInspectorReview(h, number, repairedHead, tRepaired + 1);
   await waitFor(() => h.store.getRun(runId)?.status === "completed", "Inspector did not clear the test-only change");
   const gate = WorkflowInspectorGateStateSchema.parse(h.store.getRun(runId)?.gateState);
-  assert.equal(gate.postReviewRepair?.initialPushHeadSha, reviewedHead);
+  assert.equal(gate.postReviewRepair?.initialPushHeadSha, openingHead);
+  if (changedOpening) assert.deepEqual(gate.postReviewRepair?.openingChanges,
+    { reviewedCommitOid: reviewedHead, openingTreeOid: openingTree });
   assert.equal(gate.postReviewRepair?.verifiedHeadSha, repairedHead);
   assert.equal(gate.postReviewRepair?.verifiedBaseSha, BASE_B);
 });

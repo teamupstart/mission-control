@@ -291,6 +291,37 @@ test("Setup readiness and a switched-on flag do not release the shipped Droid pr
 test.describe("offline verified release boundary", () => {
   test.use({ verifiedFixture: true });
 
+  test("preflights the private key and refuses to retry a saved Droid selection while the flag is off", async ({ daemon }) => {
+    const input = { kind: "document", repoRoot: daemon.repo, title: "Saved Droid selection", intent: "Say hello",
+      agent: "factory", model: "custom:fixture", effort: "high", workflowId: null };
+    await setFeatureFlag(daemon.baseURL, "editable-intent", false);
+    await setFeatureFlag(daemon.baseURL, flag, true);
+
+    const submitted = await post(daemon.baseURL, "/api/tasks", input);
+    expect(submitted.ok, await submitted.clone().text()).toBe(true);
+    const { id } = await submitted.json() as Task;
+    const savedTask = async () => (await get<Task[]>(daemon, "/api/tasks")).find((task) => task.id === id);
+    await expect.poll(savedTask, { timeout: 20_000 }).toMatchObject({
+      status: "failed", error: expect.stringContaining("Create a private FACTORY_API_KEY file"),
+      agent: "factory", model: "custom:fixture", effort: "high", sessionId: null, worktreePath: null, worktreeLeaseId: null,
+    });
+    const expectUnprovisioned = async () => {
+      expect(records(daemon.home)).toEqual([]);
+      expect(await get<Session[]>(daemon, "/api/sessions")).toEqual([]);
+      expect(withDaemonDb(daemon, (db) => db.prepare("SELECT count(*) AS count FROM worktree_slots").get())).toEqual({ count: 0 });
+    };
+    await expectUnprovisioned();
+
+    await setFeatureFlag(daemon.baseURL, flag, false);
+    writeFileSync(join(daemon.home, "FACTORY_API_KEY"), key, { mode: 0o600 });
+    const beforeRetry = await savedTask();
+    const retry = await post(daemon.baseURL, `/api/tasks/${id}/dispatch`, {});
+    expect(retry.status).toBe(409);
+    expect(await retry.json()).toMatchObject({ error: expect.stringContaining(`${flag} preview feature flag`) });
+    expect(await savedTask()).toEqual(beforeRetry);
+    await expectUnprovisioned();
+  });
+
   test("allows one Droid worker artifact in its lease, restores it, and returns the checkout on Cancel", async ({ dashboard: page, daemon }, info) => {
     const worker = await requestWorkerArtifact(page, daemon);
     const { task, session, sessionForTask, taskById, cwd, artifact, row } = worker;
@@ -333,10 +364,16 @@ test.describe("offline verified release boundary", () => {
     await expect(page.getByRole("region", { name: "Conversation rail" }).getByText("Result received", { exact: true })).toHaveCount(1);
     await expect(page.locator("button.pulse-seg", { hasText: "to answer" })).toHaveCount(0);
 
+    expect(restored.transcriptPath).toBe(join(nativeHome!, "mission-transcript.jsonl"));
+    const displayTranscript = readFileSync(restored.transcriptPath!, "utf8");
+    expect(displayTranscript).toContain("Droid wrote the worker proof.");
     await cancelWorker(daemon, worker, restored.pid);
     await expect(row).toHaveCount(0);
     expect(workerTraffic(daemon)).toEqual(afterRestart);
     expect(nativePids()).toEqual([session.pid, restored.pid]);
+    // Reclaiming the Git lease does not reclaim the separate native conversation home.
+    expect(readFileSync(join(nativeHome!, "fixture-session"), "utf8")).toBe(session.agentSessionId);
+    expect(readFileSync(restored.transcriptPath!, "utf8")).toBe(displayTranscript);
   });
 
   test("Deny settles the same Droid Create request without writing the artifact", async ({ dashboard: page, daemon }) => {

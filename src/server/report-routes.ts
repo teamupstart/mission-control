@@ -18,6 +18,7 @@ import { loopbackOriginOnly } from "./loopback.ts";
 import { operatorRefusal as baseOperatorRefusal } from "./operator-policy.ts";
 import { readReportGuidance, writeReportGuidance } from "./report-guidance.ts";
 import type { Registry } from "./registry.ts";
+import { replyBriefsEnabled, voiceRepliesEnabled } from "./voice-replies.ts";
 import { ReportDocumentError, readStoredReportDocument, reportDocumentMediaType } from "./report-document.ts";
 import {
   ReportRefusal,
@@ -100,6 +101,8 @@ export function registerReportRoutes(
       guidance: current.effective,
       ...(current.style ? { style: current.style } : {}),
       ...(current.brief ? { brief: true } : {}),
+      // Asked for only while its reply would be filed at all; otherwise nothing keeps the brief.
+      ...(replyBriefsEnabled() && voiceRepliesEnabled() ? { replyBrief: true } : {}),
     });
   });
 

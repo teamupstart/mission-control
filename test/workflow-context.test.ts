@@ -782,6 +782,49 @@ for (const beforeSend of [false, true]) test(`workflow context excludes the deli
   }
 });
 
+test("PR commands and compaction leave all 68 recent slots available to freeze, adoption and capture", async () => {
+  const { readWorkflowIntentSnapshot } = await import("../src/server/workflows/context.ts");
+  const { seedGoal } = await import("./helpers/goal-seed.ts");
+  const id = "claude-delivery-window";
+  const transcriptPath = join(home, id + ".jsonl");
+  const body = "Mission Control session action: Pull Request\nWorkflow: Review v1\nRun: example\n\nPublish.";
+  const payload = "/mission-pull-request\n\n" + body;
+  const command = "<command-name>/mission-pull-request</command-name>\n        <command-args>" + body + "</command-args>";
+  const summary = "This session is being continued from a previous conversation that ran out of context.";
+  const row = (uuid: string, content: string, role = "user", extra = {}) =>
+    JSON.stringify({ type: role, uuid, timestamp: new Date().toISOString(), message: { role, content }, ...extra });
+  const replies = (n: number, label: string) => Array.from({ length: n }, (_, i) => row(label + i, label, "assistant"));
+  writeFileSync(transcriptPath, [
+    ...replies(13, "opening"),
+    row("instruction", "Keep the public API stable."),
+    ...replies(65, "recent"),
+    row("delivered", command),
+    row("summary", summary + "\n\nSummary: done", "user", { isCompactSummary: true }),
+    row("marked", "A summary in another format", "user", { isCompactSummary: true }),
+    row("human-copy", command),
+    row("different-body", command.replace("Publish.", "Publish after sign-off.")),
+  ].join("\n") + "\n");
+  const registry = new Registry();
+  registry.applyDiscovery([{ syntheticId: id, agent: "claude", name: id, nameSource: "process", cwd: checkout,
+    gitBranch: "main", gitRoot: checkout, repoRoot: checkout, pid: 9, tty: "ttys-command", terminals: [], startedAt: 1, transcriptPath }]);
+  const binding = { sessionId: id, noteKey: noteKeyFor(registry.getSession(id)!) } as WorkflowBinding;
+  seedGoal(registry, id, { prompt: "Publish", text: "Publish", objective: "Publish" });
+  const anchors = ["delivered", "different-body"].map(clientMessageId =>
+    ({ payload, clientMessageId, transcriptPath, transcriptAnchor: null }));
+  const expected = ["instruction", "human-copy", "different-body"];
+  const frozen = readWorkflowIntentSnapshot(registry, binding, anchors)!;
+  const adopted = readWorkflowIntentSnapshot(registry, binding, anchors, Date.now(),
+    { goal: { ...registry.getGoal(id)!, objective: "Publish after sign-off" } })!;
+  const { raw } = await readWorkflowContextRaw(registry, binding, [], anchors);
+  assert.deepEqual(frozen.decisions.map(d => d.source.id), expected);
+  assert.deepEqual(adopted.decisions, frozen.decisions);
+  assert.notEqual(adopted.fingerprint, frozen.fingerprint);
+  assert.deepEqual(raw.humanDecisions, frozen.decisions);
+  assert.equal(raw.evidence.transcript.length, 80);
+  assert.deepEqual(raw.evidence.transcript.filter(m => m.role === "user").map(m => m.content),
+    frozen.decisions.map(d => d.decision));
+});
+
 test("bounded feedback keeps recent entries in chronological order and marks the oldest boundary", async () => {
   const registry = new Registry();
   registry.applyDiscovery([{

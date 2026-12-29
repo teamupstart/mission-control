@@ -25,6 +25,7 @@ import {
 } from "@shared/protocol.ts";
 import { DatabaseBackupsConfigPatchSchema } from "@shared/database-backups.ts";
 import { StorageLimitsConfigPatchSchema } from "@shared/storage-limits.ts";
+import { CostDashboardConfigPatchSchema } from "@shared/cost-dashboard.ts";
 import { EMULATOR_IDS, MULTIPLEXER_IDS } from "@shared/terminal.ts";
 import { TOPBAR_ITEMS, topbarItemAvailable, type TopbarItemContext } from "@shared/topbar-items-settings.ts";
 import { INBOX_CATEGORIES } from "@shared/inbox/categories.ts";
@@ -33,7 +34,7 @@ import { inboxCategoryAvailable } from "@shared/settings-controls.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
 import { HARNESS_LAUNCHED_TASK_KINDS, TASK_KIND_INFO } from "@shared/task.ts";
 import { appConfigRevision } from "./db.ts";
-import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, RESIDENT_CARD_NAMES_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, COST_DASHBOARD_FLAG_ID, FOCUSED_INBOX_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, RESIDENT_CARD_NAMES_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { COPILOT_CONSOLE_DOCKS, COPILOT_CONSOLE_SIZES } from "@shared/copilot-console.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
@@ -52,6 +53,7 @@ import { AUTOMATIC_CLEANUP_MODES } from "@shared/worktree-automatic-cleanup.ts";
 import { getWorkflowPolicy } from "./workflows/config.ts";
 import { getDatabaseBackupsConfig } from "./database-backups/config.ts";
 import { getStorageLimitsConfig } from "./storage-limits.ts";
+import { getCostDashboardConfig } from "./cost-dashboard.ts";
 import { binUnsupportedReason } from "./terminal/bin.ts";
 import { EMULATORS, MULTIPLEXERS } from "./terminal/registry.ts";
 import { InvalidSettingValue, ProtectedSettingValue, type SettingDescriptor } from "./settings-dispatcher.ts";
@@ -60,6 +62,7 @@ import { bindTypedSettings, choices, field } from "./typed-settings.ts";
 const inspectorIsPrivate = () => getInspectorConfig().mode !== "live";
 const residentCardNamesEnabled = () => featureEnabled(RESIDENT_CARD_NAMES_FLAG_ID);
 const automaticCleanupEnabled = () => featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+const costDashboardOn = () => featureEnabled(COST_DASHBOARD_FLAG_ID);
 const voiceEnabled = () => featureEnabled(VOICE_FLAG);
 const achievementsFlagOn = () => featureEnabled(ACHIEVEMENTS_FLAG_ID);
 const copilotFlagOn = () => featureEnabled(COPILOT_FLAG_ID);
@@ -81,6 +84,7 @@ export interface SettingsOwners {
   shipping: Apply<typeof ShippingConfigPatchSchema, typeof getShippingConfig>;
   skills: Apply<typeof SkillsConfigPatchSchema, typeof getSkillsConfig>;
   cost: Apply<typeof CostConfigPatchSchema, typeof getCostConfig>;
+  costDashboard: Apply<typeof CostDashboardConfigPatchSchema, typeof getCostDashboardConfig>;
   worktrees?: Apply<typeof WorktreesConfigPatchSchema, typeof getWorktreesConfig>;
   storageLimits?: Apply<typeof StorageLimitsConfigPatchSchema, typeof getStorageLimitsConfig>;
   workflows: Apply<typeof WorkflowPolicyPatchSchema, typeof getWorkflowPolicy>;
@@ -373,6 +377,13 @@ export function typedSettings(
     ...bindTypedSettings({ schema: CostConfigPatchSchema, read: getCostConfig, apply: owners.cost, changed }, [
       field("cost", "exportIntervalMs", "cost-interval"),
       field("cost", "view", "cost-view"),
+    ]),
+    ...bindTypedSettings({
+      schema: CostDashboardConfigPatchSchema, read: getCostDashboardConfig, apply: owners.costDashboard, changed,
+      revision: () => appConfigRevision(APP_CONFIG_ENTRIES.costDashboard),
+    }, [
+      field("costDashboard", "sizeBands", "cost-size-bands", { replacement: "composite", available: costDashboardOn }),
+      field("costDashboard", "ignoredPaths", "cost-ignored-paths", { replacement: "composite", available: costDashboardOn }),
     ]),
     {
       key: "reports.guidance", control: "reports-guidance", label: "Report guidance",

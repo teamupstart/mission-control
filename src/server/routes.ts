@@ -10,7 +10,6 @@ import { pullRequestRefreshProblem, pullRequestWritingEnabled, resolvePullReques
 import { voiceStateStore } from "./voice/state.ts";
 import { admitWorkStart, admitWorkUpdate } from "./voice/direct-answer-playback.ts";
 import { deliveredAnswerLevel, operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
-import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { completeAndCloseHandler } from "./complete-and-close.ts";
 import { episodeEnded, episodeForTask, episodeHistory } from "./managed-episodes.ts";
@@ -32,7 +31,7 @@ import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } 
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isRecoveryRetryAnswer } from "./workflows/grant-authority.ts";
 import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
@@ -68,7 +67,7 @@ import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
 import { registerCallHoldRoutes } from "./voice/held-routes.ts";
 import type { VoiceDecider } from "./voice/decide.ts";
 import { VOICE_FLAG, VOICE_SURFACE_PLACEMENT_FLAG } from "@shared/voice.ts";
-import { isWorkflowSnoozeId } from "@shared/inbox/workflow-keys.ts";
+import type { FeatureFlagId } from "@shared/feature-flags.ts";
 import { inboxDigest, inboxPin } from "@shared/voice-form-inbox.ts";
 import { dispatchForm, dispatchSubmissionDigest, preparedDispatchOperation, VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "@shared/voice-form-targets.ts";
 import { taskShapingForReads } from "./shaping/reads.ts";
@@ -132,7 +131,7 @@ import type { FollowUpTaskPort } from "./follow-ups.ts";
 import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
 import { isRecoveryRequestOfRun, resubmitMoveName } from "@shared/workflow-recovery-moves.ts";
-import { SkipWorkflowStageSchema } from "@shared/protocol.ts";
+import { BriefedSpokenReplyInputSchema, SkipWorkflowStageSchema } from "@shared/protocol.ts";
 import { postRecovery, reattachmentOrigin, workflowAuthorization } from "./workflows/recovery-move.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
 import { registerWorkflowLibraryMcpRoute } from "./workflows/library-mcp.ts";
@@ -254,7 +253,10 @@ import {
   DispatchSchema,
   DismissLaunchFailuresSchema,
   DismissAttentionItemsSchema,
+  ATTENTION_SNOOZE_RULES,
+  ATTENTION_SNOOZE_RULE_SPECS,
   SnoozeAttentionItemSchema,
+  type AttentionSnoozeRule,
   ATTENTION_DISMISSAL_LIMITS,
   ReportLaunchFailureSchema,
   RetryLaunchFailureSchema,
@@ -522,6 +524,7 @@ import {
   type TaskWorkUnitSource,
 } from "./tasks.ts";
 import { mcpCreateWorkStreamSource, registerWorkStreamRoutes, validateExplicitWorkStreamSelection, type WorkStreamManager } from "./work-streams/index.ts";
+import { registerSystemNotificationRoutes, type SystemNotificationService } from "./system-notifications/index.ts";
 import { WORK_STREAM_DEFAULT_NAME } from "@shared/work-stream.ts";
 import { mcpCreateWorkUnitSource } from "./work-unit.ts";
 import { serverTour, tourRecipeFor, VOICE_PRACTICE_RECIPES, type TourOperation, type TourTaskRecipe } from "./tours.ts";
@@ -635,6 +638,9 @@ import type { StorageHealthService } from "./storage-health.ts";
 import type { IdleCachePlanUnavailable, StorageView } from "@shared/storage-health.ts";
 import { StorageLimitsConfigPatchSchema } from "@shared/storage-limits.ts";
 import { getStorageLimitsConfig, setStorageLimitsConfig } from "./storage-limits.ts";
+import { setCostDashboardConfig } from "./cost-dashboard.ts";
+import { costReader } from "./cost-summary/service.ts";
+import { registerCostDashboardRoutes } from "./cost-summary/routes.ts";
 import { planIdleCache } from "./storage-pools.ts";
 import type { StorageUsageMonitor } from "./storage-usage.ts";
 import { DatabaseBackupsSaveRequestSchema } from "@shared/database-backups.ts";
@@ -1722,6 +1728,8 @@ export interface RouteDeps {
   voiceDecider?: VoiceDecider;
   /** Work streams manager (Phase 1); mounts `/api/work-streams/*` behind `work-streams`. */
   workStreams?: WorkStreamManager;
+  /** Generic daemon system alerts service; mounts `/api/system-notifications/*` behind `system-notifications`. */
+  systemNotifications?: SystemNotificationService;
 }
 
 /**
@@ -1786,6 +1794,7 @@ export const ROUTE_DEP_NAMES = [
   "voiceDecider",
   "repoSetupFiler",
   "workStreams",
+  "systemNotifications",
 ] as const satisfies readonly (keyof RouteDeps)[];
 
 export type RouteDepName = (typeof ROUTE_DEP_NAMES)[number];
@@ -2140,6 +2149,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     systemDefaultTerminal,
     voiceDecider,
     workStreams,
+    systemNotifications,
   } = resolveRouteDeps(deps);
   const app = new Hono();
   const composerActivity = new ComposerActivityTracker();
@@ -6682,7 +6692,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   app.post("/mcp/spoken-reply", requireFeature(VOICE_SPOKEN_REPLIES_FLAG), async c => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
-    const parsed = await parseBody(c, SpokenReplyInputSchema);
+    const parsed = await parseBody(c, BriefedSpokenReplyInputSchema);
     if (!parsed.ok) return c.json({ error: parsed.issues?.[0]?.message ?? parsed.error }, 400);
     const caller = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
     const identity = caller && registry.operatorReplyIdentity(caller);
@@ -6711,7 +6721,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       // Staged: while replies are filed in the inbox, its spoken version and `covers` are kept
       // for filing and Play. The in-memory takeaway speech uses is unchanged.
       replies?.stage(caller, parsed.data.requestId, { takeaway: parsed.data.takeaway, covers: parsed.data.covers,
-        spokenAnswer: parsed.data.spokenAnswer, level: deliveredAnswerLevel(parsed.data.requestId) });
+        spokenAnswer: parsed.data.spokenAnswer, brief: parsed.data.brief, level: deliveredAnswerLevel(parsed.data.requestId) });
       return c.json(proposal);
     }
     if (session && operatorDeliveryPending(caller, registry.taskForSession(caller, session.cwd)?.id ?? null, parsed.data.requestId)) {
@@ -10777,6 +10787,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     return c.json(costTelemetryStatus());
   });
+  registerCostDashboardRoutes(app, costReader, setCostDashboardConfig);
 
   // --- General telemetry: collection, export destinations and queue health ---
   //
@@ -11307,6 +11318,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     llm: applyLlmSettings,
     shipping: applyShippingSettings,
     cost: setCostConfig,
+    costDashboard: setCostDashboardConfig,
     skills: patch => {
       const result = applySkillsConfig(patch);
       if (result.refused.length) throw new InvalidSettingValue();
@@ -11696,6 +11708,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   if (workStreams) {
     registerWorkStreamRoutes(app, workStreams, tasks);
   }
+  registerSystemNotificationRoutes(app, systemNotifications);
 
   app.post("/api/tasks", async (c) => {
     const voiceClaim = c.req.header(VOICE_FORM_CLAIM_HEADER);
@@ -11873,11 +11886,33 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ ok: true, claimed });
   });
 
-  // Stuck, Workflow runs and worktree cleanup share the reminder clock. Each preview can be enabled alone.
+  // Stuck, Workflow runs, worktree cleanup, and system alerts share the reminder clock. Each preview can be enabled alone.
+  // One exhaustive table owns each rule's feature gate and pairs with ATTENTION_SNOOZE_RULE_SPECS for item ids and Unstuck eligibility.
+  const SNOOZE_RULE_GATES: Record<
+    AttentionSnoozeRule,
+    { readonly flagId: FeatureFlagId; readonly isEnabled?: () => boolean }
+  > = {
+    escalated: { flagId: INBOX_TITLE_BAR_FLAG_ID },
+    "silent-working": { flagId: INBOX_TITLE_BAR_FLAG_ID },
+    "unfinished-work": { flagId: INBOX_TITLE_BAR_FLAG_ID },
+    "workflow-parked": { flagId: INBOX_TITLE_BAR_FLAG_ID },
+    "workflow-unstarted": { flagId: INBOX_TITLE_BAR_FLAG_ID },
+    "workflow-run": { flagId: WORKFLOW_INBOX_CARDS_FLAG_ID },
+    "worktree-cleanup": { flagId: WORKTREE_CLEANUP_RECOVERY_FLAG_ID, isEnabled: cleanupEnabled },
+    "system-alert": { flagId: SYSTEM_NOTIFICATIONS_FLAG_ID },
+  };
+  const SNOOZE_RULE_ENTRIES = ATTENTION_SNOOZE_RULES.map((rule) => ({
+    rule,
+    ...SNOOZE_RULE_GATES[rule],
+    ...ATTENTION_SNOOZE_RULE_SPECS[rule],
+  }));
   const requireSnoozes: MiddlewareHandler = (c, next) =>
-    featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) || cleanupEnabled() ? next() : requireFeature(INBOX_TITLE_BAR_FLAG_ID)(c, next);
-  const snoozeGate = (workflow: boolean) => workflow
-    ? WORKFLOW_INBOX_CARDS_FLAG_ID : INBOX_TITLE_BAR_FLAG_ID;
+    SNOOZE_RULE_ENTRIES.some((entry) => (entry.isEnabled ? entry.isEnabled() : featureEnabled(entry.flagId)))
+      ? next()
+      : requireFeature(INBOX_TITLE_BAR_FLAG_ID)(c, next);
+  const snoozeGateForRule = (rule: AttentionSnoozeRule) => SNOOZE_RULE_GATES[rule].flagId;
+  const snoozeGateForItemId = (itemId: string) =>
+    SNOOZE_RULE_ENTRIES.find((entry) => entry.matchesItemId?.(itemId))?.flagId ?? INBOX_TITLE_BAR_FLAG_ID;
   app.get("/api/attention/snoozes", requireSnoozes, (c) =>
     c.json({ snoozes: listAttentionSnoozes() }));
   // Both writes are the operator's alone, by the test the question snooze routes use: an
@@ -11887,7 +11922,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_REMINDER }, 403);
     const parsed = await parseBody(c, SnoozeAttentionItemSchema);
     if (!parsed.ok) return parsed.res;
-    const disabled = disabledFeatureResponse(c, snoozeGate(parsed.data.rule === "workflow-run"));
+    const disabled = disabledFeatureResponse(c, snoozeGateForRule(parsed.data.rule));
     if (disabled) return disabled;
     const now = Date.now();
     const snooze = snoozeAttentionItem({
@@ -11898,13 +11933,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     });
     registry.emitAttentionDismissalsChanged();
     // Unstuck: the operator asking to be reminded about a Stuck row later.
-    if (parsed.data.rule !== "workflow-run" && achievementOperatorRequest(c)) noteAchievementSignal({ type: "achieved", key: "unstuck" });
+    if (ATTENTION_SNOOZE_RULE_SPECS[parsed.data.rule].isStuck && achievementOperatorRequest(c)) {
+      noteAchievementSignal({ type: "achieved", key: "unstuck" });
+    }
     return c.json({ ok: true, snooze });
   });
   // Show now: the same clear-and-broadcast path the sweep takes when a snooze falls due.
   app.delete("/api/attention/snoozes/:itemId", requireSnoozes, (c) => {
     if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_REMINDER }, 403);
-    const disabled = disabledFeatureResponse(c, snoozeGate(isWorkflowSnoozeId(c.req.param("itemId"))));
+    const disabled = disabledFeatureResponse(c, snoozeGateForItemId(c.req.param("itemId")));
     if (disabled) return disabled;
     const cleared = releaseAttentionSnoozes({ itemId: c.req.param("itemId") }, () => registry.emitAttentionDismissalsChanged());
     return c.json({ ok: true, cleared });

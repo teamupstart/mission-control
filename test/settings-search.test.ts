@@ -3,6 +3,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { CostDashboardConfigSchema } from "../src/shared/cost-dashboard.ts";
+import { SizeForm } from "../src/web/components/cost/CostSizeSettings.tsx";
 import { SettingsPageFixture } from "./helpers/settings-page.ts";
 import { SetupPanel } from "../src/web/components/SetupPanel.tsx";
 import { SETUP_FAMILY_IDS } from "../src/shared/setup-catalog.ts";
@@ -245,6 +247,11 @@ function renderedAnchors(): Set<string> {
     );
     for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
   }
+  // Cost opens on its dashboard. Its other tab is the page as it is without the preview, and the
+  // sizes need the stored settings.
+  for (const m of renderCategory("cost", FLAGS_OFF).matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
+  const sizes = renderToStaticMarkup(createElement(SizeForm, { config: CostDashboardConfigSchema.parse({}), save: async () => null }));
+  for (const m of sizes.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
   // Inbox opens on its overview the same way, and draws one page at a time.
   for (const anchor of inboxAnchors(true)) anchors.add(anchor);
   return anchors;

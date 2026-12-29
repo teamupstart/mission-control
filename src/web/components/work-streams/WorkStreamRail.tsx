@@ -8,6 +8,33 @@ import { WorkStreamDiamond, WorkStreamRing, workStreamAccentStyle } from "./pale
 
 const RAIL_COMPACT_CAP = 7;
 
+/**
+ * Compute the collapsed rail slice (capped at 7, swapping an active stream beyond the cap into
+ * the last slot) and the matching unfiltered flyout order so every visible collapsed swatch lines
+ * up 1-to-1 with its expanded row.
+ */
+export function orderWorkStreamRailLists(
+  openStreams: readonly WorkStreamSummary[],
+  activeFilter: WorkStreamFilter,
+): { railStreams: readonly WorkStreamSummary[]; flyoutStreams: readonly WorkStreamSummary[] } {
+  if (openStreams.length <= RAIL_COMPACT_CAP) {
+    return { railStreams: openStreams, flyoutStreams: openStreams };
+  }
+  const base = openStreams.slice(0, RAIL_COMPACT_CAP);
+  let railStreams: readonly WorkStreamSummary[] = base;
+  if (
+    activeFilter !== "all" &&
+    activeFilter !== WORK_STREAM_DEFAULT_FILTER &&
+    !base.some((s) => s.id === activeFilter)
+  ) {
+    const active = openStreams.find((s) => s.id === activeFilter);
+    if (active) railStreams = [...base.slice(0, RAIL_COMPACT_CAP - 1), active];
+  }
+  const railIds = new Set(railStreams.map((s) => s.id));
+  const flyoutStreams = [...railStreams, ...openStreams.filter((s) => !railIds.has(s.id))];
+  return { railStreams, flyoutStreams };
+}
+
 export interface WorkStreamRailProps {
   activeFilter: WorkStreamFilter;
   openStreams: readonly WorkStreamSummary[];
@@ -48,9 +75,12 @@ export function WorkStreamRail({
   onLoadAllOpen,
 }: WorkStreamRailProps) {
   const [flyoutOpen, setFlyoutOpen] = useState(false);
+  const flyoutOpenRef = useRef(false);
   const [query, setQuery] = useState("");
   const containerRef = useRef<HTMLElement>(null);
+  const railMainRef = useRef<HTMLDivElement>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
+  const flyListRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const railBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
@@ -72,19 +102,10 @@ export function WorkStreamRail({
     [activeFilter],
   );
 
-  const railStreams = useMemo(() => {
-    if (openStreams.length <= RAIL_COMPACT_CAP) return openStreams;
-    const base = openStreams.slice(0, RAIL_COMPACT_CAP);
-    if (
-      activeFilter !== "all" &&
-      activeFilter !== WORK_STREAM_DEFAULT_FILTER &&
-      !base.some((s) => s.id === activeFilter)
-    ) {
-      const active = openStreams.find((s) => s.id === activeFilter);
-      if (active) return [...base.slice(0, RAIL_COMPACT_CAP - 1), active];
-    }
-    return base;
-  }, [openStreams, activeFilter]);
+  const { railStreams, flyoutStreams: orderedFlyoutStreams } = useMemo(
+    () => orderWorkStreamRailLists(openStreams, activeFilter),
+    [openStreams, activeFilter],
+  );
 
   const hiddenRailCount = Math.max(0, totals.open - railStreams.length);
   const hiddenRailNeedsYou = useMemo(() => {
@@ -98,26 +119,48 @@ export function WorkStreamRail({
 
   const trimmedQuery = query.trim().toLowerCase();
   const filteredFlyoutStreams = useMemo(() => {
-    if (!trimmedQuery) return openStreams;
+    if (!trimmedQuery) return orderedFlyoutStreams;
     return openStreams.filter((s) => s.name.toLowerCase().includes(trimmedQuery));
-  }, [openStreams, trimmedQuery]);
+  }, [openStreams, orderedFlyoutStreams, trimmedQuery]);
+
+  const syncFlyoutScroll = useCallback(() => {
+    const railMain = railMainRef.current;
+    const flyList = flyListRef.current;
+    if (railMain && flyList) {
+      flyList.scrollTop = railMain.scrollTop;
+    }
+  }, []);
+
+  const openFlyout = useCallback(() => {
+    if (!flyoutOpenRef.current) {
+      syncFlyoutScroll();
+      flyoutOpenRef.current = true;
+    }
+    setFlyoutOpen(true);
+  }, [syncFlyoutScroll]);
+
+  const closeFlyout = useCallback(() => {
+    flyoutOpenRef.current = false;
+    setFlyoutOpen(false);
+    setQuery("");
+  }, []);
 
   const selectAndClose = (next: WorkStreamFilter) => {
     moveFocusOutOfFlyout(next);
     onSelectFilter(next);
-    setFlyoutOpen(false);
+    closeFlyout();
   };
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const onEnter = () => setFlyoutOpen(true);
+    const onEnter = () => openFlyout();
     const onLeave = () => {
-      if (!el.contains(document.activeElement)) setFlyoutOpen(false);
+      if (!el.contains(document.activeElement)) closeFlyout();
     };
-    const onFocusIn = () => setFlyoutOpen(true);
+    const onFocusIn = () => openFlyout();
     const onFocusOut = (e: FocusEvent) => {
-      if (!el.contains(e.relatedTarget as Node | null)) setFlyoutOpen(false);
+      if (!el.contains(e.relatedTarget as Node | null)) closeFlyout();
     };
     el.addEventListener("mouseenter", onEnter);
     el.addEventListener("mouseleave", onLeave);
@@ -129,7 +172,7 @@ export function WorkStreamRail({
       el.removeEventListener("focusin", onFocusIn);
       el.removeEventListener("focusout", onFocusOut);
     };
-  }, []);
+  }, [openFlyout, closeFlyout]);
 
   // Dismiss the canvas-covering flyout on Escape (WCAG 1.4.13 content on hover or focus).
   useEffect(() => {
@@ -139,11 +182,11 @@ export function WorkStreamRail({
       e.preventDefault();
       e.stopPropagation();
       moveFocusOutOfFlyout();
-      setFlyoutOpen(false);
+      closeFlyout();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [flyoutOpen, moveFocusOutOfFlyout]);
+  }, [flyoutOpen, moveFocusOutOfFlyout, closeFlyout]);
 
   return (
     <nav
@@ -153,7 +196,27 @@ export function WorkStreamRail({
     >
       {/* Always-visible 44px swatch rail (zero layout shift) */}
       <div className="lc-rail">
-        <div className="lc-rail-main">
+        <div className="lc-rail-head" aria-hidden="true">
+          <span className="lc-rail-count">{totals.open}</span>
+        </div>
+
+        <div className="lc-rail-search">
+          <Tooltip label="Search work streams">
+            <button
+              type="button"
+              className="lc-rail-btn lc-rail-search-btn"
+              aria-label="Open work stream search"
+              onClick={() => {
+                openFlyout();
+                window.setTimeout(() => searchInputRef.current?.focus(), 0);
+              }}
+            >
+              <Icon icon={Search} size="sm" />
+            </button>
+          </Tooltip>
+        </div>
+
+        <div ref={railMainRef} className="lc-rail-main">
           <Tooltip label={`All streams (${totalSessions} active)`}>
             <button
               ref={setRailBtnRef("all")}
@@ -231,7 +294,7 @@ export function WorkStreamRail({
                 className="lc-rail-btn lc-rail-more"
                 aria-label={`${hiddenRailCount} more open work streams`}
                 onClick={() => {
-                  setFlyoutOpen(true);
+                  openFlyout();
                   window.setTimeout(() => searchInputRef.current?.focus(), 0);
                 }}
               >
@@ -249,7 +312,7 @@ export function WorkStreamRail({
               className="lc-rail-btn"
               aria-label="New work stream"
               onClick={() => {
-                setFlyoutOpen(false);
+                closeFlyout();
                 onOpenNew();
               }}
             >
@@ -262,7 +325,7 @@ export function WorkStreamRail({
               className="lc-rail-btn"
               aria-label="Manage work streams"
               onClick={() => {
-                setFlyoutOpen(false);
+                closeFlyout();
                 onOpenManage();
               }}
             >
@@ -283,7 +346,7 @@ export function WorkStreamRail({
           <span className="lc-fly-count">{totals.open} open</span>
         </div>
 
-        <div className="lc-fly-search">
+        <label className="lc-fly-search">
           <Icon icon={Search} size="xs" className="lc-fly-search-ico" />
           <input
             ref={searchInputRef}
@@ -295,9 +358,9 @@ export function WorkStreamRail({
             tabIndex={flyoutOpen ? 0 : -1}
             onChange={(e) => setQuery(e.target.value)}
           />
-        </div>
+        </label>
 
-        <div className="lc-fly-list">
+        <div ref={flyListRef} className="lc-fly-list">
           {(!trimmedQuery || "all streams".includes(trimmedQuery)) && (
             <Tooltip label="Show all work streams on Fleet">
               <button
@@ -435,7 +498,7 @@ export function WorkStreamRail({
               tabIndex={flyoutOpen ? 0 : -1}
               onClick={() => {
                 moveFocusOutOfFlyout();
-                setFlyoutOpen(false);
+                closeFlyout();
                 onOpenNew();
               }}
             >
@@ -450,7 +513,7 @@ export function WorkStreamRail({
               tabIndex={flyoutOpen ? 0 : -1}
               onClick={() => {
                 moveFocusOutOfFlyout();
-                setFlyoutOpen(false);
+                closeFlyout();
                 onOpenManage();
               }}
             >

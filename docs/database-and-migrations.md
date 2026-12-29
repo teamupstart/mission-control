@@ -217,7 +217,10 @@ backup, retention, validation, failure-handling, and offline-restore procedure.
 Backup status appears on the Backups tab of **Settings > Storage**: the interval, the count, age
 and size limits, the copies that are always kept, Back up now, the last success and last failure of
 each kind, and the kept copies with their total size. The Overview tab's Problems list names a failing
-capture until a capture of either kind succeeds. See [Storage](storage.md).
+capture until a capture of either kind succeeds. A space failure includes recovery guidance.
+Both tabs warn when more than two intervals have elapsed since the last scheduled success
+or the start of scheduling. A manual success leaves that
+warning in place. See [Storage](storage.md#backups).
 
 ## Recovering the product database
 

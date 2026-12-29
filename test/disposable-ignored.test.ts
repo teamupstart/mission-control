@@ -229,6 +229,21 @@ test("a folder replaced during the recheck is not deleted", async (t) => {
   assert.ok(existsSync(join(target, "work")));
 });
 
+test("a link or folder replaced by a new folder during the recheck is not deleted", async (t) => {
+  const w = checkout(t, ["dist/app.js"]);
+  const target = tempDir("mission-link-target-");
+  symlinkSync(target, join(w.root, "node_modules"));
+  for (const entry of ["dist", "node_modules"]) {
+    assert.equal(await preserveDisposableIgnored(w.root, [entry], go, { ...ON, recheck: async () => {
+      rmSync(join(w.root, entry), { recursive: true });
+      mkdirSync(join(w.root, entry));
+      writeFileSync(join(w.root, entry, "work"), "somebody's work");
+      return null;
+    } }), "an ignored checkout path changed before it could be preserved", entry);
+    assert.ok(existsSync(join(w.root, entry, "work")), entry);
+  }
+});
+
 test("a repository that appears in a later folder stops the cleanup, and the retry keeps it", async (t) => {
   const w = checkout(t, ["dist/app.js", "node_modules/dep/index.js"]);
   assert.equal(await preserveDisposableIgnored(w.root, ["dist", "node_modules"], go, { ...ON, remove: async (path) => {

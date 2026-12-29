@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Stats } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import { lstat, mkdir, readdir, realpath, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { z } from "zod";
@@ -87,7 +87,7 @@ export async function preserveDisposableIgnored(
   let action = "preserved";
   try {
     const path = join(await realpath(dirname(checkout)), basename(checkout));
-    const root = await lstat(path);
+    const root = await lstat(path, { bigint: true });
     if (await realpath(path) !== path || !root.isDirectory()) {
       return "disposable checkout path changed before ignored files could be preserved";
     }
@@ -118,8 +118,8 @@ export async function preserveDisposableIgnored(
         const refused = await options.recheck?.(deleted);
         if (refused) throw new Refusal(refused);
         // The recheck can take a while. The entry it vouched for must be the one deleted.
-        const info = await lstat(source);
-        if (await realpath(dirname(source)) !== dirname(source) || info.dev !== before.dev || info.ino !== before.ino) {
+        const info = await lstat(source, { bigint: true });
+        if (await realpath(dirname(source)) !== dirname(source) || !sameEntry(info, before.info)) {
           throw new Refusal(CHANGED);
         }
         const held = filtering() ? blocker() : "worktree evidence cleanup was turned off during cleanup";
@@ -163,7 +163,7 @@ function assertEntry(entry: string): void {
 
 /** Split the ignored entries by the rule at the top of this file. Reads only. */
 async function partition(
-  path: string, root: Stats, entries: readonly string[], mountPoints?: () => Promise<string[]>,
+  path: string, root: BigIntStats, entries: readonly string[], mountPoints?: () => Promise<string[]>,
 ): Promise<{ rebuildable: Array<{ entry: string; swiftPackage: boolean }>; kept: string[] }> {
   const directories = new Map<string, string>();
   for (const entry of entries) {
@@ -191,14 +191,19 @@ async function partition(
   return { rebuildable, kept };
 }
 
-/** The entry's identity and whether it holds, or may hold, a repository. Refuses a volume boundary. */
+/** Linux can give a replacement the inode number just freed, so its type and creation time count too. */
+function sameEntry(a: BigIntStats, b: BigIntStats): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs &&
+    a.isDirectory() === b.isDirectory() && a.isSymbolicLink() === b.isSymbolicLink();
+}
+
+/** The entry's stats and whether it holds, or may hold, a repository. Refuses a volume boundary. */
 async function rebuildableState(
-  source: string, root: Stats, swiftPackage: boolean, mountPoints: () => Promise<string[]> = systemMountPoints,
+  source: string, root: BigIntStats, swiftPackage: boolean, mountPoints: () => Promise<string[]> = systemMountPoints,
 ) {
-  const info = await lstat(source);
-  const { dev, ino } = info;
-  if (!info.isDirectory()) return { dev, ino, repository: false };
-  if (dev !== root.dev || await mountWithin(source, mountPoints) !== null) {
+  const info = await lstat(source, { bigint: true });
+  if (!info.isDirectory()) return { info, repository: false };
+  if (info.dev !== root.dev || await mountWithin(source, mountPoints) !== null) {
     throw new Refusal("another volume is mounted in an ignored checkout directory");
   }
   const cloned = swiftPackage && await lstat(join(source, "workspace-state.json")).then((state) => state.isFile(), () => false);
@@ -211,7 +216,7 @@ async function rebuildableState(
     // A build that sets `--cache-path` inside `.build` has SwiftPM keep a copy of each mirror there.
     return !own && bare && inner === "repositories" && !deeper.length && mirrors.has(name);
   });
-  return { dev, ino, repository: repository !== false };
+  return { info, repository: repository !== false };
 }
 
 /**

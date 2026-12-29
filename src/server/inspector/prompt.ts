@@ -153,7 +153,7 @@ function laterRoundBar(round: number): string[] {
   ];
 }
 
-export function buildReviewPrompt(input: ReviewPromptInput): string {
+export function buildReviewPrompt(input: ReviewPromptInput, repositoryReads = false): string {
   const lines: string[] = [POLICY, ""];
 
   lines.push("## The brief");
@@ -276,8 +276,10 @@ export function buildReviewPrompt(input: ReviewPromptInput): string {
   lines.push(...fence("diff", input.diff));
 
   lines.push(
-    "You may read files in the working directory to understand the surrounding code.",
-    "Reviewing only the diff is usually not enough to tell whether a change is correct.",
+    repositoryReads
+      ? "You may read files in the working directory to understand the surrounding code.\n"
+        + "Reviewing only the diff is usually not enough to tell whether a change is correct."
+      : "Only review the supplied diff and context. There is no repository access. Do not call tools or read files. Return the final JSON directly.",
     "",
     // Repeated last, for recency. The cases where the model is most likely to
     // editorialize are exactly the interesting ones.

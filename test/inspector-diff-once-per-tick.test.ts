@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   chmodSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -741,3 +742,59 @@ for (const { model, whole } of [
     else assert.ok(reviews[0]!.bytes < 600_000, "the prompt carries the 400,000-byte cut, not the whole diff");
   });
 }
+
+test("empty Inspector replies retry once per attempt, count once, log safely and release on push", async t => {
+  const { pushEndsTheWait } = await import("../src/server/inspector/worker.ts");
+  assert.ok(pushEndsTheWait({ failCount: 10, lastFailKind: "persistent",
+    lastError: "The inspector failed: Error: gemini returned an empty response" }), "a push releases a pre-upgrade wait");
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  applyFeatureFlagIntent({ kind: "flag", id: "gemini-integration", enabled: true });
+  process.env.MISSION_AGY_BIN = fileURLToPath(new URL("../e2e/fixtures/fake-agy.mjs", import.meta.url));
+  process.env.MC_E2E_RECORD_DIR = temp;
+  writeFileSync(join(temp, "fake-agy-state.json"), JSON.stringify({ inspectorEmptyTurns: 5 }));
+  const sessions = () => {
+    const dir = join(temp, "agy-acp");
+    return readdirSync(dir).filter(name => name.startsWith("session_prompt-")).map(name => {
+      const { params } = JSON.parse(readFileSync(join(dir, name), "utf8"));
+      assert.match(params.prompt[0].text, /Do not call tools or read files/);
+      return params.sessionId;
+    });
+  };
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  setInspectorConfig({ mode: "dry-run", runner: "gemini", model: "gemini-4-neon", effort: "medium" });
+  const key = adopt(51);
+  writeGithubState({ headSha: "first", threadsByPr: { 51: [] }, diffTooLarge: false, snapshots: 0, diffCalls: 0, actions: [] });
+  const errors = t.mock.method(console, "error", () => {});
+  const sweep = async () => {
+    let finished = false;
+    const stop = startInspector(registryStub(() => { finished = true; }));
+    try { await waitFor("the Inspector sweep", () => finished); } finally { stop(); }
+    return getInspectorPr(key)!;
+  };
+  const failed = await sweep();
+  assert.equal(new Set(sessions()).size, 2);
+  assert.equal(failed.failCount, 1);
+  assert.equal(failed.lastFailKind, "empty-response");
+  assert.equal(failed.nextAttemptAt, now + pollMs);
+  assert.equal(failed.round, 0);
+  assert.match(failed.lastError!, /denied tool request.*stopReason=end_turn.*thought=false tool=true.*model=gemini-4-neon effort=medium/);
+  const logs = errors.mock.calls.map(call => call.arguments.join(" ")).filter(line => line.includes(key));
+  assert.equal(logs.length, 1);
+  assert.ok(logs[0]!.includes(new Date(failed.nextAttemptAt!).toISOString()));
+  assert.match(logs[0]!, /failCount=1.*denied tool request/);
+  await sweep();
+  assert.equal(sessions().length, 2, "the same head waits");
+  updateInspectorPr(key, { failCount: 20, nextAttemptAt: now }, now);
+  const capped = await sweep();
+  assert.equal(capped.failCount, 21);
+  assert.equal(capped.nextAttemptAt, now + 15 * 60_000);
+  assert.equal(sessions().length, 4);
+  writeGithubState({ ...readGithubState(), headSha: "second" });
+  const success = await sweep();
+  assert.equal(new Set(sessions()).size, 6, "the new head skips the wait and the one empty response recovers");
+  assert.equal(success.headSha, "second");
+  assert.equal(success.failCount, 0);
+  assert.equal(success.lastError, null);
+  assert.equal(success.round, 1);
+});

@@ -8958,7 +8958,10 @@ export const RecoverStaleInspectorGrantSchema = z.object({
 export type RecoverStaleInspectorGrant = z.infer<typeof RecoverStaleInspectorGrantSchema>;
 export const RecheckWorkflowInspectorSchema = WorkflowRunActionSchema.extend({
   recoverStaleGrant: RecoverStaleInspectorGrantSchema.optional(),
-});
+  retryHead: z.string().min(1).max(100).optional(),
+  retryAt: z.number().int().positive().optional(),
+}).refine(data => (data.retryHead === undefined) === (data.retryAt === undefined)
+  && !(data.retryHead && data.recoverStaleGrant), "A retry needs a head and a deadline and cannot also recover a grant.");
 
 export const RestartFullWorkflowSchema = WorkflowRunActionSchema.extend({
   confirmation: z.string().max(200).optional(),

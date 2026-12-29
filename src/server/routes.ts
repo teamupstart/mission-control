@@ -4263,7 +4263,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   postRecovery(app, "recheck-inspector", runRecovery(RecheckWorkflowInspectorSchema,
     (manager, id, data) => data.recoverStaleGrant
       ? manager.recoverStaleInspectorGrant(id, data.requestId, data.recoverStaleGrant)
-      : manager.recheckInspector(id, data.requestId),
+      : manager.recheckInspector(id, data.requestId, Date.now(), data.retryHead && data.retryAt
+        ? { retryHead: data.retryHead, retryAt: data.retryAt } : undefined),
     (manager, run) => ({ run: manager.presentRun(run) })));
   postRecovery(app, "skip-stage", runRecovery(SkipWorkflowStageSchema,
     (manager, id, data, c) => {

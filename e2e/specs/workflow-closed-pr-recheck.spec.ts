@@ -762,3 +762,37 @@ test("current-head findings remain visible as a repair packet across the publish
   expect((await probe(daemon, runId)).run.status).toBe("waiting_for_session");
   await shoot(dashboard, pane, "10-published-head-finding-packet");
 });
+
+test("a failed Inspector review shows the reason and Retry now releases a six-hour wait", async ({ dashboard, daemon }) => {
+  const runId = await seedRun(dashboard, daemon, "Inspector retry");
+  await api(daemon, "/api/inspector/config", { enabled: true, mode: "live", repoAllowlist: [daemon.repo] }, "PUT");
+  strandAsClosed(daemon, runId);
+  const head = execFileSync("git", ["-C", daemon.repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const reason = "Gemini returned no text after a denied tool request. stopReason=end_turn thought=false tool=true denied=true promptBytes=3928 model=gemini-4-neon effort=medium.";
+  const deadline = Date.now() + 6 * 60 * 60 * 1000;
+  withDaemonDb(daemon, db => {
+    db.prepare("DELETE FROM inspector_comments WHERE pr_key = ?").run(PR_KEY);
+    db.prepare(`UPDATE inspector_prs SET state='open', observed_state='OPEN', head_sha=NULL,
+      observed_head_sha=?, last_attempt_sha=?, round=0, review_complete=0, last_reviewed_at=NULL, last_error=?, fail_count=10,
+      last_fail_kind='empty-response', next_attempt_at=? WHERE key=?`).run(head, head, reason, deadline, PR_KEY);
+    db.prepare(`UPDATE workflow_runs SET status='waiting_for_inspector', current_phase='inspector_review_backoff',
+      inspector_head_sha=?, gate_state_json=json_set(gate_state_json, '$.waitReason', 'review_backoff', '$.failedHeadSha', NULL,
+        '$.targetHeadSha', ?, '$.observedHeadSha', ?, '$.findingFingerprints', json_array()) WHERE id=?`).run(head, head, head, runId);
+  });
+  const retryAt = () => withDaemonDb(daemon, db => db.prepare(
+    "SELECT next_attempt_at FROM inspector_prs WHERE key=?").get(PR_KEY)?.next_attempt_at);
+  await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
+  const header = dashboard.locator("header.wf-run-head");
+  await expect(header.getByText("Waiting for GitHub Inspector", { exact: false }).first()).toBeVisible();
+  expect(retryAt()).toBe(deadline);
+  await dashboard.getByRole("tab", { name: /^Completion/ }).click();
+  const pane = dashboard.getByRole("tabpanel", { name: /^Completion/ });
+  await expect(pane.locator(".wf-run-sentence")).toContainText(reason);
+  await expect(header).toContainText(reason);
+  await shoot(dashboard, header, "inspector-retry");
+  await header.getByRole("button", { name: "Retry now" }).click();
+  await expect.poll(retryAt).toBeNull();
+  await expect.poll(async () => (await probe(daemon, runId)).run.currentPhase).toBe("inspector_review_error");
+  await expect(header.getByRole("button", { name: "Retry now" })).toHaveCount(0);
+  await expect(pane).toContainText("next Inspector poll");
+});

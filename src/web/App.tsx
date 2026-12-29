@@ -153,6 +153,7 @@ import { ReportDocumentReader } from "./components/ReportDocumentReader.tsx";
 import type { ReportPublishState } from "./lib/sessionReports.ts";
 import { AttentionInbox, type InboxReportControls, type PinnedReport } from "./components/AttentionInbox.tsx";
 import type { SystemAlertControls } from "./components/SystemAlertCard.tsx";
+import { isActiveTask } from "@shared/task-status.ts";
 import { systemAlertItemId } from "@shared/system-notifications.ts";
 import { DispatchLayer, type DispatchWorkStreamsProps } from "./components/DispatchModal.tsx";
 import { resolveDispatchOpening, type DispatchRequest } from "./lib/dispatch-mode.ts";
@@ -4632,8 +4633,12 @@ export function App(): React.JSX.Element {
     onFix: async (id) => {
       const result = await api.fixSystemNotification(id);
       return result.ok
-        ? { ok: true, sessionId: result.sessionId ?? null }
+        ? { ok: true, taskId: result.task?.id ?? null, sessionId: result.sessionId ?? null }
         : { ok: false, error: `Could not start an agent: ${result.error ?? "the daemon refused"}` };
+    },
+    taskEnded: (taskId) => {
+      const task = tasksById.get(taskId);
+      return task !== undefined && !isActiveTask(task.status);
     },
     onRetry: api.retrySystemNotification,
     onAcknowledge: async (id) => {
@@ -4643,7 +4648,7 @@ export function App(): React.JSX.Element {
     onRemindLater: (itemId, delay) => snoozeItem(itemId, "system-alert", delay),
     onShowNow: showItemNow,
     onOpenSettings: (link) => openSettingsAnchor(link.category, link.anchor),
-  }), [snoozeItem, showItemNow, openSettingsAnchor]);
+  }), [snoozeItem, showItemNow, openSettingsAnchor, tasksById]);
   // Under the preview, the one `inboxFigures` the title bar reads: the Inbox mark's badge, ring
   // and neutral count, and the Needs you header's dots (its per-session shares).
   const titleBarFigures = useMemo(

@@ -2452,6 +2452,7 @@ export class Registry extends EventEmitter {
     const placementsWereOn = this.lastFeatureFlags && resolveFeatureFlag(VOICE_SURFACE_PLACEMENT_FLAG, this.lastFeatureFlags);
     const amendmentsWereOn = this.lastFeatureFlags && resolveFeatureFlag(RELAYED_GOAL_FLAG, this.lastFeatureFlags);
     const intentWasOn = this.lastFeatureFlags && resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, this.lastFeatureFlags);
+    const alertsWereOn = this.lastFeatureFlags && resolveFeatureFlag(SYSTEM_NOTIFICATIONS_FLAG_ID, this.lastFeatureFlags);
     this.lastFeatureFlags = { ...config, overrides: { ...config.overrides } };
     const placementsWereActive = Boolean(voiceWasOn && placementsWereOn);
     const placementsAreActive = resolveFeatureFlag(VOICE_FLAG, config) && resolveFeatureFlag(VOICE_SURFACE_PLACEMENT_FLAG, config);
@@ -2459,7 +2460,11 @@ export class Registry extends EventEmitter {
       // Persist any migrated map or reconciled legacy fallback before exposing the newly active preview.
       storedVoiceUi();
     }
-    this.emitEvent({ type: "feature_flags", config, ...whatsNewSnapshot(config) });
+    this.emitEvent({
+      type: "feature_flags", config, ...whatsNewSnapshot(config),
+      ...(!alertsWereOn && resolveFeatureFlag(SYSTEM_NOTIFICATIONS_FLAG_ID, config)
+        ? { systemNotifications: this.systemNotificationsNow() } : {}),
+    });
     if (amendmentsWereOn !== resolveFeatureFlag(RELAYED_GOAL_FLAG, config)) {
       const sessions = new Set(this.pendingReviews().filter(isGoalAmendmentReview).map(review => review.sessionId));
       for (const id of sessions) this.refreshPendingCount(id);

@@ -4773,7 +4773,11 @@ export type ServerEvent =
    */
   | { type: "settings_status"; status: SettingsStatus }
   /** Content travels with the event so all windows resolve gates without a second fetch. */
-  | { type: "feature_flags"; config: FeatureFlagsConfig; whatsNew?: WhatsNewCard[] }
+  | {
+      type: "feature_flags"; config: FeatureFlagsConfig; whatsNew?: WhatsNewCard[];
+      /** The alerts already open, sent when `system-notifications` turns on so none reads as new. */
+      systemNotifications?: import("./system-notifications.ts").SystemNotification[];
+    }
   | { type: "whats_new_seen"; id: string }
   /**
    * Task shaping's config view (`shapingConfigView`), sent only while the `task-shaping` flag is

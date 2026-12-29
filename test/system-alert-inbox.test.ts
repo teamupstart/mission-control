@@ -23,7 +23,7 @@ const { inboxFigures } = await import("../src/shared/inbox/figures.ts");
 const { detectAlerts, shouldDeliver } = await import("../src/shared/alerts.ts");
 const { emptyBuffer, eventLines, foldAlerts, rollupLine } = await import("../src/shared/away-buffer.ts");
 const { closeDb, openDb } = await import("../src/server/db.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { applyFeatureFlagIntent, getFeatureFlagsConfig } = await import("../src/server/feature-flags/index.ts");
 const { snoozeAttentionItem } = await import("../src/server/attention-snoozes.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { SystemNotificationService } = await import("../src/server/system-notifications/index.ts");
@@ -138,6 +138,36 @@ test("alerts already open when the flag turns on or the page loads are not annou
   assert.deepEqual(raised([alert()], undefined), []);
 });
 
+test("turning the preview on sends the alerts already open with the flag, before their own updates", () => {
+  setFlag(SYSTEM_NOTIFICATIONS_FLAG_ID, false);
+  const { registry, service, stop } = daemon();
+  const events: ServerEvent[] = [];
+  const unsubscribe = registry.subscribe((event) => events.push(event));
+  const change = (enabled: boolean, other = false) => {
+    events.length = 0;
+    registry.emitFeatureFlags(getFeatureFlagsConfig());
+    setFlag(other ? INBOX_TITLE_BAR_FLAG_ID : SYSTEM_NOTIFICATIONS_FLAG_ID, enabled);
+    registry.emitFeatureFlags(getFeatureFlagsConfig());
+    return events.filter((event) => event.type === "feature_flags").at(-1)?.systemNotifications?.map((n) => n.id);
+  };
+  try {
+    service.raise(problem);
+    assert.deepEqual(change(true), ["database-backup:scheduled"]);
+    assert.equal(change(true, true), undefined, "another flag's change carries no list");
+    assert.equal(change(false), undefined);
+  } finally {
+    unsubscribe();
+    stop();
+    setFlag(INBOX_TITLE_BAR_FLAG_ID, false);
+  }
+});
+
+test("the daemon can read open alerts before the Away watcher takes its first look", () => {
+  const boot = readFileSync(new URL("../src/server/index.ts", import.meta.url), "utf8");
+  const reader = boot.indexOf("registry.setSystemNotificationsReader(");
+  assert.ok(reader > 0 && reader < boot.indexOf("= startAwayWatcher("));
+});
+
 test("desktop delivery is opt in, off by default, and never happens with no switches to read", () => {
   const [raisedAlert] = detectAlerts(scope([]), scope([alert()]));
   assert.ok(raisedAlert);
@@ -206,7 +236,8 @@ test("an alert is in the tray's counts even with the title bar off, and leaves o
 // ---- the card ----
 
 const controls: SystemAlertControls = {
-  onFix: async () => ({ ok: true, sessionId: null }),
+  onFix: async () => ({ ok: true, taskId: null, sessionId: null }),
+  taskEnded: () => false,
   onRetry: async () => ({ ok: true, message: "" }),
   onAcknowledge: async () => null,
   onRemindLater: async () => null,
@@ -331,6 +362,21 @@ test("each dashboard call reads its route's answer: success, a retry that failed
     assert.deepEqual(await api.retrySystemNotification(id), { ok: false, message: gone });
     const refusals = [await api.fixSystemNotification(id), await api.acknowledgeSystemNotification(id)];
     assert.deepEqual(refusals.map(({ ok, error }) => ({ ok, error })), refusals.map(() => ({ ok: false, error: gone })));
+
+    // A daemon that never answers gives the card its controls back, and says so.
+    const realTimeout = AbortSignal.timeout;
+    AbortSignal.timeout = () => AbortSignal.abort(new DOMException("signal timed out", "TimeoutError"));
+    globalThis.fetch = async (_path, init) => { init?.signal?.throwIfAborted(); throw new Error("sent with no deadline"); };
+    try {
+      const silent = "the daemon did not answer in time";
+      assert.equal((await api.acknowledgeSystemNotification(id)).error, silent);
+      assert.equal((await api.fixSystemNotification(id)).error, silent);
+      const retried = await api.retrySystemNotification(id);
+      assert.equal(retried.ok, false);
+      assert.match(retried.message, /may still be running/);
+    } finally {
+      AbortSignal.timeout = realTimeout;
+    }
 
     globalThis.fetch = async () => { throw new Error("connection refused"); };
     assert.deepEqual(await api.retrySystemNotification(id), { ok: false, message: "connection refused" });

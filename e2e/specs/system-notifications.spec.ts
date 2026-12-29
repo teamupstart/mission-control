@@ -278,11 +278,16 @@ test("Settings > Inbox hides system alerts, and desktop alerts for them are off 
   const panel = page.getByRole("dialog", { name: "Alert settings" });
   const toggle = panel.getByRole("switch", { name: "System alerts notify", exact: true });
   await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await shoot(page, "07-alerts-switch");
   const desktop = panel.getByRole("switch", { name: "Desktop notifications", exact: true });
   if (await desktop.getAttribute("aria-checked") !== "true") await desktop.click();
   await expect(desktop).toHaveAttribute("aria-checked", "true");
-  await shoot(page, "07-alerts-switch");
-  expect(await toasts(page), "off by default: the alert already raised said nothing").toEqual([]);
+  // Raised with desktop notifications on, so this one switch is all that keeps it quiet.
+  raise(daemon, { key: "weekly", title: "Weekly database backup failed" });
+  await expect(inboxMark(page)).toHaveAccessibleName(/2 to answer/);
+  expect(await toasts(page), "off by default: a new alert says nothing").toEqual([]);
+  send(daemon, { do: "resolve", source: "mock-backup", key: "weekly" });
+  await expect(inboxMark(page)).toHaveAccessibleName(/1 to answer/);
 
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
@@ -301,4 +306,111 @@ test("Settings > Inbox hides system alerts, and desktop alerts for them are off 
   await expect(inboxDialog(page).getByText("This request is no longer in the inbox.")).toBeVisible();
   await expect(alertCard(page)).toHaveCount(0);
   await shoot(page, "08-notification-cleared");
+});
+
+test("turning the preview on again announces nothing already open, and only what is raised after it", async ({ dashboard: page, daemon }) => {
+  await recordToasts(page);
+  // Deliver each alert's own update late, so the flag change is always drawn before it.
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventSource {
+      constructor(url: string | URL, init?: EventSourceInit) {
+        super(url, init);
+        const late = new WeakSet<Event>();
+        this.addEventListener("message", (event) => {
+          if (late.has(event) || JSON.parse(event.data).type !== "system_notification_upsert") return;
+          event.stopImmediatePropagation();
+          setTimeout(() => {
+            const again = new MessageEvent("message", { data: event.data });
+            late.add(again);
+            this.dispatchEvent(again);
+          }, 500);
+        });
+      }
+    };
+  });
+  await page.reload();
+  await setFeatureFlag(daemon.baseURL, "system-notifications", true);
+  await page.getByRole("button", { name: /^Alerts & away mode/ }).click();
+  const panel = page.getByRole("dialog", { name: "Alert settings" });
+  for (const name of ["Desktop notifications", "System alerts notify"]) {
+    const control = panel.getByRole("switch", { name, exact: true });
+    if (await control.getAttribute("aria-checked") !== "true") await control.click();
+    await expect(control).toHaveAttribute("aria-checked", "true");
+  }
+  await page.keyboard.press("Escape");
+  raise(daemon);
+  raise(daemon, { key: "weekly", title: "Weekly database backup failed" });
+  await expect.poll(async () => (await toasts(page)).length).toBe(2);
+
+  await setFeatureFlag(daemon.baseURL, "system-notifications", false);
+  await expect(inboxMark(page)).toHaveAccessibleName(/0 to answer/);
+  await setFeatureFlag(daemon.baseURL, "system-notifications", true);
+  await expect(inboxMark(page)).toHaveAccessibleName(/2 to answer/);
+
+  raise(daemon, { key: "manual", title: "Manual database backup failed" });
+  await expect(inboxMark(page)).toHaveAccessibleName(/3 to answer/);
+  await expect.poll(async () => (await toasts(page)).slice(2)).toEqual(["Manual database backup failed"]);
+});
+
+test("a retry's success is dropped once the alert reports a different problem, and its failure is not", async ({ dashboard: page, daemon }) => {
+  await setFeatureFlag(daemon.baseURL, "system-notifications", true);
+  source(daemon, { ok: false });
+  raise(daemon);
+  await expect(inboxMark(page)).toHaveAccessibleName(/1 to answer/);
+  await openInbox(page);
+  const card = alertCard(page);
+
+  // Hold each answer until the alert has changed under it.
+  let answer = { ok: true, message: "Backup complete." };
+  let release = () => {};
+  await page.route("**/api/system-notifications/*/retry", async (route) => {
+    await new Promise<void>((resolve) => { release = resolve; });
+    await route.fulfill({ json: answer });
+  });
+  const retryAcross = async (fingerprint: string, summary: string) => {
+    const asked = page.waitForRequest("**/api/system-notifications/*/retry");
+    await card.getByRole("button", { name: "Retry", exact: true }).click();
+    await asked;
+    raise(daemon, { fingerprint, summary });
+    await expect(card.getByText(summary)).toBeVisible();
+    release();
+    await expect(card.getByRole("button", { name: "Retry", exact: true })).toBeEnabled();
+  };
+
+  await retryAcross("ENOSPC", "The backup disk is full.");
+  await expect(card.getByText("Backup complete.")).toHaveCount(0);
+
+  // A retry that failed is often what reported the new problem, so its answer stays.
+  answer = { ok: false, message: "The backup disk went away." };
+  await retryAcross("ENODEV", "The backup disk is not mounted.");
+  await expect(card.getByRole("alert")).toHaveText("The backup disk went away.");
+});
+
+test("a launch that ends before the card ever showed it still says the session did not start", async ({ dashboard: page, daemon }) => {
+  // Drop the updates that carry the troubleshooting task, as if it ended before one was drawn.
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventSource {
+      constructor(url: string | URL, init?: EventSourceInit) {
+        super(url, init);
+        this.addEventListener("message", (event) => {
+          const message = JSON.parse(event.data);
+          if (message.type === "system_notification_upsert" && message.notification.remediationTaskId) event.stopImmediatePropagation();
+        });
+      }
+    };
+  });
+  await page.reload();
+  await setFeatureFlag(daemon.baseURL, "system-notifications", true);
+  raise(daemon);
+  await expect(inboxMark(page)).toHaveAccessibleName(/1 to answer/);
+  await openInbox(page);
+  const launched = page.waitForResponse("**/api/system-notifications/*/fix");
+  await alertCard(page).getByRole("button", { name: "Fix with agent" }).click();
+  const { task } = await (await launched).json() as { task: Task };
+  const cancelled = await fetch(`${daemon.baseURL}/api/tasks/${task.id}/cancel`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+  });
+  expect(cancelled.ok).toBe(true);
+  await expect(alertCard(page).getByRole("alert")).toHaveText("The troubleshooting session did not start. Try again.");
+  await expect(alertCard(page).getByRole("button", { name: "Fix with agent" })).toBeEnabled();
 });

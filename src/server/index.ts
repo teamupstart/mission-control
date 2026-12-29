@@ -1140,6 +1140,18 @@ const stopAgyQuota = startAgyQuota(registry, FLEET_COST_IDLE_INTERVAL_MS);
 // The refiner files intent cards for judged sessions while `editable-intent` is on.
 const stopGoalRefiner = startGoalRefiner(registry, { intent: refinerIntentHooks(registry, reviews) });
 const stopIntentSummaries = startIntentSummaries(registry);
+// Generic daemon system alerts: persists open/acknowledged/resolved rows in SQLite, links
+// repo-less remediation chats, and publishes SSE updates while `system-notifications` is on.
+// Startup pruning and early-boot handoff ingestion run once this process wins the port below.
+// Before the Away watcher, whose first pass is its baseline: read without this, every alert
+// already open would be counted as new on the next one.
+const systemNotifications = new SystemNotificationService({
+  registry,
+  tasks,
+});
+registry.setSystemNotificationsReader(() => systemNotifications.listOpen());
+let stopSystemNotificationFixture: (() => void) | null = null;
+
 // The repeat-offender derivation is detail-only (it walks a run's submissions and attempts),
 // so it reaches the alert engine on its own channel rather than by widening the SSE summary.
 const away = startAwayWatcher(registry, undefined, {
@@ -1366,16 +1378,6 @@ const managedReturns = new ManagedReturnCoordinator({
   publishTask: (task, displaced) => registry.publishPersistedTask(task, displaced),
 });
 managedReturns.start(Number(envVar("RECOVERY_POLL_MS")) || 30_000);
-
-// Generic daemon system alerts: persists open/acknowledged/resolved rows in SQLite, links
-// repo-less remediation chats, and publishes SSE updates while `system-notifications` is on.
-// Startup pruning and early-boot handoff ingestion run once this process wins the port below.
-const systemNotifications = new SystemNotificationService({
-  registry,
-  tasks,
-});
-registry.setSystemNotificationsReader(() => systemNotifications.listOpen());
-let stopSystemNotificationFixture: (() => void) | null = null;
 
 const app = buildApp({
   recovery,

@@ -13,7 +13,9 @@ export const SYSTEM_ALERT_GLYPH = "◈";
 /** What a system alert's controls do. Present while `system-notifications` is on. */
 export interface SystemAlertControls {
   /** Start, or return, the one troubleshooting session. `sessionId` is null while it launches. */
-  onFix: (id: string) => Promise<{ ok: true; sessionId: string | null } | { ok: false; error: string }>;
+  onFix: (id: string) => Promise<{ ok: true; taskId: string | null; sessionId: string | null } | { ok: false; error: string }>;
+  /** Whether a troubleshooting task has ended. One the dashboard has not heard of yet has not. */
+  taskEnded: (taskId: string) => boolean;
   /** Run the source's own retry. A retry that ran and failed is `ok: false`, like a refusal. */
   onRetry: (id: string) => Promise<{ ok: boolean; message: string }>;
   /** Resolves to why the daemon refused, or null. The row leaves on the daemon's event. */
@@ -64,7 +66,7 @@ export function SystemAlertCard({
   const revision = useRef(occurrenceRevision);
   revision.current = occurrenceRevision;
   const shown = feedback?.revision === occurrenceRevision ? feedback : null;
-  const report = (ok: boolean, text: string) => setFeedback({ ok, text, revision: revision.current });
+  const report = (ok: boolean, text: string, about = revision.current) => setFeedback({ ok, text, revision: about });
 
   const act = async (kind: NonNullable<typeof busy>, work: () => Promise<void>) => {
     if (inFlight.current) return;
@@ -80,39 +82,44 @@ export function SystemAlertCard({
   };
 
   // Fix with agent opens the session it starts, which usually has no id until the daemon has
-  // launched it. `linked` is whether the alert has carried that launch's task yet, so losing the
-  // task afterwards reads as a launch that failed.
-  const opening = useRef<{ linked: boolean } | null>(null);
+  // launched it. The launch is followed by its own task, not by the alert's link to it: a launch
+  // that fails at once can lose the link before this card ever draws it.
+  const opening = useRef(false);
+  const [launchedTask, setLaunchedTask] = useState<string | null>(null);
+  const launchEnded = launchedTask !== null && controls?.taskEnded(launchedTask) === true;
   const openSession = useRef(onOpenSession);
   openSession.current = onOpenSession;
   useEffect(() => {
-    const waiting = opening.current;
-    if (!waiting) return;
+    if (!opening.current) return;
     if (remediationSessionId) {
-      opening.current = null;
+      opening.current = false;
       openSession.current(remediationSessionId);
-    } else if (remediationTaskId) {
-      waiting.linked = true;
-    } else if (waiting.linked) {
-      opening.current = null;
+    } else if (launchEnded) {
+      opening.current = false;
       setFeedback({ ok: false, text: "The troubleshooting session did not start. Try again.", revision: revision.current });
     }
-  }, [remediationSessionId, remediationTaskId]);
+  }, [remediationSessionId, launchEnded]);
 
   const fix = () => act("fix", async () => {
-    opening.current = { linked: remediationTaskId !== null };
+    opening.current = true;
+    setLaunchedTask(null);
     const result = await controls!.onFix(id);
     if (!result.ok) {
-      opening.current = null;
+      opening.current = false;
       report(false, result.error);
     } else if (result.sessionId && opening.current) {
-      opening.current = null;
+      opening.current = false;
       openSession.current(result.sessionId);
+    } else {
+      setLaunchedTask(result.taskId);
     }
   });
   const retry = () => act("retry", async () => {
+    const asked = revision.current;
     const result = await controls!.onRetry(id);
-    report(result.ok, result.message);
+    // A success is about the problem it was asked for. A failure is often what reported the new
+    // problem, so it is shown with whatever the alert says now.
+    report(result.ok, result.message, result.ok ? asked : undefined);
   });
   const acknowledge = () => act("acknowledge", async () => {
     const error = await controls!.onAcknowledge(id);

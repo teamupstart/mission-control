@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { canHoldMissingSource, observeCaptureSource } from "./cleanup-cases.ts";
 import { ArchiveCaptureStore, captureSourceRepos, type ArchiveCaptureJob } from "../archives/capture-store.ts";
 import { cleanupDismissals, cleanupSnoozed, readCleanupProjection, writeCleanupProjection } from "./cleanup-projection.ts";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { readSweepState, sweepDay } from "@shared/worktree-automatic-cleanup.ts";
 import type { Task } from "@shared/types.ts";
@@ -21,7 +21,9 @@ import { unref } from "../util/timers.ts";
 import { WorktreeSweep } from "./automatic-cleanup.ts";
 import { normalizePrState, prNumberFromUrl, slotOwnerTaskId } from "./cleanup-attention.ts";
 import { getWorktreesConfig } from "./config.ts";
+import { WORKTREE_IGNORED_EVIDENCE_DIR } from "./disposable-ignored.ts";
 import { WorktreeHolding } from "./holding.ts";
+import { IgnoredEvidenceStore } from "./ignored-evidence-store.ts";
 import { inspectWorktreeOccupancy } from "./occupancy.ts";
 import { automaticRegisteredLeftover } from "./registered-leftover.ts";
 import { measureLeftoverBytes } from "./leftovers.ts";
@@ -136,6 +138,10 @@ export function createDaemonWorktreeSweep(input: {
         const ok = result.code === 0 && !result.outcomeUnknown && !result.overflowed;
         return { ok, detail: ok ? "" : result.stderr.trim() || `exit ${result.code}` };
       },
+    }),
+    evidenceCleanupEnabled: () => featureEnabled(WORKTREE_EVIDENCE_CLEANUP_FLAG_ID),
+    ignoredEvidence: new IgnoredEvidenceStore({
+      root: WORKTREE_IGNORED_EVIDENCE_DIR, now, remove: (path) => removeTree(path), measure: measureLeftoverBytes,
     }),
     measure: measureLeftoverBytes,
     readState: () => readSweepState(getAppConfig(APP_CONFIG_ENTRIES.worktreeSweep)),

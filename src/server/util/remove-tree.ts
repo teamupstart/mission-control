@@ -65,6 +65,12 @@ export interface RemoveTreeOptions {
   maxRetries?: number;
   /** Backoff unit between attempts. Defaults to `TREE_REMOVAL_RETRY_DELAY_MS` (100 ms). */
   retryDelayMs?: number;
+  /**
+   * Have `rm` itself refuse to enter another volume, for a caller that must not delete one mounted
+   * inside the tree after it last looked. Such a tree fails to remove. What `rm` reached before the
+   * mount point is gone.
+   */
+  oneFileSystem?: boolean;
   /** Overrides the pinned `rm`, so a test can model one that hangs or fails. */
   executable?: string;
 }
@@ -101,7 +107,10 @@ type RmOutcome =
   | { kind: "ended"; ended: "stopped" | "timedOut" }
   | { kind: "error"; message: string };
 
-function runRm(executable: string, exact: string, timeoutMs: number, signal: AbortSignal | undefined): Promise<RmOutcome> {
+/** GNU `rm` has only the long name, and macOS only the short one. An `rm` with neither refuses to run. */
+const ONE_FILE_SYSTEM = process.platform === "darwin" ? "-x" : "--one-file-system";
+
+function runRm(executable: string, flags: readonly string[], exact: string, timeoutMs: number, signal: AbortSignal | undefined): Promise<RmOutcome> {
   // Checked at the last moment before the spawn: the listener below hears only aborts that come
   // after it, so a Stop that landed during an earlier await (the `allowMissing` lstat) would
   // otherwise let a full delete run.
@@ -111,7 +120,7 @@ function runRm(executable: string, exact: string, timeoutMs: number, signal: Abo
     let stderr = "";
     let settled = false;
     const timers: Array<ReturnType<typeof setTimeout>> = [];
-    const child = spawn(executable, ["-rf", "--", exact], {
+    const child = spawn(executable, ["-rf", ...flags, "--", exact], {
       ...processLifetime.treeRootOptions,
       cwd: "/",
       env: { PATH: "/usr/bin:/bin", LC_ALL: "C" },
@@ -191,7 +200,7 @@ export async function removeTree(path: string, options: RemoveTreeOptions = {}):
   for (let attempt = 1; ; attempt++) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw timedOut();
-    const outcome = await runRm(executable, exact, remaining, signal);
+    const outcome = await runRm(executable, options.oneFileSystem ? [ONE_FILE_SYSTEM] : [], exact, remaining, signal);
     if (outcome.kind === "ended") throw outcome.ended === "stopped" ? stopped() : timedOut();
     if (outcome.kind === "error") throw new TreeRemovalError(bounded(`rm could not start: ${outcome.message}`), "failed");
     let failure: string;

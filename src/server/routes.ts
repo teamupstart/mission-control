@@ -25,7 +25,7 @@ import { HoldingRefusal } from "./worktrees/holding.ts";
 import { createDaemonWorktreeInboxCleanup, type WorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
 import { OrdinaryCleanup } from "./worktrees/ordinary-cleanup.ts";
 import { activeRetries, cleanupHistory, cleanupReceipt } from "./worktrees/cleanup-receipts.ts";
-import { CleanupRetryControl, CleanupExecutionRequest, CleanupPreviewRequest, CleanupRequestId, cleanupCaseItemId, cleanupCaseKey, HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, SnoozeCleanupRequest, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
+import { AcknowledgeLegacyEvidenceRequestSchema, IGNORED_EVIDENCE_PAGE_SIZE, type IgnoredEvidencePage, CleanupRetryControl, CleanupExecutionRequest, CleanupPreviewRequest, CleanupRequestId, cleanupCaseItemId, cleanupCaseKey, HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, SnoozeCleanupRequest, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
 import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
 import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } from "./session-settings-specialized.ts";
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
@@ -474,7 +474,7 @@ import {
   HEADLESS_MODE_FLAG_ID,
   LEFTOVER_CHECKOUTS_FLAG_ID,
   TASK_SOURCE_SYNC_REVIEW_FLAG_ID,
-  AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
+  AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { orderInspectorFindings } from "@shared/inspector-findings.ts";
 import type {
@@ -2555,6 +2555,38 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (error instanceof HoldingRefusal) return c.json({ error: error.message }, 409);
       throw error;
     }
+  });
+
+  // The due copies of removed worktrees' ignored files, a page at a time, and the operator's
+  // approval of the ones kept from before copies had an end date. Both need both previews.
+  const evidenceDisabled = (c: Context) => disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID)
+    ?? disabledFeatureResponse(c, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID);
+  app.get("/api/worktrees/automatic-cleanup/ignored-evidence", async (c) => {
+    const disabled = evidenceDisabled(c);
+    if (disabled) return disabled;
+    const offset = Number(c.req.query("offset") ?? "0");
+    const limit = Number(c.req.query("limit") ?? String(IGNORED_EVIDENCE_PAGE_SIZE));
+    if (!Number.isSafeInteger(offset) || offset < 0) return c.json({ error: "offset must be a whole number from 0" }, 400);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > IGNORED_EVIDENCE_PAGE_SIZE * 2) {
+      return c.json({ error: `limit must be a whole number from 1 through ${IGNORED_EVIDENCE_PAGE_SIZE * 2}` }, 400);
+    }
+    const page = await worktreeSweep?.ignoredEvidencePage(offset, limit).catch(() => null);
+    if (!page) return c.json({ error: "the ignored files kept from removed worktrees could not be listed" }, 503);
+    return c.json(page satisfies IgnoredEvidencePage);
+  });
+
+  app.post("/api/worktrees/automatic-cleanup/acknowledge-legacy-evidence", async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
+    const disabled = evidenceDisabled(c);
+    if (disabled) return disabled;
+    if (!worktreeSweep) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    const parsed = await parseBody(c, AcknowledgeLegacyEvidenceRequestSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = await worktreeSweep.acknowledgeLegacyEvidenceDrain(parsed.data.listingFingerprint);
+    if (!result.ok) {
+      return c.json({ error: result.status === 409 ? "the list changed since you read it; review it again before approving" : "worktree evidence cleanup is off" }, result.status);
+    }
+    return c.json({ view: await worktreeSweep.view() });
   });
 
   const cleanupEnabled = () => featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID)

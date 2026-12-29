@@ -11,7 +11,7 @@ import {
   cleanupCaseKey, emptyClassTally, emptyWorktreeCleanupAttention, HELD_PAGE_SIZE, parseCleanupIssueId, recordSweep, RESTORED_BY_OPERATOR, RESTORED_PATH_LIMIT, sweepDay, totalReclaimed,
   WORKTREE_CLEANUP_ISSUE_LIMIT, WORKTREE_CLEANUP_QA_HISTORY_LIMIT,
   type AutomaticCleanupConfig, type AutomaticCleanupView, type HeldCheckoutView, type HeldPage, type SweepClass, type SweepSkip, type SweepState,
-  CLEANUP_CARD_ITEM_ID,
+  CLEANUP_CARD_ITEM_ID, IGNORED_EVIDENCE_PAGE_SIZE, type IgnoredEvidencePage, type IgnoredEvidenceSummary,
   type SweepSummary, type SweepTally, type SweepTrigger, type WorktreeCleanupAttentionState, type WorktreeCleanupIssue,
   type CleanupCase, type RecoveryIssue, type WorktreeCleanupQaExchange,
 } from "@shared/worktree-automatic-cleanup.ts";
@@ -20,6 +20,7 @@ import type { TaskWorktreeRetentionRow } from "../db.ts";
 import type { AutomaticLeftoverOutcome } from "./operations.ts";
 import type { LeftoverDisposal, LeftoverRequest } from "./leftovers.ts";
 import { HoldingRefusal, type StuckHoldingEntry, type WorktreeHolding } from "./holding.ts";
+import { sumBytes, type EvidenceScan, type IgnoredEvidenceStore } from "./ignored-evidence-store.ts";
 import type { WorktreePoolRow, WorktreeSlotRow } from "./store.ts";
 import { pathContains } from "./occupancy.ts";
 import {
@@ -47,6 +48,9 @@ import {
  *  - **Quarantined slots** are reported, never cleared here. Reconcile already returns the one
  *    category that is provably safe to clear (an observation quarantine re-proven clean).
  *
+ * With `worktree-evidence-cleanup` on, the sweep also ends the copies of ignored files that task
+ * checkouts left behind, on the same hold and in the same modes (`IgnoredEvidenceStore`).
+ *
  * Every checkout that fails a proof is skipped and listed with its reason. Nothing is forced.
  */
 
@@ -63,6 +67,9 @@ export type RegisteredHold = (path: string, repoRoot: string, beforeMove: () => 
 
 /** Why a sweep in On stopped acting part-way. */
 export const SWEEP_MODE_CHANGED = "the sweep stopped acting: it was switched to Dry run or Off, or its preview turned off, while it ran";
+/** Why a due copy from before copies had an end date is kept. */
+export const LEGACY_EVIDENCE_WAITS = "ignored files kept from a removed worktree have passed the holding period; you must approve the list before the first purge";
+const EVIDENCE_PURGE_FAILED = "ignored files kept from a removed worktree could not be purged; the next sweep tries again";
 /** How many run summaries are kept, and for how long. */
 const RUN_HISTORY = 64;
 const RUN_HISTORY_MS = 14 * RETENTION_DAY_MS;
@@ -350,6 +357,9 @@ export interface WorktreeSweepDeps {
     hold: RegisteredHold | null,
   ) => Promise<AutomaticLeftoverOutcome>;
   holding: WorktreeHolding;
+  /** Whether `worktree-evidence-cleanup` is on. Without it, or the store, kept copies never expire. */
+  evidenceCleanupEnabled?: () => boolean;
+  ignoredEvidence?: IgnoredEvidenceStore;
   /** Measure a checkout before retention returns it, so the summary can say what it freed. */
   measure: (path: string) => Promise<number | null>;
   /** Why a running task's agent is not provably gone, or null. Read-only. */
@@ -960,6 +970,11 @@ export class WorktreeSweep {
     const config = this.deps.config();
     const state = this.deps.readState();
     const held = await this.deps.holding.list();
+    // The Worktrees page still loads when this folder cannot be read.
+    const ignoredEvidence = await this.ignoredEvidenceSummary().catch((error) => {
+      console.error("[worktrees] the kept ignored files could not be listed:", error);
+      return null;
+    });
     return {
       mode: config.mode,
       holdDays: config.holdDays,
@@ -969,6 +984,7 @@ export class WorktreeSweep {
       day: sweepDay(state.recent, this.deps.now()),
       held: held.slice(0, HELD_PAGE_SIZE),
       heldTotal: { count: held.length, bytes: held.reduce((sum, item) => sum + (item.bytes ?? 0), 0) },
+      ...(ignoredEvidence && { ignoredEvidence }),
     };
   }
 
@@ -976,6 +992,115 @@ export class WorktreeSweep {
   async heldPage(offset: number, limit = HELD_PAGE_SIZE): Promise<HeldPage> {
     const held = await this.deps.holding.list();
     return { items: held.slice(offset, offset + limit), offset, total: held.length };
+  }
+
+  // ---- copies of ignored files ------------------------------------------------------------------
+
+  /** The store, while both previews are on. */
+  private evidenceStore(): IgnoredEvidenceStore | null {
+    return this.deps.enabled() && this.deps.evidenceCleanupEnabled?.() ? this.deps.ignoredEvidence ?? null : null;
+  }
+
+  /** The holding area error last logged. Views scan often, so each is logged once until it clears. */
+  private holdingError: string | null = null;
+
+  /** An unreadable holding area protects every copy, so none reads as due. */
+  private async scanEvidence(store: IgnoredEvidenceStore): Promise<EvidenceScan> {
+    const origins = await this.deps.holding.origins().catch((error: unknown) => {
+      if (this.holdingError !== String(error)) {
+        console.error("[worktrees] every copy of ignored files is kept: the holding area could not be read:", error);
+      }
+      this.holdingError = String(error);
+      return null;
+    });
+    if (origins) this.holdingError = null;
+    return store.scan({ holdMs: this.deps.config().holdDays * RETENTION_DAY_MS, origins });
+  }
+
+  private legacyPending(scan: EvidenceScan): boolean {
+    return scan.listingFingerprint !== null && this.deps.readState().legacyEvidenceDrain?.listingFingerprint !== scan.listingFingerprint;
+  }
+
+  /** What is kept and what is due, or null while either preview is off. */
+  async ignoredEvidenceSummary(): Promise<IgnoredEvidenceSummary | null> {
+    const store = this.evidenceStore();
+    if (!store) return null;
+    const scan = await this.scanEvidence(store);
+    // Sizing reads whole trees, so the page does not wait: it is told when the sizes are in.
+    if (scan.unmeasured) store.measureMissing().then(() => this.deps.changed(), () => {});
+    return {
+      totalCount: scan.totalCount, totalBytes: scan.totalBytes, nextPurgeAt: scan.nextPurgeAt, protectedCount: scan.protectedCount,
+      dueCount: scan.due.length, dueBytes: sumBytes(scan.due),
+      legacyDueCount: scan.legacyDue.length, legacyPendingApproval: this.legacyPending(scan), listingFingerprint: scan.listingFingerprint,
+      unrecognizedCount: scan.unrecognizedCount, dueEntries: scan.due.slice(0, IGNORED_EVIDENCE_PAGE_SIZE),
+    };
+  }
+
+  /** Due copies from `offset`, earliest end date first, so every one can be read before an approval. */
+  async ignoredEvidencePage(offset: number, limit = IGNORED_EVIDENCE_PAGE_SIZE): Promise<IgnoredEvidencePage | null> {
+    const store = this.evidenceStore();
+    if (!store) return null;
+    const scan = await this.scanEvidence(store);
+    return {
+      items: scan.due.slice(offset, offset + limit), offset, total: scan.due.length,
+      legacyDueCount: scan.legacyDue.length, legacyPendingApproval: this.legacyPending(scan), listingFingerprint: scan.listingFingerprint,
+    };
+  }
+
+  /**
+   * Record that the operator approved purging exactly the legacy copies `listingFingerprint`
+   * names. Refused when that is no longer the due list. Deletes nothing: the next sweep in On does.
+   */
+  async acknowledgeLegacyEvidenceDrain(listingFingerprint: string): Promise<{ ok: true } | { ok: false; status: 404 | 409 }> {
+    const store = this.evidenceStore();
+    if (!store) return { ok: false, status: 404 };
+    const acknowledged = await store.serialized(async () => {
+      if ((await this.scanEvidence(store)).listingFingerprint !== listingFingerprint) return false;
+      this.deps.writeState({ ...this.deps.readState(), legacyEvidenceDrain: { acknowledgedAt: this.deps.now(), listingFingerprint } });
+      return true;
+    });
+    if (!acknowledged) return { ok: false, status: 409 };
+    this.deps.changed();
+    return { ok: true };
+  }
+
+  /** Keep the approval on the copies still waiting, so a purge that stops part-way can carry on. */
+  private noteLegacyRemaining(listingFingerprint: string | null): void {
+    const state = this.deps.readState();
+    const approval = state.legacyEvidenceDrain;
+    this.deps.writeState({ ...state, legacyEvidenceDrain: approval && listingFingerprint ? { ...approval, listingFingerprint } : null });
+  }
+
+  /** Purge the due copies, or in Dry run say what On would purge. */
+  private async expireEvidence(store: IgnoredEvidenceStore, tallies: SweepTallies, acting: (() => boolean) | null): Promise<SweepTally> {
+    const skip = (count: number, reason: string, needsOperator: boolean) => {
+      for (let i = 0; i < count; i += 1) tallies.skip("task-checkout", reason, needsOperator);
+    };
+    const unrecognized = (count: number) =>
+      skip(count, "an unexpected item among the ignored files kept from removed worktrees is left alone; check worktree-ignored-evidence", true);
+    // Sized in every mode, so the list the operator approves says how much each copy frees.
+    await store.measureMissing();
+    if (!acting) {
+      const scan = await this.scanEvidence(store);
+      const pending = this.legacyPending(scan);
+      unrecognized(scan.unrecognizedCount);
+      if (pending) skip(scan.legacyDue.length, LEGACY_EVIDENCE_WAITS, false);
+      const would = scan.due.filter((entry) => !entry.interruptedPurge && !(entry.legacy && pending));
+      skip(scan.due.filter((entry) => entry.interruptedPurge).length, "an interrupted purge of kept ignored files waits for On", false);
+      return { count: would.length, bytes: sumBytes(would) };
+    }
+    const result = await store.purgeDue({
+      holdMs: this.deps.config().holdDays * RETENTION_DAY_MS,
+      origins: () => this.deps.holding.origins(),
+      allowed: acting,
+      approvedLegacy: () => this.deps.readState().legacyEvidenceDrain?.listingFingerprint ?? null,
+      legacyRemaining: (listingFingerprint) => this.noteLegacyRemaining(listingFingerprint),
+    });
+    unrecognized(result.unrecognizedCount);
+    skip(result.skippedLegacy, LEGACY_EVIDENCE_WAITS, false);
+    skip(result.failed, EVIDENCE_PURGE_FAILED, true);
+    if (result.holdingUnread) tallies.error("the holding area could not be read, so the ignored files kept from removed worktrees were not purged");
+    return { count: result.count, bytes: result.bytes };
   }
 
   private async sweep(trigger: SweepTrigger, reclaimed: readonly ReclaimedTask[]): Promise<SweepSummary | null> {
@@ -1002,6 +1127,12 @@ export class WorktreeSweep {
         return null;
       });
     if (mode === "off") return null;
+    const copies = this.evidenceStore();
+    const mayPurgeCopies = (): boolean => acting() && this.evidenceStore() !== null;
+    const resumed = copies && await this.deps.exclusive(() => copies.reconcile(mayPurgeCopies, () => this.deps.holding.origins())).catch((error) => {
+      console.error("[worktrees] kept ignored files reconcile failed:", error);
+      return null;
+    });
     const startedAt = this.deps.now();
     const facts: SweepFacts = {
       ...this.deps.facts(), now: startedAt, reclaimed, sizes: this.sizes,
@@ -1146,6 +1277,19 @@ export class WorktreeSweep {
       for (const key of this.lastTried.keys()) if (!current.has(key)) this.lastTried.delete(key);
     }
 
+    // Before the held worktrees go: a copy never leaves ahead of, or in the same sweep as, its own.
+    const purgedCopies: SweepTally = { count: resumed?.count ?? 0, bytes: resumed?.bytes ?? 0 };
+    if (mode === "on") {
+      for (let i = 0; i < (resumed?.unpurged ?? 0); i += 1) tallies.skip("task-checkout", EVIDENCE_PURGE_FAILED, true);
+    }
+    if (copies && (mode === "dry-run" || (!stopped && mayPurgeCopies()))) {
+      const expired = await this.expireEvidence(copies, tallies, mode === "on" ? mayPurgeCopies : null).catch((error) => {
+        tallies.error(`the ignored files kept from removed worktrees could not be checked: ${String(error)}`);
+        return { count: 0, bytes: 0 };
+      });
+      purgedCopies.count += expired.count;
+      purgedCopies.bytes += expired.bytes;
+    }
     let purged: SweepTally;
     if (mode === "on" && !stopped && stillActing("task-checkout")) {
       // Asked again before every entry: a switch to Dry run or Off mid-purge stops it there.
@@ -1162,6 +1306,7 @@ export class WorktreeSweep {
       // Dry run reports what On would purge. An On sweep that stopped acting purged nothing.
       purged = mode === "on" ? { count: 0, bytes: 0 } : await this.deps.holding.due();
     }
+    purged = { count: purged.count + purgedCopies.count, bytes: purged.bytes + purgedCopies.bytes };
     const stuck = await this.deps.holding.listStuck().catch(() => null);
     const recovering = this.recoveryEnabled();
     issues.drafts.push(...holdingDrafts(stuck, mode, recovering));

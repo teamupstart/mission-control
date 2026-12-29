@@ -1,5 +1,5 @@
 import { ReportBriefSchema } from "../../src/shared/protocol.ts";
-import { REPORT_BRIEF_LIMITS, REPORT_LIMITS, type ReplyTarget, type ReportItem } from "../../src/shared/reports.ts";
+import { REPORT_BRIEF_LIMITS, REPORT_LIMITS, type ReplyTarget, type ReportItem, type ReportSession } from "../../src/shared/reports.ts";
 
 /** A report waiting to be read, from a standard session, with every later-phase field unset. */
 export function mkReport(over: Partial<ReportItem> & { id: string }): ReportItem {
@@ -54,6 +54,7 @@ export function mkReportControls(
       onToggle: (report: ReportItem) => { calls.toggled.push(report.id); },
       onMarkRead: async (report: ReportItem) => { calls.markedRead.push(report.id); return null; },
       targetFor: (_report: ReportItem): ReplyTarget => target,
+      sessionFor: (_report: ReportItem): ReportSession => ({ kind: "none" }),
       onReply: async (report: ReportItem) => { calls.replied.push(report.id); return null; },
       onFollowUp: async (report: ReportItem) => { calls.followedUp.push(report.id); return null; },
       onOpenDocument: (report: ReportItem) => { calls.openedDocument.push(report.id); },

@@ -30,8 +30,9 @@ export async function onlineDatabaseBackup(
           (copied - checkedPages) * pageSize < 8 * 1024 * 1024) return;
       checkedPages = copied;
       checkedTotal = totalPages;
-      requireBackupSpace(availableBytes(root),
-        BigInt(remainingPages + 2 * totalPages) * BigInt(pageSize), "online copy");
+      // The rest of this copy, then the compacted output beside it.
+      requireBackupSpace(availableBytes(root), BigInt(remainingPages + totalPages) * BigInt(pageSize),
+        BigInt(totalPages) * BigInt(pageSize), "online copy");
     }
     await backup(source, destination, { progress });
   } finally {

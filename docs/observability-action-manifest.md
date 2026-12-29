@@ -214,6 +214,7 @@ Each public callable below either reaches the method-specific owner above, reads
 | [`api.discardTaskSourceWriteback`](../src/web/lib/api.ts#L1972) | `/api/task-sources/:id/writeback` |
 | [`api.setUiConfig`](../src/web/lib/api.ts#L1979) | `/api/ui/config` |
 | [`api.setCostConfig`](../src/web/lib/api.ts#L1980) | `/api/cost/config` |
+| [`api.setCostDashboardConfig`](../src/web/lib/api.ts#L3995) | `/api/cost/dashboard` |
 | [`api.dismissSetupBanner`](../src/web/lib/api.ts#L1983) | `/api/setup/checks` |
 | [`api.setAwayConfig`](../src/web/lib/api.ts#L1987) | `/api/away` |
 | [`api.setNote`](../src/web/lib/api.ts#L1988) | `/api/sessions/:id/note` |

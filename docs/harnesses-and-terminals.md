@@ -216,10 +216,11 @@ against a fake Droid only, not a real authenticated Droid (#2393).
 Each native conversation keeps its private home and display transcript under
 `factory-droid-<native UUID>` in the daemon state directory. Fresh startup failure
 removes the just-created home after the child drains. A failed resume leaves the
-original home untouched. Normal stop, daemon restart, archive capture and Registry
-eviction also retain it: those events do not prove the native conversation or its
-transcript is safe to delete. Do not remove that directory while its conversation
-is needed. Resume requires the same home, the original checkout and autonomy off.
+original home untouched. Normal stop, daemon restart, worktree release and Registry
+eviction all retain it. The supported Document task does not automatically publish
+an Archives entry; capturing checkout files does not own the separate Droid home.
+Do not remove that directory while its conversation is needed. Resume requires the
+same home, the original checkout and autonomy off.
 Interrupt stops the active turn without closing the session. A lost connection
 ends the driver without reporting a completed turn.
 

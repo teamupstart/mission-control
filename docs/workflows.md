@@ -1103,7 +1103,8 @@ Reviewers judge the work and its evidence without approving each word of the PR.
 Ignore old staging instructions. Refresh the session's tools and skill. In Runs, resubmit
 a waiting draft preflight to capture a fresh segment in the same round. For blocked draft
 capture or exhausted preflight, start a repair round, confirming unchanged work if needed.
-Retry an interrupted capture on the same checkout. Resolve any uncertain delivery first.
+[Startup recovery](#automatic-recovery-before-review) checks interrupted captures on the same
+checkout. Resolve any uncertain delivery before starting a new review.
 If the budget is exhausted or an obsolete packet cannot be retried, cancel the old run and
 start a fresh review. Keep any existing PR on the same branch and verify it before editing.
 No database edits or new PR are needed for recovery.
@@ -1623,9 +1624,14 @@ continue in the background. The first request is acknowledged with HTTP `202`; r
 request key returns the same row with HTTP `200`. One submission captures one shared snapshot
 for every concurrent Persona. It preserves the raw goal, refined goal when present, human
 decisions and rationale, repository HEAD and diff, transcript evidence, repository standards,
-and prior Persona feedback. Confirmed workflow packets are matched to the transcript turn at
-their durable delivery byte anchor and excluded from both transcript evidence and human decisions,
-including after a daemon restart. A later human turn that repeats the same text remains evidence.
+and prior Persona feedback. Capture uses delivery receipts and transcript anchors from the
+conversation, including earlier runs. It checks the delivered text as the harness records it,
+including Claude's formatting between a slash command and its arguments. Confirmed workflow
+packets and Claude records marked `isCompactSummary: true` are excluded before counting
+transcript slots or freezing human decisions. Explicit human attribution takes precedence
+over the summary marker. A pasted continuation without the marker remains a human turn,
+even when it starts with Claude's exact preamble. This also applies when adopting an intent.
+A later human turn that repeats a packet has its own message ID and remains a decision.
 Capture freezes the transcript window at a byte offset. Progress and tool events appended
 after that offset stay outside the review, including when capture retries a repository seal.
 A worker establishes the initial file identity, byte offset, and prefix hash together.
@@ -2197,7 +2203,8 @@ same fresh budget. Later automatic rounds retain the failed budget until inputs 
 operator intervenes again. Replayed requests and daemon restarts resume the current operation's
 checkpoint rather than resetting its two-execution cap. The resumption observer picks up root
 manual and session submissions with a saved mapping checkpoint, including captures marked
-interrupted during startup. Captures without that checkpoint keep their existing recovery path.
+interrupted during startup. For captures without that checkpoint, see
+[automatic recovery before review](#automatic-recovery-before-review).
 Successful mappings stay cached.
 
 Eligible attached runs expose an explicit evidence recovery action. It reserves one idempotent
@@ -2312,6 +2319,21 @@ first. The handoff is durable, so a restart between continuation and judge activ
 same submission without creating another refinement or recording an operator decision.
 
 ### Automatic recovery before review
+
+**Restart during capture.** After session discovery, Mission Control checks newly interrupted
+evidence captures, including reviews Foreman already claimed. If the same session still owns
+the checkout and both the full Git HEAD and the working tree match the saved capture, it
+resumes the original submission once. This keeps the reserved evidence, round and segment
+and spends no repair round. The run history records `capture_auto_resumed`.
+
+If the checkout changed, the capture stopped before saving its Git identity, or Git cannot
+verify it, the run stays blocked. Runs shows the reason on the card and in the run header.
+A second interruption of that automatic retry also leaves the run blocked. A later restart
+does not reopen a refusal, cancellation or historical block. The manual fresh evidence
+action can still start a new round and spend a repair round.
+
+Session actions, scoped stage exceptions, external submissions and the readiness observer's
+checkpointed mappings and repair operations keep their own recovery paths.
 
 Capture integrity compares each file with its registered byte count and SHA-256 before copying
 it into immutable evidence storage. A new registration id does not replace an earlier id at the
@@ -3821,6 +3843,11 @@ on that repository's binding. If the completed publication still matches, Forema
 the claim to it without capturing evidence, running reviewers or repeating the PR action.
 This includes read-only turns prompted by a resident, repeated reports, skipped generations
 and daemon restarts, with or without Inspector. Each claim consumes its own generation once.
+Some earlier releases counted the workflow's own instructions or a compaction summary as
+human decisions. For this comparison only, the daemon discounts an old entry when the current
+transcript read identifies the same automated turn by message ID and decision text. Missing
+proof leaves the entry in the comparison. The original intent, fingerprint and criteria stay
+intact.
 The daemon checks the full commit ID before probing the checkout and again at the claim.
 A different commit, even with the same tree, changed content or unverifiable proof earns a
 fresh review. **Run again** explicitly starts a separate review.

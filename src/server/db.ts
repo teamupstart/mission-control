@@ -612,6 +612,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 190: default Sidekick entry in `app_config.voice.customWords` for existing installs without one.
 // 191: Work streams palette expansion: widen `work_streams.color` CHECK constraint to all 18
 //      named work stream colors while preserving all existing work streams and their colors.
+// 192: the brief an agent wrote with its final voice reply, nullable like the report brief in 189.
+// 193: generic Mission Control system alerts (`system_notifications` table + status index).
 // The number itself lives in `database-schema-version.ts`.
 export { CURRENT_DATABASE_SCHEMA_VERSION };
 
@@ -1984,6 +1986,36 @@ function createSchemaObjects(d: DatabaseSync): void {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_authoring_proposals_open
       ON workflow_authoring_proposals(kind, target_id) WHERE settled_at IS NULL;
+
+    -- Generic Mission Control daemon system alerts (schema 193,
+    -- src/server/system-notifications/service.ts). Created here rather than in migrate(), so a
+    -- fresh database gains the table and its status index inside the single schema transaction
+    -- and an upgrading v192 database adds them atomically on open.
+    CREATE TABLE IF NOT EXISTS system_notifications (
+      id TEXT PRIMARY KEY,
+      source TEXT NOT NULL,
+      dedupe_key TEXT NOT NULL,
+      source_label TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('open', 'acknowledged', 'resolved')),
+      fingerprint TEXT NOT NULL,
+      acknowledged_fingerprint TEXT,
+      occurrence_revision INTEGER NOT NULL DEFAULT 1,
+      occurrence_count INTEGER NOT NULL DEFAULT 1,
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      details TEXT,
+      context_json TEXT,
+      settings_link_json TEXT,
+      can_fix INTEGER NOT NULL DEFAULT 1,
+      remediation_task_id TEXT,
+      first_seen_at INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL,
+      acknowledged_at INTEGER,
+      resolved_at INTEGER,
+      UNIQUE(source, dedupe_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_system_notifications_status
+      ON system_notifications(status, last_seen_at DESC);
 
     -- repo_root is WHICH CHECKOUT this binding reviews, and the second column of the
     -- active-binding key. Empty string means "the session's own checkout" - every row ever
@@ -7695,6 +7727,8 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "voice_replies", "summary_epoch", "INTEGER");
     addColumn(d, "voice_replies", "provider_provenance", "TEXT");
     addColumn(d, "voice_replies", "provider_runner", "TEXT");
+    // Schema 192: the agent's own brief (`ReportBrief`), as JSON. Nullable, no backfill.
+    addColumn(d, "voice_replies", "brief_json", "TEXT");
     addColumn(d, "operator_request_deliveries", "scan_generation_json", "TEXT");
     d.exec("COMMIT;");
   } catch (error) {
@@ -10652,7 +10686,10 @@ function rowToTask(
     sourceParent: parseSourceParent(r.source_parent),
     ...(sourceClose && r.status === "backlog" ? { sourceClose } : {}),
     repoRoot: r.repo_root,
-    workspaceKind: r.workspace_kind === "resident-workspace" ? r.workspace_kind : null,
+    workspaceKind:
+      r.workspace_kind === "resident-workspace" || r.workspace_kind === "remediation-workspace"
+        ? r.workspace_kind
+        : null,
     pipelineRun:
       r.pipeline_provider && isPipelineProviderId(r.pipeline_provider) && r.pipeline_slug
         ? { provider: r.pipeline_provider, repoRoot: r.repo_root, slug: r.pipeline_slug }

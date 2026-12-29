@@ -1,5 +1,5 @@
 import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { FOCUSED_INBOX_FLAG_ID, REPLY_BRIEFS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { HintName } from "@shared/inbox.ts";
 import {
   AUTOMATIC_SUMMARIES_DISCLOSURE,
@@ -7,6 +7,7 @@ import {
   type InboxReplyGroupSummary,
   type InboxSummaryFallbackReason,
 } from "@shared/inbox/automatic-summaries.ts";
+import { replyIsShort, replyLine } from "@shared/inbox/reply-briefs.ts";
 import {
   buildReplyGroupLocalSummary,
   replyBatchSnapshotToken,
@@ -14,7 +15,8 @@ import {
 } from "@shared/inbox/reply-groups.ts";
 import type { InboxWrittenDetail } from "@shared/inbox/written-detail.ts";
 import type { ReplyTarget } from "@shared/reports.ts";
-import { spokenNameLabel } from "@shared/voice-names.ts";
+import { plainLinkText } from "@shared/inbox-links.ts";
+import { spokenNameLabel, type SpokenNameIdentity } from "@shared/voice-names.ts";
 import { NO_SPOKEN_VERSION, REPLY_DELIVERY_REASON_LABELS, replyTitle, type VoiceReplyItem } from "@shared/voice-replies.ts";
 import { relativeTime } from "../lib/format.ts";
 import { useInboxAutomaticSummaries, useInboxWrittenDetail } from "../lib/inbox-categories.ts";
@@ -31,6 +33,7 @@ import { InboxAnswer } from "./InboxAnswer.tsx";
 import { InboxHead } from "./InboxHead.tsx";
 import { InboxVoiceFoot } from "./InboxVoiceFoot.tsx";
 import { InboxWrittenPreview } from "./InboxWrittenPreview.tsx";
+import { PlanView } from "./PlanView.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /** Where a Reply card keeps what the operator is typing (`lib/reportDrafts.ts`), apart from every report's. */
@@ -383,7 +386,16 @@ export function ReplyCard({
       {/* The list row shows the first line as the title; the pane renders under its session's name. */}
       <InboxHead subject={subject} lead={<span className="inbox-glyph" aria-hidden>↩</span>} facts={cardFacts} />
       <div className="agent-report-body">
-        <InboxWrittenPreview key={reply.id} id={`reply-${reply.id}`} markdown={reply.text} author={author} reason={deliveryReason} />
+        <InboxWrittenPreview
+          key={reply.id}
+          id={`reply-${reply.id}`}
+          noun="reply"
+          markdown={reply.text}
+          // A short reply is quicker to read than its brief, and inside a group it is the original.
+          brief={inGroup || replyIsShort(reply.text) ? undefined : reply.brief}
+          author={author}
+          reason={deliveryReason}
+        />
         {reply.truncated && !showHistoryUnavailable && (
           <p className="inbox-line dim">This reply is longer than the inbox keeps. The rest is in the conversation.</p>
         )}
@@ -478,7 +490,7 @@ function OriginalReplyRow({
         )}
       </header>
       <div className="voice-reply-original-body">
-        <InboxWrittenPreview key={reply.id} id={`reply-orig-${reply.id}`} markdown={reply.text} author={author} reason={deliveryReasonLabel} />
+        <InboxWrittenPreview noun="reply" key={reply.id} id={`reply-orig-${reply.id}`} markdown={reply.text} author={author} reason={deliveryReasonLabel} />
         {reply.truncated && !showHistoryUnavailable && (
           <p className="inbox-line dim">This reply is longer than the inbox keeps. The rest is in the conversation.</p>
         )}
@@ -532,6 +544,74 @@ function OriginalReplyRow({
   );
 }
 
+/** Under a stored start of a longer reply: where the rest is, or that its conversation is gone. */
+function CutOffNotice({ reply, liveSessionIds }: {
+  reply: VoiceReplyItem;
+  liveSessionIds: InboxReplyControls["liveSessionIds"];
+}): React.JSX.Element | null {
+  if (!reply.truncated) return null;
+  const gone = liveSessionIds !== undefined && !liveSessionIds.has(reply.sessionId) && readHistory(reply.sessionId) === null;
+  return (
+    <p className="inbox-line dim">
+      {gone ? historyUnavailableCopy(reply) : "This reply is longer than the inbox keeps. The rest is in the conversation."}
+    </p>
+  );
+}
+
+/**
+ * What a conversation's unread replies say, under `reply-briefs`: the newest reply opens on its
+ * brief, or as written without one, and each earlier reply is one line that opens to its full text.
+ * A short newest reply opens on its brief too, unlike a lone one (`replyIsShort`): here the card sums
+ * up several replies, so what is needed now leads and no reply's length changes how the card reads.
+ * An earlier reply's own "For you" stays on its line: nothing here decides that it was settled.
+ */
+function ReplyConversation({ entries, author, liveSessionIds }: {
+  /** In filing order, the newest last. */
+  entries: readonly ReplyGroupTimelineEntry[];
+  author: SpokenNameIdentity;
+  liveSessionIds: InboxReplyControls["liveSessionIds"];
+}): React.JSX.Element {
+  const newest = entries.at(-1)!;
+  const earlier = entries.slice(0, -1).reverse();
+  return (
+    <>
+      <InboxWrittenPreview
+        key={newest.reply.id}
+        id={`reply-newest-${newest.reply.id}`}
+        noun="reply"
+        markdown={newest.reply.text}
+        brief={newest.reply.brief}
+        author={author}
+        reason={newest.deliveryReasonLabel}
+      />
+      <CutOffNotice reply={newest.reply} liveSessionIds={liveSessionIds} />
+      <section className="reply-earlier" aria-label="Earlier replies">
+        <h4>Earlier</h4>
+        <ul>
+          {earlier.map(({ reply, deliveryReasonLabel }) => (
+            <li key={reply.id}>
+              <details>
+                <Tooltip label="Show or hide this reply's full text. Does not mark it read">
+                  <summary>
+                    <span className="reply-earlier-line">{replyLine(reply)}</span>
+                    <ReplyTimestamp filedAt={reply.filedAt} />
+                    {reply.brief?.needsYou && (
+                      <span className="reply-earlier-needs">For you: {plainLinkText(reply.brief.needsYou)}</span>
+                    )}
+                  </summary>
+                </Tooltip>
+                {deliveryReasonLabel && <p className="inbox-written-preview-reason dim">{deliveryReasonLabel}</p>}
+                <PlanView markdown={reply.text} />
+                <CutOffNotice reply={reply} liveSessionIds={liveSessionIds} />
+              </details>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </>
+  );
+}
+
 /**
  * Focused Inbox Phase 3 conversation summary card.
  *
@@ -543,6 +623,9 @@ function OriginalReplyRow({
  * selected, and never bound to singular voice commands),
  * and a polite live region announcing newly arrived replies without stealing focus or reading
  * private text.
+ *
+ * Under `reply-briefs` the summary is `ReplyConversation` instead: no extracted caveats, references
+ * or conflict note, and no automatic summary. Everything else on the card is the same.
  */
 /** Ephemeral in-memory dismissal for the first-exposure automatic summary disclosure (never persisted). */
 let summaryDisclosureDismissedInTab = false;
@@ -563,6 +646,7 @@ export function ReplyGroupCard({
   /** Optional deep-linked original reply ID: expands originals and selects that member if present. */
   initialReplyId?: string | null;
 }): React.JSX.Element {
+  const replyBriefs = useFeatureFlag(REPLY_BRIEFS_FLAG_ID);
   const [writtenDetail] = useInboxWrittenDetail();
   const [automaticSummaries, setAutomaticSummaries] = useInboxAutomaticSummaries();
   const [disclosureDismissed, setDisclosureDismissed] = useState(summaryDisclosureDismissedInTab);
@@ -698,184 +782,190 @@ export function ReplyGroupCard({
         facts={[
           <ReplyTimestamp key="time" filedAt={summary.latest.reply.filedAt} />,
           `${replies.length} unread replies`,
-          aiSummary ? `AI summary · ${aiSummary.providerLabel}` : "Local preview",
+          !replyBriefs && (aiSummary ? `AI summary · ${aiSummary.providerLabel}` : "Local preview"),
         ]}
       />
       <div className="agent-report-body voice-reply-group-body">
-        {automaticSummaries && !disclosureDismissed && (
-          <div className="inbox-written-preview-band voice-reply-summary-disclosure" role="region" aria-label="About automatic summaries">
-            <span className="inbox-written-preview-label">Automatic summaries are on</span>
-            <p className="inbox-line">{AUTOMATIC_SUMMARIES_DISCLOSURE}</p>
-            <div className="voice-reply-summary-disclosure-actions">
-              <InboxActionButton
-                action="disable-automatic-summaries"
-                name={author}
-                label="Turn off automatic summaries"
-                className="btn btn-ghost"
-                disabled={optOutBusy}
-                tooltip="Stop automatic summaries immediately and keep only the local preview"
-                onClick={handleTurnOffAutomatic}
-              />
-              {controls.onOpenInboxSettings && (
-                <InboxActionButton
-                  action="open-inbox-settings"
-                  name={author}
-                  label="Inbox settings"
-                  className="btn btn-ghost"
-                  tooltip="Open Settings > Inbox to review automatic summaries and written detail"
-                  onClick={() => controls.onOpenInboxSettings!()}
-                />
-              )}
-              <InboxActionButton
-                action="dismiss-summary-notice"
-                name={author}
-                label="Got it"
-                className="btn btn-ghost"
-                tooltip="Hide this explanation for now; it stays available in Settings > Inbox"
-                onClick={() => {
-                  summaryDisclosureDismissedInTab = true;
-                  setDisclosureDismissed(true);
-                }}
-              />
-            </div>
-            {optOutError && <p className="inbox-line inbox-error" role="alert">{optOutError}</p>}
-          </div>
-        )}
-
-        {aiSummary ? (
-          <>
-            <div className="voice-reply-summary-latest voice-reply-ai-summary" role="region" aria-label={`AI summary from ${aiSummary.providerLabel}`}>
-              <div className="voice-reply-summary-kicker">
-                <span className="inbox-written-preview-label">Latest</span>
-                <ReplyTimestamp filedAt={aiLatestSelections[0]?.filedAt ?? summary.latest.reply.filedAt} />
-                <span className="voice-reply-summary-source dim">AI summary · {aiSummary.providerLabel}</span>
-              </div>
-              {aiLatestSelections.map((sel) => (
-                <p key={`${sel.replyId}:${sel.paragraphOrdinal}`} className="inbox-written-preview-lead">
-                  <span className="voice-reply-summary-source dim">#{sel.replyOrdinal} · </span>
-                  {sel.text}
-                </p>
-              ))}
-              {summary.latest.deliveryReasonLabel && (
-                <p className="inbox-written-preview-reason dim">{summary.latest.deliveryReasonLabel}</p>
-              )}
-            </div>
-
-            {aiEarlierSelections.length > 0 && (
-              <div className="inbox-written-preview-band voice-reply-summary-earlier" role="region" aria-label="Earlier updates">
-                <span className="inbox-written-preview-label">Earlier</span>
-                <ol className="voice-reply-summary-timeline">
-                  {aiEarlierSelections.map((sel) => (
-                    <li key={`${sel.replyId}:${sel.paragraphOrdinal}`} className="voice-reply-summary-timeline-item">
-                      <span className="voice-reply-summary-source dim">
-                        #{sel.replyOrdinal} · <ReplyTimestamp filedAt={sel.filedAt} />
-                      </span>
-                      <span className="voice-reply-summary-text">{sel.text}</span>
-                    </li>
-                  ))}
-                </ol>
-              </div>
-            )}
-
-            {localOnlyEntries.length > 0 && (
-              <div className="inbox-written-preview-band voice-reply-summary-local-only" role="region" aria-label="Earlier local-only updates">
-                <span className="inbox-written-preview-label">Earlier (local only)</span>
-                <ol className="voice-reply-summary-timeline">
-                  {localOnlyEntries.map((entry) => (
-                    <li key={entry.reply.id} className="voice-reply-summary-timeline-item">
-                      <span className="voice-reply-summary-source dim">
-                        #{entry.ordinal} · <ReplyTimestamp filedAt={entry.reply.filedAt} />
-                      </span>
-                      <span className="voice-reply-summary-text">
-                        {writtenDetail === "detailed" ? entry.lead : entry.headline}
-                      </span>
-                    </li>
-                  ))}
-                </ol>
-              </div>
-            )}
-          </>
+        {replyBriefs ? (
+          <ReplyConversation entries={allOriginals} author={author} liveSessionIds={controls.liveSessionIds} />
         ) : (
           <>
-            <div className="voice-reply-summary-latest">
-              <div className="voice-reply-summary-kicker">
-                <span className="inbox-written-preview-label">Latest</span>
-                <ReplyTimestamp filedAt={summary.latest.reply.filedAt} />
-              </div>
-              <p className="inbox-written-preview-lead">{summary.latest.lead}</p>
-              {summary.latest.deliveryReasonLabel && (
-                <p className="inbox-written-preview-reason dim">{summary.latest.deliveryReasonLabel}</p>
-              )}
-            </div>
-
-            {summary.hasConflictingStatements && summary.conflictNote && (
-              <div className="inbox-written-preview-band voice-reply-summary-conflict" role="note">
-                <span className="inbox-written-preview-label">Conflicting updates</span>
-                <p className="inbox-line">{summary.conflictNote}</p>
+            {automaticSummaries && !disclosureDismissed && (
+              <div className="inbox-written-preview-band voice-reply-summary-disclosure" role="region" aria-label="About automatic summaries">
+                <span className="inbox-written-preview-label">Automatic summaries are on</span>
+                <p className="inbox-line">{AUTOMATIC_SUMMARIES_DISCLOSURE}</p>
+                <div className="voice-reply-summary-disclosure-actions">
+                  <InboxActionButton
+                    action="disable-automatic-summaries"
+                    name={author}
+                    label="Turn off automatic summaries"
+                    className="btn btn-ghost"
+                    disabled={optOutBusy}
+                    tooltip="Stop automatic summaries immediately and keep only the local preview"
+                    onClick={handleTurnOffAutomatic}
+                  />
+                  {controls.onOpenInboxSettings && (
+                    <InboxActionButton
+                      action="open-inbox-settings"
+                      name={author}
+                      label="Inbox settings"
+                      className="btn btn-ghost"
+                      tooltip="Open Settings > Inbox to review automatic summaries and written detail"
+                      onClick={() => controls.onOpenInboxSettings!()}
+                    />
+                  )}
+                  <InboxActionButton
+                    action="dismiss-summary-notice"
+                    name={author}
+                    label="Got it"
+                    className="btn btn-ghost"
+                    tooltip="Hide this explanation for now; it stays available in Settings > Inbox"
+                    onClick={() => {
+                      summaryDisclosureDismissedInTab = true;
+                      setDisclosureDismissed(true);
+                    }}
+                  />
+                </div>
+                {optOutError && <p className="inbox-line inbox-error" role="alert">{optOutError}</p>}
               </div>
             )}
 
-            {summary.earlier.length > 0 && (
-              <div className="inbox-written-preview-band voice-reply-summary-earlier" role="region" aria-label="Earlier updates">
-                <span className="inbox-written-preview-label">Earlier</span>
-                <ol className="voice-reply-summary-timeline">
-                  {summary.earlier.map((entry) => (
-                    <li key={entry.reply.id} className="voice-reply-summary-timeline-item">
+            {aiSummary ? (
+              <>
+                <div className="voice-reply-summary-latest voice-reply-ai-summary" role="region" aria-label={`AI summary from ${aiSummary.providerLabel}`}>
+                  <div className="voice-reply-summary-kicker">
+                    <span className="inbox-written-preview-label">Latest</span>
+                    <ReplyTimestamp filedAt={aiLatestSelections[0]?.filedAt ?? summary.latest.reply.filedAt} />
+                    <span className="voice-reply-summary-source dim">AI summary · {aiSummary.providerLabel}</span>
+                  </div>
+                  {aiLatestSelections.map((sel) => (
+                    <p key={`${sel.replyId}:${sel.paragraphOrdinal}`} className="inbox-written-preview-lead">
+                      <span className="voice-reply-summary-source dim">#{sel.replyOrdinal} · </span>
+                      {sel.text}
+                    </p>
+                  ))}
+                  {summary.latest.deliveryReasonLabel && (
+                    <p className="inbox-written-preview-reason dim">{summary.latest.deliveryReasonLabel}</p>
+                  )}
+                </div>
+
+                {aiEarlierSelections.length > 0 && (
+                  <div className="inbox-written-preview-band voice-reply-summary-earlier" role="region" aria-label="Earlier updates">
+                    <span className="inbox-written-preview-label">Earlier</span>
+                    <ol className="voice-reply-summary-timeline">
+                      {aiEarlierSelections.map((sel) => (
+                        <li key={`${sel.replyId}:${sel.paragraphOrdinal}`} className="voice-reply-summary-timeline-item">
+                          <span className="voice-reply-summary-source dim">
+                            #{sel.replyOrdinal} · <ReplyTimestamp filedAt={sel.filedAt} />
+                          </span>
+                          <span className="voice-reply-summary-text">{sel.text}</span>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+
+                {localOnlyEntries.length > 0 && (
+                  <div className="inbox-written-preview-band voice-reply-summary-local-only" role="region" aria-label="Earlier local-only updates">
+                    <span className="inbox-written-preview-label">Earlier (local only)</span>
+                    <ol className="voice-reply-summary-timeline">
+                      {localOnlyEntries.map((entry) => (
+                        <li key={entry.reply.id} className="voice-reply-summary-timeline-item">
+                          <span className="voice-reply-summary-source dim">
+                            #{entry.ordinal} · <ReplyTimestamp filedAt={entry.reply.filedAt} />
+                          </span>
+                          <span className="voice-reply-summary-text">
+                            {writtenDetail === "detailed" ? entry.lead : entry.headline}
+                          </span>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="voice-reply-summary-latest">
+                  <div className="voice-reply-summary-kicker">
+                    <span className="inbox-written-preview-label">Latest</span>
+                    <ReplyTimestamp filedAt={summary.latest.reply.filedAt} />
+                  </div>
+                  <p className="inbox-written-preview-lead">{summary.latest.lead}</p>
+                  {summary.latest.deliveryReasonLabel && (
+                    <p className="inbox-written-preview-reason dim">{summary.latest.deliveryReasonLabel}</p>
+                  )}
+                </div>
+
+                {summary.hasConflictingStatements && summary.conflictNote && (
+                  <div className="inbox-written-preview-band voice-reply-summary-conflict" role="note">
+                    <span className="inbox-written-preview-label">Conflicting updates</span>
+                    <p className="inbox-line">{summary.conflictNote}</p>
+                  </div>
+                )}
+
+                {summary.earlier.length > 0 && (
+                  <div className="inbox-written-preview-band voice-reply-summary-earlier" role="region" aria-label="Earlier updates">
+                    <span className="inbox-written-preview-label">Earlier</span>
+                    <ol className="voice-reply-summary-timeline">
+                      {summary.earlier.map((entry) => (
+                        <li key={entry.reply.id} className="voice-reply-summary-timeline-item">
+                          <span className="voice-reply-summary-source dim">
+                            #{entry.ordinal} · <ReplyTimestamp filedAt={entry.reply.filedAt} />
+                          </span>
+                          <span className="voice-reply-summary-text">
+                            {writtenDetail === "detailed" ? entry.lead : entry.headline}
+                          </span>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+
+                <details className="voice-reply-local-why">
+                  <Tooltip label="Show why the local preview is shown instead of an AI summary">
+                    <summary className="dim">Why local preview?</summary>
+                  </Tooltip>
+                  <p className="inbox-line dim">{INBOX_SUMMARY_FALLBACK_LABELS[localReason]}</p>
+                </details>
+              </>
+            )}
+
+            {summary.caveats.length > 0 && (
+              <div className="inbox-written-preview-band inbox-written-preview-exceptions" role="region" aria-label="Exceptions and caveats">
+                <span className="inbox-written-preview-label">Caveats and notes</span>
+                <ul className="inbox-written-preview-list">
+                  {summary.caveats.map((caveat, index) => (
+                    <li key={`${caveat.replyId}:${caveat.kind}:${index}`}>
                       <span className="voice-reply-summary-source dim">
-                        #{entry.ordinal} · <ReplyTimestamp filedAt={entry.reply.filedAt} />
+                        #{caveat.ordinal} (<ReplyTimestamp filedAt={caveat.filedAt} />):{" "}
                       </span>
-                      <span className="voice-reply-summary-text">
-                        {writtenDetail === "detailed" ? entry.lead : entry.headline}
-                      </span>
+                      {caveat.text}
                     </li>
                   ))}
-                </ol>
+                </ul>
               </div>
             )}
 
-            <details className="voice-reply-local-why">
-              <Tooltip label="Show why the local preview is shown instead of an AI summary">
-                <summary className="dim">Why local preview?</summary>
-              </Tooltip>
-              <p className="inbox-line dim">{INBOX_SUMMARY_FALLBACK_LABELS[localReason]}</p>
-            </details>
+            {summary.references.length > 0 && (
+              <div className="inbox-written-preview-band inbox-written-preview-refs" role="region" aria-label="References">
+                <span className="inbox-written-preview-label">References</span>
+                <ul className="inbox-written-preview-ref-list">
+                  {summary.references.map((ref) => (
+                    <li key={`${ref.kind}:${ref.kind === "url" ? ref.href : ref.label}`}>
+                      <span className="voice-reply-summary-source dim">#{ref.sourceOrdinal} · </span>
+                      {ref.kind === "url" ? (
+                        <Tooltip label={`Open ${ref.href} in your browser`}>
+                          <a href={ref.href} target="_blank" rel="noreferrer noopener">{ref.label}</a>
+                        </Tooltip>
+                      ) : (
+                        <code>{ref.label}</code>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </>
-        )}
-
-        {summary.caveats.length > 0 && (
-          <div className="inbox-written-preview-band inbox-written-preview-exceptions" role="region" aria-label="Exceptions and caveats">
-            <span className="inbox-written-preview-label">Caveats and notes</span>
-            <ul className="inbox-written-preview-list">
-              {summary.caveats.map((caveat, index) => (
-                <li key={`${caveat.replyId}:${caveat.kind}:${index}`}>
-                  <span className="voice-reply-summary-source dim">
-                    #{caveat.ordinal} (<ReplyTimestamp filedAt={caveat.filedAt} />):{" "}
-                  </span>
-                  {caveat.text}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        {summary.references.length > 0 && (
-          <div className="inbox-written-preview-band inbox-written-preview-refs" role="region" aria-label="References">
-            <span className="inbox-written-preview-label">References</span>
-            <ul className="inbox-written-preview-ref-list">
-              {summary.references.map((ref) => (
-                <li key={`${ref.kind}:${ref.kind === "url" ? ref.href : ref.label}`}>
-                  <span className="voice-reply-summary-source dim">#{ref.sourceOrdinal} · </span>
-                  {ref.kind === "url" ? (
-                    <Tooltip label={`Open ${ref.href} in your browser`}>
-                      <a href={ref.href} target="_blank" rel="noreferrer noopener">{ref.label}</a>
-                    </Tooltip>
-                  ) : (
-                    <code>{ref.label}</code>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
         )}
 
         <div className="agent-report-actions voice-reply-group-actions">

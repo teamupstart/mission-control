@@ -639,7 +639,7 @@ without resetting the judge repair limit. See [session loss and review ownership
 
 Schema version 188 adds small tables that hold cost by day, task and pull request. The raw ledger
 keeps 180 days, and these keep everything. They are created empty and filled after startup, so an
-upgrade does not wait for them. Nothing reads them in the dashboard yet.
+upgrade does not wait for them. The [cost dashboard](sessions.md#cost-dashboard-preview) reads them.
 
 | Table | Holds |
 | --- | --- |
@@ -679,6 +679,34 @@ merged or closed pull requests changed. This runs even when the Inspector is off
 given stays `NULL`, which means unknown and not small.
 
 **Speed.** `node --import tsx scripts/bench-cost-summaries.mjs` measures reads over three years of
-synthetic data, the refresher and the cost of the triggers. It fails when a budget is missed. Its
-queries show how to read the tables: add up `cost_daily` by `dim_id` first, join `cost_dims` after,
-and give the reading connection a 64 MB cache.
+synthetic data, the refresher and the cost of the triggers. It fails when a budget is missed.
+
+**Reading.** `src/server/cost-summary/query.ts` answers every question about cost, and
+`src/shared/cost-query.ts` holds what can be asked and what comes back. SQL finds the rows and
+JavaScript groups them, so any one or two dimensions work the same way and no request text ever
+reaches SQL. The daemon asks through `CostReader`, which runs the reads in one worker thread on a
+read-only connection with a 64 MB cache. The worker also keeps the last
+days it read, which makes the next question about a long period about three times faster, and closes
+after 30 idle seconds. Answers and kept days are both dropped when `cost_state.generation` changes.
+
+### System notifications
+
+Schema version 193 adds `system_notifications` and its status index (`idx_system_notifications_status`)
+to persist daemon-level system alerts across restarts. Rows are uniquely keyed by `(source, dedupe_key)`
+with deterministic primary key `${source}:${dedupe_key}` and status in `('open', 'acknowledged', 'resolved')`.
+Repeating failures collapse in place by incrementing `occurrence_count` and updating `last_seen_at`;
+acknowledging stores `acknowledged_fingerprint` so identical repeats stay quiet while a changed
+fingerprint increments `occurrence_revision` and reopens the alert. Resolved rows remain for 30 days
+(pruned at startup by `SystemNotificationService.pruneOldResolved`) and a subsequent raise starts a
+fresh incident with `occurrence_count = 1`.
+
+`context_json` holds bounded structured metadata (at most 8,192 UTF-8 bytes) so server-side
+`buildFixBrief` and `retry` handlers keep full context across restarts. `remediation_task_id` links
+an active repo-less troubleshooting chat (`tasks.workspace_kind = 'remediation-workspace'`).
+
+Failures that happen before `openDb()` and `SystemNotificationService` initialize can be recorded via
+the pre-DB early-boot handoff (`src/server/system-notifications/boot-handoff.ts`): either the bounded
+in-memory queue (`queueBootSystemNotification`, max 32 entries) or the atomic JSON file at
+`$MISSION_HOME/diagnostics/boot-notifications.json` (`recordBootSystemNotificationFile`). After the
+daemon wins its port and starts the service, `ingestBootHandoff()` drains both paths through `raise()`,
+removes the consumed handoff file atomically, and skips malformed entries without interrupting startup.

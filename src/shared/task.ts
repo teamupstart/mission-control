@@ -905,8 +905,12 @@ export function kindsDefaultingToWorkflow(
   return HARNESS_LAUNCHED_TASK_KINDS.filter((kind) => configured[kind] === workflowId);
 }
 
-/** Missing markers on historical tasks still mean a repository. Only residents may opt out. */
-export function taskHasRepository(task: { kind?: TaskKind; workspaceKind?: "resident-workspace" | null }): boolean {
+/**
+ * Missing markers on historical tasks still mean a repository. Only residents with a resident
+ * workspace or troubleshooting chats with a remediation workspace opt out of Git ownership.
+ */
+export function taskHasRepository(task: { kind?: TaskKind; workspaceKind?: "resident-workspace" | "remediation-workspace" | null }): boolean {
+  if (task.kind === "chat" && task.workspaceKind === "remediation-workspace") return false;
   return !(task.kind && TASK_KIND_BEHAVIOR[task.kind].repoAvailability === "optional"
     && task.workspaceKind === "resident-workspace");
 }

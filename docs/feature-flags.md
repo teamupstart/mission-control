@@ -15,9 +15,11 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Herdr Desktop](harnesses-and-terminals.md#herdr-desktop) (`herdr-desktop`, opt-in),
 [Remote Control](sessions.md#remote-control) (`remote-control`),
 [Work streams](#work-streams) (`work-streams`),
+[Cost dashboard](sessions.md#cost-dashboard-preview) (`cost-dashboard`),
 [Simpler Worktrees settings](worktrees-and-checks.md#simpler-worktrees-settings-preview) (`worktrees-split-view`),
 [Inbox settings hub](attention-and-alerts.md#focused-inbox) (`inbox-settings-hub`),
-[Report briefs](#report-briefs) (`report-briefs`) and
+[Report briefs](#report-briefs) (`report-briefs`),
+[Reply briefs](#reply-briefs) (`reply-briefs`) and
 [Copy button on code blocks](ui.md#copy-button-on-code-blocks-preview) (`code-block-copy`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Relayed Goal amendments](sessions.md#confirming-a-relayed-goal-amendment) (`relayed-goal-amendments`),
@@ -776,9 +778,11 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `remote-control` | preview | Remote Control for running Claude sessions: the Agent SDK session header's **Remote Control** switch, its confirmation and band, the board card's **Remote** mark, the terminal session's **Send /remote-control**, `POST /api/sessions/:id/remote-control` and `/remote-control/terminal`, and re-enabling on every relaunch. For residents it also gates the profile editor's **Remote Control on while running** checkbox and its save confirmation, the enable as a resident run starts (and the replacement run's reattach on a restart), and the read-only `residents.remoteControl.onWhileRunning` setting key. Off, no control is drawn, both routes answer 404, a stored Remote Control is inert on relaunch, the checkbox is not drawn, the setting key is not offered, and a profile stored with it on launches its runs without Remote Control. Not gated: the four `sdk_sessions.remote_control_*` columns, and the `ResidentProfileRevision.remoteControl.onWhileRunning` profile field with its save checks (Claude Code residents only; only the dashboard may turn it on) | [Remote Control](sessions.md#remote-control), [resident Remote Control](residents.md#remote-control) |
 | `code-block-copy` | preview | The Copy button in the top-right corner of every fenced code block in the conversation, plans and reports. Files preview never draws it. Off, the blocks are exactly what they were | [UI](ui.md#copy-button-on-code-blocks-preview) |
 | `worktrees-split-view` | preview | Splits **Settings > Worktrees** into Repositories, Cleanup and Settings tabs, with repository search and plain-language actions. What each action does is unchanged. Off, the page is the single scroll it was | [Simpler Worktrees settings](worktrees-and-checks.md#simpler-worktrees-settings-preview) |
+| `cost-dashboard` | preview | Gives **Settings > Cost** a Dashboard tab with what a merged pull request costs, filters, breakdowns, reviews, pull requests and size settings, and moves the page's own settings to a second tab. Also gates **Open cost dashboard** in the Spend popover, the `/api/cost/` read routes, and the `costDashboard.sizeBands` and `costDashboard.ignoredPaths` setting keys. Off, the page is what it was and the routes answer 404. Not gated: the cost summary tables and the refresher that fills them, so the history is there when it is switched on | [Cost dashboard](sessions.md#cost-dashboard-preview) |
 | `display-settings-hub` | default-on | Organizes **Settings > Display** into a six-card overview hub with drill-in sub-panels | [Layout (console or board in Settings)](ui.md#layout-console-or-board-in-settings) |
 | `inbox-settings-hub` | preview | Splits **Settings > Inbox** into an overview of cards that show current values and up to four pages. Setting keys, saved values, search and links are unchanged. Needs `focused-inbox`. Off, the page is the single scroll it was | [Focused Inbox](attention-and-alerts.md#focused-inbox) |
 | `report-briefs` | preview | The required `brief` on new sessions' `post_report`, and the Inbox cards and list rows that show it, or the text as written, in place of the extracted Caveats and References. Needs `focused-inbox`. Off, new sessions get the earlier tool and the cards draw the earlier preview. Not gated: storing a brief a running session still sends, and restating it in replies and follow-ups | [Report briefs](#report-briefs) |
+| `reply-briefs` | preview | The optional `brief` on new sessions' `spoken_reply`, and the Inbox Reply cards, conversation cards and list rows that show it. Also stops automatic summaries. Needs `focused-inbox`, and Replies filed in the inbox. Off, new sessions get the earlier tool and the cards draw the earlier preview. Not gated: storing a brief a running session still sends, and restating it in answers and follow-ups | [Reply briefs](#reply-briefs) |
 
 Before making the stage ledger default-on, compare the same command timeout and judge provider
 error across the dashboard, registered pane and session tool. Inspect the redacted receipts,
@@ -990,3 +994,23 @@ preview off deletes nothing, and a brief that was posted is drawn again if you t
 
 `e2e/specs/report-briefs.spec.ts` covers the cards, the list rows, the settings text and turning
 the preview off live; `test/report-briefs.test.ts` covers the limits, storage and the tool.
+
+## Reply briefs
+
+[Reply briefs](attention-and-alerts.md#focused-inbox) (`reply-briefs`) is a preview, off until you
+switch it on under **Settings > Feature flags**. It needs **Focused Inbox**. Only the operator can
+toggle it, because it changes what new sessions are asked to send with a reply. It does not depend
+on **Report briefs**, and either can be on alone.
+
+The dashboard follows the switch at once, in both directions. The `spoken_reply` tool does not: a
+session reads whether to ask for a brief as it starts, so running sessions keep the tool they have
+and their Replies show as written. Turning the preview off deletes nothing, and a stored brief is
+drawn again if you turn it back on before the Reply expires.
+
+Automatic summaries stop while it is on, and finished ones are cleared. Your **Automatic Inbox
+summaries** choice is kept. Turning the preview off starts a fresh activation epoch, so Replies
+filed while it was on are never sent to be summarized.
+
+`e2e/specs/reply-briefs.spec.ts` covers the cards, the list rows, the settings text and turning the
+preview off live; `test/reply-briefs.test.ts` covers the limits, storage, the tool and what each
+card leaves out.

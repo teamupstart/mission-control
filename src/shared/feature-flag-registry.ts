@@ -245,6 +245,8 @@ export const REMOTE_CONTROL_FLAG_ID = "remote-control" as const;
  */
 export const WORK_STREAMS_FLAG_ID = "work-streams" as const;
 
+/** Settings > Cost gains a Dashboard tab. The cost summary behind it is kept whatever this says. */
+export const COST_DASHBOARD_FLAG_ID = "cost-dashboard" as const;
 /**
  * The one owner of the Report briefs preview's id. While it and `focused-inbox` are on, new
  * sessions' `post_report` requires a `brief` the agent writes (what happened, what the operator
@@ -252,6 +254,22 @@ export const WORK_STREAMS_FLAG_ID = "work-streams" as const;
  * the extracted Caveats and References boxes. Off, a stored brief is kept and never drawn.
  */
 export const REPORT_BRIEFS_FLAG_ID = "report-briefs" as const;
+
+/**
+ * The one owner of the Reply briefs preview's id. While it and `focused-inbox` are on, new sessions'
+ * `spoken_reply` asks for a `brief` with the final reply, and the inbox opens a long voice Reply, and
+ * a conversation of several, on that brief. Automatic summaries are not written while it is on.
+ * Off, a stored brief is kept and never drawn. Independent of `report-briefs`.
+ */
+export const REPLY_BRIEFS_FLAG_ID = "reply-briefs" as const;
+
+/**
+ * The one owner of the System alerts preview's id. While on, daemon subsystems can surface
+ * actionable system alerts in the Attention Inbox with acknowledge, snooze, retry, and repo-less
+ * troubleshooting chat actions. Off, alerts still persist quietly so enabling the flag reveals
+ * any active unresolved problems immediately.
+ */
+export const SYSTEM_NOTIFICATIONS_FLAG_ID = "system-notifications" as const;
 
 export const FEATURE_FLAGS = [
   {
@@ -740,8 +758,8 @@ export const FEATURE_FLAGS = [
     label: "Spoken answer length",
     description:
       "Choose how long a spoken answer may be: Brief, Detailed (up to five sentences) or Extended (about eight to ten). " +
-      "Say \"in detail\" to hear a longer answer to one message. Agents write the answer for listening, it plays sentence by sentence, " +
-      "and pressing the talk key stops it. Requires Spoken inbox announcements.",
+      "Say \"in detail\" to hear a longer answer to one message. " +
+      "Pressing the talk key stops it. Requires Spoken inbox announcements.",
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "spoken", "answer", "length", "brief", "detailed", "extended", "in detail", "longer", "sentences", "barge-in"],
@@ -870,12 +888,36 @@ export const FEATURE_FLAGS = [
     keywords: ["work stream", "work streams", "stream", "group", "filter", "cross-repo", "archive", "default"],
   },
   {
+    id: COST_DASHBOARD_FLAG_ID,
+    label: "Cost dashboard",
+    description: "Open Settings > Cost on what a merged pull request costs, with filters and breakdowns. Off, cost is still recorded.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["cost", "spend", "dashboard", "pull request", "pr", "model", "effort", "judge", "workflow", "breakdown", "usage"],
+  },
+  {
     id: REPORT_BRIEFS_FLAG_ID,
     label: "Report briefs",
     description: "Reports open on a brief their agent writes; Replies show as written. Needs Focused Inbox.",
     stage: "preview",
     sessionSetting: "Operator only: it changes what new sessions must send with a report.",
     keywords: ["inbox", "report", "reports", "brief", "summary", "caveats", "references", "preview", "replies"],
+  },
+  {
+    id: REPLY_BRIEFS_FLAG_ID,
+    label: "Reply briefs",
+    description: "Long Replies open on their agent's brief. Needs Focused Inbox.",
+    stage: "preview",
+    sessionSetting: "Operator only: it changes what new sessions are asked to send with a reply.",
+    keywords: ["inbox", "reply", "replies", "brief", "summary", "caveats", "references", "conversation", "voice"],
+  },
+  {
+    id: SYSTEM_NOTIFICATIONS_FLAG_ID,
+    label: "System alerts",
+    description: "Daemon errors.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable or disable system alerts in Inbox.",
+    keywords: ["system", "alerts", "notifications", "inbox", "daemon", "errors"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

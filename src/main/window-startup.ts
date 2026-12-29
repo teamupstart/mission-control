@@ -2,9 +2,14 @@
 export const WINDOW_STARTUP_TIMEOUT_MS = 60_000;
 export type StartupScreen = "starting" | "slow" | "error" | "live-duration-refused";
 
+/** The daemon's own account of why it cannot start (`database-startup-failure.ts`). */
+export interface StartupProblem { title: string; description: string }
+
 interface WindowStartupPort {
   now(): number;
-  show(screen: StartupScreen, signal: AbortSignal): Promise<void>;
+  show(screen: StartupScreen | StartupProblem, signal: AbortSignal): Promise<void>;
+  /** Read while the daemon is not ready. `since` leaves out what an earlier run reported. */
+  problem?(since: number): StartupProblem | null;
   ready(signal: AbortSignal): Promise<boolean>;
   load(signal: AbortSignal): Promise<void>;
   pause(signal: AbortSignal): Promise<void>;
@@ -49,7 +54,7 @@ export class WindowStartup {
     }
   }
 
-  private async show(screen: StartupScreen, signal: AbortSignal): Promise<void> {
+  private async show(screen: StartupScreen | StartupProblem, signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
       try {
         await this.port.show(screen, signal);
@@ -65,6 +70,7 @@ export class WindowStartup {
   private async run(signal: AbortSignal): Promise<void> {
     const began = this.port.now();
     let explained = false;
+    let shown = null as StartupProblem | null;
     await this.show("starting", signal);
     while (!signal.aborted) {
       const ready = await this.port.ready(signal);
@@ -76,6 +82,8 @@ export class WindowStartup {
           if (signal.aborted) return;
           this.port.log(error);
           await this.show("error", signal);
+          // The reason is no longer on screen, so the same one reported again must be drawn again.
+          shown = null;
           explained = true;
           if (!signal.aborted) await this.port.pause(signal);
           continue;
@@ -85,7 +93,15 @@ export class WindowStartup {
         this.port.loaded();
         return;
       }
-      if (!explained && this.port.now() - began >= WINDOW_STARTUP_TIMEOUT_MS) {
+      // The daemon retries on its own and withdraws its report once it gets past the problem, so
+      // the page follows it both ways. Unchanged text is not redrawn: that would drop focus.
+      const problem = this.port.problem?.(began) ?? null;
+      if (problem?.title !== shown?.title || problem?.description !== shown?.description) {
+        shown = problem;
+        await this.show(problem ?? "starting", signal);
+        explained = false;
+      }
+      if (!shown && !explained && this.port.now() - began >= WINDOW_STARTUP_TIMEOUT_MS) {
         await this.show("slow", signal);
         explained = true;
       }

@@ -459,7 +459,14 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
       await ops.waitForBundle(plan.target);
       await ops.preflightAll([plan.source, plan.target]);
     };
-    const closeProgress = ops.showProgress?.("Waiting for Mission Control and its background work to close, then installing the update. Mission Control will reopen automatically. You can hide this message without cancelling the update.", plan.nonce);
+    const installing = "Waiting for Mission Control and its background work to close, then installing the update. Mission Control will reopen automatically. You can hide this message without cancelling the update.";
+    const closeProgress = ops.showProgress?.(installing, plan.nonce);
+    const prepareDatabase = ports.prepareDatabase;
+    if (prepareDatabase) ports.prepareDatabase = async (migration) => {
+      ops.showProgress?.("Backing up the database before installing the update. A large database can take several minutes. Mission Control will reopen automatically. You can hide this message without cancelling the update.");
+      await prepareDatabase(migration);
+      ops.showProgress?.(installing);
+    };
     let result;
     try { result = await runMigration(plan, ports); }
     finally { closeProgress?.(); }

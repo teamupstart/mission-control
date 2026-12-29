@@ -174,3 +174,24 @@ export function acquireStateOwnership(
     },
   };
 }
+
+/**
+ * Hold the state lock for a step between two daemons, leaving what the last one recorded.
+ *
+ * The next daemon reads its predecessor's generation and, after a crash, its process from this
+ * file. A step that is not a daemon must not become that predecessor.
+ */
+export function holdStateLock(binding: NativeStateLockBinding = loadNativeStateLockBinding()): () => void {
+  const path = join(STATE_DIR, STATE_OWNERSHIP_FILE);
+  let previous = "";
+  try { previous = readFileSync(path, "utf8"); } catch { /* No daemon has run in this state home. */ }
+  let handle: unknown;
+  try {
+    handle = binding.acquire(path, previous || `${JSON.stringify({ pid: process.pid, role: "database-preparation" })}\n`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ELOCKED") throw contentionError(STATE_DIR, path);
+    throw error;
+  }
+  // Releasing empties the file unless it is given what to leave there.
+  return () => previous ? binding.release(handle, previous) : binding.release(handle);
+}

@@ -143,27 +143,26 @@ function withService(f: ReturnType<typeof inPlaceFixture>) {
   });
 }
 
-test('a rename stops and records the service before the bundle wait and restarts it from the renamed app before launch', async (t) => {
+test('a rename stops and records the service before the bundle wait and restarts it from the renamed app only after the commit', async (t) => {
   const f = inPlaceFixture(t, {rename: true});
   withService(f);
   const ports = f.ports as unknown as Record<string, () => Promise<unknown>>;
   ports.launchTarget = async () => { f.events.push('launch-target'); return {pid: 987654, identity: 'fixture'}; };
   const result = await runMigration(f.plan, f.ports);
   assert.equal(result.committed, true, result.error);
-  assert.deepEqual(f.events, ['service-stop', 'bundle-empty:stopped', 'service-start:restarted-from-target', 'launch-target']);
+  assert.deepEqual(f.events, ['service-stop', 'bundle-empty:stopped', 'launch-target', 'service-start:restarted-from-target']);
 });
 
-test('a failed rename stops the service before the rollback and starts it from the old-name app before it reopens', async (t) => {
+test('a failed rename never starts the service from the renamed app and starts it from the old-name app before it reopens', async (t) => {
   const f = inPlaceFixture(t, {rename: true});
   withService(f);
   f.ports.waitForReady = async () => { throw new Error('renamed app never confirmed readiness'); };
   const result = await runMigration(f.plan, f.ports);
   assert.equal(result.committed, false);
-  assert.deepEqual(f.events, ['service-stop', 'bundle-empty:stopped', 'service-start:restarted-from-target',
-    'service-stop-recorded:restarted-from-target', 'stop-target', 'service-start:restarted-from-source', 'launch-source']);
+  assert.deepEqual(f.events, ['service-stop', 'bundle-empty:stopped', 'stop-target', 'service-start:restarted-from-source', 'launch-source']);
 });
 
-test('crash recovery of an uncommitted rename stops the recorded jobs and starts them from the old-name app', async (t) => {
+test('crash recovery of an uncommitted rename starts the recorded jobs from the old-name app', async (t) => {
   const f = inPlaceFixture(t, {rename: true});
   withService(f);
   (f.ports as {checkpoint?: (stage: string) => void}).checkpoint = (stage) => { if (stage === 'target-launched') throw Object.assign(new Error('crash'), {migrationCrash: true}); };
@@ -173,5 +172,5 @@ test('crash recovery of an uncommitted rename stops the recorded jobs and starts
   const journal = await recoverMigration(f.stateDirectory, f.ports);
   assert.equal(journal?.stage, 'restored');
   assert.deepEqual(f.events.filter((e) => e.startsWith('service-') || e === 'launch-source'),
-    ['service-stop-recorded:restarted-from-target', 'service-start:restarted-from-source', 'launch-source']);
+    ['service-start:restarted-from-source', 'launch-source']);
 });
